@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   sshConfigHosts: vi.fn(),
   sshSecretSet: vi.fn(),
   openTerminalPanel: vi.fn(),
+  routeCheck: vi.fn(),
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -28,6 +29,9 @@ vi.mock("@/lib/ipc", async (importOriginal) => ({
   sshSecretSet: mocks.sshSecretSet,
 }));
 vi.mock("@/lib/workspace/dock/terminalOpen", () => ({ openTerminalPanel: mocks.openTerminalPanel }));
+vi.mock("@/lib/ssh/sshConfigAliasRoute", () => ({
+  requireFollowableSshConfigAlias: mocks.routeCheck,
+}));
 
 import { AddSshHostDialog } from "@/components/ssh/SshHostDialogs";
 import { SshPane } from "@/components/ssh/SshPane";
@@ -114,6 +118,7 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
     mocks.sshCredentialClaimRetire.mockResolvedValue(undefined);
     mocks.sshCredentialClaimStage.mockResolvedValue(undefined);
     mocks.sshSecretSet.mockResolvedValue(undefined);
+    mocks.routeCheck.mockResolvedValue(undefined);
     await durableAppStorage.flush();
     localStorage.clear();
     useStore.setState({
@@ -419,6 +424,27 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
 
     await screen.findByText("Error: credential save failed");
     expect(useStore.getState().sshHosts).toEqual([]);
+  });
+
+  it("refuses a detected host whose route the app cannot follow, before saving it", async () => {
+    const { message } = await import("@tauri-apps/plugin-dialog");
+    mocks.routeCheck.mockRejectedValueOnce(
+      new Error("it connects through ProxyJump bastion, which Dure cannot follow on this platform yet"),
+    );
+    render(<SshPane />);
+    await screen.findByText("~/.ssh/config");
+
+    fireEvent.click(
+      within(configRow("ubuntu@10.0.0.1:22")).getByRole("button", {
+        name: "연결",
+      }),
+    );
+
+    await waitFor(() => expect(message).toHaveBeenCalledTimes(1));
+    expect(String(vi.mocked(message).mock.calls[0][0])).toContain("ProxyJump bastion");
+    expect(mocks.routeCheck).toHaveBeenCalledWith("gate1");
+    expect(useStore.getState().sshHosts).toEqual([]);
+    expect(mocks.openTerminalPanel).not.toHaveBeenCalled();
   });
 
   it("설정 파일 호스트를 등록 목록에 떨어뜨리면 등록된다", async () => {

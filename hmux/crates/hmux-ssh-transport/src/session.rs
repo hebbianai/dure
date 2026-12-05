@@ -14,6 +14,7 @@
 
 use crate::channel::{ChannelEvent, ExecChannelReader, ExecChannelWriter};
 use crate::error::SshTransportError;
+use crate::route::{Destination, ProxyStream, SshRoute};
 use russh::client::{Handle, Msg};
 use russh::keys::{
     Algorithm, HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate, decode_secret_key,
@@ -27,7 +28,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 /// The host-key preference shared by the direct russh client and system
@@ -213,6 +214,8 @@ fn same_known_hosts_file(left: &std::fs::Metadata, right: &std::fs::Metadata) ->
 #[derive(Clone, Debug)]
 pub struct SshExecConfig {
     pub endpoint: SshEndpoint,
+    /// How the endpoint is reached: dialled directly unless set.
+    pub route: SshRoute,
     pub user: String,
     pub authentication: SshAuthentication,
     pub host_key: HostKeyPolicy,
@@ -250,6 +253,7 @@ impl SshExecConfig {
     ) -> Self {
         Self {
             endpoint,
+            route: SshRoute::Direct,
             user: user.into(),
             authentication,
             host_key,
@@ -349,21 +353,38 @@ pub(crate) type AuthenticatedSession = Handle<ClientHandler>;
 
 pub(crate) async fn connect_authenticated(
     config: &SshExecConfig,
+    deadline: Instant,
 ) -> Result<Handle<ClientHandler>, SshTransportError> {
-    let target = format!("{}:{}", config.endpoint.host, config.endpoint.port);
+    let (destination, proxy) = open_route(config, deadline).await?;
+    let target = format!(
+        "{}:{}",
+        destination.endpoint.host, destination.endpoint.port
+    );
     let offered_fingerprint = Arc::new(std::sync::Mutex::new(None));
     let handler = ClientHandler {
         host_key: config.host_key.clone(),
         offered_fingerprint: Arc::clone(&offered_fingerprint),
     };
 
-    let mut session = russh::client::connect(
-        client_config(),
-        (config.endpoint.host.as_str(), config.endpoint.port),
-        handler,
-    )
-    .await
-    .map_err(|error| {
+    let process = proxy.as_ref().map(ProxyStream::process);
+    let connected = match proxy {
+        None => {
+            russh::client::connect(
+                client_config(),
+                (
+                    destination.endpoint.host.as_str(),
+                    destination.endpoint.port,
+                ),
+                handler,
+            )
+            .await
+        }
+        Some(proxy) => match proxy.into_async() {
+            Ok(stream) => russh::client::connect_stream(client_config(), stream, handler).await,
+            Err(error) => Err(russh::Error::IO(error)),
+        },
+    };
+    let mut session = connected.map_err(|error| {
         let offered = offered_fingerprint
             .lock()
             .expect("offered fingerprint lock")
@@ -372,13 +393,37 @@ pub(crate) async fn connect_authenticated(
             Some(fingerprint) => SshTransportError::HostKeyRejected { fingerprint },
             None => SshTransportError::Connect {
                 target: target.clone(),
-                detail: error.to_string(),
+                detail: match &process {
+                    Some(process) => process.explain(&error),
+                    None => error.to_string(),
+                },
             },
         }
     })?;
 
-    authenticate(&mut session, config).await?;
+    authenticate(&mut session, config, &destination.user, &target).await?;
     Ok(session)
+}
+
+/// Where the connection goes and the stream to it. A config alias is resolved
+/// by `ssh -G` on the blocking pool, bounded by what is left of the caller's
+/// deadline, so an abandoned attempt neither blocks this runtime nor leaves
+/// `ssh` running past it.
+async fn open_route(
+    config: &SshExecConfig,
+    deadline: Instant,
+) -> Result<(Destination, Option<ProxyStream>), SshTransportError> {
+    let route = config.route.clone();
+    let endpoint = config.endpoint.clone();
+    let user = config.user.clone();
+    let limit = deadline.saturating_duration_since(Instant::now());
+    tokio::task::spawn_blocking(move || {
+        let mut destination = route.resolve(&endpoint, &user, limit)?;
+        let proxy = destination.open()?;
+        Ok((destination, proxy))
+    })
+    .await
+    .map_err(|error| SshTransportError::Runtime(io::Error::other(error)))?
 }
 
 async fn open_exec_channel(
@@ -397,16 +442,18 @@ async fn open_exec_channel(
 async fn authenticate(
     session: &mut Handle<ClientHandler>,
     config: &SshExecConfig,
+    user: &str,
+    target: &str,
 ) -> Result<(), SshTransportError> {
     if matches!(&config.authentication, SshAuthentication::Agent) {
-        return authenticate_with_agent(session, config).await;
+        return authenticate_with_agent(session, user).await;
     }
     let result = match &config.authentication {
         SshAuthentication::Password(password) => session
-            .authenticate_password(config.user.clone(), password.clone())
+            .authenticate_password(user, password.clone())
             .await
             .map_err(|error| SshTransportError::Connect {
-                target: format!("{}:{}", config.endpoint.host, config.endpoint.port),
+                target: target.to_string(),
                 detail: error.to_string(),
             })?,
         SshAuthentication::PrivateKey {
@@ -435,13 +482,10 @@ async fn authenticate(
                 None
             };
             session
-                .authenticate_publickey(
-                    config.user.clone(),
-                    PrivateKeyWithHashAlg::new(Arc::new(key), hash),
-                )
+                .authenticate_publickey(user, PrivateKeyWithHashAlg::new(Arc::new(key), hash))
                 .await
                 .map_err(|error| SshTransportError::Connect {
-                    target: format!("{}:{}", config.endpoint.host, config.endpoint.port),
+                    target: target.to_string(),
                     detail: error.to_string(),
                 })?
         }
@@ -451,7 +495,7 @@ async fn authenticate(
         Ok(())
     } else {
         Err(SshTransportError::Authentication {
-            user: config.user.clone(),
+            user: user.to_string(),
         })
     }
 }
@@ -459,7 +503,7 @@ async fn authenticate(
 #[cfg(unix)]
 async fn authenticate_with_agent(
     session: &mut Handle<ClientHandler>,
-    config: &SshExecConfig,
+    user: &str,
 ) -> Result<(), SshTransportError> {
     use russh::keys::agent::{AgentIdentity, client::AgentClient};
 
@@ -489,17 +533,12 @@ async fn authenticate_with_agent(
         let result = match identity {
             AgentIdentity::PublicKey { key, .. } => {
                 session
-                    .authenticate_publickey_with(config.user.clone(), key, hash, &mut agent)
+                    .authenticate_publickey_with(user, key, hash, &mut agent)
                     .await
             }
             AgentIdentity::Certificate { certificate, .. } => {
                 session
-                    .authenticate_certificate_with(
-                        config.user.clone(),
-                        certificate,
-                        hash,
-                        &mut agent,
-                    )
+                    .authenticate_certificate_with(user, certificate, hash, &mut agent)
                     .await
             }
         }
@@ -511,14 +550,14 @@ async fn authenticate_with_agent(
         }
     }
     Err(SshTransportError::Authentication {
-        user: config.user.clone(),
+        user: user.to_string(),
     })
 }
 
 #[cfg(not(unix))]
 async fn authenticate_with_agent(
     _session: &mut Handle<ClientHandler>,
-    _config: &SshExecConfig,
+    _user: &str,
 ) -> Result<(), SshTransportError> {
     Err(SshTransportError::Agent {
         detail: "SSH agent authentication is unavailable on this platform".into(),
@@ -570,8 +609,9 @@ async fn start_exec(
 pub(crate) async fn execute_bounded(
     config: &SshExecConfig,
     maximum_output_bytes: usize,
+    deadline: Instant,
 ) -> Result<(Vec<u8>, Vec<u8>, u32), SshTransportError> {
-    let session = connect_authenticated(config).await?;
+    let session = connect_authenticated(config, deadline).await?;
     let channel = open_exec_channel(&session, config).await?;
     let (mut channel, prelude) = start_exec(channel, config).await?;
     // The command has no stdin, so EOF prevents a forced command from waiting

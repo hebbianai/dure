@@ -3,6 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SshConfigScan, SshHostConfig } from "@/types";
 import type { CliHostLookupDependencies } from "./cliHostRegistration";
 
+const routeCheck = vi.hoisted(() => vi.fn(async (_alias: string) => {}));
+vi.mock("@/lib/ssh/sshConfigAliasRoute", () => ({
+	requireFollowableSshConfigAlias: routeCheck,
+}));
+
 const scan: SshConfigScan = {
 	defaultUser: "local-user",
 	files: [
@@ -15,6 +20,11 @@ const scan: SshConfigScan = {
 					hostName: "example.test",
 					user: "ec2-user",
 					identityFile: "~/.ssh/key.pem",
+				},
+				{
+					alias: "behind-bastion",
+					hostName: "10.0.0.5",
+					user: "ec2-user",
 				},
 			],
 		},
@@ -48,6 +58,7 @@ describe("CLI SSH registration through the GUI durable owner", () => {
 	let run: Awaited<ReturnType<typeof boot>>;
 	beforeEach(async () => {
 		localStorage.clear();
+		routeCheck.mockClear();
 		run = await boot();
 	});
 	afterEach(async () => {
@@ -153,6 +164,36 @@ describe("CLI SSH registration through the GUI durable owner", () => {
 			ok: false,
 			error: { code: "ssh_host_add_failed", message: "storage unavailable" },
 		});
+		expect(run.store.useStore.getState().sshHosts).toHaveLength(0);
+	});
+
+	it("registers an alias once its route is one connections follow", async () => {
+		const result = await run.add({ sshConfigAlias: "behind-bastion" });
+		expect(routeCheck).toHaveBeenCalledWith("behind-bastion");
+		expect(result).toMatchObject({
+			ok: true,
+			registration: {
+				created: true,
+				host: { host: "10.0.0.5", sshConfigAlias: "behind-bastion" },
+			},
+		});
+	});
+
+	it("refuses an alias whose route the app cannot follow before saving anything", async () => {
+		routeCheck.mockRejectedValueOnce(
+			Object.assign(
+				new Error(
+					"could not follow the route of SSH config alias behind-bastion: it connects through ProxyJump bastion, which Dure cannot follow on this platform yet",
+				),
+				{ code: "ssh_config_route_unsupported" },
+			),
+		);
+		const result = await run.add({ sshConfigAlias: "behind-bastion" });
+		expect(result).toMatchObject({
+			ok: false,
+			error: { code: "ssh_config_route_unsupported" },
+		});
+		expect(result?.error?.message).toContain("ProxyJump bastion");
 		expect(run.store.useStore.getState().sshHosts).toHaveLength(0);
 	});
 

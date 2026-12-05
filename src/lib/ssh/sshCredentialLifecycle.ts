@@ -9,9 +9,12 @@ import {
 	normalizePersistedState,
 	persistedSlice,
 } from "@/lib/persistence/persistedAppState";
+import { requireFollowableSshConfigAlias } from "@/lib/ssh/sshConfigAliasRoute";
 import {
 	findRegisteredHost,
+	normalizeSshConfigAlias,
 	sshConfigHostId,
+	sshConfigRoute,
 } from "@/lib/ssh/sshConfigRegistration";
 import {
 	sameSshCredentialClaim,
@@ -81,6 +84,21 @@ function changedOperationalFields(update: SshHostCredentialUpdate): boolean {
 			Boolean(sshHostSecretId(expected)) &&
 			!sshHostCredentialClaim(expected))
 	);
+}
+
+/** A Host gains an SSH config alias only when its connections can follow
+ *  the alias's route here. */
+async function requireFollowableRoute(
+	next: SshHostCredentialFields,
+	previous?: SshHostConfig,
+): Promise<void> {
+	const { sshConfigAlias } = sshConfigRoute(next);
+	if (
+		sshConfigAlias &&
+		sshConfigAlias !== normalizeSshConfigAlias(previous?.sshConfigAlias)
+	) {
+		await requireFollowableSshConfigAlias(sshConfigAlias);
+	}
 }
 
 function sameExpectedHost(
@@ -269,6 +287,8 @@ function createHostWithIdentity(
 			return { host: existing.host, created: false };
 		}
 
+		await requireFollowableRoute(next);
+
 		const id = next.sshConfigAlias
 			? sshConfigHostId(next.sshConfigAlias)
 			: `host-${nanoid(8)}`;
@@ -348,6 +368,7 @@ export function updateSshHostCredentialsDurably(
 	update: SshHostCredentialUpdate,
 ): Promise<SshHostConfig> {
 	return withSshCredentialLifecycle(async () => {
+		await requireFollowableRoute(update.next, update.expected);
 		const operationalChange = changedOperationalFields(update);
 		const predecessor = sshHostCredentialClaim(update.expected);
 		const registrationGeneration = operationalChange

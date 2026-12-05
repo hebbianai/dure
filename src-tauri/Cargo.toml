@@ -75,6 +75,9 @@ dure-source-control = { path = "../crates/dure-app/source-control" }
 dure-hub-protocol = { path = "../crates/dure-hub-protocol" }
 hmux-session-protocol = { path = "../hmux/crates/hmux-session-protocol" }
 hmux-runtime-contract = { path = "../hmux/crates/hmux-runtime-contract" }
+# Remote Hosts on every desktop, and the OpenSSH resolution of an SSH config
+# alias's route, which Windows needs too to refuse what it cannot follow.
+hmux-ssh-transport = { path = "../hmux/crates/hmux-ssh-transport" }
 terminal-state-protocol = { path = "../hmux/crates/terminal-state-protocol" }
 # 릴레이 등록 증명의 서명. 이미 트리에 있는 백엔드(rustls/rcgen 이 쓰는 것과
 # 같은 `ring`)이므로 새 암호 구현이 들어오지 않는다.
@@ -105,7 +108,6 @@ notify = { version = "8.2", default-features = false, features = ["macos_kqueue"
 [target.'cfg(unix)'.dependencies]
 hebbian-process-sampler = { path = "../crates/hebbian-process-sampler" }
 hmux-client = { path = "../hmux/crates/hmux-client", default-features = false, features = ["local-runtime", "terminal-state-stream"] }
-hmux-ssh-transport = { path = "../hmux/crates/hmux-ssh-transport" }
 
 [target.'cfg(windows)'.dependencies]
 hmux-client = { path = "../hmux/crates/hmux-client", default-features = false, features = ["local-runtime", "terminal-state-stream"] }

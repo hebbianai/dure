@@ -52,6 +52,7 @@ mod inbound;
 mod managed_broker;
 mod outbound;
 mod pump;
+mod route;
 mod session;
 mod shared;
 mod standalone_create;
@@ -87,6 +88,7 @@ pub use managed_broker::{
     RemoteManagedRehostError, RemoteManagedStopError, reconcile_managed_rehost_over_ssh,
     reconcile_managed_stop_over_ssh, rehost_managed_over_ssh, stop_managed_over_ssh,
 };
+pub use route::{Destination, KnownHost, OpenSsh, ProxyStream, RouteProcess, SshRoute};
 pub use session::{
     DEFAULT_GATEWAY_COMMAND, HostKeyPolicy, SshAuthentication, SshEndpoint, SshExecConfig,
     openssh_host_key_algorithms,

@@ -2,7 +2,6 @@ mod standalone_create;
 
 use crate::session_checkout::remote::RemoteCheckoutHost;
 use crate::shell_words;
-use base64::{engine::general_purpose::STANDARD_NO_PAD, Engine as _};
 use dure_app::{AgentProviderLaunchPlanV1, ProviderRuntimeIntegrationV1};
 use dure_session_runtime::host_command::{CheckoutHostCommandV1, HelperCallErrorV1};
 use dure_session_runtime::ManagedCreateRetrySameReason;
@@ -28,16 +27,14 @@ use hmux_ssh_transport::{
     RemoteStandaloneCreateRequest, RemoteUnpresentedCreationAbandonRequest, RemoteVersionRange,
     FileDiffDocument, SessionFence, SessionRetirementPolicy, SourceControlDocument,
     SourceControlFileDiffRequest, SourceControlStatusRequest, SourceControlWant,
-    SshAuthentication, SshEndpoint, SshExecConfig, file_diff_over_ssh,
+    SshAuthentication, SshEndpoint, SshExecConfig, SshRoute, file_diff_over_ssh,
     source_control_status_over_ssh,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::{Manager, State, WebviewWindow};
@@ -232,19 +229,6 @@ fn set_private_executable_permissions(_path: &Path) -> Result<(), String> {
 }
 
 pub(crate) use crate::ssh::target::SshTargetRequest as RemoteHmuxTargetRequest;
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct RemoteHmuxCatalogRequest {
-    host_id: String,
-    host: String,
-    port: u16,
-    user: String,
-    auth: String,
-    secret_id: Option<String>,
-    key_path: Option<String>,
-    host_key_fingerprints: Vec<String>,
-}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -811,30 +795,14 @@ fn remote_session_fence(session: &RemoteHmuxCatalogSession) -> Result<SessionFen
     })
 }
 
-impl From<&RemoteHmuxCatalogRequest> for RemoteHmuxTargetRequest {
-    fn from(value: &RemoteHmuxCatalogRequest) -> Self {
-        Self {
-            host_id: value.host_id.clone(),
-            host: value.host.clone(),
-            port: value.port,
-            user: value.user.clone(),
-            auth: value.auth.clone(),
-            secret_id: value.secret_id.clone(),
-            key_path: value.key_path.clone(),
-            host_key_fingerprints: value.host_key_fingerprints.clone(),
-        }
-    }
-}
-
 #[tauri::command]
 pub(crate) async fn remote_hmux_catalog(
-    request: RemoteHmuxCatalogRequest,
+    request: RemoteHmuxTargetRequest,
 ) -> Result<RemoteHmuxCatalogReceipt, String> {
-    let target = RemoteHmuxTargetRequest::from(&request);
-    let host_id = target.host_id.clone();
-    let sessions = tauri::async_runtime::spawn_blocking(move || list_remote_sessions(&target))
-    .await
-    .map_err(|error| format!("remote_hmux_catalog_task_failed: {error}"))??;
+    let host_id = request.host_id.clone();
+    let sessions = tauri::async_runtime::spawn_blocking(move || list_remote_sessions(&request))
+        .await
+        .map_err(|error| format!("remote_hmux_catalog_task_failed: {error}"))??;
     Ok(RemoteHmuxCatalogReceipt {
         schema_version: 1,
         host_id,
@@ -983,7 +951,12 @@ fn hub_remote_target(
         auth: host.auth.clone(),
         secret_id: host.secret_id.clone(),
         key_path: host.key_path.clone(),
-        host_key_fingerprints: known_host_fingerprints(&host.host, host.port)?,
+        host_key_fingerprints: crate::ssh::known_hosts::host_fingerprints(
+            &host.host,
+            host.port,
+            host.ssh_config_alias.as_deref(),
+        )?,
+        ssh_config_alias: host.ssh_config_alias.clone(),
     })
 }
 
@@ -1857,8 +1830,11 @@ pub(crate) async fn remote_hmux_standalone_abandon_unpresented(
 pub(crate) async fn remote_hmux_known_host_fingerprints(
     host: String,
     port: u16,
+    ssh_config_alias: Option<String>,
 ) -> Result<Vec<String>, String> {
-    tauri::async_runtime::spawn_blocking(move || known_host_fingerprints(&host, port))
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::ssh::known_hosts::host_fingerprints(&host, port, ssh_config_alias.as_deref())
+    })
         .await
         .map_err(|error| format!("remote_hmux_known_host_task_failed: {error}"))?
 }
@@ -1948,8 +1924,10 @@ fn remote_departure_preserve_reason(error: &str) -> &'static str {
 
 fn build_config(request: &RemoteHmuxTargetRequest) -> Result<SshExecConfig, String> {
     request.validate()?;
+    let route = SshRoute::for_config_alias(request.ssh_config_alias.as_deref())
+        .map_err(|error| format!("remote_hmux_target_invalid: {error}"))?;
     let authentication = resolve_authentication(request)?;
-    Ok(SshExecConfig::new(
+    let mut config = SshExecConfig::new(
         SshEndpoint {
             host: request.host.clone(),
             port: request.port,
@@ -1957,120 +1935,9 @@ fn build_config(request: &RemoteHmuxTargetRequest) -> Result<SshExecConfig, Stri
         request.user.clone(),
         authentication,
         HostKeyPolicy::pinned(request.host_key_fingerprints.clone()),
-    ))
-}
-
-fn known_host_fingerprints(host: &str, port: u16) -> Result<Vec<String>, String> {
-    let host = host.trim();
-    if host.is_empty()
-        || port == 0
-        || host
-            .bytes()
-            .any(|byte| byte.is_ascii_control() || byte.is_ascii_whitespace())
-    {
-        return Err("remote_hmux_target_invalid: host and port are required".into());
-    }
-    let home = dirs::home_dir()
-        .ok_or_else(|| "remote_hmux_host_untrusted: home directory is unavailable".to_string())?;
-    let lookup = if port == 22 {
-        host.to_string()
-    } else {
-        format!("[{host}]:{port}")
-    };
-    let config = fs::read_to_string(home.join(".ssh").join("config")).ok();
-    let mut enrolled = false;
-    let mut fingerprints = BTreeSet::new();
-    for known_hosts in user_known_hosts_files(&home, config.as_deref()) {
-        if !known_hosts.is_file() {
-            continue;
-        }
-        let output = Command::new("ssh-keygen")
-            .args(["-F", &lookup, "-f"])
-            .arg(&known_hosts)
-            .output()
-            .map_err(|error| {
-                format!("remote_hmux_host_untrusted: could not inspect known_hosts: {error}")
-            })?;
-        if !output.status.success() {
-            continue;
-        }
-        enrolled = true;
-        fingerprints.extend(fingerprints_from_known_hosts_search(&output.stdout)?);
-    }
-    if !enrolled {
-        return Err(format!(
-            "remote_hmux_host_untrusted: {lookup} has no enrolled known_hosts key"
-        ));
-    }
-    if fingerprints.is_empty() {
-        return Err(format!(
-            "remote_hmux_host_untrusted: {lookup} has no usable known_hosts key"
-        ));
-    }
-    Ok(fingerprints.into_iter().collect())
-}
-
-/// The known_hosts files OpenSSH trusts on this machine: its defaults plus
-/// every `UserKnownHostsFile` the user's ssh config names. A host pinned in a
-/// per-host file, such as a local forward with its own `UserKnownHostsFile`,
-/// connects strictly with `ssh` and must not read as unenrolled here. Entries
-/// are still matched by the exact host and port name, so a file only vouches
-/// for the names it pins.
-fn user_known_hosts_files(home: &Path, config: Option<&str>) -> Vec<PathBuf> {
-    let ssh = home.join(".ssh");
-    let mut files = vec![ssh.join("known_hosts"), ssh.join("known_hosts2")];
-    for line in config.unwrap_or_default().lines() {
-        let line = line.trim();
-        let keyword_end = line
-            .find(|c: char| c.is_whitespace() || c == '=')
-            .unwrap_or(line.len());
-        if !line[..keyword_end].eq_ignore_ascii_case("UserKnownHostsFile") {
-            continue;
-        }
-        let value = line[keyword_end..].trim_start_matches(|c: char| c.is_whitespace() || c == '=');
-        for entry in value.split_whitespace() {
-            let entry = entry.trim_matches('"');
-            if entry.eq_ignore_ascii_case("none") || entry.contains('%') {
-                continue;
-            }
-            let path = match entry.strip_prefix("~/") {
-                Some(rest) => home.join(rest),
-                None => PathBuf::from(entry),
-            };
-            if path.is_absolute() && !files.contains(&path) {
-                files.push(path);
-            }
-        }
-    }
-    files
-}
-
-fn fingerprints_from_known_hosts_search(output: &[u8]) -> Result<Vec<String>, String> {
-    let text = std::str::from_utf8(output)
-        .map_err(|_| "remote_hmux_host_untrusted: known_hosts output is not UTF-8".to_string())?;
-    let mut fingerprints = BTreeSet::new();
-    for line in text.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let mut fields = line.split_whitespace();
-        let _hosts = fields.next();
-        let _algorithm = fields.next();
-        let Some(encoded_key) = fields.next() else {
-            continue;
-        };
-        let key = base64::engine::general_purpose::STANDARD
-            .decode(encoded_key)
-            .map_err(|_| {
-                "remote_hmux_host_untrusted: known_hosts contains an invalid public key".to_string()
-            })?;
-        fingerprints.insert(format!(
-            "SHA256:{}",
-            STANDARD_NO_PAD.encode(Sha256::digest(key))
-        ));
-    }
-    Ok(fingerprints.into_iter().collect())
+    );
+    config.route = route;
+    Ok(config)
 }
 
 fn resolve_authentication(request: &RemoteHmuxTargetRequest) -> Result<SshAuthentication, String> {
@@ -2150,6 +2017,7 @@ fn expand_path(path: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
 
     fn project_helper_advance(
         code: i32,
@@ -2314,8 +2182,8 @@ mod tests {
         })
     }
 
-    fn request() -> RemoteHmuxCatalogRequest {
-        RemoteHmuxCatalogRequest {
+    fn request() -> RemoteHmuxTargetRequest {
+        RemoteHmuxTargetRequest {
             host_id: "host-1".into(),
             host: "server.example".into(),
             port: 22,
@@ -2324,6 +2192,7 @@ mod tests {
             secret_id: None,
             key_path: Some("/does/not/exist".into()),
             host_key_fingerprints: vec!["SHA256:abcdefghijklmnop".into()],
+            ssh_config_alias: None,
         }
     }
 
@@ -2575,38 +2444,39 @@ mod tests {
     }
 
     #[test]
-    fn known_hosts_lookup_includes_files_named_by_ssh_config() {
-        let home = Path::new("/home/fixture");
-        let config = "Host forward\n    HostName 127.0.0.1\n    UserKnownHostsFile ~/.ssh/known_hosts_forward /etc/ssh/pinned \"~/.ssh/known_hosts\"\nHost other\n  userknownhostsfile=/dev/null\nHost off\n    UserKnownHostsFile none ~/.ssh/%h_hosts\n";
-        assert_eq!(
-            user_known_hosts_files(home, Some(config)),
-            vec![
-                home.join(".ssh/known_hosts"),
-                home.join(".ssh/known_hosts2"),
-                home.join(".ssh/known_hosts_forward"),
-                PathBuf::from("/etc/ssh/pinned"),
-                PathBuf::from("/dev/null"),
-            ]
-        );
-        assert_eq!(
-            user_known_hosts_files(home, None),
-            vec![home.join(".ssh/known_hosts"), home.join(".ssh/known_hosts2")]
-        );
-    }
-
-    #[test]
     fn an_unpinned_catalog_target_fails_before_authentication() {
         let mut request = request();
         request.host_key_fingerprints.clear();
-        let error = build_config(&RemoteHmuxTargetRequest::from(&request)).unwrap_err();
+        let error = build_config(&request).unwrap_err();
         assert!(error.starts_with("remote_hmux_host_untrusted:"));
+    }
+
+    #[test]
+    fn a_host_from_an_ssh_config_alias_is_reached_through_the_alias_route() {
+        let key = tempfile::NamedTempFile::new().unwrap();
+        let mut request = request();
+        request.key_path = Some(key.path().display().to_string());
+        assert_eq!(build_config(&request).unwrap().route, SshRoute::Direct);
+        request.ssh_config_alias = Some("db-via-bastion".into());
+        assert!(matches!(
+            build_config(&request).unwrap().route,
+            SshRoute::ConfigAlias { alias, .. } if alias == "db-via-bastion"
+        ));
+    }
+
+    #[test]
+    fn an_alias_that_reads_as_an_option_fails_before_authentication() {
+        let mut request = request();
+        request.ssh_config_alias = Some("-oProxyCommand=sh".into());
+        let error = build_config(&request).unwrap_err();
+        assert!(error.starts_with("remote_hmux_target_invalid:"), "{error}");
     }
 
     #[test]
     fn malformed_host_ids_fail_before_authentication() {
         let mut request = request();
         request.host_id = "../other-host".into();
-        let error = build_config(&RemoteHmuxTargetRequest::from(&request)).unwrap_err();
+        let error = build_config(&request).unwrap_err();
         assert!(error.starts_with("remote_hmux_host_id_invalid:"));
     }
 
@@ -2703,22 +2573,6 @@ mod tests {
         assert!(!serialized.contains("password"));
         assert!(!serialized.contains("token"));
         assert!(!serialized.contains("keyPath"));
-    }
-
-    #[test]
-    fn known_hosts_search_is_projected_to_deduplicated_sha256_pins() {
-        let output = b"\
-# Host server.example found: line 1\n\
-server.example ssh-ed25519 aGVsbG8=\n\
-server.example ssh-ed25519 aGVsbG8=\n\
-server.example ssh-rsa d29ybGQ=\n";
-        assert_eq!(
-            fingerprints_from_known_hosts_search(output).unwrap(),
-            vec![
-                "SHA256:LPJNul+wow4m6DsqxbninhsWHlwfp0JecwQzYpOLmCQ".to_string(),
-                "SHA256:SG6kYiTRu0+2gPNPfJrZao8k7Ii+c+qOWmxlJg6cuKc".to_string(),
-            ]
-        );
     }
 
     #[test]

@@ -1,0 +1,605 @@
+//! A route's proxy, started on one end of a socket pair.
+//!
+//! The proxy's standard input and output are the child end of a Unix socket
+//! pair, as OpenSSH gives its own `ProxyCommand` a pipe. It is a socket rather
+//! than two pipes because both SSH clients need one descriptor they can read
+//! and write: libssh2 calls `send` and `recv` on it, and russh takes any duplex
+//! stream. The proxy runs in its own process group, so whatever it starts (the
+//! hops of a jump chain, a helper of a command) ends with it.
+//!
+//! The commands are the ones OpenSSH builds, so they are tested without a
+//! process: which `%` tokens a route may use, and the `ssh -W` command for
+//! `ProxyJump`.
+
+use super::process::{self, POLL_INTERVAL};
+use super::resolve::Proxy;
+use super::{OpenSsh, route_error};
+use crate::error::SshTransportError;
+use crate::session::SshEndpoint;
+use std::ffi::{OsStr, OsString};
+use std::fmt;
+use std::io::{self, Write};
+use std::os::fd::{AsRawFd, OwnedFd, RawFd};
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::pin::Pin;
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::task::{Context, Poll};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+use tempfile::NamedTempFile;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+
+/// How much of a proxy's standard error is kept: the end, where `ssh` says
+/// why it gave up.
+const STDERR_TAIL_BYTES: usize = 8 * 1024;
+/// How long a failure waits for a proxy that is exiting to finish saying why.
+const EXIT_GRACE: Duration = Duration::from_secs(1);
+
+/// The `-F` profile that `ssh -G` and every hop of a jump chain read.
+///
+/// OpenSSH keeps the first value it obtains for an option, so the two rules
+/// come ahead of the user's configuration and hold on every hop. Everything
+/// else is the user's own. `-F` skips the system file, so it is included
+/// last, where OpenSSH would otherwise read it.
+#[derive(Debug)]
+pub(super) struct Profile(NamedTempFile);
+
+impl Profile {
+    pub(super) fn write(openssh: &OpenSsh) -> Result<Self, String> {
+        let mut file = tempfile::Builder::new()
+            .prefix("hmux-ssh-route-")
+            .suffix(".conf")
+            .tempfile()
+            .map_err(|error| format!("could not write the route profile: {error}"))?;
+        file.write_all(profile_text(&openssh.user_config)?.as_bytes())
+            .and_then(|()| file.flush())
+            .map_err(|error| format!("could not write the route profile: {error}"))?;
+        Ok(Self(file))
+    }
+
+    pub(super) fn arguments(&self) -> Vec<&OsStr> {
+        vec![OsStr::new("-F"), self.0.path().as_os_str()]
+    }
+}
+
+fn profile_text(user_config: &Path) -> Result<String, String> {
+    let user_config = user_config
+        .to_str()
+        .filter(|path| !path.chars().any(|c| c == '"' || c.is_control()))
+        .ok_or("the user's SSH configuration path cannot be written to a profile")?;
+    Ok(format!(
+        "# Written by Dure to follow an SSH config alias's route.\n\
+         # Every jump host's key must already be known, and nothing may prompt.\n\
+         StrictHostKeyChecking yes\n\
+         BatchMode yes\n\
+         Include \"{user_config}\"\n\
+         Include /etc/ssh/ssh_config\n"
+    ))
+}
+
+/// A route's proxy, built from what `ssh -G` resolved but not yet started.
+#[derive(Debug)]
+pub(super) struct PendingProxy {
+    alias: String,
+    description: String,
+    command: Command,
+    profile: Profile,
+}
+
+impl PendingProxy {
+    pub(super) fn new(
+        proxy: Proxy,
+        alias: &str,
+        endpoint: &SshEndpoint,
+        user: &str,
+        openssh: &OpenSsh,
+        profile: Profile,
+    ) -> Result<Self, String> {
+        let tokens = Tokens {
+            endpoint,
+            user,
+            alias,
+        };
+        let description = proxy.description();
+        let command = match proxy {
+            Proxy::Jump(hops) => {
+                let mut command = Command::new(&openssh.program);
+                command.args(jump_arguments(
+                    profile.0.path(),
+                    &expand(&hops, &tokens)?,
+                    endpoint,
+                )?);
+                command
+            }
+            Proxy::Command(template) => {
+                let (shell, arguments) = shell_arguments(&expand(&template, &tokens)?);
+                let mut command = Command::new(shell);
+                command.args(arguments);
+                command
+            }
+        };
+        Ok(Self {
+            alias: alias.to_string(),
+            description,
+            command,
+            profile,
+        })
+    }
+
+    pub(super) fn description(&self) -> &str {
+        &self.description
+    }
+
+    /// Unix starts every route.
+    pub(super) fn refusal(&self) -> Option<SshTransportError> {
+        None
+    }
+
+    pub(super) fn start(self) -> Result<ProxyStream, SshTransportError> {
+        let alias = self.alias;
+        spawn(self.command, self.description, self.profile)
+            .map_err(|error| route_error(&alias, format!("could not start the proxy: {error}")))
+    }
+}
+
+/// Values for the tokens `ProxyJump` and `ProxyCommand` accept.
+struct Tokens<'a> {
+    endpoint: &'a SshEndpoint,
+    user: &'a str,
+    alias: &'a str,
+}
+
+/// Expands `%%`, `%h`, `%p`, `%r` and `%n`, the tokens ssh_config(5) allows
+/// in a route; any other token is refused, as OpenSSH refuses it.
+fn expand(template: &str, tokens: &Tokens<'_>) -> Result<String, String> {
+    let mut expanded = String::with_capacity(template.len());
+    let mut characters = template.chars();
+    while let Some(character) = characters.next() {
+        if character != '%' {
+            expanded.push(character);
+            continue;
+        }
+        match characters.next() {
+            Some('%') => expanded.push('%'),
+            Some('h') => expanded.push_str(&tokens.endpoint.host),
+            Some('p') => expanded.push_str(&tokens.endpoint.port.to_string()),
+            Some('r') => expanded.push_str(tokens.user),
+            Some('n') => expanded.push_str(tokens.alias),
+            Some(other) => return Err(format!("the route uses the unknown token %{other}")),
+            None => return Err("the route ends in a lone %".into()),
+        }
+    }
+    Ok(expanded)
+}
+
+/// The arguments OpenSSH gives itself for `ProxyJump a,b,c`: connect to the
+/// last hop through the others and forward to the endpoint, as
+/// `ssh -l USER -p PORT -J a,b -W '[%h]:%p' c` with the profile handed on.
+fn jump_arguments(
+    profile: &Path,
+    hops: &str,
+    endpoint: &SshEndpoint,
+) -> Result<Vec<OsString>, String> {
+    let (earlier, last) = match hops.rsplit_once(',') {
+        Some((earlier, last)) => (Some(earlier), last),
+        None => (None, hops),
+    };
+    let last = Hop::parse(last)?;
+    let mut arguments: Vec<OsString> = vec!["-F".into(), profile.into()];
+    if let Some(user) = last.user {
+        arguments.extend(["-l".into(), user.into()]);
+    }
+    if let Some(port) = last.port {
+        arguments.extend(["-p".into(), port.into()]);
+    }
+    if let Some(earlier) = earlier {
+        arguments.extend(["-J".into(), earlier.into()]);
+    }
+    arguments.extend([
+        "-W".into(),
+        format!("[{}]:{}", endpoint.host, endpoint.port).into(),
+        last.destination.into(),
+    ]);
+    Ok(arguments)
+}
+
+/// One `ProxyJump` hop, split as OpenSSH splits `[user@]host[:port]`. An
+/// `ssh://` hop is already a destination `ssh` accepts as written.
+struct Hop<'a> {
+    user: Option<&'a str>,
+    destination: &'a str,
+    port: Option<&'a str>,
+}
+
+impl<'a> Hop<'a> {
+    fn parse(hop: &'a str) -> Result<Self, String> {
+        let invalid = || format!("the ProxyJump hop {hop:?} is not [user@]host[:port]");
+        if hop.starts_with("ssh://") {
+            return Ok(Self {
+                user: None,
+                destination: hop,
+                port: None,
+            });
+        }
+        let (user, address) = match hop.rsplit_once('@') {
+            Some((user, address)) => (Some(user).filter(|user| !user.is_empty()), address),
+            None => (None, hop),
+        };
+        let (host, port) = match address.strip_prefix('[') {
+            Some(bracketed) => {
+                let (host, rest) = bracketed.split_once(']').ok_or_else(invalid)?;
+                match rest {
+                    "" => (host, None),
+                    rest => (host, Some(rest.strip_prefix(':').ok_or_else(invalid)?)),
+                }
+            }
+            None => match address.split_once(':') {
+                Some((host, port)) => (host, Some(port)),
+                None => (address, None),
+            },
+        };
+        if host.is_empty()
+            || host.starts_with('-')
+            || user.is_some_and(|user| user.starts_with('-'))
+            || port.is_some_and(|port| port.parse::<u16>().is_err())
+        {
+            return Err(invalid());
+        }
+        Ok(Self {
+            user,
+            destination: host,
+            port,
+        })
+    }
+}
+
+/// How OpenSSH runs a `ProxyCommand`: `exec` under the user's shell.
+fn shell_arguments(command: &str) -> (OsString, [OsString; 2]) {
+    let shell = std::env::var_os("SHELL")
+        .filter(|shell| !shell.is_empty())
+        .unwrap_or_else(|| "/bin/sh".into());
+    (shell, ["-c".into(), format!("exec {command}").into()])
+}
+
+/// The SSH client's end of a route: a socket whose peer is the proxy.
+/// Dropping it, with every [`RouteProcess`] taken from it, ends the proxy.
+pub struct ProxyStream {
+    socket: UnixStream,
+    process: RouteProcess,
+}
+
+impl ProxyStream {
+    /// A handle that can explain a failure on this stream after the stream
+    /// itself has been handed to an SSH client.
+    #[must_use]
+    pub fn process(&self) -> RouteProcess {
+        self.process.clone()
+    }
+
+    pub(crate) fn into_async(self) -> io::Result<AsyncProxyStream> {
+        self.socket.set_nonblocking(true)?;
+        Ok(AsyncProxyStream {
+            socket: tokio::net::UnixStream::from_std(self.socket)?,
+            _process: self.process,
+        })
+    }
+}
+
+impl AsRawFd for ProxyStream {
+    fn as_raw_fd(&self) -> RawFd {
+        self.socket.as_raw_fd()
+    }
+}
+
+/// The running proxy behind a [`ProxyStream`].
+#[derive(Clone)]
+pub struct RouteProcess(Arc<Running>);
+
+struct Running {
+    child: Mutex<Child>,
+    stderr: Arc<Mutex<Vec<u8>>>,
+    stderr_reader: JoinHandle<()>,
+    description: String,
+    /// Every hop the proxy starts reads it.
+    _profile: Profile,
+}
+
+impl RouteProcess {
+    /// `failure`, with what the proxy wrote to its standard error. Why a route
+    /// ended is only ever there: the SSH client over it can only see that its
+    /// stream closed.
+    pub fn explain(&self, failure: impl fmt::Display) -> String {
+        let deadline = Instant::now() + EXIT_GRACE;
+        while !self.0.stderr_reader.is_finished() && Instant::now() < deadline {
+            thread::sleep(POLL_INTERVAL);
+        }
+        let stderr = self.0.stderr.lock().unwrap_or_else(PoisonError::into_inner);
+        let said = String::from_utf8_lossy(&stderr);
+        let lines: Vec<&str> = said
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect();
+        match lines.len() {
+            0 => failure.to_string(),
+            count => format!(
+                "{failure} ({}: {})",
+                self.0.description,
+                lines[count.saturating_sub(3)..].join(" ")
+            ),
+        }
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        process::end(self.child.get_mut().unwrap_or_else(PoisonError::into_inner));
+    }
+}
+
+fn spawn(mut command: Command, description: String, profile: Profile) -> io::Result<ProxyStream> {
+    let (socket, theirs) = UnixStream::pair()?;
+    process::isolate(&mut command)
+        .stdin(Stdio::from(OwnedFd::from(theirs.try_clone()?)))
+        .stdout(Stdio::from(OwnedFd::from(theirs)))
+        .stderr(Stdio::piped());
+    let mut child = command.spawn()?;
+    // The command holds the proxy's end of the pair; it must close here, or
+    // the stream would never see the proxy go away.
+    drop(command);
+    let stderr = Arc::new(Mutex::new(Vec::new()));
+    let Some(stderr_reader) = child
+        .stderr
+        .take()
+        .and_then(|pipe| process::read_in_background(pipe, &stderr, STDERR_TAIL_BYTES))
+    else {
+        process::end(&mut child);
+        return Err(io::Error::other(
+            "the proxy's standard error could not be read",
+        ));
+    };
+    Ok(ProxyStream {
+        socket,
+        process: RouteProcess(Arc::new(Running {
+            child: Mutex::new(child),
+            stderr,
+            stderr_reader,
+            description,
+            _profile: profile,
+        })),
+    })
+}
+
+/// A [`ProxyStream`] registered with the Tokio reactor, for russh.
+pub(crate) struct AsyncProxyStream {
+    socket: tokio::net::UnixStream,
+    _process: RouteProcess,
+}
+
+impl AsyncRead for AsyncProxyStream {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+        buffer: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.socket).poll_read(context, buffer)
+    }
+}
+
+impl AsyncWrite for AsyncProxyStream {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+        bytes: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.socket).poll_write(context, bytes)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.socket).poll_flush(context)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.socket).poll_shutdown(context)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+
+    fn endpoint() -> SshEndpoint {
+        SshEndpoint {
+            host: "10.0.0.5".into(),
+            port: 2222,
+        }
+    }
+
+    fn arguments(hops: &str) -> Vec<String> {
+        jump_arguments(Path::new("/profile.conf"), hops, &endpoint())
+            .unwrap()
+            .into_iter()
+            .map(|argument| argument.into_string().unwrap())
+            .collect()
+    }
+
+    fn proxy(script: &str) -> ProxyStream {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", script]);
+        let profile = Profile::write(&OpenSsh::new("ssh", "/nonexistent/config")).unwrap();
+        spawn(command, "ProxyCommand".into(), profile).unwrap()
+    }
+
+    /// Whether every process holding the proxy's end of the pair is gone by
+    /// `deadline`, read as end-of-stream on a copy of the SSH client's end.
+    /// The copy's read timeout is set while the peer is alive: macOS refuses
+    /// socket options once the peer has closed.
+    fn peers_gone_by(watch: &UnixStream, deadline: Instant) -> bool {
+        loop {
+            match (&*watch).read(&mut [0_u8; 1]) {
+                Ok(0) => return true,
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ) && Instant::now() < deadline => {}
+                _ => return false,
+            }
+        }
+    }
+
+    #[test]
+    fn the_profile_puts_the_trust_rules_ahead_of_the_users_configuration() {
+        let text = profile_text(Path::new("/home/dev one/.ssh/config")).unwrap();
+        let lines: Vec<&str> = text.lines().filter(|line| !line.starts_with('#')).collect();
+        assert_eq!(
+            lines,
+            [
+                "StrictHostKeyChecking yes",
+                "BatchMode yes",
+                "Include \"/home/dev one/.ssh/config\"",
+                "Include /etc/ssh/ssh_config",
+            ]
+        );
+        assert!(profile_text(Path::new("/home/\"quoted\"/.ssh/config")).is_err());
+    }
+
+    #[test]
+    fn expands_the_tokens_a_route_accepts() {
+        let endpoint = endpoint();
+        let tokens = Tokens {
+            endpoint: &endpoint,
+            user: "dev",
+            alias: "db",
+        };
+        assert_eq!(
+            expand("%r@jump-%n %h:%p 100%%", &tokens).unwrap(),
+            "dev@jump-db 10.0.0.5:2222 100%"
+        );
+        assert!(expand("%C", &tokens).unwrap_err().contains("%C"));
+        assert!(expand("trailing %", &tokens).is_err());
+    }
+
+    #[test]
+    fn builds_the_command_openssh_builds_for_one_hop() {
+        assert_eq!(
+            arguments("bastion"),
+            ["-F", "/profile.conf", "-W", "[10.0.0.5]:2222", "bastion"]
+        );
+        assert_eq!(
+            arguments("ops@bastion:2200"),
+            [
+                "-F",
+                "/profile.conf",
+                "-l",
+                "ops",
+                "-p",
+                "2200",
+                "-W",
+                "[10.0.0.5]:2222",
+                "bastion",
+            ]
+        );
+    }
+
+    #[test]
+    fn reaches_the_last_hop_through_the_earlier_ones() {
+        assert_eq!(
+            arguments("first,ops@second,[fd00::1]:2200"),
+            [
+                "-F",
+                "/profile.conf",
+                "-p",
+                "2200",
+                "-J",
+                "first,ops@second",
+                "-W",
+                "[10.0.0.5]:2222",
+                "fd00::1",
+            ]
+        );
+        assert_eq!(
+            arguments("first,ssh://ops@second:2200"),
+            [
+                "-F",
+                "/profile.conf",
+                "-J",
+                "first",
+                "-W",
+                "[10.0.0.5]:2222",
+                "ssh://ops@second:2200",
+            ]
+        );
+    }
+
+    #[test]
+    fn refuses_a_hop_that_is_not_an_address() {
+        for hops in [
+            "",
+            "a,",
+            "bastion:ssh",
+            "-oProxyCommand=x",
+            "-l@bastion",
+            "[fd00::1",
+        ] {
+            assert!(
+                jump_arguments(Path::new("/p"), hops, &endpoint()).is_err(),
+                "{hops:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_stream_is_the_proxys_standard_input_and_output() {
+        let mut stream = proxy("printf 'SSH-2.0-banner\\n'; exec cat");
+        let mut banner = [0_u8; 15];
+        stream.socket.read_exact(&mut banner).unwrap();
+        assert_eq!(&banner, b"SSH-2.0-banner\n");
+        stream.socket.write_all(b"echoed").unwrap();
+        let mut echoed = [0_u8; 6];
+        stream.socket.read_exact(&mut echoed).unwrap();
+        assert_eq!(&echoed, b"echoed");
+    }
+
+    #[test]
+    fn ending_the_stream_ends_the_proxy_and_what_it_started() {
+        // The background sleep holds the proxy's end of the pair too, so the
+        // stream only ends if the whole group does.
+        let stream = proxy("sleep 60 & exec sleep 60");
+        let watch = stream.socket.try_clone().unwrap();
+        watch
+            .set_read_timeout(Some(Duration::from_millis(50)))
+            .unwrap();
+        let process = stream.process();
+        drop(stream);
+        assert!(
+            !peers_gone_by(&watch, Instant::now() + Duration::from_millis(200)),
+            "a handle still holds the proxy"
+        );
+        drop(process);
+        assert!(peers_gone_by(
+            &watch,
+            Instant::now() + Duration::from_secs(5)
+        ));
+    }
+
+    #[test]
+    fn a_failure_is_explained_by_what_the_proxy_said() {
+        let stream = proxy(
+            "echo 'early noise' >&2; echo >&2; echo 'Connecting to bastion' >&2; \
+             echo 'No ED25519 host key is known for bastion.' >&2; \
+             echo 'Host key verification failed.' >&2; exit 255",
+        );
+        let explained = stream.process().explain("handshake: connection closed");
+        assert_eq!(
+            explained,
+            "handshake: connection closed (ProxyCommand: Connecting to bastion \
+             No ED25519 host key is known for bastion. Host key verification failed.)"
+        );
+        let quiet = proxy("exit 1");
+        assert_eq!(quiet.process().explain("closed"), "closed");
+    }
+}

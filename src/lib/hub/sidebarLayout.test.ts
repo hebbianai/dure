@@ -280,6 +280,32 @@ describe("buildSidebarLayout", () => {
 		]);
 		expect(JSON.stringify(layout)).not.toContain("never-send-this");
 	});
+
+	it("names the SSH config alias the hub follows to reach a routed host", () => {
+		const layout = buildSidebarLayout(
+			[desktop("d1", "Cloud")],
+			[space("d1", "api", "remote-1", { hostId: "db", title: "api" })],
+			[],
+			[
+				{
+					id: "db",
+					name: "db",
+					host: "10.0.0.5",
+					port: 22,
+					user: "ubuntu",
+					auth: "auto",
+					sshConfigAlias: "db-via-bastion",
+				},
+			],
+		);
+
+		expect(layout.remote_hosts).toEqual([
+			expect.objectContaining({
+				host: "10.0.0.5",
+				ssh_config_alias: "db-via-bastion",
+			}),
+		]);
+	});
 });
 
 /**

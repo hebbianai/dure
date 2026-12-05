@@ -1,0 +1,166 @@
+//! Bounded child processes for a route: `ssh -G`, and the proxy's output.
+//!
+//! On Unix every child gets its own process group, so ending it also ends
+//! whatever it started (a `Match exec` command, the hops of a jump chain).
+
+use std::io::{self, Read};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+/// Upper bound on `ssh -G` output, which is a few kilobytes.
+const MAX_OUTPUT_BYTES: usize = 256 * 1024;
+pub(super) const POLL_INTERVAL: Duration = Duration::from_millis(5);
+
+/// Puts `command`'s child in a process group of its own.
+pub(super) fn isolate(command: &mut Command) -> &mut Command {
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(command, 0);
+    command
+}
+
+/// Runs `command` to completion within `limit` and returns its standard
+/// output, or why it gave none.
+pub(super) fn output_within(mut command: Command, limit: Duration) -> Result<String, String> {
+    isolate(&mut command)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().map_err(|error| error.to_string())?;
+    let stdout = Arc::new(Mutex::new(Vec::new()));
+    let stderr = Arc::new(Mutex::new(Vec::new()));
+    let readers = [
+        child
+            .stdout
+            .take()
+            .and_then(|pipe| read_in_background(pipe, &stdout, MAX_OUTPUT_BYTES)),
+        child
+            .stderr
+            .take()
+            .and_then(|pipe| read_in_background(pipe, &stderr, MAX_OUTPUT_BYTES)),
+    ];
+    let Some(readers) = readers.into_iter().collect::<Option<Vec<_>>>() else {
+        end(&mut child);
+        return Err("its output could not be read".into());
+    };
+    let deadline = Instant::now() + limit;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => thread::sleep(POLL_INTERVAL),
+            Ok(None) => {
+                end(&mut child);
+                return Err(format!("no answer within {limit:?}"));
+            }
+            Err(error) => {
+                end(&mut child);
+                return Err(error.to_string());
+            }
+        }
+    };
+    // The process has exited; its output is complete once the pipes close,
+    // unless something it started still holds them.
+    while readers.iter().any(|reader| !reader.is_finished()) && Instant::now() < deadline {
+        thread::sleep(POLL_INTERVAL);
+    }
+    let text = |buffer: &Mutex<Vec<u8>>| {
+        String::from_utf8_lossy(&buffer.lock().unwrap_or_else(PoisonError::into_inner))
+            .trim()
+            .to_string()
+    };
+    if status.success() {
+        Ok(text(&stdout))
+    } else {
+        Err(format!("{status}: {}", text(&stderr)))
+    }
+}
+
+/// Ends a child that has not been reaped, with everything in its group.
+pub(super) fn end(child: &mut Child) {
+    #[cfg(unix)]
+    if let Ok(group) = libc::pid_t::try_from(child.id()) {
+        // SAFETY: `killpg` has no memory-safety preconditions; the leader is
+        // unreaped, so the group id is still this child's.
+        unsafe { libc::killpg(group, libc::SIGKILL) };
+    }
+    #[cfg(not(unix))]
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Reads `pipe` to its end on a thread of its own, into `buffer`.
+pub(super) fn read_in_background(
+    pipe: impl Read + Send + 'static,
+    buffer: &Arc<Mutex<Vec<u8>>>,
+    limit: usize,
+) -> Option<JoinHandle<()>> {
+    let buffer = Arc::clone(buffer);
+    thread::Builder::new()
+        .name("hmux-ssh-route-output".to_string())
+        .spawn(move || keep_tail(pipe, &buffer, limit))
+        .ok()
+}
+
+/// Reads `source` to its end, keeping at most the last `limit` bytes.
+fn keep_tail(mut source: impl Read, buffer: &Mutex<Vec<u8>>, limit: usize) {
+    let mut chunk = [0_u8; 4096];
+    loop {
+        match source.read(&mut chunk) {
+            Ok(0) => return,
+            Ok(read) => {
+                let mut buffer = buffer.lock().unwrap_or_else(PoisonError::into_inner);
+                buffer.extend_from_slice(&chunk[..read]);
+                let excess = buffer.len().saturating_sub(limit);
+                buffer.drain(..excess);
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(_) => return,
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    fn shell(script: &str) -> Command {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", script]);
+        command
+    }
+
+    #[test]
+    fn keeps_only_the_end_of_a_long_output() {
+        let buffer = Mutex::new(Vec::new());
+        keep_tail(io::Cursor::new(vec![b'x'; 10_000]), &buffer, 16);
+        assert_eq!(buffer.lock().unwrap().len(), 16);
+    }
+
+    #[test]
+    fn bounded_output_reports_status_and_refuses_a_hang() {
+        assert_eq!(
+            output_within(shell("echo resolved"), Duration::from_secs(5)).unwrap(),
+            "resolved"
+        );
+        let failed = output_within(
+            shell("echo bad option >&2; exit 255"),
+            Duration::from_secs(5),
+        )
+        .unwrap_err();
+        assert!(
+            failed.contains("255") && failed.contains("bad option"),
+            "{failed}"
+        );
+        let started = Instant::now();
+        let hung = output_within(shell("sleep 30"), Duration::from_millis(200)).unwrap_err();
+        assert!(hung.contains("no answer"), "{hung}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_missing_client_is_an_error_not_a_guess() {
+        let missing = Command::new("/nonexistent/ssh");
+        assert!(output_within(missing, Duration::from_secs(1)).is_err());
+    }
+}

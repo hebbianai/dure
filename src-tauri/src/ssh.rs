@@ -1,7 +1,6 @@
 use std::{
     collections::{HashMap, HashSet},
     io::{self, Read, Write},
-    net::TcpStream,
     ops::Deref,
     path::Path,
     sync::Mutex,
@@ -16,9 +15,13 @@ use crate::secrets;
 use base64::Engine;
 
 mod exec;
+pub(crate) mod known_hosts;
+pub(crate) mod route;
 pub(crate) mod target;
 pub(crate) mod host_location;
 pub mod directory;
+#[cfg(all(test, unix))]
+mod route_tests;
 #[cfg(test)]
 mod sftp_pool_tests;
 
@@ -65,6 +68,9 @@ pub struct SshOptions {
     pub passphrase: Option<String>,
     #[serde(default)]
     pub host_key_fingerprints: Vec<String>,
+    /// The `~/.ssh/config` alias the Host was registered from, whose
+    /// `ProxyJump` or `ProxyCommand` route the connection follows.
+    pub ssh_config_alias: Option<String>,
 }
 
 #[derive(Serialize, Clone)]
@@ -98,41 +104,22 @@ fn expand_path(p: &str) -> std::path::PathBuf {
 }
 
 pub(crate) fn connect(opts: &SshOptions) -> Result<Session, String> {
-    let addr = format!("{}:{}", opts.host, opts.port.unwrap_or(22));
-    let tcp = TcpStream::connect_timeout(
-        &addr
-            .parse()
-            .or_else(|_| {
-                use std::net::ToSocketAddrs;
-                addr.to_socket_addrs()
-                    .map_err(|e| format!("resolve {addr}: {e}"))?
-                    .next()
-                    .ok_or_else(|| format!("resolve {addr}: no address"))
-            })
-            .map_err(|e: String| e)?,
-        Duration::from_secs(10),
-    )
-    .map_err(|e| format!("connect {addr}: {e}"))?;
-    tcp.set_nodelay(true).ok();
+    connect_from(opts, &route::Local::of_user()?)
+}
 
+/// A session whose endpoint offered a pinned key and accepted `opts`'
+/// credentials. Nothing is sent before the key is checked.
+fn connect_from(opts: &SshOptions, local: &route::Local) -> Result<Session, String> {
     let mut sess = Session::new().map_err(|e| e.to_string())?;
     sess.method_pref(ssh2::MethodType::HostKey, OPENSSH_HOST_KEY_PREFERENCE)
         .map_err(|e| format!("host key preference: {e}"))?;
-    sess.set_tcp_stream(tcp);
+    let attached = route::attach(&mut sess, opts, local)?;
     sess.set_timeout(20_000);
-    sess.handshake().map_err(|e| format!("handshake: {e}"))?;
+    sess.handshake()
+        .map_err(|e| attached.explain(format!("handshake: {e}")))?;
+    attached.verify(&sess)?;
 
-    if !opts.host_key_fingerprints.is_empty() {
-        let (key, _) = sess
-            .host_key()
-            .ok_or_else(|| "ssh host key is unavailable after handshake".to_string())?;
-        let fingerprint = host_key_fingerprint(key);
-        if !opts.host_key_fingerprints.contains(&fingerprint) {
-            return Err(format!("ssh host key rejected: {fingerprint} is not registered"));
-        }
-    }
-
-    let user = &opts.user;
+    let user = attached.user();
     match opts.auth.as_deref().unwrap_or("auto") {
         "password" => {
             let stored_password;
@@ -240,6 +227,8 @@ struct PoolKey {
     secret_id: Option<String>,
     key_path: Option<String>,
     host_key_fingerprints: Vec<String>,
+    /// Two private networks can each have a box at the same address.
+    ssh_config_alias: Option<String>,
 }
 
 impl PoolKey {
@@ -254,6 +243,7 @@ impl PoolKey {
             secret_id: opts.secret_id.clone(),
             key_path: opts.key_path.clone(),
             host_key_fingerprints,
+            ssh_config_alias: opts.ssh_config_alias.clone(),
         }
     }
 }
