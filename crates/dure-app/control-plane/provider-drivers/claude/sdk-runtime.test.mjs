@@ -1,7 +1,18 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import { createRequire } from "node:module";
+import path from "node:path";
 import test from "node:test";
 
 import { loadPinnedClaudeSdk, loadPinnedClaudeSdkRuntime } from "./sdk-runtime.mjs";
+
+const require = createRequire(import.meta.url);
+const readJson = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
+const pinnedSdkVersion = readJson(new URL("./package.json", import.meta.url))
+	.dependencies["@anthropic-ai/claude-agent-sdk"];
+const { claudeCodeVersion: pinnedClaudeCodeVersion } = readJson(
+	path.join(path.dirname(require.resolve("@anthropic-ai/claude-agent-sdk")), "package.json"),
+);
 
 test("the pinned Agent SDK module is loaded once and exposes immutable host metadata", async () => {
 	const first = await loadPinnedClaudeSdkRuntime();
@@ -33,11 +44,11 @@ test("the pinned Agent SDK module is loaded once and exposes immutable host meta
 			startupExportPresent: metadata.startupExportPresent,
 		},
 		{
-			claudeCodeVersion: "2.1.234",
+			claudeCodeVersion: pinnedClaudeCodeVersion,
 			nativePackagePresent: false,
 			queryExportPresent: true,
 			sdkImported: true,
-			sdkVersion: "0.3.234",
+			sdkVersion: pinnedSdkVersion,
 			startupExportPresent: true,
 		},
 	);

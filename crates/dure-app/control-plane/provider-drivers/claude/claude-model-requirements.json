@@ -1,0 +1,6 @@
+{
+  "schemaVersion": 1,
+  "models": {
+    "claude-fable-5-2": { "minimumClaudeCodeVersion": "2.1.290" }
+  }
+}
