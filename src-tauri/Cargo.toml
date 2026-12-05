@@ -53,7 +53,7 @@ sysinfo = { version = "0.40", default-features = false, features = ["system", "d
 # QR 매트릭스만 만든다. `default-features = false`가 `image`/`svg`를 떼어내므로
 # 전이 의존성이 없고, 그리는 것은 웹뷰가 한다 — hmux-cli가 터미널에 반각
 # 블록으로 그리는 것과 같은 인코더를 쓰되 출력만 다르다.
-qrcode = { version = "0.14", default-features = false }
+qrcode = { version = "0.15", default-features = false }
 # 허브 리스너의 신원. `ring` 백엔드는 이미 트리에 있다(russh 경유)라 새로 들어오는
 # 것은 인증서를 만드는 코드뿐이다. `aws-lc-rs` 는 cmake+bindgen 을 요구해서 고르지
 # 않는다 — hmux 워크스페이스가 russh 에서 같은 이유로 ring 을 고른다.
