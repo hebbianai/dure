@@ -441,12 +441,16 @@ describe("Work detail", () => {
 		const header = column("solo").querySelector("header") as HTMLElement;
 		const card = header.querySelector('[data-slot="agent-row"]') as HTMLElement;
 		// The card's frame holds its row and its controls side by side; the
-		// header has nothing else to show for a top-level agent.
+		// header has nothing else to show for a top-level agent than the card
+		// and the menu around it.
 		const frame = card.parentElement as HTMLElement;
-		expect(Array.from(header.children)).toEqual([frame]);
+		expect(Array.from(header.children)).toEqual([frame.parentElement]);
+		// The card itself is no button: a press on it does nothing. Its name
+		// renames the agent.
+		const name = within(card).getByRole("button", { name: "Agent solo" });
 		const controls = within(frame)
 			.getAllByRole("button")
-			.filter((button) => button !== card);
+			.filter((button) => button !== name);
 		expect(controls.map((button) => button.getAttribute("aria-label"))).toEqual(
 			[
 				t("work.detail.openLargeWindow"),
@@ -457,8 +461,9 @@ describe("Work detail", () => {
 		);
 		// Icons only: each says what it does through its name and tooltip.
 		expect(controls.every((button) => button.textContent === "")).toBe(true);
-		// Tab order is document order: the card, its own controls, then the
-		// column's, ending with the one that closes it.
+		// Tab order is document order: the card's name, its own controls,
+		// then the column's, ending with the one that closes it.
+		expect(within(frame).getAllByRole("button")).toEqual([name, ...controls]);
 		expect(
 			within(frame)
 				.getAllByRole("button")
@@ -466,6 +471,114 @@ describe("Work detail", () => {
 		).toBe(true);
 		act(() => controls[1]?.click());
 		expect(mocks.revealAgent).toHaveBeenCalledWith("solo");
+	});
+
+	it("renames the agent where its card names it: Enter saves, Esc cancels", () => {
+		useWorkViewStore.getState().select("solo");
+		render(<WorkMain />);
+		const card = () =>
+			column("solo").querySelector('header [data-slot="agent-row"]') as HTMLElement;
+		const fieldLabel = t("common.agentRename.title");
+		fireEvent.click(within(card()).getByRole("button", { name: "Agent solo" }));
+		const field = within(card()).getByRole("textbox", {
+			name: fieldLabel,
+		}) as HTMLInputElement;
+		// The field holds the name shown, ready to be typed over.
+		expect(field.value).toBe("Agent solo");
+		expect(document.activeElement).toBe(field);
+		expect([field.selectionStart, field.selectionEnd]).toEqual([0, 10]);
+		// The field is as wide as its text, not the card: an unseen copy of
+		// the text sizes it, and follows what is typed.
+		const sizer = () =>
+			(field.parentElement as HTMLElement).querySelector('[aria-hidden="true"]')
+				?.textContent;
+		expect(sizer()).toBe("Agent solo");
+		fireEvent.change(field, { target: { value: "Release lead" } });
+		expect(sizer()).toBe("Release lead");
+		fireEvent.keyDown(field, { key: "Enter" });
+		// The one owner of display names saved it, so every surface reads it.
+		expect(
+			useStore.getState().agents.find((each) => each.id === "solo")?.displayName,
+		).toBe("Release lead");
+		const renamed = within(card()).getByRole("button", { name: "Release lead" });
+		expect(document.activeElement).toBe(renamed);
+		// The detail is named by the new title too.
+		expect(within(column("solo")).getByRole("region", { name: "Release lead" })).toBeTruthy();
+
+		// Esc leaves the name as it was and keeps the column open: the field
+		// claims it.
+		fireEvent.click(renamed);
+		const again = within(card()).getByRole("textbox", { name: fieldLabel });
+		fireEvent.change(again, { target: { value: "Something else" } });
+		fireEvent.keyDown(again, { key: "Escape" });
+		expect(
+			useStore.getState().agents.find((each) => each.id === "solo")?.displayName,
+		).toBe("Release lead");
+		expect(column("solo")).toBeTruthy();
+		expect(document.activeElement).toBe(
+			within(card()).getByRole("button", { name: "Release lead" }),
+		);
+	});
+
+	it("saves a renamed card when the field is left, and never pins a title that was only shown", () => {
+		useStore.setState({
+			agents: agents.map((each) =>
+				each.id === "solo" ? { ...each, displayName: undefined } : each,
+			),
+		});
+		useWorkViewStore.getState().select("solo");
+		render(<WorkMain />);
+		const card = () =>
+			column("solo").querySelector('header [data-slot="agent-row"]') as HTMLElement;
+		// The automatic title the card shows: the agent's folder.
+		const shown = (column("solo").querySelector("section") as HTMLElement).getAttribute(
+			"aria-label",
+		) as string;
+		expect(shown).not.toBe("Agent solo");
+		const nameButton = () => within(card()).getByRole("button", { name: shown });
+		const displayName = () =>
+			useStore.getState().agents.find((each) => each.id === "solo")?.displayName;
+		const fieldLabel = t("common.agentRename.title");
+		// Opening and closing the field over an automatic title saves nothing.
+		fireEvent.click(nameButton());
+		fireEvent.keyDown(within(card()).getByRole("textbox", { name: fieldLabel }), {
+			key: "Enter",
+		});
+		expect(displayName()).toBeUndefined();
+		expect(nameButton().textContent).toBe(shown);
+		// An Enter that confirms an IME composition is not a save.
+		fireEvent.click(nameButton());
+		const field = within(card()).getByRole("textbox", { name: fieldLabel });
+		fireEvent.change(field, { target: { value: "리뷰 담당" } });
+		fireEvent.keyDown(field, { key: "Enter", isComposing: true });
+		expect(displayName()).toBeUndefined();
+		// Leaving the field saves what it holds.
+		fireEvent.blur(field);
+		expect(displayName()).toBe("리뷰 담당");
+		expect(within(card()).getByRole("button", { name: "리뷰 담당" })).toBeTruthy();
+	});
+
+	it("renames from the card's menu in place", async () => {
+		useWorkViewStore.getState().select("solo");
+		render(<WorkMain />);
+		const card = column("solo").querySelector(
+			'header [data-slot="agent-row"]',
+		) as HTMLElement;
+		fireEvent.contextMenu(card);
+		fireEvent.click(
+			screen.getByRole("menuitem", { name: t("common.agentRename.menu") }),
+		);
+		// The field opens once the menu has finished closing (its focus return
+		// runs a tick later), so wait for it.
+		const field = (await within(card).findByRole("textbox", {
+			name: t("common.agentRename.title"),
+		})) as HTMLInputElement;
+		await waitFor(() => expect(document.activeElement).toBe(field));
+		fireEvent.change(field, { target: { value: "From the menu" } });
+		fireEvent.keyDown(field, { key: "Enter" });
+		expect(
+			useStore.getState().agents.find((each) => each.id === "solo")?.displayName,
+		).toBe("From the menu");
 	});
 
 	it("folds the agents it manages once for every column, open by default", async () => {
