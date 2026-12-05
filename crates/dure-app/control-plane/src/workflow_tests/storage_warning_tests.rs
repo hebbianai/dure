@@ -1,9 +1,8 @@
 use super::child_result_delivery_tests::{
-    PARENT_SESSION, PARENT_WORKSPACE, parent_message, spawn_linked_child,
+    PARENT_SESSION, PARENT_WORKSPACE, parent_message, report_child, spawn_linked_child,
 };
 use super::*;
 use crate::child_result_delivery::ChildParent;
-use crate::storage_pressure::PressureTrigger;
 use crate::storage_warning::{self, StorageWarnings, lead_key, message_ids};
 use dure_app::AgentSpawnParentV1;
 use dure_git_checkout::GitCheckoutVolume;
@@ -49,7 +48,7 @@ async fn a_low_volume_warns_the_lead_of_its_projects_runs_once() {
         .await
         .unwrap();
     let episode = warnings.episode(VOLUME).unwrap().clone();
-    assert_eq!(episode.trigger, PressureTrigger::Low);
+    assert_eq!(episode.lowest_free_bytes, 10 * GIB);
     let lead = ChildParent::Session(AgentSpawnParentV1 {
         session_id: PARENT_SESSION.into(),
         workspace_id: PARENT_WORKSPACE.into(),
@@ -94,9 +93,14 @@ async fn a_lead_whose_runs_there_have_all_ended_hears_nothing() {
     make_fixture_mutation_authority(&mut state);
     prepare_exact_session_run(&state).await;
     let (child, _repository) = spawn_linked_child(&state).await;
-    // Child-result delivery saw the child exit.
-    state.run_links.refresh(&state).await.unwrap();
-    state.run_links.mark_ended(&child.operation_id);
+    // The child's own Host says its terminal exited.
+    let authority = state
+        .store
+        .agent_checkpoint_binding_authority(&child.plan.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    report_child(&state, &authority, "exited", "waiting", ("none", None), "1");
 
     let mut warnings = StorageWarnings::default();
     storage_warning::tick(&state, &mut warnings, low)

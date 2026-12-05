@@ -16,25 +16,26 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use dure_app::AgentIdV1;
 use dure_git_checkout::GitCheckoutVolume;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::time::MissedTickBehavior;
 
+use crate::agent_final_response::inspect_terminal;
 use crate::agent_inbox::{AgentInbox, InboxMessageIds};
-use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_locked};
 use crate::child_result_delivery::ChildParent;
 use crate::project_catalog::ProjectProjection;
+use crate::run_links::{ChildRuntime, RunLink, child_ended, child_runtime};
 use crate::storage_pressure::{
     PressureChange, PressureEpisode, Reading, SAMPLE_INTERVAL, VolumePressure, warning_message,
 };
 use crate::{BackendDispatchError, ControlPlaneError, ServiceState, now_ms, projects_catalog};
 
 const RECORD_FILE: &str = "storage-warnings-v1.json";
-/// The record is written no larger than it can be read back.
+/// The record is read back with this cap; it is written with a newline, so
+/// its JSON stays below it.
 const MAX_RECORD_BYTES: usize = 64 * 1024;
 
 /// Reads the free space of the volume holding a path.
@@ -97,6 +98,7 @@ pub(crate) async fn tick(
 ) -> Result<(), BackendDispatchError> {
     let now = Reading {
         at: Instant::now(),
+        since_boot: since_boot(),
         wall_ms: now_ms().map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?,
     };
     if !warnings.loaded {
@@ -163,18 +165,55 @@ fn by_volume(
     grouped
 }
 
-/// Whether the Run's child Agent still runs, from the backend's records. One
-/// that is gone is remembered as ended; one that can't be read still counts.
-async fn child_is_live(state: &ServiceState, agent_id: &AgentIdV1) -> bool {
-    let observed = {
-        let _guard = state.agent_operations.acquire(agent_id).await;
-        read_locked(state, agent_id).await
+/// Time since boot with sleep counted, on a clock no wall-clock step moves.
+fn since_boot() -> Duration {
+    #[cfg(target_os = "linux")]
+    const CLOCK: libc::clockid_t = libc::CLOCK_BOOTTIME;
+    // Darwin's raw monotonic clock keeps counting while the host sleeps.
+    #[cfg(target_os = "macos")]
+    const CLOCK: libc::clockid_t = libc::CLOCK_MONOTONIC_RAW;
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    const CLOCK: libc::clockid_t = libc::CLOCK_MONOTONIC;
+    let mut now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
     };
-    match observed {
-        Ok(AgentRuntimeObservedV1::Unmanaged) => false,
-        Ok(AgentRuntimeObservedV1::Closed { owner, .. }) => owner.admits_successor(),
-        Ok(_) | Err(_) => true,
+    // SAFETY: writes only `now`.
+    if unsafe { libc::clock_gettime(CLOCK, &mut now) } != 0 {
+        return Duration::ZERO;
     }
+    Duration::new(
+        u64::try_from(now.tv_sec).unwrap_or(0),
+        u32::try_from(now.tv_nsec).unwrap_or(0),
+    )
+}
+
+/// Whether the Run's child still runs, by the shared definition
+/// ([`child_ended`]). An end is kept for the runtime it was found on, so the
+/// Host is not asked again until a resume or rehost gives the child a new
+/// one; then it counts again. A Host that can't answer leaves it counted.
+async fn child_runs(state: &ServiceState, run: &RunLink) -> bool {
+    let Ok(runtime) = child_runtime(state, &run.agent_id).await else {
+        return true;
+    };
+    let identity = runtime.identity();
+    if run.ended_on.as_deref() == Some(identity.as_str()) {
+        return false;
+    }
+    let terminal = match &runtime {
+        ChildRuntime::Terminal(selection, authority) => {
+            match inspect_terminal(state, selection, authority).await {
+                Ok(inspection) => inspection,
+                Err(_) => return true,
+            }
+        }
+        _ => None,
+    };
+    let ended = child_ended(&runtime, terminal.as_ref());
+    state
+        .run_links
+        .record_end(&run.operation_id, ended.then_some(identity));
+    !ended
 }
 
 /// The leads of the live Runs in `projects`, each once.
@@ -184,15 +223,10 @@ async fn live_leads(
 ) -> BTreeMap<String, ChildParent> {
     let project_ids: BTreeSet<&str> = projects.iter().map(|project| project.id.as_str()).collect();
     let mut leads = BTreeMap::new();
-    for run in state.run_links.unended_in(&project_ids) {
+    for run in state.run_links.in_projects(&project_ids) {
         let key = lead_key(&run.parent);
-        if leads.contains_key(&key) {
-            continue;
-        }
-        if child_is_live(state, &run.agent_id).await {
+        if !leads.contains_key(&key) && child_runs(state, &run).await {
             leads.insert(key, run.parent);
-        } else {
-            state.run_links.mark_ended(&run.operation_id);
         }
     }
     leads
@@ -219,7 +253,6 @@ async fn warn_leads(
         .map(|project| project.display_name.clone())
         .collect();
     let (title, markdown) = warning_message(
-        episode.trigger,
         volume,
         warning.pressure.fast_fall_per_hour(at, volume),
         &names,
@@ -323,7 +356,7 @@ fn bounded_record(volumes: &BTreeMap<String, VolumeWarning>) -> Option<Vec<u8>> 
     };
     loop {
         let source = serde_json::to_vec(&record).ok()?;
-        if source.len() <= MAX_RECORD_BYTES {
+        if source.len() < MAX_RECORD_BYTES {
             return Some(source);
         }
         let fullest = record
@@ -359,18 +392,17 @@ fn save(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::storage_pressure::PressureTrigger;
 
     fn warning_with(settled: usize, key_length: usize) -> VolumeWarning {
         let now = Reading {
             at: Instant::now(),
+            since_boot: Duration::from_secs(1),
             wall_ms: 1_000,
         };
         VolumeWarning {
             pressure: VolumePressure::resumed(
                 PressureEpisode {
                     opened_at_ms: 1_000,
-                    trigger: PressureTrigger::Low,
                     lowest_free_bytes: 1,
                 },
                 now,
@@ -389,7 +421,10 @@ mod tests {
             ("closed".to_owned(), VolumeWarning::default()),
         ]);
         let source = bounded_record(&volumes).unwrap();
-        assert!(source.len() <= MAX_RECORD_BYTES);
+        assert!(
+            source.len() < MAX_RECORD_BYTES,
+            "with its newline it still reads back"
+        );
         let record: Record = serde_json::from_slice(&source).unwrap();
         let volume_ids: Vec<&str> = record
             .episodes

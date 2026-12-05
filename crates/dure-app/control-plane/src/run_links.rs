@@ -1,13 +1,21 @@
-//! Each Run another Agent or Session started: its child Agent, its project,
-//! who started it, and whether it has ended. Child-result delivery and the
-//! low disk warning read this one map, and each Run's receipt is read once.
+//! Each Run another Agent or Session started: its child Agent, its project and
+//! who started it, read once from its receipt. Child-result delivery and the
+//! low disk warning read this one map, and one definition of what its child
+//! runs on now and whether it has ended ([`child_runtime`], [`child_ended`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
-use dure_app::{AgentIdV1, AgentSpawnJournalStore, OperationIdV1};
+use dure_app::{
+    AgentCheckpointBindingAuthorityV1, AgentIdV1, AgentInteractionBindingV1,
+    AgentRuntimeBindingAuthorityV1, AgentRuntimeCloseStateV1, AgentRuntimeSelectionV1,
+    AgentSpawnJournalStore, OperationIdV1,
+};
 
+use crate::agent_final_response::AgentInterface;
+use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_locked};
 use crate::child_result_delivery::ChildParent;
+use crate::hmux_session_inspection::{AgentRuntimeLifecycle, HmuxSessionInspection};
 use crate::{BackendDispatchError, ServiceState};
 
 const LISTING_PAGE: u32 = 256;
@@ -20,8 +28,9 @@ pub(crate) struct RunLink {
     pub(crate) name: String,
     pub(crate) project_id: String,
     pub(crate) parent: ChildParent,
-    /// The child Agent exited or was stopped.
-    pub(crate) ended: bool,
+    /// The runtime the child was last found to have ended on. A resume or
+    /// rehost gives it a new runtime, so the answer no longer applies.
+    pub(crate) ended_on: Option<String>,
 }
 
 #[derive(Default)]
@@ -83,7 +92,7 @@ impl RunLinks {
                             name: request.agent_name.clone(),
                             project_id: request.project_id.as_str().to_owned(),
                             parent,
-                            ended: false,
+                            ended_on: None,
                         });
                     }
                     Some(_) => {}
@@ -109,20 +118,119 @@ impl RunLinks {
         )
     }
 
-    pub(crate) fn mark_ended(&self, operation_id: &OperationIdV1) {
+    /// Keeps whether the Run's child ended, and on which runtime.
+    pub(crate) fn record_end(&self, operation_id: &OperationIdV1, ended_on: Option<String>) {
         let mut known = self.known();
         if let Some(&at) = known.index.get(operation_id) {
-            known.links[at].ended = true;
+            known.links[at].ended_on = ended_on;
         }
     }
 
-    /// The Runs in these projects whose child has not been seen to end.
-    pub(crate) fn unended_in(&self, project_ids: &BTreeSet<&str>) -> Vec<RunLink> {
+    /// The Runs started in these projects.
+    pub(crate) fn in_projects(&self, project_ids: &BTreeSet<&str>) -> Vec<RunLink> {
         self.known()
             .links
             .iter()
-            .filter(|link| !link.ended && project_ids.contains(link.project_id.as_str()))
+            .filter(|link| project_ids.contains(link.project_id.as_str()))
             .cloned()
             .collect()
+    }
+}
+
+/// The runtime a Run's child runs on now, from its own records.
+pub(crate) enum ChildRuntime {
+    Terminal(
+        Box<AgentRuntimeSelectionV1>,
+        AgentCheckpointBindingAuthorityV1,
+    ),
+    Chat(AgentInteractionBindingV1),
+    /// Stopped through Dure by this close; a resume opens a new runtime.
+    Stopped {
+        operation_id: OperationIdV1,
+        interface: AgentInterface,
+    },
+    /// Removed, or never run by this backend.
+    Gone,
+    /// Closing, or between runtimes.
+    Changing,
+}
+
+impl ChildRuntime {
+    /// Names this runtime: a resume or rehost gives the child a new one.
+    pub(crate) fn identity(&self) -> String {
+        match self {
+            Self::Terminal(_, authority) => format!(
+                "terminal:{}:{}:{}",
+                authority.runtime_workspace_id,
+                authority.binding.session_id,
+                authority.terminal_epoch
+            ),
+            Self::Chat(binding) => format!("chat:{:?}", binding.interaction_session_id),
+            Self::Stopped { operation_id, .. } => format!("stopped:{}", operation_id.as_str()),
+            Self::Gone => "gone".to_owned(),
+            Self::Changing => "changing".to_owned(),
+        }
+    }
+}
+
+pub(crate) async fn child_runtime(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+) -> Result<ChildRuntime, BackendDispatchError> {
+    let observed = {
+        let _guard = state.agent_operations.acquire(agent_id).await;
+        read_locked(state, agent_id).await?
+    };
+    Ok(match observed {
+        AgentRuntimeObservedV1::Closed { close, .. }
+            if close.state == AgentRuntimeCloseStateV1::Stopped =>
+        {
+            ChildRuntime::Stopped {
+                operation_id: close.intent.operation_id.clone(),
+                interface: AgentInterface::of(&close.intent.source_authority),
+            }
+        }
+        AgentRuntimeObservedV1::Closed { owner, .. } if !owner.admits_successor() => {
+            ChildRuntime::Gone
+        }
+        AgentRuntimeObservedV1::Unmanaged => ChildRuntime::Gone,
+        AgentRuntimeObservedV1::Stable {
+            selection,
+            authority,
+        } => match *authority {
+            AgentRuntimeBindingAuthorityV1::NativeCli { authority } => {
+                ChildRuntime::Terminal(selection, authority)
+            }
+            AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => {
+                ChildRuntime::Chat(binding)
+            }
+        },
+        AgentRuntimeObservedV1::Closed { .. } | AgentRuntimeObservedV1::Transitioning { .. } => {
+            ChildRuntime::Changing
+        }
+    })
+}
+
+/// Whether a terminal child's Host says it exited.
+pub(crate) fn terminal_exited(inspection: &HmuxSessionInspection) -> bool {
+    inspection.is_exited_exact()
+        || inspection
+            .agent_runtime_state
+            .as_ref()
+            .is_some_and(|runtime| runtime.lifecycle == AgentRuntimeLifecycle::Exited)
+}
+
+/// Whether a Run's child has ended, from its own state: stopped through Dure,
+/// removed, or its terminal exited by its Host's word. `terminal` is the
+/// Host's inspection of a terminal child; without it a terminal child still
+/// runs.
+pub(crate) fn child_ended(
+    runtime: &ChildRuntime,
+    terminal: Option<&HmuxSessionInspection>,
+) -> bool {
+    match runtime {
+        ChildRuntime::Stopped { .. } | ChildRuntime::Gone => true,
+        ChildRuntime::Terminal(..) => terminal.is_some_and(terminal_exited),
+        ChildRuntime::Chat(_) | ChildRuntime::Changing => false,
     }
 }

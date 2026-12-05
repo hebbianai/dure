@@ -29,10 +29,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use dure_app::{
-    AgentCheckpointBindingAuthorityV1, AgentIdV1, AgentInteractionBindingV1,
-    AgentInteractionSessionIdV1, AgentRuntimeBindingAuthorityV1, AgentRuntimeCloseStateV1,
-    AgentRuntimeSelectionV1, AgentSpawnParentV1, AgentSpawnPreviewRequestV1, AgentTimelinePageV1,
-    ChildResultNotifyV1, OperationIdV1,
+    AgentIdV1, AgentInteractionBindingV1, AgentInteractionSessionIdV1, AgentSpawnParentV1,
+    AgentSpawnPreviewRequestV1, AgentTimelinePageV1, ChildResultNotifyV1, OperationIdV1,
 };
 use hmux_session_protocol::AgentInputReason;
 use serde_json::{Value, json};
@@ -50,10 +48,8 @@ use crate::agent_final_response::{
     AgentInterface, AnswerSource, chat_answer, cut, inspect_terminal, terminal_source,
 };
 use crate::agent_inbox::{AgentInbox, InboxMessageIds};
-use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_locked};
-use crate::hmux_session_inspection::{
-    AgentRuntimeAttention, AgentRuntimeLifecycle, HmuxSessionInspection,
-};
+use crate::hmux_session_inspection::{AgentRuntimeAttention, HmuxSessionInspection};
+use crate::run_links::{ChildRuntime, child_runtime, terminal_exited};
 use crate::{BackendDispatchError, ServiceState, now_ms};
 
 const TICK: Duration = Duration::from_secs(5);
@@ -341,9 +337,6 @@ async fn deliver_outcome(
     };
     if child.delivered.as_deref() == Some(observed.marker.as_str()) {
         child.finished = observed.outcome.ends_run();
-        if child.finished {
-            state.run_links.mark_ended(operation_id);
-        }
         return Ok(());
     }
     // An outcome held back is not recorded as delivered: a policy that
@@ -380,57 +373,7 @@ async fn deliver_outcome(
     }
     child.delivered = Some(observed.marker);
     child.finished = observed.outcome.ends_run();
-    if child.finished {
-        state.run_links.mark_ended(operation_id);
-    }
     Ok(())
-}
-
-/// The runtime a child runs on now, as its parent observes it.
-enum ChildRuntime {
-    Terminal(
-        Box<AgentRuntimeSelectionV1>,
-        AgentCheckpointBindingAuthorityV1,
-    ),
-    Chat(AgentInteractionBindingV1),
-    /// Stopped through Dure; this is its outcome.
-    Stopped(ObservedOutcome),
-    /// Closing, between runtimes or not managed: nothing to report yet.
-    Changing,
-}
-
-async fn child_runtime(
-    state: &ServiceState,
-    agent_id: &AgentIdV1,
-) -> Result<ChildRuntime, BackendDispatchError> {
-    let observed = {
-        let _guard = state.agent_operations.acquire(agent_id).await;
-        read_locked(state, agent_id).await?
-    };
-    Ok(match observed {
-        AgentRuntimeObservedV1::Closed { close, .. }
-            if close.state == AgentRuntimeCloseStateV1::Stopped =>
-        {
-            ChildRuntime::Stopped(ObservedOutcome {
-                outcome: ChildOutcome::Stopped,
-                interface: AgentInterface::of(&close.intent.source_authority),
-                marker: format!("stopped:{}", close.intent.operation_id.as_str()),
-                result: None,
-            })
-        }
-        AgentRuntimeObservedV1::Stable {
-            selection,
-            authority,
-        } => match *authority {
-            AgentRuntimeBindingAuthorityV1::NativeCli { authority } => {
-                ChildRuntime::Terminal(selection, authority)
-            }
-            AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => {
-                ChildRuntime::Chat(binding)
-            }
-        },
-        _ => ChildRuntime::Changing,
-    })
 }
 
 async fn observe_child(
@@ -441,8 +384,20 @@ async fn observe_child(
     let (selection, authority) = match child_runtime(state, &child.agent_id).await? {
         ChildRuntime::Terminal(selection, authority) => (selection, authority),
         ChildRuntime::Chat(binding) => return observe_chat_child(state, child, &binding).await,
-        ChildRuntime::Stopped(stopped) => return Ok(Some(stopped)),
-        ChildRuntime::Changing => return Ok(None),
+        ChildRuntime::Stopped {
+            operation_id,
+            interface,
+        } => {
+            return Ok(Some(ObservedOutcome {
+                outcome: ChildOutcome::Stopped,
+                interface,
+                marker: format!("stopped:{}", operation_id.as_str()),
+                result: None,
+            }));
+        }
+        // Nothing to report: a removed child is nobody's to hear about, and
+        // one between runtimes reports once it settles.
+        ChildRuntime::Gone | ChildRuntime::Changing => return Ok(None),
     };
     let Some(inspection) = inspect_terminal(state, &selection, &authority).await? else {
         return Ok(None);
@@ -538,8 +493,8 @@ async fn read_settlement(
 ) -> Result<Value, BackendDispatchError> {
     let working = json!({ "state": "working" });
     Ok(match child_runtime(state, agent_id).await? {
-        ChildRuntime::Stopped(stopped) => json!({ "state": stopped.outcome.code() }),
-        ChildRuntime::Changing => working,
+        ChildRuntime::Stopped { .. } => json!({ "state": ChildOutcome::Stopped.code() }),
+        ChildRuntime::Gone | ChildRuntime::Changing => working,
         ChildRuntime::Terminal(selection, authority) => {
             // Another provider runs in the Session now.
             let Some(inspection) = inspect_terminal(state, &selection, &authority).await? else {
@@ -616,13 +571,10 @@ fn chat_outcome(
 /// The outcome the Host reports, if any. Working, starting and background
 /// work report nothing; silence and terminal output are never evidence.
 pub(crate) fn classify(inspection: &HmuxSessionInspection) -> Option<ChildOutcome> {
-    if inspection.is_exited_exact() {
+    if terminal_exited(inspection) {
         return Some(ChildOutcome::Exited);
     }
     let runtime = inspection.agent_runtime_state.as_ref()?;
-    if runtime.lifecycle == AgentRuntimeLifecycle::Exited {
-        return Some(ChildOutcome::Exited);
-    }
     match runtime.attention {
         AgentRuntimeAttention::InputRequired => {
             return Some(ChildOutcome::input_wait(inspection.host_input_reason()));

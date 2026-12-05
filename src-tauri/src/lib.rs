@@ -1105,22 +1105,10 @@ fn system_resources(path: Option<String>) -> resources::SystemResources {
     resources::sample(path.as_deref())
 }
 
-/// Free space of the volume holding each path, for the low-disk notice. The
-/// backend's low-disk warning reads the same figure, so both draw the shared
-/// line from one number.
+/// Free space of the volume holding each path, for the low-disk notice.
 #[tauri::command(async)]
 fn volume_space(paths: Vec<String>) -> Vec<Option<resources::VolumeSpace>> {
-    paths
-        .iter()
-        .map(|path| {
-            dure_git_checkout::checkout_volume(std::path::Path::new(path)).map(|volume| {
-                resources::VolumeSpace {
-                    free_bytes: volume.free_bytes,
-                    total_bytes: volume.total_bytes,
-                }
-            })
-        })
-        .collect()
+    resources::volume_spaces(&paths)
 }
 
 /// Image bytes read straight from the OS clipboard, base64 for the webview.

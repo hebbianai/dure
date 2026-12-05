@@ -45,6 +45,25 @@ fn volume_for(path: &str) -> Option<(u64, u64)> {
     volume_in(&Disks::new_with_refreshed_list().ok()?, path)
 }
 
+/// The volume holding each path, in order, for the low-disk notice: the space
+/// this account can use, as `dure_git_checkout::checkout_volume` reads it for
+/// the backend's low-disk warning too, so the line they share is drawn from
+/// one number. It reads no CPU counters, so a periodic check cannot skew the
+/// status-bar widget's next CPU delta.
+pub fn volume_spaces(paths: &[String]) -> Vec<Option<VolumeSpace>> {
+    paths
+        .iter()
+        .map(|path| {
+            dure_git_checkout::checkout_volume(std::path::Path::new(path)).map(|volume| {
+                VolumeSpace {
+                    free_bytes: volume.free_bytes,
+                    total_bytes: volume.total_bytes,
+                }
+            })
+        })
+        .collect()
+}
+
 /// 경로를 담고 있는 마운트 중 가장 긴(=가장 구체적인) 것을 고른다.
 /// `/Users/me/x`는 `/`와 `/Users` 양쪽에 매치될 수 있고, 답은 후자다.
 fn volume_in(disks: &Disks, path: &str) -> Option<(u64, u64)> {
@@ -112,6 +131,15 @@ mod tests {
         assert!(first.memory_used_bytes <= first.memory_total_bytes);
         // 첫 표본은 비교 대상이 없어 0일 수 있지만 범위는 지켜야 한다.
         assert!((0.0..=100.0 * num_cpus_upper_bound()).contains(&first.cpu_percent));
+    }
+
+    #[test]
+    fn volume_spaces_answer_each_path_in_order() {
+        let root = std::env::temp_dir().to_string_lossy().into_owned();
+        let spaces = volume_spaces(&[root, "\u{0}not-a-path".to_owned()]);
+        assert_eq!(spaces.len(), 2);
+        assert!(spaces[0].is_some_and(|space| space.free_bytes <= space.total_bytes));
+        assert!(spaces[1].is_none());
     }
 
     #[test]

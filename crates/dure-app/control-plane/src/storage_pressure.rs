@@ -15,9 +15,12 @@
 //! The episode keeps its lowest free space. It ends once free space has
 //! risen at least one low line above that lowest point, is above the low
 //! line, and has stayed so without falling fast for an hour; or once it is
-//! 24 hours old. The next trigger after that opens a new episode. Rates and
-//! waits use a monotonic clock, so a wall-clock step neither triggers nor
-//! resets them.
+//! 24 hours old. The next trigger after that opens a new episode.
+//!
+//! Two clocks, neither of which a wall-clock step moves: the fall rate uses
+//! the monotonic clock, which pauses while the host sleeps, so a night's
+//! sleep is no trend; the episode's age and its calm hour use a clock that
+//! keeps counting through sleep, so a laptop's day is a day.
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -45,14 +48,6 @@ const CALM_PERIOD: Duration = HOUR;
 /// that stays low is reminded once a day.
 const MAX_EPISODE: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// What opened an episode.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum PressureTrigger {
-    Low,
-    FallingFast,
-}
-
 /// One volume's open episode, as it is kept across restarts.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -60,7 +55,6 @@ pub(crate) struct PressureEpisode {
     /// Wall-clock start: names the episode's Messages and dates it across a
     /// restart.
     pub(crate) opened_at_ms: i64,
-    pub(crate) trigger: PressureTrigger,
     pub(crate) lowest_free_bytes: u64,
 }
 
@@ -71,11 +65,13 @@ pub(crate) enum PressureChange {
     Closed,
 }
 
-/// One reading: when, on the monotonic clock and the wall clock, and how
-/// much was free.
+/// When one reading was taken, on each clock.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Reading {
+    /// Pauses while the host sleeps: for the fall rate.
     pub(crate) at: Instant,
+    /// Since boot, sleep included: for the episode's age and calm hour.
+    pub(crate) since_boot: Duration,
     pub(crate) wall_ms: i64,
 }
 
@@ -90,9 +86,10 @@ pub(crate) struct VolumePressure {
 #[derive(Debug)]
 struct OpenEpisode {
     kept: PressureEpisode,
-    opened: Instant,
+    /// On the clock that counts sleep.
+    opened: Duration,
     /// Since when free space has been recovered and not falling.
-    calm_since: Option<Instant>,
+    calm_since: Option<Duration>,
 }
 
 impl VolumePressure {
@@ -100,15 +97,11 @@ impl VolumePressure {
     /// open, its age carried over from the wall clock once.
     pub(crate) fn resumed(episode: PressureEpisode, now: Reading) -> Self {
         let age_ms = u64::try_from(now.wall_ms.saturating_sub(episode.opened_at_ms)).unwrap_or(0);
-        let opened = now
-            .at
-            .checked_sub(Duration::from_millis(age_ms))
-            .unwrap_or(now.at);
         Self {
             readings: VecDeque::new(),
             episode: Some(OpenEpisode {
                 kept: episode,
-                opened,
+                opened: now.since_boot.saturating_sub(Duration::from_millis(age_ms)),
                 calm_since: None,
             }),
         }
@@ -130,20 +123,15 @@ impl VolumePressure {
         }
         let falling_fast = self.fast_fall_per_hour(now.at, volume).is_some();
         let Some(episode) = self.episode.as_mut() else {
-            let trigger = if volume.is_low() {
-                PressureTrigger::Low
-            } else if falling_fast {
-                PressureTrigger::FallingFast
-            } else {
+            if !volume.is_low() && !falling_fast {
                 return PressureChange::Unchanged;
-            };
+            }
             self.episode = Some(OpenEpisode {
                 kept: PressureEpisode {
                     opened_at_ms: now.wall_ms,
-                    trigger,
                     lowest_free_bytes: volume.free_bytes,
                 },
-                opened: now.at,
+                opened: now.since_boot,
                 calm_since: None,
             });
             return PressureChange::Opened;
@@ -155,14 +143,14 @@ impl VolumePressure {
             && !volume.is_low()
             && !falling_fast;
         episode.calm_since = if recovered {
-            Some(episode.calm_since.unwrap_or(now.at))
+            Some(episode.calm_since.unwrap_or(now.since_boot))
         } else {
             None
         };
         let calm_long_enough = episode
             .calm_since
-            .is_some_and(|since| now.at.duration_since(since) >= CALM_PERIOD);
-        if calm_long_enough || now.at.duration_since(episode.opened) >= MAX_EPISODE {
+            .is_some_and(|since| now.since_boot.saturating_sub(since) >= CALM_PERIOD);
+        if calm_long_enough || now.since_boot.saturating_sub(episode.opened) >= MAX_EPISODE {
             self.episode = None;
             return PressureChange::Closed;
         }
@@ -194,26 +182,28 @@ fn gib(bytes: u64) -> String {
     format!("{:.1} GiB", bytes as f64 / GIB as f64)
 }
 
-/// The warning a lead receives: a title and its Markdown body, which say
-/// what is true at this reading.
+/// The warning a lead receives: a title and a Markdown body, both saying what
+/// is true at this reading.
 pub(crate) fn warning_message(
-    trigger: PressureTrigger,
     volume: &GitCheckoutVolume,
     fall_per_hour: Option<u64>,
     project_names: &[String],
 ) -> (String, String) {
-    let title = match trigger {
-        PressureTrigger::Low => "Disk space is low on this host",
-        PressureTrigger::FallingFast => "Disk space is falling fast on this host",
-    };
     let line = volume.low_line();
+    let falling = fall_per_hour.filter(|per_hour| *per_hour > 0);
+    let title = if volume.free_bytes < line {
+        "Disk space is low on this host"
+    } else if falling.is_some() {
+        "Disk space is falling fast on this host"
+    } else {
+        "Disk space ran low on this host"
+    };
     let mut body = format!(
         "Free space on the volume holding {} is **{} of {}**",
         project_names.join(", "),
         gib(volume.free_bytes),
         gib(volume.total_bytes),
     );
-    let falling = fall_per_hour.filter(|per_hour| *per_hour > 0);
     if volume.free_bytes < line {
         body.push_str(&format!(", below the {} line.", gib(line)));
         if let Some(per_hour) = falling {
@@ -258,25 +248,31 @@ mod tests {
         }
     }
 
-    /// Readings every five minutes from `start` minutes after `base`.
+    /// Readings at whole minutes after a fixed start; `slept` minutes more
+    /// pass on the clock that counts sleep.
     struct Clock {
         base: Instant,
+        slept: u64,
     }
 
     impl Clock {
         fn new() -> Self {
             Self {
                 base: Instant::now(),
+                slept: 0,
             }
         }
 
         fn at(&self, minutes: u64) -> Reading {
+            let awake = MINUTE * u32::try_from(minutes).unwrap();
             Reading {
-                at: self.base + MINUTE * u32::try_from(minutes).unwrap(),
-                wall_ms: 1_000_000 + i64::try_from(minutes).unwrap() * 60_000,
+                at: self.base + awake,
+                since_boot: awake + MINUTE * u32::try_from(self.slept).unwrap(),
+                wall_ms: 1_000_000 + i64::try_from(minutes + self.slept).unwrap() * 60_000,
             }
         }
 
+        /// Readings every five minutes from `start`.
         fn read(
             &self,
             pressure: &mut VolumePressure,
@@ -313,7 +309,6 @@ mod tests {
             pressure.episode(),
             Some(&PressureEpisode {
                 opened_at_ms: clock.at(5).wall_ms,
-                trigger: PressureTrigger::Low,
                 lowest_free_bytes: 19 * GIB,
             })
         );
@@ -346,10 +341,6 @@ mod tests {
             position(&clock.read(&mut pressure, 0, &free), PressureChange::Opened),
             Some(6),
             "the first reading half an hour after the first"
-        );
-        assert_eq!(
-            pressure.episode().unwrap().trigger,
-            PressureTrigger::FallingFast
         );
         let mut fresh = VolumePressure::default();
         clock.read(&mut fresh, 0, &free[..7]);
@@ -445,11 +436,36 @@ mod tests {
     }
 
     #[test]
+    fn a_day_asleep_counts_toward_the_episode_but_not_toward_the_rate() {
+        let mut clock = Clock::new();
+        let mut pressure = VolumePressure::default();
+        assert_eq!(
+            clock.read(&mut pressure, 0, &[60]),
+            [PressureChange::Unchanged]
+        );
+        // The host sleeps a day; the next reading is five awake minutes on.
+        clock.slept = 24 * 60;
+        assert_eq!(
+            clock.read(&mut pressure, 5, &[10]),
+            [PressureChange::Opened],
+            "low at once, yet no rate from the 50 GiB a sleeping host can't have used"
+        );
+        assert_eq!(
+            pressure.fast_fall_per_hour(clock.at(5).at, &volume(10)),
+            None
+        );
+        clock.slept = 48 * 60;
+        assert_eq!(
+            clock.read(&mut pressure, 10, &[10]),
+            [PressureChange::Closed]
+        );
+    }
+
+    #[test]
     fn a_resumed_episode_keeps_its_age_and_lowest_point() {
         let clock = Clock::new();
         let kept = PressureEpisode {
             opened_at_ms: clock.at(0).wall_ms,
-            trigger: PressureTrigger::Low,
             lowest_free_bytes: 10 * GIB,
         };
         let mut pressure = VolumePressure::resumed(kept.clone(), clock.at(23 * 60));
@@ -465,14 +481,9 @@ mod tests {
     }
 
     #[test]
-    fn the_warning_says_what_is_true_now() {
+    fn the_title_and_body_say_what_is_true_now() {
         let names = ["Dure".to_owned(), "Tools".to_owned()];
-        let (title, body) = warning_message(
-            PressureTrigger::FallingFast,
-            &volume(65),
-            Some(15 * GIB),
-            &names,
-        );
+        let (title, body) = warning_message(&volume(65), Some(15 * GIB), &names);
         assert_eq!(title, "Disk space is falling fast on this host");
         assert_eq!(
             body,
@@ -483,18 +494,14 @@ mod tests {
              - `dure storage reclaim --yes` removes the finished worktrees Dure created; branches and commits are kept.\n\n\
              This is the only warning until free space has recovered 20.0 GiB above its lowest point for an hour, or for 24 hours."
         );
-        let (title, body) = warning_message(
-            PressureTrigger::FallingFast,
-            &volume(12),
-            Some(15 * GIB),
-            &names[..1],
-        );
-        assert_eq!(title, "Disk space is falling fast on this host");
+        let (title, body) = warning_message(&volume(12), Some(15 * GIB), &names[..1]);
+        assert_eq!(title, "Disk space is low on this host");
         assert!(body.starts_with(
             "Free space on the volume holding Dure is **12.0 GiB of 1000.0 GiB**, below the 20.0 GiB line. \
              It is still falling about 15.0 GiB an hour. Builds"
         ));
-        let (_, body) = warning_message(PressureTrigger::Low, &volume(25), None, &names[..1]);
+        let (title, body) = warning_message(&volume(25), None, &names[..1]);
+        assert_eq!(title, "Disk space ran low on this host");
         assert!(body.starts_with(
             "Free space on the volume holding Dure is **25.0 GiB of 1000.0 GiB**. Builds"
         ));
