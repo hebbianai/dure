@@ -33,7 +33,7 @@ use serde::Serialize;
 use std::io::Write as _;
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 /// 등록을 마치기까지 기다리는 시간.
@@ -137,17 +137,65 @@ impl From<FrameError> for RelayLinkError {
     }
 }
 
+/// A dial loop's stop: a flag the loop reads, and a wait it sleeps in that a
+/// stop cuts short, so a stopped loop never sits out its backoff.
+#[derive(Default)]
+struct StopSignal {
+    raised: Mutex<bool>,
+    woken: Condvar,
+}
+
+impl StopSignal {
+    fn raise(&self) {
+        *self
+            .raised
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = true;
+        self.woken.notify_all();
+    }
+
+    fn is_raised(&self) -> bool {
+        *self
+            .raised
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    }
+
+    /// Sleep for `duration`, or less when the loop is stopped first.
+    fn sleep(&self, duration: Duration) {
+        let raised = self
+            .raised
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let _ = self
+            .woken
+            .wait_timeout_while(raised, duration, |raised| !*raised);
+    }
+}
+
 /// 릴레이와의 연결 하나. Tauri 상태로 관리된다.
 #[derive(Default)]
 pub struct RelayLink {
     status: Mutex<RelayStatus>,
     /// 살아 있는 다이얼 루프에게 그만두라고 말하는 깃발.
-    stop: Mutex<Option<Arc<AtomicBool>>>,
+    stop: Mutex<Option<Arc<StopSignal>>>,
+    /// The current control socket, for a stop to close: the loop may be
+    /// blocked reading it for as long as `CONTROL_SILENCE_LIMIT`.
+    control: Mutex<Option<TcpStream>>,
+    /// The loop of the latest `start`, with the phones it serves, for
+    /// [`RelayLink::join`].
+    worker: Mutex<Option<Worker>>,
     /// `start` 한 번마다 하나씩 나가는 번호. 아래 [`RelayLink::set`] 참조.
     generations: AtomicUsize,
     /// 지금 상태를 쓸 자격이 있는 세대.
     current: AtomicUsize,
     connections: Mutex<Option<Arc<LiveConnections>>>,
+}
+
+/// One `start`'s dial thread and the phones it is serving.
+struct Worker {
+    thread: std::thread::JoinHandle<()>,
+    in_flight: Arc<AtomicUsize>,
 }
 
 #[derive(Clone)]
@@ -218,8 +266,13 @@ impl RelayLink {
     /// 세대도 함께 올린다. 늦게 깨어난 옛 루프가 그때부터 아무것도 못 쓴다.
     pub fn stop(&self) {
         if let Ok(mut stop) = self.stop.lock() {
-            if let Some(flag) = stop.take() {
-                flag.store(true, Ordering::Release);
+            if let Some(signal) = stop.take() {
+                signal.raise();
+            }
+        }
+        if let Ok(mut control) = self.control.lock() {
+            if let Some(control) = control.take() {
+                let _ = control.shutdown(std::net::Shutdown::Both);
             }
         }
         if let Ok(mut connections) = self.connections.lock() {
@@ -229,6 +282,41 @@ impl RelayLink {
         }
         self.open_generation();
         self.set(RelayStatus::default());
+    }
+
+    /// Wait until the loop of the latest `start` has ended and the phones it
+    /// served are let go. Call it after [`RelayLink::stop`].
+    ///
+    /// A host that hands its identity to another one joins before it lets go:
+    /// the relay keeps the *last* registration per `server_id`, so a stopped
+    /// loop still registering could take the route back from the new host.
+    /// `stop` closes the control socket and the phones' sockets, and the loop
+    /// checks its stop between connecting and registering, so the wait is
+    /// bounded by one connect (`REGISTER_TIMEOUT`).
+    pub fn join(&self) {
+        let worker = self
+            .worker
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take();
+        let Some(worker) = worker else {
+            return;
+        };
+        let _ = worker.thread.join();
+        while worker.in_flight.load(Ordering::Acquire) > 0 {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Hold this control socket for a stop to close, unless the link has
+    /// moved on to another `start`.
+    fn hold_control(&self, generation: usize, control: &TcpStream) {
+        if self.current.load(Ordering::Acquire) != generation {
+            return;
+        }
+        if let (Ok(mut slot), Ok(clone)) = (self.control.lock(), control.try_clone()) {
+            *slot = Some(clone);
+        }
     }
 
     pub fn disconnect_device(&self, device_id: &str) {
@@ -295,13 +383,18 @@ fn start_inner(
 ) {
     link.stop();
     let generation = link.open_generation();
-    let stop = Arc::new(AtomicBool::new(false));
+    let stop = Arc::new(StopSignal::default());
     if let Ok(mut slot) = link.stop.lock() {
         *slot = Some(Arc::clone(&stop));
     }
     let connections = Arc::new(LiveConnections::default());
     if let Ok(mut slot) = link.connections.lock() {
         *slot = Some(Arc::clone(&connections));
+    }
+    // A relayed phone gets the same pre-auth budget as one the listener
+    // accepted (`serve_tracked_paired_connection`).
+    if let Err(error) = connections.enforce_deadlines() {
+        eprintln!("[hub] Could not enforce the relay's pre-auth deadline: {error}");
     }
     link.set(RelayStatus {
         running: true,
@@ -322,7 +415,7 @@ fn start_inner(
         registry,
         hub: services,
         connections,
-        in_flight,
+        in_flight: Arc::clone(&in_flight),
     };
     let registration = RelayRegistration {
         endpoint,
@@ -337,9 +430,10 @@ fn start_inner(
     // 하루에 몇 번 끊기는 네트워크에서 대기는 곧 상한(60초)에 붙고, 그 뒤로는
     // 폰이 1분씩 노트북을 못 본다 — 이 파일이 막겠다고 적어 둔 바로 그 상태다.
     let registered_once = Arc::new(AtomicBool::new(false));
-    std::thread::spawn(move || {
+    let worker_link = Arc::clone(&link);
+    let thread = std::thread::spawn(move || {
         let mut backoff = FIRST_BACKOFF;
-        while !stop.load(Ordering::Acquire) {
+        while !stop.is_raised() {
             registered_once.store(false, Ordering::Release);
             let outcome = run_once(
                 &stop,
@@ -355,27 +449,38 @@ fn start_inner(
                 status.detail = Some(error.to_string());
                 link.set_for(generation, status);
             }
-            if stop.load(Ordering::Acquire) {
+            if stop.is_raised() {
                 break;
             }
-            std::thread::sleep(backoff);
+            stop.sleep(backoff);
             backoff = backoff_after(backoff, registered_once.load(Ordering::Acquire));
         }
         link.set_for(generation, RelayStatus::default());
     });
+    *worker_link
+        .worker
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = Some(Worker { thread, in_flight });
 }
 
 /// 붙어서 등록하고, 끊길 때까지 폰을 받는다.
 fn run_once(
-    stop: &Arc<AtomicBool>,
+    stop: &StopSignal,
     link: &Arc<RelayLink>,
     generation: usize,
     registration: &RelayRegistration,
     phones: &PhoneService,
     registered_once: &Arc<AtomicBool>,
 ) -> Result<(), RelayLinkError> {
-    let mut control = TcpStream::connect(&registration.endpoint)
+    let mut control = connect_within(&registration.endpoint, REGISTER_TIMEOUT)
         .map_err(|error| RelayLinkError::Io(error.to_string()))?;
+    // Held before the stop is checked: a stop from here on closes this
+    // socket, and one before it is seen below, so a stopped loop never
+    // registers.
+    link.hold_control(generation, &control);
+    if stop.is_raised() {
+        return Ok(());
+    }
     control
         .set_read_timeout(Some(REGISTER_TIMEOUT))
         .and_then(|()| control.set_write_timeout(Some(REGISTER_TIMEOUT)))
@@ -429,7 +534,7 @@ fn run_once(
         .set_read_timeout(Some(CONTROL_SILENCE_LIMIT))
         .map_err(|error| RelayLinkError::Io(error.to_string()))?;
 
-    while !stop.load(Ordering::Acquire) {
+    while !stop.is_raised() {
         let event: RelayControlEvent = frame::read(&mut control, MAX_RELAY_FRAME_BYTES)?;
         let RelayControlEvent::Incoming { connection_id } = event else {
             continue;
@@ -517,6 +622,24 @@ fn serve_relayed_phone(
         service.hub.served(),
         &service.connections,
     );
+}
+
+/// Connect to `endpoint`, trying each address it names within `budget`.
+fn connect_within(endpoint: &str, budget: Duration) -> std::io::Result<TcpStream> {
+    use std::net::ToSocketAddrs as _;
+    let mut last = None;
+    for address in endpoint.to_socket_addrs()? {
+        match TcpStream::connect_timeout(&address, budget) {
+            Ok(stream) => return Ok(stream),
+            Err(error) => last = Some(error),
+        }
+    }
+    Err(last.unwrap_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "the relay endpoint names no address",
+        )
+    }))
 }
 
 /// 등록 증명. 인증서 개인키로 릴레이가 낸 난수에 서명한다.
@@ -661,8 +784,26 @@ mod tests {
         }
         assert!(registered, "릴레이에 등록되어야 한다: {:?}", link.status());
 
-        // 폰 흉내: 릴레이에 붙어 Paired 를 받고, 그 위에서 허브와 TLS.
-        let mut phone = TcpStream::connect(&relay_endpoint).unwrap();
+        let (ack, catalog) = phone_catalog(
+            &relay_endpoint,
+            &server_id,
+            &certificate.fingerprint(),
+            &device.token,
+        );
+        assert_eq!(ack.device_label, "내 폰");
+        assert_eq!(catalog.hub_catalog_version, HUB_CATALOG_VERSION);
+
+        link.stop();
+    }
+
+    /// 폰 흉내: 릴레이에 붙어 Paired 를 받고, 그 위에서 허브와 TLS 로 목록을 받는다.
+    fn phone_catalog(
+        relay_endpoint: &str,
+        server_id: &str,
+        fingerprint: &str,
+        token: &str,
+    ) -> (hello::HubHelloAck, HubCatalog) {
+        let mut phone = TcpStream::connect(relay_endpoint).unwrap();
         phone
             .set_read_timeout(Some(Duration::from_secs(20)))
             .unwrap();
@@ -671,7 +812,7 @@ mod tests {
             &RelayHello {
                 relay_protocol_version: RELAY_PROTOCOL_VERSION,
                 role: RelayRole::Client,
-                server_id,
+                server_id: server_id.to_string(),
                 connection_id: None,
             },
         )
@@ -679,18 +820,95 @@ mod tests {
         let answer: RelayAnswer = frame::read(&mut phone, MAX_RELAY_FRAME_BYTES).unwrap();
         assert_eq!(answer, RelayAnswer::Paired);
 
-        let mut tls = pinned_client(phone, &certificate.fingerprint());
-        tls.write_all(&hello::encode_hello(&device.token).unwrap())
-            .unwrap();
+        let mut tls = pinned_client(phone, fingerprint);
+        tls.write_all(&hello::encode_hello(token).unwrap()).unwrap();
         tls.flush().unwrap();
-
         let ack = hello::read_ack(&mut tls).expect("허브가 이 기기를 받아들인다");
-        assert_eq!(ack.device_label, "내 폰");
-
         let catalog = dure_hub_protocol::catalog::read(&mut tls).expect("목록이 건너온다");
-        assert_eq!(catalog.hub_catalog_version, HUB_CATALOG_VERSION);
+        (ack, catalog)
+    }
 
-        link.stop();
+    fn wait_registered(link: &RelayLink) {
+        for _ in 0..100 {
+            if link.status().registered {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("the link never registered: {:?}", link.status());
+    }
+
+    /// A catalog that names which host answered it.
+    struct Answering(&'static str);
+
+    impl CatalogSource for Answering {
+        fn catalog(&self) -> HubCatalog {
+            HubCatalog {
+                chat_sessions: Vec::new(),
+                hub_catalog_version: HUB_CATALOG_VERSION,
+                layout: None,
+                push_registration: None,
+                sessions: Vec::new(),
+                unreachable: vec![crate::catalog::UnreachableBox {
+                    box_id: self.0.to_string(),
+                    box_label: self.0.to_string(),
+                    detail: String::new(),
+                }],
+            }
+        }
+    }
+
+    /// A host hands the relay route to the next one with the same identity:
+    /// `stop` then `join` end its loop promptly though it sat blocked on its
+    /// control socket, and once they return the next host's registration is
+    /// the route a phone reaches.
+    #[test]
+    fn a_joined_stop_hands_the_relay_route_to_the_next_host() {
+        let root = tempfile::tempdir().unwrap();
+        let certificate = Arc::new(load_or_create_certificate(root.path()).unwrap());
+        let server_id = load_or_create_server_id(root.path()).unwrap();
+        let registry = Arc::new(DeviceRegistry::new(root.path()));
+        let device = registry.register("phone".to_string()).unwrap();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let relay_endpoint = listener.local_addr().unwrap().to_string();
+        let relay = Arc::new(dure_relay::Relay::new());
+        std::thread::spawn(move || dure_relay::serve(&listener, &relay));
+        let host = |name: &'static str| {
+            let link = Arc::new(RelayLink::default());
+            start(
+                &link,
+                relay_endpoint.clone(),
+                server_id.clone(),
+                Arc::clone(&certificate),
+                server_config(&certificate).unwrap(),
+                Arc::clone(&registry),
+                Arc::new(Answering(name)),
+            );
+            wait_registered(&link);
+            link
+        };
+
+        let first = host("first");
+        let stopping = std::time::Instant::now();
+        first.stop();
+        first.join();
+        assert!(
+            stopping.elapsed() < Duration::from_secs(5),
+            "the stop waited out the control socket: {:?}",
+            stopping.elapsed()
+        );
+        assert!(!first.status().running);
+
+        let second = host("second");
+        let (_, catalog) = phone_catalog(
+            &relay_endpoint,
+            &server_id,
+            &certificate.fingerprint(),
+            &device.token,
+        );
+        assert_eq!(catalog.unreachable[0].box_label, "second");
+        second.stop();
+        second.join();
     }
 
     /// 등록까지 간 바퀴 뒤에는 대기가 처음으로 돌아간다.
