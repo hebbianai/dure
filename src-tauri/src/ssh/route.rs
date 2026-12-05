@@ -52,6 +52,22 @@ impl Local {
             .resolve(endpoint, user, CONNECT_TIMEOUT)
             .map_err(|error| error.to_string())
     }
+
+    /// The keys a Host's endpoint must offer. The russh trust command and
+    /// every libssh2 connection that carries no fingerprints both take this
+    /// one lookup, so a Host trusted for remote Hmux is trusted here too.
+    pub(super) fn host_fingerprints(
+        &self,
+        endpoint: &SshEndpoint,
+        ssh_config_alias: Option<&str>,
+    ) -> Result<Vec<String>, String> {
+        let destination = self.resolve(endpoint, "", ssh_config_alias)?;
+        self.pins(&destination)
+    }
+
+    fn pins(&self, destination: &Destination) -> Result<Vec<String>, String> {
+        known_hosts::fingerprints_in(&destination.known_host, &self.home)
+    }
 }
 
 /// What a session was given: its stream's route, the keys its endpoint must
@@ -104,7 +120,7 @@ pub(super) fn attach(
     };
     let mut destination = local.resolve(&endpoint, &opts.user, opts.ssh_config_alias.as_deref())?;
     let pins = if opts.host_key_fingerprints.is_empty() {
-        known_hosts::fingerprints_in(&destination.known_host, &local.home)?
+        local.pins(&destination)?
     } else {
         opts.host_key_fingerprints.clone()
     };

@@ -6,7 +6,7 @@
 
 use super::route::Local;
 use super::{connect_from, exec_on, SshOptions};
-use hmux_ssh_transport::OpenSsh;
+use hmux_ssh_transport::{OpenSsh, SshEndpoint};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -258,4 +258,44 @@ fn an_alias_goes_where_openssh_resolves_it_and_is_pinned_under_its_name() {
     assert_eq!(lab.run(&alias).unwrap(), "routed");
     // The jump host, then the endpoint over the jump's forwarded stream.
     assert_eq!(lab.logins(), 2);
+}
+
+#[test]
+fn a_host_trusted_for_remote_hmux_is_trusted_by_every_libssh2_connection() {
+    let lab = Lab::start();
+    let local = lab.local();
+    let direct = SshEndpoint {
+        host: "127.0.0.1".into(),
+        port: lab.port,
+    };
+    let aliased = SshEndpoint {
+        host: "registered.invalid".into(),
+        port: 1,
+    };
+    let alias = lab.options("registered.invalid", 1, "registered-user", Some("db.lab"));
+
+    // Never trusted: the remote Hmux trust command and libssh2 refuse alike.
+    let russh = local.host_fingerprints(&direct, None).unwrap_err();
+    let libssh2 = lab.run(&lab.direct()).unwrap_err();
+    assert_eq!(russh, libssh2);
+
+    lab.trust(&[
+        (&format!("[127.0.0.1]:{}", lab.port), "host_key"),
+        (&format!("[db-trust]:{}", lab.port), "host_key"),
+    ]);
+    for (endpoint, alias, opts) in [
+        (&direct, None, lab.direct()),
+        (&aliased, Some("db.lab"), alias),
+    ] {
+        // What remote Hmux pins the Host to...
+        let pins = local.host_fingerprints(endpoint, alias).unwrap();
+        // ...is what libssh2 checks, whether it is handed those pins or
+        // looks them up itself.
+        assert_eq!(lab.run(&opts).unwrap(), "routed");
+        let handed = SshOptions {
+            host_key_fingerprints: pins,
+            ..opts
+        };
+        assert_eq!(lab.run(&handed).unwrap(), "routed");
+    }
 }

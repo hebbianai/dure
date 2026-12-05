@@ -22,13 +22,11 @@ pub(crate) fn host_fingerprints(
     port: u16,
     ssh_config_alias: Option<&str>,
 ) -> Result<Vec<String>, String> {
-    let local = super::route::Local::of_user()?;
     let endpoint = SshEndpoint {
         host: host.to_string(),
         port,
     };
-    let destination = local.resolve(&endpoint, "", ssh_config_alias)?;
-    fingerprints_in(&destination.known_host, &local.home)
+    super::route::Local::of_user()?.host_fingerprints(&endpoint, ssh_config_alias)
 }
 
 /// The SHA-256 pins of the keys known for `known_host` under `home`'s
