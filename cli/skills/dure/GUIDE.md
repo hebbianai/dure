@@ -1030,7 +1030,8 @@ dure read <session-id> --workspace <workspace-id> --backend <id>
 dure send <name> "message"    # explicit terminal control only; never an orchestration transport
 dure send <name> --from ci-bot "build is green"  # recipient reads "[dure send · from <you> · label ci-bot] build is green"
 dure send <name> --track "message" --json  # durable inbox message; receipt.receiptPath
-dure wait --message <receiptPath> --json   # queued, wake held, or read by the agent
+dure wait --message <receiptPath> --timeout 0 --json  # now: stored, wake held, or read
+dure wait --message <receiptPath> --json  # waits until the agent reads it
 ```
 
 A plain send's receipt proves only the write to the terminal. An agent stopped
