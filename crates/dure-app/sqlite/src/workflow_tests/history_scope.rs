@@ -4,8 +4,8 @@
 //! rows.
 use agent_orchestration::contract::{
     AnswerDecisionRequest, DeliveryReceipt, DeliveryWakeState, DeliveryWakeTransition,
-    EventAcknowledgement, EventOrder, EventSelection, InteractionDraft, InteractionDraftCommon,
-    OpenInteractionRequest, ServiceError, TransitionDeliveryWakeReceipt,
+    EventAcknowledgement, EventOrder, EventSelection, InspectEventsRequest, InteractionDraft,
+    InteractionDraftCommon, OpenInteractionRequest, ServiceError, TransitionDeliveryWakeReceipt,
     TransitionDeliveryWakeRequest,
 };
 use agent_orchestration::domain::{
@@ -563,6 +563,51 @@ async fn schema_sixty_one_gains_the_unacknowledged_delivery_index() {
     migrated.close().await;
 }
 
+/// The authority's first Dispatch, its worker bound to `session()`.
+async fn first_dispatch(
+    store: &SqliteDomainStore,
+    suffix: &str,
+) -> (dure_app::DelegateOnceReceiptV1, DispatchContextReceipt) {
+    seed_orchestration_coordinator(store).await;
+    let created = store.create_delegate_once(&request()).await.unwrap();
+    let bound = store
+        .bind_delegate_once_session(&binding(&created))
+        .await
+        .unwrap();
+    let active = record_prompt_written(store, &bound).await;
+    let context = bind_orchestration_context(store, &active, suffix, 1_600).await;
+    (active, context)
+}
+
+/// A second Dispatch in the same authority, its worker bound to the same
+/// Session once `first` completed, with its own participant and
+/// capabilities.
+async fn successor_dispatch(
+    store: &SqliteDomainStore,
+    first: &DispatchContextReceipt,
+    suffix: &str,
+) -> DispatchContextReceipt {
+    let mut successor_request = request();
+    successor_request.idempotency_key = "delegate-once-2".into();
+    successor_request.created_at_ms = 5_000;
+    let created = store
+        .create_delegate_once(&successor_request)
+        .await
+        .unwrap();
+    let mut successor_binding = binding(&created);
+    successor_binding.effective_launch_idempotency_key = "workflow:effective-2".into();
+    successor_binding.bound_at_ms = 5_100;
+    let bound = store
+        .bind_delegate_once_session(&successor_binding)
+        .await
+        .unwrap();
+    let active = record_prompt_written_at(store, &bound, 5_110, 5_120).await;
+    let context = bind_orchestration_context(store, &active, suffix, 5_200).await;
+    assert_eq!(context.target.authority, first.target.authority);
+    assert_ne!(context.participant, first.participant);
+    context
+}
+
 /// A held wake is listed for retry once, with the Session of its own
 /// Dispatch, while its authority holds other Dispatches too.
 #[tokio::test]
@@ -571,14 +616,7 @@ async fn a_queued_wake_is_listed_once_with_its_own_dispatch() {
     let store = SqliteDomainStore::open(root.path().join("domain.sqlite"))
         .await
         .unwrap();
-    seed_orchestration_coordinator(&store).await;
-    let created = store.create_delegate_once(&request()).await.unwrap();
-    let bound = store
-        .bind_delegate_once_session(&binding(&created))
-        .await
-        .unwrap();
-    let first = record_prompt_written(&store, &bound).await;
-    let first_context = bind_orchestration_context(&store, &first, "first", 1_600).await;
+    let (first, first_context) = first_dispatch(&store, "first").await;
     let opened = store
         .interaction_service()
         .open(message(
@@ -593,28 +631,7 @@ async fn a_queued_wake_is_listed_once_with_its_own_dispatch() {
     let held = worker_delivery(&first_context, &opened.deliveries);
     hold_wake(&store, &first_context, &held, 1_651).await;
     complete_orchestration_context(&store, &first_context, "first", 1_700).await;
-
-    let mut successor_request = request();
-    successor_request.idempotency_key = "delegate-once-2".into();
-    successor_request.created_at_ms = 2_000;
-    let successor_created = store
-        .create_delegate_once(&successor_request)
-        .await
-        .unwrap();
-    let mut successor_binding = binding(&successor_created);
-    successor_binding.effective_launch_idempotency_key = "workflow:effective-2".into();
-    successor_binding.bound_at_ms = 2_100;
-    let successor_bound = store
-        .bind_delegate_once_session(&successor_binding)
-        .await
-        .unwrap();
-    let successor = record_prompt_written_at(&store, &successor_bound, 2_110, 2_120).await;
-    let successor_context =
-        bind_orchestration_context(&store, &successor, "successor", 2_200).await;
-    assert_eq!(
-        successor_context.target.authority,
-        first_context.target.authority
-    );
+    successor_dispatch(&store, &first_context, "successor").await;
 
     let queued = store
         .queued_orchestration_wakes(&["workflow_prompt_provider_busy"], i64::MAX, 0, 16)
@@ -671,6 +688,83 @@ async fn read_matching_whole_history(
         );
     }
     outcome
+}
+
+/// Applies the inspection to the whole history in memory and through the
+/// store, which restores only the reader's rows, and checks both return the
+/// same.
+async fn inspection_matching_whole_history(
+    store: &SqliteDomainStore,
+    context: &DispatchContextReceipt,
+    request: ReadEventsRequest,
+) {
+    let inspection = InspectEventsRequest::try_from(request).unwrap();
+    let expected = whole_history(store, context)
+        .await
+        .inspect_events(&inspection)
+        .map_err(ServiceError::from);
+    assert_eq!(
+        store.interaction_service().inspect_events(inspection).await,
+        expected
+    );
+}
+
+/// Applies the reads as one batch to the whole history in memory and through
+/// the store, which restores only the readers' rows, and checks both give
+/// the same outcomes and leave the same deliveries.
+async fn batch_matching_whole_history(
+    store: &SqliteDomainStore,
+    context: &DispatchContextReceipt,
+    requests: Vec<ReadEventsRequest>,
+) {
+    let mut whole = whole_history(store, context).await;
+    let expected = whole
+        .read_events_batch(
+            &context.target.authority,
+            requests
+                .iter()
+                .map(|request| ReadEventsStoreRequest {
+                    request: request.clone(),
+                    acknowledgement_fingerprint: acknowledgement_fingerprint(request),
+                })
+                .collect(),
+        )
+        .unwrap()
+        .0
+        .into_iter()
+        .map(|outcome| match outcome {
+            Ok(receipt) => ReadEventsBatchItemOutcome::Read(receipt),
+            Err(error) => ReadEventsBatchItemOutcome::Failed(error.into()),
+        })
+        .collect::<Vec<_>>();
+    let batch = store
+        .interaction_service()
+        .read_events_batch(ReadEventsBatchRequest {
+            schema_version: agent_orchestration::domain::INTERACTION_SCHEMA_VERSION,
+            authority: context.target.authority.clone(),
+            requests: requests
+                .into_iter()
+                .enumerate()
+                .map(|(index, request)| ReadEventsBatchItemRequest {
+                    correlation_id: format!("read-{index}"),
+                    request,
+                })
+                .collect(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        batch
+            .results
+            .into_iter()
+            .map(|result| result.outcome)
+            .collect::<Vec<_>>(),
+        expected
+    );
+    assert_eq!(
+        receipts(&whole_history(store, context).await),
+        receipts(&whole)
+    );
 }
 
 /// A Message from the worker to its coordinator.
@@ -818,53 +912,15 @@ async fn reads_restoring_the_readers_rows_match_the_whole_history() {
         .await
         .unwrap();
 
-    let requests = vec![
-        worker_read(&context, settled, None),
-        coordinator_event_read(&context, EventCursor::BEGINNING),
-    ];
-    let expected = whole_history(&store, &context)
-        .await
-        .read_events_batch(
-            &context.target.authority,
-            requests
-                .iter()
-                .map(|request| ReadEventsStoreRequest {
-                    request: request.clone(),
-                    acknowledgement_fingerprint: None,
-                })
-                .collect(),
-        )
-        .unwrap()
-        .0
-        .into_iter()
-        .map(|outcome| match outcome {
-            Ok(receipt) => ReadEventsBatchItemOutcome::Read(receipt),
-            Err(error) => ReadEventsBatchItemOutcome::Failed(error.into()),
-        })
-        .collect::<Vec<_>>();
-    let batch = service
-        .read_events_batch(ReadEventsBatchRequest {
-            schema_version: agent_orchestration::domain::INTERACTION_SCHEMA_VERSION,
-            authority: context.target.authority.clone(),
-            requests: requests
-                .into_iter()
-                .enumerate()
-                .map(|(index, request)| ReadEventsBatchItemRequest {
-                    correlation_id: format!("read-{index}"),
-                    request,
-                })
-                .collect(),
-        })
-        .await
-        .unwrap();
-    assert_eq!(
-        batch
-            .results
-            .into_iter()
-            .map(|result| result.outcome)
-            .collect::<Vec<_>>(),
-        expected
-    );
+    batch_matching_whole_history(
+        &store,
+        &context,
+        vec![
+            worker_read(&context, settled, None),
+            coordinator_event_read(&context, EventCursor::BEGINNING),
+        ],
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -945,4 +1001,154 @@ async fn a_read_reads_nothing_outside_the_readers_rows() {
             code: "delivery_endpoint_invalid"
         })
     );
+}
+
+/// Two Dispatches with their own workers and the coordinator they share,
+/// with acknowledged, held and superseded deliveries: every Event read,
+/// batch and inspection, from every reader, cursor and selection, gives
+/// exactly what the whole history gives.
+#[tokio::test]
+async fn reads_across_dispatches_and_participants_match_the_whole_history() {
+    let root = tempdir().unwrap();
+    let store = SqliteDomainStore::open(root.path().join("domain.sqlite"))
+        .await
+        .unwrap();
+    let service = store.interaction_service();
+    let (_, first) = first_dispatch(&store, "differential-first").await;
+    settle_history(&store, &first).await;
+    // A tracked status the lead replaced before the worker read it: the
+    // older Message stays readable and its held wake is superseded.
+    let status = Some(InteractionSender {
+        agent: Some(SenderAgentRef::new("agent-lead").unwrap()),
+        label: None,
+        replace_key: Some("status".into()),
+    });
+    for (index, at_ms) in [(0, 3_000), (1, 3_100)] {
+        let opened = service
+            .open(message(
+                &first,
+                Revision::INITIAL,
+                &format!("message.status-{index}"),
+                status.clone(),
+                at_ms,
+            ))
+            .await
+            .unwrap();
+        if index == 0 {
+            hold_wake(
+                &store,
+                &first,
+                &worker_delivery(&first, &opened.deliveries),
+                at_ms + 1,
+            )
+            .await;
+        }
+    }
+    service
+        .open(worker_update(
+            &first,
+            Revision::INITIAL,
+            "message.first-update",
+            3_200,
+        ))
+        .await
+        .unwrap();
+    complete_orchestration_context(&store, &first, "differential-first", 3_300).await;
+
+    let successor = successor_dispatch(&store, &first, "differential-successor").await;
+    for (index, from) in ["agent-lead", "agent-reviewer", "agent-lead"]
+        .iter()
+        .enumerate()
+    {
+        let at_ms = 6_000 + i64::try_from(index).unwrap() * 10;
+        service
+            .open(message(
+                &successor,
+                Revision::INITIAL,
+                &format!("message.successor-{index}"),
+                sender(from),
+                at_ms,
+            ))
+            .await
+            .unwrap();
+    }
+    let read = service
+        .read_events(worker_read(&successor, EventCursor::BEGINNING, None))
+        .await
+        .unwrap();
+    let acknowledged = read.deliveries[0].event_cursor;
+    service
+        .read_events(worker_read(&successor, acknowledged, Some(acknowledged)))
+        .await
+        .unwrap();
+    service
+        .open(worker_update(
+            &successor,
+            Revision::INITIAL,
+            "message.successor-update",
+            6_100,
+        ))
+        .await
+        .unwrap();
+
+    let whole = whole_history(&store, &first).await;
+    assert!(
+        whole.deliveries.iter().any(|delivery| delivery
+            .receipt
+            .wake
+            .as_ref()
+            .is_some_and(|wake| wake.superseded())),
+        "a superseded wake"
+    );
+    for participant in [&first.participant, &successor.participant] {
+        assert!(
+            whole.deliveries.iter().any(|delivery| {
+                &delivery.receipt.participant == participant
+                    && delivery.receipt.state == DeliveryState::Acknowledged
+            }),
+            "acknowledged deliveries to {participant}"
+        );
+    }
+    let latest = whole.next_cursor - 1;
+    let readers = |after: EventCursor| {
+        let mut across = coordinator_event_read(&first, after);
+        across.target = None;
+        vec![
+            worker_read(&first, after, None),
+            worker_read(&successor, after, None),
+            coordinator_event_read(&first, after),
+            coordinator_event_read(&successor, after),
+            across,
+        ]
+    };
+    let selections: [Option<(EventOrder, Option<SenderSelector>, usize)>; 4] = [
+        None,
+        Some((EventOrder::NewestFirst, None, 3)),
+        Some((
+            EventOrder::OldestFirst,
+            Some(SenderSelector::Agent(
+                SenderAgentRef::new("agent-lead").unwrap(),
+            )),
+            50,
+        )),
+        Some((EventOrder::OldestFirst, Some(SenderSelector::Unknown), 50)),
+    ];
+    for after in [0, latest / 2, latest].map(EventCursor::new) {
+        for selection in &selections {
+            let requests: Vec<_> = readers(after)
+                .into_iter()
+                .map(|request| match selection {
+                    None => request,
+                    Some((order, sender, limit)) => {
+                        selected(request, *order, sender.clone(), *limit)
+                    }
+                })
+                .collect();
+            for request in &requests {
+                inspection_matching_whole_history(&store, &first, request.clone()).await;
+                let _ = read_matching_whole_history(&store, &first, request.clone()).await;
+            }
+            batch_matching_whole_history(&store, &first, requests).await;
+        }
+    }
 }
