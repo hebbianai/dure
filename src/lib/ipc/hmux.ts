@@ -82,6 +82,12 @@ export interface HmuxStructuredTerminalAttachReceipt {
 }
 
 export type HmuxStructuredTerminalAccess = "read_only" | "writer";
+/** What a structured attachment may see. A pane reads the viewport or also
+ * writes; `semantic` follows the agent's state without its screen, so the
+ * attachment delivers control records only. */
+export type HmuxStructuredTerminalAttachAccess =
+	| HmuxStructuredTerminalAccess
+	| "semantic";
 
 function parseExactSessionTerminationReceipt(
 	expected: {
@@ -177,7 +183,7 @@ export const hmux = {
 		surfaceId: string;
 		sessionId: string;
 		workspaceId?: string;
-		access: HmuxStructuredTerminalAccess;
+		access: HmuxStructuredTerminalAttachAccess;
 	}) => {
 		const arguments_ = {
 			observerId: request.observerId,
@@ -201,7 +207,7 @@ export const hmux = {
 	attachRemoteStructuredTerminal: (request: {
 		observerId: string;
 		surfaceId: string;
-		access: HmuxStructuredTerminalAccess;
+		access: HmuxStructuredTerminalAttachAccess;
 		target: RemoteHmuxCatalogTargetV1;
 		session: RemoteHmuxCatalogSessionV1;
 	}) => {
