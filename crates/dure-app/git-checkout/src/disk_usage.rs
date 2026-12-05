@@ -28,7 +28,9 @@ const SKIPPED_DIRECTORIES: [&str; 6] = [
 ];
 
 /// A walk that is never cancelled.
-static NOT_CANCELLED: AtomicBool = AtomicBool::new(false);
+pub(super) static NOT_CANCELLED: AtomicBool = AtomicBool::new(false);
+/// Git's own entry: a repository or a worktree starts where one lies.
+const GIT_ENTRY: &str = ".git";
 
 /// What a walk reads.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -46,6 +48,10 @@ pub(super) struct Usage {
     pub(super) build_output_bytes: u64,
     /// The build output folders, sorted.
     pub(super) build_outputs: Vec<PathBuf>,
+    /// A `.git` entry lies below the root, other than the root's own: another
+    /// repository or worktree, which removing the root would delete with it.
+    /// Read only when everything is.
+    pub(super) holds_repository: bool,
 }
 
 /// Where a folder stands under the build output rule.
@@ -84,6 +90,7 @@ pub(super) fn measure(root: &Path, what: Measure, cancel: &AtomicBool) -> Option
     let mut total = AllocatedBytes::default();
     let mut build_output = AllocatedBytes::default();
     let mut build_outputs = Vec::new();
+    let mut holds_repository = false;
     let mut pending = vec![(root.to_path_buf(), Place::Searching(MAX_BUILD_OUTPUT_DEPTH))];
     while let Some((directory, place)) = pending.pop() {
         if cancel.load(Ordering::Relaxed) {
@@ -96,6 +103,9 @@ pub(super) fn measure(root: &Path, what: Measure, cancel: &AtomicBool) -> Option
             let Ok(metadata) = entry.metadata() else {
                 continue;
             };
+            holds_repository |= what == Measure::Everything
+                && directory.as_path() != root
+                && entry.file_name() == GIT_ENTRY;
             let entry_place = if metadata.is_dir() {
                 place.of_child(entry.file_name().to_str())
             } else {
@@ -123,12 +133,8 @@ pub(super) fn measure(root: &Path, what: Measure, cancel: &AtomicBool) -> Option
         total_bytes: total.total(),
         build_output_bytes: build_output.total(),
         build_outputs,
+        holds_repository,
     })
-}
-
-/// Bytes removing `root` frees, ignored build output included.
-pub(super) fn disk_usage(root: &Path) -> u64 {
-    measure(root, Measure::Everything, &NOT_CANCELLED).map_or(0, |usage| usage.total_bytes)
 }
 
 #[derive(Default)]
@@ -210,6 +216,11 @@ mod tests {
         #[serde(default)]
         symlinks: Vec<[String; 2]>,
         build_outputs: Vec<String>,
+    }
+
+    /// Bytes removing `root` frees, ignored build output included.
+    fn disk_usage(root: &Path) -> u64 {
+        measure(root, Measure::Everything, &NOT_CANCELLED).map_or(0, |usage| usage.total_bytes)
     }
 
     fn found(root: &Path, what: Measure) -> Vec<String> {
@@ -300,6 +311,23 @@ mod tests {
             "sources are not build output"
         );
         assert!(everything.total_bytes > 512 * 1024);
+    }
+
+    #[test]
+    fn a_repository_below_the_root_is_reported_but_not_the_roots_own() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
+        fs::write(root.join(".git"), "gitdir: elsewhere\n").unwrap();
+        let read = || measure(root, Measure::Everything, &NOT_CANCELLED).unwrap();
+        assert!(!read().holds_repository);
+        fs::create_dir_all(root.join(".worktrees/clone/.git")).unwrap();
+        assert!(read().holds_repository, "an ignored clone");
+        assert!(
+            !measure(root, Measure::BuildOutput, &NOT_CANCELLED)
+                .unwrap()
+                .holds_repository,
+            "only a whole walk looks"
+        );
     }
 
     #[test]

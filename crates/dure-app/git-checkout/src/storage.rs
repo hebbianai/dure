@@ -19,6 +19,7 @@ use super::disk_usage::{Measure, measure};
 use super::disposable::head_is_merged_into_default_branch;
 use super::reclaim::{
     GitCheckoutReclaimCandidate, ListedWorktree, classify, in_parallel, repository_worktrees,
+    settle_removable,
 };
 use super::{GitCheckoutInstanceError, observe_repository, path_string};
 
@@ -91,7 +92,7 @@ pub fn inspect_checkout_storage(
         .map(|main| (main, true))
         .chain(worktrees.linked.iter().map(|linked| (linked, false)))
         .collect();
-    let checkouts = in_parallel(&listed, |&(worktree, main)| {
+    let checkouts = in_parallel(&listed, cancel, |&(worktree, main)| {
         let reclaim = if main {
             None
         } else {
@@ -130,13 +131,15 @@ fn entry(
         Measure::BuildOutput
     };
     let usage = measure(&path, what, cancel)?;
-    let reclaim_reason = removable.map(|candidate| {
-        candidate.size_bytes = Some(usage.total_bytes);
-        if head_is_merged_into_default_branch(&path).unwrap_or(false) {
-            GitCheckoutReclaimReason::Merged
-        } else {
-            GitCheckoutReclaimReason::NoSession
-        }
+    let reclaim_reason = removable.and_then(|candidate| {
+        settle_removable(candidate, &usage);
+        candidate.hold.is_none().then(|| {
+            if head_is_merged_into_default_branch(&path).unwrap_or(false) {
+                GitCheckoutReclaimReason::Merged
+            } else {
+                GitCheckoutReclaimReason::NoSession
+            }
+        })
     });
     Some(GitCheckoutStorageEntry {
         build_output_bytes: usage.build_output_bytes,
