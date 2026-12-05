@@ -28,7 +28,7 @@ pub use client::{DEFAULT_FRESHNESS, SharedProcessSampler};
 pub use hebbian_agent_provider::AgentProvider;
 pub use os::{
     ProcessResources, foreground_process_argv, process_argv, process_cwd, process_resources,
-    process_start_time,
+    process_start_time, process_start_unix_ms,
 };
 use std::time::Duration;
 

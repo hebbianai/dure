@@ -38,7 +38,7 @@ impl LocalBox for ThisDesktop {
         #[cfg(unix)]
         {
             hebbian_process_sampler::process_start_time(process_id)
-                .and_then(crate::hmux::process_start_unix_ms)
+                .and_then(hebbian_process_sampler::process_start_unix_ms)
         }
         #[cfg(not(unix))]
         {
