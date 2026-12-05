@@ -60,17 +60,20 @@ cp.spawnSync = (command, args) => {
       proc_pidinfo: () => 56, NSMakeRange: () => null,
       NSWorkspace: { sharedWorkspace: { frontmostApplication: { get processIdentifier() { return activePid; } } } },
       NSProcessInfo: { processInfo: { systemUptime: 0 } },
-      NSRunLoop: { currentRunLoop: { runUntilDate() {} } },
-      NSDate: { dateWithTimeIntervalSinceNow() {} },
+      NSRunLoop: { currentRunLoop: { runUntilDate: (seconds) => record("wait", { seconds }) } },
+      NSDate: { dateWithTimeIntervalSinceNow: (seconds) => seconds },
       TISCopyCurrentASCIICapableKeyboardLayoutInputSource: () => ({}),
       TISGetInputSourceProperty: () => ({}),
       CFDataGetBytePtr: (value) => value,
       LMGetKbdType: () => 46,
       UCKeyTranslate: (layout, code, action, shifts, keyboard, options, dead, max, length, output) => {
-        const plain = { 0: "a", 1: "s", 24: "=", 27: "-", 39: "'", 42: String.fromCharCode(92) };
+        // Keypad 69 also produces "+", and Forward Delete (117) a control code.
+        const plain = { 0: "a", 1: "s", 18: "1", 24: "=", 27: "-", 36: "\\r", 39: "'", 42: String.fromCharCode(92),
+          48: "\\t", 49: " ", 69: "+", 117: String.fromCharCode(127) };
         if (fixture.alternateLayout) { delete plain[0]; plain[12] = "a"; }
-        const shifted = { 24: "+", 39: '"' };
-        output.text = (shifts === 0 ? plain : shifts === 2 ? shifted : {})[code] ?? "";
+        const shifted = { 18: "!", 24: "+", 39: '"' };
+        const option = { 35: "π" };
+        output.text = ({ 0: plain, 2: shifted, 8: option })[shifts]?.[code] ?? "";
         return 0;
       },
       NSString: { alloc: { initWithDataEncoding: (data) => data.text } },
@@ -82,11 +85,8 @@ cp.spawnSync = (command, args) => {
       CGEventPostToPid: (pid, event) => {
         record("posted", { pid, ...event });
         if (++postedCount === fixture.loseFocusAfterEvents) activePid = 7;
-        if (event.text !== undefined) record("unicode", { pid, ...event });
-        else if (event.down) record("keyCode", { code: event.code, modifiers:
-          [[1048576, "command down"], [262144, "control down"], [524288, "option down"], [131072, "shift down"]]
-            .filter(([flag]) => event.flags & flag).map(([, name]) => name) });
       },
+      CGEventSourceFlagsState: (state) => { record("flush", { state }); return 0; },
     });
     const stdout = require("node:vm").runInNewContext(args[3], {
       Application: () => events, $: native,
@@ -113,23 +113,59 @@ require("node:module").syncBuiltinESMExports();
   return { ...result, calls, inputs };
 }
 
-function expectInput(args, input) {
+const MODIFIER_KEYS = new Map([
+  [55, ["command down", 0x100008]], [56, ["shift down", 0x20002]],
+  [58, ["option down", 0x80020]], [59, ["control down", 0x40001]],
+]);
+
+// Read one flushed group of posted events back as the keystroke it presses,
+// checking it is pressed like a keyboard: modifier keys down with growing
+// flags, the key down and up with all of them, then modifiers up in reverse.
+function readKeystroke(events) {
+  const count = (events.length - 2) / 2;
+  expect(Number.isInteger(count) && count >= 0).toBe(true);
+  const [down, up] = events.slice(count, count + 2);
+  const releases = events.slice(count + 2).reverse();
+  const modifiers = events.slice(0, count).map((event, index) => {
+    const [name] = MODIFIER_KEYS.get(event.code);
+    expect(event).toEqual({ kind: "posted", pid: 42, code: event.code, down: true,
+      flags: events.slice(0, index + 1).reduce((flags, { code }) => flags | MODIFIER_KEYS.get(code)[1], 0) });
+    expect(releases[index]).toEqual({ kind: "posted", pid: 42, code: event.code, down: false,
+      flags: index === 0 ? 0 : events[index - 1].flags });
+    return name;
+  });
+  const flags = count === 0 ? 0 : events[count - 1].flags;
+  expect(down).toMatchObject({ kind: "posted", pid: 42, down: true, flags });
+  expect(up).toEqual({ ...down, down: false });
+  return down.text === undefined ? { code: down.code, modifiers } : { code: down.code, modifiers, text: down.text };
+}
+
+function keystrokesOf(inputs) {
+  const keystrokes = [];
+  let posted = [];
+  for (const input of inputs) {
+    if (input.kind === "posted") posted.push(input);
+    if (input.kind !== "flush") continue;
+    expect(input.state).toBe(1);
+    keystrokes.push(readKeystroke(posted));
+    posted = [];
+  }
+  expect(posted).toEqual([]);
+  return keystrokes;
+}
+
+function expectInput(args, keystrokes) {
   const result = run(["computer", ...args]);
   expect(result).toMatchObject({ status: 0, stderr: "" });
   expect(result.calls).toHaveLength(1);
-  if (input.kind === "unicode") {
-    const posted = result.inputs.filter(({ kind }) => kind === "unicode");
-    expect(posted.filter(({ down }) => down).map(({ text }) => text).join("")).toBe(input.text);
-    expect(posted.filter(({ down }) => !down).map(({ text }) => text).join("")).toBe(input.text);
-    expect(posted.every(({ pid }) => pid === 42)).toBe(true);
-    expect(result.inputs.some(({ kind }) => kind === "keystroke")).toBe(false);
-  } else expect(result.inputs).toContainEqual(input);
-  if (args[0] !== "activate") {
-    const posted = result.inputs.filter(({ kind }) => kind === "posted");
-    expect(posted.length).toBeGreaterThanOrEqual(2);
-    expect(posted.every(({ pid }, index) => pid === 42 && posted[index].down === (index % 2 === 0))).toBe(true);
-    expect(result.inputs.some(({ kind }) => kind === "activate")).toBe(args.includes("--foreground"));
-  }
+  expect(result.inputs.some(({ kind }) => kind === "activate")).toBe(args.includes("--foreground"));
+  expect(keystrokesOf(result.inputs)).toEqual(keystrokes);
+  return result;
+}
+
+function expectText(args, text) {
+  const result = expectInput(args, expect.any(Array));
+  expect(keystrokesOf(result.inputs).map((keystroke) => keystroke.text).join("")).toBe(text);
   return result;
 }
 
@@ -149,14 +185,14 @@ describe("dure computer input", () => {
     ["type", "Notes", "--text", "hello world"],
     ["type", "--app", "Notes", "--text", "hello world"],
   ])("preserves all text: %j", (...args) => {
-    const result = expectInput(args, { kind: "unicode", text: "hello world" });
+    const result = expectText(args, "hello world");
     expect(result.inputs).toContainEqual({ kind: "resolve", name: "Notes" });
   });
 
   it("preserves Unicode, whitespace, quotes and backslashes in text", () => {
-    expectInput(
+    expectText(
       ["type", "--app", "Notes", "--text", '  한글 😀 "QA" \\ path\nnext  '],
-      { kind: "unicode", text: '  한글 😀 "QA" \\ path\nnext  ' },
+      '  한글 😀 "QA" \\ path\nnext  ',
     );
   });
 
@@ -164,7 +200,7 @@ describe("dure computer input", () => {
     ["type", "Notes", "--", "--help", "--json"],
     ["type", "--app", "Notes", "--", "--help", "--json"],
   ])("preserves literal flags after --: %j", (...args) => {
-    expectInput(args, { kind: "unicode", text: "--help --json" });
+    expectText(args, "--help --json");
   });
 
   it.each([
@@ -173,21 +209,63 @@ describe("dure computer input", () => {
     ["key", "Notes", "--key", "cmd+s"],
     ["key", "--app", "Notes", "--key", "cmd+s"],
   ])("accepts positional and explicit key arguments: %j", (...args) => {
-    expectInput(args, { kind: "keyCode", code: 1, modifiers: ["command down"] });
+    expectInput(args, [{ code: 1, modifiers: ["command down"] }]);
   });
 
   it.each([
-    ["ctrl+shift+return", { kind: "keyCode", code: 36, modifiers: ["control down", "shift down"] }],
-    ["COMMAND+OPT+LEFT", { kind: "keyCode", code: 123, modifiers: ["command down", "option down"] }],
-    ["alt+tab", { kind: "keyCode", code: 48, modifiers: ["option down"] }],
-    ["backspace", { kind: "keyCode", code: 51, modifiers: [] }],
-    ["+", { kind: "keyCode", code: 24, modifiers: ["shift down"] }],
-    ["cmd+plus", { kind: "keyCode", code: 24, modifiers: ["command down", "shift down"] }],
-    ["-", { kind: "keyCode", code: 27, modifiers: [] }],
-    ['"', { kind: "keyCode", code: 39, modifiers: ["shift down"] }],
-    ["\\", { kind: "keyCode", code: 42, modifiers: [] }],
-  ])("encodes supported key %s", (key, action) => {
-    expectInput(["key", "Notes", key], action);
+    ["ctrl+shift+return", { code: 36, modifiers: ["control down", "shift down"] }],
+    ["COMMAND+OPT+LEFT", { code: 123, modifiers: ["command down", "option down"] }],
+    ["alt+tab", { code: 48, modifiers: ["option down"] }],
+    ["backspace", { code: 51, modifiers: [] }],
+    // The main-keyboard key, never the keypad key that also produces it.
+    ["+", { code: 24, modifiers: ["shift down"] }],
+    ["cmd+plus", { code: 24, modifiers: ["command down", "shift down"] }],
+    ["-", { code: 27, modifiers: [] }],
+    ['"', { code: 39, modifiers: ["shift down"] }],
+    ["shift+'", { code: 39, modifiers: ["shift down"] }],
+    ["\\", { code: 42, modifiers: [] }],
+    ["π", { code: 35, modifiers: ["option down"] }],
+  ])("encodes supported key %s", (key, keystroke) => {
+    expectInput(["key", "Notes", key], [keystroke]);
+  });
+
+  it("presses chord modifiers as their own keys, as a keyboard does", () => {
+    const result = expectInput(["key", "--pid", "42", "ctrl+a"], [{ code: 0, modifiers: ["control down"] }]);
+    expect(result.inputs.filter(({ kind }) => kind === "posted" || kind === "flush")).toEqual([
+      { kind: "posted", pid: 42, code: 59, down: true, flags: 0x40001 },
+      { kind: "posted", pid: 42, code: 0, down: true, flags: 0x40001 },
+      { kind: "posted", pid: 42, code: 0, down: false, flags: 0x40001 },
+      { kind: "posted", pid: 42, code: 59, down: false, flags: 0 },
+      { kind: "flush", state: 1 },
+    ]);
+  });
+
+  it("types each character on its layout key, pressing Shift as a key", () => {
+    expectInput(["type", "--pid", "42", "--text", 'a"1!+ \n\t'], [
+      { code: 0, modifiers: [], text: "a" },
+      { code: 39, modifiers: ["shift down"], text: '"' },
+      { code: 18, modifiers: [], text: "1" },
+      { code: 18, modifiers: ["shift down"], text: "!" },
+      { code: 24, modifiers: ["shift down"], text: "+" },
+      { code: 49, modifiers: [], text: " " },
+      { code: 36, modifiers: [], text: "\n" },
+      { code: 48, modifiers: [], text: "\t" },
+    ]);
+  });
+
+  it("sends text without an unmodified or Shift key as Unicode on key code 0", () => {
+    expectInput(["type", "--pid", "42", "--text", "π한😀\u007f"], [
+      { code: 0, modifiers: [], text: "π" },
+      { code: 0, modifiers: [], text: "한" },
+      { code: 0, modifiers: [], text: "😀" },
+      { code: 0, modifiers: [], text: "\u007f" },
+    ]);
+  });
+
+  it("keeps the process alive after the last flush so the target receives the events", () => {
+    const result = expectInput(["key", "--pid", "42", "return"], [{ code: 36, modifiers: [] }]);
+    const flush = result.inputs.findIndex(({ kind }) => kind === "flush");
+    expect(result.inputs.slice(flush + 1)).toContainEqual({ kind: "wait", seconds: 0.05 });
   });
 
   it.each([
@@ -201,11 +279,14 @@ describe("dure computer input", () => {
     ["activate", "Notes"],
     ["activate", "--app", "Notes"],
   ])("preserves app activation syntax: %j", (...args) => {
-    expectInput(args, { kind: "activate", pid: 42 });
+    const result = run(["computer", ...args]);
+    expect(result).toMatchObject({ status: 0, stderr: "" });
+    expect(result.inputs).toContainEqual({ kind: "activate", pid: 42 });
+    expect(result.inputs.some(({ kind }) => kind === "posted")).toBe(false);
   });
 
   it("selects a PID without resolving or launching an app by name", () => {
-    const result = expectInput(["type", "--pid", "42", "hello"], { kind: "unicode", text: "hello" });
+    const result = expectText(["type", "--pid", "42", "hello"], "hello");
     expect(result.inputs).not.toContainEqual(expect.objectContaining({ kind: "resolve" }));
     expect(result.inputs.some(({ kind }) => kind === "activate")).toBe(false);
     expect(result.stdout).toContain("background");
@@ -215,28 +296,28 @@ describe("dure computer input", () => {
     ["type", "--pid", "42", "hello", "--foreground"],
     ["type", "--foreground", "--app", "Notes", "--text", "hello"],
   ])("activates only for explicit foreground input: %j", (...args) => {
-    const result = expectInput(args, { kind: "unicode", text: "hello" });
+    const result = expectText(args, "hello");
     expect(result.inputs).toContainEqual({ kind: "activate", pid: 42 });
     expect(result.stdout).toContain("foreground");
   });
 
   it("supports explicit foreground keys", () => {
-    expectInput(["key", "Notes", "--foreground", "cmd+s"], { kind: "keyCode", code: 1, modifiers: ["command down"] });
+    expectInput(["key", "Notes", "--foreground", "cmd+s"], [{ code: 1, modifiers: ["command down"] }]);
   });
 
   it("keeps targeting the same background app when foreground focus changes", () => {
     const result = run(["computer", "type", "--pid", "42", "한글"], { frontmostPid: 8, loseFocusAfterEvents: 2 });
     expect(result.status).toBe(0);
     expect(result.inputs.some(({ kind }) => kind === "activate")).toBe(false);
-    expect(result.inputs.filter(({ kind, down }) => kind === "unicode" && down).map(({ pid, text }) => ({ pid, text }))).toEqual([
-      { pid: 42, text: "한" }, { pid: 42, text: "글" },
+    expect(keystrokesOf(result.inputs)).toEqual([
+      { code: 0, modifiers: [], text: "한" }, { code: 0, modifiers: [], text: "글" },
     ]);
   });
 
   it("uses the selected layout instead of assuming US letter positions", () => {
     const result = run(["computer", "key", "--pid", "42", "cmd+a"], { alternateLayout: true });
     expect(result.status).toBe(0);
-    expect(result.inputs).toContainEqual({ kind: "keyCode", code: 12, modifiers: ["command down"] });
+    expect(keystrokesOf(result.inputs)).toEqual([{ code: 12, modifiers: ["command down"] }]);
   });
 
   it("stops between Unicode characters when focus changes, without retrying", () => {

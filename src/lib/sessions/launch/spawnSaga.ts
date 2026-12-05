@@ -292,11 +292,7 @@ async function runSpawnSagaInner(
       } else {
         const intent =
           priorWorktreeIntent ??
-          (await resolveWorktreeIntent(
-            project.path,
-            agentName,
-            request.worktreePlan,
-          ));
+          resolveWorktreeIntent(project.path, agentName, request.worktreePlan);
         const interruptedCreation =
           priorWorktreeIntent !== undefined &&
           prior.steps.some(
@@ -304,7 +300,7 @@ async function runSpawnSagaInner(
           );
         provisionedWorktree = await step("worktree", async () => {
           const materialized = await materializeWorktree(
-            project.path,
+            project,
             intent,
             request.worktreePlan,
             interruptedCreation,

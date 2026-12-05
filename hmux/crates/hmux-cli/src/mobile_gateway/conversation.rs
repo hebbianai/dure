@@ -30,10 +30,12 @@
 //!   hub's own rule, and only while the Host reports runtime state; then the
 //!   provider file is not read at all.
 //!
-//! The rules below that name a Host observation (`ObservedAgent`,
-//! `transcript_answer`, `health_refusal`) are the desktop hub's, applied to
-//! this box's Host. They answer refusals the chat already knows; this module
-//! adds none.
+//! The rules that decide on a Host observation (`ObservedAgent`,
+//! `transcript_answer`, `health_refusal`, `serves_conversation`) are
+//! `dure-hub-conversation`'s, which the desktop hub answers by too, applied
+//! to this box's Host. They answer refusals the chat already knows; this
+//! module adds none. This box reads the transcript whole, so its answers name
+//! no position to read on from, and are fitted to one gateway frame.
 //!
 //! # Why no forced-command gate
 //!
@@ -42,17 +44,17 @@
 //! the same agent's terminal.
 
 use super::{GatewayRefusal, local_fence, validate_gateway_identifier};
+use dure_hub_conversation::{
+    ObservedAgent, health_refusal, serves_conversation, transcript_answer,
+};
 use dure_hub_protocol::conversation::{
     ConversationCursor, ConversationRefusal, HubConversationImageResult,
-    HubConversationTranscriptResult, MAX_IMAGE_RESULT_BYTES, TranscriptParts,
+    HubConversationTranscriptResult, MAX_IMAGE_RESULT_BYTES,
 };
 use dure_provider_transcript::{
-    ProviderConversationTranscript, TranscriptImage, TranscriptRoots, hub,
+    ActivityPage, ProviderConversationActivity, TranscriptImage, TranscriptRoots, hub,
 };
-use hmux_client::{
-    AgentRuntimeActivity, AgentRuntimeLifecycle, AgentRuntimeStateDescriptor, LocalSessionCatalog,
-    ProviderConversationIdentityDescriptor, SessionClass, SessionHealth, SessionSelector,
-};
+use hmux_client::{LocalSessionCatalog, SessionSelector};
 use hmux_host::local_protocol::{ErrorCode, FrameLimits, RetryPosture, SessionFence};
 use std::path::PathBuf;
 
@@ -63,159 +65,6 @@ pub(super) use hmux_ssh_transport::conversation::ConversationImagesRequest;
 /// What a message's images request is answered with: the record's images,
 /// each in its place, or why there are none.
 pub(super) type ImagesAnswer = Result<Vec<Option<TranscriptImage>>, HubConversationImageResult>;
-
-/// The providers whose transcript this box reads.
-const CONVERSATION_PROVIDERS: [&str; 2] = ["claude", "codex"];
-
-/// The Host-owned facts one answer is decided on, captured in one handshake.
-#[derive(Clone, Debug, Eq, PartialEq)]
-struct ObservedAgent {
-    terminal_epoch: String,
-    conversation: Option<ObservedConversation>,
-    runtime: Option<ObservedRuntime>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-struct ObservedConversation {
-    provider_id: String,
-    conversation_id: String,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct ObservedRuntime {
-    revision: u64,
-    turn_completed_count: u64,
-    /// A turn is running: the agent works on a prompt. Background work after
-    /// a turn ended is not a turn.
-    turn_open: bool,
-}
-
-impl ObservedAgent {
-    /// Keep only what the Host reported for this process: a projection from
-    /// another terminal epoch describes a provider that is gone.
-    fn from_host(
-        terminal_epoch: &str,
-        identity: Option<&ProviderConversationIdentityDescriptor>,
-        runtime: Option<&AgentRuntimeStateDescriptor>,
-    ) -> Self {
-        let conversation = identity
-            .filter(|identity| identity.terminal_epoch == terminal_epoch)
-            .map(|identity| ObservedConversation {
-                provider_id: identity.provider_id.clone(),
-                conversation_id: identity.conversation_id.clone(),
-            });
-        let runtime = runtime
-            .filter(|runtime| runtime.terminal_epoch == terminal_epoch)
-            .and_then(|runtime| {
-                Some(ObservedRuntime {
-                    revision: runtime.revision.parse().ok()?,
-                    turn_completed_count: runtime.turn_completed_count.parse().ok()?,
-                    turn_open: runtime.lifecycle == AgentRuntimeLifecycle::Running
-                        && runtime.activity == AgentRuntimeActivity::Working
-                        && !runtime.background_work,
-                })
-            });
-        Self {
-            terminal_epoch: terminal_epoch.to_string(),
-            conversation,
-            runtime,
-        }
-    }
-
-    /// The provider and conversation the Host reports the agent on.
-    fn conversation_ids(&self) -> Option<(&str, &str)> {
-        self.conversation.as_ref().map(|conversation| {
-            (
-                conversation.provider_id.as_str(),
-                conversation.conversation_id.as_str(),
-            )
-        })
-    }
-
-    fn cursor(&self, conversation: &ObservedConversation) -> ConversationCursor {
-        ConversationCursor {
-            terminal_epoch: self.terminal_epoch.clone(),
-            conversation_id: conversation.conversation_id.clone(),
-            turn_completed_count: self
-                .runtime
-                .map_or(0, |runtime| runtime.turn_completed_count),
-            turn_open: self.runtime.is_some_and(|runtime| runtime.turn_open),
-            runtime_revision: self.runtime.map_or(0, |runtime| runtime.revision),
-            transcript: None,
-        }
-    }
-}
-
-/// Answer from what the Host observed. `read` is the provider transcript
-/// reader; it is not called while the turns are the same. The answer is
-/// fitted to one gateway frame, which is smaller than the hub's.
-fn transcript_answer(
-    observed: &ObservedAgent,
-    limit: Option<u32>,
-    after: Option<&ConversationCursor>,
-    read: impl FnOnce(&str, &str) -> Result<ProviderConversationTranscript, String>,
-) -> HubConversationTranscriptResult {
-    let Some(conversation) = &observed.conversation else {
-        return HubConversationTranscriptResult::refused(
-            ConversationRefusal::ConversationUnknown,
-            "The agent has not reported its conversation yet",
-        );
-    };
-    let cursor = observed.cursor(conversation);
-    // Without the Host's runtime state the cursor cannot see a turn start or
-    // complete, so it never vouches for "unchanged".
-    if observed.runtime.is_some() && after.is_some_and(|after| after.same_turns_as(&cursor)) {
-        return HubConversationTranscriptResult::unchanged(
-            conversation.provider_id.clone(),
-            conversation.conversation_id.clone(),
-            cursor,
-        );
-    }
-    match read(&conversation.provider_id, &conversation.conversation_id) {
-        Ok(transcript) => HubConversationTranscriptResult::transcript_within(
-            TranscriptParts {
-                provider: conversation.provider_id.clone(),
-                conversation_id: conversation.conversation_id.clone(),
-                entries: transcript
-                    .entries
-                    .into_iter()
-                    .map(hub::conversation_entry)
-                    .collect(),
-                final_response: transcript.final_response,
-                history_complete: transcript.history_complete,
-                cursor,
-            },
-            limit,
-            FrameLimits::default().max_frame_bytes,
-        ),
-        Err(detail) => HubConversationTranscriptResult::refused(
-            ConversationRefusal::TranscriptUnavailable,
-            format!("Could not read the provider transcript: {detail}"),
-        ),
-    }
-}
-
-/// Name an inspection that did not observe a healthy Host. Only an exited
-/// session is not running; a probe that ran out of time says nothing about
-/// the agent, so it is its own, retryable code.
-fn health_refusal(health: SessionHealth) -> Option<(ConversationRefusal, &'static str)> {
-    match health {
-        SessionHealth::Healthy => None,
-        SessionHealth::Unprobed | SessionHealth::StaleTransport => Some((
-            ConversationRefusal::ProbeTimeout,
-            "The session's Host did not answer in time. Ask again",
-        )),
-        SessionHealth::IncompatibleProtocol => Some((
-            ConversationRefusal::UnsupportedRuntime,
-            "This session's Host cannot serve its conversation",
-        )),
-        SessionHealth::GenerationChanged => Some((
-            ConversationRefusal::IdentityChanged,
-            "The agent's process changed. Read the conversation again",
-        )),
-        SessionHealth::Exited => Some((ConversationRefusal::Unavailable, "The session has exited")),
-    }
-}
 
 /// A refusal about the session itself, which the answer carries.
 type SessionRefusal = (ConversationRefusal, String);
@@ -304,9 +153,7 @@ fn observe(
             "The agent's process changed. Read the conversation again",
         )));
     }
-    if descriptor.session_class != SessionClass::Managed
-        || !CONVERSATION_PROVIDERS.contains(&descriptor.provider_id.as_str())
-    {
+    if !serves_conversation(&descriptor.session_class, &descriptor.provider_id) {
         return Ok(Err(session_refusal(
             ConversationRefusal::UnsupportedRuntime,
             "This session is not a Claude Code or Codex agent",
@@ -348,6 +195,7 @@ pub(super) fn conversation_transcript(
                 &observed,
                 request.limit,
                 request.after.as_ref(),
+                FrameLimits::default().max_frame_bytes,
                 read_this_users_transcript,
             ),
             Err((code, detail)) => HubConversationTranscriptResult::refused(code, detail),
@@ -418,13 +266,19 @@ pub(super) fn write_images<W: std::io::Write>(
     }
 }
 
-/// The transcript as this user's providers keep it.
+/// The transcript as this user's providers keep it, read whole. Its answers
+/// name no position, so only the newest page is ever asked for.
 fn read_this_users_transcript(
     provider: &str,
     conversation_id: &str,
-) -> Result<ProviderConversationTranscript, String> {
+    page: ActivityPage,
+) -> Result<ProviderConversationActivity, String> {
+    if page != ActivityPage::Newest {
+        return Err("this server reads the transcript whole".to_string());
+    }
     let (roots, profiles) = this_users_state(provider)?;
     dure_provider_transcript::read_newest(&roots, &profiles, provider, conversation_id)
+        .map(ProviderConversationActivity::from)
 }
 
 /// Where this user's providers keep their conversations: the default state
@@ -456,69 +310,13 @@ fn owned_by_this_user(_metadata: &std::fs::Metadata) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dure_hub_conversation::ObservedConversation;
     use dure_hub_protocol::conversation::{
-        ConversationImage, ImageOutcome, MAX_CONVERSATION_IMAGE_BYTES, MAX_ENTRY_IMAGES,
-        MAX_ENTRY_TEXT_BYTES, TranscriptOutcome,
+        ImageOutcome, MAX_CONVERSATION_IMAGE_BYTES, MAX_ENTRY_IMAGES, MAX_ENTRY_TEXT_BYTES,
     };
     use dure_provider_transcript::{
-        ConversationTurnRole, ProviderTranscriptAttachment, ProviderTranscriptEntry,
-        TranscriptImageReference,
+        ConversationTurnRole, NewerCursor, ProviderConversationTranscript, ProviderTranscriptEntry,
     };
-    use hmux_client::{
-        AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeLifecycle,
-        AgentRuntimeStateSource, ProviderConversationIdentitySource,
-    };
-
-    fn identity(terminal_epoch: &str) -> ProviderConversationIdentityDescriptor {
-        ProviderConversationIdentityDescriptor {
-            session_id: "session-1".into(),
-            workspace_id: "workspace-1".into(),
-            runner_principal: "server-user".into(),
-            runner_instance: "runner-1".into(),
-            channel_epoch: "1".into(),
-            host_instance_id: "host-1".into(),
-            terminal_epoch: terminal_epoch.into(),
-            revision: "1".into(),
-            observed_through_output_seq: "10".into(),
-            provider_id: "claude".into(),
-            conversation_id: "conversation-1".into(),
-            source: ProviderConversationIdentitySource::ProviderEvent,
-        }
-    }
-
-    fn runtime(
-        terminal_epoch: &str,
-        activity: AgentRuntimeActivity,
-        turns: u64,
-    ) -> AgentRuntimeStateDescriptor {
-        AgentRuntimeStateDescriptor {
-            approval_request: None,
-            progress: None,
-            terminal_epoch: terminal_epoch.into(),
-            revision: "12".into(),
-            observed_through_output_seq: "10".into(),
-            lifecycle: AgentRuntimeLifecycle::Running,
-            activity,
-            attention: AgentRuntimeAttention::None,
-            attention_id: None,
-            source: AgentRuntimeStateSource::ProviderEvent,
-            turn_completed_count: turns.to_string(),
-            program_status: None,
-            background_work: false,
-            held_prompts: None,
-            turn_failure: None,
-            startup_gate: None,
-            input_reason: None,
-        }
-    }
-
-    fn observed(turns: u64) -> ObservedAgent {
-        ObservedAgent::from_host(
-            "terminal-1",
-            Some(&identity("terminal-1")),
-            Some(&runtime("terminal-1", AgentRuntimeActivity::Waiting, turns)),
-        )
-    }
 
     fn transcript(texts: &[&str]) -> ProviderConversationTranscript {
         ProviderConversationTranscript {
@@ -536,71 +334,6 @@ mod tests {
                 })
                 .collect(),
         }
-    }
-
-    #[test]
-    fn the_answer_carries_the_hosts_conversation_and_a_cursor_of_its_facts() {
-        let mut asked = None;
-        let answer = transcript_answer(&observed(3), Some(50), None, |provider, id| {
-            asked = Some((provider.to_string(), id.to_string()));
-            Ok(transcript(&["Done."]))
-        });
-        assert_eq!(asked, Some(("claude".into(), "conversation-1".into())));
-        assert_eq!(answer.outcome, TranscriptOutcome::Transcript);
-        assert_eq!(answer.entries[0].text, "Done.");
-        assert_eq!(answer.final_response.as_deref(), Some("Done."));
-        assert!(answer.history_complete);
-        assert_eq!(
-            answer.cursor,
-            Some(ConversationCursor {
-                terminal_epoch: "terminal-1".into(),
-                conversation_id: "conversation-1".into(),
-                turn_completed_count: 3,
-                turn_open: false,
-                runtime_revision: 12,
-                transcript: None,
-            })
-        );
-    }
-
-    /// The person's images cross as the reader referenced them, never as
-    /// bytes, and the words keep their tokens for the phone to place them.
-    #[test]
-    fn the_answers_entries_name_the_images_the_person_attached() {
-        let mut read = transcript(&["Done."]);
-        read.entries.insert(
-            0,
-            ProviderTranscriptEntry {
-                role: ConversationTurnRole::User,
-                text: "[Image #1] Fix this".into(),
-                attachments: vec![ProviderTranscriptAttachment::Image(
-                    TranscriptImageReference {
-                        record: 0,
-                        index: 0,
-                        media_type: "image/png".into(),
-                        byte_size: 40_960,
-                        width: Some(1_280),
-                        height: Some(720),
-                        paste_id: Some(1),
-                    },
-                )],
-            },
-        );
-        let answer = transcript_answer(&observed(3), None, None, |_, _| Ok(read));
-        assert_eq!(answer.entries[0].text, "[Image #1] Fix this");
-        assert_eq!(
-            answer.entries[0].images,
-            [ConversationImage {
-                record: 0,
-                index: 0,
-                media_type: "image/png".into(),
-                byte_size: 40_960,
-                width: Some(1_280),
-                height: Some(720),
-                paste_id: Some(1),
-            }]
-        );
-        assert!(answer.entries[1].images.is_empty());
     }
 
     /// What the phone reads back from what was written.
@@ -671,94 +404,25 @@ mod tests {
     }
 
     #[test]
-    fn the_same_turns_answer_unchanged_without_reading_the_provider_file() {
-        let first = transcript_answer(&observed(3), None, None, |_, _| Ok(transcript(&["a"])));
-        let cursor = first.cursor.unwrap();
-        let mut moved = cursor.clone();
-        moved.runtime_revision += 5;
-        let answer = transcript_answer(&observed(3), None, Some(&moved), |_, _| {
-            panic!("an unchanged conversation must not be read")
-        });
-        assert_eq!(answer.outcome, TranscriptOutcome::Unchanged);
-        assert!(answer.entries.is_empty());
-        assert_eq!(answer.cursor.as_ref(), Some(&cursor));
-
-        // A completed turn reads again.
-        let answer = transcript_answer(&observed(4), None, Some(&cursor), |_, _| {
-            Ok(transcript(&["b"]))
-        });
-        assert_eq!(answer.outcome, TranscriptOutcome::Transcript);
-    }
-
-    #[test]
-    fn without_the_hosts_runtime_state_the_cursor_never_vouches_for_unchanged() {
-        let observed = ObservedAgent::from_host("terminal-1", Some(&identity("terminal-1")), None);
-        let cursor = ConversationCursor {
-            terminal_epoch: "terminal-1".into(),
-            conversation_id: "conversation-1".into(),
-            turn_completed_count: 0,
-            turn_open: false,
-            runtime_revision: 0,
-            transcript: None,
-        };
-        let answer = transcript_answer(&observed, None, Some(&cursor), |_, _| {
-            Ok(transcript(&["read again"]))
-        });
-        assert_eq!(answer.outcome, TranscriptOutcome::Transcript);
-    }
-
-    #[test]
-    fn a_turn_running_is_open_and_background_work_after_it_is_not() {
-        let working = ObservedAgent::from_host(
-            "terminal-1",
-            Some(&identity("terminal-1")),
-            Some(&runtime("terminal-1", AgentRuntimeActivity::Working, 3)),
-        );
-        let answer = transcript_answer(&working, None, None, |_, _| Ok(transcript(&["a"])));
-        assert!(answer.cursor.unwrap().turn_open);
-
-        let mut background = runtime("terminal-1", AgentRuntimeActivity::Working, 3);
-        background.background_work = true;
-        let after_turn = ObservedAgent::from_host(
-            "terminal-1",
-            Some(&identity("terminal-1")),
-            Some(&background),
-        );
-        let answer = transcript_answer(&after_turn, None, None, |_, _| Ok(transcript(&["a"])));
-        assert!(!answer.cursor.unwrap().turn_open);
-    }
-
-    #[test]
-    fn facts_from_another_process_are_not_this_agents() {
-        let stale = ObservedAgent::from_host(
-            "terminal-2",
-            Some(&identity("terminal-1")),
-            Some(&runtime("terminal-1", AgentRuntimeActivity::Waiting, 3)),
-        );
-        let answer = transcript_answer(&stale, None, None, |_, _| {
-            panic!("no conversation is known for this process")
-        });
-        assert_eq!(answer.outcome, TranscriptOutcome::Refused);
-        assert_eq!(answer.code, Some(ConversationRefusal::ConversationUnknown));
-    }
-
-    #[test]
-    fn an_unreadable_transcript_is_named() {
-        let answer = transcript_answer(&observed(3), None, None, |_, _| {
-            Err("provider conversation was not found".into())
-        });
-        assert_eq!(
-            answer.code,
-            Some(ConversationRefusal::TranscriptUnavailable)
-        );
-        assert!(answer.detail.unwrap().contains("not found"));
-    }
-
-    #[test]
     fn the_answer_fits_the_gateways_frame() {
+        let observed = ObservedAgent {
+            terminal_epoch: "terminal-1".into(),
+            conversation: Some(ObservedConversation {
+                provider_id: "claude".into(),
+                conversation_id: "conversation-1".into(),
+                reported_by_provider: true,
+            }),
+            runtime: None,
+        };
         let long = "\"".repeat(MAX_ENTRY_TEXT_BYTES);
         let texts: Vec<&str> = (0..100).map(|_| long.as_str()).collect();
-        let answer = transcript_answer(&observed(3), None, None, |_, _| Ok(transcript(&texts)));
+        let answer = transcript_answer(
+            &observed,
+            None,
+            None,
+            FrameLimits::default().max_frame_bytes,
+            |_, _, _| Ok(transcript(&texts).into()),
+        );
         let mut written = Vec::new();
         super::super::write_gateway_document(&mut written, &answer, "conversation transcript")
             .expect("one gateway frame");
@@ -766,20 +430,21 @@ mod tests {
         assert!(!answer.history_complete);
     }
 
+    /// This box names no position, so a page after one is refused before
+    /// anything is read, and the answer reads the transcript whole.
     #[test]
-    fn only_a_healthy_host_is_read_and_a_slow_one_is_worth_asking_again() {
-        assert_eq!(health_refusal(SessionHealth::Healthy), None);
-        assert_eq!(
-            health_refusal(SessionHealth::Unprobed).map(|(code, _)| code),
-            Some(ConversationRefusal::ProbeTimeout)
-        );
-        assert_eq!(
-            health_refusal(SessionHealth::GenerationChanged).map(|(code, _)| code),
-            Some(ConversationRefusal::IdentityChanged)
-        );
-        assert_eq!(
-            health_refusal(SessionHealth::Exited).map(|(code, _)| code),
-            Some(ConversationRefusal::Unavailable)
-        );
+    fn this_box_reads_the_transcript_only_whole() {
+        for page in [
+            ActivityPage::Before(4_096),
+            ActivityPage::After(NewerCursor {
+                offset: 4_096,
+                file: "file-1".into(),
+            }),
+        ] {
+            assert_eq!(
+                read_this_users_transcript("claude", "conversation-1", page),
+                Err("this server reads the transcript whole".to_string())
+            );
+        }
     }
 }

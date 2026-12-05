@@ -1,7 +1,7 @@
 [package]
 name = "dure"
 license = "Apache-2.0"
-version = "0.2.87"
+version = "0.2.88"
 description = "Multi-agent AI workspace IDE"
 authors = ["kattpish"]
 edition = "2021"
@@ -64,6 +64,7 @@ hebbian-bounded-process = { path = "../crates/hebbian-bounded-process" }
 dure-app = { path = "../crates/dure-app" }
 dure-app-sqlite = { path = "../crates/dure-app/sqlite" }
 dure-git-checkout = { path = "../crates/dure-app/git-checkout" }
+dure-hub-conversation = { path = "../crates/dure-app/hub-conversation" }
 dure-provider-adapter = { path = "../crates/dure-app/provider-adapter" }
 dure-provider-hooks = { path = "../crates/dure-app/provider-hooks" }
 dure-provider-profile = { path = "../crates/dure-app/provider-profile", features = ["hub"] }

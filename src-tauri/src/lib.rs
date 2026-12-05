@@ -924,15 +924,6 @@ fn git_status(path: String) -> gitx::GitStatus {
     gitx::status(&path)
 }
 
-#[tauri::command(async)]
-fn create_worktree(
-    repo: String,
-    name: String,
-    from: Option<String>,
-) -> Result<gitx::WorktreeInfo, String> {
-    gitx::create_worktree(&repo, &name, from.as_deref())
-}
-
 /// Run an arbitrary git subcommand for a local project (pull/push/fetch/…).
 #[tauri::command(async)]
 fn git_exec(path: String, args: Vec<String>) -> gitx::ExecOut {
@@ -1066,13 +1057,6 @@ fn run_shell(cmd: String) -> gitx::ExecOut {
         },
         Err(e) => gitx::ExecOut { stdout: String::new(), stderr: format!("shell: {e}"), code: -1 },
     }
-}
-
-/// Returns (command, path, branch) so the frontend can run the same
-/// worktree creation on a remote host over ssh.
-#[tauri::command]
-fn worktree_command(repo: String, name: String, from: Option<String>) -> (String, String, String) {
-    gitx::worktree_command(&repo, &name, from.as_deref())
 }
 
 /// 브랜치 명시 워크트리 프로비저닝(신규/기존 브랜치/adopt) — 브랜치 피커용.
@@ -2317,7 +2301,6 @@ pub fn run() {
             dure_cli_install::dure_cli_install_status,
             dure_cli_install::install_dure_cli,
             run_shell,
-            create_worktree,
             provision_worktree,
             provision_worktree_command,
             list_branches,
@@ -2330,7 +2313,6 @@ pub fn run() {
             git_checkout_instance::scan_reclaimable_worktrees,
             git_checkout_instance::reclaim_worktrees,
             remote_git_checkout_helper::prepare_remote_git_checkout_helper,
-            worktree_command,
             local_directories::list_dir,
             files::inspect_local_directory,
             local_directories::search_local_directories,
