@@ -4,6 +4,7 @@ use super::cold_history::{
 };
 use super::composite_viewport_source::HotHistoryViewportSource;
 use super::history_find::{FindScan, FindScanControl};
+use super::line_reading::RowCell;
 use super::terminal_core::{
     SnapshotRepaint, TerminalCore, TerminalCoreCheckpoint, TerminalCoreCheckpointFormat,
     TerminalCoreEvent, TerminalCoreWrite,
@@ -1354,6 +1355,37 @@ impl TerminalCore for GhosttyCoreAdapter {
         .expect("Ghostty plain formatter returns UTF-8")
     }
 
+    fn cursor_position(&self) -> (u16, u16) {
+        let observation = self
+            .core
+            .observe()
+            .expect("observe Ghostty cursor position");
+        (observation.cursor_row, observation.cursor_column)
+    }
+
+    fn row_cells(&self, row: u16) -> Result<Vec<RowCell>, TerminalReplayError> {
+        let observation = self
+            .core
+            .observe()
+            .map_err(|error| engine_error("observe screen rows", error.0))?;
+        // Screen rows count from the oldest retained row, as the hot
+        // capture's cursor does.
+        let screen_row = observation
+            .scrollback_rows
+            .checked_add(usize::from(row))
+            .ok_or(TerminalReplayError::ColdHistoryInvariant)?;
+        let projection = self
+            .core
+            .track_screen_row(screen_row)
+            .map_err(|error| engine_error("track screen row", error.0))?
+            .project_rows(observation.columns, 1)
+            .map_err(|error| engine_error("project screen row", error.0))?;
+        Ok(projection
+            .rows
+            .first()
+            .map_or_else(Vec::new, |row| row.cells.iter().map(row_cell).collect()))
+    }
+
     fn repaint(
         &self,
         profile: ScreenSnapshotProfile,
@@ -1564,20 +1596,25 @@ impl TerminalCore for GhosttyCoreAdapter {
     }
 
     #[cfg(test)]
-    fn cursor_position(&self) -> (u16, u16) {
-        let observation = self
-            .core
-            .observe()
-            .expect("observe Ghostty cursor position");
-        (observation.cursor_row, observation.cursor_column)
-    }
-
-    #[cfg(test)]
     fn retained_physical_rows(&self) -> usize {
         self.core
             .observe()
             .expect("observe Ghostty history")
             .total_rows
+    }
+}
+
+/// The projection's style flag for faint text (`SGR 2`).
+const FAINT: u16 = 1 << 1;
+
+fn row_cell(cell: &ProjectedCell) -> RowCell {
+    match (cell.width, cell.text.as_str()) {
+        (0, _) => RowCell::WideTail,
+        (_, "" | " ") => RowCell::Blank,
+        (_, text) => RowCell::Text {
+            text: text.to_owned(),
+            faint: cell.style.flags & FAINT != 0,
+        },
     }
 }
 
