@@ -305,15 +305,17 @@ impl InputAdmission {
     /// unsubmitted draft, or an open question, approval prompt or dialog that
     /// its text would answer, an attention response finds its attention
     /// answered or replaced, or a draft resolution finds a different draft,
-    /// one the Host no longer counts, or keys a dialog would take. Agent
-    /// prompts recheck their own authority.
+    /// one the Host can no longer count or read, or keys a dialog would
+    /// take; an admitted draft resolution acts on the text the person saw
+    /// (`SessionHost::admit_draft_resolution`). Agent prompts recheck their
+    /// own authority.
     /// An open prompt refuses with the draft's reason: either way the
     /// terminal's input is the person's now, and the wire keeps one stable
     /// refusal that older clients already retry.
     #[cfg(feature = "terminal-state-stream")]
     pub(crate) fn refusal_before_first_byte(
         &self,
-        host: &SessionHost,
+        host: &mut SessionHost,
         fence: &SessionFence,
     ) -> Result<Option<OperationReceiptReason>, SessionHostError> {
         Ok(match self {
@@ -326,7 +328,7 @@ impl InputAdmission {
                 .then_some(OperationReceiptReason::AttentionChanged),
             Self::DraftResolution {
                 expected_draft_revision,
-            } => (!host.draft_resolution_admitted(fence, *expected_draft_revision)?)
+            } => (!host.admit_draft_resolution(fence, *expected_draft_revision)?)
                 .then_some(OperationReceiptReason::DraftChanged),
             Self::Ordinary | Self::AgentPrompt(_) => None,
         })

@@ -22,6 +22,7 @@ mod ghostty_state_projection;
 mod held_prompts;
 #[cfg(feature = "ghostty-core")]
 mod history_find;
+mod line_reading;
 mod osc_scanner;
 mod person_wait;
 mod process_load;
@@ -421,7 +422,8 @@ pub struct IngestedTerminalOutput {
     pub presentation_degradation: Option<TerminalPresentationDegradation>,
     pub history_degradation: Option<TerminalReplayError>,
     /// Republished when the running program reported a new status in this
-    /// read. Broadcast after `delta`, which it observes.
+    /// read, or the draft a person may decide about changed on the screen.
+    /// Broadcast after `delta`, which it observes.
     pub agent_runtime_state: Option<AgentRuntimeStateProjection>,
     /// The program reported or cleared a status in this read. Input
     /// admission reads it (`TerminalReplay::terminal_dialog_open`), so a
@@ -578,6 +580,11 @@ pub struct TerminalReplay {
     // line editors act on (a vim-mode motion, a clear). Dure then neither
     // shows nor resolves the draft until the person edits it again.
     draft_unfollowed_key: bool,
+    // Where the draft's line started on the screen, and what the screen
+    // shows of it once the program drew the last key: the draft a person
+    // may decide about when the Host could not count it (see
+    // `line_reading`).
+    line_view: line_reading::LineView,
     // Agent prompts that unsent input refused. Presentation-only: it never
     // admits or refuses anything itself, and the draft above releases it.
     // Once due it raises a person-wait (see `held_prompts`).
@@ -928,6 +935,7 @@ impl TerminalReplay {
             unsubmitted_controller_draft: ControllerDraft::Empty,
             draft_revision: 0,
             draft_unfollowed_key: false,
+            line_view: line_reading::LineView::default(),
             held_agent_prompts: HeldAgentPrompts::default(),
             fresh_agent_prompt_consumed: false,
             interrupt_requested: false,
@@ -983,6 +991,7 @@ impl TerminalReplay {
             unsubmitted_controller_draft: ControllerDraft::Empty,
             draft_revision: 0,
             draft_unfollowed_key: false,
+            line_view: line_reading::LineView::default(),
             held_agent_prompts: HeldAgentPrompts::default(),
             fresh_agent_prompt_consumed: false,
             interrupt_requested: false,
@@ -1133,8 +1142,11 @@ impl TerminalReplay {
         self.pending_output_geometry = None;
         self.output_seq = output_seq;
         self.retained.push(delta.clone());
+        let line_changed = self.read_person_line(received_at);
         let agent_runtime_state = if program_status.records_changed {
             self.program_status_changed(received_at)?
+        } else if line_changed {
+            self.republish_presentation(received_at)?
         } else {
             None
         };
@@ -1861,8 +1873,11 @@ impl TerminalReplay {
         if let Some(projection) = self.expire_progress(now)? {
             return Ok(Some(projection));
         }
-        // A dialog the program reports open, or prompts unsent text holds,
-        // is raised once its grace is up.
+        // The person's line read once the program drew the last key, which
+        // may end a draft whose keys put nothing there. A dialog the program
+        // reports open, or prompts unsent text holds, is raised once its
+        // grace is up.
+        self.read_person_line(now);
         if let Some(projection) = self.republish_presentation(now)? {
             return Ok(Some(projection));
         }
