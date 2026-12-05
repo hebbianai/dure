@@ -24,7 +24,12 @@ import {
 import { FUNCTIONAL_DEADLINE_MS, sshBackendProfile } from "./lib/dure-cli-ssh-fixture.mjs";
 import { LocalBackendError } from "../cli/lib/local-backend-error.mjs";
 import { RECOVERY_WAITS_CAPABILITY } from "../cli/lib/recovery-waits.mjs";
-import { collectSessionQuery, sessionQueryExitCode } from "../cli/lib/session-query.mjs";
+import { collectLiveFirstSessionQuery } from "../cli/lib/session-census.mjs";
+import {
+  collectSessionQuery,
+  sessionPageNotice,
+  sessionQueryExitCode,
+} from "../cli/lib/session-query.mjs";
 import { collectAllBackendsSessionQuery } from "../cli/lib/session-query-all-backends.mjs";
 import { withRecoveryWaits } from "../cli/lib/session-query-collector.mjs";
 
@@ -581,11 +586,9 @@ describe("dure ls canonical session projection", () => {
     expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
     const parsed = JSON.parse(result.stdout);
     expect(parsed.sessions.map((session) => session.sessionId)).toEqual(["runtime-native-successor"]);
-    expect(parsed).toMatchObject({ inventoryComplete: true, truncation: { items: false, omittedCount: 0 } });
-    // Without --alive the bounded first page still reports its truncation.
-    const unfiltered = JSON.parse(runSessionCli(root, hmux, ["ls", "--json"]).stdout);
-    expect(unfiltered.truncation.items).toBe(true);
-    expect(unfiltered.sessions.map((session) => session.sessionId)).not.toContain("runtime-native-successor");
+    expect(parsed).toMatchObject({
+      inventoryComplete: true, aliveComplete: true, truncation: { items: false, omittedCount: 0 },
+    });
   });
 
   it("keeps --alive to the first page with its truncation when Hmux cannot paginate", () => {
@@ -600,7 +603,154 @@ describe("dure ls canonical session projection", () => {
     const result = runSessionCli(root, hmux, ["ls", "--alive"]);
 
     expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
-    expect(result.stdout).toContain("Inventory truncated.");
+    expect(result.stdout).toContain("Inventory truncated; live sessions may be missing.");
+  });
+
+  describe("plain dure ls lists live Sessions first", () => {
+    const exited = { lifecycle: "exited", health: "exited", manifestLifecycle: "exited",
+      effectiveLifecycle: "exited", exit: { kind: "normal", exit_code: 0 } };
+    const paginated = {
+      capabilities: ["bounded_session_catalog_query_v1", "bounded_session_catalog_pagination_v1"],
+    };
+    const ids = (report) => report.sessions.map((session) => session.sessionId);
+
+    it("puts live Sessions before finished ones on a page that holds the whole census", () => {
+      const root = temporaryRoot();
+      const hmux = installHmuxStub(root, [hmuxSession(1, exited), hmuxSession(2)]);
+
+      const parsed = JSON.parse(runSessionCli(root, hmux, ["ls", "--json"]).stdout);
+
+      expect(ids(parsed)).toEqual(["session-2", "session-1"]);
+      expect(parsed).toMatchObject({ inventoryComplete: true, aliveComplete: true });
+    });
+
+    it("lists a live Session that finished Sessions push past the first page (#1255)", () => {
+      const root = temporaryRoot();
+      // A workspace with a long history of finished runs: the first page fills
+      // with them while a teammate that is still running sorts after them.
+      const hmux = installHmuxStub(root, [
+        ...Array.from({ length: 140 }, (_, index) => hmuxSession(index + 1, exited)),
+        hmuxSession(141, { session_id: "teammate", workspace_id: "workspace-zz-team" }),
+      ], paginated);
+
+      const result = runSessionCli(root, hmux, ["ls", "--json"]);
+
+      expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+      const parsed = JSON.parse(result.stdout);
+      expect(ids(parsed)[0]).toBe("teammate");
+      expect(parsed.sessions).toHaveLength(128);
+      expect(parsed).toMatchObject({
+        inventoryComplete: false,
+        aliveComplete: true,
+        truncation: { items: true, omittedCount: 13 },
+      });
+      expect(parsed).not.toHaveProperty("pagination");
+      const table = runSessionCli(root, hmux, ["ls"]).stdout.trim().split("\n");
+      expect(table[1].split("\t")[0]).toBe("teammate");
+      expect(table.at(-1)).toBe(
+        "Every live session is listed. Not shown: 13 sessions that are not alive. " +
+          "Use dure ls --cursor start to enumerate all pages.",
+      );
+    });
+
+    it("keeps the first page, live rows first, when Hmux cannot paginate", () => {
+      const root = temporaryRoot();
+      const hmux = installHmuxStub(root, [
+        hmuxSession(1),
+        ...Array.from({ length: 128 }, (_, index) => hmuxSession(index + 2, exited)),
+        hmuxSession(130, { session_id: "teammate", workspace_id: "workspace-zz-team" }),
+      ]);
+
+      const parsed = JSON.parse(runSessionCli(root, hmux, ["ls", "--json"]).stdout);
+
+      expect(ids(parsed)[0]).toBe("session-1");
+      expect(ids(parsed)).not.toContain("teammate");
+      expect(parsed).toMatchObject({
+        aliveComplete: false, truncation: { items: true, omittedCount: 2 },
+      });
+      expect(runSessionCli(root, hmux, ["ls"]).stdout.trim().split("\n").at(-1)).toBe(
+        "Inventory truncated; live sessions may be missing. " +
+          "Use dure ls --cursor start to enumerate all pages.",
+      );
+    });
+
+    it("says live Sessions may be missing when more are alive than a page holds", () => {
+      const root = temporaryRoot();
+      const hmux = installHmuxStub(
+        root,
+        Array.from({ length: 130 }, (_, index) => hmuxSession(index + 1)),
+        paginated,
+      );
+
+      const parsed = JSON.parse(runSessionCli(root, hmux, ["ls", "--json"]).stdout);
+
+      expect(parsed.sessions).toHaveLength(128);
+      expect(parsed).toMatchObject({
+        aliveComplete: false, truncation: { items: true, omittedCount: 2 },
+      });
+    });
+
+    // Projected rows and pages for collecting without Hmux.
+    const row = (id, health) => ({
+      sessionId: `session-${id}`, workspaceId: "workspace-1",
+      liveness: { state: { healthy: "alive", exited: "exited" }[health] ?? "unknown", health },
+    });
+    const page = (sessions, { maxItems = 128, nextCursor } = {}) => ({
+      kind: "dure.sessions.list", sessions, inventoryComplete: false, observationComplete: true,
+      truncation: { items: true, omittedCount: 5000 }, limits: { maxItems },
+      durationMs: 1, source: { kind: "local_hmux" },
+      ...(nextCursor === undefined ? {} : { pagination: { nextCursor, consistency: "live" } }),
+    });
+
+    it("says live Sessions may be missing when the census outlasts the pages it reads", async () => {
+      let pages = 0;
+      const collect = async ({ cursor }) => {
+        if (cursor === undefined) return page([row(0, "exited")]);
+        pages += 1;
+        return page([row(pages, "healthy")], { nextCursor: `after-${pages}` });
+      };
+
+      const listing = await collectLiveFirstSessionQuery({}, collect);
+
+      expect(pages).toBe(16);
+      expect(ids(listing)).toEqual([
+        ...Array.from({ length: 16 }, (_, index) => `session-${index + 1}`),
+        "session-0",
+      ]);
+      expect(listing).toMatchObject({ aliveComplete: false, truncation: { items: true } });
+      expect(sessionPageNotice(listing)).toBe(
+        "Inventory truncated; live sessions may be missing. " +
+          "Use dure ls --cursor start to enumerate all pages.",
+      );
+    });
+
+    it("counts a left-out row it could not probe as possibly live", async () => {
+      const listing = (left) => collectLiveFirstSessionQuery({}, async ({ cursor }) =>
+        cursor === undefined
+          ? page([row(1, "exited")], { maxItems: 1 })
+          : page([row(1, "exited"), row(2, left)], { maxItems: 1, nextCursor: null }));
+
+      const unprobed = await listing("unprobed");
+      const exited = await listing("exited");
+
+      expect(ids(unprobed)).toEqual(["session-1"]);
+      expect(unprobed).toMatchObject({ aliveComplete: false, truncation: { omittedCount: 1 } });
+      expect(exited).toMatchObject({ aliveComplete: true, truncation: { omittedCount: 1 } });
+      expect(sessionPageNotice(exited)).toBe(
+        "Every live session is listed. Not shown: 1 session that is not alive. " +
+          "Use dure ls --cursor start to enumerate all pages.",
+      );
+    });
+
+    it("keeps an explicit cursor page in census order", () => {
+      const root = temporaryRoot();
+      const hmux = installHmuxStub(root, [hmuxSession(1, exited), hmuxSession(2)], paginated);
+
+      const parsed = JSON.parse(runSessionCli(root, hmux, ["ls", "--cursor", "start", "--json"]).stdout);
+
+      expect(ids(parsed)).toEqual(["session-1", "session-2"]);
+      expect(parsed).toMatchObject({ aliveComplete: true, pagination: { nextCursor: null } });
+    });
   });
 
   it("filters sessions with --hide-provider to exclude specific providers", () => {
@@ -773,11 +923,13 @@ describe("dure ls --all-backends", () => {
       complete: false,
       partial: true,
       inventoryComplete: false,
+      // The unreachable backend may run live Sessions nobody could list.
+      aliveComplete: false,
       source: { kind: "all_backends", appDaemonRequired: false },
       sessions: [{ backendProfileId: "remote-build", sessionId: "session-1" }],
     });
     expect(report.backends).toEqual([
-      expect.objectContaining({ backendProfileId: "remote-build", status: "ok" }),
+      expect.objectContaining({ backendProfileId: "remote-build", status: "ok", aliveComplete: true }),
       expect.objectContaining({
         backendProfileId: "remote-down",
         status: "error",
@@ -856,14 +1008,17 @@ describe("dure ls --all-backends", () => {
 
     expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
     expect(result.stdout).toContain(
-      "remote-build: Inventory truncated. Use dure ls --cursor start --backend remote-build to enumerate all pages.",
+      "remote-build: Inventory truncated; live sessions may be missing. " +
+        "Use dure ls --cursor start --backend remote-build to enumerate all pages.",
     );
     const json = JSON.parse(
       runSessionCli(root, unusedHmux(root), ["ls", "--all-backends", "--json"], environment).stdout,
     );
     expect(json.truncation).toEqual({ items: true, omittedCount: 1 });
+    expect(json.aliveComplete).toBe(false);
     expect(json.backends[0]).toMatchObject({
       backendProfileId: "remote-build",
+      aliveComplete: false,
       truncation: { items: true, omittedCount: 1 },
     });
   });

@@ -40,6 +40,11 @@ dure projects list             # project ids; dure spaces list gives desk ids
 
 `FAILURE`, not `LIVE`, is the column that explains a broken session.
 
+Plain `dure ls` lists every live session first, then fills its page of 128
+rows with sessions that are not alive. Do not conclude that an unlisted
+session is down unless `aliveComplete` is true in `--json`; when rows are
+left out, the table's last line says whether live sessions may be among them.
+
 For a full backend inventory, start with `dure ls --cursor start --json` and
 pass each `pagination.nextCursor` back to `--cursor` until it is `null`. Keep
 the same backend for every page. This includes sessions without client panes.
