@@ -34,7 +34,8 @@ Options:
   -h, --help             Show this help before specifying a recipient
   --                     Stop parsing options
 
-The recipient may be an agent name, project/name, or exact local managed Session ID.
+The recipient may be an agent name, project/name, exact local managed Session ID, or
+the ID of a pane that shows the Agent (from dure client observe), mounted or not.
 A name that Agents in several projects share selects the one in the sending Agent's
 own project when exactly one there has it; otherwise nothing is sent and the
 candidates are listed. The receipt names the Agent as project/name.

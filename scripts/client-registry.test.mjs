@@ -5,6 +5,7 @@ import {
   qualifiedAgentName,
   selectAgents,
 } from "../cli/lib/client-registry.mjs";
+import { savedClientPresentation, savedPane } from "./lib/dure-session-test-fixture.mjs";
 
 const agent = (id, name, project, sessionId = `session-${id}`) => ({ id, name, project, sessionId });
 
@@ -44,6 +45,36 @@ describe("name selection scoped to the caller's project", () => {
   it("leaves a unique match and an exact Agent ID unchanged", () => {
     expect(matchingAgents(registry, "beta/reviewer", { callerSessionId: "session-lead" })).toEqual([stale]);
     expect(selectAgents(registry, "agent-stale", { callerSessionId: "session-lead" })).toEqual([stale]);
+  });
+});
+
+// The app's saved projection lists every Space's panes, mounted or not (#1211).
+describe("pane ID selection", () => {
+  const withPanes = {
+    ...registry,
+    clientPresentation: savedClientPresentation([
+      savedPane("pane-stale", { agentId: "agent-stale" }),
+      savedPane("pane-shell"),
+      savedPane("pane-gone", { agentId: "agent-removed" }),
+    ]),
+  };
+
+  it("selects the Agent a saved pane shows, even where its name is shared", () => {
+    expect(matchingAgents(withPanes, "pane-stale", { callerSessionId: "session-lead" })).toEqual([stale]);
+    expect(selectAgents(withPanes, "pane-stale")).toEqual([stale]);
+  });
+
+  it("selects nothing for a pane without an Agent, an Agent no longer listed or an unknown pane", () => {
+    expect(matchingAgents(withPanes, "pane-shell")).toEqual([]);
+    expect(matchingAgents(withPanes, "pane-gone")).toEqual([]);
+    expect(matchingAgents(withPanes, "pane-unknown")).toEqual([]);
+  });
+
+  it("leaves names first and ignores a projection the CLI cannot read", () => {
+    const named = { ...withPanes, agents: [...withPanes.agents, agent("agent-odd", "pane-stale", "alpha")] };
+    expect(matchingAgents(named, "pane-stale")).toEqual([named.agents[3]]);
+    const unreadable = { ...registry, clientPresentation: { ...withPanes.clientPresentation, schemaVersion: 99 } };
+    expect(matchingAgents(unreadable, "pane-stale")).toEqual([]);
   });
 });
 
