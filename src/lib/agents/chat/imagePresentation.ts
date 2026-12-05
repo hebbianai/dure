@@ -56,6 +56,25 @@ export function thumbnailBox(
 	};
 }
 
+/** The image types a message shows as thumbnails, by file extension: the
+ * ones the computer reads back for an attached file and every client draws.
+ * Any other attached file shows by its name. */
+const SHOWN_IMAGE_EXTENSIONS: ReadonlySet<string> = new Set([
+	"png",
+	"jpg",
+	"jpeg",
+	"gif",
+	"webp",
+]);
+
+/** Whether a file attached to a message shows as a thumbnail, by its name. */
+export function isShownImageFile(fileName: string): boolean {
+	const dot = fileName.lastIndexOf(".");
+	return (
+		dot > 0 && SHOWN_IMAGE_EXTENSIONS.has(fileName.slice(dot + 1).toLowerCase())
+	);
+}
+
 /** Splits a line at its `[Image #N]` tokens, keeping each token's number. */
 const IMAGE_TOKEN = /\[Image #(\d+)\]/;
 

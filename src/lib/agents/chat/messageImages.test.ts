@@ -132,7 +132,24 @@ describe("presentUserMessage", () => {
 		expect(presentUserMessage("  just text\n")).toEqual({
 			text: "  just text\n",
 			images: [],
+			files: [],
 		});
+	});
+
+	it("shows attached images as thumbnails and every other attached file by name", () => {
+		const message = presentUserMessage(
+			buildPromptWithAttachments("This is what CI shows", [
+				"/tmp/drop/0-ci.PNG",
+				"/tmp/drop/1-build.log",
+				"/tmp/drop/2-trace.json",
+			]),
+		);
+		expect(message.text).toBe("This is what CI shows");
+		expect(message.images.map((image) => image.fileName)).toEqual(["0-ci.PNG"]);
+		expect(message.files).toEqual([
+			{ fileName: "1-build.log", path: "/tmp/drop/1-build.log" },
+			{ fileName: "2-trace.json", path: "/tmp/drop/2-trace.json" },
+		]);
 	});
 });
 
@@ -156,6 +173,41 @@ describe("promptSummary", () => {
 		expect(
 			promptSummary(buildPromptWithAttachments("[Image #6]", ["/a/1.png"])),
 		).toBe(t("agents.chat.image.count", { count: 2 }));
+	});
+
+	it("names the files a prompt of only files held, and counts no file as an image", () => {
+		expect(
+			promptSummary(
+				buildPromptWithAttachments("", ["/a/0-build.log", "/a/1-trace.json"]),
+			),
+		).toBe("0-build.log, 1-trace.json");
+		expect(
+			promptSummary(
+				buildPromptWithAttachments("", ["/a/0-shot.png", "/a/1-build.log"]),
+			),
+		).toBe(t("agents.chat.image.label"));
+	});
+
+	it("reads a prompt Claude Code recorded as a paste as it was sent", () => {
+		const sent = buildPromptWithAttachments("This is what CI shows", [
+			"/a/0-shot.png",
+			"/a/1-build.log",
+		]);
+		expect(
+			promptSummary(
+				`\n\n<pasted_content id="ab79">\n${sent}\n</pasted_content id="ab79">\n`,
+			),
+		).toBe("This is what CI shows");
+		// A long one, as a conversation file's recent prompts keep it: cut to
+		// 4096 characters, its closing tag and references gone.
+		const long = `${"word ".repeat(900)}end`;
+		const cut = Array.from(
+			`\n\n<pasted_content id="ab79">\n${buildPromptWithAttachments(long, ["/a/0-shot.png"])}\n</pasted_content id="ab79">\n`,
+		)
+			.slice(0, 4096)
+			.join("");
+		expect(promptSummary(cut)).toMatch(/^word word /);
+		expect(promptSummary(cut)).not.toContain("pasted_content");
 	});
 
 	it("leaves a prompt without images as written", () => {

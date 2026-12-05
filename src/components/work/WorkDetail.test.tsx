@@ -3,6 +3,7 @@
 import {
 	act,
 	cleanup,
+	createEvent,
 	fireEvent,
 	render,
 	screen,
@@ -39,6 +40,12 @@ const mocks = vi.hoisted(() => ({
 	send: vi.fn(),
 	answer: vi.fn(),
 	switchCredential: vi.fn(),
+	saveFiles: vi.fn(),
+}));
+vi.mock("@/lib/files/sessionFileTransfer", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/files/sessionFileTransfer")>()),
+	saveTerminalSessionAttachments: (...args: unknown[]) =>
+		mocks.saveFiles(...args),
 }));
 vi.mock("@/lib/agents/agentCredentialTransition", () => ({
 	requestAgentCredentialTransition: (...args: unknown[]) =>
@@ -318,6 +325,11 @@ beforeEach(() => {
 	mocks.revealAgent.mockReset();
 	mocks.send.mockReset();
 	mocks.send.mockResolvedValue({ terminalEpoch: "epoch-d", recordId: "1" });
+	mocks.saveFiles.mockReset();
+	mocks.saveFiles.mockResolvedValue([
+		"/tmp/dure-drop/0-pasted-image.png",
+		"/tmp/dure-drop/1-build.log",
+	]);
 	mocks.answer.mockReset();
 	mocks.answer.mockResolvedValue({
 		terminalEpoch: "epoch-d",
@@ -805,6 +817,148 @@ describe("Work detail", () => {
 		expect(composerOf(conversation).value).toBe("");
 		expect(sendOf(conversation).disabled).toBe(true);
 		expect(mocks.terminal).not.toHaveBeenCalled();
+	});
+
+	it("sends a terminal agent the image pasted and the file dropped into its composer, saved where its session reads them", async () => {
+		// The sent message shows its files as thumbnails, which read their
+		// bytes only once in view: here none comes into view.
+		vi.stubGlobal(
+			"IntersectionObserver",
+			class {
+				observe() {}
+				disconnect() {}
+			},
+		);
+		useWorkViewStore.getState().select("d");
+		render(<WorkMain />);
+		const conversation = screen.getByRole("region", {
+			name: t("work.conversation.label"),
+		});
+		await within(conversation).findByText("Fix the flaky test");
+		const composer = composerOf(conversation);
+		const chips = () =>
+			conversation.querySelector('[data-slot="chat-composer-attachments"]')
+				?.textContent ?? "";
+		// A screenshot pasted, then a log dropped in from Finder.
+		const paste = createEvent.paste(composer, {
+			clipboardData: {
+				items: [
+					{
+						type: "image/png",
+						getAsFile: () => ({
+							arrayBuffer: async () => new Uint8Array([1, 2]).buffer,
+						}),
+					},
+				],
+			},
+		});
+		await act(async () => {
+			fireEvent(composer, paste);
+		});
+		expect(paste.defaultPrevented).toBe(true);
+		const log = {
+			name: "build.log",
+			size: 1,
+			arrayBuffer: async () => new Uint8Array([3]).buffer,
+		};
+		await act(async () => {
+			fireEvent.drop(composer, {
+				dataTransfer: { types: ["Files"], files: [log] },
+			});
+		});
+		expect(chips()).toContain("pasted-image.png");
+		expect(chips()).toContain("build.log");
+		// Files alone could be sent; this one says what to look for too.
+		expect(sendOf(conversation).disabled).toBe(false);
+		fireEvent.change(composer, { target: { value: "Why does this fail?" } });
+		fireEvent.click(sendOf(conversation));
+		await waitFor(() => expect(mocks.send).toHaveBeenCalled());
+		// Saved for the agent's terminal session, as a paste into it is.
+		expect(mocks.saveFiles).toHaveBeenCalledWith(
+			expect.objectContaining({ source: "local", sessionId: "s-d" }),
+			"epoch-d",
+			[
+				{ fileName: "pasted-image.png", dataB64: "AQI=" },
+				{ fileName: "build.log", dataB64: "Aw==" },
+			],
+		);
+		expect(mocks.send).toHaveBeenCalledWith(
+			{
+				agentId: "d",
+				backendProfileId: "local",
+				expectedTerminalEpoch: "epoch-d",
+			},
+			[
+				"Why does this fail?",
+				"",
+				"Read the attached image 1 before starting: /tmp/dure-drop/0-pasted-image.png",
+				"Read the attached image 2 before starting: /tmp/dure-drop/1-build.log",
+			].join("\n"),
+		);
+		// The draft is empty again, files too, and the sent message shows its
+		// words and its files as images, not the references.
+		await waitFor(() => expect(chips()).toBe(""));
+		expect(composer.value).toBe("");
+		expect(within(conversation).getByText("Why does this fail?")).toBeTruthy();
+		expect(
+			within(conversation).queryByText(/Read the attached image/),
+		).toBeNull();
+		// The image as a thumbnail; the log by name, marked as a file.
+		expect(
+			within(conversation)
+				.getAllByRole("img")
+				.map((image) => image.getAttribute("aria-label")),
+		).toContain("0-pasted-image.png");
+		const files = conversation.querySelector('[data-slot="message-files"]');
+		expect(files?.textContent).toBe("1-build.log");
+		vi.unstubAllGlobals();
+	});
+
+	it("keeps a terminal agent's draft and files when they cannot be saved, and says why", async () => {
+		mocks.saveFiles.mockRejectedValue(
+			new Error(t("files.transfer.sessionChanged")),
+		);
+		useWorkViewStore.getState().select("d");
+		render(<WorkMain />);
+		const conversation = screen.getByRole("region", {
+			name: t("work.conversation.label"),
+		});
+		await within(conversation).findByText("Fix the flaky test");
+		const composer = composerOf(conversation);
+		await act(async () => {
+			fireEvent.drop(composer, {
+				dataTransfer: {
+					types: ["Files"],
+					files: [
+						{
+							name: "build.log",
+							size: 1,
+							arrayBuffer: async () => new Uint8Array([3]).buffer,
+						},
+					],
+				},
+			});
+		});
+		fireEvent.change(composer, { target: { value: "Look at this" } });
+		fireEvent.click(sendOf(conversation));
+		// One quiet line inside the composer, above the files it kept.
+		const reason = await within(conversation).findByText(
+			t("files.transfer.sessionChanged"),
+		);
+		const attachments = conversation.querySelector(
+			'[data-slot="chat-composer-attachments"]',
+		) as HTMLElement;
+		expect(attachments.contains(reason)).toBe(true);
+		expect(reason.getAttribute("role")).toBe("alert");
+		expect(mocks.send).not.toHaveBeenCalled();
+		expect(composer.value).toBe("Look at this");
+		expect(attachments.textContent).toContain("build.log");
+		expect(sendOf(conversation).disabled).toBe(false);
+		// The next change to the draft takes the line away.
+		fireEvent.change(composer, { target: { value: "Look at this again" } });
+		expect(
+			within(conversation).queryByText(t("files.transfer.sessionChanged")),
+		).toBeNull();
 	});
 
 	it("keeps a terminal agent's draft while it works and sends nothing until its prompt is idle", async () => {
