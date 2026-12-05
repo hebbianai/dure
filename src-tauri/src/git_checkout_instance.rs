@@ -2,7 +2,7 @@ use dure_git_checkout::{GitCheckoutCaptureRequestV1, GitCheckoutRemovalRequestV1
 pub use dure_git_checkout::{
     GitCheckoutInstanceError, GitCheckoutInstanceV1, GitCheckoutPathObservationV1,
     GitCheckoutReclaimOutcome, GitCheckoutReclaimScan, GitCheckoutRemovalPolicyV1,
-    GitCheckoutRemovalReceiptV1,
+    GitCheckoutRemovalReceiptV1, GitCheckoutStorage,
 };
 
 /// One confirmation removes at most this many checkouts.
@@ -72,6 +72,24 @@ pub fn scan_reclaimable_worktrees(
     protected_roots: Vec<std::path::PathBuf>,
 ) -> Result<GitCheckoutReclaimScan, GitCheckoutInstanceError> {
     dure_git_checkout::scan_reclaimable_checkouts(std::path::Path::new(&repo), &protected_roots)
+}
+
+/// Every checkout of one local project with its build output, the free space
+/// of its volume, and for each worktree the product created whether it may
+/// be removed and why, for Settings → Storage. Walks only when asked, at
+/// background priority. Read-only.
+#[tauri::command(async)]
+pub fn inspect_checkout_storage(
+    repo: String,
+    protected_roots: Vec<std::path::PathBuf>,
+) -> Result<GitCheckoutStorage, GitCheckoutInstanceError> {
+    // Nothing cancels a walk the page asked for; it ends with the walk.
+    let never = std::sync::atomic::AtomicBool::new(false);
+    dure_git_checkout::inspect_checkout_storage(
+        std::path::Path::new(&repo),
+        &protected_roots,
+        &never,
+    )
 }
 
 /// Remove the offered checkouts one by one, each re-checked first. Outcomes

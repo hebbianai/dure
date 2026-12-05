@@ -154,13 +154,9 @@ export function removableBytes(scan: WorktreeReclaimScan): number {
 	);
 }
 
-/** The worktree's path under the repository root when it lies there
+/** A checkout's path under the repository root when it lies there
  *  (`.worktrees/name`), otherwise its full path. */
-export function worktreeDisplayPath(
-	repositoryPath: string,
-	checkout: WorktreeReclaimCandidate,
-): string {
-	const path = checkout.instance.canonicalPath;
+export function worktreeDisplayPath(repositoryPath: string, path: string): string {
 	const root = repositoryPath.replace(/[\\/]+$/, "");
 	const rest = path.slice(root.length);
 	return path.startsWith(root) && /^[\\/]/.test(rest) && rest.length > 1
@@ -236,4 +232,124 @@ export function parseVolumeSpaces(
 		}
 		return { freeBytes: space.freeBytes, totalBytes: space.totalBytes };
 	});
+}
+
+/** Why a removable worktree can go. */
+export type WorktreeReclaimReason = "merged" | "no_session";
+
+/** One checkout of a project and the build output it holds. */
+export interface CheckoutStorageEntry {
+	path: string;
+	branch: string | null;
+	/** The project's own checkout rather than a linked worktree. */
+	main: boolean;
+	buildOutputBytes: number;
+	/** Present for a worktree Dure created. */
+	reclaim: WorktreeReclaimCandidate | null;
+	reclaimReason: WorktreeReclaimReason | null;
+}
+
+export interface CheckoutStorage {
+	repositoryPath: string;
+	/** The volume holding the project; null when it couldn't be read. */
+	volume: (VolumeSpace & { id: string }) | null;
+	checkouts: CheckoutStorageEntry[];
+}
+
+function parseStorageEntry(value: unknown): CheckoutStorageEntry {
+	const entry = record(value);
+	if (
+		!entry ||
+		typeof entry.path !== "string" ||
+		!(entry.branch === null || typeof entry.branch === "string") ||
+		typeof entry.main !== "boolean" ||
+		!isByteCount(entry.buildOutputBytes) ||
+		!(entry.reclaimReason === null ||
+			entry.reclaimReason === "merged" ||
+			entry.reclaimReason === "no_session")
+	) {
+		throw new Error("Invalid checkout storage entry");
+	}
+	return {
+		path: entry.path,
+		branch: entry.branch,
+		main: entry.main,
+		buildOutputBytes: entry.buildOutputBytes,
+		reclaim: entry.reclaim === null ? null : parseCandidate(entry.reclaim),
+		reclaimReason: entry.reclaimReason,
+	};
+}
+
+/** Parses one project's storage inspection at the IPC boundary. */
+export function parseCheckoutStorage(value: unknown): CheckoutStorage {
+	const storage = record(value);
+	const volume = record(storage?.volume);
+	if (
+		!storage ||
+		typeof storage.repositoryPath !== "string" ||
+		!Array.isArray(storage.checkouts) ||
+		!(
+			storage.volume === null ||
+			(volume &&
+				typeof volume.id === "string" &&
+				isByteCount(volume.freeBytes) &&
+				isByteCount(volume.totalBytes))
+		)
+	) {
+		throw new Error("Invalid checkout storage");
+	}
+	return {
+		repositoryPath: storage.repositoryPath,
+		volume: volume
+			? {
+					id: volume.id as string,
+					freeBytes: volume.freeBytes as number,
+					totalBytes: volume.totalBytes as number,
+				}
+			: null,
+		checkouts: storage.checkouts.map(parseStorageEntry),
+	};
+}
+
+/** The reclaim view of an inspection: the same list a scan returns. */
+export function reclaimScanOf(storage: CheckoutStorage): WorktreeReclaimScan {
+	return {
+		repositoryPath: storage.repositoryPath,
+		checkouts: storage.checkouts.flatMap((entry) =>
+			entry.reclaim ? [entry.reclaim] : [],
+		),
+	};
+}
+
+export function buildOutputBytes(storage: CheckoutStorage): number {
+	return storage.checkouts.reduce(
+		(total, entry) => total + entry.buildOutputBytes,
+		0,
+	);
+}
+
+/** The checkouts holding build output, largest first. */
+export function checkoutsByBuildOutput(
+	storage: CheckoutStorage,
+): CheckoutStorageEntry[] {
+	return storage.checkouts
+		.filter((entry) => entry.buildOutputBytes > 0)
+		.sort((left, right) => right.buildOutputBytes - left.buildOutputBytes);
+}
+
+/** Each volume once, with the projects on it, in the order given. */
+export function volumesOf<T>(
+	projects: readonly { project: T; storage: CheckoutStorage }[],
+): { volume: VolumeSpace & { id: string }; projects: T[] }[] {
+	const volumes = new Map<
+		string,
+		{ volume: VolumeSpace & { id: string }; projects: T[] }
+	>();
+	for (const { project, storage } of projects) {
+		if (!storage.volume) continue;
+		const known = volumes.get(storage.volume.id);
+		if (known) known.projects.push(project);
+		else volumes.set(storage.volume.id, { volume: storage.volume, projects: [project] });
+	}
+	return [...volumes.values()];
 }

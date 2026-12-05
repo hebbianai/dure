@@ -1,8 +1,11 @@
-// Settings → Storage: finished Run worktrees per local project (#623).
+// Settings → Storage: build output and finished Run worktrees per local
+// project (#623, #1235).
 //
-// The backend's checkout authority decides which worktrees Dure created and
-// which are safe to remove; this lists its answer, totals the size and asks
-// once, in place, before removing them with plain `git worktree remove`.
+// For each project this shows the build output its checkouts hold, largest
+// first, and the free space of the disk it is on. The backend's checkout
+// authority decides which worktrees Dure created and which are safe to
+// remove; this lists its answer, totals the size and asks once, in place,
+// before removing them with plain `git worktree remove`.
 
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { useLocalRepositoryProjects } from "@/components/scm/useLocalRepositoryProjects";
@@ -13,19 +16,23 @@ import { InlineConfirmRow } from "@/components/ui/inline-confirm";
 import { RefreshButton } from "@/components/ui/refresh-button";
 import { t } from "@/lib/i18n";
 import {
+	buildOutputBytes,
+	type CheckoutStorage,
+	checkoutsByBuildOutput,
 	keptWorktrees,
 	removableBytes,
 	removableWorktrees,
-	type WorktreeReclaimCandidate,
+	volumesOf,
 	type WorktreeReclaimHold,
+	type WorktreeReclaimReason,
 	type WorktreeReclaimSummary,
 	worktreeDisplayPath,
 } from "@/lib/scm/worktrees/worktreeReclaim";
 import {
 	getWorktreeReclaimState,
+	inspectProjectStorage,
 	type ProjectWorktreeReclaim,
 	reclaimProjectWorktrees,
-	scanProjectWorktrees,
 	subscribeWorktreeReclaim,
 } from "@/lib/scm/worktrees/worktreeReclaimStore";
 import { formatBytes } from "@/lib/usage/systemResources";
@@ -48,31 +55,52 @@ function holdLabel(hold: WorktreeReclaimHold): string {
 	}
 }
 
+function reasonLabel(reason: WorktreeReclaimReason): string {
+	return reason === "merged"
+		? t("settings.storage.worktrees.reason.merged")
+		: t("settings.storage.worktrees.reason.noSession");
+}
+
+function checkoutName(branch: string | null): string {
+	return branch ?? t("settings.storage.worktrees.detached");
+}
+
 function WorktreeRow({
-	repositoryPath,
-	checkout,
+	name,
+	path,
 	detail,
 }: {
-	repositoryPath: string;
-	checkout: WorktreeReclaimCandidate;
+	name: string;
+	path: string;
 	detail: string;
 }) {
 	return (
 		<li className="flex min-w-0 items-baseline gap-3 py-1">
 			<span className="min-w-0 flex-1">
-				<span className="block truncate text-xs text-foreground">
-					{checkout.branch ?? t("settings.storage.worktrees.detached")}
-				</span>
+				<span className="block truncate text-xs text-foreground">{name}</span>
 				<span
 					className="block truncate font-mono text-xs text-muted-foreground/80"
 					data-selectable
 				>
-					{worktreeDisplayPath(repositoryPath, checkout)}
+					{path}
 				</span>
 			</span>
-			<span className="shrink-0 text-xs text-muted-foreground">{detail}</span>
+			<span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+				{detail}
+			</span>
 		</li>
 	);
+}
+
+/** Why a removable worktree can go, from the latest inspection. */
+function removableDetail(
+	storage: CheckoutStorage | undefined,
+	path: string,
+	sizeBytes: number | null,
+): string {
+	const reason = storage?.checkouts.find((entry) => entry.path === path)?.reclaimReason;
+	const size = formatBytes(sizeBytes ?? 0);
+	return reason ? `${size} · ${reasonLabel(reason)}` : size;
 }
 
 function SummaryText({ summary }: { summary: WorktreeReclaimSummary }) {
@@ -121,10 +149,17 @@ function statusText(entry: ProjectWorktreeReclaim | undefined): string {
 	}
 	const count = removableWorktrees(entry.scan).length;
 	const size = formatBytes(removableBytes(entry.scan));
-	if (count === 0) return t("settings.storage.worktrees.none");
-	return count === 1
-		? t("settings.storage.worktrees.removableOne", { size })
-		: t("settings.storage.worktrees.removableMany", { count, size });
+	const removable =
+		count === 0
+			? t("settings.storage.worktrees.none")
+			: count === 1
+				? t("settings.storage.worktrees.removableOne", { size })
+				: t("settings.storage.worktrees.removableMany", { count, size });
+	if (!entry.storage) return removable;
+	const built = t("settings.storage.worktrees.buildOutput", {
+		size: formatBytes(buildOutputBytes(entry.storage)),
+	});
+	return `${built} · ${removable}`;
 }
 
 function ProjectWorktrees({
@@ -136,8 +171,10 @@ function ProjectWorktrees({
 }) {
 	const [confirming, setConfirming] = useState(false);
 	const scan = entry?.scan;
+	const storage = entry?.storage;
 	const removable = scan ? removableWorktrees(scan) : [];
 	const kept = scan ? keptWorktrees(scan) : [];
+	const building = storage ? checkoutsByBuildOutput(storage) : [];
 	const busy = entry?.status === "scanning" || entry?.status === "removing";
 	const ready = entry?.status === "ready";
 	return (
@@ -152,7 +189,7 @@ function ProjectWorktrees({
 				<RefreshButton
 					busy={entry?.status === "scanning"}
 					disabled={busy}
-					onClick={() => void scanProjectWorktrees(project.path)}
+					onClick={() => void inspectProjectStorage(project.path)}
 				/>
 				{removable.length > 0 && !confirming ? (
 					<Button
@@ -192,6 +229,28 @@ function ProjectWorktrees({
 			{entry?.status === "ready" && entry.summary ? (
 				<SummaryText summary={entry.summary} />
 			) : null}
+			{storage && building.length > 0 ? (
+				<Disclosure
+					label={t("settings.storage.worktrees.showBuildOutput", {
+						count: building.length,
+					})}
+				>
+					<ul>
+						{building.map((entry) => (
+							<WorktreeRow
+								key={entry.path}
+								name={
+									entry.main
+										? t("settings.storage.worktrees.mainCheckout")
+										: checkoutName(entry.branch)
+								}
+								path={worktreeDisplayPath(storage.repositoryPath, entry.path)}
+								detail={formatBytes(entry.buildOutputBytes)}
+							/>
+						))}
+					</ul>
+				</Disclosure>
+			) : null}
 			{scan && removable.length > 0 ? (
 				<Disclosure
 					label={t("settings.storage.worktrees.showRemovable", {
@@ -202,9 +261,16 @@ function ProjectWorktrees({
 						{removable.map((checkout) => (
 							<WorktreeRow
 								key={checkout.instance.instanceToken}
-								repositoryPath={scan.repositoryPath}
-								checkout={checkout}
-								detail={formatBytes(checkout.sizeBytes ?? 0)}
+								name={checkoutName(checkout.branch)}
+								path={worktreeDisplayPath(
+									scan.repositoryPath,
+									checkout.instance.canonicalPath,
+								)}
+								detail={removableDetail(
+									storage,
+									checkout.instance.canonicalPath,
+									checkout.sizeBytes,
+								)}
 							/>
 						))}
 					</ul>
@@ -220,8 +286,11 @@ function ProjectWorktrees({
 						{kept.map((checkout) => (
 							<WorktreeRow
 								key={checkout.instance.instanceToken}
-								repositoryPath={scan.repositoryPath}
-								checkout={checkout}
+								name={checkoutName(checkout.branch)}
+								path={worktreeDisplayPath(
+									scan.repositoryPath,
+									checkout.instance.canonicalPath,
+								)}
 								detail={holdLabel(checkout.hold)}
 							/>
 						))}
@@ -232,8 +301,41 @@ function ProjectWorktrees({
 	);
 }
 
-/** Every registered local Git project, scanned when the page opens. */
-export function FinishedWorktreesSection() {
+/** The free space of each disk the projects are on; with several disks,
+ *  each names its projects. */
+function FreeSpace({
+	projects,
+	state,
+}: {
+	projects: readonly Project[];
+	state: Readonly<Record<string, ProjectWorktreeReclaim>>;
+}) {
+	const volumes = volumesOf(
+		projects.flatMap((project) => {
+			const storage = state[project.path]?.storage;
+			return storage ? [{ project, storage }] : [];
+		}),
+	);
+	return volumes.map(({ volume, projects: onVolume }) => {
+		const values = {
+			free: formatBytes(volume.freeBytes),
+			total: formatBytes(volume.totalBytes),
+		};
+		return (
+			<p key={volume.id} className="text-xs tabular-nums text-muted-foreground">
+				{volumes.length === 1
+					? t("settings.storage.worktrees.freeSpace", values)
+					: t("settings.storage.worktrees.freeSpaceOn", {
+							...values,
+							projects: onVolume.map((project) => project.name).join(", "),
+						})}
+			</p>
+		);
+	});
+}
+
+/** Every registered local Git project, inspected when the page opens. */
+export function ProjectStorageSection() {
 	const local = useLocalRepositoryProjects();
 	const state = useSyncExternalStore(
 		subscribeWorktreeReclaim,
@@ -242,7 +344,7 @@ export function FinishedWorktreesSection() {
 	const paths = local.map((project) => project.path).join("\n");
 	useEffect(() => {
 		for (const path of paths ? paths.split("\n") : []) {
-			void scanProjectWorktrees(path);
+			void inspectProjectStorage(path);
 		}
 	}, [paths]);
 	if (local.length === 0) return null;
@@ -255,6 +357,7 @@ export function FinishedWorktreesSection() {
 				<p className="text-xs text-muted-foreground">
 					{t("settings.storage.worktrees.desc")}
 				</p>
+				<FreeSpace projects={local} state={state.projects} />
 			</div>
 			{local.map((project) => (
 				<ProjectWorktrees
