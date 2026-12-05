@@ -73,6 +73,7 @@ import {
 import { runQuickDispatch } from "@/lib/agents/quickDispatch/quickDispatchRun";
 import { agentSpawnRuntime } from "@/lib/agents/agentSpawnRuntime";
 import { launchRuntimeVersion } from "@/lib/agents/providerModelRequirements";
+import { createPromptAttachmentSave } from "@/lib/agents/promptAttachmentSave";
 import type { QuickDispatchPrefill } from "@/lib/agents/quickDispatch/quickDispatchActivation";
 import { t } from "@/lib/i18n";
 import { useProviderCatalog } from "@/components/agents/useProviderCatalog";
@@ -266,8 +267,12 @@ export function QuickDispatchOverlay({
 	};
 
 	const [attachments, setAttachments] = useState<DroppedFilePayload[]>([]);
+	const [attachmentSave] = useState(createPromptAttachmentSave);
 	const submissionRef = useRef<object | null>(null);
-	useEffect(() => () => { submissionRef.current = null; }, [open, quickDialogOpen, projectId, project?.id, folderDialogOpen]);
+	useEffect(() => () => {
+		submissionRef.current = null;
+		attachmentSave.clear();
+	}, [open, quickDialogOpen, projectId, project?.id, folderDialogOpen, attachmentSave]);
 	const { deferSubmit, remove: removeAttachment, inputProps: attachmentInput } = usePromptAttachments({
 		attachments,
 		setAttachments,
@@ -290,10 +295,9 @@ export function QuickDispatchOverlay({
 		submissionRef.current = submission;
 		setInlineError(null);
 
-		// Minted upfront (not only when attachments exist) so the same id
-		// correlates the attachment directory on disk with the journaled
-		// intent — beginQuickDispatchIntent below reuses this exact id
-		// instead of minting its own (F4).
+		// The first save uses this attempt's id for its directory. A retry
+		// can reference the files already saved by an earlier attempt; the
+		// journal's attachmentPaths remain the authority for those files.
 		const intentId = newQuickDispatchIntentId();
 		let remoteTarget: QuickDispatchIntentV1["remoteTarget"];
 		let launchProject: Project;
@@ -307,9 +311,13 @@ export function QuickDispatchOverlay({
 			}
 			if (submissionRef.current !== submission) return;
 			remoteTarget = quickDispatchRemoteTarget(launchProject, sshHosts);
-			if (attachments.length > 0) attachmentPaths = launchProject.kind === "ssh"
-				? await saveSessionFiles(launchProject.sshHostId, attachments)
-				: await saveQuickDispatchAttachments(intentId, attachments);
+			attachmentPaths = await attachmentSave.save(
+				JSON.stringify([launchProject.id, launchProject.kind, launchProject.path, remoteTarget]),
+				attachments,
+				(files) => launchProject.kind === "ssh"
+					? saveSessionFiles(launchProject.sshHostId, files)
+					: saveQuickDispatchAttachments(intentId, files),
+			);
 		} catch (cause) {
 			if (submissionRef.current !== submission) return;
 			submissionRef.current = null;
@@ -357,6 +365,7 @@ export function QuickDispatchOverlay({
 			return;
 		}
 
+		attachmentSave.clear();
 		onDispatched?.();
 		onClose();
 		track("quick_dispatch_used");

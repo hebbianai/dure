@@ -112,6 +112,8 @@ const codexPersonal: AccountProfile = {
 
 beforeEach(() => {
 	vi.clearAllMocks();
+	mocks.saveRemote.mockReset().mockResolvedValue(["/tmp/remote/image.png"]);
+	mocks.saveAttachments.mockReset().mockResolvedValue([]);
 	mocks.openFolder.mockReset().mockResolvedValue(null);
 	mocks.repositoryStatus.mockReset().mockResolvedValue({ status: "repository" });
 	mocks.homeDir.mockReset().mockResolvedValue(homeProject.path);
@@ -403,6 +405,63 @@ describe("QuickDispatchOverlay", () => {
 		fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
 		await waitFor(() => expect(mocks.begin).toHaveBeenCalledTimes(1));
 		expect(mocks.run).toHaveBeenCalledTimes(1);
+	});
+
+	it.each(["local", "ssh"])("reuses %s attachments after a journal failure, including when the text is edited", async (kind) => {
+		if (kind === "ssh") {
+			const host = { id: "remote", name: "Build", host: "build.test", user: "dev", port: 22, auth: "auto" as const };
+			useStore.setState({ projects: [{ ...repo, kind: "ssh", sshHostId: host.id }], sshHosts: [host] });
+		}
+		const save = kind === "ssh" ? mocks.saveRemote : mocks.saveAttachments;
+		mocks.begin.mockImplementationOnce(() => { throw new Error("storage full"); });
+		mocks.newId.mockReturnValueOnce("qd_first").mockReturnValueOnce("qd_retry");
+		save.mockResolvedValueOnce(["/saved/original/image.png"]);
+		render(<QuickDispatchOverlay open onClose={vi.fn()} />);
+		const file = { name: "image.png", size: 3, arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer };
+		fireEvent.drop(screen.getByRole("textbox"), { dataTransfer: { types: ["Files"], files: [file] } });
+		await screen.findByText("image.png");
+		fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
+		await screen.findByText(t("agents.quickDispatch.storageFailed"));
+		expect(mocks.run).not.toHaveBeenCalled();
+		fireEvent.change(screen.getByRole("textbox"), { target: { value: "Inspect the image" } });
+		fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
+		await waitFor(() => expect(mocks.run).toHaveBeenCalledTimes(1));
+		expect(save).toHaveBeenCalledTimes(1);
+		expect(mocks.newId).toHaveBeenCalledTimes(2);
+		expect(mocks.begin).toHaveBeenLastCalledWith(expect.objectContaining({
+			promptText: "Inspect the image",
+			attachmentPaths: ["/saved/original/image.png"],
+		}));
+	});
+
+	it.each(["files", "host", "dialog"])("saves again after the %s changes following a journal failure", async (change) => {
+		const host = { id: "remote", name: "Build", host: "build.test", user: "dev", port: 22, auth: "auto" as const, registrationGeneration: "first" };
+		useStore.setState({ projects: [{ ...repo, kind: "ssh", sshHostId: host.id }], sshHosts: [host] });
+		mocks.begin.mockImplementationOnce(() => { throw new Error("storage full"); });
+		mocks.saveRemote.mockResolvedValueOnce(["/first/image.png"]).mockResolvedValueOnce(["/next/image.png"]);
+		const onClose = vi.fn();
+		const view = render(<QuickDispatchOverlay open onClose={onClose} />);
+		const drop = async (bytes: number[]) => {
+			const file = { name: "image.png", size: bytes.length, arrayBuffer: async () => new Uint8Array(bytes).buffer };
+			fireEvent.drop(screen.getByRole("textbox"), { dataTransfer: { types: ["Files"], files: [file] } });
+			await screen.findByText("image.png");
+		};
+		await drop([1, 2, 3]);
+		fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
+		await screen.findByText(t("agents.quickDispatch.storageFailed"));
+		if (change === "files") {
+			fireEvent.click(screen.getByRole("button", { name: t("agents.quickDispatch.removeAttachment") }));
+			await drop([4, 5, 6]);
+		} else if (change === "host") {
+			act(() => useStore.setState({ sshHosts: [{ ...host, registrationGeneration: "replacement" }] }));
+		} else {
+			view.rerender(<QuickDispatchOverlay open={false} onClose={onClose} />);
+			view.rerender(<QuickDispatchOverlay open onClose={onClose} />);
+		}
+		fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
+		await waitFor(() => expect(mocks.run).toHaveBeenCalledTimes(1));
+		expect(mocks.saveRemote).toHaveBeenCalledTimes(2);
+		expect(mocks.begin).toHaveBeenLastCalledWith(expect.objectContaining({ attachmentPaths: ["/next/image.png"] }));
 	});
 
 	it.each([{ shiftKey: true }, { isComposing: true }])("does not queue modified Enter during image capture (%j)", async (modifiers) => {
