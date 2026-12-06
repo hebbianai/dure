@@ -254,7 +254,7 @@ export interface RecoveryWaits {
 
 /** The organization a provider reports for a login (Claude's organization,
  * Codex's ChatGPT workspace). */
-export interface RecoveryOrganization {
+interface RecoveryOrganization {
 	id: string;
 	name?: string;
 	plan?: string;
@@ -262,7 +262,7 @@ export interface RecoveryOrganization {
 
 /** One side of a move: the person's name for the account and its
  * organization, null when the provider does not report one. */
-export interface RecoveryMoveSide {
+interface RecoveryMoveSide {
 	name: string;
 	organization: RecoveryOrganization | null;
 }
