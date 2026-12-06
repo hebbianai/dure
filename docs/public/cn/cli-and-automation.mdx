@@ -43,9 +43,10 @@ dure wait --children any --json                 # 第一个子级就绪
 ```sh
 dure runs parent fix-12 fix-13 --parent lead   # 显示在 lead 之下
 dure runs parent fix-12 --no-parent            # 移回顶层
+dure runs parent fix-12 --run-parent           # 移回启动它的智能体之下
 ```
 
-这需要应用正在运行，且只改变应用和手机显示这些智能体的位置。`dure wait --children` 和子级结果仍跟随每个 Run 启动时记录的父级。
+运行这些智能体的后端会记录这一选择，因此应用关闭时也能使用，应用和手机下次打开时会显示它。`dure wait --children` 和子级结果仍跟随每个 Run 启动时记录的父级。
 
 父级不必等待也能收到结果。子级每次完成一个回合、需要输入或批准、因错误停止、退出或被停止时，Dure 都会向父级的收件箱发送一条简短消息并唤醒它。处于聊天中的父级则会把它作为下一条输入收到。消息会说明发生了什么，并列出子级回答中的 GitHub 拉取请求链接，还会引用回答的第一段。要阅读完整回答，请运行：
 

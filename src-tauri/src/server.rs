@@ -98,7 +98,9 @@ const SERVER_CAPABILITIES: &[&str] = &[
     // client projection; the close refuses a pane bound to another session.
     "pane.close_expected_binding_v1",
     // `/agents/manager-choice` puts existing agents under another agent of
-    // their project, or at the top level, as the Work view's row menu does.
+    // their project, or at the top level, for a CLI older than the backend's
+    // `agent_manager.v1`, by forwarding to the backend (#1288). Remove it one
+    // release after 0.2.93.
     "agents.manager_choice_v1",
 ];
 fn claimed_request_timeout(action: &str) -> Duration {

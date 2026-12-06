@@ -2188,6 +2188,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::workflow_graph::execution_schema::ACTIVE_INDEX,
     crate::work_claims::CREATE_CLAIMS,
     crate::child_result_policies::CREATE_CHILD_RESULT_POLICIES,
+    crate::agent_manager_choices::CREATE_AGENT_MANAGER_CHOICES,
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3308,6 +3309,20 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     62,
                     &statements,
                     "migrate_v61_to_v62",
+                )
+                .await?;
+            }
+            62 => {
+                // A person's choice of an Agent's manager is a backend fact,
+                // so it holds while the app is closed.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    62,
+                    63,
+                    &[crate::agent_manager_choices::CREATE_AGENT_MANAGER_CHOICES],
+                    "migrate_v62_to_v63",
                 )
                 .await?;
             }
