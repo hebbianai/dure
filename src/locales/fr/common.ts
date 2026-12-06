@@ -117,6 +117,7 @@ export const common: Record<string, string> = {
 	"common.sshHostNotFound": "Hôte SSH introuvable",
 	"common.standaloneProviderSwapBlocked": "Une session Hmux autonome ne peut pas remplacer son provider en cours d'exécution. Convertissez-la d'abord en session gérée.",
 	"common.startNewAgent": "Démarrer un nouvel agent…",
+	"common.stopped": "Arrêté",
 	"common.switchToManagedSession": "Convertir en session gérée",
 	"common.systemDefault": "Valeur par défaut du système",
 	"common.target": "Cible",

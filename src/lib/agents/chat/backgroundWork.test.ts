@@ -4,6 +4,8 @@ import {
 	backgroundWorkRows,
 	backgroundWorkSession,
 	backgroundWorkSummary,
+	sessionWorkRows,
+	sessionWorkSummary,
 	subagentsAsBackgroundWork,
 } from "@/lib/agents/chat/backgroundWork";
 import type { ProviderConversationSubagent } from "@/lib/agents/providerConversationDiscovery";
@@ -247,5 +249,98 @@ describe("subagentsAsBackgroundWork", () => {
 	it("keeps the recorded rows without a list", () => {
 		const rows = [row("agent-a1", "unknown"), row("agent-a2", "completed")];
 		expect(subagentsAsBackgroundWork(rows, null)).toEqual(rows);
+	});
+});
+
+describe("sessionWorkRows", () => {
+	const ended = (
+		id: string,
+		outcome: "completed" | "failed" | "stopped",
+		startedUnixMs: number,
+		endedUnixMs: number,
+	): BackgroundWorkItem => ({
+		id,
+		kind: "subagent",
+		label: `Task ${id}`,
+		startedUnixMs,
+		end: { outcome, endedUnixMs },
+	});
+
+	it("shows nothing while none of the work runs, even with ended work", () => {
+		const idle = {
+			...list([]),
+			ended: [ended("a1", "failed", NOW - HOUR, NOW - MINUTE)],
+		};
+		expect(sessionWorkRows(idle, NOW)).toEqual([]);
+	});
+
+	it("lists what runs, then what ended since the earliest of it started", () => {
+		const work = {
+			...list(
+				[
+					{
+						id: "a2",
+						kind: "subagent",
+						label: "Port the parser",
+						startedUnixMs: NOW - 10 * MINUTE,
+						lastActivityUnixMs: NOW - 2 * MINUTE,
+					},
+					{
+						id: "b1",
+						kind: "shell",
+						label: null,
+						startedUnixMs: NOW - 4 * MINUTE,
+					},
+				],
+				{ subagents: 1, shells: 1 },
+			),
+			ended: [
+				ended("a3", "failed", NOW - 10 * MINUTE, NOW - 3 * MINUTE),
+				ended("a4", "stopped", NOW - 10 * MINUTE, NOW - 5 * MINUTE),
+				ended("a5", "completed", NOW - 9 * MINUTE, NOW - 10 * MINUTE),
+				// Ended before any of the running work started.
+				ended("a6", "completed", NOW - HOUR, NOW - 11 * MINUTE),
+			],
+		};
+		expect(
+			sessionWorkRows(work, NOW).map((row) => [
+				row.key,
+				row.label,
+				row.kindLabel,
+				row.status,
+				row.when,
+			]),
+		).toEqual([
+			["subagent:a2", "Port the parser", "Subagent", "running", "active 2m ago"],
+			["shell:b1", "Shell", "Shell", "running", "running for 4m"],
+			["subagent:a3", "Task a3", "Subagent", "failed", "failed 3m ago"],
+			["subagent:a4", "Task a4", "Subagent", "stopped", "stopped 5m ago"],
+			["subagent:a5", "Task a5", "Subagent", "completed", "done 10m ago"],
+		]);
+	});
+});
+
+describe("sessionWorkSummary", () => {
+	it("counts states only: everything running, then how the shown rows ended", () => {
+		const work = {
+			...list(
+				[
+					{ id: "a1", kind: "subagent", startedUnixMs: NOW - HOUR },
+					{ id: "b1", kind: "shell", startedUnixMs: NOW - MINUTE },
+				],
+				{ subagents: 1, shells: 1 },
+			),
+			ended: (["completed", "failed", "completed", "stopped"] as const).map(
+				(outcome, index): BackgroundWorkItem => ({
+					id: `e${index}`,
+					kind: "subagent",
+					startedUnixMs: NOW - HOUR,
+					end: { outcome, endedUnixMs: NOW - MINUTE },
+				}),
+			),
+		};
+		expect(sessionWorkSummary(work, sessionWorkRows(work, NOW))).toBe(
+			"2 running · 1 failed · 1 stopped · 2 done",
+		);
 	});
 });

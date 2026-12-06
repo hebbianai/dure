@@ -30,4 +30,13 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.conversation.label": "Conversation",
 	"work.conversation.none": "No conversation record to show here.",
 	"work.conversation.ended": "This session ended",
+	"work.backgroundWork.failed": "{n} failed",
+	"work.backgroundWork.stopped": "{n} stopped",
+	"work.backgroundWork.done": "{n} done",
+	"work.backgroundWork.activeAgo": "active {age}",
+	"work.backgroundWork.runningFor": "running for {elapsed}",
+	"work.backgroundWork.doneAgo": "done {age}",
+	"work.backgroundWork.failedAgo": "failed {age}",
+	"work.backgroundWork.stoppedAgo": "stopped {age}",
+	"work.backgroundWork.readOnly": "Read-only. For parallel work you can watch and steer, ask the agent to start it with dure run.",
 };
