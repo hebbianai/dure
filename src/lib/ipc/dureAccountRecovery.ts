@@ -4,6 +4,7 @@ import {
 	parseRecoveryWaits,
 	parseSignedOutSwitches,
 	type RecoveryAccount,
+	type RecoveryGroup,
 	type RecoveryPolicy,
 	type RecoveryProfile,
 	type RecoveryWaits,
@@ -103,18 +104,21 @@ export function createAccountRecoveryClient(
 				enabled: boolean;
 				accounts: RecoveryAccount[];
 				continueAfterReset?: boolean;
+				/** The policy's groups as read, so saving keeps them. */
+				groups?: RecoveryGroup[];
 			},
 			routeAuthority: DureBackendRouteAuthorityV1,
 		): Promise<RecoveryPolicy> {
-			const { continueAfterReset, ...policyBody } = body;
+			const { continueAfterReset, groups, ...policyBody } = body;
 			const response = await request(
 				"provider_recovery.put",
 				{
 					schemaVersion: 1,
 					...policyBody,
-					// Sent only when on: a backend that predates the switch then
+					// Each sent only when used: a backend that predates it then
 					// keeps accepting the policy, and turning it off is omission.
 					...(continueAfterReset ? { continueAfterReset } : {}),
+					...(groups?.length ? { groups } : {}),
 				},
 				{ kind: "exact", authority: routeAuthority },
 			);

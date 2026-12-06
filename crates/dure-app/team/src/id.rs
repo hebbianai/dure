@@ -87,6 +87,14 @@ macro_rules! token {
             pub fn as_str(&self) -> &str {
                 &self.0
             }
+
+            /// A name this crate itself spells (`crate::names`). It is not
+            /// checked here: a test holds each one to the vocabulary, and a
+            /// name the vocabulary lacks is simply denied.
+            #[allow(dead_code)]
+            pub(crate) fn known(value: &'static str) -> Self {
+                Self(value.to_string())
+            }
         }
 
         impl TryFrom<String> for $name {
@@ -149,6 +157,38 @@ token!(
     check_id
 );
 token!(
+    /// What a client names one of its own requests, so that sending it twice
+    /// does the thing once.
+    ClientId,
+    "clientId",
+    check_id
+);
+token!(
+    /// One delivery of a message to an agent.
+    DeliveryId,
+    "deliveryId",
+    check_id
+);
+token!(
+    /// One turn of an agent, as the session host that runs it names it.
+    TurnId,
+    "turnId",
+    check_id
+);
+token!(
+    /// Something one agent's turn produced for another agent's inbox, as
+    /// the backend that carries it names it: a child's result, a message.
+    InputId,
+    "inputId",
+    check_id
+);
+token!(
+    /// An agent, as the backend it runs on names it.
+    AgentRef,
+    "agentRef",
+    check_id
+);
+token!(
     /// What is being attempted, such as `conversation.read`.
     Action,
     "action",
@@ -173,6 +213,19 @@ token!(
     "principalKind",
     check_name
 );
+
+impl ResourceId {
+    /// The organization as a resource: what organization-wide actions are
+    /// asked on. Both ids are opaque text of the same shape.
+    pub fn of_organization(organization: &OrgId) -> Self {
+        Self(organization.0.clone())
+    }
+
+    /// A principal as a resource: an agent that is managed, shared or asked.
+    pub fn of_principal(principal: &PrincipalId) -> Self {
+        Self(principal.0.clone())
+    }
+}
 
 #[cfg(test)]
 mod tests {

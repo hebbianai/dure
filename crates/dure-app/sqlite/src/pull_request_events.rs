@@ -506,14 +506,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn schema_sixty_three_gains_the_event_table_and_the_run_change_index() {
+    async fn schema_sixty_four_gains_the_event_table_and_the_run_change_index() {
         let root = TempDir::new().unwrap();
         let path = root.path().join("store.sqlite");
         let store = SqliteDomainStore::open(&path).await.unwrap();
         for statement in [
             "DROP INDEX agent_spawn_receipts_updated_idx",
             "DROP TABLE pull_request_events",
-            "UPDATE store_metadata SET schema_version = 63",
+            "UPDATE store_metadata SET schema_version = 64",
         ] {
             sqlx::query(statement).execute(&store.pool).await.unwrap();
         }

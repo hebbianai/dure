@@ -21,7 +21,7 @@
     "cli/lib/session-query.mjs": 1072,
     "mobile/src/app.ts": 4978,
     "mobile/src/chatView.ts": 926,
-    "mobile/src/ipc.ts": 1447,
+    "mobile/src/ipc.ts": 1394,
     "scripts/deploy-dev-app.mjs": 1542,
     "scripts/lib/dev-chain-recovery.mjs": 1085,
     "scripts/lib/dev-deploy-queue-proof.mjs": 1130,

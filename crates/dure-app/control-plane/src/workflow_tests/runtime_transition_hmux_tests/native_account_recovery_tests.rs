@@ -7,7 +7,7 @@ use super::*;
 use dure_app::{
     AgentNativeRecoveryContinuationV1, AgentNativeTurnFailureV1, AgentRecoveryAttemptV1,
     AgentRecoveryStopV1, AgentRecoveryStore, AgentTurnFailureReasonV1, ProviderRecoveryAccountV1,
-    ProviderRecoveryPolicyPutV1, ProviderRecoveryStore, agent_runtime_transition_identity,
+    ProviderRecoveryPolicyPutV1, ProviderRecoveryStore,
 };
 use hmux_client::{AgentRuntimeActivity, AgentRuntimeAttention, AgentTurnFailure};
 
@@ -62,6 +62,14 @@ async fn native_recovery(key: &str) -> NativeRecovery {
             profile,
             name: name.into(),
         });
+        // Each account is an individual plan in its own ChatGPT workspace.
+        write_provider_login(
+            directory.parent().unwrap(),
+            "codex",
+            Some(&format!("codex-{name}")),
+            &format!("workspace-{name}"),
+            "plus",
+        );
     }
     let hmux = RealHmux::install(root, &mut state);
     // The Host, its stop fence and the account switch are real. Typing the
@@ -91,6 +99,7 @@ async fn native_recovery(key: &str) -> NativeRecovery {
                 enabled: true,
                 accounts: accounts.clone(),
                 continue_after_reset: false,
+                groups: Vec::new(),
             },
             // An hour ago, so a test can stage a failure seen before now.
             now_ms().unwrap() - 60 * 60 * 1000,
@@ -161,6 +170,7 @@ async fn continue_after_reset_only(state: &ServiceState, key: &str) {
                 enabled: false,
                 accounts: Vec::new(),
                 continue_after_reset: true,
+                groups: Vec::new(),
             },
             now_ms().unwrap(),
         )
@@ -294,21 +304,24 @@ async fn limit_failure_moves_the_conversation_and_continues_it_once() {
     RealHmux::assert_exited(&original).await;
     let operation_id = selection.selected_by_operation_id.clone().unwrap();
     // The unfinished attempt resumes as it is; reading it writes nothing.
-    let Some(AgentRecoveryAttemptV1::Native(switched)) = state
+    let attempt = state
         .store
         .prepare_agent_recovery(&agent_id, now_ms().unwrap(), None)
         .await
-        .unwrap()
-    else {
-        panic!("the switch leaves one unfinished native attempt");
-    };
+        .unwrap();
+    // The source's own login is never a target, so the pool sets it aside
+    // and the switch runs as the attempt's next target.
     assert_eq!(
-        agent_runtime_transition_identity(&switched.attempt_id)
-            .unwrap()
-            .0,
-        operation_id,
+        attempt
+            .as_ref()
+            .map(|attempt| attempt.runtime_operation_id().unwrap()),
+        Some(operation_id.clone()),
         "the switch is the recovery attempt's own operation"
     );
+    let Some(AgentRecoveryAttemptV1::Native(switched)) = attempt else {
+        panic!("the switch leaves one unfinished native attempt");
+    };
+    assert_eq!(switched.unusable_targets, vec![accounts[0].profile.clone()]);
     assert_eq!(
         switched.continuation,
         AgentNativeRecoveryContinuationV1::NotStarted
@@ -384,8 +397,10 @@ async fn limit_failure_moves_the_conversation_and_continues_it_once() {
     assert_eq!(
         typed[0].handoff,
         format!(
-            "Your previous turn stopped at a usage limit. Dure moved this conversation to \
-             another account; continue where you left off. {}",
+            "Your previous turn stopped at a usage limit. Dure moved this conversation from \
+             account \"account-a\" (organization \"workspace-account-a\") to account \
+             \"account-b\" (organization \"workspace-account-b\"); continue where you left \
+             off. {}",
             agent_recovery::NATIVE_MOVE_ENDED
         )
     );
@@ -522,7 +537,9 @@ async fn native_sign_in_gate_switches_account_and_continues_uses_real_hmux() {
         typed[0].handoff,
         format!(
             "Your previous turn stopped because this account's sign-in expired. Dure moved \
-             this conversation to another account; continue where you left off. {}",
+             this conversation from account \"account-a\" (organization \
+             \"workspace-account-a\") to account \"account-b\" (organization \
+             \"workspace-account-b\"); continue where you left off. {}",
             agent_recovery::NATIVE_MOVE_ENDED
         )
     );

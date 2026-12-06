@@ -374,6 +374,10 @@ fails before launch, because the app's selected account is unknown.
 The Run receipt's `plan.request.executionProfile` records the non-secret account
 reference and credential generation. Human output includes `account`; `dure ls`
 shows the account from a current client projection, or `unknown` when unavailable.
+Automatic account recovery moves an agent only within its account's organization,
+between personal plans, or within a recovery group (`dure recovery --help`). Add
+`--no-recovery` to keep the Run on its account even then; at its limit it waits
+instead. `dure runs recovery NAME on|off` changes that later.
 
 ## Switch an existing Agent's account
 

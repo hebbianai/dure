@@ -12,7 +12,12 @@
 
 #![forbid(unsafe_code)]
 
+pub mod conversation;
+pub mod home;
+pub mod host;
 pub mod id;
+pub mod memory;
+pub mod names;
 pub mod policy;
 pub mod principal;
 pub mod resource;

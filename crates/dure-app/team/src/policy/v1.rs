@@ -4,11 +4,12 @@
 //! `testdata/policy-matrix-v1.json`.
 
 use crate::id::{PrincipalKind, ResourceKind};
-use crate::policy::vocabulary::{ActionSpec, Policy, PolicyError};
+use crate::policy::vocabulary::{ActionSpec, Policy, PolicyError, RoleDef};
 use crate::resource::ScopeKind;
 
 const ORGANIZATION: &str = "organization";
 const CONVERSATION: &str = "conversation";
+const MESSAGE: &str = "message";
 const AGENT: &str = "agent";
 
 /// One action row: name, the kind it is asked on, and its attributes.
@@ -16,6 +17,8 @@ struct Row {
     action: &'static str,
     on: &'static str,
     reserved: bool,
+    inherits: bool,
+    author_only: bool,
     requester_must_hold: bool,
     needs_attestation: bool,
     team_only: bool,
@@ -26,6 +29,8 @@ const fn row(action: &'static str, on: &'static str) -> Row {
         action,
         on,
         reserved: false,
+        inherits: false,
+        author_only: false,
         requester_must_hold: false,
         needs_attestation: false,
         team_only: false,
@@ -35,6 +40,14 @@ const fn row(action: &'static str, on: &'static str) -> Row {
 impl Row {
     const fn reserved(mut self) -> Self {
         self.reserved = true;
+        self
+    }
+    const fn inherits(mut self) -> Self {
+        self.inherits = true;
+        self
+    }
+    const fn author_only(mut self) -> Self {
+        self.author_only = true;
         self
     }
     const fn requester(mut self) -> Self {
@@ -52,35 +65,50 @@ impl Row {
 }
 
 const ACTIONS: &[Row] = &[
-    // Reading and posting in a conversation. None inherits: only rows on
-    // the conversation itself grant them.
+    // Reading in a conversation. Nothing asked on a conversation inherits:
+    // only rows on the conversation itself grant it.
     row("conversation.read", CONVERSATION).requester(),
     row("file.read", CONVERSATION).requester(),
     row("milestone.read", CONVERSATION),
     row("agent.presence.read", CONVERSATION),
-    row("message.post", CONVERSATION),
-    row("thread.reply", CONVERSATION),
-    row("reaction.add", CONVERSATION),
-    row("message.edit_own", CONVERSATION),
-    row("message.delete_own", CONVERSATION),
-    row("mention.person", CONVERSATION),
-    row("mention.agent", CONVERSATION),
-    row("question.ask", CONVERSATION),
+    // Writing in a conversation. An agent writes only where the person it is
+    // working for could write, so someone outside a conversation cannot make
+    // a seated agent post there.
+    row("message.post", CONVERSATION).requester(),
+    row("thread.reply", CONVERSATION).requester(),
+    row("reaction.add", CONVERSATION).requester(),
+    row("mention.person", CONVERSATION).requester(),
+    row("mention.agent", CONVERSATION).requester(),
+    row("question.ask", CONVERSATION).requester(),
+    row("conversation.leave", CONVERSATION),
     // More than reading and posting: a person in a team organization
     // does these on a device that holds the organization's key.
-    row("file.upload", CONVERSATION).attested(),
+    row("file.upload", CONVERSATION).requester().attested(),
     row("conversation.join", CONVERSATION).attested(),
     row("agent.seat.add", CONVERSATION).attested(),
-    row("message.moderate", CONVERSATION).attested(),
     // Specified, and in no role yet: nobody can export until a role
     // carries it.
     row("conversation.export", CONVERSATION)
         .attested()
         .team_only(),
+    // On one message. A row on its conversation grants these; its author
+    // alone may edit or delete it.
+    row("message.edit_own", MESSAGE)
+        .inherits()
+        .author_only()
+        .requester(),
+    row("message.delete_own", MESSAGE)
+        .inherits()
+        .author_only()
+        .requester(),
+    row("message.moderate", MESSAGE).inherits().attested(),
     // On the organization.
     row("organization.read", ORGANIZATION),
     row("conversation.create", ORGANIZATION).attested(),
+    // Whoever holds this moderates the conversations they are a member of.
+    row("conversation.moderate", ORGANIZATION),
     row("dm.open", ORGANIZATION).attested(),
+    row("agent.register", ORGANIZATION).attested(),
     row("audit.read", ORGANIZATION).attested(),
     row("organization.manage", ORGANIZATION).attested(),
     row("relation.write", ORGANIZATION).attested().team_only(),
@@ -92,27 +120,41 @@ const ACTIONS: &[Row] = &[
     row("question.answer", AGENT).attested(),
     row("agent.conversation.read", AGENT).requester(),
     row("agent.manage", AGENT).reserved().attested(),
+    // What an agent's own backend does for it: post as it and settle what
+    // is delivered to it. The backend proves its person, not a key.
+    row("agent.represent", AGENT).reserved(),
 ];
-
-/// One role row: name, the actions it carries, and the kinds of principal
-/// that may hold it.
-struct Role {
-    name: &'static str,
-    actions: &'static [&'static str],
-    holders: &'static [&'static str],
-}
 
 const PERSON: &[&str] = &[PrincipalKind::PERSON];
 const AGENTS: &[&str] = &[PrincipalKind::AGENT];
 const INVITE: &[&str] = &[PrincipalKind::INVITE];
 
-const ROLES: &[Role] = &[
-    Role {
-        name: "organization.owner",
-        actions: &[
+const fn role(
+    name: &'static str,
+    on: &'static str,
+    holders: &'static [&'static str],
+    actions: &'static [&'static str],
+) -> RoleDef<'static> {
+    RoleDef {
+        name,
+        on,
+        actions,
+        holders,
+        requires: None,
+    }
+}
+
+const ROLES: &[RoleDef<'static>] = &[
+    role(
+        "organization.owner",
+        ORGANIZATION,
+        PERSON,
+        &[
             "organization.read",
             "conversation.create",
+            "conversation.moderate",
             "dm.open",
+            "agent.register",
             "audit.read",
             "organization.manage",
             "relation.write",
@@ -120,26 +162,30 @@ const ROLES: &[Role] = &[
             "member.confirm",
             "member.revoke",
         ],
-        holders: PERSON,
-    },
-    Role {
-        name: "organization.member",
-        actions: &["organization.read", "conversation.create", "dm.open"],
-        holders: PERSON,
-    },
-    Role {
-        name: "organization.viewer",
-        actions: &["organization.read"],
-        holders: PERSON,
-    },
-    Role {
-        name: "invite.join",
-        actions: &["organization.join"],
-        holders: INVITE,
-    },
-    Role {
-        name: "conversation.member",
-        actions: &[
+    ),
+    role(
+        "organization.member",
+        ORGANIZATION,
+        PERSON,
+        &[
+            "organization.read",
+            "conversation.create",
+            "dm.open",
+            "agent.register",
+        ],
+    ),
+    role(
+        "organization.viewer",
+        ORGANIZATION,
+        PERSON,
+        &["organization.read"],
+    ),
+    role("invite.join", ORGANIZATION, INVITE, &["organization.join"]),
+    role(
+        "conversation.member",
+        CONVERSATION,
+        PERSON,
+        &[
             "conversation.read",
             "file.read",
             "milestone.read",
@@ -147,59 +193,69 @@ const ROLES: &[Role] = &[
             "message.post",
             "thread.reply",
             "reaction.add",
-            "message.edit_own",
-            "message.delete_own",
             "mention.person",
             "mention.agent",
             "question.ask",
+            "conversation.leave",
             "file.upload",
             "agent.seat.add",
+            "message.edit_own",
+            "message.delete_own",
         ],
-        holders: PERSON,
-    },
-    Role {
-        name: "conversation.viewer",
-        actions: &[
+    ),
+    role(
+        "conversation.viewer",
+        CONVERSATION,
+        PERSON,
+        &[
             "conversation.read",
             "file.read",
             "milestone.read",
             "agent.presence.read",
         ],
-        holders: PERSON,
-    },
-    // An organization owner who is in the conversation.
-    Role {
-        name: "conversation.moderator",
-        actions: &["message.moderate"],
-        holders: PERSON,
+    ),
+    // An organization owner who is in the conversation: the role counts only
+    // beside a member row of the same person.
+    RoleDef {
+        requires: Some("conversation.member"),
+        ..role(
+            "conversation.moderator",
+            CONVERSATION,
+            PERSON,
+            &["message.moderate"],
+        )
     },
     // What an open channel gives the organization's members and viewers.
-    Role {
-        name: "conversation.open",
-        actions: &[
+    role(
+        "conversation.open",
+        CONVERSATION,
+        PERSON,
+        &[
             "conversation.read",
             "file.read",
             "milestone.read",
             "agent.presence.read",
             "conversation.join",
         ],
-        holders: PERSON,
-    },
-    Role {
-        name: "conversation.open_read",
-        actions: &[
+    ),
+    role(
+        "conversation.open_read",
+        CONVERSATION,
+        PERSON,
+        &[
             "conversation.read",
             "file.read",
             "milestone.read",
             "agent.presence.read",
         ],
-        holders: PERSON,
-    },
+    ),
     // An agent seated in a conversation. Uploads are a separate role its
     // owner adds.
-    Role {
-        name: "agent.seat",
-        actions: &[
+    role(
+        "agent.seat",
+        CONVERSATION,
+        AGENTS,
+        &[
             "conversation.read",
             "file.read",
             "milestone.read",
@@ -207,35 +263,28 @@ const ROLES: &[Role] = &[
             "message.post",
             "thread.reply",
             "reaction.add",
-            "message.edit_own",
-            "message.delete_own",
             "mention.person",
             "mention.agent",
             "question.ask",
+            "message.edit_own",
+            "message.delete_own",
         ],
-        holders: AGENTS,
-    },
-    Role {
-        name: "agent.uploader",
-        actions: &["file.upload"],
-        holders: AGENTS,
-    },
+    ),
+    role("agent.uploader", CONVERSATION, AGENTS, &["file.upload"]),
     // On an agent: its owner, and whoever the owner widens these to.
-    Role {
-        name: "agent.owner",
-        actions: &["question.answer", "agent.conversation.read"],
-        holders: PERSON,
-    },
-    Role {
-        name: "agent.answerer",
-        actions: &["question.answer"],
-        holders: PERSON,
-    },
-    Role {
-        name: "agent.transcript_reader",
-        actions: &["agent.conversation.read"],
-        holders: PERSON,
-    },
+    role(
+        "agent.owner",
+        AGENT,
+        PERSON,
+        &["question.answer", "agent.conversation.read"],
+    ),
+    role("agent.answerer", AGENT, PERSON, &["question.answer"]),
+    role(
+        "agent.transcript_reader",
+        AGENT,
+        PERSON,
+        &["agent.conversation.read"],
+    ),
 ];
 
 pub(super) fn policy() -> Result<Policy, PolicyError> {
@@ -243,6 +292,7 @@ pub(super) fn policy() -> Result<Policy, PolicyError> {
         .with_kind(ORGANIZATION, ScopeKind::Organization, None)?
         // Nothing above a conversation reaches into it.
         .with_boundary_kind(CONVERSATION, ScopeKind::Organization, Some(ORGANIZATION))?
+        .with_kind(MESSAGE, ScopeKind::Organization, Some(CONVERSATION))?
         .with_kind(AGENT, ScopeKind::Organization, Some(ORGANIZATION))?;
     for row in ACTIONS {
         policy = policy.with_action(
@@ -250,7 +300,8 @@ pub(super) fn policy() -> Result<Policy, PolicyError> {
             ActionSpec {
                 on: ResourceKind::new(row.on)?,
                 reserved: row.reserved,
-                inherits: false,
+                inherits: row.inherits,
+                author_only: row.author_only,
                 requester_must_hold: row.requester_must_hold,
                 needs_attestation: row.needs_attestation,
                 team_only: row.team_only,
@@ -258,7 +309,7 @@ pub(super) fn policy() -> Result<Policy, PolicyError> {
         )?;
     }
     for role in ROLES {
-        policy = policy.with_role(role.name, role.actions, role.holders)?;
+        policy = policy.with_role(*role)?;
     }
     Ok(policy)
 }
