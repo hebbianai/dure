@@ -281,8 +281,9 @@ export interface BackgroundWorkList {
 		monitors: number;
 	};
 	truncated: boolean;
-	/** Items the same provider process started that have ended, the most
-	 *  recently ended first, at most 64. Absent when none has. */
+	/** Items that ended since the earliest running one started, the most
+	 *  recently ended first, at most 64 (`BackgroundWorkList::beside_running`).
+	 *  Absent when none has, and while nothing runs. */
 	ended?: BackgroundWorkItem[];
 }
 

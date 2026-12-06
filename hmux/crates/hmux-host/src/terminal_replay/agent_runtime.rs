@@ -1,7 +1,7 @@
 use super::terminal_dialog::SignInConfirmation;
 use super::{
-    DEFAULT_WORKING_TTL_MS, DraftText, TerminalReplay, TerminalReplayError, WorkingDeadline,
-    validate_agent_runtime_observation,
+    DEFAULT_WORKING_TTL_MS, DraftText, ReportArrival, TerminalReplay, TerminalReplayError,
+    WorkingDeadline, validate_agent_runtime_observation,
 };
 use std::time::{Duration, Instant};
 
@@ -802,14 +802,14 @@ impl TerminalReplay {
         &mut self,
         report: &AgentStateReportObservation,
         now: Instant,
-        settle_identified_completion: bool,
+        arrival: ReportArrival,
     ) -> Result<AgentStateReportFold, TerminalReplayError> {
         let previous = self.sign_in_confirmation;
         self.sign_in_confirmation = SignInConfirmation::Open;
         let projection = self
             .republish_presentation(now)
             .inspect_err(|_| self.sign_in_confirmation = previous)?;
-        if settle_identified_completion {
+        if arrival == ReportArrival::Delivered {
             self.remember_report_causality(report);
         }
         if report.expected_observation.is_none() {
@@ -868,16 +868,7 @@ impl TerminalReplay {
         self.held_agent_prompts.release();
         self.interrupt_requested = false;
         if provider_reports_turns {
-            // A submit starts a new work boundary even if its provider begin
-            // report is lost. An older completion cannot acknowledge it, but
-            // the turn's own end must still be able to say it stopped.
-            if let Some(work_id) = self
-                .report_causality
-                .as_mut()
-                .and_then(|causality| causality.work_id.take())
-            {
-                self.submitted_over_work_id = Some(work_id);
-            }
+            self.remember_submit_over_turn(submitted);
             self.pending_controller_input = self.pending_controller_input.submitted(submitted);
             // Publishes the prompts it released or the dialog wait it ended.
             return self.republish_presentation(now);

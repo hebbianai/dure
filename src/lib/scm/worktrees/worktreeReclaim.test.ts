@@ -142,6 +142,8 @@ describe("low disk space", () => {
 	});
 });
 
+const GIB = 1024 ** 3;
+
 /** One project's inspection as dure-git-checkout serializes it. */
 const STORAGE = {
 	repositoryPath: "/work/app",

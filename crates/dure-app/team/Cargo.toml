@@ -1,0 +1,17 @@
+[package]
+name = "dure-team"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "Apache-2.0"
+publish = false
+description = "The team space's rules: who may do what to which resource, with no I/O"
+
+# Pure by contract: no async runtime, SQL, TLS, Tauri or Hmux. Storage, the
+# hub, the control plane and the clients depend on this crate, and it depends
+# on none of them. `tests/import_boundary.rs` holds that line.
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+# A relation row's condition keeps the fields this build does not know, so a
+# store round trip can never drop one and widen the row.
+serde_json = "1"

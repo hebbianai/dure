@@ -53,7 +53,9 @@ const query = new URLSearchParams(location.search);
 // `&history=<n>` puts n earlier exchanges above it, `&read=<i>` scrolls the
 // log back to message i once it is drawn, as a person reading back,
 // `&end=failed` ends the turn on an API error after its second message,
-// `&held=<n>` ends a done turn with unsent text holding n messages, and
+// `&held=<n>` ends a done turn with unsent text holding n messages,
+// `&work=few|many` lists the agent's own work beside the turn (`&work-open`
+// opens its line, `&work-open=end` scrolls its rows to the last), and
 // `&say=<text>` types and sends text after the agent's first message, or
 // after the error when the turn fails.
 let view: SessionView | undefined = query.get("view") === "chat" ? "chat" : undefined;
@@ -64,6 +66,7 @@ const chatFixture = createChatFixture({
 	history: Number(query.get("history") ?? 0),
 	end: query.get("end") === "failed" ? "failed" : "done",
 	held: Number(query.get("held") ?? 0),
+	work: query.get("work") === "many" ? "many" : query.get("work") === "few" ? "few" : "none",
 });
 const chat = createChatView({
 	queueKey: "session-qa",
@@ -208,6 +211,20 @@ if (view === "chat" && read !== null) {
 		scroll.dispatchEvent(new Event("scroll"));
 	};
 	scrollBack();
+}
+if (view === "chat" && query.has("work-open")) {
+	const openWork = () => {
+		const line = document.querySelector<HTMLDetailsElement>(".chat__background");
+		if (!line || line.hidden) {
+			setTimeout(openWork, 50);
+			return;
+		}
+		line.open = true;
+		if (query.get("work-open") !== "end") return;
+		const rows = line.querySelector<HTMLElement>(".chat__background-rows");
+		if (rows) rows.scrollTop = rows.scrollHeight;
+	};
+	openWork();
 }
 const say = query.get("say");
 if (view === "chat" && say !== null) {

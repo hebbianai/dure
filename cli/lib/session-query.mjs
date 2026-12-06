@@ -30,6 +30,7 @@ export const DEFAULT_SESSION_QUERY_DEADLINE_MS = 2_500;
 const MAX_SESSION_QUERY_DEADLINE_MS = 10_000;
 const DEFAULT_SESSION_PROBE_BUDGET_MS = 1_000;
 const MAX_SESSION_QUERY_ITEMS = 128;
+const MAX_PROJECTED_AGENTS = 8;
 export const MAX_SESSION_QUERY_OUTPUT_BYTES = 1024 * 1024;
 const MAX_HMUX_SESSION_CATALOG_BYTES = 960 * 1024;
 const BOUNDED_BACKEND_SESSION_CATALOG_CAPABILITY =
@@ -220,37 +221,35 @@ function clientProjection(
       bindingHostId,
     ),
   );
-  if (candidates.length === 0) {
-    return { state: "absent", ...source, agents: [] };
-  }
-  if (!exactRuntimeGeneration) {
-    return {
-      state: "runtime_unknown",
-      ...source,
-      agents: candidates.slice(0, 8).map(
-        (agent) => clientAgentProjection(agent, presentation),
-      ),
-    };
-  }
-  const exact = candidates.filter((agent) =>
-    exactBindingGeneration(agent.runtimeBinding, generation),
-  );
-  if (exact.length === 0) {
-    return {
-      state: "stale",
-      ...source,
-      agents: candidates.slice(0, 8).map(
-        (agent) => clientAgentProjection(agent, presentation),
-      ),
-    };
-  }
-  return {
-    state: exact.length === 1 ? "current" : "ambiguous",
-    ...source,
-    agents: exact.slice(0, 8).map(
-      (agent) => clientAgentProjection(agent, presentation),
-    ),
-  };
+  const { state, agents } = bindingProjection(candidates, {
+    exactRuntimeGeneration,
+    exact: (agent) => exactBindingGeneration(agent.runtimeBinding, generation),
+    project: (agent) => clientAgentProjection(agent, presentation),
+  });
+  return { state, ...source, agents };
+}
+
+/** How the Agents bound to one Session project onto its row, whichever list
+ * binds them: none is absent; a runtime whose generation is not exact cannot
+ * tell which binding is current; bindings to an earlier generation of the
+ * Session are stale; exactly one binding to this generation is current. */
+export function bindingProjection(candidates, { exactRuntimeGeneration, exact, project }) {
+  if (candidates.length === 0) return { state: "absent", agents: [] };
+  const matched = exactRuntimeGeneration ? candidates.filter(exact) : [];
+  const state = !exactRuntimeGeneration ? "runtime_unknown"
+    : matched.length === 0 ? "stale"
+      : matched.length === 1 ? "current" : "ambiguous";
+  const shown = matched.length > 0 ? matched : candidates;
+  return { state, agents: shown.slice(0, MAX_PROJECTED_AGENTS).map(project) };
+}
+
+/** The projection that names a row's Agents: the app's, or the backend's for
+ * a live Session the app names none for, such as a Run started without a
+ * window that no app registered (#1295). */
+export function namingProjection(session) {
+  return session.clientProjection.agents.length === 0 && session.backendProjection?.agents.length
+    ? session.backendProjection
+    : session.clientProjection;
 }
 
 function boundedMilliseconds(value, fallback, minimum = 1) {
@@ -996,7 +995,7 @@ function heldColumn(session) {
 // on is unknown; a wait whose time has come is due.
 function continuesColumn(session) {
   const waits = session.recoveryWaits;
-  if (waits === null) return session.clientProjection.agents.length > 0 ? "unknown" : "-";
+  if (waits === null) return namingProjection(session).agents.length > 0 ? "unknown" : "-";
   if (!waits?.length) return "-";
   return waits.map((wait) => {
     const remainingMs = wait.resumeAtMs - session.liveness.observedAtMs;
@@ -1008,6 +1007,7 @@ export const SESSION_TABLE_HEADER =
   "SESSION\tWORKSPACE\tPROVIDER\tPID\tLIVE\tCPU\tPROCS\tCWD\tACTIVITY\tIDLE\tHELD\tAGENTS\tACCOUNT\tFAILURE\tPROGRESS\tCONTINUES";
 
 export function sessionTableRow(session) {
+  const named = namingProjection(session);
   return [
     session.sessionId,
     session.workspaceId,
@@ -1022,10 +1022,10 @@ export function sessionTableRow(session) {
     // The age the Host measured, so the column does not grow while it is read.
     session.runtime?.semanticIdleMs ? formatDuration(Number(session.runtime.semanticIdleMs)) : "-",
     heldColumn(session),
-    session.clientProjection.agents
+    named.agents
       .map((agent) => agent.displayName ?? agent.name ?? agent.id ?? "?")
       .join(",") || "-",
-    session.clientProjection.state === "current" ? session.clientProjection.agents.map((agent) => agent.accountReference ?? "unknown").join(",") : "unknown",
+    named.state === "current" ? named.agents.map((agent) => agent.accountReference ?? "unknown").join(",") : "unknown",
     session.failure
       ? `${session.failure.code} (${session.failure.correlationId})`
       : "-",

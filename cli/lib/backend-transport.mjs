@@ -1,5 +1,5 @@
 import { exchangeSshStdio } from "./backend-ssh-stdio.mjs";
-import { MAX_BACKEND_CAPABILITIES_V1 } from "./backend-capabilities.mjs";
+import { MAX_ACCEPTED_BACKEND_CAPABILITIES_V1 } from "./backend-capabilities.mjs";
 import { normalizeBackgroundWork } from "./background-work-summary.mjs";
 import { record } from "./contracts/wire-validation.mjs";
 import { randomUUID } from "node:crypto";
@@ -156,7 +156,7 @@ function compareVersions(left, right) {
 function parseCapabilities(value) {
   if (
     !Array.isArray(value) ||
-    value.length > MAX_BACKEND_CAPABILITIES_V1 ||
+    value.length > MAX_ACCEPTED_BACKEND_CAPABILITIES_V1 ||
     value.some((capability) => !validToken(capability)) ||
     new Set(value).size !== value.length
   ) {
@@ -168,7 +168,7 @@ function parseCapabilities(value) {
 function normalizeRequiredCapabilities(profile, requiredCapabilities) {
   if (
     !Array.isArray(requiredCapabilities) ||
-    requiredCapabilities.length > MAX_BACKEND_CAPABILITIES_V1 ||
+    requiredCapabilities.length > MAX_ACCEPTED_BACKEND_CAPABILITIES_V1 ||
     requiredCapabilities.some((capability) => !validToken(capability))
   ) {
     fail("backend_transport_invalid_request");

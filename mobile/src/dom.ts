@@ -56,8 +56,14 @@ export function glyph(source: string, size: number, className?: string): HTMLEle
  * A breathing mark joins the breath already under way (`agentBreathStyle`):
  * lists here are rebuilt on every poll, and a mark that started its breath
  * afresh each time would blink.
+ *
+ * A `decorative` mark is hidden from assistive technology, for a row whose
+ * own words already say where it stands.
  */
-export function agentDot(state: AgentDisplayState): HTMLElement {
+export function agentDot(
+  state: AgentDisplayState,
+  { decorative = false }: { decorative?: boolean } = {},
+): HTMLElement {
   const dot = element("span", "agent-status-dot");
   const data = agentStatusMarkData(state);
   for (const [name, value] of Object.entries(data)) dot.setAttribute(name, value);
@@ -65,6 +71,10 @@ export function agentDot(state: AgentDisplayState): HTMLElement {
     for (const [name, value] of Object.entries(agentBreathStyle(performance.now()))) {
       dot.style.setProperty(name, value);
     }
+  }
+  if (decorative) {
+    dot.setAttribute("aria-hidden", "true");
+    return dot;
   }
   dot.setAttribute("role", "img");
   dot.setAttribute("aria-label", t(AGENT_STATUS_MARK[state].labelKey));

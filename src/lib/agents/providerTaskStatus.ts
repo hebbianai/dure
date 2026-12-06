@@ -1,11 +1,14 @@
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
-import type { ProviderConversationSubagent } from "@/lib/agents/providerConversationDiscovery";
 
 /** Where a provider's own task stands: a subagent in a conversation's
- * history, or a piece of an agent's background work. */
+ * history, or a piece of an agent's background work. The module imports no
+ * store, i18n or React, so the phone's build can share it. */
 export type ProviderTaskStatus =
-	| ProviderConversationSubagent["status"]
-	| "stopped";
+	| "running"
+	| "completed"
+	| "failed"
+	| "stopped"
+	| "unknown";
 
 /** How a provider's task shows: the status mark it draws (the shared agent
  * status table) and the word beside it. A running task breathes green like
