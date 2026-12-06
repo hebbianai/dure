@@ -373,6 +373,7 @@ export const settings: Record<string, string> = {
 		"Enviar comentarios incluye tu mensaje, los seis valores de entorno que se muestran en ese cuadro de diálogo, una dirección de contacto si escribes una, un token aleatorio por instalación para limitar la frecuencia y, a menos que la quites, una captura de la ventana de la app con lo que hubiera en pantalla. No se envía nada hasta que presionas Enviar.",
 	"settings.privacy.feedback.onlyWhenSent": "Solo cuando lo envías",
 	"settings.accounts.systemLoginLabel": "Inicio de sesión de {label} del sistema de este dispositivo",
+	"settings.accounts.noAgentRanYet": "Ningún agente se ha ejecutado todavía en esta cuenta a través de Dure",
 	"settings.notifications.test.body": "Si ves esta notificación, los avisos de finalización del agente se entregarán por la misma ruta.",
 	"settings.privacy.usageData.desc": "Comparte qué funciones usas con el equipo de Dure a través de PostHog (EE. UU.). Nunca rutas de archivos, prompts, nombres de repositorios ni contenido de la terminal. No se envía nada hasta que lo actives.",
 	"settings.privacy.usageData.notInBuild": "No incluido en esta compilación",

@@ -20,7 +20,22 @@ export interface RecoverySettingsSnapshot {
 	providerId: string;
 	policy: RecoveryPolicy | null;
 	profiles: RecoveryProfile[];
+	/** The registered logins Dure ran an Agent on; null from a backend that
+	 * predates the list, which says nothing either way. */
+	agentRan: RecoveryProfile[] | null;
 	routeAuthority: DureBackendRouteAuthorityV1;
+}
+
+/** A list of one provider's profiles, or undefined when any entry is not. */
+function providerProfiles(
+	value: unknown,
+	providerId: string,
+): RecoveryProfile[] | undefined {
+	if (!Array.isArray(value)) return;
+	const profiles = value.map(parseRecoveryProfile);
+	return profiles.every((profile) => profile?.providerId === providerId)
+		? (profiles as RecoveryProfile[])
+		: undefined;
 }
 
 export function createAccountRecoveryClient(
@@ -60,23 +75,23 @@ export function createAccountRecoveryClient(
 				response.result.policy === null
 					? null
 					: parseRecoveryPolicy(response.result.policy);
+			const profiles = providerProfiles(response.result.profiles, providerId);
+			const agentRan =
+				response.result.agentRan === undefined
+					? null
+					: providerProfiles(response.result.agentRan, providerId);
 			if (
 				policy === undefined ||
 				(policy && policy.providerId !== providerId) ||
-				!Array.isArray(response.result.profiles)
-			)
-				invalid();
-			const profiles = response.result.profiles.map(parseRecoveryProfile);
-			if (
-				profiles.some(
-					(profile) => !profile || profile.providerId !== providerId,
-				)
+				!profiles ||
+				agentRan === undefined
 			)
 				invalid();
 			return {
 				providerId,
 				policy,
-				profiles: profiles as RecoveryProfile[],
+				profiles,
+				agentRan,
 				routeAuthority: response.routeAuthority,
 			};
 		},
