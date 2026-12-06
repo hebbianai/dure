@@ -85,8 +85,12 @@ of creating a second agent. Exit 0 succeeded, 1 the receipt is not `succeeded`,
 same key), 3 the Run succeeded but its pane did not open. On 3 the agent is
 already working headlessly (`summary.state` is `succeeded`, `summary.presentation`
 is `failed`): never start it again; `dure runs open AGENT_ID --space ID` reopens
-a pane. Success means setup and prompt delivery finished, never that the
-provider answered.
+a pane. Exit 0 with `summary.presentation` `background` and
+`presentation.reason` `worker_column_full` means the lead's worker column had
+no readable cell left, so the worker runs without a pane: track it like any
+other, and `dure runs open AGENT_ID --space ID` gives it one when wanted.
+Success means setup and prompt delivery finished, never that the provider
+answered.
 
 With `--json` the receipt starts with `summary` — `agentId`, `sessionId`,
 `workspaceId`, `panelId`, `spaceId`, `state`, `presentation`,

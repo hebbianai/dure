@@ -9,7 +9,11 @@ import {
 	type ShellRelationNode,
 	shellNodeKey,
 } from "@/lib/agents/relations/shellRelationNodes";
-import { openAgentPanelOnDockview } from "@/lib/workspace/dock/openAgentPanel";
+import {
+	openAgentPanelOnDockview,
+	presentAgentPanelOnDockview,
+} from "@/lib/workspace/dock/openAgentPanel";
+import { WORKER_COLUMN_FULL } from "@/lib/workspace/dock/workerColumnPlacement";
 import { closePanelById } from "@/lib/workspace/pane/paneCloseCoordinator";
 import { useStore } from "@/store";
 import { agentFixture, managedBindingFixture } from "@/test/agentFixtures";
@@ -67,12 +71,11 @@ function fixture(width = 1600, height = 900) {
 	});
 	const agents: Agent[] = [];
 	const shells: ShellRelationNode[] = [];
-	/** Project the Agent into the store order, then open its pane, as a Run
-	 * presentation does. */
-	const open = (agent: Agent, preferredPanelId?: string) => {
-		agents.push(agent);
+	/** Project the Agent into the store order, as a Run presentation does. */
+	const project = (agent: Agent) => {
+		if (!agents.some((known) => known.id === agent.id)) agents.push(agent);
 		useStore.setState({ agents: [...agents] });
-		const panelId = openAgentPanelOnDockview({
+		return {
 			api,
 			desktopId,
 			agent,
@@ -84,11 +87,21 @@ function fixture(width = 1600, height = 900) {
 					pastSessions: [],
 				},
 			},
+		};
+	};
+	/** Project the Agent, then open its pane, as an explicit open does. */
+	const open = (agent: Agent, preferredPanelId?: string) => {
+		const panelId = openAgentPanelOnDockview({
+			...project(agent),
 			preferredPanelId,
 		});
 		expect(panelId).not.toBe(false);
 		return api.getPanel(String(panelId))!;
 	};
+	/** Project the Agent, then present it as a `dure run` that asked for a
+	 * readable worker cell does. */
+	const presentReadable = (agent: Agent) =>
+		presentAgentPanelOnDockview({ ...project(agent), admission: "readable" });
 	/** A plain shell pane holding the lead's Hmux Session. */
 	const openShell = (panelId: string, besidePanelId: string) => {
 		const panel = api.addPanel({
@@ -113,7 +126,7 @@ function fixture(width = 1600, height = 900) {
 		shells.push(node);
 		return panel;
 	};
-	return { api, desktopId, open, openShell };
+	return { api, desktopId, open, openShell, presentReadable };
 }
 
 type Tree = string[] | Tree[];
@@ -279,11 +292,63 @@ describe("worker column placement", () => {
 		expect(tree(api)).toEqual([["other"], ["shell"], [["work-1"], ["work-2"]]]);
 	});
 
+	it("leaves a new worker without a pane once the next grid step passes the floor", () => {
+		// The column beside the lead of a 1280×720 window is 640 px wide: six
+		// workers take 320×240 cells, and a seventh would make them 213 px wide.
+		const { api, open, presentReadable } = fixture(1280, 720);
+		open(lead());
+		for (let index = 1; index <= 6; index += 1) {
+			expect(presentReadable(worker(`work-${index}`))).toMatchObject({
+				paneOwnership: "created_by_request",
+			});
+		}
+		const before = api.toJSON();
+
+		expect(presentReadable(worker("work-7"))).toBe(WORKER_COLUMN_FULL);
+
+		expect(api.toJSON()).toEqual(before);
+		expect(api.panels.map((panel) => panel.title)).not.toContain("work-7");
+		// An explicit open still takes a (smaller) cell.
+		open(worker("work-7"));
+		expect(tree(api)).toEqual([
+			["lead"],
+			[
+				[["work-1"], ["work-2"], ["work-3"]],
+				[["work-4"], ["work-5"], ["work-6"]],
+				["work-7"],
+			],
+		]);
+	});
+
+	it("leaves the first worker without a pane beside a lead too narrow to split", () => {
+		const { api, open, presentReadable } = fixture(400, 720);
+		open(lead());
+		expect(presentReadable(worker("work-1"))).toBe(WORKER_COLUMN_FULL);
+		expect(tree(api)).toEqual([["lead"]]);
+	});
+
+	it("reopens a worker that already has a pane even when the column is full", () => {
+		const { api, open, presentReadable } = fixture(1280, 720);
+		open(lead());
+		const panels = Array.from({ length: 7 }, (_, index) =>
+			open(worker(`work-${index + 1}`)),
+		);
+		expect(presentReadable(worker("work-7"))).toMatchObject({
+			panel: panels[6],
+			paneOwnership: "pre_existing",
+		});
+		expect(api.panels).toHaveLength(8);
+	});
+
 	it("keeps ordinary placement for an Agent without a lead pane in this Space", () => {
-		const { api, open } = fixture();
+		const { api, open, presentReadable } = fixture();
 		const other = open(agentFixture({ id: "other", name: "other" }));
 		open(worker("orphan"), other.id);
 		open(agentFixture({ id: "plain", name: "plain" }), other.id);
 		expect(tree(api)).toEqual([[["other"], ["plain"]], ["orphan"]]);
+		// The floor is the lead column's; a worker with no column here opens.
+		expect(presentReadable(worker("orphan-2"))).toMatchObject({
+			paneOwnership: "created_by_request",
+		});
 	});
 });

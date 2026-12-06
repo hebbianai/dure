@@ -1,0 +1,144 @@
+// @vitest-environment jsdom
+import {
+	act,
+	cleanup,
+	fireEvent,
+	render,
+	screen,
+} from "@testing-library/react";
+import { createDockview, type DockviewApi } from "dockview-react";
+import { afterEach, describe, expect, it } from "vitest";
+import { PaneWorkersChip } from "@/components/workspace/PaneWorkersChip";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { t } from "@/lib/i18n";
+import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
+import { useWorkViewStore } from "@/lib/work/workViewStore";
+import { useStore } from "@/store";
+import { agentFixture, managedBindingFixture } from "@/test/agentFixtures";
+import type { Agent } from "@/types";
+
+const initial = {
+	store: useStore.getState(),
+	attention: useAgentAttention.getState(),
+	work: useWorkViewStore.getState(),
+	sidebar: useWindowSidebarStore.getState(),
+};
+const disposers: (() => void)[] = [];
+afterEach(() => {
+	cleanup();
+	for (const dispose of disposers.splice(0).reverse()) dispose();
+	useStore.setState(initial.store, true);
+	useAgentAttention.setState(initial.attention, true);
+	useWorkViewStore.setState(initial.work, true);
+	useWindowSidebarStore.setState(initial.sidebar, true);
+});
+
+const leadSession = { sessionId: "session-lead", workspaceId: "workspace-1" };
+
+function worker(id: string): Agent {
+	return agentFixture({
+		id,
+		name: id,
+		runtimeBinding: managedBindingFixture({
+			sessionId: `session-${id}`,
+			createIdempotencyKey: `create-${id}`,
+		}),
+		runParent: { ...leadSession, leadAgentId: "lead" },
+	});
+}
+
+function space(): DockviewApi {
+	const element = document.createElement("div");
+	document.body.append(element);
+	const api = createDockview(element, {
+		createComponent: () => ({
+			element: document.createElement("div"),
+			init() {},
+		}),
+	});
+	api.layout(1280, 720);
+	disposers.push(() => {
+		api.dispose();
+		element.remove();
+	});
+	return api;
+}
+
+function openPane(api: DockviewApi, agentId: string) {
+	return api.addPanel({
+		id: `pane-${agentId}`,
+		component: "agent",
+		params: { agentRef: { agentId } },
+	});
+}
+
+function chip(api: DockviewApi, agentId: string) {
+	return render(
+		<TooltipProvider>
+			<PaneWorkersChip
+				api={api}
+				desktopId="space-1"
+				panelId={`pane-${agentId}`}
+				agentId={agentId}
+			/>
+		</TooltipProvider>,
+	);
+}
+
+describe("PaneWorkersChip", () => {
+	it("counts the lead's live workers with no pane here and follows panes as they open", () => {
+		useStore.setState({
+			agents: [
+				agentFixture({
+					id: "lead",
+					name: "lead",
+					runtimeBinding: managedBindingFixture(leadSession),
+				}),
+				worker("work-1"),
+				worker("work-2"),
+				worker("work-3"),
+				worker("work-4"),
+			],
+		});
+		useAgentAttention.setState({ displayStates: { "work-4": "exited" } });
+		const api = space();
+		openPane(api, "lead");
+		openPane(api, "work-1");
+
+		chip(api, "lead");
+		expect(
+			screen.getByRole("button", {
+				name: t("workspace.pane.workersWithoutPane.other", { n: 2 }),
+			}),
+		).toBeTruthy();
+
+		act(() => {
+			openPane(api, "work-2");
+		});
+		const one = screen.getByRole("button", {
+			name: t("workspace.pane.workersWithoutPane.one"),
+		});
+
+		useWorkViewStore.getState().setManagedOpen(false);
+		fireEvent.click(one);
+		expect(useWorkViewStore.getState()).toMatchObject({
+			selected: "lead",
+			managedOpen: true,
+		});
+		expect(useWindowSidebarStore.getState().tab).toBe("work");
+
+		act(() => {
+			openPane(api, "work-3");
+		});
+		expect(screen.queryByRole("button")).toBeNull();
+	});
+
+	it("draws nothing on a pane that leads no one", () => {
+		useStore.setState({ agents: [agentFixture({ id: "solo", name: "solo" })] });
+		const api = space();
+		openPane(api, "solo");
+		const { container } = chip(api, "solo");
+		expect(container.innerHTML).toBe("");
+	});
+});

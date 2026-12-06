@@ -81,6 +81,7 @@ import { QuickCommandDialog } from "@/components/workspace/QuickCommandDialog";
 import { ErrorText } from "@/components/ui/error-text";
 import { PaneAgentSessionWindowAction } from "@/components/workspace/PaneAgentSessionWindowAction";
 import { PaneInfoDialog } from "@/components/workspace/PaneInfoDialog";
+import { PaneWorkersChip } from "@/components/workspace/PaneWorkersChip";
 import { planAgentWorktreeRemoval } from "@/lib/scm/worktrees/worktreeRemoval";
 import { useManagedCredentialSwitchHealthState } from "@/lib/sessions/managed/managedCredentialSwitchTransition";
 import {
@@ -615,6 +616,14 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
         paneId={paneRuntimeId}
         agentId={agent?.id}
       />
+      {desktopId && (
+        <PaneWorkersChip
+          api={props.containerApi}
+          desktopId={desktopId}
+          panelId={props.api.id}
+          agentId={agent?.id}
+        />
+      )}
       {gitError && (
         <Titled title={t("workspace.pane.gitStatusRefreshFailed", { error: gitError })}>
           <span

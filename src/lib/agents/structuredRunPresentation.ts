@@ -24,8 +24,12 @@ import {
 import type { CliManagedRunPresentationState } from "@/lib/cli/managedRunPresentationModel";
 import type { DureStructuredAgentRunResultV1 } from "@/lib/ipc/dureAgentRun";
 import { requestDesktopPrewarm } from "@/lib/workspace/desktop/desktopPrewarm";
-import { openAgentPanel, resolvePaneById } from "@/lib/workspace/dock";
+import { openRunAgentPanel, resolvePaneById } from "@/lib/workspace/dock";
 import { waitForDesktopDockview } from "@/lib/workspace/dock/dockRegistry";
+import type {
+	WorkerColumnAdmission,
+	WorkerPaneUnplaced,
+} from "@/lib/workspace/dock/workerColumnPlacement";
 import type { PanelPosition } from "@/lib/workspace/pane/panePlacement";
 import { spaceWindowAccepts } from "@/lib/workspace/window/windowLabel";
 import { useStore } from "@/store";
@@ -51,7 +55,8 @@ export interface StructuredRunPresentationDependencies {
 		agent: Agent,
 		position?: PanelPosition,
 		preferredPanelId?: string,
-	): string | false;
+		admission?: WorkerColumnAdmission,
+	): string | WorkerPaneUnplaced | false;
 }
 
 const defaultDependencies: StructuredRunPresentationDependencies = {
@@ -63,7 +68,7 @@ const defaultDependencies: StructuredRunPresentationDependencies = {
 	requestSpaceMount: requestDesktopPrewarm,
 	waitForSpace: waitForDesktopDockview,
 	resolveReference: resolvePaneById,
-	openAgent: openAgentPanel,
+	openAgent: openRunAgentPanel,
 };
 
 function fail(code: string, message: string): never {
@@ -315,6 +320,8 @@ interface StructuredRunPaneTarget {
 	parent?: AgentRunParentRefV1;
 	/** When the Run's spawn operation started; orders a lead's workers. */
 	startedAtMs?: number;
+	/** Take only a readable cell of the lead's worker column, else no pane. */
+	workerColumnFloor?: true;
 }
 
 export async function presentStructuredRun(
@@ -390,24 +397,36 @@ async function commitStructuredRunPane(
 		target.parent,
 	);
 	dependencies.setState(() => projected.patch);
-	const panelId = dependencies.openAgent(
+	const opened = dependencies.openAgent(
 		target.spaceId,
 		projected.agent,
 		position,
 		preferredPanelId,
+		target.workerColumnFloor ? "readable" : "always",
 	);
-	if (!panelId) {
+	if (!opened) {
 		fail(
 			"client_space_changed",
 			"structured Agent Space changed before pane commit",
 		);
+	}
+	if (typeof opened !== "string") {
+		// The answer a background presentation gives, with why there is no pane.
+		return {
+			ok: true,
+			reason: opened.unplaced,
+			agent: {
+				agentId: projected.agent.id,
+				interactionSessionId: run.interactionSessionId,
+			},
+		};
 	}
 	return {
 		ok: true,
 		pane: {
 			spaceId: target.spaceId,
 			desktopId: target.spaceId,
-			panelId,
+			panelId: opened,
 			agentId: projected.agent.id,
 			interactionSessionId: run.interactionSessionId,
 			interactionProfile: "structured_protocol" as const,
