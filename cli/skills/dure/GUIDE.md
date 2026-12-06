@@ -389,9 +389,11 @@ On a headless backend, sign in on that host with the provider's own CLI pointed
 at a directory like `~/.dure/accounts/codex-work`, then run
 `dure accounts register codex --dir codex-work --backend ID`. The directory name
 is the account ID, and running the command again keeps it. `dure accounts list
---backend ID` then shows whether each login is signed in on that host and how
-much of its limits it has used. `dure accounts help` has the exact sign-in
-commands. Dure never copies credentials between machines.
+--backend ID` then shows whether each login is signed in on that host, how
+much of its limits it has used, and whether no agent has run on it through
+Dure yet: a Terminal session switched there may open on a one-time provider
+notice, so read it with `dure read` before you send. `dure accounts help` has
+the exact sign-in commands. Dure never copies credentials between machines.
 `--account default` explicitly selects the provider's default credentials and
 needs no registration.
 

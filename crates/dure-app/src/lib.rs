@@ -168,7 +168,8 @@ pub use dure_app_protocol::{
     GitCheckoutRemovalReceiptV1, GitCheckoutRemovalRequestV1, GitCheckoutUseActionV1,
     GitCheckoutUseClaimV1, GitCheckoutUseOutcomeV1, GitCheckoutUsePhaseV1,
     GitCheckoutUsePhysicalRemovalRequestV1, GitCheckoutUseReceiptV1, GitCheckoutUseRequestV1,
-    GitCheckoutUseRevisionV1, MAX_BACKEND_CAPABILITIES_V1, MAX_GIT_CHECKOUT_USE_ACTIVE_CLAIMS_V1,
+    GitCheckoutUseRevisionV1, MAX_ACCEPTED_BACKEND_CAPABILITIES_V1,
+    MAX_ADVERTISED_BACKEND_CAPABILITIES_V1, MAX_GIT_CHECKOUT_USE_ACTIVE_CLAIMS_V1,
     MAX_GIT_CHECKOUT_USE_PATH_BYTES_V1, MAX_GIT_CHECKOUT_USE_REVISION_V1,
 };
 pub use issue_tracker::{

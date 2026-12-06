@@ -1,9 +1,23 @@
 //! Dependency-light wire contracts shared by Dure application adapters.
 
-// A JSON integer is also a Rust integer expression; the installed CLI reads
-// the same bound without a second constant or a runtime Rust dependency.
-pub const MAX_BACKEND_CAPABILITIES_V1: usize =
+// Clients and backends update independently, so a build advertises only as
+// many capabilities as the oldest reader still in use accepts (CONTRIBUTING.md,
+// "Backend capabilities"). A JSON integer is also a Rust integer expression;
+// the installed CLI reads the same files without a second constant.
+
+/// How many capabilities a build's own control-plane manifest may list.
+pub const MAX_ADVERTISED_BACKEND_CAPABILITIES_V1: usize =
     include!("../../../../cli/lib/backend-capability-limit.json");
+
+/// How many capabilities a build accepts in a list it reads from elsewhere:
+/// a backend's handshake or a stored backend profile.
+pub const MAX_ACCEPTED_BACKEND_CAPABILITIES_V1: usize =
+    include!("../../../../cli/lib/backend-capability-accept-limit.json");
+
+const _: () = assert!(
+    MAX_ADVERTISED_BACKEND_CAPABILITIES_V1 <= MAX_ACCEPTED_BACKEND_CAPABILITIES_V1,
+    "a build must accept every capability list it may advertise",
+);
 
 mod domain_id;
 mod git_checkout;

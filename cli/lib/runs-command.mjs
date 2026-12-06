@@ -110,6 +110,10 @@ If a local Terminal provider exits as it starts on the new account, --confirm-re
 restarts that conversation once through the same recovery as resume --confirm-restart.
 If the provider does not start on the new account and the switch reports
 agent_runtime_repair_required, resume restarts it on its previous account.
+A Terminal switch to an account no agent has run on through Dure yet carries
+accountAgentRan false and says that the new session may open on a one-time
+provider notice: read it with dure read before sending. A send waits while the
+notice is open, and the Agent shows input_required until someone answers it.
 dure recovery get claude or codex on the same --backend lists registered account
 IDs with profile names and usage. --account default selects provider defaults.
 An unregistered account must first be prepared on that backend through Dure's

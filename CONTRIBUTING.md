@@ -332,6 +332,25 @@ principles apply to both human contributors and coding agents.
   at the affected contracts, including failure cases and supported platforms.
   Keep improvements focused and preserve existing behavior outside the change.
 
+### Backend capabilities
+
+A backend advertises its operations and features as capability names in
+`cli/lib/control-plane-build-identity.json`. Clients and backends update
+independently, and every reader refuses a list longer than its own limit.
+
+- A build advertises only what the oldest reader still in use accepts. Readers
+  accept as many capabilities as `cli/lib/backend-capability-accept-limit.json`
+  allows. Builds list at most `cli/lib/backend-capability-limit.json`, which
+  stays at what older releases accept. Raising it is a staged change: readers
+  learn the larger limit first, and builds advertise more only once those
+  readers are in use.
+- A new subsystem takes one capability and negotiates its finer features inside
+  its own contract, as the planned `team.v1` and `phone_hub.v1` do. A new
+  feature of an existing operation takes its own capability only when an older
+  backend would refuse or misread the request without it.
+- `scripts/backend-capability-limits.test.mjs` keeps two slots free and states
+  the current limits.
+
 ## Branches and releases
 
 Dure follows [GitHub flow](https://docs.github.com/en/get-started/using-github/github-flow):
