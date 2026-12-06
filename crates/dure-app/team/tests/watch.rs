@@ -317,6 +317,22 @@ fn an_owner_is_told_where_their_agent_is_seated_and_unseated() {
     // It is about nobody else: Theo, who is not in the channel, is told
     // nothing.
     assert!(all(&world, "prn-theo", cursor).is_empty());
+    // From the beginning, Mina is told of the private channel only what is
+    // about her or her agent: who entered and left, and not the channel
+    // itself or anything said in it.
+    let about_plans: Vec<String> = all(&world, "prn-mina", 0)
+        .into_iter()
+        .filter(|line| line.contains(" plans"))
+        .collect();
+    assert_eq!(
+        about_plans,
+        [
+            "entered plans prn-mina".to_string(),
+            format!("entered plans {lead}"),
+            "left plans prn-mina".to_string(),
+            format!("left plans {lead}"),
+        ]
+    );
 }
 
 #[test]

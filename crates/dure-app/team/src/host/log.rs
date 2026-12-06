@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::Change;
 use crate::id::{PrincipalId, ResourceId};
-use crate::names::{action, kind};
+use crate::names::action;
 use crate::policy::{Policy, RelationRow, Subject};
 
 /// One thing that happened.
@@ -127,16 +127,15 @@ pub(super) fn logged(policy: &Policy, change: &Change) -> Option<Happened> {
 }
 
 /// The conversation and the principal of a row that puts one principal in
-/// one conversation: a row of its own, on the conversation, whose role lets
-/// it read there. What a role gives is asked of the vocabulary, so a new
-/// role that lets someone read is logged without a change here.
+/// one conversation: a row of its own whose role lets it read there. What a
+/// role gives is asked of the vocabulary, so a new role that lets someone
+/// read is logged without a change here. Such a role is given on a
+/// conversation, and a row is held to its role's kind when it is written,
+/// so the row's object is the conversation.
 fn place_of(policy: &Policy, row: &RelationRow) -> Option<(ResourceId, PrincipalId)> {
     let Subject::Principal { id } = &row.subject else {
         return None;
     };
-    if row.object.kind.as_str() != kind::CONVERSATION {
-        return None;
-    }
     let reads = action::of(action::CONVERSATION_READ);
     policy
         .role(&row.role)

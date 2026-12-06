@@ -7,7 +7,8 @@
 mod support;
 
 use dure_team::admission::{
-    AGENT_POSTS, Admission, Counter, Limit, LimitPlace, Over, admit, count_after,
+    AGENT_POSTS, AGENT_QUEUED, Admission, Counter, CounterKey, Limit, LimitPlace, Over, admit,
+    count_after,
 };
 use dure_team::conversation::{NotDelivered, Visibility};
 use dure_team::host::{Command, HostFacts, Refusal, Reply};
@@ -372,7 +373,12 @@ fn a_person_reaches_other_people_s_agents_only_so_often() {
     // The next has room for one more. The message is posted all the same,
     // and says whom it did not reach, why, and until when.
     let again = world.message("general", None, "and again", &[&lead, &reviewer]);
-    let (seq, not_delivered) = posted(world.run("prn-theo", again));
+    let (seq, not_delivered) = posted(world.run("prn-theo", again.clone()));
+    // Sent again, it is answered as it was the first time.
+    assert_eq!(
+        posted(world.run("prn-theo", again)),
+        (seq, not_delivered.clone())
+    );
     let over = stopped(&reviewer, "member.mentions", Some(MINUTE));
     assert_eq!(not_delivered, std::slice::from_ref(&over));
     assert_eq!(world.delivered("general", seq), std::slice::from_ref(&lead));
@@ -399,7 +405,10 @@ fn a_person_reaches_other_people_s_agents_only_so_often() {
 #[test]
 fn an_agent_takes_only_so_much_from_others_and_everything_from_its_owner() {
     let Seated {
-        mut world, lead, ..
+        mut world,
+        lead,
+        bot,
+        ..
     } = seated();
     world.limit("agent.incoming", for_principal(&lead), per_minute(2));
 
@@ -415,6 +424,16 @@ fn an_agent_takes_only_so_much_from_others_and_everything_from_its_owner() {
     let relayed = world.message("general", None, "from the bot", &[&lead]);
     assert_eq!(
         agent_posted(world.as_agent("prn-theo", "bot", NOW, relayed)).1,
+        over
+    );
+    // Also when the bot works on what Mina herself asked: the request came
+    // back to her agent through Theo's, so it is not wholly hers.
+    let asked = world.message("general", None, "bot, ask my lead", &[&bot]);
+    assert!(posted(world.run("prn-mina", asked)).1.is_empty());
+    assert_eq!(world.link("prn-theo").deliver(NOW).len(), 1);
+    let came_back = world.message("general", None, "Mina asks through me", &[&lead]);
+    assert_eq!(
+        agent_posted(world.as_agent("prn-theo", "bot", NOW, came_back)).1,
         over
     );
 
@@ -446,6 +465,22 @@ fn an_agent_takes_only_so_much_from_others_and_everything_from_its_owner() {
 }
 
 #[test]
+fn a_message_that_counts_against_nothing_writes_no_count() {
+    let Seated { mut world, .. } = seated();
+    // A person's message that reaches no agent, where no run is counted:
+    // the message, its author's read mark and one log entry.
+    let written = world.host.written();
+    world.post("prn-zoe", "general", None, "hello", &[]);
+    assert_eq!(world.host.written(), written + 3);
+    // An agent's message that reaches nobody: the message, one count
+    // against its own rate and one log entry. Its read mark stays where it
+    // was, since it had not read what came before.
+    let message = world.message("general", None, "noted", &[]);
+    agent_posted(world.as_agent("prn-mina", "lead", NOW, message));
+    assert_eq!(world.host.written(), written + 3 + 3);
+}
+
+#[test]
 fn nothing_more_is_queued_for_an_agent_than_may_wait_for_it() {
     let Seated {
         mut world, lead, ..
@@ -462,6 +497,9 @@ fn nothing_more_is_queued_for_an_agent_than_may_wait_for_it() {
         posted(world.run("prn-mina", third)).1,
         [stopped(&lead, "agent.queued", None)]
     );
+    // The queue itself is the count: nothing is kept for it.
+    let queued = CounterKey::of(&AGENT_QUEUED, Some(&lead), None);
+    assert_eq!(world.host.counter(&queued), None);
     // Once the agent's backend has taken what waited, there is room again.
     world.link("prn-mina").deliver(NOW);
     let after = world.message("general", None, "room again", &[&lead]);
@@ -511,9 +549,21 @@ fn agents_that_only_answer_each_other_are_paused_until_a_person_writes() {
     // The run is that conversation's. Elsewhere the two still reach each
     // other, under the limit that holds there.
     assert!(to_bot(&mut world, "side").1.is_empty());
+    // The pause holds agents, not people: a person still reaches one.
+    let person = world.message("general", None, "lead, stop", &[&lead]);
+    let (seq, not_delivered) = posted(world.run("prn-theo", person));
+    assert!(not_delivered.is_empty());
+    assert_eq!(world.delivered("general", seq), std::slice::from_ref(&lead));
 
-    // A person writes there, naming nobody: the next run starts from
-    // nothing.
+    // That was a person writing there, so the run started over. So does
+    // one who names nobody.
+    for _ in 0..3 {
+        assert!(to_lead(&mut world, "general").1.is_empty());
+    }
+    assert_eq!(
+        to_lead(&mut world, "general").1,
+        [stopped(&lead, "conversation.agent_run", None)]
+    );
     world.post("prn-zoe", "general", None, "carry on", &[]);
     for _ in 0..3 {
         assert!(to_bot(&mut world, "general").1.is_empty());

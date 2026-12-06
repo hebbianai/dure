@@ -47,9 +47,8 @@ impl Draft<'_> {
     /// The limit on what waits to be delivered to `agent`.
     pub(super) fn queue_gate(&self, spec: &'static LimitSpec, agent: &PrincipalId) -> Gate {
         let gate = self.gate(spec, Some(agent), None);
-        // One past the limit is enough to know it is reached.
-        let up_to = (gate.limit.max as usize).saturating_add(1);
-        let waiting = self.host.facts.queued(agent, up_to);
+        // Counting up to the limit is enough to know it is reached.
+        let waiting = self.host.facts.queued(agent, gate.limit.max as usize);
         Gate {
             existing: Some(u32::try_from(waiting).unwrap_or(u32::MAX)),
             ..gate
