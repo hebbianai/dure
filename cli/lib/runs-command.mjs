@@ -32,7 +32,7 @@ export const RUNS_HELP = `Usage:
                            [--confirm-restart] [--backend ID] [--json]
   dure runs notify <agent-id|operation-id|name> [all|attention|none] [--backend ID] [--json]
   dure runs response <agent-id|operation-id|name> [--backend ID] [--json]
-  dure runs parent <agent-id|name|session-id>... (--parent AGENT | --no-parent) [--json]
+  dure runs parent <agent-id|name|session-id>... (--parent AGENT | --no-parent) [--backend ID] [--json]
 
 Lists durable Run records, including headless Runs and earlier app/Host generations.
 launchState describes the original launch, not current process liveness. List is
@@ -128,13 +128,14 @@ Response prints an Agent's newest finished answer in full: a terminal Agent's fr
 provider's history, a chat Agent's from its conversation, also after it stopped. The
 Message a parent gets quotes only the answer's first paragraph and names this command.
 
-Parent puts agents that already exist under another agent of their project in the app,
-as the Work view's Move under does, or with --no-parent at the top level, also out from
-under the parent their Run recorded. Each side is named as dure run --parent names it,
-through the app's Agent list, and needs the running app. The manager can't be one of
-the agents or below one of them. Only where the app and the phone show the agents
-changes: each Run keeps the parent it was started with, which dure wait --children and
-child results follow.`;
+Parent puts agents that already exist under another agent of their project, as the
+Work view's Move under does, or with --no-parent at the top level, also out from
+under the parent their Run recorded. Each side is named as dure run --parent names
+it, through the app's last Agent list, or by exact Agent ID. The backend that runs
+the agents records the choice, so it works while the app is closed, and the app and
+the phone show it when they next read it. The manager can't be one of the agents or
+below one of them. Each Run keeps the parent it was started with, which dure wait
+--children and child results follow.`;
 
 export function parseRunsOptions(args) {
   const { values, positionals } = parseArgs({ args, allowPositionals: true, strict: true,
@@ -158,7 +159,7 @@ export function parseRunsOptions(args) {
     confirmRestart: values["confirm-restart"], backendSpecified: values.backend !== undefined };
 }
 
-const PARENT_OPTIONS = new Set(["parent", "no-parent", "json"]);
+const PARENT_OPTIONS = new Set(["parent", "no-parent", "backend", "json"]);
 // An Agent name, project/name, Agent ID or Session ID, as dure run --parent takes.
 const AGENT_SELECTOR = /^[^\u0000-\u001f\u007f]{1,512}$/u;
 
@@ -181,9 +182,15 @@ export async function collectRunsCommand({
         (opts.parent !== undefined && !AGENT_SELECTOR.test(opts.parent))) {
       return failure({ code: "runs_request_invalid", message: RUNS_HELP });
     }
-    const managerChoice = await collectAgentManagerChoice({ selectors, parent: opts.parent,
-      registry: loadRegistry(), descriptor: typeof descriptor === "function" ? descriptor() : descriptor });
-    return { ...base, ...managerChoice };
+    let backend;
+    try {
+      backend = await resolveBackend();
+      if (!backend?.profile || backend.error) return failure(backendRequestFailure(backend?.error, backend?.profile));
+      return { ...base, ...await collectAgentManagerChoice({ selectors, parent: opts.parent,
+        registry: loadRegistry(), backend, requestBackend }) };
+    } catch (error) {
+      return failure(backendRequestFailure(error, backend?.profile));
+    }
   }
   if (opts.provider !== undefined || opts.name !== undefined || opts.idempotencyKey !== undefined || opts.worktree !== undefined ||
       !["list", "show", "open", "resume", "switch-account", "move", "notify", "response"].includes(action) ||

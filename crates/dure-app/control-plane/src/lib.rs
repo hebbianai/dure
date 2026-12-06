@@ -4,6 +4,7 @@
 #[cfg(not(unix))]
 compile_error!("dure-control-plane builds only for Unix targets");
 
+mod agent_change_feed;
 mod agent_checkpoint_binding;
 pub mod agent_conversation;
 mod agent_conversation_activity;
@@ -13,6 +14,7 @@ mod agent_conversation_outcome;
 mod agent_conversation_recover;
 mod agent_dispatch_stop_apply;
 mod agent_final_response;
+mod agent_manager;
 mod agent_operation_lock;
 mod agent_runtime_api;
 mod agent_runtime_changes;
@@ -705,7 +707,8 @@ struct ServiceState {
     agent_conversation_runtimes: Arc<agent_conversation_api::AgentConversationRuntimeRegistry>,
     agent_conversations: Arc<agent_conversation_api::AgentConversationApi<SqliteDomainStore>>,
     agent_operations: agent_operation_lock::AgentOperationLocks,
-    agent_runtime_changes: agent_runtime_changes::AgentRuntimeChanges,
+    agent_runtime_changes: agent_change_feed::AgentChangeTopic,
+    agent_manager_changes: agent_change_feed::AgentChangeTopic,
     agent_runtime_recovery_wake: Notify,
     stable_runtime_requests: agent_runtime_recovery::StableRuntimeRequests,
     managed_rehost_recovery_wake: Notify,
@@ -3852,6 +3855,12 @@ async fn dispatch_authorized(
         agent_final_response::READ_OPERATION => {
             boxed_operation(|| agent_final_response::read(state, &request.body)).await
         }
+        agent_manager::LINKS_OPERATION => {
+            boxed_operation(|| agent_manager::links(state, &request.body)).await
+        }
+        agent_manager::CHOOSE_OPERATION => {
+            boxed_operation(|| agent_manager::choose(state, &request.body)).await
+        }
         "backend.scope" => {
             if request.body != json!({ "schemaVersion": 1 }) {
                 return Err(BackendDispatchError::terminal(
@@ -4423,6 +4432,9 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
         }
         if request.operation == agent_runtime_changes::SUBSCRIBE_OPERATION {
             return agent_runtime_changes::handle_subscription(state, reader, request).await;
+        }
+        if request.operation == agent_manager::SUBSCRIBE_OPERATION {
+            return agent_manager::handle_subscription(state, reader, request).await;
         }
         let request_id = request.request_id.clone();
         let request_operation = request.operation.clone();

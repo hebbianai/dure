@@ -1,8 +1,8 @@
 // The client's relation facts, read from its Agents and its plain shells,
 // and the forest they build. An edge is where a person put the Agent
 // (agentManagerChoice.ts), or a Run parent the client recorded when it
-// presented the Run or its backend's Run registry reported it
-// (agentRunParent.ts, agentRunParentSync.ts) — the parent Agent, the parent
+// presented the Run, both as the Agent's backend reports them
+// (agentManagerLinkSync.ts) — the parent Agent, the parent
 // Session's lead, the plain shell showing that Session, or what a pane that
 // showed it before is now — so nothing here reads a backend or persists
 // anything. The forest is rebuilt only when what it reads changes — Agent ids

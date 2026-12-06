@@ -1,7 +1,8 @@
 // Where a person put an agent among the agents that manage others: under one
-// Agent, or at the top level. It is a fact like a recorded Run parent, kept on
-// the Agent record and read by the one relation owner (agentRelationFacts.ts),
-// where it wins over every recorded fact. Nothing here is inferred: the
+// Agent, or at the top level. Its backend owns it, like a recorded Run parent
+// (agentManagerLink.ts); the Agent record keeps a copy, read by the one
+// relation owner (agentRelationFacts.ts), where it wins over every recorded
+// fact. Nothing here is inferred: the
 // person names both sides. The Agent type names it, so the module imports no
 // store, i18n, React or relation forest (agentManagerOptions.ts reads that).
 import { parseAgentRunParentAgentV1 } from "@/lib/agents/agentRunParent";

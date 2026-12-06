@@ -60,6 +60,7 @@ mod agent_conversation_activity_tests;
 mod agent_conversation_history_tests;
 mod agent_conversation_recovery_tests;
 mod agent_goal_tests;
+mod agent_manager_tests;
 mod agent_recovery_tests;
 mod child_result_delivery_tests;
 mod child_result_policy_tests;
@@ -1295,7 +1296,8 @@ async fn fixture_with_source_launch_authority(
         agent_conversation_runtimes,
         agent_conversations,
         agent_operations: crate::agent_operation_lock::AgentOperationLocks::default(),
-        agent_runtime_changes: Default::default(),
+        agent_runtime_changes: crate::agent_runtime_changes::topic(),
+        agent_manager_changes: crate::agent_manager::changes_topic(),
         agent_runtime_recovery_wake: Notify::new(),
         stable_runtime_requests: Default::default(),
         managed_rehost_recovery_wake: Notify::new(),
@@ -1569,7 +1571,8 @@ async fn reopen_fixture_service_state_with_prompt_observation(
         agent_conversation_runtimes,
         agent_conversations,
         agent_operations: agent_operation_lock::AgentOperationLocks::default(),
-        agent_runtime_changes: Default::default(),
+        agent_runtime_changes: crate::agent_runtime_changes::topic(),
+        agent_manager_changes: crate::agent_manager::changes_topic(),
         agent_runtime_recovery_wake: Notify::new(),
         stable_runtime_requests: Default::default(),
         managed_rehost_recovery_wake: Notify::new(),

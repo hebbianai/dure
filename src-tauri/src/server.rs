@@ -97,9 +97,6 @@ const SERVER_CAPABILITIES: &[&str] = &[
     // `/pane/close` may carry the `expectedBinding` its caller read from the
     // client projection; the close refuses a pane bound to another session.
     "pane.close_expected_binding_v1",
-    // `/agents/manager-choice` puts existing agents under another agent of
-    // their project, or at the top level, as the Work view's row menu does.
-    "agents.manager_choice_v1",
 ];
 fn claimed_request_timeout(action: &str) -> Duration {
     match action {
@@ -215,14 +212,6 @@ const FRONTEND_ROUTES: &[FrontendRoute] = &[
         method: Method::Post,
         path: "/agents/unopened/visibility",
         action: "agents.unopened.visibility",
-        waits_for_receipt: true,
-        scope: RouteScope::Control,
-        destructive: false,
-    },
-    FrontendRoute {
-        method: Method::Post,
-        path: "/agents/manager-choice",
-        action: "agents.manager-choice",
         waits_for_receipt: true,
         scope: RouteScope::Control,
         destructive: false,
@@ -2119,20 +2108,6 @@ mod tests {
     }
 
     #[test]
-    fn manager_choice_is_correlated_non_destructive_app_control() {
-        let route = frontend_route(&Method::Post, "/agents/manager-choice").unwrap();
-        assert_eq!(route.action, "agents.manager-choice");
-        assert!(route.waits_for_receipt);
-        assert_eq!(route.scope, RouteScope::Control);
-        assert!(!route.destructive);
-        assert_eq!(
-            frontend_action(&Method::Get, "/agents/manager-choice"),
-            None
-        );
-        assert!(SERVER_CAPABILITIES.contains(&"agents.manager_choice_v1"));
-    }
-
-    #[test]
     fn frontend_routes_share_one_explicit_window_target_contract() {
         assert_eq!(frontend_window_label(&serde_json::json!({})), Ok("main"));
         assert_eq!(
@@ -2842,8 +2817,7 @@ mod tests {
                 "agent.run_start_order_v1",
                 "agent.notify_v1",
                 "agent.run_parent_agent_v1",
-                "pane.close_expected_binding_v1",
-                "agents.manager_choice_v1"
+                "pane.close_expected_binding_v1"
             ])
         );
         std::fs::remove_dir_all(directory).unwrap();

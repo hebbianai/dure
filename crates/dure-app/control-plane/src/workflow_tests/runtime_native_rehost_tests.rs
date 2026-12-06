@@ -4,7 +4,7 @@ mod publication_observation_tests;
 mod recorded_rehost_fixture;
 mod resume_publication_failure_tests;
 
-use crate::agent_runtime_changes::{RuntimeChangeEvent, RuntimeChangeFeed};
+use crate::agent_change_feed::AgentChangeEvent;
 use recorded_rehost_fixture::record_completion;
 use tokio::time::Duration;
 
@@ -1952,7 +1952,9 @@ async fn native_rehost_adopts_a_verified_orphan_only_after_exact_source_stop() {
         ),
     });
 
-    let mut rejected_changes = RuntimeChangeFeed::with_coalesce(&state, Duration::ZERO);
+    let mut rejected_changes = state
+        .agent_runtime_changes
+        .feed_with_coalesce(Duration::ZERO);
     let active_error = dispatch(&state, &native_rehost_request(&state, body.clone()))
         .await
         .unwrap_err();
@@ -2031,7 +2033,9 @@ async fn native_rehost_adopts_a_verified_orphan_only_after_exact_source_stop() {
         "hmux_managed_conversation_writer_conflict"
     );
 
-    let mut published_changes = RuntimeChangeFeed::with_coalesce(&state, Duration::ZERO);
+    let mut published_changes = state
+        .agent_runtime_changes
+        .feed_with_coalesce(Duration::ZERO);
     let response = dispatch(&state, &native_rehost_request(&state, body))
         .await
         .unwrap();
@@ -2039,7 +2043,7 @@ async fn native_rehost_adopts_a_verified_orphan_only_after_exact_source_stop() {
     // Another client (the desktop) learns of the publication from the backend.
     assert_eq!(
         published_changes.next().await.unwrap(),
-        RuntimeChangeEvent::Changed(vec![agent_id.clone()])
+        AgentChangeEvent::Changed(vec![agent_id.clone()])
     );
     assert_eq!(
         response["receipt"]["authority"]["authority"]["binding"]["sessionId"],

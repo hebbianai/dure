@@ -13,16 +13,39 @@ import {
 	ContextMenuSubContent,
 	ContextMenuSubTrigger,
 } from "@/components/ui/context-menu";
-import { setAgentManagerChoice } from "@/lib/agents/agentManagerChoiceState";
+import {
+	type AgentManagerMoveFailure,
+	chooseAgentManagers,
+} from "@/lib/agents/agentManagerChoiceState";
 import type { AgentManagerChoiceV1 } from "@/lib/agents/relations/agentManagerChoice";
 import { t } from "@/lib/i18n";
+import { showErrorToast } from "@/lib/toast";
 import { formatRelativeAge } from "@/lib/ui/relativeAge";
+
+/** What a person reads about agents a move left where they were. */
+function moveFailureText(failure: AgentManagerMoveFailure): string {
+	const reason =
+		failure.reason === "failed"
+			? failure.message
+			: t(
+					failure.reason === "no_backend"
+						? "agents.manager.noBackend"
+						: "agents.manager.backendOutdated",
+				);
+	return failure.agentIds.length === 1
+		? t("agents.manager.moveFailed", { reason })
+		: t("agents.manager.moveManyFailed", {
+				n: failure.agentIds.length,
+				reason,
+			});
+}
 
 /** A context menu's entries that put agents under another agent of their
  * project, or back at the top level, all in one change: the person names both
- * sides. Likely managers come first; a manager they all share carries the
- * one-of-N mark. Mount it in the menu's content, which Radix mounts only while
- * the menu is open, so a list of rows pays nothing until a right-click. */
+ * sides, and the backend that runs them records it. Likely managers come
+ * first; a manager they all share carries the one-of-N mark. Mount it in the
+ * menu's content, which Radix mounts only while the menu is open, so a list
+ * of rows pays nothing until a right-click. */
 export function AgentManagerMenuItems({
 	agentIds,
 	onMoved,
@@ -36,7 +59,9 @@ export function AgentManagerMenuItems({
 	const now = useNowTick();
 	const many = moving.length > 1;
 	const move = (choice: AgentManagerChoiceV1) => {
-		setAgentManagerChoice(moving, choice);
+		void chooseAgentManagers(moving, choice).then((failures) => {
+			for (const failure of failures) showErrorToast(moveFailureText(failure));
+		});
 		onMoved?.();
 	};
 	const option = (candidate: AgentManagerOption) => (
