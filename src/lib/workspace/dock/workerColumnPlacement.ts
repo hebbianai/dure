@@ -1,46 +1,29 @@
-// A lead's new worker panes stack in a column to the lead's right, in start
-// order. The lead is an Agent's pane or a plain shell pane. Only the new
-// pane's position is chosen: existing panes keep their place (design/SOUL.md:
-// nothing rearranges silently).
-import type { DockviewApi, IDockviewPanel } from "dockview-react";
+// A lead's worker panes form a column to the lead's right, laid out as the
+// balanced grid workerGrid.ts decides, filled in start order row by row. The
+// lead is an Agent's pane or a plain shell pane. The column is laid out again
+// whenever one of its workers' panes opens or closes; panes outside it keep
+// their place. A worker never shares a group with another pane: a group is
+// one pane, and its header has room for that pane alone (#1294).
+import type {
+	DockviewApi,
+	DockviewGroupPanel,
+	IDockviewPanel,
+} from "dockview-react";
 import type { RunParentedAgent } from "@/lib/agents/agentRunParent";
 import {
 	type AgentRelationFacts,
 	agentRelationsOf,
 } from "@/lib/agents/relations/agentRelationFacts";
 import { findAgentPanel } from "@/lib/workspace/dock/dockPanelParameters";
+import { commitExplicitDockviewMutation } from "@/lib/workspace/dock/explicitDockviewCommit";
+import { workerGridRows } from "@/lib/workspace/dock/workerGrid";
+import { PaneCommandError } from "@/lib/workspace/pane/paneCommandError";
 import { restoreMaximizedPane } from "@/lib/workspace/pane/paneMaximize";
 import type { PanelPosition } from "@/lib/workspace/pane/panePlacement";
-
-interface WorkerColumnGroup {
-	readonly id: string;
-	readonly height: number;
-}
-
-interface WorkerColumnChoice {
-	readonly referenceGroupId: string;
-	readonly direction: "right" | "below" | "within";
-}
-
-/** The first worker opens the column to the right of the lead's group. Each
- * later worker splits the column's last group while both halves stay at least
- * `minimumHeight` tall, and otherwise joins that group as a tab. A group not
- * measured yet is split. */
-function pickWorkerColumnPlacement(
-	leadGroupId: string,
-	lastWorkerGroup: WorkerColumnGroup | undefined,
-	minimumHeight: number,
-): WorkerColumnChoice {
-	if (!lastWorkerGroup) {
-		return { referenceGroupId: leadGroupId, direction: "right" };
-	}
-	const { id, height } = lastWorkerGroup;
-	const measured = Number.isFinite(height) && height > 0;
-	return {
-		referenceGroupId: id,
-		direction: !measured || height / 2 >= minimumHeight ? "below" : "within",
-	};
-}
+import {
+	applyPaneRowSizes,
+	capturePaneGrid,
+} from "@/lib/workspace/pane/panePreservedSizes";
 
 function gridGroupOf(panel: IDockviewPanel | undefined) {
 	const group = panel?.group;
@@ -59,24 +42,29 @@ function relationNodePanel(
 	return (key) => {
 		const shell = shells.byKey.get(key);
 		if (!shell) return findAgentPanel(api, key);
-		const pane = shell.panes.find((candidate) => candidate.desktopId === desktopId);
+		const pane = shell.panes.find(
+			(candidate) => candidate.desktopId === desktopId,
+		);
 		return pane ? api.getPanel(pane.key) : undefined;
 	};
 }
 
-/** Where a new pane for `worker` goes when its lead — its display manager —
- * has a pane in this grid: beside the lead, after the lead's latest-started
- * worker that has a grid pane here (store order is start order). Undefined
- * when the Agent has no manager or its lead has no pane here, so the caller
- * keeps its own placement; a worker is never sent to an unrelated group. */
-export function workerColumnPosition(
+interface WorkerColumn {
+	readonly leadGroup: DockviewGroupPanel;
+	/** The grid panes of the lead's workers here, in start order (store
+	 * order). */
+	readonly panels: readonly IDockviewPanel[];
+}
+
+/** The column of the lead that manages `worker`, when that lead has a grid
+ * pane in this Space. A worker not registered yet starts after every Agent
+ * there is. */
+function workerColumnOf(
 	api: DockviewApi,
 	desktopId: string,
 	worker: RunParentedAgent,
 	facts: AgentRelationFacts,
-	minimumHeight: number,
-): PanelPosition | undefined {
-	// A worker not registered yet starts after every Agent there is.
+): WorkerColumn | undefined {
 	const relations = agentRelationsOf(
 		facts.agents.some((agent) => agent.id === worker.id)
 			? facts
@@ -87,24 +75,141 @@ export function workerColumnPosition(
 	const panelOf = relationNodePanel(api, desktopId, facts.shells);
 	const leadGroup = gridGroupOf(panelOf(leadId));
 	if (!leadGroup) return undefined;
-	let lastWorkerGroup: ReturnType<typeof gridGroupOf>;
-	for (const memberId of relations.managedBy(leadId)) {
-		if (memberId === worker.id) continue;
-		const group = gridGroupOf(panelOf(memberId));
-		if (group && group.id !== leadGroup.id) lastWorkerGroup = group;
-	}
-	// Measure the real layout, as autoSplitPosition does.
-	restoreMaximizedPane(api);
-	const choice = pickWorkerColumnPlacement(
-		leadGroup.id,
-		lastWorkerGroup && {
-			id: lastWorkerGroup.id,
-			height: lastWorkerGroup.api.height,
-		},
-		minimumHeight,
+	const panels = relations.managedBy(leadId).flatMap((memberId) => {
+		const panel = panelOf(memberId);
+		const group = gridGroupOf(panel);
+		return panel && group && group.id !== leadGroup.id ? [panel] : [];
+	});
+	return { leadGroup, panels };
+}
+
+/** Give each pane of one splitview the same share of it. The splitview is the
+ * one whose children start with exactly `groupIds`, in that order. */
+function shareEvenly(
+	api: DockviewApi,
+	groupIds: readonly string[],
+	vertical: boolean,
+): void {
+	if (groupIds.length < 2) return;
+	const row = capturePaneGrid(api).rows.find(
+		(candidate) =>
+			candidate.vertical === vertical &&
+			candidate.order.length === groupIds.length &&
+			candidate.order.every((id, index) => id === groupIds[index]),
 	);
-	return {
-		referenceGroup: choice.referenceGroupId,
-		direction: choice.direction,
-	};
+	if (!row) return;
+	const total = groupIds.reduce(
+		(sum, id) => sum + (row.sizes.get(id) ?? Number.NaN),
+		0,
+	);
+	if (!Number.isFinite(total) || total <= 0) return;
+	applyPaneRowSizes(
+		api,
+		row,
+		groupIds
+			.slice(0, -1)
+			.map((id) => ({ id, size: Math.floor(total / groupIds.length) })),
+	);
+}
+
+/** Lay the column out as the worker grid, where its latest worker is. Every
+ * pane is first gathered into that worker's group, so Dockview hands the
+ * emptied groups' room to their neighbours and the column becomes one cell.
+ * The row heads then go down that cell and each row fills to the right; the
+ * first worker stays in the gathered group, top left. The active pane stays
+ * active. */
+function arrangeWorkerColumn(
+	api: DockviewApi,
+	panels: readonly IDockviewPanel[],
+): void {
+	const latest = panels[panels.length - 1];
+	if (!latest || panels.length < 2) return;
+	const active = api.activePanel;
+	const move = (
+		panel: IDockviewPanel,
+		group: DockviewGroupPanel,
+		position: "center" | "bottom" | "right",
+	) => panel.api.moveTo({ group, position, skipSetActive: true });
+	const home = latest.group;
+	for (const panel of panels) {
+		if (panel.group !== home) move(panel, home, "center");
+	}
+	const rows = workerGridRows(panels);
+	for (const [index, row] of rows.entries()) {
+		if (index > 0) move(row[0], rows[index - 1][0].group, "bottom");
+	}
+	for (const row of rows) {
+		for (const [index, panel] of row.entries()) {
+			if (index > 0) move(panel, row[index - 1].group, "right");
+		}
+	}
+	shareEvenly(
+		api,
+		rows.map((row) => row[0].group.id),
+		true,
+	);
+	for (const row of rows) {
+		shareEvenly(
+			api,
+			row.map((panel) => panel.group.id),
+			false,
+		);
+	}
+	if (active && api.activePanel !== active) active.api.setActive();
+}
+
+/** Open `worker`'s new pane in its lead's column, when the lead — its display
+ * manager — has a grid pane in this Space: the first worker opens to the
+ * right of the lead, and every later one lays the column out again with the
+ * newcomer last. `add` places the pane at a position. Undefined when the
+ * Agent has no manager or its lead has no pane here, so the caller keeps its
+ * own placement; a worker is never sent to an unrelated group. */
+export function openWorkerPane(
+	api: DockviewApi,
+	desktopId: string,
+	worker: RunParentedAgent,
+	facts: AgentRelationFacts,
+	add: (position: PanelPosition) => IDockviewPanel,
+): IDockviewPanel | undefined {
+	const column = workerColumnOf(api, desktopId, worker, facts);
+	if (!column) return undefined;
+	restoreMaximizedPane(api);
+	const latest = column.panels[column.panels.length - 1];
+	const panel = add(
+		latest
+			? { referenceGroup: latest.group.id, direction: "within" }
+			: { referenceGroup: column.leadGroup.id, direction: "right" },
+	);
+	if (latest) {
+		arrangeWorkerColumn(
+			api,
+			workerColumnOf(api, desktopId, worker, facts)?.panels ?? [],
+		);
+	}
+	return panel;
+}
+
+/** Lay `worker`'s lead's column out again after `worker`'s pane closed, for
+ * the workers whose panes are still there, and commit that layout. */
+export function rearrangeWorkerColumn(
+	desktopId: string,
+	api: DockviewApi,
+	worker: RunParentedAgent,
+	facts: AgentRelationFacts,
+): void {
+	const column = workerColumnOf(api, desktopId, worker, facts);
+	if (!column || column.panels.length < 2) return;
+	commitExplicitDockviewMutation({
+		desktopId,
+		api,
+		mutate: () => {
+			restoreMaximizedPane(api);
+			arrangeWorkerColumn(api, column.panels);
+		},
+		targetChangedError: () =>
+			new PaneCommandError(
+				"pane_changed",
+				`desktop ${desktopId} changed while laying out a worker column`,
+			),
+	});
 }
