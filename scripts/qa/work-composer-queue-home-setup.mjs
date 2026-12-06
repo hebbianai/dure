@@ -92,6 +92,16 @@ writeFileSync(path.join(home, "work-composer-queue-fixture.json"), JSON.stringif
     retry: "The connection is back. Try that again.",
     answer: "Releases run scripts/release.sh, which builds, tags and uploads the archive.",
   },
+  // The attachments scenario: once the first turn ends, the person pastes a
+  // screenshot and drops a log into the Work detail's composer and sends them
+  // with a line of text; the agent's next request carries both paths (#1198).
+  attachments: {
+    prompt: "Say when you are ready to look at a failing test.",
+    ready: "Ready when you are.",
+    text: "This is what CI shows, and the run log.",
+    log: "FAIL login.spec.ts > signs in\n  the Sign in button is outside the 1024x600 viewport\n",
+    answer: "The screenshot and the log agree: the Sign in button is off screen at 1024x600.",
+  },
   // The background-work scenario: the first turn ends with a command it
   // started still running, and the person asks twice more from the composer
   // while it runs.

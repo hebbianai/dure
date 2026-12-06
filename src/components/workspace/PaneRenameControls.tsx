@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { DockviewPanelApi } from "dockview-react";
+import { AgentRenameDialog } from "@/components/agents/AgentRenameDialog";
 import { NameEditDialog } from "@/components/workspace/NameEditDialog";
-import { renameAgentDisplayName } from "@/lib/agents/agentDisplayNameState";
 import { t } from "@/lib/i18n";
 import {
 	renamePaneTitle,
@@ -46,14 +46,10 @@ export function usePaneRenameControls({
 					onSave={(value) => renamePaneTitle(api, value)}
 				/>
 				{agent && (
-					<NameEditDialog
+					<AgentRenameDialog
+						agent={agent}
 						open={agentRenameOpen}
-						title={t("common.agentRename.title")}
-						description={t("common.agentRename.description")}
-						value={agent.displayName ?? ""}
-						placeholder={agent.name}
 						onOpenChange={setAgentRenameOpen}
-						onSave={(value) => renameAgentDisplayName(agent.id, value)}
 					/>
 				)}
 			</>

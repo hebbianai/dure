@@ -2169,6 +2169,9 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     CREATE_WORKFLOW_INTERACTIONS,
     CREATE_WORKFLOW_INTERACTION_EVENTS,
     CREATE_WORKFLOW_INTERACTION_DELIVERIES,
+    crate::orchestration::scope::ADD_DELIVERY_PARTICIPANT,
+    crate::orchestration::scope::ADD_DELIVERY_STATE,
+    crate::orchestration::scope::CREATE_UNACKNOWLEDGED_DELIVERIES,
     CREATE_WORKFLOW_INTERACTION_IDEMPOTENCY,
     CREATE_WORKFLOW_INTERACTION_ACKNOWLEDGEMENTS,
     CREATE_WORKFLOW_INTERACTION_CURSORS,
@@ -3269,6 +3272,38 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 )
                 .await?;
             }
+            61 => {
+                // A wake restores only its delivery's inbox. Each delivery's
+                // recipient and state become columns read from its JSON, and
+                // an index holds each recipient's unacknowledged deliveries.
+                let mut statements = Vec::new();
+                for (column, statement) in [
+                    (
+                        "participant",
+                        crate::orchestration::scope::ADD_DELIVERY_PARTICIPANT,
+                    ),
+                    (
+                        "delivery_state",
+                        crate::orchestration::scope::ADD_DELIVERY_STATE,
+                    ),
+                ] {
+                    if !table_column_exists(pool, "workflow_interaction_deliveries", column).await?
+                    {
+                        statements.push(statement);
+                    }
+                }
+                statements.push(crate::orchestration::scope::CREATE_UNACKNOWLEDGED_DELIVERIES);
+                migrate_schema(
+                    pool,
+                    path,
+                    metadata.migration,
+                    61,
+                    62,
+                    &statements,
+                    "migrate_v61_to_v62",
+                )
+                .await?;
+            }
             version => {
                 return Err(DomainStoreErrorV1::Compatibility {
                     code: "unsupported_migration_source",
@@ -3546,7 +3581,7 @@ async fn table_column_exists(
     column_name: &str,
 ) -> Result<bool, DomainStoreErrorV1> {
     let count =
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM pragma_table_info(?1) WHERE name = ?2")
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM pragma_table_xinfo(?1) WHERE name = ?2")
             .bind(table_name)
             .bind(column_name)
             .fetch_one(pool)

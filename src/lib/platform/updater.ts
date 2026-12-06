@@ -2,6 +2,7 @@ import { check, type Update } from "@tauri-apps/plugin-updater";
 import { AppUpdateSession } from "@/lib/platform/appUpdateSession";
 import { createValueStore } from "@/lib/state/broadcast";
 import { worktreeReleaseProfile } from "@/lib/platform/worktreeReleaseProfile";
+import { openSettingsPage } from "@/lib/settings/settingsBus";
 import {
   clearMaintenanceLaneInterval,
   setMaintenanceLaneInterval,
@@ -53,6 +54,13 @@ export function checkForAppUpdates(): Promise<AppUpdateCheckStatus> {
   });
   status.set("checking");
   return inFlight;
+}
+
+/** A person asked for a Dure update outside Settings: check now and open
+ * Settings > General, where App updates reports every outcome. */
+export function checkForAppUpdatesInSettings(): void {
+  void checkForAppUpdates();
+  openSettingsPage("general");
 }
 
 /** Make a check result the offer unless the current session keeps its release. */

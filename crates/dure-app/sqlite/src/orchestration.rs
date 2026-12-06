@@ -1,5 +1,6 @@
 mod create_run;
 pub(crate) mod deadlines;
+pub(crate) mod scope;
 pub(crate) mod wake_retries;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -40,6 +41,7 @@ use crate::{
     agent_runtime_transition::selection_on,
     checkpoint_bindings::authority_on as checkpoint_authority_on,
 };
+use scope::{HistoryQuery, Rows, Scope};
 
 pub const MAX_ORCHESTRATION_CONTEXT_BATCH_ITEMS: usize = 32;
 
@@ -418,9 +420,10 @@ impl WorkflowInteractionStore {
     async fn mutate<T>(
         &self,
         authority: &AuthorityScope,
+        scope: Scope<'_>,
         transition: impl FnOnce(&mut StoreState) -> Result<T, StoreError>,
     ) -> Result<T, StoreError> {
-        self.transact(authority, |state| {
+        self.transact(authority, scope, |state| {
             transition(state).map(|result| (result, true))
         })
         .await
@@ -429,11 +432,12 @@ impl WorkflowInteractionStore {
     async fn transact<T>(
         &self,
         authority: &AuthorityScope,
+        scope: Scope<'_>,
         transition: impl FnOnce(&mut StoreState) -> Result<(T, bool), StoreError>,
     ) -> Result<T, StoreError> {
         let mut connection = self.begin_write().await?;
         let outcome = async {
-            let mut snapshot = load_state(&mut connection, authority).await?;
+            let mut snapshot = load_state(&mut connection, authority, scope).await?;
             let (result, changed) = transition(&mut snapshot.state)?;
             if changed {
                 persist_state(&mut connection, authority, &snapshot).await?;
@@ -447,6 +451,7 @@ impl WorkflowInteractionStore {
     async fn read_transact<T>(
         &self,
         authority: &AuthorityScope,
+        scope: Scope<'_>,
         transition: impl Fn(&mut StoreState) -> Result<(T, bool), StoreError>,
     ) -> Result<T, StoreError> {
         let mut connection = self.pool.acquire().await.map_err(|_| unavailable())?;
@@ -455,7 +460,7 @@ impl WorkflowInteractionStore {
             .await
             .map_err(|_| unavailable())?;
         let outcome = async {
-            let mut snapshot = load_state(&mut connection, authority).await?;
+            let mut snapshot = load_state(&mut connection, authority, scope).await?;
             transition(&mut snapshot.state)
         }
         .await;
@@ -464,12 +469,13 @@ impl WorkflowInteractionStore {
             return Ok(result);
         }
         drop(connection);
-        self.transact(authority, transition).await
+        self.transact(authority, scope, transition).await
     }
 
     async fn inspect<T>(
         &self,
         authority: &AuthorityScope,
+        scope: Scope<'_>,
         query: impl FnOnce(&StoreState) -> Result<T, StoreError>,
     ) -> Result<T, StoreError> {
         let mut connection = self.pool.acquire().await.map_err(|_| unavailable())?;
@@ -478,7 +484,7 @@ impl WorkflowInteractionStore {
             .await
             .map_err(|_| unavailable())?;
         let outcome = async {
-            let snapshot = load_state(&mut connection, authority).await?;
+            let snapshot = load_state(&mut connection, authority, scope).await?;
             query(&snapshot.state)
         }
         .await;
@@ -494,7 +500,7 @@ impl Store for WorkflowInteractionStore {
     ) -> StoreFuture<'_, agent_orchestration::contract::DispatchDeadlineReceipt> {
         let authority = request.target.authority.clone();
         Box::pin(async move {
-            self.mutate(&authority, |state| {
+            self.mutate(&authority, Scope::Authority, |state| {
                 state.set_dispatch_deadline(request, fingerprint)
             })
             .await
@@ -506,7 +512,7 @@ impl Store for WorkflowInteractionStore {
         request: agent_orchestration::contract::GetDispatchDeadlineRequest,
     ) -> StoreFuture<'_, agent_orchestration::contract::DispatchDeadlineReceipt> {
         Box::pin(async move {
-            self.inspect(&request.target.authority, |state| {
+            self.inspect(&request.target.authority, Scope::Authority, |state| {
                 state.dispatch_deadline(&request)
             })
             .await
@@ -529,8 +535,10 @@ impl Store for WorkflowInteractionStore {
     ) -> StoreFuture<'a, OpenInteractionReceipt> {
         let authority = request.interaction.common().target.authority.clone();
         Box::pin(async move {
-            self.mutate(&authority, |state| state.open(request, fingerprint))
-                .await
+            self.mutate(&authority, Scope::Authority, |state| {
+                state.open(request, fingerprint)
+            })
+            .await
         })
     }
 
@@ -539,8 +547,10 @@ impl Store for WorkflowInteractionStore {
         request: &'a GetInteractionRequest,
     ) -> StoreFuture<'a, Option<InteractionRecord>> {
         Box::pin(async move {
-            self.inspect(&request.authority, |state| Ok(state.interaction(request)))
-                .await
+            self.inspect(&request.authority, Scope::Authority, |state| {
+                Ok(state.interaction(request))
+            })
+            .await
         })
     }
 
@@ -549,7 +559,7 @@ impl Store for WorkflowInteractionStore {
         request: &'a GetInteractionRequest,
     ) -> StoreFuture<'a, Option<agent_orchestration::contract::InteractionProgressReceipt>> {
         Box::pin(async move {
-            self.inspect(&request.authority, |state| {
+            self.inspect(&request.authority, Scope::Authority, |state| {
                 Ok(state.interaction_progress(request))
             })
             .await
@@ -563,8 +573,10 @@ impl Store for WorkflowInteractionStore {
     ) -> StoreFuture<'a, AnswerDecisionReceipt> {
         let authority = request.target.authority.clone();
         Box::pin(async move {
-            self.mutate(&authority, |state| state.answer(request, fingerprint))
-                .await
+            self.mutate(&authority, Scope::Authority, |state| {
+                state.answer(request, fingerprint)
+            })
+            .await
         })
     }
 
@@ -575,8 +587,10 @@ impl Store for WorkflowInteractionStore {
     ) -> StoreFuture<'a, CompleteDispatchReceipt> {
         let authority = request.target.authority.clone();
         Box::pin(async move {
-            self.mutate(&authority, |state| state.complete(request, fingerprint))
-                .await
+            self.mutate(&authority, Scope::Authority, |state| {
+                state.complete(request, fingerprint)
+            })
+            .await
         })
     }
 
@@ -585,8 +599,11 @@ impl Store for WorkflowInteractionStore {
         request: InspectEventsRequest,
     ) -> StoreFuture<'a, ReadEventsReceipt> {
         Box::pin(async move {
-            self.inspect(request.authority(), |state| state.inspect_events(&request))
-                .await
+            let scope = Scope::Reads(std::slice::from_ref(request.as_read_request()));
+            self.inspect(request.authority(), scope, |state| {
+                state.inspect_events(&request)
+            })
+            .await
         })
     }
 
@@ -597,7 +614,8 @@ impl Store for WorkflowInteractionStore {
     ) -> StoreFuture<'a, ReadEventsReceipt> {
         let authority = request.authority.clone();
         Box::pin(async move {
-            self.read_transact(&authority, |state| {
+            let scope = Scope::Reads(std::slice::from_ref(&request));
+            self.read_transact(&authority, scope, |state| {
                 state.read_events(request.clone(), acknowledgement_fingerprint.clone())
             })
             .await
@@ -610,7 +628,9 @@ impl Store for WorkflowInteractionStore {
         requests: Vec<ReadEventsStoreRequest>,
     ) -> StoreFuture<'a, Vec<ReadEventsStoreResult>> {
         Box::pin(async move {
-            self.read_transact(&authority, |state| {
+            let reads: Vec<ReadEventsRequest> =
+                requests.iter().map(|item| item.request.clone()).collect();
+            self.read_transact(&authority, Scope::Reads(&reads), |state| {
                 state.read_events_batch(&authority, requests.clone())
             })
             .await
@@ -622,9 +642,12 @@ impl Store for WorkflowInteractionStore {
         request: TransitionDeliveryWakeRequest,
     ) -> StoreFuture<'a, TransitionDeliveryWakeReceipt> {
         let authority = request.authority.clone();
+        let receipt_id = request.receipt_id.clone();
         Box::pin(async move {
-            self.mutate(&authority, |state| state.transition_delivery_wake(request))
-                .await
+            self.mutate(&authority, Scope::Inbox(&receipt_id), |state| {
+                state.transition_delivery_wake(request)
+            })
+            .await
         })
     }
 }
@@ -2172,7 +2195,7 @@ async fn move_dispatch_session(
                 .map_err(|error| storage("corrupt_orchestration_context", error.to_string()))?,
             "orchestration worker endpoint",
         )?;
-        let mut snapshot = load_state(connection, &source.target.authority)
+        let mut snapshot = load_state(connection, &source.target.authority, Scope::Authority)
             .await
             .map_err(|error| map_orchestration_store("load rebind state", error))?;
         rebind_worker_session_state(
@@ -2930,10 +2953,11 @@ fn context_from_row(
     Ok(receipt)
 }
 
-/// An authority's orchestration state as `load_state` read it, with the rows
-/// it was decoded from, so `persist_state` writes back only what changed.
-struct AuthoritySnapshot {
-    state: StoreState,
+/// An authority's orchestration state as `load_state` restored it, all of it
+/// or the part a `Scope` names, with the rows it was decoded from, so
+/// `persist_state` writes back only what changed.
+pub(crate) struct AuthoritySnapshot {
+    pub(crate) state: StoreState,
     stored: StoredRows,
 }
 
@@ -2981,47 +3005,20 @@ impl StoredDispatch {
     }
 }
 
-async fn load_state(
+pub(crate) async fn load_state(
     connection: &mut SqliteConnection,
     authority: &AuthorityScope,
+    scope: Scope<'_>,
 ) -> Result<AuthoritySnapshot, StoreError> {
     let key = authority_key(authority)?;
+    let rows = scope.rows(connection, &key).await?;
     let mut stored = StoredRows::default();
     let mut dispatches = Vec::new();
-    let rows = sqlx::query(
-        r#"
-        SELECT
-            authority.workspace_id,
-            authority.tenant_ref,
-            authority.revision,
-            authority.blocked_by,
-            authority.deadline_json,
-            authority.coordinator_grant_json,
-            authority.interaction_capability,
-            authority.completion_capability,
-            authority.worker_endpoint_json,
-            run.run_id,
-            dispatch.task_id,
-            dispatch.dispatch_id,
-            dispatch.generation,
-            dispatch.state AS dispatch_state,
-            launch.state AS launch_state,
-            launch.delivery_mode,
-            launch.prompt_delivery_state
-        FROM workflow_interaction_authorities AS authority
-        JOIN workflow_dispatches AS dispatch ON dispatch.dispatch_id = authority.dispatch_id
-        JOIN workflow_tasks AS task ON task.task_id = dispatch.task_id
-        JOIN workflow_runs AS run ON run.run_id = task.run_id
-        JOIN workflow_dispatch_launches AS launch ON launch.dispatch_id = dispatch.dispatch_id
-        WHERE authority.authority_key = ?1
-        ORDER BY dispatch.dispatch_id
-        "#,
-    )
-    .bind(&key)
-    .fetch_all(&mut *connection)
-    .await
-    .map_err(|_| unavailable())?;
-    for row in rows {
+    for row in rows
+        .dispatches
+        .fetch(connection, &scope::DISPATCHES, &key)
+        .await?
+    {
         let workspace_id: String = row.try_get("workspace_id").map_err(|_| corrupt())?;
         let tenant_ref: Option<String> = row.try_get("tenant_ref").map_err(|_| corrupt())?;
         if workspace_id != authority.workspace_id.as_str()
@@ -3111,23 +3108,21 @@ async fn load_state(
         dispatches.push(record);
     }
     let mut interactions = Vec::new();
-    for (interaction_id, record_json, interaction) in decode_stored_rows::<String, InteractionRecord>(
-        connection,
-        "SELECT interaction_id, record_json FROM workflow_interactions WHERE authority_key = ?1 ORDER BY interaction_id",
-        &key,
-    )
-    .await?
+    for (interaction_id, record_json, interaction) in
+        decode_stored_rows::<String, InteractionRecord>(
+            connection,
+            &scope::INTERACTIONS,
+            &key,
+            &rows.interactions,
+        )
+        .await?
     {
         stored.interactions.insert(interaction_id, record_json);
         interactions.push(interaction);
     }
     let mut events = Vec::new();
-    for (cursor, _, event) in decode_stored_rows::<i64, Event>(
-        connection,
-        "SELECT cursor, event_json FROM workflow_interaction_events WHERE authority_key = ?1 ORDER BY cursor",
-        &key,
-    )
-    .await?
+    for (cursor, _, event) in
+        decode_stored_rows::<i64, Event>(connection, &scope::EVENTS, &key, &rows.events).await?
     {
         stored.events.insert(cursor);
         events.push(event);
@@ -3135,8 +3130,9 @@ async fn load_state(
     let mut deliveries = Vec::new();
     for (receipt_id, delivery_json, delivery) in decode_stored_rows::<String, DeliveryEntry>(
         connection,
-        "SELECT receipt_id, delivery_json FROM workflow_interaction_deliveries WHERE authority_key = ?1 ORDER BY event_cursor, receipt_id",
+        &scope::DELIVERIES,
         &key,
+        &rows.deliveries,
     )
     .await?
     {
@@ -3159,8 +3155,9 @@ async fn load_state(
     let mut idempotency = BTreeMap::new();
     for (operation_key, _, entry) in decode_stored_rows::<String, IdempotencyEntry>(
         connection,
-        "SELECT operation_key, entry_json FROM workflow_interaction_idempotency WHERE authority_key = ?1 ORDER BY operation_key",
+        &scope::IDEMPOTENCY,
         &key,
+        &rows.idempotency,
     )
     .await?
     {
@@ -3168,13 +3165,10 @@ async fn load_state(
         idempotency.insert(operation_key, entry);
     }
     let mut acknowledgement_idempotency = BTreeMap::new();
-    for row in sqlx::query(
-        "SELECT operation_key, fingerprint FROM workflow_interaction_acknowledgements WHERE authority_key = ?1 ORDER BY operation_key",
-    )
-    .bind(&key)
-    .fetch_all(&mut *connection)
-    .await
-    .map_err(|_| unavailable())?
+    for row in rows
+        .acknowledgements
+        .fetch(connection, &scope::ACKNOWLEDGEMENTS, &key)
+        .await?
     {
         let operation_key: String = row.try_get("operation_key").map_err(|_| corrupt())?;
         stored.acknowledgements.insert(operation_key.clone());
@@ -3435,22 +3429,20 @@ async fn persist_canonical_completion(
     Ok(())
 }
 
-/// One collection's rows for an authority, in query order: each row's key
+/// One collection's `rows` for an authority, in query order: each row's key
 /// (the first column), its stored JSON (the second) and the decoded record.
 async fn decode_stored_rows<K, T>(
     connection: &mut SqliteConnection,
-    query: &'static str,
+    query: &HistoryQuery,
     authority_key: &str,
+    rows: &Rows<K>,
 ) -> Result<Vec<(K, String, T)>, StoreError>
 where
-    K: for<'r> sqlx::Decode<'r, Sqlite> + sqlx::Type<Sqlite>,
+    K: for<'r> sqlx::Decode<'r, Sqlite> + sqlx::Type<Sqlite> + Serialize,
     T: serde::de::DeserializeOwned,
 {
-    sqlx::query(query)
-        .bind(authority_key)
-        .fetch_all(&mut *connection)
-        .await
-        .map_err(|_| unavailable())?
+    rows.fetch(connection, query, authority_key)
+        .await?
         .into_iter()
         .map(|row| {
             let key = row.try_get::<K, _>(0).map_err(|_| corrupt())?;

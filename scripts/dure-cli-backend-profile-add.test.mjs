@@ -20,6 +20,7 @@ import {
 } from "../cli/lib/backend-profile-add.mjs";
 import {
   BACKEND_PROFILES_KIND,
+  BACKEND_SETUP_GUIDE,
   loadBackendProfiles,
   selectBackendProfile,
 } from "../cli/lib/backend-profiles.mjs";
@@ -179,6 +180,22 @@ describe("dure profiles add", () => {
     expect(error.message).toContain("nothing was installed or written");
     expect(remote.calls).toHaveLength(1);
     expect(snapshot(root)).toEqual(before);
+  });
+
+  it("says how to start a backend on the host, after why it stopped", async () => {
+    const error = await refusal(
+      addSshBackendProfile(
+        { profileId: "vm-1", hostId: HOST.id },
+        dependencies(seededHome(), remoteHost({ descriptor: null })),
+      ),
+    );
+
+    const detail = error.message.indexOf("no backend descriptor on the host");
+    const nextStep = error.message.indexOf("dure backend activate");
+    expect(detail).toBeGreaterThan(0);
+    expect(nextStep).toBeGreaterThan(detail);
+    expect(error.message).toContain("dure version --json");
+    expect(error.message.endsWith(BACKEND_SETUP_GUIDE)).toBe(true);
   });
 
   it("reports a backend that left a descriptor but does not answer", async () => {
@@ -618,6 +635,8 @@ process.stdout.write(JSON.stringify({
       expect(added.code).toBe(2);
       expect(added.stderr).toContain("backend_profiles_add_no_backend");
       expect(added.stderr).toContain("nothing was installed or written");
+      expect(added.stderr).toContain("dure backend activate");
+      expect(added.stderr).toContain(BACKEND_SETUP_GUIDE);
       expect(readdirSync(root)).not.toContain("backend-ssh-references.json");
     },
   );

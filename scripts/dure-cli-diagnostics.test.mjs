@@ -12,6 +12,7 @@ import {
   inspectCliIdentity,
   parseDiagnosticRequirements,
   supportsHmuxCapability,
+  versionReport,
 } from "../cli/lib/runtime-diagnostics.mjs";
 import { dureCliVersionExpectation } from "./lib/dure-cli-version-test-fixture.mjs";
 import { selectLauncherVersion, writeLauncherVersion } from "./lib/dure-cli-launcher-test-fixture.mjs";
@@ -146,6 +147,57 @@ describe("Dure runtime diagnostics", () => {
       pathResolvedPath: resolvedBinary,
       pathMatchesCurrent: true,
     });
+  });
+
+  it("names the source revision an installed build was made from", () => {
+    const revision = "efb019b368ba145fc98d718c022a49a944756da7";
+    const identityOf = (app) => {
+      const versionRoot = path.join(
+        temporaryDirectory("dure-cli-source-revision-"),
+        "versions",
+        "0.1.4+fixture",
+      );
+      const binary = path.join(versionRoot, "bin", "dure.mjs");
+      fs.mkdirSync(path.dirname(binary), { recursive: true });
+      fs.writeFileSync(binary, "#!/usr/bin/env node\n", { mode: 0o755 });
+      fs.writeFileSync(
+        path.join(versionRoot, "install.json"),
+        JSON.stringify({
+          schemaVersion: 3,
+          command: "dure",
+          packageVersion: "0.1.4",
+          buildId: "0.1.4+fixture",
+          ...(app === undefined ? {} : { bundle: { app } }),
+        }),
+      );
+      return inspectCliIdentity({ scriptPath: binary, environment: { PATH: "" } });
+    };
+
+    const bound = identityOf({ schemaVersion: 2, channel: "stable", sourceRevision: revision });
+    expect(bound.sourceRevision).toBe(revision);
+    expect(versionReport(bound)).toMatchObject({
+      packageVersion: "0.1.4",
+      buildId: "0.1.4+fixture",
+      sourceRevision: revision,
+    });
+    // A tag is not an exact source, and a build installed without a revision has none.
+    for (const app of [
+      { schemaVersion: 2, channel: "stable", sourceRevision: "v0.1.4" },
+      { schemaVersion: 1, channel: "stable" },
+      undefined,
+    ]) {
+      expect(versionReport(identityOf(app)).sourceRevision).toBeNull();
+    }
+  });
+
+  it("has no source revision when running from a checkout", () => {
+    const identity = inspectCliIdentity({
+      scriptPath: path.join(process.cwd(), "cli", "dure.mjs"),
+      environment: { PATH: "" },
+    });
+
+    expect(identity.installation).toBe("source");
+    expect(versionReport(identity).sourceRevision).toBeNull();
   });
 
   it("recognizes the verified PATH launcher selecting the current payload", () => {

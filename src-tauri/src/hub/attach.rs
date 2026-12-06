@@ -20,7 +20,7 @@ pub(super) fn serve(tls: TlsConnection, hub: &ServedHub<'_>, writable: bool, box
             .map(|widths| widths.connect(terminal_width::Route::local()));
         serve_gateway(tls, gateway, writable, observer);
     } else if let Some(host) = hub.source.remote_host(box_id) {
-        match crate::remote_hmux::hub_remote_gateway_config(&host, writable) {
+        match hub.source.remote_gateway(&host, writable) {
             Ok(config) => {
                 let observer = hub
                     .terminal_widths

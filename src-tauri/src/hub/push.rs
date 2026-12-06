@@ -1,6 +1,6 @@
 //! Paired-device delivery. The notification service alone owns APNs credentials
 //! and deduplication; the existing registry owns consent and token replacement.
-use super::{commands::HubState, identity};
+use super::identity;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use dure_hub_protocol::push::{
     PushApproval, PushId, PushKind, PushReply, PushSubscription, PushSubscriptionResult,
@@ -199,18 +199,18 @@ fn check_registration(
     Ok(())
 }
 
-#[tauri::command]
-pub async fn hub_push_agent_notification(
-    app: tauri::AppHandle,
-    state: tauri::State<'_, HubState>,
+/// Send one agent's alert to every paired phone whose alerts accept its
+/// kind, signed by this hub's certificate, and retire a subscription the
+/// push service says will never deliver again.
+pub async fn send_agent_notification(
+    registry: &super::devices::DeviceRegistry,
     mut event: PushEvent,
-    provider: Option<String>,
+    provider: Option<&str>,
 ) -> Result<(), String> {
     if event.event_id.is_empty() || event.event_id.len() > 512 {
         return Err("Invalid notification event identity".into());
     }
-    event.offer_only_answerable(provider.as_deref());
-    let registry = state.registry(&app)?;
+    event.offer_only_answerable(provider);
     let recipients = registry.load().map_err(|error| error.to_string())?;
     if !recipients
         .iter()

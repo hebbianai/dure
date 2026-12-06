@@ -1,3 +1,4 @@
+import { AgentNameEdit } from "@/components/agents/AgentNameEdit";
 import { NativeAgentResponseView } from "@/components/agents/NativeAgentResponseView";
 import { useAgentTitle } from "@/components/agents/useAgentTitle";
 import { useAgentChatSession } from "@/components/agents/chat/useAgentChatSession";
@@ -13,7 +14,6 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import { PanelStatus } from "@/components/common/PanelStatus";
-import { Titled } from "@/components/ui/tooltip";
 import { TerminalView } from "@/components/terminal/TerminalView";
 import { NativeAgentToolbar } from "@/components/panels/NativeAgentToolbar";
 import {
@@ -342,8 +342,6 @@ export function AgentSessionWindowRoot({
     },
   });
 
-  const heading = title ?? t("common.agentDeleted");
-
   // Double-click maximize wraps the native toggle in a terminal document
   // resize transaction — this stays here, never inside the shared shell.
   const onHeaderMouseDown = windowChromeDragHandler(() => {
@@ -370,13 +368,7 @@ export function AgentSessionWindowRoot({
         className="z-10 flex h-[var(--app-chrome-bar-height)] shrink-0 items-center border-b border-border/60 bg-sidebar pr-3 pl-[82px] text-sidebar-foreground select-none"
         onMouseDown={onHeaderMouseDown}
       >
-        <Titled title={heading}>
-          <span
-            className="min-w-0 flex-1 truncate text-xs font-medium"
-          >
-            {heading}
-          </span>
-        </Titled>
+        <AgentSessionWindowHeading agentId={agent?.id} title={title} />
         <WindowKeepOnTopToggle className="ml-2" />
       </header>
       {agent && target?.kind === "chat" && !closing ? (
@@ -418,6 +410,32 @@ export function AgentSessionWindowRoot({
           경계선은 맨 위 오버레이가 그린다(windowShellShape 주석). */}
       {shellEdgeOverlay && <div aria-hidden className={shellEdgeOverlay} />}
     </SecondaryWindowShell>
+  );
+}
+
+/** The window's heading: the Agent's title, which renames it in place
+ * (AgentNameEdit) as the Work card's does, or that the Agent is gone. */
+function AgentSessionWindowHeading({
+  agentId,
+  title,
+}: {
+  agentId: string | undefined;
+  title: string | undefined;
+}) {
+  const [renaming, setRenaming] = useState(false);
+  return (
+    <span className="min-w-0 flex-1 text-xs leading-5 font-medium">
+      {agentId && title !== undefined ? (
+        <AgentNameEdit
+          agentId={agentId}
+          title={title}
+          editing={renaming}
+          onEditingChange={setRenaming}
+        />
+      ) : (
+        <span className="block truncate">{t("common.agentDeleted")}</span>
+      )}
+    </span>
   );
 }
 

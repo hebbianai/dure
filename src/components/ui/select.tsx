@@ -145,6 +145,20 @@ function SelectItem({
   )
 }
 
+/** Divides a menu's trailing group from its options, as DropdownMenuSeparator does. */
+function SelectSeparator({
+  className,
+  ...props
+}: React.ComponentProps<typeof SelectPrimitive.Separator>) {
+  return (
+    <SelectPrimitive.Separator
+      data-slot="select-separator"
+      className={cn("-mx-1 my-1 h-px bg-border", className)}
+      {...props}
+    />
+  )
+}
+
 function SelectScrollUpButton({
   className,
   ...props
@@ -183,4 +197,4 @@ function SelectScrollDownButton({
   )
 }
 
-export { Select, SelectButton, SelectContent, SelectItem, SelectTrigger, SelectValue };
+export { Select, SelectButton, SelectContent, SelectItem, SelectSeparator, SelectTrigger, SelectValue };

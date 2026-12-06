@@ -16,6 +16,10 @@ use lease::{HostLaunchLock, PublishedHost, process_is_live};
 
 const HOST_READY_TIMEOUT: Duration = Duration::from_secs(5);
 const HOST_MARKER_MAX_BYTES: u64 = 64 * 1024;
+/// The pinned SDK's manifest, where the host resolves the SDK from its
+/// entrypoint's directory.
+const SDK_MANIFEST: &str = "node_modules/@anthropic-ai/claude-agent-sdk/package.json";
+const SDK_MANIFEST_MAX_BYTES: u64 = 64 * 1024;
 
 pub struct ClaudeSdkHostSupervisorConfiguration {
     environment: Vec<(String, String)>,
@@ -126,6 +130,15 @@ impl ClaudeSdkHostSupervisorConfiguration {
             address_root,
             entrypoint,
         })
+    }
+
+    /// The Claude Code version this host provisions for every Chat turn: the
+    /// pinned SDK's `claudeCodeVersion`. `None` when the manifest is unreadable.
+    pub(crate) fn pinned_claude_code_version(&self) -> Option<String> {
+        let manifest = fs::File::open(self.entrypoint.parent()?.join(SDK_MANIFEST)).ok()?;
+        let manifest: serde_json::Value =
+            serde_json::from_reader(std::io::Read::take(manifest, SDK_MANIFEST_MAX_BYTES)).ok()?;
+        manifest["claudeCodeVersion"].as_str().map(str::to_owned)
     }
 }
 
@@ -717,6 +730,42 @@ mod tests {
         fn drop(&mut self) {
             let _ = self.supervisor.abort_generation(&self.generation);
         }
+    }
+
+    #[test]
+    fn names_the_claude_code_version_of_the_sdk_beside_its_entrypoint() {
+        let state_root = tempfile::tempdir().unwrap();
+        fs::set_permissions(state_root.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let runtime_root = tempfile::tempdir().unwrap();
+        fs::set_permissions(runtime_root.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let entrypoint = runtime_root.path().join("shared-sdk-host-entrypoint.mjs");
+        fs::write(&entrypoint, "").unwrap();
+        fs::set_permissions(&entrypoint, fs::Permissions::from_mode(0o600)).unwrap();
+        let configuration = ClaudeSdkHostSupervisorConfiguration::new(
+            exact_shell(),
+            &entrypoint,
+            state_root.path(),
+            runtime_root.path(),
+            "host-version-1",
+            Vec::new(),
+        )
+        .unwrap();
+        assert_eq!(configuration.pinned_claude_code_version(), None);
+
+        let manifest = runtime_root.path().join(SDK_MANIFEST);
+        fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+        fs::write(
+            &manifest,
+            json!({"version": "0.3.337", "claudeCodeVersion": "2.1.337"}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            configuration.pinned_claude_code_version().as_deref(),
+            Some("2.1.337")
+        );
+
+        fs::write(&manifest, json!({"version": "0.3.337"}).to_string()).unwrap();
+        assert_eq!(configuration.pinned_claude_code_version(), None);
     }
 
     #[test]
