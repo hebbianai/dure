@@ -57,7 +57,6 @@ qrcode = { version = "0.14", default-features = false }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 subtle = "2"
 hebbian-bounded-process = { path = "../crates/hebbian-bounded-process" }
-dure-agent-transcripts = { path = "../crates/dure-app/agent-transcripts" }
 dure-app = { path = "../crates/dure-app" }
 dure-app-sqlite = { path = "../crates/dure-app/sqlite" }
 dure-git-checkout = { path = "../crates/dure-app/git-checkout" }
@@ -94,7 +93,10 @@ tauri-plugin-process = "2.3.1"
 memchr = "2.8.2"
 
 [target.'cfg(unix)'.dependencies]
-# The phone hub this app hosts (`src/hub`).
+# The phone hub this app hosts (`src/hub`), and the transcript reads and
+# follows its conversation views and the hub share (`src/conv`). The app
+# library is Unix-only, so Windows does not compile them.
+dure-agent-transcripts = { path = "../crates/dure-app/agent-transcripts" }
 dure-phone-hub = { path = "../crates/dure-app/phone-hub" }
 hebbian-process-sampler = { path = "../crates/hebbian-process-sampler" }
 hmux-client = { path = "../hmux/crates/hmux-client", default-features = false, features = ["local-runtime", "terminal-state-stream"] }
