@@ -1047,6 +1047,25 @@ impl AgentRecoveryStore for SqliteDomainStore {
         })
     }
 
+    fn agent_recovery_attempts<'a>(
+        &'a self,
+        agent_id: &'a AgentIdV1,
+    ) -> DomainStoreFuture<'a, Vec<AgentRecoveryAttemptV1>> {
+        Box::pin(async move {
+            sqlx::query_scalar::<_, String>(
+                "SELECT record_json FROM agent_recoveries WHERE agent_id = ?1 \
+                ORDER BY json_extract(record_json, '$.createdAtMs'), attempt_id",
+            )
+            .bind(agent_id.as_str())
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|error| map_sqlx("read_agent_recovery_attempts", error))?
+            .iter()
+            .map(|source| decode(source))
+            .collect()
+        })
+    }
+
     fn agent_recovery_waits(&self) -> DomainStoreFuture<'_, Vec<dure_app::AgentRecoveryWaitV1>> {
         Box::pin(async move {
             let rows = sqlx::query_scalar::<_, String>(AssertSqlSafe(format!(

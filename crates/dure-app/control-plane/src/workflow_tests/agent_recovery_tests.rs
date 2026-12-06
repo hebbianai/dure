@@ -911,6 +911,7 @@ async fn independent_clients_observe_the_same_retained_recovery_and_canonical_se
     )
     .await;
     assert!(empty["result"]["recovery"].is_null());
+    assert_eq!(empty["result"]["moves"], json!([]));
     let record = state
         .store
         .prepare_agent_recovery(&agent_id, now_ms().unwrap(), None)
@@ -946,6 +947,11 @@ async fn independent_clients_observe_the_same_retained_recovery_and_canonical_se
             record.attempt_id
         );
         assert_eq!(settled["result"]["recovery"]["turnState"], "accepted");
+        // Every client lists the same move, on the failed item it answered.
+        let moves = settled["result"]["moves"].as_array().unwrap();
+        assert_eq!(moves.len(), 1, "{settled}");
+        assert_eq!(moves[0]["attemptId"], record.attempt_id);
+        assert_eq!(moves[0]["failureItemId"], record.failure.item_id.as_str());
     }
     assert_eq!(runtime.opens.load(Ordering::SeqCst), 1);
     assert_eq!(runtime.commands.inputs.lock().unwrap().len(), 1);
@@ -1358,7 +1364,7 @@ async fn a_limited_turn_waits_for_its_reported_reset_without_sending() {
     // A Chat Agent's sign-out is its failed turn, not a terminal to move.
     assert_eq!(
         waits["result"],
-        json!({ "schemaVersion": 1, "waits": [wait], "signedOutSwitches": [] })
+        json!({ "schemaVersion": 1, "waits": [wait], "signedOutSwitches": [], "held": [] })
     );
     // A stopped wait leaves the list, and its Agent's read omits it.
     state
@@ -1692,6 +1698,33 @@ async fn recovery_moves_an_agent_only_within_its_organizations_boundary() {
                 "{}: {read}",
                 case.name
             );
+            // The move names both accounts and the organizations their
+            // provider reports, for the Chat item it answered.
+            let moves = read["result"]["moves"].as_array().unwrap();
+            assert_eq!(moves.len(), 1, "{}: {read}", case.name);
+            assert_eq!(
+                moves[0]["failureItemId"],
+                record.failure.item_id.as_str(),
+                "{}",
+                case.name
+            );
+            for (side, name, login) in [
+                ("from", "default", case.source),
+                ("to", "Shared account other", case.target),
+            ] {
+                let (organization, plan) = login.unwrap();
+                assert_eq!(moves[0][side]["name"], name, "{}: {read}", case.name);
+                assert_eq!(
+                    moves[0][side]["organization"]["id"], organization,
+                    "{}: {read}",
+                    case.name
+                );
+                assert_eq!(
+                    moves[0][side]["organization"]["plan"], plan,
+                    "{}: {read}",
+                    case.name
+                );
+            }
         } else {
             assert_eq!(
                 advanced,
@@ -1717,6 +1750,7 @@ async fn recovery_moves_an_agent_only_within_its_organizations_boundary() {
                 "{}: {read}",
                 case.name
             );
+            assert_eq!(read["result"]["moves"], json!([]), "{}", case.name);
             assert_eq!(runtime.opens.load(Ordering::SeqCst), 0, "{}", case.name);
             assert_eq!(
                 selected_reference(&state, &agent_id).await,
@@ -1784,6 +1818,19 @@ async fn a_pinned_agent_waits_on_its_own_account_instead_of_moving() {
     assert!(record.pinned);
     assert_eq!(record.target, None);
     assert_eq!(read(&state, &agent_id).await["result"]["held"], "pinned");
+    // Every client's list of waits says why this one stays.
+    let waits = request_over_test_connection(
+        Arc::clone(&state),
+        "agent_recovery.waits",
+        "account_recovery.waits.v1",
+        json!({ "schemaVersion": 1 }),
+    )
+    .await;
+    assert_eq!(
+        waits["result"]["held"],
+        json!([{ "agentId": agent_id, "held": "pinned" }]),
+        "{waits}"
+    );
     assert_eq!(runtime.opens.load(Ordering::SeqCst), 0);
     assert_eq!(selected_reference(&state, &agent_id).await, "default");
 

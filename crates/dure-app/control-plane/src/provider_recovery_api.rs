@@ -185,7 +185,12 @@ pub(crate) async fn invoke(
                     .and_then(|attempt| attempt.held()),
                 None => None,
             };
-            let mut result = json!({ "schemaVersion": 1, "recovery": recovery });
+            // Every move recovery made for the Agent, naming both accounts
+            // and their organizations; older clients ignore the list.
+            let moves = crate::agent_recovery::agent_recovery_moves(state, &request.agent_id)
+                .await
+                .map_err(|_| "provider_recovery_store_failed")?;
+            let mut result = json!({ "schemaVersion": 1, "recovery": recovery, "moves": moves });
             if let Some(wait) = wait {
                 result["wait"] = json!(wait);
             }
@@ -251,10 +256,25 @@ pub(crate) async fn invoke(
                 )
                 .await
                 .map_err(store_error)?;
+            // Why a waiting Agent stays on its own account, when it does. A
+            // list beside the waits, since a wait entry's keys are exact.
+            let mut held = Vec::new();
+            for wait in &waits {
+                if let Some(reason) = state
+                    .store
+                    .agent_recovery(&wait.attempt_id)
+                    .await
+                    .map_err(store_error)?
+                    .and_then(|attempt| attempt.held())
+                {
+                    held.push(json!({ "agentId": wait.agent_id, "held": reason }));
+                }
+            }
             Ok(json!({
                 "schemaVersion": 1,
                 "waits": waits,
                 "signedOutSwitches": signed_out_switches,
+                "held": held,
             }))
         }
         _ => Err("provider_recovery_operation_unsupported".into()),

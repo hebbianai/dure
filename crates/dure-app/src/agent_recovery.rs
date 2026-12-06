@@ -490,6 +490,13 @@ pub trait AgentRecoveryStore: Send + Sync {
         attempt_id: &'a str,
     ) -> DomainStoreFuture<'a, Option<AgentRecoveryAttemptV1>>;
 
+    /// Every attempt recovery made for the Agent, oldest first, Chat and
+    /// terminal alike.
+    fn agent_recovery_attempts<'a>(
+        &'a self,
+        agent_id: &'a AgentIdV1,
+    ) -> DomainStoreFuture<'a, Vec<AgentRecoveryAttemptV1>>;
+
     fn agents_with_recovery(&self) -> DomainStoreFuture<'_, Vec<AgentIdV1>>;
 
     /// Atomically retains the exact continuation and admits its existing

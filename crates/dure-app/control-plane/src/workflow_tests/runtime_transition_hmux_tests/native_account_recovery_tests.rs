@@ -322,6 +322,24 @@ async fn limit_failure_moves_the_conversation_and_continues_it_once() {
         panic!("the switch leaves one unfinished native attempt");
     };
     assert_eq!(switched.unusable_targets, vec![accounts[0].profile.clone()]);
+    // The move is listed for every client, naming both accounts and their
+    // workspaces; a terminal Agent has no failed Chat item.
+    let moves = serde_json::to_value(
+        agent_recovery::agent_recovery_moves(&state, &agent_id)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        moves,
+        serde_json::json!([{
+            "attemptId": switched.attempt_id,
+            "from": { "name": "account-a", "organization": {
+                "id": "workspace-account-a", "plan": "plus", "kind": "personal" } },
+            "to": { "name": "account-b", "organization": {
+                "id": "workspace-account-b", "plan": "plus", "kind": "personal" } },
+        }])
+    );
     assert_eq!(
         switched.continuation,
         AgentNativeRecoveryContinuationV1::NotStarted

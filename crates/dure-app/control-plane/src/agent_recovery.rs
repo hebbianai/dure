@@ -60,9 +60,84 @@ struct AccountMoveV1 {
 
 /// One side of an account move: the person's name for the account and the
 /// organization its provider reports, when it reports one.
-struct MovedAccountV1 {
+#[derive(Debug, serde::Serialize)]
+pub(crate) struct MovedAccountV1 {
     name: String,
     organization: Option<ProviderOrganizationV1>,
+}
+
+/// One move recovery made for an Agent, as `agent_recovery.read` lists it: the
+/// attempt, the failed Chat item it answered (none for a terminal Agent) and
+/// both accounts with their organizations as this host observes them now.
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AgentRecoveryMoveV1 {
+    attempt_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    failure_item_id: Option<dure_app::AgentTimelineItemIdV1>,
+    from: MovedAccountV1,
+    to: MovedAccountV1,
+}
+
+/// The most moves `agent_recovery.read` lists, newest kept.
+const MAX_LISTED_MOVES: usize = 20;
+
+/// Every move recovery made for the Agent, oldest first: each attempt whose
+/// runtime switch to its target committed, whatever happened after it.
+pub(crate) async fn agent_recovery_moves(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+) -> Result<Vec<AgentRecoveryMoveV1>, &'static str> {
+    let attempts = state
+        .store
+        .agent_recovery_attempts(agent_id)
+        .await
+        .map_err(|_| "agent_recovery_store_failed")?;
+    let observed_at_ms = now_ms().map_err(|_| "agent_recovery_clock_unavailable")?;
+    let mut moves = Vec::new();
+    for attempt in &attempts {
+        let Some(target) = attempt.target() else {
+            continue;
+        };
+        let operation_id = attempt
+            .runtime_operation_id()
+            .map_err(|_| "agent_recovery_identity_invalid")?;
+        let committed = state
+            .store
+            .agent_runtime_transition(&operation_id)
+            .await
+            .map_err(|_| "agent_recovery_store_failed")?
+            .is_some_and(|transition| transition.state == AgentRuntimeTransitionStateV1::Committed);
+        if !committed {
+            continue;
+        }
+        moves.push(AgentRecoveryMoveV1 {
+            attempt_id: attempt.attempt_id().to_owned(),
+            failure_item_id: match attempt {
+                AgentRecoveryAttemptV1::Conversation(record) => {
+                    Some(record.failure.item_id.clone())
+                }
+                AgentRecoveryAttemptV1::Native(_) => None,
+            },
+            from: moved_account(
+                state,
+                attempt.provider_id(),
+                attempt.source_execution_profile(),
+                observed_at_ms,
+            )
+            .await?,
+            to: moved_account(
+                state,
+                attempt.provider_id(),
+                &target.execution_profile(),
+                observed_at_ms,
+            )
+            .await?,
+        });
+    }
+    let skipped = moves.len().saturating_sub(MAX_LISTED_MOVES);
+    moves.drain(..skipped);
+    Ok(moves)
 }
 
 /// Longest name a move shows for an account or an organization.
