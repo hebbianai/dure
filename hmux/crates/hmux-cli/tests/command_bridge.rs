@@ -8,7 +8,7 @@ use hmux_client::{
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 use std::time::Duration;
 
 fn hmux_executable() -> PathBuf {
@@ -90,65 +90,120 @@ fn read_create_request(path: &Path, stderr: &[u8]) -> ManagedCreateRequest {
     serde_json::from_slice(&frame[4..]).unwrap()
 }
 
+/// A bridge directory ahead of a real provider on `PATH`, and a stand-in
+/// runtime whose broker records the one create it receives and refuses it.
+struct BridgeFixture {
+    source: SourceFixture,
+    bridge_root: PathBuf,
+    path: std::ffi::OsString,
+    fake_runtime: PathBuf,
+}
+
+impl BridgeFixture {
+    fn start() -> Self {
+        let source = SourceFixture::start();
+        let bridge_root = source._state.path().join("bridge");
+        let real_bin = source._state.path().join("real-bin");
+        fs::create_dir_all(&bridge_root).unwrap();
+        fs::create_dir_all(&real_bin).unwrap();
+        executable(
+            &real_bin.join("provider"),
+            "#!/bin/sh\nprintf 'provider ran:%s\\n' \"$*\"\nexit 7\n",
+        );
+        let fake_runtime = source._state.path().join("fake-hmux-runtime");
+        executable(
+            &fake_runtime,
+            &format!(
+                "#!/bin/sh\n[ \"$2\" = {MANAGED_CREATE_BROKER_SUBCOMMAND} ] || exit 64\ncat > \"$0.request\"\nexec cat \"$0.response\"\n"
+            ),
+        );
+        write_broker_frame(
+            &fake_runtime.with_extension("response"),
+            &ManagedCreateBrokerResponse::refused("fixture_refused", "request captured"),
+        );
+        let path = std::env::join_paths([
+            bridge_root.as_path(),
+            real_bin.as_path(),
+            Path::new("/usr/bin"),
+            Path::new("/bin"),
+        ])
+        .unwrap();
+        Self {
+            source,
+            bridge_root,
+            path,
+            fake_runtime,
+        }
+    }
+
+    fn run(&self, provider_id: &str, arguments: &[&str]) -> Output {
+        Command::new(hmux_executable())
+            .arg("--discovery-root")
+            .arg(&self.source.discovery_root)
+            .args([
+                "command-bridge",
+                "--bridge-dir",
+                self.bridge_root.to_str().unwrap(),
+                "--bridge-nonce",
+                "bridge-1",
+                "--provider-id",
+                provider_id,
+                "--executable",
+                "provider",
+                "--",
+            ])
+            .args(arguments)
+            .current_dir(self.source._state.path())
+            .env("DURE_HMUX_COMMAND_BRIDGE_NONCE", "bridge-1")
+            .env("HMUX_SESSION_ID", &self.source.session_id)
+            .env("HMUX_WORKSPACE_ID", &self.source.workspace_id)
+            .env("HMUX_RUNTIME", &self.fake_runtime)
+            .env("PATH", &self.path)
+            .output()
+            .unwrap()
+    }
+
+    fn broker_request(&self) -> PathBuf {
+        self.fake_runtime.with_extension("request")
+    }
+}
+
 #[test]
 fn adopted_command_bridge_sends_a_conversation_fenced_create_to_the_broker() {
-    let source = SourceFixture::start();
-    let bridge_root = source._state.path().join("bridge");
-    let real_bin = source._state.path().join("real-bin");
-    fs::create_dir_all(&bridge_root).unwrap();
-    fs::create_dir_all(&real_bin).unwrap();
-    executable(&real_bin.join("provider"), "#!/bin/sh\nexit 0\n");
+    let fixture = BridgeFixture::start();
 
-    let fake_runtime = source._state.path().join("fake-hmux-runtime");
-    executable(
-        &fake_runtime,
-        &format!(
-            "#!/bin/sh\n[ \"$2\" = {MANAGED_CREATE_BROKER_SUBCOMMAND} ] || exit 64\ncat > \"$0.request\"\nexec cat \"$0.response\"\n"
-        ),
-    );
-    write_broker_frame(
-        &fake_runtime.with_extension("response"),
-        &ManagedCreateBrokerResponse::refused("fixture_refused", "request captured"),
-    );
-    let path = std::env::join_paths([
-        bridge_root.as_path(),
-        real_bin.as_path(),
-        Path::new("/usr/bin"),
-        Path::new("/bin"),
-    ])
-    .unwrap();
-
-    let output = Command::new(hmux_executable())
-        .arg("--discovery-root")
-        .arg(&source.discovery_root)
-        .args([
-            "command-bridge",
-            "--bridge-dir",
-            bridge_root.to_str().unwrap(),
-            "--bridge-nonce",
-            "bridge-1",
-            "--provider-id",
-            "codex",
-            "--executable",
-            "provider",
-        ])
-        .current_dir(source._state.path())
-        .env("DURE_HMUX_COMMAND_BRIDGE_NONCE", "bridge-1")
-        .env("HMUX_SESSION_ID", &source.session_id)
-        .env("HMUX_WORKSPACE_ID", &source.workspace_id)
-        .env("HMUX_RUNTIME", &fake_runtime)
-        .env("PATH", path)
-        .output()
-        .unwrap();
+    let output = fixture.run("codex", &[]);
 
     assert!(
         !output.status.success(),
         "the fixture broker refuses the create"
     );
-    let request = read_create_request(&fake_runtime.with_extension("request"), &output.stderr);
+    let request = read_create_request(&fixture.broker_request(), &output.stderr);
     assert_eq!(
         request.required_managed_stop_request_version(),
         Some(MANAGED_STOP_CONVERSATION_FENCE_REQUEST_VERSION),
         "the marker target becomes a Native Agent pane and must be stoppable by exact conversation"
+    );
+}
+
+#[test]
+fn a_provider_command_runs_in_the_shell_instead_of_a_managed_session() {
+    let fixture = BridgeFixture::start();
+
+    let output = fixture.run("claude", &["auth", "login"]);
+
+    assert_eq!(
+        output.status.code(),
+        Some(7),
+        "the provider's own exit status reaches the shell: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "provider ran:auth login\n"
+    );
+    assert!(
+        !fixture.broker_request().exists(),
+        "a login is not a conversation, so no managed Host may be created for it"
     );
 }
