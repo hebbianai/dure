@@ -104,6 +104,7 @@ export const en: Record<string, string> = {
   "account.usage.separateFiveHour": "{percent}% of the {name} 5-hour limit used",
   "account.usage.separate": "{percent}% of the {name} limit used",
   "account.usage.separateModel": "separate model",
+  "account.noAgentRanYet": "No agent has run on this account through Dure yet",
   "account.duration.days": "{count}d",
   "account.duration.hours": "{count}h",
   "account.duration.minutes": "{count}m",

@@ -26,8 +26,9 @@
 //!
 //! # What does not cross
 //!
-//! Account ids, the labels the desktop already draws, usage percentages and
-//! the provider's names for its separate limits (a model name). Never a
+//! Account ids, the labels the desktop already draws, usage percentages, the
+//! provider's names for its separate limits (a model name) and whether an
+//! agent ran on the account through Dure. Never a
 //! profile directory, credential file, token, or anything else that
 //! would let the phone act as the account.
 //!
@@ -36,12 +37,12 @@
 //! Like `launch_offer`, so a phone that meets a desktop speaking another
 //! version of this document loses this sheet only, not the session list.
 //!
-//! # Why separate limits did not change the version
+//! # Why separate limits and `agent_ran` did not change the version
 //!
-//! They are an optional list beside `usage`. A phone built before them
-//! ignores the field and still draws the headline; a desktop built before
-//! them sends none, which reads as "no separate limit in use". Neither side
-//! claims anything the other did not say.
+//! Both are optional beside `usage`. A phone built before them ignores the
+//! fields and still draws the headline. A desktop built before them sends
+//! none, which reads as "no separate limit in use" and "not known whether an
+//! agent ran". Neither side claims anything the other did not say.
 
 use crate::frame::{self, FrameError};
 use serde::{Deserialize, Serialize};
@@ -122,6 +123,13 @@ pub struct SessionAccountChoice {
     /// them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub separate_limits: Vec<SeparateLimitUsage>,
+    /// Whether the backend that hosts the session ran an agent on this
+    /// account through Dure. A new session on one no agent ran on may open
+    /// on the provider's one-time notices, which wait for a person. Absent
+    /// when the computer does not know: an older desktop or backend, or the
+    /// default account, which has no registered id. Absent never means "no".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_ran: Option<bool>,
 }
 
 /// What the desktop did with the question.
@@ -252,6 +260,7 @@ mod tests {
                 pending: false,
                 usage: None,
                 separate_limits: Vec::new(),
+                agent_ran: None,
             },
             SessionAccountChoice {
                 account_id: Some("account-work".to_string()),
@@ -277,6 +286,7 @@ mod tests {
                         resets_in: None,
                     },
                 ],
+                agent_ran: Some(true),
             },
             SessionAccountChoice {
                 account_id: Some("account-spare".to_string()),
@@ -289,6 +299,7 @@ mod tests {
                     resets_in: None,
                 }),
                 separate_limits: Vec::new(),
+                agent_ran: Some(false),
             },
         ]
     }
@@ -310,6 +321,7 @@ mod tests {
         assert!(value.get("label").is_none());
         assert!(value.get("usage").is_none());
         assert!(value.get("separate_limits").is_none());
+        assert!(value.get("agent_ran").is_none());
     }
 
     /// A model's own weekly window crosses with the provider's name for it,
@@ -360,6 +372,26 @@ mod tests {
         );
     }
 
+    /// Whether an agent ran on an account is the hosting backend's fact, so
+    /// both answers cross as written, and an answer without it (an older
+    /// desktop, an older backend, the default account) stays "not known"
+    /// rather than reading as "no agent ran".
+    #[test]
+    fn agent_ran_crosses_only_as_the_desktop_said_it() {
+        let value = serde_json::to_value(choices()).expect("to value");
+        assert_eq!(value[1]["agent_ran"], serde_json::json!(true));
+        assert_eq!(value[2]["agent_ran"], serde_json::json!(false));
+
+        let older_desktop = serde_json::json!({
+            "hub_session_account_version": HUB_SESSION_ACCOUNT_VERSION,
+            "outcome": "listed",
+            "accounts": [{ "account_id": "account-work", "current": true }],
+        });
+        let framed = frame::encode(&older_desktop, MAX_SESSION_ACCOUNT_BYTES).expect("encode");
+        let read_back = read(&mut framed.as_slice()).expect("an older desktop's answer reads");
+        assert_eq!(read_back.accounts[0].agent_ran, None);
+    }
+
     #[test]
     fn a_refusal_carries_a_code_the_screen_can_branch_on() {
         let framed = encode(&HubSessionAccountResult::refused(
@@ -386,9 +418,9 @@ mod tests {
         ));
     }
 
-    /// Nothing on the wire could carry a credential: only ids, labels and
-    /// usage, with the provider's names for its separate limits. A field
-    /// added later must fail here first.
+    /// Nothing on the wire could carry a credential: only ids, labels,
+    /// usage with the provider's names for its separate limits, and whether
+    /// an agent ran. A field added later must fail here first.
     #[test]
     fn a_choice_has_no_field_that_could_carry_a_credential() {
         let value = serde_json::to_value(&choices()[1]).expect("to value");
@@ -403,6 +435,7 @@ mod tests {
             fields,
             [
                 "account_id",
+                "agent_ran",
                 "current",
                 "label",
                 "pending",
@@ -446,6 +479,7 @@ mod tests {
                         resets_in: Some("6d 23h".to_string()),
                     })
                     .collect(),
+                agent_ran: Some(index % 2 == 0),
             })
             .collect();
         let framed = encode(&HubSessionAccountResult::answered(

@@ -104,6 +104,7 @@ export const ko: Record<string, string> = {
   "account.usage.separateFiveHour": "{name} 5시간 한도 {percent}% 사용",
   "account.usage.separate": "{name} 한도 {percent}% 사용",
   "account.usage.separateModel": "별도 모델",
+  "account.noAgentRanYet": "아직 Dure에서 이 계정으로 실행한 에이전트가 없습니다",
   "account.duration.days": "{count}일",
   "account.duration.hours": "{count}시간",
   "account.duration.minutes": "{count}분",
