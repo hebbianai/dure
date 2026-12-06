@@ -80,11 +80,19 @@ pub(crate) async fn invoke(
                 .provider_recovery_signed_out(&request.provider_id)
                 .await
                 .map_err(store_error)?;
+            // Logins Dure ran an Agent on. Clients say which one no Agent ran
+            // on yet: it may open on its provider's one-time notices.
+            let agent_ran = state
+                .store
+                .provider_recovery_agent_ran(&request.provider_id)
+                .await
+                .map_err(store_error)?;
             let mut result = json!({
                 "schemaVersion": 1,
                 "policy": policy,
                 "profiles": profiles,
                 "signedOut": signed_out,
+                "agentRan": agent_ran,
             });
             if request.observe_logins {
                 result["logins"] = json!(
