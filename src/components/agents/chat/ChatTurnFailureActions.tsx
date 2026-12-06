@@ -4,7 +4,6 @@ import {
 	useContext,
 	useMemo,
 	useState,
-	useSyncExternalStore,
 } from "react";
 import { Button } from "@/components/ui/button";
 import {
@@ -13,12 +12,7 @@ import {
 	type TurnFailureRecovery,
 } from "@/lib/agents/chat/turnFailureReason";
 import { currentLang, t } from "@/lib/i18n";
-import {
-	appUpdateCheckSnapshot,
-	checkForAppUpdates,
-	subscribeAppUpdateChecks,
-} from "@/lib/platform/updater";
-import { worktreeReleaseProfile } from "@/lib/platform/worktreeReleaseProfile";
+import { checkForAppUpdatesInSettings } from "@/lib/platform/updater";
 
 /** Credential recoveries the owning pane can perform. Offered only for a
  * turn whose provider-reported failure justifies them; never inferred from a
@@ -106,7 +100,6 @@ const QUIET_ACTION = "h-auto px-[0.75em] py-[0.3em] text-[1em] leading-[1.3]";
 interface RecoveryAction {
 	readonly label: string;
 	readonly run: () => void;
-	readonly busy?: boolean;
 }
 
 function accountActions(
@@ -151,11 +144,6 @@ export function ChatTurnFailureActions({
 }) {
 	const surface = useContext(ChatTurnFailureSurfaceContext);
 	const recovery = surface?.recovery;
-	const updates = useSyncExternalStore(
-		subscribeAppUpdateChecks,
-		appUpdateCheckSnapshot,
-	);
-	const [checkedUpdates, setCheckedUpdates] = useState(false);
 	const handedOff = recovery?.handedOff;
 	const available: Partial<Record<TurnFailureRecovery, RecoveryAction>> = {
 		...accountActions(recovery),
@@ -167,22 +155,12 @@ export function ChatTurnFailureActions({
 					},
 				}
 			: {}),
-		...(worktreeReleaseProfile()
-			? {}
-			: {
-					check_updates: {
-						label: t(
-							updates === "checking"
-								? "settings.general.appUpdates.checking"
-								: "settings.general.appUpdates.check",
-						),
-						busy: updates === "checking",
-						run: () => {
-							setCheckedUpdates(true);
-							void checkForAppUpdates();
-						},
-					},
-				}),
+		// The same check the model picker's footer runs: Settings > General
+		// reports its outcome.
+		check_updates: {
+			label: t("settings.general.appUpdates.check"),
+			run: checkForAppUpdatesInSettings,
+		},
 	};
 	const actions = handedOff
 		? []
@@ -202,12 +180,6 @@ export function ChatTurnFailureActions({
 			t("agents.chat.recovery.continuesAt", {
 				time: continuationTimeLabel(recovery.continuesAtMs, currentLang()),
 			}),
-		checkedUpdates &&
-			updates === "current" &&
-			t("settings.general.appUpdates.current"),
-		checkedUpdates &&
-			updates === "error" &&
-			t("settings.general.appUpdates.failed"),
 	].filter((note): note is string => typeof note === "string");
 	const resend = handedOff?.resend;
 	if (actions.length === 0 && notes.length === 0 && !resend) return null;
@@ -226,7 +198,6 @@ export function ChatTurnFailureActions({
 					size="xs"
 					variant="outline"
 					className={QUIET_ACTION}
-					disabled={action.busy}
 					onClick={action.run}
 				>
 					{action.label}

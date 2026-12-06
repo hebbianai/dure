@@ -18,12 +18,12 @@ import { useStore } from "@/store";
 import { chatComposerSessionFixture as session } from "@/test/chatComposerSessionFixture";
 
 const mocks = vi.hoisted(() => ({
-	checkForAppUpdates: vi.fn(async () => "current" as const),
+	checkForAppUpdatesInSettings: vi.fn(),
 }));
 
 vi.mock("@/lib/platform/updater", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/platform/updater")>()),
-	checkForAppUpdates: mocks.checkForAppUpdates,
+	checkForAppUpdatesInSettings: mocks.checkForAppUpdatesInSettings,
 }));
 
 const TOO_NEW =
@@ -149,7 +149,7 @@ describe("a failed turn's actions", () => {
 			chatDrafts: {},
 			uiPrefs: { ...state.uiPrefs, interfaceMode: "basic" },
 		}));
-		mocks.checkForAppUpdates.mockClear();
+		mocks.checkForAppUpdatesInSettings.mockClear();
 	});
 
 	afterEach(() => {
@@ -283,7 +283,7 @@ describe("a failed turn's actions", () => {
 		expect(value.send).not.toHaveBeenCalled();
 	});
 
-	it("name Dure's runtime for a model it is too old for, and offer another model or an update", async () => {
+	it("name Dure's runtime for a model it is too old for, and offer another model or an update", () => {
 		render(
 			<AgentChatSurface
 				session={failedSession(
@@ -310,9 +310,8 @@ describe("a failed turn's actions", () => {
 		expect(screen.getByRole("option", { name: "QA" })).toBeTruthy();
 		fireEvent.keyDown(screen.getByRole("listbox"), { key: "Escape" });
 
-		await act(async () => {
-			fireEvent.click(button(t("settings.general.appUpdates.check"))!);
-		});
-		expect(mocks.checkForAppUpdates).toHaveBeenCalledOnce();
+		// The model picker's own update check: Settings > General reports it.
+		fireEvent.click(button(t("settings.general.appUpdates.check"))!);
+		expect(mocks.checkForAppUpdatesInSettings).toHaveBeenCalledOnce();
 	});
 });
