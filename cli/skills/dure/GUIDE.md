@@ -318,6 +318,12 @@ splitting the invoking pane right or below, targeting at least 480×300 px per
 pane. If neither split fits, it chooses another fitting pane. A full Space uses
 the best available split; this does not create another Space or rearrange the
 existing layout. Explicit split directions and drop positions are respected.
+A worker started from its lead's pane joins the lead's worker column, a grid
+beside the lead. Once one more worker would make those cells smaller than
+about 220×160 px, `dure run` gives the new worker no pane: it exits 0 with
+`presentation.state: background` and `reason: worker_column_full`, the worker
+keeps running, and the lead's pane header counts it as "+N workers", which
+opens the lead's workers in Work. `dure runs open` still places it.
 Outside a provable pane, the Run remains headless. A headless Run uses the
 provider's chat runtime when the host has one and has no Session; read it with
 `dure transcript <agent-id>`, inspect it with `dure runs show <agent-id>` and

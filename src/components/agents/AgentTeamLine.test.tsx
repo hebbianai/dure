@@ -10,6 +10,7 @@ import {
 	within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { managedNeedYouText } from "@/components/agents/AgentRow";
 import { activityLabel } from "@/components/agents/StatusBits";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { t } from "@/lib/i18n";
@@ -65,7 +66,7 @@ function seed(
 function managedText(count: number, needYou: number, working: number): string {
 	return [
 		t("agents.row.manages", { n: count }),
-		...(needYou > 0 ? [t("agents.row.managedNeedYou", { n: needYou })] : []),
+		...(needYou > 0 ? [managedNeedYouText(needYou)] : []),
 		...(working > 0 ? [t("agents.row.managedWorking", { n: working })] : []),
 	].join(" · ");
 }

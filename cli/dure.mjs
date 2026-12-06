@@ -2564,7 +2564,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
       target: presentationTarget,
       profile: backend.profile,
       projectPath: presentationProject?.root ?? projectPath,
-      descriptor: loadServer(),
+      descriptor: loadServer(), workerColumnFloor: true,
     });
   } catch (error) {
     presentation = failedRunPresentation(

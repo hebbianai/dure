@@ -51,6 +51,7 @@ const CLI_REQUEST_KEYS = new Set([
 	"referencePanelId",
 	"parent",
 	"startedAtMs",
+	"workerColumnFloor",
 ]);
 const SAFE_TOKEN = /^[A-Za-z0-9][A-Za-z0-9._:+-]{0,511}$/;
 const WINDOW_LABEL = /^[A-Za-z0-9_-]{1,128}$/;
@@ -66,7 +67,12 @@ interface CliStructuredRunPresentationRequest {
 		startedAtMs?: number;
 	} & (
 		| { presentation: "background" }
-		| { presentation?: undefined; spaceId: string; referencePanelId?: string }
+		| {
+				presentation?: undefined;
+				spaceId: string;
+				referencePanelId?: string;
+				workerColumnFloor?: true;
+		  }
 	);
 }
 
@@ -109,6 +115,9 @@ function parseCliStructuredRunPresentationRequest(
 		!hasOnlyAllowedKeys(value, CLI_REQUEST_KEYS) ||
 		value.schemaVersion !== 1 ||
 		(value.presentation !== undefined && value.presentation !== "background") ||
+		(value.workerColumnFloor !== undefined &&
+			(value.workerColumnFloor !== true ||
+				value.presentation === "background")) ||
 		value.interactionProfile !== "structured_protocol" ||
 		(value.permissionMode !== "default" &&
 			value.permissionMode !== "auto_edit" &&
@@ -202,6 +211,9 @@ function parseCliStructuredRunPresentationRequest(
 										"referencePanelId",
 									),
 								}),
+						...(value.workerColumnFloor === true
+							? { workerColumnFloor: true as const }
+							: {}),
 					}),
 		},
 	};
