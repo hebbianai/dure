@@ -1,0 +1,69 @@
+// @vitest-environment jsdom
+
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+	ChatComposerAttachments,
+	ChatMessageFiles,
+} from "@/components/agents/chat/ChatAttachments";
+import { t } from "@/lib/i18n";
+
+afterEach(cleanup);
+
+const icon = (chip: Element) =>
+	chip.querySelector("svg")?.getAttribute("class") ?? "";
+
+describe("attached files", () => {
+	it("marks an image as an image and any other file as a file", () => {
+		const onRemove = vi.fn();
+		render(
+			<ChatComposerAttachments
+				attachments={[
+					{ fileName: "pasted-image.png", dataB64: "AQI=" },
+					{ fileName: "build.log", dataB64: "Aw==" },
+				]}
+				onRemove={onRemove}
+			/>,
+		);
+		const [image, file] = Array.from(
+			document.querySelectorAll('[data-slot="attachment-chip"]'),
+		);
+		expect(icon(image as Element)).toContain("lucide-image");
+		expect(icon(file as Element)).toContain("lucide-file");
+		fireEvent.click(
+			screen.getAllByRole("button", {
+				name: t("agents.chat.attachmentRemove"),
+			})[1] as HTMLElement,
+		);
+		expect(onRemove).toHaveBeenCalledWith(1);
+	});
+
+	it("says why a file could not be added in one line inside the composer, files or none", () => {
+		render(
+			<ChatComposerAttachments
+				attachments={[]}
+				error={t("files.transfer.tooManyFiles")}
+				onRemove={() => {}}
+			/>,
+		);
+		const line = screen.getByRole("alert");
+		expect(line.textContent).toBe(t("files.transfer.tooManyFiles"));
+		expect(line.tagName).toBe("P");
+		cleanup();
+		const { container } = render(
+			<ChatComposerAttachments attachments={[]} onRemove={() => {}} />,
+		);
+		expect(container.childElementCount).toBe(0);
+	});
+
+	it("lists a sent message's other files by name, with nothing to remove", () => {
+		render(
+			<ChatMessageFiles
+				align="start"
+				files={[{ fileName: "1-build.log", path: "/tmp/drop/1-build.log" }]}
+			/>,
+		);
+		expect(screen.getByText("1-build.log")).toBeTruthy();
+		expect(screen.queryByRole("button")).toBeNull();
+	});
+});

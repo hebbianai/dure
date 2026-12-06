@@ -14,6 +14,7 @@ export const common: Record<string, string> = {
 	"common.agentRename.description": "仅显示名称会改变。工作树、分支和正在运行的会话保持不变。",
 	"common.agentRename.menu": "重命名…",
 	"common.agentRename.title": "重命名代理",
+	"common.agentRename.tooltip": "重命名",
 	"common.agentToolingInstallRequired": "需要安装代理工具。",
 	"common.agentToolingUpdateRequired": "需要更新代理工具。",
 	"common.back": "返回",
