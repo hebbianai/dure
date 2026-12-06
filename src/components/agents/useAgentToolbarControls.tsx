@@ -128,15 +128,19 @@ const LAUNCH_CONTROL_IDS = [
 
 /** Shared launch-pill gating for the panel toolbar and the chat composer.
  * Skip approvals remains an attention signal; the common resolver keeps
- * Permissions Pro-only without changing the selected runtime permissions. */
+ * Permissions Pro-only without changing the selected runtime permissions.
+ * `modelAttention` shows the model pill while a failure asks for another
+ * model, so the recovery it offers exists in Basic mode too. */
 export function useAgentLaunchControlsPresentation(
 	launch:
 		| Pick<AgentLaunchSelectionPresentationV1, "loaded" | "permissionMode">
 		| undefined,
+	{ modelAttention = false }: { modelAttention?: boolean } = {},
 ): AgentLaunchControlsPresentation {
 	const permissionAttention =
 		launch?.loaded === true && launch.permissionMode === "skip_permissions";
 	return useAgentToolbarGroupPresentation(LAUNCH_CONTROL_IDS, {
+		"launch-model": { mustShow: modelAttention },
 		"launch-permissions": { mustShow: permissionAttention },
 	});
 }

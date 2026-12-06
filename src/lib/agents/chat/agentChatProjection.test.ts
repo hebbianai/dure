@@ -990,12 +990,56 @@ describe("turn failure reason projection", () => {
 		expect(turn).toMatchObject({
 			kind: "turn",
 			state: "failed",
-			failureReason: "authentication_failed",
+			failure: {
+				copy: "agents.chat.turnFailure.authenticationFailed",
+				detail: null,
+				recoveries: ["sign_in", "switch_account"],
+			},
 		});
 
 		failed.item.body = { type: "lifecycle", state: "turn_failed", detail: null };
 		const [plain] = projectAgentChatTranscript([start, failed]);
 		expect(plain).toMatchObject({ kind: "turn", state: "failed" });
-		expect(plain && "failureReason" in plain).toBe(false);
+		expect(plain && "failure" in plain).toBe(false);
+	});
+
+	it("reads a failed turn's provider cause into its failure, not as rows of its own", () => {
+		const start = row(1);
+		start.item.clientMessageId = "message-9";
+		start.item.body = { type: "lifecycle", state: "turn_started", detail: null };
+		const cause = row(2);
+		cause.item.clientMessageId = "message-9";
+		cause.item.body = {
+			type: "provider_evidence",
+			namespace: "provider.claude",
+			kind: "turn_failure_cause",
+			value: { error: "unknown", status: 400 },
+		};
+		const words = row(3);
+		words.item.clientMessageId = "message-9";
+		const text =
+			"API Error: 400 Claude Code 2.1.234 does not support this model; version 2.1.290 or newer is required.";
+		words.item.body = { type: "error", code: "provider_assistant_error", message: text };
+		// An error row from before the cause was recorded names no prompt and
+		// stays a row of its own.
+		const older = row(4);
+		older.item.body = { type: "error", code: "provider_assistant_error", message: "unknown" };
+		const failed = row(5);
+		failed.item.clientMessageId = "message-9";
+		failed.item.body = { type: "lifecycle", state: "turn_failed", detail: "provider_error" };
+
+		const [turn] = projectAgentChatTranscript([start, cause, words, older, failed]);
+		expect(turn).toMatchObject({
+			kind: "turn",
+			state: "failed",
+			failure: {
+				copy: "agents.chat.turnFailure.requestRejected",
+				detail: text,
+				recoveries: ["choose_model"],
+			},
+		});
+		expect(
+			turn?.kind === "turn" && turn.rows.map(({ timeline }) => timeline.item.itemId),
+		).toEqual(["item-4"]);
 	});
 });
