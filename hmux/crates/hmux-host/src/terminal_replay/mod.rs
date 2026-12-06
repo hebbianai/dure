@@ -92,9 +92,9 @@ enum ReportArrival {
     /// As its reporter delivered it. An identified completion then waits to
     /// settle (`PendingTurnCompletion`) and arrives again from there.
     Delivered,
-    /// An identified completion whose wait to settle passed. It ends its
-    /// turn either way, and counts it unless a prompt was submitted over
-    /// that turn (`submitted_over_completed_turn`).
+    /// An identified completion whose wait to settle passed. It counts its
+    /// turn unless a prompt was submitted over that turn
+    /// (`submitted_over_completed_turn`).
     Settled { counts_turn: bool },
 }
 
@@ -626,10 +626,11 @@ pub struct TerminalReplay {
     attention_input_since_raised: bool,
     // The question or approval prompt the provider last reported is still
     // open. Host-owned and not on the wire: it follows the attention episode
-    // like the projected startup gate, except that an identified completion
-    // closes it as soon as it arrives, before its settlement ends the
-    // projected episode: the turn could only end once its prompt was
-    // answered or dismissed. See `has_open_provider_prompt`.
+    // like the projected startup gate, except that a completed turn closes
+    // it. The projection keeps that episode's attention through the
+    // completion unless key input since it was raised may have answered it,
+    // but the turn could only end once its prompt was answered or dismissed.
+    // See `has_open_provider_prompt`.
     provider_prompt_open: bool,
     // The confirmation the provider shows once it signed in, which its
     // program status does not report as a dialog. Host-owned and not on the
@@ -1568,9 +1569,10 @@ impl TerminalReplay {
     /// observation, applying the provider-authority rules that cannot be
     /// expressed as a plain observation: exited epochs drop the report before
     /// any observation exists, lifecycle is never changed by a report, a
-    /// waiting report without attention preserves the current attention
-    /// episode until the turn ends, and `turn_completed` bypasses no-op
-    /// suppression so completion counts always reach subscribers.
+    /// `none` attention preserves the current attention episode unless the
+    /// turn ended after key input that may have answered it, and
+    /// `turn_completed` bypasses no-op suppression so completion counts
+    /// always reach subscribers.
     pub fn apply_agent_state_report(
         &mut self,
         report: AgentStateReportObservation,
@@ -1694,8 +1696,8 @@ impl TerminalReplay {
                     self.acknowledge_provider_report(true);
                 }
                 // A completed turn is past any question or approval it
-                // asked, and any confirmation. Its projected attention
-                // episode and gate end when the completion settles.
+                // asked, and any confirmation. Its projected gate ends when
+                // the completion settles.
                 self.provider_prompt_open = false;
                 self.sign_in_confirmation = SignInConfirmation::Closed;
                 return Ok(
@@ -1711,28 +1713,33 @@ impl TerminalReplay {
             .agent_runtime_state
             .as_ref()
             .map_or(AgentRuntimeLifecycle::Running, |current| current.lifecycle);
+        // A waiting report without attention does not clear a current
+        // attention episode: providers whose idle notifications carry no
+        // attention detail must not churn or duplicate attention identities.
+        // A working report legitimately ends the episode because non-none
+        // attention always implies waiting.
         let activity = report.projected_activity();
-        // A waiting report without attention keeps the current attention
-        // episode, and the gate it arrived with: providers whose idle
-        // notifications carry no attention detail must not churn or
-        // duplicate attention identities. Every other report ends both. A
-        // working report does because non-none attention always implies
-        // waiting, a completed turn because it is past any question or
-        // approval it asked, counted or not, and a report that moved past
-        // the gate the provider is stopped at because that is what the
-        // episode waited for. A sign-in at no gate changes nothing here
-        // (`signs_in_at_no_gate`).
+        // The provider moved past the gate it is stopped at: that ends the
+        // episode an idle report would keep. A sign-in at no gate changes
+        // nothing here (`signs_in_at_no_gate`).
         let resolves_gate = self.resolves_current_startup_gate(&report);
-        let keeps_attention_episode = activity == AgentRuntimeActivity::Waiting
-            && report.attention == AgentRuntimeAttention::None
-            && !report.turn_completed
-            && !resolves_gate;
-        let attention = if keeps_attention_episode {
-            self.agent_runtime_state
+        // So does the end of a turn after key input reached the terminal
+        // since its attention was raised (`record_controller_key_input`):
+        // that input may have answered it, such as the person's approval,
+        // and the turn is over, counted or not. A completion without such
+        // input keeps the episode, as any idle report does.
+        let ends_answered_episode = report.turn_completed && self.attention_input_since_raised;
+        let attention = match (activity, report.attention) {
+            (AgentRuntimeActivity::Waiting, AgentRuntimeAttention::None)
+                if resolves_gate || ends_answered_episode =>
+            {
+                AgentRuntimeAttention::None
+            }
+            (AgentRuntimeActivity::Waiting, AgentRuntimeAttention::None) => self
+                .agent_runtime_state
                 .as_ref()
-                .map_or(AgentRuntimeAttention::None, |current| current.attention)
-        } else {
-            report.attention
+                .map_or(AgentRuntimeAttention::None, |current| current.attention),
+            (_, attention) => attention,
         };
         // An ended turn's report grants a ready prompt. Background work seen
         // later keeps that grant but never makes one: it cannot tell whether
@@ -1743,6 +1750,13 @@ impl TerminalReplay {
                     .agent_runtime_state
                     .as_ref()
                     .is_some_and(|current| current.background_work));
+        // The gate belongs to the attention episode it arrived with: a
+        // waiting report without attention keeps both, as it keeps the
+        // attention above, and every other report ends both.
+        let keeps_attention_episode = activity == AgentRuntimeActivity::Waiting
+            && report.attention == AgentRuntimeAttention::None
+            && !report.turn_completed
+            && !resolves_gate;
         let startup_gate = report.startup_gate.or(self
             .agent_startup_gate()
             .filter(|_| keeps_attention_episode));

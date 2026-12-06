@@ -601,6 +601,18 @@ fn attention_and_turns(replay: &TerminalReplay) -> (AgentRuntimeAttention, bool,
     )
 }
 
+/// Nothing reached the terminal since the approval was raised. Its turn's
+/// completion counts and keeps the approval, as any idle report does.
+#[test]
+fn an_approval_nobody_answered_stays_through_the_completion() {
+    let (mut replay, now) = approval_asked_in_a_turn();
+    stop(&mut replay, 3, now);
+    assert_eq!(
+        attention_and_turns(&replay),
+        (AgentRuntimeAttention::ApprovalRequired, true, 1)
+    );
+}
+
 /// The person approves with Enter in the terminal (#1279). Whether the
 /// next report is the turn's Stop (the approved tool was the last call, or
 /// the reporter left out the tool calls after it) or a later tool call, the
@@ -628,7 +640,8 @@ fn an_approval_answered_in_the_terminal_ends_with_its_turn() {
 }
 
 /// The Host writes the answer from a chat card or the phone, which submits
-/// nothing. The turn's Stop ends the approval the same way.
+/// nothing but is key input all the same. The turn's Stop ends the approval
+/// the same way.
 #[test]
 fn an_approval_answered_through_the_host_ends_with_its_turn() {
     let (mut replay, now) = approval_asked_in_a_turn();
@@ -651,6 +664,7 @@ fn a_prompt_typed_over_an_approval_waits_for_its_own_turn() {
         if answered_first {
             approve_in_the_terminal(&mut replay);
         }
+        replay.record_controller_key_input();
         replay
             .record_controller_submit(SubmitWrite::OrdinaryText, ProgramStatusRead::Settled)
             .unwrap();
