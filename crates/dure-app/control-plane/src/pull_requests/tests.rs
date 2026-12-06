@@ -1,10 +1,14 @@
-//! The observer's passes against a scripted host and a real store.
+//! The observer's wakes against a scripted host, a counted Run list and a
+//! real event store.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-use dure_app::{OperationIdV1, PullRequestEventKindV1};
+use dure_app::{
+    BranchRunChangesV1, PullRequestEventKindV1, PullRequestEventRecordV1, PullRequestEventV1,
+};
 use dure_source_control::forge::{
     ForgeRefusal, ForgeUnavailable, HeadPullRequest, HeadPullRequestQuery, HeadPullRequests,
     MAX_HEAD_BRANCHES,
@@ -13,6 +17,7 @@ use serde_json::json;
 use tempfile::TempDir;
 
 use super::forge::HeadPullRequestsFuture;
+use super::store::StoreFuture;
 use super::watch::tests::branch_run;
 use super::*;
 
@@ -26,6 +31,7 @@ struct ScriptedForge {
     pull_requests: Mutex<BTreeMap<String, Vec<HeadPullRequest>>>,
     /// Refusals by repository.
     refusals: Mutex<BTreeMap<PathBuf, ForgeRefusal>>,
+    default_branch: Mutex<Option<String>>,
     requests: Mutex<Vec<(PathBuf, Vec<String>)>>,
 }
 
@@ -66,6 +72,7 @@ impl PullRequestForge for ScriptedForge {
                 let pull_requests = self.pull_requests.lock().unwrap();
                 Ok(HeadPullRequests {
                     repository: "example/app".into(),
+                    default_branch: self.default_branch.lock().unwrap().clone(),
                     branches: query
                         .branches()
                         .iter()
@@ -81,6 +88,83 @@ impl PullRequestForge for ScriptedForge {
             }
         };
         Box::pin(async move { answer })
+    }
+}
+
+/// Runs as the store hands them over, from a list the test edits and with
+/// every Run row counted, and events in a real store.
+struct CountedStore {
+    store: SqliteDomainStore,
+    /// Each Run with when its receipt last changed.
+    receipts: Mutex<Vec<(BranchRunV1, i64)>>,
+    runs_read: AtomicUsize,
+    event_reads: AtomicUsize,
+}
+
+impl CountedStore {
+    async fn open(path: &Path, runs: &[BranchRunV1]) -> Self {
+        Self {
+            store: SqliteDomainStore::open(path).await.unwrap(),
+            receipts: Mutex::new(
+                runs.iter()
+                    .map(|run| (run.clone(), run.started_at_ms))
+                    .collect(),
+            ),
+            runs_read: AtomicUsize::new(0),
+            event_reads: AtomicUsize::new(0),
+        }
+    }
+
+    async fn scratch(root: &TempDir, runs: &[BranchRunV1]) -> Self {
+        Self::open(&root.path().join("store.sqlite"), runs).await
+    }
+
+    fn start(&self, run: BranchRunV1) {
+        let changed_at = run.started_at_ms;
+        self.receipts.lock().unwrap().push((run, changed_at));
+    }
+
+    /// Run rows and event reads since the last call.
+    fn reads(&self) -> (usize, usize) {
+        (
+            self.runs_read.swap(0, Ordering::SeqCst),
+            self.event_reads.swap(0, Ordering::SeqCst),
+        )
+    }
+}
+
+impl PullRequestStore for CountedStore {
+    fn branch_runs_changed_since(
+        &self,
+        changed_since_ms: i64,
+        started_since_ms: i64,
+    ) -> StoreFuture<'_, BranchRunChangesV1> {
+        let receipts = self.receipts.lock().unwrap();
+        let through_ms = receipts.iter().map(|(_, changed_at)| *changed_at).max();
+        let runs: Vec<BranchRunV1> = receipts
+            .iter()
+            .filter(|(run, changed_at)| {
+                *changed_at >= changed_since_ms && run.started_at_ms >= started_since_ms
+            })
+            .map(|(run, _)| run.clone())
+            .collect();
+        self.runs_read.fetch_add(runs.len(), Ordering::SeqCst);
+        Box::pin(async move { Ok(BranchRunChangesV1 { runs, through_ms }) })
+    }
+
+    fn pull_request_events_of_runs<'a>(
+        &'a self,
+        runs: &'a [OperationIdV1],
+    ) -> StoreFuture<'a, Vec<PullRequestEventRecordV1>> {
+        self.event_reads.fetch_add(1, Ordering::SeqCst);
+        Box::pin(self.store.pull_request_events_of_runs(runs))
+    }
+
+    fn record_pull_request_events<'a>(
+        &'a self,
+        events: &'a [PullRequestEventV1],
+    ) -> StoreFuture<'a, usize> {
+        Box::pin(self.store.record_pull_request_events(events))
     }
 }
 
@@ -105,107 +189,88 @@ fn every_worktree_exists(_: &str) -> bool {
     true
 }
 
-async fn pass(
-    observer: &mut PullRequestObserver,
-    store: &SqliteDomainStore,
-    forge: &ScriptedForge,
-    observations: &PullRequestObservations,
-    runs: &[BranchRunV1],
-    now_ms: i64,
-) {
-    let io = PassIo {
-        store,
-        forge,
-        observations,
-        exists: &every_worktree_exists,
-    };
-    observer.pass(&io, runs.to_vec(), now_ms).await.unwrap();
+/// A test's backend: the observer and what it reads and writes.
+struct Backend {
+    store: CountedStore,
+    forge: ScriptedForge,
+    observations: PullRequestObservations,
+    observer: PullRequestObserver,
 }
 
-async fn kinds(store: &SqliteDomainStore, run: &str) -> Vec<(PullRequestEventKindV1, u64)> {
-    store
-        .pull_request_events_of_runs(&[OperationIdV1::new(run).unwrap()])
-        .await
-        .unwrap()
-        .into_iter()
-        .map(|record| (record.event.kind, record.event.pull_request.number))
-        .collect()
+impl Backend {
+    fn new(store: CountedStore) -> Self {
+        Self {
+            store,
+            forge: ScriptedForge::default(),
+            observations: PullRequestObservations::default(),
+            observer: PullRequestObserver::default(),
+        }
+    }
+
+    async fn wake(&mut self, now_ms: i64) -> Option<i64> {
+        self.wake_with(now_ms, &every_worktree_exists).await
+    }
+
+    async fn wake_with(
+        &mut self,
+        now_ms: i64,
+        exists: &(dyn Fn(&str) -> bool + Sync),
+    ) -> Option<i64> {
+        let io = PassIo {
+            store: &self.store,
+            forge: &self.forge,
+            observations: &self.observations,
+            exists,
+        };
+        self.observer.wake(&io, now_ms).await.unwrap()
+    }
+
+    async fn kinds(&self, run: &str) -> Vec<(PullRequestEventKindV1, u64)> {
+        self.store
+            .store
+            .pull_request_events_of_runs(&[OperationIdV1::new(run).unwrap()])
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|record| (record.event.kind, record.event.pull_request.number))
+            .collect()
+    }
 }
 
 #[tokio::test]
 async fn a_branch_yields_one_opened_and_one_merged_across_a_backend_restart() {
     let root = TempDir::new().unwrap();
     let path = root.path().join("store.sqlite");
-    let store = SqliteDomainStore::open(&path).await.unwrap();
-    let forge = ScriptedForge::default();
-    let observations = PullRequestObservations::default();
     let runs = [branch_run("run", "/app/.git", "agent/fix", T0)];
-    let mut observer = PullRequestObserver::default();
+    let mut backend = Backend::new(CountedStore::open(&path, &runs).await);
 
     // No pull request yet.
-    pass(
-        &mut observer,
-        &store,
-        &forge,
-        &observations,
-        &runs,
-        T0 + MINUTE,
-    )
-    .await;
-    assert!(kinds(&store, "run").await.is_empty());
+    assert_eq!(backend.wake(T0 + MINUTE).await, Some(T0 + 2 * MINUTE));
+    assert!(backend.kinds("run").await.is_empty());
 
-    forge.show("agent/fix", pull_request(12, None));
+    backend.forge.show("agent/fix", pull_request(12, None));
     // An active repository is asked again a minute after its last answer.
-    pass(
-        &mut observer,
-        &store,
-        &forge,
-        &observations,
-        &runs,
-        T0 + MINUTE + 30_000,
-    )
-    .await;
-    assert!(kinds(&store, "run").await.is_empty());
-    pass(
-        &mut observer,
-        &store,
-        &forge,
-        &observations,
-        &runs,
-        T0 + 2 * MINUTE,
-    )
-    .await;
-    pass(
-        &mut observer,
-        &store,
-        &forge,
-        &observations,
-        &runs,
-        T0 + 3 * MINUTE,
-    )
-    .await;
+    backend.wake(T0 + MINUTE + 30_000).await;
+    assert!(backend.kinds("run").await.is_empty());
+    backend.wake(T0 + 2 * MINUTE).await;
+    backend.wake(T0 + 3 * MINUTE).await;
     assert_eq!(
-        kinds(&store, "run").await,
+        backend.kinds("run").await,
         [(PullRequestEventKindV1::Opened, 12)]
     );
-    assert_eq!(forge.requests().len(), 3);
-    store.close().await;
+    assert_eq!(backend.forge.requests().len(), 3);
+    let forge = std::mem::take(&mut backend.forge);
+    backend.store.store.close().await;
 
-    // A new backend: a fresh schedule over the same store.
-    let store = SqliteDomainStore::open(&path).await.unwrap();
-    let mut observer = PullRequestObserver::default();
-    forge.show("agent/fix", pull_request(12, Some("2026-12-06T02:00:00Z")));
-    pass(
-        &mut observer,
-        &store,
-        &forge,
-        &observations,
-        &runs,
-        T0 + 4 * MINUTE,
-    )
-    .await;
+    // A new backend: a fresh observer over the same store.
+    let mut backend = Backend::new(CountedStore::open(&path, &runs).await);
+    backend.forge = forge;
+    backend
+        .forge
+        .show("agent/fix", pull_request(12, Some("2026-12-06T02:00:00Z")));
+    backend.wake(T0 + 4 * MINUTE).await;
     assert_eq!(
-        kinds(&store, "run").await,
+        backend.kinds("run").await,
         [
             (PullRequestEventKindV1::Opened, 12),
             (PullRequestEventKindV1::Merged, 12),
@@ -214,154 +279,223 @@ async fn a_branch_yields_one_opened_and_one_merged_across_a_backend_restart() {
 
     // Once merged, the branch is not asked about again, by this backend or
     // the next one.
-    forge.requests();
-    pass(
-        &mut observer,
-        &store,
-        &forge,
-        &observations,
-        &runs,
-        T0 + 60 * MINUTE,
-    )
-    .await;
-    let mut restarted = PullRequestObserver::default();
-    pass(
-        &mut restarted,
-        &store,
-        &forge,
-        &observations,
-        &runs,
-        T0 + 61 * MINUTE,
-    )
-    .await;
-    assert!(forge.requests().is_empty());
-    assert_eq!(kinds(&store, "run").await.len(), 2);
+    backend.forge.requests();
+    assert_eq!(backend.wake(T0 + 60 * MINUTE).await, None);
+    backend.observer = PullRequestObserver::default();
+    assert_eq!(backend.wake(T0 + 61 * MINUTE).await, None);
+    assert!(backend.forge.requests().is_empty());
+    assert_eq!(backend.kinds("run").await.len(), 2);
+}
+
+/// Once every branch merged or lost its worktree, a wake reads no Run it
+/// already has and no event, checks no worktree and starts no `gh`, and the
+/// observer sleeps until a Run is started.
+#[tokio::test]
+async fn a_wake_with_every_branch_merged_or_removed_reads_nothing_and_asks_nobody() {
+    let root = TempDir::new().unwrap();
+    let merged = branch_run("merged", "/app/.git", "agent/merged", T0);
+    let removed = branch_run("removed", "/app/.git", "agent/removed", T0);
+    let mut backend =
+        Backend::new(CountedStore::scratch(&root, &[merged.clone(), removed.clone()]).await);
+    backend.forge.show(
+        "agent/merged",
+        pull_request(12, Some("2026-12-06T02:00:00Z")),
+    );
+    let checked = AtomicUsize::new(0);
+    let exists = |path: &str| {
+        checked.fetch_add(1, Ordering::SeqCst);
+        path != removed.checkout_path
+    };
+
+    // The merge is recorded, and the removed worktree's branch is never
+    // asked about.
+    let next = backend.wake_with(T0 + MINUTE, &exists).await;
+    assert_eq!(
+        backend.forge.requests(),
+        [(PathBuf::from("/app/.git"), vec!["agent/merged".to_owned()])]
+    );
+    // The next scheduled ask finds nothing left to watch.
+    assert_eq!(backend.wake_with(next.unwrap(), &exists).await, None);
+    assert!(backend.forge.requests().is_empty());
+
+    backend.store.reads();
+    checked.store(0, Ordering::SeqCst);
+    for minutes in [20, 35, 50] {
+        assert_eq!(
+            backend.wake_with(T0 + minutes * MINUTE, &exists).await,
+            None
+        );
+    }
+    assert_eq!(backend.store.reads(), (0, 0));
+    assert_eq!(checked.load(Ordering::SeqCst), 0);
+    assert!(backend.forge.requests().is_empty());
+
+    // A started Run is read, alone, and asked about.
+    let started = branch_run("started", "/app/.git", "agent/started", T0 + 55 * MINUTE);
+    backend.store.start(started);
+    backend.wake_with(T0 + 56 * MINUTE, &exists).await;
+    assert_eq!(backend.store.reads(), (1, 1));
+    assert_eq!(
+        backend.forge.requests(),
+        [(PathBuf::from("/app/.git"), vec!["agent/started".to_owned()])]
+    );
+}
+
+/// No pull request comes from a repository's default branch: once the host
+/// names it, a Run on it is never asked about, and a repository whose only
+/// Run is on it starts no more `gh`. A branch whose pull request closed
+/// unmerged is not asked about again either.
+#[tokio::test]
+async fn default_branch_and_closed_runs_send_no_request() {
+    let root = TempDir::new().unwrap();
+    let main = branch_run("main", "/app/.git", "main", T0);
+    let feature = branch_run("feature", "/app/.git", "agent/feature", T0 + 1);
+    let closed = branch_run("closed", "/app/.git", "agent/closed", T0 + 2);
+    let only_main = branch_run("lib-main", "/lib/.git", "main", T0 + 3);
+    let mut backend =
+        Backend::new(CountedStore::scratch(&root, &[main, feature, closed, only_main]).await);
+    *backend.forge.default_branch.lock().unwrap() = Some("main".into());
+    // A pull request whose head is the default branch is not a Run's.
+    backend.forge.show("main", pull_request(1, None));
+    let mut closed_pull_request = pull_request(13, None);
+    closed_pull_request.state = "CLOSED".into();
+    closed_pull_request.closed_at = Some("2026-12-06T02:00:00Z".into());
+    backend.forge.show("agent/closed", closed_pull_request);
+
+    backend.wake(T0 + MINUTE).await;
+    assert_eq!(backend.forge.requests().len(), 2);
+    assert!(backend.kinds("main").await.is_empty());
+    assert!(backend.kinds("lib-main").await.is_empty());
+
+    backend.wake(T0 + 2 * MINUTE).await;
+    backend.wake(T0 + 30 * MINUTE).await;
+    assert_eq!(
+        backend.forge.requests(),
+        [
+            (PathBuf::from("/app/.git"), vec!["agent/feature".to_owned()]),
+            (PathBuf::from("/app/.git"), vec!["agent/feature".to_owned()]),
+        ]
+    );
 }
 
 #[tokio::test]
 async fn only_repositories_with_a_watched_branch_are_asked_about() {
     let root = TempDir::new().unwrap();
-    let store = SqliteDomainStore::open(root.path().join("store.sqlite"))
-        .await
-        .unwrap();
-    let forge = ScriptedForge::default();
-    let observations = PullRequestObservations::default();
-    let mut observer = PullRequestObserver::default();
+    let mut backend = Backend::new(CountedStore::scratch(&root, &[]).await);
 
     // No recent branch Run: nobody is asked.
-    pass(&mut observer, &store, &forge, &observations, &[], T0).await;
-    assert!(forge.requests().is_empty());
+    assert_eq!(backend.wake(T0).await, None);
+    assert!(backend.forge.requests().is_empty());
 
     // A Run whose worktree is gone and whose branch never had a pull request
     // is not watched; its repository is never asked about.
     let gone = branch_run("gone", "/gone/.git", "agent/gone", T0);
     let kept = branch_run("kept", "/app/.git", "agent/kept", T0);
-    let io = PassIo {
-        store: &store,
-        forge: &forge,
-        observations: &observations,
-        exists: &|path: &str| path != gone.checkout_path,
-    };
-    observer
-        .pass(&io, vec![gone.clone(), kept.clone()], T0 + MINUTE)
-        .await
-        .unwrap();
+    backend.store.start(gone.clone());
+    backend.store.start(kept);
+    backend
+        .wake_with(T0 + MINUTE, &|path: &str| path != gone.checkout_path)
+        .await;
     assert_eq!(
-        forge.requests(),
+        backend.forge.requests(),
         [(PathBuf::from("/app/.git"), vec!["agent/kept".to_owned()])]
     );
 }
 
+/// One `gh` sign-in serves every repository: signed out, one probe goes out
+/// every five minutes, and every repository says why it is not observed.
 #[tokio::test]
-async fn a_signed_out_or_rate_limited_host_gives_no_events_and_a_visible_reason() {
+async fn a_signed_out_gh_is_probed_once_for_every_repository() {
     let root = TempDir::new().unwrap();
-    let store = SqliteDomainStore::open(root.path().join("store.sqlite"))
-        .await
-        .unwrap();
-    let forge = ScriptedForge::default();
-    let observations = PullRequestObservations::default();
-    let mut observer = PullRequestObserver::default();
     let app = branch_run("app", "/app/.git", "agent/app", T0);
     let lib = branch_run("lib", "/lib/.git", "agent/lib", T0);
-    forge.show("agent/app", pull_request(12, None));
-    forge.show("agent/lib", pull_request(13, None));
-    forge.refuse("/app/.git", Some(ForgeUnavailable::NotAuthenticated.into()));
-    forge.refuse("/lib/.git", Some(ForgeRefusal::RateLimited));
+    let mut backend = Backend::new(CountedStore::scratch(&root, &[app, lib]).await);
+    backend.forge.show("agent/app", pull_request(12, None));
+    backend.forge.show("agent/lib", pull_request(13, None));
+    let signed_out = ForgeRefusal::from(ForgeUnavailable::NotAuthenticated);
+    backend.forge.refuse("/app/.git", Some(signed_out));
+    backend.forge.refuse("/lib/.git", Some(signed_out));
 
-    pass(
-        &mut observer,
-        &store,
-        &forge,
-        &observations,
-        &[app.clone(), lib.clone()],
-        T0 + MINUTE,
-    )
-    .await;
-
-    assert!(kinds(&store, "app").await.is_empty());
-    assert!(kinds(&store, "lib").await.is_empty());
-    // The notices say why each repository is unobserved and when it is
-    // asked again. The rate limit sets that time for both.
-    let notices = observations.to_json();
-    assert!(notices.contains(&json!({
-        "repository": "/app/.git",
-        "reason": "not_authenticated",
-        "sinceMs": T0 + MINUTE,
-        "retryAtMs": T0 + 6 * MINUTE,
-    })));
-    assert!(notices.contains(&json!({
-        "repository": "/lib/.git",
-        "reason": "rate_limited",
-        "sinceMs": T0 + MINUTE,
-        "retryAtMs": T0 + 16 * MINUTE,
-    })));
-
-    // The rate limit holds every repository: nothing is asked until it
-    // resets, even after sign-in is fixed.
-    forge.requests();
-    forge.refuse("/app/.git", None);
-    forge.refuse("/lib/.git", None);
-    pass(
-        &mut observer,
-        &store,
-        &forge,
-        &observations,
-        &[app.clone(), lib.clone()],
-        T0 + 10 * MINUTE,
-    )
-    .await;
-    assert!(forge.requests().is_empty());
-
-    pass(
-        &mut observer,
-        &store,
-        &forge,
-        &observations,
-        &[app.clone(), lib.clone()],
-        T0 + 16 * MINUTE,
-    )
-    .await;
-    assert_eq!(forge.requests().len(), 2);
+    assert_eq!(backend.wake(T0 + MINUTE).await, Some(T0 + 6 * MINUTE));
+    assert_eq!(backend.forge.requests().len(), 1);
+    assert!(backend.kinds("app").await.is_empty());
+    let notice = |repository: &str| {
+        json!({
+            "repository": repository,
+            "reason": "not_authenticated",
+            "sinceMs": T0 + MINUTE,
+            "retryAtMs": T0 + 6 * MINUTE,
+        })
+    };
     assert_eq!(
-        kinds(&store, "app").await,
+        backend.observations.to_json(),
+        [notice("/app/.git"), notice("/lib/.git")]
+    );
+
+    backend.wake(T0 + 3 * MINUTE).await;
+    assert!(backend.forge.requests().is_empty());
+    backend.wake(T0 + 6 * MINUTE).await;
+    assert_eq!(backend.forge.requests().len(), 1);
+
+    // Signed in again: the next probe answers, and every repository is asked.
+    backend.forge.refuse("/app/.git", None);
+    backend.forge.refuse("/lib/.git", None);
+    backend.wake(T0 + 11 * MINUTE).await;
+    assert_eq!(backend.forge.requests().len(), 2);
+    assert_eq!(
+        backend.kinds("app").await,
         [(PullRequestEventKindV1::Opened, 12)]
     );
     assert_eq!(
-        kinds(&store, "lib").await,
+        backend.kinds("lib").await,
         [(PullRequestEventKindV1::Opened, 13)]
     );
-    assert!(observations.to_json().is_empty());
+    assert!(backend.observations.to_json().is_empty());
 }
 
 #[tokio::test]
-async fn one_pass_sends_at_most_five_requests() {
+async fn a_rate_limit_holds_every_repository_until_it_resets() {
     let root = TempDir::new().unwrap();
-    let store = SqliteDomainStore::open(root.path().join("store.sqlite"))
-        .await
-        .unwrap();
-    let forge = ScriptedForge::default();
-    let observations = PullRequestObservations::default();
-    let mut observer = PullRequestObserver::default();
+    let app = branch_run("app", "/app/.git", "agent/app", T0);
+    let lib = branch_run("lib", "/lib/.git", "agent/lib", T0);
+    let mut backend = Backend::new(CountedStore::scratch(&root, &[app, lib]).await);
+    backend.forge.show("agent/app", pull_request(12, None));
+    backend
+        .forge
+        .refuse("/app/.git", Some(ForgeRefusal::RateLimited));
+
+    backend.wake(T0 + MINUTE).await;
+    assert_eq!(backend.forge.requests().len(), 1);
+    assert!(backend.kinds("app").await.is_empty());
+    let notice = |repository: &str| {
+        json!({
+            "repository": repository,
+            "reason": "rate_limited",
+            "sinceMs": T0 + MINUTE,
+            "retryAtMs": T0 + 16 * MINUTE,
+        })
+    };
+    assert_eq!(
+        backend.observations.to_json(),
+        [notice("/app/.git"), notice("/lib/.git")]
+    );
+
+    backend.forge.refuse("/app/.git", None);
+    backend.wake(T0 + 10 * MINUTE).await;
+    assert!(backend.forge.requests().is_empty());
+
+    backend.wake(T0 + 16 * MINUTE).await;
+    assert_eq!(backend.forge.requests().len(), 2);
+    assert_eq!(
+        backend.kinds("app").await,
+        [(PullRequestEventKindV1::Opened, 12)]
+    );
+    assert!(backend.observations.to_json().is_empty());
+}
+
+#[tokio::test]
+async fn one_wake_sends_at_most_five_requests() {
+    let root = TempDir::new().unwrap();
     let runs: Vec<BranchRunV1> = (0..7)
         .map(|index| {
             branch_run(
@@ -372,38 +506,18 @@ async fn one_pass_sends_at_most_five_requests() {
             )
         })
         .collect();
+    let mut backend = Backend::new(CountedStore::scratch(&root, &runs).await);
 
-    pass(
-        &mut observer,
-        &store,
-        &forge,
-        &observations,
-        &runs,
-        T0 + MINUTE,
-    )
-    .await;
-    assert_eq!(forge.requests().len(), MAX_REQUESTS_PER_PASS);
-    pass(
-        &mut observer,
-        &store,
-        &forge,
-        &observations,
-        &runs,
-        T0 + MINUTE + 15_000,
-    )
-    .await;
-    assert_eq!(forge.requests().len(), 2);
+    // The two left over stay due.
+    assert_eq!(backend.wake(T0 + MINUTE).await, Some(0));
+    assert_eq!(backend.forge.requests().len(), MAX_REQUESTS_PER_PASS);
+    backend.wake(T0 + MINUTE + 30_000).await;
+    assert_eq!(backend.forge.requests().len(), 2);
 }
 
 #[tokio::test]
 async fn a_repository_with_more_branches_than_one_request_is_asked_in_turns() {
     let root = TempDir::new().unwrap();
-    let store = SqliteDomainStore::open(root.path().join("store.sqlite"))
-        .await
-        .unwrap();
-    let forge = ScriptedForge::default();
-    let observations = PullRequestObservations::default();
-    let mut observer = PullRequestObserver::default();
     let count = MAX_HEAD_BRANCHES + 3;
     let runs: Vec<BranchRunV1> = (0..count)
         .map(|index| {
@@ -415,32 +529,17 @@ async fn a_repository_with_more_branches_than_one_request_is_asked_in_turns() {
             )
         })
         .collect();
+    let mut backend = Backend::new(CountedStore::scratch(&root, &runs).await);
 
-    pass(
-        &mut observer,
-        &store,
-        &forge,
-        &observations,
-        &runs,
-        T0 + MINUTE,
-    )
-    .await;
-    pass(
-        &mut observer,
-        &store,
-        &forge,
-        &observations,
-        &runs,
-        T0 + 2 * MINUTE,
-    )
-    .await;
+    backend.wake(T0 + MINUTE).await;
+    backend.wake(T0 + 2 * MINUTE).await;
 
-    let requests = forge.requests();
+    let requests = backend.forge.requests();
     assert_eq!(requests.len(), 2);
     assert_eq!(requests[0].1.len(), MAX_HEAD_BRANCHES);
     assert_eq!(requests[0].1[0], format!("agent/{}", count - 1));
     // The second request starts where the first stopped, so the oldest
     // branches are asked about too.
     assert_eq!(requests[1].1[..3], ["agent/2", "agent/1", "agent/0"]);
-    assert!(observations.to_json().is_empty());
+    assert!(backend.observations.to_json().is_empty());
 }

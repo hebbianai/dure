@@ -27,14 +27,17 @@ pub(crate) trait PullRequestForge: Send + Sync {
     ) -> HeadPullRequestsFuture<'a>;
 }
 
-/// The person's own `gh`, with their sign-in, bounded per request.
+/// The person's own `gh`, with their sign-in, bounded per request and started
+/// at background priority: nobody waits on these answers.
 pub(crate) struct GhPullRequestForge {
     forge: Forge,
 }
 
 impl GhPullRequestForge {
     pub(crate) fn new(forge: Forge) -> Self {
-        Self { forge }
+        Self {
+            forge: forge.in_background(),
+        }
     }
 }
 

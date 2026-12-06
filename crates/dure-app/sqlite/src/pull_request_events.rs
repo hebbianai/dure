@@ -1,8 +1,8 @@
 //! Pull request events the backend observed, and the Runs it watches for them.
 
 use dure_app::{
-    AgentIdV1, BranchRunV1, DomainStoreErrorV1, OperationIdV1, PullRequestEventRecordV1,
-    PullRequestEventV1,
+    AgentIdV1, BranchRunChangesV1, BranchRunV1, DomainStoreErrorV1, OperationIdV1,
+    PullRequestEventRecordV1, PullRequestEventV1,
 };
 use sqlx::Row;
 
@@ -26,10 +26,10 @@ CREATE TABLE IF NOT EXISTS pull_request_events (
 pub(crate) const CREATE_PULL_REQUEST_EVENTS_RUN_INDEX: &str = "CREATE INDEX IF NOT EXISTS \
     pull_request_events_run_idx ON pull_request_events(run_operation_id, sequence)";
 
-/// The observer reads only recent Runs, so a pass never scans every Run the
-/// store has kept.
-pub(crate) const CREATE_AGENT_SPAWN_RECEIPTS_CREATED_INDEX: &str = "CREATE INDEX IF NOT EXISTS \
-    agent_spawn_receipts_created_idx ON agent_spawn_receipts(created_at_ms)";
+/// The observer reads only the Runs that changed since it last looked, so it
+/// never scans every Run the store has kept.
+pub(crate) const CREATE_AGENT_SPAWN_RECEIPTS_UPDATED_INDEX: &str = "CREATE INDEX IF NOT EXISTS \
+    agent_spawn_receipts_updated_idx ON agent_spawn_receipts(updated_at_ms)";
 
 /// Run lists the observer and the Run listing ask about at once. A busy
 /// backend starts several hundred branch Runs in 30 days.
@@ -118,31 +118,51 @@ impl SqliteDomainStore {
             .collect()
     }
 
-    /// Succeeded Runs started at or after `since_ms` that were given their own
-    /// branch and recorded its checkout, newest first, at most
-    /// [`MAX_RUNS_PER_READ`].
-    pub async fn branch_runs_since(
+    /// Succeeded Runs that were given their own branch and recorded its
+    /// checkout, started at or after `started_since_ms`, whose receipts
+    /// changed at or after `changed_since_ms`: newest change first, at most
+    /// [`MAX_RUNS_PER_READ`]. A Run on a detached checkout has no branch a
+    /// pull request could come from and is left out.
+    ///
+    /// The answer says the newest receipt change in the store, so the next
+    /// read starts there and reads only what changed since.
+    pub async fn branch_runs_changed_since(
         &self,
-        since_ms: i64,
-    ) -> Result<Vec<BranchRunV1>, DomainStoreErrorV1> {
+        changed_since_ms: i64,
+        started_since_ms: i64,
+    ) -> Result<BranchRunChangesV1, DomainStoreErrorV1> {
+        let through_ms: Option<i64> =
+            sqlx::query_scalar("SELECT max(updated_at_ms) FROM agent_spawn_receipts")
+                .fetch_one(&self.pool)
+                .await
+                .map_err(|error| map_sqlx("read_branch_run_cursor", error))?;
+        if through_ms.is_none_or(|through| through < changed_since_ms) {
+            return Ok(BranchRunChangesV1 {
+                runs: Vec::new(),
+                through_ms,
+            });
+        }
         let rows = sqlx::query(
             r#"SELECT operation_id, created_at_ms,
                    json_extract(receipt_json, '$.plan.agentId') AS agent_id,
                    json_extract(receipt_json, '$.plan.request.worktree.branch') AS branch,
                    json_extract(receipt_json, '$.checkoutRegistration.instance.canonicalPath') AS checkout_path,
                    json_extract(receipt_json, '$.checkoutRegistration.instance.gitCommonDir') AS git_common_dir
-               FROM agent_spawn_receipts INDEXED BY agent_spawn_receipts_created_idx
-               WHERE created_at_ms >= ?1 AND state = 'succeeded'
+               FROM agent_spawn_receipts INDEXED BY agent_spawn_receipts_updated_idx
+               WHERE updated_at_ms >= ?1 AND created_at_ms >= ?2 AND state = 'succeeded'
                  AND json_extract(receipt_json, '$.plan.request.worktree.kind') IN ('dedicated', 'existing_checkout')
+                 AND json_extract(receipt_json, '$.plan.request.worktree.branch') <> '(detached)'
                  AND json_extract(receipt_json, '$.checkoutRegistration') IS NOT NULL
-               ORDER BY created_at_ms DESC, operation_id LIMIT ?2"#,
+               ORDER BY updated_at_ms DESC, operation_id LIMIT ?3"#,
         )
-        .bind(since_ms)
+        .bind(changed_since_ms)
+        .bind(started_since_ms)
         .bind(MAX_RUNS_PER_READ as i64)
         .fetch_all(&self.pool)
         .await
         .map_err(|error| map_sqlx("read_branch_runs", error))?;
-        rows.iter()
+        let runs = rows
+            .iter()
             .filter_map(|row| {
                 let text = |column: &str| row.get::<Option<String>, _>(column);
                 let (Some(agent_id), Some(branch), Some(checkout_path), Some(git_common_dir)) = (
@@ -169,7 +189,8 @@ impl SqliteDomainStore {
                     started_at_ms: row.get("created_at_ms"),
                 })
             })
-            .collect()
+            .collect::<Result<_, DomainStoreErrorV1>>()?;
+        Ok(BranchRunChangesV1 { runs, through_ms })
     }
 }
 
@@ -285,13 +306,16 @@ mod tests {
         sqlx::query(
             "INSERT INTO agent_spawn_receipts (operation_id, idempotency_key, plan_token, state, \
              last_sequence, receipt_json, created_at_ms, updated_at_ms) \
-             VALUES (?1, ?2, 'token', ?3, 1, ?4, ?5, ?5)",
+             VALUES (?1, ?2, 'token', ?3, 1, ?4, ?5, ?5) \
+             ON CONFLICT(operation_id) DO UPDATE SET state = excluded.state, \
+             receipt_json = excluded.receipt_json, updated_at_ms = ?6",
         )
         .bind(id)
         .bind(format!("key-{id}"))
         .bind(state)
         .bind(receipt.to_string())
         .bind(created_at_ms)
+        .bind(created_at_ms + 1000)
         .execute(&store.pool)
         .await
         .unwrap();
@@ -379,10 +403,22 @@ mod tests {
             "retry_required",
         )
         .await;
+        insert_receipt(
+            &store,
+            "spawn-detached",
+            300,
+            receipt(
+                "agent-e",
+                json!({ "kind": "existing_checkout", "branch": "(detached)" }),
+                true,
+            ),
+            "succeeded",
+        )
+        .await;
 
-        let runs = store.branch_runs_since(100).await.unwrap();
+        let changes = store.branch_runs_changed_since(100, 100).await.unwrap();
         assert_eq!(
-            runs,
+            changes.runs,
             [
                 BranchRunV1 {
                     run: run("spawn-b"),
@@ -402,7 +438,71 @@ mod tests {
                 },
             ]
         );
-        assert!(store.branch_runs_since(400).await.unwrap().is_empty());
+        assert_eq!(changes.through_ms, Some(300));
+        assert!(
+            store
+                .branch_runs_changed_since(100, 400)
+                .await
+                .unwrap()
+                .runs
+                .is_empty()
+        );
+    }
+
+    /// A reader that starts where the last read ended gets only the Runs
+    /// whose receipts changed since, and nothing at all when none did.
+    #[tokio::test]
+    async fn a_read_from_the_last_change_returns_only_what_changed_since() {
+        let root = TempDir::new().unwrap();
+        let store = SqliteDomainStore::open(root.path().join("store.sqlite"))
+            .await
+            .unwrap();
+        let dedicated = |branch: &str| json!({ "kind": "dedicated", "branch": branch });
+        insert_receipt(
+            &store,
+            "spawn-a",
+            200,
+            receipt("agent-a", dedicated("agent/a"), true),
+            "succeeded",
+        )
+        .await;
+        insert_receipt(
+            &store,
+            "spawn-b",
+            250,
+            receipt("agent-b", dedicated("agent/b"), true),
+            "applying",
+        )
+        .await;
+        let first = store.branch_runs_changed_since(0, 0).await.unwrap();
+        assert_eq!(first.runs.len(), 1);
+        assert_eq!(first.through_ms, Some(250));
+
+        // Nothing changed: no Run comes back.
+        let cursor = first.through_ms.unwrap() + 1;
+        let idle = store.branch_runs_changed_since(cursor, 0).await.unwrap();
+        assert!(idle.runs.is_empty());
+        assert_eq!(idle.through_ms, Some(250));
+
+        // The second Run succeeds later: only it comes back.
+        insert_receipt(
+            &store,
+            "spawn-b",
+            250,
+            receipt("agent-b", dedicated("agent/b"), true),
+            "succeeded",
+        )
+        .await;
+        let changed = store.branch_runs_changed_since(cursor, 0).await.unwrap();
+        assert_eq!(
+            changed
+                .runs
+                .iter()
+                .map(|run| run.run.as_str())
+                .collect::<Vec<_>>(),
+            ["spawn-b"]
+        );
+        assert_eq!(changed.through_ms, Some(1250));
     }
 
     #[tokio::test]
@@ -411,7 +511,7 @@ mod tests {
         let path = root.path().join("store.sqlite");
         let store = SqliteDomainStore::open(&path).await.unwrap();
         for statement in [
-            "DROP INDEX agent_spawn_receipts_created_idx",
+            "DROP INDEX agent_spawn_receipts_updated_idx",
             "DROP TABLE pull_request_events",
             "UPDATE store_metadata SET schema_version = 62",
         ] {
@@ -428,6 +528,13 @@ mod tests {
             .record_pull_request_events(&[event(PullRequestEventKindV1::Opened, 12, "spawn-1")])
             .await
             .unwrap();
-        assert!(migrated.branch_runs_since(0).await.unwrap().is_empty());
+        assert!(
+            migrated
+                .branch_runs_changed_since(0, 0)
+                .await
+                .unwrap()
+                .runs
+                .is_empty()
+        );
     }
 }

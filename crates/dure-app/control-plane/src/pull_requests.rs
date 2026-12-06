@@ -1,18 +1,20 @@
 //! Pull requests the backend observes for the Runs it started.
 //!
 //! Each Run Dure gave its own branch is watched for 30 days, until its pull
-//! request merges, or until its worktree is gone and no pull request was ever
-//! seen ([`watch`]). Watched branches are asked about in one `gh` request per
-//! repository ([`forge`]), up to 40 branches a request and in turns beyond
-//! that, at a cadence that slows when nothing happens and backs off when the
-//! host refuses ([`cadence`]). What the host shows becomes
+//! request merges or closes, or until its worktree is gone and no pull request
+//! was ever seen ([`watch`]). Watched branches are asked about in one `gh`
+//! request per repository ([`forge`]), up to 40 branches a request and in
+//! turns beyond that, at a cadence that slows when nothing happens and backs
+//! off when the host refuses ([`cadence`]). What the host shows becomes
 //! `pr.opened` and `pr.merged` events ([`derive`]), recorded once each in the
 //! store. A repository the observer can't ask about has a notice that
 //! `dure runs list` shows ([`status`]); nothing reaches an agent's session.
 //!
 //! The observer runs only on the backend that holds mutation authority, with
-//! the app open or not. A pass with no recent branch Run reads one index and
-//! asks nobody.
+//! the app open or not. It sleeps until its next scheduled ask, or until a Run
+//! succeeds. Each time it wakes it reads only the Runs whose receipts changed
+//! since it last looked. With nothing watched it does nothing else, and wakes
+//! a quarter of an hour later at the latest.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -20,13 +22,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use dure_app::{
-    AgentSpawnJournalReceiptV1, BranchRunV1, DomainStoreErrorV1, PullRequestEventV1,
+    AgentSpawnJournalReceiptV1, BranchRunV1, DomainStoreErrorV1, OperationIdV1, PullRequestEventV1,
     pull_request_facts,
 };
 use dure_app_sqlite::SqliteDomainStore;
-use dure_source_control::forge::{ForgeRefusal, HeadPullRequestQuery, MAX_HEAD_BRANCHES};
+use dure_source_control::forge::{Forge, HeadPullRequestQuery, MAX_HEAD_BRANCHES};
 use serde_json::{Value, json};
-use tokio::time::MissedTickBehavior;
+use tokio::sync::Notify;
 
 use crate::ServiceState;
 
@@ -34,53 +36,135 @@ mod cadence;
 mod derive;
 mod forge;
 mod status;
+mod store;
 #[cfg(test)]
 mod tests;
 mod watch;
 
-pub(crate) use forge::{GhPullRequestForge, PullRequestForge};
+use forge::{GhPullRequestForge, PullRequestForge};
 use status::Notice;
 pub(crate) use status::PullRequestObservations;
-use watch::{BranchWatch, RepositoryWatch};
+use store::PullRequestStore;
+use watch::{BranchWatch, Learned, RepositoryWatch};
 
-const TICK: Duration = Duration::from_secs(30);
+/// How often a backend without mutation authority looks whether it has it.
+const AUTHORITY_CHECK: Duration = Duration::from_secs(30);
+/// The shortest sleep between scheduled asks.
+const MIN_SLEEP_MS: i64 = 30 * 1000;
+/// The longest sleep. A Run that changed without a signal is read by then.
+const MAX_SLEEP_MS: i64 = 15 * 60 * 1000;
+/// The sleep after the store failed.
+const STORE_RETRY_MS: i64 = 60 * 1000;
+/// A receipt is stamped before its write commits, so each read looks back
+/// this far for one that committed after the last read.
+const LATE_COMMIT_MS: i64 = 60 * 1000;
 /// Runs older than this are not watched.
 const WATCH_WINDOW_MS: i64 = 30 * 24 * 60 * 60 * 1000;
-/// Requests one pass may send.
+/// Requests one wake may send.
 const MAX_REQUESTS_PER_PASS: usize = 5;
 
-pub(crate) async fn run_loop(state: Arc<ServiceState>) {
-    let mut interval = tokio::time::interval(TICK);
-    interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    let mut observer = PullRequestObserver::default();
-    loop {
-        interval.tick().await;
-        if !state.is_mutation_authority() {
-            continue;
+/// What the backend keeps for the observer: where it asks, the notices the
+/// Run listing shows, and the signal a succeeded Run sends.
+pub(crate) struct PullRequestService {
+    forge: Arc<dyn PullRequestForge>,
+    observations: PullRequestObservations,
+    runs_changed: Notify,
+}
+
+impl PullRequestService {
+    /// Observes through the `gh` on this backend's `PATH`.
+    pub(crate) fn on_path() -> Self {
+        Self {
+            forge: Arc::new(GhPullRequestForge::new(Forge::on_path())),
+            observations: PullRequestObservations::default(),
+            runs_changed: Notify::new(),
         }
-        let Ok(now_ms) = crate::now_ms() else {
-            continue;
-        };
-        // A failed pass leaves its repositories due, so the next tick asks.
-        let _ = observer.tick(&state, now_ms).await;
+    }
+
+    /// A Run succeeded: the observer reads changed Runs now rather than at
+    /// its next scheduled wake.
+    pub(crate) fn run_changed(&self) {
+        self.runs_changed.notify_one();
+    }
+
+    pub(crate) fn observations(&self) -> &PullRequestObservations {
+        &self.observations
     }
 }
 
-/// What a pass reads from and writes to.
+pub(crate) async fn run_loop(state: Arc<ServiceState>) {
+    let service = &state.pull_requests;
+    let mut observer: Option<PullRequestObserver> = None;
+    loop {
+        let sleep = if state.is_mutation_authority() {
+            let observer = observer.get_or_insert_with(PullRequestObserver::default);
+            wake(&state, observer).await
+        } else {
+            // Another backend observes now; this one starts afresh if it
+            // takes over.
+            if observer.take().is_some() {
+                service.observations.retain(|_| false);
+            }
+            AUTHORITY_CHECK
+        };
+        tokio::select! {
+            () = tokio::time::sleep(sleep) => {}
+            () = service.runs_changed.notified() => {}
+        }
+    }
+}
+
+/// One wake of the production observer, and how long to sleep after it.
+async fn wake(state: &ServiceState, observer: &mut PullRequestObserver) -> Duration {
+    let sleep_ms = match crate::now_ms() {
+        Ok(now_ms) => {
+            let exists = |path: &str| Path::new(path).is_dir();
+            let io = PassIo {
+                store: state.store.as_ref(),
+                forge: state.pull_requests.forge.as_ref(),
+                observations: &state.pull_requests.observations,
+                exists: &exists,
+            };
+            match observer.wake(&io, now_ms).await {
+                Ok(next_at_ms) => next_at_ms
+                    .map_or(MAX_SLEEP_MS, |at| at - now_ms)
+                    .clamp(MIN_SLEEP_MS, MAX_SLEEP_MS),
+                Err(error) => {
+                    eprintln!("dure-control-plane: pull requests were not observed: {error}");
+                    STORE_RETRY_MS
+                }
+            }
+        }
+        Err(_) => STORE_RETRY_MS,
+    };
+    Duration::from_millis(sleep_ms.unsigned_abs())
+}
+
+/// What a wake reads from and writes to.
 pub(super) struct PassIo<'a> {
-    pub(super) store: &'a SqliteDomainStore,
+    pub(super) store: &'a dyn PullRequestStore,
     pub(super) forge: &'a dyn PullRequestForge,
     pub(super) observations: &'a PullRequestObservations,
     /// Whether a Run's worktree is still on disk.
     pub(super) exists: &'a (dyn Fn(&str) -> bool + Sync),
 }
 
-/// The observer's schedule, kept in memory: a new backend asks every watched
-/// repository once, and the store keeps it from recording a fact twice.
+/// What the observer knows between wakes, kept in memory: a new backend
+/// reads the Runs and their events once, then only what changes, and the
+/// store keeps it from recording a fact twice.
 #[derive(Debug, Default)]
 pub(super) struct PullRequestObserver {
+    /// The watch window's branch Runs, by Run.
+    runs: BTreeMap<OperationIdV1, BranchRunV1>,
+    /// Every event recorded for those Runs.
+    events: Vec<PullRequestEventV1>,
+    /// Where the next Run read starts; `None` before the first.
+    next_read_ms: Option<i64>,
+    learned: Learned,
     schedules: BTreeMap<String, Schedule>,
     budget: cadence::HostBudget,
+    /// The earliest scheduled ask, as of the last time the observer looked.
+    next_ask_ms: Option<i64>,
 }
 
 #[derive(Debug, Default)]
@@ -93,43 +177,24 @@ struct Schedule {
 }
 
 impl PullRequestObserver {
-    async fn tick(&mut self, state: &ServiceState, now_ms: i64) -> Result<(), DomainStoreErrorV1> {
-        let runs = state
-            .store
-            .branch_runs_since(now_ms - WATCH_WINDOW_MS)
-            .await?;
-        let exists = |path: &str| Path::new(path).is_dir();
-        let io = PassIo {
-            store: &state.store,
-            forge: state.pull_request_forge.as_ref(),
-            observations: &state.pull_request_observations,
-            exists: &exists,
-        };
-        self.pass(&io, runs, now_ms).await
-    }
-
-    /// Ask about the due repositories among these Runs' branches and record
-    /// what the host shows.
-    pub(super) async fn pass(
+    /// Read what changed, ask the repositories that are due, and say when
+    /// the next ask is due: `None` when nothing is watched.
+    pub(super) async fn wake(
         &mut self,
         io: &PassIo<'_>,
-        runs: Vec<BranchRunV1>,
         now_ms: i64,
-    ) -> Result<(), DomainStoreErrorV1> {
-        if runs.is_empty() {
-            self.schedules.clear();
-            io.observations.retain(|_| false);
-            return Ok(());
+    ) -> Result<Option<i64>, DomainStoreErrorV1> {
+        let changed = self.read_changed_runs(io, now_ms).await?;
+        if !changed && self.next_ask_ms.is_none_or(|at| at > now_ms) {
+            return Ok(self.next_ask_ms);
         }
-        let ids: Vec<_> = runs.iter().map(|run| run.run.clone()).collect();
-        let events: Vec<PullRequestEventV1> = io
-            .store
-            .pull_request_events_of_runs(&ids)
-            .await?
-            .into_iter()
-            .map(|record| record.event)
-            .collect();
-        let watches = watch::watches(runs, &events, now_ms, io.exists);
+        let watches = watch::watches(
+            self.runs.values(),
+            &self.events,
+            &self.learned,
+            now_ms,
+            io.exists,
+        );
         let watched = |repository: &str| {
             watches
                 .iter()
@@ -137,18 +202,99 @@ impl PullRequestObserver {
         };
         self.schedules.retain(|repository, _| watched(repository));
         io.observations.retain(watched);
-        let mut due: Vec<&RepositoryWatch> = watches
-            .iter()
-            .filter(|watch| self.next_at_ms(watch) <= now_ms)
-            .collect();
-        due.sort_by_key(|watch| self.next_at_ms(watch));
-        for watch in due.into_iter().take(MAX_REQUESTS_PER_PASS) {
-            if self.budget.holds(now_ms) {
-                break;
+        if self.budget.held(now_ms).is_none() {
+            let mut due: Vec<&RepositoryWatch> = watches
+                .iter()
+                .filter(|watch| self.next_at_ms(watch) <= now_ms)
+                .collect();
+            due.sort_by_key(|watch| self.next_at_ms(watch));
+            for watch in due.into_iter().take(MAX_REQUESTS_PER_PASS) {
+                self.ask(io, watch, now_ms).await?;
+                if self.budget.held(now_ms).is_some() {
+                    break;
+                }
             }
-            self.ask(io, watch, now_ms).await?;
         }
-        Ok(())
+        if let Some(refusal) = self.budget.held(now_ms) {
+            // The host as a whole refused: every repository says so.
+            for watch in &watches {
+                let notice = Notice {
+                    reason: refusal.into(),
+                    retry_at_ms: self.budget.hold_until_ms(),
+                };
+                io.observations
+                    .set(&watch.git_common_dir, Some(notice), now_ms);
+            }
+        }
+        self.next_ask_ms = watches
+            .iter()
+            .map(|watch| self.next_at_ms(watch))
+            .min()
+            .map(|at| at.max(self.budget.hold_until_ms()));
+        Ok(self.next_ask_ms)
+    }
+
+    /// Take in the branch Runs whose receipts changed since the last read,
+    /// with the events of Runs not known before, and drop Runs that left the
+    /// watch window. Says whether anything changed.
+    async fn read_changed_runs(
+        &mut self,
+        io: &PassIo<'_>,
+        now_ms: i64,
+    ) -> Result<bool, DomainStoreErrorV1> {
+        let window_start = now_ms - WATCH_WINDOW_MS;
+        let since = self.next_read_ms.unwrap_or(window_start);
+        let changes = io
+            .store
+            .branch_runs_changed_since(since, window_start)
+            .await?;
+        let new: Vec<OperationIdV1> = changes
+            .runs
+            .iter()
+            .filter(|run| !self.runs.contains_key(&run.run))
+            .map(|run| run.run.clone())
+            .collect();
+        if !new.is_empty() {
+            let records = io.store.pull_request_events_of_runs(&new).await?;
+            self.remember(records.into_iter().map(|record| record.event));
+        }
+        let mut changed = !new.is_empty();
+        for run in changes.runs {
+            if self.runs.get(&run.run) != Some(&run) {
+                changed = true;
+                self.runs.insert(run.run.clone(), run);
+            }
+        }
+        let known = self.runs.len();
+        self.runs.retain(|_, run| run.started_at_ms >= window_start);
+        if self.runs.len() != known {
+            changed = true;
+            let runs = &self.runs;
+            self.events
+                .retain(|event| runs.contains_key(&event.subject.run));
+            self.learned.closed.retain(|run| runs.contains_key(run));
+        }
+        // Everything committed up to the newest change has been read; a
+        // receipt stamped earlier may still be committing.
+        self.next_read_ms = Some(
+            changes
+                .through_ms
+                .map_or(i64::MAX, |through| through.saturating_add(1))
+                .min(now_ms - LATE_COMMIT_MS),
+        );
+        Ok(changed)
+    }
+
+    fn remember(&mut self, events: impl IntoIterator<Item = PullRequestEventV1>) {
+        for event in events {
+            if !self
+                .events
+                .iter()
+                .any(|known| known.event_id == event.event_id)
+            {
+                self.events.push(event);
+            }
+        }
     }
 
     fn next_at_ms(&self, watch: &RepositoryWatch) -> i64 {
@@ -176,26 +322,47 @@ impl PullRequestObserver {
             .take(watch.branches.len().min(MAX_HEAD_BRANCHES))
             .collect();
         let query = HeadPullRequestQuery::new(asked.iter().map(|watched| watched.branch.as_str()));
+        if query.branches().is_empty() {
+            // No branch `gh` could be asked about safely: start nothing.
+            let schedule = self
+                .schedules
+                .entry(watch.git_common_dir.clone())
+                .or_default();
+            schedule.next_at_ms = cadence::after_answer(false, &self.budget, now_ms);
+            return Ok(());
+        }
         let answer = io
             .forge
             .head_pull_requests(Path::new(&watch.git_common_dir), &query)
             .await;
         let notice = match answer {
             Ok(answer) => {
-                let events: Vec<PullRequestEventV1> = answer
-                    .branches
-                    .iter()
-                    .flat_map(|(branch, pull_requests)| {
-                        asked
-                            .iter()
-                            .filter(move |watched| &watched.branch == branch)
-                            .flat_map(|watched| {
-                                derive::events(&answer.repository, watched, pull_requests, now_ms)
-                            })
-                    })
-                    .collect();
+                if let Some(default) = &answer.default_branch {
+                    self.learned
+                        .default_branches
+                        .insert(watch.git_common_dir.clone(), default.clone());
+                }
+                let mut events = Vec::new();
+                for (branch, pull_requests) in &answer.branches {
+                    if answer.default_branch.as_ref() == Some(branch) {
+                        continue;
+                    }
+                    for watched in asked.iter().filter(|watched| &watched.branch == branch) {
+                        events.extend(derive::events(
+                            &answer.repository,
+                            watched,
+                            pull_requests,
+                            now_ms,
+                        ));
+                        if derive::closed_unmerged(watched, pull_requests) {
+                            self.learned.closed.insert(watched.newest().run.clone());
+                        }
+                    }
+                }
                 io.store.record_pull_request_events(&events).await?;
+                self.remember(events);
                 self.budget.answered(answer.rate_limit.as_ref(), now_ms);
+                io.observations.clear_host_wide();
                 let schedule = self
                     .schedules
                     .entry(watch.git_common_dir.clone())
@@ -206,14 +373,14 @@ impl PullRequestObserver {
                 None
             }
             Err(refusal) => {
-                if refusal == ForgeRefusal::RateLimited {
-                    self.budget.rate_limited(now_ms);
-                }
+                let host_wide = self.budget.refused(refusal, now_ms);
                 let schedule = self
                     .schedules
                     .entry(watch.git_common_dir.clone())
                     .or_default();
-                schedule.failures = schedule.failures.saturating_add(1);
+                if !host_wide {
+                    schedule.failures = schedule.failures.saturating_add(1);
+                }
                 schedule.next_at_ms =
                     cadence::after_refusal(refusal, schedule.failures, &self.budget, now_ms);
                 Some(Notice {
@@ -228,20 +395,24 @@ impl PullRequestObserver {
 }
 
 /// Add each Run's observed pull requests to its listing entry, as
-/// `pullRequests: [{ number, url, openedAtMs, mergedAtMs }]`.
+/// `pullRequests: [{ number, url, openedAtMs, mergedAtMs }]`. When the events
+/// can't be read, the entries go out without the field.
 pub(crate) async fn attach_to_runs(
     store: &SqliteDomainStore,
     receipts: &[AgentSpawnJournalReceiptV1],
     runs: &mut [Value],
-) -> Result<(), String> {
+) {
     let ids: Vec<_> = receipts
         .iter()
         .map(|receipt| receipt.operation_id.clone())
         .collect();
-    let events = store
-        .pull_request_events_of_runs(&ids)
-        .await
-        .map_err(|_| "pull_request_events_unavailable".to_owned())?;
+    let events = match store.pull_request_events_of_runs(&ids).await {
+        Ok(events) => events,
+        Err(error) => {
+            eprintln!("dure-control-plane: observed pull requests were not read: {error}");
+            return;
+        }
+    };
     for (receipt, run) in receipts.iter().zip(runs.iter_mut()) {
         let facts = pull_request_facts(
             events
@@ -253,7 +424,6 @@ pub(crate) async fn attach_to_runs(
             run["pullRequests"] = json!(facts);
         }
     }
-    Ok(())
 }
 
 /// The observer's notices, as the Run listing carries them.

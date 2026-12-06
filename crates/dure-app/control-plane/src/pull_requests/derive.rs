@@ -75,6 +75,21 @@ pub(super) fn events(
     events
 }
 
+/// Whether the branch's newest Run has a pull request and every one of them
+/// closed without merging. Pull requests that closed before that Run started
+/// belong to an earlier Run on the same branch name and do not count.
+pub(super) fn closed_unmerged(watch: &BranchWatch, pull_requests: &[HeadPullRequest]) -> bool {
+    let started = watch.newest().started_at_ms;
+    let mut counted = pull_requests
+        .iter()
+        .filter(|pull_request| {
+            !pull_request.is_cross_repository
+                && time(pull_request.closed_at.as_ref()).is_none_or(|closed| closed >= started)
+        })
+        .peekable();
+    counted.peek().is_some() && counted.all(|pull_request| pull_request.state == "CLOSED")
+}
+
 /// The newest Run started at or before `at_ms`, else the first Run.
 fn owner(runs: &[BranchRunV1], at_ms: i64) -> &BranchRunV1 {
     runs.iter()
@@ -244,5 +259,42 @@ mod tests {
             )
             .is_empty()
         );
+    }
+
+    #[test]
+    fn a_branch_is_closed_when_every_pull_request_of_its_newest_run_closed_unmerged() {
+        let watch = watch(vec![branch_run(
+            "run",
+            "/app/.git",
+            "agent/fix",
+            STARTED_MS,
+        )]);
+        let closed = pull_request(
+            12,
+            "2026-12-06T01:00:00Z",
+            None,
+            Some("2026-12-06T02:00:00Z"),
+        );
+        let open = pull_request(13, "2026-12-06T03:00:00Z", None, None);
+        let merged = pull_request(
+            14,
+            "2026-12-06T01:00:00Z",
+            Some("2026-12-06T02:00:00Z"),
+            Some("2026-12-06T02:00:00Z"),
+        );
+        // Closed before this Run started: an earlier Run's.
+        let earlier = pull_request(
+            9,
+            "2026-12-01T00:00:00Z",
+            None,
+            Some("2026-12-02T00:00:00Z"),
+        );
+
+        assert!(closed_unmerged(&watch, std::slice::from_ref(&closed)));
+        assert!(closed_unmerged(&watch, &[closed.clone(), earlier.clone()]));
+        assert!(!closed_unmerged(&watch, &[]));
+        assert!(!closed_unmerged(&watch, &[earlier]));
+        assert!(!closed_unmerged(&watch, &[open, closed.clone()]));
+        assert!(!closed_unmerged(&watch, &[merged, closed]));
     }
 }

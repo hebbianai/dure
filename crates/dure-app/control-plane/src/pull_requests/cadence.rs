@@ -5,8 +5,8 @@
 //! | Active repository (a Run started or a pull request opened in 24 h) | 60 s |
 //! | Otherwise | 10 min |
 //! | Failed or timed out | doubles from 1 min up to 30 min |
-//! | `gh` missing or signed out | 5 min |
 //! | No GitHub remote | 6 h |
+//! | `gh` missing or signed out | one probe every 5 min, for every repository |
 //! | Rate limited | the host's reset time (15 min if unknown), for every repository |
 //! | Under 10% of the hourly budget left | 10 min until the reset |
 
@@ -24,30 +24,43 @@ const NOT_HOSTED_INTERVAL_MS: i64 = 6 * 60 * MINUTE_MS;
 const RATE_LIMIT_FALLBACK_MS: i64 = 15 * MINUTE_MS;
 const LOW_BUDGET_PERCENT: u64 = 10;
 
-/// What the observer knows of the person's hourly budget, shared by every
-/// repository because one `gh` sign-in pays for all of them.
+/// What the observer knows of the host as a whole. One `gh` and one sign-in
+/// serve every repository, so a missing `gh`, a sign-out and a spent rate
+/// limit hold them all, and one probe at a time finds out when it is over.
 #[derive(Debug, Default)]
 pub(super) struct HostBudget {
-    /// Nobody asks before this.
-    hold_until_ms: i64,
+    /// Nobody asks before this time, for this reason.
+    hold: Option<(i64, ForgeRefusal)>,
     /// Everyone asks at the idle cadence before this.
     slow_until_ms: i64,
     reset_at_ms: Option<i64>,
 }
 
 impl HostBudget {
-    pub(super) fn holds(&self, now_ms: i64) -> bool {
-        now_ms < self.hold_until_ms
+    /// Why nobody asks now, if nobody does.
+    pub(super) fn held(&self, now_ms: i64) -> Option<ForgeRefusal> {
+        self.hold
+            .filter(|(until_ms, _)| now_ms < *until_ms)
+            .map(|(_, refusal)| refusal)
     }
 
-    /// An answer said how much is left.
+    /// When the current hold ends, or the start of time when there is none.
+    pub(super) fn hold_until_ms(&self) -> i64 {
+        self.hold.map_or(i64::MIN, |(until_ms, _)| until_ms)
+    }
+
+    /// An answer came, and maybe said how much is left.
     pub(super) fn answered(&mut self, rate_limit: Option<&ForgeRateLimit>, now_ms: i64) {
+        self.hold = None;
         let Some(rate_limit) = rate_limit else {
             return;
         };
         self.reset_at_ms = host_time(&rate_limit.reset_at).filter(|reset| *reset > now_ms);
         if rate_limit.remaining == 0 {
-            self.hold_until_ms = self.reset_at_ms.unwrap_or(now_ms + RATE_LIMIT_FALLBACK_MS);
+            self.hold = Some((
+                self.reset_at_ms.unwrap_or(now_ms + RATE_LIMIT_FALLBACK_MS),
+                ForgeRefusal::RateLimited,
+            ));
         } else if rate_limit.remaining.saturating_mul(100)
             < rate_limit.limit.saturating_mul(LOW_BUDGET_PERCENT)
         {
@@ -55,12 +68,22 @@ impl HostBudget {
         }
     }
 
-    /// The host refused for its rate limit.
-    pub(super) fn rate_limited(&mut self, now_ms: i64) {
-        self.hold_until_ms = self
-            .reset_at_ms
-            .filter(|reset| *reset > now_ms)
-            .unwrap_or(now_ms + RATE_LIMIT_FALLBACK_MS);
+    /// The host refused. Says whether the refusal holds every repository.
+    pub(super) fn refused(&mut self, refusal: ForgeRefusal, now_ms: i64) -> bool {
+        let until_ms = match refusal {
+            ForgeRefusal::RateLimited => self
+                .reset_at_ms
+                .filter(|reset| *reset > now_ms)
+                .unwrap_or(now_ms + RATE_LIMIT_FALLBACK_MS),
+            ForgeRefusal::Unavailable(
+                ForgeUnavailable::ReaderMissing | ForgeUnavailable::NotAuthenticated,
+            ) => now_ms + SIGNED_OUT_INTERVAL_MS,
+            ForgeRefusal::Unavailable(
+                ForgeUnavailable::NotHosted | ForgeUnavailable::TimedOut | ForgeUnavailable::Failed,
+            ) => return false,
+        };
+        self.hold = Some((until_ms, refusal));
+        true
     }
 }
 
@@ -71,10 +94,11 @@ pub(super) fn after_answer(active: bool, budget: &HostBudget, now_ms: i64) -> i6
     } else {
         IDLE_INTERVAL_MS
     };
-    (now_ms + interval).max(budget.hold_until_ms)
+    (now_ms + interval).max(budget.hold_until_ms())
 }
 
-/// When to ask a repository again after its `failures`th refusal in a row.
+/// When to ask a repository again after its `failures`th refusal of its own
+/// in a row. A refusal that holds every repository waits for the hold.
 pub(super) fn after_refusal(
     refusal: ForgeRefusal,
     failures: u32,
@@ -82,18 +106,18 @@ pub(super) fn after_refusal(
     now_ms: i64,
 ) -> i64 {
     let delay = match refusal {
-        ForgeRefusal::RateLimited => 0,
-        ForgeRefusal::Unavailable(
-            ForgeUnavailable::ReaderMissing | ForgeUnavailable::NotAuthenticated,
-        ) => SIGNED_OUT_INTERVAL_MS,
         ForgeRefusal::Unavailable(ForgeUnavailable::NotHosted) => NOT_HOSTED_INTERVAL_MS,
         ForgeRefusal::Unavailable(ForgeUnavailable::TimedOut | ForgeUnavailable::Failed) => {
             FAILURE_BASE_MS
                 .saturating_mul(1_i64 << failures.saturating_sub(1).min(16))
                 .min(MAX_BACKOFF_MS)
         }
+        ForgeRefusal::RateLimited
+        | ForgeRefusal::Unavailable(
+            ForgeUnavailable::ReaderMissing | ForgeUnavailable::NotAuthenticated,
+        ) => 0,
     };
-    (now_ms + delay).max(budget.hold_until_ms)
+    (now_ms + delay).max(budget.hold_until_ms())
 }
 
 #[cfg(test)]
@@ -135,32 +159,49 @@ mod tests {
     }
 
     #[test]
-    fn signed_out_and_unhosted_repositories_wait_their_own_time() {
-        let budget = HostBudget::default();
-        for reason in [
-            ForgeUnavailable::ReaderMissing,
-            ForgeUnavailable::NotAuthenticated,
-        ] {
-            assert_eq!(
-                after_refusal(reason.into(), 9, &budget, NOW),
-                NOW + 5 * 60_000
-            );
-        }
+    fn an_unhosted_repository_waits_six_hours_on_its_own() {
+        let mut budget = HostBudget::default();
+        assert!(!budget.refused(ForgeUnavailable::NotHosted.into(), NOW));
+        assert_eq!(budget.held(NOW), None);
         assert_eq!(
             after_refusal(ForgeUnavailable::NotHosted.into(), 1, &budget, NOW),
             NOW + 6 * 60 * 60_000
         );
     }
 
+    /// One `gh` and one sign-in serve every repository, so a missing or
+    /// signed-out `gh` holds them all for five minutes, and an answer ends
+    /// the hold.
+    #[test]
+    fn a_missing_or_signed_out_gh_holds_every_repository() {
+        for reason in [
+            ForgeUnavailable::ReaderMissing,
+            ForgeUnavailable::NotAuthenticated,
+        ] {
+            let mut budget = HostBudget::default();
+            assert!(budget.refused(reason.into(), NOW));
+            assert_eq!(budget.held(NOW + 5 * 60_000 - 1), Some(reason.into()));
+            assert_eq!(budget.held(NOW + 5 * 60_000), None);
+            assert_eq!(
+                after_refusal(reason.into(), 9, &budget, NOW),
+                NOW + 5 * 60_000
+            );
+
+            budget.answered(None, NOW + 5 * 60_000);
+            assert_eq!(budget.held(NOW + 5 * 60_000), None);
+            assert_eq!(budget.hold_until_ms(), i64::MIN);
+        }
+    }
+
     #[test]
     fn a_rate_limit_holds_every_repository_until_the_reset() {
         let mut budget = HostBudget::default();
         budget.answered(Some(&limit(900, "2026-12-06T00:40:00Z")), NOW);
-        budget.rate_limited(NOW + 1_000);
+        assert!(budget.refused(ForgeRefusal::RateLimited, NOW + 1_000));
 
         let reset = NOW + 40 * 60_000;
-        assert!(budget.holds(reset - 1));
-        assert!(!budget.holds(reset));
+        assert_eq!(budget.held(reset - 1), Some(ForgeRefusal::RateLimited));
+        assert_eq!(budget.held(reset), None);
         assert_eq!(after_answer(true, &budget, NOW + 1_000), reset);
         assert_eq!(
             after_refusal(ForgeRefusal::RateLimited, 1, &budget, NOW + 1_000),
@@ -169,20 +210,23 @@ mod tests {
 
         // Without a known reset, it waits a quarter of an hour.
         let mut unknown = HostBudget::default();
-        unknown.rate_limited(NOW);
-        assert!(unknown.holds(NOW + 15 * 60_000 - 1));
-        assert!(!unknown.holds(NOW + 15 * 60_000));
+        unknown.refused(ForgeRefusal::RateLimited, NOW);
+        assert!(unknown.held(NOW + 15 * 60_000 - 1).is_some());
+        assert!(unknown.held(NOW + 15 * 60_000).is_none());
     }
 
     #[test]
     fn a_spent_or_nearly_spent_budget_slows_or_holds_everyone() {
         let mut spent = HostBudget::default();
         spent.answered(Some(&limit(0, "2026-12-06T00:20:00Z")), NOW);
-        assert!(spent.holds(NOW + 20 * 60_000 - 1));
+        assert_eq!(
+            spent.held(NOW + 20 * 60_000 - 1),
+            Some(ForgeRefusal::RateLimited)
+        );
 
         let mut low = HostBudget::default();
         low.answered(Some(&limit(499, "2026-12-06T00:30:00Z")), NOW);
-        assert!(!low.holds(NOW));
+        assert_eq!(low.held(NOW), None);
         assert_eq!(after_answer(true, &low, NOW), NOW + 600_000);
         assert_eq!(
             after_answer(true, &low, NOW + 30 * 60_000),

@@ -1287,10 +1287,7 @@ async fn fixture_with_source_launch_authority(
         workflow_prompt_deliverer: Arc::new(prompt_deliverer.clone()),
         workflow_prompt_activity_observer: Arc::new(prompt_activity_observer.clone()),
         workspace_acquirer: Arc::new(workspace_git::GitWorkspaceAcquirer::default()),
-        pull_request_forge: Arc::new(crate::pull_requests::GhPullRequestForge::new(
-            dure_source_control::forge::Forge::on_path(),
-        )),
-        pull_request_observations: Default::default(),
+        pull_requests: crate::pull_requests::PullRequestService::on_path(),
         hmux_identity,
         store,
         credential_profiles,
@@ -1566,10 +1563,7 @@ async fn reopen_fixture_service_state_with_prompt_observation(
         workflow_prompt_deliverer: Arc::new(prompt_deliverer.clone()),
         workflow_prompt_activity_observer: Arc::new(prompt_activity_observer.clone()),
         workspace_acquirer: Arc::new(workspace_git::GitWorkspaceAcquirer::default()),
-        pull_request_forge: Arc::new(crate::pull_requests::GhPullRequestForge::new(
-            dure_source_control::forge::Forge::on_path(),
-        )),
-        pull_request_observations: Default::default(),
+        pull_requests: crate::pull_requests::PullRequestService::on_path(),
         hmux_identity: state.hmux_identity.clone(),
         store,
         credential_profiles,

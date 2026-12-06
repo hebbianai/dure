@@ -71,6 +71,22 @@ impl PullRequestObservations {
         notices.insert(repository.to_owned(), Entry { notice, since_ms });
     }
 
+    /// Clear the notices of refusals that held every repository: an answer
+    /// just came, so `gh` is there, signed in and within its rate limit.
+    pub(super) fn clear_host_wide(&self) {
+        self.notices
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|_, entry| {
+                !matches!(
+                    entry.notice.reason,
+                    ObservationReason::ReaderMissing
+                        | ObservationReason::NotAuthenticated
+                        | ObservationReason::RateLimited
+                )
+            });
+    }
+
     /// Forget every repository that is no longer watched.
     pub(super) fn retain(&self, watched: impl Fn(&str) -> bool) {
         self.notices
@@ -131,6 +147,8 @@ mod tests {
         );
 
         observations.set("/app/.git", refused(ObservationReason::Failed, 120), 70);
+        observations.clear_host_wide();
+        assert_eq!(observations.to_json().len(), 1);
         observations.set("/lib/.git", None, 70);
         observations.retain(|repository| repository != "/gone/.git");
         assert_eq!(

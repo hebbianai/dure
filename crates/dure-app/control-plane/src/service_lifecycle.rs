@@ -659,10 +659,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
         workspace_acquirer: Arc::new(workspace_git::GitWorkspaceAcquirer::with_creation_owners(
             store.clone(),
         )),
-        pull_request_forge: Arc::new(crate::pull_requests::GhPullRequestForge::new(
-            dure_source_control::forge::Forge::on_path(),
-        )),
-        pull_request_observations: Default::default(),
+        pull_requests: crate::pull_requests::PullRequestService::on_path(),
         hmux_identity,
         projects_catalog_path,
         store,

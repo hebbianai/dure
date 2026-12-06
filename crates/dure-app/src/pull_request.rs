@@ -222,6 +222,14 @@ pub struct BranchRunV1 {
     pub started_at_ms: i64,
 }
 
+/// The branch Runs whose receipts changed since a reader last looked.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct BranchRunChangesV1 {
+    pub runs: Vec<BranchRunV1>,
+    /// The newest receipt change in the store, where the next read starts.
+    pub through_ms: Option<i64>,
+}
+
 fn host_name(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= MAX_NAME_BYTES

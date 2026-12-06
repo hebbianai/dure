@@ -139,6 +139,7 @@ impl From<ForgeUnavailable> for ForgeRefusal {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Forge {
     program: PathBuf,
+    background: bool,
 }
 
 impl Forge {
@@ -153,6 +154,16 @@ impl Forge {
     pub fn at(program: impl Into<PathBuf>) -> Self {
         Self {
             program: program.into(),
+            background: false,
+        }
+    }
+
+    /// This `gh`, started at background priority, for reads nobody waits on.
+    #[must_use]
+    pub fn in_background(self) -> Self {
+        Self {
+            background: true,
+            ..self
         }
     }
 
@@ -237,6 +248,7 @@ impl Forge {
             .current_dir(directory)
             .args(arguments)
             .capture_stderr(true)
+            .background_priority(self.background)
             .on_output_limit(OutputLimitAction::TerminateProcessTree);
         for (name, value) in NON_INTERACTIVE_ENVIRONMENT {
             command.env(name, value);
@@ -490,6 +502,29 @@ mod tests {
                 ),
                 Err(ForgeUnavailable::Failed.into())
             );
+        }
+
+        /// A background `gh` runs at nice 19; a foreground one keeps the
+        /// caller's priority.
+        #[test]
+        fn a_background_gh_runs_lowered() {
+            let directory = tempfile::tempdir().unwrap();
+            let forge = stand_in(
+                directory.path(),
+                "if [ -r /proc/$$/stat ]; then cut -d ' ' -f 19 /proc/$$/stat; \
+                 else ps -o nice= -p $$; fi",
+            );
+            let nice = |forge: &Forge| {
+                forge
+                    .run(directory.path(), &["api"], budget())
+                    .unwrap()
+                    .trim()
+                    .parse::<i32>()
+                    .unwrap()
+            };
+
+            assert_eq!(nice(&forge.clone().in_background()), 19);
+            assert!(nice(&forge) < 19);
         }
 
         #[test]

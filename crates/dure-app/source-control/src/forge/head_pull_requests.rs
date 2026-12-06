@@ -75,7 +75,7 @@ impl HeadPullRequestQuery {
 
     fn text(&self) -> String {
         let mut variables = String::from("$owner:String!,$name:String!");
-        let mut fields = String::from("nameWithOwner");
+        let mut fields = String::from("nameWithOwner defaultBranchRef{name}");
         for index in 0..self.branches.len() {
             variables.push_str(&format!(",$b{index}:String!"));
             fields.push_str(&format!(
@@ -109,6 +109,9 @@ impl HeadPullRequestQuery {
         }
         Ok(HeadPullRequests {
             repository: name,
+            default_branch: repository["defaultBranchRef"]["name"]
+                .as_str()
+                .map(str::to_owned),
             branches,
             rate_limit: serde_json::from_value(data["rateLimit"].clone()).ok(),
         })
@@ -120,6 +123,9 @@ impl HeadPullRequestQuery {
 pub struct HeadPullRequests {
     /// The repository as the host names it, `owner/name`.
     pub repository: String,
+    /// The branch pull requests merge into by default. A pull request never
+    /// comes from it.
+    pub default_branch: Option<String>,
     /// Each asked branch with its pull requests, newest first.
     pub branches: Vec<(String, Vec<HeadPullRequest>)>,
     /// The person's GraphQL budget after this request, when the host said.
@@ -192,6 +198,7 @@ mod tests {
             text.starts_with("query=query($owner:String!,$name:String!,$b0:String!,$b1:String!)")
         );
         assert!(text.contains("b1:pullRequests(headRefName:$b1,first:5,"));
+        assert!(text.contains("nameWithOwner defaultBranchRef{name}"));
         assert!(text.contains("rateLimit{limit remaining resetAt}"));
         assert!(!text.contains("agent/a") && !text.contains("evil"));
     }
@@ -200,6 +207,7 @@ mod tests {
     fn an_answer_reads_per_branch_with_the_remaining_budget() {
         let query = HeadPullRequestQuery::new(["agent/merged", "agent/none"]);
         let answer = r#"{"data":{"repository":{"nameWithOwner":"example/app",
+            "defaultBranchRef":{"name":"main"},
             "b0":{"nodes":[{"number":12,"url":"https://github.com/example/app/pull/12","state":"MERGED",
               "createdAt":"2026-12-06T00:19:27Z","mergedAt":"2026-12-06T06:52:28Z",
               "closedAt":"2026-12-06T06:52:28Z","isCrossRepository":false}]},
@@ -210,6 +218,7 @@ mod tests {
             query.parse(answer),
             Ok(HeadPullRequests {
                 repository: "example/app".into(),
+                default_branch: Some("main".into()),
                 branches: vec![
                     (
                         "agent/merged".into(),
@@ -249,8 +258,11 @@ mod tests {
                 "{answer}"
             );
         }
-        // A missing budget is not a failure: the facts are still the host's.
+        // A missing budget or default branch is not a failure: the facts are
+        // still the host's.
         let answer = r#"{"data":{"repository":{"nameWithOwner":"example/app","b0":{"nodes":[]}}}}"#;
-        assert_eq!(query.parse(answer).unwrap().rate_limit, None);
+        let parsed = query.parse(answer).unwrap();
+        assert_eq!(parsed.rate_limit, None);
+        assert_eq!(parsed.default_branch, None);
     }
 }
