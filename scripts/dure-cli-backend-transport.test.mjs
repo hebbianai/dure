@@ -6,6 +6,10 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { resolveBackendSshReferencesFromEnvironment } from "../cli/lib/backend-ssh-references.mjs";
+import {
+  MAX_ACCEPTED_BACKEND_CAPABILITIES_V1,
+  MAX_ADVERTISED_BACKEND_CAPABILITIES_V1,
+} from "../cli/lib/backend-capabilities.mjs";
 import { parseBackendProfiles } from "../cli/lib/backend-profiles.mjs";
 import { CONTROL_PLANE_CAPABILITIES } from "../cli/lib/control-plane-contract.mjs";
 import {
@@ -32,11 +36,17 @@ const modulePath = fileURLToPath(
 const temporaryRoots = [];
 
 describe("backend capability contract", () => {
-  const maximum = Array.from({ length: 128 }, (_, index) => `capability.${index}`);
+  // Readers accept more than any build advertises, so a later build may
+  // advertise more without locking this client out.
+  const capabilities = (length) =>
+    Array.from({ length }, (_, index) => `capability.${index}`);
+  const maximum = capabilities(MAX_ACCEPTED_BACKEND_CAPABILITIES_V1);
+  const pastAdvertised = capabilities(MAX_ADVERTISED_BACKEND_CAPABILITIES_V1 + 1);
 
   it.each([
     ["current backend", CONTROL_PLANE_CAPABILITIES],
-    ["protocol maximum", maximum],
+    ["list one past the advertised limit", pastAdvertised],
+    ["accepted maximum", maximum],
   ])("accepts the %s in profiles, requests and handshakes", (_name, capabilities) => {
     const profile = localProfile();
     profile.expected.capabilities = [...capabilities];
