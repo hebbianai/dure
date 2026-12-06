@@ -7,7 +7,9 @@ import { collectWait, parseWaitArguments } from "../cli/lib/wait-command.mjs";
 import { formatDelivery } from "../cli/lib/send-command.mjs";
 import { sendFailureMessage, sessionExitedError } from "../cli/lib/send-target-exited.mjs";
 import { deferredWake } from "../cli/lib/deferred-wake.mjs";
-import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
+import { BACKEND_TRANSPORT_API_VERSION, BackendTransportError } from "../cli/lib/backend-transport.mjs";
+import { parseBackendProfiles } from "../cli/lib/backend-profiles.mjs";
+import { ORCHESTRATION_API_VERSION } from "../cli/lib/contracts/orchestration-envelope.mjs";
 const roots = [];
 afterEach(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true }); });
 const generation = { runnerPrincipal: "owner", runnerInstance: "runner", channelEpoch: "1", hostInstanceId: "host", terminalEpoch: "epoch" };
@@ -19,13 +21,55 @@ function fixture() { const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-me
 test("tracked send retains private read authority before an uncertain mutation and never retries", async () => {
   const options = fixture(); let receiptPath;
   const request = vi.fn(async (_, method) => { if (method.startsWith("dispatch.context")) return context; throw new Error("connection lost"); });
-  try { await sendTrackedMessage({ sessionId: "session", workspaceId: "workspace" }, "private message", { ...options, request }); } catch (error) { expect(error.code).toBe("message_submission_unknown"); receiptPath = error.receiptPath; }
+  try { await sendTrackedMessage({ sessionId: "session", workspaceId: "workspace" }, "private message", { ...options, request }); } catch (error) { expect(error.code).toBe("message_submission_unknown"); expect(error.message).toContain("so do not resend. Read its state now with dure wait --message"); expect(error.message).toContain("--timeout 0 --json"); receiptPath = error.receiptPath; }
   // One open, then one exact read of the query it kept; never a second open.
   expect(request.mock.calls.map(([, method]) => method)).toEqual(["dispatch.context.get.exact-session", "interaction.message.open.exact-session", "interaction.progress"]);
   const saved = readMessageTracking(receiptPath);
   expect(saved.query.readCapability).toBe("secret-capability");
   expect(fs.readFileSync(receiptPath, "utf8")).not.toContain("private message");
   expect(fs.statSync(receiptPath).mode & 0o077).toBe(0);
+});
+
+/** A local backend profile whose requests a fake exchange answers, recording
+ * the deadline the CLI gave each orchestration method. */
+function recordingBackend(receipts) {
+  const deadlines = [];
+  const profile = parseBackendProfiles(JSON.stringify({ schemaVersion: 1, kind: "dure.backend_profiles", profiles: [{
+    id: "local", default: true, transport: { kind: "local", endpoint: { kind: "unix_socket", path: "/fixture/backend.sock" } },
+    auth: { kind: "peer" }, trust: { kind: "local_peer" },
+    expected: { backendId: "local-backend", generation: "generation-1", protocol: { minimum: { major: 1, minor: 0 }, maximum: { major: 1, minor: 0 } },
+      capabilities: ["orchestration.invoke", "orchestration.interaction.progress_v1"] },
+    deadlineMs: 185_000,
+  }] })).profiles[0];
+  const localExchange = async (_endpoint, bytes, { deadlineMs }) => {
+    const request = JSON.parse(Buffer.from(bytes).toString("utf8"));
+    const { method, body } = request.body;
+    deadlines.push([method, deadlineMs]);
+    return { kind: "success", stdout: Buffer.from(`${JSON.stringify({ schemaVersion: 1, apiVersion: BACKEND_TRANSPORT_API_VERSION,
+      kind: "dure.backend.response", requestId: request.requestId,
+      backend: { id: "local-backend", generation: "generation-1", protocol: { major: 1, minor: 0 },
+        capabilities: profile.expected.capabilities, observedAtMs: Date.now() },
+      result: { apiVersion: ORCHESTRATION_API_VERSION, method, receipt: receipts[method](body) } })}\n`) };
+  };
+  return { backend: { profile, transportOptions: { localExchange } }, deadlines };
+}
+
+// The backend answers a message open only after it has stored the message and
+// written its wake to the target's terminal, which can take several seconds
+// (#1219). A shorter deadline turned a stored message into an unknown outcome.
+test("a tracked send gives the backend its profile's deadline, and a wait read its own", async () => {
+  const { backend: recording, deadlines } = recordingBackend({
+    "dispatch.context.get.exact-session": () => context,
+    "interaction.message.open.exact-session": () => ({ deliveries: [{ receiptId: "delivery", wake: { state: "triggered" } }] }),
+    "interaction.progress": (body) => ({ interactionId: body.interactionId, deliveries: [] }),
+  });
+  const options = { ...fixture(), backend: recording };
+  const sent = await sendTrackedMessage({ sessionId: "session", workspaceId: "workspace" }, "hello", options);
+  expect(sent.receipt).toMatchObject({ delivery: "accepted" });
+  expect(deadlines).toEqual([["dispatch.context.get.exact-session", 185_000], ["interaction.message.open.exact-session", 185_000]]);
+  const tracking = readMessageTracking(sent.receipt.receiptPath);
+  await queryTrackedMessage({ tracking, backend: recording, deadlineMs: 2500, querySession: options.querySession });
+  expect(deadlines.at(-1)).toEqual(["interaction.progress", 2500]);
 });
 
 test("tracked send refuses a backend that cannot be used before looking up the Session", async () => {
@@ -93,6 +137,34 @@ test("message waits select one condition, time out without replay and never coun
   const result = await collectWait(options, { backend, tracking: { query: { interactionId: "message" } }, now: () => time, pause: async ms => { time += ms; }, queryMessage: async () => ({ receipt: { observed: false, wakeTurnStarted: true } }) });
   expect(result.exitCode).toBe(124);
   expect(() => parseWaitArguments(["--message", "receipt", "--task", "task"])).toThrow();
+});
+
+// A sender that must report whether its message landed reads the receipt
+// once instead of waiting for the inbox read (#1219).
+test("a message wait with --timeout 0 reads the receipt once and reports it without waiting", async () => {
+  const options = parseWaitArguments(["--message", "/private/receipt.json", "--timeout", "0"]);
+  expect(options.timeoutMs).toBe(0);
+  const deliveries = [{ wake: { state: "queued_until_next_turn", reasonCode: "hmux_input_draft_pending" } }];
+  const pending = { receipt: { acceptedAtMs: 1, observed: false, wakeTurnStarted: false, deliveries, pendingDeliveryCount: 1 } };
+  let time = 0;
+  const queryMessage = vi.fn(async ({ deadlineMs }) => { time += 40; return deadlineMs === 2500 ? pending : {}; });
+  const wait = (adapters) => collectWait(options, { backend, tracking: { query: { interactionId: "message" } },
+    now: () => time, pause: async (ms) => { time += ms; }, queryMessage, ...adapters });
+  const result = await wait();
+  // One read with the whole request deadline, never one cut to the zero timeout.
+  expect(queryMessage).toHaveBeenCalledTimes(1);
+  expect(result).toMatchObject({ state: "unknown", exitCode: 124, error: { code: "wait_timeout" }, observation: pending.receipt,
+    diagnostic: { wakeReasonCode: "hmux_input_draft_pending" } });
+  expect(await wait({ queryMessage: async () => ({ receipt: { ...pending.receipt, observed: true } }) })).toMatchObject({ state: "completed", exitCode: 0 });
+  const unstored = Object.assign(new Error("not stored"), { code: "message_not_stored" });
+  expect(await wait({ queryMessage: async () => { throw unstored; } })).toMatchObject({ state: "failed", exitCode: 1, error: { code: "wait_message_not_stored" } });
+  const unanswered = vi.fn(async () => { throw new BackendTransportError("backend_transport_timeout"); });
+  expect(await wait({ queryMessage: unanswered })).toMatchObject({ state: "unknown", exitCode: 124,
+    error: { code: "wait_timeout", cause: { code: "backend_transport_timeout" } } });
+  expect(unanswered).toHaveBeenCalledTimes(1);
+  for (const timeout of ["", " ", "-1", "nope"]) {
+    expect(() => parseWaitArguments(["--message", "/private/receipt.json", "--timeout", timeout])).toThrow();
+  }
 });
 
 test("an exited Session is refused before any backend request", async () => {
@@ -249,6 +321,9 @@ test("an open that timed out after the backend stored the message reports the ac
   expect(result.receipt).toMatchObject({ kind: "durable_message", delivery: "accepted", deliveries: [delivery] });
   expect(request.mock.calls.map(([, method]) => method)).toEqual(["dispatch.context.get.exact-session", "interaction.message.open.exact-session", "interaction.progress"]);
   expect(request.mock.calls[2][2].interactionId).toBe(result.receipt.interactionId);
+  // The open had the backend's whole deadline; the read that settles it is one short read.
+  expect(request.mock.calls[1][3]?.deadlineMs).toBeUndefined();
+  expect(request.mock.calls[2][3]).toEqual({ deadlineMs: 2500 });
   expect(readMessageTracking(result.receipt.receiptPath).query.interactionId).toBe(result.receipt.interactionId);
 });
 

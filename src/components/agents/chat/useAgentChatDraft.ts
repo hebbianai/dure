@@ -49,5 +49,15 @@ export function useAgentChatDraft(identity: AgentChatDraftIdentity) {
 			attachments:
 				typeof next === "function" ? next(current.attachments) : next,
 		}));
-	return { draft, moving, epoch, mayEdit, isCurrent, setText, setAttachments };
+	return {
+		draft,
+		moving,
+		epoch,
+		mayEdit,
+		isCurrent,
+		setText,
+		setAttachments,
+		/** Text and files in one edit, through the same fence. */
+		updateDraft: update,
+	};
 }

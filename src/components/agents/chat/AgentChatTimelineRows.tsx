@@ -11,6 +11,7 @@ import {
 	type ChatTimelineContent,
 } from "@/components/agents/chat/AgentChatVirtualTimeline";
 import { ChatDisclosure } from "@/components/agents/chat/ChatDisclosure";
+import { ChatMessageFiles } from "@/components/agents/chat/ChatAttachments";
 import { ChatMessageImages } from "@/components/agents/chat/ChatMessageImages";
 import { ChatMarkdown } from "@/components/agents/chat/ChatMarkdown";
 import { ChatToolBurst } from "@/components/agents/chat/ChatToolBurst";
@@ -116,8 +117,8 @@ const QUIET_WORDS =
 
 /** A person's message. A queued one is the same shape, quieter, and says it
  * waits for the agent to take it up. The images it holds show as thumbnails
- * above its text (`presentUserMessage`); the typed text keeps its exact
- * whitespace. */
+ * above its text, and the other files it references as chips under them
+ * (`presentUserMessage`); the typed text keeps its exact whitespace. */
 function UserBubble({
 	markdown,
 	images,
@@ -138,7 +139,10 @@ function UserBubble({
 	}, [markdown, images]);
 	const frame = queued
 		? "queued"
-		: !sent && !message.text && message.images.length > 0
+		: !sent &&
+				!message.text &&
+				message.files.length === 0 &&
+				message.images.length > 0
 			? "pictures"
 			: "sent";
 	const { shape, fill, quietFill } = USER_BUBBLE_FRAME[frame];
@@ -156,12 +160,17 @@ function UserBubble({
 				</span>
 			)}
 			{sent && <DureSendCaption header={sent} className={words} />}
-			{message.images.length > 0 ? (
+			{message.images.length > 0 || message.files.length > 0 ? (
 				<span className="flex flex-col gap-1.5">
-					<ChatMessageImages
-						images={message.images}
-						align={frame === "pictures" ? "end" : "start"}
-					/>
+					{message.images.length > 0 && (
+						<ChatMessageImages
+							images={message.images}
+							align={frame === "pictures" ? "end" : "start"}
+						/>
+					)}
+					{message.files.length > 0 && (
+						<ChatMessageFiles files={message.files} align="start" />
+					)}
 					{message.text && <span className={words}>{message.text}</span>}
 				</span>
 			) : (

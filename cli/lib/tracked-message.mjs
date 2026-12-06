@@ -10,7 +10,12 @@ import { sessionExitedError } from "./send-target-exited.mjs";
 import { collectSessionQuery } from "./session-query.mjs";
 import { sameGeneration } from "./session-runtime-projection.mjs";
 
-async function invoke(backend, method, body, { deadlineMs = 2500, signal } = {}) {
+/** Without `deadlineMs`, a request has the backend profile's deadline. A
+ * message open needs it: the backend answers only after it has stored the
+ * message and written its wake to the target's terminal, which can take
+ * seconds (#1219). Only `dure wait` bounds its repeated reads by its own
+ * request deadline. */
+async function invoke(backend, method, body, { deadlineMs, signal } = {}) {
   if (backend?.error) throw backend.error;
   const response = await performBackendProfileRequest(backend.profile, {
     operation: "orchestration.invoke", body: createOrchestrationRequest({ method, body }),
@@ -27,6 +32,11 @@ function refusalReason(error) {
 }
 
 export const MESSAGE_NOT_STORED = "message_not_stored";
+
+/** One exact read that settles a failed open, as long as one default
+ * `dure wait --message` read. The open may have taken the backend's whole
+ * deadline; a read writes no wake, so it never needs that long. */
+const MESSAGE_READ_DEADLINE_MS = 2_500;
 
 /** The exact read of a tracked message. The backend commits an interaction with
  * its Event and answers a missing one as a terminal not-found, so once the open's
@@ -126,7 +136,7 @@ export async function sendTrackedMessage(target, text, { backend, hmuxCommand, t
     fs.rmSync(receiptPath, { force: true });
     throw Object.assign(new Error(`The backend refused the message (${refusalReason(failure)}). Nothing was stored, so it is safe to send again once the cause is resolved.`), { cause: failure, code: "message_submission_refused" });
   }
-  throw Object.assign(new Error(`Message submission outcome is unknown (${refusalReason(failure)}): the message may be delivered, so do not resend. Inspect with dure wait --message ${JSON.stringify(receiptPath)} --json.`), { cause: failure, code: "message_submission_unknown", receiptPath });
+  throw Object.assign(new Error(`Message submission outcome is unknown (${refusalReason(failure)}): the message may be delivered, so do not resend. Read its state now with dure wait --message ${JSON.stringify(receiptPath)} --timeout 0 --json.`), { cause: failure, code: "message_submission_unknown", receiptPath });
 }
 
 /** One exact read of a message whose open failed: its deliveries when the
@@ -135,7 +145,7 @@ export async function sendTrackedMessage(target, text, { backend, hmuxCommand, t
  * backend has no such message, and `undefined` when the read itself fails. */
 async function storedDeliveries(backend, query, request) {
   try {
-    const progress = await readMessageProgress(backend, query, {}, request);
+    const progress = await readMessageProgress(backend, query, { deadlineMs: MESSAGE_READ_DEADLINE_MS }, request);
     if (progress.interactionId === query.interactionId && Array.isArray(progress.deliveries)) {
       return progress.deliveries.map((entry) => entry.delivery);
     }
