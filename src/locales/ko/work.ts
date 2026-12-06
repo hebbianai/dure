@@ -29,4 +29,13 @@ export const work: Record<string, string> = {
 	"work.conversation.label": "대화",
 	"work.conversation.none": "여기에 표시할 대화 기록이 없습니다.",
 	"work.conversation.ended": "이 세션은 종료되었습니다",
+	"work.backgroundWork.failed": "{n}개 실패",
+	"work.backgroundWork.stopped": "{n}개 중지됨",
+	"work.backgroundWork.done": "{n}개 완료",
+	"work.backgroundWork.activeAgo": "{age} 활동",
+	"work.backgroundWork.runningFor": "{elapsed} 동안 실행 중",
+	"work.backgroundWork.doneAgo": "{age} 완료",
+	"work.backgroundWork.failedAgo": "{age} 실패",
+	"work.backgroundWork.stoppedAgo": "{age} 중지됨",
+	"work.backgroundWork.readOnly": "읽기 전용입니다. 지켜보고 조정할 병렬 작업은 에이전트에게 dure run으로 시작해 달라고 요청하세요.",
 };

@@ -191,9 +191,10 @@ describe("dure profiles add", () => {
     );
 
     const detail = error.message.indexOf("no backend descriptor on the host");
-    const nextStep = error.message.indexOf("dure backend activate");
+    const nextStep = error.message.indexOf("dure backend install");
     expect(detail).toBeGreaterThan(0);
     expect(nextStep).toBeGreaterThan(detail);
+    expect(error.message).toContain("dure backend activate");
     expect(error.message).toContain("dure version --json");
     expect(error.message.endsWith(BACKEND_SETUP_GUIDE)).toBe(true);
   });

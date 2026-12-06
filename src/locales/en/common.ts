@@ -120,6 +120,7 @@ export const commonEnglishTranslations = {
 	"common.sshHostNotFound": "SSH host not found",
 	"common.standaloneProviderSwapBlocked": "A standalone Hmux session cannot replace its running provider. Convert it to managed first.",
 	"common.startNewAgent": "Start new agent…",
+	"common.stopped": "Stopped",
 	"common.switchToManagedSession": "Convert to managed",
 	"common.systemDefault": "System default",
 	"common.target": "Target",
