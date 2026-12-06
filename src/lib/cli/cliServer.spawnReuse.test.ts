@@ -64,6 +64,7 @@ vi.mock("@/lib/ipc/dureAgentRuntime", async (importOriginal) => ({
 vi.mock("@/lib/workspace/dock", () => ({
 	createTerminalPaneRelativeToSession: vi.fn(),
 	openAgentPanel: mocks.openAgentPanel,
+	openRunAgentPanel: vi.fn(),
 	movePaneToSpace: vi.fn(),
 	resolvePaneById: vi.fn(),
 	resolvePaneReference: mocks.resolvePaneReference,

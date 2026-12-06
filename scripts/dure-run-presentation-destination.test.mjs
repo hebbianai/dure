@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  formatRunPresentation,
+  RUN_BACKGROUND_CAPABILITY,
   RUN_PARENT_AGENT_PRESENTATION_CAPABILITY,
   RUN_PARENT_PRESENTATION_CAPABILITY,
   RUN_START_ORDER_PRESENTATION_CAPABILITY,
@@ -9,6 +11,7 @@ import {
   runCommandExitCode,
   runPresentationRequest,
   runReceiptSummary,
+  WORKER_COLUMN_FLOOR_FEATURE,
 } from "../cli/lib/run-presentation.mjs";
 import {
   adoptExistingCheckout,
@@ -174,6 +177,79 @@ describe.each([
     // An older app rejects unknown request keys, so it never sees one.
     expect("startedAtMs" in project({ ...options(receipt), descriptor: { capabilities: [] } })).toBe(false);
     expect("startedAtMs" in project(options(receipt))).toBe(false);
+  });
+
+  it("asks for the worker column floor only from an app whose background contract lists it", () => {
+    const receipt = makeReceipt();
+    const floorReading = {
+      capabilities: [RUN_BACKGROUND_CAPABILITY],
+      capabilityFeatures: { [RUN_BACKGROUND_CAPABILITY]: [WORKER_COLUMN_FLOOR_FEATURE] },
+    };
+    const asked = { ...options(receipt), workerColumnFloor: true };
+    expect(project({ ...asked, descriptor: floorReading }).workerColumnFloor).toBe(true);
+    // An older app rejects unknown request keys, so it never sees one: no
+    // feature list, the feature under no listed capability, or none at all.
+    for (const descriptor of [
+      { capabilities: [RUN_BACKGROUND_CAPABILITY] },
+      { capabilityFeatures: floorReading.capabilityFeatures },
+      { ...floorReading, capabilityFeatures: { [RUN_BACKGROUND_CAPABILITY]: "worker_column_floor_v1" } },
+      undefined,
+    ]) {
+      expect("workerColumnFloor" in project({ ...asked, descriptor })).toBe(false);
+    }
+    // An explicit open never asks, and a background registration has no pane.
+    expect("workerColumnFloor" in project({ ...options(receipt), descriptor: floorReading })).toBe(false);
+    expect("workerColumnFloor" in project({
+      ...asked,
+      target: { state: "background", windowLabel: "main" },
+      descriptor: floorReading,
+    })).toBe(false);
+  });
+
+  it("reports a worker its lead's column had no readable cell for as running in the background", async () => {
+    const receipt = makeReceipt();
+    const descriptor = {
+      port: 42,
+      token: "fixture-token",
+      capabilities: [RUN_BACKGROUND_CAPABILITY],
+      capabilityFeatures: { [RUN_BACKGROUND_CAPABILITY]: [WORKER_COLUMN_FLOOR_FEATURE] },
+    };
+    const runtimeKey = _name === "native" ? "sessionId" : "interactionSessionId";
+    const answer = (body, changes = {}) => ({
+      ok: true,
+      reason: "worker_column_full",
+      agent: { agentId: body.agentId, [runtimeKey]: body[runtimeKey], ...changes },
+    });
+    const present = (respond, workerColumnFloor = true) =>
+      presentAgentRunRuntime({
+        ...options(receipt),
+        descriptor,
+        workerColumnFloor,
+        fetchImpl: vi.fn(async (_url, init) =>
+          new Response(JSON.stringify(respond(JSON.parse(init.body))))),
+      });
+
+    const presentation = await present((body) => answer(body));
+    expect(presentation).toMatchObject({
+      state: "background",
+      reason: "worker_column_full",
+      agent: { agentId: receipt.plan.agentId },
+    });
+    expect(runCommandExitCode(0, presentation)).toBe(0);
+    expect(formatRunPresentation(presentation)).toBe(
+      "pane\tbackground (worker_column_full); the Run continues without a pane.",
+    );
+    expect(runReceiptSummary({ kind: "dure.agent_spawn.apply", receipt }, presentation))
+      .toMatchObject({ presentation: "background", panelId: null, spaceId: null });
+
+    await expect(present((body) => answer(body, { agentId: "agent-other" })))
+      .rejects.toMatchObject({ code: "client_response_invalid" });
+    await expect(present((body) => answer(body, { [runtimeKey]: "runtime-other" })))
+      .rejects.toMatchObject({ code: "client_response_invalid" });
+    // An app never answers without a pane unless asked; such an answer is
+    // no pane receipt.
+    await expect(present((body) => answer(body), false))
+      .rejects.toMatchObject({ code: "client_response_invalid" });
   });
 
   it("keeps legacy default receipts usable without inventing a root", () => {

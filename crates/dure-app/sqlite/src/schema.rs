@@ -2188,6 +2188,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::workflow_graph::execution_schema::ACTIVE_INDEX,
     crate::work_claims::CREATE_CLAIMS,
     crate::child_result_policies::CREATE_CHILD_RESULT_POLICIES,
+    crate::agent_manager_choices::CREATE_AGENT_MANAGER_CHOICES,
     crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS,
     crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS_RUN_INDEX,
     crate::pull_request_events::CREATE_AGENT_SPAWN_RECEIPTS_UPDATED_INDEX,
@@ -3315,20 +3316,35 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 .await?;
             }
             62 => {
-                // The backend records the pull requests it observes for its
-                // Runs, and reads recent Runs through an index on their time.
+                // A person's choice of an Agent's manager is a backend fact,
+                // so it holds while the app is closed.
                 migrate_schema(
                     pool,
                     &mut backup,
                     metadata.migration,
                     62,
                     63,
+                    &[crate::agent_manager_choices::CREATE_AGENT_MANAGER_CHOICES],
+                    "migrate_v62_to_v63",
+                )
+                .await?;
+            }
+            63 => {
+                // The backend records the pull requests it observes for its
+                // Runs, and reads the Runs that changed through an index on
+                // when their receipts changed.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    63,
+                    64,
                     &[
                         crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS,
                         crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS_RUN_INDEX,
                         crate::pull_request_events::CREATE_AGENT_SPAWN_RECEIPTS_UPDATED_INDEX,
                     ],
-                    "migrate_v62_to_v63",
+                    "migrate_v63_to_v64",
                 )
                 .await?;
             }

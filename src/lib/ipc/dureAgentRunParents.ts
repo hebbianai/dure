@@ -13,8 +13,6 @@ import { asRecord, hasOnlyKeys } from "@/lib/payloadGuards";
 
 const OPERATION = "agent_spawn.parents";
 const CAPABILITY = "agent_spawn.parents.v1";
-/** The most Agents one read asks about; the backend refuses more. */
-export const AGENT_RUN_PARENTS_BATCH = 128;
 
 /** The backend predates the Run parent read, so asking it again until it is
  * replaced only fails the same way. */

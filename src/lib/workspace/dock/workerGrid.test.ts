@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+	WORKER_PANE_FLOOR,
+	workerColumnHasRoom,
+	workerColumnSize,
 	workerGridRows,
 	workerGridShape,
 } from "@/lib/workspace/dock/workerGrid";
@@ -62,5 +65,47 @@ describe("workerGridRows", () => {
 
 	it("has no rows without workers", () => {
 		expect(workerGridRows([])).toEqual([]);
+	});
+});
+
+describe("workerColumnSize", () => {
+	const cell = (width: number, height: number) => ({ width, height });
+
+	it("takes the widest row across and stacks each row's tallest cell", () => {
+		expect(
+			workerColumnSize([
+				[cell(320, 230), cell(318, 230)],
+				[cell(320, 228), cell(318, 231)],
+				[cell(640, 229)],
+			]),
+		).toEqual({ width: 640, height: 690 });
+	});
+
+	it("takes no room without cells", () => {
+		expect(workerColumnSize([])).toEqual({ width: 0, height: 0 });
+	});
+});
+
+describe("workerColumnHasRoom", () => {
+	// The worker column of a 1280×720 window: the right half beside the lead.
+	const column = { width: 640, height: 690 };
+
+	it.each([
+		[0, true],
+		[1, true],
+		[3, true],
+		[5, true],
+		// A seventh worker makes it 3×3: 213 px wide cells.
+		[6, false],
+		[13, false],
+	])("a column of %i workers has room for one more: %s", (count, room) => {
+		expect(workerColumnHasRoom(count, column)).toBe(room);
+	});
+
+	it("keeps both sides at the floor", () => {
+		expect(workerColumnHasRoom(3, { width: 440, height: 320 })).toBe(true);
+		expect(workerColumnHasRoom(3, { width: 439, height: 320 })).toBe(false);
+		expect(workerColumnHasRoom(3, { width: 440, height: 319 })).toBe(false);
+		expect(workerColumnHasRoom(0, WORKER_PANE_FLOOR)).toBe(true);
 	});
 });

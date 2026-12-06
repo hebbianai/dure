@@ -372,6 +372,7 @@ export const settings: Record<string, string> = {
 		"피드백을 보내면 작성한 메시지, 해당 대화상자에 표시된 여섯 가지 환경 값, 입력한 경우 연락처, 사용량 제한용 설치별 임의 토큰, 그리고 제거하지 않는 한 화면에 있던 그대로의 앱 창 스크린샷이 함께 전송됩니다. 보내기를 누르기 전까지는 아무것도 전송되지 않습니다.",
 	"settings.privacy.feedback.onlyWhenSent": "보낼 때만",
 	"settings.accounts.systemLoginLabel": "이 기기의 시스템 {label} 로그인",
+	"settings.accounts.noAgentRanYet": "아직 Dure에서 이 계정으로 실행한 에이전트가 없습니다",
 	"settings.notifications.test.body": "이 알림이 보이면 agent 완료 알림도 같은 경로로 전달됩니다.",
 	"settings.privacy.usageData.desc": "어떤 기능을 쓰는지를 PostHog(미국)를 통해 Dure 팀에 공유합니다. 파일 경로, 프롬프트, 저장소 이름, 터미널 내용은 절대 보내지 않습니다. 켜기 전까지는 아무것도 전송되지 않습니다.",
 	"settings.privacy.usageData.notInBuild": "이 빌드에는 없음",
