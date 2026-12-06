@@ -139,13 +139,13 @@ dure schedule runs daily-review
 要在通过 SSH 连接的另一台计算机上运行智能体，请在那台计算机上启动 Dure 后端，再从你的计算机把它固定为配置。
 
 1. 在应用中把那台计算机[添加为 SSH 主机](/cn/remote-and-ssh)，并使用密钥文件或 SSH agent 认证；使用密码认证的主机不能作为后端。应用会在该主机上安装 Hmux。
-2. 在该主机上启动后端。如果是 Mac，请在那里安装并打开 Dure 应用。在 Linux 服务器等其他主机上，用与你的 CLI 相同的源码在那里构建 Dure CLI：在你的计算机上运行 `dure version --json`，记下 `sourceRevision`（没有该字段时，使用发布标签 `v<packageVersion>`）。在主机上按该提交准备[开发环境](https://github.com/hebbianai/dure/blob/main/CONTRIBUTING.md#development-installation)，然后运行 `pnpm dure:install` 和 `dure backend activate`。
+2. 在该主机上启动后端。如果是 Linux 主机，请按下文所述在你的计算机上运行 `dure backend install <ID> --host <HOST>`，它也会完成第 3 步。如果是 Mac，请在那里安装并打开 Dure 应用。在其他主机上，或在 `dure backend install` 拒绝的 Linux 主机上，用与你的 CLI 相同的源码在那里构建 Dure CLI：在你的计算机上运行 `dure version --json`，记下 `sourceRevision`（没有该字段时，使用发布标签 `v<packageVersion>`）。在主机上按该提交准备[开发环境](https://github.com/hebbianai/dure/blob/main/CONTRIBUTING.md#development-installation)，然后运行 `pnpm dure:install` 和 `dure backend activate`。
 3. 在你的计算机上，用应用中的 SSH 主机 ID 运行 `dure profiles add <ID> --host <HOST>`，再用 `dure profiles test <ID>` 检查。
 4. 对要在该后端使用的每个项目，运行 `dure projects register <project-id> --path <主机上的绝对路径> --backend <ID>` 进行注册。
 
-## 选择远程后端
-
 要在已在应用中注册为 SSH 主机的 Linux 计算机（x86_64 或 ARM64，64 位用户空间，glibc 2.34 或更高版本，例如 Ubuntu 22.04 或 Debian 12）上设置后端，请在你的计算机上运行 `dure backend install <ID> --host <HOST>`。它先在不改动主机的情况下读取主机信息，并拒绝无法设置的主机：其他系统、musl 或更旧的 glibc、32 位用户空间、主目录可用空间不足，或比你的版本更新的 Dure 版本（加上 `--allow-downgrade` 仍会安装你的版本）。它安装你的计算机正在运行的 Dure 版本：下载该版本的 Linux 安装包，用版本记录的摘要和 Dure 的发布签名进行校验，无需 root 即可把 Dure CLI 安装到主机用户的主目录并启动其后端。如果新后端没有启动，它会恢复主机上原有的 Dure 命令。随后它像 `dure profiles add` 一样添加后端配置 `<ID>`，在主机上下载 Claude 聊天运行时，并列出那里尚未就绪的内容以及要运行的命令。终端会话 Run 仍需要该主机上有 Dure 应用；聊天 Run 不需要。在主机上，如果下载 Claude 聊天运行时那一步失败，`dure backend prepare` 会重新下载，`dure doctor` 会显示缺少的内容。
+
+## 选择远程后端
 
 SSH 执行使用 `--backend` 指定已配置的后端 ID。选定后端解析项目路径，并需要自己的提供商配置。显式权限覆盖选项见 `dure run --help`，请按任务选择。
 
