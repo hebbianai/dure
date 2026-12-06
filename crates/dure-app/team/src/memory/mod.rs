@@ -1,0 +1,14 @@
+//! Both roles held in memory, and the link between them in one process.
+//!
+//! The contract tests run against these with no adapter, and a store adapter
+//! is correct when it behaves as they do. Nothing here decides anything: the
+//! stores answer the facts traits and apply changes, and the link only
+//! carries what one role produced to the other.
+
+mod home;
+mod host;
+mod link;
+
+pub use home::MemoryHome;
+pub use host::MemoryHost;
+pub use link::{Link, LinkRefusal};

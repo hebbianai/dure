@@ -4,6 +4,8 @@
 
 #![allow(dead_code)]
 
+pub mod world;
+
 use std::collections::BTreeMap;
 
 use dure_team::id::{

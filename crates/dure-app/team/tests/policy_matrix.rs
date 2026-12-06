@@ -444,6 +444,37 @@ fn nothing_on_an_organization_reaches_into_a_conversation() {
 }
 
 #[test]
+fn only_an_agent_is_named_as_a_manager() {
+    let fixture = support::fixture();
+    let policy = support::policy();
+    let mut facts = fixture.snapshot();
+    let design = support::resource("org-harbor/conversation/design");
+    let reviewer = PrincipalId::new("prn-reviewer").expect("valid");
+    let post = Action::new("message.post").expect("valid");
+    // A record no command writes: a person that carries an owner, and is a
+    // member of the channel. Being of the same owner and allowed there does
+    // not make it a manager.
+    let odd = PrincipalId::new("prn-mina-alt").expect("valid");
+    let mut person = facts
+        .principal(&PrincipalId::new("prn-mina").expect("valid"))
+        .expect("known");
+    person.owner = Some(PrincipalId::new("prn-mina").expect("valid"));
+    facts.add_principal(odd.clone(), person);
+    facts.add_row(row("r-des-alt", &odd, "conversation.member", &design));
+
+    let ask = |managers: Vec<PrincipalId>| {
+        let mut request = request(&reviewer, &post, &design, fixture.now_ms);
+        request.actor.managers = managers;
+        authorize(&policy, &facts, &request)
+    };
+    assert_eq!(ask(vec![odd]), Decision::Deny(DenyReason::ManagerCeiling));
+    assert_eq!(
+        ask(vec![PrincipalId::new("prn-lead").expect("valid")]),
+        allowed_by("r-des-reviewer")
+    );
+}
+
+#[test]
 fn a_deny_reason_from_a_newer_peer_decodes_as_unknown() {
     let reason: DenyReason = serde_json::from_str("\"quota_exceeded\"").expect("decodes");
     assert_eq!(reason, DenyReason::Unknown);

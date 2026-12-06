@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::id::{DeviceId, OrgId, PrincipalId, ResourceId, ResourceKind, RoleName};
+use crate::id::{DeviceId, OrgId, PrincipalId, RelationId, ResourceId, ResourceKind, RoleName};
 use crate::policy::facts::{MAX_SET_ROWS, PolicyFacts};
 use crate::policy::relation::{RelationRow, Subject};
 use crate::principal::{DeviceFacts, OrganizationFacts, PrincipalFacts};
@@ -51,6 +51,11 @@ impl PolicySnapshot {
 
     pub fn add_row(&mut self, row: RelationRow) -> &mut Self {
         self.rows.push(row);
+        self
+    }
+
+    pub fn remove_row(&mut self, id: &RelationId) -> &mut Self {
+        self.rows.retain(|row| &row.id != id);
         self
     }
 

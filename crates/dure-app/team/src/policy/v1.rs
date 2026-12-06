@@ -120,6 +120,9 @@ const ACTIONS: &[Row] = &[
     row("question.answer", AGENT).attested(),
     row("agent.conversation.read", AGENT).requester(),
     row("agent.manage", AGENT).reserved().attested(),
+    // What an agent's own backend does for it: post as it and settle what
+    // is delivered to it. The backend proves its person, not a key.
+    row("agent.represent", AGENT).reserved(),
 ];
 
 const PERSON: &[&str] = &[PrincipalKind::PERSON];

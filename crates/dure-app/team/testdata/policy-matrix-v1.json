@@ -40,7 +40,8 @@
     "organization.join": {"on": "organization", "teamOnly": true},
     "question.answer": {"on": "agent", "needsAttestation": true},
     "agent.conversation.read": {"on": "agent", "requesterMustHold": true},
-    "agent.manage": {"on": "agent", "reserved": true, "needsAttestation": true}
+    "agent.manage": {"on": "agent", "reserved": true, "needsAttestation": true},
+    "agent.represent": {"on": "agent", "reserved": true}
   },
   "roles": {
     "organization.owner": {"on": "organization", "holders": ["person"], "actions": ["organization.read", "conversation.create", "dm.open", "agent.register", "conversation.moderate", "audit.read", "organization.manage", "relation.write", "member.invite", "member.confirm", "member.revoke"]},
@@ -176,8 +177,8 @@
     {"principal": "prn-mina", "on": "org-harbor/conversation/private-mina", "allow": ["@MEMBER"]},
     {"principal": "prn-mina", "on": "org-harbor/message/m-design-theo", "allow": ["message.moderate"]},
     {"principal": "prn-mina", "on": "org-harbor/message/m-design-lead", "allow": ["message.moderate"]},
-    {"principal": "prn-mina", "on": "org-harbor/agent/prn-lead", "allow": ["question.answer", "agent.conversation.read", "agent.manage"]},
-    {"principal": "prn-mina", "on": "org-harbor/agent/prn-reviewer", "allow": ["question.answer", "agent.conversation.read", "agent.manage"]},
+    {"principal": "prn-mina", "on": "org-harbor/agent/prn-lead", "allow": ["question.answer", "agent.conversation.read", "agent.manage", "agent.represent"]},
+    {"principal": "prn-mina", "on": "org-harbor/agent/prn-reviewer", "allow": ["question.answer", "agent.conversation.read", "agent.manage", "agent.represent"]},
     {"principal": "prn-mina", "on": "org-harbor/agent/prn-theo-bot", "allow": ["question.answer"]},
     {"principal": "prn-theo", "on": "org-harbor/organization/org-harbor", "allow": ["@ORG_MEMBER"]},
     {"principal": "prn-theo", "on": "org-harbor/conversation/general", "allow": ["@MEMBER", "conversation.join"]},
@@ -187,7 +188,7 @@
     {"principal": "prn-theo", "on": "org-harbor/message/m-design-theo", "allow": ["@OWN"]},
     {"principal": "prn-theo", "on": "org-harbor/agent/prn-lead", "allow": ["agent.conversation.read"]},
     {"principal": "prn-theo", "on": "org-harbor/agent/prn-reviewer", "allow": ["agent.conversation.read"]},
-    {"principal": "prn-theo", "on": "org-harbor/agent/prn-theo-bot", "allow": ["question.answer", "agent.conversation.read", "agent.manage"]},
+    {"principal": "prn-theo", "on": "org-harbor/agent/prn-theo-bot", "allow": ["question.answer", "agent.conversation.read", "agent.manage", "agent.represent"]},
     {"principal": "prn-zoe", "on": "org-harbor/organization/org-harbor", "allow": ["@ORG_MEMBER"]},
     {"principal": "prn-zoe", "on": "org-harbor/conversation/general", "allow": ["@VIEW", "conversation.join"]},
     {"principal": "prn-zoe", "on": "org-harbor/conversation/dm-theo-zoe", "allow": ["@MEMBER"]},
@@ -206,7 +207,7 @@
     {"principal": "prn-mina-self", "on": "org-mina/organization/org-mina", "allow": ["organization.read", "conversation.create", "conversation.moderate", "dm.open", "agent.register", "audit.read", "organization.manage"]},
     {"principal": "prn-mina-self", "on": "org-mina/conversation/notes", "allow": ["@MEMBER"]},
     {"principal": "prn-mina-self", "on": "org-mina/message/m-notes-self", "allow": ["@OWN"]},
-    {"principal": "prn-mina-self", "on": "org-mina/agent/prn-self-lead", "allow": ["question.answer", "agent.conversation.read", "agent.manage"]},
+    {"principal": "prn-mina-self", "on": "org-mina/agent/prn-self-lead", "allow": ["question.answer", "agent.conversation.read", "agent.manage", "agent.represent"]},
     {"principal": "prn-self-lead", "on": "org-mina/conversation/notes", "allow": ["@SEAT"]},
     {"principal": "prn-home-mina", "on": "home:home-mac/host/mac", "allow": ["host.catalog.read"]},
     {"principal": "prn-home-mina", "on": "home:home-mac/session/s1", "allow": ["terminal.input", "approval.answer"]}
@@ -283,6 +284,8 @@
     {"name": "only an agent's owner manages it", "principal": "prn-theo", "action": "agent.manage", "on": "org-harbor/agent/prn-lead", "expect": "reserved"},
     {"name": "an owner manages their agent", "principal": "prn-mina", "action": "agent.manage", "on": "org-harbor/agent/prn-lead", "by": "ownership", "expect": "allow"},
     {"name": "an agent recorded as an owner owns nothing", "principal": "prn-lead", "action": "agent.manage", "on": "org-harbor/agent/prn-stray", "expect": "reserved"},
+    {"name": "a backend represents its person's agent without a key", "principal": "prn-mina", "action": "agent.represent", "on": "org-harbor/agent/prn-lead", "attested": false, "by": "ownership", "expect": "allow"},
+    {"name": "nobody represents another person's agent", "principal": "prn-theo", "action": "agent.represent", "on": "org-harbor/agent/prn-lead", "attested": false, "expect": "reserved"},
     {"name": "a teammate cannot type into the owner's terminal", "principal": "prn-theo", "action": "terminal.input", "on": "home:home-mac/session/s1", "expect": "scope"},
     {"name": "the home owner cannot act in a team organization", "principal": "prn-home-mina", "action": "conversation.read", "on": "org-harbor/conversation/general", "expect": "scope"},
     {"name": "the home owner answers approvals at home", "principal": "prn-home-mina", "action": "approval.answer", "on": "home:home-mac/session/s1", "by": "ownership", "expect": "allow"},

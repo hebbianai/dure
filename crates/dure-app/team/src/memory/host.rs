@@ -1,0 +1,446 @@
+//! One organization, held in memory.
+
+use std::collections::BTreeMap;
+
+use crate::conversation::{Conversation, Delivery, DeliveryState, Message, Range};
+use crate::host::{
+    Answer, Caller, Change, Command, Deliver, Dispatch, Host, HostFacts, IdSource, Query, Refusal,
+    Reply, answer, decide, dispatch,
+};
+use crate::id::{
+    AgentRef, ClientId, DeliveryId, DeviceId, HomeId, OrgId, PrincipalId, RelationId, ResourceId,
+    ResourceKind, RoleName,
+};
+use crate::names::kind;
+use crate::policy::{Policy, PolicyFacts, PolicySnapshot, RelationRow};
+use crate::principal::{DeviceFacts, OrganizationFacts, PrincipalFacts};
+use crate::resource::{ResourceRef, Scope};
+
+#[derive(Clone, Debug)]
+pub struct MemoryHost {
+    organization: OrgId,
+    /// Principals, devices and relation rows. Parents and owners of what the
+    /// host itself holds are answered from the records below.
+    policy: PolicySnapshot,
+    conversations: BTreeMap<ResourceId, Conversation>,
+    messages: BTreeMap<(ResourceId, u64), Message>,
+    /// A message's place, by its resource id.
+    places: BTreeMap<ResourceId, (ResourceId, u64)>,
+    agents: BTreeMap<PrincipalId, (HomeId, AgentRef)>,
+    deliveries: BTreeMap<DeliveryId, Delivery>,
+    ids: Counter,
+}
+
+/// Ids that count up, so the order of ids is the order of creation.
+#[derive(Clone, Debug, Default)]
+struct Counter(u64);
+
+impl Counter {
+    fn next(&mut self, prefix: &str) -> String {
+        self.0 += 1;
+        format!("{prefix}-{:06}", self.0)
+    }
+}
+
+impl IdSource for Counter {
+    fn relation(&mut self) -> RelationId {
+        RelationId::new(self.next("rel")).expect("a counted id is valid")
+    }
+
+    fn principal(&mut self) -> PrincipalId {
+        PrincipalId::new(self.next("prn")).expect("a counted id is valid")
+    }
+
+    fn message(&mut self) -> ResourceId {
+        ResourceId::new(self.next("msg")).expect("a counted id is valid")
+    }
+
+    fn delivery(&mut self) -> DeliveryId {
+        DeliveryId::new(self.next("dlv")).expect("a counted id is valid")
+    }
+}
+
+impl MemoryHost {
+    pub fn new(organization: OrgId, facts: OrganizationFacts) -> Self {
+        let mut policy = PolicySnapshot::new();
+        policy.add_organization(organization.clone(), facts);
+        Self {
+            organization,
+            policy,
+            conversations: BTreeMap::new(),
+            messages: BTreeMap::new(),
+            places: BTreeMap::new(),
+            agents: BTreeMap::new(),
+            deliveries: BTreeMap::new(),
+            ids: Counter::default(),
+        }
+    }
+
+    pub fn organization(&self) -> &OrgId {
+        &self.organization
+    }
+
+    /// The principals, devices and relation rows, for a test to set up what
+    /// no command creates yet: people, their devices and their roles in the
+    /// organization.
+    pub fn policy_facts(&mut self) -> &mut PolicySnapshot {
+        &mut self.policy
+    }
+
+    pub fn rows(&self) -> &[RelationRow] {
+        self.policy.rows()
+    }
+
+    pub fn deliveries(&self) -> impl Iterator<Item = &Delivery> {
+        self.deliveries.values()
+    }
+
+    /// Carries out one command: decides it, and applies what it decided.
+    pub fn run(
+        &mut self,
+        policy: &Policy,
+        caller: &Caller,
+        command: &Command,
+    ) -> Result<Reply, Refusal> {
+        let mut ids = self.ids.clone();
+        let host = Host {
+            policy,
+            facts: &*self,
+            organization: &self.organization,
+        };
+        let outcome = decide(&host, &mut ids, caller, command)?;
+        self.ids = ids;
+        self.apply(outcome.changes);
+        Ok(outcome.reply)
+    }
+
+    pub fn ask(&self, policy: &Policy, caller: &Caller, query: &Query) -> Result<Answer, Refusal> {
+        answer(
+            &Host {
+                policy,
+                facts: self,
+                organization: &self.organization,
+            },
+            caller,
+            query,
+        )
+    }
+
+    /// What goes out to `home` now: each pending delivery, decided again.
+    /// One that may no longer go is closed here.
+    pub fn outgoing(&mut self, policy: &Policy, home: &HomeId, now_ms: i64) -> Vec<Deliver> {
+        let mut sent = Vec::new();
+        let mut closed = Vec::new();
+        for delivery in self.pending_deliveries(home, usize::MAX) {
+            let host = Host {
+                policy,
+                facts: &*self,
+                organization: &self.organization,
+            };
+            match dispatch(&host, &delivery, now_ms) {
+                Dispatch::Send(deliver) => sent.push(deliver),
+                Dispatch::Cancel(change) => closed.push(change),
+            }
+        }
+        self.apply(closed);
+        sent
+    }
+
+    pub fn apply(&mut self, changes: Vec<Change>) {
+        for change in changes {
+            match change {
+                Change::PutConversation(conversation) => {
+                    self.conversations
+                        .insert(conversation.id.clone(), conversation);
+                }
+                Change::AddAgent {
+                    id,
+                    facts,
+                    home,
+                    agent,
+                } => {
+                    self.policy.add_principal(id.clone(), facts);
+                    self.agents.insert(id, (home, agent));
+                }
+                Change::AddRelation(row) => {
+                    self.policy.add_row(row);
+                }
+                Change::RevokeRelation(id) => {
+                    self.policy.remove_row(&id);
+                }
+                Change::AppendMessage(message) => {
+                    if let Some(conversation) = self.conversations.get_mut(&message.conversation) {
+                        conversation.last_seq = message.seq;
+                    }
+                    if let Some(root) = message.thread_root {
+                        let key = (message.conversation.clone(), root);
+                        if let Some(root) = self.messages.get_mut(&key) {
+                            root.replies += 1;
+                        }
+                    }
+                    let place = (message.conversation.clone(), message.seq);
+                    self.places.insert(message.id.clone(), place.clone());
+                    self.messages.insert(place, message);
+                }
+                Change::EditMessage {
+                    conversation,
+                    seq,
+                    body,
+                    edited_at_ms,
+                } => {
+                    if let Some(message) = self.messages.get_mut(&(conversation, seq)) {
+                        message.body = body;
+                        message.edited_at_ms = Some(edited_at_ms);
+                    }
+                }
+                Change::DeleteMessage {
+                    conversation,
+                    seq,
+                    deleted_at_ms,
+                } => {
+                    if let Some(message) = self.messages.get_mut(&(conversation, seq)) {
+                        message.body.clear();
+                        message.deleted_at_ms = Some(deleted_at_ms);
+                    }
+                }
+                Change::AddDelivery(delivery) => {
+                    self.deliveries.insert(delivery.id.clone(), delivery);
+                }
+                Change::SettleDelivery { id, state } => {
+                    if let Some(delivery) = self.deliveries.get_mut(&id) {
+                        delivery.state = state;
+                    }
+                }
+            }
+        }
+    }
+
+    fn scope(&self) -> Scope {
+        Scope::Organization(self.organization.clone())
+    }
+
+    fn organization_ref(&self) -> ResourceRef {
+        ResourceRef::new(
+            self.scope(),
+            kind::of(kind::ORGANIZATION),
+            ResourceId::of_organization(&self.organization),
+        )
+    }
+
+    fn message_of(&self, resource: &ResourceRef) -> Option<&Message> {
+        self.places
+            .get(&resource.id)
+            .and_then(|place| self.messages.get(place))
+    }
+
+    /// The messages of `conversation` under `root` (or the top-level ones)
+    /// in `range`, ascending.
+    fn page(
+        &self,
+        conversation: &ResourceId,
+        root: Option<u64>,
+        range: Range,
+        limit: usize,
+    ) -> Vec<Message> {
+        let wanted = self
+            .messages
+            .range((conversation.clone(), 0)..=(conversation.clone(), u64::MAX))
+            .map(|(_, message)| message)
+            .filter(|message| message.thread_root == root);
+        match range {
+            Range::After(seq) => wanted
+                .filter(|message| message.seq > seq)
+                .take(limit)
+                .cloned()
+                .collect(),
+            Range::Latest | Range::Before(_) => {
+                let before = match range {
+                    Range::Before(seq) => seq,
+                    _ => u64::MAX,
+                };
+                let mut newest: Vec<Message> = wanted
+                    .rev()
+                    .filter(|message| message.seq < before)
+                    .take(limit)
+                    .cloned()
+                    .collect();
+                newest.reverse();
+                newest
+            }
+        }
+    }
+}
+
+impl PolicyFacts for MemoryHost {
+    fn principal(&self, id: &PrincipalId) -> Option<PrincipalFacts> {
+        self.policy.principal(id)
+    }
+
+    fn device(&self, id: &DeviceId) -> Option<DeviceFacts> {
+        self.policy.device(id)
+    }
+
+    fn organization(&self, id: &OrgId) -> Option<OrganizationFacts> {
+        self.policy.organization(id)
+    }
+
+    fn parent(&self, resource: &ResourceRef) -> Option<ResourceRef> {
+        if resource.scope != self.scope() {
+            return None;
+        }
+        match resource.kind.as_str() {
+            kind::CONVERSATION => self
+                .conversations
+                .contains_key(&resource.id)
+                .then(|| self.organization_ref()),
+            kind::AGENT => Some(self.organization_ref()),
+            kind::MESSAGE => self.message_of(resource).map(|message| {
+                ResourceRef::new(
+                    self.scope(),
+                    kind::of(kind::CONVERSATION),
+                    message.conversation.clone(),
+                )
+            }),
+            _ => None,
+        }
+    }
+
+    fn owner(&self, resource: &ResourceRef) -> Option<PrincipalId> {
+        if resource.scope != self.scope() {
+            return None;
+        }
+        match resource.kind.as_str() {
+            kind::MESSAGE => self
+                .message_of(resource)
+                .map(|message| message.author.clone()),
+            kind::AGENT => {
+                let agent = self
+                    .agents
+                    .keys()
+                    .find(|agent| agent.as_str() == resource.id.as_str())?;
+                self.policy.principal(agent)?.owner
+            }
+            _ => None,
+        }
+    }
+
+    fn own_rows(&self, principal: &PrincipalId, object: &ResourceRef) -> Vec<RelationRow> {
+        self.policy.own_rows(principal, object)
+    }
+
+    fn set_rows(&self, object: &ResourceRef) -> Vec<RelationRow> {
+        self.policy.set_rows(object)
+    }
+
+    fn candidate_objects(
+        &self,
+        principal: &PrincipalId,
+        scope: &Scope,
+        kind: &ResourceKind,
+        after: Option<&ResourceId>,
+        limit: usize,
+    ) -> Vec<ResourceId> {
+        self.policy
+            .candidate_objects(principal, scope, kind, after, limit)
+    }
+
+    fn holders(
+        &self,
+        object: &ResourceRef,
+        role: Option<&RoleName>,
+        after: Option<&PrincipalId>,
+        limit: usize,
+    ) -> Vec<PrincipalId> {
+        self.policy.holders(object, role, after, limit)
+    }
+}
+
+impl HostFacts for MemoryHost {
+    fn conversation(&self, id: &ResourceId) -> Option<Conversation> {
+        self.conversations.get(id).cloned()
+    }
+
+    fn channel_named(&self, name: &str) -> Option<ResourceId> {
+        self.conversations
+            .values()
+            .find(|conversation| conversation.name.as_deref() == Some(name))
+            .map(|conversation| conversation.id.clone())
+    }
+
+    fn dm_between(&self, one: &PrincipalId, other: &PrincipalId) -> Option<ResourceId> {
+        self.conversations
+            .values()
+            .filter(|conversation| conversation.kind == crate::conversation::ConversationKind::Dm)
+            .find(|conversation| {
+                let place = ResourceRef::new(
+                    self.scope(),
+                    kind::of(kind::CONVERSATION),
+                    conversation.id.clone(),
+                );
+                !self.policy.own_rows(one, &place).is_empty()
+                    && !self.policy.own_rows(other, &place).is_empty()
+            })
+            .map(|conversation| conversation.id.clone())
+    }
+
+    fn message(&self, conversation: &ResourceId, seq: u64) -> Option<Message> {
+        self.messages.get(&(conversation.clone(), seq)).cloned()
+    }
+
+    fn message_by_client(&self, author: &PrincipalId, client_id: &ClientId) -> Option<Message> {
+        self.messages
+            .values()
+            .find(|message| &message.author == author && &message.client_id == client_id)
+            .cloned()
+    }
+
+    fn timeline(&self, conversation: &ResourceId, range: Range, limit: usize) -> Vec<Message> {
+        self.page(conversation, None, range, limit)
+    }
+
+    fn replies(
+        &self,
+        conversation: &ResourceId,
+        root: u64,
+        range: Range,
+        limit: usize,
+    ) -> Vec<Message> {
+        self.page(conversation, Some(root), range, limit)
+    }
+
+    fn agent_principal(
+        &self,
+        owner: &PrincipalId,
+        home: &HomeId,
+        agent: &AgentRef,
+    ) -> Option<PrincipalId> {
+        self.agents
+            .iter()
+            .find(|(principal, (at, named))| {
+                at == home
+                    && named == agent
+                    && self
+                        .policy
+                        .principal(principal)
+                        .is_some_and(|facts| facts.owner.as_ref() == Some(owner))
+            })
+            .map(|(principal, _)| principal.clone())
+    }
+
+    fn agent_home(&self, principal: &PrincipalId) -> Option<(HomeId, AgentRef)> {
+        self.agents.get(principal).cloned()
+    }
+
+    fn delivery(&self, id: &DeliveryId) -> Option<Delivery> {
+        self.deliveries.get(id).cloned()
+    }
+
+    fn pending_deliveries(&self, home: &HomeId, limit: usize) -> Vec<Delivery> {
+        self.deliveries
+            .values()
+            .filter(|delivery| &delivery.home == home && delivery.state == DeliveryState::Pending)
+            .take(limit)
+            .cloned()
+            .collect()
+    }
+}

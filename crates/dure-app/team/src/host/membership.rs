@@ -1,0 +1,152 @@
+//! Channels and direct conversations: creating, joining and leaving them.
+
+use super::decide::Draft;
+use super::{Change, Refusal, Reply};
+use crate::conversation::{Conversation, ConversationKind, Visibility, check_name};
+use crate::id::{PrincipalId, PrincipalKind, ResourceId};
+use crate::names::{action, role};
+use crate::policy::{Actor, SetRef, Subject};
+use crate::resource::ResourceRef;
+
+impl Draft<'_> {
+    /// Makes `member` a member, and a moderator when the organization lets
+    /// them moderate the conversations they are in.
+    pub(super) fn admit_member(&mut self, member: &Actor, on: &ResourceRef) -> Result<(), Refusal> {
+        self.grant_to(&member.principal, role::CONVERSATION_MEMBER, on)?;
+        if self.allows(
+            member,
+            action::CONVERSATION_MODERATE,
+            &self.host.organization_ref(),
+        ) {
+            self.grant_to(&member.principal, role::CONVERSATION_MODERATOR, on)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn create_channel(
+        &mut self,
+        actor: &Actor,
+        id: &ResourceId,
+        name: &str,
+        visibility: Visibility,
+    ) -> Result<Reply, Refusal> {
+        let organization = self.host.organization_ref();
+        self.allow(actor, action::CONVERSATION_CREATE, &organization)?;
+        check_name(name).map_err(Refusal::InvalidName)?;
+        if self.host.facts.conversation(id).is_some() {
+            return Err(Refusal::IdTaken);
+        }
+        if self.host.facts.channel_named(name).is_some() {
+            return Err(Refusal::NameTaken);
+        }
+        self.changes.push(Change::PutConversation(Conversation {
+            id: id.clone(),
+            kind: ConversationKind::Channel,
+            visibility,
+            name: Some(name.to_string()),
+            last_seq: 0,
+        }));
+        let channel = self.host.conversation_ref(id);
+        self.admit_member(actor, &channel)?;
+        if visibility == Visibility::Open {
+            // What an open channel gives the organization: its own rows, on
+            // itself, for the organization's members and viewers.
+            for (members, gives) in [
+                (role::ORGANIZATION_MEMBER, role::CONVERSATION_OPEN),
+                (role::ORGANIZATION_VIEWER, role::CONVERSATION_OPEN_READ),
+            ] {
+                let set = SetRef {
+                    object: organization.clone(),
+                    role: role::of(members),
+                };
+                self.grant(Subject::Set(set), gives, &channel)?;
+            }
+        }
+        Ok(Reply::Conversation { id: id.clone() })
+    }
+
+    pub(super) fn open_dm(
+        &mut self,
+        actor: &Actor,
+        id: &ResourceId,
+        with: &PrincipalId,
+        via: &ResourceId,
+    ) -> Result<Reply, Refusal> {
+        self.allow(actor, action::DM_OPEN, &self.host.organization_ref())?;
+        if with == &actor.principal {
+            return Err(Refusal::NotAddressable);
+        }
+        if let Some(existing) = self.host.facts.dm_between(&actor.principal, with) {
+            return Ok(Reply::Conversation { id: existing });
+        }
+        let peer = self
+            .host
+            .facts
+            .principal(with)
+            .ok_or(Refusal::UnknownPrincipal)?;
+        let shared = self.host.conversation_ref(via);
+        if !self.allows(actor, action::CONVERSATION_READ, &shared)
+            || !self.allows(&Actor::of(with.clone()), action::CONVERSATION_READ, &shared)
+        {
+            return Err(Refusal::NotShared);
+        }
+        if self.host.facts.conversation(id).is_some() {
+            return Err(Refusal::IdTaken);
+        }
+        self.changes.push(Change::PutConversation(Conversation {
+            id: id.clone(),
+            kind: ConversationKind::Dm,
+            visibility: Visibility::Private,
+            name: None,
+            last_seq: 0,
+        }));
+        let dm = self.host.conversation_ref(id);
+        self.grant_to(&actor.principal, role::CONVERSATION_MEMBER, &dm)?;
+        if peer.kind.is(PrincipalKind::PERSON) {
+            self.grant_to(with, role::CONVERSATION_MEMBER, &dm)?;
+        } else if peer.kind.is(PrincipalKind::AGENT) {
+            // Only its owner writes to an agent directly.
+            self.allow(actor, action::AGENT_MANAGE, &self.host.agent_ref(with))?;
+            self.grant_to(with, role::AGENT_SEAT, &dm)?;
+        } else {
+            return Err(Refusal::NotAddressable);
+        }
+        Ok(Reply::Conversation { id: id.clone() })
+    }
+
+    pub(super) fn join(
+        &mut self,
+        actor: &Actor,
+        conversation: &ResourceId,
+    ) -> Result<Reply, Refusal> {
+        let found = self.conversation(conversation)?;
+        if found.kind != ConversationKind::Channel {
+            return Err(Refusal::NotAChannel);
+        }
+        let channel = self.host.conversation_ref(conversation);
+        self.allow(actor, action::CONVERSATION_JOIN, &channel)?;
+        if !self.holds(&actor.principal, role::CONVERSATION_MEMBER, &channel) {
+            self.admit_member(actor, &channel)?;
+        }
+        Ok(Reply::Done)
+    }
+
+    pub(super) fn leave(
+        &mut self,
+        actor: &Actor,
+        conversation: &ResourceId,
+    ) -> Result<Reply, Refusal> {
+        let found = self.conversation(conversation)?;
+        if found.kind != ConversationKind::Channel {
+            return Err(Refusal::NotAChannel);
+        }
+        let channel = self.host.conversation_ref(conversation);
+        self.allow(actor, action::CONVERSATION_LEAVE, &channel)?;
+        self.revoke(
+            &actor.principal,
+            &[role::CONVERSATION_MEMBER, role::CONVERSATION_MODERATOR],
+            &channel,
+        );
+        Ok(Reply::Done)
+    }
+}
