@@ -1,5 +1,15 @@
 import { Clock3, Cpu, Gauge, Shield, X } from "lucide-react";
-import { type ReactElement, useEffect, useRef, useState } from "react";
+import {
+	type ReactElement,
+	type ReactNode,
+	useEffect,
+	useRef,
+	useState,
+} from "react";
+import {
+	CHECK_FOR_UPDATES_VALUE,
+	ModelRuntimeFooter,
+} from "@/components/agents/ModelRuntimeFooter";
 import type { AgentLaunchControlsPresentation } from "@/components/agents/useAgentToolbarControls";
 import { useProviderCatalog } from "@/components/agents/useProviderCatalog";
 import { Button } from "@/components/ui/button";
@@ -23,6 +33,10 @@ import {
 import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeLaunchSelection";
 import { agentRuntimeSettingActions } from "@/lib/agents/agentRuntimeSettingActions";
 import type { ProviderCatalogSource } from "@/lib/agents/providerModelCatalogSource";
+import {
+	type LaunchRuntime,
+	launchRuntimeVersion,
+} from "@/lib/agents/providerModelRequirements";
 import { permissionModeLabel } from "@/lib/agents/providerPermissions";
 import {
 	humanizeModelId,
@@ -45,6 +59,7 @@ function SelectionPill({
 	open,
 	onOpenChange,
 	status,
+	footer,
 }: {
 	label: string;
 	display: string;
@@ -56,12 +71,15 @@ function SelectionPill({
 		value: string | null;
 		label: string;
 		tone?: "danger";
+		unavailableReason?: string;
 	}[];
 	disabled: boolean;
 	onSelect: (next: string | null) => void;
 	open?: boolean;
 	onOpenChange?: (open: boolean) => void;
 	status?: string;
+	/** Rendered after the options, inside the menu. */
+	footer?: ReactNode;
 }) {
 	return (
 		<SelectField
@@ -90,16 +108,22 @@ function SelectionPill({
 					}
 					value={option.value ?? ""}
 					className={option.tone === "danger" ? "text-destructive" : undefined}
+					disabled={option.unavailableReason !== undefined}
+					description={option.unavailableReason}
 				>
 					{option.label}
 				</SelectOption>
 			))}
+			{footer}
 		</SelectField>
 	);
 }
 
 interface AgentLaunchSelectionOwnerOptions {
 	provider: Provider;
+	/** What runs this launch's model; a Chat compares the catalog with its
+	 * runtime's version. */
+	runtime: LaunchRuntime;
 	/** The launch selection this surface owns; none offers no pills. */
 	launch: AgentRuntimeLaunchSelectionView | undefined;
 	observedModel?: string | null;
@@ -114,6 +138,7 @@ interface AgentLaunchSelectionOwnerOptions {
  * action-time source snapshot, never from an unloaded pane projection. */
 export function useAgentLaunchSelectionOwner({
 	provider,
+	runtime,
 	launch,
 	observedModel = null,
 	catalog = null,
@@ -121,12 +146,14 @@ export function useAgentLaunchSelectionOwner({
 	busy,
 }: AgentLaunchSelectionOwnerOptions): AgentLaunchSelectionSurface | undefined {
 	const discovered = useProviderCatalog(catalogSource);
-	const models = discovered.models ?? (discovered.error ? [] : (catalog ?? []));
+	const models =
+		discovered.catalog?.models ?? (discovered.error ? [] : (catalog ?? []));
 	const settings = launch
 		? agentRuntimeSettingActions({
 				provider,
 				launch,
 				models,
+				runtimeVersion: launchRuntimeVersion(discovered.catalog, runtime),
 				observedModel,
 				busy,
 				refreshCatalog: catalogSource ? discovered.refresh : undefined,
@@ -234,8 +261,13 @@ export function AgentLaunchSelectionSurfaceControls({
 			: presentation.hidden.has(id)
 				? null
 				: presentation.slot(id, node);
-	const { modelOptions, effortOptions, permissionOptions, observedModel } =
-		launch;
+	const {
+		modelOptions,
+		modelRuntimeNote,
+		effortOptions,
+		permissionOptions,
+		observedModel,
+	} = launch;
 	const selectableModelOptions = [
 		{ value: null, label: t("agents.quickDispatch.autoModel") },
 		...modelOptions,
@@ -366,9 +398,18 @@ export function AgentLaunchSelectionSurfaceControls({
 								? t("agents.runtime.settingsPending")
 								: catalogStatus
 						}
+						footer={
+							modelRuntimeNote !== undefined && (
+								<ModelRuntimeFooter note={modelRuntimeNote} />
+							)
+						}
 						disabled={busy}
 						onSelect={(value) => {
-							void run({ kind: "select", field: "model", value });
+							void run(
+								value === CHECK_FOR_UPDATES_VALUE
+									? { kind: "check_for_updates" }
+									: { kind: "select", field: "model", value },
+							);
 						}}
 					/>,
 				)}
