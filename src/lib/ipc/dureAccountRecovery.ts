@@ -1,10 +1,16 @@
 import {
+	type AgentRecoveryRead,
+	isRecoveryHold,
+	parseRecoveryHeld,
+	parseRecoveryMoves,
+	parseRecoveryPin,
 	parseRecoveryPolicy,
 	parseRecoveryProfile,
 	parseRecoveryWaits,
 	parseSignedOutSwitches,
 	type RecoveryAccount,
 	type RecoveryGroup,
+	type RecoveryPin,
 	type RecoveryPolicy,
 	type RecoveryProfile,
 	type RecoveryWaits,
@@ -16,6 +22,10 @@ import {
 	DureBackendRequestError,
 } from "@/lib/ipc/dureBackend";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
+
+/** The backend capability that keeps an Agent on its account. A backend
+ * without it neither pins nor serves why it holds an Agent. */
+export const RECOVERY_BOUNDARY_CAPABILITY = "account_recovery.boundary.v1";
 
 export interface RecoverySettingsSnapshot {
 	providerId: string;
@@ -145,9 +155,53 @@ export function createAccountRecoveryClient(
 			const signedOutSwitches = parseSignedOutSwitches(
 				response.result.signedOutSwitches,
 			);
-			return waits && signedOutSwitches
-				? { waits, signedOutSwitches }
+			const held = parseRecoveryHeld(response.result.held);
+			return waits && signedOutSwitches && held
+				? { waits, signedOutSwitches, held }
 				: invalid();
+		},
+		/** Why recovery keeps one Agent on its account, and every account
+		 * move it made for the Agent, oldest first. */
+		async read(agentId: string): Promise<AgentRecoveryRead> {
+			const response = await request(
+				"agent_recovery.read",
+				{ schemaVersion: 1, agentId },
+				{ kind: "complete_selected_snapshot" },
+			);
+			const { held } = response.result;
+			const moves = parseRecoveryMoves(response.result.moves);
+			if (!moves || (held !== undefined && !isRecoveryHold(held))) invalid();
+			return { held: held ?? null, moves };
+		},
+		/** Whether a person kept the Agent on its account. A backend without
+		 * pins fails with `RECOVERY_BOUNDARY_CAPABILITY`. */
+		async pin(
+			agentId: string,
+		): Promise<{ pin: RecoveryPin; routeAuthority: DureBackendRouteAuthorityV1 }> {
+			const response = await request(
+				"agent_recovery.pin.get",
+				{ schemaVersion: 1, agentId },
+				{ kind: "complete_selected_snapshot" },
+			);
+			const pin = parseRecoveryPin(response.result, agentId);
+			return pin
+				? { pin, routeAuthority: response.routeAuthority }
+				: invalid();
+		},
+		/** Keeps the Agent on its account, or lets recovery move it again, on
+		 * the backend generation that served its pin. */
+		async setPin(
+			agentId: string,
+			pinned: boolean,
+			routeAuthority: DureBackendRouteAuthorityV1,
+		): Promise<RecoveryPin> {
+			const response = await request(
+				"agent_recovery.pin.put",
+				{ schemaVersion: 1, agentId, pinned },
+				{ kind: "exact", authority: routeAuthority },
+			);
+			const pin = parseRecoveryPin(response.result, agentId);
+			return pin && pin.pinned === pinned ? pin : invalid();
 		},
 	};
 }

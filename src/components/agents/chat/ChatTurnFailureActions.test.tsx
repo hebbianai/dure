@@ -231,6 +231,83 @@ describe("a failed turn's actions", () => {
 		).toBeTruthy();
 	});
 
+	it("say why recovery keeps a waiting conversation on its own account", () => {
+		const continuesAtMs = new Date(2026, 10, 26, 3, 10).getTime();
+		render(
+			<AgentChatSurface
+				session={failedSession(failedTurns({ reason: "usage_limit" }))}
+				recovery={{
+					...recoveryHandlers(false),
+					continuesAtMs,
+					held: { reason: "other_organization", account: "personal" },
+				}}
+			/>,
+		);
+		const actions = document.querySelector("[data-turn-failure-actions]");
+		expect(actions?.textContent).toContain(
+			t("agents.chat.recovery.heldOtherOrganization", { account: "personal" }) +
+				t("agents.chat.recovery.continuesAt", {
+					time: continuationTimeLabel(continuesAtMs, currentLang()),
+				}),
+		);
+	});
+
+	it("name each move on the turn it answered, with both organizations", () => {
+		const rows = failedTurns({ reason: "usage_limit" }, { reason: "usage_limit" });
+		const failures = rows.filter(
+			(row) =>
+				row.item.body.type === "lifecycle" &&
+				row.item.body.state === "turn_failed",
+		);
+		const moves = new Map(
+			[
+				{
+					failureItemId: failures[0]!.item.itemId,
+					from: { account: "personal", organization: "Example Co" },
+					to: { account: "work", organization: "Example Co" },
+				},
+				{
+					failureItemId: failures[1]!.item.itemId,
+					from: { account: "work", organization: "Example Co" },
+					to: { account: "spare", organization: null },
+				},
+			].map((move) => [move.failureItemId, move]),
+		);
+		render(
+			<AgentChatSurface
+				session={failedSession(rows)}
+				recovery={{
+					manageAccounts: vi.fn(),
+					handedOff: { fromName: "work", toName: "spare", resend: vi.fn() },
+					moves,
+				}}
+			/>,
+		);
+		const side = (account: string, organization: string) =>
+			t("agents.chat.recovery.moveSide", { account, organization });
+		expect(
+			[...document.querySelectorAll("[data-recovery-move]")].map(
+				(move) => move.textContent,
+			),
+		).toEqual([
+			t("agents.chat.recovery.moved", {
+				from: side("personal", "Example Co"),
+				to: side("work", "Example Co"),
+			}),
+			t("agents.chat.recovery.moved", {
+				from: side("work", "Example Co"),
+				to: t("agents.chat.recovery.moveSideUnknown", { account: "spare" }),
+			}),
+		]);
+		// The named move says where it went; the handoff adds no second line.
+		expect(
+			screen.queryByText(
+				t("agents.chat.recovery.handedOff", { from: "work", to: "spare" }),
+			),
+		).toBeNull();
+		expect(button(t("agents.chat.recovery.resend"))).toBeTruthy();
+	});
+
 	it("offer sign-in and switch for an expired sign-in, and nothing for a generic failure", () => {
 		const recovery = recoveryHandlers();
 		render(

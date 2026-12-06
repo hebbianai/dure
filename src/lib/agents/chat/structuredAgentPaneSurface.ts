@@ -36,7 +36,36 @@ interface StructuredAgentPaneRecoveryV1 {
 	/** The backend continues the failed turn at this Unix millisecond, once
 	 * the provider's limit has reset. */
 	readonly continuesAtMs: number | null;
+	/** Why recovery keeps the conversation on its own account instead of
+	 * moving it, and that account's name. */
+	readonly held: StructuredAgentPaneRecoveryHeld | null;
+	/** Every account move recovery made for the conversation, on the failed
+	 * item it answered, oldest first. */
+	readonly moves: readonly StructuredAgentPaneMoveV1[];
 }
+
+/** Why recovery keeps a conversation on its own account, and that
+ * account's name. */
+export interface StructuredAgentPaneRecoveryHeld {
+	readonly reason: "pinned" | "other_organization";
+	readonly account: string;
+}
+
+/** One side of a move: the account's name and its organization's, null
+ * when the provider does not report one. */
+export interface StructuredAgentPaneMoveSideV1 {
+	readonly account: string;
+	readonly organization: string | null;
+}
+
+export interface StructuredAgentPaneMoveV1 {
+	readonly failureItemId: string;
+	readonly from: StructuredAgentPaneMoveSideV1;
+	readonly to: StructuredAgentPaneMoveSideV1;
+}
+
+/** The most moves a presentation carries, as the backend lists them. */
+const MOVES_LIMIT = 20;
 
 export interface StructuredAgentPanePresentationV1 {
 	readonly schemaVersion: 1;
@@ -140,6 +169,8 @@ function parseRecovery(
 			"signIn",
 			"handedOff",
 			"continuesAtMs",
+			"held",
+			"moves",
 		]) ||
 		!nullableText(candidate.switchAccountTarget, ID_LIMIT) ||
 		typeof candidate.signIn !== "boolean" ||
@@ -149,6 +180,9 @@ function parseRecovery(
 		)
 	)
 		return undefined;
+	const held = parseHeld(candidate.held);
+	const moves = parseMoves(candidate.moves);
+	if (held === undefined || !moves) return undefined;
 	let handedOff: StructuredAgentPaneRecoveryV1["handedOff"] = null;
 	if (candidate.handedOff !== null) {
 		const handoff = record(candidate.handedOff);
@@ -174,7 +208,52 @@ function parseRecovery(
 		signIn: candidate.signIn,
 		handedOff,
 		continuesAtMs: candidate.continuesAtMs as number | null,
+		held,
+		moves,
 	};
+}
+
+function parseMoveSide(value: unknown): StructuredAgentPaneMoveSideV1 | undefined {
+	const side = record(value);
+	return side &&
+		hasOnlyKeys(side, ["account", "organization"]) &&
+		identifier(side.account) &&
+		(side.organization === null || identifier(side.organization))
+		? { account: side.account, organization: side.organization as string | null }
+		: undefined;
+}
+
+function parseMoves(value: unknown): StructuredAgentPaneMoveV1[] | undefined {
+	if (!Array.isArray(value) || value.length > MOVES_LIMIT) return;
+	const moves: StructuredAgentPaneMoveV1[] = [];
+	for (const entry of value) {
+		const move = record(entry);
+		const from = parseMoveSide(move?.from);
+		const to = parseMoveSide(move?.to);
+		if (
+			!move ||
+			!hasOnlyKeys(move, ["failureItemId", "from", "to"]) ||
+			!identifier(move.failureItemId) ||
+			!from ||
+			!to
+		)
+			return;
+		moves.push({ failureItemId: move.failureItemId, from, to });
+	}
+	return moves;
+}
+
+function parseHeld(
+	value: unknown,
+): StructuredAgentPaneRecoveryV1["held"] | undefined {
+	if (value === null) return null;
+	const held = record(value);
+	return held &&
+		hasOnlyKeys(held, ["reason", "account"]) &&
+		(held.reason === "pinned" || held.reason === "other_organization") &&
+		identifier(held.account)
+		? { reason: held.reason, account: held.account }
+		: undefined;
 }
 
 const PRESENTATION_FLAGS = [

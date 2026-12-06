@@ -23,6 +23,14 @@ const presentation: StructuredAgentPanePresentationV1 = {
 		signIn: true,
 		handedOff: { fromName: "Personal", toName: "Work", resend: true },
 		continuesAtMs: 1_800_000_000_000,
+		held: { reason: "other_organization", account: "Personal" },
+		moves: [
+			{
+				failureItemId: "failure-1",
+				from: { account: "Personal", organization: "Example Co" },
+				to: { account: "Work", organization: null },
+			},
+		],
 	},
 };
 
@@ -54,6 +62,24 @@ describe("structured Agent pane presentation", () => {
 				recovery: {
 					...presentation.recovery,
 					handedOff: { toName: "Work", resend: true, run: "x" },
+				},
+			},
+			{
+				...presentation,
+				recovery: {
+					...presentation.recovery,
+					held: { reason: "moved", account: "Personal" },
+				},
+			},
+			{
+				...presentation,
+				recovery: { ...presentation.recovery, moves: undefined },
+			},
+			{
+				...presentation,
+				recovery: {
+					...presentation.recovery,
+					moves: [{ failureItemId: "", from: {}, to: {} }],
 				},
 			},
 		]) {

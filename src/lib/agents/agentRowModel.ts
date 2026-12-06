@@ -81,6 +81,12 @@ const WAIT_REASON: Readonly<
 export interface AgentRecoveryNote {
 	/** When the same account continues it after its usage limit resets. */
 	readonly continuesAtMs?: number;
+	/** Why recovery keeps the waiting agent on its own account instead of
+	 * moving it; only beside `continuesAtMs`. */
+	readonly heldReason?: "pinned" | "other_organization";
+	/** The name of the account it waits for; absent for the provider's own
+	 * login. */
+	readonly heldAccount?: string;
 	/** Recovery is moving its expired sign-in to another account, so it reads
 	 * connecting. */
 	readonly switchingAccount?: true;
@@ -187,9 +193,18 @@ export function agentRecoveryNote(
 ): AgentRecoveryNote {
 	if (listed) return {};
 	if (recovery.switchingAccount) return { switchingAccount: true };
-	return recovery.continuesAtMs === undefined || state === "working"
-		? {}
-		: { continuesAtMs: recovery.continuesAtMs };
+	if (recovery.continuesAtMs === undefined || state === "working") return {};
+	return {
+		continuesAtMs: recovery.continuesAtMs,
+		...(recovery.heldReason
+			? {
+					heldReason: recovery.heldReason,
+					...(recovery.heldAccount
+						? { heldAccount: recovery.heldAccount }
+						: {}),
+				}
+			: {}),
+	};
 }
 
 export function agentRowStatus(

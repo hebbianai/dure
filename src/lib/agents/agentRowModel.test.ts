@@ -126,6 +126,31 @@ describe("agentRowModel", () => {
 		expect(asked.status).toEqual({ kind: "input" });
 		expect(asked).not.toHaveProperty("continuesAtMs");
 	});
+
+	it("says why recovery keeps a waiting agent on its own account", () => {
+		const held = agentRowModel({
+			agentId: "a",
+			title: "t",
+			state: "error",
+			continuesAtMs: 9_000,
+			heldReason: "other_organization",
+			heldAccount: "Work",
+		});
+		expect(held).toMatchObject({
+			continuesAtMs: 9_000,
+			heldReason: "other_organization",
+			heldAccount: "Work",
+		});
+		// The reason belongs to the wait: without one, the row says neither.
+		const working = agentRowModel({
+			agentId: "a",
+			title: "t",
+			state: "working",
+			continuesAtMs: 9_000,
+			heldReason: "pinned",
+		});
+		expect(working).not.toHaveProperty("heldReason");
+	});
 });
 
 describe("agentRowManagedState", () => {

@@ -20,7 +20,11 @@ import { CodeBlock } from "@/components/common/CodeBlock";
 import { EmptyHint } from "@/components/common/StatusBlocks";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
 import { Button } from "@/components/ui/button";
-import { ChatTurnFailureActions } from "@/components/agents/chat/ChatTurnFailureActions";
+import {
+	ChatTurnFailureActions,
+	recoveryMoveText,
+	useChatRecoveryMove,
+} from "@/components/agents/chat/ChatTurnFailureActions";
 import { ErrorText } from "@/components/ui/error-text";
 import { IconButton } from "@/components/ui/icon-button";
 import { useWorkspaceRuntimeActive } from "@/components/workspace/WorkspaceRuntimeContext";
@@ -490,6 +494,9 @@ function TurnFooter({
 	 * what to do next. */
 	actionable: boolean;
 }) {
+	const move = useChatRecoveryMove(
+		turn.state === "failed" ? turn.failure?.itemId : undefined,
+	);
 	if (turn.state === "active") return null;
 	const exceptional = turn.state !== "completed";
 	const worked =
@@ -537,7 +544,14 @@ function TurnFooter({
 					{failure.detail}
 				</span>
 			)}
-			{actionable && failure && <ChatTurnFailureActions failure={failure} />}
+			{move && (
+				<span data-recovery-move className="mt-0.5 basis-full">
+					{recoveryMoveText(move)}
+				</span>
+			)}
+			{actionable && failure && (
+				<ChatTurnFailureActions failure={failure} moved={move !== undefined} />
+			)}
 		</div>
 	);
 }
