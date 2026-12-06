@@ -49,6 +49,13 @@ that owns the row; plain dure ls asks this machine's backend only when it
 already runs. CONTINUES shows - and recoveryWaits is [] when none of them
 waits; CONTINUES shows unknown and recoveryWaits is null when that backend
 cannot say.
+AGENTS and ACCOUNT name the Session's Agents and the account each runs on, as
+the app lists them (clientProjection). For a live Session the app names none
+for, such as a Run started without a window, they come from this machine's
+backend when it already runs (backendProjection, null otherwise; a backend
+reached over SSH is not asked, and dure runs show <session-id> names the Agent
+there). ACCOUNT shows unknown when no Agent is bound to the Session's exact
+runtime.
 For durable Runs after restart, including headless Runs, use dure runs list.
 Plain dure ls lists every live Session first, reading the rest of the census when
 its first page of 128 rows is full, and fills the page with Sessions that are not

@@ -4,19 +4,23 @@ import { requestAppControl } from "./app-control-client.mjs";
 const NOTIFY_CAPABILITY = "agent.notify_v1";
 const MAX_CODE_POINTS = 280;
 const MAX_SESSION_ID_LENGTH = 512;
+/** Where reaching the person from a host without the app is tracked. */
+const BACKEND_HOST_ISSUE = "https://github.com/hebbianai/dure/issues/1297";
 
 const NOTIFY_HELP = `dure notify <message...> [--json]
 
 Show the person one short message as a desktop notification from the running
 Dure app on this computer. Inside an agent's pane it is titled with that agent
 and project, and clicking it opens the agent; anywhere else it is titled
-"Message from a command". The phone does not receive these messages yet.
+"Message from a command". The phone does not receive these messages yet, and
+from a host that runs only the Dure backend, such as a server or an SSH host,
+nothing reaches the person yet: ${BACKEND_HOST_ISSUE}
 
 Words are joined with spaces. The message is 1 to 280 characters; line breaks
 are kept, and other control characters or invisible characters that reorder or
 hide text are refused. Each sender may send 3 at once, then 1 every 20 seconds,
 and at most 30 an hour. Settings > Notifications > Messages from agents turns
-them off. Agents on SSH or remote hosts cannot reach the app.
+them off.
 
 Exit 0 when the message was shown, 1 when nothing was shown (notifications
 off, rate limited, failed, or no running app), 2 for a usage error.
@@ -114,7 +118,10 @@ export async function runNotifyCommand(args, {
   const descriptor = loadDescriptor();
   if (!descriptor) {
     refuse("client_unavailable",
-      "No running Dure app was found on this computer, so nothing was shown. dure notify shows messages through the app; agents on SSH or remote hosts cannot reach it.");
+      "No running Dure app was found on this computer, so nothing was shown. dure notify shows " +
+      "messages through the Dure app on the same computer; from a host that runs only the Dure " +
+      "backend, such as a server or an SSH host, it cannot reach your other computers or your " +
+      `phone yet: ${BACKEND_HOST_ISSUE}`);
     return 1;
   }
   if (!Array.isArray(descriptor.capabilities) || !descriptor.capabilities.includes(NOTIFY_CAPABILITY)) {

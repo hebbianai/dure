@@ -39,9 +39,9 @@ export async function listRunRecords({ backend, requestBackend, selector, cursor
 }
 
 /** The backend runtime observation of one Agent, or the error reading it. */
-async function inspectAgentRuntime({ backend, requestBackend }, agentId) {
+export async function inspectAgentRuntime({ backend, requestBackend, deadlineMs }, agentId) {
   const report = await collectAgentRuntimeCommand({ args: ["get", agentId],
-    resolveBackend: async () => backend, requestBackend });
+    resolveBackend: async () => backend, requestBackend, ...(deadlineMs === undefined ? {} : { deadlineMs }) });
   return report.ok ? { observation: report.result } : { error: report.error };
 }
 
