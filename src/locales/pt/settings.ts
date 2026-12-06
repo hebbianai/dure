@@ -373,6 +373,7 @@ export const settings: Record<string, string> = {
 		"Enviar feedback inclui sua mensagem, os seis valores de ambiente mostrados naquela caixa de diálogo, um endereço de contato se você digitar um, um token aleatório por instalação para limitar a frequência e, a menos que você a remova, uma captura de tela da janela do aplicativo mostrando o que estivesse na tela. Nada é enviado até você pressionar Enviar.",
 	"settings.privacy.feedback.onlyWhenSent": "Somente quando você envia",
 	"settings.accounts.systemLoginLabel": "Login do sistema {label} deste dispositivo",
+	"settings.accounts.noAgentRanYet": "Nenhum agente foi executado nesta conta pelo Dure ainda",
 	"settings.notifications.test.body": "Se esta notificação aparecer, os alertas de conclusão do agente usarão o mesmo caminho.",
 	"settings.privacy.usageData.desc": "Compartilha quais recursos você usa com a equipe do Dure por meio do PostHog (EUA). Nunca caminhos de arquivos, prompts, nomes de repositórios ou conteúdo do terminal. Nada é enviado até você ativar.",
 	"settings.privacy.usageData.notInBuild": "Não incluído nesta versão",
