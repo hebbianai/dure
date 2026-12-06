@@ -8,12 +8,15 @@
 //! call that creates or deletes one, each firing, and the jobs a compaction
 //! carries forward. These are internal provider formats, so an item is
 //! listed only when every field it needs is present, and an item is never
-//! inferred from file activity. Whether the provider process is alive at all
-//! is the Host's fact, not this reader's: callers gate the list with it.
+//! inferred from file activity: its own files only say when it was last
+//! active. The items that ended are kept with how and when they ended, so a
+//! view can show them beside the work still running. Whether the provider
+//! process is alive at all is the Host's fact, not this reader's: callers
+//! gate the list with it.
 use crate::transcript::bounded_suffix;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -39,6 +42,23 @@ pub struct BackgroundWorkSteps {
     pub total: u32,
 }
 
+/// How an item ended, as its end record says.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum BackgroundWorkOutcome {
+    Completed,
+    Failed,
+    /// Stopped before it finished, by the agent or the person.
+    Stopped,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Eq, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BackgroundWorkEnd {
+    pub outcome: BackgroundWorkOutcome,
+    pub ended_unix_ms: u64,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct BackgroundWorkItem {
@@ -50,6 +70,14 @@ pub struct BackgroundWorkItem {
     pub started_unix_ms: u64,
     pub steps: Option<BackgroundWorkSteps>,
     pub tokens: Option<u64>,
+    /// When a running item last wrote to its own records: a subagent's or
+    /// workflow's transcript, a monitor's latest event. Absent when they say
+    /// nothing about it, as for a shell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_activity_unix_ms: Option<u64>,
+    /// How and when the item ended; absent while it runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<BackgroundWorkEnd>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, Eq, PartialEq)]
@@ -84,11 +112,16 @@ pub const RECURRING_SCHEDULED_PROMPT_LIFETIME_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 #[derive(Serialize, Deserialize, Clone, Debug, Default, Eq, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct BackgroundWorkList {
-    /// Newest first, at most [`MAX_BACKGROUND_WORK_ITEMS`].
+    /// The running items, newest first, at most [`MAX_BACKGROUND_WORK_ITEMS`].
     pub items: Vec<BackgroundWorkItem>,
     /// Every running item, including those cut from `items`.
     pub counts: BackgroundWorkCounts,
     pub truncated: bool,
+    /// Items the same provider process started that have ended, each with
+    /// its `end`, the most recently ended first, at most
+    /// [`MAX_BACKGROUND_WORK_ITEMS`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ended: Vec<BackgroundWorkItem>,
 }
 
 pub(crate) struct Limits {
@@ -157,6 +190,23 @@ struct Tracked {
     deadline: Option<u64>,
 }
 
+/// An end record for one task id: its outcome, and when it was written if
+/// the record says.
+#[derive(Clone, Copy)]
+struct Ending {
+    outcome: BackgroundWorkOutcome,
+    at: Option<u64>,
+}
+
+impl Ending {
+    fn end(self) -> Option<BackgroundWorkEnd> {
+        self.at.map(|ended_unix_ms| BackgroundWorkEnd {
+            outcome: self.outcome,
+            ended_unix_ms,
+        })
+    }
+}
+
 /// What has been read of one conversation file so far. The file only grows,
 /// so each read parses what was appended since the last one.
 #[derive(Default)]
@@ -165,7 +215,13 @@ struct Scan {
     calls: HashMap<String, Call>,
     tracked: Vec<Tracked>,
     scheduled: Vec<ScheduledPrompt>,
-    ended: HashSet<String>,
+    /// The first end record of each task id.
+    ended: HashMap<String, Ending>,
+    /// Items that ended, in the order they did, at most
+    /// [`MAX_BACKGROUND_WORK_ITEMS`].
+    finished: Vec<BackgroundWorkItem>,
+    /// Each running monitor's latest event.
+    events: HashMap<String, u64>,
 }
 
 const MAX_SCANS: usize = 256;
@@ -215,14 +271,48 @@ impl Scan {
             self.line(line);
         }
         self.offset += complete as u64;
-        let ended = &self.ended;
-        self.tracked
-            .retain(|entry| !entry.aliases.iter().any(|alias| ended.contains(alias)));
-        self.scheduled.retain(|prompt| !ended.contains(&prompt.id));
+        self.finish_ended();
         if self.ended.len() > MAX_ENDED_IDS {
             self.ended.clear();
         }
+        if self.events.len() > MAX_ENDED_IDS {
+            self.events.clear();
+        }
         Some(())
+    }
+
+    /// Moves each tracked item an end record names to the ended items, and
+    /// drops the scheduled prompts one names.
+    fn finish_ended(&mut self) {
+        let ended = &self.ended;
+        let (finished, running): (Vec<_>, Vec<_>) = std::mem::take(&mut self.tracked)
+            .into_iter()
+            .partition(|entry| entry.aliases.iter().any(|alias| ended.contains_key(alias)));
+        self.tracked = running;
+        for entry in finished {
+            for alias in &entry.aliases {
+                self.events.remove(alias);
+            }
+            let end = entry
+                .aliases
+                .iter()
+                .find_map(|alias| ended.get(alias))
+                .and_then(|ending| ending.end());
+            // An end without a time cannot be placed beside the others.
+            if let Some(end) = end {
+                self.finished.push(BackgroundWorkItem {
+                    end: Some(end),
+                    ..entry.item
+                });
+            }
+        }
+        let excess = self
+            .finished
+            .len()
+            .saturating_sub(MAX_BACKGROUND_WORK_ITEMS);
+        self.finished.drain(..excess);
+        self.scheduled
+            .retain(|prompt| !ended.contains_key(&prompt.id));
     }
 
     fn line(&mut self, line: &str) {
@@ -239,22 +329,21 @@ impl Scan {
         let Ok(record) = serde_json::from_str::<Value>(line) else {
             return;
         };
+        let at = record
+            .get("timestamp")
+            .and_then(Value::as_str)
+            .and_then(parse_unix_ms);
         match record.get("type").and_then(Value::as_str) {
-            Some("assistant") => collect_calls(&record, &mut self.calls, &mut self.ended),
+            Some("assistant") => collect_calls(&record, at, &mut self.calls, &mut self.ended),
             Some("user") => {
-                resolve_results(
-                    &record,
-                    &mut self.calls,
-                    &mut self.tracked,
-                    &mut self.scheduled,
-                );
+                self.resolve_results(&record, at);
                 if let Some(text) = record.pointer("/message/content").and_then(Value::as_str) {
-                    collect_notifications(text, &mut self.ended);
+                    self.collect_notifications(text, at);
                 }
             }
             Some("queue-operation") => {
                 if let Some(text) = record.get("content").and_then(Value::as_str) {
-                    collect_notifications(text, &mut self.ended);
+                    self.collect_notifications(text, at);
                 }
             }
             // A one-shot job is deleted once it fires; a recurring one stays.
@@ -352,11 +441,19 @@ pub(crate) fn read_claude_background_work_at(
     now_unix_ms: u64,
     limits: &Limits,
 ) -> BackgroundWorkList {
-    let Some((mut tracked, ended)) = with_scan(conversation_file, limits, |scan| {
-        let mut tracked = scan.tracked.clone();
+    let Some((tracked, mut ended)) = with_scan(conversation_file, limits, |scan| {
+        let mut tracked: Vec<Tracked> = scan
+            .tracked
+            .iter()
+            .cloned()
+            .map(|mut entry| {
+                entry.item.last_activity_unix_ms = scan.events.get(&entry.item.id).copied();
+                entry
+            })
+            .collect();
         // A subagent the turn is still waiting on has no result yet.
         for (tool_use_id, call) in &scan.calls {
-            if call.name == "Agent" {
+            if call.name == "Agent" && !scan.ended.contains_key(tool_use_id) {
                 tracked.push(Tracked {
                     item: item(
                         tool_use_id.clone(),
@@ -369,19 +466,25 @@ pub(crate) fn read_claude_background_work_at(
                 });
             }
         }
-        (tracked, scan.ended.clone())
+        (tracked, scan.finished.clone())
     }) else {
         return BackgroundWorkList::default();
     };
     let side = conversation_file.with_extension("");
-    tracked.retain(|entry| !entry.aliases.iter().any(|alias| ended.contains(alias)));
+    let since =
+        |item: &BackgroundWorkItem| since_unix_ms.is_none_or(|since| item.started_unix_ms >= since);
 
     let mut running: Vec<BackgroundWorkItem> = tracked
         .into_iter()
-        .filter(|entry| since_unix_ms.is_none_or(|since| entry.item.started_unix_ms >= since))
+        .filter(|entry| since(&entry.item))
         .filter(|entry| entry.deadline.is_none_or(|deadline| now_unix_ms < deadline))
         .filter_map(|entry| enrich(entry.item, &side, limits))
         .collect();
+    ended.retain(since);
+    ended.sort_by(|a, b| {
+        let ended_at = |item: &BackgroundWorkItem| item.end.map(|end| end.ended_unix_ms);
+        ended_at(b).cmp(&ended_at(a)).then_with(|| a.id.cmp(&b.id))
+    });
     let mut counts = BackgroundWorkCounts::default();
     for entry in &running {
         match entry.kind {
@@ -402,6 +505,7 @@ pub(crate) fn read_claude_background_work_at(
         items: running,
         counts,
         truncated,
+        ended,
     }
 }
 
@@ -418,17 +522,24 @@ fn item(
         started_unix_ms: started,
         steps: None,
         tokens: None,
+        last_activity_unix_ms: None,
+        end: None,
     }
 }
 
-fn collect_calls(record: &Value, calls: &mut HashMap<String, Call>, ended: &mut HashSet<String>) {
+fn collect_calls(
+    record: &Value,
+    started: Option<u64>,
+    calls: &mut HashMap<String, Call>,
+    ended: &mut HashMap<String, Ending>,
+) {
     let Some(blocks) = record.pointer("/message/content").and_then(Value::as_array) else {
         return;
     };
-    let started = record
-        .get("timestamp")
-        .and_then(Value::as_str)
-        .and_then(parse_unix_ms);
+    let stopped = Ending {
+        outcome: BackgroundWorkOutcome::Stopped,
+        at: started,
+    };
     for block in blocks
         .iter()
         .filter(|block| block.get("type").and_then(Value::as_str) == Some("tool_use"))
@@ -443,12 +554,12 @@ fn collect_calls(record: &Value, calls: &mut HashMap<String, Call>, ended: &mut 
         match name {
             "TaskStop" => {
                 if let Some(task) = input.get("task_id").and_then(Value::as_str) {
-                    ended.insert(task.to_string());
+                    ended.entry(task.to_string()).or_insert(stopped);
                 }
             }
             "CronDelete" => {
                 if let Some(job) = input.get("id").and_then(Value::as_str) {
-                    ended.insert(job.to_string());
+                    ended.entry(job.to_string()).or_insert(stopped);
                 }
             }
             "Bash" if !is_true(input.get("run_in_background")) => {}
@@ -471,113 +582,155 @@ fn collect_calls(record: &Value, calls: &mut HashMap<String, Call>, ended: &mut 
     }
 }
 
-fn resolve_results(
-    record: &Value,
-    calls: &mut HashMap<String, Call>,
-    tracked: &mut Vec<Tracked>,
-    scheduled: &mut Vec<ScheduledPrompt>,
-) {
-    let Some(blocks) = record.pointer("/message/content").and_then(Value::as_array) else {
-        return;
-    };
-    let result = record.get("toolUseResult").unwrap_or(&Value::Null);
-    let text = |key: &str| result.get(key).and_then(Value::as_str).map(str::to_string);
-    for block in blocks
-        .iter()
-        .filter(|block| block.get("type").and_then(Value::as_str) == Some("tool_result"))
-    {
-        let Some(tool_use_id) = block.get("tool_use_id").and_then(Value::as_str) else {
-            continue;
+impl Scan {
+    fn resolve_results(&mut self, record: &Value, at: Option<u64>) {
+        let Some(blocks) = record.pointer("/message/content").and_then(Value::as_array) else {
+            return;
         };
-        let Some(call) = calls.remove(tool_use_id) else {
-            continue;
-        };
-        if call.name == "CronCreate" {
-            let prompt = text("id").zip(result.get("recurring").and_then(Value::as_bool));
-            schedule(
-                scheduled,
-                prompt.map(|(id, recurring)| ScheduledPrompt {
-                    id,
-                    schedule: text("humanSchedule").as_deref().and_then(label),
-                    recurring,
-                    created_unix_ms: call.started,
-                }),
-            );
-            continue;
-        }
-        let launched = text("status").as_deref() == Some("async_launched");
-        let entry = match call.name.as_str() {
-            "Bash" => text("backgroundTaskId").map(|task| {
-                let aliases = vec![task.clone(), tool_use_id.to_string()];
-                (
-                    item(task, BackgroundWorkKind::Shell, call.label, call.started),
-                    aliases,
-                    None,
-                )
-            }),
-            "Monitor" => text("taskId").map(|task| {
-                let deadline = (!is_true(result.get("persistent")))
-                    .then(|| result.get("timeoutMs").and_then(Value::as_u64))
-                    .flatten()
-                    .map(|timeout| call.started + timeout);
-                let aliases = vec![task.clone(), tool_use_id.to_string()];
-                (
-                    item(task, BackgroundWorkKind::Monitor, call.label, call.started),
-                    aliases,
-                    deadline,
-                )
-            }),
-            "Agent" if launched => text("agentId").map(|agent| {
-                let aliases = vec![agent.clone(), tool_use_id.to_string()];
-                (
-                    item(
-                        agent,
+        let result = record.get("toolUseResult").unwrap_or(&Value::Null);
+        let text = |key: &str| result.get(key).and_then(Value::as_str).map(str::to_string);
+        for block in blocks
+            .iter()
+            .filter(|block| block.get("type").and_then(Value::as_str) == Some("tool_result"))
+        {
+            let Some(tool_use_id) = block.get("tool_use_id").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(call) = self.calls.remove(tool_use_id) else {
+                continue;
+            };
+            if call.name == "CronCreate" {
+                let prompt = text("id").zip(result.get("recurring").and_then(Value::as_bool));
+                schedule(
+                    &mut self.scheduled,
+                    prompt.map(|(id, recurring)| ScheduledPrompt {
+                        id,
+                        schedule: text("humanSchedule").as_deref().and_then(label),
+                        recurring,
+                        created_unix_ms: call.started,
+                    }),
+                );
+                continue;
+            }
+            let launched = text("status").as_deref() == Some("async_launched");
+            if call.name == "Agent" && !launched {
+                // The turn waited for this subagent, and its result ends it.
+                let outcome = if is_true(block.get("is_error")) {
+                    BackgroundWorkOutcome::Failed
+                } else {
+                    BackgroundWorkOutcome::Completed
+                };
+                self.ended
+                    .entry(tool_use_id.to_string())
+                    .or_insert(Ending { outcome, at });
+                self.tracked.push(Tracked {
+                    item: item(
+                        tool_use_id.to_string(),
                         BackgroundWorkKind::Subagent,
                         call.label,
                         call.started,
                     ),
+                    aliases: vec![tool_use_id.to_string()],
+                    deadline: None,
+                });
+                continue;
+            }
+            let entry = match call.name.as_str() {
+                "Bash" => text("backgroundTaskId").map(|task| {
+                    let aliases = vec![task.clone(), tool_use_id.to_string()];
+                    (
+                        item(task, BackgroundWorkKind::Shell, call.label, call.started),
+                        aliases,
+                        None,
+                    )
+                }),
+                "Monitor" => text("taskId").map(|task| {
+                    let deadline = (!is_true(result.get("persistent")))
+                        .then(|| result.get("timeoutMs").and_then(Value::as_u64))
+                        .flatten()
+                        .map(|timeout| call.started + timeout);
+                    let aliases = vec![task.clone(), tool_use_id.to_string()];
+                    (
+                        item(task, BackgroundWorkKind::Monitor, call.label, call.started),
+                        aliases,
+                        deadline,
+                    )
+                }),
+                "Agent" if launched => text("agentId").map(|agent| {
+                    let aliases = vec![agent.clone(), tool_use_id.to_string()];
+                    (
+                        item(
+                            agent,
+                            BackgroundWorkKind::Subagent,
+                            call.label,
+                            call.started,
+                        ),
+                        aliases,
+                        None,
+                    )
+                }),
+                "Workflow" if launched => text("runId").map(|run| {
+                    let label = text("workflowName").as_deref().and_then(label);
+                    let mut aliases = vec![run.clone(), tool_use_id.to_string()];
+                    aliases.extend(text("taskId"));
+                    (
+                        item(run, BackgroundWorkKind::Workflow, label, call.started),
+                        aliases,
+                        None,
+                    )
+                }),
+                _ => None,
+            };
+            if let Some((item, aliases, deadline)) = entry {
+                self.tracked.push(Tracked {
+                    item,
                     aliases,
-                    None,
-                )
-            }),
-            "Workflow" if launched => text("runId").map(|run| {
-                let label = text("workflowName").as_deref().and_then(label);
-                let mut aliases = vec![run.clone(), tool_use_id.to_string()];
-                aliases.extend(text("taskId"));
-                (
-                    item(run, BackgroundWorkKind::Workflow, label, call.started),
-                    aliases,
-                    None,
-                )
-            }),
-            _ => None,
-        };
-        if let Some((item, aliases, deadline)) = entry {
-            tracked.push(Tracked {
-                item,
-                aliases,
-                deadline,
-            });
+                    deadline,
+                });
+            }
+        }
+    }
+
+    /// A notification ends the tasks it names only when it carries a status: a
+    /// running monitor reports each event as a notification without one, which
+    /// is that monitor's latest activity. One notification can name several
+    /// tasks (the record Claude Code writes for tasks a previous process left
+    /// unfinished).
+    fn collect_notifications(&mut self, text: &str, at: Option<u64>) {
+        for notification in text.split("<task-notification>").skip(1) {
+            let body = notification
+                .split("</task-notification>")
+                .next()
+                .unwrap_or("");
+            let Some(status) = tag_values(body, "status").first().copied() else {
+                if let Some(at) = at {
+                    for task in tag_values(body, "task-id") {
+                        let latest = self.events.entry(task.to_string()).or_default();
+                        *latest = (*latest).max(at);
+                    }
+                }
+                continue;
+            };
+            let ending = Ending {
+                outcome: outcome(status),
+                at,
+            };
+            for tag in ["task-id", "tool-use-id"] {
+                for id in tag_values(body, tag) {
+                    self.ended.entry(id.to_string()).or_insert(ending);
+                }
+            }
         }
     }
 }
 
-/// A notification ends the tasks it names only when it carries a status: a
-/// running monitor reports each event as a notification without one. One
-/// notification can name several tasks (the record Claude Code writes for
-/// tasks a previous process left unfinished).
-fn collect_notifications(text: &str, ended: &mut HashSet<String>) {
-    for notification in text.split("<task-notification>").skip(1) {
-        let body = notification
-            .split("</task-notification>")
-            .next()
-            .unwrap_or("");
-        if tag_values(body, "status").is_empty() {
-            continue;
-        }
-        for tag in ["task-id", "tool-use-id"] {
-            ended.extend(tag_values(body, tag).into_iter().map(str::to_string));
-        }
+/// What an end record's status says. Claude Code writes `completed`,
+/// `failed`, `stopped` and `killed`; any other status still ends the item.
+fn outcome(status: &str) -> BackgroundWorkOutcome {
+    match status {
+        "failed" | "error" => BackgroundWorkOutcome::Failed,
+        "stopped" | "killed" | "cancelled" | "canceled" => BackgroundWorkOutcome::Stopped,
+        _ => BackgroundWorkOutcome::Completed,
     }
 }
 
@@ -610,7 +763,9 @@ fn enrich(
             {
                 return None;
             }
-            item.tokens = output_tokens(&base.with_extension("jsonl"), limits.agent_bytes);
+            let transcript = base.with_extension("jsonl");
+            item.tokens = output_tokens(&transcript, limits.agent_bytes);
+            item.last_activity_unix_ms = modified_unix_ms(&transcript);
         }
         BackgroundWorkKind::Workflow => {
             if side
@@ -621,12 +776,21 @@ fn enrich(
                 return None;
             }
             let run = side.join("subagents").join("workflows").join(&item.id);
-            item.steps = journal_steps(&run.join("journal.jsonl"), limits.agent_bytes);
+            let journal = run.join("journal.jsonl");
+            item.steps = journal_steps(&journal, limits.agent_bytes);
             item.tokens = workflow_tokens(&run, limits);
+            item.last_activity_unix_ms = modified_unix_ms(&journal);
         }
         BackgroundWorkKind::Shell | BackgroundWorkKind::Monitor => {}
     }
     Some(item)
+}
+
+/// When `path` was last written, on the wall clock the records use.
+fn modified_unix_ms(path: &Path) -> Option<u64> {
+    let modified = fs::metadata(path).ok()?.modified().ok()?;
+    let elapsed = modified.duration_since(UNIX_EPOCH).ok()?;
+    u64::try_from(elapsed.as_millis()).ok()
 }
 
 fn journal_steps(journal: &Path, max_bytes: u64) -> Option<BackgroundWorkSteps> {

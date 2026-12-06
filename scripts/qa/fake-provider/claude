@@ -102,6 +102,7 @@ case "$scenario" in
   slow-boot) sleep "$(awk "BEGIN{print ${scenario_arg:-1000}/1000}")" ;;
   never-ready) sleep 3600; exit 0 ;;
 esac
+dure_qa_provider_activity
 dure_qa_tui_input_begin
 run_managed_hook SessionStart
 show_waiting

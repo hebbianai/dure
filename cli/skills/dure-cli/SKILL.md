@@ -29,6 +29,9 @@ driving and waiting on a session. Parse `--json` — `dure.sessions/v1`,
   `DURE_BACKEND_PROFILE` selects a backend. `inspect` needs only the session id.
 - **Space/pane id** (`desk-…`, `pane-…`) and **project id** — consumed by
   `dure run --space`, `dure run --project` and `dure client`, all in the `dure` skill.
+  The id of a pane that shows an agent also selects that agent for `read`,
+  `send`, `send-keys`, `wait`, `logs` and `enter`, whether or not a window has
+  mounted the pane; `client pane state` answers only mounted panes.
 
 Showing the person a result needs no identifier: present the file you made
 with `dure client pane open file PATH --window` (MCP: `app_file_present`). It

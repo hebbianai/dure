@@ -72,6 +72,9 @@ describe("workspace performance scenarios", () => {
 			workspacePerformanceQaPhaseFromLocation({ search: "?phase=retention" }),
 		).toBe("retention");
 		expect(
+			workspacePerformanceQaPhaseFromLocation({ search: "?phase=observers" }),
+		).toBe("observers");
+		expect(
 			workspacePerformanceQaPhaseFromLocation({
 				search: "?phase=native_focus",
 			}),
