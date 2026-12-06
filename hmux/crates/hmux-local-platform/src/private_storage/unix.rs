@@ -27,9 +27,20 @@ pub fn create_directory(path: &Path) -> Result<(), StorageError> {
 }
 
 pub fn validate_directory(path: &Path) -> Result<(), StorageError> {
+    private_directory_metadata(path).map(|_| ())
+}
+
+pub fn private_directory_metadata(path: &Path) -> Result<PrivateFileMetadata, StorageError> {
     let metadata = fs::symlink_metadata(path)
         .map_err(|error| StorageError::io("inspect private directory", path, error))?;
-    validate_metadata(path, &metadata, ExpectedKind::Directory, DIRECTORY_MODE)
+    validate_metadata(path, &metadata, ExpectedKind::Directory, DIRECTORY_MODE)?;
+    Ok(PrivateFileMetadata {
+        identity: PrivateFileIdentity {
+            volume: metadata.dev(),
+            object: metadata.ino(),
+        },
+        metadata,
+    })
 }
 
 pub fn open_new_file(path: &Path) -> Result<File, StorageError> {

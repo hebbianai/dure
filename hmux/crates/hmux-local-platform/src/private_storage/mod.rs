@@ -43,6 +43,11 @@ pub fn file_metadata(path: &Path) -> Result<PrivateFileMetadata, StorageError> {
     platform::private_file_metadata(path)
 }
 
+/// A private directory's identity and metadata from one validated observation.
+pub fn directory_metadata(path: &Path) -> Result<PrivateFileMetadata, StorageError> {
+    platform::private_directory_metadata(path)
+}
+
 pub fn file_identity(path: &Path) -> Result<PrivateFileIdentity, StorageError> {
     let (volume, object) = platform::private_file_identity(path)?;
     Ok(PrivateFileIdentity { volume, object })
