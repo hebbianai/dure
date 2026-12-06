@@ -351,10 +351,26 @@ function parseReservationCapability(source) {
   return value;
 }
 
+/** The largest build a reservation covers for a descendant that inherits it:
+ * a class build's whole class budget, which its warm-sized request was cut
+ * from, or else the bytes it reserved. A nested build (`tauri build` runs
+ * `pnpm build`, which runs `pnpm build:frontend`) then adopts its ancestor's
+ * reservation by class, whatever warm output either of them measured. */
+function reservationCoverBytes(record) {
+  return record.buildClass
+    ? Math.max(
+      record.requestedBytes,
+      BUILD_STORAGE_CLASSES[record.buildClass].budgetBytes,
+    )
+    : record.requestedBytes;
+}
+
+/** Adopt an inherited reservation when it covers `coverBytes`: the adopting
+ * build's class budget, or the bytes it would otherwise reserve. */
 export function adoptBuildStorageReservation({
   capability,
   cwd = process.cwd(),
-  requestedBytes,
+  coverBytes,
   reservationRoot = buildStorageReservationRoot(),
   pid = process.pid,
   ownerIdentity = processIdentity(pid),
@@ -362,14 +378,13 @@ export function adoptBuildStorageReservation({
   nowMs = Date.now(),
 } = {}) {
   const parsed = parseReservationCapability(capability);
-  if (!parsed || !Number.isSafeInteger(requestedBytes) || requestedBytes <= 0) {
+  if (!parsed || !Number.isSafeInteger(coverBytes) || coverBytes <= 0) {
     return null;
   }
   const volumeId = storageVolumeId(cwd);
   const directory = volumeDirectory(reservationRoot, volumeId);
   if (
     parsed.volumeId !== volumeId ||
-    parsed.requestedBytes < requestedBytes ||
     resolve(dirname(parsed.pathname)) !== resolve(directory) ||
     !RESERVATION_FILE_PATTERN.test(basename(parsed.pathname))
   ) {
@@ -386,7 +401,8 @@ export function adoptBuildStorageReservation({
     record.generation !== parsed.generation ||
     record.token !== parsed.token ||
     record.volumeId !== volumeId ||
-    record.requestedBytes !== parsed.requestedBytes
+    record.requestedBytes !== parsed.requestedBytes ||
+    reservationCoverBytes(record) < coverBytes
   ) {
     return null;
   }

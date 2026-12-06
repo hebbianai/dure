@@ -16,7 +16,10 @@ import {
   disposableRunnerAdmission,
   ensureHeadroom,
 } from "./build-storage-admission.mjs";
-import { inspectBuildStorageReservations } from "./build-storage-reservation.mjs";
+import {
+  BUILD_STORAGE_RESERVATION_ENV,
+  inspectBuildStorageReservations,
+} from "./build-storage-reservation.mjs";
 import { buildStorageClass, GIB } from "./disk-space.mjs";
 import { withoutLocalGitOverrides } from "./git-environment.mjs";
 import { observeWarmBuildOutput } from "./warm-build-output.mjs";
@@ -151,7 +154,6 @@ describe("build storage admission", () => {
         cwd: worktree,
         label: "custom build",
         buildClass: "dev",
-        requestedBytes: 20 * GIB,
         reservationOptions: {
           pid: 41, ownerIdentity: "fixture:41", observeProcesses, nowMs: 1_000,
         },
@@ -507,6 +509,63 @@ describe("class build sizing", () => {
     expect(hosted.result).toMatchObject({ ok: true, reservation: null });
     expect(hosted.reserve).not.toHaveBeenCalled();
     expect(warm).not.toHaveBeenCalled();
+  });
+
+  it("lets a nested build adopt its warm-sized ancestor's reservation by class", () => {
+    // `tauri build` runs `pnpm build` (full), which runs `pnpm build:frontend`.
+    // Each measures warm output on its own; the outer request may be the
+    // minimum while a nested request comes out larger.
+    const source = mkdtempSync(join(tmpdir(), "dure-storage-nested-"));
+    const reservationRoot = join(source, ".reservations");
+    const admitNested = (buildClass, warmBytes, pid, environment = {}) => ensureHeadroom({
+      cwd: source,
+      environment,
+      label: `${buildClass} build`,
+      buildClass,
+      log: () => {},
+      observeAvailableBytes: () => 100 * GIB,
+      observeWarmOutput: () => ({
+        bytes: warmBytes, targets: [{ path: "src-tauri/target", bytes: warmBytes }], redirect: null,
+      }),
+      reclaimOutputs: vi.fn(),
+      reservationRoot,
+      reservationOptions: {
+        pid, ownerIdentity: `fixture:${pid}`, observeProcesses, nowMs: 1_000,
+      },
+    });
+    let outer;
+    let small;
+    let larger;
+    try {
+      outer = admitNested("full", 45 * GIB, 41);
+      expect(outer.reservation.record).toMatchObject({
+        buildClass: "full", requestedBytes: 8 * GIB,
+      });
+      const inherited = { [BUILD_STORAGE_RESERVATION_ENV]: outer.reservation.capability };
+      for (const [buildClass, warmBytes] of [["full", 40 * GIB], ["frontend", 0]]) {
+        const nested = admitNested(buildClass, warmBytes, 42, inherited);
+        expect(nested).toMatchObject({ ok: true });
+        expect(nested.reservation).toMatchObject({ owned: false, record: outer.reservation.record });
+      }
+      const reservedBytes = () => inspectBuildStorageReservations({
+        cwd: source, reservationRoot, observeProcesses,
+      }).reservedBytes;
+      expect(reservedBytes()).toBe(8 * GIB);
+      outer.reservation.release();
+
+      // A smaller class never covers a larger one, however warm that one is.
+      small = admitNested("frontend", 0, 43);
+      larger = admitNested("full", 45 * GIB, 44, {
+        [BUILD_STORAGE_RESERVATION_ENV]: small.reservation.capability,
+      });
+      expect(larger.reservation).toMatchObject({
+        owned: true, record: { buildClass: "full", requestedBytes: 8 * GIB },
+      });
+      expect(reservedBytes()).toBe(18 * GIB);
+    } finally {
+      for (const lease of [outer, small, larger]) lease?.reservation?.release();
+      rmSync(source, { recursive: true, force: true });
+    }
   });
 
   it("counts the warm targets of the building worktree, not of the main checkout", () => {

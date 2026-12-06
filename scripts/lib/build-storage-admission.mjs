@@ -27,7 +27,8 @@ import {
 /** The bytes a build reserves. An explicit `requestedBytes` stands as given:
  * a helper build outside the classes, or a disposable runner's zero. A class
  * build requests what it can still add: its budget minus the warm output
- * already in its own target directories. */
+ * already in its own target directories. Only a class-sized reservation
+ * records its class, because a descendant adopts it by that class budget. */
 function storageRequest({
   buildClass, requestedBytes, checkout, environment, observeWarmOutput,
 }) {
@@ -187,7 +188,7 @@ export function ensureHeadroom({
           ...reservationOptions,
           capability: inherited,
           cwd: root,
-          requestedBytes,
+          coverBytes: request.sizing?.budgetBytes ?? requestedBytes,
           reservationRoot,
         });
       } catch {
@@ -211,7 +212,7 @@ export function ensureHeadroom({
         availableBytes: before,
         cwd: root,
         ownerCwd: cwd,
-        buildClass,
+        buildClass: request.sizing?.buildClass,
         floorBytes,
         label,
         requestedBytes,
@@ -271,7 +272,7 @@ export function ensureHeadroom({
         availableBytes: after,
         cwd: root,
         ownerCwd: cwd,
-        buildClass,
+        buildClass: request.sizing?.buildClass,
         floorBytes,
         label,
         requestedBytes,
