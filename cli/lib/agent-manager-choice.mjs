@@ -50,15 +50,16 @@ function receiptAgents(result, agentIds, managerChoice) {
 }
 
 /**
- * Put existing agents under another agent of their project, or at the top
- * level: the person's choice the Work view's Move under and Move to top level
- * record. The backend holds it, so it applies while the app is closed, and
+ * Put existing agents under another agent of their project, at the top
+ * level, or back under the parent each one's Run recorded: the person's
+ * choice the Work view's Move under, Move to top level and Move back record. The backend holds it, so it applies while the app is closed, and
  * the app shows it when it opens. The backend checks that the choice can
  * hold; the Work view's same-project rule is checked here when the app's
  * Agent list names both sides. Each Run keeps the parent it was started
  * with.
  */
-export async function collectAgentManagerChoice({ selectors, parent, registry, backend, requestBackend }) {
+export async function collectAgentManagerChoice({ selectors, parent, runParent = false, registry, backend,
+  requestBackend }) {
   try {
     if (!backend.profile.expected?.capabilities?.includes(AGENT_MANAGER_CAPABILITY)) {
       throw new ManagerChoiceError("backend_capability_missing",
@@ -77,7 +78,7 @@ export async function collectAgentManagerChoice({ selectors, parent, registry, b
       throw new ManagerChoiceError("manager_other_project",
         "The manager works in another project. An agent goes only under another agent of its project.");
     }
-    const managerChoice = manager ? { agentId: manager.agentId } : { topLevel: true };
+    const managerChoice = manager ? { agentId: manager.agentId } : runParent ? { runParent: true } : { topLevel: true };
     const agentIds = [...named.keys()];
     let response;
     try {
@@ -94,6 +95,7 @@ export async function collectAgentManagerChoice({ selectors, parent, registry, b
     const shown = (agent) => agent && { agentId: agent.agentId, name: agent.name };
     return {
       ok: true,
+      managerChoice,
       parent: shown(manager),
       agents: receiptAgents(response.result, agentIds, managerChoice).map((entry) => ({
         ...shown(named.get(entry.agentId)), changed: entry.changed, manager: shown(manager),
@@ -105,10 +107,13 @@ export async function collectAgentManagerChoice({ selectors, parent, registry, b
   }
 }
 
+const PLACED = (agent, managerChoice) => agent.manager ? `under ${agent.manager.name}`
+  : managerChoice?.runParent ? "back under the parent its Run recorded" : "at the top level";
+
 export function formatAgentManagerChoice(report) {
   return [
     ...report.agents.map((agent) => `${agent.name}: ${agent.changed ? "now" : "already"} ` +
-      (agent.manager ? `under ${agent.manager.name}` : "at the top level")),
+      PLACED(agent, report.managerChoice)),
     "Each Run keeps the parent it was started with, which dure wait --children and child results follow.",
   ].join("\n");
 }

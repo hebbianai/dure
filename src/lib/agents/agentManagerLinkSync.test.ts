@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
 	type AgentManagerChangeListener,
 	type AgentManagerLinkSyncDependencies,
+	holdAgentManagerChoices,
 	installAgentManagerLinkSync,
 } from "@/lib/agents/agentManagerLinkSync";
 import {
@@ -204,6 +205,42 @@ describe("installAgentManagerLinkSync", () => {
 		stop();
 		await f.announce("local");
 		expect(f.read).toHaveBeenCalledTimes(4);
+	});
+
+	it("keeps a held move over a read already on its way, and the backend's answer again once refused", async () => {
+		const f = fixture([managedAgentFixture({ id: "worker-1" })]);
+		f.read.mockImplementation(async (_profile, agentIds) => ({
+			links: new Map(
+				agentIds.map((agentId) => [
+					agentId,
+					{ managerChoice: { agentId: "lead" } },
+				]),
+			),
+			unread: new Set(),
+			choices: true,
+		}));
+		const stop = installAgentManagerLinkSync(f.deps);
+		await settle();
+		expect(f.agent("worker-1")?.managerChoice).toEqual({ agentId: "lead" });
+
+		const release = holdAgentManagerChoices("local", ["worker-1"], {
+			topLevel: true,
+		});
+		f.setAgents(
+			f.deps
+				.readAgents()
+				.map((agent) => ({ ...agent, managerChoice: { topLevel: true } })),
+		);
+		await f.announce("local", ["worker-1"]);
+		expect(f.agent("worker-1")?.managerChoice).toEqual({ topLevel: true });
+		expect(f.choose).not.toHaveBeenCalled();
+
+		release(new Map([["worker-1", { agentId: "lead" }]]));
+		await f.announce("local", ["worker-1"]);
+		expect(f.agent("worker-1")?.managerChoice).toEqual({ agentId: "lead" });
+		stop();
+		// A stopped sync holds nothing.
+		holdAgentManagerChoices("local", ["worker-1"], { topLevel: true })();
 	});
 
 	it("hands a choice this client kept to a backend that has none, once, and drops one it refuses", async () => {

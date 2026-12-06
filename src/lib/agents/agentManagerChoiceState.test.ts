@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { chooseAgentManagers } from "@/lib/agents/agentManagerChoiceState";
+import {
+	type AgentManagerLinkSyncDependencies,
+	installAgentManagerLinkSync,
+} from "@/lib/agents/agentManagerLinkSync";
+import { withReportedAgentManagerLinks } from "@/lib/agents/relations/agentManagerLink";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { useStore } from "@/store";
 import { managedAgentFixture } from "@/test/agentFixtures";
@@ -74,7 +79,11 @@ describe("chooseAgentManagers", () => {
 		);
 		refuse(new Error("refused"));
 		expect(await first).toEqual([
-			{ reason: "failed", agentIds: ["worker-1"], message: "refused" },
+			{
+				reason: "refused",
+				agentIds: ["worker-1"],
+				code: "agent_manager_choice_failed",
+			},
 		]);
 		expect(choiceOf("worker-1")).toEqual({ topLevel: true });
 	});
@@ -94,7 +103,7 @@ describe("chooseAgentManagers", () => {
 		expect(choiceOf("worker-1")).toEqual({ agentId: "lead" });
 	});
 
-	it("puts an agent back where it was when no backend runs it, its backend is older or refuses", async () => {
+	it("puts an agent back where it was when its backend is older or refuses, naming the refusal", async () => {
 		useStore.setState({
 			agents: [
 				{
@@ -134,20 +143,115 @@ describe("chooseAgentManagers", () => {
 		);
 		expect(failures).toEqual(
 			expect.arrayContaining([
-				{ reason: "no_backend", agentIds: ["unbacked"] },
 				{ reason: "backend_outdated", agentIds: ["old-worker"] },
-				{
-					reason: "failed",
-					agentIds: ["busy-worker"],
-					message: "The backend is busy.",
-				},
+				{ reason: "refused", agentIds: ["busy-worker"], code: "backend_busy" },
 			]),
 		);
-		expect(failures).toHaveLength(3);
+		expect(failures).toHaveLength(2);
 		expect(choiceOf("worker-1")).toEqual({ topLevel: true });
+		expect(choiceOf("unbacked")).toEqual({ topLevel: true });
 		expect(choiceOf("old-worker")).toEqual({ agentId: "lead" });
-		for (const id of ["unbacked", "busy-worker"]) {
-			expect(choiceOf(id)).toBeUndefined();
-		}
+		expect(choiceOf("busy-worker")).toBeUndefined();
+	});
+
+	it("keeps a move of an agent whose backend recorded another choice, while the backend decides and after", async () => {
+		useStore.setState({
+			agents: [
+				managedAgentFixture({ id: "lead" }),
+				managedAgentFixture({ id: "other" }),
+				managedAgentFixture({ id: "worker-1" }),
+			],
+		});
+		// The backend holds worker-1 under the lead, and answers so on every
+		// read until it records the move.
+		let recorded: { agentId: string } | { topLevel: true } = {
+			agentId: "lead",
+		};
+		const deps: AgentManagerLinkSyncDependencies = {
+			readAgents: () => useStore.getState().agents,
+			subscribe: (listener) =>
+				useStore.subscribe((state, previous) => {
+					if (state.agents !== previous.agents) listener();
+				}),
+			read: async (_profile, agentIds) => ({
+				links: new Map(
+					agentIds
+						.filter((agentId) => agentId === "worker-1")
+						.map((agentId) => [agentId, { managerChoice: recorded }]),
+				),
+				unread: new Set(),
+				choices: true,
+			}),
+			record: (reported) =>
+				useStore.setState((state) => {
+					const agents = withReportedAgentManagerLinks(state.agents, reported);
+					return agents === state.agents ? state : { agents: [...agents] };
+				}),
+			choose: async () => undefined,
+			forget: () => undefined,
+			watch: () => () => undefined,
+			now: () => 0,
+			setInterval: () => 0 as unknown as ReturnType<typeof setInterval>,
+			clearInterval: () => undefined,
+		};
+		const stop = installAgentManagerLinkSync(deps);
+		await vi.waitFor(() =>
+			expect(choiceOf("worker-1")).toEqual({ agentId: "lead" }),
+		);
+
+		let confirm: () => void = () => undefined;
+		const moving = chooseAgentManagers(
+			["worker-1"],
+			{ topLevel: true },
+			() =>
+				new Promise<void>((resolve) => {
+					confirm = () => {
+						recorded = { topLevel: true };
+						resolve();
+					};
+				}),
+		);
+		// Every write of the Agent list makes the sync record what it holds;
+		// a later, unrelated write must not put the agent back either.
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(choiceOf("worker-1")).toEqual({ topLevel: true });
+		useStore.setState((state) => ({ agents: [...state.agents] }));
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(choiceOf("worker-1")).toEqual({ topLevel: true });
+
+		confirm();
+		expect(await moving).toEqual([]);
+		useStore.setState((state) => ({ agents: [...state.agents] }));
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(choiceOf("worker-1")).toEqual({ topLevel: true });
+
+		// A refused move goes back to the backend's choice and stays there.
+		const refused = await chooseAgentManagers(
+			["worker-1"],
+			{ agentId: "other" },
+			async () => {
+				throw new Error("refused");
+			},
+		);
+		expect(refused).toHaveLength(1);
+		useStore.setState((state) => ({ agents: [...state.agents] }));
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(choiceOf("worker-1")).toEqual({ topLevel: true });
+		stop();
+	});
+
+	it("keeps the choice of an agent no backend runs on its Agent record", async () => {
+		useStore.setState({
+			agents: [
+				{ ...managedAgentFixture({ id: "lead" }), runtimeBinding: undefined },
+				{ ...managedAgentFixture({ id: "solo" }), runtimeBinding: undefined },
+			],
+		});
+		const choose = vi.fn(async () => undefined);
+		expect(
+			await chooseAgentManagers(["solo"], { agentId: "lead" }, choose),
+		).toEqual([]);
+		expect(choose).not.toHaveBeenCalled();
+		expect(choiceOf("solo")).toEqual({ agentId: "lead" });
 	});
 });

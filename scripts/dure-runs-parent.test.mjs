@@ -51,6 +51,7 @@ describe("dure runs parent", () => {
     const lead = { agentId: "agent-lead", name: "batch-lead" };
     expect(report).toEqual({
       schemaVersion: 1, apiVersion: "dure.runs/v1", action: "parent", ok: true,
+      managerChoice: { agentId: "agent-lead" },
       parent: lead,
       agents: [
         { agentId: "agent-w1", name: "worker-1", changed: true, manager: lead },
@@ -74,6 +75,14 @@ describe("dure runs parent", () => {
     const { report, requests } = await runsParent(["agent-w1", "--no-parent"]);
     expect(requests[0].body).toEqual({ schemaVersion: 1, agentIds: ["agent-w1"], managerChoice: { topLevel: true } });
     expect(formatRunsCommand(report).split("\n")[0]).toBe("worker-1: now at the top level");
+  });
+
+  it("puts an agent back under the parent its Run recorded with --run-parent", async () => {
+    const { report, requests } = await runsParent(["worker-1", "--run-parent"]);
+    expect(requests[0].body).toEqual({ schemaVersion: 1, agentIds: ["agent-w1"], managerChoice: { runParent: true } });
+    expect(report).toMatchObject({ ok: true, managerChoice: { runParent: true }, parent: null,
+      agents: [{ agentId: "agent-w1", manager: null }] });
+    expect(formatRunsCommand(report).split("\n")[0]).toBe("worker-1: now back under the parent its Run recorded");
   });
 
   it("explains the backend's refusal, and checks its receipt", async () => {
@@ -125,7 +134,7 @@ describe("dure runs parent", () => {
       .toMatchObject({ rest: ["parent", "w1", "w2"], parent: "lead", backend: "remote", json: true });
     expect(parseRunsOptions(["parent", "w1", "--no-parent"])).toMatchObject({ noParent: true });
     for (const args of [["parent", "w1", "--no-parent", "--project", "dure"], ["show", "w1", "--parent", "lead"],
-      ["notify", "w1", "--no-parent"]]) {
+      ["notify", "w1", "--no-parent"], ["show", "w1", "--run-parent"]]) {
       expect(() => parseRunsOptions(args), args.join(" ")).toThrow(expect.objectContaining({ code: "runs_request_invalid" }));
     }
   });
@@ -133,6 +142,8 @@ describe("dure runs parent", () => {
   it.each([
     [["worker-1"]],
     [["worker-1", "--parent", "batch-lead", "--no-parent"]],
+    [["worker-1", "--no-parent", "--run-parent"]],
+    [["worker-1", "--parent", "batch-lead", "--run-parent"]],
     [["--parent", "batch-lead"]],
     [["worker-1", "--parent", ""]],
   ])("refuses %j without asking the backend", async (args) => {

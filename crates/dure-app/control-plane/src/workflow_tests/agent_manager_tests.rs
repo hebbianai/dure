@@ -334,8 +334,70 @@ async fn a_choice_overrides_the_run_parent_without_changing_the_run() {
             "managerChoice": { "agentId": "agent-other" },
         }])
     );
-    // Now the lead may go under its former worker.
+    // Now the lead may go under its former worker, and the worker can't go
+    // back under its Run parent while the lead is under it.
     choose(&state, &["agent-lead"], json!({ "agentId": worker_id }))
         .await
         .unwrap();
+    assert_eq!(
+        refused(choose(&state, &[worker_id.as_str()], json!({ "runParent": true })).await),
+        "agent_manager_manager_below"
+    );
+
+    // Put back, the worker follows its Run parent again. The choice stays
+    // recorded as put back, so a client can tell it from one never made.
+    choose(&state, &["agent-lead"], json!({ "topLevel": true }))
+        .await
+        .unwrap();
+    let mut changes = state
+        .agent_manager_changes
+        .feed_with_coalesce(Duration::ZERO);
+    let back = choose(&state, &[worker_id.as_str()], json!({ "runParent": true }))
+        .await
+        .unwrap();
+    assert_eq!(
+        back,
+        json!({
+            "schemaVersion": 1,
+            "managerChoice": { "runParent": true },
+            "agents": [{ "agentId": worker_id, "changed": true }],
+        })
+    );
+    assert_eq!(
+        changes.next().await.unwrap(),
+        AgentChangeEvent::Changed(vec![worker.clone()])
+    );
+    assert_eq!(manager_of(worker.clone()).await, Some(lead.clone()));
+    let links = manager_request(
+        &state,
+        "agent_manager.links",
+        json!({ "schemaVersion": 1, "agentIds": [worker_id] }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        links["links"][0]["managerChoice"],
+        json!({ "runParent": true })
+    );
+}
+
+/// Two crossing moves sent at once can't both pass the loop check: they are
+/// checked one at a time, so the second sees the first and is refused.
+#[tokio::test]
+async fn crossing_moves_sent_at_once_never_store_a_loop() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    for agent in ["agent-a", "agent-b"] {
+        known_agent(&state, agent, "project-one").await;
+    }
+    let (a_under_b, b_under_a) = tokio::join!(
+        choose(&state, &["agent-a"], json!({ "agentId": "agent-b" })),
+        choose(&state, &["agent-b"], json!({ "agentId": "agent-a" })),
+    );
+    let outcomes = [a_under_b, b_under_a];
+    assert_eq!(outcomes.iter().filter(|outcome| outcome.is_ok()).count(), 1);
+    let refusal = outcomes.into_iter().find_map(Result::err).unwrap();
+    assert_eq!(
+        backend_error_body(refusal)["code"],
+        json!("agent_manager_manager_below")
+    );
 }

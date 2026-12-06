@@ -133,6 +133,42 @@ const defaultDependencies: AgentManagerLinkSyncDependencies = {
 	clearInterval: (timer) => clearInterval(timer),
 };
 
+/** Releases a hold: with each Agent's earlier choice when its backend
+ * refused the move, with nothing when it recorded it. */
+export type AgentManagerChoiceRelease = (
+	refused?: ReadonlyMap<string, AgentManagerChoiceV1 | undefined>,
+) => void;
+
+/** The installed sync's hold on moves in flight; none in a window that runs
+ * no sync. */
+let holdChoices:
+	| ((
+			profileId: string,
+			agentIds: readonly string[],
+			choice: AgentManagerChoiceV1,
+	  ) => AgentManagerChoiceRelease)
+	| undefined;
+
+/** Tells the installed sync, before this window shows a move, which choice it
+ * asked these Agents' backend to record, so neither the answers it holds nor
+ * a read already on its way puts them back while the backend decides. */
+export function holdAgentManagerChoices(
+	profileId: string,
+	agentIds: readonly string[],
+	choice: AgentManagerChoiceV1,
+): AgentManagerChoiceRelease {
+	return holdChoices?.(profileId, agentIds, choice) ?? (() => undefined);
+}
+
+function withChoice(
+	link: AgentManagerLinkV1 | undefined,
+	managerChoice: AgentManagerChoiceV1 | undefined,
+): AgentManagerLinkV1 | undefined {
+	const { managerChoice: _replaced, ...facts } = link ?? {};
+	const next = managerChoice ? { ...facts, managerChoice } : facts;
+	return Object.keys(next).length > 0 ? next : undefined;
+}
+
 function answerKey(profileId: string, agentId: string): string {
 	return `${profileId}\u0000${agentId}`;
 }
@@ -173,6 +209,13 @@ export function installAgentManagerLinkSync(
 	const unsupported = new Set<string>();
 	/** Agents whose choice this client already handed to their backend. */
 	const handedOver = new Set<string>();
+	/** Each Agent's choice a move from this window is waiting on its backend
+	 * for; every answer about it carries this choice until then. */
+	const held = new Map<string, AgentManagerChoiceV1>();
+	const withHeld = (key: string, link: AgentManagerLinkV1 | undefined) => {
+		const choice = held.get(key);
+		return choice ? withChoice(link, choice) : link;
+	};
 
 	const fail = (key: string) => {
 		const attempts = (failed.get(key)?.attempts ?? 0) + 1;
@@ -257,7 +300,12 @@ export function installAgentManagerLinkSync(
 				continue;
 			}
 			if (disposed) return;
-			deps.record(read.links);
+			const links = new Map<string, AgentManagerLinkV1>();
+			for (const [agentId, link] of read.links) {
+				const current = withHeld(answerKey(profileId, agentId), link);
+				if (current) links.set(agentId, current);
+			}
+			deps.record(links);
 			const unchosen: string[] = [];
 			for (const agentId of batch) {
 				const key = answerKey(profileId, agentId);
@@ -265,29 +313,57 @@ export function installAgentManagerLinkSync(
 					fail(key);
 					continue;
 				}
-				const link = read.links.get(agentId);
-				answered.set(key, link);
+				answered.set(key, withHeld(key, read.links.get(agentId)));
 				failed.delete(key);
-				if (read.choices && !link?.managerChoice) unchosen.push(agentId);
+				if (
+					read.choices &&
+					!held.has(key) &&
+					!read.links.get(agentId)?.managerChoice
+				) {
+					unchosen.push(agentId);
+				}
 			}
 			if (unchosen.length > 0) await handOver(profileId, unchosen);
 		}
 	};
 
-	/** Answers the Agent list no longer records, recorded again. */
+	/** Answers the Agent list no longer records, recorded again; a move in
+	 * flight is the answer it holds. */
 	const restore = () => {
 		const agents = deps.readAgents();
-		const held = new Map<string, AgentManagerLinkV1>();
+		const lost = new Map<string, AgentManagerLinkV1>();
 		for (const agent of agents) {
 			const profileId = agentManagerBackendProfileId(agent);
 			if (!profileId) continue;
 			const link = answered.get(answerKey(profileId, agent.id));
-			if (link) held.set(agent.id, link);
+			if (link) lost.set(agent.id, link);
 		}
-		if (withReportedAgentManagerLinks(agents, held) !== agents) {
-			deps.record(held);
+		if (withReportedAgentManagerLinks(agents, lost) !== agents) {
+			deps.record(lost);
 		}
 	};
+
+	holdChoices = (profileId, agentIds, choice) => {
+		const keys = agentIds.map((agentId) => answerKey(profileId, agentId));
+		for (const key of keys) {
+			held.set(key, choice);
+			if (answered.has(key))
+				answered.set(key, withChoice(answered.get(key), choice));
+		}
+		return (refused) => {
+			keys.forEach((key, index) => {
+				if (held.get(key) !== choice) return;
+				held.delete(key);
+				if (refused && answered.has(key)) {
+					answered.set(
+						key,
+						withChoice(answered.get(key), refused.get(agentIds[index])),
+					);
+				}
+			});
+		};
+	};
+	const ownHold = holdChoices;
 
 	const sync = async (retryDue: boolean) => {
 		if (disposed) return;
@@ -336,6 +412,7 @@ export function installAgentManagerLinkSync(
 	return () => {
 		if (disposed) return;
 		disposed = true;
+		if (holdChoices === ownHold) holdChoices = undefined;
 		unsubscribe();
 		stopWatching();
 		deps.clearInterval(timer);

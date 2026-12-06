@@ -32,7 +32,8 @@ export const RUNS_HELP = `Usage:
                            [--confirm-restart] [--backend ID] [--json]
   dure runs notify <agent-id|operation-id|name> [all|attention|none] [--backend ID] [--json]
   dure runs response <agent-id|operation-id|name> [--backend ID] [--json]
-  dure runs parent <agent-id|name|session-id>... (--parent AGENT | --no-parent) [--backend ID] [--json]
+  dure runs parent <agent-id|name|session-id>... (--parent AGENT | --no-parent | --run-parent)
+                   [--backend ID] [--json]
 
 Lists durable Run records, including headless Runs and earlier app/Host generations.
 launchState describes the original launch, not current process liveness. List is
@@ -130,12 +131,14 @@ Message a parent gets quotes only the answer's first paragraph and names this co
 
 Parent puts agents that already exist under another agent of their project, as the
 Work view's Move under does, or with --no-parent at the top level, also out from
-under the parent their Run recorded. Each side is named as dure run --parent names
-it, through the app's last Agent list, or by exact Agent ID. The backend that runs
-the agents records the choice, so it works while the app is closed, and the app and
-the phone show it when they next read it. The manager can't be one of the agents or
-below one of them. Each Run keeps the parent it was started with, which dure wait
---children and child results follow.`;
+under the parent their Run recorded; --run-parent puts them back under that parent.
+Each side is named as dure run --parent names it, through the app's last Agent
+list, or by exact Agent ID. The backend that runs the agents records the choice, so
+it works while the app is closed, and the app and the phone show it when they next
+read it. The backend refuses a manager on another backend, one of the agents, or one
+below them; a manager in another project is refused when the app's Agent list names
+both. Each Run keeps the parent it was started with, which dure wait --children and
+child results follow.`;
 
 export function parseRunsOptions(args) {
   const { values, positionals } = parseArgs({ args, allowPositionals: true, strict: true,
@@ -143,11 +146,12 @@ export function parseRunsOptions(args) {
       project: { type: "string", short: "p" }, path: { type: "string" }, cwd: { type: "string" },
       conversation: { type: "string" }, provider: { type: "string" }, name: { type: "string" }, worktree: { type: "string" },
       "idempotency-key": { type: "string" }, parent: { type: "string" }, "no-parent": { type: "boolean" },
+      "run-parent": { type: "boolean" },
       "move-plan": { type: "string" }, "confirm-restart": { type: "boolean" }, json: { type: "boolean" } } });
   // Parent takes only its own options, and no other action takes them.
   if (positionals[0] === "parent"
     ? Object.keys(values).some((option) => !PARENT_OPTIONS.has(option))
-    : values.parent !== undefined || values["no-parent"] !== undefined) {
+    : values.parent !== undefined || values["no-parent"] !== undefined || values["run-parent"] !== undefined) {
     throw Object.assign(new Error(RUNS_HELP), { code: "runs_request_invalid" });
   }
   // A conversation resume starts a new Agent, so the project selects where;
@@ -155,11 +159,11 @@ export function parseRunsOptions(args) {
   if (positionals[0] !== "move" && values.conversation === undefined) assertNoConversationProjectOptions({ ...values,
     projectSpecified: Object.hasOwn(values, "project"), pathSpecified: Object.hasOwn(values, "path") });
   return { ...values, movePlan: values["move-plan"], idempotencyKey: values["idempotency-key"], rest: positionals,
-    noParent: values["no-parent"],
+    noParent: values["no-parent"], runParent: values["run-parent"],
     confirmRestart: values["confirm-restart"], backendSpecified: values.backend !== undefined };
 }
 
-const PARENT_OPTIONS = new Set(["parent", "no-parent", "backend", "json"]);
+const PARENT_OPTIONS = new Set(["parent", "no-parent", "run-parent", "backend", "json"]);
 // An Agent name, project/name, Agent ID or Session ID, as dure run --parent takes.
 const AGENT_SELECTOR = /^[^\u0000-\u001f\u007f]{1,512}$/u;
 
@@ -178,7 +182,7 @@ export async function collectRunsCommand({
   if (action === "parent") {
     const selectors = opts.rest.slice(1);
     if (selectors.length === 0 || !selectors.every((value) => AGENT_SELECTOR.test(value)) ||
-        (opts.parent === undefined) === (opts.noParent !== true) ||
+        [opts.parent !== undefined, opts.noParent === true, opts.runParent === true].filter(Boolean).length !== 1 ||
         (opts.parent !== undefined && !AGENT_SELECTOR.test(opts.parent))) {
       return failure({ code: "runs_request_invalid", message: RUNS_HELP });
     }
@@ -187,7 +191,7 @@ export async function collectRunsCommand({
       backend = await resolveBackend();
       if (!backend?.profile || backend.error) return failure(backendRequestFailure(backend?.error, backend?.profile));
       return { ...base, ...await collectAgentManagerChoice({ selectors, parent: opts.parent,
-        registry: loadRegistry(), backend, requestBackend }) };
+        runParent: opts.runParent === true, registry: loadRegistry(), backend, requestBackend }) };
     } catch (error) {
       return failure(backendRequestFailure(error, backend?.profile));
     }

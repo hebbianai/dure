@@ -4149,7 +4149,7 @@ Usage:
                                    Preview moving a stopped Codex conversation to another project
   dure runs switch-account <name-or-id> --account ACCOUNT_ID|default [--confirm-restart]
                                       Preview or apply a same-conversation account switch (Claude and Codex)
-  dure runs parent <name-or-id>... --parent AGENT | --no-parent
+  dure runs parent <name-or-id>... --parent AGENT | --no-parent | --run-parent
                                       Put agents under another agent of their project, or at the top level
   dure run [--project <id> | --path <path>] [--provider <id>] [--backend ID] <prompt>
                                       Start a backend Run; path defaults to cwd, --space ID|NAME

@@ -19,16 +19,25 @@ import { createBroadcast } from "@/lib/state/broadcast";
 
 type ToastSeverity = "info" | "success" | "error";
 
+/** The one thing a report offers to do about itself, such as checking for
+ *  an update. Taking it dismisses the report. */
+export interface ToastAction {
+  label: string;
+  run(): void;
+}
+
 export interface ToastItem {
   id: number;
   text: string;
   severity: ToastSeverity;
   /** The pane the report belongs to; absent for a workspace-level report. */
   paneId?: string;
+  action?: ToastAction;
 }
 
 export interface ToastOptions {
   paneId?: string;
+  action?: ToastAction;
 }
 
 type Listener = (toasts: readonly ToastItem[]) => void;
@@ -57,14 +66,14 @@ function push(
   text: string,
   severity: ToastSeverity,
   ms: number | null,
-  paneId: string | undefined,
+  { paneId, action }: ToastOptions = {},
 ): number {
   const id = nextId++;
   // Oldest first out — the evicted toast's timer is harmless because dismiss is
   // a no-op once the row is gone.
   toasts = [
     ...toasts,
-    { id, text, severity, ...(paneId ? { paneId } : {}) },
+    { id, text, severity, ...(paneId ? { paneId } : {}), ...(action ? { action } : {}) },
   ].slice(-MAX_STACK);
   publish();
   if (ms !== null) {
@@ -84,13 +93,13 @@ export function showToast(
   msOrOptions: number | (ToastOptions & { ms?: number }) = AUTO_DISMISS_MS,
 ): number {
   const options = typeof msOrOptions === "number" ? { ms: msOrOptions } : msOrOptions;
-  return push(text, "info", options.ms ?? AUTO_DISMISS_MS, options.paneId);
+  return push(text, "info", options.ms ?? AUTO_DISMISS_MS, options);
 }
 
 /** Failure toast — stays until it is dismissed, and the Toaster lets the reader
  *  select and copy it. A failure that vanishes on a timer cannot be read back. */
 export function showErrorToast(text: string, options?: ToastOptions): number {
-  return push(text, "error", null, options?.paneId);
+  return push(text, "error", null, options);
 }
 
 export function dismissToast(id: number) {

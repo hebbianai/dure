@@ -6,9 +6,10 @@
 //!
 //! - `agent_manager.links` reads each Agent's facts: its recorded choice and
 //!   its Run parent. Clients build their view from them.
-//! - `agent_manager.choose` records a choice for several Agents at once. Like
-//!   a Run parent, the manager is another Agent of the same backend, never
-//!   one of them or below one of them. Which agents a person is offered (the
+//! - `agent_manager.choose` records a choice for several Agents at once:
+//!   under an Agent, at the top level, or back under the Run parent
+//!   (`{ "runParent": true }`). Like a Run parent, the manager is another
+//!   Agent of the same backend, never one of them or below one of them. Which agents a person is offered (the
 //!   Work view's same-project rule) is the client's choice: this backend's
 //!   projects for app-launched Agents follow their runtime workspaces, not
 //!   the app's projects.
@@ -17,7 +18,7 @@
 //!
 //! A link carries no authority: who may act on an Agent still comes from
 //! ownership and grants, never from who manages it.
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::sync::Arc;
 
@@ -141,23 +142,13 @@ pub(crate) async fn links(
     Ok(json!({ "schemaVersion": 1, "links": links, "unread": unread }))
 }
 
-/// The Agent that manages `agent_id` now: its recorded choice, otherwise the
-/// Agent its Run parent names. The one rule every backend reader follows.
-pub(crate) async fn manager_of(
+/// The Agent an Agent's Run parent names as its manager, if any.
+async fn run_parent_manager(
     store: &SqliteDomainStore,
     agent_id: &AgentIdV1,
 ) -> Result<Option<AgentIdV1>, BackendDispatchError> {
-    let agent_ids = std::slice::from_ref(agent_id);
-    if let Some(choice) = store
-        .agent_manager_choices(agent_ids)
-        .await
-        .map_err(|_| unavailable())?
-        .pop()
-    {
-        return Ok(choice.manager_choice.manager().cloned());
-    }
     let RunParents { parents, unread } =
-        agent_spawn_parents::run_parents(store, agent_ids.iter().cloned())
+        agent_spawn_parents::run_parents(store, [agent_id.clone()])
             .await
             .map_err(|_| unavailable())?;
     if !unread.is_empty() {
@@ -167,6 +158,36 @@ pub(crate) async fn manager_of(
         .into_iter()
         .next()
         .and_then(|(_, parent)| parent.manager().cloned()))
+}
+
+/// The manager `choice` gives `agent_id`.
+async fn chosen_manager(
+    store: &SqliteDomainStore,
+    agent_id: &AgentIdV1,
+    choice: &AgentManagerChoiceV1,
+) -> Result<Option<AgentIdV1>, BackendDispatchError> {
+    match choice {
+        AgentManagerChoiceV1::Agent(manager) => Ok(Some(manager.clone())),
+        AgentManagerChoiceV1::TopLevel => Ok(None),
+        AgentManagerChoiceV1::RunParent => run_parent_manager(store, agent_id).await,
+    }
+}
+
+/// The Agent that manages `agent_id` now: its recorded choice, otherwise the
+/// Agent its Run parent names. The one rule every backend reader follows.
+pub(crate) async fn manager_of(
+    store: &SqliteDomainStore,
+    agent_id: &AgentIdV1,
+) -> Result<Option<AgentIdV1>, BackendDispatchError> {
+    let choice = store
+        .agent_manager_choices(std::slice::from_ref(agent_id))
+        .await
+        .map_err(|_| unavailable())?
+        .pop()
+        .map_or(AgentManagerChoiceV1::RunParent, |record| {
+            record.manager_choice
+        });
+    chosen_manager(store, agent_id, &choice).await
 }
 
 /// Refuses with `missing` an Agent this backend has no record of.
@@ -183,10 +204,11 @@ async fn known(
         .ok_or_else(|| BackendDispatchError::terminal(missing))
 }
 
-/// Whether this choice can place these Agents, and why not when it can't.
-/// Every Agent this backend knows can go to the top level. Two moves checked
-/// at once can still close a loop between them; every reader of the links
-/// stops at one.
+/// Whether this choice can place these Agents, and why not when it can't:
+/// each Agent and a named manager must be this backend's, the manager is
+/// never one of them, and no Agent may end up below itself. Every Agent
+/// this backend knows can go to the top level. The caller holds the choice
+/// lock, so no other choice changes the links while they are followed.
 async fn check_choice(
     store: &SqliteDomainStore,
     agent_ids: &[AgentIdV1],
@@ -195,34 +217,46 @@ async fn check_choice(
     for agent_id in agent_ids {
         known(store, agent_id, "agent_manager_agent_not_found").await?;
     }
-    let Some(manager) = choice.manager() else {
-        return Ok(());
-    };
-    if agent_ids.contains(manager) {
-        return Err(BackendDispatchError::terminal(
-            "agent_manager_manager_is_moving",
-        ));
+    if let Some(manager) = choice.manager() {
+        if agent_ids.contains(manager) {
+            return Err(BackendDispatchError::terminal(
+                "agent_manager_manager_is_moving",
+            ));
+        }
+        known(store, manager, "agent_manager_manager_not_found").await?;
     }
-    known(store, manager, "agent_manager_manager_not_found").await?;
-    // The manager's own managers, followed up: reaching an Agent being moved
-    // would close a loop. A loop recorded before ends the walk.
-    let mut seen = BTreeSet::new();
-    let mut above = Some(manager.clone());
-    while let Some(current) = above {
-        if agent_ids.contains(&current) {
-            return Err(BackendDispatchError::terminal(
-                "agent_manager_manager_below",
-            ));
+    let mut moved = BTreeMap::new();
+    for agent_id in agent_ids {
+        moved.insert(
+            agent_id.clone(),
+            chosen_manager(store, agent_id, choice).await?,
+        );
+    }
+    // Each moved Agent's managers, followed up through what this choice
+    // gives them: coming back to the Agent would close a loop. A loop
+    // recorded before that doesn't pass the Agent ends the walk.
+    for start in agent_ids {
+        let mut seen = BTreeSet::from([start.clone()]);
+        let mut above = moved[start].clone();
+        while let Some(current) = above {
+            if current == *start {
+                return Err(BackendDispatchError::terminal(
+                    "agent_manager_manager_below",
+                ));
+            }
+            if !seen.insert(current.clone()) {
+                break;
+            }
+            if seen.len() > MAX_MANAGER_DEPTH {
+                return Err(BackendDispatchError::terminal(
+                    "agent_manager_chain_too_long",
+                ));
+            }
+            above = match moved.get(&current) {
+                Some(manager) => manager.clone(),
+                None => manager_of(store, &current).await?,
+            };
         }
-        if !seen.insert(current.clone()) {
-            break;
-        }
-        if seen.len() > MAX_MANAGER_DEPTH {
-            return Err(BackendDispatchError::terminal(
-                "agent_manager_chain_too_long",
-            ));
-        }
-        above = manager_of(store, &current).await?;
     }
     Ok(())
 }
@@ -236,6 +270,9 @@ pub(crate) async fn choose(
     let body: ChooseBodyV1 = serde_json::from_value(body.clone()).map_err(|_| request_invalid())?;
     let agent_ids = requested(body.schema_version, body.agent_ids)?;
     let choice = body.manager_choice;
+    // One choice at a time: two crossing moves checked side by side could
+    // each pass and together store a loop.
+    let _serial = state.agent_manager_lock.lock().await;
     check_choice(&state.store, &agent_ids, &choice).await?;
     let earlier = state
         .store

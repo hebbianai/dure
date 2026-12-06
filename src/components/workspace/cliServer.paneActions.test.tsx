@@ -38,6 +38,11 @@ vi.mock("@tauri-apps/api/webviewWindow", async (original) => ({
 	...(await original<typeof import("@tauri-apps/api/webviewWindow")>()),
 	getCurrentWebviewWindow: () => ({ label: "main" }),
 }));
+// The agents' backend records the forwarded move.
+vi.mock("@/lib/ipc/dureAgentManager", async (original) => ({
+	...(await original<typeof import("@/lib/ipc/dureAgentManager")>()),
+	chooseAgentManager: async () => undefined,
+}));
 vi.mock("@/lib/cli/cliServerObservers", () => ({
 	startCliServerObservers: async () => () => {},
 }));
@@ -119,6 +124,54 @@ it("routes unopened visibility through the installed CLI listener to the UI stor
 	} finally {
 		useStore.setState({ agents: before.agents, layouts: before.layouts });
 		useUnopenedAgentVisibilityStore.setState({ hidden: visibility });
+	}
+});
+
+it("forwards an older CLI's manager choice through the installed CLI listener", async () => {
+	const before = useStore.getState();
+	const lead = managedAgentFixture({
+		id: "manager-cli-lead",
+		sessionId: "s-lead",
+	});
+	const worker = managedAgentFixture({
+		id: "manager-cli-worker",
+		sessionId: "s-worker",
+	});
+	try {
+		useStore.setState({ agents: [lead, worker], layouts: {} });
+		stops.push(await startCliServer());
+		await mocks.listeners.get("cli:request")!({
+			event: "cli:request",
+			id: 1,
+			payload: {
+				reqId: "manager-choice-listener",
+				action: "agents.manager-choice",
+				params: {
+					schemaVersion: 1,
+					agentIds: [worker.id],
+					managerChoice: { agentId: lead.id },
+				},
+			},
+		});
+		expect(mocks.claim).toHaveBeenCalledExactlyOnceWith(
+			"manager-choice-listener",
+		);
+		expect(mocks.complete).toHaveBeenCalledWith(
+			"manager-choice-listener",
+			expect.objectContaining({
+				ok: true,
+				managerChoice: expect.objectContaining({
+					agents: [{ agentId: worker.id, manager: lead.id, changed: true }],
+					persisted: true,
+				}),
+			}),
+			"agents.manager-choice",
+		);
+		expect(useStore.getState().agents[1].managerChoice).toEqual({
+			agentId: lead.id,
+		});
+	} finally {
+		useStore.setState({ agents: before.agents, layouts: before.layouts });
 	}
 });
 

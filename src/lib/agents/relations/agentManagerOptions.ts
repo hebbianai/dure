@@ -1,9 +1,15 @@
 // Who a person can put agents under, read from the relation forest: the
-// other agents of their project, never one below any of them. Likely managers
-// come first, and each candidate carries what tells it apart from the others.
-// The backend that runs them checks and records the choice
-// (agentManagerChoiceState.ts). The module imports no store, i18n or React.
+// other agents of their project that can hold the link (on the backend that
+// runs them, or, for agents no backend runs, another such agent), never one
+// below any of them. Likely managers come first, and each candidate carries
+// what tells it apart from the others. The backend that runs them checks and
+// records the choice (agentManagerChoiceState.ts). The module imports no
+// store, i18n or React.
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
+import {
+	type AgentManagerChoiceV1,
+	overridesRunParent,
+} from "@/lib/agents/relations/agentManagerChoice";
 import type { AgentRelations } from "@/lib/agents/relations/agentRelations";
 import { pathBasename } from "@/lib/files/paths";
 
@@ -11,6 +17,7 @@ import { pathBasename } from "@/lib/files/paths";
 interface CandidateAgent {
 	readonly id: string;
 	readonly projectId: string;
+	readonly managerChoice?: AgentManagerChoiceV1;
 }
 
 export interface AgentManagerCandidates<A> {
@@ -23,6 +30,9 @@ export interface AgentManagerCandidates<A> {
 	readonly manager: string | undefined;
 	/** Whether every one of them is at the top level already. */
 	readonly topLevel: boolean;
+	/** Whether a person put any of them somewhere other than under the
+	 * parent its Run recorded, so they can be put back. */
+	readonly overridden: boolean;
 	/** Likely managers, in start order: agents that already manage others,
 	 * the current manager among them, and working agents. */
 	readonly likely: readonly A[];
@@ -30,25 +40,29 @@ export interface AgentManagerCandidates<A> {
 	readonly rest: readonly A[];
 }
 
-/** The Agents they can be put under: the others in their one project, except
+/** The Agents they can be put under: the others in their one project that
+ * `backendOf` puts on their one backend (or on none, as they are), except
  * those below any of them, which would close a cycle. Agents of different
- * projects have none. */
+ * projects or backends have none. */
 export function agentManagerCandidates<A extends CandidateAgent>(
 	agentIds: readonly string[],
 	agents: readonly A[],
 	relations: AgentRelations,
 	displayStates: Readonly<Record<string, AgentDisplayState | undefined>>,
+	backendOf: (agent: A) => string | undefined = () => undefined,
 ): AgentManagerCandidates<A> {
 	const asked = new Set(agentIds);
 	const moving = agents.filter((agent) => asked.has(agent.id));
-	const projects = new Set(moving.map((agent) => agent.projectId));
+	const places = new Set(
+		moving.map((agent) => JSON.stringify([agent.projectId, backendOf(agent)])),
+	);
 	const managers = new Set(
 		moving.map((agent) => relations.managerOf(agent.id)),
 	);
 	const likely: A[] = [];
 	const rest: A[] = [];
-	if (projects.size === 1) {
-		const [projectId] = projects;
+	if (places.size === 1) {
+		const [place] = places;
 		// The forest has no cycles; an agent below two moving ones is one
 		// visit.
 		const below = new Set(moving.map((agent) => agent.id));
@@ -61,7 +75,12 @@ export function agentManagerCandidates<A extends CandidateAgent>(
 			}
 		}
 		for (const agent of agents) {
-			if (agent.projectId !== projectId || below.has(agent.id)) continue;
+			if (
+				JSON.stringify([agent.projectId, backendOf(agent)]) !== place ||
+				below.has(agent.id)
+			) {
+				continue;
+			}
 			const manages = relations.managedBy(agent.id).length > 0;
 			(manages || displayStates[agent.id] === "working" ? likely : rest).push(
 				agent,
@@ -74,6 +93,7 @@ export function agentManagerCandidates<A extends CandidateAgent>(
 		topLevel: moving.every(
 			(agent) => relations.managerOf(agent.id) === undefined,
 		),
+		overridden: moving.some((agent) => overridesRunParent(agent.managerChoice)),
 		likely,
 		rest,
 	};

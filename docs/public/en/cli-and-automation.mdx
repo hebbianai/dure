@@ -43,6 +43,7 @@ An agent that already exists, such as one started from the app or before Dure re
 ```sh
 dure runs parent fix-12 fix-13 --parent lead   # show them under lead
 dure runs parent fix-12 --no-parent            # back to the top level
+dure runs parent fix-12 --run-parent           # back under the agent that started it
 ```
 
 The backend that runs the agents records the choice, so it also works while the app is closed, and the app and the phone show it when they next open. `dure wait --children` and child results keep following the parent each Run was started with.

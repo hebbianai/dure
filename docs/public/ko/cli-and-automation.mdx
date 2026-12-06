@@ -43,6 +43,7 @@ dure wait --children any --json                 # 첫 자식이 정리될 때까
 ```sh
 dure runs parent fix-12 fix-13 --parent lead   # lead 아래에 표시
 dure runs parent fix-12 --no-parent            # 최상위로 되돌리기
+dure runs parent fix-12 --run-parent           # 시작한 에이전트 아래로 되돌리기
 ```
 
 에이전트를 실행하는 백엔드가 이 선택을 기록하므로 앱이 닫혀 있어도 동작하며, 앱과 휴대폰은 다음에 열 때 이를 보여 줍니다. `dure wait --children`과 자식 결과는 각 Run이 시작할 때 기록한 부모를 계속 따릅니다.

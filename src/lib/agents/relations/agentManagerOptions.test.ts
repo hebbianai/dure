@@ -99,6 +99,70 @@ describe("agentManagerCandidates", () => {
 		expect([...options.likely, ...options.rest]).toEqual([]);
 		expect(options.topLevel).toBe(true);
 	});
+
+	it("offers only managers that can hold the link: on the agents' backend, or none for agents no backend runs", () => {
+		const backends: Record<string, string | undefined> = {
+			lead: "local",
+			worker: "local",
+			helper: "remote",
+			solo: "local",
+			busy: undefined,
+		};
+		const backendOf = (agent: { id: string }) => backends[agent.id];
+		const onLocal = agentManagerCandidates(
+			["solo"],
+			agents,
+			relations,
+			{},
+			backendOf,
+		);
+		expect([...ids(onLocal.likely), ...ids(onLocal.rest)]).toEqual([
+			"lead",
+			"worker",
+		]);
+		const unbacked = agentManagerCandidates(
+			["busy"],
+			agents,
+			relations,
+			{},
+			backendOf,
+		);
+		expect([...unbacked.likely, ...unbacked.rest]).toEqual([]);
+		const mixed = agentManagerCandidates(
+			["solo", "busy"],
+			agents,
+			relations,
+			{},
+			backendOf,
+		);
+		expect([...mixed.likely, ...mixed.rest]).toEqual([]);
+	});
+
+	it("can put back only agents a person moved off their Run parent", () => {
+		const chosen = [
+			{ id: "lead", projectId: "catchtype" },
+			{
+				id: "moved",
+				projectId: "catchtype",
+				managerChoice: { topLevel: true } as const,
+			},
+			{
+				id: "back",
+				projectId: "catchtype",
+				managerChoice: { runParent: true } as const,
+			},
+		];
+		const forest = buildAgentRelations(
+			chosen.map((agent) => agent.id),
+			[],
+		);
+		const options = (agentIds: string[]) =>
+			agentManagerCandidates(agentIds, chosen, forest, {}).overridden;
+		expect(options(["moved"])).toBe(true);
+		expect(options(["back", "moved"])).toBe(true);
+		expect(options(["back"])).toBe(false);
+		expect(options(["lead"])).toBe(false);
+	});
 });
 
 describe("agentManagerCandidateDetails", () => {

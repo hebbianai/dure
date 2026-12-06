@@ -43,6 +43,7 @@ dure wait --children any --json                 # 最初の子が落ち着くま
 ```sh
 dure runs parent fix-12 fix-13 --parent lead   # lead の下に表示
 dure runs parent fix-12 --no-parent            # 最上位に戻す
+dure runs parent fix-12 --run-parent           # 起動したエージェントの下に戻す
 ```
 
 エージェントを実行するバックエンドがこの選択を記録するため、アプリを閉じていても使え、アプリとスマートフォンは次に開いたときにそれを表示します。`dure wait --children` と子の結果は、各 Run が起動時に記録した親に従います。

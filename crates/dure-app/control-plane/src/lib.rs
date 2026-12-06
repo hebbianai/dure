@@ -722,6 +722,8 @@ struct ServiceState {
     runtime_idle: agent_runtime_transition_apply::deferred::idle::IdleRuntime,
     project_catalog_lock: Mutex<()>,
     workflow_lock: Mutex<()>,
+    /// Serializes `agent_manager.choose`, so crossing moves can't store a loop.
+    agent_manager_lock: Mutex<()>,
     request_slots: Arc<Semaphore>,
     subscription_slots: Arc<Semaphore>,
     connection_slots: Arc<Semaphore>,

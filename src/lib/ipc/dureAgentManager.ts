@@ -1,8 +1,10 @@
 // Each Agent's manager link as its backend owns it (#1288): the parent its
 // Run recorded, and where a person put it (Move under, `dure runs parent`).
-// The backend checks a choice by the rule the app's menu offers candidates
-// by and announces it to every client, so a choice made while the app was
-// closed, or from the CLI while it is open, reaches the Work view.
+// The backend refuses the agent itself, a manager below it and a manager on
+// another backend; which managers a person is offered (the same project) is
+// the client's rule. It announces each choice to every client, so a choice
+// made while the app was closed, or from the CLI while it is open, reaches the
+// Work view.
 import { parseAgentRunParentV1 } from "@/lib/agents/agentRunParent";
 import {
 	type AgentManagerChoiceV1,

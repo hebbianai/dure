@@ -676,6 +676,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
         runtime_idle: idle::IdleRuntime::from_environment(),
         project_catalog_lock: Mutex::new(()),
         workflow_lock: Mutex::new(()),
+        agent_manager_lock: Mutex::new(()),
         request_slots: Arc::new(Semaphore::new(MAX_ACTIVE_REQUESTS)),
         subscription_slots: Arc::new(Semaphore::new(MAX_ACTIVE_SUBSCRIPTIONS)),
         connection_slots: Arc::new(Semaphore::new(MAX_ACTIVE_CONNECTIONS)),
