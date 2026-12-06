@@ -226,7 +226,8 @@ test("an exited target names Agents with similar names and the live listing", ()
 test("a deferred wake explains why no prompt was written, without implying a resend", () => {
   const queued = (reasonCode) => [{ wake: { state: "queued_until_next_turn", reasonCode } }];
   expect(deferredWake(queued("hmux_input_draft_pending"))).toMatchObject({ reason: "wake_deferred", wakeReasonCode: "hmux_input_draft_pending", message: expect.stringContaining("unsubmitted input at its prompt") });
-  expect(deferredWake(queued("hmux_agent_prompt_runtime_changed")).message).toContain("not idle at its prompt");
+  expect(deferredWake(queued("hmux_agent_prompt_runtime_changed")).message).toContain("prompt was not taking input");
+  expect(deferredWake(queued("hmux_agent_prompt_runtime_changed")).message).toContain("at its next step");
   expect(deferredWake(queued("hmux_agent_prompt_runtime_changed")).message).toContain("retries the wake");
   expect(deferredWake(queued("provider_wake_signed_out"))).toMatchObject({ wakeReasonCode: "provider_wake_signed_out", message: expect.stringContaining("signed out") });
   expect(deferredWake(queued("provider_wake_signed_out")).message).toContain("signs in again or account recovery moves it");
@@ -235,7 +236,7 @@ test("a deferred wake explains why no prompt was written, without implying a res
   expect(deferredWake(queued("hmux_input_held_at_limit")).message).toContain("for up to 24 hours after that");
   expect(deferredWake(queued("superseded_by_repeat"))).toMatchObject({ wakeReasonCode: "superseded_by_repeat", message: expect.stringContaining("The newer copy carries the wake") });
   expect(deferredWake(queued("superseded_by_replacement"))).toMatchObject({ wakeReasonCode: "superseded_by_replacement", message: expect.stringContaining("same --replaces key") });
-  expect(deferredWake(queued("constructor")).message).toContain("not idle at its prompt");
+  expect(deferredWake(queued("constructor")).message).toContain("prompt was not taking input");
   expect(deferredWake([{ wake: { state: "triggered", effectRef: "effect" } }])).toBeNull();
   expect(deferredWake(undefined)).toBeNull();
 });

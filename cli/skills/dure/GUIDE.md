@@ -1073,6 +1073,11 @@ five or more unread messages waiting, it gets one digest of them (how many,
 since when, from whom) instead of one wake per message; the messages stay in
 its inbox, and their held wakes count as written by that digest. `dure wait
 --message --until turn_started` on any of them follows the digest's turn.
+A wake reaches a target whose provider takes typed input during a turn, such
+as Claude Code, at its next step, as a plain `dure send` does; any other target
+gets it once it is idle at its prompt. An open question, approval or dialog,
+or unsent text at its prompt, holds the wake until it closes, and `dure wait
+--message` names the reason meanwhile.
 
 The header marks input from an agent or a script. It is not a security control:
 a missing header does not prove that a person typed the text. Approvals for

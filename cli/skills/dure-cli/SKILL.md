@@ -479,7 +479,8 @@ returns: stored (`observation.acceptedAtMs`), wake queued or held (`diagnostic`)
 or read (`observation.observed`, exit 0). Without `--timeout 0` it waits, up to
 `--timeout` (default 600 s), for an authenticated inbox read.
 Use `--until acknowledged` for cursor acknowledgement, or `--until turn_started`
-for a supported native Codex wake turn. A wake turn does not prove inbox read,
+for a supported native Codex wake turn; a Claude Code target reports no wake
+turn, so wait for the inbox read instead. A wake turn does not prove inbox read,
 comprehension, or task success. Use the existing exact `--task`, `--dispatch`, and
 `--generation` wait for task completion. Do not resend after a timeout. A wait that
 fails with `wait_message_not_stored` means the backend never stored that message;
