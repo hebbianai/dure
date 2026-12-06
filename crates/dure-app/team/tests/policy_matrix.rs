@@ -2,6 +2,8 @@
 
 mod support;
 
+use std::collections::BTreeMap;
+
 use dure_team::id::{Action, OrgId, PrincipalId, RelationId, ResourceId, ResourceKind, RoleName};
 use dure_team::policy::{
     AccessRequest, ActionSpec, Actor, Allowance, Condition, Context, Decision, DenyReason, Grant,
@@ -62,6 +64,56 @@ fn every_principal_action_and_resource_is_allowed_exactly_as_the_matrix_says() {
         checked,
         fixture.principals().len() * fixture.resources().len() * policy.actions().count()
     );
+}
+
+/// The built-in vocabulary is part of the contract. Removing an attribute
+/// from an action, an action from a role or a kind from a role's holders
+/// fails here even where no matrix cell happens to depend on it.
+#[test]
+fn the_built_in_vocabulary_is_exactly_what_the_contract_states() {
+    let fixture = support::fixture();
+    let policy = Policy::v1();
+
+    let kinds: BTreeMap<String, support::KindEntry> = policy
+        .kinds()
+        .map(|(kind, spec)| {
+            let entry = support::KindEntry {
+                scope: spec.scope,
+                parent: spec.parent.as_ref().map(ToString::to_string),
+                boundary: spec.boundary,
+            };
+            (kind.to_string(), entry)
+        })
+        .collect();
+    assert_eq!(kinds, fixture.kinds);
+
+    let actions: BTreeMap<String, support::ActionEntry> = policy
+        .actions()
+        .map(|(action, spec)| {
+            let entry = support::ActionEntry {
+                on: spec.on.to_string(),
+                reserved: spec.reserved,
+                inherits: spec.inherits,
+                requester_must_hold: spec.requester_must_hold,
+                needs_attestation: spec.needs_attestation,
+                team_only: spec.team_only,
+            };
+            (action.to_string(), entry)
+        })
+        .collect();
+    assert_eq!(actions, fixture.actions);
+
+    let roles: BTreeMap<String, support::RoleEntry> = policy
+        .roles()
+        .map(|(role, spec)| {
+            let entry = support::RoleEntry {
+                actions: spec.actions.iter().map(ToString::to_string).collect(),
+                holders: spec.holders.iter().map(ToString::to_string).collect(),
+            };
+            (role.to_string(), entry)
+        })
+        .collect();
+    assert_eq!(roles, fixture.roles);
 }
 
 #[test]
@@ -166,8 +218,8 @@ fn space() -> Space {
         .and_then(|policy| policy.with_kind("file", ScopeKind::Organization, Some("space")))
         .and_then(|policy| policy.with_action("file.browse", spec(true)))
         .and_then(|policy| policy.with_action("file.annotate", spec(false)))
-        .and_then(|policy| policy.with_role("space.reader", &["file.browse"]))
-        .and_then(|policy| policy.with_role("space.annotator", &["file.annotate"]))
+        .and_then(|policy| policy.with_role("space.reader", &["file.browse"], &["person"]))
+        .and_then(|policy| policy.with_role("space.annotator", &["file.annotate"], &["person"]))
         .expect("an adapter's rows register");
 
     let org = OrgId::new("org-harbor").expect("valid");
@@ -288,6 +340,73 @@ fn an_organization_the_store_does_not_know_is_refused() {
 fn facts_of(facts: &PolicySnapshot, principal: &PrincipalId) -> PrincipalFacts {
     use dure_team::policy::PolicyFacts;
     facts.principal(principal).expect("a known principal")
+}
+
+/// Messages below a conversation, registered the way the next slice will,
+/// with one action that inherits. The DM holds one message.
+#[test]
+fn nothing_on_an_organization_reaches_into_a_conversation() {
+    let fixture = support::fixture();
+    let mut facts = fixture.snapshot();
+    let inherits = ActionSpec {
+        on: ResourceKind::new("message").expect("valid"),
+        reserved: false,
+        inherits: true,
+        requester_must_hold: false,
+        needs_attestation: false,
+        team_only: false,
+    };
+    let policy = support::policy()
+        .with_kind("message", ScopeKind::Organization, Some("conversation"))
+        .and_then(|policy| policy.with_action("message.pin", inherits))
+        .and_then(|policy| policy.with_role("message.pinner", &["message.pin"], &["person"]))
+        .expect("the rows register");
+
+    let harbor = support::resource("org-harbor/organization/org-harbor");
+    let dm = support::resource("org-harbor/conversation/dm-theo-zoe");
+    let message = support::resource("org-harbor/message/m1");
+    facts.parent(message.clone(), dm.clone());
+    let pinner = |id: &str, principal: &str, on: &ResourceRef| RelationRow {
+        id: RelationId::new(id).expect("valid"),
+        subject: Subject::Principal {
+            id: PrincipalId::new(principal).expect("valid"),
+        },
+        role: RoleName::new("message.pinner").expect("valid"),
+        object: on.clone(),
+        condition: Condition::default(),
+    };
+    // The organization's owner is given the role on the organization, and
+    // one participant is given it on the DM itself.
+    let above = pinner("r-org-mina-pinner", "prn-mina", &harbor);
+    let inside = pinner("r-dm-theo-pinner", "prn-theo", &dm);
+    facts.row(above.clone()).row(inside.clone());
+
+    let pin = Action::new("message.pin").expect("valid");
+    let ask = |principal: &str| {
+        let principal = PrincipalId::new(principal).expect("valid");
+        authorize(
+            &policy,
+            &facts,
+            &request(&principal, &pin, &message, fixture.now_ms),
+        )
+    };
+    assert_eq!(ask("prn-mina"), Decision::Deny(DenyReason::NoGrant));
+    assert_eq!(
+        ask("prn-theo"),
+        Decision::Allow(Allowance {
+            by: Grant::Relation(inside.id.clone()),
+            valid_until_ms: None,
+        })
+    );
+    // The row above the boundary is refused when written, too.
+    assert_eq!(
+        dure_team::policy::check_row(&policy, &facts, &above),
+        Err(dure_team::policy::RowError::RoleNotForObject)
+    );
+    assert_eq!(
+        dure_team::policy::check_row(&policy, &facts, &inside),
+        Ok(())
+    );
 }
 
 #[test]

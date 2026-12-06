@@ -3,7 +3,7 @@
 //! Changing a row changes who may do what, so each change shows in
 //! `testdata/policy-matrix-v1.json`.
 
-use crate::id::ResourceKind;
+use crate::id::{PrincipalKind, ResourceKind};
 use crate::policy::vocabulary::{ActionSpec, Policy, PolicyError};
 use crate::resource::ScopeKind;
 
@@ -94,10 +94,22 @@ const ACTIONS: &[Row] = &[
     row("agent.manage", AGENT).reserved().attested(),
 ];
 
-const ROLES: &[(&str, &[&str])] = &[
-    (
-        "organization.owner",
-        &[
+/// One role row: name, the actions it carries, and the kinds of principal
+/// that may hold it.
+struct Role {
+    name: &'static str,
+    actions: &'static [&'static str],
+    holders: &'static [&'static str],
+}
+
+const PERSON: &[&str] = &[PrincipalKind::PERSON];
+const AGENTS: &[&str] = &[PrincipalKind::AGENT];
+const INVITE: &[&str] = &[PrincipalKind::INVITE];
+
+const ROLES: &[Role] = &[
+    Role {
+        name: "organization.owner",
+        actions: &[
             "organization.read",
             "conversation.create",
             "dm.open",
@@ -108,16 +120,26 @@ const ROLES: &[(&str, &[&str])] = &[
             "member.confirm",
             "member.revoke",
         ],
-    ),
-    (
-        "organization.member",
-        &["organization.read", "conversation.create", "dm.open"],
-    ),
-    ("organization.viewer", &["organization.read"]),
-    ("invite.join", &["organization.join"]),
-    (
-        "conversation.member",
-        &[
+        holders: PERSON,
+    },
+    Role {
+        name: "organization.member",
+        actions: &["organization.read", "conversation.create", "dm.open"],
+        holders: PERSON,
+    },
+    Role {
+        name: "organization.viewer",
+        actions: &["organization.read"],
+        holders: PERSON,
+    },
+    Role {
+        name: "invite.join",
+        actions: &["organization.join"],
+        holders: INVITE,
+    },
+    Role {
+        name: "conversation.member",
+        actions: &[
             "conversation.read",
             "file.read",
             "milestone.read",
@@ -133,43 +155,51 @@ const ROLES: &[(&str, &[&str])] = &[
             "file.upload",
             "agent.seat.add",
         ],
-    ),
-    (
-        "conversation.viewer",
-        &[
+        holders: PERSON,
+    },
+    Role {
+        name: "conversation.viewer",
+        actions: &[
             "conversation.read",
             "file.read",
             "milestone.read",
             "agent.presence.read",
         ],
-    ),
+        holders: PERSON,
+    },
     // An organization owner who is in the conversation.
-    ("conversation.moderator", &["message.moderate"]),
+    Role {
+        name: "conversation.moderator",
+        actions: &["message.moderate"],
+        holders: PERSON,
+    },
     // What an open channel gives the organization's members and viewers.
-    (
-        "conversation.open",
-        &[
+    Role {
+        name: "conversation.open",
+        actions: &[
             "conversation.read",
             "file.read",
             "milestone.read",
             "agent.presence.read",
             "conversation.join",
         ],
-    ),
-    (
-        "conversation.open_read",
-        &[
+        holders: PERSON,
+    },
+    Role {
+        name: "conversation.open_read",
+        actions: &[
             "conversation.read",
             "file.read",
             "milestone.read",
             "agent.presence.read",
         ],
-    ),
+        holders: PERSON,
+    },
     // An agent seated in a conversation. Uploads are a separate role its
     // owner adds.
-    (
-        "agent.seat",
-        &[
+    Role {
+        name: "agent.seat",
+        actions: &[
             "conversation.read",
             "file.read",
             "milestone.read",
@@ -183,21 +213,36 @@ const ROLES: &[(&str, &[&str])] = &[
             "mention.agent",
             "question.ask",
         ],
-    ),
-    ("agent.uploader", &["file.upload"]),
+        holders: AGENTS,
+    },
+    Role {
+        name: "agent.uploader",
+        actions: &["file.upload"],
+        holders: AGENTS,
+    },
     // On an agent: its owner, and whoever the owner widens these to.
-    (
-        "agent.owner",
-        &["question.answer", "agent.conversation.read"],
-    ),
-    ("agent.answerer", &["question.answer"]),
-    ("agent.transcript_reader", &["agent.conversation.read"]),
+    Role {
+        name: "agent.owner",
+        actions: &["question.answer", "agent.conversation.read"],
+        holders: PERSON,
+    },
+    Role {
+        name: "agent.answerer",
+        actions: &["question.answer"],
+        holders: PERSON,
+    },
+    Role {
+        name: "agent.transcript_reader",
+        actions: &["agent.conversation.read"],
+        holders: PERSON,
+    },
 ];
 
 pub(super) fn policy() -> Result<Policy, PolicyError> {
     let mut policy = Policy::empty()
         .with_kind(ORGANIZATION, ScopeKind::Organization, None)?
-        .with_kind(CONVERSATION, ScopeKind::Organization, Some(ORGANIZATION))?
+        // Nothing above a conversation reaches into it.
+        .with_boundary_kind(CONVERSATION, ScopeKind::Organization, Some(ORGANIZATION))?
         .with_kind(AGENT, ScopeKind::Organization, Some(ORGANIZATION))?;
     for row in ACTIONS {
         policy = policy.with_action(
@@ -212,8 +257,8 @@ pub(super) fn policy() -> Result<Policy, PolicyError> {
             },
         )?;
     }
-    for (role, actions) in ROLES {
-        policy = policy.with_role(role, actions)?;
+    for role in ROLES {
+        policy = policy.with_role(role.name, role.actions, role.holders)?;
     }
     Ok(policy)
 }

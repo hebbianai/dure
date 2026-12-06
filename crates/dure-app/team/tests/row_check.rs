@@ -42,12 +42,17 @@ fn check(facts: &PolicySnapshot, row: &RelationRow) -> Result<(), RowError> {
 fn every_row_of_the_fixture_may_be_written_except_those_a_personal_organization_refuses() {
     let fixture = support::fixture();
     let facts = fixture.snapshot();
-    let refused = ["r-self-invite", "r-notes-bridge", "r-notes-foreign"];
+    let outside_the_personal_organization = ["r-self-invite", "r-notes-bridge", "r-notes-foreign"];
+    // An agent given an owner's role, and a bridge given a member's.
+    let wrong_holder = ["r-org-lead-owner", "r-gen-mirror", "r-des-lead-member"];
 
     for row in facts.rows() {
-        let expected = if refused.contains(&row.id.as_str()) {
+        let id = row.id.as_str();
+        let expected = if outside_the_personal_organization.contains(&id) {
             Err(RowError::PersonalOrganization)
-        } else if row.id.as_str() == "r-org-odd" {
+        } else if wrong_holder.contains(&id) {
+            Err(RowError::HolderKind)
+        } else if id == "r-org-odd" {
             Err(RowError::PrincipalKind)
         } else {
             Ok(())
@@ -139,6 +144,41 @@ fn a_row_s_subject_is_a_known_principal_of_the_same_scope() {
             &row("r-new", principal("prn-odd"), "conversation.member", DESIGN)
         ),
         Err(RowError::PrincipalKind)
+    );
+}
+
+#[test]
+fn a_role_is_given_only_to_the_kinds_of_principal_that_may_hold_it() {
+    let facts = support::fixture().snapshot();
+
+    for (subject, role, on) in [
+        ("prn-lead", "organization.owner", HARBOR),
+        ("prn-lead", "conversation.member", DESIGN),
+        ("prn-lead", "conversation.moderator", DESIGN),
+        ("prn-mirror", "conversation.member", DESIGN),
+        ("prn-theo", "agent.seat", DESIGN),
+        ("prn-theo", "invite.join", HARBOR),
+        ("prn-invite-1", "organization.member", HARBOR),
+    ] {
+        assert_eq!(
+            check(&facts, &row("r-new", principal(subject), role, on)),
+            Err(RowError::HolderKind),
+            "{subject} as {role}"
+        );
+    }
+    assert_eq!(
+        check(
+            &facts,
+            &row("r-new", principal("prn-lead"), "agent.seat", DESIGN)
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        check(
+            &facts,
+            &row("r-new", principal("prn-lead"), "agent.uploader", DESIGN)
+        ),
+        Ok(())
     );
 }
 

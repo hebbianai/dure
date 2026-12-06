@@ -64,7 +64,8 @@ pub struct Allowance {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Grant {
     Relation(RelationId),
-    /// The actor owns the resource and the action is reserved to its owner.
+    /// The actor is the person who owns the resource, and the action is
+    /// reserved to its owner.
     Ownership,
 }
 
@@ -147,25 +148,28 @@ fn evaluate(
     let mut valid_until_ms = admitted.valid_until_ms;
 
     let by = if spec.reserved {
-        // 3: reserved to the owner. No row is read.
-        if facts.owner(resource).as_ref() != Some(&actor.principal) {
+        // 3: reserved to the person who owns the resource. No row is read.
+        if !check.owns(&actor.principal, &admitted.principal.kind) {
             return Err(DenyReason::Reserved);
         }
         Grant::Ownership
     } else {
         // 4: a grant.
-        let found = check
-            .grant(&actor.principal, actor.device.as_ref())
-            .ok_or(DenyReason::NoGrant)?;
+        let holder = Holder {
+            id: &actor.principal,
+            kind: &admitted.principal.kind,
+            device: actor.device.as_ref(),
+        };
+        let found = check.grant(&holder).ok_or(DenyReason::NoGrant)?;
         valid_until_ms = earliest(valid_until_ms, found.valid_until_ms);
-        // 5: an agent never exceeds its owner.
+        // 5: an agent never exceeds the person who owns it.
         if admitted.principal.kind.is(PrincipalKind::AGENT) {
             let owner = admitted
                 .principal
                 .owner
                 .as_ref()
                 .ok_or(DenyReason::OwnerCeiling)?;
-            let owner_until = check.holds(owner).ok_or(DenyReason::OwnerCeiling)?;
+            let owner_until = check.person_holds(owner).ok_or(DenyReason::OwnerCeiling)?;
             valid_until_ms = earliest(valid_until_ms, owner_until);
         }
         Grant::Relation(found.id)
@@ -177,7 +181,7 @@ fn evaluate(
         .as_ref()
         .filter(|_| spec.requester_must_hold)
     {
-        let requester_until = check.holds(requester).ok_or(DenyReason::Requester)?;
+        let requester_until = check.person_holds(requester).ok_or(DenyReason::Requester)?;
         valid_until_ms = earliest(valid_until_ms, requester_until);
     }
 
@@ -212,6 +216,14 @@ struct Admitted {
 struct Found {
     id: RelationId,
     valid_until_ms: Option<i64>,
+}
+
+/// The principal a row is read for: a role counts only for the kinds of
+/// principal that may hold it.
+struct Holder<'a> {
+    id: &'a PrincipalId,
+    kind: &'a PrincipalKind,
+    device: Option<&'a DeviceId>,
 }
 
 impl Check<'_> {
@@ -261,41 +273,60 @@ impl Check<'_> {
         })
     }
 
-    /// Whether another principal, asked without a device, may do the same
-    /// thing: an agent's owner, or the person an agent works for. Returns
-    /// until when.
-    fn holds(&self, id: &PrincipalId) -> Option<Option<i64>> {
+    /// Whether `id` is the person who owns the resource. Only a person owns:
+    /// an agent recorded as an owner owns nothing.
+    fn owns(&self, id: &PrincipalId, kind: &PrincipalKind) -> bool {
+        kind.is(PrincipalKind::PERSON) && self.facts.owner(self.resource).as_ref() == Some(id)
+    }
+
+    /// Whether a person, asked without a device, may do the same thing: an
+    /// agent's owner, or the person an agent works for. Returns until when.
+    /// Anything but a person holds nothing here, so an agent can neither own
+    /// an agent nor be the one another agent works for.
+    fn person_holds(&self, id: &PrincipalId) -> Option<Option<i64>> {
         let admitted = self.admit(id, None).ok()?;
+        let kind = &admitted.principal.kind;
+        if !kind.is(PrincipalKind::PERSON) {
+            return None;
+        }
         let granted_until = if self.spec.reserved {
-            (self.facts.owner(self.resource).as_ref() == Some(id)).then_some(None)?
+            self.owns(id, kind).then_some(None)?
         } else {
-            self.grant(id, None)?.valid_until_ms
+            let holder = Holder {
+                id,
+                kind,
+                device: None,
+            };
+            self.grant(&holder)?.valid_until_ms
         };
         Some(earliest(admitted.valid_until_ms, granted_until))
     }
 
-    /// The best row that grants the action to `principal`: on the resource,
-    /// or on an ancestor when the action inherits.
-    fn grant(&self, principal: &PrincipalId, device: Option<&DeviceId>) -> Option<Found> {
+    /// The best row that grants the action to `holder`: on the resource, or
+    /// on an ancestor when the action inherits, up to the first boundary.
+    fn grant(&self, holder: &Holder<'_>) -> Option<Found> {
         let mut best: Option<Found> = None;
         let mut object = self.resource.clone();
         for depth in 0..=MAX_ANCESTRY {
             if depth > 0 && !self.spec.inherits {
                 break;
             }
-            let own = self.facts.own_rows(principal, &object);
+            let own = self.facts.own_rows(holder.id, &object);
             let sets = self.facts.set_rows(&object).into_iter().take(MAX_SET_ROWS);
             for row in own.into_iter().chain(sets) {
+                // A row that could not have been written is not read: its
+                // role must fit the object and admit the holder's kind.
                 if row.object != object
-                    || !self.policy.role_grants(&row.role, self.action)
-                    || !row.condition.holds(self.now_ms, device)
+                    || !self.policy.role_fits(&row.role, &object.kind)
+                    || !self.policy.role_grants(&row.role, holder.kind, self.action)
+                    || !row.condition.holds(self.now_ms, holder.device)
                 {
                     continue;
                 }
                 let valid_until_ms = match &row.subject {
-                    Subject::Principal { id } if id == principal => row.condition.expires_at_ms,
+                    Subject::Principal { id } if id == holder.id => row.condition.expires_at_ms,
                     Subject::Principal { .. } => continue,
-                    Subject::Set(set) => match self.member_until(principal, device, set) {
+                    Subject::Set(set) => match self.member_until(holder, set) {
                         Some(member_until) => earliest(row.condition.expires_at_ms, member_until),
                         None => continue,
                     },
@@ -308,6 +339,14 @@ impl Check<'_> {
                     },
                 ));
             }
+            // Nothing above a boundary reaches into it.
+            if self
+                .policy
+                .kind(&object.kind)
+                .is_none_or(|kind| kind.boundary)
+            {
+                break;
+            }
             match self.facts.parent(&object) {
                 Some(parent) if parent.scope == object.scope => object = parent,
                 _ => break,
@@ -316,23 +355,22 @@ impl Check<'_> {
         best
     }
 
-    /// Until when `principal` is a member of `set`, by a row of its own.
-    fn member_until(
-        &self,
-        principal: &PrincipalId,
-        device: Option<&DeviceId>,
-        set: &SetRef,
-    ) -> Option<Option<i64>> {
-        if set.object.scope != self.resource.scope {
+    /// Until when `holder` is a member of `set`, by a row of its own that
+    /// could have been written.
+    fn member_until(&self, holder: &Holder<'_>, set: &SetRef) -> Option<Option<i64>> {
+        if set.object.scope != self.resource.scope
+            || !self.policy.role_fits(&set.role, &set.object.kind)
+            || !self.policy.role_admits(&set.role, holder.kind)
+        {
             return None;
         }
         let mut best: Option<Option<i64>> = None;
-        for row in self.facts.own_rows(principal, &set.object) {
-            let own = matches!(&row.subject, Subject::Principal { id } if id == principal);
+        for row in self.facts.own_rows(holder.id, &set.object) {
+            let own = matches!(&row.subject, Subject::Principal { id } if id == holder.id);
             if !own
                 || row.object != set.object
                 || row.role != set.role
-                || !row.condition.holds(self.now_ms, device)
+                || !row.condition.holds(self.now_ms, holder.device)
             {
                 continue;
             }

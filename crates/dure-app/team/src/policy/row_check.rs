@@ -9,7 +9,8 @@ use crate::resource::Scope;
 pub enum RowError {
     UnknownRole,
     UnknownResourceKind,
-    /// The role is not one that can be given on this kind of object.
+    /// The role cannot be given on this kind of object: it belongs to
+    /// another kind, or to a kind below a boundary this object is above.
     RoleNotForObject,
     UnknownPrincipal,
     UnknownOrganization,
@@ -19,6 +20,8 @@ pub enum RowError {
     PrincipalKind,
     /// A personal organization admits only its person and their agents.
     PersonalOrganization,
+    /// The role is not one a principal of this kind may hold.
+    HolderKind,
     /// The set's role is not one that can be held on the set's object.
     SetRoleNotForObject,
     TooManySetRows,
@@ -31,24 +34,16 @@ pub fn check_row(
     facts: &dyn PolicyFacts,
     row: &RelationRow,
 ) -> Result<(), RowError> {
-    let role_kind = policy.role_kind(&row.role).ok_or(RowError::UnknownRole)?;
+    if policy.role_kind(&row.role).is_none() {
+        return Err(RowError::UnknownRole);
+    }
     let object_kind = policy
         .kind(&row.object.kind)
         .ok_or(RowError::UnknownResourceKind)?;
     if object_kind.scope != row.object.scope.kind() {
         return Err(RowError::Scope);
     }
-    // A role is given on its own kind, or on a kind above it when every one
-    // of its actions inherits.
-    let inherited = || {
-        policy.is_same_or_ancestor(&row.object.kind, role_kind)
-            && policy.role_actions(&row.role).is_some_and(|actions| {
-                actions
-                    .iter()
-                    .all(|action| policy.action(action).is_some_and(|spec| spec.inherits))
-            })
-    };
-    if role_kind != &row.object.kind && !inherited() {
+    if !policy.role_fits(&row.role, &row.object.kind) {
         return Err(RowError::RoleNotForObject);
     }
 
@@ -69,12 +64,15 @@ pub fn check_row(
                     return Err(RowError::PersonalOrganization);
                 }
             }
+            if !policy.role_admits(&row.role, &principal.kind) {
+                return Err(RowError::HolderKind);
+            }
         }
         Subject::Set(set) => {
             if set.object.scope != row.object.scope {
                 return Err(RowError::Scope);
             }
-            if policy.role_kind(&set.role) != Some(&set.object.kind) {
+            if !policy.role_fits(&set.role, &set.object.kind) {
                 return Err(RowError::SetRoleNotForObject);
             }
             let others = facts

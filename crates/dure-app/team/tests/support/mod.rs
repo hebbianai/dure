@@ -23,6 +23,9 @@ use serde::Deserialize;
 #[serde(rename_all = "camelCase")]
 pub struct Fixture {
     pub now_ms: i64,
+    pub kinds: BTreeMap<String, KindEntry>,
+    pub actions: BTreeMap<String, ActionEntry>,
+    pub roles: BTreeMap<String, RoleEntry>,
     organizations: Vec<OrganizationEntry>,
     principals: Vec<PrincipalEntry>,
     devices: Vec<DeviceEntry>,
@@ -31,6 +34,41 @@ pub struct Fixture {
     bundles: BTreeMap<String, Vec<String>>,
     pub matrix: Vec<MatrixEntry>,
     pub cases: Vec<Case>,
+}
+
+/// One kind of the built-in vocabulary, as the contract states it. An
+/// attribute the file does not name is false, and one this loader does not
+/// know is an error, so a misspelt attribute cannot pass as a default.
+#[derive(Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct KindEntry {
+    pub scope: ScopeKind,
+    pub parent: Option<String>,
+    #[serde(default)]
+    pub boundary: bool,
+}
+
+#[derive(Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ActionEntry {
+    pub on: String,
+    #[serde(default)]
+    pub reserved: bool,
+    #[serde(default)]
+    pub inherits: bool,
+    #[serde(default)]
+    pub requester_must_hold: bool,
+    #[serde(default)]
+    pub needs_attestation: bool,
+    #[serde(default)]
+    pub team_only: bool,
+}
+
+#[derive(Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct RoleEntry {
+    pub actions: std::collections::BTreeSet<String>,
+    pub holders: std::collections::BTreeSet<String>,
 }
 
 #[derive(Deserialize)]
