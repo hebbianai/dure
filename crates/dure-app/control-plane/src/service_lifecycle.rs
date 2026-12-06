@@ -318,6 +318,7 @@ impl PreparedControlPlane {
         background_tasks.spawn(crate::interaction_wake::retry_loop(Arc::clone(&state)));
         background_tasks.spawn(crate::child_result_delivery::run_loop(Arc::clone(&state)));
         background_tasks.spawn(crate::storage_warning::run_loop(Arc::clone(&state)));
+        background_tasks.spawn(crate::pull_requests::run_loop(Arc::clone(&state)));
         background_tasks.spawn(schedule_runtime::run_loop(Arc::clone(&state)));
         background_tasks.spawn(schedule_runtime::lifecycle::run_loop(Arc::clone(&state)));
         background_tasks.spawn(crate::workflow_graph::runtime::run_loop(Arc::clone(&state)));
@@ -658,6 +659,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
         workspace_acquirer: Arc::new(workspace_git::GitWorkspaceAcquirer::with_creation_owners(
             store.clone(),
         )),
+        pull_requests: crate::pull_requests::PullRequestService::on_path(),
         hmux_identity,
         projects_catalog_path,
         store,

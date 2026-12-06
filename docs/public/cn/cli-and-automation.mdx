@@ -65,6 +65,10 @@ dure runs notify fix-12                 # 查看当前设置
 
 默认值是 `all`，发送所有结果。`attention` 不发送回合完成。`none` 什么都不发送。只有带父级的 Run 才有这个设置。
 
+### 查看每个 Run 的拉取请求
+
+如果 Run 分到了自己的分支，后端会在 GitHub 上关注这个分支 30 天。它使用后端主机上 `gh` 的登录，应用关闭时也会继续。拉取请求被打开和被合并的时间各记录一次。`dure runs list` 在 **PULL REQUEST** 列显示最新的一个，`dure runs show <agent>` 连同链接一起列出，`--json` 中以 `pullRequests` 提供。如果后端无法向 GitHub 询问某个仓库，例如那台主机上的 `gh` 没有登录，`dure runs list` 会为该仓库显示一行说明。智能体的会话不会因此被打断。
+
 ## 不让自动消息进入智能体的终端
 
 默认情况下，`dure send` 会在文本前加上 `[dure send · …]` 标头，再输入到智能体的终端，因此智能体会像读你输入的内容一样读到它。如果不想让脚本和其他智能体的消息进入终端，请用 `--send-delivery inbox` 启动智能体：

@@ -58,6 +58,7 @@ mod provider_credential_profiles;
 mod provider_launch_defaults;
 mod provider_recovery;
 mod provider_recovery_usage;
+mod pull_request_events;
 mod records;
 mod schedule_occurrences;
 mod schedule_runs;
