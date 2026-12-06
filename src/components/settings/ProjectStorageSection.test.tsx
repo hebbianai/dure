@@ -109,17 +109,19 @@ describe("ProjectStorageSection", () => {
 		mocks.inspect.mockResolvedValue(storageOf(SCAN));
 		render(<ProjectStorageSection />);
 		expect(
-			await screen.findByText("Build output 20GB · 2 worktrees are safe to remove · 500MB"),
+			await screen.findByText("Build output 20GB · 2 removable free 500MB"),
 		).toBeTruthy();
 		expect(mocks.inspect.mock.calls).toEqual([["/work/app"]]);
 		expect(mocks.scan).not.toHaveBeenCalled();
 		expect(screen.getByText("40GB free of 400GB")).toBeTruthy();
-		const built = screen.getByText("Build output by worktree (3)").closest("div");
-		expect(built?.textContent).toMatch(/run-3.*12GB.*run-1.*6GB.*Main checkout.*2GB/su);
-		expect(screen.getByText("300MB · merged")).toBeTruthy();
-		expect(screen.getByText("200MB · no session")).toBeTruthy();
-		expect(screen.getByText("Uncommitted or untracked changes")).toBeTruthy();
-		expect(screen.getByText("Locked")).toBeTruthy();
+		expect(screen.getByRole("meter", { name: "40GB free of 400GB" }).getAttribute("aria-valuenow")).toBe("90");
+		expect(screen.getByRole("button", { name: "Remove 2 · 500MB" })).toBeTruthy();
+		// One row per worktree: what removing frees, then what stays and why.
+		const list = screen.getByText("Kept").closest("div")?.parentElement;
+		expect(list?.textContent).toMatch(
+			/run-1300MBmerged.*Detached HEAD200MBno session.*Kept.*run-312GBUncommitted or untracked changes.*run-4Locked.*Main checkout\/work\/app2GB/su,
+		);
+		expect(screen.queryByText(".worktrees/1")).toBeNull();
 	});
 
 	it("names each disk's projects when they are on several", async () => {
@@ -146,7 +148,7 @@ describe("ProjectStorageSection", () => {
 	it("removes them only after the in-place confirmation, then looks again the same way", async () => {
 		mocks.inspect.mockResolvedValueOnce(storageOf(SCAN));
 		render(<ProjectStorageSection />);
-		fireEvent.click(await screen.findByRole("button", { name: "Remove" }));
+		fireEvent.click(await screen.findByRole("button", { name: "Remove 2 · 500MB" }));
 		expect(mocks.reclaim).not.toHaveBeenCalled();
 		const confirm = screen.getByRole("alertdialog", {
 			name: "Remove 2 worktrees and free 500MB? Their branches are kept.",

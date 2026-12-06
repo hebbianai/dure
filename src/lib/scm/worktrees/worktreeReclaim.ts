@@ -328,15 +328,6 @@ export function buildOutputBytes(storage: CheckoutStorage): number {
 	);
 }
 
-/** The checkouts holding build output, largest first. */
-export function checkoutsByBuildOutput(
-	storage: CheckoutStorage,
-): CheckoutStorageEntry[] {
-	return storage.checkouts
-		.filter((entry) => entry.buildOutputBytes > 0)
-		.sort((left, right) => right.buildOutputBytes - left.buildOutputBytes);
-}
-
 /** Each volume once, with the projects on it, in the order given. */
 export function volumesOf<T>(
 	projects: readonly { project: T; storage: CheckoutStorage }[],

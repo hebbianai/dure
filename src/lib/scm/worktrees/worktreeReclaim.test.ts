@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
 	buildOutputBytes,
-	checkoutsByBuildOutput,
 	isLowDiskSpace,
 	parseCheckoutStorage,
 	reclaimScanOf,
@@ -152,14 +151,9 @@ const STORAGE = {
 };
 
 describe("checkout storage", () => {
-	it("totals build output, lists it largest first and keeps the reclaim view", () => {
+	it("totals build output and keeps the reclaim view", () => {
 		const storage = parseCheckoutStorage(STORAGE);
 		expect(buildOutputBytes(storage)).toBe(50 * GIB);
-		expect(checkoutsByBuildOutput(storage).map((entry) => entry.path)).toEqual([
-			"/work/app/.worktrees/a",
-			"/work/app/.worktrees/d",
-			"/work/app",
-		]);
 		const scan = reclaimScanOf(storage);
 		expect(scan.repositoryPath).toBe("/work/app");
 		expect(removableWorktrees(scan).map((checkout) => checkout.branch)).toEqual(["run-a"]);

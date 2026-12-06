@@ -1,32 +1,34 @@
 // Settings → Storage: build output and finished Run worktrees per local
 // project (#623, #1235).
 //
-// For each project this shows the build output its checkouts hold, largest
-// first, and the free space of the disk it is on. The backend's checkout
-// authority decides which worktrees Dure created and which are safe to
-// remove; this lists its answer, totals the size and asks once, in place,
-// before removing them with plain `git worktree remove`.
+// For each project one list shows every worktree once: what removing a
+// finished one frees and why it can go, or the build output a kept one holds
+// and why it stays. The backend's checkout authority decides which worktrees
+// Dure created and which are safe to remove; this lists its answer and asks
+// once, in place, before removing them with plain `git worktree remove`.
 
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { useLocalRepositoryProjects } from "@/components/scm/useLocalRepositoryProjects";
 import { Button } from "@/components/ui/button";
-import { Disclosure } from "@/components/ui/disclosure";
 import { ErrorText } from "@/components/ui/error-text";
 import { InlineConfirmRow } from "@/components/ui/inline-confirm";
 import { RefreshButton } from "@/components/ui/refresh-button";
 import { t } from "@/lib/i18n";
+import { cn } from "@/lib/utils";
+import {
+	type StorageRow,
+	type StorageRowStatus,
+	storageRows,
+} from "@/lib/scm/worktrees/storageRows";
 import {
 	buildOutputBytes,
-	type CheckoutStorage,
-	checkoutsByBuildOutput,
-	keptWorktrees,
+	isLowDiskSpace,
 	removableBytes,
 	removableWorktrees,
+	type VolumeSpace,
 	volumesOf,
 	type WorktreeReclaimHold,
-	type WorktreeReclaimReason,
 	type WorktreeReclaimSummary,
-	worktreeDisplayPath,
 } from "@/lib/scm/worktrees/worktreeReclaim";
 import {
 	getWorktreeReclaimState,
@@ -53,54 +55,6 @@ function holdLabel(hold: WorktreeReclaimHold): string {
 		case "unavailable":
 			return t("settings.storage.worktrees.hold.unavailable");
 	}
-}
-
-function reasonLabel(reason: WorktreeReclaimReason): string {
-	return reason === "merged"
-		? t("settings.storage.worktrees.reason.merged")
-		: t("settings.storage.worktrees.reason.noSession");
-}
-
-function checkoutName(branch: string | null): string {
-	return branch ?? t("settings.storage.worktrees.detached");
-}
-
-function WorktreeRow({
-	name,
-	path,
-	detail,
-}: {
-	name: string;
-	path: string;
-	detail: string;
-}) {
-	return (
-		<li className="flex min-w-0 items-baseline gap-3 py-1">
-			<span className="min-w-0 flex-1">
-				<span className="block truncate text-xs text-foreground">{name}</span>
-				<span
-					className="block truncate font-mono text-xs text-muted-foreground/80"
-					data-selectable
-				>
-					{path}
-				</span>
-			</span>
-			<span className="shrink-0 text-xs tabular-nums text-muted-foreground">
-				{detail}
-			</span>
-		</li>
-	);
-}
-
-/** Why a removable worktree can go, from the latest inspection. */
-function removableDetail(
-	storage: CheckoutStorage | undefined,
-	path: string,
-	sizeBytes: number | null,
-): string {
-	const reason = storage?.checkouts.find((entry) => entry.path === path)?.reclaimReason;
-	const size = formatBytes(sizeBytes ?? 0);
-	return reason ? `${size} · ${reasonLabel(reason)}` : size;
 }
 
 function SummaryText({ summary }: { summary: WorktreeReclaimSummary }) {
@@ -138,6 +92,88 @@ function SummaryText({ summary }: { summary: WorktreeReclaimSummary }) {
 	);
 }
 
+function statusLabel(status: StorageRowStatus): string {
+	switch (status.kind) {
+		case "removable":
+			return status.reason === "merged"
+				? t("settings.storage.worktrees.reason.merged")
+				: t("settings.storage.worktrees.reason.noSession");
+		case "kept":
+			return holdLabel(status.hold);
+		case "notCreated":
+			return t("settings.storage.worktrees.notCreated");
+		case "main":
+			return "";
+	}
+}
+
+function rowName(row: StorageRow): string {
+	if (row.status.kind === "main") return t("settings.storage.worktrees.mainCheckout");
+	return row.branch ?? t("settings.storage.worktrees.detached");
+}
+
+function WorktreeRow({ row }: { row: StorageRow }) {
+	return (
+		<li className="flex min-w-0 items-baseline gap-3 py-1 text-xs">
+			<span className="min-w-0 flex-1">
+				<span className="block truncate text-foreground">{rowName(row)}</span>
+				{row.path ? (
+					<span
+						className="block truncate font-mono text-muted-foreground/80"
+						data-selectable
+					>
+						{row.path}
+					</span>
+				) : null}
+			</span>
+			<span className="shrink-0 tabular-nums text-muted-foreground">
+				{row.sizeBytes === null ? "" : formatBytes(row.sizeBytes)}
+			</span>
+			<span
+				className={cn(
+					"w-56 shrink-0 truncate text-right",
+					row.status.kind === "removable" ? "text-foreground" : "text-muted-foreground",
+				)}
+				title={statusLabel(row.status)}
+			>
+				{statusLabel(row.status)}
+			</span>
+		</li>
+	);
+}
+
+/** Every worktree once; a thin divider names the ones that stay. */
+function WorktreeList({ rows }: { rows: StorageRow[] }) {
+	const removable = rows.filter((row) => row.status.kind === "removable");
+	const rest = rows.filter((row) => row.status.kind !== "removable");
+	return (
+		<div className="flex flex-col">
+			{removable.length > 0 ? (
+				<ul>
+					{removable.map((row) => (
+						<WorktreeRow key={row.key} row={row} />
+					))}
+				</ul>
+			) : null}
+			{rest.length > 0 ? (
+				<>
+					{removable.length > 0 ? (
+						<div className="mt-1.5 mb-0.5 flex items-center gap-2 text-[11px] text-muted-foreground">
+							<span>{t("settings.storage.worktrees.keptDivider")}</span>
+							<span aria-hidden="true" className="h-px flex-1 bg-border" />
+						</div>
+					) : null}
+					<ul>
+						{rest.map((row) => (
+							<WorktreeRow key={row.key} row={row} />
+						))}
+					</ul>
+				</>
+			) : null}
+		</div>
+	);
+}
+
 function statusText(entry: ProjectWorktreeReclaim | undefined): string {
 	if (entry?.status === "removing") {
 		return t("settings.storage.worktrees.removing");
@@ -153,8 +189,8 @@ function statusText(entry: ProjectWorktreeReclaim | undefined): string {
 		count === 0
 			? t("settings.storage.worktrees.none")
 			: count === 1
-				? t("settings.storage.worktrees.removableOne", { size })
-				: t("settings.storage.worktrees.removableMany", { count, size });
+				? t("settings.storage.worktrees.removableFreeOne", { size })
+				: t("settings.storage.worktrees.removableFreeMany", { count, size });
 	const built = entry.storage ? buildOutputBytes(entry.storage) : 0;
 	if (built === 0) return removable;
 	return `${t("settings.storage.worktrees.buildOutput", { size: formatBytes(built) })} · ${removable}`;
@@ -169,12 +205,11 @@ function ProjectWorktrees({
 }) {
 	const [confirming, setConfirming] = useState(false);
 	const scan = entry?.scan;
-	const storage = entry?.storage;
 	const removable = scan ? removableWorktrees(scan) : [];
-	const kept = scan ? keptWorktrees(scan) : [];
-	const building = storage ? checkoutsByBuildOutput(storage) : [];
+	const rows = scan ? storageRows(scan, entry?.storage) : [];
 	const busy = entry?.status === "scanning" || entry?.status === "removing";
 	const ready = entry?.status === "ready";
+	const freed = scan ? formatBytes(removableBytes(scan)) : "";
 	return (
 		<div className="flex flex-col gap-2">
 			<div className="flex items-center gap-2">
@@ -192,11 +227,14 @@ function ProjectWorktrees({
 				{removable.length > 0 && !confirming ? (
 					<Button
 						variant="outline"
-						className="h-8 shrink-0 rounded-md px-3 text-xs"
+						className="h-8 shrink-0 rounded-md px-3 text-xs tabular-nums"
 						disabled={!ready}
 						onClick={() => setConfirming(true)}
 					>
-						{t("settings.storage.worktrees.remove")}
+						{t("settings.storage.worktrees.removeCount", {
+							count: removable.length,
+							size: freed,
+						})}
 					</Button>
 				) : null}
 			</div>
@@ -204,12 +242,10 @@ function ProjectWorktrees({
 				<InlineConfirmRow
 					question={
 						removable.length === 1
-							? t("settings.storage.worktrees.confirmOne", {
-									size: formatBytes(removableBytes(scan)),
-								})
+							? t("settings.storage.worktrees.confirmOne", { size: freed })
 							: t("settings.storage.worktrees.confirmMany", {
 									count: removable.length,
-									size: formatBytes(removableBytes(scan)),
+									size: freed,
 								})
 					}
 					confirmLabel={t("settings.storage.worktrees.remove")}
@@ -227,74 +263,34 @@ function ProjectWorktrees({
 			{entry?.status === "ready" && entry.summary ? (
 				<SummaryText summary={entry.summary} />
 			) : null}
-			{storage && building.length > 0 ? (
-				<Disclosure
-					label={t("settings.storage.worktrees.showBuildOutput", {
-						count: building.length,
-					})}
-				>
-					<ul>
-						{building.map((entry) => (
-							<WorktreeRow
-								key={entry.path}
-								name={
-									entry.main
-										? t("settings.storage.worktrees.mainCheckout")
-										: checkoutName(entry.branch)
-								}
-								path={worktreeDisplayPath(storage.repositoryPath, entry.path)}
-								detail={formatBytes(entry.buildOutputBytes)}
-							/>
-						))}
-					</ul>
-				</Disclosure>
-			) : null}
-			{scan && removable.length > 0 ? (
-				<Disclosure
-					label={t("settings.storage.worktrees.showRemovable", {
-						count: removable.length,
-					})}
-				>
-					<ul>
-						{removable.map((checkout) => (
-							<WorktreeRow
-								key={checkout.instance.instanceToken}
-								name={checkoutName(checkout.branch)}
-								path={worktreeDisplayPath(
-									scan.repositoryPath,
-									checkout.instance.canonicalPath,
-								)}
-								detail={removableDetail(
-									storage,
-									checkout.instance.canonicalPath,
-									checkout.sizeBytes,
-								)}
-							/>
-						))}
-					</ul>
-				</Disclosure>
-			) : null}
-			{scan && kept.length > 0 ? (
-				<Disclosure
-					label={t("settings.storage.worktrees.showKept", {
-						count: kept.length,
-					})}
-				>
-					<ul>
-						{kept.map((checkout) => (
-							<WorktreeRow
-								key={checkout.instance.instanceToken}
-								name={checkoutName(checkout.branch)}
-								path={worktreeDisplayPath(
-									scan.repositoryPath,
-									checkout.instance.canonicalPath,
-								)}
-								detail={holdLabel(checkout.hold)}
-							/>
-						))}
-					</ul>
-				</Disclosure>
-			) : null}
+			{rows.length > 0 ? <WorktreeList rows={rows} /> : null}
+		</div>
+	);
+}
+
+/** One disk's free space and a thin bar of how full it is, in the warning
+ *  color only below the low-disk line. */
+function VolumeLine({ volume, label }: { volume: VolumeSpace; label: string }) {
+	const used = volume.totalBytes > 0 ? 1 - volume.freeBytes / volume.totalBytes : 0;
+	return (
+		<div className="flex max-w-80 flex-col gap-1">
+			<p className="text-xs tabular-nums text-muted-foreground">{label}</p>
+			<div
+				role="meter"
+				aria-label={label}
+				aria-valuemin={0}
+				aria-valuemax={100}
+				aria-valuenow={Math.round(used * 100)}
+				className="h-1 w-full overflow-hidden rounded-full bg-muted"
+			>
+				<div
+					className={cn(
+						"h-full rounded-full",
+						isLowDiskSpace(volume) ? "bg-status-warn" : "bg-muted-foreground/50",
+					)}
+					style={{ width: `${Math.min(100, Math.max(0, used * 100))}%` }}
+				/>
+			</div>
 		</div>
 	);
 }
@@ -319,16 +315,14 @@ function FreeSpace({
 			free: formatBytes(volume.freeBytes),
 			total: formatBytes(volume.totalBytes),
 		};
-		return (
-			<p key={volume.id} className="text-xs tabular-nums text-muted-foreground">
-				{volumes.length === 1
-					? t("settings.storage.worktrees.freeSpace", values)
-					: t("settings.storage.worktrees.freeSpaceOn", {
-							...values,
-							projects: onVolume.map((project) => project.name).join(", "),
-						})}
-			</p>
-		);
+		const label =
+			volumes.length === 1
+				? t("settings.storage.worktrees.freeSpace", values)
+				: t("settings.storage.worktrees.freeSpaceOn", {
+						...values,
+						projects: onVolume.map((project) => project.name).join(", "),
+					});
+		return <VolumeLine key={volume.id} volume={volume} label={label} />;
 	});
 }
 
