@@ -63,9 +63,15 @@ function readLocalProfileNames({ providerId, accountsRoot }) {
 /** The registered-accounts request body. The backend's observation of each
  * login is asked only of a backend whose profile declares it, since an older
  * backend refuses the field. */
-export function registeredAccountsBody(body, profile) {
+function registeredAccountsBody(body, profile) {
   return profile?.expected?.capabilities?.includes(LOGIN_OBSERVATION_CAPABILITY)
     ? { ...body, observeLogins: true } : body;
+}
+
+/** Whether the backend runs on this computer, where its profile directories
+ * can be named. */
+function onThisComputer(profile) {
+  return profile.transport?.kind === "local";
 }
 
 /** The backend's observation of each login by credential generation, or
@@ -144,8 +150,7 @@ function validProfiles(result, providerId) {
  * one login; the policy-named ID is offered first. `signedIn` and `usage`
  * are what the backend observed on its host, null when unknown. Returns null
  * when the backend result is not a profile list. */
-export function summarizeRegisteredAccounts({ providerId, result, local = false,
-  environment = process.env, homeDirectory = homedir() }) {
+function summarizeRegisteredAccounts({ providerId, result, local, environment, homeDirectory }) {
   const profiles = validProfiles(result, providerId);
   if (!profiles) return null;
   const signedOut = signedOutLogins(result, providerId);
@@ -179,9 +184,19 @@ export function summarizeRegisteredAccounts({ providerId, result, local = false,
   });
 }
 
-/** Whether the backend served its observation of the logins. */
-export function observesLogins(result) {
-  return observedLogins(result) !== null;
+/** One provider's registered logins on a backend: the backend's `result`
+ * and, as summarized above, its `accounts` (null when the result is not a
+ * profile list). `observed` says whether the backend served its observation
+ * of the logins. */
+export async function readRegisteredAccounts({ providerId, backend, requestBackend,
+  environment = process.env, homeDirectory = homedir() }) {
+  const { result } = await requestBackend(backend.profile, {
+    operation: "provider_recovery.get", requiredCapabilities: ["account_recovery.v1"],
+    body: registeredAccountsBody({ schemaVersion: 1, providerId }, backend.profile),
+  }, backend.transportOptions);
+  return { providerId, result, policy: result?.policy ?? null, observed: observedLogins(result) !== null,
+    accounts: summarizeRegisteredAccounts({ providerId, result, local: onThisComputer(backend.profile),
+      environment, homeDirectory }) };
 }
 
 function duration(ms) {
@@ -266,9 +281,9 @@ function policyState(policy) {
   return `${policy.enabled ? "on" : "off"}, revision ${policy.revision}`;
 }
 
-export function formatRegisteredAccounts({ providerId, backend, policy, accounts, local, observed,
-  nowMs = Date.now(), environment = process.env, homeDirectory = homedir() }) {
-  const lines = [`${providerId} accounts on backend ${backend} (automatic recovery: ${policyState(policy)})`];
+/** One provider's heading and a row per login. */
+function providerLines({ providerId, policy, accounts }, backendId, nowMs) {
+  const lines = [`${providerId} accounts on backend ${backendId} (automatic recovery: ${policyState(policy)})`];
   if (accounts.length === 0) lines.push(`  No ${providerId} accounts are registered on this backend.`);
   const idWidth = Math.max(0, ...accounts.map(({ referenceId }) => referenceId.length));
   const labelWidth = Math.max(0, ...accounts.map((account) => accountLabel(account).length));
@@ -279,15 +294,26 @@ export function formatRegisteredAccounts({ providerId, backend, policy, accounts
       lines.push(`${" ".repeat(idWidth + 4)}same login, also registered as ${account.aliasReferenceIds.join(", ")}`);
     }
   }
-  if (!observed) {
-    lines.push(`Usage and sign-in checks are unknown because backend ${backend} does not report them; update Dure on its host.`);
+  return lines;
+}
+
+/** The registered logins of one or more providers on one backend, each
+ * provider from readRegisteredAccounts, then what applies to all of them. */
+export function formatRegisteredAccounts({ backend, listings, nowMs = Date.now(),
+  environment = process.env, homeDirectory = homedir() }) {
+  const backendId = backend.profile.id;
+  const lines = listings.flatMap((listing) => providerLines(listing, backendId, nowMs));
+  if (listings.some(({ observed }) => !observed)) {
+    lines.push(`Usage and sign-in checks are unknown because backend ${backendId} does not report them; update Dure on its host.`);
   }
-  if (!local) {
-    lines.push(`Profile directory names are read from this computer, so they are unknown for remote backend ${backend}.`);
+  if (!onThisComputer(backend.profile)) {
+    lines.push(`Profile directory names are read from this computer, so they are unknown for remote backend ${backendId}.`);
   }
-  lines.push(...signInLines({ providerId, accounts, environment, homeDirectory }));
+  lines.push(...listings.flatMap(({ providerId, accounts }) =>
+    signInLines({ providerId, accounts, environment, homeDirectory })));
+  const provider = listings.length === 1 ? listings[0].providerId : "PROVIDER";
   lines.push("Switch with: dure runs switch-account RUN --account ID. Any ID of one login selects the same credential.");
   lines.push("Use the provider's default login, which needs no registration: dure runs switch-account RUN --account default --confirm-restart");
-  lines.push(`Add a login signed in on this backend's host: dure accounts register ${providerId} --dir NAME --backend ${backend} (see dure accounts help)`);
+  lines.push(`Add a login signed in on this backend's host: dure accounts register ${provider} --dir NAME --backend ${backendId} (see dure accounts help)`);
   return lines.join("\n");
 }

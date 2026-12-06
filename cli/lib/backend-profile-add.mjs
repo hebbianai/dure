@@ -28,7 +28,8 @@ import {
 } from "./backend-ssh-references.mjs";
 import {
   SSH_GATEWAY_CAPABILITY,
-  buildSshStdinShellArgv,
+  SSH_STDIN_SHELL,
+  buildSshCommandArgv,
   exchangeSshBackendRequest,
   performBackendProfileRequest,
 } from "./backend-transport.mjs";
@@ -210,21 +211,25 @@ function parseRemoteDescriptor(stdout) {
   return value;
 }
 
-async function readRemoteDescriptor(profile, material, sshExchange) {
+/** Run one command on the host. The pinned key material lives only for the call. */
+async function runOnHost(profile, material, sshExchange, command, input, options) {
   const pinned = material.pin();
-  let exchange;
   try {
-    exchange = await sshExchange(
-      buildSshStdinShellArgv(profile, pinned),
-      Buffer.from(READ_REMOTE_DESCRIPTOR_SCRIPT, "utf8"),
-      {
-        deadlineMs: PROBE_DEADLINE_MS,
-        maxResponseBytes: MAX_REMOTE_DESCRIPTOR_BYTES,
-      },
-    );
+    return await sshExchange(buildSshCommandArgv(profile, pinned, command), input, options);
   } finally {
     pinned.dispose();
   }
+}
+
+async function readRemoteDescriptor(run) {
+  const exchange = await run(
+    SSH_STDIN_SHELL,
+    Buffer.from(READ_REMOTE_DESCRIPTOR_SCRIPT, "utf8"),
+    {
+      deadlineMs: PROBE_DEADLINE_MS,
+      maxResponseBytes: MAX_REMOTE_DESCRIPTOR_BYTES,
+    },
+  );
   if (exchange?.kind !== "success") {
     fail("backend_profiles_add_ssh_failed", { detail: exchange?.kind ?? "unavailable" });
   }
@@ -233,8 +238,8 @@ async function readRemoteDescriptor(profile, material, sshExchange) {
 
 /** One pass over the host: read what backend it claims to run, then have that
  * exact backend answer. Nothing retries and nothing is installed. */
-async function probeBackendIdentity(draft, material, sshExchange) {
-  const descriptor = await readRemoteDescriptor(draft, material, sshExchange);
+async function probeBackendIdentity(draft, material, run, sshExchange) {
+  const descriptor = await readRemoteDescriptor(run);
   const candidate = {
     ...draft,
     transport: {
@@ -342,9 +347,14 @@ function persistProfile(root, catalogPath, profile, knownHosts, keyPath) {
   return writeProfile(catalogPath, profile);
 }
 
-/** Build, verify and persist an SSH backend profile for one registered app
- * host. Every refusal happens before any Dure state changes. */
-export async function addSshBackendProfile(
+/**
+ * Open one registered app host for `step` under the profile `profileId` will
+ * become. Every refusal that needs no connection happens first, and nothing is
+ * written until the step calls `host.pin()`, which verifies the backend now
+ * running there and persists its profile. `host.run(command, input, options)`
+ * runs one SSH command with the host's checked trust and credentials.
+ */
+export async function withRegisteredSshHost(
   { profileId, hostId },
   {
     environment = process.env,
@@ -355,6 +365,7 @@ export async function addSshBackendProfile(
       readKnownHostKeysFromUserFile(host, port, homeDirectory),
     sshExchange = exchangeSshBackendRequest,
   },
+  step,
 ) {
   parseProfileId(profileId);
   const host = await lookupHost(hostId);
@@ -384,25 +395,38 @@ export async function addSshBackendProfile(
     const candidateKnownHosts = join(probeDirectory, "known_hosts");
     writeFileSync(candidateKnownHosts, knownHosts, { mode: 0o600, flag: "wx" });
     const material = selectProbeMaterial(candidateKnownHosts, keyPath);
-    const verified = await probeBackendIdentity(draft, material, sshExchange);
-    const { profile, replaced } = persistProfile(
-      root,
-      catalogPath,
-      verified,
-      knownHosts,
-      keyPath,
-    );
-    return {
-      schemaVersion: 1,
-      apiVersion: API_VERSION,
-      kind: "dure.backend_profiles.add",
-      hostId,
-      replaced,
-      profile: projectBackendProfile(profile),
-    };
+    const run = (command, input, options) =>
+      runOnHost(draft, material, sshExchange, command, input, options);
+    return await step({
+      run,
+      pin: async () => {
+        const verified = await probeBackendIdentity(draft, material, run, sshExchange);
+        const { profile, replaced } = persistProfile(
+          root,
+          catalogPath,
+          verified,
+          knownHosts,
+          keyPath,
+        );
+        return {
+          schemaVersion: 1,
+          apiVersion: API_VERSION,
+          kind: "dure.backend_profiles.add",
+          hostId,
+          replaced,
+          profile: projectBackendProfile(profile),
+        };
+      },
+    });
   } finally {
     rmSync(probeDirectory, { recursive: true, force: true });
   }
+}
+
+/** Verify and persist an SSH backend profile for a backend already running
+ * on one registered app host. */
+export function addSshBackendProfile(request, dependencies) {
+  return withRegisteredSshHost(request, dependencies, (host) => host.pin());
 }
 
 export function backendProfileAddErrorReport(error) {

@@ -3723,6 +3723,9 @@ fn targeted_agent_prompts_never_fall_back_to_the_legacy_capability() {
     assert!(host.try_read_complete_payload(&codec()).unwrap().is_none());
 }
 
+/// The person's own prompt and another agent's message, such as an inbox
+/// wake, both carry the exact conversation and declare that its provider
+/// takes input while a turn runs only to a Host that negotiated it.
 #[cfg(feature = "terminal-state-stream")]
 #[test]
 fn existing_conversation_agent_prompt_carries_exact_identity_without_waiting() {
@@ -3738,8 +3741,37 @@ fn existing_conversation_agent_prompt_carries_exact_identity_without_waiting() {
         PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY,
     };
 
+    type Send = fn(
+        &mut crate::TerminalSurfaceAttachment,
+        &crate::ProviderConversationIdentitySeed,
+        bool,
+    )
+        -> Result<crate::TerminalAgentPromptReceipt, crate::TerminalAgentPromptError>;
+    let senders: [(&str, Send); 2] = [
+        ("the person's prompt", |surface, expected, asked| {
+            surface.send_existing_agent_prompt_confirmed(
+                "continue".into(),
+                expected,
+                asked,
+                Duration::from_secs(1),
+            )
+        }),
+        ("an agent message", |surface, expected, asked| {
+            surface.send_existing_agent_message_confirmed(
+                "continue".into(),
+                expected,
+                asked,
+                None,
+                None,
+                Duration::from_secs(1),
+            )
+        }),
+    ];
     // The declaration reaches the Host only when the Host negotiated it.
-    for (asked, negotiated) in [(false, true), (true, true), (true, false)] {
+    for ((sender, send), (asked, negotiated)) in senders
+        .into_iter()
+        .flat_map(|sender| [(false, true), (true, true), (true, false)].map(|case| (sender, case)))
+    {
         let (mut surface, mut host) = if negotiated {
             agent_prompt_surface_with_capabilities([
                 AGENT_PROMPT_CAPABILITY,
@@ -3769,10 +3801,14 @@ fn existing_conversation_agent_prompt_carries_exact_identity_without_waiting() {
             };
             assert_eq!(target.expected_provider_id, "codex");
             assert_eq!(target.expected_conversation_id, "conversation-1");
-            assert_eq!(target.accepts_input_while_working, asked && negotiated);
+            assert_eq!(
+                target.accepts_input_while_working,
+                asked && negotiated,
+                "{sender} asked {asked}, Host negotiated {negotiated}"
+            );
             assert_eq!(
                 target.limit_hold_until_unix_ms, 0,
-                "the person's prompt is never held"
+                "{sender} without a known reset is never held"
             );
             write_opaque_payload(
                 &mut host,
@@ -3800,14 +3836,7 @@ fn existing_conversation_agent_prompt_carries_exact_identity_without_waiting() {
 
         let expected = crate::ProviderConversationIdentitySeed::new("codex", "conversation-1")
             .expect("fixture identity is valid");
-        let receipt = surface
-            .send_existing_agent_prompt_confirmed(
-                "continue".into(),
-                &expected,
-                asked,
-                Duration::from_secs(1),
-            )
-            .unwrap();
+        let receipt = send(&mut surface, &expected, asked).unwrap();
         assert_eq!(receipt.input_baseline_output_sequence(), 8);
         assert_eq!(receipt.admitted_agent_runtime_revision(), Some(3));
         host_task.join().unwrap();
@@ -3897,6 +3926,7 @@ fn an_agent_message_declares_itself_and_names_a_hold_at_a_provider_limit() {
         .send_existing_agent_message_confirmed(
             "read your inbox".into(),
             &expected,
+            false,
             Some(1_900_000_000_000),
             Some(&crate::HeldMessages {
                 count: 4,

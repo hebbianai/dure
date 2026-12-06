@@ -4,13 +4,15 @@
 //! (`load_state`) and writes back only the rows the transition changed
 //! (`persist_state`). Most transitions read across an authority's history,
 //! so their operations restore all of it. A delivery's wake reads only that
-//! delivery's inbox, so a wake restores, decodes and validates the inbox and
-//! nothing else: its cost follows the inbox, not the history.
+//! delivery's inbox and an Event read only the reader's rows, so those
+//! restore, decode and validate just that: their cost follows what they
+//! read, not the history.
 
 use std::collections::BTreeSet;
 
-use agent_orchestration::contract::Event;
-use agent_orchestration::domain::DeliveryReceiptId;
+use agent_orchestration::contract::{Event, ReadEventsRequest};
+use agent_orchestration::domain::{DeliveryReceiptId, EventCursor};
+use agent_orchestration::ports::state::{acknowledgement_key, delivery_receipt_id};
 use serde::Serialize;
 use sqlx::sqlite::SqliteRow;
 use sqlx::{Row, SqliteConnection};
@@ -58,6 +60,13 @@ pub(crate) enum Scope<'a> {
     /// the same Dispatch with their Events, and the interactions those Events
     /// name.
     Inbox(&'a DeliveryReceiptId),
+    /// Event reads, all each one reads (`StoreState::read_events`): the
+    /// reader's deliveries after its cursor, the Dispatch it targets, the
+    /// deliveries its capability fence refuses, and for an acknowledgement
+    /// its key, the delivery it names and the reader's unacknowledged
+    /// deliveries; each delivery with its Event, that Event's Dispatch and
+    /// the interaction the Event names.
+    Reads(&'a [ReadEventsRequest]),
 }
 
 /// Which rows of one history table to restore: all of the authority's, or
@@ -85,137 +94,273 @@ impl Scope<'_> {
         connection: &mut SqliteConnection,
         authority_key: &str,
     ) -> Result<ScopeRows, StoreError> {
-        match self {
-            Self::Authority => Ok(ScopeRows {
-                dispatches: Rows::All,
-                interactions: Rows::All,
-                events: Rows::All,
-                deliveries: Rows::All,
-                idempotency: Rows::All,
-                acknowledgements: Rows::All,
-            }),
-            Self::Inbox(receipt_id) => {
-                let inbox = Inbox::of(connection, authority_key, receipt_id).await?;
-                Ok(ScopeRows {
-                    dispatches: Rows::Keyed(inbox.dispatches),
-                    interactions: Rows::Keyed(inbox.interactions),
-                    events: Rows::Keyed(inbox.events),
-                    deliveries: Rows::Keyed(inbox.deliveries),
-                    idempotency: Rows::Keyed(BTreeSet::new()),
-                    acknowledgements: Rows::Keyed(BTreeSet::new()),
-                })
+        let keys = match self {
+            Self::Authority => {
+                return Ok(ScopeRows {
+                    dispatches: Rows::All,
+                    interactions: Rows::All,
+                    events: Rows::All,
+                    deliveries: Rows::All,
+                    idempotency: Rows::All,
+                    acknowledgements: Rows::All,
+                });
             }
-        }
+            Self::Inbox(receipt_id) => Keys::inbox(connection, authority_key, receipt_id).await?,
+            Self::Reads(requests) => Keys::reads(connection, authority_key, requests).await?,
+        };
+        Ok(ScopeRows {
+            dispatches: Rows::Keyed(keys.dispatches),
+            interactions: Rows::Keyed(keys.interactions),
+            events: Rows::Keyed(keys.events),
+            deliveries: Rows::Keyed(keys.deliveries),
+            idempotency: Rows::Keyed(BTreeSet::new()),
+            acknowledgements: Rows::Keyed(keys.acknowledgements),
+        })
     }
 }
 
-/// The keys of a delivery's inbox rows.
+/// The keys of the rows a scope restores. A listed delivery comes with its
+/// Event, that Event's Dispatch and the interaction the Event names, so the
+/// restored rows validate as the whole history does. A listed row that is
+/// missing or does not decode fails the operation as it would with the whole
+/// history restored.
 #[derive(Default)]
-struct Inbox {
+struct Keys {
     dispatches: BTreeSet<String>,
     interactions: BTreeSet<String>,
     events: BTreeSet<i64>,
     deliveries: BTreeSet<String>,
+    acknowledgements: BTreeSet<String>,
 }
 
-impl Inbox {
-    /// A listed row that is missing or does not decode fails the operation
-    /// as it would with the whole history restored. Only a delivery whose
-    /// Event is on another Dispatch is left out.
-    async fn of(
+impl Keys {
+    async fn inbox(
         connection: &mut SqliteConnection,
         authority_key: &str,
         receipt_id: &DeliveryReceiptId,
     ) -> Result<Self, StoreError> {
-        let mut inbox = Self::default();
-        let Some(own) = sqlx::query(
-            r#"
-            SELECT delivery.event_cursor, delivery.participant, event.event_json
-            FROM workflow_interaction_deliveries AS delivery
-            LEFT JOIN workflow_interaction_events AS event
-              ON event.authority_key = delivery.authority_key
-             AND event.cursor = delivery.event_cursor
-            WHERE delivery.authority_key = ?1 AND delivery.receipt_id = ?2
-            "#,
-        )
-        .bind(authority_key)
-        .bind(receipt_id.as_str())
-        .fetch_optional(&mut *connection)
-        .await
-        .map_err(|_| unavailable())?
+        let mut keys = Self::default();
+        let Some(own) = StoredDelivery::listed(connection, authority_key, [receipt_id.as_str()])
+            .await?
+            .pop()
         else {
-            return Ok(inbox);
+            return Ok(keys);
         };
-        let event = stored_event(&own)?;
-        inbox.list(&own, receipt_id.as_str().to_owned(), event.as_ref())?;
-        let Some(event) = event else {
-            return Ok(inbox);
+        keys.list(&own);
+        let (Some(event), Some(participant)) = (&own.event, &own.participant) else {
+            return Ok(keys);
         };
-        inbox
-            .dispatches
-            .insert(event.target.dispatch_id.as_str().to_owned());
-        let Some(participant) = own
-            .try_get::<Option<String>, _>("participant")
-            .map_err(|_| corrupt())?
-        else {
-            return Ok(inbox);
-        };
-        // Without statistics SQLite would rather scan the authority's
-        // deliveries by primary key than use the index.
-        for row in sqlx::query(
-            r#"
-            SELECT delivery.receipt_id, delivery.event_cursor, event.event_json
-            FROM workflow_interaction_deliveries AS delivery
-                INDEXED BY workflow_interaction_deliveries_unacknowledged
-            LEFT JOIN workflow_interaction_events AS event
-              ON event.authority_key = delivery.authority_key
-             AND event.cursor = delivery.event_cursor
-            WHERE delivery.authority_key = ?1
-              AND delivery.participant = ?2
-              AND delivery.delivery_state <> 'acknowledged'
-            "#,
-        )
-        .bind(authority_key)
-        .bind(participant)
-        .fetch_all(&mut *connection)
-        .await
-        .map_err(|_| unavailable())?
-        {
-            let other = stored_event(&row)?;
-            if other
+        for other in StoredDelivery::unacknowledged(connection, authority_key, participant).await? {
+            // The inbox is the Dispatch's; the recipient's deliveries on other
+            // Dispatches are not in it.
+            if !other
+                .event
                 .as_ref()
                 .is_some_and(|other| other.target.dispatch_id != event.target.dispatch_id)
             {
-                continue;
+                keys.list(&other);
             }
-            let receipt_id = row.try_get("receipt_id").map_err(|_| corrupt())?;
-            inbox.list(&row, receipt_id, other.as_ref())?;
         }
-        Ok(inbox)
+        Ok(keys)
     }
 
-    /// Lists a delivery row, its Event and the interaction that Event names.
-    fn list(
-        &mut self,
-        row: &SqliteRow,
-        receipt_id: String,
-        event: Option<&Event>,
-    ) -> Result<(), StoreError> {
-        self.deliveries.insert(receipt_id);
-        self.events
-            .insert(row.try_get("event_cursor").map_err(|_| corrupt())?);
-        if let Some(interaction_id) = event.and_then(|event| event.kind.interaction_id()) {
-            self.interactions.insert(interaction_id.as_str().to_owned());
+    async fn reads(
+        connection: &mut SqliteConnection,
+        authority_key: &str,
+        requests: &[ReadEventsRequest],
+    ) -> Result<Self, StoreError> {
+        let mut keys = Self::default();
+        let next_cursor = sqlx::query_scalar::<_, i64>(
+            "SELECT next_cursor FROM workflow_interaction_cursors WHERE authority_key = ?1",
+        )
+        .bind(authority_key)
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| unavailable())?
+        .map_or(Ok(1), u64::try_from)
+        .map_err(|_| corrupt())?;
+        for request in requests {
+            if let Some(target) = &request.target {
+                keys.dispatches
+                    .insert(target.dispatch_id.as_str().to_owned());
+            }
+            // An Event has at most one delivery to the reader, keyed by both.
+            // Every cursor handed out after the reader's is listed, so a
+            // delivery whose Event is missing fails the read as it would with
+            // the whole history.
+            let mut listed = Vec::new();
+            for cursor in request.after.get().saturating_add(1)..next_cursor {
+                listed.push(delivery_receipt_id(
+                    EventCursor::new(cursor),
+                    &request.participant,
+                )?);
+            }
+            if let Some(acknowledgement) = &request.acknowledgement {
+                listed.push(delivery_receipt_id(
+                    acknowledgement.through,
+                    &request.participant,
+                )?);
+                keys.acknowledgements
+                    .insert(acknowledgement_key(request, acknowledgement));
+                for delivery in StoredDelivery::unacknowledged(
+                    connection,
+                    authority_key,
+                    request.participant.as_str(),
+                )
+                .await?
+                {
+                    keys.list(&delivery);
+                }
+            }
+            for delivery in StoredDelivery::listed(
+                connection,
+                authority_key,
+                listed.iter().map(DeliveryReceiptId::as_str),
+            )
+            .await?
+            {
+                keys.list(&delivery);
+            }
+            for delivery in StoredDelivery::misaddressed(connection, authority_key, request).await?
+            {
+                keys.list(&delivery);
+            }
         }
-        Ok(())
+        Ok(keys)
+    }
+
+    fn list(&mut self, delivery: &StoredDelivery) {
+        self.deliveries.insert(delivery.receipt_id.clone());
+        self.events.insert(delivery.event_cursor);
+        if let Some(event) = &delivery.event {
+            self.dispatches
+                .insert(event.target.dispatch_id.as_str().to_owned());
+            if let Some(interaction_id) = event.kind.interaction_id() {
+                self.interactions.insert(interaction_id.as_str().to_owned());
+            }
+        }
     }
 }
 
-fn stored_event(row: &SqliteRow) -> Result<Option<Event>, StoreError> {
-    row.try_get::<Option<String>, _>("event_json")
-        .map_err(|_| corrupt())?
-        .map(|json| decode_store(&json))
-        .transpose()
+/// A stored delivery row: its key, recipient and Event, when stored.
+struct StoredDelivery {
+    receipt_id: String,
+    event_cursor: i64,
+    participant: Option<String>,
+    event: Option<Event>,
+}
+
+/// Delivery rows of the authority (`?1`) with their Events, selected by
+/// `$filter` after the deliveries table and its alias, `$from`.
+macro_rules! delivery_rows {
+    ($from:literal, $filter:literal) => {
+        concat!(
+            "SELECT delivery.receipt_id, delivery.event_cursor, delivery.participant, event.event_json ",
+            "FROM workflow_interaction_deliveries AS delivery ",
+            $from,
+            " LEFT JOIN workflow_interaction_events AS event",
+            " ON event.authority_key = delivery.authority_key",
+            " AND event.cursor = delivery.event_cursor",
+            " WHERE delivery.authority_key = ?1 AND ",
+            $filter
+        )
+    };
+}
+
+impl StoredDelivery {
+    /// The stored deliveries among `receipt_ids`.
+    async fn listed<'a>(
+        connection: &mut SqliteConnection,
+        authority_key: &str,
+        receipt_ids: impl IntoIterator<Item = &'a str>,
+    ) -> Result<Vec<Self>, StoreError> {
+        let receipt_ids: BTreeSet<&str> = receipt_ids.into_iter().collect();
+        if receipt_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        Self::all(
+            sqlx::query(delivery_rows!(
+                "",
+                "delivery.receipt_id IN (SELECT value FROM json_each(?2))"
+            ))
+            .bind(authority_key)
+            .bind(encode_store(&receipt_ids)?)
+            .fetch_all(&mut *connection)
+            .await,
+        )
+    }
+
+    /// The recipient's unacknowledged deliveries. Without statistics SQLite
+    /// would rather scan the authority's deliveries by primary key than use
+    /// their index.
+    async fn unacknowledged(
+        connection: &mut SqliteConnection,
+        authority_key: &str,
+        participant: &str,
+    ) -> Result<Vec<Self>, StoreError> {
+        Self::all(
+            sqlx::query(delivery_rows!(
+                "INDEXED BY workflow_interaction_deliveries_unacknowledged",
+                "delivery.participant = ?2 AND delivery.delivery_state <> 'acknowledged'"
+            ))
+            .bind(authority_key)
+            .bind(participant)
+            .fetch_all(&mut *connection)
+            .await,
+        )
+    }
+
+    /// The reader's deliveries for its delivery capability that were
+    /// addressed otherwise than its endpoint fence: to another endpoint, to
+    /// none when it reads with a fence, or to any when it reads without. Its
+    /// reads refuse to return anything while one exists in their scope.
+    async fn misaddressed(
+        connection: &mut SqliteConnection,
+        authority_key: &str,
+        request: &ReadEventsRequest,
+    ) -> Result<Vec<Self>, StoreError> {
+        let fence = request.endpoint_fence.as_ref();
+        let generation = fence
+            .map(|fence| i64::try_from(fence.generation.get()).map_err(|_| corrupt()))
+            .transpose()?;
+        Self::all(
+            sqlx::query(delivery_rows!(
+                "",
+                "delivery.participant = ?2 AND CASE WHEN json_valid(delivery.delivery_json) THEN
+                    json_extract(delivery.delivery_json, '$.delivery_capability') = ?3
+                    AND (json_extract(delivery.delivery_json, '$.receipt.endpoint.endpointRef') IS NOT ?4
+                      OR json_extract(delivery.delivery_json, '$.receipt.endpoint.sessionIdentity') IS NOT ?5
+                      OR json_extract(delivery.delivery_json, '$.receipt.endpoint.generation') IS NOT ?6)
+                 ELSE 0 END"
+            ))
+            .bind(authority_key)
+            .bind(request.participant.as_str())
+            .bind(request.delivery_capability.as_str())
+            .bind(fence.map(|fence| fence.endpoint_ref.as_str()))
+            .bind(fence.map(|fence| fence.session_identity.as_str()))
+            .bind(generation)
+            .fetch_all(&mut *connection)
+            .await,
+        )
+    }
+
+    fn all(rows: Result<Vec<SqliteRow>, sqlx::Error>) -> Result<Vec<Self>, StoreError> {
+        rows.map_err(|_| unavailable())?
+            .iter()
+            .map(|row| {
+                Ok(Self {
+                    receipt_id: row.try_get("receipt_id").map_err(|_| corrupt())?,
+                    event_cursor: row.try_get("event_cursor").map_err(|_| corrupt())?,
+                    participant: row.try_get("participant").map_err(|_| corrupt())?,
+                    event: row
+                        .try_get::<Option<String>, _>("event_json")
+                        .map_err(|_| corrupt())?
+                        .map(|json| decode_store(&json))
+                        .transpose()?,
+                })
+            })
+            .collect()
+    }
 }
 
 /// One history table's statement for an authority's rows (`?1`), in the

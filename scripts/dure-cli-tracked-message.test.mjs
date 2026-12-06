@@ -21,8 +21,9 @@ function fixture() { const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-me
 test("tracked send retains private read authority before an uncertain mutation and never retries", async () => {
   const options = fixture(); let receiptPath;
   const request = vi.fn(async (_, method) => { if (method.startsWith("dispatch.context")) return context; throw new Error("connection lost"); });
-  try { await sendTrackedMessage({ sessionId: "session", workspaceId: "workspace" }, "private message", { ...options, request }); } catch (error) { expect(error.code).toBe("message_submission_unknown"); expect(error.message).toContain("--timeout 0 --json; do not resend"); receiptPath = error.receiptPath; }
-  expect(request).toHaveBeenCalledTimes(2);
+  try { await sendTrackedMessage({ sessionId: "session", workspaceId: "workspace" }, "private message", { ...options, request }); } catch (error) { expect(error.code).toBe("message_submission_unknown"); expect(error.message).toContain("so do not resend. Read its state now with dure wait --message"); expect(error.message).toContain("--timeout 0 --json"); receiptPath = error.receiptPath; }
+  // One open, then one exact read of the query it kept; never a second open.
+  expect(request.mock.calls.map(([, method]) => method)).toEqual(["dispatch.context.get.exact-session", "interaction.message.open.exact-session", "interaction.progress"]);
   const saved = readMessageTracking(receiptPath);
   expect(saved.query.readCapability).toBe("secret-capability");
   expect(fs.readFileSync(receiptPath, "utf8")).not.toContain("private message");
@@ -225,7 +226,8 @@ test("an exited target names Agents with similar names and the live listing", ()
 test("a deferred wake explains why no prompt was written, without implying a resend", () => {
   const queued = (reasonCode) => [{ wake: { state: "queued_until_next_turn", reasonCode } }];
   expect(deferredWake(queued("hmux_input_draft_pending"))).toMatchObject({ reason: "wake_deferred", wakeReasonCode: "hmux_input_draft_pending", message: expect.stringContaining("unsubmitted input at its prompt") });
-  expect(deferredWake(queued("hmux_agent_prompt_runtime_changed")).message).toContain("not idle at its prompt");
+  expect(deferredWake(queued("hmux_agent_prompt_runtime_changed")).message).toContain("prompt was not taking input");
+  expect(deferredWake(queued("hmux_agent_prompt_runtime_changed")).message).toContain("at its next step");
   expect(deferredWake(queued("hmux_agent_prompt_runtime_changed")).message).toContain("retries the wake");
   expect(deferredWake(queued("provider_wake_signed_out"))).toMatchObject({ wakeReasonCode: "provider_wake_signed_out", message: expect.stringContaining("signed out") });
   expect(deferredWake(queued("provider_wake_signed_out")).message).toContain("signs in again or account recovery moves it");
@@ -234,7 +236,7 @@ test("a deferred wake explains why no prompt was written, without implying a res
   expect(deferredWake(queued("hmux_input_held_at_limit")).message).toContain("for up to 24 hours after that");
   expect(deferredWake(queued("superseded_by_repeat"))).toMatchObject({ wakeReasonCode: "superseded_by_repeat", message: expect.stringContaining("The newer copy carries the wake") });
   expect(deferredWake(queued("superseded_by_replacement"))).toMatchObject({ wakeReasonCode: "superseded_by_replacement", message: expect.stringContaining("same --replaces key") });
-  expect(deferredWake(queued("constructor")).message).toContain("not idle at its prompt");
+  expect(deferredWake(queued("constructor")).message).toContain("prompt was not taking input");
   expect(deferredWake([{ wake: { state: "triggered", effectRef: "effect" } }])).toBeNull();
   expect(deferredWake(undefined)).toBeNull();
 });
@@ -244,8 +246,9 @@ test("a Session reading its own inbox learns why its messages have no wake line 
   const busy = queued("hmux_agent_prompt_runtime_changed");
   const one = inboxReadWakeNotice([busy, { wake: { state: "triggered", effectRef: "effect" } }]);
   expect(one).toMatch(/^1 of these messages has no wake line yet/);
-  expect(one).toContain("never into a running turn");
-  expect(one).toContain("hmux_agent_prompt_runtime_changed");
+  expect(one).toContain("prompt was not taking input");
+  expect(one).toContain("hmux_agent_prompt_runtime_changed) holds it on a provider that takes no input during a turn");
+  expect(one).toContain("at the next step on a provider that takes input during a turn, such as Claude Code");
   expect(one).toContain("A message you acknowledge gets no wake line");
   expect(one).toContain("limit: 1");
   expect(inboxReadWakeNotice([busy, queued("hmux_input_draft_pending")])).toMatch(/^2 of these messages have /);
@@ -321,6 +324,40 @@ test("a refusal whose stored state cannot be read stays unknown and keeps its re
   expect(error.code).toBe("message_submission_unknown");
   expect(error.message).toContain("orchestration_store_unavailable: adapter_busy");
   expect(readMessageTracking(error.receiptPath).backendId).toBe("local");
+});
+
+test("an open that timed out after the backend stored the message reports the accepted message", async () => {
+  const options = fixture();
+  const delivery = { receiptId: "delivery", wake: { state: "pending" } };
+  const request = vi.fn(async (_, method, body) => {
+    if (method.startsWith("dispatch.context")) return context;
+    if (method === "interaction.progress") return { interactionId: body.interactionId, deliveries: [{ delivery, observedAtMs: null, acknowledgedAtMs: null }] };
+    throw new BackendTransportError("backend_transport_timeout");
+  });
+  const result = await sendTrackedMessage({ sessionId: "session", workspaceId: "workspace" }, "hello", { ...options, request });
+  expect(result.receipt).toMatchObject({ kind: "durable_message", delivery: "accepted", deliveries: [delivery] });
+  expect(request.mock.calls.map(([, method]) => method)).toEqual(["dispatch.context.get.exact-session", "interaction.message.open.exact-session", "interaction.progress"]);
+  expect(request.mock.calls[2][2].interactionId).toBe(result.receipt.interactionId);
+  // The open had the backend's whole deadline; the read that settles it is one short read.
+  expect(request.mock.calls[1][3]?.deadlineMs).toBeUndefined();
+  expect(request.mock.calls[2][3]).toEqual({ deadlineMs: 2500 });
+  expect(readMessageTracking(result.receipt.receiptPath).query.interactionId).toBe(result.receipt.interactionId);
+});
+
+test("an open that timed out before the message was stored stays unknown, since the backend may still store it", async () => {
+  const options = fixture();
+  const request = vi.fn(async (_, method) => {
+    if (method.startsWith("dispatch.context")) return context;
+    if (method === "interaction.progress") throw refusal("orchestration_record_not_found");
+    throw new BackendTransportError("backend_transport_timeout");
+  });
+  const error = await sendTrackedMessage({ sessionId: "session", workspaceId: "workspace" }, "hello", { ...options, request }).catch((caught) => caught);
+  expect(error.code).toBe("message_submission_unknown");
+  expect(error.message).toContain("backend_transport_timeout");
+  expect(error.message).toContain("do not resend");
+  expect(error.message).toContain(`dure wait --message ${JSON.stringify(error.receiptPath)}`);
+  expect(readMessageTracking(error.receiptPath).backendId).toBe("local");
+  expect(request.mock.calls.filter(([, method]) => method.startsWith("interaction.message.open"))).toHaveLength(1);
 });
 
 test("a message the backend never stored ends its wait as failed instead of unknown", async () => {

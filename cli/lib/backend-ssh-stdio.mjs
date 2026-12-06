@@ -1,6 +1,8 @@
 import { spawn } from "node:child_process";
+import { isReadable } from "node:stream";
 
-/** Settle only after close, so the connection can release its SSH material. */
+/** Settle only after close, so the connection can release its SSH material.
+ * `input` is a Buffer or a readable stream, such as a large file range. */
 export function exchangeSshStdio(
   argv,
   input,
@@ -60,7 +62,12 @@ export function exchangeSshStdio(
       child.once("error", () => stop("unavailable"));
       child.once("close", finish);
       child.stdin.on("error", () => {});
-      child.stdin.end(input);
+      if (isReadable(input)) {
+        input.once("error", () => stop("unavailable"));
+        input.pipe(child.stdin);
+      } else {
+        child.stdin.end(input);
+      }
     } catch {
       stop("unavailable");
       if (!child) finish();

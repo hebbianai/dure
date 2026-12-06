@@ -121,7 +121,18 @@ To pause it later without losing its history, run `dure schedule set daily-revie
 
 The execution service and machine must be available. Closing the app's view is different from stopping that service; a sleeping or powered-off machine cannot run tasks normally.
 
+## Add a remote backend
+
+To run agents on another computer over SSH, start a Dure backend there and pin it from your computer.
+
+1. In the app, [add the computer as an SSH host](/en/remote-and-ssh) that authenticates with a key file or an SSH agent; a host that uses password authentication cannot be a backend. The app installs Hmux on it.
+2. Start a backend on that host. On a Mac, install and open the Dure app there. On another host, such as a Linux server, build the Dure CLI there from the same source as yours: run `dure version --json` on your computer and note `sourceRevision` (if it has none, use the release tag `v<packageVersion>`). On the host, set up the [development installation](https://github.com/hebbianai/dure/blob/main/CONTRIBUTING.md#development-installation) at that commit, then run `pnpm dure:install` and `dure backend activate`.
+3. On your computer, run `dure profiles add <ID> --host <HOST>` with the app's SSH host ID, then check it with `dure profiles test <ID>`.
+4. Register each project on that backend with `dure projects register <project-id> --path <absolute path on the host> --backend <ID>`.
+
 ## Select a remote backend
+
+To set up a backend on a Linux computer (x86_64 or ARM64 with a 64-bit userland and glibc 2.34 or later, such as Ubuntu 22.04 or Debian 12) that you registered as an SSH host in the app, run `dure backend install <ID> --host <HOST>` from your computer. It first reads the host without changing it and refuses one it cannot set up: another system, musl or an older glibc, a 32-bit userland, too little free space in the home, or a newer Dure release than yours (`--allow-downgrade` installs yours anyway). It installs the Dure release your computer runs: it downloads that release's Linux package, checks it against the digest the release recorded and Dure's release signature, installs the Dure CLI in the host user's home without root and starts its backend. If the new backend does not start, it puts back the Dure commands that were on the host. It then adds the backend profile `<ID>`, like `dure profiles add`, downloads the Claude chat runtime on the host, and lists what is not ready yet there with the command to run. Terminal-session Runs still need the Dure app on that host; chat Runs don't. On the host itself, `dure backend prepare` downloads the Claude chat runtime again if that step failed, and `dure doctor` shows what is missing.
 
 Use `--backend` with a configured backend ID for SSH execution. The selected backend resolves the project path and needs its own provider setup. Check `dure run --help` for explicit permission overrides; keep them appropriate to the task.
 
@@ -129,7 +140,7 @@ Use `--backend` with a configured backend ID for SSH execution. The selected bac
 
 `dure ls` and `dure doctor` tell you when a backend runs an older Dure release than the CLI you run them from, and name both versions. A backend is updated on its own host. Until then it behaves like its older release, whatever version the computers that use it run.
 
-1. Update Dure on the backend's host. On a Mac, [update the app](/en/install#update-an-existing-installation) and open it; the app switches the host's backend to its own release when it starts. On a host without the app, install the newer Dure CLI there, then run `dure backend activate` on that host. Installing the CLI alone leaves the running backend on its older release.
+1. Update Dure on the backend's host. On a Mac, [update the app](/en/install#update-an-existing-installation) and open it; the app switches the host's backend to its own release when it starts. On a Linux host without the app, run `dure backend install <ID> --host <HOST>` again from a computer with the newer Dure; it installs that computer's release, activates it and refreshes that computer's profile, so step 2 is only needed on other computers. On another host without the app, install the newer Dure CLI there, then run `dure backend activate` on that host. Installing the CLI alone leaves the running backend on its older release.
 2. On each other computer that reaches the backend through an SSH profile, run `dure profiles add <ID> --host <HOST>` again with the same profile ID and SSH host. The updated backend is a new instance, so a profile added before the update is refused until you add it again.
 
 For structured messages and decisions, continue with [agent coordination](/en/orchestration).

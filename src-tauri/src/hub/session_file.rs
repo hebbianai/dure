@@ -38,15 +38,6 @@ pub(super) fn receive(
     }
 }
 
-#[tauri::command]
-pub fn hub_session_file_result(
-    state: tauri::State<'_, super::commands::HubState>,
-    request_id: String,
-    reply: SessionFileResult,
-) -> bool {
-    state.pending_file.settle(&request_id, reply)
-}
-
 #[cfg(test)]
 #[path = "session_file_tests.rs"]
 mod tests;
