@@ -14,5 +14,6 @@
     "credits": { "unlimited": true, "balance": null },
     "usageResetsAvailable": 1,
     "lastCheck": { "checkedAtMs": 2000000000000, "error": "claude_usage_rate_limited" }
-  }
+  },
+  "organization": { "id": "org-work", "name": "Example Team", "plan": "claude_team", "kind": "company" }
 }
