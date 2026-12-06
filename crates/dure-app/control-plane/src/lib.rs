@@ -109,6 +109,7 @@ mod schedule_runtime;
 mod workflow_graph;
 use orchestration_invoke::invoke_orchestration;
 mod service_lifecycle;
+mod storage_api;
 mod structured_provider_composition;
 mod structured_provider_runtime;
 mod work_claim;
@@ -3840,6 +3841,9 @@ async fn dispatch_authorized(
         }
         "work_claim.put" | "work_claim.list" | "work_claim.release" => {
             boxed_operation(|| work_claim::invoke(state, &request.operation, &request.body)).await
+        }
+        storage_api::INSPECT_OPERATION | storage_api::RECLAIM_OPERATION => {
+            boxed_operation(|| storage_api::invoke(state, &request.operation, &request.body)).await
         }
         child_result_policy::GET_OPERATION | child_result_policy::PUT_OPERATION => {
             boxed_operation(|| {

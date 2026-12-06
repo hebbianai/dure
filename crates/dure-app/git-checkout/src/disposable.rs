@@ -30,6 +30,37 @@ pub fn git_checkout_is_disposable(
     Ok(false)
 }
 
+/// True when everything HEAD changed is already on the repository's default
+/// branch: HEAD is an ancestor of it, or merging HEAD into it changes nothing,
+/// which is how a squash-merged pull request's branch reads. A conflict, a
+/// later edit of the same lines, or a default branch that cannot be told reads
+/// as not merged.
+pub(super) fn head_is_merged_into_default_branch(
+    checkout: &Path,
+) -> Result<bool, GitCheckoutInstanceError> {
+    for tip in default_branch_tips(checkout)? {
+        if query(checkout, &["merge-base", "--is-ancestor", "HEAD", &tip])?.is_some() {
+            return Ok(true);
+        }
+        let merged_tree = query(checkout, &["merge-tree", "--write-tree", &tip, "HEAD"])?;
+        let tip_tree = query(
+            checkout,
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("{tip}^{{tree}}"),
+            ],
+        )?;
+        if let (Some(merged_tree), Some(tip_tree)) = (merged_tree, tip_tree)
+            && merged_tree.lines().next() == Some(tip_tree.as_str())
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// The refs that hold the default branch: its remote and local copies when
 /// `origin` records one, otherwise a single conventional local branch.
 fn default_branch_tips(checkout: &Path) -> Result<Vec<String>, GitCheckoutInstanceError> {
@@ -218,5 +249,27 @@ mod tests {
             &["update-ref", "refs/remotes/origin/trunk", &commit],
         );
         assert!(repository.disposable(), "origin's default has the commit");
+    }
+
+    #[test]
+    fn a_squash_merged_branch_reads_as_merged() {
+        let repository = Repository::new("main");
+        let merged = || head_is_merged_into_default_branch(&repository.checkout).unwrap();
+        assert!(merged(), "an untouched branch adds nothing");
+        repository.commit_in_checkout();
+        assert!(!merged(), "the commit is only on its branch");
+        git(&repository.root, &["merge", "--squash", BRANCH]);
+        git(&repository.root, &["commit", "-m", "squash"]);
+        assert!(merged(), "the default branch has its changes as one commit");
+        assert!(
+            !repository.disposable(),
+            "disposal still asks for the commits themselves"
+        );
+        std::fs::write(repository.root.join("work.txt"), "edited later\n").unwrap();
+        git(&repository.root, &["commit", "-am", "edit"]);
+        assert!(
+            !merged(),
+            "a later edit of the same lines reads as not merged"
+        );
     }
 }
