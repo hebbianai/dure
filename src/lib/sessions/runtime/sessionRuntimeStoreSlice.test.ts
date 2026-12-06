@@ -33,6 +33,31 @@ const runtimeState = (
 	({ terminalEpoch, revision }) as HmuxAgentRuntimeState;
 
 describe("sessionRuntimeStoreSlice", () => {
+	it("dates a session's activity when the Host shows its turn starting or ending, keeping the prompt", () => {
+		const host = harness();
+		const turn = (revision: string, activity: "working" | "waiting", count: string) =>
+			({
+				terminalEpoch: "e1",
+				revision,
+				activity,
+				turnCompletedCount: count,
+			}) as HmuxAgentRuntimeState;
+		const pane = host.state.beginSessionAgentRuntimeObservation("shell-1");
+		pane.publish(turn("1", "working", "0"));
+		expect(host.state.sessionActivity["shell-1"]).toBeUndefined();
+
+		host.state.setSessionAgentRuntimeState("shell-1", turn("2", "waiting", "1"));
+		const ended = host.state.sessionActivity["shell-1"]?.at;
+		expect(ended).toEqual(expect.any(Number));
+		expect(host.state.sessionActivity["shell-1"]?.text).toBe("");
+
+		host.state.setSessionActivity("shell-1", "Fix the build", (ended ?? 0) + 1);
+		pane.publish(turn("3", "waiting", "1"));
+		expect(host.state.sessionActivity["shell-1"]?.at).toBe((ended ?? 0) + 1);
+		pane.publish(turn("4", "working", "1"));
+		expect(host.state.sessionActivity["shell-1"]?.text).toBe("Fix the build");
+	});
+
 	it("keeps a current observer when a peer disconnects and restores an equal-revision snapshot", () => {
 		const host = harness();
 		const observed = () =>
