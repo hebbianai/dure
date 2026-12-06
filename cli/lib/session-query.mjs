@@ -119,13 +119,15 @@ function currentClientBindingTargets(registry, bindingSource, bindingHostId) {
     });
 }
 
-function sessionIdentity(session) {
+export function sessionIdentity(session) {
   const workspaceId = session.workspaceId ?? session.workspace_id;
   const sessionId = session.sessionId ?? session.session_id;
   return boundedString(workspaceId) && boundedString(sessionId)
     ? `${workspaceId}\u0000${sessionId}`
     : null;
 }
+
+export const isUnprobed = (session) => session.liveness.health === "unprobed";
 
 function prioritizeCurrentClientBindings(
   sessions,
@@ -922,9 +924,7 @@ export async function collectSessionQuery({
     (parsed.omittedCount ?? 0) +
     Math.max(0, prioritized.length - MAX_SESSION_QUERY_ITEMS);
   const sessions = prioritized.slice(0, MAX_SESSION_QUERY_ITEMS);
-  const observationIncomplete = sessions.some(
-    (session) => session.liveness.health === "unprobed",
-  );
+  const observationIncomplete = sessions.some(isUnprobed);
   const base = {
     schemaVersion: SESSION_QUERY_SCHEMA_VERSION,
     apiVersion: "dure.sessions/v1",
@@ -932,6 +932,8 @@ export async function collectSessionQuery({
     complete: true,
     inventoryComplete: omittedCount === 0,
     observationComplete: !observationIncomplete,
+    // Only a page that holds the whole census leaves no live Session out.
+    aliveComplete: omittedCount === 0 && !page?.after,
     partial: omittedCount > 0 || observationIncomplete,
     observedAtMs,
     durationMs,
@@ -958,64 +960,6 @@ export async function collectSessionQuery({
     );
   }
   return report;
-}
-
-const MAX_ALIVE_SESSION_QUERY_PAGES = 16;
-
-/** Filters the whole census, not only its first bounded page. After a restart
- * or account switch an exited predecessor keeps the first page's client-binding
- * priority while its live successor can sort past the cut-off, so filtering one
- * truncated page would hide exactly the Session to find. */
-export async function collectFilteredSessionQuery(options, keep, collect = collectSessionQuery) {
-  const first = await collect({ ...options, action: "list" });
-  if (first.kind !== "dure.sessions.list") return first;
-  if (options.cursor !== undefined || first.inventoryComplete) {
-    return { ...first, sessions: first.sessions.filter(keep) };
-  }
-  const startedAt = Date.now();
-  const sessions = new Map();
-  const add = (page) => {
-    for (const session of page.sessions.filter(keep)) {
-      const key = `${session.workspaceId}\u0000${session.sessionId}`;
-      if (!sessions.has(key)) sessions.set(key, session);
-    }
-  };
-  add(first);
-  let observationComplete = first.observationComplete;
-  let cursor = "start";
-  let last = first;
-  for (let pages = 0; cursor && pages < MAX_ALIVE_SESSION_QUERY_PAGES; pages += 1) {
-    const page = await collect({ ...options, action: "list", cursor });
-    // An older Hmux or backend without pagination keeps the first page's
-    // explicit truncation instead of failing the whole listing.
-    if (page.kind !== "dure.sessions.list") break;
-    add(page);
-    observationComplete &&= page.observationComplete;
-    last = page;
-    cursor = page.pagination?.nextCursor ?? null;
-  }
-  const inventoryComplete = last !== first && cursor === null;
-  const omittedCount = inventoryComplete ? 0 : Math.max(1, last.truncation.omittedCount);
-  return {
-    ...first,
-    inventoryComplete,
-    observationComplete,
-    partial: !inventoryComplete || !observationComplete,
-    durationMs: first.durationMs + Math.max(0, Date.now() - startedAt),
-    truncation: { items: !inventoryComplete, omittedCount },
-    ...(inventoryComplete || last === first
-      ? {}
-      : { pagination: { nextCursor: cursor, consistency: "live" } }),
-    sessions: [...sessions.values()],
-  };
-}
-
-export function collectAliveSessionQuery(options, collect = collectSessionQuery) {
-  return collectFilteredSessionQuery(
-    options,
-    (session) => session.liveness.state === "alive",
-    collect,
-  );
 }
 
 export function sessionQueryExitCode(report) {
@@ -1090,15 +1034,19 @@ export function sessionTableRow(session) {
   ].join("\t");
 }
 
-/** How to reach the rows a page left out, or null when none remain. */
+/** How to reach the rows a page left out, or null when none remain. A listing
+ * that left rows out also says whether a live Session can be among them. */
 export function sessionPageNotice(report) {
   const backend = report.source.profileId ? ` --backend ${report.source.profileId}` : "";
   if (report.pagination?.nextCursor) {
     return `Next page: dure ls --cursor ${report.pagination.nextCursor}${backend}`;
   }
-  return report.truncation.items
-    ? `Inventory truncated. Use dure ls --cursor start${backend} to enumerate all pages.`
-    : null;
+  if (!report.truncation.items) return null;
+  const pages = `Use dure ls --cursor start${backend} to enumerate all pages.`;
+  if (!report.aliveComplete) return `Inventory truncated; live sessions may be missing. ${pages}`;
+  const omitted = report.truncation.omittedCount;
+  const rows = omitted === 1 ? "1 session that is" : `${omitted} sessions that are`;
+  return `Every live session is listed. Not shown: ${rows} not alive. ${pages}`;
 }
 
 export function formatSessionQuery(report) {
