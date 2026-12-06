@@ -1,0 +1,38 @@
+//! Who may do what to which resource.
+//!
+//! Policy is data: [`Policy`] holds the vocabulary of actions, kinds and
+//! roles, and [`RelationRow`]s say who holds which role on what. One function
+//! reads them, [`authorize`], in this order:
+//!
+//! 1. **Scope.** The actor and the resource are in the same organization or
+//!    the same home. A personal organization admits only its person and that
+//!    person's agents.
+//! 2. **Standing.** The principal and its device are active and unexpired.
+//! 3. **Reserved actions** go to the resource's owner. No row grants one.
+//! 4. **A grant.** A row on the resource gives the actor, or a set it belongs
+//!    to, a role that carries the action. A row on an ancestor counts only
+//!    for an action marked as inheriting.
+//! 5. **Owner ceiling.** An agent's owner must be allowed too.
+//! 6. **Requester.** For the actions marked so, the person an agent is
+//!    working for must be allowed too.
+//!
+//! Anything else is denied. Rates and volumes are not decided here.
+
+mod authorize;
+mod facts;
+mod list;
+mod relation;
+mod row_check;
+mod snapshot;
+mod v1;
+mod vocabulary;
+
+pub use authorize::{
+    AccessRequest, Actor, Allowance, Context, Decision, DenyReason, Grant, authorize,
+};
+pub use facts::{MAX_SET_ROWS, PolicyFacts};
+pub use list::{ListError, MAX_PAGE, Page, PageRequest, authorized_objects, authorized_subjects};
+pub use relation::{Condition, RelationRow, SetRef, Subject};
+pub use row_check::{RowError, check_row};
+pub use snapshot::PolicySnapshot;
+pub use vocabulary::{ActionSpec, KindSpec, MAX_ANCESTRY, Policy, PolicyError};

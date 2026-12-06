@@ -20,6 +20,7 @@ members = [
     "session-runtime",
     "source-control",
     "sqlite",
+    "team",
 ]
 resolver = "2"
 

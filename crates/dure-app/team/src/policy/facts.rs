@@ -1,0 +1,60 @@
+//! What the evaluator asks about the world. A store answers from indexed
+//! rows; the evaluator alone decides what the answers mean.
+
+use crate::id::{DeviceId, OrgId, PrincipalId, ResourceId, ResourceKind, RoleName};
+use crate::policy::relation::RelationRow;
+use crate::principal::{DeviceFacts, OrganizationFacts, PrincipalFacts};
+use crate::resource::{ResourceRef, Scope};
+
+/// The most rows whose subject is a set that one object may carry. A store
+/// refuses to write more, and the evaluator reads no more.
+pub const MAX_SET_ROWS: usize = 16;
+
+/// The narrow view one evaluation reads. Every method is a keyed lookup or a
+/// bounded page: none returns a whole organization or conversation.
+///
+/// A store implements the lookups and encodes no rule. In particular the two
+/// candidate pages return who or what *might* be allowed; the evaluator
+/// passes each candidate through [`authorize`](crate::policy::authorize).
+pub trait PolicyFacts {
+    fn principal(&self, id: &PrincipalId) -> Option<PrincipalFacts>;
+
+    fn device(&self, id: &DeviceId) -> Option<DeviceFacts>;
+
+    fn organization(&self, id: &OrgId) -> Option<OrganizationFacts>;
+
+    /// The resource directly above `resource`, if it has one.
+    fn parent(&self, resource: &ResourceRef) -> Option<ResourceRef>;
+
+    /// Who owns `resource`, for the actions reserved to an owner.
+    fn owner(&self, resource: &ResourceRef) -> Option<PrincipalId>;
+
+    /// The rows on `object` whose subject is `principal` itself.
+    fn own_rows(&self, principal: &PrincipalId, object: &ResourceRef) -> Vec<RelationRow>;
+
+    /// The rows on `object` whose subject is a set, at most [`MAX_SET_ROWS`].
+    fn set_rows(&self, object: &ResourceRef) -> Vec<RelationRow>;
+
+    /// Candidate objects: ids of the resources of `kind` in `scope` that
+    /// carry a row whose subject is `principal` itself or any set, ascending,
+    /// after `after`, at most `limit`.
+    fn candidate_objects(
+        &self,
+        principal: &PrincipalId,
+        scope: &Scope,
+        kind: &ResourceKind,
+        after: Option<&ResourceId>,
+        limit: usize,
+    ) -> Vec<ResourceId>;
+
+    /// Candidate subjects: the principals with a row of their own on
+    /// `object`, holding `role` when one is named, ascending, after `after`,
+    /// at most `limit`.
+    fn holders(
+        &self,
+        object: &ResourceRef,
+        role: Option<&RoleName>,
+        after: Option<&PrincipalId>,
+        limit: usize,
+    ) -> Vec<PrincipalId>;
+}
