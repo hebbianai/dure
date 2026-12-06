@@ -11,6 +11,6 @@ mod link;
 
 pub use home::MemoryHome;
 #[cfg(test)]
-pub(crate) use host::Counter;
+pub(crate) use host::Ids;
 pub use host::MemoryHost;
 pub use link::{Link, LinkRefusal};

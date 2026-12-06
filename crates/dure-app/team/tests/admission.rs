@@ -1,0 +1,533 @@
+//! Admission: how much may happen, decided after the rules allowed it.
+//!
+//! `testdata/admission-v1.json` is the contract of the pure step. The rest
+//! runs the host: which limit holds, what is counted against it, and what
+//! becomes of a message that goes above one.
+
+mod support;
+
+use dure_team::admission::{
+    AGENT_POSTS, Admission, Counter, Limit, LimitPlace, Over, admit, count_after,
+};
+use dure_team::conversation::{NotDelivered, Visibility};
+use dure_team::host::{Command, HostFacts, Refusal, Reply};
+use dure_team::id::{LimitKind, PrincipalId};
+use dure_team::memory::LinkRefusal;
+use dure_team::policy::DenyReason;
+use serde::Deserialize;
+use support::world::{NOW, World, conversation, principal};
+
+const MINUTE: i64 = 60_000;
+
+#[derive(Deserialize)]
+struct Vectors {
+    cases: Vec<Case>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Case {
+    name: String,
+    limit: Limit,
+    over: String,
+    counter: Option<Counter>,
+    adding: u32,
+    now_ms: i64,
+    admission: Expected,
+    after: Option<Counter>,
+}
+
+#[derive(Deserialize)]
+#[serde(
+    tag = "is",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+enum Expected {
+    Accept,
+    Digest { until_ms: i64 },
+    Refuse { until_ms: Option<i64> },
+}
+
+#[test]
+fn the_pure_step_answers_as_the_vectors_say() {
+    let vectors: Vectors = serde_json::from_str(include_str!("../testdata/admission-v1.json"))
+        .expect("the vectors parse");
+    assert!(vectors.cases.len() >= 14);
+    for case in vectors.cases {
+        let over = match case.over.as_str() {
+            "digest" => Over::Digest,
+            "refuse" => Over::Refuse,
+            other => panic!("{}: unknown over {other}", case.name),
+        };
+        let expected = match case.admission {
+            Expected::Accept => Admission::Accept,
+            Expected::Digest { until_ms } => Admission::Digest { until_ms },
+            Expected::Refuse { until_ms } => Admission::Refuse { until_ms },
+        };
+        let admitted = admit(&case.limit, over, case.counter, case.adding, case.now_ms);
+        assert_eq!(admitted, expected, "{}", case.name);
+        // What is accepted is counted, and the vector says as what. What is
+        // not accepted names no count: nothing is stored for it.
+        assert_eq!(
+            admitted.is_accepted(),
+            case.after.is_some(),
+            "{}",
+            case.name
+        );
+        if let Some(after) = case.after {
+            let counted = count_after(&case.limit, case.counter, case.adding, case.now_ms);
+            assert_eq!(counted, after, "{}", case.name);
+        }
+    }
+}
+
+fn limit_kind(name: &str) -> LimitKind {
+    LimitKind::new(name).expect("a limit name")
+}
+
+fn in_conversation(id: &str) -> LimitPlace {
+    LimitPlace::Conversation {
+        id: conversation(id),
+    }
+}
+
+fn for_principal(id: &PrincipalId) -> LimitPlace {
+    LimitPlace::Principal { id: id.clone() }
+}
+
+fn per_minute(max: u32) -> Option<Limit> {
+    Some(Limit {
+        max,
+        window_ms: Some(MINUTE),
+    })
+}
+
+fn at_once(max: u32) -> Option<Limit> {
+    Some(Limit {
+        max,
+        window_ms: None,
+    })
+}
+
+/// Harbor with an open channel everyone is in, Mina's `lead` and
+/// `reviewer` (which `lead` manages) and Theo's `bot`, all seated there.
+struct Seated {
+    world: World,
+    lead: PrincipalId,
+    reviewer: PrincipalId,
+    bot: PrincipalId,
+}
+
+fn seated() -> Seated {
+    let mut world = World::harbor();
+    world.channel("prn-mina", "general", Visibility::Open);
+    world.channel("prn-mina", "side", Visibility::Open);
+    for person in ["prn-theo", "prn-zoe"] {
+        world.join(person, "general");
+        world.join(person, "side");
+    }
+    let lead = world.register("prn-mina", "lead", None);
+    let reviewer = world.register("prn-mina", "reviewer", Some("lead"));
+    let bot = world.register("prn-theo", "bot", None);
+    for channel in ["general", "side"] {
+        world.seat("prn-mina", channel, &lead).expect("seated");
+        world
+            .seat("prn-mina", channel, &reviewer)
+            .expect("seated beside its manager");
+        world.seat("prn-theo", channel, &bot).expect("seated");
+    }
+    Seated {
+        world,
+        lead,
+        reviewer,
+        bot,
+    }
+}
+
+fn posted(reply: Result<Reply, Refusal>) -> (u64, Vec<NotDelivered>) {
+    match reply {
+        Ok(Reply::Posted { seq, not_delivered }) => (seq, not_delivered),
+        other => panic!("a posted message: {other:?}"),
+    }
+}
+
+fn agent_posted(reply: Result<Reply, LinkRefusal>) -> (u64, Vec<NotDelivered>) {
+    posted(reply.map_err(|refusal| match refusal {
+        LinkRefusal::Host(refusal) => refusal,
+        LinkRefusal::Home(refusal) => panic!("stopped at home: {refusal:?}"),
+    }))
+}
+
+fn stopped(agent: &PrincipalId, limit: &str, until_ms: Option<i64>) -> NotDelivered {
+    NotDelivered {
+        agent: agent.clone(),
+        limit: limit_kind(limit),
+        until_ms,
+    }
+}
+
+#[test]
+fn an_agent_that_posts_too_often_is_told_to_gather_the_rest_into_one() {
+    let Seated { mut world, .. } = seated();
+    world.limit("agent.posts", in_conversation("general"), per_minute(2));
+
+    let first = world.message("general", None, "one", &[]);
+    for body in [first.clone(), world.message("general", None, "two", &[])] {
+        agent_posted(world.as_agent("prn-mina", "lead", NOW, body));
+    }
+    // The third is not posted: nothing is written, and the agent learns
+    // when the window ends.
+    let written = world.host.written();
+    let third = world.message("general", None, "three", &[]);
+    assert_eq!(
+        world.as_agent("prn-mina", "lead", NOW, third.clone()),
+        Err(LinkRefusal::Host(Refusal::Limited {
+            limit: limit_kind("agent.posts"),
+            digest: true,
+            until_ms: Some(MINUTE),
+        }))
+    );
+    assert_eq!(world.host.written(), written);
+
+    // Sending again what was posted is answered, and is not a post.
+    assert_eq!(
+        agent_posted(world.as_agent("prn-mina", "lead", NOW, first)).0,
+        1
+    );
+    assert_eq!(world.host.written(), written);
+    // The limit is the agent's in that conversation: another agent posts
+    // there, and the same agent posts elsewhere.
+    let other = world.message("general", None, "from the bot", &[]);
+    agent_posted(world.as_agent("prn-theo", "bot", NOW, other));
+    let elsewhere = world.message("side", None, "elsewhere", &[]);
+    agent_posted(world.as_agent("prn-mina", "lead", NOW, elsewhere));
+    // A person is not counted at all.
+    for body in ["a", "b", "c", "d"] {
+        world.post("prn-mina", "general", None, body, &[]);
+    }
+
+    // The last moment of the window is still the window; the next is not.
+    assert!(
+        world
+            .as_agent("prn-mina", "lead", MINUTE - 1, third.clone())
+            .is_err()
+    );
+    agent_posted(world.as_agent("prn-mina", "lead", MINUTE, third));
+}
+
+#[test]
+fn the_narrowest_limit_set_is_the_one_that_holds() {
+    let Seated {
+        mut world, lead, ..
+    } = seated();
+    // How many posts of an agent are taken in one minute, by posting until
+    // one is refused. Each count starts a minute later than the last.
+    let mut minute = 0;
+    let mut taken = |world: &mut World, owner: &str, name: &str, channel: &str| {
+        minute += 1;
+        let now = minute * MINUTE;
+        let mut count = 0;
+        loop {
+            let message = world.message(channel, None, "again", &[]);
+            match world.as_agent(owner, name, now, message) {
+                Ok(_) => count += 1,
+                Err(LinkRefusal::Host(Refusal::Limited { .. })) => return count,
+                Err(other) => panic!("a post or a limit: {other:?}"),
+            }
+        }
+    };
+
+    // No limit is set: the built-in one holds.
+    assert_eq!(
+        taken(&mut world, "prn-mina", "lead", "general"),
+        AGENT_POSTS.default.max
+    );
+
+    world.limit("agent.posts", LimitPlace::Organization, per_minute(5));
+    world.limit("agent.posts", in_conversation("general"), per_minute(3));
+    world.limit("agent.posts", for_principal(&lead), per_minute(1));
+    // For the principal, before the conversation, before the organization.
+    assert_eq!(taken(&mut world, "prn-mina", "lead", "general"), 1);
+    assert_eq!(taken(&mut world, "prn-mina", "lead", "side"), 1);
+    assert_eq!(taken(&mut world, "prn-theo", "bot", "general"), 3);
+    assert_eq!(taken(&mut world, "prn-theo", "bot", "side"), 5);
+
+    // Removing a limit lets the next wider one hold again.
+    world.limit("agent.posts", for_principal(&lead), None);
+    assert_eq!(taken(&mut world, "prn-mina", "lead", "general"), 3);
+    world.limit("agent.posts", in_conversation("general"), None);
+    assert_eq!(taken(&mut world, "prn-mina", "lead", "general"), 5);
+}
+
+#[test]
+fn only_who_manages_the_organization_sets_a_limit_and_only_one_that_can_hold() {
+    let Seated {
+        mut world, lead, ..
+    } = seated();
+    let set = |limit: &str, place: LimitPlace, to: Option<Limit>| Command::SetLimit {
+        limit: limit_kind(limit),
+        place,
+        to,
+    };
+    let posts = |to| set("agent.posts", LimitPlace::Organization, to);
+
+    assert_eq!(
+        world.run("prn-theo", posts(per_minute(5))),
+        Err(Refusal::Denied(DenyReason::NoGrant))
+    );
+    // Mina manages Harbor, on a device that holds its key.
+    let mut unattested = support::world::caller("prn-mina");
+    unattested.context.attested = false;
+    assert_eq!(
+        world
+            .host
+            .run(&world.policy, &unattested, &posts(per_minute(5))),
+        Err(Refusal::Denied(DenyReason::NeedsAttestation))
+    );
+
+    let refused = [
+        (
+            set("agent.naps", LimitPlace::Organization, per_minute(5)),
+            Refusal::UnknownLimit,
+        ),
+        (
+            set("agent.posts", in_conversation("nowhere"), per_minute(5)),
+            Refusal::UnknownConversation,
+        ),
+        (
+            set(
+                "agent.posts",
+                for_principal(&principal("prn-nobody")),
+                per_minute(5),
+            ),
+            Refusal::UnknownPrincipal,
+        ),
+        (posts(at_once(5)), Refusal::InvalidLimit("window_missing")),
+        (
+            set("agent.queued", for_principal(&lead), per_minute(5)),
+            Refusal::InvalidLimit("window_not_counted"),
+        ),
+        (
+            set("agent.incoming", in_conversation("general"), per_minute(5)),
+            Refusal::InvalidLimit("not_counted_there"),
+        ),
+        (
+            posts(Some(Limit {
+                max: 5,
+                window_ms: Some(1),
+            })),
+            Refusal::InvalidLimit("window_out_of_range"),
+        ),
+    ];
+    let written = world.host.written();
+    for (command, refusal) in refused {
+        assert_eq!(
+            world.run("prn-mina", command.clone()),
+            Err(refusal),
+            "{command:?}"
+        );
+    }
+    assert_eq!(world.host.written(), written);
+
+    // Setting writes once. Setting the same again, or removing what is not
+    // there, writes nothing.
+    assert_eq!(world.run("prn-mina", posts(per_minute(5))), Ok(Reply::Done));
+    assert_eq!(world.host.written(), written + 1);
+    assert_eq!(world.run("prn-mina", posts(per_minute(5))), Ok(Reply::Done));
+    assert_eq!(world.host.written(), written + 1);
+    let absent = set("agent.posts", in_conversation("general"), None);
+    assert_eq!(world.run("prn-mina", absent), Ok(Reply::Done));
+    assert_eq!(world.host.written(), written + 1);
+    // A limit of none is one that can hold.
+    assert_eq!(world.run("prn-mina", posts(per_minute(0))), Ok(Reply::Done));
+    let message = world.message("general", None, "nothing gets in", &[]);
+    assert!(world.as_agent("prn-mina", "lead", NOW, message).is_err());
+}
+
+#[test]
+fn a_person_reaches_other_people_s_agents_only_so_often() {
+    let Seated {
+        mut world,
+        lead,
+        reviewer,
+        bot,
+    } = seated();
+    world.limit(
+        "member.mentions",
+        for_principal(&principal("prn-theo")),
+        per_minute(3),
+    );
+
+    // One message that reaches two of Mina's agents counts twice.
+    let both = world.message("general", None, "both of you", &[&lead, &reviewer]);
+    let (seq, not_delivered) = posted(world.run("prn-theo", both));
+    assert!(not_delivered.is_empty());
+    assert_eq!(
+        world.delivered("general", seq),
+        [lead.clone(), reviewer.clone()]
+    );
+
+    // The next has room for one more. The message is posted all the same,
+    // and says whom it did not reach, why, and until when.
+    let again = world.message("general", None, "and again", &[&lead, &reviewer]);
+    let (seq, not_delivered) = posted(world.run("prn-theo", again));
+    let over = stopped(&reviewer, "member.mentions", Some(MINUTE));
+    assert_eq!(not_delivered, std::slice::from_ref(&over));
+    assert_eq!(world.delivered("general", seq), std::slice::from_ref(&lead));
+    let stored = world
+        .host
+        .message(&conversation("general"), seq)
+        .expect("the message is there");
+    assert_eq!(stored.not_delivered, [over]);
+
+    // His own agent costs nobody else: it is neither counted nor stopped.
+    for _ in 0..5 {
+        let own = world.message("general", None, "mine", &[&bot]);
+        let (seq, not_delivered) = posted(world.run("prn-theo", own));
+        assert!(not_delivered.is_empty());
+        assert_eq!(world.delivered("general", seq), std::slice::from_ref(&bot));
+    }
+    // Zoe has her own count, and the next minute is a new one for Theo.
+    let zoe = world.message("general", None, "from Zoe", &[&lead]);
+    assert!(posted(world.run("prn-zoe", zoe)).1.is_empty());
+    let later = world.message("general", None, "a minute later", &[&lead]);
+    assert!(posted(world.run_at("prn-theo", MINUTE, later)).1.is_empty());
+}
+
+#[test]
+fn an_agent_takes_only_so_much_from_others_and_everything_from_its_owner() {
+    let Seated {
+        mut world, lead, ..
+    } = seated();
+    world.limit("agent.incoming", for_principal(&lead), per_minute(2));
+
+    for person in ["prn-theo", "prn-zoe"] {
+        let message = world.message("general", None, "a question", &[&lead]);
+        assert!(posted(world.run(person, message)).1.is_empty());
+    }
+    // A third from anyone else is posted and not delivered: from a person,
+    // and from someone else's agent.
+    let over = [stopped(&lead, "agent.incoming", Some(MINUTE))];
+    let third = world.message("general", None, "one more", &[&lead]);
+    assert_eq!(posted(world.run("prn-zoe", third)).1, over);
+    let relayed = world.message("general", None, "from the bot", &[&lead]);
+    assert_eq!(
+        agent_posted(world.as_agent("prn-theo", "bot", NOW, relayed)).1,
+        over
+    );
+
+    // Its owner's own request is not someone else's: Mina reaches it, and
+    // so does her other agent working for her alone.
+    let owner = world.message("general", None, "from Mina", &[&lead]);
+    let (seq, not_delivered) = posted(world.run("prn-mina", owner));
+    assert!(not_delivered.is_empty());
+    assert_eq!(world.delivered("general", seq), std::slice::from_ref(&lead));
+    let own_agent = world.message("general", None, "from the reviewer", &[&lead]);
+    let (seq, not_delivered) = agent_posted(world.as_agent("prn-mina", "reviewer", NOW, own_agent));
+    assert!(not_delivered.is_empty());
+    assert_eq!(world.delivered("general", seq), std::slice::from_ref(&lead));
+    // And none of that was counted: the next minute starts from nothing,
+    // and takes two from others again.
+    for _ in 0..2 {
+        let message = world.message("general", None, "next minute", &[&lead]);
+        assert!(
+            posted(world.run_at("prn-theo", MINUTE, message))
+                .1
+                .is_empty()
+        );
+    }
+    let message = world.message("general", None, "and a third", &[&lead]);
+    assert_eq!(
+        posted(world.run_at("prn-theo", MINUTE, message)).1,
+        [stopped(&lead, "agent.incoming", Some(2 * MINUTE))]
+    );
+}
+
+#[test]
+fn nothing_more_is_queued_for_an_agent_than_may_wait_for_it() {
+    let Seated {
+        mut world, lead, ..
+    } = seated();
+    world.limit("agent.queued", for_principal(&lead), at_once(2));
+
+    for _ in 0..2 {
+        let message = world.message("general", None, "queued", &[&lead]);
+        assert!(posted(world.run("prn-mina", message)).1.is_empty());
+    }
+    // Two wait. A third is not queued, whoever sends it: the owner too.
+    let third = world.message("general", None, "too many", &[&lead]);
+    assert_eq!(
+        posted(world.run("prn-mina", third)).1,
+        [stopped(&lead, "agent.queued", None)]
+    );
+    // Once the agent's backend has taken what waited, there is room again.
+    world.link("prn-mina").deliver(NOW);
+    let after = world.message("general", None, "room again", &[&lead]);
+    assert!(posted(world.run("prn-mina", after)).1.is_empty());
+}
+
+#[test]
+fn agents_that_only_answer_each_other_are_paused_until_a_person_writes() {
+    let Seated {
+        mut world,
+        lead,
+        bot,
+        ..
+    } = seated();
+    world.limit(
+        "conversation.agent_run",
+        in_conversation("general"),
+        at_once(3),
+    );
+    let to_bot = |world: &mut World, channel: &str| {
+        let message = world.message(channel, None, "over to you", &[&bot]);
+        agent_posted(world.as_agent("prn-mina", "lead", NOW, message))
+    };
+    let to_lead = |world: &mut World, channel: &str| {
+        let message = world.message(channel, None, "and back", &[&lead]);
+        agent_posted(world.as_agent("prn-theo", "bot", NOW, message))
+    };
+
+    // A person's own mention starts nothing: it is not part of a run.
+    let asked = world.message("general", None, "you two sort it out", &[&lead]);
+    assert!(posted(world.run("prn-zoe", asked)).1.is_empty());
+    assert!(to_bot(&mut world, "general").1.is_empty());
+    assert!(to_lead(&mut world, "general").1.is_empty());
+    assert!(to_bot(&mut world, "general").1.is_empty());
+    // Three deliveries from agent to agent, and no person in between. The
+    // fourth message is posted and wakes nobody.
+    let (seq, not_delivered) = to_lead(&mut world, "general");
+    assert_eq!(
+        not_delivered,
+        [stopped(&lead, "conversation.agent_run", None)]
+    );
+    assert!(world.delivered("general", seq).is_empty());
+    assert_eq!(
+        to_bot(&mut world, "general").1,
+        [stopped(&bot, "conversation.agent_run", None)]
+    );
+    // The run is that conversation's. Elsewhere the two still reach each
+    // other, under the limit that holds there.
+    assert!(to_bot(&mut world, "side").1.is_empty());
+
+    // A person writes there, naming nobody: the next run starts from
+    // nothing.
+    world.post("prn-zoe", "general", None, "carry on", &[]);
+    for _ in 0..3 {
+        assert!(to_bot(&mut world, "general").1.is_empty());
+    }
+    assert_eq!(
+        to_bot(&mut world, "general").1,
+        [stopped(&bot, "conversation.agent_run", None)]
+    );
+    // An agent's own message does not end a run, with or without a
+    // mention.
+    let aside = world.message("general", None, "thinking aloud", &[]);
+    agent_posted(world.as_agent("prn-mina", "lead", NOW, aside));
+    assert_eq!(
+        to_bot(&mut world, "general").1,
+        [stopped(&bot, "conversation.agent_run", None)]
+    );
+}

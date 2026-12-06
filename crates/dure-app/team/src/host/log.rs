@@ -1,0 +1,145 @@
+//! The organization's log: what happened, in order.
+//!
+//! An entry names the record that changed and never what the record says.
+//! Whoever reads the log reads the record as it is then, and only if they
+//! may: so a text that was deleted is never sent, and nothing reaches
+//! someone who has since lost their place.
+
+use serde::{Deserialize, Serialize};
+
+use super::Change;
+use crate::id::{PrincipalId, ResourceId};
+use crate::names::{action, kind};
+use crate::policy::{Policy, RelationRow, Subject};
+
+/// One thing that happened.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(
+    tag = "what",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub enum Happened {
+    /// A conversation was created or changed.
+    Conversation {
+        conversation: ResourceId,
+    },
+    Posted {
+        conversation: ResourceId,
+        seq: u64,
+    },
+    Edited {
+        conversation: ResourceId,
+        seq: u64,
+    },
+    Deleted {
+        conversation: ResourceId,
+        seq: u64,
+    },
+    /// A principal came to hold a row of its own that lets it read the
+    /// conversation: it joined, was added, or was seated.
+    Entered {
+        conversation: ResourceId,
+        principal: PrincipalId,
+    },
+    /// Such a row was taken away.
+    Left {
+        conversation: ResourceId,
+        principal: PrincipalId,
+    },
+    /// Something this build does not know. It is passed over.
+    #[serde(other)]
+    Unknown,
+}
+
+impl Happened {
+    /// The conversation it happened in.
+    pub fn conversation(&self) -> Option<&ResourceId> {
+        match self {
+            Self::Conversation { conversation }
+            | Self::Posted { conversation, .. }
+            | Self::Edited { conversation, .. }
+            | Self::Deleted { conversation, .. }
+            | Self::Entered { conversation, .. }
+            | Self::Left { conversation, .. } => Some(conversation),
+            Self::Unknown => None,
+        }
+    }
+}
+
+/// One entry of the log. `seq` counts every entry of the organization, in
+/// the order they were written.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogEntry {
+    pub seq: u64,
+    pub at_ms: i64,
+    pub happened: Happened,
+}
+
+/// What a change makes visible to the people who may see it, if anything.
+/// This is the one place that says what is logged: a transition logs
+/// nothing by hand.
+pub(super) fn logged(policy: &Policy, change: &Change) -> Option<Happened> {
+    match change {
+        Change::PutConversation(conversation) => Some(Happened::Conversation {
+            conversation: conversation.id.clone(),
+        }),
+        Change::AppendMessage(message) => Some(Happened::Posted {
+            conversation: message.conversation.clone(),
+            seq: message.seq,
+        }),
+        Change::EditMessage {
+            conversation, seq, ..
+        } => Some(Happened::Edited {
+            conversation: conversation.clone(),
+            seq: *seq,
+        }),
+        Change::DeleteMessage {
+            conversation, seq, ..
+        } => Some(Happened::Deleted {
+            conversation: conversation.clone(),
+            seq: *seq,
+        }),
+        Change::AddRelation(row) => {
+            place_of(policy, row).map(|(conversation, principal)| Happened::Entered {
+                conversation,
+                principal,
+            })
+        }
+        Change::RevokeRelation(row) => {
+            place_of(policy, row).map(|(conversation, principal)| Happened::Left {
+                conversation,
+                principal,
+            })
+        }
+        // Nothing a reader of a conversation sees: an agent's registration
+        // and chain, deliveries, limits and counts, read marks, the log.
+        Change::AddAgent { .. }
+        | Change::SetManagers { .. }
+        | Change::AddDelivery(_)
+        | Change::SettleDelivery { .. }
+        | Change::SetLimit { .. }
+        | Change::Count { .. }
+        | Change::MarkRead { .. }
+        | Change::Log { .. } => None,
+    }
+}
+
+/// The conversation and the principal of a row that puts one principal in
+/// one conversation: a row of its own, on the conversation, whose role lets
+/// it read there. What a role gives is asked of the vocabulary, so a new
+/// role that lets someone read is logged without a change here.
+fn place_of(policy: &Policy, row: &RelationRow) -> Option<(ResourceId, PrincipalId)> {
+    let Subject::Principal { id } = &row.subject else {
+        return None;
+    };
+    if row.object.kind.as_str() != kind::CONVERSATION {
+        return None;
+    }
+    let reads = action::of(action::CONVERSATION_READ);
+    policy
+        .role(&row.role)
+        .is_some_and(|role| role.actions.contains(&reads))
+        .then(|| (row.object.id.clone(), id.clone()))
+}

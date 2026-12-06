@@ -1,0 +1,122 @@
+//! What admission decides about a message: whether an agent may post it
+//! now, and which of the agents it reaches are woken.
+//!
+//! A message that may be posted is posted. Only an agent's own rate stops
+//! one; every other limit stops a delivery, and the message says which.
+
+use super::Refusal;
+use super::decide::Draft;
+use crate::admission::{
+    AGENT_INCOMING, AGENT_POSTS, AGENT_QUEUED, AGENT_RUN, Admission, MEMBER_MENTIONS,
+};
+use crate::conversation::{NotDelivered, Sender};
+use crate::id::{PrincipalId, PrincipalKind, ResourceId};
+
+/// The agents a message reaches, by what admission decided for each.
+pub(super) struct Reach {
+    pub(super) delivered: Vec<PrincipalId>,
+    pub(super) not_delivered: Vec<NotDelivered>,
+}
+
+/// Whether a person wrote it. Anything else is counted as an agent is: a
+/// kind this build does not know is the least trusted.
+fn by_person(sender: &Sender) -> bool {
+    sender.kind.is(PrincipalKind::PERSON)
+}
+
+impl Draft<'_> {
+    /// An agent's own rate in a conversation: the one limit that stops a
+    /// post. Above it the agent is told when to come back with what it has
+    /// to say gathered into one. A person's posts are not counted.
+    pub(super) fn admit_post(
+        &mut self,
+        sender: &Sender,
+        conversation: &ResourceId,
+    ) -> Result<(), Refusal> {
+        if by_person(sender) {
+            return Ok(());
+        }
+        let gate = self.gate(&AGENT_POSTS, Some(&sender.author), Some(conversation));
+        let admission = self.admission(&gate);
+        if !admission.is_accepted() {
+            return Err(Refusal::Limited {
+                limit: gate.key.limit,
+                digest: matches!(admission, Admission::Digest { .. }),
+                until_ms: admission.until_ms(),
+            });
+        }
+        self.count(&gate);
+        Ok(())
+    }
+
+    /// Admits each agent a message reaches on its own. A person's message
+    /// also ends the run of what agents delivered to agents here: whatever
+    /// they do next starts a new one.
+    pub(super) fn admit_reach(
+        &mut self,
+        sender: &Sender,
+        reached: Vec<PrincipalId>,
+        conversation: &ResourceId,
+    ) -> Reach {
+        let mut reach = Reach {
+            delivered: Vec::new(),
+            not_delivered: Vec::new(),
+        };
+        for agent in reached {
+            match self.admit_delivery(sender, &agent, conversation) {
+                Ok(()) => reach.delivered.push(agent),
+                Err(stopped) => reach.not_delivered.push(stopped),
+            }
+        }
+        if by_person(sender) {
+            let run = self.gate(&AGENT_RUN, None, Some(conversation));
+            self.reset(&run);
+        }
+        reach
+    }
+
+    /// Whether one delivery is made, by every limit it counts against. One
+    /// that is made is counted against each.
+    ///
+    /// - What agents deliver to agents is a run, which a person's message
+    ///   ends: the loop guard.
+    /// - What is wholly the agent's own owner's request costs nobody else,
+    ///   so it is neither counted nor stopped as someone else's is.
+    /// - Nothing is queued for an agent past what may wait for it.
+    fn admit_delivery(
+        &mut self,
+        sender: &Sender,
+        agent: &PrincipalId,
+        conversation: &ResourceId,
+    ) -> Result<(), NotDelivered> {
+        let own = self
+            .host
+            .owner_of(agent)
+            .is_some_and(|owner| sender.wholly(&owner));
+        let mut gates = Vec::new();
+        if !by_person(sender) {
+            gates.push(self.gate(&AGENT_RUN, None, Some(conversation)));
+        }
+        if !own {
+            if by_person(sender) {
+                gates.push(self.gate(&MEMBER_MENTIONS, Some(&sender.author), None));
+            }
+            gates.push(self.gate(&AGENT_INCOMING, Some(agent), None));
+        }
+        gates.push(self.queue_gate(&AGENT_QUEUED, agent));
+        for gate in &gates {
+            let admission = self.admission(gate);
+            if !admission.is_accepted() {
+                return Err(NotDelivered {
+                    agent: agent.clone(),
+                    limit: gate.key.limit.clone(),
+                    until_ms: admission.until_ms(),
+                });
+            }
+        }
+        for gate in &gates {
+            self.count(gate);
+        }
+        Ok(())
+    }
+}
