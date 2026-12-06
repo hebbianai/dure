@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest";
 import {
 	autoSplitPosition,
 	pickAutoSplit,
-	readableSplit,
 	rightRailPosition,
 } from "@/lib/workspace/dock/gridPanePlacement";
 
@@ -88,50 +87,6 @@ describe("rightRailPosition measurement boundary", () => {
 					panels: [panel(panelId, 600), panel("agent:old", 1200, "terminal")],
 				} as unknown as DockviewApi),
 			).toEqual({ direction: "right", initialWidth: 400 });
-		},
-	);
-});
-
-describe("readableSplit", () => {
-	const minimumSize = { width: 480, height: 300 };
-	it("takes the first direction whose halves both fit, in the caller's order", () => {
-		const pane = { width: 1200, height: 900 };
-		expect(readableSplit(pane, ["below", "right"], minimumSize)).toEqual({
-			direction: "below",
-			fits: true,
-			score: 1.5,
-		});
-		expect(readableSplit(pane, ["right", "below"], minimumSize).direction).toBe(
-			"right",
-		);
-	});
-	it("still splits a pane too small for either half, the more readable way", () => {
-		// A 160 px strip below, or two 400 px wide halves beside each other.
-		expect(
-			readableSplit(
-				{ width: 800, height: 325 },
-				["below", "right"],
-				minimumSize,
-			),
-		).toEqual({ direction: "right", fits: false, score: 400 / 480 });
-		expect(
-			readableSplit(
-				{ width: 400, height: 450 },
-				["below", "right"],
-				minimumSize,
-			),
-		).toEqual({ direction: "below", fits: false, score: 0.75 });
-	});
-	it.each([0, Number.NaN])(
-		"splits an unmeasured pane (%s) the first way",
-		(size) => {
-			expect(
-				readableSplit(
-					{ width: size, height: size },
-					["below", "right"],
-					minimumSize,
-				).direction,
-			).toBe("below");
 		},
 	);
 });

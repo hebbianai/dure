@@ -13,30 +13,36 @@ import {
 	type GridSplitChoice,
 	type PaneSize,
 	type PlacementCandidate,
-	readableSplit,
+	pickAutoSplit,
 } from "@/lib/workspace/dock/gridPanePlacement";
 import { restoreMaximizedPane } from "@/lib/workspace/pane/paneMaximize";
 import type { PanelPosition } from "@/lib/workspace/pane/panePlacement";
 
 /** The first worker opens the column to the right of the lead's group. Each
- * later worker splits the column's last group: below while both halves stay
- * readable, otherwise in the direction that leaves the more readable halves.
- * A worker never joins a group as a tab: a group is one pane, and its header
- * has room for that pane alone (#1294). A group not measured yet is split
- * below. */
+ * later worker splits the column's last group below while both halves stay
+ * at least the minimum height; a group not measured yet is split too. Once
+ * the column is full, the worker splits whichever of the column's groups
+ * leaves the most readable halves — the Space-wide rule, kept inside the
+ * column — and the newest group wins a tie, so start order holds where it
+ * can. A worker never joins a group as a tab: a group is one pane, and its
+ * header has room for that pane alone (#1294). `workerGroups` are in start
+ * order. */
 function pickWorkerColumnPlacement(
 	leadGroupId: string,
-	lastWorkerGroup: PlacementCandidate | undefined,
+	workerGroups: readonly PlacementCandidate[],
 	minimumSize: PaneSize,
 ): GridSplitChoice {
-	if (!lastWorkerGroup) {
-		return { referenceGroupId: leadGroupId, direction: "right" };
-	}
-	return {
-		referenceGroupId: lastWorkerGroup.id,
-		direction: readableSplit(lastWorkerGroup, ["below", "right"], minimumSize)
-			.direction,
+	const last = workerGroups[workerGroups.length - 1];
+	if (!last) return { referenceGroupId: leadGroupId, direction: "right" };
+	const below: GridSplitChoice = {
+		referenceGroupId: last.id,
+		direction: "below",
 	};
+	const measured = Number.isFinite(last.height) && last.height > 0;
+	if (!measured || last.height / 2 >= minimumSize.height) return below;
+	return (
+		pickAutoSplit([...workerGroups].reverse(), last.id, minimumSize) ?? below
+	);
 }
 
 function gridGroupOf(panel: IDockviewPanel | undefined) {
@@ -84,21 +90,27 @@ export function workerColumnPosition(
 	const panelOf = relationNodePanel(api, desktopId, facts.shells);
 	const leadGroup = gridGroupOf(panelOf(leadId));
 	if (!leadGroup) return undefined;
-	let lastWorkerGroup: ReturnType<typeof gridGroupOf>;
+	// Each group once, ordered by its latest-started worker.
+	const workerGroups = new Map<
+		string,
+		NonNullable<ReturnType<typeof gridGroupOf>>
+	>();
 	for (const memberId of relations.managedBy(leadId)) {
 		if (memberId === worker.id) continue;
 		const group = gridGroupOf(panelOf(memberId));
-		if (group && group.id !== leadGroup.id) lastWorkerGroup = group;
+		if (!group || group.id === leadGroup.id) continue;
+		workerGroups.delete(group.id);
+		workerGroups.set(group.id, group);
 	}
 	// Measure the real layout, as autoSplitPosition does.
 	restoreMaximizedPane(api);
 	const choice = pickWorkerColumnPlacement(
 		leadGroup.id,
-		lastWorkerGroup && {
-			id: lastWorkerGroup.id,
-			width: lastWorkerGroup.api.width,
-			height: lastWorkerGroup.api.height,
-		},
+		[...workerGroups.values()].map((group) => ({
+			id: group.id,
+			width: group.api.width,
+			height: group.api.height,
+		})),
 		minimumSize,
 	);
 	return {

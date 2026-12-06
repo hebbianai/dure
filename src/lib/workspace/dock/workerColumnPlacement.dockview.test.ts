@@ -9,7 +9,6 @@ import {
 	type ShellRelationNode,
 	shellNodeKey,
 } from "@/lib/agents/relations/shellRelationNodes";
-import { findAgentPanel } from "@/lib/workspace/dock/dockPanelParameters";
 import { openAgentPanelOnDockview } from "@/lib/workspace/dock/openAgentPanel";
 import { useStore } from "@/store";
 import { agentFixture, managedBindingFixture } from "@/test/agentFixtures";
@@ -131,7 +130,7 @@ function panelsPerGroup(api: DockviewApi): number[] {
 }
 
 describe("worker column placement", () => {
-	it("stacks a lead's four workers beside it in start order and leaves an unrelated terminal alone", () => {
+	it("places a lead's four workers in a column beside it and leaves an unrelated terminal alone", () => {
 		const { api, open } = fixture();
 		const leadPanel = open(lead());
 		const terminal = api.addPanel({
@@ -152,7 +151,7 @@ describe("worker column placement", () => {
 
 		expect(tree(api)).toEqual([
 			["lead"],
-			[["work-1"], ["work-2"], [["work-3"], ["work-4"]]],
+			[["work-1"], ["work-4"], ["work-2"], ["work-3"]],
 			["terminal"],
 		]);
 		expect(panelsPerGroup(api)).toEqual([1, 1, 1, 1, 1, 1]);
@@ -164,30 +163,33 @@ describe("worker column placement", () => {
 		);
 	});
 
-	it("splits the column below while both halves stay readable, then beside the last worker", () => {
+	it("splits the column's last group while halves stay tall enough, then its roomiest group", () => {
 		const { api, open } = fixture(1600, 1300);
 		open(lead());
 		for (const id of ["work-1", "work-2", "work-3", "work-4"]) {
 			open(worker(id));
 		}
+		// work-1 has twice the room of work-2 and work-3 when work-4 starts.
 		expect(tree(api)).toEqual([
 			["lead"],
-			[["work-1"], ["work-2"], [["work-3"], ["work-4"]]],
+			[["work-1"], ["work-4"], ["work-2"], ["work-3"]],
 		]);
 	});
 
-	it("splits the column's last group once halves no longer fit, never stacking a worker into it", () => {
+	it("fills a full column by splitting its roomiest groups, never stacking a worker into one", () => {
 		const { api, open } = fixture(1600, 700);
 		open(lead());
-		const workers = Array.from(
-			{ length: 6 },
-			(_, index) => `work-${index + 1}`,
-		);
-		for (const id of workers) open(worker(id));
-		expect(panelsPerGroup(api)).toEqual(Array(1 + workers.length).fill(1));
-		for (const id of workers) {
-			expect(findAgentPanel(api, id)?.api.isVisible).toBe(true);
-		}
+		for (let index = 1; index <= 6; index += 1) open(worker(`work-${index}`));
+		// The column holds two 350 px rows; later workers split whichever
+		// group leaves the most readable halves, the newest on a tie.
+		expect(tree(api)).toEqual([
+			["lead"],
+			[
+				[["work-1"], [["work-4"], ["work-5"]]],
+				[["work-2"], [["work-3"], ["work-6"]]],
+			],
+		]);
+		expect(panelsPerGroup(api)).toEqual([1, 1, 1, 1, 1, 1, 1]);
 	});
 
 	it("follows the latest worker's group when the user moved the column", () => {
