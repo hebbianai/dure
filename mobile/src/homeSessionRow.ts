@@ -3,6 +3,7 @@ import { visibleSpacesRowMetadata } from "@/lib/spaces/spacesViewProjection";
 import type { SpacesViewOptions } from "@/lib/spaces/spacesViewOptions";
 import { agentPathText, managedText, recoveryText } from "./agentRowText";
 import iconBellOff from "./assets/icon-bell-off.svg";
+import iconLock from "./assets/icon-lock.svg";
 import { agentDot, element, glyph, loader } from "./dom";
 import type { CensusActions } from "./censusView";
 import { type HomeRow, homeRowDisplayState } from "./homeProjection";
@@ -18,17 +19,35 @@ function isUnattachable(view: HomeRow): boolean {
 	return row.source.reachable && !row.source.session.ready;
 }
 
-/** The info line's sign that the person muted this agent's notifications,
- * so a quiet agent reads as muted rather than idle: the desktop row's
+/** A setting's sign on the info line: the glyph its menu item wears, at
+ * 12px in the line's muted colour, named for a screen reader. */
+function settingSign(icon: string, label: string, className: string): HTMLElement {
+	const sign = element("span", `session-row__sign ${className}`);
+	sign.setAttribute("role", "img");
+	sign.setAttribute("aria-label", label);
+	sign.title = label;
+	sign.append(glyph(icon, 12));
+	return sign;
+}
+
+/** The sign that the person muted this agent's notifications, so a quiet
+ * agent reads as muted rather than idle: the desktop row's
  * `AgentNotificationsMutedMarker`, at the same size and place. */
 function mutedMarker(): HTMLElement {
-	const label = t("agentSetting.notifications.mutedMarker");
-	const marker = element("span", "session-row__muted");
-	marker.setAttribute("role", "img");
-	marker.setAttribute("aria-label", label);
-	marker.title = label;
-	marker.append(glyph(iconBellOff, 12));
-	return marker;
+	return settingSign(iconBellOff, t("agentSetting.notifications.mutedMarker"), "session-row__muted");
+}
+
+/** What the agent's recovery does on its own, in the same quiet type as the
+ * other fields. An agent kept on its account wears the menu's lock before
+ * the words: "(kept on this account)" would always be cut on a phone. */
+function recoveryField(text: string, pinned: boolean): HTMLElement {
+	if (!pinned) return element("span", "session-row__field session-row__mono", text);
+	const field = element("span", "session-row__field");
+	field.append(
+		settingSign(iconLock, t("agentSetting.recoveryPin.marker"), "session-row__pinned"),
+		element("span", "session-row__mono", text),
+	);
+	return field;
 }
 
 export function renderHomeSessionRow(
@@ -87,9 +106,7 @@ export function renderHomeSessionRow(
 	// visible fields, in the same quiet type as they, as on the desktop's row.
 	const recovery = view.agent && recoveryText(view.agent, now);
 	if (recovery)
-		metadata.append(
-			element("span", "session-row__field session-row__mono", recovery),
-		);
+		metadata.append(recoveryField(recovery, view.agent?.heldReason === "pinned"));
 	for (const field of visibleSpacesRowMetadata(
 		view,
 		options.visibleFields,

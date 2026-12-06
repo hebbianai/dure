@@ -65,19 +65,19 @@ describe("mobile message resolution", () => {
 		expect(text).toContain(continuationTimeLabel(atMs, language, atMs - 60_000));
 	});
 
-	/** #1329: a held agent's row names the account it waits for and why, as
-	 * the desktop's does: the time first and the reason last, so a narrow
-	 * row cuts the reason, never the time. */
+	/** #1329: a held agent's row names the account it waits for and, for
+	 * another organization, why: the time first, so a narrow row cuts the
+	 * account or the reason, never the time. A pin is the row's lock. */
 	it.each([
 		[
 			"en",
-			"Waiting for Work until {time} (no other account in its organization)",
-			"Waiting for Default account until {time} (kept on this account)",
+			"Waiting until {time} on Work (no other account in its organization)",
+			"Waiting until {time} on Default account",
 		],
 		[
 			"ko",
 			"{time}까지 Work에서 대기 (같은 조직 계정 없음)",
-			"{time}까지 기본 계정에서 대기 (이 계정에 고정됨)",
+			"{time}까지 기본 계정에서 대기",
 		],
 	] as const)("says why a waiting agent stays on its account in %s", (language, organization, pinned) => {
 		saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language });
