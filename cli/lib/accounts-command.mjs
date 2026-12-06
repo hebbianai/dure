@@ -35,6 +35,10 @@ PROVIDER-something under that host's ~/.dure/accounts:
   CLAUDE_CONFIG_DIR=~/.dure/accounts/claude-work claude auth login
 
 Both folders must belong to the backend's user and be closed to other users.
+Only sign in there: a Run links history, plugins and sessions into the folder
+from the provider's own home (~/.codex, ~/.claude). A session started directly
+in the folder leaves its own copies, and a Run then refuses the folder, naming
+the ones to move out.
 NAME is the directory name, not a path, and it is also the account ID, so
 running the command again keeps the same ID. Without --backend either command
 uses the default backend, normally local.
