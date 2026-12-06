@@ -19,6 +19,7 @@ export function localRepositoryProjects(projects: readonly Project[]): Project[]
 export type WorktreeReclaimHold =
 	| "in_use"
 	| "locked"
+	| "contains_checkout"
 	| "dirty"
 	| "detached_unreachable"
 	| "unavailable";
@@ -26,6 +27,7 @@ export type WorktreeReclaimHold =
 const HOLDS: readonly WorktreeReclaimHold[] = [
 	"in_use",
 	"locked",
+	"contains_checkout",
 	"dirty",
 	"detached_unreachable",
 	"unavailable",

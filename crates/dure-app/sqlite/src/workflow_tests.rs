@@ -2,8 +2,8 @@ use std::time::Duration;
 
 mod busy_writes;
 mod deadlines;
+mod history_scope;
 mod history_writes;
-mod inbox_scope;
 mod launch_tests;
 
 use agent_orchestration::contract::{

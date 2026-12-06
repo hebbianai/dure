@@ -46,7 +46,9 @@ pub(super) async fn dispatch(
                 .map_err(provider_credential_profile_error)?;
             Ok(json!({ "schemaVersion": 1, "profile": profile }))
         }
-        "provider_catalog.read" => provider_model_catalog::read(request.body.clone()).await,
+        "provider_catalog.read" => {
+            provider_model_catalog::read(request.body.clone(), &state.structured_runtimes).await
+        }
         _ => Err("provider_operation_unsupported".into()),
     }
 }

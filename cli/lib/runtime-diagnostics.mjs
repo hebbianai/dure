@@ -17,7 +17,7 @@ import { runtimeIdentityFindings } from "./app-bundle-identity.mjs";
 import { loopbackFetch } from "./loopback-fetch.mjs";
 import { formatHubRunLines } from "./hub-run-records.mjs";
 import { comparePackageVersions } from "./package-version.mjs";
-import { resolveChannelCommand } from "./dure-cli-channel-launcher.mjs";
+import { resolveChannelCommand, validAppIdentity } from "./dure-cli-channel-launcher.mjs";
 import { parseWebviewDiagnostics } from "./contracts/webview-diagnostics.mjs";
 import { parsePaneRecoveryDiagnostics } from "./contracts/pane-recovery-diagnostics.mjs";
 import { parseLocalApiHealth } from "./contracts/local-api-health.mjs";
@@ -118,9 +118,12 @@ function installedIdentity(resolvedScriptPath) {
   ) {
     return null;
   }
+  const app = descriptor.bundle?.app;
   return {
     packageVersion: descriptor.packageVersion,
     buildId: descriptor.buildId,
+    // The build ID's suffix is a content digest; this is the Git commit.
+    sourceRevision: validAppIdentity(app) ? (app.sourceRevision ?? null) : null,
     installation: "immutable",
     installDescriptorPath: descriptorPath,
   };
@@ -138,6 +141,7 @@ function sourceIdentity(resolvedScriptPath) {
   return {
     packageVersion: manifest.version,
     buildId: null,
+    sourceRevision: null,
     installation: "source",
     installDescriptorPath: null,
   };
@@ -153,6 +157,7 @@ function identityMetadata(resolvedScriptPath) {
     sourceIdentity(resolvedScriptPath) || {
       packageVersion: "unknown",
       buildId: null,
+      sourceRevision: null,
       installation: "unknown",
       installDescriptorPath: null,
     }
@@ -223,6 +228,7 @@ export function inspectCliIdentity({
     deprecatedInvocation: DEPRECATED_COMMANDS.has(safeInvokedAs),
     packageVersion: metadata.packageVersion,
     buildId: metadata.buildId,
+    sourceRevision: metadata.sourceRevision,
     installation: metadata.installation,
     invocationPath: absolutePath(invocationPath),
     resolvedPath,
@@ -605,6 +611,19 @@ function label(value) {
 export function formatVersion(identity) {
   const build = identity.buildId ? ` (${identity.buildId})` : " (source)";
   return `dure ${identity.packageVersion}${build}`;
+}
+
+/** `dure version --json`. */
+export function versionReport(identity) {
+  return {
+    schemaVersion: 1,
+    command: identity.command,
+    packageVersion: identity.packageVersion,
+    buildId: identity.buildId,
+    sourceRevision: identity.sourceRevision,
+    installation: identity.installation,
+    binary: identity.resolvedPath,
+  };
 }
 
 function bundleLine(bundle) {

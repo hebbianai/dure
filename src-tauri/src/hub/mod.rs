@@ -30,6 +30,8 @@ pub mod layout;
 pub mod commands;
 pub mod devices;
 mod dispatch;
+pub mod desktop_host;
+pub mod host;
 pub mod identity;
 pub mod listener;
 pub mod pairing;

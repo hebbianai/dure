@@ -99,10 +99,12 @@ sent. The choice belongs to the Run and nothing changes it later. dure send-keys
 writes keys to a terminal.
 When the target's wake is held (unsubmitted input or a turn in progress), the output says
 why; --json reports it as diagnostic. The message stays in the inbox; do not resend.
-When the backend refuses a tracked message, the send reads it back once: a message it
-never stored fails with message_submission_refused, names the refusal code and keeps no
-tracking file, and can be sent again. Only an unreadable outcome stays unknown; read its
-state with 'dure wait --message <receiptPath> --timeout 0' and do not resend.
+When the backend refuses a tracked message or does not answer in time, the send reads it
+back once and never resubmits it: a message the backend stored is reported accepted. A
+refused message it never stored fails with message_submission_refused, names the refusal
+code and keeps no tracking file, and can be sent again. Any other outcome stays unknown,
+since a backend that did not answer may still store the message; read its state with
+'dure wait --message <receiptPath> --timeout 0' and do not resend.
 Terminal receipts prove bytes were written to the PTY, not provider acceptance.
 A target whose dure ls ACTIVITY shows error:usage_limit or error:rate_limit
 stopped at its provider's limit: a message sent before the limit resets starts a

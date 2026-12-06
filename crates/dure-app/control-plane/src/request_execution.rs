@@ -4,7 +4,7 @@ use std::time::Duration;
 use tokio::sync::OwnedSemaphorePermit;
 use tokio::time::timeout;
 
-use crate::agent_conversation_api;
+use crate::{agent_conversation_api, storage_api};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum ResponseDeadlineAction {
@@ -31,12 +31,15 @@ pub(super) fn policy_for(
     workflow_deadline: Duration,
 ) -> RequestExecutionPolicy {
     match operation {
-        "dispatch.stop.preview" | agent_conversation_api::INTERRUPT_TURN_OPERATION => {
-            RequestExecutionPolicy {
-                response_deadline: workflow_deadline,
-                action: ResponseDeadlineAction::CancelOperation,
-            }
-        }
+        // Measuring every checkout's build output, or removing a batch of
+        // worktrees, outlasts an ordinary request on a busy host.
+        "dispatch.stop.preview"
+        | agent_conversation_api::INTERRUPT_TURN_OPERATION
+        | storage_api::INSPECT_OPERATION
+        | storage_api::RECLAIM_OPERATION => RequestExecutionPolicy {
+            response_deadline: workflow_deadline,
+            action: ResponseDeadlineAction::CancelOperation,
+        },
         "workflow.delegate_once"
         | "browser.resource"
         | "dispatch.stop.apply"

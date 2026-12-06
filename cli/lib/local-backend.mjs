@@ -148,7 +148,7 @@ function replacementOperation(operation) {
   }
 }
 
-function appHome(environment) {
+export function appHome(environment = process.env) {
   return dirname(
     resolveBackendProfilesPath({
       environment,
