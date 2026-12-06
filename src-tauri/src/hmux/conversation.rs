@@ -201,7 +201,7 @@ impl HmuxManager {
                                     is_announced_successor(fence, &identity.conversation_id)
                                 });
                         if announced
-                            || dure_provider_adapter::claude_continuation::claude_transcript_continues(
+                            || dure_provider_hooks::claude_continuation::claude_transcript_continues(
                                 transcript,
                                 &current.conversation_id,
                                 &identity.conversation_id,
