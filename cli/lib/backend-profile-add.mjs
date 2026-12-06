@@ -8,7 +8,8 @@ import {
   BACKEND_PROFILES_KIND,
   BACKEND_PROFILES_SCHEMA_VERSION,
   BackendProfileError,
-  MAX_BACKEND_PROFILES_BYTES,
+  MAX_BACKEND_PROFILES_READ_BYTES,
+  MAX_BACKEND_PROFILES_WRITE_BYTES,
   backendProfilesErrorReport,
   parseBackendProfiles,
   parseProfileId,
@@ -38,6 +39,7 @@ import { localBackendErrorReport } from "./local-backend-error.mjs";
 
 const API_VERSION = "dure.backend-profiles/v1";
 const HOST_LOOKUP_CAPABILITY = "ssh_hosts.get_v1";
+const MAX_KNOWN_HOSTS_BYTES = 64 * 1024;
 const MAX_REMOTE_DESCRIPTOR_BYTES = 64 * 1024;
 const PROBE_DEADLINE_MS = 15_000;
 const PROFILE_DEADLINE_MS = 185_000;
@@ -313,7 +315,7 @@ function writeSshReferences(root, profileId, knownHostsPath, keyPath) {
 }
 
 function writeProfile(catalogPath, profile) {
-  const source = readOwnerFile(catalogPath, MAX_BACKEND_PROFILES_BYTES);
+  const source = readOwnerFile(catalogPath, MAX_BACKEND_PROFILES_READ_BYTES);
   if (source === null) fail("backend_profiles_config_missing");
   const existing = assertDestinationAvailable(parseBackendProfiles(source), profile);
   const document = JSON.parse(source);
@@ -322,7 +324,7 @@ function writeProfile(catalogPath, profile) {
     ? document.profiles.map((candidate) => (candidate.id === profile.id ? entry : candidate))
     : [...document.profiles, entry];
   const next = catalogSource(profiles, document);
-  if (Buffer.byteLength(next, "utf8") > MAX_BACKEND_PROFILES_BYTES) {
+  if (Buffer.byteLength(next, "utf8") > MAX_BACKEND_PROFILES_WRITE_BYTES) {
     fail("backend_profiles_config_too_large");
   }
   const written = parseBackendProfiles(next).profiles.find(
@@ -341,7 +343,7 @@ function persistProfile(root, catalogPath, profile, knownHosts, keyPath) {
   replaceOwnerStateFile(
     knownHostsPath,
     knownHosts,
-    readOwnerFile(knownHostsPath, MAX_BACKEND_PROFILES_BYTES),
+    readOwnerFile(knownHostsPath, MAX_KNOWN_HOSTS_BYTES),
   );
   writeSshReferences(root, profile.id, knownHostsPath, keyPath);
   return writeProfile(catalogPath, profile);
