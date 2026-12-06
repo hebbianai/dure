@@ -138,6 +138,20 @@ function signedOutLogins(result, providerId) {
     .map((login) => login.profile.credentialGeneration));
 }
 
+/** Generations of the logins the backend says Dure ran an Agent on, or null
+ * from a backend that predates the list, which says nothing either way. */
+export function agentRanLogins(result, providerId) {
+  if (!Array.isArray(result?.agentRan)) return null;
+  return new Set(result.agentRan
+    .filter((profile) => profile?.providerId === providerId &&
+      isDureDomainIdV1(profile.credentialGeneration))
+    .map((profile) => profile.credentialGeneration));
+}
+
+/** Shown beside a login no Agent ran on: its provider may open on one-time
+ * notices that wait for a person. */
+const NO_AGENT_RAN = "No agent has run on this account through Dure yet";
+
 function validProfiles(result, providerId) {
   const profiles = result?.profiles;
   return Array.isArray(profiles) && profiles.every((profile) =>
@@ -148,12 +162,14 @@ function validProfiles(result, providerId) {
 /** One entry per registered credential. Client-local account IDs that the
  * backend aliased to one profile directory share its generation, so they are
  * one login; the policy-named ID is offered first. `signedIn` and `usage`
- * are what the backend observed on its host, null when unknown. Returns null
- * when the backend result is not a profile list. */
+ * are what the backend observed on its host, and `agentRan` whether Dure ran
+ * an Agent on the login there, each null when unknown. Returns null when the
+ * backend result is not a profile list. */
 function summarizeRegisteredAccounts({ providerId, result, local, environment, homeDirectory }) {
   const profiles = validProfiles(result, providerId);
   if (!profiles) return null;
   const signedOut = signedOutLogins(result, providerId);
+  const agentRan = agentRanLogins(result, providerId);
   const observed = observedLogins(result);
   const names = new Map((Array.isArray(result.policy?.accounts) ? result.policy.accounts : [])
     .filter((account) => typeof account?.name === "string" && account.name.trim())
@@ -180,6 +196,7 @@ function summarizeRegisteredAccounts({ providerId, result, local, environment, h
       signedIn: signedOut.has(credentialGeneration) ? false
         : typeof login?.signedIn === "boolean" ? login.signedIn : null,
       usage: usageSummary(login?.usage),
+      agentRan: agentRan ? agentRan.has(credentialGeneration) : null,
     };
   });
 }
@@ -290,9 +307,11 @@ function providerLines({ providerId, policy, accounts }, backendId, nowMs) {
   for (const account of accounts) {
     lines.push(`  ${account.referenceId.padEnd(idWidth)}  ${accountLabel(account).padEnd(labelWidth)}  ` +
       `${account.signedIn === false ? "signed out · " : ""}${formatUsage(account.usage, nowMs)}`);
-    if (account.aliasReferenceIds.length) {
-      lines.push(`${" ".repeat(idWidth + 4)}same login, also registered as ${account.aliasReferenceIds.join(", ")}`);
-    }
+    const notes = [
+      ...(account.aliasReferenceIds.length ? [`same login, also registered as ${account.aliasReferenceIds.join(", ")}`] : []),
+      ...(account.agentRan === false ? [NO_AGENT_RAN] : []),
+    ];
+    lines.push(...notes.map((note) => `${" ".repeat(idWidth + 4)}${note}`));
   }
   return lines;
 }
