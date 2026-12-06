@@ -1,0 +1,134 @@
+//! What an agent does under the origin its turn has, and what its owner
+//! sees and may change about that.
+
+use super::inbox::known_in;
+use super::{HomeAgent, HomeChange, HomeFacts, HomeRefusal, Origin, TeamOrigin, Turn};
+use crate::host::Acting;
+use crate::id::{AgentRef, OrgId, PrincipalId};
+use crate::policy::MAX_MANAGERS;
+
+/// How an agent's command or query goes to its host: as which principal,
+/// and for the turn started by which delivery. The agent supplies neither,
+/// and the host reads whose request that delivery was from its own record.
+pub fn act(
+    facts: &dyn HomeFacts,
+    agent: &AgentRef,
+    organization: &OrgId,
+) -> Result<Acting, HomeRefusal> {
+    known_in(facts, agent, organization)?;
+    let principal = facts
+        .principal_of(agent)
+        .ok_or(HomeRefusal::NotRegistered)?;
+    let for_delivery = match facts.turn(agent).origin() {
+        Origin::Direct => None,
+        Origin::Team(origin) => Some(origin.delivery.clone()),
+    };
+    Ok(Acting {
+        agent: principal,
+        for_delivery,
+    })
+}
+
+/// The agents above `agent`, nearest first, as principals of its
+/// organization: what its backend tells the host when the agent is
+/// registered and whenever a manager link changes. A link to an agent of
+/// another organization is no link: the chain ends there. A loop, or a
+/// chain deeper than a tree may be, refuses.
+pub fn chain(
+    facts: &dyn HomeFacts,
+    agent: &AgentRef,
+    organization: &OrgId,
+) -> Result<Vec<PrincipalId>, HomeRefusal> {
+    let known = known_in(facts, agent, organization)?;
+    let mut above: Vec<AgentRef> = Vec::new();
+    let mut principals = Vec::new();
+    let mut next = known.manager.clone();
+    while let Some(manager) = next {
+        let Some(HomeAgent {
+            organization,
+            manager: further,
+            ..
+        }) = facts.agent(&manager)
+        else {
+            break;
+        };
+        if organization != known.organization {
+            break;
+        }
+        if &manager == agent || above.contains(&manager) || above.len() >= MAX_MANAGERS {
+            return Err(HomeRefusal::ManagerChain);
+        }
+        principals.push(
+            facts
+                .principal_of(&manager)
+                .ok_or(HomeRefusal::NotRegistered)?,
+        );
+        above.push(manager);
+        next = further;
+    }
+    Ok(principals)
+}
+
+/// Whether an agent may start another agent now, and the origin the started
+/// agent begins under. An agent starts others only under its own owner: for
+/// a teammate's request it needs its owner's standing permission.
+pub fn start_child(facts: &dyn HomeFacts, agent: &AgentRef) -> Result<Origin, HomeRefusal> {
+    if facts.agent(agent).is_none() {
+        return Err(HomeRefusal::UnknownAgent);
+    }
+    match facts.turn(agent).origin() {
+        Origin::Team(origin) if !origin.by_owner && !facts.settings(agent).starts_for_others => {
+            Err(HomeRefusal::StartNeedsOwner)
+        }
+        origin => Ok(origin.clone()),
+    }
+}
+
+/// An agent was started under `origin`: that is what it last worked under,
+/// so it keeps it on every turn until its owner speaks to it.
+pub fn spawned(child: &AgentRef, origin: Origin) -> Vec<HomeChange> {
+    vec![HomeChange::SetTurn {
+        agent: child.clone(),
+        turn: Turn::Idle { last: origin },
+    }]
+}
+
+/// The teammate's request an agent is acting for, if it is: what its owner
+/// is shown beside the agent for as long as it lasts.
+pub fn acting_for(facts: &dyn HomeFacts, agent: &AgentRef) -> Option<TeamOrigin> {
+    match facts.turn(agent).origin() {
+        Origin::Team(origin) if !origin.by_owner => Some(origin.clone()),
+        _ => None,
+    }
+}
+
+/// The owner returns an agent to their own authority without speaking to
+/// it. A turn that runs keeps the origin it started with, and something
+/// unread in the inbox keeps its claim on the next turn while the agent is
+/// there to read it. Once the agent is gone its owner may clear that claim
+/// too: whatever it reads when it comes back, it then reads as its owner's.
+pub fn clear_origin(
+    facts: &dyn HomeFacts,
+    agent: &AgentRef,
+) -> Result<Vec<HomeChange>, HomeRefusal> {
+    if facts.agent(agent).is_none() {
+        return Err(HomeRefusal::UnknownAgent);
+    }
+    match facts.turn(agent) {
+        Turn::Idle {
+            last: Origin::Direct,
+        } => Ok(Vec::new()),
+        Turn::Idle { .. } | Turn::Claimed { gone: true, .. } => {
+            let turn = Turn::Idle {
+                last: Origin::Direct,
+            };
+            Ok(vec![HomeChange::SetTurn {
+                agent: agent.clone(),
+                turn,
+            }])
+        }
+        Turn::Claimed { gone: false, .. } | Turn::Running { .. } => {
+            Err(HomeRefusal::TurnInProgress)
+        }
+    }
+}

@@ -132,11 +132,7 @@ pub fn authorized_subjects(
     let mut valid_until_ms = None;
     for principal in candidates {
         let request = AccessRequest {
-            actor: Actor {
-                principal,
-                device: None,
-                on_behalf_of: None,
-            },
+            actor: Actor::of(principal),
             action: action.clone(),
             resource: resource.clone(),
             context: context.clone(),

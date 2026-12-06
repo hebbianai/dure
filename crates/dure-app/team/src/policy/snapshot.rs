@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::id::{DeviceId, OrgId, PrincipalId, ResourceId, ResourceKind, RoleName};
+use crate::id::{DeviceId, OrgId, PrincipalId, RelationId, ResourceId, ResourceKind, RoleName};
 use crate::policy::facts::{MAX_SET_ROWS, PolicyFacts};
 use crate::policy::relation::{RelationRow, Subject};
 use crate::principal::{DeviceFacts, OrganizationFacts, PrincipalFacts};
@@ -16,6 +16,7 @@ pub struct PolicySnapshot {
     devices: BTreeMap<DeviceId, DeviceFacts>,
     parents: BTreeMap<ResourceRef, ResourceRef>,
     owners: BTreeMap<ResourceRef, PrincipalId>,
+    made_for: BTreeMap<ResourceRef, Vec<PrincipalId>>,
     rows: Vec<RelationRow>,
 }
 
@@ -24,33 +25,43 @@ impl PolicySnapshot {
         Self::default()
     }
 
-    pub fn organization(&mut self, id: OrgId, facts: OrganizationFacts) -> &mut Self {
+    pub fn add_organization(&mut self, id: OrgId, facts: OrganizationFacts) -> &mut Self {
         self.organizations.insert(id, facts);
         self
     }
 
-    pub fn principal(&mut self, id: PrincipalId, facts: PrincipalFacts) -> &mut Self {
+    pub fn add_principal(&mut self, id: PrincipalId, facts: PrincipalFacts) -> &mut Self {
         self.principals.insert(id, facts);
         self
     }
 
-    pub fn device(&mut self, id: DeviceId, facts: DeviceFacts) -> &mut Self {
+    pub fn add_device(&mut self, id: DeviceId, facts: DeviceFacts) -> &mut Self {
         self.devices.insert(id, facts);
         self
     }
 
-    pub fn parent(&mut self, child: ResourceRef, parent: ResourceRef) -> &mut Self {
+    pub fn set_parent(&mut self, child: ResourceRef, parent: ResourceRef) -> &mut Self {
         self.parents.insert(child, parent);
         self
     }
 
-    pub fn owner(&mut self, resource: ResourceRef, owner: PrincipalId) -> &mut Self {
+    pub fn set_owner(&mut self, resource: ResourceRef, owner: PrincipalId) -> &mut Self {
         self.owners.insert(resource, owner);
         self
     }
 
-    pub fn row(&mut self, row: RelationRow) -> &mut Self {
+    pub fn set_made_for(&mut self, resource: ResourceRef, people: Vec<PrincipalId>) -> &mut Self {
+        self.made_for.insert(resource, people);
+        self
+    }
+
+    pub fn add_row(&mut self, row: RelationRow) -> &mut Self {
         self.rows.push(row);
+        self
+    }
+
+    pub fn remove_row(&mut self, id: &RelationId) -> &mut Self {
+        self.rows.retain(|row| &row.id != id);
         self
     }
 
@@ -90,6 +101,10 @@ impl PolicyFacts for PolicySnapshot {
 
     fn owner(&self, resource: &ResourceRef) -> Option<PrincipalId> {
         self.owners.get(resource).cloned()
+    }
+
+    fn made_for(&self, resource: &ResourceRef) -> Vec<PrincipalId> {
+        self.made_for.get(resource).cloned().unwrap_or_default()
     }
 
     fn own_rows(&self, principal: &PrincipalId, object: &ResourceRef) -> Vec<RelationRow> {

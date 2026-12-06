@@ -1,0 +1,338 @@
+//! Conversations, messages and threads, as the host records them.
+
+use serde::{Deserialize, Serialize};
+
+use crate::id::{AgentRef, ClientId, DeliveryId, HomeId, PrincipalId, PrincipalKind, ResourceId};
+use crate::policy::MAX_REQUESTERS;
+
+/// The longest message body, in bytes.
+pub const MAX_BODY_BYTES: usize = 16 * 1024;
+/// The longest channel name, in bytes.
+pub const MAX_NAME_BYTES: usize = 80;
+/// The most principals one message may mention.
+pub const MAX_MENTIONS: usize = 20;
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConversationKind {
+    Channel,
+    /// A direct conversation between two principals. Always private.
+    Dm,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Visibility {
+    /// Every member of the organization may read and join.
+    Open,
+    Private,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Conversation {
+    pub id: ResourceId,
+    pub kind: ConversationKind,
+    pub visibility: Visibility,
+    /// A channel's name. A direct conversation has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// A direct conversation's two parties ([`dm_parties`]). Nobody else is
+    /// ever part of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parties: Option<[PrincipalId; 2]>,
+    /// The sequence number of its newest message, or zero.
+    pub last_seq: u64,
+}
+
+/// One message. Its place is `(conversation, seq)` and never changes: an
+/// edit or a delete keeps the sequence number.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Message {
+    /// The message as a resource, for what is asked on one message.
+    pub id: ResourceId,
+    pub conversation: ResourceId,
+    pub seq: u64,
+    /// The top-level message this one replies to. A reply to a reply
+    /// belongs to the same root: threads are one level deep.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_root: Option<u64>,
+    pub author: PrincipalId,
+    /// The people an authoring agent's turn was bounded by, besides its
+    /// owner, when it wrote this. Empty for a person's own message.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub on_behalf_of: Vec<PrincipalId>,
+    /// Empty once deleted.
+    pub body: String,
+    pub mentions: Vec<PrincipalId>,
+    pub client_id: ClientId,
+    pub created_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edited_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deleted_at_ms: Option<i64>,
+    /// How many replies a top-level message has.
+    #[serde(default)]
+    pub replies: u32,
+}
+
+/// Which messages of a conversation or thread, in sequence order.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Range {
+    /// The newest.
+    Latest,
+    /// The ones just before this sequence number.
+    Before(u64),
+    /// The ones just after this sequence number.
+    After(u64),
+}
+
+/// Who a message comes from, and whose request it carries.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Sender {
+    pub author: PrincipalId,
+    /// The author's kind: an open name, least trusted when unknown.
+    pub kind: PrincipalKind,
+    /// The person the message goes back to: the author, or the person an
+    /// authoring agent was asked by, or else that agent's owner.
+    pub requester: PrincipalId,
+    /// The owner of every agent the request passed through on its way
+    /// here, the authoring agent's included. Empty for a person's own
+    /// message.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub through: Vec<PrincipalId>,
+}
+
+impl Sender {
+    /// A person's own message.
+    pub fn person(author: PrincipalId, kind: PrincipalKind) -> Self {
+        Self {
+            requester: author.clone(),
+            author,
+            kind,
+            through: Vec::new(),
+        }
+    }
+
+    /// What an agent of `owner` sends: for the request its turn was started
+    /// by, or on its own under its owner. `None` when the request would
+    /// then be bounded by more people than one request may be
+    /// ([`Sender::in_bounds`]): it goes no further.
+    pub fn agent(
+        author: PrincipalId,
+        kind: PrincipalKind,
+        owner: PrincipalId,
+        started_by: Option<&Sender>,
+    ) -> Option<Self> {
+        let (requester, mut through) = match started_by {
+            Some(request) => (request.requester.clone(), request.through.clone()),
+            None => (owner.clone(), Vec::new()),
+        };
+        if !through.contains(&owner) {
+            through.push(owner);
+        }
+        let sender = Self {
+            author,
+            kind,
+            requester,
+            through,
+        };
+        sender.in_bounds().then_some(sender)
+    }
+
+    /// Whether the request is bounded by no more people than one request
+    /// may be ([`MAX_REQUESTERS`]). The list is measured before it is read,
+    /// so one that came from elsewhere costs nothing to refuse.
+    pub fn in_bounds(&self) -> bool {
+        self.through.len() <= MAX_REQUESTERS && self.bounds().len() <= MAX_REQUESTERS
+    }
+
+    /// Everyone the request is bounded by: the person who asked and each
+    /// owner it passed through, each once, the requester first.
+    pub fn bounds(&self) -> Vec<PrincipalId> {
+        let mut bounds = vec![self.requester.clone()];
+        for owner in &self.through {
+            if !bounds.contains(owner) {
+                bounds.push(owner.clone());
+            }
+        }
+        bounds
+    }
+
+    /// Whether the request is `person`'s own from end to end: they asked,
+    /// and it passed through nobody's agents but their own.
+    pub fn wholly(&self, person: &PrincipalId) -> bool {
+        &self.requester == person && self.through.iter().all(|owner| owner == person)
+    }
+}
+
+/// A direct conversation's two parties, in the one order they are stored
+/// and looked up in.
+pub fn dm_parties(one: &PrincipalId, other: &PrincipalId) -> [PrincipalId; 2] {
+    if one <= other {
+        [one.clone(), other.clone()]
+    } else {
+        [other.clone(), one.clone()]
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeliveryState {
+    /// Waiting to be sent to the agent's home.
+    Pending,
+    /// The home took it: the agent has it, or will after its current turn.
+    Taken,
+    /// The home would not take it, by its owner's settings.
+    Refused,
+    /// The host withdrew it: the sender or the agent lost their place.
+    Cancelled,
+    #[serde(other)]
+    Unknown,
+}
+
+/// One message on its way to one agent.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Delivery {
+    pub id: DeliveryId,
+    /// Where the agent runs, and what that backend calls it.
+    pub home: HomeId,
+    pub agent: AgentRef,
+    /// The agent as this organization knows it.
+    pub principal: PrincipalId,
+    pub conversation: ResourceId,
+    pub seq: u64,
+    /// The thread a reply belongs in: the message's root, or the message.
+    pub thread: u64,
+    pub sender: Sender,
+    /// The text as it was when the delivery was made. An edit or a delete
+    /// of the message changes neither this nor what the agent was given.
+    pub body: String,
+    pub state: DeliveryState,
+    pub created_at_ms: i64,
+}
+
+/// Why a text is not acceptable.
+pub(crate) fn check_text(text: &str, max_bytes: usize) -> Result<(), &'static str> {
+    if text.trim().is_empty() {
+        return Err("empty");
+    }
+    if text.len() > max_bytes {
+        return Err("too_long");
+    }
+    if text
+        .chars()
+        .any(|character| character.is_control() && !matches!(character, '\n' | '\t'))
+    {
+        return Err("control_character");
+    }
+    Ok(())
+}
+
+/// Why a channel name is not acceptable. A name is one line.
+pub(crate) fn check_name(name: &str) -> Result<(), &'static str> {
+    check_text(name, MAX_NAME_BYTES)?;
+    if name != name.trim() || name.contains(['\n', '\t']) {
+        return Err("not_one_line");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn id(name: &str) -> PrincipalId {
+        PrincipalId::new(name).expect("valid")
+    }
+
+    fn agent_kind() -> PrincipalKind {
+        PrincipalKind::new("agent").expect("valid")
+    }
+
+    #[test]
+    fn a_request_keeps_who_asked_and_gathers_every_owner_it_passes_through() {
+        let person_kind = PrincipalKind::new("person").expect("valid");
+        // Mina asks Theo's bot, which asks Mina's lead, which asks Mina's
+        // reviewer.
+        let asked = Sender::person(id("mina"), person_kind);
+        assert_eq!(asked.bounds(), [id("mina")]);
+        assert!(asked.wholly(&id("mina")));
+
+        let relayed =
+            Sender::agent(id("bot"), agent_kind(), id("theo"), Some(&asked)).expect("in bounds");
+        assert_eq!(
+            (&relayed.requester, &relayed.through),
+            (&id("mina"), &vec![id("theo")])
+        );
+        // It is Mina's request and no longer wholly hers.
+        assert!(!relayed.wholly(&id("mina")));
+        assert!(!relayed.wholly(&id("theo")));
+
+        let again =
+            Sender::agent(id("lead"), agent_kind(), id("mina"), Some(&relayed)).expect("in bounds");
+        assert_eq!(again.bounds(), [id("mina"), id("theo")]);
+        assert!(!again.wholly(&id("mina")));
+        let once_more = Sender::agent(id("reviewer"), agent_kind(), id("mina"), Some(&again))
+            .expect("in bounds");
+        assert_eq!(once_more.through, [id("theo"), id("mina")]);
+    }
+
+    #[test]
+    fn what_an_agent_sends_on_its_own_is_its_owner_s() {
+        let own = Sender::agent(id("lead"), agent_kind(), id("mina"), None).expect("in bounds");
+        assert_eq!(
+            (&own.requester, own.bounds()),
+            (&id("mina"), vec![id("mina")])
+        );
+        assert!(own.wholly(&id("mina")));
+        // And stays wholly hers through her other agents.
+        let onward =
+            Sender::agent(id("reviewer"), agent_kind(), id("mina"), Some(&own)).expect("in bounds");
+        assert!(onward.wholly(&id("mina")));
+    }
+
+    #[test]
+    fn a_request_is_bounded_by_only_so_many_people() {
+        let person_kind = PrincipalKind::new("person").expect("valid");
+        // A person asks, and the request passes through the agents of one
+        // owner after another: as many people as a request may be bounded
+        // by, the person included.
+        let mut request = Some(Sender::person(id("asker"), person_kind));
+        for hop in 1..MAX_REQUESTERS {
+            let owner = id(&format!("owner-{hop}"));
+            request = Sender::agent(id("agent"), agent_kind(), owner, request.as_ref());
+        }
+        let full = request.expect("as many people as a request may be bounded by");
+        assert_eq!(full.bounds().len(), MAX_REQUESTERS);
+        assert!(full.in_bounds());
+        // One of those owners' agents may pass it on again. A further
+        // owner's may not.
+        assert!(Sender::agent(id("again"), agent_kind(), id("owner-3"), Some(&full)).is_some());
+        assert_eq!(
+            Sender::agent(id("next"), agent_kind(), id("one-more"), Some(&full)),
+            None
+        );
+        // A list that came from elsewhere is measured as it is.
+        let padded = Sender {
+            through: vec![id("owner-1"); MAX_REQUESTERS + 1],
+            ..full
+        };
+        assert!(!padded.in_bounds());
+    }
+
+    #[test]
+    fn a_direct_conversation_s_parties_have_one_order() {
+        assert_eq!(dm_parties(&id("b"), &id("a")), [id("a"), id("b")]);
+        assert_eq!(
+            dm_parties(&id("a"), &id("b")),
+            dm_parties(&id("b"), &id("a"))
+        );
+    }
+}
