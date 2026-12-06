@@ -317,6 +317,7 @@ impl PreparedControlPlane {
         background_tasks.spawn(crate::dispatch_deadlines::run_loop(Arc::clone(&state)));
         background_tasks.spawn(crate::interaction_wake::retry_loop(Arc::clone(&state)));
         background_tasks.spawn(crate::child_result_delivery::run_loop(Arc::clone(&state)));
+        background_tasks.spawn(crate::storage_warning::run_loop(Arc::clone(&state)));
         background_tasks.spawn(crate::pull_requests::run_loop(Arc::clone(&state)));
         background_tasks.spawn(schedule_runtime::run_loop(Arc::clone(&state)));
         background_tasks.spawn(schedule_runtime::lifecycle::run_loop(Arc::clone(&state)));
@@ -670,6 +671,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
         agent_conversation_runtimes,
         agent_conversations,
         agent_operations: agent_operation_lock::AgentOperationLocks::default(),
+        run_links: Default::default(),
         agent_runtime_changes: Default::default(),
         agent_runtime_recovery_wake: Notify::new(),
         stable_runtime_requests: Default::default(),

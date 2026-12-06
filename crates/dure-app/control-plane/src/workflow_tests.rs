@@ -106,6 +106,7 @@ mod spawn_parent_agent_tests;
 mod spawn_parent_claim_tests;
 mod spawn_send_delivery_tests;
 mod storage_tests;
+mod storage_warning_tests;
 mod work_claim_tests;
 
 #[derive(Clone)]
@@ -1299,6 +1300,7 @@ async fn fixture_with_source_launch_authority(
         agent_conversation_runtimes,
         agent_conversations,
         agent_operations: crate::agent_operation_lock::AgentOperationLocks::default(),
+        run_links: Default::default(),
         agent_runtime_changes: Default::default(),
         agent_runtime_recovery_wake: Notify::new(),
         stable_runtime_requests: Default::default(),
@@ -1577,6 +1579,7 @@ async fn reopen_fixture_service_state_with_prompt_observation(
         agent_conversation_runtimes,
         agent_conversations,
         agent_operations: agent_operation_lock::AgentOperationLocks::default(),
+        run_links: Default::default(),
         agent_runtime_changes: Default::default(),
         agent_runtime_recovery_wake: Notify::new(),
         stable_runtime_requests: Default::default(),

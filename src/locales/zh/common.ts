@@ -117,6 +117,7 @@ export const common: Record<string, string> = {
 	"common.sshHostNotFound": "未找到 SSH 主机",
 	"common.standaloneProviderSwapBlocked": "独立 Hmux 会话无法替换正在运行的 provider。请先转换为托管会话。",
 	"common.startNewAgent": "启动新智能体…",
+	"common.stopped": "已停止",
 	"common.switchToManagedSession": "转换为托管会话",
 	"common.systemDefault": "系统默认值",
 	"common.target": "目标",

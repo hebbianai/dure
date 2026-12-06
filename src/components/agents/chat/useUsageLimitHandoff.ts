@@ -7,10 +7,8 @@ import {
 } from "react";
 import type { RecoveryObservation } from "@/lib/agents/accountRecoveryContract";
 import type { AgentCredentialTransitionResult } from "@/lib/agents/agentCredentialTransition";
-import type {
-	LatestTurnFailure,
-	TurnFailureReason,
-} from "@/lib/agents/chat/turnFailureReason";
+import type { LatestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
+import type { TurnFailureReason } from "@/lib/agents/chat/turnFailureReason";
 import {
 	DEFAULT_FRESH_WITHIN_SEC,
 	decideUsageLimitHandoff,

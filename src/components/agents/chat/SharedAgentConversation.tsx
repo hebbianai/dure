@@ -7,7 +7,7 @@ import { useSharedConversationAccountsState } from "@/components/agents/chat/use
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import type { SharedAgentConversationTarget } from "@/lib/agents/chat/sharedAgentConversation";
 import { switchSharedConversationAccount } from "@/lib/agents/chat/sharedConversationAccounts";
-import { latestTurnFailure } from "@/lib/agents/chat/turnFailureReason";
+import { latestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
 import { PROVIDER_IDS } from "@/lib/agents/providerCatalog";
 import { t } from "@/lib/i18n";
 import { supportsDureProviderCredentialSpawn } from "@/lib/ipc/dureProviderCredentialProfile";
