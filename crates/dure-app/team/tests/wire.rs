@@ -138,12 +138,23 @@ fn a_state_a_newer_peer_names_reads_as_unknown() {
 fn what_a_home_sends_and_keeps_has_a_shape_too() {
     let acting = Acting {
         agent: principal("prn-lead"),
-        on_behalf_of: Some(principal("prn-theo")),
-        managers: vec![principal("prn-chief")],
+        for_delivery: Some(DeliveryId::new("dlv-7").expect("valid")),
     };
     assert_eq!(
         serde_json::to_value(&acting).expect("encodes"),
-        json!({"agent": "prn-lead", "onBehalfOf": "prn-theo", "managers": ["prn-chief"]})
+        json!({"agent": "prn-lead", "forDelivery": "dlv-7"})
+    );
+    // A backend names the delivery its agent's turn started with, and
+    // nobody: a name it sends for whom the agent works is not read.
+    let named: Acting =
+        serde_json::from_value(json!({"agent": "prn-bot", "onBehalfOf": "prn-mina"}))
+            .expect("decodes");
+    assert_eq!(
+        named,
+        Acting {
+            agent: principal("prn-bot"),
+            for_delivery: None
+        }
     );
     assert_eq!(
         serde_json::to_value(Origin::Direct).expect("encodes"),

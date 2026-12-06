@@ -3,12 +3,14 @@
 mod support;
 
 use dure_team::conversation::{DeliveryState, Visibility};
-use dure_team::home::{AgentSettings, MentionPolicy};
-use dure_team::host::{Command, Refusal, Reply, Settlement};
+use dure_team::home::{
+    AgentSettings, HomeRefusal, MentionPolicy, TurnCause, acting_for, start_child,
+};
+use dure_team::host::{Acting, Answer, Command, HostFacts, Query, Refusal, Reply, Settlement};
 use dure_team::id::PrincipalId;
 use dure_team::memory::LinkRefusal;
 use dure_team::policy::DenyReason;
-use support::world::{NOW, World, agent, conversation, principal};
+use support::world::{NOW, World, agent, caller_at, conversation, principal};
 
 /// Harbor with a private channel that Mina and Theo are in, and three
 /// agents: Mina's `lead` and `reviewer`, and Theo's `bot`.
@@ -327,17 +329,34 @@ fn only_an_agent_s_own_backend_settles_its_deliveries() {
         settlement: Settlement::Taken,
     };
 
+    let at_home = caller_at("prn-mina", "home-mina");
     assert_eq!(
         world.run("prn-theo", settle.clone()),
         Err(Refusal::Denied(DenyReason::Reserved))
     );
-    assert_eq!(world.run("prn-mina", settle), Ok(Reply::Done));
+    // Nor does its owner from anywhere but the backend it runs on.
+    assert_eq!(
+        world.run("prn-mina", settle.clone()),
+        Err(Refusal::WrongHome)
+    );
+    let elsewhere = caller_at("prn-mina", "home-other");
+    assert_eq!(
+        world.host.run(&world.policy, &elsewhere, &settle),
+        Err(Refusal::WrongHome)
+    );
+    assert_eq!(
+        world.host.run(&world.policy, &at_home, &settle),
+        Ok(Reply::Done)
+    );
     // Settled once: a second answer changes nothing.
     let again = Command::Settle {
         delivery,
         settlement: Settlement::Refused,
     };
-    assert_eq!(world.run("prn-mina", again), Ok(Reply::Done));
+    assert_eq!(
+        world.host.run(&world.policy, &at_home, &again),
+        Ok(Reply::Done)
+    );
     assert_eq!(
         world.host.deliveries().next().expect("one").state,
         DeliveryState::Taken
@@ -365,5 +384,488 @@ fn nobody_speaks_for_another_person_s_agent() {
             .link("prn-theo")
             .as_agent(&agent("lead"), &command, NOW),
         Err(LinkRefusal::Host(Refusal::Denied(DenyReason::Reserved)))
+    );
+}
+
+#[test]
+fn a_direct_conversation_reaches_only_the_agent_that_is_one_of_its_two_parties() {
+    let Design {
+        mut world,
+        lead,
+        reviewer,
+        bot,
+    } = design();
+    let open = |id: &str, with: &PrincipalId| Command::OpenDm {
+        id: conversation(id),
+        with: with.clone(),
+        via: conversation("design"),
+    };
+    world
+        .run("prn-mina", open("dm-lead", &lead))
+        .expect("opened");
+    world
+        .run("prn-mina", open("dm-theo", &principal("prn-theo")))
+        .expect("opened");
+    // Records no command writes: a second agent holds a seat in each.
+    let facts = world.host.policy_facts();
+    facts.add_row(support::world::row_on(
+        "r-stray-1",
+        &reviewer,
+        "agent.seat",
+        "dm-lead",
+    ));
+    facts.add_row(support::world::row_on(
+        "r-stray-2",
+        &bot,
+        "agent.seat",
+        "dm-theo",
+    ));
+
+    // What Mina says to her lead reaches her lead and no other agent.
+    let seq = world.post("prn-mina", "dm-lead", None, "what next?", &[]);
+    assert_eq!(
+        deliveries(&world),
+        [("lead".to_string(), seq, DeliveryState::Pending)]
+    );
+    // What two people say to each other reaches no agent.
+    world.post("prn-mina", "dm-theo", None, "lunch?", &[]);
+    assert_eq!(deliveries(&world).len(), 1);
+}
+
+#[test]
+fn a_request_relayed_through_someone_else_s_agent_is_not_its_owner_s() {
+    let Design {
+        mut world,
+        lead,
+        reviewer,
+        bot,
+    } = design();
+    // Only Mina reaches her reviewer. Her lead is open to the channel, and
+    // also sits in a channel Theo is not in.
+    let owner_only = AgentSettings {
+        mentions: Some(MentionPolicy::OwnerOnly),
+        ..AgentSettings::default()
+    };
+    world.mina_home.set_settings(agent("reviewer"), owner_only);
+    world.channel("prn-mina", "plans", Visibility::Private);
+    world.seat("prn-mina", "plans", &lead).expect("seated");
+
+    // Mina asks Theo's bot. The bot, working for her, passes it on to both
+    // of her agents.
+    let asked = world.post("prn-mina", "design", None, "bot, ask around", &[&bot]);
+    assert_eq!(world.link("prn-theo").deliver(NOW).len(), 1);
+    world.turn_starts("prn-theo", "bot", TurnCause::Unattributed);
+    let relay = world.message("design", Some(asked), "Mina asks: ...", &[&reviewer, &lead]);
+    let relayed = world.link("prn-theo").as_agent(&agent("bot"), &relay, NOW);
+    let Ok(Reply::Posted { seq }) = relayed else {
+        panic!("the bot relays: {relayed:?}")
+    };
+    let sent: Vec<_> = world
+        .host
+        .deliveries()
+        .filter(|delivery| delivery.seq == seq)
+        .collect();
+    assert_eq!(sent.len(), 2);
+    for delivery in sent {
+        // Still Mina's request, and one that passed through Theo's agent.
+        assert_eq!(delivery.sender.requester, principal("prn-mina"));
+        assert_eq!(delivery.sender.through, [principal("prn-theo")]);
+    }
+
+    // At Mina's backend it is nobody's own. The reviewer does not take it,
+    // and the lead takes it as a teammate's.
+    let inbox = world.link("prn-mina").deliver(NOW);
+    let reached: Vec<_> = inbox
+        .iter()
+        .map(|item| (item.agent.as_str(), item.by_owner))
+        .collect();
+    assert_eq!(reached, [("lead", false)]);
+    let refused = world
+        .host
+        .deliveries()
+        .find(|delivery| delivery.principal == reviewer);
+    assert_eq!(refused.expect("made").state, DeliveryState::Refused);
+    world.turn_starts("prn-mina", "lead", TurnCause::Unattributed);
+    assert_eq!(
+        start_child(&world.mina_home, &agent("lead")),
+        Err(HomeRefusal::StartNeedsOwner)
+    );
+    let shown = acting_for(&world.mina_home, &agent("lead")).expect("acting for someone");
+    assert_eq!(
+        (shown.requester, shown.through),
+        (principal("prn-mina"), vec![principal("prn-theo")])
+    );
+
+    // The lead is bounded by Theo too: where Theo may not write, it writes
+    // nothing for this request.
+    let leak = world.message("plans", None, "as asked", &[]);
+    assert_eq!(
+        world.link("prn-mina").as_agent(&agent("lead"), &leak, NOW),
+        Err(LinkRefusal::Host(Refusal::Denied(DenyReason::Requester)))
+    );
+    // And passing it on to the reviewer does not make it Mina's own again.
+    let onward = world.message("design", Some(asked), "reviewer, please", &[&reviewer]);
+    world
+        .link("prn-mina")
+        .as_agent(&agent("lead"), &onward, NOW)
+        .expect("posted in the open");
+    assert!(world.link("prn-mina").deliver(NOW).is_empty());
+
+    // What Mina herself asks the reviewer is taken, as hers.
+    world.post("prn-mina", "design", None, "reviewer, a word", &[&reviewer]);
+    let own = world.link("prn-mina").deliver(NOW);
+    assert_eq!(
+        own.iter().map(|item| item.by_owner).collect::<Vec<_>>(),
+        [true]
+    );
+}
+
+#[test]
+fn a_backend_names_only_a_delivery_that_went_to_its_own_person_s_agents() {
+    let Design {
+        mut world,
+        lead,
+        reviewer,
+        ..
+    } = design();
+    world.post("prn-mina", "design", None, "lead, a word", &[&lead]);
+    let hers = world.host.deliveries().next().expect("one").id.clone();
+    let post = world.message("design", None, "reviewer, Mina says...", &[&reviewer]);
+    // Theo's backend says his bot's turn started with Mina's own request
+    // to her lead.
+    let forged = |for_delivery| dure_team::host::Caller {
+        acting: Some(Acting {
+            agent: world.theo_principal("bot"),
+            for_delivery,
+        }),
+        ..caller_at("prn-theo", "home-theo")
+    };
+
+    assert_eq!(
+        world
+            .host
+            .clone()
+            .run(&world.policy, &forged(Some(hers)), &post),
+        Err(Refusal::DeliveryNotYours)
+    );
+    let unknown = dure_team::id::DeliveryId::new("dlv-never").expect("valid");
+    assert_eq!(
+        world
+            .host
+            .clone()
+            .run(&world.policy, &forged(Some(unknown)), &post),
+        Err(Refusal::UnknownDelivery)
+    );
+    // Naming none, the bot speaks for Theo and nobody else.
+    assert_eq!(
+        world.host.run(&world.policy, &forged(None), &post),
+        Ok(Reply::Posted { seq: 2 })
+    );
+    let sent = world
+        .host
+        .deliveries()
+        .find(|delivery| delivery.seq == 2)
+        .expect("made");
+    assert_eq!(sent.sender.requester, principal("prn-theo"));
+}
+
+#[test]
+fn nobody_registers_an_agent_onto_someone_else_s_backend() {
+    let Design {
+        mut world, lead, ..
+    } = design();
+    let register = Command::RegisterAgent {
+        agent: agent("lead"),
+    };
+    // A command names no backend: without one the transport proved, there
+    // is nothing to register.
+    assert_eq!(
+        world.run("prn-theo", register.clone()),
+        Err(Refusal::NoHome)
+    );
+
+    // Theo registers an agent called "lead". It is his, on his backend.
+    let registered = world.host.run(
+        &world.policy,
+        &caller_at("prn-theo", "home-theo"),
+        &register,
+    );
+    let Ok(Reply::Agent { principal: his }) = registered else {
+        panic!("registered: {registered:?}");
+    };
+    assert_ne!(his, lead);
+    assert_eq!(
+        world
+            .host
+            .agent_home(&his)
+            .map(|(home, _)| home.to_string()),
+        Some("home-theo".into())
+    );
+    world.seat("prn-theo", "design", &his).expect("seated");
+    let seq = world.post("prn-theo", "design", None, "lead, do this", &[&his]);
+
+    // Nothing of it travels to Mina's backend.
+    assert!(world.link("prn-mina").deliver(NOW).is_empty());
+    let made = world
+        .host
+        .deliveries()
+        .find(|delivery| delivery.seq == seq)
+        .expect("made")
+        .clone();
+    assert_eq!(
+        (made.home.as_str(), made.state),
+        ("home-theo", DeliveryState::Pending)
+    );
+    // Were it carried there all the same, Mina's backend would not take it
+    // for her lead: the name is hers, the principal is not.
+    let misrouted = dure_team::host::Deliver {
+        organization: support::world::org(support::world::HARBOR),
+        delivery: made,
+    };
+    assert_eq!(
+        dure_team::home::receive(&world.mina_home, &misrouted),
+        dure_team::home::Receipt::Refused(HomeRefusal::WrongAgent)
+    );
+}
+
+#[test]
+fn an_agent_reads_as_itself_for_whoever_it_is_working_for() {
+    let Design {
+        mut world, lead, ..
+    } = design();
+    world.channel("prn-mina", "plans", Visibility::Private);
+    world.seat("prn-mina", "plans", &lead).expect("seated");
+    world.post("prn-mina", "plans", None, "not for everyone", &[]);
+    let timeline = |id: &str| Query::Timeline {
+        conversation: conversation(id),
+        range: dure_team::conversation::Range::Latest,
+        limit: 10,
+    };
+    let readable = |world: &mut World| {
+        let list = Query::Conversations {
+            after: None,
+            limit: 50,
+        };
+        match world
+            .link("prn-mina")
+            .ask_as_agent(&agent("lead"), &list, NOW)
+        {
+            Ok(Answer::Conversations { items, .. }) => items
+                .iter()
+                .map(|found| found.id.to_string())
+                .collect::<Vec<_>>(),
+            other => panic!("the lead's conversations: {other:?}"),
+        }
+    };
+    // Under its owner alone, the lead reads where it is seated: not the
+    // open channel it has no seat in, though Mina reads that one.
+    assert_eq!(readable(&mut world), ["design", "plans"]);
+
+    // Working for Theo, it reads only what Theo may read too.
+    world.post(
+        "prn-theo",
+        "design",
+        None,
+        "lead, what is in plans?",
+        &[&lead],
+    );
+    assert_eq!(world.link("prn-mina").deliver(NOW).len(), 1);
+    world.turn_starts("prn-mina", "lead", TurnCause::Unattributed);
+    assert_eq!(readable(&mut world), ["design"]);
+    assert_eq!(
+        world
+            .link("prn-mina")
+            .ask_as_agent(&agent("lead"), &timeline("plans"), NOW),
+        Err(LinkRefusal::Host(Refusal::Denied(DenyReason::Requester)))
+    );
+    assert!(
+        world
+            .link("prn-mina")
+            .ask_as_agent(&agent("lead"), &timeline("design"), NOW)
+            .is_ok()
+    );
+    let granted = Query::Granted {
+        resource: support::resource("org-harbor/conversation/plans"),
+    };
+    match world
+        .link("prn-mina")
+        .ask_as_agent(&agent("lead"), &granted, NOW)
+    {
+        Ok(Answer::Granted(actions)) => {
+            let names: Vec<_> = actions.iter().map(ToString::to_string).collect();
+            assert!(
+                !names.contains(&"conversation.read".to_string()),
+                "{names:?}"
+            );
+            assert!(!names.contains(&"message.post".to_string()), "{names:?}");
+        }
+        other => panic!("what the lead may do in plans: {other:?}"),
+    }
+
+    // A query for an agent is never answered as the person who sent it.
+    let not_hers = dure_team::host::Caller {
+        acting: Some(Acting {
+            agent: lead,
+            for_delivery: None,
+        }),
+        ..caller_at("prn-theo", "home-theo")
+    };
+    assert_eq!(
+        world
+            .host
+            .ask(&world.policy, &not_hers, &timeline("design")),
+        Err(Refusal::Denied(DenyReason::Reserved))
+    );
+}
+
+#[test]
+fn an_agent_changes_a_message_only_for_whom_it_wrote_it() {
+    let Design {
+        mut world, lead, ..
+    } = design();
+    let as_lead = |world: &mut World, command: Command| {
+        world
+            .link("prn-mina")
+            .as_agent(&agent("lead"), &command, NOW)
+    };
+    let edit = |seq| Command::Edit {
+        conversation: conversation("design"),
+        seq,
+        body: "changed".to_string(),
+    };
+    let delete = |seq| Command::Delete {
+        conversation: conversation("design"),
+        seq,
+    };
+    let made_for_another = Err(LinkRefusal::Host(Refusal::Denied(
+        DenyReason::MadeForAnother,
+    )));
+
+    // Under its owner, the lead posts a status.
+    let status = world.message("design", None, "status: green", &[]);
+    let Ok(Reply::Posted { seq: own }) = as_lead(&mut world, status) else {
+        panic!("posted")
+    };
+    // Theo asks it something, and it answers him.
+    let asked = world.post(
+        "prn-theo",
+        "design",
+        None,
+        "lead, change your status",
+        &[&lead],
+    );
+    assert_eq!(world.link("prn-mina").deliver(NOW).len(), 1);
+    world.turn_starts("prn-mina", "lead", TurnCause::Unattributed);
+    let answer = world.message("design", Some(asked), "it is green", &[]);
+    let Ok(Reply::Posted { seq: for_theo }) = as_lead(&mut world, answer) else {
+        panic!("posted")
+    };
+
+    // For Theo it changes what it wrote for Theo, and nothing it wrote
+    // under its owner.
+    assert_eq!(as_lead(&mut world, edit(own)), made_for_another);
+    assert_eq!(as_lead(&mut world, delete(own)), made_for_another);
+    assert_eq!(as_lead(&mut world, edit(for_theo)), Ok(Reply::Done));
+
+    // Back under its owner, it is the other way round.
+    world.turn_ends("prn-mina", "lead");
+    world.turn_starts("prn-mina", "lead", TurnCause::Owner);
+    assert_eq!(as_lead(&mut world, delete(for_theo)), made_for_another);
+    assert_eq!(as_lead(&mut world, edit(own)), Ok(Reply::Done));
+
+    // Its owner's own mention is its owner's authority too: what it wrote
+    // under her alone, it still changes when she asks it in the channel.
+    world.turn_ends("prn-mina", "lead");
+    world.post("prn-mina", "design", None, "lead, fix the status", &[&lead]);
+    assert_eq!(world.link("prn-mina").deliver(NOW).len(), 1);
+    world.turn_starts("prn-mina", "lead", TurnCause::Unattributed);
+    assert_eq!(as_lead(&mut world, edit(own)), Ok(Reply::Done));
+    assert_eq!(as_lead(&mut world, delete(for_theo)), made_for_another);
+}
+
+#[test]
+fn an_agent_s_mention_is_withdrawn_when_the_person_it_worked_for_loses_their_place() {
+    let Design {
+        mut world,
+        lead,
+        reviewer,
+        ..
+    } = design();
+    let asked = world.post(
+        "prn-theo",
+        "design",
+        None,
+        "lead, ask the reviewer",
+        &[&lead],
+    );
+    assert_eq!(world.link("prn-mina").deliver(NOW).len(), 1);
+    world.turn_starts("prn-mina", "lead", TurnCause::Unattributed);
+    let relay = world.message(
+        "design",
+        Some(asked),
+        "reviewer, Theo asks...",
+        &[&reviewer],
+    );
+    let relayed = world.link("prn-mina").as_agent(&agent("lead"), &relay, NOW);
+    let Ok(Reply::Posted { seq }) = relayed else {
+        panic!("the lead relays: {relayed:?}")
+    };
+
+    // Theo leaves the channel before the lead's mention goes out. The lead
+    // is still seated and could mention the reviewer for itself: for Theo
+    // it no longer does.
+    let row = world
+        .host
+        .rows()
+        .iter()
+        .find(|row| row.id.as_str() == "r-design-theo");
+    let row = row.expect("Theo's member row").id.clone();
+    world.host.policy_facts().remove_row(&row);
+    assert!(world.link("prn-mina").deliver(NOW).is_empty());
+    let withdrawn = world
+        .host
+        .deliveries()
+        .find(|delivery| delivery.seq == seq)
+        .expect("made");
+    assert_eq!(withdrawn.state, DeliveryState::Cancelled);
+}
+
+#[test]
+fn an_agent_does_not_say_what_only_its_backend_says() {
+    let Design {
+        mut world,
+        lead,
+        reviewer,
+        ..
+    } = design();
+    world.post("prn-theo", "design", None, "lead?", &[&lead]);
+    let delivery = world.host.deliveries().next().expect("one").id.clone();
+    // Through its backend's link, the lead tries to free itself of a
+    // manager, to settle its own delivery, and to bring in another agent.
+    for command in [
+        Command::SetManagers {
+            agent: lead.clone(),
+            managers: vec![reviewer],
+        },
+        Command::Settle {
+            delivery,
+            settlement: Settlement::Refused,
+        },
+        Command::RegisterAgent {
+            agent: agent("helper"),
+        },
+    ] {
+        assert_eq!(
+            world
+                .link("prn-mina")
+                .as_agent(&agent("lead"), &command, NOW),
+            Err(LinkRefusal::Host(Refusal::BackendOnly)),
+            "{command:?}"
+        );
+    }
+    assert_eq!(world.host.managers(&lead), vec![]);
+    assert_eq!(
+        world.host.deliveries().next().expect("one").state,
+        DeliveryState::Pending
     );
 }

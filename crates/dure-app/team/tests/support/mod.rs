@@ -106,11 +106,14 @@ struct DeviceEntry {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ResourceEntry {
     #[serde(rename = "ref")]
     resource: String,
     parent: Option<String>,
     owner: Option<PrincipalId>,
+    #[serde(default)]
+    made_for: Vec<PrincipalId>,
 }
 
 #[derive(Deserialize)]
@@ -136,7 +139,8 @@ pub struct Case {
     pub name: String,
     pub principal: PrincipalId,
     pub device: Option<DeviceId>,
-    pub on_behalf_of: Option<PrincipalId>,
+    #[serde(default)]
+    pub on_behalf_of: Vec<PrincipalId>,
     #[serde(default)]
     pub managers: Vec<PrincipalId>,
     pub action: Action,
@@ -249,7 +253,10 @@ impl Fixture {
                 snapshot.set_parent(child.clone(), resource(parent));
             }
             if let Some(owner) = &entry.owner {
-                snapshot.set_owner(child, owner.clone());
+                snapshot.set_owner(child.clone(), owner.clone());
+            }
+            if !entry.made_for.is_empty() {
+                snapshot.set_made_for(child, entry.made_for.clone());
             }
         }
         for entry in &self.rows {

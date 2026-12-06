@@ -16,11 +16,12 @@
 //!    on an ancestor counts only for an action marked as inheriting, and
 //!    never from above a boundary: nothing on an organization reaches into
 //!    a conversation. An action marked author-only also needs the actor to
-//!    be the one who made the resource.
+//!    be the one who made the resource, bounded by the same people as then.
 //! 5. **Ceilings.** The person who owns an agent must be allowed too, and so
 //!    must every agent that manages it.
-//! 6. **Requester.** For the actions marked so, the person an agent is
-//!    working for must be allowed too.
+//! 6. **Requesters.** For the actions marked so, everyone an agent's turn
+//!    is bounded by must be allowed too: the person who asked, and the
+//!    owner of every agent the request passed through.
 //!
 //! A row that could not have been written is not read. Anything else is
 //! denied. Rates and volumes are not decided here.
@@ -35,7 +36,8 @@ mod v1;
 mod vocabulary;
 
 pub use authorize::{
-    AccessRequest, Actor, Allowance, Context, Decision, DenyReason, Grant, MAX_MANAGERS, authorize,
+    AccessRequest, Actor, Allowance, Context, Decision, DenyReason, Grant, MAX_MANAGERS,
+    MAX_REQUESTERS, authorize,
 };
 pub use facts::{MAX_SET_ROWS, PolicyFacts};
 pub use list::{ListError, MAX_PAGE, Page, PageRequest, authorized_objects, authorized_subjects};

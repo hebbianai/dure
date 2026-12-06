@@ -19,22 +19,12 @@ pub fn decide(
     let mut draft = Draft {
         host,
         ids,
+        caller,
         context: &caller.context,
         rows: Vec::new(),
         changes: Vec::new(),
     };
-    let reply = match command {
-        // What a backend says became of a delivery is its person's word,
-        // not something the agent does.
-        Command::Settle {
-            delivery,
-            settlement,
-        } => draft.settle(caller, delivery, *settlement)?,
-        done_by_an_actor => {
-            let actor = draft.actor(caller)?;
-            draft.carry_out(&actor, done_by_an_actor)?
-        }
-    };
+    let reply = draft.carry_out(command)?;
     Ok(Outcome {
         changes: draft.changes,
         reply,
@@ -45,6 +35,7 @@ pub fn decide(
 pub(super) struct Draft<'a> {
     pub(super) host: &'a Host<'a>,
     pub(super) ids: &'a mut dyn IdSource,
+    pub(super) caller: &'a Caller,
     pub(super) context: &'a Context,
     /// The relation rows drafted so far, read beside the stored ones.
     rows: Vec<RelationRow>,
@@ -52,47 +43,40 @@ pub(super) struct Draft<'a> {
 }
 
 impl Draft<'_> {
-    /// Who the command is asked as: the caller, or the agent its backend
-    /// speaks for.
-    fn actor(&self, caller: &Caller) -> Result<Actor, Refusal> {
-        let person = caller.person();
-        let Some(acting) = &caller.acting else {
-            return Ok(person);
-        };
-        self.allow(
-            &person,
-            action::AGENT_REPRESENT,
-            &self.host.agent_ref(&acting.agent),
-        )?;
-        Ok(Actor {
-            principal: acting.agent.clone(),
-            device: None,
-            on_behalf_of: acting.on_behalf_of.clone(),
-            managers: acting.managers.clone(),
-        })
-    }
-
-    fn carry_out(&mut self, actor: &Actor, command: &Command) -> Result<Reply, Refusal> {
+    fn carry_out(&mut self, command: &Command) -> Result<Reply, Refusal> {
         match command {
+            // What a backend says about one of its agents is its person's
+            // word, on that backend. It is not something an agent does, so
+            // it is not taken from one.
+            Command::RegisterAgent { agent } => self.as_backend()?.register_agent(agent),
+            Command::SetManagers { agent, managers } => {
+                self.as_backend()?.set_managers(agent, managers)
+            }
+            Command::Settle {
+                delivery,
+                settlement,
+            } => self.as_backend()?.settle(delivery, *settlement),
+            Command::Unsupported => Err(Refusal::Unsupported),
+
+            // Everything else is done by an actor: the person, or the agent
+            // their backend speaks for.
             Command::CreateChannel {
                 id,
                 name,
                 visibility,
-            } => self.create_channel(actor, id, name, *visibility),
-            Command::OpenDm { id, with, via } => self.open_dm(actor, id, with, via),
-            Command::Join { conversation } => self.join(actor, conversation),
-            Command::Leave { conversation } => self.leave(actor, conversation),
-            Command::RegisterAgent { home, agent } => self.register_agent(actor, home, agent),
+            } => self.create_channel(&self.actor()?, id, name, *visibility),
+            Command::OpenDm { id, with, via } => self.open_dm(&self.actor()?, id, with, via),
+            Command::Join { conversation } => self.join(&self.actor()?, conversation),
+            Command::Leave { conversation } => self.leave(&self.actor()?, conversation),
             Command::SeatAgent {
                 conversation,
                 agent,
-                managers,
                 with_managers,
-            } => self.seat_agent(actor, conversation, agent, managers, *with_managers),
+            } => self.seat_agent(&self.actor()?, conversation, agent, *with_managers),
             Command::UnseatAgent {
                 conversation,
                 agent,
-            } => self.unseat_agent(actor, conversation, agent),
+            } => self.unseat_agent(&self.actor()?, conversation, agent),
             Command::Post {
                 conversation,
                 thread,
@@ -107,23 +91,37 @@ impl Draft<'_> {
                     mentions,
                     client_id,
                 };
-                self.post(actor, &posting)
+                self.post(&self.host.asked(self.caller)?, &posting)
             }
             Command::Edit {
                 conversation,
                 seq,
                 body,
-            } => self.edit(actor, conversation, *seq, body),
-            Command::Delete { conversation, seq } => {
-                self.remove(actor, conversation, *seq, action::MESSAGE_DELETE_OWN)
-            }
+            } => self.edit(&self.actor()?, conversation, *seq, body),
+            Command::Delete { conversation, seq } => self.remove(
+                &self.actor()?,
+                conversation,
+                *seq,
+                action::MESSAGE_DELETE_OWN,
+            ),
             Command::Moderate { conversation, seq } => {
-                self.remove(actor, conversation, *seq, action::MESSAGE_MODERATE)
+                self.remove(&self.actor()?, conversation, *seq, action::MESSAGE_MODERATE)
             }
-            // A settlement is decided before an actor is resolved, so what
-            // arrives here is a command this build does not know.
-            Command::Settle { .. } | Command::Unsupported => Err(Refusal::Unsupported),
         }
+    }
+
+    /// Refuses what only a backend says when an agent is the one saying
+    /// it: an agent neither registers agents, nor says who manages it, nor
+    /// settles its own deliveries.
+    fn as_backend(&mut self) -> Result<&mut Self, Refusal> {
+        if self.caller.acting.is_some() {
+            return Err(Refusal::BackendOnly);
+        }
+        Ok(self)
+    }
+
+    fn actor(&self) -> Result<Actor, Refusal> {
+        Ok(self.host.asked(self.caller)?.actor)
     }
 
     pub(super) fn allow(
@@ -222,23 +220,14 @@ impl Draft<'_> {
             .ok_or(Refusal::UnknownConversation)
     }
 
-    pub(super) fn settle(
-        &mut self,
-        caller: &Caller,
-        delivery: &DeliveryId,
-        settlement: Settlement,
-    ) -> Result<Reply, Refusal> {
+    /// Records what an agent's backend says became of a delivery.
+    fn settle(&mut self, delivery: &DeliveryId, settlement: Settlement) -> Result<Reply, Refusal> {
         let found = self
             .host
             .facts
             .delivery(delivery)
             .ok_or(Refusal::UnknownDelivery)?;
-        let person = caller.person();
-        self.allow(
-            &person,
-            action::AGENT_REPRESENT,
-            &self.host.agent_ref(&found.principal),
-        )?;
+        self.host.represents(self.caller, &found.principal)?;
         // Settled once. Saying it again changes nothing.
         if found.state == DeliveryState::Pending {
             let state = match settlement {

@@ -16,6 +16,7 @@ pub struct PolicySnapshot {
     devices: BTreeMap<DeviceId, DeviceFacts>,
     parents: BTreeMap<ResourceRef, ResourceRef>,
     owners: BTreeMap<ResourceRef, PrincipalId>,
+    made_for: BTreeMap<ResourceRef, Vec<PrincipalId>>,
     rows: Vec<RelationRow>,
 }
 
@@ -46,6 +47,11 @@ impl PolicySnapshot {
 
     pub fn set_owner(&mut self, resource: ResourceRef, owner: PrincipalId) -> &mut Self {
         self.owners.insert(resource, owner);
+        self
+    }
+
+    pub fn set_made_for(&mut self, resource: ResourceRef, people: Vec<PrincipalId>) -> &mut Self {
+        self.made_for.insert(resource, people);
         self
     }
 
@@ -95,6 +101,10 @@ impl PolicyFacts for PolicySnapshot {
 
     fn owner(&self, resource: &ResourceRef) -> Option<PrincipalId> {
         self.owners.get(resource).cloned()
+    }
+
+    fn made_for(&self, resource: &ResourceRef) -> Vec<PrincipalId> {
+        self.made_for.get(resource).cloned().unwrap_or_default()
     }
 
     fn own_rows(&self, principal: &PrincipalId, object: &ResourceRef) -> Vec<RelationRow> {

@@ -219,6 +219,102 @@ fn a_direct_conversation_opens_once_between_two_who_share_a_conversation() {
 }
 
 #[test]
+fn a_direct_conversation_is_found_by_its_two_parties_and_no_other_way() {
+    let mut world = World::harbor();
+    world.channel("prn-mina", "general", Visibility::Open);
+    world.join("prn-theo", "general");
+    let open = |id: &str, with: &str| Command::OpenDm {
+        id: conversation(id),
+        with: principal(with),
+        via: conversation("general"),
+    };
+    let opened = |id: &str| {
+        Ok(Reply::Conversation {
+            id: conversation(id),
+        })
+    };
+    assert_eq!(
+        world.run("prn-theo", open("dm-theo-zoe", "prn-zoe")),
+        opened("dm-theo-zoe")
+    );
+    // A record no command writes: Mina holds a row in their conversation.
+    let stray = support::world::member_row("r-stray", "prn-mina", "dm-theo-zoe");
+    world.host.policy_facts().add_row(stray);
+
+    // It is not her conversation with either of them: each of hers is new.
+    assert_eq!(
+        world.run("prn-mina", open("dm-mina-theo", "prn-theo")),
+        opened("dm-mina-theo")
+    );
+    assert_eq!(
+        world.run("prn-mina", open("dm-mina-zoe", "prn-zoe")),
+        opened("dm-mina-zoe")
+    );
+    // And theirs is still the one they have, from either side.
+    assert_eq!(
+        world.run("prn-zoe", open("dm-again", "prn-theo")),
+        opened("dm-theo-zoe")
+    );
+    match world.ask(
+        "prn-theo",
+        Query::Conversations {
+            after: None,
+            limit: 50,
+        },
+    ) {
+        Ok(Answer::Conversations { items, .. }) => {
+            let theirs = items
+                .iter()
+                .find(|found| found.id == conversation("dm-theo-zoe"));
+            let parties = theirs
+                .and_then(|found| found.parties.clone())
+                .expect("two parties");
+            assert_eq!(parties, [principal("prn-theo"), principal("prn-zoe")]);
+        }
+        other => panic!("Theo's conversations: {other:?}"),
+    }
+}
+
+#[test]
+fn nobody_is_seated_in_a_direct_conversation() {
+    let mut world = World::harbor();
+    world.channel("prn-mina", "general", Visibility::Open);
+    world.join("prn-theo", "general");
+    let lead = world.register("prn-mina", "lead", None);
+    let reviewer = world.register("prn-mina", "reviewer", None);
+    let bot = world.register("prn-theo", "bot", None);
+    world.seat("prn-mina", "general", &lead).expect("seated");
+    let open = |id: &str, with: &dure_team::id::PrincipalId| Command::OpenDm {
+        id: conversation(id),
+        with: with.clone(),
+        via: conversation("general"),
+    };
+    world
+        .run("prn-theo", open("dm-people", &principal("prn-zoe")))
+        .expect("opened");
+    world
+        .run("prn-mina", open("dm-lead", &lead))
+        .expect("opened");
+
+    // Between two people: neither brings an agent in.
+    assert_eq!(
+        world.seat("prn-theo", "dm-people", &bot),
+        Err(Refusal::NotAChannel)
+    );
+    // Between an owner and her agent: no second agent joins.
+    assert_eq!(
+        world.seat("prn-mina", "dm-lead", &reviewer),
+        Err(Refusal::NotAChannel)
+    );
+    // Nor is its agent taken out of it: it keeps its two parties.
+    let unseat = Command::UnseatAgent {
+        conversation: conversation("dm-lead"),
+        agent: lead,
+    };
+    assert_eq!(world.run("prn-mina", unseat), Err(Refusal::NotAChannel));
+}
+
+#[test]
 fn messages_keep_their_order_and_a_reply_belongs_to_its_top_level_message() {
     let mut world = World::harbor();
     world.channel("prn-mina", "general", Visibility::Open);

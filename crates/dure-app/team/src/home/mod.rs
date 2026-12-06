@@ -6,17 +6,21 @@
 //! learns from the host only through what the host delivers. Every decision
 //! here is a pure transition over [`HomeFacts`].
 
+mod acting;
+mod inbox;
 mod turn;
 
-pub use turn::{Ended, Receipt, act, receive, spawned, start_child, turn_ended, turn_started};
+pub use acting::{act, acting_for, chain, clear_origin, spawned, start_child};
+pub use inbox::{Produced, Receipt, receive, receive_produced};
+pub use turn::{Moved, Observed, observe};
 
 use serde::{Deserialize, Serialize};
 
 use crate::conversation::Sender;
 use crate::host::Deliver;
-use crate::id::{AgentRef, DeliveryId, OrgId, PrincipalId, ResourceId};
+use crate::id::{AgentRef, DeliveryId, InputId, OrgId, PrincipalId, ResourceId, TurnId};
 
-/// The most deliveries that wait for one agent's turn to end.
+/// The most items that wait for one agent's turn to end.
 pub const MAX_HELD: usize = 32;
 
 /// An agent, as the backend it runs on knows it.
@@ -60,23 +64,16 @@ pub struct TeamOrigin {
     /// The person the request goes back to, however many agents it passed
     /// through.
     pub requester: PrincipalId,
-    /// Whether that person is the agent's own owner.
+    /// The owner of every agent it passed through on its way here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub through: Vec<PrincipalId>,
+    /// Whether the request is this backend's owner's own from end to end.
     pub by_owner: bool,
     pub conversation: ResourceId,
     pub thread: u64,
-    /// The delivery that brought it.
+    /// The delivery that brought it. The host reads whose request a turn is
+    /// from its own record of this delivery.
     pub delivery: DeliveryId,
-}
-
-impl TeamOrigin {
-    /// Whether two origins are one request: the same person, in the same
-    /// thread.
-    pub fn same_request(&self, other: &Self) -> bool {
-        self.organization == other.organization
-            && self.requester == other.requester
-            && self.conversation == other.conversation
-            && self.thread == other.thread
-    }
 }
 
 /// Whose authority a turn runs under.
@@ -88,43 +85,84 @@ pub enum Origin {
     Team(TeamOrigin),
 }
 
+impl Origin {
+    /// Whether two origins are one request: both the owner's own, or the
+    /// same person's in the same thread by the same way.
+    pub fn same_request(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Direct, Self::Direct) => true,
+            (Self::Team(one), Self::Team(other)) => {
+                one.organization == other.organization
+                    && one.requester == other.requester
+                    && one.through == other.through
+                    && one.conversation == other.conversation
+                    && one.thread == other.thread
+            }
+            _ => false,
+        }
+    }
+}
+
 /// Where an agent is between turns and requests.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Turn {
     /// No turn runs. What the agent does now, and the next turn nothing
     /// attributes, count under the origin it last worked under. A started
     /// agent begins here, with the origin it was started under.
-    Idle {
-        last: Origin,
-    },
-    /// A team delivery is in the agent's inbox and its turn has not begun.
-    /// The next turn is that delivery's, whatever else starts it.
-    Claimed(TeamOrigin),
-    Running(Origin),
+    Idle { last: Origin },
+    /// Something is in the agent's inbox and its turn has not begun. The
+    /// next turn is that item's, whatever else starts it.
+    Claimed(Origin),
+    /// The turn the session host calls `turn` runs.
+    Running { origin: Origin, turn: TurnId },
 }
 
 impl Turn {
     /// The origin anything the agent does right now counts under.
-    pub fn origin(&self) -> Origin {
+    pub fn origin(&self) -> &Origin {
         match self {
-            Self::Idle { last } => last.clone(),
-            Self::Claimed(origin) => Origin::Team(origin.clone()),
-            Self::Running(origin) => origin.clone(),
+            Self::Idle { last: origin } | Self::Claimed(origin) | Self::Running { origin, .. } => {
+                origin
+            }
         }
     }
 }
 
 /// What started a turn, as the backend observed it.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TurnCause {
     /// The owner's own input or message.
     Owner,
-    /// Something another agent's turn produced, such as a child's result or
-    /// a message from it, with the origin of the turn that produced it.
-    Agent(Option<TeamOrigin>),
     /// Nothing attributable: the prompt an agent was started with, its own
     /// continuation, or something it scheduled for itself.
     Unattributed,
+}
+
+/// Something that waits for an agent's turn to end.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Held {
+    /// A delivery from a host.
+    Team(Deliver),
+    /// Something another agent's turn produced for this one, such as a
+    /// child's result, with the origin of the turn that produced it.
+    Produced { input: InputId, origin: Origin },
+}
+
+impl Held {
+    pub fn id(&self) -> InboxRef {
+        match self {
+            Self::Team(deliver) => InboxRef::Delivery(deliver.delivery.id.clone()),
+            Self::Produced { input, .. } => InboxRef::Input(input.clone()),
+        }
+    }
+}
+
+/// One thing bound for an agent's inbox, by the id its carrier gave it.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum InboxRef {
+    Delivery(DeliveryId),
+    Input(InputId),
 }
 
 /// One message for an agent's inbox.
@@ -137,18 +175,28 @@ pub struct InboxItem {
     pub thread: u64,
     pub body: String,
     pub sender: Sender,
-    /// Whether the request comes from the agent's own owner. Anything else
-    /// never authorizes outward, destructive or credential actions.
+    /// Whether the request is the agent's own owner's from end to end.
+    /// Anything else never authorizes outward, destructive or credential
+    /// actions.
     pub by_owner: bool,
 }
 
-/// Why a home would not take a delivery or carry out an agent's command.
+/// Something that waited and may now enter the agent's inbox.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Released {
+    Team(Box<InboxItem>),
+    Produced(InputId),
+}
+
+/// Why a home would not take something or carry something out.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HomeRefusal {
     UnknownAgent,
     /// The agent belongs to another organization.
     WrongOrganization,
+    /// The delivery names this agent as a principal it is not.
+    WrongAgent,
     /// This backend has not joined the organization.
     NotJoined,
     /// The agent, or an agent that manages it, has no principal there yet.
@@ -157,12 +205,14 @@ pub enum HomeRefusal {
     OwnerOnly,
     /// Its owner lets nobody mention it.
     MentionsOff,
-    /// Too many deliveries already wait for its turn to end.
+    /// Too much already waits for its turn to end.
     Busy,
     /// The manager links loop or run too deep.
     ManagerChain,
     /// Only for its owner does it start another agent.
     StartNeedsOwner,
+    /// A turn runs, or something waits in the inbox for the next one.
+    TurnInProgress,
 }
 
 /// One thing for the home's store to write.
@@ -172,24 +222,22 @@ pub enum HomeChange {
         agent: AgentRef,
         turn: Turn,
     },
-    /// Keeps a delivery until the agent's turn ends.
+    /// Keeps something until the agent's turn ends.
     Hold {
         agent: AgentRef,
-        deliver: Deliver,
+        held: Held,
     },
     Release {
         agent: AgentRef,
-        delivery: DeliveryId,
+        held: InboxRef,
     },
-    /// Remembers a delivery, so receiving it again does nothing.
-    Seen {
-        delivery: DeliveryId,
-    },
+    /// Remembers something, so receiving it again does nothing.
+    Seen(InboxRef),
 }
 
 /// What the home role asks about its own backend. Agent facts come from the
-/// backend's existing owners and are never copied; settings, turns and held
-/// deliveries are the home's own.
+/// backend's existing owners and are never copied; settings, turns and what
+/// is held are the home's own.
 pub trait HomeFacts {
     fn agent(&self, agent: &AgentRef) -> Option<HomeAgent>;
 
@@ -209,9 +257,9 @@ pub trait HomeFacts {
 
     fn turn(&self, agent: &AgentRef) -> Turn;
 
-    /// The deliveries waiting for the agent's turn to end, oldest first, at
-    /// most [`MAX_HELD`].
-    fn held(&self, agent: &AgentRef) -> Vec<Deliver>;
+    /// What waits for the agent's turn to end, oldest first, at most
+    /// [`MAX_HELD`].
+    fn held(&self, agent: &AgentRef) -> Vec<Held>;
 
-    fn seen(&self, delivery: &DeliveryId) -> bool;
+    fn seen(&self, item: &InboxRef) -> bool;
 }

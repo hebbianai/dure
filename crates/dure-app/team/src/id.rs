@@ -170,6 +170,19 @@ token!(
     check_id
 );
 token!(
+    /// One turn of an agent, as the session host that runs it names it.
+    TurnId,
+    "turnId",
+    check_id
+);
+token!(
+    /// Something one agent's turn produced for another agent's inbox, as
+    /// the backend that carries it names it: a child's result, a message.
+    InputId,
+    "inputId",
+    check_id
+);
+token!(
     /// An agent, as the backend it runs on names it.
     AgentRef,
     "agentRef",

@@ -27,6 +27,7 @@ pub struct MemoryHost {
     /// A message's place, by its resource id.
     places: BTreeMap<ResourceId, (ResourceId, u64)>,
     agents: BTreeMap<PrincipalId, (HomeId, AgentRef)>,
+    managers: BTreeMap<PrincipalId, Vec<PrincipalId>>,
     deliveries: BTreeMap<DeliveryId, Delivery>,
     ids: Counter,
 }
@@ -71,6 +72,7 @@ impl MemoryHost {
             messages: BTreeMap::new(),
             places: BTreeMap::new(),
             agents: BTreeMap::new(),
+            managers: BTreeMap::new(),
             deliveries: BTreeMap::new(),
             ids: Counter::default(),
         }
@@ -161,6 +163,9 @@ impl MemoryHost {
                 } => {
                     self.policy.add_principal(id.clone(), facts);
                     self.agents.insert(id, (home, agent));
+                }
+                Change::SetManagers { agent, managers } => {
+                    self.managers.insert(agent, managers);
                 }
                 Change::AddRelation(row) => {
                     self.policy.add_row(row);
@@ -324,6 +329,15 @@ impl PolicyFacts for MemoryHost {
         }
     }
 
+    fn made_for(&self, resource: &ResourceRef) -> Vec<PrincipalId> {
+        if resource.scope != self.scope() || resource.kind.as_str() != kind::MESSAGE {
+            return Vec::new();
+        }
+        self.message_of(resource)
+            .map(|message| message.on_behalf_of.clone())
+            .unwrap_or_default()
+    }
+
     fn own_rows(&self, principal: &PrincipalId, object: &ResourceRef) -> Vec<RelationRow> {
         self.policy.own_rows(principal, object)
     }
@@ -367,19 +381,10 @@ impl HostFacts for MemoryHost {
             .map(|conversation| conversation.id.clone())
     }
 
-    fn dm_between(&self, one: &PrincipalId, other: &PrincipalId) -> Option<ResourceId> {
+    fn dm_between(&self, parties: &[PrincipalId; 2]) -> Option<ResourceId> {
         self.conversations
             .values()
-            .filter(|conversation| conversation.kind == crate::conversation::ConversationKind::Dm)
-            .find(|conversation| {
-                let place = ResourceRef::new(
-                    self.scope(),
-                    kind::of(kind::CONVERSATION),
-                    conversation.id.clone(),
-                );
-                !self.policy.own_rows(one, &place).is_empty()
-                    && !self.policy.own_rows(other, &place).is_empty()
-            })
+            .find(|conversation| conversation.parties.as_ref() == Some(parties))
             .map(|conversation| conversation.id.clone())
     }
 
@@ -429,6 +434,10 @@ impl HostFacts for MemoryHost {
 
     fn agent_home(&self, principal: &PrincipalId) -> Option<(HomeId, AgentRef)> {
         self.agents.get(principal).cloned()
+    }
+
+    fn managers(&self, agent: &PrincipalId) -> Vec<PrincipalId> {
+        self.managers.get(agent).cloned().unwrap_or_default()
     }
 
     fn delivery(&self, id: &DeliveryId) -> Option<Delivery> {

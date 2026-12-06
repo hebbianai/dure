@@ -2,7 +2,7 @@
 
 use super::decide::Draft;
 use super::{Change, Refusal, Reply};
-use crate::conversation::{Conversation, ConversationKind, Visibility, check_name};
+use crate::conversation::{Conversation, ConversationKind, Visibility, check_name, dm_parties};
 use crate::id::{PrincipalId, PrincipalKind, ResourceId};
 use crate::names::{action, role};
 use crate::policy::{Actor, SetRef, Subject};
@@ -44,6 +44,7 @@ impl Draft<'_> {
             kind: ConversationKind::Channel,
             visibility,
             name: Some(name.to_string()),
+            parties: None,
             last_seq: 0,
         }));
         let channel = self.host.conversation_ref(id);
@@ -76,7 +77,8 @@ impl Draft<'_> {
         if with == &actor.principal {
             return Err(Refusal::NotAddressable);
         }
-        if let Some(existing) = self.host.facts.dm_between(&actor.principal, with) {
+        let parties = dm_parties(&actor.principal, with);
+        if let Some(existing) = self.host.facts.dm_between(&parties) {
             return Ok(Reply::Conversation { id: existing });
         }
         let peer = self
@@ -86,7 +88,11 @@ impl Draft<'_> {
             .ok_or(Refusal::UnknownPrincipal)?;
         let shared = self.host.conversation_ref(via);
         if !self.allows(actor, action::CONVERSATION_READ, &shared)
-            || !self.allows(&Actor::of(with.clone()), action::CONVERSATION_READ, &shared)
+            || !self.allows(
+                &self.host.standing(with),
+                action::CONVERSATION_READ,
+                &shared,
+            )
         {
             return Err(Refusal::NotShared);
         }
@@ -98,6 +104,7 @@ impl Draft<'_> {
             kind: ConversationKind::Dm,
             visibility: Visibility::Private,
             name: None,
+            parties: Some(parties),
             last_seq: 0,
         }));
         let dm = self.host.conversation_ref(id);

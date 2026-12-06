@@ -65,7 +65,9 @@ pub struct MessagePage {
 
 /// Answers one query, or says why not.
 pub fn answer(host: &Host<'_>, caller: &Caller, query: &Query) -> Result<Answer, Refusal> {
-    let actor = caller.person();
+    // A read is answered as whoever a write would be carried out as: an
+    // agent with its requesters, its managers and its own seats.
+    let actor = host.asked(caller)?.actor;
     match query {
         Query::Conversations { after, limit } => {
             let page = authorized_objects(

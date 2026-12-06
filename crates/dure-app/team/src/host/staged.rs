@@ -33,6 +33,10 @@ impl PolicyFacts for Staged<'_> {
         self.facts.owner(resource)
     }
 
+    fn made_for(&self, resource: &ResourceRef) -> Vec<PrincipalId> {
+        self.facts.made_for(resource)
+    }
+
     fn own_rows(&self, principal: &PrincipalId, object: &ResourceRef) -> Vec<RelationRow> {
         let mut rows = self.facts.own_rows(principal, object);
         rows.extend(

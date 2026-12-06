@@ -115,7 +115,10 @@ fn a_personal_organization_holds_its_person_and_their_agents_and_nobody_else() {
     let mut backend = MemoryHome::new(home("home-mina"));
     backend.join(org("org-mina"), principal("prn-self"));
     // The person works there from a local caller: nothing asks attestation.
+    // She works there through her own backend, from a local caller:
+    // nothing in a personal organization asks attestation.
     let local = dure_team::host::Caller {
+        home: Some(home("home-mina")),
         context: dure_team::policy::Context {
             now_ms: NOW,
             attested: false,
@@ -134,7 +137,6 @@ fn a_personal_organization_holds_its_person_and_their_agents_and_nobody_else() {
         })
     );
     let register = Command::RegisterAgent {
-        home: home("home-mina"),
         agent: agent("lead"),
     };
     let Ok(Reply::Agent { principal: lead }) = personal.run(&policy, &local, &register) else {
@@ -143,7 +145,6 @@ fn a_personal_organization_holds_its_person_and_their_agents_and_nobody_else() {
     let seat = Command::SeatAgent {
         conversation: conversation("notes"),
         agent: lead.clone(),
-        managers: Vec::new(),
         with_managers: false,
     };
     assert_eq!(personal.run(&policy, &local, &seat), Ok(Reply::Done));
@@ -232,12 +233,7 @@ fn someone_outside_a_conversation_cannot_make_a_seated_agent_write_there() {
         &[&lead],
     );
     assert_eq!(world.link("prn-mina").deliver(NOW).len(), 1);
-    let started = dure_team::home::turn_started(
-        &world.mina_home,
-        &agent("lead"),
-        &dure_team::home::TurnCause::Unattributed,
-    );
-    world.mina_home.apply(started);
+    world.turn_starts("prn-mina", "lead", dure_team::home::TurnCause::Unattributed);
 
     // It answers him where he asked.
     let reply = world.message("general", Some(asked), "I can't do that", &[]);
@@ -262,8 +258,7 @@ fn someone_outside_a_conversation_cannot_make_a_seated_agent_write_there() {
     );
 
     // When its owner asks, it writes there.
-    let ended = dure_team::home::turn_ended(&world.mina_home, &agent("lead"));
-    world.mina_home.apply(ended.changes);
+    world.turn_ends("prn-mina", "lead");
     world.post(
         "prn-mina",
         "plans",

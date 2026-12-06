@@ -13,8 +13,9 @@ pub trait HostFacts: PolicyFacts {
 
     fn channel_named(&self, name: &str) -> Option<ResourceId>;
 
-    /// The direct conversation between two principals, if they have one.
-    fn dm_between(&self, one: &PrincipalId, other: &PrincipalId) -> Option<ResourceId>;
+    /// The direct conversation whose two parties are exactly these, if
+    /// there is one ([`dm_parties`](crate::conversation::dm_parties)).
+    fn dm_between(&self, parties: &[PrincipalId; 2]) -> Option<ResourceId>;
 
     fn message(&self, conversation: &ResourceId, seq: u64) -> Option<Message>;
 
@@ -45,6 +46,10 @@ pub trait HostFacts: PolicyFacts {
 
     /// Where an agent principal runs, and what that backend calls it.
     fn agent_home(&self, principal: &PrincipalId) -> Option<(HomeId, AgentRef)>;
+
+    /// The agents that manage an agent, nearest first, as its backend last
+    /// said. Empty for an agent nobody manages, and for anyone else.
+    fn managers(&self, agent: &PrincipalId) -> Vec<PrincipalId>;
 
     fn delivery(&self, id: &DeliveryId) -> Option<Delivery>;
 

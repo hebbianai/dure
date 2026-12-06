@@ -5,9 +5,9 @@ use serde::{Deserialize, Serialize};
 
 use super::{Change, Host};
 use crate::conversation::{Delivery, DeliveryState};
-use crate::id::{OrgId, PrincipalKind};
+use crate::id::OrgId;
 use crate::names::action;
-use crate::policy::{Actor, Context};
+use crate::policy::Context;
 
 /// What a host tells an agent's home: one message for one of its agents.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -34,16 +34,10 @@ pub fn dispatch(host: &Host<'_>, delivery: &Delivery, now_ms: i64) -> Dispatch {
         attested: false,
     };
     let place = host.conversation_ref(&delivery.conversation);
-    let sender = &delivery.sender;
-    // An agent reaches another agent for the person it was working for.
-    let reaching = if sender.kind.is(PrincipalKind::AGENT) {
-        Actor {
-            on_behalf_of: Some(sender.requester.clone()),
-            ..Actor::of(sender.author.clone())
-        }
-    } else {
-        Actor::of(sender.author.clone())
-    };
+    // The sender as it was when it sent, and the agent under the agents
+    // that manage it now: unseating a manager closes what is below it.
+    let reaching = host.sent_as(&delivery.sender);
+    let recipient = host.standing(&delivery.principal);
     let still_reaches = host.allows(
         &reaching,
         action::of(action::MENTION_AGENT),
@@ -51,7 +45,7 @@ pub fn dispatch(host: &Host<'_>, delivery: &Delivery, now_ms: i64) -> Dispatch {
         &context,
     );
     let still_seated = host.allows(
-        &Actor::of(delivery.principal.clone()),
+        &recipient,
         action::of(action::CONVERSATION_READ),
         &place,
         &context,

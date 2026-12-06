@@ -1,13 +1,13 @@
 //! The link between a home and a host, in one process.
 //!
-//! A home acts on an organization only by sending its host commands, and
-//! hears from it only through what the host delivers. Over a network the
-//! same two directions travel a transport; here they are function calls,
-//! and nothing else passes between the two stores.
+//! A home acts on an organization only by sending its host commands and
+//! queries, and hears from it only through what the host delivers. Over a
+//! network the same two directions travel a transport; here they are
+//! function calls, and nothing else passes between the two stores.
 
 use super::{MemoryHome, MemoryHost};
-use crate::home::{HomeRefusal, InboxItem, Receipt, act, receive};
-use crate::host::{Caller, Command, Refusal, Reply, Settlement};
+use crate::home::{HomeRefusal, InboxItem, Receipt, act, chain, receive};
+use crate::host::{Answer, Caller, Command, Query, Refusal, Reply, Settlement};
 use crate::id::{AgentRef, PrincipalId};
 use crate::policy::{Context, Policy};
 
@@ -17,11 +17,11 @@ pub struct Link<'a> {
     pub host: &'a mut MemoryHost,
     pub home: &'a mut MemoryHome,
     /// The backend's person, as the organization knows them. A link proves
-    /// its person and nothing more: it is never attested.
+    /// its person and its backend and nothing more: it is never attested.
     pub person: PrincipalId,
 }
 
-/// Why a command did not go through: stopped at home, or refused by the
+/// Why something did not go through: stopped at home, or refused by the
 /// host.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum LinkRefusal {
@@ -30,10 +30,12 @@ pub enum LinkRefusal {
 }
 
 impl Link<'_> {
+    /// The caller this link proves: its person, on its backend.
     fn caller(&self, now_ms: i64) -> Caller {
         Caller {
             principal: self.person.clone(),
             device: None,
+            home: Some(self.home.id().clone()),
             acting: None,
             context: Context {
                 now_ms,
@@ -42,22 +44,58 @@ impl Link<'_> {
         }
     }
 
-    /// Sends a command of one of the backend's agents. The home says who the
-    /// agent is working for and which agents manage it; the agent does not.
+    /// The caller for one of the backend's agents. The home says which
+    /// agent it is and which delivery its turn started with; the agent
+    /// says neither.
+    fn agent_caller(&self, agent: &AgentRef, now_ms: i64) -> Result<Caller, LinkRefusal> {
+        let acting =
+            act(&*self.home, agent, self.host.organization()).map_err(LinkRefusal::Home)?;
+        Ok(Caller {
+            acting: Some(acting),
+            ..self.caller(now_ms)
+        })
+    }
+
+    /// Sends a command of one of the backend's agents.
     pub fn as_agent(
         &mut self,
         agent: &AgentRef,
         command: &Command,
         now_ms: i64,
     ) -> Result<Reply, LinkRefusal> {
-        let acting =
-            act(&*self.home, agent, self.host.organization()).map_err(LinkRefusal::Home)?;
-        let caller = Caller {
-            acting: Some(acting),
-            ..self.caller(now_ms)
-        };
+        let caller = self.agent_caller(agent, now_ms)?;
         self.host
             .run(self.policy, &caller, command)
+            .map_err(LinkRefusal::Host)
+    }
+
+    /// Asks a query for one of the backend's agents.
+    pub fn ask_as_agent(
+        &self,
+        agent: &AgentRef,
+        query: &Query,
+        now_ms: i64,
+    ) -> Result<Answer, LinkRefusal> {
+        let caller = self.agent_caller(agent, now_ms)?;
+        self.host
+            .ask(self.policy, &caller, query)
+            .map_err(LinkRefusal::Host)
+    }
+
+    /// Tells the host which agents manage `agent`, as the backend reads
+    /// them now. A backend does this when an agent is registered and
+    /// whenever a manager link changes.
+    pub fn publish_chain(&mut self, agent: &AgentRef, now_ms: i64) -> Result<Reply, LinkRefusal> {
+        let organization = self.host.organization().clone();
+        let managers = chain(&*self.home, agent, &organization).map_err(LinkRefusal::Home)?;
+        let principal = crate::home::HomeFacts::principal_of(&*self.home, agent)
+            .ok_or(LinkRefusal::Home(HomeRefusal::NotRegistered))?;
+        let command = Command::SetManagers {
+            agent: principal,
+            managers,
+        };
+        self.host
+            .run(self.policy, &self.caller(now_ms), &command)
             .map_err(LinkRefusal::Host)
     }
 

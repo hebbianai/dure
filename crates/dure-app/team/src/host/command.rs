@@ -15,8 +15,12 @@ pub struct Caller {
     /// The principal the transport authenticated: a person, or an invite.
     pub principal: PrincipalId,
     pub device: Option<DeviceId>,
+    /// The backend the command came through, when the transport proves
+    /// one: the link of a person's own backend. No command names its own.
+    pub home: Option<HomeId>,
     /// Set by an agent's own backend when the command is the agent's. The
-    /// caller must be the person who owns that agent.
+    /// caller must be the person who owns that agent, on the backend it
+    /// runs on.
     pub acting: Option<Acting>,
     pub context: Context,
 }
@@ -37,13 +41,12 @@ impl Caller {
 #[serde(rename_all = "camelCase")]
 pub struct Acting {
     pub agent: PrincipalId,
-    /// The person the agent's current turn is for, as its backend recorded
-    /// it when the turn began.
+    /// The delivery that started the agent's current turn, as its backend
+    /// recorded it. The host reads whose request it was from its own record
+    /// of that delivery; the backend names nobody. Absent when the agent
+    /// works under its owner alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub on_behalf_of: Option<PrincipalId>,
-    /// The agents that manage it, nearest first.
-    #[serde(default)]
-    pub managers: Vec<PrincipalId>,
+    pub for_delivery: Option<DeliveryId>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -68,19 +71,22 @@ pub enum Command {
     Leave {
         conversation: ResourceId,
     },
-    /// Makes one of the caller's agents known here, or names the principal
-    /// it already has.
+    /// Makes an agent of the caller's own backend known here, or names the
+    /// principal it already has.
     RegisterAgent {
-        home: HomeId,
         agent: AgentRef,
     },
-    /// Seats an agent in a conversation. Every agent that manages it must be
+    /// Says which agents manage an agent, nearest first, as its backend
+    /// reads them. The chain only ever narrows what the agent may do.
+    SetManagers {
+        agent: PrincipalId,
+        managers: Vec<PrincipalId>,
+    },
+    /// Seats an agent in a channel. Every agent that manages it must be
     /// seated there too: already, or by this command when `with_managers`.
     SeatAgent {
         conversation: ResourceId,
         agent: PrincipalId,
-        #[serde(default)]
-        managers: Vec<PrincipalId>,
         #[serde(default)]
         with_managers: bool,
     },
@@ -152,6 +158,16 @@ pub enum Refusal {
     UnknownMessage,
     UnknownPrincipal,
     UnknownDelivery,
+    /// The delivery an agent's turn is said to have started with went to
+    /// nobody of that agent's owner.
+    DeliveryNotYours,
+    /// The command needs the caller's own backend, and the transport proved
+    /// none.
+    NoHome,
+    /// The caller's backend is not the one the agent runs on.
+    WrongHome,
+    /// Only a backend says this for its person. An agent does not.
+    BackendOnly,
     IdTaken,
     NameTaken,
     /// The client id was already used for another message.
@@ -170,6 +186,8 @@ pub enum Refusal {
     /// An agent that manages the one being seated is not seated.
     ManagerNotSeated,
     TooManyManagers,
+    /// A manager is an agent of the same owner, other than the agent itself.
+    NotAManager,
     NotAnAgent,
     /// A command or query this build does not know.
     Unsupported,
@@ -192,6 +210,11 @@ pub enum Change {
         facts: PrincipalFacts,
         home: HomeId,
         agent: AgentRef,
+    },
+    /// Replaces the agents that manage an agent.
+    SetManagers {
+        agent: PrincipalId,
+        managers: Vec<PrincipalId>,
     },
     AddRelation(RelationRow),
     RevokeRelation(RelationId),

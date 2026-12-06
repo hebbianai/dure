@@ -1,15 +1,15 @@
 //! Posting, editing and removing messages, and who each one reaches.
 
+use super::asked::Asked;
 use super::decide::Draft;
 use super::{Change, Refusal, Reply};
 use crate::conversation::{
-    Conversation, ConversationKind, Delivery, DeliveryState, MAX_BODY_BYTES, MAX_MENTIONS, Message,
-    Sender, check_text,
+    Conversation, Delivery, DeliveryState, MAX_BODY_BYTES, MAX_MENTIONS, Message, Sender,
+    check_text,
 };
 use crate::id::{ClientId, PrincipalId, PrincipalKind, ResourceId};
-use crate::names::{action, role};
+use crate::names::action;
 use crate::policy::Actor;
-use crate::principal::PrincipalFacts;
 use crate::resource::ResourceRef;
 
 /// A message about to be posted.
@@ -28,7 +28,8 @@ struct Mentions {
 }
 
 impl Draft<'_> {
-    pub(super) fn post(&mut self, actor: &Actor, posting: &Posting<'_>) -> Result<Reply, Refusal> {
+    pub(super) fn post(&mut self, asked: &Asked, posting: &Posting<'_>) -> Result<Reply, Refusal> {
+        let actor = &asked.actor;
         let found = self.conversation(posting.conversation)?;
         let place = self.host.conversation_ref(posting.conversation);
         let root = self.thread_root(posting)?;
@@ -55,16 +56,7 @@ impl Draft<'_> {
 
         let mentions = self.mentions(actor, posting.mentions, &place)?;
         let reached = self.reached(actor, &found, &place, root.as_ref(), mentions.agents);
-        let author = self
-            .host
-            .facts
-            .principal(&actor.principal)
-            .ok_or(Refusal::UnknownPrincipal)?;
-        let sender = Sender {
-            author: actor.principal.clone(),
-            requester: requester(actor, &author)?,
-            kind: author.kind,
-        };
+        let sender = self.sender(asked)?;
         let seq = found.last_seq + 1;
         let thread_root = root.map(|root| root.seq);
         self.changes.push(Change::AppendMessage(Message {
@@ -103,6 +95,27 @@ impl Draft<'_> {
             }));
         }
         Ok(Reply::Posted { seq })
+    }
+
+    /// Who the message comes from: a person as themselves, an agent for the
+    /// request its turn was started by.
+    fn sender(&self, asked: &Asked) -> Result<Sender, Refusal> {
+        let id = asked.actor.principal.clone();
+        let author = self
+            .host
+            .facts
+            .principal(&id)
+            .ok_or(Refusal::UnknownPrincipal)?;
+        if !author.kind.is(PrincipalKind::AGENT) {
+            return Ok(Sender::person(id, author.kind));
+        }
+        let owner = author.owner.ok_or(Refusal::NotAddressable)?;
+        Ok(Sender::agent(
+            id,
+            author.kind,
+            owner,
+            asked.started_by.as_ref(),
+        ))
     }
 
     /// The top-level message a reply belongs to. A reply to a reply belongs
@@ -160,7 +173,7 @@ impl Draft<'_> {
             };
             self.allow(actor, mentioning, place)?;
             if !self.allows(
-                &Actor::of(mention.clone()),
+                &self.host.standing(mention),
                 action::CONVERSATION_READ,
                 place,
             ) {
@@ -172,7 +185,7 @@ impl Draft<'_> {
 
     /// The agents a message is delivered to: those it names, and those it
     /// reaches unnamed, by a reply in a thread an agent started and by
-    /// anything said to an agent directly. Whoever may not mention agents
+    /// anything said in a direct conversation an agent is a party of. Whoever may not mention agents
     /// here reaches none unnamed, and nothing an agent writes is delivered
     /// back to it.
     fn reached(
@@ -185,13 +198,9 @@ impl Draft<'_> {
     ) -> Vec<PrincipalId> {
         if self.allows(actor, action::MENTION_AGENT, place) {
             let starter = root.map(|root| root.author.clone());
-            let direct = if found.kind == ConversationKind::Dm {
-                self.host
-                    .facts
-                    .holders(place, Some(&role::of(role::AGENT_SEAT)), None, 2)
-            } else {
-                Vec::new()
-            };
+            // A direct conversation reaches its own two parties, and nobody
+            // else who came to hold a row there.
+            let direct = found.parties.iter().flatten().cloned();
             for unnamed in starter.into_iter().chain(direct) {
                 if self.is_agent(&unnamed) && !agents.contains(&unnamed) {
                     agents.push(unnamed);
@@ -258,17 +267,4 @@ impl Draft<'_> {
         });
         Ok(Reply::Done)
     }
-}
-
-/// The person a delivery goes back to: the author, or the person an
-/// authoring agent was working for, or else that agent's owner.
-fn requester(actor: &Actor, author: &PrincipalFacts) -> Result<PrincipalId, Refusal> {
-    if !author.kind.is(PrincipalKind::AGENT) {
-        return Ok(actor.principal.clone());
-    }
-    actor
-        .on_behalf_of
-        .clone()
-        .or(author.owner.clone())
-        .ok_or(Refusal::NotAddressable)
 }

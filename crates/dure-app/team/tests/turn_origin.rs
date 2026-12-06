@@ -7,11 +7,12 @@ use std::collections::BTreeMap;
 
 use dure_team::conversation::{Delivery, DeliveryState, Sender};
 use dure_team::home::{
-    AgentSettings, HomeAgent, HomeFacts, HomeRefusal, MAX_HELD, MentionPolicy, Origin, Receipt,
-    Turn, TurnCause, act, receive, spawned, start_child, turn_ended, turn_started,
+    AgentSettings, HomeAgent, HomeFacts, HomeRefusal, InboxRef, MAX_HELD, MentionPolicy, Moved,
+    Observed, Origin, Produced, Receipt, Released, Turn, TurnCause, act, acting_for, clear_origin,
+    observe, receive, receive_produced, spawned, start_child,
 };
 use dure_team::host::Deliver;
-use dure_team::id::{DeliveryId, PrincipalKind};
+use dure_team::id::{DeliveryId, InputId, PrincipalId, PrincipalKind, TurnId};
 use dure_team::memory::MemoryHome;
 use serde::Deserialize;
 use support::world::{HARBOR, agent, conversation, home, org, principal};
@@ -45,14 +46,21 @@ struct AgentEntry {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Step {
     deliver: Option<DeliverEntry>,
+    produced: Option<ProducedEntry>,
     started: Option<StartedEntry>,
     ended: Option<String>,
+    exited: Option<String>,
     acts: Option<String>,
     start_child: Option<StartChildEntry>,
     settings: Option<SettingsEntry>,
+    registered: Option<RegisteredEntry>,
     holds: Option<HoldsEntry>,
+    acting_for: Option<ActingForEntry>,
+    clear: Option<String>,
     expect: Option<String>,
+    by_owner: Option<bool>,
     released: Option<Vec<String>>,
+    dropped: Option<Vec<String>>,
     on_behalf_of: Option<String>,
     requester: Option<String>,
 }
@@ -65,14 +73,27 @@ struct DeliverEntry {
     from: String,
     thread: u64,
     organization: Option<String>,
+    /// The owners of the agents the request passed through, when it did.
+    #[serde(default)]
+    through: Vec<String>,
+    /// The principal the host names the agent as, when not its own.
+    principal: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProducedEntry {
+    id: String,
+    to: String,
+    from: String,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StartedEntry {
     agent: String,
-    cause: String,
-    from: Option<String>,
+    cause: TurnCause,
+    turn: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -84,6 +105,20 @@ struct StartChildEntry {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct SettingsEntry {
+    agent: String,
+    mentions: Option<MentionPolicy>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RegisteredEntry {
+    agent: String,
+    principal: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct HoldsEntry {
     agent: String,
     count: usize,
@@ -91,31 +126,43 @@ struct HoldsEntry {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct SettingsEntry {
+struct ActingForEntry {
     agent: String,
-    mentions: Option<MentionPolicy>,
+    requester: Option<String>,
 }
 
-fn person(name: &str) -> dure_team::id::PrincipalId {
+fn person(name: &str) -> PrincipalId {
     principal(&format!("prn-{name}"))
 }
 
 fn deliver(entry: &DeliverEntry) -> Deliver {
+    let sender = if entry.through.is_empty() {
+        Sender::person(
+            person(&entry.from),
+            PrincipalKind::new("person").expect("valid"),
+        )
+    } else {
+        Sender {
+            author: principal("prn-relay"),
+            kind: PrincipalKind::new("agent").expect("valid"),
+            requester: person(&entry.from),
+            through: entry.through.iter().map(|owner| person(owner)).collect(),
+        }
+    };
     Deliver {
         organization: org(entry.organization.as_deref().unwrap_or(HARBOR)),
         delivery: Delivery {
             id: DeliveryId::new(entry.id.as_str()).expect("valid"),
             home: home("home-mina"),
             agent: agent(&entry.to),
-            principal: person(&entry.to),
+            principal: entry
+                .principal
+                .as_deref()
+                .map_or_else(|| person(&entry.to), principal),
             conversation: conversation("design"),
             seq: entry.thread,
             thread: entry.thread,
-            sender: Sender {
-                author: person(&entry.from),
-                kind: PrincipalKind::new("person").expect("valid"),
-                requester: person(&entry.from),
-            },
+            sender,
             body: "a message".to_string(),
             state: DeliveryState::Pending,
             created_at_ms: 1_000,
@@ -123,7 +170,8 @@ fn deliver(entry: &DeliverEntry) -> Deliver {
     }
 }
 
-/// Mina's backend with the scenario's agents, each registered in Harbor.
+/// Mina's backend with the scenario's agents, each registered in Harbor,
+/// which this backend hosts.
 fn backend(agents: &BTreeMap<String, AgentEntry>) -> MemoryHome {
     let mut backend = MemoryHome::new(home("home-mina"));
     backend.join(org(HARBOR), person("mina"));
@@ -153,98 +201,183 @@ fn refusal(name: &str) -> HomeRefusal {
     serde_json::from_value(serde_json::Value::String(name.to_string())).expect("a home refusal")
 }
 
-fn run(backend: &mut MemoryHome, step: &Step, at: &str) {
-    if let Some(entry) = &step.deliver {
-        let expect = step
-            .expect
-            .as_deref()
-            .expect("a delivery names what it expects");
-        match (receive(&*backend, &deliver(entry)), expect) {
-            (Receipt::Taken { inbox, changes }, "taken") => {
-                assert_eq!(inbox.delivery.as_str(), entry.id, "{at}");
-                assert_eq!(inbox.by_owner, entry.from == "mina", "{at}");
-                backend.apply(changes);
-            }
-            (Receipt::Held { changes }, "held") => backend.apply(changes),
-            (Receipt::Duplicate, "duplicate") => {}
-            (Receipt::Refused(reason), expected) if expected != "taken" && expected != "held" => {
-                assert_eq!(reason, refusal(expected), "{at}");
-            }
-            (receipt, expected) => panic!("{at}: expected {expected}, got {receipt:?}"),
+fn ids(items: &[InboxRef]) -> Vec<String> {
+    items
+        .iter()
+        .map(|item| match item {
+            InboxRef::Delivery(id) => id.to_string(),
+            InboxRef::Input(id) => id.to_string(),
+        })
+        .collect()
+}
+
+fn released(items: &[Released]) -> Vec<String> {
+    items
+        .iter()
+        .map(|item| match item {
+            Released::Team(inbox) => inbox.delivery.to_string(),
+            Released::Produced(input) => input.to_string(),
+        })
+        .collect()
+}
+
+/// One scenario as it plays: the backend, who each delivery came from, and
+/// the turn ids handed out so far.
+struct Play {
+    backend: MemoryHome,
+    requesters: BTreeMap<String, String>,
+    turns: u64,
+}
+
+impl Play {
+    fn observe(&mut self, name: &str, observed: &Observed, step: &Step, at: &str) -> Moved {
+        let moved = observe(&self.backend, &agent(name), observed);
+        self.backend.apply(moved.changes.clone());
+        if let Some(expected) = &step.released {
+            assert_eq!(&released(&moved.inbox), expected, "{at}: released");
         }
-    } else if let Some(entry) = &step.started {
-        let cause = match entry.cause.as_str() {
-            "owner" => TurnCause::Owner,
-            "unattributed" => TurnCause::Unattributed,
-            "agent" => {
-                let from = agent(entry.from.as_deref().expect("the agent that produced it"));
-                TurnCause::Agent(match backend.turn(&from).origin() {
-                    Origin::Team(origin) => Some(origin),
-                    Origin::Direct => None,
-                })
-            }
-            other => panic!("{at}: unknown cause {other}"),
+        assert_eq!(
+            ids(&moved.dropped),
+            step.dropped.clone().unwrap_or_default(),
+            "{at}: dropped"
+        );
+        moved
+    }
+
+    fn run(&mut self, step: &Step, at: &str) {
+        let expect = || {
+            step.expect
+                .as_deref()
+                .unwrap_or_else(|| panic!("{at}: expects nothing"))
         };
-        let changes = turn_started(&*backend, &agent(&entry.agent), &cause);
-        backend.apply(changes);
-        assert!(
-            matches!(backend.turn(&agent(&entry.agent)), Turn::Running(_)),
-            "{at}"
-        );
-    } else if let Some(name) = &step.ended {
-        let ended = turn_ended(&*backend, &agent(name));
-        let released: Vec<String> = ended
-            .inbox
-            .iter()
-            .map(|item| item.delivery.to_string())
-            .collect();
-        assert_eq!(
-            &released,
-            step.released.as_ref().expect("what is released"),
-            "{at}"
-        );
-        backend.apply(ended.changes);
-        assert!(
-            !matches!(backend.turn(&agent(name)), Turn::Running(_)),
-            "{at}"
-        );
-    } else if let Some(name) = &step.acts {
-        let acting = act(&*backend, &agent(name), &org(HARBOR)).expect("the agent may act");
-        assert_eq!(acting.agent, person(name), "{at}");
-        assert_eq!(
-            acting.on_behalf_of,
-            step.on_behalf_of.as_deref().map(person),
-            "{at}"
-        );
-    } else if let Some(entry) = &step.start_child {
-        let expect = step
-            .expect
-            .as_deref()
-            .expect("a start names what it expects");
-        match (start_child(&*backend, &agent(&entry.agent)), expect) {
-            (Ok(None), "direct") => backend.apply(spawned(&agent(&entry.child), None)),
-            (Ok(Some(origin)), "inherits") => {
-                let requester = step.requester.as_deref().expect("whom it inherits");
-                assert_eq!(origin.requester, person(requester), "{at}");
-                backend.apply(spawned(&agent(&entry.child), Some(origin)));
+        if let Some(entry) = &step.deliver {
+            self.requesters.insert(entry.id.clone(), entry.from.clone());
+            match (receive(&self.backend, &deliver(entry)), expect()) {
+                (Receipt::Taken { inbox, changes }, "taken") => {
+                    assert_eq!(inbox.delivery.as_str(), entry.id, "{at}");
+                    let own = entry.from == "mina" && entry.through.iter().all(|by| by == "mina");
+                    assert_eq!(
+                        inbox.by_owner,
+                        step.by_owner.unwrap_or(own),
+                        "{at}: by owner"
+                    );
+                    self.backend.apply(changes);
+                }
+                (Receipt::Held { changes }, "held") => self.backend.apply(changes),
+                (Receipt::Duplicate, "duplicate") => {}
+                (Receipt::Refused(reason), expected) if !["taken", "held"].contains(&expected) => {
+                    assert_eq!(reason, refusal(expected), "{at}");
+                }
+                (receipt, expected) => panic!("{at}: expected {expected}, got {receipt:?}"),
             }
-            (Err(reason), expected) => assert_eq!(reason, refusal(expected), "{at}"),
-            (started, expected) => panic!("{at}: expected {expected}, got {started:?}"),
+        } else if let Some(entry) = &step.produced {
+            // What a turn produces carries the origin of that turn.
+            let origin = self.backend.turn(&agent(&entry.from)).origin().clone();
+            let input = InputId::new(entry.id.as_str()).expect("valid");
+            match (
+                receive_produced(&self.backend, &agent(&entry.to), &input, &origin),
+                expect(),
+            ) {
+                (Produced::Taken { changes }, "taken") | (Produced::Held { changes }, "held") => {
+                    self.backend.apply(changes);
+                }
+                (Produced::Duplicate, "duplicate") => {}
+                (Produced::Refused(reason), expected) if !["taken", "held"].contains(&expected) => {
+                    assert_eq!(reason, refusal(expected), "{at}");
+                }
+                (receipt, expected) => panic!("{at}: expected {expected}, got {receipt:?}"),
+            }
+        } else if let Some(entry) = &step.started {
+            let turn = entry.turn.clone().unwrap_or_else(|| {
+                self.turns += 1;
+                format!("auto-{}", self.turns)
+            });
+            let turn = TurnId::new(turn).expect("valid");
+            let observed = Observed::Running {
+                turn: turn.clone(),
+                cause: entry.cause,
+            };
+            self.observe(&entry.agent, &observed, step, at);
+            let running = self.backend.turn(&agent(&entry.agent));
+            assert!(
+                matches!(running, Turn::Running { turn: now, .. } if now == turn),
+                "{at}"
+            );
+        } else if let Some(name) = &step.ended {
+            self.observe(name, &Observed::Waiting, step, at);
+            assert!(
+                !matches!(self.backend.turn(&agent(name)), Turn::Running { .. }),
+                "{at}"
+            );
+        } else if let Some(name) = &step.exited {
+            let moved = self.observe(name, &Observed::Exited, step, at);
+            assert!(
+                moved.inbox.is_empty(),
+                "{at}: nothing enters a gone agent's inbox"
+            );
+            assert!(
+                !matches!(self.backend.turn(&agent(name)), Turn::Running { .. }),
+                "{at}"
+            );
+        } else if let Some(name) = &step.acts {
+            let acting = act(&self.backend, &agent(name), &org(HARBOR)).expect("the agent acts");
+            assert_eq!(acting.agent, person(name), "{at}");
+            // The home names the delivery that started the turn and nobody:
+            // the scenario knows who that delivery came from.
+            let for_whom = acting.for_delivery.map(|delivery| {
+                self.requesters
+                    .get(delivery.as_str())
+                    .expect("a delivery of this play")
+                    .clone()
+            });
+            assert_eq!(for_whom, step.on_behalf_of, "{at}");
+        } else if let Some(entry) = &step.start_child {
+            match (start_child(&self.backend, &agent(&entry.agent)), expect()) {
+                (Ok(Origin::Direct), "direct") => {
+                    self.backend
+                        .apply(spawned(&agent(&entry.child), Origin::Direct));
+                }
+                (Ok(Origin::Team(origin)), "inherits") => {
+                    let requester = step.requester.as_deref().expect("whom it inherits");
+                    assert_eq!(origin.requester, person(requester), "{at}");
+                    self.backend
+                        .apply(spawned(&agent(&entry.child), Origin::Team(origin)));
+                }
+                (Err(reason), expected) => assert_eq!(reason, refusal(expected), "{at}"),
+                (started, expected) => panic!("{at}: expected {expected}, got {started:?}"),
+            }
+        } else if let Some(entry) = &step.settings {
+            let settings = AgentSettings {
+                mentions: entry.mentions,
+                starts_for_others: false,
+            };
+            self.backend.set_settings(agent(&entry.agent), settings);
+        } else if let Some(entry) = &step.registered {
+            self.backend
+                .set_principal(agent(&entry.agent), principal(&entry.principal));
+        } else if let Some(entry) = &step.holds {
+            assert_eq!(
+                self.backend.held(&agent(&entry.agent)).len(),
+                entry.count,
+                "{at}"
+            );
+        } else if let Some(entry) = &step.acting_for {
+            let shown = acting_for(&self.backend, &agent(&entry.agent));
+            let requester = shown.map(|origin| origin.requester);
+            assert_eq!(requester, entry.requester.as_deref().map(person), "{at}");
+        } else if let Some(name) = &step.clear {
+            match (clear_origin(&self.backend, &agent(name)), expect()) {
+                (Ok(changes), "cleared") => {
+                    assert!(!changes.is_empty(), "{at}");
+                    self.backend.apply(changes);
+                }
+                (Ok(changes), "unchanged") => assert!(changes.is_empty(), "{at}"),
+                (Err(reason), expected) => assert_eq!(reason, refusal(expected), "{at}"),
+                (cleared, expected) => panic!("{at}: expected {expected}, got {cleared:?}"),
+            }
+        } else {
+            panic!("{at}: a step that does nothing");
         }
-    } else if let Some(entry) = &step.settings {
-        let settings = AgentSettings {
-            mentions: entry.mentions,
-            starts_for_others: false,
-        };
-        backend.set_settings(agent(&entry.agent), settings);
-    } else if let Some(entry) = &step.holds {
-        assert_eq!(
-            backend.held(&agent(&entry.agent)).len(),
-            entry.count,
-            "{at}"
-        );
-    } else {
-        panic!("{at}: a step that does nothing");
     }
 }
 
@@ -256,55 +389,84 @@ fn every_scenario_plays_out_as_written() {
     assert!(!vectors.scenarios.is_empty());
 
     for scenario in &vectors.scenarios {
-        let mut backend = backend(&scenario.agents);
+        let mut play = Play {
+            backend: backend(&scenario.agents),
+            requesters: BTreeMap::new(),
+            turns: 0,
+        };
         for (index, step) in scenario.steps.iter().enumerate() {
-            run(
-                &mut backend,
-                step,
-                &format!("{} (step {})", scenario.name, index + 1),
-            );
+            play.run(step, &format!("{} (step {})", scenario.name, index + 1));
         }
     }
 }
 
-#[test]
-fn only_so_many_deliveries_wait_for_one_agent() {
-    let mut backend = backend(&BTreeMap::from([("lead".to_string(), lead())]));
-    backend.apply(turn_started(&backend, &agent("lead"), &TurnCause::Owner));
-    let waiting = |index: usize| DeliverEntry {
-        id: format!("d-{index}"),
+fn lead() -> AgentEntry {
+    AgentEntry {
+        manager: None,
+        skips_prompts: false,
+        mentions: None,
+        starts_for_others: false,
+    }
+}
+
+fn waiting(id: String) -> DeliverEntry {
+    DeliverEntry {
+        id,
         to: "lead".to_string(),
         from: "theo".to_string(),
         thread: 10,
         organization: None,
+        through: Vec::new(),
+        principal: None,
+    }
+}
+
+fn owner_turn(backend: &mut MemoryHome) {
+    let turn = TurnId::new("turn-1").expect("valid");
+    let running = Observed::Running {
+        turn,
+        cause: TurnCause::Owner,
     };
+    backend.apply(observe(&*backend, &agent("lead"), &running).changes);
+}
+
+#[test]
+fn only_so_much_waits_for_one_agent() {
+    let mut backend = backend(&BTreeMap::from([("lead".to_string(), lead())]));
+    owner_turn(&mut backend);
 
     for index in 0..MAX_HELD {
-        match receive(&backend, &deliver(&waiting(index))) {
+        match receive(&backend, &deliver(&waiting(format!("d-{index}")))) {
             Receipt::Held { changes } => backend.apply(changes),
             other => panic!("delivery {index} waits: {other:?}"),
         }
     }
+    let one_more = format!("d-{MAX_HELD}");
     assert_eq!(
-        receive(&backend, &deliver(&waiting(MAX_HELD))),
+        receive(&backend, &deliver(&waiting(one_more.clone()))),
         Receipt::Refused(HomeRefusal::Busy)
     );
     // The refused one was not remembered: it may come again later.
-    assert!(!backend.seen(&DeliveryId::new(format!("d-{MAX_HELD}")).expect("valid")));
-}
-
-#[test]
-fn a_turn_that_is_not_running_neither_starts_twice_nor_ends() {
-    let mut backend = backend(&BTreeMap::from([("lead".to_string(), lead())]));
-    assert_eq!(turn_ended(&backend, &agent("lead")).changes, Vec::new());
-
-    backend.apply(turn_started(&backend, &agent("lead"), &TurnCause::Owner));
-    // A second start while the turn runs changes nothing.
+    let refused = InboxRef::Delivery(DeliveryId::new(one_more).expect("valid"));
+    assert!(!backend.seen(&refused));
+    // What another agent's turn produced meets the same limit.
+    let team = deliver(&waiting("d-origin".to_string()));
+    let origin = Origin::Team(dure_team::home::TeamOrigin {
+        organization: team.organization.clone(),
+        requester: person("zoe"),
+        through: Vec::new(),
+        by_owner: false,
+        conversation: conversation("design"),
+        thread: 3,
+        delivery: team.delivery.id.clone(),
+    });
+    let input = InputId::new("i-1").expect("valid");
     assert_eq!(
-        turn_started(&backend, &agent("lead"), &TurnCause::Unattributed),
-        Vec::new()
+        receive_produced(&backend, &agent("lead"), &input, &origin),
+        Produced::Refused(HomeRefusal::Busy)
     );
-    assert_eq!(backend.turn(&agent("lead")), Turn::Running(Origin::Direct));
+    let stranger = receive_produced(&backend, &agent("nobody"), &input, &Origin::Direct);
+    assert_eq!(stranger, Produced::Refused(HomeRefusal::UnknownAgent));
 }
 
 #[test]
@@ -323,11 +485,9 @@ fn what_another_backend_s_host_says_makes_nobody_the_owner() {
     // Harbor is hosted by another backend.
     backend.join_remote(org(HARBOR), person("mina"));
     let from_mina = |id: &str, to: &str| DeliverEntry {
-        id: id.to_string(),
         to: to.to_string(),
         from: "mina".to_string(),
-        thread: 10,
-        organization: None,
+        ..waiting(id.to_string())
     };
 
     // The host names the owner as the sender. An agent only its owner may
@@ -345,22 +505,12 @@ fn what_another_backend_s_host_says_makes_nobody_the_owner() {
         }
         other => panic!("taken as a member's: {other:?}"),
     }
-    backend.apply(turn_started(
-        &backend,
-        &agent("lead"),
-        &TurnCause::Unattributed,
-    ));
     assert_eq!(
         start_child(&backend, &agent("lead")),
         Err(HomeRefusal::StartNeedsOwner)
     );
-}
-
-fn lead() -> AgentEntry {
-    AgentEntry {
-        manager: None,
-        skips_prompts: false,
-        mentions: None,
-        starts_for_others: false,
-    }
+    assert_eq!(
+        clear_origin(&backend, &agent("nobody")),
+        Err(HomeRefusal::UnknownAgent)
+    );
 }

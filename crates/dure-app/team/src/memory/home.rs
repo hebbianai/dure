@@ -2,9 +2,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::home::{AgentSettings, HomeAgent, HomeChange, HomeFacts, Origin, Turn};
-use crate::host::Deliver;
-use crate::id::{AgentRef, DeliveryId, HomeId, OrgId, PrincipalId};
+use crate::home::{AgentSettings, Held, HomeAgent, HomeChange, HomeFacts, InboxRef, Origin, Turn};
+use crate::id::{AgentRef, HomeId, OrgId, PrincipalId};
 
 #[derive(Clone, Debug)]
 pub struct MemoryHome {
@@ -16,8 +15,8 @@ pub struct MemoryHome {
     me: BTreeMap<OrgId, (PrincipalId, bool)>,
     principals: BTreeMap<AgentRef, PrincipalId>,
     turns: BTreeMap<AgentRef, Turn>,
-    held: BTreeMap<AgentRef, Vec<Deliver>>,
-    seen: BTreeSet<DeliveryId>,
+    held: BTreeMap<AgentRef, Vec<Held>>,
+    seen: BTreeSet<InboxRef>,
 }
 
 impl MemoryHome {
@@ -75,16 +74,16 @@ impl MemoryHome {
                 HomeChange::SetTurn { agent, turn } => {
                     self.turns.insert(agent, turn);
                 }
-                HomeChange::Hold { agent, deliver } => {
-                    self.held.entry(agent).or_default().push(deliver);
+                HomeChange::Hold { agent, held } => {
+                    self.held.entry(agent).or_default().push(held);
                 }
-                HomeChange::Release { agent, delivery } => {
-                    if let Some(held) = self.held.get_mut(&agent) {
-                        held.retain(|deliver| deliver.delivery.id != delivery);
+                HomeChange::Release { agent, held } => {
+                    if let Some(waiting) = self.held.get_mut(&agent) {
+                        waiting.retain(|item| item.id() != held);
                     }
                 }
-                HomeChange::Seen { delivery } => {
-                    self.seen.insert(delivery);
+                HomeChange::Seen(item) => {
+                    self.seen.insert(item);
                 }
             }
         }
@@ -120,11 +119,11 @@ impl HomeFacts for MemoryHome {
         })
     }
 
-    fn held(&self, agent: &AgentRef) -> Vec<Deliver> {
+    fn held(&self, agent: &AgentRef) -> Vec<Held> {
         self.held.get(agent).cloned().unwrap_or_default()
     }
 
-    fn seen(&self, delivery: &DeliveryId) -> bool {
-        self.seen.contains(delivery)
+    fn seen(&self, item: &InboxRef) -> bool {
+        self.seen.contains(item)
     }
 }

@@ -38,6 +38,10 @@ pub struct Conversation {
     /// A channel's name. A direct conversation has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// A direct conversation's two parties ([`dm_parties`]). Nobody else is
+    /// ever part of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parties: Option<[PrincipalId; 2]>,
     /// The sequence number of its newest message, or zero.
     pub last_seq: u64,
 }
@@ -56,9 +60,10 @@ pub struct Message {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_root: Option<u64>,
     pub author: PrincipalId,
-    /// The person an agent was working for when it wrote this.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub on_behalf_of: Option<PrincipalId>,
+    /// The people an authoring agent's turn was bounded by, besides its
+    /// owner, when it wrote this. Empty for a person's own message.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub on_behalf_of: Vec<PrincipalId>,
     /// Empty once deleted.
     pub body: String,
     pub mentions: Vec<PrincipalId>,
@@ -85,7 +90,7 @@ pub enum Range {
     After(u64),
 }
 
-/// Who a delivered message comes from.
+/// Who a message comes from, and whose request it carries.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Sender {
@@ -93,8 +98,76 @@ pub struct Sender {
     /// The author's kind: an open name, least trusted when unknown.
     pub kind: PrincipalKind,
     /// The person the message goes back to: the author, or the person an
-    /// authoring agent was working for.
+    /// authoring agent was asked by, or else that agent's owner.
     pub requester: PrincipalId,
+    /// The owner of every agent the request passed through on its way
+    /// here, the authoring agent's included. Empty for a person's own
+    /// message.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub through: Vec<PrincipalId>,
+}
+
+impl Sender {
+    /// A person's own message.
+    pub fn person(author: PrincipalId, kind: PrincipalKind) -> Self {
+        Self {
+            requester: author.clone(),
+            author,
+            kind,
+            through: Vec::new(),
+        }
+    }
+
+    /// What an agent of `owner` sends: for the request its turn was started
+    /// by, or on its own under its owner.
+    pub fn agent(
+        author: PrincipalId,
+        kind: PrincipalKind,
+        owner: PrincipalId,
+        started_by: Option<&Sender>,
+    ) -> Self {
+        let (requester, mut through) = match started_by {
+            Some(request) => (request.requester.clone(), request.through.clone()),
+            None => (owner.clone(), Vec::new()),
+        };
+        if !through.contains(&owner) {
+            through.push(owner);
+        }
+        Self {
+            author,
+            kind,
+            requester,
+            through,
+        }
+    }
+
+    /// Everyone the request is bounded by: the person who asked and each
+    /// owner it passed through, each once, the requester first.
+    pub fn bounds(&self) -> Vec<PrincipalId> {
+        let mut bounds = vec![self.requester.clone()];
+        for owner in &self.through {
+            if !bounds.contains(owner) {
+                bounds.push(owner.clone());
+            }
+        }
+        bounds
+    }
+
+    /// Whether the request is `person`'s own from end to end: they asked,
+    /// and it passed through nobody's agents but their own.
+    pub fn wholly(&self, person: &PrincipalId) -> bool {
+        &self.requester == person && self.through.iter().all(|owner| owner == person)
+    }
+}
+
+/// A direct conversation's two parties, in the one order they are stored
+/// and looked up in.
+pub fn dm_parties(one: &PrincipalId, other: &PrincipalId) -> [PrincipalId; 2] {
+    if one <= other {
+        [one.clone(), other.clone()]
+    } else {
+        [other.clone(), one.clone()]
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -158,4 +231,64 @@ pub(crate) fn check_name(name: &str) -> Result<(), &'static str> {
         return Err("not_one_line");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn id(name: &str) -> PrincipalId {
+        PrincipalId::new(name).expect("valid")
+    }
+
+    fn agent_kind() -> PrincipalKind {
+        PrincipalKind::new("agent").expect("valid")
+    }
+
+    #[test]
+    fn a_request_keeps_who_asked_and_gathers_every_owner_it_passes_through() {
+        let person_kind = PrincipalKind::new("person").expect("valid");
+        // Mina asks Theo's bot, which asks Mina's lead, which asks Mina's
+        // reviewer.
+        let asked = Sender::person(id("mina"), person_kind);
+        assert_eq!(asked.bounds(), [id("mina")]);
+        assert!(asked.wholly(&id("mina")));
+
+        let relayed = Sender::agent(id("bot"), agent_kind(), id("theo"), Some(&asked));
+        assert_eq!(
+            (&relayed.requester, &relayed.through),
+            (&id("mina"), &vec![id("theo")])
+        );
+        // It is Mina's request and no longer wholly hers.
+        assert!(!relayed.wholly(&id("mina")));
+        assert!(!relayed.wholly(&id("theo")));
+
+        let again = Sender::agent(id("lead"), agent_kind(), id("mina"), Some(&relayed));
+        assert_eq!(again.bounds(), [id("mina"), id("theo")]);
+        assert!(!again.wholly(&id("mina")));
+        let once_more = Sender::agent(id("reviewer"), agent_kind(), id("mina"), Some(&again));
+        assert_eq!(once_more.through, [id("theo"), id("mina")]);
+    }
+
+    #[test]
+    fn what_an_agent_sends_on_its_own_is_its_owner_s() {
+        let own = Sender::agent(id("lead"), agent_kind(), id("mina"), None);
+        assert_eq!(
+            (&own.requester, own.bounds()),
+            (&id("mina"), vec![id("mina")])
+        );
+        assert!(own.wholly(&id("mina")));
+        // And stays wholly hers through her other agents.
+        let onward = Sender::agent(id("reviewer"), agent_kind(), id("mina"), Some(&own));
+        assert!(onward.wholly(&id("mina")));
+    }
+
+    #[test]
+    fn a_direct_conversation_s_parties_have_one_order() {
+        assert_eq!(dm_parties(&id("b"), &id("a")), [id("a"), id("b")]);
+        assert_eq!(
+            dm_parties(&id("a"), &id("b")),
+            dm_parties(&id("b"), &id("a"))
+        );
+    }
 }

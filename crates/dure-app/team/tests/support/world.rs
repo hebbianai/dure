@@ -5,10 +5,11 @@
 //! backend runs `lead`, which manages `reviewer`; Theo's runs `bot`.
 
 use dure_team::conversation::Visibility;
-use dure_team::home::HomeAgent;
+use dure_team::home::{HomeAgent, Moved, Observed, TurnCause, observe};
 use dure_team::host::{Answer, Caller, Command, Query, Refusal, Reply};
 use dure_team::id::{
-    AgentRef, ClientId, HomeId, OrgId, PrincipalId, PrincipalKind, RelationId, ResourceId, RoleName,
+    AgentRef, ClientId, HomeId, OrgId, PrincipalId, PrincipalKind, RelationId, ResourceId,
+    RoleName, TurnId,
 };
 use dure_team::memory::{Link, MemoryHome, MemoryHost};
 use dure_team::policy::{Condition, Context, Policy, RelationRow, Subject};
@@ -44,6 +45,7 @@ pub struct World {
     pub mina_home: MemoryHome,
     pub theo_home: MemoryHome,
     clients: u64,
+    turns: u64,
 }
 
 /// A person's caller on a device that holds the organization's key.
@@ -51,11 +53,21 @@ pub fn caller(person: &str) -> Caller {
     Caller {
         principal: principal(person),
         device: None,
+        home: None,
         acting: None,
         context: Context {
             now_ms: NOW,
             attested: true,
         },
+    }
+}
+
+/// A person's command that came through their own backend and was
+/// confirmed on a device that holds the organization's key.
+pub fn caller_at(person: &str, backend: &str) -> Caller {
+    Caller {
+        home: Some(home(backend)),
+        ..caller(person)
     }
 }
 
@@ -100,12 +112,18 @@ pub fn organization(id: &str, kind: OrganizationKind, people: &[(&str, &[&str])]
 /// A member row as a command would write it, for what no command writes
 /// yet: entering a private channel.
 pub fn member_row(id: &str, person: &str, channel: &str) -> RelationRow {
+    row_on(id, &principal(person), "conversation.member", channel)
+}
+
+/// A row on a conversation, written straight into the facts: for what no
+/// command writes yet, and for records no command would write at all.
+pub fn row_on(id: &str, subject: &PrincipalId, role: &str, channel: &str) -> RelationRow {
     RelationRow {
         id: RelationId::new(id).expect("valid"),
         subject: Subject::Principal {
-            id: principal(person),
+            id: subject.clone(),
         },
-        role: RoleName::new("conversation.member").expect("valid"),
+        role: RoleName::new(role).expect("valid"),
         object: ResourceRef::new(
             Scope::Organization(org(HARBOR)),
             dure_team::id::ResourceKind::new("conversation").expect("valid"),
@@ -116,6 +134,14 @@ pub fn member_row(id: &str, person: &str, channel: &str) -> RelationRow {
 }
 
 impl World {
+    /// The principal Theo's backend recorded for one of his agents.
+    pub fn theo_principal(&self, name: &str) -> PrincipalId {
+        use dure_team::home::HomeFacts;
+        self.theo_home
+            .principal_of(&agent(name))
+            .expect("a registered agent")
+    }
+
     /// The principal Mina's backend recorded for one of her agents.
     pub fn mina_home_principal(&self, name: &str) -> PrincipalId {
         use dure_team::home::HomeFacts;
@@ -145,6 +171,7 @@ impl World {
             mina_home,
             theo_home,
             clients: 0,
+            turns: 0,
         }
     }
 
@@ -184,15 +211,16 @@ impl World {
     }
 
     /// Makes one of `owner`'s agents known to the organization and to the
-    /// owner's backend, and returns its principal.
+    /// owner's backend, tells the host which agents manage it, and returns
+    /// its principal. Managers are registered before those they manage.
     pub fn register(&mut self, owner: &str, name: &str, manager: Option<&str>) -> PrincipalId {
-        let home_id = self.home_of(owner).id().clone();
-        let command = Command::RegisterAgent {
-            home: home_id,
-            agent: agent(name),
-        };
-        let Ok(Reply::Agent { principal }) = self.run(owner, command) else {
-            panic!("{name} is registered");
+        let backend = self.home_of(owner).id().to_string();
+        let command = Command::RegisterAgent { agent: agent(name) };
+        let registered = self
+            .host
+            .run(&self.policy, &caller_at(owner, &backend), &command);
+        let Ok(Reply::Agent { principal }) = registered else {
+            panic!("{name} is registered: {registered:?}");
         };
         let facts = HomeAgent {
             organization: org(HARBOR),
@@ -202,6 +230,9 @@ impl World {
         self.home_of(owner)
             .set_agent(agent(name), facts)
             .set_principal(agent(name), principal.clone());
+        self.link(owner)
+            .publish_chain(&agent(name), NOW)
+            .expect("the chain is published");
         principal
     }
 
@@ -209,10 +240,29 @@ impl World {
         let command = Command::SeatAgent {
             conversation: conversation(id),
             agent: agent.clone(),
-            managers: Vec::new(),
             with_managers: false,
         };
         self.run(owner, command)
+    }
+
+    /// The session host reports that a turn of one of `owner`'s agents
+    /// began, and what waited for it is returned.
+    pub fn turn_starts(&mut self, owner: &str, name: &str, cause: TurnCause) -> Moved {
+        self.turns += 1;
+        let turn = TurnId::new(format!("turn-{}", self.turns)).expect("valid");
+        self.observe(owner, name, &Observed::Running { turn, cause })
+    }
+
+    /// The session host reports that the agent is waiting again.
+    pub fn turn_ends(&mut self, owner: &str, name: &str) -> Moved {
+        self.observe(owner, name, &Observed::Waiting)
+    }
+
+    pub fn observe(&mut self, owner: &str, name: &str, observed: &Observed) -> Moved {
+        let backend = self.home_of(owner);
+        let moved = observe(&*backend, &agent(name), observed);
+        backend.apply(moved.changes.clone());
+        moved
     }
 
     /// The link between `person`'s backend and the organization's host.

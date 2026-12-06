@@ -13,15 +13,21 @@ use crate::resource::{ResourceRef, Scope};
 /// The most managers an agent may have above it.
 pub const MAX_MANAGERS: usize = 8;
 
+/// The most people one request may be bounded by.
+pub const MAX_REQUESTERS: usize = 8;
+
 /// Who is asking.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Actor {
     pub principal: PrincipalId,
     /// The device the request came from, when its transport proves one.
     pub device: Option<DeviceId>,
-    /// The person an agent's current turn is for. The agent's home sets it
-    /// from the delivery that started the turn; an agent cannot.
-    pub on_behalf_of: Option<PrincipalId>,
+    /// The people an agent's current turn is bounded by, besides its owner:
+    /// the person who asked, and the owner of every other agent the request
+    /// passed through. The host takes them from the delivery that started
+    /// the turn; neither the agent nor its backend names them. Empty when
+    /// the agent works under its owner alone.
+    pub on_behalf_of: Vec<PrincipalId>,
     /// The agents that manage an agent, nearest first, as its home reads
     /// them. Each must be allowed too, so reach never widens down the tree.
     pub managers: Vec<PrincipalId>,
@@ -34,7 +40,7 @@ impl Actor {
         Self {
             principal,
             device: None,
-            on_behalf_of: None,
+            on_behalf_of: Vec::new(),
             managers: Vec::new(),
         }
     }
@@ -115,11 +121,14 @@ pub enum DenyReason {
     NoGrant,
     /// Only whoever made the resource may do this: a message's author.
     NotAuthor,
+    /// The author made the resource while working for someone else than
+    /// now: what an agent wrote for its owner is not changed for a teammate.
+    MadeForAnother,
     /// The agent holds a grant its owner does not.
     OwnerCeiling,
     /// The agent holds a grant one of its managers does not.
     ManagerCeiling,
-    /// The person the agent is working for may not do this.
+    /// Someone the agent's turn is bounded by may not do this.
     Requester,
     /// A person must make or confirm this on a device that holds the
     /// organization's key.
@@ -187,8 +196,13 @@ fn evaluate(
         };
         let found = check.grant(&holder).ok_or(DenyReason::NoGrant)?;
         valid_until_ms = earliest(valid_until_ms, found.valid_until_ms);
-        if spec.author_only && facts.owner(resource).as_ref() != Some(&actor.principal) {
-            return Err(DenyReason::NotAuthor);
+        if spec.author_only {
+            if facts.owner(resource).as_ref() != Some(&actor.principal) {
+                return Err(DenyReason::NotAuthor);
+            }
+            if facts.made_for(resource) != actor.on_behalf_of {
+                return Err(DenyReason::MadeForAnother);
+            }
         }
         // 5: an agent never exceeds the person who owns it, nor any agent
         // that manages it.
@@ -208,14 +222,15 @@ fn evaluate(
         Grant::Relation(found.id)
     };
 
-    // 6: the person the agent is working for.
-    if let Some(requester) = actor
-        .on_behalf_of
-        .as_ref()
-        .filter(|_| spec.requester_must_hold)
-    {
-        let requester_until = check.person_holds(requester).ok_or(DenyReason::Requester)?;
-        valid_until_ms = earliest(valid_until_ms, requester_until);
+    // 6: everyone the agent's turn is bounded by.
+    if spec.requester_must_hold {
+        if actor.on_behalf_of.len() > MAX_REQUESTERS {
+            return Err(DenyReason::Requester);
+        }
+        for requester in &actor.on_behalf_of {
+            let requester_until = check.person_holds(requester).ok_or(DenyReason::Requester)?;
+            valid_until_ms = earliest(valid_until_ms, requester_until);
+        }
     }
 
     if spec.needs_attestation
