@@ -1046,7 +1046,11 @@ mod tests {
             std::fs::Permissions::from_mode(0o644),
         )
         .unwrap();
-        let script_contents = native_hook_shim(Path::new("/fixture/bin/dure-control-plane")).unwrap();
+        let script_contents = native_hook_shim(
+            Path::new("/fixture/bin/dure-control-plane"),
+            Path::new("/fixture/bin/hmux-runtime"),
+        )
+        .unwrap();
         publish_claude_settings_from(&directory, script_contents).unwrap();
 
         let path = claude_settings_path(&directory);

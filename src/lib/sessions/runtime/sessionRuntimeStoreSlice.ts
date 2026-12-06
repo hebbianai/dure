@@ -12,6 +12,7 @@ import {
 	type StructuredAgentRuntimeUpdate,
 } from "@/lib/agents/structuredAgentRuntime";
 import { compareDecimalStrings } from "@/lib/decimalString";
+import { hostTurnMoved } from "@/lib/sessions/runtime/hostTurnActivity";
 import { mergeHmuxSessionMetadata } from "@/lib/hmux/identity/hmuxSessionMetadata";
 import type { HmuxAgentRuntimeState, HmuxSessionSummary } from "@/lib/ipc";
 import { promptSummary } from "@/lib/agents/chat/messageImages";
@@ -65,9 +66,9 @@ export interface SessionRuntimeStoreSlice {
 	/** herdr식 활동 — 에이전트 훅(UserPromptSubmit)이 보고하는 "지금 하는 작업"
 	 *  (최근 프롬프트). 세션 id로 매핑, 휘발(persist 제외). */
 	sessionActivity: Record<string, { text: string; at?: number }>;
-	/** 훅이 확정한 provider — 화면 감지(sessionAgent)보다 우선한다. codex 등
-	 *  alt-screen TUI는 화면에서 provider를 잘못 잡으므로, 훅이 걸린 provider로
-	 *  못박아 detectAgent가 덮어쓰지 못하게 한다. */
+	/** The provider the Host's conversation identity names, ahead of process
+	 *  inspection (sessionAgent): a provider started in a plain shell is pinned
+	 *  by the conversation it reports, so detectAgent cannot override it. */
 	sessionAgentPin: Record<string, Provider>;
 
 	setAgentActivity: (agentId: string, a: AgentActivity) => void;
@@ -92,7 +93,8 @@ export interface SessionRuntimeStoreSlice {
 	setSessionTitle: (sessionId: string, title: string) => void;
 	/** Latest prompt and activity time from a native hook or structured timeline. */
 	setSessionActivity: (sessionId: string, text: string, observedAt?: number) => void;
-	/** provider 확정(훅/데몬) — 화면 감지보다 우선. null이면 확정 해제(에이전트 종료) */
+	/** Pin the provider (from the Host's conversation identity) ahead of
+	 *  process inspection; null releases it (the agent exited). */
 	setSessionAgentPin: (sessionId: string, provider: Provider | null) => void;
 	forgetSessionRuntime: (sessionIds: readonly string[]) => void;
 }
@@ -116,6 +118,34 @@ function projectAgentRuntimeState(
 		return current.sessionAgentRuntimeState;
 	}
 	return { ...current.sessionAgentRuntimeState, [sessionId]: state };
+}
+
+/** The runtime state, and the session's activity time when the Host shows a
+ * turn starting or ending (`hostTurnMoved`); the prompt text stays as the
+ * Chat or conversation gave it. */
+function projectRuntime(
+	current: SessionRuntimeStoreSlice,
+	sessionId: string,
+	state: HmuxAgentRuntimeState,
+	now = Date.now(),
+): Pick<SessionRuntimeStoreSlice, "sessionAgentRuntimeState"> &
+	Partial<Pick<SessionRuntimeStoreSlice, "sessionActivity">> {
+	const sessionAgentRuntimeState = projectAgentRuntimeState(current, sessionId, state);
+	const previous = current.sessionActivity[sessionId];
+	if (
+		sessionAgentRuntimeState === current.sessionAgentRuntimeState ||
+		!hostTurnMoved(current.sessionAgentRuntimeState[sessionId], state) ||
+		(previous?.at !== undefined && now <= previous.at)
+	) {
+		return { sessionAgentRuntimeState };
+	}
+	return {
+		sessionAgentRuntimeState,
+		sessionActivity: {
+			...current.sessionActivity,
+			[sessionId]: { text: previous?.text ?? "", at: now },
+		},
+	};
 }
 
 export function createSessionRuntimeStoreSlice(
@@ -177,20 +207,16 @@ export function createSessionRuntimeStoreSlice(
 						) {
 							return current;
 						}
-						const sessionAgentRuntimeState = projectAgentRuntimeState(
-							current,
-							sessionId,
-							state,
-						);
+						const projected = projectRuntime(current, sessionId, state);
 						if (observers[id] === state.terminalEpoch) {
-							return sessionAgentRuntimeState ===
+							return projected.sessionAgentRuntimeState ===
 								current.sessionAgentRuntimeState
 								? current
-								: { sessionAgentRuntimeState };
+								: projected;
 						}
 						// Publish the snapshot and its availability atomically, including equal-revision reconnects.
 						return {
-							sessionAgentRuntimeState,
+							...projected,
 							sessionAgentRuntimeObservers: {
 								...current.sessionAgentRuntimeObservers,
 								[sessionId]: { ...observers, [id]: state.terminalEpoch },
@@ -214,14 +240,10 @@ export function createSessionRuntimeStoreSlice(
 		},
 		setSessionAgentRuntimeState: (sessionId, state) =>
 			set((current) => {
-				const sessionAgentRuntimeState = projectAgentRuntimeState(
-					current,
-					sessionId,
-					state,
-				);
-				return sessionAgentRuntimeState === current.sessionAgentRuntimeState
+				const projected = projectRuntime(current, sessionId, state);
+				return projected.sessionAgentRuntimeState === current.sessionAgentRuntimeState
 					? current
-					: { sessionAgentRuntimeState };
+					: projected;
 			}),
 		applyStructuredAgentRuntime: (backendProfileId, update) =>
 			set((current) => {
