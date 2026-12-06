@@ -223,3 +223,31 @@ fn a_second_host_waits_until_the_first_lets_go() {
     waited.recv_timeout(Duration::from_secs(5)).unwrap();
     second.join().unwrap();
 }
+
+#[test]
+fn a_first_identity_is_minted_only_where_none_is() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let home = HubHome::in_dure_home(dure_home.path());
+    let lock = home.lock_host().unwrap();
+
+    home.create(&lock, "stable").unwrap();
+    let minted = hosted(&home, &lock);
+    assert!(minted.registry.load().unwrap().is_empty());
+    assert_eq!(
+        minted
+            .record
+            .as_ref()
+            .map(|record| record.relay_endpoint.clone()),
+        Some(None)
+    );
+    assert!(!dure_home.path().join(MINTING_DIRECTORY).exists());
+
+    assert!(
+        home.create(&lock, "stable").is_err(),
+        "a second identity was minted"
+    );
+    assert_eq!(
+        hosted(&home, &lock).certificate.fingerprint(),
+        minted.certificate.fingerprint()
+    );
+}

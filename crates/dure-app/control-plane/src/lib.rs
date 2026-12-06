@@ -686,6 +686,7 @@ struct ServiceState {
     scope_id: String,
     browser: browser_service::BrowserService,
     slack: slack_connector::SlackConnectorService,
+    phone_hub: phone_hub::PhoneHubService,
     descriptor: ServiceDescriptor,
     canonical_descriptor_path: PathBuf,
     hmux_identity: HmuxToolchainIdentity,
@@ -3805,6 +3806,10 @@ async fn dispatch_authorized(
     }
     if request.operation == browser_service::OPERATION {
         return boxed_operation(|| state.browser.dispatch(&state.store, &request.body)).await;
+    }
+    if phone_hub::OPERATIONS.contains(&request.operation.as_str()) {
+        return boxed_operation(|| state.phone_hub.dispatch(&request.operation, &request.body))
+            .await;
     }
     if let Some(result) = boxed_operation(|| {
         state

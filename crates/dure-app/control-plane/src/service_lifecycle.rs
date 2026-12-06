@@ -329,6 +329,7 @@ impl PreparedControlPlane {
         background_tasks.spawn(crate::agent_conversation::continuation::run(Arc::clone(
             &state,
         )));
+        background_tasks.spawn(crate::phone_hub::host_when_active(Arc::clone(&state)));
         let mut connections = JoinSet::new();
         let mut listener_error = None;
         loop {
@@ -364,6 +365,9 @@ impl PreparedControlPlane {
         while connections.join_next().await.is_some() {}
         background_tasks.abort_all();
         while background_tasks.join_next().await.is_some() {}
+        // The relay link stops and is joined before the host lock goes, so a
+        // replacement's registration is the relay's route.
+        state.phone_hub.shutdown().await;
         let slack_retirement = state.slack.shutdown().await;
         let browser_retirement = state.browser.shutdown().await;
         state.store.close().await;
@@ -630,6 +634,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
             &descriptor.generation,
             &options.home,
         ),
+        phone_hub: crate::phone_hub::PhoneHubService::new(&options.home, hmux_identity.clone()),
         descriptor,
         canonical_descriptor_path: descriptor_path,
         agent_providers: Arc::clone(&agent_providers),

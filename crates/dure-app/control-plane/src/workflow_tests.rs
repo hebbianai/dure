@@ -1269,6 +1269,7 @@ async fn fixture_with_source_launch_authority(
             &descriptor.generation,
             root.path(),
         ),
+        phone_hub: crate::phone_hub::PhoneHubService::new(root.path(), hmux_identity.clone()),
         descriptor,
         canonical_descriptor_path,
         projects_catalog_path: root.path().join("backend-projects.json"),
@@ -1546,6 +1547,10 @@ async fn reopen_fixture_service_state_with_prompt_observation(
             ensure_backend_root(database_path.parent().unwrap()).unwrap(),
             &state.descriptor.generation,
             database_path.parent().unwrap(),
+        ),
+        phone_hub: crate::phone_hub::PhoneHubService::new(
+            database_path.parent().unwrap(),
+            state.hmux_identity.clone(),
         ),
         descriptor: state.descriptor.clone(),
         canonical_descriptor_path: state.canonical_descriptor_path.clone(),

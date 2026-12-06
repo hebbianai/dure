@@ -43,10 +43,12 @@ use std::io;
 use std::os::fd::AsRawFd as _;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 pub(crate) const DIRECTORY: &str = "phone-hub";
 const LOCK_FILE: &str = "phone-hub.lock";
 const STAGING_DIRECTORY: &str = ".phone-hub.adopting";
+const MINTING_DIRECTORY: &str = ".phone-hub.minting";
 const CERTIFICATE: &str = "hub-certificate.der";
 const KEY: &str = "hub-certificate-key.der";
 const SERVER_ID: &str = "hub-server-id";
@@ -107,9 +109,9 @@ struct AppRecord {
 /// The identity this host serves with.
 pub(crate) struct HostedIdentity {
     pub(crate) directory: PathBuf,
-    pub(crate) certificate: HubCertificate,
+    pub(crate) certificate: Arc<HubCertificate>,
     pub(crate) server_id: String,
-    pub(crate) registry: DeviceRegistry,
+    pub(crate) registry: Arc<DeviceRegistry>,
     /// What to restore. None when nothing was turned on, or when the record
     /// was written in another directory than this one (a copied home).
     pub(crate) record: Option<HostRecord>,
@@ -217,10 +219,8 @@ impl HubHome {
         let server_id = identity::load_server_id(app_data)
             .map_err(|error| ControlPlaneError::Message(error.to_string()))?;
         let devices = match fs::read(app_data.join(DEVICES)) {
-            Ok(devices) => devices,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                b"{\"hub_devices_version\":1,\"devices\":[]}\n".to_vec()
-            }
+            Ok(devices) => Some(devices),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
             Err(error) => return Err(error.into()),
         };
         let relay_endpoint = fs::read(app_data.join(RECORD))
@@ -228,16 +228,58 @@ impl HubHome {
             .and_then(|bytes| serde_json::from_slice::<AppRecord>(&bytes).ok())
             .filter(|record| record.hub_autostart_version == APP_RECORD_VERSION)
             .and_then(|record| record.relay_endpoint);
+        self.install(
+            &certificate,
+            &server_id,
+            devices,
+            relay_endpoint,
+            owner_channel,
+        )?;
+        rename_app_copies(app_data)?;
+        Ok(Adoption::Moved)
+    }
 
-        let staging_path = self.dure_home.join(STAGING_DIRECTORY);
-        if staging_path.exists() {
-            fs::remove_dir_all(&staging_path)?;
+    /// Mint a new identity here, for a home with none and no app identity to
+    /// move: the person turned the hub on for the first time. Never called to
+    /// replace an identity that went missing ([`HomeState::Broken`]).
+    pub(crate) fn create(
+        &self,
+        _lock: &HostLock,
+        owner_channel: &str,
+    ) -> Result<(), ControlPlaneError> {
+        if self.directory().exists() {
+            return Err(ControlPlaneError::Invalid(
+                "the phone hub's home already holds an identity",
+            ));
         }
-        let staging = ensure_owner_subdirectory(&self.dure_home, STAGING_DIRECTORY)?;
+        let scratch = self.fresh_subdirectory(MINTING_DIRECTORY)?;
+        let minted = identity::load_or_create_certificate(&scratch).and_then(|certificate| {
+            identity::load_or_create_server_id(&scratch).map(|server_id| (certificate, server_id))
+        });
+        fs::remove_dir_all(&scratch)?;
+        let (certificate, server_id) =
+            minted.map_err(|error| ControlPlaneError::Message(error.to_string()))?;
+        self.install(&certificate, &server_id, None, None, owner_channel)
+    }
+
+    /// Write an identity into a staging directory, owner-only and durable,
+    /// then make it the home with one `rename`.
+    fn install(
+        &self,
+        certificate: &HubCertificate,
+        server_id: &str,
+        devices: Option<Vec<u8>>,
+        relay_endpoint: Option<String>,
+        owner_channel: &str,
+    ) -> Result<(), ControlPlaneError> {
+        let staging = self.fresh_subdirectory(STAGING_DIRECTORY)?;
         private_record::write_bytes(&staging.join(CERTIFICATE), &certificate.der)?;
         private_record::write_bytes(&staging.join(KEY), &certificate.private_key_der)?;
         private_record::write_bytes(&staging.join(SERVER_ID), server_id.as_bytes())?;
-        private_record::write_bytes(&staging.join(DEVICES), &devices)?;
+        private_record::write_bytes(
+            &staging.join(DEVICES),
+            &devices.unwrap_or_else(|| b"{\"hub_devices_version\":1,\"devices\":[]}\n".to_vec()),
+        )?;
         // `rename` keeps the inode, so the record names the home it becomes.
         private_record::write(
             &staging.join(RECORD),
@@ -249,10 +291,19 @@ impl HubHome {
             },
         )?;
         File::open(&staging)?.sync_all()?;
-        fs::rename(&staging, &directory)?;
+        fs::rename(&staging, self.directory())?;
         File::open(&self.dure_home)?.sync_all()?;
-        rename_app_copies(app_data)?;
-        Ok(Adoption::Moved)
+        Ok(())
+    }
+
+    /// An owner-only directory under `DURE_HOME`, emptied of what a crash
+    /// left in it.
+    fn fresh_subdirectory(&self, name: &str) -> Result<PathBuf, ControlPlaneError> {
+        let path = self.dure_home.join(name);
+        if path.exists() {
+            fs::remove_dir_all(&path)?;
+        }
+        ensure_owner_subdirectory(&self.dure_home, name)
     }
 
     /// Remember the relay this host registers with, or that it is off.
@@ -285,7 +336,7 @@ fn open(directory: &Path) -> Result<HostedIdentity, String> {
     if !directory.join(DEVICES).is_file() {
         return Err(IdentityError::Missing(DEVICES).to_string());
     }
-    let registry = DeviceRegistry::new(directory);
+    let registry = Arc::new(DeviceRegistry::new(directory));
     registry.load().map_err(|error| error.to_string())?;
     let record = match private_record::read(&directory.join(RECORD)) {
         Ok(Some(bytes)) => Some(
@@ -301,7 +352,7 @@ fn open(directory: &Path) -> Result<HostedIdentity, String> {
     let copied = record.as_ref().is_some_and(|record| record.home != here);
     Ok(HostedIdentity {
         directory: directory.to_path_buf(),
-        certificate,
+        certificate: Arc::new(certificate),
         server_id,
         registry,
         record: record.filter(|_| !copied),

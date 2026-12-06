@@ -13,6 +13,7 @@ agent-orchestration = { path = "../../../orchestration" }
 base64 = "0.23"
 chrono = { version = "0.4.42", default-features = false, features = ["std"] }
 chrono-tz = "0.10.4"
+dure-agent-transcripts = { path = "../agent-transcripts" }
 dure-app = { path = ".." }
 dure-git-checkout = { path = "../git-checkout" }
 dure-provider-adapter = { path = "../provider-adapter" }
@@ -24,6 +25,7 @@ dure-app-sqlite = { path = "../sqlite" }
 getrandom = "0.4"
 futures-util = "0.3"
 hebbian-bounded-process = { path = "../../hebbian-bounded-process" }
+hebbian-process-sampler = { path = "../../hebbian-process-sampler" }
 hmux-client = { path = "../../../hmux/crates/hmux-client", features = ["terminal-state-stream"] }
 hmux-host = { path = "../../../hmux/crates/hmux-host" }
 hmux-runtime-contract = { path = "../../../hmux/crates/hmux-runtime-contract" }
@@ -41,6 +43,8 @@ tokio = { version = "1", features = ["io-std", "io-util", "macros", "net", "proc
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 
 [dev-dependencies]
+# The phone hub's relay registration is tested against a real relay.
+dure-relay = { path = "../../dure-relay" }
 tokio = { version = "1", features = ["test-util"] }
 sqlx = { version = "=0.9.1", default-features = false, features = ["runtime-tokio", "sqlite-bundled", "sqlite-unlock-notify"] }
 
