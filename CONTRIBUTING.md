@@ -148,6 +148,11 @@ peer reservations. The setting is inherited by child build commands. For example
 on macOS/Linux: `DURE_BUILD_PRESERVE_CACHES=1 pnpm build:app`. This does not change
 explicit `pnpm disk:gc` operations; do not run those when preserving caches.
 
+A source tree that is not a git checkout, such as an exported release archive,
+is admitted against its own volume with the same floor, budget and reservations.
+Automatic reclamation and the `pnpm disk:*` commands need a git checkout, so a
+refused build there names the shortfall without reclaiming anything.
+
 For frontend-only work, `pnpm build:frontend` builds the web UI. It does not
 produce the native desktop app.
 

@@ -58,6 +58,28 @@ fn a_prompt_for_a_provider_that_takes_input_while_working_is_admitted_during_the
     assert!(!replay.is_semantically_quiescent());
 }
 
+/// An inbox wake to such a provider is admitted during the turn too, even
+/// when its sender knows a limit reset still ahead: a turn that runs has not
+/// stopped at that limit, so there is nothing to hold it for.
+#[test]
+fn an_agent_message_with_a_known_limit_reset_is_admitted_during_a_running_turn() {
+    let (mut replay, _) = provider_ready_for_agent_prompt();
+    replay
+        .apply_agent_state_report_at(working_report(), Instant::now())
+        .unwrap();
+    program_reports(&mut replay, "working");
+    let wake = AgentPromptTarget::ExistingConversation {
+        expected_provider_id: "codex".into(),
+        expected_conversation_id: "conversation-1".into(),
+        accepts_input_while_working: true,
+        limit_hold_until_unix_ms: Some(u64::MAX),
+    };
+    assert_eq!(
+        replay.agent_prompt_admission(&wake),
+        AgentPromptAdmission::Eligible
+    );
+}
+
 /// Text and Enter would answer a question or approval, so any attention
 /// refuses the prompt during a turn as it does at a ready prompt.
 #[test]

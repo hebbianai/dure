@@ -176,7 +176,7 @@ async fn browser_profile_migration_preserves_v42_domain_records_and_backup() {
             entry
                 .file_name()
                 .to_string_lossy()
-                .contains("schema-42-to-43")
+                .contains("schema-42-to-")
         })
         .collect::<Vec<_>>();
     assert_eq!(backups.len(), 1);

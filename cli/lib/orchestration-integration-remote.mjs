@@ -22,6 +22,9 @@ const MAX_REMOTE_SCRIPT_BYTES = 512 * 1024;
 const DELIVERY_KIND = "dure.orchestration.integration_delivery";
 const DELIVERY_ERROR_KIND = "dure.orchestration.integration_delivery_error";
 const MUTATIONS = new Set(["install", "update", "uninstall"]);
+// The Node of the Dure CLI `dure install --global` put in the home, through its
+// `current` pointer, which the integration also names for its lifecycle hook.
+const INSTALLED_DURE_NODE = ".local/share/hebbian-ide-cli/current/bin/node";
 const SHA256 = /^[a-f0-9]{64}$/;
 
 const MESSAGES = Object.freeze({
@@ -132,6 +135,10 @@ if [ -z "$dure_node" ] && [ -s "$HOME/.nvm/nvm.sh" ]; then
   export NVM_DIR
   . "$NVM_DIR/nvm.sh"
   dure_node=$(command -v node || true)
+fi
+# A host set up by dure backend install has only the Node its Dure CLI bundles.
+if [ -z "$dure_node" ] && [ -x "$HOME/${INSTALLED_DURE_NODE}" ]; then
+  dure_node="$HOME/${INSTALLED_DURE_NODE}"
 fi
 if [ -z "$dure_node" ]; then
   printf '%s' '${missingNode}'

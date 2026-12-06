@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { usePromptAttachments } from "./usePromptAttachments";
 import { useState } from "react";
 import type { DroppedFilePayload } from "@/lib/files/externalFileDrop";
+import { t } from "@/lib/i18n";
 
 const ports = vi.hoisted(() => ({ image: vi.fn(), text: vi.fn(), onText: vi.fn(), onError: vi.fn() }));
 vi.mock("@/lib/ipc", () => ({ readClipboardImage: ports.image }));
@@ -70,4 +71,24 @@ it("moves keyboard focus to the composer on drop so Enter submits immediately", 
 	const file = { name: "shot.png", size: 2, arrayBuffer: async () => new Uint8Array([1, 2]).buffer };
 	await act(async () => { fireEvent.drop(composer, { dataTransfer: { types: ["Files"], files: [file] } }); });
 	expect(document.activeElement).toBe(composer);
+});
+
+it("keeps the whole draft within one save's limits across drops, and names repeats apart", async () => {
+	render(<Input />);
+	const file = { name: "shot.png", size: 2, arrayBuffer: async () => new Uint8Array([1, 2]).buffer };
+	const drop = (count: number) =>
+		act(async () => {
+			fireEvent.drop(screen.getByRole("textbox"), { dataTransfer: { types: ["Files"], files: Array(count).fill(file) } });
+		});
+	await drop(3);
+	expect(screen.getByRole("status").textContent).toBe("shot.png:AQI=,shot-2.png:AQI=,shot-3.png:AQI=");
+	// Three more would make six: the drop is refused as one, with the
+	// translated reason, and the draft keeps what it had.
+	await drop(3);
+	expect(ports.onError).toHaveBeenCalledWith(t("files.transfer.tooManyFiles"));
+	expect(screen.getByRole("status").textContent).toBe("shot.png:AQI=,shot-2.png:AQI=,shot-3.png:AQI=");
+	await drop(2);
+	expect(screen.getByRole("status").textContent).toBe(
+		"shot.png:AQI=,shot-2.png:AQI=,shot-3.png:AQI=,shot-4.png:AQI=,shot-5.png:AQI=",
+	);
 });

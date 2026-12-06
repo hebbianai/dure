@@ -150,7 +150,9 @@ function recordSemanticObserverFailure(
 		.catch(() => undefined);
 }
 
-/** A read-only consumer of the same structured record stream used by panes. */
+/** Follows the agent's state on the Host's structured stream. Semantic access
+ * keeps the terminal frames in the native client, so only state records cross
+ * IPC. */
 async function connectHmuxManagedAgentSemanticObserver(request: {
 	readonly binding: ManagedAgentRuntimeBinding;
 	readonly sshHosts: readonly SshHostConfig[];
@@ -234,7 +236,7 @@ async function connectHmuxManagedAgentSemanticObserver(request: {
 		const attachment = await attachStructuredTerminalRecords({
 			observerId,
 			surfaceId,
-			access: "read_only",
+			access: "semantic",
 			binding: request.binding,
 			sshHosts: request.sshHosts,
 			signal: abortController.signal,

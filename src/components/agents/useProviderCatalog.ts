@@ -1,19 +1,19 @@
 import { useRef, useState } from "react";
-import type { ObservedProviderModelV1 } from "@/lib/agents/providerModels";
+import type { ObservedProviderCatalogV1 } from "@/lib/agents/providerModels";
 import type { ProviderCatalogSource } from "@/lib/agents/providerModelCatalogSource";
 
 /** Discovery is an explicit menu action, never a pane-mount side effect. */
 export function useProviderCatalog(source?: ProviderCatalogSource) {
 	const [snapshot, setSnapshot] = useState<{
 		key: string;
-		models?: readonly ObservedProviderModelV1[];
+		catalog?: ObservedProviderCatalogV1;
 		loading: boolean;
 		error: boolean;
 	}>();
 	const request = useRef(0);
 	const inFlight = useRef<{
 		key: string;
-		promise: Promise<readonly ObservedProviderModelV1[] | undefined>;
+		promise: Promise<ObservedProviderCatalogV1 | undefined>;
 	}>(undefined);
 	const current = snapshot?.key === source?.key ? snapshot : undefined;
 	const refresh = async () => {
@@ -22,16 +22,16 @@ export function useProviderCatalog(source?: ProviderCatalogSource) {
 		const sequence = ++request.current;
 		setSnapshot({
 			key: source.key,
-			models: current?.models,
+			catalog: current?.catalog,
 			loading: true,
 			error: false,
 		});
 		const pending = (async () => {
 			try {
-				const models = await source.load();
+				const catalog = await source.load();
 				if (sequence === request.current)
-					setSnapshot({ key: source.key, models, loading: false, error: false });
-				return models;
+					setSnapshot({ key: source.key, catalog, loading: false, error: false });
+				return catalog;
 			} catch {
 				if (sequence === request.current)
 					setSnapshot({ key: source.key, loading: false, error: true });
@@ -45,7 +45,7 @@ export function useProviderCatalog(source?: ProviderCatalogSource) {
 	};
 	return {
 		refresh,
-		models: current?.models,
+		catalog: current?.catalog,
 		loading: current?.loading ?? false,
 		error: current?.error ?? false,
 		onOpenChange: (open: boolean) => {
