@@ -689,16 +689,16 @@ async fn previous_schema_is_backed_up_migrated_and_projected() {
                 .is_some_and(|name| name.to_string_lossy().ends_with(".bak"))
         })
         .collect::<Vec<_>>();
-    assert_eq!(
-        backups.len(),
-        usize::try_from(CURRENT_STORE_SCHEMA_VERSION - 1).unwrap()
-    );
-    assert!(backups.iter().all(|path| is_recoverable_backup(path)));
+    // One copy for the whole upgrade, taken before its first step.
+    assert_eq!(backups.len(), 1);
+    assert!(is_recoverable_backup(&backups[0]));
 
-    let v1_backup = backups
-        .iter()
-        .find(|path| path.to_string_lossy().contains("schema-1-to-2"))
-        .unwrap();
+    let v1_backup = &backups[0];
+    assert!(
+        v1_backup
+            .to_string_lossy()
+            .contains(&format!("schema-1-to-{CURRENT_STORE_SCHEMA_VERSION}."))
+    );
     let options = SqliteConnectOptions::new()
         .filename(v1_backup)
         .read_only(true);

@@ -11,7 +11,7 @@ struct SchemaChange<'a> {
 
 pub(super) async fn migrate_schema(
     pool: &SqlitePool,
-    path: &Path,
+    backup: &mut UpgradeBackup<'_>,
     existing_marker: Option<MigrationMarker>,
     from_version: u32,
     to_version: u32,
@@ -20,7 +20,7 @@ pub(super) async fn migrate_schema(
 ) -> Result<(), DomainStoreErrorV1> {
     migrate_change(
         pool,
-        path,
+        backup,
         existing_marker,
         from_version,
         to_version,
@@ -35,12 +35,12 @@ pub(super) async fn migrate_schema(
 
 pub(super) async fn migrate_checkout_binding_schema(
     pool: &SqlitePool,
-    path: &Path,
+    backup: &mut UpgradeBackup<'_>,
     existing_marker: Option<MigrationMarker>,
 ) -> Result<(), DomainStoreErrorV1> {
     migrate_schema(
         pool,
-        path,
+        backup,
         existing_marker,
         41,
         42,
@@ -52,12 +52,12 @@ pub(super) async fn migrate_checkout_binding_schema(
 
 pub(super) async fn migrate_browser_profile_schema(
     pool: &SqlitePool,
-    path: &Path,
+    backup: &mut UpgradeBackup<'_>,
     existing_marker: Option<MigrationMarker>,
 ) -> Result<(), DomainStoreErrorV1> {
     migrate_schema(
         pool,
-        path,
+        backup,
         existing_marker,
         42,
         43,
@@ -72,7 +72,7 @@ pub(super) async fn migrate_browser_profile_schema(
 
 pub(super) async fn migrate_agent_checkout_schema(
     pool: &SqlitePool,
-    path: &Path,
+    backup: &mut UpgradeBackup<'_>,
     existing_marker: Option<MigrationMarker>,
 ) -> Result<(), DomainStoreErrorV1> {
     let mut statements = Vec::new();
@@ -89,7 +89,7 @@ pub(super) async fn migrate_agent_checkout_schema(
     }
     migrate_schema(
         pool,
-        path,
+        backup,
         existing_marker,
         45,
         46,
@@ -101,12 +101,12 @@ pub(super) async fn migrate_agent_checkout_schema(
 
 pub(super) async fn migrate_graph_schema(
     pool: &SqlitePool,
-    path: &Path,
+    backup: &mut UpgradeBackup<'_>,
     existing_marker: Option<MigrationMarker>,
 ) -> Result<(), DomainStoreErrorV1> {
     migrate_change(
         pool,
-        path,
+        backup,
         existing_marker,
         40,
         41,
@@ -121,7 +121,7 @@ pub(super) async fn migrate_graph_schema(
 
 async fn migrate_change(
     pool: &SqlitePool,
-    path: &Path,
+    backup: &mut UpgradeBackup<'_>,
     existing_marker: Option<MigrationMarker>,
     from_version: u32,
     to_version: u32,
@@ -129,9 +129,12 @@ async fn migrate_change(
     operation: &'static str,
 ) -> Result<(), DomainStoreErrorV1> {
     let marker = match existing_marker {
-        Some(marker) => marker,
+        Some(marker) => {
+            backup.resume(&marker.backup_path);
+            marker
+        }
         None => {
-            let backup_path = create_migration_backup(pool, path, from_version, to_version).await?;
+            let backup_path = backup.take(pool, from_version).await?;
             record_migration_marker(pool, &backup_path, from_version, to_version).await?
         }
     };

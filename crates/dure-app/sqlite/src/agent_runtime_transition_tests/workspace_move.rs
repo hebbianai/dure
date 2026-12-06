@@ -662,7 +662,7 @@ async fn schema_52_upgrade_preserves_legacy_move_and_fences_old_journal_readers(
             .unwrap()
             .file_name()
             .to_string_lossy()
-            .contains("schema-52-to-53")
+            .contains("schema-52-to-")
     }));
     migrated.close().await;
     let reopened = SqliteDomainStore::open(&path).await.unwrap();
