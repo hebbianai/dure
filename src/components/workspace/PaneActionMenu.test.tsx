@@ -212,8 +212,13 @@ describe("pane action menu basic-mode folding", () => {
 			expect(proIds).toContain(folded);
 		}
 
+		const basicSections = buildPaneActionMenuSections(
+			builderArgs({ basicInterface: true }),
+		);
+		// The menu's own entries; header buttons it carries once folded are
+		// the header's controls, not menu entries.
 		const ids = sectionItemIds(
-			buildPaneActionMenuSections(builderArgs({ basicInterface: true })),
+			basicSections.filter((section) => !section.foldedIntoMenu),
 		);
 		for (const folded of FOLDED) {
 			expect(ids).not.toContain(folded);
@@ -221,6 +226,27 @@ describe("pane action menu basic-mode folding", () => {
 		for (const kept of ["pane-info", "delete-agent", "close"]) {
 			expect(ids).toContain(kept);
 		}
+	});
+
+	it("carries the header's pin and maximize once a narrow header folds them", () => {
+		const maximize = {
+			maximized: false,
+			label: "Maximize",
+			icon: null,
+			toggle: () => {},
+		};
+		const narrow = (overrides: Record<string, unknown>) =>
+			buildPaneActionMenuSections(builderArgs({ maximize, ...overrides })).find(
+				(section) => section.foldedIntoMenu === "narrow",
+			);
+		// Basic mode leaves pin to the header, so the fold carries it.
+		expect(narrow({ basicInterface: true })?.items.map((item) => item.id)).toEqual([
+			"maximize",
+			"pin",
+		]);
+		// Pro mode lists pin as a pane action already.
+		expect(narrow({})?.items.map((item) => item.id)).toEqual(["maximize"]);
+		expect(narrow({})?.hiddenOn).toBe("context");
 	});
 
 	it("keeps pin while pinned and the popout return path in a popout window", () => {

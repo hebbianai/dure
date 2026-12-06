@@ -349,14 +349,14 @@ export function buildPaneActionMenuSections({
       onSelect: () => copyIdentifier(panelId),
     });
   }
-  if (!basicInterface || pinned) {
-    paneActions.push({
-      id: "pin",
-      label: pinned ? t("workspace.paneMenu.unpin") : t("workspace.paneMenu.pin"),
-      icon: pinned ? <PinOff className="size-3.5" /> : <Pin className="size-3.5" />,
-      onSelect: togglePin,
-    });
-  }
+  const pinItem = {
+    id: "pin",
+    label: pinned ? t("workspace.paneMenu.unpin") : t("workspace.paneMenu.pin"),
+    icon: pinned ? <PinOff className="size-3.5" /> : <Pin className="size-3.5" />,
+    onSelect: togglePin,
+  };
+  const pinIsPaneAction = !basicInterface || pinned;
+  if (pinIsPaneAction) paneActions.push(pinItem);
   if (agent) {
     const muted = agentNotificationsMuted(agent);
     paneActions.push({
@@ -388,22 +388,29 @@ export function buildPaneActionMenuSections({
       onSelect: history,
     });
   }
-  // Below 260 px the header folds its pin and maximize buttons. Pin is a
-  // pane action already (outside basic mode, which leaves it to the header by
-  // the 2026-08-31 simplification); maximize comes here (owner review #1302).
-  if (maximize) {
+  // Below 260 px the header folds its pin and maximize buttons, and this
+  // section carries them (owner review #1302). Pin rides along only where it
+  // is no pane action already: basic mode keeps pin out of the menu itself
+  // (2026-08-31) but still shows the header button.
+  const narrowActions: PaneActionMenuSection["items"] = [
+    ...(maximize
+      ? [
+          {
+            id: "maximize",
+            label: maximize.label,
+            icon: maximize.icon,
+            onSelect: maximize.toggle,
+          },
+        ]
+      : []),
+    ...(pinIsPaneAction ? [] : [pinItem]),
+  ];
+  if (narrowActions.length > 0) {
     sections.push({
       id: "narrow",
       hiddenOn: "context",
       foldedIntoMenu: "narrow",
-      items: [
-        {
-          id: "maximize",
-          label: maximize.label,
-          icon: maximize.icon,
-          onSelect: maximize.toggle,
-        },
-      ],
+      items: narrowActions,
     });
   }
   sections.push({ id: "pane", items: paneActions });
