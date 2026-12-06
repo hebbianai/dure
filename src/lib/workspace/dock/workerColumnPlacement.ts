@@ -56,21 +56,21 @@ interface WorkerColumn {
 	readonly panels: readonly IDockviewPanel[];
 }
 
-/** The column of the lead that manages `member`, when that lead has a grid
+/** The column of the lead that manages `worker`, when that lead has a grid
  * pane in this Space. A worker not registered yet starts after every Agent
  * there is. */
 function workerColumnOf(
 	api: DockviewApi,
 	desktopId: string,
-	member: RunParentedAgent,
+	worker: RunParentedAgent,
 	facts: AgentRelationFacts,
 ): WorkerColumn | undefined {
 	const relations = agentRelationsOf(
-		facts.agents.some((agent) => agent.id === member.id)
+		facts.agents.some((agent) => agent.id === worker.id)
 			? facts
-			: { ...facts, agents: [...facts.agents, member] },
+			: { ...facts, agents: [...facts.agents, worker] },
 	);
-	const leadId = relations.managerOf(member.id);
+	const leadId = relations.managerOf(worker.id);
 	if (leadId === undefined) return undefined;
 	const panelOf = relationNodePanel(api, desktopId, facts.shells);
 	const leadGroup = gridGroupOf(panelOf(leadId));
@@ -189,15 +189,15 @@ export function openWorkerPane(
 	return panel;
 }
 
-/** Lay `member`'s lead's column out again after `member`'s pane closed, for
+/** Lay `worker`'s lead's column out again after `worker`'s pane closed, for
  * the workers whose panes are still there, and commit that layout. */
 export function rearrangeWorkerColumn(
 	desktopId: string,
 	api: DockviewApi,
-	member: RunParentedAgent,
+	worker: RunParentedAgent,
 	facts: AgentRelationFacts,
 ): void {
-	const column = workerColumnOf(api, desktopId, member, facts);
+	const column = workerColumnOf(api, desktopId, worker, facts);
 	if (!column || column.panels.length < 2) return;
 	commitExplicitDockviewMutation({
 		desktopId,
