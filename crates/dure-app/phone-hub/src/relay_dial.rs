@@ -21,7 +21,9 @@
 
 use super::devices::DeviceRegistry;
 use super::identity::HubCertificate;
-use super::server::{CatalogSource, HubServices, LiveConnections, serve_tracked_paired_connection};
+use super::server::{
+    CatalogSource, HubServices, LiveConnections, PRE_AUTH_BUDGET, serve_tracked_paired_connection,
+};
 use dure_hub_protocol::frame::{self, FrameError};
 use dure_hub_protocol::relay::{
     MAX_RELAY_FRAME_BYTES, RELAY_PROTOCOL_VERSION, RelayAnswer, RelayChallenge, RelayControlEvent,
@@ -205,6 +207,9 @@ struct PhoneService {
     hub: HubServices,
     connections: Arc<LiveConnections>,
     in_flight: Arc<AtomicUsize>,
+    /// How long a phone has to authenticate once the relay paired it with
+    /// this hub: the listener's budget (`PRE_AUTH_BUDGET`) outside tests.
+    pre_auth_budget: Duration,
 }
 
 struct RelayRegistration {
@@ -343,12 +348,15 @@ pub fn start(
 ) {
     start_inner(
         link,
-        endpoint,
-        server_id,
-        certificate,
+        RelayRegistration {
+            endpoint,
+            server_id,
+            certificate,
+        },
         tls,
         registry,
         HubServices::catalog_only(source),
+        PRE_AUTH_BUDGET,
     );
 }
 
@@ -363,23 +371,25 @@ pub fn start_with_gateway(
 ) {
     start_inner(
         link,
-        endpoint,
-        server_id,
-        certificate,
+        RelayRegistration {
+            endpoint,
+            server_id,
+            certificate,
+        },
         tls,
         registry,
         services,
+        PRE_AUTH_BUDGET,
     );
 }
 
 fn start_inner(
     link: &Arc<RelayLink>,
-    endpoint: String,
-    server_id: String,
-    certificate: Arc<HubCertificate>,
+    registration: RelayRegistration,
     tls: Arc<rustls::ServerConfig>,
     registry: Arc<DeviceRegistry>,
     services: HubServices,
+    pre_auth_budget: Duration,
 ) {
     link.stop();
     let generation = link.open_generation();
@@ -399,8 +409,8 @@ fn start_inner(
     link.set(RelayStatus {
         running: true,
         registered: false,
-        endpoint: Some(endpoint.clone()),
-        server_id: Some(server_id.clone()),
+        endpoint: Some(registration.endpoint.clone()),
+        server_id: Some(registration.server_id.clone()),
         detail: None,
     });
 
@@ -416,11 +426,7 @@ fn start_inner(
         hub: services,
         connections,
         in_flight: Arc::clone(&in_flight),
-    };
-    let registration = RelayRegistration {
-        endpoint,
-        server_id,
-        certificate,
+        pre_auth_budget,
     };
     // 이번 바퀴에서 등록까지 갔는가.
     //
@@ -621,6 +627,7 @@ fn serve_relayed_phone(
         &service.registry,
         service.hub.served(),
         &service.connections,
+        service.pre_auth_budget,
     );
 }
 
@@ -803,6 +810,17 @@ mod tests {
         fingerprint: &str,
         token: &str,
     ) -> (hello::HubHelloAck, HubCatalog) {
+        let mut tls = pinned_client(paired_phone(relay_endpoint, server_id), fingerprint);
+        tls.write_all(&hello::encode_hello(token).unwrap()).unwrap();
+        tls.flush().unwrap();
+        let ack = hello::read_ack(&mut tls).expect("허브가 이 기기를 받아들인다");
+        let catalog = dure_hub_protocol::catalog::read(&mut tls).expect("목록이 건너온다");
+        (ack, catalog)
+    }
+
+    /// A phone the relay has just paired with the hub registered as
+    /// `server_id`: the hub's pre-auth budget starts now.
+    fn paired_phone(relay_endpoint: &str, server_id: &str) -> TcpStream {
         let mut phone = TcpStream::connect(relay_endpoint).unwrap();
         phone
             .set_read_timeout(Some(Duration::from_secs(20)))
@@ -819,13 +837,75 @@ mod tests {
         .unwrap();
         let answer: RelayAnswer = frame::read(&mut phone, MAX_RELAY_FRAME_BYTES).unwrap();
         assert_eq!(answer, RelayAnswer::Paired);
+        phone
+    }
 
-        let mut tls = pinned_client(phone, fingerprint);
-        tls.write_all(&hello::encode_hello(token).unwrap()).unwrap();
-        tls.flush().unwrap();
-        let ack = hello::read_ack(&mut tls).expect("허브가 이 기기를 받아들인다");
-        let catalog = dure_hub_protocol::catalog::read(&mut tls).expect("목록이 건너온다");
-        (ack, catalog)
+    /// A phone through the relay has its 30 s pre-auth budget from the moment
+    /// the relay paired it with this hub, as a phone the listener accepted has
+    /// it from `accept`, never from its first byte. A phone on a slow link
+    /// that authenticates inside the budget is served. One that has not
+    /// authenticated when the budget ends is closed, however early its first
+    /// bytes came. The budget is shortened to 2 s here, through the same path.
+    #[test]
+    fn a_relayed_phone_has_its_budget_from_pairing_and_a_slow_one_inside_it_is_served() {
+        let budget = Duration::from_secs(2);
+        let root = tempfile::tempdir().unwrap();
+        let certificate = Arc::new(load_or_create_certificate(root.path()).unwrap());
+        let server_id = load_or_create_server_id(root.path()).unwrap();
+        let registry = Arc::new(DeviceRegistry::new(root.path()));
+        let device = registry.register("phone".to_string()).unwrap();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let relay_endpoint = listener.local_addr().unwrap().to_string();
+        let relay = Arc::new(dure_relay::Relay::new());
+        std::thread::spawn(move || dure_relay::serve(&listener, &relay));
+        let link = Arc::new(RelayLink::default());
+        start_inner(
+            &link,
+            RelayRegistration {
+                endpoint: relay_endpoint.clone(),
+                server_id: server_id.clone(),
+                certificate: Arc::clone(&certificate),
+            },
+            server_config(&certificate).unwrap(),
+            registry,
+            HubServices::catalog_only(Arc::new(EmptyCatalog)),
+            budget,
+        );
+        wait_registered(&link);
+        let fingerprint = certificate.fingerprint();
+        let greet = |tls: &mut rustls::StreamOwned<rustls::ClientConnection, TcpStream>| {
+            tls.write_all(&hello::encode_hello(&device.token).unwrap())
+                .and_then(|()| tls.flush())
+                .map_err(|error| error.to_string())
+                .and_then(|()| hello::read_ack(tls).map_err(|error| error.to_string()))
+        };
+
+        // A slow link: nothing for 1.2 s after pairing, then the handshake
+        // and the hello, inside the 2 s budget.
+        let mut slow = pinned_client(paired_phone(&relay_endpoint, &server_id), &fingerprint);
+        std::thread::sleep(Duration::from_millis(1200));
+        greet(&mut slow).expect("a phone that authenticates inside the budget is served");
+        dure_hub_protocol::catalog::read(&mut slow).expect("and gets its answer");
+
+        // Silent past the budget: closed before its first byte arrives.
+        let mut silent = pinned_client(paired_phone(&relay_endpoint, &server_id), &fingerprint);
+        std::thread::sleep(Duration::from_millis(2600));
+        assert!(
+            greet(&mut silent).is_err(),
+            "the budget counted from the first byte"
+        );
+
+        // Early bytes do not extend it: the handshake at once, the hello late.
+        let mut early = pinned_client(paired_phone(&relay_endpoint, &server_id), &fingerprint);
+        early.conn.complete_io(&mut early.sock).unwrap();
+        std::thread::sleep(Duration::from_millis(2600));
+        assert!(
+            greet(&mut early).is_err(),
+            "the handshake extended the budget"
+        );
+
+        link.stop();
+        link.join();
     }
 
     fn wait_registered(link: &RelayLink) {
