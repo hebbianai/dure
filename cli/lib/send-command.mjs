@@ -34,8 +34,9 @@ Options:
   -h, --help             Show this help before specifying a recipient
   --                     Stop parsing options
 
-The recipient may be an agent name, project/name, exact local managed Session ID, or
-the ID of a pane that shows the Agent (from dure client observe), mounted or not.
+The recipient may be an agent name, project/name, Agent ID (such as the sender an inbox
+message names), exact local managed Session ID, or the ID of a pane that shows the
+Agent (from dure client observe), mounted or not.
 A name that Agents in several projects share selects the one in the sending Agent's
 own project when exactly one there has it; otherwise nothing is sent and the
 candidates are listed. The receipt names the Agent as project/name.
@@ -101,8 +102,8 @@ When the target's wake is held (unsubmitted input or a turn in progress), the ou
 why; --json reports it as diagnostic. The message stays in the inbox; do not resend.
 When the backend refuses a tracked message, the send reads it back once: a message it
 never stored fails with message_submission_refused, names the refusal code and keeps no
-tracking file, and can be sent again. Only an unreadable outcome stays unknown; inspect
-it with 'dure wait --message' and do not resend.
+tracking file, and can be sent again. Only an unreadable outcome stays unknown; read its
+state with 'dure wait --message <receiptPath> --timeout 0' and do not resend.
 Terminal receipts prove bytes were written to the PTY, not provider acceptance.
 A target whose dure ls ACTIVITY shows error:usage_limit or error:rate_limit
 stopped at its provider's limit: a message sent before the limit resets starts a
@@ -114,7 +115,8 @@ a message the reset alone does not wake the agent.
 The provider owns whether Enter submits immediately or queues terminal input.
 Nothing reports later whether the agent read terminal input: a provider stopped at a
 usage limit or signed out leaves it unread. When you need to know, send with --track;
-'dure wait --message' then reports the message queued, its wake held, or read.
+'dure wait --message <receiptPath> --timeout 0' then reports the message queued, its
+wake held, or read, and without --timeout 0 it waits until the agent reads it.
 Structured chat uses the running app and reports sent, steered, queued or drafted.
 With --no-enter, review the structured chat draft and use Send when ready.
 Errors go to stderr with non-zero exit status; uncertain delivery is not retried.

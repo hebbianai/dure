@@ -170,16 +170,8 @@ pub(crate) async fn read_provider_conversation_transcript(
         } else if page != conv::ActivityPage::Newest {
             Err("a transcript page needs the tool read".to_string())
         } else {
-            conv::transcript_any_account(&provider, &conversation_id).map(|transcript| {
-                conv::ProviderConversationActivity {
-                    transcript,
-                    tools: Vec::new(),
-                    older_cursor: None,
-                    newer_cursor: None,
-                    size: None,
-                    results: Vec::new(),
-                }
-            })
+            conv::transcript_any_account(&provider, &conversation_id)
+                .map(conv::ProviderConversationActivity::from)
         }
     })
     .await

@@ -3,7 +3,6 @@ import {
   ambiguousAgentsMessage,
   matchingAgents,
   qualifiedAgentName,
-  selectAgents,
 } from "../cli/lib/client-registry.mjs";
 import { savedClientPresentation, savedPane } from "./lib/dure-session-test-fixture.mjs";
 
@@ -19,7 +18,6 @@ const registry = { agents: [live, stale, caller] };
 describe("name selection scoped to the caller's project", () => {
   it("selects the caller's own project's Agent for a name several projects share", () => {
     expect(matchingAgents(registry, "reviewer", { callerSessionId: "session-lead" })).toEqual([live]);
-    expect(selectAgents(registry, "reviewer", { callerSessionId: "session-lead" })).toEqual([live]);
   });
 
   it("keeps every match without a caller, or when the caller is not one registered Agent", () => {
@@ -44,7 +42,20 @@ describe("name selection scoped to the caller's project", () => {
 
   it("leaves a unique match and an exact Agent ID unchanged", () => {
     expect(matchingAgents(registry, "beta/reviewer", { callerSessionId: "session-lead" })).toEqual([stale]);
-    expect(selectAgents(registry, "agent-stale", { callerSessionId: "session-lead" })).toEqual([stale]);
+    expect(matchingAgents(registry, "agent-stale", { callerSessionId: "session-lead" })).toEqual([stale]);
+  });
+});
+
+// An inbox message names its sender by Agent ID; a reply can use it as is (#1219).
+describe("Agent ID selection", () => {
+  it("selects the Agent with that exact ID", () => {
+    expect(matchingAgents(registry, "agent-live")).toEqual([live]);
+    expect(matchingAgents(registry, "agent-unknown")).toEqual([]);
+  });
+
+  it("puts an exact Agent ID before a name or Session ID that happens to equal it", () => {
+    const namesake = agent("agent-2", "agent-live", "beta", "agent-live");
+    expect(matchingAgents({ agents: [live, namesake] }, "agent-live")).toEqual([live]);
   });
 });
 
@@ -61,7 +72,6 @@ describe("pane ID selection", () => {
 
   it("selects the Agent a saved pane shows, even where its name is shared", () => {
     expect(matchingAgents(withPanes, "pane-stale", { callerSessionId: "session-lead" })).toEqual([stale]);
-    expect(selectAgents(withPanes, "pane-stale")).toEqual([stale]);
   });
 
   it("selects nothing for a pane without an Agent, an Agent no longer listed or an unknown pane", () => {

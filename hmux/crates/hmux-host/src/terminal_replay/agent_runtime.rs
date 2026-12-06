@@ -509,8 +509,16 @@ impl TerminalReplay {
         {
             self.record_controller_write();
         }
-        let before_empty = self.unsubmitted_controller_draft.is_empty();
         let after = self.unsubmitted_controller_draft.clone().apply(edit);
+        self.change_controller_draft(after);
+        self.key_reached_line();
+    }
+
+    /// Changes the draft estimate and the pending-input fact with it: input
+    /// on an empty line is a pending draft, and a draft back to an empty line
+    /// returns to the wait of the submit it followed, if any.
+    pub(super) fn change_controller_draft(&mut self, after: ControllerDraft) {
+        let before_empty = self.unsubmitted_controller_draft.is_empty();
         let after_empty = after.is_empty();
         self.replace_controller_draft(after);
         self.pending_controller_input = match (self.pending_controller_input, after_empty) {
@@ -535,13 +543,20 @@ impl TerminalReplay {
 
     /// Replaces the draft estimate; a different draft is a new revision,
     /// so a decision made about the old one is refused
-    /// (`draft_resolution_admitted`).
+    /// (`draft_resolution_admitted`). A line that leaves an empty prompt
+    /// starts where the cursor stands, before the program draws the key.
     fn replace_controller_draft(&mut self, draft: ControllerDraft) {
-        if draft != self.unsubmitted_controller_draft {
-            self.draft_revision = super::draft_resolution::next_draft_revision();
-            self.unsubmitted_controller_draft = draft;
-            self.draft_unfollowed_key = false;
+        if draft == self.unsubmitted_controller_draft {
+            return;
         }
+        if draft.is_empty() {
+            self.line_view.clear();
+        } else if self.unsubmitted_controller_draft.is_empty() {
+            self.line_view.start(self.line_anchor_now());
+        }
+        self.draft_revision = super::draft_resolution::next_draft_revision();
+        self.unsubmitted_controller_draft = draft;
+        self.draft_unfollowed_key = false;
     }
 
     #[must_use]

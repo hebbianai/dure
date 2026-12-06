@@ -173,8 +173,9 @@ function fail(msg) {
   throw new CommandExit(1);
 }
 
-/** The Agents a name, project/name, Session ID or pane ID that this process
- * gives selects. A name several projects share means the calling Agent's own. */
+/** The Agents an Agent ID, name, project/name, Session ID or pane ID that
+ * this process gives selects. A name several projects share means the
+ * calling Agent's own. */
 function callerScopedAgents(reg, query) {
   const matches = matchingAgents(reg, query, { callerSessionId: process.env.HMUX_SESSION_ID });
   if (matches.length > 1) fail(ambiguousAgentsMessage(query, matches));
@@ -1426,9 +1427,6 @@ async function cmdRead(query, opts) {
 
 function matchingTranscriptAgents(reg, query, workspaceId = undefined) {
   const matches = matchingAgents(reg, query);
-  for (const agent of Array.isArray(reg?.agents) ? reg.agents : []) {
-    if (agent?.id === query && !matches.includes(agent)) matches.push(agent);
-  }
   if (workspaceId !== undefined) {
     return matches.filter((agent) => {
       const binding = agent.runtimeBinding;
@@ -4396,7 +4394,7 @@ Usage:
   dure profiles add <ID> --host <APP_SSH_HOST_ID> [--json]
                                       Pin a Dure backend already running on a registered app SSH host; installs nothing
 
-<name> is an agent name, project/name to disambiguate, a session ID, or an agent pane's ID.
+<name> is an agent name, project/name to disambiguate, an Agent ID, a session ID, or an agent pane's ID.
 Deprecated compatibility aliases: hebbian-ade, hebbian-ide (same executable)
 Legacy control/client display projection: ~/.dure/agents.json (written by the app)`;
 

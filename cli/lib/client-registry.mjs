@@ -34,23 +34,18 @@ export function ambiguousAgentsMessage(query, matches) {
   ].join("\n");
 }
 
-/** The Agents a selector names. An exact Agent ID wins over names and
- * Session IDs; `scope` narrows a shared name as matchingAgents does. */
-export function selectAgents(registry, selector, scope) {
-  if (!Array.isArray(registry?.agents)) return [];
-  const byId = registry.agents.filter((agent) => agent.id === selector);
-  return byId.length ? byId : matchingAgents(registry, selector, scope);
-}
-
-/** Names select a presentation record, not runtime identity or liveness.
- * A query is tried as a name, project/name, Session ID and then the ID of a
- * saved pane that shows the Agent, mounted in a window or not.
+/** The registered Agents a query selects: an exact Agent ID, such as the
+ * sender an inbox message names, before a name, project/name, Session ID and
+ * then the ID of a saved pane that shows the Agent, mounted in a window or not.
+ * Names select a presentation record, not runtime identity or liveness.
  * With `callerSessionId`, a name that several Agents share selects the one
  * in the caller's own project when exactly one there has it, as if the
  * caller had written project/name. The caller is the one registered Agent
  * whose Session that is; otherwise every match stays. */
 export function matchingAgents(registry, query, { callerSessionId } = {}) {
   if (!query || !Array.isArray(registry?.agents)) return [];
+  const byId = registry.agents.filter((agent) => agent.id === query);
+  if (byId.length) return byId;
   // A display name can contain a slash; exact full-name matches come first.
   let matches = registry.agents.filter(
     (agent) => agent.name === query || agentDisplayName(agent) === query,

@@ -365,6 +365,15 @@ describe("scriptable dure send input", () => {
     expect(requests.map((request) => request.payload.target.sessionId)).toEqual(["session-1", "session-1"]);
   });
 
+  // An inbox message names its sender by Agent ID; a reply can address it as is (#1219).
+  it("sends to an Agent by its exact Agent ID", async () => {
+    const { run, requests } = await fixture({ otherAgents: [namesake] });
+    const result = await run(["agent-1", "hello"]);
+    expect(result).toMatchObject({ code: 0, stderr: "" });
+    expect(result.stdout).toContain("fixture/worker · written to PTY + Enter");
+    expect(requests.map((request) => request.payload.target.sessionId)).toEqual(["session-1"]);
+  });
+
   it("sends to the Agent a pane shows by the pane's ID, though its name is shared (#1211)", async () => {
     // The app's saved projection lists the pane whether or not a window mounts it.
     const clientPresentation = savedClientPresentation([

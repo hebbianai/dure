@@ -19,8 +19,10 @@ driving and waiting on a session. Parse `--json` — `dure.sessions/v1`,
   registry, so only for an agent a client has seen. A name agents in several
   projects share selects your own project's agent (not for `stop`); a name
   that still matches several is refused with exit 1 and nothing is sent.
-- **Agent id** (`agent-…`) — `stop` also accepts this exact identity; it is not
-  the Session ID consumed by `attach` or backend session reads.
+- **Agent id** (`agent-…`) — every command that takes an Agent name also takes
+  this exact identity, the one an inbox message names as its sender, so reply with
+  `dure send <agent-id> --track`. It is not the Session ID consumed by `attach`
+  or backend session reads.
 - **Session id + workspace id** (`session_…`, `agent-workspace:…`) — the
   registry-free pair. `attach` requires both; `wait`, local `send`, `send-keys`, and `read` accept them in
   place of a name, and `read` demands them once `--backend` or
@@ -464,9 +466,13 @@ not opened its durable inbox yet; nothing was sent, so reach it without `--track
 A send the backend refused without storing the message fails with
 `message_submission_refused` and its refusal code, keeps no tracking file, and can
 be sent again once the cause is fixed. Only `message_submission_unknown` means the
-outcome could not be read: inspect it with `dure wait --message` and do not resend.
+outcome could not be read: read its state with
+`dure wait --message <receiptPath> --timeout 0 --json` and do not resend.
 
-`dure wait --message <receiptPath> --json` waits for an authenticated inbox read.
+`dure wait --message <receiptPath> --timeout 0 --json` reads the receipt once and
+returns: stored (`observation.acceptedAtMs`), wake queued or held (`diagnostic`),
+or read (`observation.observed`, exit 0). Without `--timeout 0` it waits, up to
+`--timeout` (default 600 s), for an authenticated inbox read.
 Use `--until acknowledged` for cursor acknowledgement, or `--until turn_started`
 for a supported native Codex wake turn. A wake turn does not prove inbox read,
 comprehension, or task success. Use the existing exact `--task`, `--dispatch`, and

@@ -873,7 +873,12 @@ ID is not a backend profile ID. The app project ID is never a schedule project s
 `host add` imports an SSH config alias or registers explicit connection fields
 through the same durable Host transaction as the GUI. It creates no session and
 returns the canonical `registration.host.id` for `client pane create --host ID`.
-Repeated identical key/automatic registrations reuse the saved Host. The first
+Repeated identical key/automatic registrations reuse the saved Host. Dure dials
+the Host directly, so an alias that routes through `ProxyJump` or `ProxyCommand`
+is refused with `ssh_config_route_unsupported`; register an address Dure can
+reach directly with `--hostname`/`--port` instead. The Host's key must already be
+in `known_hosts`: if `remote_hmux_host_untrusted` says none is enrolled, connect
+once with the `ssh` command it names and accept the key. The first
 terminal creation provisions a missing remote Hmux before requesting a session;
 installation errors are returned without creating a pane.
 `pane move` uses the same transaction as the pane menu’s **Move to Space** and
@@ -1030,7 +1035,8 @@ dure read <session-id> --workspace <workspace-id> --backend <id>
 dure send <name> "message"    # explicit terminal control only; never an orchestration transport
 dure send <name> --from ci-bot "build is green"  # recipient reads "[dure send · from <you> · label ci-bot] build is green"
 dure send <name> --track "message" --json  # durable inbox message; receipt.receiptPath
-dure wait --message <receiptPath> --json   # queued, wake held, or read by the agent
+dure wait --message <receiptPath> --timeout 0 --json  # now: stored, wake held, or read
+dure wait --message <receiptPath> --json  # waits until the agent reads it
 ```
 
 A plain send's receipt proves only the write to the terminal. An agent stopped

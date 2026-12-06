@@ -19,10 +19,10 @@ const mocks = vi.hoisted(() => ({
 	removeDurably: vi.fn(),
 	rollbackRegistration: vi.fn(),
 	requireProvider: vi.fn(),
-	createWorktree: vi.fn(),
+	listBranches: vi.fn(),
 	listDir: vi.fn(),
-	worktreeCommand: vi.fn(),
 	provisionWorktree: vi.fn(),
+	scanWorktrees: vi.fn(),
 	resolveExistingWorktree: vi.fn(),
 }));
 
@@ -218,14 +218,14 @@ vi.mock("@/lib/ipc", () => ({
 	spawnJournal: { append: mocks.append, receipt: mocks.receipt },
 	hmux: {},
 	session: { exists: mocks.sessionExists, write: mocks.sessionWrite },
+	listBranches: mocks.listBranches,
 	listDir: mocks.listDir,
-	createWorktree: mocks.createWorktree,
 	provisionWorktree: mocks.provisionWorktree,
 	resolveExistingWorktree: mocks.resolveExistingWorktree,
 	querySessionCwd: vi.fn(),
 	querySessionAgent: mocks.querySessionAgent,
+	scanWorktrees: mocks.scanWorktrees,
 	sessionScreenSnapshot: mocks.screenSnapshot,
-	worktreeCommand: mocks.worktreeCommand,
 }));
 vi.mock("@/lib/i18n", () => ({ t: (value: string) => value }));
 vi.mock("nanoid", () => ({ nanoid: () => "spawn" }));
@@ -249,15 +249,8 @@ describe("spawn saga journal authority and compensation", () => {
 		mocks.screenSnapshot.mockResolvedValue("before");
 		mocks.append.mockResolvedValue(undefined);
 		mocks.listDir.mockRejectedValue(new Error("missing"));
-		mocks.worktreeCommand.mockResolvedValue([
-			"git worktree add",
-			"/repo/.worktrees/codex-1",
-			"agent/codex-1",
-		]);
-		mocks.createWorktree.mockResolvedValue({
-			path: "/repo/.worktrees/codex-1",
-			branch: "agent/codex-1",
-		});
+		mocks.listBranches.mockResolvedValue([]);
+		mocks.scanWorktrees.mockResolvedValue([]);
 		mocks.provisionWorktree.mockResolvedValue({
 			path: "/repo/.worktrees/codex-1",
 			branch: "agent/codex-1",
@@ -835,7 +828,13 @@ describe("spawn saga journal authority and compensation", () => {
 
 		await runSpawnSagaFromCli({ receiptId: "spawn-1" });
 
-		expect(mocks.createWorktree).toHaveBeenCalledTimes(1);
+		expect(mocks.provisionWorktree).toHaveBeenCalledTimes(1);
+		expect(mocks.provisionWorktree).toHaveBeenCalledWith({
+			repo: "/repo",
+			branch: "agent/codex-1",
+			worktreePath: "/repo/.worktrees/codex-1",
+			action: "create-new-branch",
+		});
 		expect(store.addAgent).toHaveBeenCalledWith(
 			expect.objectContaining({
 				useWorktree: true,
@@ -876,7 +875,7 @@ describe("spawn saga journal authority and compensation", () => {
 
 		await runSpawnSagaFromCli({ receiptId: "spawn-1" });
 
-		expect(mocks.createWorktree).not.toHaveBeenCalled();
+		expect(mocks.provisionWorktree).not.toHaveBeenCalled();
 		expect(store.addAgent).toHaveBeenCalledWith(
 			expect.objectContaining({
 				provisionedWorktree: {
@@ -1132,7 +1131,6 @@ describe("spawn saga journal authority and compensation", () => {
 
 		await runSpawnSagaFromCli({ receiptId: "spawn-1" });
 
-		expect(mocks.createWorktree).not.toHaveBeenCalled();
 		expect(mocks.provisionWorktree).toHaveBeenCalledTimes(1);
 		expect(mocks.append).toHaveBeenCalledWith("spawn-1", {
 			event: "step_started",
@@ -1158,7 +1156,6 @@ describe("spawn saga journal authority and compensation", () => {
 
 		await runSpawnSagaFromCli({ receiptId: "spawn-1" });
 
-		expect(mocks.createWorktree).not.toHaveBeenCalled();
 		expect(mocks.provisionWorktree).toHaveBeenCalledTimes(2);
 		expect(mocks.provisionWorktree).toHaveBeenLastCalledWith({
 			repo: "/repo",
