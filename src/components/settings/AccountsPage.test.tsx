@@ -27,6 +27,7 @@ const { addPanel, openCommandTerminalOn, useRecentUsageMock } = vi.hoisted(() =>
 vi.mock("@/lib/ipc", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/ipc")>()),
 	createAccountDir: vi.fn(async () => "/tmp/claude-work"),
+	accountLoginIdentity: vi.fn(),
 }));
 vi.mock("@/lib/agents/accountProfilePreflight", () => ({
 	preflightAccountProfileCreation: vi.fn(async () => {}),
@@ -47,12 +48,25 @@ vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn(async () => {}) }))
 import { AccountsPage } from "@/components/settings/AccountsPage";
 import { availableProviders } from "@/lib/agents/agentInstalls";
 import { preflightAccountProfileCreation } from "@/lib/agents/accountProfilePreflight";
-import { accountProviders } from "@/lib/agents/providers";
-import { createAccountDir } from "@/lib/ipc";
+import { accountProviders, providerLoginCmd } from "@/lib/agents/providers";
+import { t } from "@/lib/i18n";
+import { type AccountLoginIdentity, accountLoginIdentity, createAccountDir } from "@/lib/ipc";
 import { useStore } from "@/store";
-import { PROVIDERS, type Provider } from "@/types";
+import { type AccountProfile, PROVIDERS, type Provider } from "@/types";
 
 const createAccountDirMock = vi.mocked(createAccountDir);
+const accountLoginIdentityMock = vi.mocked(accountLoginIdentity);
+const login = (status: AccountLoginIdentity["status"]): AccountLoginIdentity => ({
+	status,
+	email: null,
+	plan: null,
+});
+/** The provider holds no login for these `provider|directory` keys; an empty
+ * directory is the provider's default login. */
+const signOut = (...logins: string[]) =>
+	accountLoginIdentityMock.mockImplementation(async (provider, dir) =>
+		login(logins.includes(`${provider}|${dir ?? ""}`) ? "unauthenticated" : "authenticated"),
+	);
 const preflightAccountProfileCreationMock = vi.mocked(
 	preflightAccountProfileCreation,
 );
@@ -87,6 +101,7 @@ beforeEach(() => {
 	useStore.setState({
 		uiPrefs: { ...useStore.getState().uiPrefs, interfaceMode: "pro" },
 	});
+	signOut();
 });
 
 afterEach(() => {
@@ -378,6 +393,66 @@ describe("AccountsPage", () => {
 		await waitFor(() => expect(createAccountDirMock).toHaveBeenCalledTimes(1));
 		expect(preflightAccountProfileCreationMock).toHaveBeenCalledWith(
 			accountProviders()[0],
+		);
+	});
+});
+
+describe("AccountsPage sign-in state", () => {
+	// Every earlier render cached its logins' identities for 20 s.
+	let hoursAhead = 0;
+	let clock: { mockRestore(): void } | undefined;
+	beforeEach(() => {
+		hoursAhead += 1;
+		clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + hoursAhead * 3_600_000);
+	});
+	afterEach(() => clock?.mockRestore());
+
+	it("offers a sign-in for an account its provider holds no login for (#1293)", async () => {
+		const lapsed: AccountProfile = {
+			id: "acc-lapsed",
+			provider: "claude",
+			name: "lapsed",
+			dir: "/tmp/claude-lapsed",
+		};
+		useStore.setState({
+			accounts: [
+				lapsed,
+				{ id: "acc-current", provider: "claude", name: "current", dir: "/tmp/claude-current" },
+			],
+		});
+		signOut(`claude|${lapsed.dir}`);
+		const onClose = vi.fn();
+		render(<AccountsPage onClose={onClose} />);
+		const signIn = await screen.findByRole("button", {
+			name: t("common.loginWithName", { name: "lapsed" }),
+		});
+		expect(screen.getAllByText(t("agents.status.signedOut"))).toHaveLength(1);
+		expect(
+			screen.queryByRole("button", {
+				name: t("common.loginWithName", { name: "current" }),
+			}),
+		).toBeNull();
+		fireEvent.click(signIn);
+		expect(openCommandTerminalOn).toHaveBeenCalledWith(expect.anything(), {
+			title: t("common.loginWithName", { name: "lapsed" }),
+			command: providerLoginCmd("claude", lapsed),
+			closeOnSuccess: true,
+		});
+		expect(onClose).toHaveBeenCalledOnce();
+		// The sign-in is not a click on the row, which would switch accounts.
+		expect(useStore.getState().activeAccounts.claude).toBeUndefined();
+	});
+
+	it("offers a sign-in for the default login before any account is added", async () => {
+		signOut("codex|");
+		render(<AccountsPage onClose={() => {}} />);
+		const name = t("common.systemDefault");
+		fireEvent.click(
+			await screen.findByRole("button", { name: t("common.loginWithName", { name }) }),
+		);
+		expect(openCommandTerminalOn).toHaveBeenCalledWith(
+			expect.anything(),
+			expect.objectContaining({ command: providerLoginCmd("codex") }),
 		);
 	});
 });

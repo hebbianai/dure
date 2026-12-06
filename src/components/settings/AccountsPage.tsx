@@ -40,7 +40,8 @@ import { preflightAccountProfileCreation } from "@/lib/agents/accountProfilePref
 import { useAvailableProviders } from "@/lib/agents/agentInstalls";
 import type { CredentialProfileRecovery } from "@/lib/agents/credentialSwitchRecovery";
 import { useLoginIdentity } from "@/lib/agents/loginIdentity";
-import { loginCmd, supportsAccounts } from "@/lib/agents/providers";
+import { openProviderSignIn } from "@/lib/agents/providerSignIn";
+import { supportsAccounts } from "@/lib/agents/providers";
 import { t } from "@/lib/i18n";
 import { createAccountDir } from "@/lib/ipc";
 import {
@@ -53,9 +54,7 @@ import {
 	usageDurationLabel,
 } from "@/lib/usage/usageLabels";
 import { cn } from "@/lib/utils";
-import { getDockview } from "@/lib/workspace/dock/dockRegistry";
-import { openCommandTerminalOn } from "@/lib/workspace/dock/openCommandTerminal";
-import { PROVIDERS, type Provider } from "@/types";
+import { type AccountProfile, PROVIDERS, type Provider } from "@/types";
 
 /** One window of the summary: what it is and when it resets, then its use. */
 function AccountUsageLine({
@@ -156,45 +155,89 @@ function AccountUsageSummary({
 	);
 }
 
-/** 계정 카드 (시스템 기본값 / 관리 계정) — 클릭 시 활성 전환 */
+/** The login a row stands for: an account profile, or the provider's default
+ *  login without `account`. */
+interface AccountLogin {
+	provider: Provider;
+	account?: AccountProfile;
+	/** The row's name, which titles its sign-in pane. */
+	name: string;
+	/** Shown when the row shows no identity, or none is stored. */
+	fallback: string;
+	showIdentity: boolean;
+	usage: ReactNode;
+	onSignIn: () => void;
+}
+
+/** A row's description and trailing slot: who its login is signed in as and
+ *  the login's usage, or, once the provider holds no login there, "Signed
+ *  out" and a sign-in in place of the stale usage. */
+function useAccountLoginParts({
+	provider,
+	account,
+	name,
+	fallback,
+	showIdentity,
+	usage,
+	onSignIn,
+}: AccountLogin): { desc: ReactNode; trailing: ReactNode } {
+	const identity = useLoginIdentity(provider, account?.dir);
+	const detail =
+		(showIdentity &&
+			[identity?.email, identity?.plan].filter(Boolean).join(" · ")) ||
+		fallback;
+	const described = showIdentity ? (
+		<Titled title={account?.dir ?? fallback}>
+			<span className="font-mono text-[10px]">{detail}</span>
+		</Titled>
+	) : (
+		detail
+	);
+	if (identity?.status !== "unauthenticated")
+		return { desc: described, trailing: usage };
+	return {
+		desc: (
+			<>
+				<span className="text-status-warn">{t("agents.status.signedOut")}</span>
+				{" · "}
+				{described}
+			</>
+		),
+		trailing: (
+			<Button
+				type="button"
+				size="xs"
+				variant="outline"
+				className="shrink-0"
+				aria-label={t("common.loginWithName", { name })}
+				onClick={(event) => {
+					// The row itself selects the account.
+					event.stopPropagation();
+					onSignIn();
+				}}
+			>
+				{t("common.login")}
+			</Button>
+		),
+	};
+}
+
+/** The provider's default login while no managed account exists. */
 function AccountCard({
 	active,
-	name,
-	desc,
-	usage,
-	onSelect,
+	login,
 }: {
 	active: boolean;
-	name: string;
-	desc: ReactNode;
-	usage?: ReactNode;
-	/** 없으면 안내 전용 카드 */
-	onSelect?: () => void;
+	login: AccountLogin;
 }) {
-	const interactive = Boolean(onSelect);
+	const { desc, trailing } = useAccountLoginParts(login);
 	return (
-		<Card
-			onClick={onSelect}
-			role={interactive ? "button" : undefined}
-			tabIndex={interactive ? 0 : undefined}
-			onKeyDown={
-				interactive
-					? (event) => {
-							if (event.key === "Enter" || event.key === " ") {
-								event.preventDefault();
-								onSelect?.();
-							}
-						}
-					: undefined
-			}
-			className={cn(
-				"flex w-full flex-row items-center gap-3 rounded-[11px]",
-				interactive && "cursor-pointer hover:bg-glass-tint-hover",
-			)}
-		>
+		<Card className="flex w-full flex-row items-center gap-3 rounded-[11px]">
 			<div className="flex min-w-0 flex-1 flex-col gap-1.5">
 				<div className="flex items-center gap-2">
-					<span className="text-sm font-medium text-foreground">{name}</span>
+					<span className="text-sm font-medium text-foreground">
+						{login.name}
+					</span>
 					{active && (
 						<Badge size="sm" variant="secondary">
 							{t("common.active")}
@@ -203,7 +246,7 @@ function AccountCard({
 				</div>
 				<div className="truncate text-xs text-muted-foreground">{desc}</div>
 			</div>
-			{usage}
+			{trailing}
 		</Card>
 	);
 }
@@ -211,22 +254,19 @@ function AccountCard({
 /** 계정 목록 행 (관리 계정이 하나라도 있을 때) — 라디오로 활성 계정을 고른다 */
 function AccountRow({
 	active,
-	name,
-	desc,
-	usage,
+	login,
 	onSelect,
 	menu,
 	editor,
 }: {
 	active: boolean;
-	name: string;
-	desc: ReactNode;
-	usage?: ReactNode;
+	login: AccountLogin;
 	onSelect: () => void;
 	menu?: ReactNode;
 	/** 이름 변경 중이면 제목 자리에 대신 렌더된다 */
 	editor?: ReactNode;
 }) {
+	const { desc, trailing } = useAccountLoginParts(login);
 	return (
 		<div
 			onClick={onSelect}
@@ -252,7 +292,7 @@ function AccountRow({
 					{editor ?? (
 						<>
 							<span className="text-sm font-medium text-foreground">
-								{name}
+								{login.name}
 							</span>
 							{active && (
 								<Badge size="sm" variant="secondary">
@@ -266,7 +306,7 @@ function AccountRow({
 					{desc}
 				</div>
 			</div>
-			{usage}
+			{trailing}
 			{menu && (
 				<span
 					className="flex h-5 w-6 shrink-0 items-center justify-center"
@@ -276,44 +316,6 @@ function AccountRow({
 				</span>
 			)}
 		</div>
-	);
-}
-
-function AccountIdentity({
-	provider,
-	dir,
-	fallback,
-}: {
-	provider: Provider;
-	dir: string | undefined;
-	fallback: string;
-}) {
-	const identity = useLoginIdentity(provider, dir);
-	const detail = [identity?.email, identity?.plan].filter(Boolean).join(" · ");
-	return (
-		<Titled title={dir ?? fallback}>
-			<span className="font-mono text-[10px]">
-				{detail || fallback}
-			</span>
-		</Titled>
-	);
-}
-
-function AccountDescription({
-	provider,
-	dir,
-	fallback,
-	showIdentity,
-}: {
-	provider: Provider;
-	dir: string | undefined;
-	fallback: string;
-	showIdentity: boolean;
-}) {
-	return showIdentity ? (
-		<AccountIdentity provider={provider} dir={dir} fallback={fallback} />
-	) : (
-		fallback
 	);
 }
 
@@ -362,8 +364,6 @@ export function AccountsPage({
 		renameAccount,
 		removeAccount,
 		setActiveAccount,
-		activeSpaceId,
-		findAccountById,
 	} = useAccountsPageState();
 	const { u5 } = useRecentUsage(accounts);
 	// 계정 분리를 지원하는 셋만 보여주면 설치해 둔 나머지 제공업체는 이 화면에
@@ -406,23 +406,34 @@ export function AccountsPage({
 		return <AccountUsageSummary meter={meter} />;
 	};
 
+	// The sign-in pane takes focus, so the page closes once it opens.
+	const signIn = (
+		provider: Provider,
+		name: string,
+		account?: AccountProfile,
+	) => {
+		if (openProviderSignIn(provider, name, account)) onClose();
+	};
+
+	const loginFor = (
+		provider: Provider,
+		name: string,
+		fallback: string,
+		account?: AccountProfile,
+	): AccountLogin => ({
+		provider,
+		account,
+		name,
+		fallback,
+		showIdentity: showLoginIdentity,
+		usage: accountUsageSummary(provider, account?.id, account?.dir),
+		onSignIn: () => signIn(provider, name, account),
+	});
+
 	const commitRename = () => {
 		const name = renameDraft.trim();
 		if (renaming && name) renameAccount(renaming, name);
 		setRenaming(null);
-	};
-
-	const openLogin = (accountId: string) => {
-		const acc = findAccountById(accountId);
-		if (!acc) return;
-		const api = getDockview(activeSpaceId);
-		if (!api) return;
-		openCommandTerminalOn(api, {
-			title: t("common.loginWithName", { name: acc.name }),
-			command: loginCmd(acc),
-			closeOnSuccess: true,
-		});
-		onClose();
 	};
 
 	const add = async (provider: Provider) => {
@@ -438,7 +449,7 @@ export function AccountsPage({
 			const acc = addAccount({ provider, name, dir });
 			setDraft("");
 			setAdding(null);
-			openLogin(acc.id);
+			signIn(provider, acc.name, acc);
 		} catch (e) {
 			setError({ provider, message: String(e) });
 		} finally {
@@ -559,16 +570,13 @@ export function AccountsPage({
 									// 관리 계정이 없으면 고를 대상이 이것뿐이라 안내 카드로 둔다.
 									<AccountCard
 										active={!activeId}
-										name={t("common.systemDefault")}
-										usage={accountUsageSummary(provider, undefined, undefined)}
-										desc={
-											<AccountDescription
-												provider={provider}
-												dir={undefined}
-												fallback={t("settings.accounts.systemLoginUntilManaged", { label: PROVIDERS[provider].label })}
-												showIdentity={showLoginIdentity}
-											/>
-										}
+										login={loginFor(
+											provider,
+											t("common.systemDefault"),
+											t("settings.accounts.systemLoginUntilManaged", {
+												label: PROVIDERS[provider].label,
+											}),
+										)}
 									/>
 								) : (
 									<Card
@@ -577,18 +585,13 @@ export function AccountsPage({
 									>
 										<AccountRow
 											active={!activeId}
-											name={t("common.systemDefault")}
-											usage={accountUsageSummary(provider, undefined, undefined)}
-											desc={
-												<AccountDescription
-													provider={provider}
-													dir={undefined}
-													fallback={t("settings.accounts.systemLoginLabel", {
-														label: PROVIDERS[provider].label,
-													})}
-													showIdentity={showLoginIdentity}
-												/>
-											}
+											login={loginFor(
+												provider,
+												t("common.systemDefault"),
+												t("settings.accounts.systemLoginLabel", {
+													label: PROVIDERS[provider].label,
+												}),
+											)}
 											onSelect={() => setActiveAccount(provider, undefined)}
 										/>
 										{pool.map((a) => (
@@ -611,16 +614,7 @@ export function AccountsPage({
 												) : (
 												<AccountRow
 													active={activeId === a.id}
-													name={a.name}
-													usage={accountUsageSummary(provider, a.id, a.dir)}
-													desc={
-														<AccountDescription
-															provider={provider}
-															dir={a.dir}
-															fallback={a.dir}
-															showIdentity={showLoginIdentity}
-														/>
-													}
+													login={loginFor(provider, a.name, a.dir, a)}
 													onSelect={() => setActiveAccount(provider, a.id)}
 													editor={
 														renaming === a.id ? (
