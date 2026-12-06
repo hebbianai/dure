@@ -2123,7 +2123,7 @@ pub fn run() {
     #[cfg(target_os = "macos")]
     let builder = builder.on_web_content_process_terminate(|webview| {
         mobile_simulator::live::close_window(webview.label());
-        conv::transcript_follow::end_page(webview.label(), true);
+        dure_agent_transcripts::follow::end_page(webview.label(), true);
         let retired_plugin_subscribers = webview
             .app_handle()
             .state::<plugin_issue_tracker::DureIssueTrackerState>()
