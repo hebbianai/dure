@@ -12,10 +12,13 @@
 //!    grants one.
 //! 4. **A grant.** A row on the resource gives the actor, or a set it belongs
 //!    to, a role that carries the action. A role counts only for the kinds
-//!    of principal that may hold it. A row on an ancestor counts only for an
-//!    action marked as inheriting, and never from above a boundary: nothing
-//!    on an organization reaches into a conversation.
-//! 5. **Owner ceiling.** The person who owns an agent must be allowed too.
+//!    of principal that may hold it, and beside the role it requires. A row
+//!    on an ancestor counts only for an action marked as inheriting, and
+//!    never from above a boundary: nothing on an organization reaches into
+//!    a conversation. An action marked author-only also needs the actor to
+//!    be the one who made the resource.
+//! 5. **Ceilings.** The person who owns an agent must be allowed too, and so
+//!    must every agent that manages it.
 //! 6. **Requester.** For the actions marked so, the person an agent is
 //!    working for must be allowed too.
 //!
@@ -32,11 +35,11 @@ mod v1;
 mod vocabulary;
 
 pub use authorize::{
-    AccessRequest, Actor, Allowance, Context, Decision, DenyReason, Grant, authorize,
+    AccessRequest, Actor, Allowance, Context, Decision, DenyReason, Grant, MAX_MANAGERS, authorize,
 };
 pub use facts::{MAX_SET_ROWS, PolicyFacts};
 pub use list::{ListError, MAX_PAGE, Page, PageRequest, authorized_objects, authorized_subjects};
 pub use relation::{Condition, RelationRow, SetRef, Subject};
 pub use row_check::{RowError, check_row};
 pub use snapshot::PolicySnapshot;
-pub use vocabulary::{ActionSpec, KindSpec, MAX_ANCESTRY, Policy, PolicyError, RoleSpec};
+pub use vocabulary::{ActionSpec, KindSpec, MAX_ANCESTRY, Policy, PolicyError, RoleDef, RoleSpec};

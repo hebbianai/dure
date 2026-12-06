@@ -4,10 +4,13 @@ mod support;
 
 use std::collections::BTreeMap;
 
-use dure_team::id::{Action, OrgId, PrincipalId, RelationId, ResourceId, ResourceKind, RoleName};
+use dure_team::id::{
+    Action, OrgId, PrincipalId, PrincipalKind, RelationId, ResourceId, ResourceKind, RoleName,
+};
 use dure_team::policy::{
     AccessRequest, ActionSpec, Actor, Allowance, Condition, Context, Decision, DenyReason, Grant,
-    Policy, PolicySnapshot, RelationRow, Subject, authorize,
+    Policy, PolicyFacts, PolicySnapshot, RelationRow, RoleDef, RowError, Subject, authorize,
+    check_row,
 };
 use dure_team::principal::{OrganizationFacts, OrganizationKind, PrincipalFacts, Standing};
 use dure_team::resource::{ResourceRef, Scope, ScopeKind};
@@ -19,17 +22,23 @@ fn request(
     now_ms: i64,
 ) -> AccessRequest {
     AccessRequest {
-        actor: Actor {
-            principal: principal.clone(),
-            device: None,
-            on_behalf_of: None,
-        },
+        actor: Actor::of(principal.clone()),
         action: action.clone(),
         resource: on.clone(),
         context: Context {
             now_ms,
             attested: true,
         },
+    }
+}
+
+fn person_role<'a>(name: &'a str, on: &'a str, actions: &'a [&'a str]) -> RoleDef<'a> {
+    RoleDef {
+        name,
+        on,
+        actions,
+        holders: &[PrincipalKind::PERSON],
+        requires: None,
     }
 }
 
@@ -94,6 +103,7 @@ fn the_built_in_vocabulary_is_exactly_what_the_contract_states() {
                 on: spec.on.to_string(),
                 reserved: spec.reserved,
                 inherits: spec.inherits,
+                author_only: spec.author_only,
                 requester_must_hold: spec.requester_must_hold,
                 needs_attestation: spec.needs_attestation,
                 team_only: spec.team_only,
@@ -107,8 +117,10 @@ fn the_built_in_vocabulary_is_exactly_what_the_contract_states() {
         .roles()
         .map(|(role, spec)| {
             let entry = support::RoleEntry {
+                on: spec.on.to_string(),
                 actions: spec.actions.iter().map(ToString::to_string).collect(),
                 holders: spec.holders.iter().map(ToString::to_string).collect(),
+                requires: spec.requires.as_ref().map(ToString::to_string),
             };
             (role.to_string(), entry)
         })
@@ -159,6 +171,7 @@ fn each_special_case_is_decided_as_written() {
                     principal: case.principal.clone(),
                     device: case.device.clone(),
                     on_behalf_of: case.on_behalf_of.clone(),
+                    managers: case.managers.clone(),
                 },
                 action: case.action.clone(),
                 resource: support::resource(&case.on),
@@ -200,26 +213,25 @@ struct Space {
     policy: Policy,
     facts: PolicySnapshot,
     reader: PrincipalId,
+    organization: ResourceRef,
     space: ResourceRef,
     file: ResourceRef,
 }
 
 fn space() -> Space {
-    let spec = |inherits| ActionSpec {
-        on: ResourceKind::new("file").expect("valid"),
-        reserved: false,
+    let file_action = |inherits| ActionSpec {
         inherits,
-        requester_must_hold: false,
-        needs_attestation: false,
-        team_only: false,
+        ..ActionSpec::on("file").expect("valid")
     };
     let policy = Policy::v1()
         .with_kind("space", ScopeKind::Organization, Some("organization"))
         .and_then(|policy| policy.with_kind("file", ScopeKind::Organization, Some("space")))
-        .and_then(|policy| policy.with_action("file.browse", spec(true)))
-        .and_then(|policy| policy.with_action("file.annotate", spec(false)))
-        .and_then(|policy| policy.with_role("space.reader", &["file.browse"], &["person"]))
-        .and_then(|policy| policy.with_role("space.annotator", &["file.annotate"], &["person"]))
+        .and_then(|policy| policy.with_action("file.browse", file_action(true)))
+        .and_then(|policy| policy.with_action("file.annotate", file_action(false)))
+        .and_then(|policy| policy.with_role(person_role("file.reader", "file", &["file.browse"])))
+        .and_then(|policy| {
+            policy.with_role(person_role("file.annotator", "file", &["file.annotate"]))
+        })
         .expect("an adapter's rows register");
 
     let org = OrgId::new("org-harbor").expect("valid");
@@ -232,56 +244,79 @@ fn space() -> Space {
             ResourceId::new(id).expect("valid"),
         )
     };
+    let organization = resource("organization", "org-harbor");
     let space = resource("space", "docs");
     let file = resource("file", "readme");
-    let row = |id: &str, role: &str| RelationRow {
-        id: RelationId::new(id).expect("valid"),
-        subject: Subject::Principal { id: reader.clone() },
-        role: RoleName::new(role).expect("valid"),
-        object: space.clone(),
-        condition: Condition::default(),
-    };
 
     let mut facts = PolicySnapshot::new();
     facts
-        .organization(
+        .add_organization(
             org,
             OrganizationFacts {
                 kind: OrganizationKind::Team,
                 person: None,
             },
         )
-        .principal(
+        .add_principal(
             reader.clone(),
             PrincipalFacts {
                 scope,
-                kind: dure_team::id::PrincipalKind::new("person").expect("valid"),
+                kind: PrincipalKind::new("person").expect("valid"),
                 standing: Standing::Active,
                 owner: None,
                 expires_at_ms: None,
             },
         )
-        .parent(file.clone(), space.clone())
-        .row(row("r-space-reader", "space.reader"))
-        .row(row("r-space-annotator", "space.annotator"));
+        .set_parent(space.clone(), organization.clone())
+        .set_parent(file.clone(), space.clone());
     Space {
         policy,
         facts,
         reader,
+        organization,
         space,
         file,
     }
+}
+
+fn row(id: &str, principal: &PrincipalId, role: &str, on: &ResourceRef) -> RelationRow {
+    RelationRow {
+        id: RelationId::new(id).expect("valid"),
+        subject: Subject::Principal {
+            id: principal.clone(),
+        },
+        role: RoleName::new(role).expect("valid"),
+        object: on.clone(),
+        condition: Condition::default(),
+    }
+}
+
+fn allowed_by(row: &str) -> Decision {
+    Decision::Allow(Allowance {
+        by: Grant::Relation(RelationId::new(row).expect("valid")),
+        valid_until_ms: None,
+    })
 }
 
 #[test]
 fn a_row_on_an_ancestor_grants_only_an_action_that_inherits() {
     let Space {
         policy,
-        facts,
+        mut facts,
         reader,
         space,
         file,
+        ..
     } = space();
+    facts.add_row(row("r-space-reader", &reader, "file.reader", &space));
+    // A role whose action does not inherit fits only its own kind, so this
+    // row could not have been written and is not read.
+    let annotator = row("r-space-annotator", &reader, "file.annotator", &space);
+    assert_eq!(
+        check_row(&policy, &facts, &annotator),
+        Err(RowError::RoleNotForObject)
+    );
+    facts.add_row(annotator);
     let ask = |action: &str, on: &ResourceRef| {
         authorize(
             &policy,
@@ -290,13 +325,7 @@ fn a_row_on_an_ancestor_grants_only_an_action_that_inherits() {
         )
     };
 
-    assert_eq!(
-        ask("file.browse", &file),
-        Decision::Allow(Allowance {
-            by: Grant::Relation(RelationId::new("r-space-reader").expect("valid")),
-            valid_until_ms: None,
-        })
-    );
+    assert_eq!(ask("file.browse", &file), allowed_by("r-space-reader"));
     assert_eq!(
         ask("file.annotate", &file),
         Decision::Deny(DenyReason::NoGrant)
@@ -309,6 +338,33 @@ fn a_row_on_an_ancestor_grants_only_an_action_that_inherits() {
 }
 
 #[test]
+fn a_parent_of_the_wrong_kind_is_no_parent() {
+    let Space {
+        policy,
+        mut facts,
+        reader,
+        organization,
+        file,
+        ..
+    } = space();
+    let browse = Action::new("file.browse").expect("valid");
+    facts.add_row(row("r-org-reader", &reader, "file.reader", &organization));
+
+    // Through its space, the file is reached from the organization.
+    assert_eq!(
+        authorize(&policy, &facts, &request(&reader, &browse, &file, 1000)),
+        allowed_by("r-org-reader")
+    );
+    // A store that names the organization as the file's parent, skipping the
+    // space a file belongs to, routes no grant.
+    facts.set_parent(file.clone(), organization);
+    assert_eq!(
+        authorize(&policy, &facts, &request(&reader, &browse, &file, 1000)),
+        Decision::Deny(DenyReason::NoGrant)
+    );
+}
+
+#[test]
 fn an_organization_the_store_does_not_know_is_refused() {
     let Space {
         policy,
@@ -317,96 +373,74 @@ fn an_organization_the_store_does_not_know_is_refused() {
         file,
         ..
     } = space();
-    // The principal claims a scope whose organization has no record.
-    let nowhere = Scope::Organization(OrgId::new("org-nowhere").expect("valid"));
-    let mut stray = facts_of(&facts, &reader);
-    stray.scope = nowhere.clone();
-    facts.principal(reader.clone(), stray);
-    let on = ResourceRef::new(nowhere, file.kind.clone(), file.id.clone());
+    let browse = Action::new("file.browse").expect("valid");
 
-    let decision = authorize(
-        &policy,
-        &facts,
-        &request(
-            &reader,
-            &Action::new("file.browse").expect("valid"),
-            &on,
-            1000,
-        ),
+    // An organization of a kind this build does not know admits nobody.
+    let harbor = OrgId::new("org-harbor").expect("valid");
+    let kind: OrganizationKind = serde_json::from_str("\"federation\"").expect("decodes");
+    assert_eq!(kind, OrganizationKind::Unknown);
+    facts.add_organization(harbor, OrganizationFacts { kind, person: None });
+    assert_eq!(
+        authorize(&policy, &facts, &request(&reader, &browse, &file, 1000)),
+        Decision::Deny(DenyReason::UnknownOrganization)
     );
-    assert_eq!(decision, Decision::Deny(DenyReason::UnknownOrganization));
+
+    // Nor does one with no record at all.
+    let nowhere = Scope::Organization(OrgId::new("org-nowhere").expect("valid"));
+    let mut stray = facts.principal(&reader).expect("a known principal");
+    stray.scope = nowhere.clone();
+    facts.add_principal(reader.clone(), stray);
+    let on = ResourceRef::new(nowhere, file.kind.clone(), file.id.clone());
+    assert_eq!(
+        authorize(&policy, &facts, &request(&reader, &browse, &on, 1000)),
+        Decision::Deny(DenyReason::UnknownOrganization)
+    );
 }
 
-fn facts_of(facts: &PolicySnapshot, principal: &PrincipalId) -> PrincipalFacts {
-    use dure_team::policy::PolicyFacts;
-    facts.principal(principal).expect("a known principal")
-}
-
-/// Messages below a conversation, registered the way the next slice will,
-/// with one action that inherits. The DM holds one message.
+/// With one more action on a message that inherits, registered the way a
+/// later slice registers its own.
 #[test]
 fn nothing_on_an_organization_reaches_into_a_conversation() {
     let fixture = support::fixture();
     let mut facts = fixture.snapshot();
-    let inherits = ActionSpec {
-        on: ResourceKind::new("message").expect("valid"),
-        reserved: false,
+    let pin = ActionSpec {
         inherits: true,
-        requester_must_hold: false,
-        needs_attestation: false,
-        team_only: false,
+        ..ActionSpec::on("message").expect("valid")
     };
     let policy = support::policy()
-        .with_kind("message", ScopeKind::Organization, Some("conversation"))
-        .and_then(|policy| policy.with_action("message.pin", inherits))
-        .and_then(|policy| policy.with_role("message.pinner", &["message.pin"], &["person"]))
+        .with_action("message.pin", pin)
+        .and_then(|policy| {
+            policy.with_role(person_role("message.pinner", "message", &["message.pin"]))
+        })
         .expect("the rows register");
 
     let harbor = support::resource("org-harbor/organization/org-harbor");
     let dm = support::resource("org-harbor/conversation/dm-theo-zoe");
-    let message = support::resource("org-harbor/message/m1");
-    facts.parent(message.clone(), dm.clone());
-    let pinner = |id: &str, principal: &str, on: &ResourceRef| RelationRow {
-        id: RelationId::new(id).expect("valid"),
-        subject: Subject::Principal {
-            id: PrincipalId::new(principal).expect("valid"),
-        },
-        role: RoleName::new("message.pinner").expect("valid"),
-        object: on.clone(),
-        condition: Condition::default(),
-    };
+    let message = support::resource("org-harbor/message/m-dm-zoe");
+    let mina = PrincipalId::new("prn-mina").expect("valid");
+    let theo = PrincipalId::new("prn-theo").expect("valid");
     // The organization's owner is given the role on the organization, and
     // one participant is given it on the DM itself.
-    let above = pinner("r-org-mina-pinner", "prn-mina", &harbor);
-    let inside = pinner("r-dm-theo-pinner", "prn-theo", &dm);
-    facts.row(above.clone()).row(inside.clone());
+    let above = row("r-org-mina-pinner", &mina, "message.pinner", &harbor);
+    let inside = row("r-dm-theo-pinner", &theo, "message.pinner", &dm);
+    facts.add_row(above.clone()).add_row(inside.clone());
 
     let pin = Action::new("message.pin").expect("valid");
-    let ask = |principal: &str| {
-        let principal = PrincipalId::new(principal).expect("valid");
+    let ask = |principal: &PrincipalId| {
         authorize(
             &policy,
             &facts,
-            &request(&principal, &pin, &message, fixture.now_ms),
+            &request(principal, &pin, &message, fixture.now_ms),
         )
     };
-    assert_eq!(ask("prn-mina"), Decision::Deny(DenyReason::NoGrant));
-    assert_eq!(
-        ask("prn-theo"),
-        Decision::Allow(Allowance {
-            by: Grant::Relation(inside.id.clone()),
-            valid_until_ms: None,
-        })
-    );
+    assert_eq!(ask(&mina), Decision::Deny(DenyReason::NoGrant));
+    assert_eq!(ask(&theo), allowed_by("r-dm-theo-pinner"));
     // The row above the boundary is refused when written, too.
     assert_eq!(
-        dure_team::policy::check_row(&policy, &facts, &above),
-        Err(dure_team::policy::RowError::RoleNotForObject)
+        check_row(&policy, &facts, &above),
+        Err(RowError::RoleNotForObject)
     );
-    assert_eq!(
-        dure_team::policy::check_row(&policy, &facts, &inside),
-        Ok(())
-    );
+    assert_eq!(check_row(&policy, &facts, &inside), Ok(()));
 }
 
 #[test]

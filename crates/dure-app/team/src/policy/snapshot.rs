@@ -24,32 +24,32 @@ impl PolicySnapshot {
         Self::default()
     }
 
-    pub fn organization(&mut self, id: OrgId, facts: OrganizationFacts) -> &mut Self {
+    pub fn add_organization(&mut self, id: OrgId, facts: OrganizationFacts) -> &mut Self {
         self.organizations.insert(id, facts);
         self
     }
 
-    pub fn principal(&mut self, id: PrincipalId, facts: PrincipalFacts) -> &mut Self {
+    pub fn add_principal(&mut self, id: PrincipalId, facts: PrincipalFacts) -> &mut Self {
         self.principals.insert(id, facts);
         self
     }
 
-    pub fn device(&mut self, id: DeviceId, facts: DeviceFacts) -> &mut Self {
+    pub fn add_device(&mut self, id: DeviceId, facts: DeviceFacts) -> &mut Self {
         self.devices.insert(id, facts);
         self
     }
 
-    pub fn parent(&mut self, child: ResourceRef, parent: ResourceRef) -> &mut Self {
+    pub fn set_parent(&mut self, child: ResourceRef, parent: ResourceRef) -> &mut Self {
         self.parents.insert(child, parent);
         self
     }
 
-    pub fn owner(&mut self, resource: ResourceRef, owner: PrincipalId) -> &mut Self {
+    pub fn set_owner(&mut self, resource: ResourceRef, owner: PrincipalId) -> &mut Self {
         self.owners.insert(resource, owner);
         self
     }
 
-    pub fn row(&mut self, row: RelationRow) -> &mut Self {
+    pub fn add_row(&mut self, row: RelationRow) -> &mut Self {
         self.rows.push(row);
         self
     }
