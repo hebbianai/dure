@@ -45,6 +45,7 @@ tokio-tungstenite = { version = "0.30", default-features = false, features = ["h
 [dev-dependencies]
 # The phone hub's relay registration is tested against a real relay.
 dure-relay = { path = "../../dure-relay" }
+dure-phone-hub = { path = "../phone-hub", features = ["test-support"] }
 tokio = { version = "1", features = ["test-util"] }
 sqlx = { version = "=0.9.1", default-features = false, features = ["runtime-tokio", "sqlite-bundled", "sqlite-unlock-notify"] }
 

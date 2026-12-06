@@ -803,27 +803,14 @@ mod tests {
         fingerprint: &str,
         token: &str,
     ) -> (hello::HubHelloAck, HubCatalog) {
-        let mut phone = TcpStream::connect(relay_endpoint).unwrap();
-        phone
-            .set_read_timeout(Some(Duration::from_secs(20)))
-            .unwrap();
-        write_frame(
-            &mut phone,
-            &RelayHello {
-                relay_protocol_version: RELAY_PROTOCOL_VERSION,
-                role: RelayRole::Client,
-                server_id: server_id.to_string(),
-                connection_id: None,
-            },
+        let (ack, mut tls) = crate::test_phone::ask(
+            relay_endpoint,
+            server_id,
+            fingerprint,
+            token,
+            hello::HubRequest::Catalog,
         )
-        .unwrap();
-        let answer: RelayAnswer = frame::read(&mut phone, MAX_RELAY_FRAME_BYTES).unwrap();
-        assert_eq!(answer, RelayAnswer::Paired);
-
-        let mut tls = pinned_client(phone, fingerprint);
-        tls.write_all(&hello::encode_hello(token).unwrap()).unwrap();
-        tls.flush().unwrap();
-        let ack = hello::read_ack(&mut tls).expect("허브가 이 기기를 받아들인다");
+        .expect("허브가 이 기기를 받아들인다");
         let catalog = dure_hub_protocol::catalog::read(&mut tls).expect("목록이 건너온다");
         (ack, catalog)
     }
@@ -1084,7 +1071,7 @@ mod tests {
             "멈춘 폰이 릴레이의 페어링 대기를 태워 버렸다"
         );
 
-        let mut tls = pinned_client(phone, &certificate.fingerprint());
+        let mut tls = crate::test_phone::pinned(phone, &certificate.fingerprint());
         tls.write_all(&hello::encode_hello(&device.token).unwrap())
             .unwrap();
         tls.flush().unwrap();
@@ -1151,91 +1138,5 @@ mod tests {
             "배포된 릴레이({endpoint})에 등록하지 못했습니다: {status:?}"
         );
         println!("등록됨: server_id={server_id} endpoint={endpoint}");
-    }
-
-    /// 폰 쪽 검증자와 같은 판단을 하는 최소 클라이언트.
-    ///
-    /// `mobile/src-tauri` 를 여기서 링크할 수는 없다(데스크탑이 폰 앱에
-    /// 의존하게 된다). 지문 비교는 두 쪽 모두 `dure_hub_protocol::fingerprint`
-    /// 를 부르므로 규칙 자체는 한 벌이다.
-    fn pinned_client(
-        transport: TcpStream,
-        pin: &str,
-    ) -> rustls::StreamOwned<rustls::ClientConnection, TcpStream> {
-        #[derive(Debug)]
-        struct Pinned {
-            fingerprint: String,
-            provider: Arc<rustls::crypto::CryptoProvider>,
-        }
-
-        impl rustls::client::danger::ServerCertVerifier for Pinned {
-            fn verify_server_cert(
-                &self,
-                end_entity: &rustls::pki_types::CertificateDer<'_>,
-                _intermediates: &[rustls::pki_types::CertificateDer<'_>],
-                _server_name: &rustls::pki_types::ServerName<'_>,
-                _ocsp: &[u8],
-                _now: rustls::pki_types::UnixTime,
-            ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
-                if dure_hub_protocol::fingerprint::matches(end_entity.as_ref(), &self.fingerprint) {
-                    Ok(rustls::client::danger::ServerCertVerified::assertion())
-                } else {
-                    Err(rustls::Error::General("지문이 다르다".into()))
-                }
-            }
-
-            fn verify_tls12_signature(
-                &self,
-                message: &[u8],
-                cert: &rustls::pki_types::CertificateDer<'_>,
-                dss: &rustls::DigitallySignedStruct,
-            ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error>
-            {
-                rustls::crypto::verify_tls12_signature(
-                    message,
-                    cert,
-                    dss,
-                    &self.provider.signature_verification_algorithms,
-                )
-            }
-
-            fn verify_tls13_signature(
-                &self,
-                message: &[u8],
-                cert: &rustls::pki_types::CertificateDer<'_>,
-                dss: &rustls::DigitallySignedStruct,
-            ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error>
-            {
-                rustls::crypto::verify_tls13_signature(
-                    message,
-                    cert,
-                    dss,
-                    &self.provider.signature_verification_algorithms,
-                )
-            }
-
-            fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-                self.provider
-                    .signature_verification_algorithms
-                    .supported_schemes()
-            }
-        }
-
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let config = rustls::ClientConfig::builder_with_provider(Arc::clone(&provider))
-            .with_safe_default_protocol_versions()
-            .unwrap()
-            .dangerous()
-            .with_custom_certificate_verifier(Arc::new(Pinned {
-                fingerprint: pin.to_string(),
-                provider,
-            }))
-            .with_no_client_auth();
-        let connection = rustls::ClientConnection::new(
-            Arc::new(config),
-            rustls::pki_types::ServerName::try_from("hub.invalid").unwrap(),
-        )
-        .unwrap();
-        rustls::StreamOwned::new(connection, transport)
     }
 }

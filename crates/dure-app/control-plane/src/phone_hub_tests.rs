@@ -23,6 +23,18 @@ fn toolchain(root: &Path) -> HmuxToolchainIdentity {
     }
 }
 
+/// Transcript roots no test writes to.
+fn nowhere() -> TranscriptLocations {
+    TranscriptLocations {
+        roots: dure_provider_profile::transcript::ProviderStateRoots::resolve(
+            Path::new("/nonexistent-home"),
+            None,
+            None,
+        ),
+        home: None,
+    }
+}
+
 /// A real relay on loopback.
 fn relay() -> String {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
@@ -34,13 +46,8 @@ fn relay() -> String {
 
 /// This service, holding the host lock, as `host_when_active` leaves it.
 async fn hosting(dure_home: &Path) -> PhoneHubService {
-    let service = PhoneHubService::new(dure_home, toolchain(dure_home));
-    let home = service.home.clone();
-    let lock = tokio::task::spawn_blocking(move || home.lock_host())
-        .await
-        .unwrap()
-        .unwrap();
-    service.begin(lock).await;
+    let service = PhoneHubService::new(dure_home, toolchain(dure_home), nowhere());
+    service.host().await.unwrap();
     service
 }
 
@@ -65,7 +72,7 @@ async fn wait_registered(service: &PhoneHubService) -> Value {
 #[tokio::test]
 async fn a_backend_that_does_not_host_answers_nothing() {
     let dure_home = tempfile::tempdir().unwrap();
-    let service = PhoneHubService::new(dure_home.path(), toolchain(dure_home.path()));
+    let service = PhoneHubService::new(dure_home.path(), toolchain(dure_home.path()), nowhere());
 
     let refused = service
         .dispatch(STATUS, &json!({ "schemaVersion": 1 }))

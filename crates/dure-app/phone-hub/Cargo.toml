@@ -44,6 +44,10 @@ terminal-state-protocol = { path = "../../../hmux/crates/terminal-state-protocol
 tokio = { version = "1", features = ["sync"] }
 url = "2"
 
+[features]
+# `test_phone`: a phone for tests of the hub's hosts.
+test-support = []
+
 [dev-dependencies]
 # The relay dialer's pass-through tests start a *real* relay: against a
 # stand-in, the tests pass our own assumptions, and a wrong registration proof

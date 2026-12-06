@@ -634,7 +634,11 @@ pub async fn prepare_with_agent_conversation_runtimes(
             &descriptor.generation,
             &options.home,
         ),
-        phone_hub: crate::phone_hub::PhoneHubService::new(&options.home, hmux_identity.clone()),
+        phone_hub: crate::phone_hub::PhoneHubService::new(
+            &options.home,
+            hmux_identity.clone(),
+            dure_agent_transcripts::TranscriptLocations::from_environment(),
+        ),
         descriptor,
         canonical_descriptor_path: descriptor_path,
         agent_providers: Arc::clone(&agent_providers),

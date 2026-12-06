@@ -60,6 +60,8 @@ pub(crate) fn hosts() -> bool {
 pub(crate) struct PhoneHubService {
     home: HubHome,
     hmux: HmuxToolchainIdentity,
+    /// Where this user's agents keep their transcripts.
+    transcripts: TranscriptLocations,
     hosting: Mutex<Option<Hosting>>,
 }
 
@@ -71,10 +73,15 @@ struct Hosting {
 }
 
 impl PhoneHubService {
-    pub(crate) fn new(dure_home: &Path, hmux: HmuxToolchainIdentity) -> Self {
+    pub(crate) fn new(
+        dure_home: &Path,
+        hmux: HmuxToolchainIdentity,
+        transcripts: TranscriptLocations,
+    ) -> Self {
         Self {
             home: HubHome::in_dure_home(dure_home),
             hmux,
+            transcripts,
             hosting: Mutex::new(None),
         }
     }
@@ -143,7 +150,18 @@ impl PhoneHubService {
         }
     }
 
-    /// Host with `lock`: open the home and restore what it records.
+    /// Take the host lock, waiting while another process holds it, then
+    /// host: open the home and restore what it records.
+    pub(crate) async fn host(&self) -> Result<(), String> {
+        let home = self.home.clone();
+        let lock = tokio::task::spawn_blocking(move || home.lock_host())
+            .await
+            .map_err(|error| error.to_string())?
+            .map_err(|error| error.to_string())?;
+        self.begin(lock).await;
+        Ok(())
+    }
+
     async fn begin(&self, lock: HostLock) {
         let state = self.home.state(&lock);
         let link = Arc::new(RelayLink::default());
@@ -238,7 +256,7 @@ impl PhoneHubService {
         )
         .serving_conversations(Arc::new(LocalConversations::new(
             local,
-            TranscriptLocations::from_environment(),
+            self.transcripts.clone(),
         )));
         match user_home() {
             Some(home) => services.browsing_folders_in(home),
@@ -264,11 +282,8 @@ pub(crate) async fn host_when_active(state: Arc<ServiceState>) {
         return;
     }
     state.wait_for_mutation_authority().await;
-    let home = state.phone_hub.home.clone();
-    match tokio::task::spawn_blocking(move || home.lock_host()).await {
-        Ok(Ok(lock)) => state.phone_hub.begin(lock).await,
-        Ok(Err(error)) => eprintln!("[phone-hub] Could not take the host lock: {error}"),
-        Err(error) => eprintln!("[phone-hub] The host lock wait stopped: {error}"),
+    if let Err(error) = state.phone_hub.host().await {
+        eprintln!("[phone-hub] Could not host the phone hub: {error}");
     }
 }
 
