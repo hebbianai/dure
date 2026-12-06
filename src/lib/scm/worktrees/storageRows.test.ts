@@ -38,7 +38,11 @@ const scan: WorktreeReclaimScan = {
 	checkouts: [running, idle, elsewhere, merged],
 };
 
-function entry(path: string, buildGib: number, extra: Partial<CheckoutStorage["checkouts"][number]> = {}) {
+function entry(
+	path: string,
+	buildGib: number,
+	extra: Partial<CheckoutStorage["checkouts"][number]> = {},
+) {
 	return {
 		path,
 		branch: null,
@@ -55,8 +59,14 @@ const storage: CheckoutStorage = {
 	volume: { id: "1", freeBytes: 40 * GIB, totalBytes: 400 * GIB },
 	checkouts: [
 		entry(REPO, 8, { branch: "main", main: true }),
-		entry(merged.instance.canonicalPath, 31, { reclaim: merged, reclaimReason: "merged" }),
-		entry(idle.instance.canonicalPath, 0, { reclaim: idle, reclaimReason: "no_session" }),
+		entry(merged.instance.canonicalPath, 31, {
+			reclaim: merged,
+			reclaimReason: "merged",
+		}),
+		entry(idle.instance.canonicalPath, 0, {
+			reclaim: idle,
+			reclaimReason: "no_session",
+		}),
 		entry(running.instance.canonicalPath, 12, { reclaim: running }),
 		entry(elsewhere.instance.canonicalPath, 0, { reclaim: elsewhere }),
 		entry(`${REPO}/.worktrees/by-hand`, 3, { branch: "by-hand" }),
@@ -67,7 +77,11 @@ const storage: CheckoutStorage = {
 describe("storage rows", () => {
 	it("lists each worktree once: removable first, then kept, then the main checkout", () => {
 		expect(
-			storageRows(scan, storage).map((row) => [row.branch, row.sizeBytes, row.status]),
+			storageRows(scan, storage).map((row) => [
+				row.branch,
+				row.sizeBytes,
+				row.status,
+			]),
 		).toEqual([
 			["agent/merged", 32 * GIB, { kind: "removable", reason: "merged" }],
 			["agent/idle", 2 * GIB, { kind: "removable", reason: "no_session" }],
@@ -89,7 +103,13 @@ describe("storage rows", () => {
 	});
 
 	it("follows the scan when there is no inspection yet", () => {
-		expect(storageRows(scan).map((row) => [row.branch, row.sizeBytes, row.status.kind])).toEqual([
+		expect(
+			storageRows(scan).map((row) => [
+				row.branch,
+				row.sizeBytes,
+				row.status.kind,
+			]),
+		).toEqual([
 			["agent/merged", 32 * GIB, "removable"],
 			["agent/idle", 2 * GIB, "removable"],
 			["agent/running", null, "kept"],
@@ -98,7 +118,10 @@ describe("storage rows", () => {
 	});
 
 	it("trusts a later scan over an older inspection for what may go", () => {
-		const later = { ...scan, checkouts: [{ ...merged, hold: "in_use" as const, sizeBytes: null }] };
+		const later = {
+			...scan,
+			checkouts: [{ ...merged, hold: "in_use" as const, sizeBytes: null }],
+		};
 		expect(storageRows(later, storage)[0]).toMatchObject({
 			branch: "agent/merged",
 			sizeBytes: 31 * GIB,

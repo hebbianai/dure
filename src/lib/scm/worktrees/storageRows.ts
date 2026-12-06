@@ -59,7 +59,8 @@ function candidateRow(
 	}
 	return {
 		...base,
-		sizeBytes: entry && entry.buildOutputBytes > 0 ? entry.buildOutputBytes : null,
+		sizeBytes:
+			entry && entry.buildOutputBytes > 0 ? entry.buildOutputBytes : null,
 		status: { kind: "kept", hold: candidate.hold },
 	};
 }
@@ -91,13 +92,19 @@ export function storageRows(
 	);
 	const listed = new Set(rows.map((row) => row.key));
 	for (const entry of storage?.checkouts ?? []) {
-		if (listed.has(entry.path) || entry.reclaim || entry.buildOutputBytes === 0) {
+		if (
+			listed.has(entry.path) ||
+			entry.reclaim ||
+			entry.buildOutputBytes === 0
+		) {
 			continue;
 		}
 		rows.push({
 			key: entry.path,
 			branch: entry.branch,
-			path: entry.main ? entry.path : nonDefaultPath(repositoryPath, entry.path),
+			path: entry.main
+				? entry.path
+				: nonDefaultPath(repositoryPath, entry.path),
 			sizeBytes: entry.buildOutputBytes,
 			status: entry.main ? { kind: "main" } : { kind: "notCreated" },
 		});

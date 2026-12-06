@@ -14,7 +14,6 @@ import { ErrorText } from "@/components/ui/error-text";
 import { InlineConfirmRow } from "@/components/ui/inline-confirm";
 import { RefreshButton } from "@/components/ui/refresh-button";
 import { t } from "@/lib/i18n";
-import { cn } from "@/lib/utils";
 import {
 	type StorageRow,
 	type StorageRowStatus,
@@ -38,6 +37,7 @@ import {
 	subscribeWorktreeReclaim,
 } from "@/lib/scm/worktrees/worktreeReclaimStore";
 import { formatBytes } from "@/lib/usage/systemResources";
+import { cn } from "@/lib/utils";
 import type { Project } from "@/types";
 
 function holdLabel(hold: WorktreeReclaimHold): string {
@@ -59,7 +59,10 @@ function holdLabel(hold: WorktreeReclaimHold): string {
 
 function SummaryText({ summary }: { summary: WorktreeReclaimSummary }) {
 	return (
-		<div role="status" className="flex flex-col gap-1 text-xs text-muted-foreground">
+		<div
+			role="status"
+			className="flex flex-col gap-1 text-xs text-muted-foreground"
+		>
 			{summary.removed > 0 ? (
 				<p>
 					{summary.removed === 1
@@ -108,7 +111,8 @@ function statusLabel(status: StorageRowStatus): string {
 }
 
 function rowName(row: StorageRow): string {
-	if (row.status.kind === "main") return t("settings.storage.worktrees.mainCheckout");
+	if (row.status.kind === "main")
+		return t("settings.storage.worktrees.mainCheckout");
 	return row.branch ?? t("settings.storage.worktrees.detached");
 }
 
@@ -132,7 +136,9 @@ function WorktreeRow({ row }: { row: StorageRow }) {
 			<span
 				className={cn(
 					"w-56 shrink-0 truncate text-right",
-					row.status.kind === "removable" ? "text-foreground" : "text-muted-foreground",
+					row.status.kind === "removable"
+						? "text-foreground"
+						: "text-muted-foreground",
 				)}
 				title={statusLabel(row.status)}
 			>
@@ -271,7 +277,8 @@ function ProjectWorktrees({
 /** One disk's free space and a thin bar of how full it is, in the warning
  *  color only below the low-disk line. */
 function VolumeLine({ volume, label }: { volume: VolumeSpace; label: string }) {
-	const used = volume.totalBytes > 0 ? 1 - volume.freeBytes / volume.totalBytes : 0;
+	const used =
+		volume.totalBytes > 0 ? 1 - volume.freeBytes / volume.totalBytes : 0;
 	return (
 		<div className="flex max-w-80 flex-col gap-1">
 			<p className="text-xs tabular-nums text-muted-foreground">{label}</p>
@@ -286,7 +293,9 @@ function VolumeLine({ volume, label }: { volume: VolumeSpace; label: string }) {
 				<div
 					className={cn(
 						"h-full rounded-full",
-						isLowDiskSpace(volume) ? "bg-status-warn" : "bg-muted-foreground/50",
+						isLowDiskSpace(volume)
+							? "bg-status-warn"
+							: "bg-muted-foreground/50",
 					)}
 					style={{ width: `${Math.min(100, Math.max(0, used * 100))}%` }}
 				/>
