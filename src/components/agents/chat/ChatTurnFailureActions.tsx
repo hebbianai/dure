@@ -104,9 +104,16 @@ export function useChatRecoveryMove(
 		: surface?.recovery?.moves?.get(itemId);
 }
 
-/** A move in the words of the turn it answered: both accounts, each with
- * the organization its provider reports. */
+/** A move in the words of the turn it answered: both accounts, and the
+ * organization they share once, or each one's when they differ. */
 export function recoveryMoveText(move: StructuredAgentPaneMoveV1): string {
+	if (move.sharedOrganization !== null) {
+		return t("agents.chat.recovery.movedWithin", {
+			from: move.from.account,
+			to: move.to.account,
+			organization: move.sharedOrganization,
+		});
+	}
 	const side = ({ account, organization }: StructuredAgentPaneMoveSideV1) =>
 		organization === null
 			? t("agents.chat.recovery.moveSideUnknown", { account })

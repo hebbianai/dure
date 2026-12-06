@@ -253,7 +253,10 @@ describe("a failed turn's actions", () => {
 	});
 
 	it("name each move on the turn it answered, with both organizations", () => {
-		const rows = failedTurns({ reason: "usage_limit" }, { reason: "usage_limit" });
+		const rows = failedTurns(
+			{ reason: "usage_limit" },
+			{ reason: "usage_limit" },
+		);
 		const failures = rows.filter(
 			(row) =>
 				row.item.body.type === "lifecycle" &&
@@ -261,15 +264,19 @@ describe("a failed turn's actions", () => {
 		);
 		const moves = new Map(
 			[
+				// Within one organization, named once.
 				{
 					failureItemId: failures[0]!.item.itemId,
 					from: { account: "personal", organization: "Example Co" },
 					to: { account: "work", organization: "Example Co" },
+					sharedOrganization: "Example Co",
 				},
+				// Across organizations, each named.
 				{
 					failureItemId: failures[1]!.item.itemId,
 					from: { account: "work", organization: "Example Co" },
 					to: { account: "spare", organization: null },
+					sharedOrganization: null,
 				},
 			].map((move) => [move.failureItemId, move]),
 		);
@@ -290,9 +297,10 @@ describe("a failed turn's actions", () => {
 				(move) => move.textContent,
 			),
 		).toEqual([
-			t("agents.chat.recovery.moved", {
-				from: side("personal", "Example Co"),
-				to: side("work", "Example Co"),
+			t("agents.chat.recovery.movedWithin", {
+				from: "personal",
+				to: "work",
+				organization: "Example Co",
 			}),
 			t("agents.chat.recovery.moved", {
 				from: side("work", "Example Co"),

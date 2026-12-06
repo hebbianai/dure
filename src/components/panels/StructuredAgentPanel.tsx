@@ -11,12 +11,9 @@ import { useChatPaneActions } from "@/components/agents/chat/useChatPaneActions"
 import { useConversationTitle } from "@/components/agents/chat/useConversationTitle";
 import { useUsageLimitHandoff } from "@/components/agents/chat/useUsageLimitHandoff";
 import { useAgentRecoveryRead } from "@/components/agents/chat/useAgentRecoveryRead";
-import type {
-	RecoveryMove,
-	RecoveryObservation,
-} from "@/lib/agents/accountRecoveryContract";
+import type { RecoveryObservation } from "@/lib/agents/accountRecoveryContract";
 import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
-import type { StructuredAgentPaneMoveV1 } from "@/lib/agents/chat/structuredAgentPaneSurface";
+import { structuredAgentPaneMoves } from "@/lib/agents/chat/structuredAgentPaneSurface";
 import { useAgentPaneAttentionAck } from "@/components/agents/useAgentPaneAttentionAck";
 import {
 	useRuntimeOwnedRequest,
@@ -516,7 +513,7 @@ export function StructuredAgentPanel({
 						continuesAtMs:
 							handoffView.kind === "continues" ? handoffView.atMs : null,
 						held: handoffView.kind === "continues" && held ? held : null,
-						moves: paneRecoveryMoves(recoveryRead?.moves),
+						moves: structuredAgentPaneMoves(recoveryRead?.moves),
 					}
 				: null,
 		},
@@ -666,28 +663,4 @@ function recoveryReadRevision(
 				recovery.target?.profile.referenceId ?? "",
 			].join(":")
 		: "";
-}
-
-/** A Chat's moves for its presentation: each on the failed item it
- * answered, each side named by its account and organization. */
-function paneRecoveryMoves(
-	moves: readonly RecoveryMove[] | undefined,
-): StructuredAgentPaneMoveV1[] {
-	const side = (move: RecoveryMove["from"]) => ({
-		account: move.name,
-		organization: move.organization
-			? (move.organization.name ?? move.organization.id)
-			: null,
-	});
-	return (moves ?? []).flatMap((move) =>
-		move.failureItemId
-			? [
-					{
-						failureItemId: move.failureItemId,
-						from: side(move.from),
-						to: side(move.to),
-					},
-				]
-			: [],
-	);
 }
