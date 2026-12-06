@@ -94,9 +94,11 @@ export const BACKEND_SETUP_GUIDE =
 const NEXT_STEPS = Object.freeze({
   backend_profiles_add_host_key_unknown: "Connect to it once with ssh, then retry",
   backend_profiles_add_no_backend:
-    "Start one there, then retry: on a Mac, open the Dure app; on another host, " +
-    "build the Dure CLI there from the source revision `dure version --json` prints " +
-    `on this computer and run \`dure backend activate\`. Steps: ${BACKEND_SETUP_GUIDE}`,
+    "Start one there: on a Linux host, run `dure backend install` from this computer " +
+    "with the same ID and --host, which installs this computer's release there and adds " +
+    "this profile; on a Mac, open the Dure app, then retry; on another host, build the " +
+    "Dure CLI there from the source revision `dure version --json` prints on this " +
+    `computer, run \`dure backend activate\`, then retry. Steps: ${BACKEND_SETUP_GUIDE}`,
   backend_profiles_add_password_auth: "Register it with a key file or an SSH agent",
   backend_profiles_add_ssh_failed: "Check its key, SSH agent and network, then retry",
 });

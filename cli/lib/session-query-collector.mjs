@@ -1,25 +1,26 @@
 import { backendReleaseCurrency, observeBackendRelease } from "./backend-release.mjs";
 import { recordedManagedLocalProfile } from "./local-backend.mjs";
 import { readRecoveryWaits } from "./recovery-waits.mjs";
-import {
-  DEFAULT_SESSION_QUERY_DEADLINE_MS,
-  collectAliveSessionQuery,
-  collectSessionQuery,
-} from "./session-query.mjs";
+import { collectAliveSessionQuery, collectLiveFirstSessionQuery } from "./session-census.mjs";
+import { DEFAULT_SESSION_QUERY_DEADLINE_MS } from "./session-query.mjs";
 
 // What `dure ls` and `dure inspect` collect: the session census, plus what the
 // backend that owns a listing reports beside it, each read once for the whole
 // listing and alongside it, within its deadline.
 
 /** The collector for one query. --alive (`alive`) filters every page of the
- * census. A Hmux listing of this machine (no `backend`) reads its backend
- * facts from the managed local backend as its catalog records it, so listing
- * still never starts a service. */
+ * census; a plain listing puts every live Session of the census first. A Hmux
+ * listing of this machine (no `backend`) reads its backend facts from the
+ * managed local backend as its catalog records it, so listing still never
+ * starts a service. */
 export function sessionQueryCollector({ alive = false, backend = null, clientVersion }) {
   const localProfile = backend ? null : recordedManagedLocalProfile();
   const localBackend = localProfile && { profile: localProfile, transportOptions: {} };
   return withBackendRelease(
-    withRecoveryWaits(alive ? collectAliveSessionQuery : collectSessionQuery, { localBackend }),
+    withRecoveryWaits(
+      alive ? collectAliveSessionQuery : collectLiveFirstSessionQuery,
+      { localBackend },
+    ),
     { clientVersion, localBackend },
   );
 }

@@ -1,0 +1,651 @@
+import { spawnSync } from "node:child_process";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import {
+  createReadStream,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  HOST_FACTS_SCRIPT,
+  HOST_INSTALL_COMMAND,
+  HOST_READINESS_SCRIPT,
+  HOST_ROLLBACK_SCRIPT,
+} from "../cli/lib/backend-install-host.mjs";
+import { formatBackendInstallReport, installSshBackend } from "../cli/lib/backend-install.mjs";
+import { BACKEND_PROFILES_KIND, loadBackendProfiles } from "../cli/lib/backend-profiles.mjs";
+import { exchangeSshStdio } from "../cli/lib/backend-ssh-stdio.mjs";
+import { debDataArchive, debInstalledSizeKiB } from "../cli/lib/deb-archive.mjs";
+import {
+  LINUX_DEB_DURE_CLI_PAYLOAD,
+  RELEASE_REPOSITORY,
+  linuxDebPackage,
+} from "../cli/lib/release-assets.mjs";
+import { downloadVerifiedReleaseAsset } from "../cli/lib/release-download.mjs";
+import {
+  DURE_UPDATER_PUBLIC_KEY,
+  verifyUpdaterSignature,
+} from "../cli/lib/updater-signature.mjs";
+import { LINUX_UPDATER_PACKAGES } from "./lib/beta-release-metadata.mjs";
+import {
+  RELEASE_REPOSITORY as PUBLISHED_REPOSITORY,
+  verifyUpdaterSignature as verifyPublishedSignature,
+} from "./lib/public-release-contract.mjs";
+import { sshBackendProfile } from "./lib/dure-cli-ssh-fixture.mjs";
+
+const VERSION = "0.2.88";
+const DEB = `Dure_${VERSION}_amd64.deb`;
+const GENERATION = "local-v1-0123456789abcdef0123456789abcdef";
+const SOCKET_PATH = "/home/dure/.dure/backend/control-plane.sock";
+const CAPABILITIES = ["backend.transport.ssh_gateway", "projects.list", "sessions.list"];
+const KNOWN_HOST = "vm.example.test ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIfixture";
+const HOST = { id: "host-vm1", name: "VM", host: "vm.example.test", port: 22, user: "dure", auth: "auto" };
+const BUILD_ID = "0.2.88+8c934ba45c70709e";
+const INSTALL_ROOT = "/home/dure/.local/share/hebbian-ide-cli";
+const INSTALLED_KIB = 1000;
+const SOURCE_BUILD_GUIDE = "https://docs.dureai.dev/en/cli-and-automation#add-a-remote-backend";
+
+const roots = [];
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+function scratch(prefix) {
+  const root = mkdtempSync(join(tmpdir(), prefix));
+  roots.push(root);
+  return root;
+}
+
+/** One `ar` member: a 60-byte header and the data, padded to an even length. */
+function arMember(name, data) {
+  const field = (value, width) => String(value).padEnd(width, " ");
+  const header = `${field(name, 16)}${field(0, 12)}${field(0, 6)}${field(0, 6)}${field(100644, 8)}${field(data.length, 10)}\`\n`;
+  return Buffer.concat([Buffer.from(header, "latin1"), data, data.length % 2 ? Buffer.from("\n") : Buffer.alloc(0)]);
+}
+
+/** A gzip tar holding `./control`, as dpkg-deb writes it. */
+function controlArchive(installedSizeKiB) {
+  const root = scratch("dure-deb-control-");
+  writeFileSync(
+    join(root, "control"),
+    `Package: dure\nVersion: ${VERSION}\nArchitecture: amd64\nInstalled-Size: ${installedSizeKiB}\n`,
+  );
+  const archive = join(root, "control.tar.gz");
+  expect(spawnSync("tar", ["-czf", archive, "-C", root, "./control"]).status).toBe(0);
+  return readFileSync(archive);
+}
+
+function debPackage(data, { dataName = "data.tar.gz", installedSizeKiB = INSTALLED_KIB } = {}) {
+  return Buffer.concat([
+    Buffer.from("!<arch>\n"),
+    arMember("debian-binary", Buffer.from("2.0\n")),
+    arMember("control.tar.gz", controlArchive(installedSizeKiB)),
+    arMember(dataName, data),
+  ]);
+}
+
+/** A release signing key and a signer that writes Tauri's updater signature. */
+function releaseKey() {
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const keyId = Buffer.from("0102030405060708", "hex");
+  const raw = publicKey.export({ format: "der", type: "spki" }).subarray(-32);
+  const key = Buffer.from(
+    `untrusted comment: test key\n${Buffer.concat([Buffer.from("Ed"), keyId, raw]).toString("base64")}\n`,
+  ).toString("base64");
+  const signFor = (bytes, file) => {
+    const signature = sign(null, createHash("blake2b512").update(bytes).digest(), privateKey);
+    const comment = `timestamp:1\tfile:${file}`;
+    const global = sign(null, Buffer.concat([signature, Buffer.from(comment)]), privateKey);
+    return Buffer.from(
+      `untrusted comment: fixture\n${Buffer.concat([Buffer.from("ED"), keyId, signature]).toString("base64")}\ntrusted comment: ${comment}\n${global.toString("base64")}\n`,
+    ).toString("base64");
+  };
+  return { key, signFor };
+}
+
+/** A GitHub that publishes one release with the package and its signature. */
+function releaseServer({ bytes, signature, digest, status = 200, draft = false }) {
+  const fetchImpl = async (url) => {
+    if (url === `https://api.github.com/repos/hebbianai/dure/releases/tags/v${VERSION}`) {
+      if (status !== 200) return new Response("{}", { status });
+      return Response.json({
+        draft,
+        assets: [
+          { name: DEB, size: bytes.length, digest: `sha256:${digest ?? createHash("sha256").update(bytes).digest("hex")}` },
+          { name: `${DEB}.sig`, size: signature.length, digest: "sha256:0" },
+        ],
+      });
+    }
+    const base = `https://github.com/hebbianai/dure/releases/download/v${VERSION}/`;
+    if (url === `${base}${DEB}`) return new Response(bytes);
+    if (url === `${base}${DEB}.sig`) return new Response(signature);
+    return new Response("missing", { status: 404 });
+  };
+  return { fetchImpl };
+}
+
+async function refusal(promise) {
+  try {
+    await promise;
+  } catch (error) {
+    return error;
+  }
+  throw new Error("expected a refusal");
+}
+
+describe("the installer's fixed parts", () => {
+  it("names the same updater key as the app", () => {
+    const config = JSON.parse(readFileSync(new URL("../src-tauri/tauri.conf.json", import.meta.url), "utf8"));
+    expect(DURE_UPDATER_PUBLIC_KEY).toBe(config.plugins.updater.pubkey);
+  });
+
+  it("downloads the packages the release scripts publish, from the same repository", () => {
+    for (const arch of ["x86_64", "aarch64"]) {
+      const published = LINUX_UPDATER_PACKAGES.find((entry) => entry.platform === `linux-${arch}-deb`);
+      expect(linuxDebPackage(arch, VERSION)).toBe(published.file(VERSION));
+    }
+    expect(linuxDebPackage("riscv64", VERSION)).toBeNull();
+    expect(RELEASE_REPOSITORY).toBe(PUBLISHED_REPOSITORY);
+  });
+
+  it("accepts and refuses exactly the signatures the release scripts do", () => {
+    const root = scratch("dure-signature-");
+    const file = join(root, DEB);
+    writeFileSync(file, "package bytes");
+    const { key, signFor } = releaseKey();
+    const signature = signFor(readFileSync(file), DEB);
+    const otherKey = releaseKey().key;
+    for (const verifyWith of [verifyUpdaterSignature, verifyPublishedSignature]) {
+      expect(() => verifyWith(file, key, signature)).not.toThrow();
+      expect(() => verifyWith(file, otherKey, signature)).toThrow("release_updater_signature_invalid");
+    }
+    expect(verifyUpdaterSignature(file, key, signature)).toEqual({ timestamp: "1", file: DEB });
+  });
+
+  it("looks for the CLI payload where Linux packaging puts it", () => {
+    const config = JSON.parse(readFileSync(new URL("../src-tauri/tauri.conf.json", import.meta.url), "utf8"));
+    const packaging = readFileSync(new URL("./linux-release-packages.mjs", import.meta.url), "utf8");
+    expect(packaging).toContain('const DURE_CLI = "resources/dure-cli";');
+    expect(LINUX_DEB_DURE_CLI_PAYLOAD).toBe(`usr/lib/${config.productName}/resources/dure-cli`);
+  });
+});
+
+describe("Debian package data", () => {
+  it("finds the data archive's exact byte range and the installed size", () => {
+    const root = scratch("dure-deb-");
+    const data = Buffer.from("gzip bytes of the installed files");
+    const file = join(root, DEB);
+    const bytes = debPackage(data, { installedSizeKiB: 491256 });
+    writeFileSync(file, bytes);
+
+    const { offset, size } = debDataArchive(file);
+
+    expect(bytes.subarray(offset, offset + size)).toEqual(data);
+    expect(debInstalledSizeKiB(file)).toBe(491256);
+  });
+
+  it("refuses another compression and anything that is not a package", () => {
+    const root = scratch("dure-deb-");
+    writeFileSync(join(root, "xz.deb"), debPackage(Buffer.from("x"), { dataName: "data.tar.xz" }));
+    writeFileSync(join(root, "text.deb"), "not an archive");
+
+    expect(() => debDataArchive(join(root, "xz.deb"))).toThrow("deb_archive_compression_unsupported");
+    expect(() => debDataArchive(join(root, "text.deb"))).toThrow("deb_archive_invalid");
+  });
+});
+
+describe("streaming to the host", () => {
+  it("sends exactly the file range on the command's stdin", async () => {
+    const root = scratch("dure-ssh-stream-");
+    const file = join(root, DEB);
+    const bytes = debPackage(Buffer.alloc(300_000, 7));
+    writeFileSync(file, bytes);
+    const { offset, size } = debDataArchive(file);
+
+    const exchange = await exchangeSshStdio(
+      ["cat"],
+      createReadStream(file, { start: offset, end: offset + size - 1 }),
+      { deadlineMs: 10_000, maxResponseBytes: 1024 * 1024 },
+    );
+
+    expect(exchange.kind).toBe("success");
+    expect(exchange.stdout).toEqual(bytes.subarray(offset, offset + size));
+  });
+});
+
+describe("verified release download", () => {
+  const bytes = debPackage(Buffer.from("payload"));
+
+  function download(server, key) {
+    return downloadVerifiedReleaseAsset({
+      version: VERSION,
+      name: DEB,
+      directory: scratch("dure-release-"),
+      fetchImpl: server.fetchImpl,
+      publicKey: key,
+    });
+  }
+
+  it("keeps a package whose digest and signature both match", async () => {
+    const { key, signFor } = releaseKey();
+    const asset = await download(releaseServer({ bytes, signature: signFor(bytes, DEB) }), key);
+
+    expect(readFileSync(asset.file)).toEqual(bytes);
+    expect(asset.sha256).toBe(createHash("sha256").update(bytes).digest("hex"));
+  });
+
+  it("refuses bytes the release did not record", async () => {
+    const { key, signFor } = releaseKey();
+    const error = await refusal(
+      download(releaseServer({ bytes, signature: signFor(bytes, DEB), digest: "0".repeat(64) }), key),
+    );
+    expect(error.code).toBe("release_asset_mismatch");
+  });
+
+  it("refuses a signature by another key or for another file", async () => {
+    const { key, signFor } = releaseKey();
+    const other = releaseKey();
+    const otherKey = await refusal(download(releaseServer({ bytes, signature: other.signFor(bytes, DEB) }), key));
+    const otherFile = await refusal(
+      download(releaseServer({ bytes, signature: signFor(bytes, `Dure_${VERSION}_arm64.deb`) }), key),
+    );
+
+    expect(otherKey.code).toBe("release_signature_invalid");
+    expect(otherFile.code).toBe("release_signature_invalid");
+    expect(otherFile.message).toContain("signed for another file");
+  });
+
+  it("stops reading a signature that is far larger than any signature", async () => {
+    const { key, signFor } = releaseKey();
+    const server = releaseServer({ bytes, signature: signFor(bytes, DEB) });
+    const oversized = async (url) =>
+      url.endsWith(".sig") ? new Response(Buffer.alloc(1024 * 1024, 65)) : server.fetchImpl(url);
+
+    const error = await refusal(download({ fetchImpl: oversized }, key));
+
+    expect(error.code).toBe("release_signature_invalid");
+    expect(error.message).toContain("response too large");
+  });
+
+  it("says when this version has no published release", async () => {
+    const { key, signFor } = releaseKey();
+    const missing = await refusal(download(releaseServer({ bytes, signature: signFor(bytes, DEB), status: 404 }), key));
+    const draft = await refusal(download(releaseServer({ bytes, signature: signFor(bytes, DEB), draft: true }), key));
+
+    expect(missing.code).toBe("release_unavailable");
+    expect(draft.code).toBe("release_unavailable");
+  });
+});
+
+const STEP = "dure-backend-install step";
+const json = (value) => JSON.stringify(value);
+
+function factsOutput({
+  system = "Linux",
+  machine = "x86_64",
+  longBit = "64",
+  libc = "glibc 2.39",
+  freeKiB = "50000000",
+  installed,
+} = {}) {
+  return [
+    `system=${system}`,
+    `machine=${machine}`,
+    `longBit=${longBit}`,
+    `libc=${libc}`,
+    `freeKiB=${freeKiB}`,
+    ...(installed === undefined ? [] : [`installed=${installed}`]),
+    "",
+  ].join("\n");
+}
+
+/** What the host prints for a good install; `running` is the backend after activation. */
+function installOutput({ running = `${INSTALL_ROOT}/versions/${BUILD_ID}/bin/dure-control-plane` } = {}) {
+  return [
+    `${STEP} extract`,
+    `${STEP} backup`,
+    `${STEP} install`,
+    json({ schemaVersion: 1, buildId: BUILD_ID, installRoot: INSTALL_ROOT }),
+    `${STEP} activate`,
+    "(node:42) ExperimentalWarning: a warning on stderr",
+    json({ status: "ready", authority: { backendId: "dure-local", generation: GENERATION } }),
+    `${STEP} running`,
+    json({ backendId: "dure-local", generation: GENERATION, controlPlaneIdentity: { executablePath: running } }),
+    "",
+  ].join("\n");
+}
+
+function readinessOutput() {
+  return [
+    `${STEP} prepare`,
+    json({
+      kind: "dure.backend.prepare",
+      dependencies: [
+        {
+          id: "claude-chat-runtime",
+          label: "Claude chat runtime",
+          ok: false,
+          state: "not_provisioned",
+          fixCommand: "dure backend prepare",
+          guidance: "… downloading it here failed (download_failed) …",
+        },
+      ],
+    }),
+    `${STEP} check`,
+    // `dure doctor --json` prints indented JSON over many lines.
+    JSON.stringify(
+      {
+        schemaVersion: 1,
+        dependencies: [
+          {
+            id: "terminal-launch-integration",
+            label: "terminal-session launch\u001b[2J integration",
+            ok: false,
+            state: "unavailable",
+            guidance: "Open the Dure app on this host once to publish it.\u0007",
+          },
+          { id: "claude-chat-runtime", label: "Claude chat runtime", ok: false, guidance: "stale" },
+          { id: "dure-skills", label: "Dure skills", ok: true, fixCommand: "dure skills install --global" },
+        ],
+      },
+      null,
+      2,
+    ),
+    "",
+  ].join("\n");
+}
+
+const success = (stdout) => ({ kind: "success", stdout: Buffer.from(stdout) });
+
+/**
+ * A Linux host behind the SSH exchange. It answers the read-only facts, takes
+ * the streamed archive and reports each install step, rolls back on request,
+ * serves the backend a pin reads, and reports what is not ready yet.
+ */
+function linuxHost({
+  facts = factsOutput(),
+  install = () => success(installOutput()),
+  readiness = () => success(readinessOutput()),
+} = {}) {
+  const calls = [];
+  const streamed = [];
+  const sshExchange = async (argv, input) => {
+    const command = argv.at(-1);
+    if (command === HOST_INSTALL_COMMAND) {
+      calls.push("install");
+      const chunks = [];
+      for await (const chunk of input) chunks.push(chunk);
+      streamed.push(Buffer.concat(chunks));
+      return install();
+    }
+    if (command === "/bin/sh -s") {
+      const script = input.toString("utf8");
+      const named = [
+        [HOST_FACTS_SCRIPT, "facts", () => success(facts)],
+        [HOST_ROLLBACK_SCRIPT, "rollback", () => success("restored\n")],
+        [HOST_READINESS_SCRIPT, "readiness", readiness],
+      ].find(([known]) => known === script);
+      if (named) {
+        calls.push(named[1]);
+        return named[2]();
+      }
+      calls.push("descriptor");
+      return success(json({ backendId: "dure-local", generation: GENERATION, socketPath: SOCKET_PATH }));
+    }
+    calls.push("ping");
+    const request = JSON.parse(input.toString("utf8"));
+    return success(
+      json({
+        schemaVersion: 1,
+        apiVersion: "dure.backend-transport/v1",
+        kind: "dure.backend.response",
+        requestId: request.requestId,
+        backend: {
+          id: "dure-local",
+          generation: GENERATION,
+          protocol: { major: 1, minor: 0 },
+          capabilities: CAPABILITIES,
+          observedAtMs: Date.now(),
+        },
+        result: { schemaVersion: 1, status: "ready" },
+      }),
+    );
+  };
+  return { calls, streamed, sshExchange };
+}
+
+describe("dure backend install", () => {
+  const data = Buffer.from("the package's data.tar.gz");
+  const bytes = debPackage(data);
+
+  function machine(host, { fetchImpl, signer, allowDowngrade } = {}) {
+    const root = scratch("dure-backend-install-");
+    writeFileSync(
+      join(root, "backend-profiles.json"),
+      `${json({
+        schemaVersion: 1,
+        kind: BACKEND_PROFILES_KIND,
+        profiles: [sshBackendProfile({ id: "other", defaultProfile: true })],
+      })}\n`,
+      { mode: 0o600 },
+    );
+    const { key, signFor } = releaseKey();
+    const server = releaseServer({ bytes, signature: (signer ?? signFor)(bytes, DEB) });
+    const environment = { DURE_HOME: root };
+    const temporaryRoot = scratch("dure-backend-install-download-");
+    const requests = [];
+    return {
+      requests,
+      temporaryRoot,
+      profiles: () => loadBackendProfiles({ environment }).profiles.map((profile) => profile.id),
+      run: () =>
+        installSshBackend(
+          { profileId: "vm-1", hostId: HOST.id },
+          {
+            environment,
+            loadCatalog: async () => loadBackendProfiles({ environment }),
+            lookupHost: async () => HOST,
+            readKnownHostKeys: () => [KNOWN_HOST],
+            sshExchange: host.sshExchange,
+            packageVersion: VERSION,
+            allowDowngrade,
+            fetchImpl: async (url) => {
+              requests.push(url);
+              return (fetchImpl ?? server.fetchImpl)(url);
+            },
+            publicKey: key,
+            temporaryRoot,
+          },
+        ),
+    };
+  }
+
+  it("reads the host, installs this release, pins it, then reports what is not ready yet", async () => {
+    const host = linuxHost();
+    const { run, profiles, temporaryRoot } = machine(host);
+
+    const report = await run();
+
+    expect(host.calls).toEqual(["facts", "install", "descriptor", "ping", "readiness"]);
+    expect(host.streamed).toEqual([data]);
+    expect(report).toMatchObject({
+      kind: "dure.backend.install",
+      hostId: HOST.id,
+      release: { version: VERSION, package: DEB },
+      previousRelease: null,
+      cli: { buildId: BUILD_ID },
+      profile: { id: "vm-1", expected: { generation: GENERATION } },
+    });
+    expect(report.readiness).toEqual({
+      checked: true,
+      missing: [
+        {
+          id: "terminal-launch-integration",
+          label: "terminal-session launch [2J integration",
+          state: "unavailable",
+          fixCommand: null,
+          guidance: "Open the Dure app on this host once to publish it.",
+        },
+        {
+          id: "claude-chat-runtime",
+          label: "Claude chat runtime",
+          state: "not_provisioned",
+          fixCommand: "dure backend prepare",
+          guidance: "… downloading it here failed (download_failed) …",
+        },
+      ],
+    });
+    expect(formatBackendInstallReport(report)).toContain(`Not ready yet on ${HOST.id}`);
+    expect(profiles()).toEqual(["other", "vm-1"]);
+    expect(readdirSync(temporaryRoot)).toEqual([]);
+  });
+
+  it("streams nothing to the host when the package is not signed with the release key", async () => {
+    const host = linuxHost();
+    const { run, profiles } = machine(host, { signer: releaseKey().signFor });
+
+    const error = await refusal(run());
+
+    expect(error.code).toBe("release_signature_invalid");
+    expect(host.calls).toEqual(["facts"]);
+    expect(host.streamed).toEqual([]);
+    expect(profiles()).toEqual(["other"]);
+  });
+
+  it.each([
+    ["musl libc", { libc: "musl libc (x86_64)" }, "musl libc"],
+    ["glibc older than the control plane needs", { libc: "glibc 2.31" }, "glibc 2.31; Dure needs 2.34"],
+    ["a 32-bit userland on a 64-bit kernel", { machine: "aarch64", longBit: "32" }, "32-bit userland"],
+  ])("refuses %s before downloading, and names the source build", async (_name, facts, detail) => {
+    const host = linuxHost({ facts: factsOutput(facts) });
+    const { run, requests } = machine(host);
+
+    const error = await refusal(run());
+
+    expect(error.message).toContain(detail);
+    expect(error.message).toContain(SOURCE_BUILD_GUIDE);
+    expect(requests).toEqual([]);
+    expect(host.calls).toEqual(["facts"]);
+  });
+
+  it("sends a Mac to the app and downloads nothing", async () => {
+    const host = linuxHost({ facts: factsOutput({ system: "Darwin", machine: "arm64" }) });
+    const { run, requests } = machine(host);
+
+    const error = await refusal(run());
+
+    expect(error.code).toBe("backend_install_host_is_mac");
+    expect(error.message).toContain("install the Dure app on that Mac");
+    expect(requests).toEqual([]);
+  });
+
+  it("strips control characters from what the host reports about itself", async () => {
+    const host = linuxHost({ facts: factsOutput({ system: "Plan9\u001b]0;title\u0007", machine: "mips‮" }) });
+    const { run } = machine(host);
+
+    const error = await refusal(run());
+
+    expect(error.code).toBe("backend_install_host_unsupported");
+    expect(error.message).toContain("that host is Plan9 ]0;title mips");
+    expect(error.message).not.toMatch(/[\u0000-\u001f\u007f-\u009f‮]/);
+  });
+
+  it("refuses a host without room for the release before streaming it", async () => {
+    const host = linuxHost({ facts: factsOutput({ freeKiB: String(INSTALLED_KIB) }) });
+    const { run } = machine(host);
+
+    const error = await refusal(run());
+
+    expect(error.code).toBe("backend_install_disk_insufficient");
+    expect(error.message).toContain("installing needs 2 MB");
+    expect(error.message).toContain(SOURCE_BUILD_GUIDE);
+    expect(host.calls).toEqual(["facts"]);
+  });
+
+  it("refuses to replace a newer release unless a downgrade is allowed", async () => {
+    const newer = factsOutput({ installed: json({ schemaVersion: 1, packageVersion: "0.2.90" }) });
+    const refused = machine(linuxHost({ facts: newer }));
+    const allowed = machine(linuxHost({ facts: newer }), { allowDowngrade: true });
+
+    const error = await refusal(refused.run());
+    const report = await allowed.run();
+
+    expect(error.code).toBe("backend_install_downgrade_refused");
+    expect(error.message).toContain("Dure 0.2.90, newer than this computer's 0.2.88; pass --allow-downgrade");
+    expect(refused.requests).toEqual([]);
+    expect(report.previousRelease).toBe("0.2.90");
+    expect(formatBackendInstallReport(report)).toContain("(it had 0.2.90)");
+  });
+
+  it("puts the previous commands back when activation fails, and pins nothing", async () => {
+    const host = linuxHost({
+      install: () => ({
+        kind: "nonzero",
+        code: 1,
+        stdout: Buffer.from(
+          `${STEP} extract\n${STEP} backup\n${STEP} install\n${json({ buildId: BUILD_ID, installRoot: INSTALL_ROOT })}\n${STEP} activate\nlocal_backend_root_unsafe\u001b[0m\n`,
+        ),
+      }),
+    });
+    const { run, profiles } = machine(host);
+
+    const error = await refusal(run());
+
+    expect(error.code).toBe("backend_install_host_failed");
+    expect(error.message).toContain("activate step: local_backend_root_unsafe[0m");
+    expect(error.message).toContain("The host's previous Dure commands were restored.");
+    expect(host.calls).toEqual(["facts", "install", "rollback"]);
+    expect(profiles()).toEqual(["other"]);
+  });
+
+  it("does not roll back a failure before anything was replaced", async () => {
+    const host = linuxHost({
+      install: () => ({ kind: "nonzero", code: 2, stdout: Buffer.from(`${STEP} extract\ngzip: stdin: not in gzip format\n`) }),
+    });
+    const { run } = machine(host);
+
+    const error = await refusal(run());
+
+    expect(error.message).toContain("extract step: gzip: stdin: not in gzip format");
+    expect(host.calls).toEqual(["facts", "install"]);
+  });
+
+  it("fails and rolls back when activation joined a backend of another build", async () => {
+    const other = `${INSTALL_ROOT}/versions/0.2.90+0123456789abcdef/bin/dure-control-plane`;
+    const host = linuxHost({ install: () => success(installOutput({ running: other })) });
+    const { run, profiles } = machine(host);
+
+    const error = await refusal(run());
+
+    expect(error.code).toBe("backend_install_backend_mismatch");
+    expect(error.message).toContain(`${other} runs instead of ${BUILD_ID}`);
+    expect(host.calls).toEqual(["facts", "install", "rollback"]);
+    expect(profiles()).toEqual(["other"]);
+  });
+
+  it("keeps the pinned install when the connection ends while preparing the host", async () => {
+    const host = linuxHost({ readiness: () => ({ kind: "timeout", stdout: Buffer.from(`${STEP} prepare\n`) }) });
+    const { run, profiles } = machine(host);
+
+    const report = await run();
+
+    expect(report.readiness).toEqual({ checked: false, missing: [], incomplete: "timeout" });
+    expect(formatBackendInstallReport(report)).toContain("Run dure backend prepare and dure doctor there.");
+    expect(profiles()).toEqual(["other", "vm-1"]);
+  });
+
+  it("reports a connection that ended during the install without rolling back", async () => {
+    const host = linuxHost({ install: () => ({ kind: "timeout", stdout: Buffer.from(`${STEP} extract\n`) }) });
+    const { run } = machine(host);
+
+    const error = await refusal(run());
+
+    expect(error.code).toBe("backend_install_ssh_failed");
+    expect(host.calls).toEqual(["facts", "install"]);
+  });
+});

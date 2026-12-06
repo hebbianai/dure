@@ -16,6 +16,9 @@ client and canonical service as Dure desktop, CLI, SDK, and remote workers.
   `interactions` entries are read with this Session's own context, so no
   capability is copied; an entry with `error` could not be read. A later
   Message can correct an earlier one, so handle the backlog as a whole.
+- A wake line can arrive during your turn. A provider that takes typed input
+  while it works, such as Claude Code, gets it at its next step, as it would a
+  person's message; any other provider gets it once it is idle at its prompt.
 - A backlog of five or more unacknowledged Messages and Decisions gets one
   digest wake instead: after the usual `Dure inbox message:` line it says how
   many wait, since when and from whom. Nothing in it was dropped or marked
@@ -119,8 +122,10 @@ Use the current Unix time for openedAtMs. The CLI fallback method is
 `deliveries[].endpoint.sessionIdentity` against the destination and retain that
 receipt. A generation conflict requires fresh discovery, never a guessed fence.
 When a delivery's `wake.state` is `queued_until_next_turn`, the destination was
-not woken yet (unsubmitted input at its prompt, or a turn in progress); this
-tool and `orchestration_decision_answer` add a plain-language note saying so.
+not woken yet (unsubmitted input at its prompt, an open question, approval or
+dialog, or a turn in progress on a provider that takes no input during a
+turn); this tool and `orchestration_decision_answer` add a plain-language note
+saying so.
 The message stays in its inbox and Dure retries the wake; do not resend. With
 `wake.reasonCode` `superseded_by_repeat`, the same sender sent the same Message
 again before it was read: the newer copy carries the wake, and both stay in the
