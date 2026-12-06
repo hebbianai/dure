@@ -64,6 +64,8 @@ pub struct RemoteHost {
     pub auth: String,
     pub secret_id: Option<String>,
     pub key_path: Option<String>,
+    /// The SSH config alias whose route reaches the Host, when it came from one.
+    pub ssh_config_alias: Option<String>,
 }
 
 /// A chat-owned agent the sidebar shows (#562).

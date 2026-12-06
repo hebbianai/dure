@@ -17,6 +17,8 @@ pub enum SshTransportError {
     Runtime(io::Error),
     /// No SSH session could be established with the host.
     Connect { target: String, detail: String },
+    /// The route an SSH config alias takes to the host could not be followed.
+    Route { alias: String, detail: String },
     /// The host presented a key that was not pinned. Reported with the
     /// fingerprint the host actually offered, because the legitimate reason to
     /// see this — a rebuilt box — is only actionable if you can see what to
@@ -56,6 +58,10 @@ impl fmt::Display for SshTransportError {
             Self::Connect { target, detail } => {
                 write!(formatter, "could not reach {target} over SSH: {detail}")
             }
+            Self::Route { alias, detail } => write!(
+                formatter,
+                "could not follow the route of SSH config alias {alias}: {detail}"
+            ),
             Self::HostKeyRejected { fingerprint } => write!(
                 formatter,
                 "the host offered an unpinned SSH host key ({fingerprint})"
@@ -110,6 +116,7 @@ impl SshTransportError {
         match self {
             Self::Runtime(_) => "hmux_ssh_runtime_unavailable",
             Self::Connect { .. } => "hmux_ssh_unreachable",
+            Self::Route { .. } => "hmux_ssh_route_unavailable",
             Self::HostKeyRejected { .. } => "hmux_ssh_host_key_rejected",
             Self::PrivateKey { .. } => "hmux_ssh_key_unusable",
             Self::Agent { .. } => "hmux_ssh_agent_unavailable",

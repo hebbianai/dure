@@ -156,7 +156,7 @@ export async function handleRemoteHmuxShellHandoff(
 		host = (await registerSshLoginHostDurably(candidate)).host;
 	}
 
-	const trust = await remoteHmuxKnownHostTrust(host.id, host.host, host.port);
+	const trust = await remoteHmuxKnownHostTrust(host);
 	const target = planRemoteHmuxCatalogTarget(
 		useStore.getState().sshHosts,
 		host.id,

@@ -13,6 +13,7 @@ vi.mock("@/lib/ipc/core", async (importOriginal) => {
 
 import {
 	getRemoteProviderConversationDetails,
+	hostToOpts,
 	prepareTrustedSshTarget,
 	reconcileManagedCreateChainStop,
 	remoteHmuxCommandInput,
@@ -138,6 +139,50 @@ describe("trusted SSH target", () => {
 			keyPath: host.keyPath,
 			hostKeyFingerprints: ["SHA256:abcdefghijklmnop"],
 		});
+	});
+
+	const routed = {
+		id: "host-ssh-config-db",
+		name: "db.corp",
+		sshConfigAlias: "db.corp",
+		host: "db.corp",
+		port: 22,
+		user: "agent",
+		auth: "auto" as const,
+	};
+
+	it("looks a config alias's keys up the way OpenSSH resolves the alias", async () => {
+		mocks.invoke.mockResolvedValue(["SHA256:abcdefghijklmnop"]);
+
+		const prepared = await prepareTrustedSshTarget([routed], routed.id);
+
+		expect(mocks.invoke).toHaveBeenCalledWith(
+			"remote_hmux_known_host_fingerprints",
+			{ host: "db.corp", port: 22, sshConfigAlias: "db.corp" },
+		);
+		expect(prepared).toMatchObject({
+			hostId: routed.id,
+			sshConfigAlias: "db.corp",
+			hostKeyFingerprints: ["SHA256:abcdefghijklmnop"],
+		});
+	});
+
+	it("sends one-shot SSH work with the alias, for the backend to resolve and pin", () => {
+		// No fingerprints: the libssh2 connection pins the endpoint itself,
+		// under the name `ssh -G` gives it.
+		expect(hostToOpts(routed)).toEqual({
+			host: "db.corp",
+			port: 22,
+			user: "agent",
+			auth: "auto",
+			secretId: undefined,
+			password: undefined,
+			keyPath: undefined,
+			sshConfigAlias: "db.corp",
+		});
+		expect(
+			hostToOpts({ ...routed, sshConfigAlias: undefined }),
+		).not.toHaveProperty("sshConfigAlias");
 	});
 });
 

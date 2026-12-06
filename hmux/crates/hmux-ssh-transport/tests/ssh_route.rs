@@ -1,0 +1,373 @@
+//! Config-alias routes, end to end through real OpenSSH.
+//!
+//! One private `sshd` on loopback plays every machine: the jump hosts and the
+//! endpoint. Its log counts logins, which is how each test proves the route it
+//! claims: a direct dial logs in once, one jump twice, two jumps three times.
+//! The client config lives in the lab, never in the user's `~/.ssh`.
+#![cfg(unix)]
+
+use hmux_ssh_transport::{
+    HostKeyPolicy, OpenSsh, SshAuthentication, SshEndpoint, SshExecConfig, SshRoute,
+    execute_bounded_over_ssh,
+};
+use std::net::{TcpListener, TcpStream};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+use std::sync::Mutex;
+use std::thread;
+use std::time::{Duration, Instant};
+
+const START_TIMEOUT: Duration = Duration::from_secs(15);
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Choosing a port and binding it are two steps; keep them single-file here.
+static START_LOCK: Mutex<()> = Mutex::new(());
+
+/// Located like the forced-command lab: the machines `cargo test` runs on put
+/// it in different places, and a missing one fails loudly rather than skip.
+fn sshd_executable() -> PathBuf {
+    const CANDIDATES: &[&str] = &[
+        "/usr/sbin/sshd",
+        "/usr/local/sbin/sshd",
+        "/opt/homebrew/sbin/sshd",
+        "/usr/lib/ssh/sshd",
+    ];
+    CANDIDATES
+        .iter()
+        .map(PathBuf::from)
+        .find(|path| path.is_file())
+        .unwrap_or_else(|| panic!("no sshd in {CANDIDATES:?}; install openssh-server"))
+}
+
+fn current_username() -> String {
+    std::env::var("USER")
+        .or_else(|_| std::env::var("LOGNAME"))
+        .unwrap_or_else(|_| {
+            let output = Command::new("id").arg("-un").output().unwrap();
+            String::from_utf8(output.stdout).unwrap().trim().to_string()
+        })
+}
+
+fn keygen(path: &Path) {
+    let status = Command::new("ssh-keygen")
+        .args(["-q", "-t", "ed25519", "-N", "", "-C", "route-lab", "-f"])
+        .arg(path)
+        .status()
+        .unwrap();
+    assert!(status.success(), "ssh-keygen failed for {}", path.display());
+}
+
+/// A private `sshd`, the client key it accepts, and an OpenSSH client config
+/// naming it under several aliases.
+struct Lab {
+    directory: tempfile::TempDir,
+    port: u16,
+    /// The only handle that may stop the server: never a pattern kill.
+    server: Child,
+}
+
+impl Lab {
+    fn start() -> Self {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path();
+        std::fs::set_permissions(path, PermissionsExt::from_mode(0o700)).unwrap();
+        keygen(&path.join("host_key"));
+        keygen(&path.join("client_key"));
+        std::fs::copy(path.join("client_key.pub"), path.join("authorized_keys")).unwrap();
+        std::fs::write(
+            path.join("sshd_config"),
+            format!(
+                "ListenAddress 127.0.0.1\n\
+                 HostKey {host_key}\n\
+                 AuthorizedKeysFile {authorized_keys}\n\
+                 PasswordAuthentication no\n\
+                 KbdInteractiveAuthentication no\n\
+                 UsePAM no\n\
+                 PubkeyAuthentication yes\n\
+                 StrictModes no\n\
+                 AllowTcpForwarding yes\n\
+                 LogLevel VERBOSE\n",
+                host_key = path.join("host_key").display(),
+                authorized_keys = path.join("authorized_keys").display(),
+            ),
+        )
+        .unwrap();
+
+        let _guard = START_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let deadline = Instant::now() + START_TIMEOUT;
+        let mut failures = Vec::new();
+        while Instant::now() < deadline {
+            let port = TcpListener::bind("127.0.0.1:0")
+                .unwrap()
+                .local_addr()
+                .unwrap()
+                .port();
+            let pid_file = path.join(format!("sshd-{port}.pid"));
+            // `-D` keeps the listener in the foreground, so `server` owns it.
+            let mut server = Command::new(sshd_executable())
+                .arg("-D")
+                .arg("-f")
+                .arg(path.join("sshd_config"))
+                .arg("-p")
+                .arg(port.to_string())
+                .arg("-o")
+                .arg(format!("PidFile={}", pid_file.display()))
+                .arg("-E")
+                .arg(path.join("sshd.log"))
+                .spawn()
+                .unwrap();
+            loop {
+                if let Ok(Some(status)) = server.try_wait() {
+                    failures.push(format!("port {port}: exited before binding ({status})"));
+                    break;
+                }
+                let published = std::fs::read_to_string(&pid_file)
+                    .ok()
+                    .and_then(|pid| pid.trim().parse::<u32>().ok());
+                if published == Some(server.id()) && TcpStream::connect(("127.0.0.1", port)).is_ok()
+                {
+                    let lab = Self {
+                        directory,
+                        port,
+                        server,
+                    };
+                    lab.write_client_config();
+                    return lab;
+                }
+                if Instant::now() >= deadline {
+                    let _ = server.kill();
+                    let _ = server.wait();
+                    failures.push(format!("port {port}: no listener before the deadline"));
+                    break;
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+        }
+        panic!(
+            "could not start sshd: {}; log: {}",
+            failures.join(" | "),
+            std::fs::read_to_string(path.join("sshd.log")).unwrap_or_default()
+        );
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.directory.path().join(name)
+    }
+
+    fn host_key_line(&self) -> String {
+        std::fs::read_to_string(self.path("host_key.pub"))
+            .unwrap()
+            .trim()
+            .to_string()
+    }
+
+    /// Every alias reaches this one server. Jump hops are trusted by name
+    /// (`HostKeyAlias`); `stranger` is a hop whose key nobody has accepted,
+    /// and whose own config would accept it on first use.
+    fn write_client_config(&self) {
+        let known_hosts = self.path("known_hosts");
+        std::fs::write(
+            &known_hosts,
+            format!("jump-trust {}\n", self.host_key_line()),
+        )
+        .unwrap();
+        let hop = |alias: &str, trust: &str, extra: &str| {
+            format!(
+                "Host {alias}\n\
+                 HostName 127.0.0.1\n\
+                 Port {port}\n\
+                 User {user}\n\
+                 IdentityFile \"{key}\"\n\
+                 IdentitiesOnly yes\n\
+                 HostKeyAlias {trust}\n\
+                 UserKnownHostsFile \"{known_hosts}\"\n\
+                 {extra}\n",
+                port = self.port,
+                user = current_username(),
+                key = self.path("client_key").display(),
+                known_hosts = known_hosts.display(),
+            )
+        };
+        let endpoint = |alias: &str, host_name: &str, route: &str| {
+            format!(
+                "Host {alias}\n HostName {host_name}\n Port {port}\n User {user}\n {route}\n",
+                port = self.port,
+                user = current_username(),
+            )
+        };
+        let config = [
+            hop("jump", "jump-trust", "StrictHostKeyChecking yes"),
+            hop(
+                "stranger",
+                "stranger-trust",
+                "StrictHostKeyChecking accept-new",
+            ),
+            endpoint("direct", "127.0.0.1", ""),
+            endpoint("one-jump", "127.0.0.1", "ProxyJump jump"),
+            endpoint("two-jumps", "127.0.0.1", "ProxyJump jump,jump"),
+            endpoint("unknown-jump", "127.0.0.1", "ProxyJump stranger"),
+            // A wildcard block's HostName, Port and User, which only OpenSSH's
+            // own resolution applies to `db.lab`.
+            endpoint("*.lab", "127.0.0.1", "ProxyJump jump"),
+            // Unroutable: only the command can reach it, by ignoring %h.
+            endpoint(
+                "commanded",
+                "192.0.2.1",
+                &format!(
+                    "ProxyCommand ssh -F \"{config}\" -W 127.0.0.1:%p jump",
+                    config = self.path("config").display()
+                ),
+            ),
+        ]
+        .concat();
+        std::fs::write(self.path("config"), config).unwrap();
+        std::fs::set_permissions(self.path("config"), PermissionsExt::from_mode(0o600)).unwrap();
+    }
+
+    fn logins(&self) -> usize {
+        std::fs::read_to_string(self.path("sshd.log"))
+            .unwrap_or_default()
+            .matches("Accepted publickey")
+            .count()
+    }
+
+    fn await_logins(&self, expected: usize) -> usize {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while self.logins() < expected && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(50));
+        }
+        self.logins()
+    }
+
+    /// Runs `printf routed` where `alias` goes. The Host is registered at an
+    /// address, port and account that are all wrong: only `ssh -G` names the
+    /// real ones.
+    fn run(&self, alias: &str) -> Result<String, String> {
+        self.run_with(
+            alias,
+            OpenSsh::new("ssh", self.path("config")),
+            COMMAND_TIMEOUT,
+        )
+    }
+
+    fn run_with(&self, alias: &str, openssh: OpenSsh, timeout: Duration) -> Result<String, String> {
+        let fingerprint = Command::new("ssh-keygen")
+            .arg("-lf")
+            .arg(self.path("host_key.pub"))
+            .output()
+            .unwrap();
+        let fingerprint = String::from_utf8(fingerprint.stdout)
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .to_string();
+        let mut config = SshExecConfig::new(
+            SshEndpoint {
+                host: "registered.invalid".to_string(),
+                port: 1,
+            },
+            "registered-user",
+            SshAuthentication::PrivateKey {
+                openssh_pem: std::fs::read_to_string(self.path("client_key")).unwrap(),
+                passphrase: None,
+            },
+            HostKeyPolicy::pinned([fingerprint]),
+        );
+        config.route = SshRoute::config_alias(alias, openssh).unwrap();
+        config.command = "printf routed".to_string();
+        let output =
+            execute_bounded_over_ssh(config, timeout).map_err(|error| error.to_string())?;
+        assert_eq!(output.exit_status, 0);
+        Ok(String::from_utf8(output.stdout).unwrap())
+    }
+}
+
+impl Drop for Lab {
+    fn drop(&mut self) {
+        let _ = self.server.kill();
+        let _ = self.server.wait();
+    }
+}
+
+#[test]
+fn an_alias_without_a_proxy_is_dialled_directly() {
+    let lab = Lab::start();
+    assert_eq!(lab.run("direct").unwrap(), "routed");
+    assert_eq!(lab.await_logins(1), 1);
+}
+
+#[test]
+fn a_proxyjump_alias_is_reached_through_its_jump_host() {
+    let lab = Lab::start();
+    assert_eq!(lab.run("one-jump").unwrap(), "routed");
+    // The jump host, then the endpoint over the jump's forwarded stream.
+    assert_eq!(lab.await_logins(2), 2);
+}
+
+#[test]
+fn every_hop_of_a_chained_proxyjump_is_taken() {
+    let lab = Lab::start();
+    assert_eq!(lab.run("two-jumps").unwrap(), "routed");
+    assert_eq!(lab.await_logins(3), 3);
+}
+
+#[test]
+fn a_proxycommand_alias_runs_its_command() {
+    let lab = Lab::start();
+    assert_eq!(lab.run("commanded").unwrap(), "routed");
+    assert_eq!(lab.await_logins(2), 2);
+}
+
+#[test]
+fn a_jump_host_with_an_unknown_key_is_refused_even_where_its_config_would_accept_it() {
+    let lab = Lab::start();
+    let error = lab.run("unknown-jump").unwrap_err();
+    assert!(error.contains("ProxyJump stranger"), "{error}");
+    assert!(error.contains("Host key verification failed"), "{error}");
+    assert_eq!(lab.logins(), 0);
+    let known_hosts = std::fs::read_to_string(lab.path("known_hosts")).unwrap();
+    assert!(
+        !known_hosts.contains("stranger-trust"),
+        "the hop's key was accepted on first use: {known_hosts}"
+    );
+}
+
+#[test]
+fn the_address_account_and_port_come_from_openssh_not_the_registration() {
+    let lab = Lab::start();
+    assert_eq!(lab.run("db.lab").unwrap(), "routed");
+    assert_eq!(lab.await_logins(2), 2);
+}
+
+#[test]
+fn resolving_an_alias_stops_at_the_callers_deadline() {
+    let lab = Lab::start();
+    // An `ssh` that never answers `-G`, like a `Match exec` that hangs.
+    let stalled = lab.path("stalled-ssh");
+    std::fs::write(&stalled, "#!/bin/sh\nsleep 30\n").unwrap();
+    std::fs::set_permissions(&stalled, PermissionsExt::from_mode(0o700)).unwrap();
+    let (started, error) = loop {
+        let started = Instant::now();
+        let error = lab
+            .run_with(
+                "one-jump",
+                OpenSsh::new(&stalled, lab.path("config")),
+                Duration::from_secs(1),
+            )
+            .unwrap_err();
+        // A file just written can be briefly busy on Linux while another
+        // test's child still holds it from fork to exec.
+        if !error.contains("Text file busy") {
+            break (started, error);
+        }
+    };
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "took {:?}: {error}",
+        started.elapsed()
+    );
+}
