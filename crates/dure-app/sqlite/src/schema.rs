@@ -3318,7 +3318,7 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 // organization, which an older host cannot read.
                 migrate_schema(
                     pool,
-                    path,
+                    &mut backup,
                     metadata.migration,
                     62,
                     63,
