@@ -49,7 +49,8 @@ export function agentRecoveryText(
 	if (note.switchingAccount) return t("agents.row.switchingAccount");
 	if (note.continuesAtMs === undefined) return undefined;
 	const time = continuationTimeLabel(note.continuesAtMs, currentLang(), nowMs);
-	// The reason comes last, so a narrow row lets it give way, never the time.
+	// The time leads and the reason comes last, so a narrow row cuts the
+	// reason, never the time, whatever the account's name.
 	return note.heldReason
 		? t(
 				note.heldReason === "pinned"
