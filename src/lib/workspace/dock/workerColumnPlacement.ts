@@ -9,36 +9,33 @@ import {
 	agentRelationsOf,
 } from "@/lib/agents/relations/agentRelationFacts";
 import { findAgentPanel } from "@/lib/workspace/dock/dockPanelParameters";
+import {
+	type GridSplitChoice,
+	type PaneSize,
+	type PlacementCandidate,
+	readableSplit,
+} from "@/lib/workspace/dock/gridPanePlacement";
 import { restoreMaximizedPane } from "@/lib/workspace/pane/paneMaximize";
 import type { PanelPosition } from "@/lib/workspace/pane/panePlacement";
 
-interface WorkerColumnGroup {
-	readonly id: string;
-	readonly height: number;
-}
-
-interface WorkerColumnChoice {
-	readonly referenceGroupId: string;
-	readonly direction: "right" | "below" | "within";
-}
-
 /** The first worker opens the column to the right of the lead's group. Each
- * later worker splits the column's last group while both halves stay at least
- * `minimumHeight` tall, and otherwise joins that group as a tab. A group not
- * measured yet is split. */
+ * later worker splits the column's last group: below while both halves stay
+ * readable, otherwise in the direction that leaves the more readable halves.
+ * A worker never joins a group as a tab: a group is one pane, and its header
+ * has room for that pane alone (#1294). A group not measured yet is split
+ * below. */
 function pickWorkerColumnPlacement(
 	leadGroupId: string,
-	lastWorkerGroup: WorkerColumnGroup | undefined,
-	minimumHeight: number,
-): WorkerColumnChoice {
+	lastWorkerGroup: PlacementCandidate | undefined,
+	minimumSize: PaneSize,
+): GridSplitChoice {
 	if (!lastWorkerGroup) {
 		return { referenceGroupId: leadGroupId, direction: "right" };
 	}
-	const { id, height } = lastWorkerGroup;
-	const measured = Number.isFinite(height) && height > 0;
 	return {
-		referenceGroupId: id,
-		direction: !measured || height / 2 >= minimumHeight ? "below" : "within",
+		referenceGroupId: lastWorkerGroup.id,
+		direction: readableSplit(lastWorkerGroup, ["below", "right"], minimumSize)
+			.direction,
 	};
 }
 
@@ -74,7 +71,7 @@ export function workerColumnPosition(
 	desktopId: string,
 	worker: RunParentedAgent,
 	facts: AgentRelationFacts,
-	minimumHeight: number,
+	minimumSize: PaneSize,
 ): PanelPosition | undefined {
 	// A worker not registered yet starts after every Agent there is.
 	const relations = agentRelationsOf(
@@ -99,9 +96,10 @@ export function workerColumnPosition(
 		leadGroup.id,
 		lastWorkerGroup && {
 			id: lastWorkerGroup.id,
+			width: lastWorkerGroup.api.width,
 			height: lastWorkerGroup.api.height,
 		},
-		minimumHeight,
+		minimumSize,
 	);
 	return {
 		referenceGroup: choice.referenceGroupId,

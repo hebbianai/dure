@@ -54,26 +54,52 @@ export function rightRailPosition(api: DockviewApi): PanelPosition | undefined {
 	};
 }
 
-interface PaneSize {
+export interface PaneSize {
 	readonly width: number;
 	readonly height: number;
+}
+
+type SplitDirection = GridSplitChoice["direction"];
+
+interface ReadableSplit {
+	readonly direction: SplitDirection;
+	/** Both halves meet the minimum size. */
+	readonly fits: boolean;
+	/** The smaller half's share of the minimum size; 1 or more fits. */
+	readonly score: number;
 }
 
 const DEFAULT_MINIMUM: PaneSize = { width: 320, height: 220 };
 const measured = ({ width, height }: PaneSize) =>
 	Number.isFinite(width) && width > 0 && Number.isFinite(height) && height > 0;
-const directions = ({
+const longAxisFirst = ({
 	width,
 	height,
-}: PaneSize): GridSplitChoice["direction"][] =>
+}: PaneSize): readonly [SplitDirection, SplitDirection] =>
 	width >= height ? ["right", "below"] : ["below", "right"];
-const splitSize = (
+
+/** How to split `pane` into two readable halves: the first of `directions`
+ * whose halves both meet `minimumSize`, otherwise the one whose halves come
+ * closest to it. Minimum sizes are readability targets, not hard
+ * constraints, so a pane always has a split; one not measured yet takes the
+ * first direction. */
+export function readableSplit(
 	pane: PaneSize,
-	direction: GridSplitChoice["direction"],
-): PaneSize => ({
-	width: pane.width / (direction === "right" ? 2 : 1),
-	height: pane.height / (direction === "below" ? 2 : 1),
-});
+	directions: readonly [SplitDirection, ...SplitDirection[]],
+	minimumSize: PaneSize,
+): ReadableSplit {
+	const splits = directions.map((direction): ReadableSplit => {
+		const score = Math.min(
+			pane.width / (direction === "right" ? 2 : 1) / minimumSize.width,
+			pane.height / (direction === "below" ? 2 : 1) / minimumSize.height,
+		);
+		return { direction, fits: score >= 1, score };
+	});
+	return (
+		splits.find((split) => split.fits) ??
+		splits.reduce((best, split) => (split.score > best.score ? split : best))
+	);
+}
 
 /** Minimum sizes are readability targets, not hard constraints: a full Space
  * still accepts visible panes, using the split closest to meeting both targets. */
@@ -82,42 +108,28 @@ export function pickAutoSplit(
 	activeGroupId: string | undefined,
 	minimumSize: PaneSize = DEFAULT_MINIMUM,
 ): GridSplitChoice | undefined {
-	const ordered = candidates
+	const splits = candidates
 		.filter(measured)
-		.sort((a, b) => b.width * b.height - a.width * a.height);
-	const fittingSplit = (
-		pane: PlacementCandidate,
-	): GridSplitChoice | undefined => {
-		for (const direction of directions(pane)) {
-			const size = splitSize(pane, direction);
-			if (size.width >= minimumSize.width && size.height >= minimumSize.height)
-				return { referenceGroupId: pane.id, direction };
+		.sort((a, b) => b.width * b.height - a.width * a.height)
+		.map((pane) => ({
+			referenceGroupId: pane.id,
+			...readableSplit(pane, longAxisFirst(pane), minimumSize),
+		}));
+	const chosen =
+		splits.find(
+			(split) => split.fits && split.referenceGroupId === activeGroupId,
+		) ??
+		splits.find((split) => split.fits) ??
+		splits.reduce<(typeof splits)[number] | undefined>(
+			(best, split) => (!best || split.score > best.score ? split : best),
+			undefined,
+		);
+	return (
+		chosen && {
+			referenceGroupId: chosen.referenceGroupId,
+			direction: chosen.direction,
 		}
-		return undefined;
-	};
-	const active = ordered.find((candidate) => candidate.id === activeGroupId);
-	const nearby = active && fittingSplit(active);
-	if (nearby) return nearby;
-	for (const pane of ordered) {
-		const choice = fittingSplit(pane);
-		if (choice) return choice;
-	}
-	let best: GridSplitChoice | undefined;
-	let bestScore = -1;
-	for (const pane of ordered) {
-		for (const direction of directions(pane)) {
-			const size = splitSize(pane, direction);
-			const score = Math.min(
-				size.width / minimumSize.width,
-				size.height / minimumSize.height,
-			);
-			if (score > bestScore) {
-				best = { referenceGroupId: pane.id, direction };
-				bestScore = score;
-			}
-		}
-	}
-	return best;
+	);
 }
 
 /** 새 패널을 스택하지 않고 별도 그룹으로 분할하는 기본 위치. 첫 패널이면

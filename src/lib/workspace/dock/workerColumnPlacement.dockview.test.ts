@@ -9,6 +9,7 @@ import {
 	type ShellRelationNode,
 	shellNodeKey,
 } from "@/lib/agents/relations/shellRelationNodes";
+import { findAgentPanel } from "@/lib/workspace/dock/dockPanelParameters";
 import { openAgentPanelOnDockview } from "@/lib/workspace/dock/openAgentPanel";
 import { useStore } from "@/store";
 import { agentFixture, managedBindingFixture } from "@/test/agentFixtures";
@@ -123,6 +124,12 @@ function tree(api: DockviewApi): Tree {
 	return walk(api.toJSON().grid.root as never);
 }
 
+/** A Dockview group is one pane in Dure: its header is that pane's one
+ * full-width tab, and a second panel collapses both tabs to empty stubs. */
+function panelsPerGroup(api: DockviewApi): number[] {
+	return api.groups.map((group) => group.panels.length);
+}
+
 describe("worker column placement", () => {
 	it("stacks a lead's four workers beside it in start order and leaves an unrelated terminal alone", () => {
 		const { api, open } = fixture();
@@ -145,9 +152,10 @@ describe("worker column placement", () => {
 
 		expect(tree(api)).toEqual([
 			["lead"],
-			[["work-1"], ["work-2", "work-3", "work-4"]],
+			[["work-1"], ["work-2"], [["work-3"], ["work-4"]]],
 			["terminal"],
 		]);
+		expect(panelsPerGroup(api)).toEqual([1, 1, 1, 1, 1, 1]);
 		expect(api.getPanel("terminal")?.group).toBe(terminalGroup);
 		expect(terminalGroup.element).toBe(terminalElement);
 		expect(terminalGroup.panels.map((panel) => panel.id)).toEqual(["terminal"]);
@@ -156,7 +164,7 @@ describe("worker column placement", () => {
 		);
 	});
 
-	it("keeps splitting the column while both halves stay readable", () => {
+	it("splits the column below while both halves stay readable, then beside the last worker", () => {
 		const { api, open } = fixture(1600, 1300);
 		open(lead());
 		for (const id of ["work-1", "work-2", "work-3", "work-4"]) {
@@ -164,8 +172,22 @@ describe("worker column placement", () => {
 		}
 		expect(tree(api)).toEqual([
 			["lead"],
-			[["work-1"], ["work-2"], ["work-3", "work-4"]],
+			[["work-1"], ["work-2"], [["work-3"], ["work-4"]]],
 		]);
+	});
+
+	it("splits the column's last group once halves no longer fit, never stacking a worker into it", () => {
+		const { api, open } = fixture(1600, 700);
+		open(lead());
+		const workers = Array.from(
+			{ length: 6 },
+			(_, index) => `work-${index + 1}`,
+		);
+		for (const id of workers) open(worker(id));
+		expect(panelsPerGroup(api)).toEqual(Array(1 + workers.length).fill(1));
+		for (const id of workers) {
+			expect(findAgentPanel(api, id)?.api.isVisible).toBe(true);
+		}
 	});
 
 	it("follows the latest worker's group when the user moved the column", () => {

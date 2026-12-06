@@ -94,7 +94,7 @@ export function presentAgentPanelOnDockview({
 							desktopId,
 							agent,
 							relationFacts,
-							AGENT_PANE_MINIMUM_SIZE.height,
+							AGENT_PANE_MINIMUM_SIZE,
 						) ??
 						autoSplitPosition(api, {
 							preferredPanelId,
