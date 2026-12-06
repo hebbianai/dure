@@ -45,7 +45,7 @@ import {
 import iconChevronLeft from "./assets/icon-chevron-left.svg";
 import type { CopyText } from "./chatCodeBlock";
 import { createChatFrame, type LogRow } from "./chatFrame";
-import { messageRow } from "./chatView";
+import { messageRow } from "./chatMessageRow";
 import { element, glyph, loader } from "./dom";
 import { createHubWatch } from "./hubWatch";
 import { t } from "./i18n";

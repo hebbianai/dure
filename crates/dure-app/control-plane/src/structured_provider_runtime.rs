@@ -193,6 +193,13 @@ pub(crate) trait StructuredProviderRuntime: Send + Sync {
         Ok(())
     }
 
+    /// The version of the provider program this Chat runtime runs, when the
+    /// backend pins it apart from the installed CLI that answers
+    /// `provider_catalog.read`. `None` when it runs that CLI or cannot say.
+    fn runtime_version(&self) -> Option<&str> {
+        None
+    }
+
     fn workspace_move_availability(&self) -> Result<(), StructuredProviderRuntimeErrorV1> {
         Err(StructuredProviderRuntimeErrorV1::new(
             StructuredProviderRuntimeErrorKindV1::RequestInvalid,
@@ -337,6 +344,14 @@ impl StructuredProviderRuntimeRegistry {
             .new_session_availability()
     }
 
+    /// The pinned program version of this provider's Chat runtime.
+    pub(crate) fn runtime_version(&self, provider_id: &ProviderIdV1) -> Option<String> {
+        self.runtimes
+            .get(provider_id)?
+            .runtime_version()
+            .map(str::to_owned)
+    }
+
     /// Whether the Chat runtime of this Session's provider hosts it.
     pub(crate) async fn hosts_session(&self, session: &WorkflowSessionGenerationV1) -> bool {
         match self.runtimes.get(&session.provider_id) {
@@ -381,6 +396,10 @@ pub(crate) async fn retire_transition_replacement_source(
 }
 
 impl StructuredProviderRuntime for ClaudeStructuredRuntimeManager<SqliteDomainStore> {
+    fn runtime_version(&self) -> Option<&str> {
+        self.claude_code_version()
+    }
+
     fn workspace_move_availability(&self) -> Result<(), StructuredProviderRuntimeErrorV1> {
         self.new_session_availability()
     }
@@ -557,9 +576,13 @@ fn claude_error(error: ClaudeStructuredRuntimeErrorV1) -> StructuredProviderRunt
 #[cfg(test)]
 mod tests {
     use super::*;
-    struct LifecycleOnlyRuntime;
+    struct LifecycleOnlyRuntime(Option<&'static str>);
 
     impl StructuredProviderRuntime for LifecycleOnlyRuntime {
+        fn runtime_version(&self) -> Option<&str> {
+            self.0
+        }
+
         fn new_session_availability(&self) -> Result<(), StructuredProviderRuntimeErrorV1> {
             Err(unavailable())
         }
@@ -676,12 +699,34 @@ mod tests {
         let provider = ProviderIdV1::new("codex").unwrap();
         let mut registry = StructuredProviderRuntimeRegistry::default();
         registry
-            .register(provider.clone(), Arc::new(LifecycleOnlyRuntime))
+            .register(provider.clone(), Arc::new(LifecycleOnlyRuntime(None)))
             .unwrap();
 
         assert!(registry.resolve(&provider).is_some());
         assert!(!registry.supports_new_sessions(&provider));
         assert!(!registry.providers().contains(&provider));
+        assert_eq!(registry.runtime_version(&provider), None);
+    }
+
+    #[test]
+    fn a_runtime_names_the_program_version_it_pins() {
+        let pinned = ProviderIdV1::new("claude").unwrap();
+        let mut registry = StructuredProviderRuntimeRegistry::default();
+        registry
+            .register(
+                pinned.clone(),
+                Arc::new(LifecycleOnlyRuntime(Some("2.1.337"))),
+            )
+            .unwrap();
+
+        assert_eq!(
+            registry.runtime_version(&pinned).as_deref(),
+            Some("2.1.337")
+        );
+        assert_eq!(
+            registry.runtime_version(&ProviderIdV1::new("codex").unwrap()),
+            None
+        );
     }
 
     #[test]

@@ -10,6 +10,12 @@ import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeL
 import { t } from "@/lib/i18n";
 import { useStore } from "@/store";
 import { invokePaneAction, paneActionSnapshot, registerPaneActions } from "@/lib/workspace/pane/paneActionRegistry";
+import { checkForAppUpdatesInSettings } from "@/lib/platform/updater";
+
+vi.mock("@/lib/platform/updater", async (orig) => ({
+	...(await orig<object>()),
+	checkForAppUpdatesInSettings: vi.fn(),
+}));
 
 function launchView(
 	patch: Partial<AgentRuntimeLaunchSelectionView> = {},
@@ -39,7 +45,7 @@ describe("AgentLaunchSelectionControls", () => {
 		const launch = launchView({ paneId: "agent:control-test", loaded: true, model: "gpt-5.6-sol", effort: "high", selectionRevision: 3, conversationId: "original", switchSelection });
 		const remove = registerPaneActions({ owner: {}, paneId: launch.paneId as string, status: "idle", actions: {} });
 		try {
-			render(<AgentLaunchSelectionControls provider="codex" launch={launch} catalog={codexModelCatalog} busy={false} />);
+			render(<AgentLaunchSelectionControls runtime="chat" provider="codex" launch={launch} catalog={codexModelCatalog} busy={false} />);
 			const definitions = paneActionSnapshot(launch.paneId as string)?.actionDefinitions;
 			expect(definitions?.["settings.effort"].current).toEqual({ value: "high", selectionRevision: 3, conversationId: "original" });
 			openSelect(screen.getByRole("combobox", { name: t("agents.chat.effortLabel") }));
@@ -55,7 +61,7 @@ describe("AgentLaunchSelectionControls", () => {
 		} finally { remove(); }
 	});
 	it("offers only supported permissions for a Pi pane", () => {
-		render(<AgentLaunchSelectionControls provider="pi" launch={launchView({ loaded: true })} busy={false} />);
+		render(<AgentLaunchSelectionControls runtime="chat" provider="pi" launch={launchView({ loaded: true })} busy={false} />);
 		openSelect(screen.getByRole("combobox", { name: t("agents.chat.permissionLabel") }));
 		expect(screen.getByRole("option", { name: t("agents.chat.permissionDefault") })).toBeTruthy();
 		expect(screen.queryByRole("option", { name: t("agents.chat.permissionAutoEdit") })).toBeNull();
@@ -72,6 +78,7 @@ describe("AgentLaunchSelectionControls", () => {
 			const presentation = useAgentLaunchControlsPresentation(launch);
 			return (
 				<AgentLaunchSelectionControls
+					runtime="chat"
 					provider="codex"
 					launch={launch}
 					busy={false}
@@ -103,22 +110,73 @@ describe("AgentLaunchSelectionControls", () => {
 	});
 
 	it("refreshes a provider-owned catalog when the model menu opens", async () => {
-		const load = vi.fn().mockResolvedValue([
+		const load = vi.fn().mockResolvedValue({ models: [
 			{ value: "gpt-next", displayName: "Provider Next", supportsEffort: true,
 				supportedEffortLevels: ["deep"] },
-		]);
-		render(<AgentLaunchSelectionControls provider="codex" launch={launchView()}
+		] });
+		render(<AgentLaunchSelectionControls runtime="chat" provider="codex" launch={launchView()}
 			busy={false} {...{ catalogSource: { key: "codex:default", load } }} />);
 		expect(load).not.toHaveBeenCalled();
 		openSelect(screen.getByRole("combobox", { name: t("agents.chat.modelLabel") }));
 		await waitFor(() => expect(screen.queryByText("Provider Next")).not.toBeNull());
 		expect(screen.queryByText("GPT-5.6 Sol")).toBeNull();
 		fireEvent.keyDown(screen.getByRole("listbox"), { key: "Escape" });
-		load.mockResolvedValue([{ value: "gpt-later", displayName: "Provider Later",
-			supportsEffort: false, supportedEffortLevels: [] }]);
+		load.mockResolvedValue({ models: [{ value: "gpt-later", displayName: "Provider Later",
+			supportsEffort: false, supportedEffortLevels: [] }] });
 		openSelect(screen.getByRole("combobox", { name: t("agents.chat.modelLabel") }));
 		await waitFor(() => expect(screen.queryByText("Provider Later")).not.toBeNull());
 		expect(screen.queryByText("Provider Next")).toBeNull();
+	});
+
+	it("marks a model the Chat runtime can't run, says what it needs and never offers it", async () => {
+		const catalog = {
+			chatRuntimeVersion: "2.1.234",
+			models: [
+				{ ...claudeModelCatalog[0], resolvedModel: "claude-fable-5-2",
+					minimumRuntimeVersion: "2.1.290" },
+				{ value: "haiku", displayName: "Haiku", supportsEffort: false,
+					supportedEffortLevels: [] },
+			],
+		};
+		const switchSelection = vi.fn(async () => ({ outcome: "applied" as const }));
+		const launch = launchView({ paneId: "agent:chat-runtime", loaded: true, switchSelection });
+		const remove = registerPaneActions({ owner: {}, paneId: "agent:chat-runtime", status: "idle", actions: {} });
+		try {
+			render(<AgentLaunchSelectionControls runtime="chat" provider="claude" launch={launch}
+				busy={false} catalogSource={{ key: "claude:chat", load: async () => catalog }} />);
+			openSelect(screen.getByRole("combobox", { name: t("agents.chat.modelLabel") }));
+			const fable = await screen.findByRole("option", { name: /Fable/ });
+			expect(fable.getAttribute("aria-disabled")).toBe("true");
+			expect(fable.textContent).toBe(`Fable${t("agents.catalog.modelNeedsNewerRuntime", {
+				program: "Claude Code", needed: "2.1.290",
+			})}`);
+			expect(screen.getByRole("option", { name: "Haiku" }).getAttribute("aria-disabled")).toBeNull();
+			fireEvent.click(fable);
+			expect(switchSelection).not.toHaveBeenCalled();
+			// One footer names what this Chat runs and offers the Dure update that brings a newer one.
+			expect(screen.getByText(t("agents.catalog.chatRuntimeVersion", {
+				program: "Claude Code", running: "2.1.234",
+			}))).toBeTruthy();
+			fireEvent.click(screen.getByRole("option", { name: t("settings.general.appUpdates.check") }));
+			await waitFor(() => expect(checkForAppUpdatesInSettings).toHaveBeenCalledOnce());
+			expect(switchSelection).not.toHaveBeenCalled();
+			const values = paneActionSnapshot("agent:chat-runtime")?.actionDefinitions?.["settings.model"]
+				.parameters?.value;
+			expect(values).toMatchObject({ values: [null, "haiku"] });
+		} finally { remove(); }
+	});
+
+	it("leaves a Terminal's models unmarked: the installed CLI that reports them runs them", async () => {
+		const catalog = {
+			chatRuntimeVersion: "2.1.234",
+			models: [{ ...claudeModelCatalog[0], minimumRuntimeVersion: "2.1.290" }],
+		};
+		render(<AgentLaunchSelectionControls runtime="terminal" provider="claude" launch={launchView({ loaded: true })}
+			busy={false} catalogSource={{ key: "claude:terminal", load: async () => catalog }} />);
+		openSelect(screen.getByRole("combobox", { name: t("agents.chat.modelLabel") }));
+		const fable = await screen.findByRole("option", { name: "Fable" });
+		expect(fable.getAttribute("aria-disabled")).toBeNull();
+		expect(screen.queryByRole("option", { name: t("settings.general.appUpdates.check") })).toBeNull();
 	});
 
 	it("derives an unloaded model change from the exact action-time source", () => {
@@ -129,6 +187,7 @@ describe("AgentLaunchSelectionControls", () => {
 		});
 		render(
 			<AgentLaunchSelectionControls
+				runtime="chat"
 				provider="codex"
 				catalog={codexModelCatalog}
 				launch={launch}
@@ -168,6 +227,7 @@ describe("AgentLaunchSelectionControls", () => {
 		});
 		render(
 			<AgentLaunchSelectionControls
+				runtime="chat"
 				provider="codex"
 				catalog={codexModelCatalog}
 				launch={launch}
@@ -213,6 +273,7 @@ describe("AgentLaunchSelectionControls", () => {
 		});
 		render(
 			<AgentLaunchSelectionControls
+				runtime="chat"
 				provider="codex"
 				catalog={codexModelCatalog}
 				launch={launch}
@@ -247,6 +308,7 @@ describe("AgentLaunchSelectionControls", () => {
 		});
 		render(
 			<AgentLaunchSelectionControls
+				runtime="chat"
 				provider="codex"
 				catalog={codexModelCatalog}
 				launch={launch}
@@ -267,6 +329,7 @@ describe("AgentLaunchSelectionControls", () => {
 		const dismissError = vi.fn();
 		render(
 			<AgentLaunchSelectionControls
+				runtime="chat"
 				provider="codex"
 				catalog={codexModelCatalog}
 				launch={launchView({ error: rawCode, dismissError })}
@@ -287,6 +350,7 @@ describe("AgentLaunchSelectionControls", () => {
 		const launch = launchView({ hydrationError: true, retryHydration });
 		render(
 			<AgentLaunchSelectionControls
+				runtime="chat"
 				provider="claude"
 				catalog={claudeModelCatalog}
 				launch={launch}
