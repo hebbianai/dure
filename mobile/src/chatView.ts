@@ -39,13 +39,10 @@
 
 import "./chatView.css";
 import { type AgentApprovalChoice, approvalShown, pendingApproval } from "@/lib/agents/approvalRequest";
+import { PROVIDER_TASK_STATUS } from "@/lib/agents/providerTaskStatus";
 import type { AgentRuntimeState } from "./agentRuntimeState";
-import {
-  type BackgroundWorkAnswer,
-  backgroundWorkHiddenCount,
-  backgroundWorkRows,
-  backgroundWorkSummary,
-} from "./backgroundWork";
+import iconChevronRight from "./assets/icon-chevron-right.svg";
+import { type BackgroundWorkAnswer, backgroundWorkView } from "./backgroundWork";
 import {
   type ApprovalAnswer,
   type AttentionNotice,
@@ -90,7 +87,7 @@ import {
   settleDelivery,
 } from "./chatQueue";
 import { messageRow } from "./chatMessageRow";
-import { element, loader } from "./dom";
+import { agentDot, element, glyph, loader } from "./dom";
 import { createHubWatch } from "./hubWatch";
 import { t } from "./i18n";
 import type {
@@ -307,11 +304,15 @@ export function createChatView(options: ChatViewOptions): ChatController {
   approval.append(approvalTitle, approvalSummary, approvalProblem, approvalActions);
   approval.hidden = true;
 
-  // The agent's subagents, workflows, shells and monitors: one line, collapsed.
+  // The agent's subagents, workflows, shells and monitors: one line,
+  // collapsed, over what runs and what ended beside it. Its chevron says it
+  // folds, as the desktop's fold does, and stands on the rows' mark column.
   const background = element("details", "chat__background");
   background.hidden = true;
   background.setAttribute("aria-label", t("chat.backgroundWork.label"));
   const backgroundSummary = element("summary", "chat__background-summary");
+  const backgroundSummaryText = element("span", "chat__background-summary-text");
+  backgroundSummary.append(glyph(iconChevronRight, 12, "chat__background-chevron"), backgroundSummaryText);
   const backgroundRows = element("ul", "chat__background-rows");
   background.append(backgroundSummary, backgroundRows);
   const frame = createChatFrame({
@@ -320,6 +321,9 @@ export function createChatView(options: ChatViewOptions): ChatController {
     refresh: () => void refresh(true),
   });
   const { list, outgoing, status, note: composerNote, input, send, followEnd, fitInput } = frame;
+  // Opening the rows takes room from the conversation; one that follows its
+  // end keeps its latest line in view.
+  background.addEventListener("toggle", () => followEnd());
   input.placeholder = t("chat.composer.placeholder");
 
   const readiness = () => agentReadiness(runtime);
@@ -570,36 +574,29 @@ export function createChatView(options: ChatViewOptions): ChatController {
     watcher?.hold(visible && !disposed && !fallback && agentWorking() ? transcript?.conversationId : undefined);
 
   const paintBackground = () => {
-    const summary =
-      backgroundAnswer && agentWorking() ? backgroundWorkSummary(backgroundAnswer) : null;
-    const rows = summary && backgroundAnswer ? backgroundWorkRows(backgroundAnswer, now()) : [];
-    const hiddenCount =
-      summary && backgroundAnswer ? backgroundWorkHiddenCount(backgroundAnswer) : 0;
-    const drawn = JSON.stringify([summary, rows, hiddenCount]);
+    const view =
+      backgroundAnswer && agentWorking() ? backgroundWorkView(backgroundAnswer, now()) : null;
+    const drawn = JSON.stringify(view);
     if (drawn === backgroundDrawn) return;
     backgroundDrawn = drawn;
-    background.hidden = summary === null;
-    backgroundSummary.textContent = summary ?? "";
+    background.hidden = view === null;
+    backgroundSummaryText.textContent = view?.summary ?? "";
     backgroundRows.replaceChildren(
-      ...rows.map((row) => {
+      ...(view?.rows ?? []).map((row) => {
         const item = element("li", "chat__background-row");
-        const bar = element("span", "chat__background-bar");
-        if (row.progress !== null) {
-          const fill = element("span", "chat__background-fill");
-          fill.style.width = `${Math.round(row.progress * 100)}%`;
-          bar.append(fill);
-        }
+        item.dataset.status = row.status;
+        // The words beside it say where it stands, so the mark only draws it.
+        const mark = agentDot(PROVIDER_TASK_STATUS[row.status].state, { decorative: true });
         item.append(
+          mark,
           element("span", "chat__background-label", row.label),
-          bar,
-          element("span", "chat__background-meta", row.steps ?? ""),
-          element("span", "chat__background-meta", row.elapsed),
-          element("span", "chat__background-meta", row.tokens ?? ""),
+          element("span", "chat__background-kind", row.kind),
+          element("span", "chat__background-when", row.when),
         );
         return item;
       }),
-      ...(hiddenCount > 0
-        ? [element("li", "chat__background-more", t("chat.backgroundWork.more", { n: hiddenCount }))]
+      ...(view && view.hidden > 0
+        ? [element("li", "chat__background-more", t("chat.backgroundWork.more", { n: view.hidden }))]
         : []),
     );
   };

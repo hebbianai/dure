@@ -1,6 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
-	backgroundWorkHiddenCount,
 	backgroundWorkRows,
 	backgroundWorkSession,
 	backgroundWorkSummary,
@@ -150,19 +149,6 @@ describe("backgroundWorkRows", () => {
 	});
 });
 
-describe("backgroundWorkHiddenCount", () => {
-	it("counts what a truncated list left out", () => {
-		const items: BackgroundWorkItem[] = [
-			{ id: "a", kind: "shell", startedUnixMs: NOW },
-			{ id: "b", kind: "shell", startedUnixMs: NOW },
-		];
-		expect(backgroundWorkHiddenCount(list(items, { shells: 70 }, true))).toBe(
-			68,
-		);
-		expect(backgroundWorkHiddenCount(list(items, { shells: 2 }))).toBe(0);
-	});
-});
-
 describe("backgroundWorkSession", () => {
 	it("reads only an agent's own local managed session", () => {
 		expect(
@@ -274,7 +260,7 @@ describe("sessionWorkRows", () => {
 		expect(sessionWorkRows(idle, NOW)).toEqual([]);
 	});
 
-	it("lists what runs, then what ended since the earliest of it started", () => {
+	it("lists what runs, then what ended beside it, as the desktop chose them", () => {
 		const work = {
 			...list(
 				[
@@ -298,8 +284,6 @@ describe("sessionWorkRows", () => {
 				ended("a3", "failed", NOW - 10 * MINUTE, NOW - 3 * MINUTE),
 				ended("a4", "stopped", NOW - 10 * MINUTE, NOW - 5 * MINUTE),
 				ended("a5", "completed", NOW - 9 * MINUTE, NOW - 10 * MINUTE),
-				// Ended before any of the running work started.
-				ended("a6", "completed", NOW - HOUR, NOW - 11 * MINUTE),
 			],
 		};
 		expect(

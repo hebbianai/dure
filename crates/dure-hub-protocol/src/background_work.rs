@@ -1,11 +1,13 @@
-//! An agent's running background work, for the paired phone.
+//! An agent's background work, for the paired phone.
 //!
 //! # What it is
 //!
 //! The subagents, workflows, background shells and monitors an agent runs,
-//! as the chat's line above the composer shows them. The desktop decides the
-//! list from the provider's records behind the Host's facts and answers
-//! [`crate::hello::HubRequest::AgentBackgroundWorkV1`] with it.
+//! as the chat's line above the composer shows them: what runs, then what
+//! ended since the earliest of it started, each with when it last did
+//! something. The desktop decides the list from the provider's records
+//! behind the Host's facts, by the same rule as its own Work detail, and
+//! answers [`crate::hello::HubRequest::AgentBackgroundWorkV1`] with it.
 //!
 //! # Why its own request
 //!
@@ -17,12 +19,21 @@
 //! # What crosses
 //!
 //! Each item's model-written description, kind, start time, recorded steps
-//! and token count. Never a command line, a tool input or output, or a path.
+//! and token count, when it last wrote to its own records, and how and when
+//! it ended. Never a command line, a tool input or output, a path, or the
+//! provider's own summary of how it ended.
 //!
 //! # Version
 //!
 //! It shares `HUB_CONVERSATION_VERSION` with the transcript: both belong to
 //! the chat, and a phone that cannot read one cannot use the other.
+//!
+//! Ended items and last activity came later, as optional fields rather than
+//! a new version or capability. An older desktop leaves them out, which reads
+//! as "nothing ended, no activity recorded", so the phone shows the running
+//! items as before. An older phone ignores them: ended items travel in their
+//! own list, never in `items`, and share `items`' bound, so the answer still
+//! fits the frame such a phone reads.
 use crate::conversation::{
     ConversationError, ConversationRefusal, HUB_CONVERSATION_VERSION, read_versioned,
 };
@@ -32,6 +43,7 @@ use std::io::Read;
 
 /// Bounds one answer, with room for every item at its bound.
 pub const MAX_BACKGROUND_WORK_RESULT_BYTES: usize = 64 * 1024;
+/// Items in one answer, running and ended together.
 pub const MAX_BACKGROUND_WORK_ITEMS: usize = 64;
 pub const MAX_BACKGROUND_WORK_LABEL_CHARS: usize = 120;
 
@@ -53,6 +65,25 @@ pub struct HubBackgroundWorkSteps {
     pub total: u32,
 }
 
+/// How an ended item ended, as the provider's end record says.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum HubBackgroundWorkEndOutcome {
+    Completed,
+    Failed,
+    /// Stopped before it finished, by the agent or the person.
+    Stopped,
+    /// An outcome a newer desktop sends; the phone leaves the item out.
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HubBackgroundWorkEnd {
+    pub outcome: HubBackgroundWorkEndOutcome,
+    pub ended_unix_ms: u64,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct HubBackgroundWorkItem {
     pub id: String,
@@ -64,6 +95,14 @@ pub struct HubBackgroundWorkItem {
     pub steps: Option<HubBackgroundWorkSteps>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tokens: Option<u64>,
+    /// When a running item last wrote to its own records: a subagent's or
+    /// workflow's transcript, a monitor's latest event. Absent when they say
+    /// nothing about it (a shell), and from an older desktop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_activity_unix_ms: Option<u64>,
+    /// How and when an item in `ended` ended; absent while it runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<HubBackgroundWorkEnd>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -91,9 +130,15 @@ pub enum BackgroundWorkOutcome {
 pub struct HubAgentBackgroundWorkResult {
     pub hub_conversation_version: u16,
     pub outcome: BackgroundWorkOutcome,
-    /// Newest first, at most [`MAX_BACKGROUND_WORK_ITEMS`].
+    /// The running items, newest first, at most [`MAX_BACKGROUND_WORK_ITEMS`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub items: Vec<HubBackgroundWorkItem>,
+    /// The items that ended since the earliest running one started, each
+    /// with its `end`, the most recently ended first. They take what room
+    /// `items` leaves of [`MAX_BACKGROUND_WORK_ITEMS`]. Empty while nothing
+    /// runs, and absent from an older desktop.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ended: Vec<HubBackgroundWorkItem>,
     /// Every running item, including those cut from `items`.
     #[serde(default)]
     pub counts: HubBackgroundWorkCounts,
@@ -108,16 +153,21 @@ pub struct HubAgentBackgroundWorkResult {
 
 impl HubAgentBackgroundWorkResult {
     /// A list fitted to the answer's bounds: at most
-    /// [`MAX_BACKGROUND_WORK_ITEMS`] items, labels cut on a character boundary.
+    /// [`MAX_BACKGROUND_WORK_ITEMS`] items, the running ones first, labels cut
+    /// on a character boundary. `truncated` says running items were cut;
+    /// ended items that find no room are left out quietly, as the oldest
+    /// news.
     #[must_use]
     pub fn listed(
         mut items: Vec<HubBackgroundWorkItem>,
+        mut ended: Vec<HubBackgroundWorkItem>,
         counts: HubBackgroundWorkCounts,
         truncated: bool,
     ) -> Self {
         let cut = items.len() > MAX_BACKGROUND_WORK_ITEMS;
         items.truncate(MAX_BACKGROUND_WORK_ITEMS);
-        for item in &mut items {
+        ended.truncate(MAX_BACKGROUND_WORK_ITEMS - items.len());
+        for item in items.iter_mut().chain(&mut ended) {
             if let Some(label) = &mut item.label {
                 if label.chars().count() > MAX_BACKGROUND_WORK_LABEL_CHARS {
                     *label = label
@@ -131,6 +181,7 @@ impl HubAgentBackgroundWorkResult {
             hub_conversation_version: HUB_CONVERSATION_VERSION,
             outcome: BackgroundWorkOutcome::Listed,
             items,
+            ended,
             counts,
             truncated: truncated || cut,
             code: None,
@@ -144,6 +195,7 @@ impl HubAgentBackgroundWorkResult {
             hub_conversation_version: HUB_CONVERSATION_VERSION,
             outcome: BackgroundWorkOutcome::Refused,
             items: Vec::new(),
+            ended: Vec::new(),
             counts: HubBackgroundWorkCounts::default(),
             truncated: false,
             code: Some(code),
