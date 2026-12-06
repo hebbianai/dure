@@ -104,10 +104,19 @@ fn serve_gateway(
     writable: bool,
     observer: Option<Arc<ConnectionObserver>>,
 ) {
+    if let Some(Err(detail)) = gateway.verify.as_ref().map(|check| check()) {
+        eprintln!("[hub] Did not start hmux mobile-gateway: {detail}");
+        return;
+    }
     let Ok((mut reader, mut writer, interrupt)) = dure_hub_protocol::tls::split(tls) else {
         return;
     };
+    // The discovery root is the explicit flag. No inherited override names
+    // another root or binary: the gateway serves the box the host chose.
     let mut child = match std::process::Command::new(&gateway.binary)
+        .env_remove("DURE_HMUX_BIN")
+        .env_remove("HMUX_DISCOVERY_ROOT")
+        .env_remove("HMUX_CLI")
         .arg("--discovery-root")
         .arg(&gateway.discovery_root)
         .arg("mobile-gateway")

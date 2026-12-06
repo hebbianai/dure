@@ -1,0 +1,388 @@
+//! Where the phone hub's identity lives once this backend hosts it:
+//! `<DURE_HOME>/phone-hub/`, and the lock that lets one process host it.
+//!
+//! # One writer
+//!
+//! Only the holder of the host lock (`<DURE_HOME>/phone-hub.lock`) reads or
+//! writes the directory, and only the holder dials the relay with its
+//! identity. The relay keeps the *last* registration per `server_id`, so two
+//! processes holding one identity would take the phones from each other
+//! without either noticing: the lock makes that impossible instead of
+//! unlikely.
+//!
+//! # Moving the app's identity here
+//!
+//! The desktop app kept the identity in its app data directory. [`adopt`]
+//! moves it here as one step, so paired phones keep their pin and their
+//! tokens:
+//!
+//! - every file is written into a staging directory first, owner-only and
+//!   durable, and the staging directory becomes `phone-hub/` with one
+//!   `rename`. A crash leaves either no home or a whole one, never half an
+//!   identity;
+//! - the app's own copies are then renamed, not deleted, to names an older
+//!   app does not load ([`MOVED_SUFFIX`]);
+//! - a home that already holds a *different* identity is kept as it is, and
+//!   both are reported ([`Adoption::Conflict`]): the person chooses, nothing
+//!   is overwritten.
+//!
+//! # Never minted, never restored from a copy
+//!
+//! Opening the home fails closed: a missing file is reported, never
+//! re-minted, since a new identity is a hub no paired phone can pin. The
+//! record ([`HostRecord`]) names the device and inode of the directory it was
+//! written in, so a copied or restored `DURE_HOME` does not take the relay
+//! route on its own.
+
+use crate::{ControlPlaneError, ensure_owner_subdirectory, owner_file, private_record};
+use dure_phone_hub::devices::DeviceRegistry;
+use dure_phone_hub::identity::{self, HubCertificate, IdentityError};
+use serde::{Deserialize, Serialize};
+use std::fs::{self, File};
+use std::io;
+use std::os::fd::AsRawFd as _;
+use std::os::unix::fs::MetadataExt as _;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+pub(crate) const DIRECTORY: &str = "phone-hub";
+const LOCK_FILE: &str = "phone-hub.lock";
+const STAGING_DIRECTORY: &str = ".phone-hub.adopting";
+const MINTING_DIRECTORY: &str = ".phone-hub.minting";
+const CERTIFICATE: &str = "hub-certificate.der";
+const KEY: &str = "hub-certificate-key.der";
+const SERVER_ID: &str = "hub-server-id";
+const DEVICES: &str = "hub-devices.json";
+const RECORD: &str = "hub-autostart.json";
+/// What the app's moved copies are renamed to: a name no app loads.
+pub(crate) const MOVED_SUFFIX: &str = ".moved-to-dure-home";
+
+/// The files an identity is made of, and the app's record of what was on.
+const IDENTITY_FILES: [&str; 4] = [CERTIFICATE, KEY, SERVER_ID, DEVICES];
+
+/// The app's record (`src-tauri/src/hub/autostart.rs`) is version 1; the
+/// moved one is version 2, with what only this host needs.
+const APP_RECORD_VERSION: u16 = 1;
+const HOST_RECORD_VERSION: u16 = 2;
+
+/// The phone hub's home in one `DURE_HOME`.
+#[derive(Clone, Debug)]
+pub(crate) struct HubHome {
+    dure_home: PathBuf,
+}
+
+/// Held while this process hosts the identity. Dropping it lets the next
+/// host start.
+#[derive(Debug)]
+pub(crate) struct HostLock {
+    _file: File,
+}
+
+/// What this host restores and remembers. The app's record carried the LAN
+/// address it listened on; this host is reached through the relay alone.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct HostRecord {
+    pub(crate) hub_autostart_version: u16,
+    /// The relay to register with, while the person keeps it on.
+    pub(crate) relay_endpoint: Option<String>,
+    /// The app channel whose identity this is, the one that may later attach
+    /// to the hub as its screen.
+    pub(crate) owner_channel: String,
+    /// The device and inode of the directory this record was written in.
+    pub(crate) home: HomeIdentity,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub(crate) struct HomeIdentity {
+    pub(crate) device: u64,
+    pub(crate) inode: u64,
+}
+
+#[derive(Deserialize)]
+struct AppRecord {
+    hub_autostart_version: u16,
+    #[serde(default)]
+    relay_endpoint: Option<String>,
+}
+
+/// The identity this host serves with.
+pub(crate) struct HostedIdentity {
+    pub(crate) directory: PathBuf,
+    pub(crate) certificate: Arc<HubCertificate>,
+    pub(crate) server_id: String,
+    pub(crate) registry: Arc<DeviceRegistry>,
+    /// What to restore. None when nothing was turned on, or when the record
+    /// was written in another directory than this one (a copied home).
+    pub(crate) record: Option<HostRecord>,
+    /// The record was written elsewhere: this home is a copy.
+    pub(crate) copied: bool,
+}
+
+/// What the home holds.
+pub(crate) enum HomeState {
+    /// Nothing was moved here yet.
+    Absent,
+    Hosted(Box<HostedIdentity>),
+    /// The home is incomplete or unreadable. The host stops and says why.
+    Broken(String),
+}
+
+/// What moving the app's identity here did.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Adoption {
+    Moved,
+    /// The home already holds this identity: the app's copies are renamed.
+    AlreadyHere,
+    /// The app has no identity to move.
+    NothingToMove,
+    /// The home holds another identity. Both are kept as they are.
+    Conflict {
+        home_fingerprint: String,
+        app_fingerprint: String,
+    },
+}
+
+impl HubHome {
+    pub(crate) fn in_dure_home(dure_home: &Path) -> Self {
+        Self {
+            dure_home: dure_home.to_path_buf(),
+        }
+    }
+
+    pub(crate) fn directory(&self) -> PathBuf {
+        self.dure_home.join(DIRECTORY)
+    }
+
+    /// Wait until no other process hosts this identity, then hold it.
+    pub(crate) fn lock_host(&self) -> Result<HostLock, ControlPlaneError> {
+        let file = owner_file(&self.dure_home.join(LOCK_FILE))?;
+        loop {
+            // SAFETY: flock takes the descriptor this function owns.
+            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0 {
+                return Ok(HostLock { _file: file });
+            }
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::Interrupted {
+                return Err(error.into());
+            }
+        }
+    }
+
+    /// What the home holds now.
+    pub(crate) fn state(&self, _lock: &HostLock) -> HomeState {
+        let directory = self.directory();
+        match fs::symlink_metadata(&directory) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return HomeState::Absent,
+            Err(error) => return HomeState::Broken(error.to_string()),
+            Ok(_) => {}
+        }
+        match open(&directory) {
+            Ok(hosted) => HomeState::Hosted(Box::new(hosted)),
+            Err(detail) => HomeState::Broken(detail),
+        }
+    }
+
+    /// Move the app's identity from `app_data` here, as one step.
+    pub(crate) fn adopt(
+        &self,
+        _lock: &HostLock,
+        app_data: &Path,
+        owner_channel: &str,
+    ) -> Result<Adoption, ControlPlaneError> {
+        let app_certificate = match identity::load_certificate(app_data) {
+            Ok(certificate) => Some(certificate),
+            Err(IdentityError::Missing(_)) => None,
+            Err(error) => return Err(ControlPlaneError::Message(error.to_string())),
+        };
+        let directory = self.directory();
+        if directory.exists() {
+            let home_certificate = identity::load_certificate(&directory)
+                .map_err(|error| ControlPlaneError::Message(error.to_string()))?;
+            let Some(app_certificate) = app_certificate else {
+                return Ok(Adoption::AlreadyHere);
+            };
+            let same_server = identity::load_server_id(app_data).ok()
+                == identity::load_server_id(&directory).ok();
+            if app_certificate.der != home_certificate.der || !same_server {
+                return Ok(Adoption::Conflict {
+                    home_fingerprint: home_certificate.fingerprint(),
+                    app_fingerprint: app_certificate.fingerprint(),
+                });
+            }
+            rename_app_copies(app_data)?;
+            return Ok(Adoption::AlreadyHere);
+        }
+        let Some(certificate) = app_certificate else {
+            return Ok(Adoption::NothingToMove);
+        };
+        let server_id = identity::load_server_id(app_data)
+            .map_err(|error| ControlPlaneError::Message(error.to_string()))?;
+        let devices = match fs::read(app_data.join(DEVICES)) {
+            Ok(devices) => Some(devices),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error.into()),
+        };
+        let relay_endpoint = fs::read(app_data.join(RECORD))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<AppRecord>(&bytes).ok())
+            .filter(|record| record.hub_autostart_version == APP_RECORD_VERSION)
+            .and_then(|record| record.relay_endpoint);
+        self.install(
+            &certificate,
+            &server_id,
+            devices,
+            relay_endpoint,
+            owner_channel,
+        )?;
+        rename_app_copies(app_data)?;
+        Ok(Adoption::Moved)
+    }
+
+    /// Mint a new identity here, for a home with none and no app identity to
+    /// move: the person turned the hub on for the first time. Never called to
+    /// replace an identity that went missing ([`HomeState::Broken`]).
+    pub(crate) fn create(
+        &self,
+        _lock: &HostLock,
+        owner_channel: &str,
+    ) -> Result<(), ControlPlaneError> {
+        if self.directory().exists() {
+            return Err(ControlPlaneError::Invalid(
+                "the phone hub's home already holds an identity",
+            ));
+        }
+        let scratch = self.fresh_subdirectory(MINTING_DIRECTORY)?;
+        let minted = identity::load_or_create_certificate(&scratch).and_then(|certificate| {
+            identity::load_or_create_server_id(&scratch).map(|server_id| (certificate, server_id))
+        });
+        fs::remove_dir_all(&scratch)?;
+        let (certificate, server_id) =
+            minted.map_err(|error| ControlPlaneError::Message(error.to_string()))?;
+        self.install(&certificate, &server_id, None, None, owner_channel)
+    }
+
+    /// Write an identity into a staging directory, owner-only and durable,
+    /// then make it the home with one `rename`.
+    fn install(
+        &self,
+        certificate: &HubCertificate,
+        server_id: &str,
+        devices: Option<Vec<u8>>,
+        relay_endpoint: Option<String>,
+        owner_channel: &str,
+    ) -> Result<(), ControlPlaneError> {
+        let staging = self.fresh_subdirectory(STAGING_DIRECTORY)?;
+        private_record::write_bytes(&staging.join(CERTIFICATE), &certificate.der)?;
+        private_record::write_bytes(&staging.join(KEY), &certificate.private_key_der)?;
+        private_record::write_bytes(&staging.join(SERVER_ID), server_id.as_bytes())?;
+        private_record::write_bytes(
+            &staging.join(DEVICES),
+            &devices.unwrap_or_else(|| b"{\"hub_devices_version\":1,\"devices\":[]}\n".to_vec()),
+        )?;
+        // `rename` keeps the inode, so the record names the home it becomes.
+        private_record::write(
+            &staging.join(RECORD),
+            &HostRecord {
+                hub_autostart_version: HOST_RECORD_VERSION,
+                relay_endpoint,
+                owner_channel: owner_channel.to_string(),
+                home: home_identity(&staging)?,
+            },
+        )?;
+        File::open(&staging)?.sync_all()?;
+        fs::rename(&staging, self.directory())?;
+        File::open(&self.dure_home)?.sync_all()?;
+        Ok(())
+    }
+
+    /// An owner-only directory under `DURE_HOME`, emptied of what a crash
+    /// left in it.
+    fn fresh_subdirectory(&self, name: &str) -> Result<PathBuf, ControlPlaneError> {
+        let path = self.dure_home.join(name);
+        if path.exists() {
+            fs::remove_dir_all(&path)?;
+        }
+        ensure_owner_subdirectory(&self.dure_home, name)
+    }
+
+    /// Remember the relay this host registers with, or that it is off.
+    pub(crate) fn remember_relay(
+        &self,
+        _lock: &HostLock,
+        hosted: &HostedIdentity,
+        relay_endpoint: Option<String>,
+    ) -> Result<HostRecord, ControlPlaneError> {
+        let owner_channel = hosted
+            .record
+            .as_ref()
+            .map(|record| record.owner_channel.clone())
+            .unwrap_or_default();
+        let record = HostRecord {
+            hub_autostart_version: HOST_RECORD_VERSION,
+            relay_endpoint,
+            owner_channel,
+            home: home_identity(&hosted.directory)?,
+        };
+        private_record::write(&hosted.directory.join(RECORD), &record)?;
+        Ok(record)
+    }
+}
+
+fn open(directory: &Path) -> Result<HostedIdentity, String> {
+    crate::assert_owner_directory(directory).map_err(|error| error.to_string())?;
+    let certificate = identity::load_certificate(directory).map_err(|error| error.to_string())?;
+    let server_id = identity::load_server_id(directory).map_err(|error| error.to_string())?;
+    if !directory.join(DEVICES).is_file() {
+        return Err(IdentityError::Missing(DEVICES).to_string());
+    }
+    let registry = Arc::new(DeviceRegistry::new(directory));
+    registry.load().map_err(|error| error.to_string())?;
+    let record = match private_record::read(&directory.join(RECORD)) {
+        Ok(Some(bytes)) => Some(
+            serde_json::from_slice::<HostRecord>(&bytes)
+                .ok()
+                .filter(|record| record.hub_autostart_version == HOST_RECORD_VERSION)
+                .ok_or_else(|| format!("{RECORD} is not a record this host reads"))?,
+        ),
+        Ok(None) => None,
+        Err(error) => return Err(error.to_string()),
+    };
+    let here = home_identity(directory).map_err(|error| error.to_string())?;
+    let copied = record.as_ref().is_some_and(|record| record.home != here);
+    Ok(HostedIdentity {
+        directory: directory.to_path_buf(),
+        certificate: Arc::new(certificate),
+        server_id,
+        registry,
+        record: record.filter(|_| !copied),
+        copied,
+    })
+}
+
+fn home_identity(directory: &Path) -> Result<HomeIdentity, ControlPlaneError> {
+    let metadata = fs::metadata(directory)?;
+    Ok(HomeIdentity {
+        device: metadata.dev(),
+        inode: metadata.ino(),
+    })
+}
+
+/// Rename the app's copies to names no app loads, so an older app that
+/// starts later mints a new identity rather than hosting this one too.
+fn rename_app_copies(app_data: &Path) -> Result<(), ControlPlaneError> {
+    for file in IDENTITY_FILES.iter().chain([&RECORD]) {
+        let from = app_data.join(file);
+        match fs::rename(&from, app_data.join(format!("{file}{MOVED_SUFFIX}"))) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    File::open(app_data)?.sync_all()?;
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "home_tests.rs"]
+mod tests;

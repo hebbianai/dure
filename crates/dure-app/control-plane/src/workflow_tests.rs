@@ -850,6 +850,18 @@ fn request() -> DelegateOnceRequestV1 {
     }
 }
 
+/// Transcript roots no fixture writes to.
+fn no_transcripts() -> dure_agent_transcripts::TranscriptLocations {
+    dure_agent_transcripts::TranscriptLocations {
+        roots: dure_provider_profile::transcript::ProviderStateRoots::resolve(
+            Path::new("/nonexistent-home"),
+            None,
+            None,
+        ),
+        home: None,
+    }
+}
+
 async fn fixture(
     outcomes: Vec<LaunchOutcome>,
 ) -> (TempDir, ServiceState, FakeLauncher, FakePromptDeliverer) {
@@ -1269,6 +1281,11 @@ async fn fixture_with_source_launch_authority(
             &descriptor.generation,
             root.path(),
         ),
+        phone_hub: crate::phone_hub::PhoneHubService::new(
+            root.path(),
+            hmux_identity.clone(),
+            no_transcripts(),
+        ),
         descriptor,
         canonical_descriptor_path,
         projects_catalog_path: root.path().join("backend-projects.json"),
@@ -1546,6 +1563,11 @@ async fn reopen_fixture_service_state_with_prompt_observation(
             ensure_backend_root(database_path.parent().unwrap()).unwrap(),
             &state.descriptor.generation,
             database_path.parent().unwrap(),
+        ),
+        phone_hub: crate::phone_hub::PhoneHubService::new(
+            database_path.parent().unwrap(),
+            state.hmux_identity.clone(),
+            no_transcripts(),
         ),
         descriptor: state.descriptor.clone(),
         canonical_descriptor_path: state.canonical_descriptor_path.clone(),

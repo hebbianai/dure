@@ -308,6 +308,41 @@ pub fn process_start_time(_pid: u32) -> Option<u64> {
     None
 }
 
+/// A [`process_start_time`] on the wall clock, in Unix milliseconds: what a
+/// provider's own records are stamped with.
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[must_use]
+pub fn process_start_unix_ms(process_start_time: u64) -> Option<u64> {
+    process_start_time.checked_div(1_000)
+}
+
+#[cfg(target_os = "linux")]
+#[must_use]
+pub fn process_start_unix_ms(process_start_time: u64) -> Option<u64> {
+    let boot_seconds = fs::read_to_string("/proc/stat")
+        .ok()?
+        .lines()
+        .find_map(|line| line.strip_prefix("btime "))?
+        .parse::<u64>()
+        .ok()?;
+    // SAFETY: sysconf reads a process-global constant and has no pointer args.
+    let ticks_per_second = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+    let ticks_per_second = u64::try_from(ticks_per_second)
+        .ok()
+        .filter(|value| *value > 0)?;
+    boot_seconds.checked_mul(1_000)?.checked_add(
+        process_start_time
+            .checked_mul(1_000)?
+            .checked_div(ticks_per_second)?,
+    )
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))]
+#[must_use]
+pub fn process_start_unix_ms(_process_start_time: u64) -> Option<u64> {
+    None
+}
+
 /// How many descriptors and threads one process holds. Either count is `None`
 /// when the OS does not report it.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

@@ -48,6 +48,15 @@ pub(crate) fn read_bounded(
 }
 
 pub(crate) fn write<T: Serialize>(path: &Path, value: &T) -> Result<(), ControlPlaneError> {
+    let mut source =
+        serde_json::to_vec(value).map_err(|error| ControlPlaneError::Message(error.to_string()))?;
+    source.push(b'\n');
+    write_bytes(path, &source)
+}
+
+/// Replace `path` with `bytes`, owner-only, durably: a reader sees the old
+/// file or the new one whole.
+pub(crate) fn write_bytes(path: &Path, bytes: &[u8]) -> Result<(), ControlPlaneError> {
     let temporary = path.with_extension(format!("tmp-{}-{}", std::process::id(), now_ms()?));
     let mut file = OpenOptions::new()
         .write(true)
@@ -55,10 +64,7 @@ pub(crate) fn write<T: Serialize>(path: &Path, value: &T) -> Result<(), ControlP
         .mode(0o600)
         .open(&temporary)?;
     let result = (|| {
-        let source = serde_json::to_vec(value)
-            .map_err(|error| ControlPlaneError::Message(error.to_string()))?;
-        file.write_all(&source)?;
-        file.write_all(b"\n")?;
+        file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
         fs::rename(&temporary, path)?;

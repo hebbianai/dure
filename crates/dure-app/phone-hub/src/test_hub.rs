@@ -52,11 +52,11 @@ impl TestHub {
         let token = registry.register("test phone".into()).unwrap().token;
         let services = serve(HubServices::with_gateway(
             Arc::new(NoSessions),
-            GatewayProcess {
-                box_id: BOX_ID.to_string(),
-                binary: std::path::PathBuf::new(),
-                discovery_root: root.path().to_path_buf(),
-            },
+            GatewayProcess::new(
+                BOX_ID.to_string(),
+                std::path::PathBuf::new(),
+                root.path().to_path_buf(),
+            ),
         ));
         let server = HubServer::default();
         let port = server

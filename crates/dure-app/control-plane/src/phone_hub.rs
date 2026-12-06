@@ -1,0 +1,412 @@
+//! The phone hub, hosted by this backend (#1246).
+//!
+//! The hub itself is `dure-phone-hub`. This backend hosts it only in a build
+//! that advertises [`CAPABILITY`]: until then the desktop app hosts it
+//! as before, and nothing here runs.
+//!
+//! # One capability
+//!
+//! The phone hub takes one slot in the control-plane manifest, [`CAPABILITY`].
+//! What it speaks inside that is negotiated in its own contract:
+//! `phone_hub.status` lists [`FEATURES`], and a client checks a feature there
+//! before it relies on it. A new feature adds a name to that list, not a slot
+//! to the manifest.
+//!
+//! # When it hosts
+//!
+//! Only the backend that is the mutation authority hosts, and only once it
+//! holds the host lock ([`home::HubHome::lock_host`]). A replacement starts
+//! staged while the backend it replaces still serves, so it waits for
+//! authority and then for the lock, which the old backend lets go only after
+//! its relay link has stopped and been joined ([`PhoneHubService::shutdown`]).
+//!
+//! # What it serves
+//!
+//! It reaches phones through the relay only: shipped phones never dial a
+//! listener. It serves this box's sessions and their conversations, read with
+//! the toolchain this backend validated. What the desktop's screen answers
+//! (source control, launches, accounts, settings, files) and remote servers
+//! are refused, as they are while the app's window is closed.
+
+mod home;
+mod local_box;
+
+use crate::{BackendDispatchError, HmuxToolchainIdentity, ServiceState};
+use dure_agent_transcripts::TranscriptLocations;
+use dure_phone_hub::conversation::LocalConversations;
+use dure_phone_hub::host::{NoRemoteBoxes, THIS_BOX_ID, this_box_label};
+use dure_phone_hub::layout::LayoutState;
+use dure_phone_hub::relay_dial::{self, RelayLink, RelayStatus};
+use dure_phone_hub::server::{GatewayProcess, HubServices, LocalSessions};
+use home::{Adoption, HomeState, HostLock, HostedIdentity, HubHome};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use tokio::sync::Mutex;
+
+/// The phone hub's one control-plane capability, advertised when this backend
+/// hosts the phone hub.
+pub(crate) const CAPABILITY: &str = "phone_hub.v1";
+
+/// What this hub speaks inside [`CAPABILITY`], as `phone_hub.status` lists it.
+/// `host.v1`: it hosts the hub on the relay, with pairing, devices and the
+/// operations below.
+pub(crate) const FEATURES: [&str; 1] = ["host.v1"];
+
+const STATUS: &str = "phone_hub.status";
+const ENABLE: &str = "phone_hub.enable";
+const DISABLE: &str = "phone_hub.disable";
+const PAIR: &str = "phone_hub.pair";
+const DEVICES: &str = "phone_hub.devices";
+const REVOKE: &str = "phone_hub.revoke";
+
+/// The operations this service answers.
+pub(crate) const OPERATIONS: [&str; 6] = [STATUS, ENABLE, DISABLE, PAIR, DEVICES, REVOKE];
+
+/// Whether this build hosts the phone hub.
+pub(crate) fn hosts() -> bool {
+    crate::control_plane_capabilities()
+        .iter()
+        .any(|capability| capability == CAPABILITY)
+}
+
+pub(crate) struct PhoneHubService {
+    home: HubHome,
+    hmux: HmuxToolchainIdentity,
+    /// Where this user's agents keep their transcripts.
+    transcripts: TranscriptLocations,
+    hosting: Mutex<Option<Hosting>>,
+}
+
+/// While this backend holds the host lock.
+struct Hosting {
+    lock: HostLock,
+    state: HomeState,
+    link: Arc<RelayLink>,
+}
+
+impl PhoneHubService {
+    pub(crate) fn new(
+        dure_home: &Path,
+        hmux: HmuxToolchainIdentity,
+        transcripts: TranscriptLocations,
+    ) -> Self {
+        Self {
+            home: HubHome::in_dure_home(dure_home),
+            hmux,
+            transcripts,
+            hosting: Mutex::new(None),
+        }
+    }
+
+    pub(crate) async fn dispatch(
+        &self,
+        operation: &str,
+        body: &Value,
+    ) -> Result<Value, BackendDispatchError> {
+        let mut hosting = self.hosting.lock().await;
+        let Some(hosting) = hosting.as_mut() else {
+            return Err(BackendDispatchError::from("phone_hub_not_hosted"));
+        };
+        match operation {
+            STATUS => {
+                expect_schema(body)?;
+                Ok(status(hosting))
+            }
+            ENABLE => self.enable(hosting, body).await,
+            DISABLE => {
+                expect_schema(body)?;
+                stop_link(&hosting.link).await;
+                if let HomeState::Hosted(identity) = &hosting.state {
+                    self.home
+                        .remember_relay(&hosting.lock, identity, None)
+                        .map_err(storage_failure)?;
+                }
+                hosting.state = self.home.state(&hosting.lock);
+                Ok(status(hosting))
+            }
+            PAIR => {
+                let request: PairRequest = parse(body)?;
+                let identity = hosted(hosting)?;
+                let device = identity
+                    .registry
+                    .register(request.label)
+                    .map_err(|error| BackendDispatchError::from(error.to_string()))?;
+                Ok(json!({
+                    "schemaVersion": 1,
+                    "deviceId": device.device_id,
+                    "token": device.token,
+                    "serverId": identity.server_id,
+                    "fingerprint": identity.certificate.fingerprint(),
+                    "relayEndpoint": hosting.link.status().endpoint,
+                    "boxLabel": this_box_label(),
+                }))
+            }
+            DEVICES => {
+                expect_schema(body)?;
+                let devices = hosted(hosting)?
+                    .registry
+                    .list()
+                    .map_err(|error| BackendDispatchError::from(error.to_string()))?;
+                Ok(json!({ "schemaVersion": 1, "devices": devices }))
+            }
+            REVOKE => {
+                let request: RevokeRequest = parse(body)?;
+                let revoked = hosted(hosting)?
+                    .registry
+                    .revoke(&request.device_id)
+                    .map_err(|error| BackendDispatchError::from(error.to_string()))?;
+                hosting.link.disconnect_device(&request.device_id);
+                Ok(json!({ "schemaVersion": 1, "revoked": revoked }))
+            }
+            _ => Err(BackendDispatchError::from("phone_hub_operation_unknown")),
+        }
+    }
+
+    /// Take the host lock, waiting while another process holds it, then
+    /// host: open the home and restore what it records.
+    pub(crate) async fn host(&self) -> Result<(), String> {
+        let home = self.home.clone();
+        let lock = tokio::task::spawn_blocking(move || home.lock_host())
+            .await
+            .map_err(|error| error.to_string())?
+            .map_err(|error| error.to_string())?;
+        self.begin(lock).await;
+        Ok(())
+    }
+
+    async fn begin(&self, lock: HostLock) {
+        let state = self.home.state(&lock);
+        let link = Arc::new(RelayLink::default());
+        if let HomeState::Hosted(identity) = &state {
+            if let Some(endpoint) = identity
+                .record
+                .as_ref()
+                .and_then(|record| record.relay_endpoint.clone())
+            {
+                self.start_link(&link, identity, endpoint);
+            }
+        }
+        *self.hosting.lock().await = Some(Hosting { lock, state, link });
+    }
+
+    async fn enable(
+        &self,
+        hosting: &mut Hosting,
+        body: &Value,
+    ) -> Result<Value, BackendDispatchError> {
+        let request: EnableRequest = parse(body)?;
+        if matches!(hosting.state, HomeState::Absent) {
+            let adopted = match request.app_data.as_deref() {
+                Some(app_data) => self
+                    .home
+                    .adopt(&hosting.lock, Path::new(app_data), &request.owner_channel)
+                    .map_err(storage_failure)?,
+                None => Adoption::NothingToMove,
+            };
+            if adopted == Adoption::NothingToMove {
+                self.home
+                    .create(&hosting.lock, &request.owner_channel)
+                    .map_err(storage_failure)?;
+            }
+            hosting.state = self.home.state(&hosting.lock);
+        }
+        let identity = hosted(hosting)?;
+        self.home
+            .remember_relay(
+                &hosting.lock,
+                identity,
+                Some(request.relay_endpoint.clone()),
+            )
+            .map_err(storage_failure)?;
+        stop_link(&hosting.link).await;
+        self.start_link(&hosting.link, identity, request.relay_endpoint);
+        hosting.state = self.home.state(&hosting.lock);
+        Ok(status(hosting))
+    }
+
+    fn start_link(&self, link: &Arc<RelayLink>, identity: &HostedIdentity, endpoint: String) {
+        let Ok(tls) = dure_phone_hub::listener::server_config(&identity.certificate) else {
+            eprintln!("[phone-hub] Could not build the hub's TLS config");
+            return;
+        };
+        relay_dial::start_with_gateway(
+            link,
+            endpoint,
+            identity.server_id.clone(),
+            Arc::clone(&identity.certificate),
+            tls,
+            Arc::clone(&identity.registry),
+            self.services(),
+        );
+    }
+
+    /// What a phone reaches through this backend.
+    fn services(&self) -> HubServices {
+        let local = Arc::new(local_box::BackendBox {
+            hmux: self.hmux.clone(),
+        });
+        let check_identity = self.hmux.clone();
+        let services = HubServices::with_gateway(
+            Arc::new(LocalSessions {
+                box_id: THIS_BOX_ID.to_string(),
+                box_label: this_box_label(),
+                layout: Arc::new(LayoutState::default()),
+                local: local.clone(),
+                remotes: Arc::new(NoRemoteBoxes),
+            }),
+            GatewayProcess::new(
+                THIS_BOX_ID.to_string(),
+                self.hmux.executable_path.clone(),
+                self.hmux.discovery_root.clone(),
+            )
+            .verified_by(Arc::new(
+                move || match crate::hmux_toolchain_metadata_matches(&check_identity) {
+                    Ok(true) => Ok(()),
+                    _ => Err("the hmux toolchain changed since this backend started".into()),
+                },
+            )),
+        )
+        .serving_conversations(Arc::new(LocalConversations::new(
+            local,
+            self.transcripts.clone(),
+        )));
+        match user_home() {
+            Some(home) => services.browsing_folders_in(home),
+            None => services,
+        }
+    }
+
+    /// Stop hosting: the relay link stops and is joined before the lock goes,
+    /// so the next host's registration is the relay's route.
+    pub(crate) async fn shutdown(&self) {
+        let Some(hosting) = self.hosting.lock().await.take() else {
+            return;
+        };
+        stop_link(&hosting.link).await;
+        drop(hosting.lock);
+    }
+}
+
+/// Host the phone hub once this backend is the mutation authority and holds
+/// the host lock, then restore what the home records.
+pub(crate) async fn host_when_active(state: Arc<ServiceState>) {
+    if !hosts() {
+        return;
+    }
+    state.wait_for_mutation_authority().await;
+    if let Err(error) = state.phone_hub.host().await {
+        eprintln!("[phone-hub] Could not host the phone hub: {error}");
+    }
+}
+
+async fn stop_link(link: &Arc<RelayLink>) {
+    let link = Arc::clone(link);
+    let _ = tokio::task::spawn_blocking(move || {
+        link.stop();
+        link.join();
+    })
+    .await;
+}
+
+fn status(hosting: &Hosting) -> Value {
+    let relay: RelayStatus = hosting.link.status();
+    let (home, detail, identity) = match &hosting.state {
+        HomeState::Absent => ("absent", None, None),
+        HomeState::Broken(detail) => ("broken", Some(detail.clone()), None),
+        HomeState::Hosted(identity) if identity.copied => (
+            "copied",
+            Some("This home was copied from another; turn the hub on to use it here".to_string()),
+            Some(identity),
+        ),
+        HomeState::Hosted(identity) => ("hosted", None, Some(identity)),
+    };
+    json!({
+        "schemaVersion": 1,
+        "features": FEATURES,
+        "home": home,
+        "detail": detail,
+        "fingerprint": identity.map(|identity| identity.certificate.fingerprint()),
+        "serverId": identity.map(|identity| identity.server_id.clone()),
+        "devices": identity.and_then(|identity| identity.registry.list().ok()).map(|devices| devices.len()),
+        "relay": relay,
+    })
+}
+
+fn hosted(hosting: &Hosting) -> Result<&HostedIdentity, BackendDispatchError> {
+    match &hosting.state {
+        HomeState::Hosted(identity) => Ok(identity),
+        HomeState::Absent => Err(BackendDispatchError::from("phone_hub_identity_absent")),
+        HomeState::Broken(_) => Err(BackendDispatchError::from("phone_hub_identity_broken")),
+    }
+}
+
+fn user_home() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)
+}
+
+fn storage_failure(error: crate::ControlPlaneError) -> BackendDispatchError {
+    BackendDispatchError::from(format!("phone_hub_storage_failed: {error}"))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SchemaOnly {
+    schema_version: u16,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct EnableRequest {
+    schema_version: u16,
+    relay_endpoint: String,
+    /// The desktop app's data directory, to move its identity from.
+    #[serde(default)]
+    app_data: Option<String>,
+    owner_channel: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PairRequest {
+    schema_version: u16,
+    label: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RevokeRequest {
+    schema_version: u16,
+    device_id: String,
+}
+
+trait Versioned {
+    fn schema_version(&self) -> u16;
+}
+
+macro_rules! versioned {
+    ($($request:ty),*) => {$(impl Versioned for $request {
+        fn schema_version(&self) -> u16 { self.schema_version }
+    })*};
+}
+versioned!(SchemaOnly, EnableRequest, PairRequest, RevokeRequest);
+
+fn parse<T: serde::de::DeserializeOwned + Versioned>(
+    body: &Value,
+) -> Result<T, BackendDispatchError> {
+    serde_json::from_value::<T>(body.clone())
+        .ok()
+        .filter(|request| request.schema_version() == 1)
+        .ok_or_else(|| BackendDispatchError::from("phone_hub_request_invalid"))
+}
+
+fn expect_schema(body: &Value) -> Result<(), BackendDispatchError> {
+    parse::<SchemaOnly>(body).map(|_| ())
+}
+
+#[cfg(test)]
+#[path = "phone_hub_tests.rs"]
+mod tests;
