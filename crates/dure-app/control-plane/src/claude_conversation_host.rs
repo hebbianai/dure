@@ -1165,13 +1165,15 @@ where
         Ok(())
     }
 
+    /// Commits a replacement on the host that runs its target, which an
+    /// earlier build may have bound on its own host before an update.
     pub async fn commit_replacement(
         &self,
         authority: &ClaudeDch1ProviderRetirementAuthority,
         target: &ClaudeDch1QueryIdentity,
     ) -> Result<ClaudeDch1ProviderRetirementAuthority, ClaudeConversationHostErrorV1> {
         let _attach_guard = self.attach_lock.lock().await;
-        let client = self.ensure_client().await?.client;
+        let client = self.host_running(target).await?.client;
         let value = client
             .request(
                 "commit_query_replacement",

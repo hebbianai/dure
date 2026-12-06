@@ -111,7 +111,17 @@ impl ClaudeSdkHostPredecessor {
     }
 }
 
-/// Builds before leases were keyed published their host under this one name.
+/// What discovery found other builds left here.
+#[derive(Debug, Default)]
+pub struct ClaudeSdkHostPredecessors {
+    pub live: Vec<ClaudeSdkHostPredecessor>,
+    /// Leases this build cannot read. Each may name a live host that runs
+    /// Queries only it can answer for.
+    pub unreadable: usize,
+}
+
+/// Builds before leases were keyed published their host under this one name,
+/// and adopt whatever live host it names for every Query. It is only read.
 const LEGACY_RECORD: &str = "current-host.json";
 const RECORD_PREFIX: &str = "host-";
 const RECORD_SUFFIX: &str = ".json";
@@ -316,24 +326,6 @@ impl HostLaunchLock {
         result.map_err(|_| ClaudeSdkHostSupervisorError::contract("host_lease_publish_failed"))
     }
 
-    /// Builds from before keyed leases look for their host only under the
-    /// legacy name. Mirroring this build's lease there lets a rolled-back
-    /// control plane reach the Queries this host runs; a live host another
-    /// build left under that name keeps it.
-    pub fn mirror_legacy(
-        &self,
-        host: &PublishedHost,
-        address_root: &Path,
-    ) -> Result<(), ClaudeSdkHostSupervisorError> {
-        if let Ok(Some(existing)) = self.read(LEGACY_RECORD, address_root)
-            && existing.runtime_directory != host.runtime_directory
-            && existing.live()?
-        {
-            return Ok(());
-        }
-        self.publish(LEGACY_RECORD, host)
-    }
-
     pub fn remove(&self, record: &str) -> Result<(), ClaudeSdkHostSupervisorError> {
         match fs::remove_file(self.root.join(record)) {
             Ok(()) => Ok(()),
@@ -428,59 +420,5 @@ mod tests {
         lock.remove(RECORD).unwrap();
         lock.remove(RECORD).unwrap();
         assert_eq!(lock.records().unwrap(), vec![LEGACY_RECORD.to_owned()]);
-    }
-
-    fn host_in(root: &Path, token: &str, process: ProcessDescriptor) -> PublishedHost {
-        let runtime_directory = root.join(format!("ch.{token}"));
-        PublishedHost::new(
-            ClaudeSdkHostLease {
-                capability: "a".repeat(64),
-                endpoint: runtime_directory.join("host.sock"),
-                host_generation: "mirrored-host-generation".into(),
-                process_id: process.process_id,
-            },
-            process,
-            runtime_directory,
-        )
-    }
-
-    #[test]
-    fn the_legacy_name_mirrors_this_host_unless_another_live_host_holds_it() {
-        let root = tempfile::tempdir().unwrap();
-        let lock = HostLaunchLock::acquire(root.path()).unwrap();
-        let live = exact_local_process_generation(std::process::id()).unwrap();
-        let legacy_endpoint = |lock: &HostLaunchLock| {
-            lock.read(LEGACY_RECORD, root.path())
-                .unwrap()
-                .unwrap()
-                .lease()
-                .endpoint()
-                .to_path_buf()
-        };
-
-        let first = host_in(root.path(), "0000000000000001", live.clone());
-        lock.mirror_legacy(&first, root.path()).unwrap();
-        assert_eq!(legacy_endpoint(&lock), first.endpoint);
-
-        // A live host another build left there keeps the name.
-        let second = host_in(root.path(), "0000000000000002", live.clone());
-        lock.mirror_legacy(&second, root.path()).unwrap();
-        assert_eq!(legacy_endpoint(&lock), first.endpoint);
-
-        // A gone one does not.
-        let mut exited = std::process::Command::new("/bin/sleep")
-            .arg("30")
-            .spawn()
-            .unwrap();
-        let gone = exact_local_process_generation(exited.id()).unwrap();
-        exited.kill().unwrap();
-        exited.wait().unwrap();
-        lock.publish(
-            LEGACY_RECORD,
-            &host_in(root.path(), "0000000000000003", gone),
-        )
-        .unwrap();
-        lock.mirror_legacy(&second, root.path()).unwrap();
-        assert_eq!(legacy_endpoint(&lock), second.endpoint);
     }
 }

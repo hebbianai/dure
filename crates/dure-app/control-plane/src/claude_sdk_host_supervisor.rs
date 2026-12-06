@@ -11,7 +11,10 @@ use std::time::{Duration, Instant};
 
 mod lease;
 use hmux_client::{ProcessDescriptor, exact_local_process_generation};
-pub use lease::{ClaudeSdkHostLease, ClaudeSdkHostPredecessor, ClaudeSdkHostSupervisorError};
+pub use lease::{
+    ClaudeSdkHostLease, ClaudeSdkHostPredecessor, ClaudeSdkHostPredecessors,
+    ClaudeSdkHostSupervisorError,
+};
 use lease::{HostLaunchLock, PublishedHost, process_is_live};
 use sha2::{Digest, Sha256};
 
@@ -419,8 +422,6 @@ impl ClaudeSdkHostSupervisor {
             cleanup_runtime_directory(&runtime_directory)?;
             return Err(error);
         }
-        // Only a rollback needs the mirror; this build never reads it back.
-        let _ = launch_lock.mirror_legacy(&published, &self.configuration.address_root);
         self.launch_count += 1;
         self.state = SupervisorState::Running {
             child: Some(child),
@@ -432,35 +433,41 @@ impl ClaudeSdkHostSupervisor {
         Ok(lease)
     }
 
-    /// The live hosts another build launched and published here. This build
-    /// binds no new Query on them; a controller only reaches the Queries they
-    /// already run. A lease whose host is gone is removed, so each release
-    /// leaves no record behind.
-    pub fn predecessors(
-        &self,
-    ) -> Result<Vec<ClaudeSdkHostPredecessor>, ClaudeSdkHostSupervisorError> {
+    /// The hosts other builds launched and published here, including a host
+    /// a build from before keyed leases published under the legacy name. This
+    /// build binds no new Query on them; a controller only reaches the Queries
+    /// they already run. A lease whose host is gone is removed, so each
+    /// release leaves no record behind. This build never writes the legacy
+    /// name: an older build adopts whatever it names for every Query.
+    pub fn predecessors(&self) -> Result<ClaudeSdkHostPredecessors, ClaudeSdkHostSupervisorError> {
         let launch_lock = HostLaunchLock::acquire(&self.configuration.state_root)?;
         let address_root = &self.configuration.address_root;
         let own = lease::record_name(&self.configuration.launch_identity);
-        // One host may be published under its build's name and the legacy
-        // one; this build's own host is never its predecessor.
+        // Each host is listed once, and this build's own host never.
         let mut seen = BTreeSet::from_iter(
             launch_lock
                 .read(&own, address_root)?
                 .map(|published| published.runtime_directory),
         );
-        let mut predecessors = Vec::new();
+        let mut predecessors = ClaudeSdkHostPredecessors::default();
         for record in launch_lock.records()? {
-            // Another build's lease this one cannot read names no host it
-            // could reach; it is that build's to repair.
-            let Ok(Some(published)) = launch_lock.read(&record, address_root) else {
+            if record == own {
                 continue;
+            }
+            let published = match launch_lock.read(&record, address_root) {
+                Ok(Some(published)) => published,
+                Ok(None) => continue,
+                // Its host may still run Queries no other host can answer for.
+                Err(_) => {
+                    predecessors.unreadable += 1;
+                    continue;
+                }
             };
             if !seen.insert(published.runtime_directory.clone()) {
                 continue;
             }
             if published.live()? {
-                predecessors.push(published.predecessor());
+                predecessors.live.push(published.predecessor());
             } else {
                 launch_lock.remove(&record)?;
                 cleanup_runtime_directory(&published.runtime_directory)?;
@@ -1138,6 +1145,7 @@ mod tests {
         let mut predecessors = supervisor
             .predecessors()
             .unwrap()
+            .live
             .iter()
             .map(|predecessor| predecessor.lease().endpoint().to_path_buf())
             .collect::<Vec<_>>();
@@ -1166,7 +1174,7 @@ mod tests {
         assert_eq!(adopted.endpoint(), published.endpoint());
         assert_eq!(adopted.process_id(), published.process_id());
         assert_eq!(supervisor.launch_count(), 0);
-        assert!(supervisor.predecessors().unwrap().is_empty());
+        assert!(supervisor.predecessors().unwrap().live.is_empty());
     }
 
     #[test]
@@ -1183,9 +1191,29 @@ mod tests {
         let runtime_directory = configuration.state_root.join("ch.0000000000000004");
         let supervisor = ClaudeSdkHostSupervisor::new(configuration);
 
-        assert!(supervisor.predecessors().unwrap().is_empty());
+        let predecessors = supervisor.predecessors().unwrap();
+        assert!(predecessors.live.is_empty());
+        assert_eq!(predecessors.unreadable, 0);
         assert!(!state_root.path().join(record).exists());
         assert!(!runtime_directory.exists());
+    }
+
+    /// A lease this build cannot read may still name a live host, so it is
+    /// reported rather than taken as proof that no host is there.
+    #[test]
+    fn an_unreadable_lease_is_reported_not_skipped() {
+        let state_root = tempfile::tempdir().unwrap();
+        let runtime_root = tempfile::tempdir().unwrap();
+        let configuration = failing_configuration(&state_root, &runtime_root);
+        let record = state_root.path().join("host-00000000000000ff.json");
+        fs::write(&record, b"{\"schemaVersion\":2}\n").unwrap();
+        fs::set_permissions(&record, fs::Permissions::from_mode(0o600)).unwrap();
+        let supervisor = ClaudeSdkHostSupervisor::new(configuration);
+
+        let predecessors = supervisor.predecessors().unwrap();
+        assert!(predecessors.live.is_empty());
+        assert_eq!(predecessors.unreadable, 1);
+        assert!(record.exists());
     }
 
     #[test]

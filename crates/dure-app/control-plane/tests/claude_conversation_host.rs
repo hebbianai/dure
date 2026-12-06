@@ -26,6 +26,9 @@ use dure_control_plane::claude_sdk_host_client::ClaudeDch1QueryIdentity;
 use dure_control_plane::claude_sdk_host_supervisor::ClaudeSdkHostSupervisorConfiguration;
 use sqlx::{Connection, SqliteConnection};
 
+#[path = "claude_conversation_host/build_update.rs"]
+mod build_update;
+
 fn binding(index: usize) -> AgentInteractionBindingV1 {
     AgentInteractionBindingV1 {
         schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
@@ -680,143 +683,5 @@ async fn two_conversations_share_one_node_host_and_one_dch1_connection() {
 
     drop(api);
     drop(host);
-    store.close().await;
-}
-
-fn process_is_live(process_id: u32) -> bool {
-    // SAFETY: signal 0 only asks whether the exact process ID still exists.
-    unsafe { libc::kill(process_id as libc::pid_t, 0) == 0 }
-}
-
-/// hebbianai/dure#1252: a backend update starts a control plane of another
-/// build, whose host runs another Claude Agent SDK pin. The Query the earlier
-/// build's host runs is still reached there, every new Query binds on the new
-/// build's own host, and the earlier host exits once it runs nothing.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "requires the channel-pinned Node executable and Claude driver dependencies"]
-async fn an_updated_build_binds_new_queries_on_its_own_host() {
-    let node = PathBuf::from(std::env::var_os("DURE_NODE_BIN").expect("DURE_NODE_BIN"))
-        .canonicalize()
-        .unwrap();
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/claude-conversation-host-fixture.mjs")
-        .canonicalize()
-        .unwrap();
-    let temporary = tempfile::Builder::new()
-        .prefix("dure-claude-update-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
-    let state_root = temporary.path().join("host-state");
-    let runtime_root = temporary.path().join("runtime");
-    for directory in [&state_root, &runtime_root] {
-        fs::create_dir(directory).unwrap();
-        fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
-    }
-    // The updated build's entrypoint lives elsewhere, as each installed
-    // build's does.
-    let updated_entrypoint = temporary.path().join("shared-sdk-host-entrypoint.mjs");
-    fs::write(
-        &updated_entrypoint,
-        format!("await import(\"file://{}\");\n", fixture.display()),
-    )
-    .unwrap();
-    let store = Arc::new(
-        SqliteDomainStore::open(temporary.path().join("timeline.sqlite3"))
-            .await
-            .unwrap(),
-    );
-    seed(&store, temporary.path()).await;
-    let service = Arc::new(AgentConversationService::new(Arc::clone(&store)));
-    let controller = |entrypoint: &Path, generation: &str| {
-        let registry = Arc::new(AgentConversationRuntimeRegistry::default());
-        let host = Arc::new(
-            ClaudeConversationHost::new(
-                ClaudeSdkHostSupervisorConfiguration::new(
-                    &node,
-                    entrypoint,
-                    &state_root,
-                    &runtime_root,
-                    format!("host-{generation}"),
-                    Vec::new(),
-                )
-                .unwrap(),
-                format!("client-{generation}"),
-                Arc::clone(&service),
-                Arc::clone(&registry),
-            )
-            .unwrap(),
-        );
-        (registry, host)
-    };
-    let attachment = |index: usize| ClaudeConversationAttachmentV1 {
-        binding: binding(index),
-        cwd: temporary.path().to_path_buf(),
-        environment: BTreeMap::new(),
-        permission_mode: dure_app::ProviderPermissionModeV1::Default,
-        model: None,
-        effort: None,
-        process: None,
-        relay_id: format!("relay-claude-shared-{index}"),
-        replacement_authority: None,
-        conversation_observer: None,
-    };
-
-    let (registry, earlier) = controller(&fixture, "earlier-build");
-    let running = earlier.attach(attachment(2)).await.unwrap();
-    let earlier_host = running.host_process_id;
-    // The earlier control plane exits; its host keeps the Query.
-    drop(earlier);
-    drop(registry);
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert!(process_is_live(earlier_host));
-
-    let (registry, updated) = controller(&updated_entrypoint, "updated-build");
-    let adopted = updated.attach(attachment(2)).await.unwrap();
-    assert_eq!(adopted.identity, running.identity);
-    assert_eq!(
-        adopted.host_process_id, earlier_host,
-        "the running Query stays on the host that runs it"
-    );
-    let fresh = updated.attach(attachment(4)).await.unwrap();
-    assert_ne!(
-        fresh.host_process_id, earlier_host,
-        "a new Query never binds on another build's host"
-    );
-    assert_eq!(updated.host_launch_count().unwrap(), 1);
-
-    // Input still reaches the Query on the earlier build's host.
-    let api = AgentConversationApi::new(Arc::clone(&service), Arc::clone(&registry));
-    let response = api
-        .dispatch(
-            START_TURN_OPERATION,
-            &start_turn_intent(2, "after-update", "hello after the update"),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(response["receipt"]["state"], "accepted");
-    wait_for_assistant(&service, 2).await;
-
-    // Once it runs nothing, the earlier build's host is let go at the next
-    // attach and exits by itself.
-    updated
-        .retire(&binding(2), &running.identity, None)
-        .await
-        .unwrap();
-    let reattached = updated.attach(attachment(4)).await.unwrap();
-    assert_eq!(reattached.host_process_id, fresh.host_process_id);
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while process_is_live(earlier_host) {
-        assert!(
-            Instant::now() < deadline,
-            "the earlier build's host outlived its last Query"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-
-    drop(api);
-    drop(updated);
-    drop(registry);
     store.close().await;
 }
