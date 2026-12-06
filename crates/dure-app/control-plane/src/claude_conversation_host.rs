@@ -30,7 +30,7 @@ use crate::hmux_session_inspection::AgentActivityEvidence;
 use crate::managed_conversation_identity::ProviderConversationObserver;
 
 mod predecessor_hosts;
-use predecessor_hosts::PredecessorHosts;
+use predecessor_hosts::{PredecessorHosts, QueryProvenance};
 
 #[derive(Clone)]
 pub struct ClaudeConversationProcessBindingV1 {
@@ -61,6 +61,18 @@ pub struct ClaudeConversationAttachmentV1 {
     pub replacement_authority: Option<ClaudeDch1ProviderRetirementAuthority>,
     /// Told each Claude conversation the Query's timeline records.
     pub conversation_observer: Option<Arc<dyn ProviderConversationObserver>>,
+}
+
+impl ClaudeConversationAttachmentV1 {
+    /// A launch still holding its relay's unclaimed capability: the relay
+    /// accepts one host connection, and none took it yet.
+    fn provenance(&self) -> QueryProvenance {
+        if self.process.is_some() {
+            QueryProvenance::Unclaimed
+        } else {
+            QueryProvenance::MayBeBound
+        }
+    }
 }
 
 impl fmt::Debug for ClaudeConversationAttachmentV1 {
@@ -512,7 +524,7 @@ where
         self.runtime_registry
             .preflight(&attachment.binding)
             .map_err(registry_error)?;
-        let host = self.host_running(&identity).await?;
+        let host = self.host_for(&identity, attachment.provenance()).await?;
 
         let existing_route = self.routes.read().await.get(&identity).cloned();
         if let Some(route) = existing_route {

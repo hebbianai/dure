@@ -4,19 +4,31 @@
 //! controller still reaches them, while every new Query binds on its own
 //! build's host. Once an old host runs nothing it is let go and, its owner
 //! already gone, exits by itself. One that cannot be reached while its
-//! process lives is asked again on the next survey, never let go.
+//! process lives is asked again on the next survey, never let go, and holds
+//! back only the Queries it may still run.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use dure_app::AgentTimelineStore;
+use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{
-    ClaudeConversationHost, ClaudeConversationHostErrorV1, ConnectedClaudeSdkHost, listed_query,
-};
+use super::{ClaudeConversationHost, ClaudeConversationHostErrorV1, ConnectedClaudeSdkHost};
 use crate::claude_sdk_host_client::{ClaudeDch1Client, ClaudeDch1QueryIdentity};
 use crate::claude_sdk_host_supervisor::ClaudeSdkHostPredecessor;
+
+type Listing = BTreeSet<ClaudeDch1QueryIdentity>;
+
+/// Where a Query may already run, as the caller knows it.
+#[derive(Clone, Copy)]
+pub(super) enum QueryProvenance {
+    /// Its relay still waits for the one host connection it accepts, so no
+    /// host runs it: a new Query, or a launch no host ever took.
+    Unclaimed,
+    /// A host may have bound it before, under any controller.
+    MayBeBound,
+}
 
 #[derive(Default)]
 pub(super) struct PredecessorHosts {
@@ -31,6 +43,9 @@ struct PredecessorHost {
     predecessor: ClaudeSdkHostPredecessor,
     /// `None` while the host cannot be reached; each survey tries again.
     connected: Option<ConnectedClaudeSdkHost>,
+    /// The Queries it listed when it last answered. No Query binds there
+    /// since, so it can only run fewer now.
+    last_listing: Option<Listing>,
 }
 
 impl PredecessorHost {
@@ -45,37 +60,65 @@ enum Observation {
     Gone,
     /// It answered and lists no Query.
     Idle,
-    /// It answered with this listing.
-    Runs(ConnectedClaudeSdkHost, Value),
-    /// Its process lives but it did not answer, so it may run any Query.
+    /// It answered with the Queries it lists, in any state.
+    Runs(ConnectedClaudeSdkHost, Listing),
+    /// Its process lives but it did not answer.
     Unreachable,
-}
-
-impl Observation {
-    fn answered(connected: &ConnectedClaudeSdkHost, snapshot: Value) -> Self {
-        if lists_queries(&snapshot) {
-            Self::Runs(connected.clone(), snapshot)
-        } else {
-            Self::Idle
-        }
-    }
 }
 
 /// One survey of the hosts earlier builds left running.
 struct PredecessorCensus {
     /// The hosts that answered, each with the Queries it listed.
-    answered: Vec<(ConnectedClaudeSdkHost, Value)>,
-    /// Hosts that may run a Query but could not be asked: unreachable ones,
-    /// and those behind leases this build cannot read.
-    unknown: usize,
+    answered: Vec<(ConnectedClaudeSdkHost, Listing)>,
+    /// What the hosts that did not answer may still run.
+    unanswered: Unanswered,
 }
 
-/// Whether a snapshot may list a Query: only an empty listing says none.
-fn lists_queries(snapshot: &Value) -> bool {
-    snapshot
-        .get("queries")
-        .and_then(Value::as_array)
-        .is_none_or(|queries| !queries.is_empty())
+/// What the earlier builds' hosts that did not answer may still run.
+enum Unanswered {
+    /// The Queries they listed when they last answered.
+    Listed(Listing),
+    /// Any Query this controller did not just launch: one of them never
+    /// answered, or its lease cannot be read.
+    Any,
+}
+
+impl Unanswered {
+    fn include(&mut self, last_listing: Option<&Listing>) {
+        match (&mut *self, last_listing) {
+            (Self::Listed(queries), Some(listing)) => queries.extend(listing.iter().cloned()),
+            (Self::Listed(_), None) => *self = Self::Any,
+            (Self::Any, _) => {}
+        }
+    }
+
+    fn may_run(&self, identity: &ClaudeDch1QueryIdentity) -> bool {
+        match self {
+            Self::Listed(queries) => queries.contains(identity),
+            Self::Any => true,
+        }
+    }
+}
+
+/// The Queries a host snapshot lists, in any state.
+fn listing(snapshot: &Value) -> Option<Listing> {
+    #[derive(Deserialize)]
+    struct Snapshot {
+        queries: Vec<Listed>,
+    }
+    #[derive(Deserialize)]
+    struct Listed {
+        identity: ClaudeDch1QueryIdentity,
+    }
+
+    let snapshot = Snapshot::deserialize(snapshot).ok()?;
+    Some(
+        snapshot
+            .queries
+            .into_iter()
+            .map(|query| query.identity)
+            .collect(),
+    )
 }
 
 impl<S> ClaudeConversationHost<S>
@@ -93,14 +136,24 @@ where
         Ok(hosts)
     }
 
+    /// The host that answers for a Query some host may already run.
+    pub(super) async fn host_running(
+        &self,
+        identity: &ClaudeDch1QueryIdentity,
+    ) -> Result<ConnectedClaudeSdkHost, ClaudeConversationHostErrorV1> {
+        self.host_for(identity, QueryProvenance::MayBeBound).await
+    }
+
     /// The host that answers for this Query: its route's, else an earlier
     /// build's that lists it in any state, else this build's, launched only
     /// then. A Query no host lists therefore only ever binds on this build's
     /// host, and one an earlier build's host ran stays its to adopt, retire or
-    /// refuse. While an earlier host cannot be asked, nothing binds here.
-    pub(super) async fn host_running(
+    /// refuse. While an earlier host does not answer, the Queries it may still
+    /// run wait for it; a new Query never does.
+    pub(super) async fn host_for(
         &self,
         identity: &ClaudeDch1QueryIdentity,
+        provenance: QueryProvenance,
     ) -> Result<ConnectedClaudeSdkHost, ClaudeConversationHostErrorV1> {
         // Hosts found gone or disconnected take their routes with them first.
         self.connected_current_host().await?;
@@ -108,14 +161,16 @@ where
         if let Some(route) = self.routes.read().await.get(identity) {
             return Ok(route.host.clone());
         }
-        for (host, snapshot) in census.answered {
-            if listed_query(snapshot, identity)?.is_some() {
-                return Ok(host);
-            }
+        if let Some((host, _)) = census
+            .answered
+            .into_iter()
+            .find(|(_, listing)| listing.contains(identity))
+        {
+            return Ok(host);
         }
-        if census.unknown > 0 {
-            // That host may run this Query; binding it here could start it
-            // a second time.
+        if matches!(provenance, QueryProvenance::MayBeBound) && census.unanswered.may_run(identity)
+        {
+            // Binding it here could start it a second time.
             return Err(ClaudeConversationHostErrorV1::attach_unknown(
                 "predecessor_host_unreachable",
             ));
@@ -149,21 +204,27 @@ where
                 predecessors.tracked.push(PredecessorHost {
                     predecessor,
                     connected: None,
+                    last_listing: None,
                 });
             }
         }
         let mut census = PredecessorCensus {
             answered: Vec::new(),
-            unknown: discovered.unreadable,
+            unanswered: if discovered.unreadable == 0 {
+                Unanswered::Listed(Listing::new())
+            } else {
+                Unanswered::Any
+            },
         };
         for mut host in std::mem::take(&mut predecessors.tracked) {
             match self.observe_predecessor(&mut host).await? {
-                Observation::Runs(connected, snapshot) => {
-                    census.answered.push((connected, snapshot));
+                Observation::Runs(connected, listing) => {
+                    host.last_listing = Some(listing.clone());
+                    census.answered.push((connected, listing));
                     predecessors.tracked.push(host);
                 }
                 Observation::Unreachable => {
-                    census.unknown += 1;
+                    census.unanswered.include(host.last_listing.as_ref());
                     predecessors.tracked.push(host);
                 }
                 Observation::Gone | Observation::Idle => {
@@ -196,12 +257,12 @@ where
             self.retire_routes(&closed.host_identity).await?;
         }
         if let Some(connected) = &host.connected {
-            return Ok(
-                match connected.client.request("snapshot", json!({})).await {
-                    Ok(snapshot) => Observation::answered(connected, snapshot),
-                    Err(_) => Observation::Unreachable,
-                },
-            );
+            let snapshot = connected.client.request("snapshot", json!({})).await;
+            return Ok(match snapshot.ok().as_ref().and_then(listing) {
+                Some(listing) if listing.is_empty() => Observation::Idle,
+                Some(listing) => Observation::Runs(connected.clone(), listing),
+                None => Observation::Unreachable,
+            });
         }
         let Ok(attached) = ClaudeDch1Client::connect(
             host.predecessor.lease(),
@@ -212,16 +273,18 @@ where
         else {
             return Ok(Observation::Unreachable);
         };
-        if !lists_queries(&attached.snapshot) {
+        let Some(listing) = listing(&attached.snapshot) else {
+            return Ok(Observation::Unreachable);
+        };
+        if listing.is_empty() {
             // Dropping the only connection lets the idle host exit.
             return Ok(Observation::Idle);
         }
-        let snapshot = attached.snapshot.clone();
         let Ok(connected) = self.route_host_events(attached, host.predecessor.lease().process_id())
         else {
             return Ok(Observation::Unreachable);
         };
         host.connected = Some(connected.clone());
-        Ok(Observation::Runs(connected, snapshot))
+        Ok(Observation::Runs(connected, listing))
     }
 }

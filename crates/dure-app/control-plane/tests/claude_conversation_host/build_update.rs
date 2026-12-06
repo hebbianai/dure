@@ -6,8 +6,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::CStr;
 use std::fs;
+use std::io::{Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -19,7 +21,7 @@ use dure_control_plane::agent_conversation_api::{
 };
 use dure_control_plane::claude_conversation_host::{
     ClaudeConversationAttachmentReceiptV1, ClaudeConversationAttachmentV1, ClaudeConversationHost,
-    ClaudeConversationHostErrorV1,
+    ClaudeConversationHostErrorV1, ClaudeConversationProcessBindingV1,
 };
 use dure_control_plane::claude_sdk_host_client::ClaudeDch1ProviderRetirementPhase;
 use dure_control_plane::claude_sdk_host_supervisor::ClaudeSdkHostSupervisorConfiguration;
@@ -137,10 +139,35 @@ impl BuildUpdate {
         Controller { registry, host }
     }
 
+    /// Attaches a Query some host may already run, as a restarted control
+    /// plane reattaches a Run whose relay a host already took.
     async fn attach(
         &self,
         controller: &Controller,
         index: usize,
+    ) -> Result<ClaudeConversationAttachmentReceiptV1, ClaudeConversationHostErrorV1> {
+        self.attach_with(controller, index, None).await
+    }
+
+    /// Starts a new Query, whose relay still waits for its first host. The
+    /// fixture host never dials the relay.
+    async fn launch(
+        &self,
+        controller: &Controller,
+        index: usize,
+    ) -> Result<ClaudeConversationAttachmentReceiptV1, ClaudeConversationHostErrorV1> {
+        let relay = ClaudeConversationProcessBindingV1 {
+            relay_capability: "0".repeat(64),
+            relay_endpoint: self.temporary.path().join(format!("relay-{index}.sock")),
+        };
+        self.attach_with(controller, index, Some(relay)).await
+    }
+
+    async fn attach_with(
+        &self,
+        controller: &Controller,
+        index: usize,
+        process: Option<ClaudeConversationProcessBindingV1>,
     ) -> Result<ClaudeConversationAttachmentReceiptV1, ClaudeConversationHostErrorV1> {
         let receipt = controller
             .host
@@ -151,7 +178,7 @@ impl BuildUpdate {
                 permission_mode: dure_app::ProviderPermissionModeV1::Default,
                 model: None,
                 effort: None,
-                process: None,
+                process,
                 relay_id: format!("relay-claude-shared-{index}"),
                 replacement_authority: None,
                 conversation_observer: None,
@@ -254,6 +281,59 @@ impl Drop for BuildUpdate {
             }
         }
     }
+}
+
+/// Another client attached to an earlier build's host, as the earlier control
+/// plane still is while an activation overlaps. The host takes one client at a
+/// time, so the updated control plane cannot reach it meanwhile.
+struct HostHold {
+    /// Open while held: the host serves only this client.
+    _client: UnixStream,
+}
+
+impl HostHold {
+    /// Waits until the host takes this client once the one before it left.
+    async fn take(update: &BuildUpdate, record: &str) -> Self {
+        let lease: serde_json::Value =
+            serde_json::from_slice(&fs::read(update.state_root.join(record)).unwrap()).unwrap();
+        let attach = serde_json::json!({
+            "capability": lease["capability"],
+            "clientGeneration": "client-holder",
+            "cursors": {},
+            "hostGeneration": lease["hostGeneration"],
+            "kind": "attach",
+            "requestSequence": 1,
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let mut stream = UnixStream::connect(lease["endpoint"].as_str().unwrap()).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let body = serde_json::to_vec(&attach).unwrap();
+            let mut frame = b"DCH1".to_vec();
+            frame.extend_from_slice(&u32::try_from(body.len()).unwrap().to_be_bytes());
+            frame.extend_from_slice(&body);
+            stream.write_all(&frame).unwrap();
+            if read_frame(&mut stream).is_some_and(|response| response["ok"] == true) {
+                return Self { _client: stream };
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the earlier host never took another client"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+}
+
+fn read_frame(stream: &mut UnixStream) -> Option<serde_json::Value> {
+    let mut header = [0_u8; 8];
+    stream.read_exact(&mut header).ok()?;
+    let length = u32::from_be_bytes(header[4..].try_into().unwrap());
+    let mut body = vec![0_u8; usize::try_from(length).unwrap()];
+    stream.read_exact(&mut body).ok()?;
+    serde_json::from_slice(&body).ok()
 }
 
 /// The updated control plane's first contact with an earlier build's host.
@@ -496,19 +576,53 @@ async fn a_dropped_connection_to_an_earlier_host_is_reconnected_not_released() {
     update.finish().await;
 }
 
-/// A lease this build cannot read may name a live host that runs any Query,
-/// so nothing binds on this build's host, and no host is launched for it.
+/// An earlier build's host answers no one else while another client holds it.
+/// A new Chat still starts on this build's host at once; only the Query that
+/// host may run waits for it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_unreadable_lease_keeps_queries_off_this_builds_host() {
+#[ignore = "requires the channel-pinned Node executable and Claude driver dependencies"]
+async fn a_new_query_starts_on_this_builds_host_while_an_earlier_host_cannot_be_reached() {
+    let update = BuildUpdate::with_pinned_node().await;
+    let earlier = update.controller(&update.build("earlier"), "earlier-build");
+    let running = update.attach(&earlier, 2).await.unwrap();
+    let earlier_host = running.host_process_id;
+    drop(earlier);
+    let hold = HostHold::take(&update, &update.keyed_record()).await;
+
+    let updated = update.controller(&update.build("updated"), "updated-build");
+    let fresh = update.launch(&updated, 4).await.unwrap();
+    assert_ne!(fresh.host_process_id, earlier_host);
+    assert_eq!(updated.host.host_launch_count().unwrap(), 1);
+    update
+        .converse(&updated, 4, "beside-an-unreachable-host")
+        .await;
+    let error = update.attach(&updated, 2).await.unwrap_err();
+    assert_eq!(error.reason(), "predecessor_host_unreachable");
+
+    // Once the host answers again, its Query is adopted there.
+    drop(hold);
+    let adopted = eventually(|| update.attach(&updated, 2)).await;
+    assert_eq!(adopted.host_process_id, earlier_host);
+
+    drop(updated);
+    update.finish().await;
+}
+
+/// A lease this build cannot read may name a live host that runs any Query a
+/// host already took. Those wait for it; a new Query still starts on this
+/// build's host, which here fails to start for its own reason.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unreadable_lease_holds_back_only_queries_a_host_may_run() {
     let update = BuildUpdate::new(PathBuf::from("/bin/sh").canonicalize().unwrap()).await;
     let lease = update.state_root.join("host-00000000000000ff.json");
     fs::write(&lease, b"{\"schemaVersion\":2}\n").unwrap();
     fs::set_permissions(&lease, fs::Permissions::from_mode(0o600)).unwrap();
     let updated = update.controller(&update.broken_build("updated"), "updated-build");
 
-    let error = update.attach(&updated, 4).await.unwrap_err();
+    let error = update.attach(&updated, 2).await.unwrap_err();
     assert_eq!(error.reason(), "predecessor_host_unreachable");
-    assert_eq!(updated.host.host_launch_count().unwrap(), 0);
+    let error = update.launch(&updated, 4).await.unwrap_err();
+    assert_eq!(error.reason(), "supervisor_host_exited_before_ready");
 
     drop(updated);
     update.finish().await;
