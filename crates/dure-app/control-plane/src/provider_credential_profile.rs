@@ -1662,6 +1662,48 @@ mod tests {
              current user"
         );
 
+        // The provider ran with the folder as its home: the refusal names
+        // what to move, and even the longest list passes the public check.
+        fs::remove_file(&credential).unwrap();
+        fs::create_dir(profile_path.join("projects")).unwrap();
+        let move_out = "where Dure links the shared ones from the provider's home; move them out \
+                        of the folder and try again";
+        assert_eq!(
+            failure("acc-profile-a", profile.credential_generation.clone()).await,
+            format!(
+                "claude account acc-profile-a could not be prepared for launch: \
+                 credential_overlay_wrong_type: the account folder has its own projects \
+                 {move_out}"
+            )
+        );
+        for name in [
+            "agents",
+            "commands",
+            "file-history",
+            "hooks",
+            "output-styles",
+            "plans",
+            "plugins",
+            "rules",
+            "session-env",
+            "sessions",
+            "shell-snapshots",
+            "skills",
+            "tasks",
+        ] {
+            fs::create_dir(profile_path.join(name)).unwrap();
+        }
+        fs::write(profile_path.join("history.jsonl"), b"own history").unwrap();
+        assert_eq!(
+            failure("acc-profile-a", profile.credential_generation.clone()).await,
+            format!(
+                "claude account acc-profile-a could not be prepared for launch: \
+                 credential_overlay_wrong_type: the account folder has its own agents, \
+                 commands, file-history, hooks, output-styles, plans, plugins, projects and \
+                 7 more {move_out}"
+            )
+        );
+
         fs::remove_dir_all(&profile_path).unwrap();
         let missing = failure("acc-profile-a", profile.credential_generation.clone()).await;
         assert!(
