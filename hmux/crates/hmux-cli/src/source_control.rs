@@ -40,11 +40,11 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use dure_source_control::forge::Forge;
 use dure_source_control::{
     Budget, Commit, CommitLog, FileChange, GitReader, ReadFailure, is_argv_safe_sha, log_arguments,
     parse_log, parse_raw_numstat,
 };
-use hebbian_bounded_process::{CommandFailure, CommandSpec, OutputLimitAction};
 
 /// What one command may print before this module stops believing it.
 const MAX_OUTPUT_BYTES: usize = 1024 * 1024;
@@ -63,12 +63,6 @@ pub(crate) const MAX_FILES: usize = 1_000;
 /// above the reader's own ceiling is `output_too_large`, which is a different
 /// sentence because it is a different fact (nobody read it at all).
 pub(crate) const MAX_PATCH_BYTES: usize = 256 * 1024;
-
-/// The longest branch name this module will hand to another program.
-///
-/// The same bound the gateway puts on every identifier it accepts. A name
-/// longer than this is not a name anybody typed.
-const MAX_BRANCH_BYTES: usize = 256;
 
 /// How long the forge may take. It crosses the network, unlike every git shape
 /// here, so it gets its own ceiling inside the caller's total budget.
@@ -293,44 +287,31 @@ fn read_commits(git: &GitReader, revision: &str) -> Commits {
 /// `git` is local, reads only this box's disk, and runs hardened through
 /// `GitReader`. `gh` is none of those. It spends the box owner's stored host credentials on
 /// an outbound request, and it shells out to `git` itself with none of the
-/// settings this module forces. So it gets its own envelope, its own budget,
-/// and a branch name that has been checked before it is allowed to become argv.
+/// settings this module forces. So it gets its own envelope and its own
+/// budget, and `dure_source_control::forge` checks the branch name before it
+/// is allowed to become argv.
 ///
-/// Nothing from the host becomes a sentence: the reasons are `&'static str`
-/// minted here, matching the laptop's `ForgeUnavailable` so one screen can
-/// branch the same way whichever side answered.
+/// The branch comes from `git status --branch`, never from the request, which
+/// makes the argv check a bound on the repository rather than on the caller.
+/// Nothing from the host becomes a sentence: the reasons are the closed set
+/// the laptop's reader returns too, so one screen can branch the same way
+/// whichever side answered.
 fn read_review(directory: &Path, branch: Option<&str>, deadline: Instant) -> Review {
-    let Some(branch) = branch.filter(|branch| is_argv_safe_branch(branch)) else {
-        // A detached HEAD has no review to speak of, and a name this module
-        // will not hand to another program is the same dead end for this tab.
+    let Some(branch) = branch else {
+        // A detached HEAD has no review to speak of.
         return Review::Unavailable("not_hosted");
     };
-    let output = match run_forge(
+    let budget = Budget::until(
+        deadline.min(Instant::now() + FORGE_BUDGET),
+        MAX_OUTPUT_BYTES,
+    );
+    match Forge::on_path().read_review::<ForgeRow>(
         directory,
-        &[
-            "pr",
-            "list",
-            "--head",
-            branch,
-            "--state",
-            "all",
-            "--limit",
-            "1",
-            "--json",
-            "number,title,state,url,isDraft,baseRefName",
-        ],
-        deadline,
+        branch,
+        "number,title,state,url,isDraft,baseRefName",
+        budget,
     ) {
-        Ok(output) => output,
-        Err(reason) => return Review::Unavailable(reason),
-    };
-    // `pr list` answers an empty array for "no review", where `pr view` exits
-    // non-zero — which is why this is the shape asked for.
-    let Ok(rows) = serde_json::from_str::<Vec<ForgeRow>>(&output) else {
-        return Review::Unavailable("failed");
-    };
-    match rows.into_iter().next() {
-        Some(row) => Review::Open(Box::new(PullRequest {
+        Ok(Some(row)) => Review::Open(Box::new(PullRequest {
             number: row.number,
             title: row.title,
             state: row.state,
@@ -338,7 +319,8 @@ fn read_review(directory: &Path, branch: Option<&str>, deadline: Instant) -> Rev
             is_draft: row.is_draft,
             base_ref: row.base_ref_name,
         })),
-        None => Review::None,
+        Ok(None) => Review::None,
+        Err(reason) => Review::Unavailable(reason.as_str()),
     }
 }
 
@@ -356,72 +338,6 @@ struct ForgeRow {
     is_draft: bool,
     #[serde(default)]
     base_ref_name: String,
-}
-
-/// Whether a branch name may be handed to another program as an argument.
-///
-/// `Command::args` already rules out shell injection — nothing is ever split by
-/// a shell here. What it does not rule out is *option* injection: a ref really
-/// can be called `-oops` (`git update-ref refs/heads/-oops` makes one, and a
-/// clone carries it), and `gh pr list --head -oops` reads that as a flag. The
-/// name comes from `git status --branch` rather than from the request, which
-/// is what makes this a bound on the repository instead of on the caller.
-fn is_argv_safe_branch(branch: &str) -> bool {
-    !branch.is_empty()
-        && branch.len() <= MAX_BRANCH_BYTES
-        && !branch.starts_with('-')
-        && !branch.contains(|character: char| character.is_control())
-}
-
-/// Run `gh`, bounded by the smaller of its own ceiling and the caller's
-/// remaining budget.
-///
-/// Deliberately not routed through `GitReader`: that contract is about `git`,
-/// and passing `gh` through it would silently claim the same guarantees for a
-/// program that does not have them. It shares the bounded process runner
-/// instead, so a deadline ends `gh` and the `git` it starts.
-fn run_forge(
-    directory: &Path,
-    arguments: &[&str],
-    deadline: Instant,
-) -> Result<String, &'static str> {
-    let now = Instant::now();
-    if now >= deadline {
-        return Err("timed_out");
-    }
-    let timeout = (deadline - now).min(FORGE_BUDGET);
-
-    let mut command = CommandSpec::new("gh");
-    command
-        .current_dir(directory)
-        .args(arguments)
-        // A prompt would hang a request nobody is watching. `gh` reads these
-        // and fails instead of asking.
-        .env("GH_PROMPT_DISABLED", "1")
-        .env("GH_NO_UPDATE_NOTIFIER", "1")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .capture_stderr(true)
-        .on_output_limit(OutputLimitAction::TerminateProcessTree);
-    let output = match hebbian_bounded_process::run(&command, timeout, MAX_OUTPUT_BYTES) {
-        Ok(output) => output,
-        Err(CommandFailure::ProgramNotFound) => return Err("reader_missing"),
-        Err(CommandFailure::Timeout(_)) => return Err("timed_out"),
-        Err(_) => return Err("failed"),
-    };
-    if output.status.success() {
-        return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
-    }
-    // `gh` gives one exit code for all of these, and the difference is exactly
-    // what the person needs: log in, or this is not a hosted repository. The
-    // host's text is read only to tell them apart; it never travels.
-    let stderr = String::from_utf8_lossy(&output.stderr).to_ascii_lowercase();
-    if stderr.contains("not logged into") || stderr.contains("authentication") {
-        return Err("not_authenticated");
-    }
-    if stderr.contains("could not determine") || stderr.contains("no git remote") {
-        return Err("not_hosted");
-    }
-    Err("failed")
 }
 
 /// What one file's patch read produced.
@@ -1180,17 +1096,21 @@ mod tests {
         );
     }
 
-    /// A branch really can be called `-x`, and `gh pr list --head -x` reads
-    /// that as a flag. `Command::args` stops a shell from splitting it; it does
-    /// not stop the receiving program from parsing it.
+    /// A branch that could become a flag is the same dead end for this tab as
+    /// a detached HEAD, and nothing runs for it.
     #[test]
     fn a_branch_name_that_looks_like_a_flag_never_becomes_argv() {
-        assert!(is_argv_safe_branch("fix/payment-retry"));
-        assert!(!is_argv_safe_branch("-oops"));
-        assert!(!is_argv_safe_branch("--version"));
-        assert!(!is_argv_safe_branch(""));
-        assert!(!is_argv_safe_branch("has\nnewline"));
-        assert!(!is_argv_safe_branch(&"x".repeat(MAX_BRANCH_BYTES + 1)));
+        let root = tempfile::tempdir().expect("temp dir");
+        let repository = root.path().canonicalize().expect("canonical");
+
+        assert_eq!(
+            read_review(
+                &repository,
+                Some("-oops"),
+                Instant::now() + Duration::from_secs(5)
+            ),
+            Review::Unavailable("not_hosted")
+        );
     }
 
     /// A detached HEAD has no branch, so there is no review to ask about — and
