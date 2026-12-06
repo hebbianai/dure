@@ -143,6 +143,11 @@ if (import.meta.env.DEV) {
 			probe.runProgramStatusSpacesProbe(),
 		);
 	}
+	if (qaParams.has("qaStorageSettings")) {
+		void import("./qa/storageSettings").then((probe) =>
+			probe.runStorageSettingsProbe(),
+		);
+	}
 	if (qaParams.has("qaWorkDetailLayout")) {
 		void import("./qa/workDetailLayout").then((probe) =>
 			probe.runWorkDetailLayoutProbe(),
