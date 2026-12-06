@@ -3,6 +3,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -16,8 +17,9 @@ import {
   ensureHeadroom,
 } from "./build-storage-admission.mjs";
 import { inspectBuildStorageReservations } from "./build-storage-reservation.mjs";
-import { buildStorageBudget, GIB } from "./disk-space.mjs";
+import { buildStorageClass, GIB } from "./disk-space.mjs";
 import { withoutLocalGitOverrides } from "./git-environment.mjs";
+import { observeWarmBuildOutput } from "./warm-build-output.mjs";
 
 /** Every fixture lease owner reads as a live process. */
 const observeProcesses = (pids) => ({
@@ -39,7 +41,7 @@ describe("build storage admission", () => {
     const options = (environment) => ({
       environment,
       label: "Dure CLI control-plane build",
-      requestedBytes: buildStorageBudget("cli"),
+      requestedBytes: buildStorageClass("cli").budgetBytes,
       ...disposableRunnerAdmission(environment),
       observeAvailableBytes: () => 37.6 * GIB,
       reclaimOutputs: () => ({ availableAfter: 37.6 * GIB, removed: [], removedBytes: 0 }),
@@ -95,7 +97,7 @@ describe("build storage admission", () => {
     expect(run).not.toHaveBeenCalled();
     expect(reclaimOutputs).not.toHaveBeenCalled();
     expect(reserve).toHaveBeenCalledWith(expect.objectContaining({
-      requestedBytes: buildStorageBudget("frontend"), floorBytes: 60 * GIB,
+      requestedBytes: buildStorageClass("frontend").budgetBytes, floorBytes: 60 * GIB,
     }));
     available = 200 * GIB;
     expect(invoke()).toBe(0);
@@ -216,7 +218,7 @@ describe("build storage admission", () => {
         log: () => {},
         observeAvailableBytes,
         reclaimOutputs,
-        requestedBytes: buildStorageBudget("cli"),
+        requestedBytes: buildStorageClass("cli").budgetBytes,
         reservationRoot,
         reservationOptions: {
           pid: 41, ownerIdentity: "fixture:41", observeProcesses, nowMs: 1_000,
@@ -398,5 +400,175 @@ describe("build storage admission", () => {
     expect(reserve.mock.calls.map(([request]) => request.availableBytes)).toEqual([200, 70]);
     expect(result.ok).toBe(false);
     expect(result.availableBytes).toBe(70);
+  });
+});
+
+describe("class build sizing", () => {
+  const warmOutput = (bytes, redirect = null) => vi.fn(() => ({
+    bytes,
+    targets: bytes > 0 ? [{ path: "src-tauri/target", bytes }] : [],
+    redirect,
+  }));
+  /** Admits exactly when physical space covers the floor and the request. */
+  const admit = ({ available, warm, ...options }) => {
+    const messages = [];
+    const reserve = vi.fn(({ availableBytes, floorBytes, requestedBytes }) =>
+      availableBytes >= floorBytes + requestedBytes
+        ? { ok: true, reservation: { release() {} } }
+        : { ok: false, reason: "insufficient_unreserved_space", reservedBytes: 0 });
+    const result = ensureHeadroom({
+      environment: {},
+      label: "qa build",
+      buildClass: "qa",
+      observeAvailableBytes: () => available,
+      observeWarmOutput: warm,
+      reclaimOutputs: () => ({ availableAfter: available, removed: [], removedBytes: 0 }),
+      reserve,
+      log: (line) => messages.push(line),
+      ...options,
+    });
+    return { result, reserve, messages };
+  };
+
+  it("admits a warm rebuild where a fresh build of the same class is refused", () => {
+    // 60 GiB floor + (50 GiB budget - 20 GiB warm) = 90 GiB.
+    const warm = admit({ available: 90 * GIB, warm: warmOutput(20 * GIB) });
+    expect(warm.result).toMatchObject({ ok: true, availableBytes: 90 * GIB });
+    expect(warm.reserve).toHaveBeenCalledWith(expect.objectContaining({
+      buildClass: "qa", requestedBytes: 30 * GIB,
+    }));
+    expect(warm.messages).toEqual([
+      "qa build: reserved 30.0 GiB (50.0 GiB qa budget − 20.0 GiB warm output in " +
+        "src-tauri/target) for this build; 90.0 GiB free.",
+    ]);
+
+    const fresh = admit({ available: 90 * GIB, warm: warmOutput(0) });
+    expect(fresh.result.ok).toBe(false);
+    expect(fresh.result.message).toContain(
+      "needs 110.0 GiB of free space and this volume has 90.0 GiB",
+    );
+    expect(fresh.result.message).toContain(
+      "Requirement: 60.0 GiB floor + 50.0 GiB (50.0 GiB qa budget; no warm cargo output) " +
+        "for this build + 0 MiB reserved by other builds.",
+    );
+  });
+
+  it("names the warm output it counted when a warm rebuild is still short", () => {
+    // The #1278 QA worktree held 16.5 GiB and was refused at 86-94 GiB free.
+    const { result, messages } = admit({ available: 90 * GIB, warm: warmOutput(16.5 * GIB) });
+    const request = "33.5 GiB (50.0 GiB qa budget − 16.5 GiB warm output in src-tauri/target)";
+    expect(result.ok).toBe(false);
+    expect(result.message).toContain("needs 93.5 GiB of free space and this volume has 90.0 GiB");
+    expect(result.message).toContain(`60.0 GiB floor + ${request} for this build`);
+    expect(messages[0]).toContain(`needs 93.5 GiB free — 60.0 GiB floor + ${request} for this build`);
+  });
+
+  it("names the warm output when cache preservation refuses without reclaiming", () => {
+    const { result } = admit({
+      available: 90 * GIB,
+      warm: warmOutput(16.5 * GIB),
+      environment: { DURE_BUILD_PRESERVE_CACHES: "1" },
+    });
+    expect(result.message).toContain("it needs 93.5 GiB free; this volume has 90.0 GiB.");
+    expect(result.message).toContain(
+      "Requirement: 60.0 GiB floor + 33.5 GiB (50.0 GiB qa budget − 16.5 GiB warm output",
+    );
+    expect(result.message).toContain("Cache preservation is enabled");
+  });
+
+  it("raises a very warm rebuild to the minimum request", () => {
+    const { reserve, messages } = admit({ available: 200 * GIB, warm: warmOutput(48 * GIB) });
+    expect(reserve.mock.calls[0][0].requestedBytes).toBe(8 * GIB);
+    expect(messages[0]).toContain(
+      "8.0 GiB (50.0 GiB qa budget − 48.0 GiB warm output in src-tauri/target, raised to the minimum)",
+    );
+  });
+
+  it("says why nothing was counted when cargo output leaves the checkout", () => {
+    const { reserve, messages } = admit({
+      available: 200 * GIB, warm: warmOutput(0, "CARGO_TARGET_DIR"),
+    });
+    expect(reserve.mock.calls[0][0].requestedBytes).toBe(50 * GIB);
+    expect(messages[0]).toContain(
+      "50.0 GiB (50.0 GiB qa budget; no warm output counted, CARGO_TARGET_DIR moves cargo output elsewhere)",
+    );
+  });
+
+  it("keeps an explicit request and a disposable runner's zero unsized", () => {
+    const warm = warmOutput(20 * GIB);
+    const helper = admit({ available: 200 * GIB, warm, requestedBytes: 512 * 1024 * 1024 });
+    expect(helper.reserve.mock.calls[0][0].requestedBytes).toBe(512 * 1024 * 1024);
+    expect(helper.messages).toEqual([]);
+    const hosted = admit({
+      available: 46 * GIB,
+      warm,
+      ...disposableRunnerAdmission({ RUNNER_ENVIRONMENT: "github-hosted" }),
+    });
+    expect(hosted.result).toMatchObject({ ok: true, reservation: null });
+    expect(hosted.reserve).not.toHaveBeenCalled();
+    expect(warm).not.toHaveBeenCalled();
+  });
+
+  it("counts the warm targets of the building worktree, not of the main checkout", () => {
+    // Git reports the worktree by its real path (macOS /var is a link).
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "dure-storage-warm-")));
+    const repository = join(root, "repository");
+    const worktree = join(root, "worker");
+    const environment = withoutLocalGitOverrides({
+      ...process.env,
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_CONFIG_GLOBAL: join(root, "no-global-config"),
+    });
+    const git = (...args) => execFileSync("git", args, {
+      cwd: repository, env: environment, stdio: "pipe",
+    });
+    const warmTarget = (checkout, workspace) => {
+      const target = join(checkout, workspace, "target");
+      mkdirSync(join(target, "debug"), { recursive: true });
+      writeFileSync(
+        join(target, "CACHEDIR.TAG"),
+        "Signature: 8a477f597d28d172789f06886806bc55\n" +
+          "# This file is a cache directory tag created by cargo.\n",
+      );
+      writeFileSync(join(target, "debug", "dure.d"), "dure: src/main.rs\n");
+    };
+    const measured = [];
+    try {
+      mkdirSync(repository);
+      git("init", "--quiet");
+      git(
+        "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+        "commit", "--allow-empty", "-m", "fixture",
+      );
+      git("worktree", "add", "-b", "worker", worktree);
+      warmTarget(worktree, "src-tauri");
+      warmTarget(worktree, "crates/dure-app");
+      // The main checkout's output is another build's, and `dev` builds
+      // only src-tauri: neither may lower this request.
+      warmTarget(repository, "src-tauri");
+      const { reserve, messages } = admit({
+        cwd: worktree,
+        label: "app:dev",
+        buildClass: "dev",
+        available: 200 * GIB,
+        warm: (options) => observeWarmBuildOutput({
+          ...options,
+          measure: (paths) => {
+            measured.push(...paths);
+            return paths.map((path) => ({ path, bytes: 6 * GIB }));
+          },
+        }),
+      });
+      expect(measured).toEqual([join(worktree, "src-tauri", "target")]);
+      expect(reserve.mock.calls[0][0]).toMatchObject({
+        buildClass: "dev", requestedBytes: 14 * GIB, ownerCwd: worktree,
+      });
+      expect(messages).toEqual([
+        "app:dev: reserved 14.0 GiB (20.0 GiB dev budget − 6.0 GiB warm output in " +
+          "src-tauri/target) for this build; 200.0 GiB free.",
+      ]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

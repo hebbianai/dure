@@ -52,10 +52,13 @@ export const DEFAULT_GOAL_BYTES = 120 * GIB;
  * volumes remain protected by the independent free-space floor. */
 export const DEFAULT_LOCAL_CACHE_BUDGET_BYTES = 600 * GIB;
 
-/** Worst-case growth admitted for one cooperating build. The reservation is
- * deliberately coarse: a caller selects an execution class, while the shared
- * admission authority owns all arithmetic. Adding per-command guesses at call
- * sites would recreate the overbooking bug with several competing truths.
+/** One entry per reusable execution class: the worst-case growth admitted
+ * for one cooperating build (`budgetBytes`) and the cargo workspaces whose
+ * `target/` directories that growth lands in (`cargoWorkspaces`). The budget
+ * is deliberately coarse: a caller selects an execution class, while the
+ * shared admission authority owns all arithmetic. Adding per-command guesses
+ * at call sites would recreate the overbooking bug with several competing
+ * truths.
  *
  * `dev` was 50GiB, which no measurement supported: a fully warm dev worktree
  * here holds 13.2GiB in src-tauri/target, and a `dev` build only grows that one
@@ -73,23 +76,53 @@ export const DEFAULT_LOCAL_CACHE_BUDGET_BYTES = 600 * GIB;
  * every deploy even after the `dev` budget was fixed (2026-09-01). 4GiB is ~5x
  * the larger measurement. The name moved with the number: a future
  * whole-workspace Rust gate must add its own class rather than inherit a
- * single-package budget, and `buildStorageBudget` fails closed on the old name
- * instead of silently under-booking. */
-export const BUILD_STORAGE_BUDGETS = Object.freeze({
-  frontend: 10 * GIB,
-  cli: 4 * GIB,
-  mobile: 35 * GIB,
-  full: 50 * GIB,
-  qa: 50 * GIB,
-  dev: 20 * GIB,
+ * single-package budget, and `buildStorageClass` fails closed on the old name
+ * instead of silently under-booking.
+ *
+ * `cargoWorkspaces` lists only the workspaces a class is known to build. A
+ * rebuild is credited the warm output already in their target directories
+ * (`buildStorageRequestBytes`); a workspace missing from the list is never
+ * credited, so a stale list errs toward the full budget. */
+export const BUILD_STORAGE_CLASSES = Object.freeze({
+  frontend: storageClass(10 * GIB, []),
+  cli: storageClass(4 * GIB, ["crates/dure-app"]),
+  mobile: storageClass(35 * GIB, ["mobile/src-tauri"]),
+  full: storageClass(50 * GIB, ["hmux", "src-tauri", "crates/dure-app"]),
+  qa: storageClass(50 * GIB, [
+    "hmux", "src-tauri", "crates/dure-app", "mobile/src-tauri",
+  ]),
+  dev: storageClass(20 * GIB, ["src-tauri"]),
 });
 
-export function buildStorageBudget(kind) {
-  const budget = BUILD_STORAGE_BUDGETS[kind];
-  if (!Number.isSafeInteger(budget) || budget <= 0) {
-    throw new Error(`unknown build storage budget: ${String(kind)}`);
-  }
-  return budget;
+function storageClass(budgetBytes, cargoWorkspaces) {
+  return Object.freeze({
+    budgetBytes,
+    cargoWorkspaces: Object.freeze(cargoWorkspaces),
+  });
+}
+
+export function buildStorageClass(kind) {
+  const entry = Object.hasOwn(BUILD_STORAGE_CLASSES, kind)
+    ? BUILD_STORAGE_CLASSES[kind]
+    : undefined;
+  if (!entry) throw new Error(`unknown build storage class: ${String(kind)}`);
+  return entry;
+}
+
+/** The least a class build requests however warm its targets are. An
+ *  incremental rebuild writes new artifacts and incremental state beside the
+ *  old ones, and cargo never deletes the old ones itself. */
+export const MIN_BUILD_STORAGE_REQUEST_BYTES = 8 * GIB;
+
+/** What a class build can still add to the volume: its budget minus the warm
+ *  output already in its own target directories, never below the minimum. A
+ *  budget smaller than the minimum is requested whole. */
+export function buildStorageRequestBytes({ budgetBytes, warmBytes = 0 }) {
+  const warm = Number.isSafeInteger(warmBytes) && warmBytes > 0 ? warmBytes : 0;
+  return Math.max(
+    Math.min(budgetBytes, MIN_BUILD_STORAGE_REQUEST_BYTES),
+    budgetBytes - warm,
+  );
 }
 
 /**

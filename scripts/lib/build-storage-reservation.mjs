@@ -8,7 +8,7 @@ import {
 import { userInfo } from "node:os";
 import { basename, dirname, join, parse as parsePath, resolve } from "node:path";
 import { buildStorageReservationDiagnostics } from "./build-storage-diagnostics.mjs";
-import { BUILD_STORAGE_BUDGETS } from "./disk-space.mjs";
+import { BUILD_STORAGE_CLASSES } from "./disk-space.mjs";
 import { appRootUnder } from "./dure-home.mjs";
 import { writeExclusiveFile } from "./durable-file.mjs";
 import {
@@ -43,7 +43,7 @@ function requiredString(value, field, maximum = 4_096) {
 
 function optionalBuildClass(value) {
   // Advisory metadata must not invalidate an otherwise compatible lease.
-  return typeof value === "string" && Object.hasOwn(BUILD_STORAGE_BUDGETS, value)
+  return typeof value === "string" && Object.hasOwn(BUILD_STORAGE_CLASSES, value)
     ? { buildClass: value }
     : {};
 }
