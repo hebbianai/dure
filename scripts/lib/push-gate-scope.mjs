@@ -217,13 +217,14 @@ const HMUX_LINKED_DURE_APP_PREFIXES = [
   "crates/dure-app/source-control/",
 ];
 
-// The control plane and session runtime in crates/dure-app link these Hmux
-// crates by path, so their changes also need the app core gate.
+// The control plane, session runtime and phone hub in crates/dure-app link
+// these Hmux crates by path, so their changes also need the app core gate.
 const DURE_APP_HMUX_PREFIXES = [
   "hmux/crates/hmux-client/",
   "hmux/crates/hmux-host/",
   "hmux/crates/hmux-runtime-contract/",
   "hmux/crates/hmux-session-protocol/",
+  "hmux/crates/hmux-ssh-transport/",
 ];
 const HMUX_MOBILE_COMPAT_PREFIXES = [
   "hmux/crates/hmux-client/",
@@ -446,17 +447,18 @@ function scopesForKnownPath(path) {
   }
   // The phone and the hub both link this, and it is the only definition of the
   // bytes between them — so a change here has to gate both consumers, not just
-  // its own tests. It does not reach hmux: the crate deliberately depends on
+  // its own tests: the hub (crates/dure-app/phone-hub) and the desktop that
+  // hosts it. It does not reach hmux: the crate deliberately depends on
   // nothing from that workspace.
   if (path.startsWith("crates/dure-hub-protocol/")) {
-    return ["desktop", "hub-protocol", "mobile-rust", "relay"];
+    return ["app-core", "desktop", "hub-protocol", "mobile-rust", "relay"];
   }
   // The relay is a separately deployed service and no shipped product code
-  // links it. The desktop crate does take it as a *dev*-dependency: the hub's
+  // links it. The phone hub crate does take it as a *dev*-dependency: its
   // relay dialer is tested against a real relay rather than a stand-in, so a
-  // change here can break that suite without touching src-tauri at all.
+  // change here can break that suite without touching the hub at all.
   if (path.startsWith("crates/dure-relay/")) {
-    return ["desktop", "relay"];
+    return ["app-core", "relay"];
   }
   // The feedback intake is a separately deployed service too, and unlike the
   // relay no crate takes it even as a dev-dependency — nothing in this

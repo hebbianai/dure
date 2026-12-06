@@ -16,6 +16,8 @@ orchestration/src
 crates/dure-app/Cargo.lock
 crates/dure-app/Cargo.toml
 crates/dure-app/src
+crates/dure-app/agent-transcripts/Cargo.toml
+crates/dure-app/agent-transcripts/src
 crates/dure-app/protocol/Cargo.toml
 crates/dure-app/protocol/src
 crates/dure-app/provider-profile/Cargo.toml
@@ -26,6 +28,8 @@ crates/dure-app/git-checkout/Cargo.toml
 crates/dure-app/git-checkout/src
 crates/dure-app/hub-conversation/Cargo.toml
 crates/dure-app/hub-conversation/src
+crates/dure-app/phone-hub/Cargo.toml
+crates/dure-app/phone-hub/src
 crates/dure-app/session-runtime/Cargo.toml
 crates/dure-app/session-runtime/src
 crates/dure-app/provider-adapter/Cargo.toml

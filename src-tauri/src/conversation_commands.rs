@@ -1,7 +1,8 @@
-use crate::conv::transcript_follow::{
-    FollowError, FollowMessage, FollowPage, FollowedConversation,
-};
+use crate::conv::transcript_follow::WindowChannel;
 use crate::{accounts, conv, remote_accounts, ssh};
+use dure_agent_transcripts::follow::{
+    self, FollowError, FollowMessage, FollowPage, FollowedConversation,
+};
 use tauri::ipc::Channel;
 
 #[derive(serde::Deserialize)]
@@ -165,12 +166,14 @@ pub(crate) async fn read_provider_conversation_transcript(
                 return Err("a transcript page reads before or after a cursor".to_string());
             }
         };
+        let locations = conv::transcript_locations();
         if include_tools == Some(true) {
-            conv::transcript_activity_any_account(&provider, &conversation_id, page)
+            locations.activity(&provider, &conversation_id, page)
         } else if page != conv::ActivityPage::Newest {
             Err("a transcript page needs the tool read".to_string())
         } else {
-            conv::transcript_any_account(&provider, &conversation_id)
+            locations
+                .transcript(&provider, &conversation_id)
                 .map(conv::ProviderConversationActivity::from)
         }
     })
@@ -191,7 +194,7 @@ pub(crate) async fn read_provider_transcript_images(
     record: u64,
 ) -> Result<Vec<Option<dure_provider_profile::transcript::TranscriptImage>>, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let path = conv::transcript_file_any_account(&provider, &conversation_id)?;
+        let path = conv::transcript_locations().file(&provider, &conversation_id)?;
         dure_provider_profile::transcript::transcript_record_images(&path, &provider, record)
     })
     .await
@@ -199,8 +202,8 @@ pub(crate) async fn read_provider_transcript_images(
 }
 
 /// Follow one exact provider-owned transcript while a conversation view
-/// shows it (see `conv::transcript_follow`): after each write to its file,
-/// `on_message` receives `changed` and the view reads from its
+/// shows it (see `dure_agent_transcripts::follow`): after each write to its
+/// file, `on_message` receives `changed` and the view reads from its
 /// `newerCursor`; `replaced` asks for a whole read and `ended` says nothing
 /// more comes. The follow belongs to the calling window's page (`page`, from
 /// `transcript_follow_page`), which ends it by reloading, or its window by
@@ -224,8 +227,8 @@ pub(crate) async fn follow_provider_conversation_transcript(
             provider,
             conversation_id,
         };
-        let path = conv::transcript_follow::transcript_path(&conversation)?;
-        conv::transcript_follow::follow(path, conversation, page, on_message)
+        let path = follow::transcript_path(&conv::transcript_locations(), &conversation)?;
+        follow::follow(path, conversation, page, WindowChannel(on_message))
     })
     .await
     .map_err(|error| FollowError::new("transcript_follow_unavailable", error.to_string()))?
@@ -238,7 +241,7 @@ pub(crate) async fn transcript_follow_page(
     window: tauri::WebviewWindow,
 ) -> Result<u64, FollowError> {
     let window = window.label().to_string();
-    tauri::async_runtime::spawn_blocking(move || conv::transcript_follow::page_generation(&window))
+    tauri::async_runtime::spawn_blocking(move || follow::page_generation(&window))
         .await
         .map_err(|error| FollowError::new("transcript_follow_unavailable", error.to_string()))?
 }
@@ -248,7 +251,7 @@ pub(crate) async fn unfollow_provider_conversation_transcript(
     window: tauri::WebviewWindow,
     follow_id: u64,
 ) {
-    conv::transcript_follow::unfollow(window.label(), follow_id);
+    follow::unfollow(window.label(), follow_id);
 }
 
 /// The running background work of one local managed agent session, as the
