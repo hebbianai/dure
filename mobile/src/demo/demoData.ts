@@ -48,6 +48,8 @@ export interface DemoSession {
   readonly git?: { ahead: number; behind: number; committed: number; worktree: number };
   /** Muted from the phone's row menu; the demo computer remembers it. */
   readonly notificationsMuted?: true;
+  /** Kept on its account from the phone's row menu, likewise. */
+  readonly recoveryPinned?: true;
 }
 
 export interface DemoHub {
@@ -274,11 +276,12 @@ export function toProbeSession(hub: DemoHub, session: DemoSession, now: number):
       displayState: session.display,
       ...(session.git ? { git: session.git } : {}),
       // An agent row names its agent and the settings a computer applies, so
-      // the row menu offers the mute as a real computer's would.
+      // the row menu offers each one as a real computer's would.
       ...(session.kind === "agent"
         ? { agentId: session.id, agentSettings: HUB_AGENT_SETTING_KINDS }
         : {}),
       ...(session.notificationsMuted ? { notificationsMuted: true } : {}),
+      ...(session.recoveryPinned ? { recoveryPinned: true } : {}),
     },
   };
 }

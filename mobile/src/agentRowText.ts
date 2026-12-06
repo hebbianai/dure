@@ -61,22 +61,34 @@ export function managedText(managed: AgentRowManagedSummary): string {
 		.join(" · ");
 }
 
+const HELD_TEXT: Readonly<
+	Record<NonNullable<AgentRecoveryNote["heldReason"]>, string>
+> = {
+	pinned: "home.row.heldPinned",
+	other_organization: "home.row.heldOtherOrganization",
+};
+
 /** What the agent's recovery does by itself, in the desktop's words: when
  * it continues after its usage limit resets (the time alone today, with the
- * weekday on another day), or that it is switching account; undefined when
- * the note says neither. */
+ * weekday on another day) and, when recovery keeps it on its account, which
+ * account and why, or that it is switching account; undefined when the note
+ * says neither. The reason comes last, so a narrow row cuts it, never the
+ * time. */
 export function recoveryText(
 	note: AgentRecoveryNote,
 	nowMs: number,
 ): string | undefined {
 	if (note.switchingAccount) return t("home.row.switchingAccount");
-	return note.continuesAtMs === undefined
-		? undefined
-		: t("home.row.continuesAt", {
-				time: continuationTimeLabel(
-					note.continuesAtMs,
-					currentLanguage(),
-					nowMs,
-				),
-			});
+	if (note.continuesAtMs === undefined) return undefined;
+	const time = continuationTimeLabel(
+		note.continuesAtMs,
+		currentLanguage(),
+		nowMs,
+	);
+	return note.heldReason
+		? t(HELD_TEXT[note.heldReason], {
+				account: note.heldAccount ?? t("account.default"),
+				time,
+			})
+		: t("home.row.continuesAt", { time });
 }

@@ -1,18 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { useIndexedAgent } from "@/components/agents/useAgentIndex";
-import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
+import {
+	type RecoveryPinClient,
+	writeAgentRecoveryPin,
+} from "@/lib/agents/agentRecoveryPin";
+import { agentRecoveryBackendProfileId } from "@/lib/agents/agentRecoveryWaitRuntime";
 import { dureBackendCapabilityMissing } from "@/lib/ipc/dureBackend";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
-import {
-	type createAccountRecoveryClient,
-	RECOVERY_BOUNDARY_CAPABILITY,
-} from "@/lib/ipc/dureAccountRecovery";
+import { RECOVERY_BOUNDARY_CAPABILITY } from "@/lib/ipc/dureAccountRecovery";
 import { useStore } from "@/store";
-
-export type RecoveryClient = Pick<
-	ReturnType<typeof createAccountRecoveryClient>,
-	"pin" | "setPin"
->;
 
 export type PinState =
 	/** Not read yet, or being read as the menu opens. */
@@ -33,7 +29,7 @@ export function useRecoveryPin(
 	agentId: string,
 	backendProfileId: string | undefined,
 	open: boolean,
-	client: (backendProfileId: string) => RecoveryClient,
+	client: (backendProfileId: string) => RecoveryPinClient,
 ) {
 	const [state, setState] = useState<PinState>({ kind: "reading" });
 	// The client is a seam, not a fact: a new one never reads again.
@@ -77,9 +73,12 @@ export function useRecoveryPin(
 		if (state.kind !== "ready" || state.saving || !backendProfileId) return;
 		setState({ ...state, saving: true });
 		try {
-			const pin = await clientRef
-				.current(backendProfileId)
-				.setPin(agentId, pinned, state.routeAuthority);
+			const pin = await writeAgentRecoveryPin(
+				backendProfileId,
+				agentId,
+				pinned,
+				{ client: clientRef.current, routeAuthority: state.routeAuthority },
+			);
 			setState({ ...state, pinned: pin.pinned, saving: false });
 		} catch {
 			setState({ kind: "failed" });
@@ -88,18 +87,13 @@ export function useRecoveryPin(
 	return { state, set };
 }
 
-/** The backend profile that owns the Agent's runtime, the route a pin takes:
- * the same one recovery waits and runtime changes use. */
+/** The backend profile that owns the Agent's recovery, the route a pin
+ * takes: the same one recovery waits and runtime changes use. */
 export function useAgentRecoveryBackendProfileId(
 	agentId: string,
 ): string | undefined {
 	const agent = useIndexedAgent(agentId);
 	return useStore((store) =>
-		agent
-			? agentRuntimeTransitionBackendProfileId(
-					agent,
-					store.projects.find((project) => project.id === agent.projectId),
-				)
-			: undefined,
+		agent ? agentRecoveryBackendProfileId(agent, store.projects) : undefined,
 	);
 }

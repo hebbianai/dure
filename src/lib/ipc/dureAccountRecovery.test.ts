@@ -188,6 +188,31 @@ it("keeps the rest of the waits read past one sign-out entry it cannot read", as
 	});
 });
 
+/** #1329: the pins every Agent on a backend has, so the phone's switch shows
+ * one without asking for each Agent. */
+it("lists the pinned Agents, and says nothing of pins where a backend predates the list", async () => {
+	const invoke = vi
+		.fn()
+		.mockResolvedValueOnce(
+			envelope({ waits: [], signedOutSwitches: [], pinned: ["agent-1", 7, ""] }),
+		)
+		.mockResolvedValueOnce(envelope({ waits: [], signedOutSwitches: [] }))
+		.mockResolvedValueOnce(
+			envelope({ waits: [], signedOutSwitches: [], pinned: "agent-1" }),
+		);
+	const client = createAccountRecoveryClient("team", invoke);
+	await expect(client.waits()).resolves.toEqual({
+		waits: [],
+		signedOutSwitches: [],
+		held: [],
+		pinned: ["agent-1"],
+	});
+	await expect(client.waits()).resolves.not.toHaveProperty("pinned");
+	await expect(client.waits()).rejects.toMatchObject({
+		code: "provider_recovery_response_invalid",
+	});
+});
+
 it("reads why recovery holds an agent and every move it made", async () => {
 	const side = (name: string, organization: unknown) => ({ name, organization });
 	const invoke = vi

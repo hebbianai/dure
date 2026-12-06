@@ -247,6 +247,9 @@ export interface RecoveryWaits {
 	signedOutSwitches: SignedOutSwitch[];
 	/** Absent or empty from a backend that predates the list. */
 	held?: RecoveryHeld[];
+	/** Every Agent a person kept on its account, waiting or not. Absent from
+	 * a backend that predates the list, which says nothing either way. */
+	pinned?: string[];
 }
 
 /** The organization a provider reports for a login (Claude's organization,
@@ -303,6 +306,15 @@ export function parseRecoveryHeld(value: unknown): RecoveryHeld[] | undefined {
 			? [{ agentId: held.agentId, held: held.held }]
 			: [];
 	});
+}
+
+/** A backend's `pinned` list of Agent IDs: `null` when a backend that
+ * predates it omits it, `undefined` when it is not a list. An entry that is
+ * no Agent ID is left out on its own. */
+export function parseRecoveryPinned(value: unknown): string[] | null | undefined {
+	if (value === undefined) return null;
+	if (!Array.isArray(value)) return;
+	return value.filter(isDureDomainIdV1);
 }
 
 function parseMoveSide(value: unknown): RecoveryMoveSide | undefined {

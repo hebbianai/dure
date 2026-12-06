@@ -107,6 +107,29 @@ describe("renderSessionRowMenu", () => {
     ]);
   });
 
+  /** #1329: a switch reads as a checkbox, with the home view menu's check at
+   * its right while on; its box stays when off, so the label never moves. */
+  it("draws a switch as a checkbox, checked only while on", () => {
+    const keep = (checked: boolean): RowMenuItem => ({
+      id: "keep",
+      label: "Keep on this account",
+      icon: "lock.svg",
+      checked,
+      run: () => {},
+    });
+    for (const checked of [true, false]) {
+      const host = open({ items: [ITEMS[0], keep(checked)] });
+      const [action, toggle] = items(host);
+      expect(action.getAttribute("role")).toBe("menuitem");
+      expect(action.hasAttribute("aria-checked")).toBe(false);
+      expect(action.querySelector(".row-menu__check")).toBeNull();
+      expect(toggle.getAttribute("role")).toBe("menuitemcheckbox");
+      expect(toggle.getAttribute("aria-checked")).toBe(String(checked));
+      expect(toggle.querySelector(".row-menu__check")?.childElementCount).toBe(checked ? 1 : 0);
+      document.body.innerHTML = "";
+    }
+  });
+
   /** 스크림 말고는 이 화면에서 빠져나갈 방법이 없다. */
   it("스크림을 누르면 닫는다", () => {
     const dismiss = vi.fn();

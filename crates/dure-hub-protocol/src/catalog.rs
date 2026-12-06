@@ -190,6 +190,27 @@ pub struct SessionPresentation {
     /// known, and from older desktops; an older phone ignores it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continues_at_ms: Option<u64>,
+    /// Why recovery keeps the waiting Agent on its own account instead of
+    /// moving it, beside `continues_at_ms`: `pinned` (a person kept it
+    /// there) or `other_organization` (every other allowed account belongs
+    /// to another organization). A word rather than an enum, so a phone
+    /// reads a reason a newer desktop adds as a plain wait instead of
+    /// failing the catalog. Absent from older desktops; an older phone
+    /// ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_reason: Option<String>,
+    /// The name of the account that held Agent waits for, beside
+    /// `held_reason`. Absent for the provider's default account, which the
+    /// phone names in its own language.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_account: Option<String>,
+    /// A person kept the Agent on its account, from either screen or the
+    /// CLI: at a usage limit its recovery waits instead of moving it. The
+    /// phone shows it on the switch that `agent_settings` offers as
+    /// `recovery_pinned`, which a desktop lists only when it knows the pin.
+    /// Absent means not pinned, and from older desktops.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_pinned: Option<bool>,
     /// The agent's account is signed out: it waits for someone to sign it
     /// in, or for recovery to move it to another account. It rides beside
     /// `display_state: "input"`, the wait an older phone already lists as
@@ -753,6 +774,49 @@ mod tests {
                 .get("continuesAtMs")
                 .is_none()
         );
+    }
+
+    /// Why recovery holds a waiting Agent, the account it waits for and its
+    /// pin travel under the names the phone's shared presentation type
+    /// reads, and an older desktop's presentation reads as a plain wait.
+    #[test]
+    fn the_recovery_hold_and_pin_are_optional_in_both_directions() {
+        let mut current = catalog();
+        current.sessions[0].presentation = Some(SessionPresentation {
+            display_state: Some("error".into()),
+            continues_at_ms: Some(1_700_000_600_000),
+            held_reason: Some("pinned".into()),
+            held_account: Some("Work".into()),
+            recovery_pinned: Some(true),
+            agent_settings: vec!["recovery_pinned".into()],
+            ..Default::default()
+        });
+        let encoded = encode(&current).unwrap();
+        assert_eq!(read(&mut encoded.as_slice()).unwrap(), current);
+        let wire = serde_json::to_value(&current.sessions[0].presentation).unwrap();
+        assert_eq!(
+            wire,
+            serde_json::json!({
+                "displayState": "error",
+                "continuesAtMs": 1_700_000_600_000u64,
+                "heldReason": "pinned",
+                "heldAccount": "Work",
+                "recoveryPinned": true,
+                "agentSettings": ["recovery_pinned"],
+            })
+        );
+
+        let older: SessionPresentation =
+            serde_json::from_str(r#"{"displayState":"error","continuesAtMs":1700000600000}"#)
+                .unwrap();
+        assert_eq!(
+            (older.held_reason, older.held_account, older.recovery_pinned),
+            (None, None, None)
+        );
+        // A reason a newer desktop adds still reads, as a word.
+        let newer: SessionPresentation =
+            serde_json::from_str(r#"{"heldReason":"a_later_reason"}"#).unwrap();
+        assert_eq!(newer.held_reason.as_deref(), Some("a_later_reason"));
     }
 
     /// A sign-out travels beside the input wait older phones show, under the
