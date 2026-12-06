@@ -576,6 +576,7 @@ fn nobody_registers_an_agent_onto_someone_else_s_backend() {
     } = design();
     let register = Command::RegisterAgent {
         agent: agent("lead"),
+        managers: Vec::new(),
     };
     // A command names no backend: without one the transport proved, there
     // is nothing to register.
@@ -853,6 +854,7 @@ fn an_agent_does_not_say_what_only_its_backend_says() {
         },
         Command::RegisterAgent {
             agent: agent("helper"),
+            managers: Vec::new(),
         },
     ] {
         assert_eq!(
@@ -868,4 +870,57 @@ fn an_agent_does_not_say_what_only_its_backend_says() {
         world.host.deliveries().next().expect("one").state,
         DeliveryState::Pending
     );
+}
+
+#[test]
+fn whoever_may_write_but_not_call_on_agents_reaches_no_agent() {
+    let Design {
+        mut world, lead, ..
+    } = design();
+    // The vocabulary is data. Here a guest of a conversation may write and
+    // name people, and may not call on agents.
+    let guest = dure_team::policy::RoleDef {
+        name: "conversation.guest",
+        on: "conversation",
+        actions: &[
+            "conversation.read",
+            "message.post",
+            "thread.reply",
+            "mention.person",
+        ],
+        holders: &["person"],
+        requires: None,
+    };
+    world.policy = dure_team::policy::Policy::v1()
+        .with_role(guest)
+        .expect("a valid role");
+    let vera = principal("prn-vera");
+    let invited = support::world::row_on("r-design-vera", &vera, "conversation.guest", "design");
+    world.host.policy_facts().add_row(invited);
+    let status = world.message("design", None, "status: green", &[]);
+    let started = world
+        .link("prn-mina")
+        .as_agent(&agent("lead"), &status, NOW);
+    let Ok(Reply::Posted { seq: root }) = started else {
+        panic!("the lead posts: {started:?}")
+    };
+
+    // She names a person, and may.
+    world.post(
+        "prn-vera",
+        "design",
+        None,
+        "theo, see this",
+        &[&principal("prn-theo")],
+    );
+    // She names an agent, and may not.
+    let named = world.message("design", None, "lead?", &[&lead]);
+    assert_eq!(
+        world.run("prn-vera", named),
+        Err(Refusal::Denied(DenyReason::NoGrant))
+    );
+    // Her reply in the lead's thread is posted, and reaches no agent
+    // unnamed either.
+    world.post("prn-vera", "design", Some(root), "looks fine", &[]);
+    assert!(deliveries(&world).is_empty());
 }

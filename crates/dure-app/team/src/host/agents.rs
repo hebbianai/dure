@@ -3,17 +3,22 @@
 use super::decide::Draft;
 use super::{Change, Refusal, Reply};
 use crate::conversation::ConversationKind;
-use crate::id::{AgentRef, PrincipalId, PrincipalKind, ResourceId};
+use crate::id::{AgentRef, HomeId, PrincipalId, PrincipalKind, ResourceId};
 use crate::names::{action, role};
 use crate::policy::{Actor, MAX_MANAGERS};
 use crate::principal::{PrincipalFacts, Standing};
 use crate::resource::ResourceRef;
 
 impl Draft<'_> {
-    /// Makes an agent of the caller's own backend known here. The backend
-    /// is the one the transport proved: nobody registers an agent onto
-    /// someone else's.
-    pub(super) fn register_agent(&mut self, agent: &AgentRef) -> Result<Reply, Refusal> {
+    /// Makes an agent of the caller's own backend known here, with the
+    /// agents that manage it, so it is never without its ceiling. The
+    /// backend is the one the transport proved: nobody registers an agent
+    /// onto someone else's.
+    pub(super) fn register_agent(
+        &mut self,
+        agent: &AgentRef,
+        managers: &[PrincipalId],
+    ) -> Result<Reply, Refusal> {
         let person = self.caller.person();
         let home = self.caller.home.as_ref().ok_or(Refusal::NoHome)?;
         self.allow(
@@ -25,9 +30,20 @@ impl Draft<'_> {
             .host
             .facts
             .agent_principal(&person.principal, home, agent);
-        if let Some(principal) = known {
-            return Ok(Reply::Agent { principal });
-        }
+        let principal = match known {
+            Some(principal) => principal,
+            None => self.add_agent(&person.principal, home, agent)?,
+        };
+        self.put_managers(&principal, Some(&person.principal), managers)?;
+        Ok(Reply::Agent { principal })
+    }
+
+    fn add_agent(
+        &mut self,
+        owner: &PrincipalId,
+        home: &HomeId,
+        agent: &AgentRef,
+    ) -> Result<PrincipalId, Refusal> {
         let principal = self.ids.principal();
         self.changes.push(Change::AddAgent {
             id: principal.clone(),
@@ -35,48 +51,59 @@ impl Draft<'_> {
                 scope: self.host.scope(),
                 kind: PrincipalKind::known(PrincipalKind::AGENT),
                 standing: Standing::Active,
-                owner: Some(person.principal.clone()),
+                owner: Some(owner.clone()),
                 expires_at_ms: None,
             },
             home: home.clone(),
             agent: agent.clone(),
         });
-        self.grant_to(
-            &person.principal,
-            role::AGENT_OWNER,
-            &self.host.agent_ref(&principal),
-        )?;
-        Ok(Reply::Agent { principal })
+        self.grant_to(owner, role::AGENT_OWNER, &self.host.agent_ref(&principal))?;
+        Ok(principal)
     }
 
     /// Records the agents that manage an agent, as its own backend reads
-    /// them. Each is another agent of the same owner.
+    /// them now.
     pub(super) fn set_managers(
         &mut self,
         agent: &PrincipalId,
         managers: &[PrincipalId],
     ) -> Result<Reply, Refusal> {
         self.host.represents(self.caller, agent)?;
+        let owner = self.host.owner_of(agent);
+        self.put_managers(agent, owner.as_ref(), managers)?;
+        Ok(Reply::Done)
+    }
+
+    /// Checks a chain and drafts it, when it differs from the one held.
+    /// Each manager is another agent of the same owner, named once.
+    fn put_managers(
+        &mut self,
+        agent: &PrincipalId,
+        owner: Option<&PrincipalId>,
+        managers: &[PrincipalId],
+    ) -> Result<(), Refusal> {
         if managers.len() > MAX_MANAGERS {
             return Err(Refusal::TooManyManagers);
         }
-        let owner = self.host.owner_of(agent);
         for (index, manager) in managers.iter().enumerate() {
             let facts = self
                 .host
                 .facts
                 .principal(manager)
                 .ok_or(Refusal::UnknownPrincipal)?;
-            let own_agent = facts.kind.is(PrincipalKind::AGENT) && facts.owner == owner;
+            let own_agent = facts.kind.is(PrincipalKind::AGENT) && facts.owner.as_ref() == owner;
             if !own_agent || manager == agent || managers[..index].contains(manager) {
                 return Err(Refusal::NotAManager);
             }
         }
-        self.changes.push(Change::SetManagers {
-            agent: agent.clone(),
-            managers: managers.to_vec(),
-        });
-        Ok(Reply::Done)
+        if self.host.facts.managers(agent) != managers {
+            let change = Change::SetManagers {
+                agent: agent.clone(),
+                managers: managers.to_vec(),
+            };
+            self.changes.push(change);
+        }
+        Ok(())
     }
 
     pub(super) fn seat_agent(
@@ -92,24 +119,37 @@ impl Draft<'_> {
         }
         let seat = self.host.conversation_ref(conversation);
         self.allow(actor, action::AGENT_SEAT_ADD, &seat)?;
+        self.seat_under_managers(actor, agent, &seat, with_managers)?;
+        Ok(Reply::Done)
+    }
+
+    /// Seats an agent beside every agent that manages it: those already
+    /// seated stay, and the others are seated too when `with_managers`.
+    pub(super) fn seat_under_managers(
+        &mut self,
+        actor: &Actor,
+        agent: &PrincipalId,
+        seat: &ResourceRef,
+        with_managers: bool,
+    ) -> Result<(), Refusal> {
         // Managers first, so the one they manage is seated beside them.
         for manager in self.host.facts.managers(agent) {
-            if self.holds(&manager, role::AGENT_SEAT, &seat) {
+            if self.holds(&manager, role::AGENT_SEAT, seat) {
                 continue;
             }
             if !with_managers {
                 return Err(Refusal::ManagerNotSeated);
             }
-            self.seat(actor, &manager, &seat)?;
+            self.seat(actor, &manager, seat)?;
         }
-        if !self.holds(agent, role::AGENT_SEAT, &seat) {
-            self.seat(actor, agent, &seat)?;
+        if !self.holds(agent, role::AGENT_SEAT, seat) {
+            self.seat(actor, agent, seat)?;
         }
-        Ok(Reply::Done)
+        Ok(())
     }
 
     /// Seats one agent of the actor's.
-    pub(super) fn seat(
+    fn seat(
         &mut self,
         actor: &Actor,
         agent: &PrincipalId,

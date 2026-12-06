@@ -54,7 +54,7 @@ impl Draft<'_> {
         }
         check_text(posting.body, MAX_BODY_BYTES).map_err(Refusal::InvalidBody)?;
 
-        let mentions = self.mentions(actor, posting.mentions, &place)?;
+        let mentions = self.mentions(actor, posting.mentions, &found, &place)?;
         let reached = self.reached(actor, &found, &place, root.as_ref(), mentions.agents);
         let sender = self.sender(asked)?;
         let seq = found.last_seq + 1;
@@ -110,12 +110,7 @@ impl Draft<'_> {
             return Ok(Sender::person(id, author.kind));
         }
         let owner = author.owner.ok_or(Refusal::NotAddressable)?;
-        Ok(Sender::agent(
-            id,
-            author.kind,
-            owner,
-            asked.started_by.as_ref(),
-        ))
+        Sender::agent(id, author.kind, owner, asked.started_by.as_ref()).ok_or(Refusal::TooManyHops)
     }
 
     /// The top-level message a reply belongs to. A reply to a reply belongs
@@ -138,11 +133,14 @@ impl Draft<'_> {
     }
 
     /// Checks what a message names: each a person or an agent the author
-    /// may mention here, and one that can read the conversation.
+    /// may mention here, and one that can read the conversation. A direct
+    /// conversation names only its two parties: an agent seated there
+    /// because it manages one of them is not reached through it.
     fn mentions(
         &self,
         actor: &Actor,
         named: &[PrincipalId],
+        found: &Conversation,
         place: &ResourceRef,
     ) -> Result<Mentions, Refusal> {
         let mut mentions = Mentions {
@@ -172,6 +170,13 @@ impl Draft<'_> {
                 return Err(Refusal::NotAddressable);
             };
             self.allow(actor, mentioning, place)?;
+            if found
+                .parties
+                .as_ref()
+                .is_some_and(|parties| !parties.contains(mention))
+            {
+                return Err(Refusal::MentionOutside);
+            }
             if !self.allows(
                 &self.host.standing(mention),
                 action::CONVERSATION_READ,
@@ -209,13 +214,6 @@ impl Draft<'_> {
         }
         agents.retain(|agent| agent != &actor.principal);
         agents
-    }
-
-    fn is_agent(&self, principal: &PrincipalId) -> bool {
-        self.host
-            .facts
-            .principal(principal)
-            .is_some_and(|facts| facts.kind.is(PrincipalKind::AGENT))
     }
 
     /// A message that is still there to act on.

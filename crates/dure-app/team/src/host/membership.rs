@@ -11,7 +11,7 @@ use crate::resource::ResourceRef;
 impl Draft<'_> {
     /// Makes `member` a member, and a moderator when the organization lets
     /// them moderate the conversations they are in.
-    pub(super) fn admit_member(&mut self, member: &Actor, on: &ResourceRef) -> Result<(), Refusal> {
+    fn admit_member(&mut self, member: &Actor, on: &ResourceRef) -> Result<(), Refusal> {
         self.grant_to(&member.principal, role::CONVERSATION_MEMBER, on)?;
         if self.allows(
             member,
@@ -79,6 +79,12 @@ impl Draft<'_> {
         }
         let parties = dm_parties(&actor.principal, with);
         if let Some(existing) = self.host.facts.dm_between(&parties) {
+            // The agents above an agent may have changed since: opening its
+            // conversation again seats those that manage it now.
+            if self.is_agent(with) {
+                let dm = self.host.conversation_ref(&existing);
+                self.seat_under_managers(actor, with, &dm, true)?;
+            }
             return Ok(Reply::Conversation { id: existing });
         }
         let peer = self
@@ -112,9 +118,11 @@ impl Draft<'_> {
         if peer.kind.is(PrincipalKind::PERSON) {
             self.grant_to(with, role::CONVERSATION_MEMBER, &dm)?;
         } else if peer.kind.is(PrincipalKind::AGENT) {
-            // Only its owner writes to an agent directly.
-            self.allow(actor, action::AGENT_MANAGE, &self.host.agent_ref(with))?;
-            self.grant_to(with, role::AGENT_SEAT, &dm)?;
+            // Only its owner writes to an agent directly: seating asks
+            // that of each agent it seats. The agents that manage it are
+            // seated beside it, since it reads nothing they cannot. They
+            // are seated, and are no party to the conversation.
+            self.seat_under_managers(actor, with, &dm, true)?;
         } else {
             return Err(Refusal::NotAddressable);
         }

@@ -101,13 +101,19 @@ fn enter(facts: &dyn HomeFacts, agent: &AgentRef, origin: Origin, held: Held) ->
     match facts.turn(agent) {
         // Nothing runs and nothing waits: the next turn is this item's.
         Turn::Idle { .. } => {
+            let turn = Turn::Claimed {
+                origin,
+                gone: false,
+            };
             let claim = HomeChange::SetTurn {
                 agent: agent.clone(),
-                turn: Turn::Claimed(origin),
+                turn,
             };
             Entry::Join(vec![seen, claim])
         }
-        Turn::Claimed(current)
+        Turn::Claimed {
+            origin: current, ..
+        }
         | Turn::Running {
             origin: current, ..
         } if current.same_request(&origin) => Entry::Join(vec![seen]),
@@ -148,6 +154,11 @@ pub(super) fn screen(facts: &dyn HomeFacts, deliver: &Deliver) -> Result<TeamOri
     let me = facts
         .me(&deliver.organization)
         .ok_or(HomeRefusal::NotJoined)?;
+    // A host on another backend is believed about nothing, the length of
+    // the list it sends included.
+    if !delivery.sender.in_bounds() {
+        return Err(HomeRefusal::TooManyHops);
+    }
     // The owner's own request: they asked, it passed through nobody's
     // agents but theirs, and the host saying so is this same backend.
     let by_owner = facts.hosted_here(&deliver.organization) && delivery.sender.wholly(&me);

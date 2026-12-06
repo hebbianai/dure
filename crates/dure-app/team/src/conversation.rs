@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::id::{AgentRef, ClientId, DeliveryId, HomeId, PrincipalId, PrincipalKind, ResourceId};
+use crate::policy::MAX_REQUESTERS;
 
 /// The longest message body, in bytes.
 pub const MAX_BODY_BYTES: usize = 16 * 1024;
@@ -119,13 +120,15 @@ impl Sender {
     }
 
     /// What an agent of `owner` sends: for the request its turn was started
-    /// by, or on its own under its owner.
+    /// by, or on its own under its owner. `None` when the request would
+    /// then be bounded by more people than one request may be
+    /// ([`Sender::in_bounds`]): it goes no further.
     pub fn agent(
         author: PrincipalId,
         kind: PrincipalKind,
         owner: PrincipalId,
         started_by: Option<&Sender>,
-    ) -> Self {
+    ) -> Option<Self> {
         let (requester, mut through) = match started_by {
             Some(request) => (request.requester.clone(), request.through.clone()),
             None => (owner.clone(), Vec::new()),
@@ -133,12 +136,20 @@ impl Sender {
         if !through.contains(&owner) {
             through.push(owner);
         }
-        Self {
+        let sender = Self {
             author,
             kind,
             requester,
             through,
-        }
+        };
+        sender.in_bounds().then_some(sender)
+    }
+
+    /// Whether the request is bounded by no more people than one request
+    /// may be ([`MAX_REQUESTERS`]). The list is measured before it is read,
+    /// so one that came from elsewhere costs nothing to refuse.
+    pub fn in_bounds(&self) -> bool {
+        self.through.len() <= MAX_REQUESTERS && self.bounds().len() <= MAX_REQUESTERS
     }
 
     /// Everyone the request is bounded by: the person who asked and each
@@ -254,7 +265,8 @@ mod tests {
         assert_eq!(asked.bounds(), [id("mina")]);
         assert!(asked.wholly(&id("mina")));
 
-        let relayed = Sender::agent(id("bot"), agent_kind(), id("theo"), Some(&asked));
+        let relayed =
+            Sender::agent(id("bot"), agent_kind(), id("theo"), Some(&asked)).expect("in bounds");
         assert_eq!(
             (&relayed.requester, &relayed.through),
             (&id("mina"), &vec![id("theo")])
@@ -263,24 +275,56 @@ mod tests {
         assert!(!relayed.wholly(&id("mina")));
         assert!(!relayed.wholly(&id("theo")));
 
-        let again = Sender::agent(id("lead"), agent_kind(), id("mina"), Some(&relayed));
+        let again =
+            Sender::agent(id("lead"), agent_kind(), id("mina"), Some(&relayed)).expect("in bounds");
         assert_eq!(again.bounds(), [id("mina"), id("theo")]);
         assert!(!again.wholly(&id("mina")));
-        let once_more = Sender::agent(id("reviewer"), agent_kind(), id("mina"), Some(&again));
+        let once_more = Sender::agent(id("reviewer"), agent_kind(), id("mina"), Some(&again))
+            .expect("in bounds");
         assert_eq!(once_more.through, [id("theo"), id("mina")]);
     }
 
     #[test]
     fn what_an_agent_sends_on_its_own_is_its_owner_s() {
-        let own = Sender::agent(id("lead"), agent_kind(), id("mina"), None);
+        let own = Sender::agent(id("lead"), agent_kind(), id("mina"), None).expect("in bounds");
         assert_eq!(
             (&own.requester, own.bounds()),
             (&id("mina"), vec![id("mina")])
         );
         assert!(own.wholly(&id("mina")));
         // And stays wholly hers through her other agents.
-        let onward = Sender::agent(id("reviewer"), agent_kind(), id("mina"), Some(&own));
+        let onward =
+            Sender::agent(id("reviewer"), agent_kind(), id("mina"), Some(&own)).expect("in bounds");
         assert!(onward.wholly(&id("mina")));
+    }
+
+    #[test]
+    fn a_request_is_bounded_by_only_so_many_people() {
+        let person_kind = PrincipalKind::new("person").expect("valid");
+        // A person asks, and the request passes through the agents of one
+        // owner after another: as many people as a request may be bounded
+        // by, the person included.
+        let mut request = Some(Sender::person(id("asker"), person_kind));
+        for hop in 1..MAX_REQUESTERS {
+            let owner = id(&format!("owner-{hop}"));
+            request = Sender::agent(id("agent"), agent_kind(), owner, request.as_ref());
+        }
+        let full = request.expect("as many people as a request may be bounded by");
+        assert_eq!(full.bounds().len(), MAX_REQUESTERS);
+        assert!(full.in_bounds());
+        // One of those owners' agents may pass it on again. A further
+        // owner's may not.
+        assert!(Sender::agent(id("again"), agent_kind(), id("owner-3"), Some(&full)).is_some());
+        assert_eq!(
+            Sender::agent(id("next"), agent_kind(), id("one-more"), Some(&full)),
+            None
+        );
+        // A list that came from elsewhere is measured as it is.
+        let padded = Sender {
+            through: vec![id("owner-1"); MAX_REQUESTERS + 1],
+            ..full
+        };
+        assert!(!padded.in_bounds());
     }
 
     #[test]

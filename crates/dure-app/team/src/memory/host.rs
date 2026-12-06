@@ -30,11 +30,12 @@ pub struct MemoryHost {
     managers: BTreeMap<PrincipalId, Vec<PrincipalId>>,
     deliveries: BTreeMap<DeliveryId, Delivery>,
     ids: Counter,
+    written: usize,
 }
 
 /// Ids that count up, so the order of ids is the order of creation.
 #[derive(Clone, Debug, Default)]
-struct Counter(u64);
+pub(crate) struct Counter(u64);
 
 impl Counter {
     fn next(&mut self, prefix: &str) -> String {
@@ -75,6 +76,7 @@ impl MemoryHost {
             managers: BTreeMap::new(),
             deliveries: BTreeMap::new(),
             ids: Counter::default(),
+            written: 0,
         }
     }
 
@@ -148,7 +150,14 @@ impl MemoryHost {
         sent
     }
 
+    /// How many changes have been applied so far: a command that changes
+    /// nothing leaves it as it was.
+    pub fn written(&self) -> usize {
+        self.written
+    }
+
     pub fn apply(&mut self, changes: Vec<Change>) {
+        self.written += changes.len();
         for change in changes {
             match change {
                 Change::PutConversation(conversation) => {

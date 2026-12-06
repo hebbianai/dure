@@ -138,6 +138,7 @@ fn a_personal_organization_holds_its_person_and_their_agents_and_nobody_else() {
     );
     let register = Command::RegisterAgent {
         agent: agent("lead"),
+        managers: Vec::new(),
     };
     let Ok(Reply::Agent { principal: lead }) = personal.run(&policy, &local, &register) else {
         panic!("her agent is registered");

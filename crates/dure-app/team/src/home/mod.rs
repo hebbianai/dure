@@ -111,8 +111,9 @@ pub enum Turn {
     /// agent begins here, with the origin it was started under.
     Idle { last: Origin },
     /// Something is in the agent's inbox and its turn has not begun. The
-    /// next turn is that item's, whatever else starts it.
-    Claimed(Origin),
+    /// next turn is that item's, whatever else starts it. `gone` is set
+    /// while the agent's process is gone and it cannot read what waits.
+    Claimed { origin: Origin, gone: bool },
     /// The turn the session host calls `turn` runs.
     Running { origin: Origin, turn: TurnId },
 }
@@ -121,9 +122,9 @@ impl Turn {
     /// The origin anything the agent does right now counts under.
     pub fn origin(&self) -> &Origin {
         match self {
-            Self::Idle { last: origin } | Self::Claimed(origin) | Self::Running { origin, .. } => {
-                origin
-            }
+            Self::Idle { last: origin }
+            | Self::Claimed { origin, .. }
+            | Self::Running { origin, .. } => origin,
         }
     }
 }
@@ -205,13 +206,17 @@ pub enum HomeRefusal {
     OwnerOnly,
     /// Its owner lets nobody mention it.
     MentionsOff,
+    /// The request has passed through the agents of more owners than one
+    /// request may.
+    TooManyHops,
     /// Too much already waits for its turn to end.
     Busy,
     /// The manager links loop or run too deep.
     ManagerChain,
     /// Only for its owner does it start another agent.
     StartNeedsOwner,
-    /// A turn runs, or something waits in the inbox for the next one.
+    /// A turn runs, or something waits in the inbox for an agent that is
+    /// there to read it.
     TurnInProgress,
 }
 

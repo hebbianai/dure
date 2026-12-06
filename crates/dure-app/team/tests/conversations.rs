@@ -57,6 +57,17 @@ fn an_open_channel_is_read_by_the_organization_and_a_private_one_by_its_members(
         world.ask("prn-theo", timeline("plans", Range::Latest, 10)),
         Err(Refusal::Denied(DenyReason::NoGrant))
     );
+    // A thread is read where its conversation is.
+    let thread = Query::Thread {
+        conversation: conversation("plans"),
+        root: 1,
+        range: Range::Latest,
+        limit: 10,
+    };
+    assert_eq!(
+        world.ask("prn-theo", thread),
+        Err(Refusal::Denied(DenyReason::NoGrant))
+    );
 
     // Reading is not posting: a member joins first, and a viewer cannot.
     let unjoined = world.message("general", None, "hello", &[]);
@@ -65,6 +76,10 @@ fn an_open_channel_is_read_by_the_organization_and_a_private_one_by_its_members(
         Err(Refusal::Denied(DenyReason::NoGrant))
     );
     world.join("prn-theo", "general");
+    // Joining again writes nothing.
+    let written = world.host.written();
+    world.join("prn-theo", "general");
+    assert_eq!(world.host.written(), written);
     world.post("prn-theo", "general", None, "hello", &[]);
     assert_eq!(
         world.run(
@@ -273,6 +288,64 @@ fn a_direct_conversation_is_found_by_its_two_parties_and_no_other_way() {
         }
         other => panic!("Theo's conversations: {other:?}"),
     }
+}
+
+#[test]
+fn a_direct_conversation_with_an_agent_is_never_one_between_two_people() {
+    let mut world = World::harbor();
+    world.channel("prn-mina", "general", Visibility::Open);
+    world.join("prn-theo", "general");
+    let lead = world.register("prn-mina", "lead", None);
+    world.seat("prn-mina", "general", &lead).expect("seated");
+    let open = |id: &str, with: &dure_team::id::PrincipalId| Command::OpenDm {
+        id: conversation(id),
+        with: with.clone(),
+        via: conversation("general"),
+    };
+    let opened = |id: &str| {
+        Ok(Reply::Conversation {
+            id: conversation(id),
+        })
+    };
+    assert_eq!(
+        world.run("prn-mina", open("dm-people", &principal("prn-theo"))),
+        opened("dm-people")
+    );
+    // A record no command writes: her lead holds a seat in it.
+    let stray = support::world::row_on("r-stray", &lead, "agent.seat", "dm-people");
+    world.host.policy_facts().add_row(stray);
+
+    // Her conversation with her lead is its own, and the lead is a party
+    // of that one only.
+    assert_eq!(
+        world.run("prn-mina", open("dm-lead", &lead)),
+        opened("dm-lead")
+    );
+    let parties = |world: &World, id: &str| {
+        use dure_team::host::HostFacts;
+        world
+            .host
+            .conversation(&conversation(id))
+            .and_then(|found| found.parties)
+    };
+    let pair = dure_team::conversation::dm_parties;
+    assert_eq!(
+        parties(&world, "dm-lead"),
+        Some(pair(&principal("prn-mina"), &lead))
+    );
+    assert_eq!(
+        parties(&world, "dm-people"),
+        Some(pair(&principal("prn-mina"), &principal("prn-theo")))
+    );
+    // And opening either again finds the same one.
+    assert_eq!(
+        world.run("prn-mina", open("dm-again", &lead)),
+        opened("dm-lead")
+    );
+    assert_eq!(
+        world.run("prn-theo", open("dm-again", &principal("prn-mina"))),
+        opened("dm-people")
+    );
 }
 
 #[test]

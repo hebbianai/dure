@@ -130,6 +130,11 @@ fn a_link_that_loops_runs_too_deep_or_leaves_the_organization_is_handled_safely(
         .mina_home
         .set_agent(agent("lead"), managed_by("unregistered", HARBOR));
     assert_eq!(read(&world, "reviewer"), Err(HomeRefusal::NotRegistered));
+    // Nor does an agent with no principal there act there.
+    assert_eq!(
+        dure_team::home::act(&world.mina_home, &agent("unregistered"), &org(HARBOR)),
+        Err(HomeRefusal::NotRegistered)
+    );
 }
 
 #[test]
@@ -274,6 +279,50 @@ fn nobody_seats_an_agent_that_is_not_theirs() {
         world.run("prn-mina", seat),
         Err(Refusal::Denied(DenyReason::NoGrant))
     );
+
+    // And only its owner takes an agent out of where it is seated.
+    let lead = world.mina_home_principal("lead");
+    world
+        .run("prn-mina", self::seat(&lead, false))
+        .expect("seated");
+    assert_eq!(
+        world.run("prn-theo", unseat(&lead)),
+        Err(Refusal::Denied(DenyReason::Reserved))
+    );
+    assert_eq!(seats(&world), 1);
+}
+
+#[test]
+fn only_a_member_on_a_device_of_the_organization_registers_an_agent() {
+    let mut world = World::harbor();
+    let register = Command::RegisterAgent {
+        agent: agent("helper"),
+        managers: Vec::new(),
+    };
+    let run = |world: &mut World, caller: &dure_team::host::Caller| {
+        world.host.run(&world.policy, caller, &register)
+    };
+
+    // A viewer registers no agent.
+    let viewer = caller_at("prn-vera", "home-vera");
+    assert_eq!(
+        run(&mut world, &viewer),
+        Err(Refusal::Denied(DenyReason::NoGrant))
+    );
+    // Nor does a member from a device that holds no key of the organization.
+    let unattested = dure_team::host::Caller {
+        context: dure_team::policy::Context {
+            now_ms: NOW,
+            attested: false,
+        },
+        ..caller_at("prn-theo", "home-theo")
+    };
+    assert_eq!(
+        run(&mut world, &unattested),
+        Err(Refusal::Denied(DenyReason::NeedsAttestation))
+    );
+    let member = caller_at("prn-theo", "home-theo");
+    assert!(matches!(run(&mut world, &member), Ok(Reply::Agent { .. })));
 }
 
 #[test]
@@ -344,4 +393,270 @@ fn unseating_a_manager_closes_what_is_below_it_to_mentions_and_deliveries() {
     let third = world.post("prn-mina", "plans", None, "checker, now?", &[&checker]);
     assert_eq!(world.link("prn-mina").deliver(NOW).len(), 1);
     assert_eq!(third, seq + 1);
+}
+
+#[test]
+fn an_agent_is_never_known_without_the_agents_above_it() {
+    let Tree {
+        mut world,
+        lead,
+        reviewer,
+        ..
+    } = tree();
+    let bot = world.register("prn-theo", "bot", None);
+    let mina = caller_at("prn-mina", "home-mina");
+    let register = |name: &str, managers: &[&PrincipalId]| Command::RegisterAgent {
+        agent: agent(name),
+        managers: managers.iter().map(|manager| (*manager).clone()).collect(),
+    };
+
+    // One transition makes it known together with its chain: there is no
+    // moment at which it acts under no ceiling.
+    let registered = world.host.run(
+        &world.policy,
+        &mina,
+        &register("helper", &[&reviewer, &lead]),
+    );
+    let Ok(Reply::Agent { principal: helper }) = registered else {
+        panic!("registered: {registered:?}");
+    };
+    assert_eq!(
+        world.host.managers(&helper),
+        vec![reviewer.clone(), lead.clone()]
+    );
+
+    // A chain that names someone else's agent registers nothing at all.
+    assert_eq!(
+        world
+            .host
+            .run(&world.policy, &mina, &register("other", &[&bot])),
+        Err(Refusal::NotAManager)
+    );
+    let mine = support::world::principal("prn-mina");
+    let at = support::world::home("home-mina");
+    assert_eq!(
+        world.host.agent_principal(&mine, &at, &agent("other")),
+        None
+    );
+
+    // Registering it again as it is names the same principal and writes
+    // nothing.
+    let before = world.host.written();
+    let again = world.host.run(
+        &world.policy,
+        &mina,
+        &register("helper", &[&reviewer, &lead]),
+    );
+    assert_eq!(
+        again,
+        Ok(Reply::Agent {
+            principal: helper.clone()
+        })
+    );
+    assert_eq!(world.host.written(), before);
+    // With another chain, it brings the chain up to date.
+    assert_eq!(
+        world
+            .host
+            .run(&world.policy, &mina, &register("helper", &[&lead])),
+        Ok(Reply::Agent {
+            principal: helper.clone()
+        })
+    );
+    assert_eq!(world.host.managers(&helper), vec![lead]);
+}
+
+fn open(id: &str, with: &PrincipalId) -> Command {
+    Command::OpenDm {
+        id: conversation(id),
+        with: with.clone(),
+        via: conversation("plans"),
+    }
+}
+
+fn opened(id: &str) -> Result<Reply, Refusal> {
+    Ok(Reply::Conversation {
+        id: conversation(id),
+    })
+}
+
+fn seats_in(world: &World, id: &str) -> usize {
+    let rows = world.host.rows();
+    let seats = rows.iter().filter(|row| row.role.as_str() == "agent.seat");
+    seats
+        .filter(|row| row.object.id == conversation(id))
+        .count()
+}
+
+fn reached(world: &World, seq: u64, id: &str) -> Vec<(String, DeliveryState)> {
+    let deliveries = world.host.deliveries();
+    let there = deliveries.filter(|sent| sent.seq == seq && sent.conversation == conversation(id));
+    there
+        .map(|sent| (sent.agent.to_string(), sent.state))
+        .collect()
+}
+
+#[test]
+fn an_owner_s_direct_conversation_with_a_managed_agent_delivers() {
+    let Tree {
+        mut world,
+        lead,
+        checker,
+        ..
+    } = tree();
+    world
+        .run("prn-mina", seat(&checker, true))
+        .expect("seated with its chain");
+    assert_eq!(
+        world.run("prn-mina", open("dm-checker", &checker)),
+        opened("dm-checker")
+    );
+
+    // The agents that manage it are seated beside it, since it reads
+    // nothing they cannot. They are no party to the conversation.
+    let dm = world
+        .host
+        .conversation(&conversation("dm-checker"))
+        .expect("opened");
+    let mina = support::world::principal("prn-mina");
+    assert_eq!(
+        dm.parties,
+        Some(dure_team::conversation::dm_parties(&mina, &checker))
+    );
+    assert_eq!(seats_in(&world, "dm-checker"), 3);
+
+    // What Mina says there reaches the checker, and only the checker.
+    let seq = world.post("prn-mina", "dm-checker", None, "what did you find?", &[]);
+    let inbox = world.link("prn-mina").deliver(NOW);
+    assert_eq!(
+        inbox
+            .iter()
+            .map(|item| item.agent.as_str())
+            .collect::<Vec<_>>(),
+        ["checker"]
+    );
+    assert_eq!(
+        reached(&world, seq, "dm-checker"),
+        [("checker".into(), DeliveryState::Taken)]
+    );
+    // And the checker answers her there.
+    world.turn_starts(
+        "prn-mina",
+        "checker",
+        dure_team::home::TurnCause::Unattributed,
+    );
+    let answer = world.message("dm-checker", None, "two things", &[]);
+    let answered = world
+        .link("prn-mina")
+        .as_agent(&agent("checker"), &answer, NOW);
+    assert_eq!(answered, Ok(Reply::Posted { seq: seq + 1 }));
+    assert!(reached(&world, seq + 1, "dm-checker").is_empty());
+
+    // A manager seated there is not reached through it: a direct
+    // conversation names its two parties and nobody else.
+    let named = world.message("dm-checker", None, "lead, see this", &[&lead]);
+    assert_eq!(world.run("prn-mina", named), Err(Refusal::MentionOutside));
+    let party = world.message("dm-checker", None, "checker, again", &[&checker]);
+    assert_eq!(
+        world.run("prn-mina", party),
+        Ok(Reply::Posted { seq: seq + 2 })
+    );
+}
+
+#[test]
+fn a_direct_conversation_with_a_manager_is_never_the_one_it_sits_in_for_another() {
+    let Tree {
+        mut world,
+        lead,
+        checker,
+        ..
+    } = tree();
+    world
+        .run("prn-mina", seat(&checker, true))
+        .expect("seated with its chain");
+    world
+        .run("prn-mina", open("dm-checker", &checker))
+        .expect("opened");
+
+    // The lead sits in the checker's conversation as a manager. Mina's own
+    // conversation with the lead is another one, with the lead as a party.
+    assert_eq!(
+        world.run("prn-mina", open("dm-lead", &lead)),
+        opened("dm-lead")
+    );
+    let dm = world
+        .host
+        .conversation(&conversation("dm-lead"))
+        .expect("opened");
+    let mina = support::world::principal("prn-mina");
+    assert_eq!(
+        dm.parties,
+        Some(dure_team::conversation::dm_parties(&mina, &lead))
+    );
+    // Each is found again by its own pair.
+    assert_eq!(
+        world.run("prn-mina", open("dm-again", &checker)),
+        opened("dm-checker")
+    );
+    assert_eq!(
+        world.run("prn-mina", open("dm-again", &lead)),
+        opened("dm-lead")
+    );
+
+    // What she says to the lead reaches the lead, not the checker, and the
+    // other way round.
+    let to_lead = world.post("prn-mina", "dm-lead", None, "plan?", &[]);
+    assert_eq!(
+        reached(&world, to_lead, "dm-lead"),
+        [("lead".into(), DeliveryState::Pending)]
+    );
+    let to_checker = world.post("prn-mina", "dm-checker", None, "check?", &[]);
+    assert_eq!(
+        reached(&world, to_checker, "dm-checker"),
+        [("checker".into(), DeliveryState::Pending)]
+    );
+}
+
+#[test]
+fn opening_a_direct_conversation_again_seats_whoever_manages_the_agent_now() {
+    let Tree {
+        mut world, checker, ..
+    } = tree();
+    world
+        .run("prn-mina", seat(&checker, true))
+        .expect("seated with its chain");
+    world
+        .run("prn-mina", open("dm-checker", &checker))
+        .expect("opened");
+    assert_eq!(seats_in(&world, "dm-checker"), 3);
+
+    // The lead gets a manager of its own, and the backend publishes the
+    // chain of everything below it.
+    world.register("prn-mina", "chief", None);
+    world
+        .mina_home
+        .set_agent(agent("lead"), managed_by("chief", HARBOR));
+    for below in ["lead", "reviewer", "checker"] {
+        world
+            .link("prn-mina")
+            .publish_chain(&agent(below), NOW)
+            .expect("published");
+    }
+    // The chain only narrows: until the new manager is seated beside it,
+    // the checker is not reached in its own conversation.
+    let closed = world.post("prn-mina", "dm-checker", None, "there?", &[]);
+    assert!(world.link("prn-mina").deliver(NOW).is_empty());
+    assert_eq!(
+        reached(&world, closed, "dm-checker"),
+        [("checker".into(), DeliveryState::Cancelled)]
+    );
+
+    // Opening the conversation again seats whoever manages it now.
+    assert_eq!(
+        world.run("prn-mina", open("dm-again", &checker)),
+        opened("dm-checker")
+    );
+    assert_eq!(seats_in(&world, "dm-checker"), 4);
+    world.post("prn-mina", "dm-checker", None, "and now?", &[]);
+    assert_eq!(world.link("prn-mina").deliver(NOW).len(), 1);
 }

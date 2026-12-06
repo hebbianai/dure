@@ -44,7 +44,7 @@ pub fn observe(facts: &dyn HomeFacts, agent: &AgentRef, observed: &Observed) -> 
             let origin = match end(facts, agent, recorded.clone(), &mut moved) {
                 // Something is in the inbox: the turn is its, whatever
                 // started it, since the agent will read it in this turn.
-                Turn::Claimed(origin) | Turn::Running { origin, .. } => origin,
+                Turn::Claimed { origin, .. } | Turn::Running { origin, .. } => origin,
                 Turn::Idle { last } => match cause {
                     TurnCause::Owner => Origin::Direct,
                     // A turn nothing attributes keeps the origin the agent
@@ -59,7 +59,14 @@ pub fn observe(facts: &dyn HomeFacts, agent: &AgentRef, observed: &Observed) -> 
                 turn: turn.clone(),
             }
         }
-        Observed::Waiting => end(facts, agent, recorded.clone(), &mut moved),
+        Observed::Waiting => match end(facts, agent, recorded.clone(), &mut moved) {
+            // The agent is there to read what waits in its inbox.
+            Turn::Claimed { origin, .. } => Turn::Claimed {
+                origin,
+                gone: false,
+            },
+            turn => turn,
+        },
         Observed::Exited => {
             // Nothing that waited will be read: let all of it go.
             for held in facts.held(agent) {
@@ -67,7 +74,10 @@ pub fn observe(facts: &dyn HomeFacts, agent: &AgentRef, observed: &Observed) -> 
             }
             match recorded.clone() {
                 Turn::Running { origin, .. } => Turn::Idle { last: origin },
-                waiting => waiting,
+                // What is unread in its inbox still claims its next turn,
+                // unless its owner clears that while it is gone.
+                Turn::Claimed { origin, .. } => Turn::Claimed { origin, gone: true },
+                idle => idle,
             }
         }
     };
@@ -117,7 +127,10 @@ fn end(facts: &dyn HomeFacts, agent: &AgentRef, turn: Turn, moved: &mut Moved) -
         moved.inbox.push(released);
         next.get_or_insert(origin);
     }
-    next.map_or(Turn::Idle { last }, Turn::Claimed)
+    next.map_or(Turn::Idle { last }, |origin| Turn::Claimed {
+        origin,
+        gone: false,
+    })
 }
 
 fn drop_held(agent: &AgentRef, held: &Held, moved: &mut Moved) {

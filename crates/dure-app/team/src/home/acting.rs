@@ -103,8 +103,10 @@ pub fn acting_for(facts: &dyn HomeFacts, agent: &AgentRef) -> Option<TeamOrigin>
 }
 
 /// The owner returns an agent to their own authority without speaking to
-/// it. Between turns only: a turn that runs keeps the origin it started
-/// with, and something unread in the inbox keeps its claim on the next one.
+/// it. A turn that runs keeps the origin it started with, and something
+/// unread in the inbox keeps its claim on the next turn while the agent is
+/// there to read it. Once the agent is gone its owner may clear that claim
+/// too: whatever it reads when it comes back, it then reads as its owner's.
 pub fn clear_origin(
     facts: &dyn HomeFacts,
     agent: &AgentRef,
@@ -116,7 +118,7 @@ pub fn clear_origin(
         Turn::Idle {
             last: Origin::Direct,
         } => Ok(Vec::new()),
-        Turn::Idle { .. } => {
+        Turn::Idle { .. } | Turn::Claimed { gone: true, .. } => {
             let turn = Turn::Idle {
                 last: Origin::Direct,
             };
@@ -125,6 +127,8 @@ pub fn clear_origin(
                 turn,
             }])
         }
-        Turn::Claimed(_) | Turn::Running { .. } => Err(HomeRefusal::TurnInProgress),
+        Turn::Claimed { gone: false, .. } | Turn::Running { .. } => {
+            Err(HomeRefusal::TurnInProgress)
+        }
     }
 }

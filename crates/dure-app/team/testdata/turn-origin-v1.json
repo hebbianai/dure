@@ -362,6 +362,54 @@
       ]
     },
     {
+      "name": "once an agent is gone, its owner may clear the claim of what it has not read",
+      "agents": {"lead": {}},
+      "steps": [
+        {"deliver": {"id": "d1", "to": "lead", "from": "theo", "thread": 10}, "expect": "taken"},
+        {"clear": "lead", "expect": "turn_in_progress"},
+        {"exited": "lead", "dropped": []},
+        {"actingFor": {"agent": "lead", "requester": "theo"}},
+        {"clear": "lead", "expect": "cleared"},
+        {"actingFor": {"agent": "lead", "requester": null}},
+        {"started": {"agent": "lead", "cause": "unattributed"}},
+        {"acts": "lead", "onBehalfOf": null}
+      ]
+    },
+    {
+      "name": "an agent that comes back keeps the claim of what it has not read",
+      "agents": {"lead": {}},
+      "steps": [
+        {"deliver": {"id": "d1", "to": "lead", "from": "theo", "thread": 10}, "expect": "taken"},
+        {"exited": "lead", "dropped": []},
+        {"ended": "lead", "released": []},
+        {"clear": "lead", "expect": "turn_in_progress"},
+        {"started": {"agent": "lead", "cause": "unattributed"}},
+        {"acts": "lead", "onBehalfOf": "theo"}
+      ]
+    },
+    {
+      "name": "a delivery for an agent already gone keeps its claim until the session host says again that the agent is gone",
+      "agents": {"lead": {}},
+      "steps": [
+        {"exited": "lead", "dropped": []},
+        {"deliver": {"id": "d1", "to": "lead", "from": "theo", "thread": 10}, "expect": "taken"},
+        {"clear": "lead", "expect": "turn_in_progress"},
+        {"exited": "lead", "dropped": []},
+        {"clear": "lead", "expect": "cleared"},
+        {"acts": "lead", "onBehalfOf": null}
+      ]
+    },
+    {
+      "name": "a request bounded by more people than a request may be is refused",
+      "agents": {"lead": {}},
+      "steps": [
+        {"deliver": {"id": "d1", "to": "lead", "from": "theo", "thread": 10, "through": ["o1", "o2", "o3", "o4", "o5", "o6", "o7", "o8"]}, "expect": "too_many_hops"},
+        {"deliver": {"id": "d2", "to": "lead", "from": "theo", "thread": 10, "through": ["o1", "o1", "o1", "o1", "o1", "o1", "o1", "o1", "o1"]}, "expect": "too_many_hops"},
+        {"deliver": {"id": "d3", "to": "lead", "from": "theo", "thread": 10, "through": ["o1", "o2", "o3", "o4", "o5", "o6", "o7"]}, "expect": "taken"},
+        {"actingFor": {"agent": "lead", "requester": "theo"}}
+      ]
+    },
+    {
       "name": "an agent that acts without asking its owner takes mentions from its owner only",
       "agents": {"lead": {"skipsPrompts": true}},
       "steps": [

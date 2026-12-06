@@ -5,7 +5,7 @@
 //! backend runs `lead`, which manages `reviewer`; Theo's runs `bot`.
 
 use dure_team::conversation::Visibility;
-use dure_team::home::{HomeAgent, Moved, Observed, TurnCause, observe};
+use dure_team::home::{HomeAgent, Moved, Observed, TurnCause, chain, observe};
 use dure_team::host::{Answer, Caller, Command, Query, Refusal, Reply};
 use dure_team::id::{
     AgentRef, ClientId, HomeId, OrgId, PrincipalId, PrincipalKind, RelationId, ResourceId,
@@ -210,29 +210,29 @@ impl World {
         }
     }
 
-    /// Makes one of `owner`'s agents known to the organization and to the
-    /// owner's backend, tells the host which agents manage it, and returns
-    /// its principal. Managers are registered before those they manage.
+    /// Makes one of `owner`'s agents known to the owner's backend and, with
+    /// the agents that manage it, to the organization. Returns its
+    /// principal. Managers are registered before those they manage.
     pub fn register(&mut self, owner: &str, name: &str, manager: Option<&str>) -> PrincipalId {
-        let backend = self.home_of(owner).id().to_string();
-        let command = Command::RegisterAgent { agent: agent(name) };
-        let registered = self
-            .host
-            .run(&self.policy, &caller_at(owner, &backend), &command);
-        let Ok(Reply::Agent { principal }) = registered else {
-            panic!("{name} is registered: {registered:?}");
-        };
         let facts = HomeAgent {
             organization: org(HARBOR),
             manager: manager.map(agent),
             skips_prompts: false,
         };
+        let backend = self.home_of(owner);
+        backend.set_agent(agent(name), facts);
+        let managers = chain(&*backend, &agent(name), &org(HARBOR)).expect("a chain to publish");
+        let at = caller_at(owner, backend.id().as_str());
+        let command = Command::RegisterAgent {
+            agent: agent(name),
+            managers,
+        };
+        let registered = self.host.run(&self.policy, &at, &command);
+        let Ok(Reply::Agent { principal }) = registered else {
+            panic!("{name} is registered: {registered:?}");
+        };
         self.home_of(owner)
-            .set_agent(agent(name), facts)
             .set_principal(agent(name), principal.clone());
-        self.link(owner)
-            .publish_chain(&agent(name), NOW)
-            .expect("the chain is published");
         principal
     }
 

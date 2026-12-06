@@ -72,9 +72,12 @@ pub enum Command {
         conversation: ResourceId,
     },
     /// Makes an agent of the caller's own backend known here, or names the
-    /// principal it already has.
+    /// principal it already has, and says which agents manage it, nearest
+    /// first. An agent is never known without its chain, so a registration
+    /// that leaves the chain out is none.
     RegisterAgent {
         agent: AgentRef,
+        managers: Vec<PrincipalId>,
     },
     /// Says which agents manage an agent, nearest first, as its backend
     /// reads them. The chain only ever narrows what the agent may do.
@@ -175,7 +178,8 @@ pub enum Refusal {
     InvalidName(&'static str),
     InvalidBody(&'static str),
     TooManyMentions,
-    /// A mentioned principal cannot read the conversation.
+    /// A mentioned principal cannot read the conversation, or is no party
+    /// of a direct one.
     MentionOutside,
     /// Only people and agents are mentioned or written to.
     NotAddressable,
@@ -188,6 +192,9 @@ pub enum Refusal {
     TooManyManagers,
     /// A manager is an agent of the same owner, other than the agent itself.
     NotAManager,
+    /// The request has passed through the agents of more owners than one
+    /// request may.
+    TooManyHops,
     NotAnAgent,
     /// A command or query this build does not know.
     Unsupported,

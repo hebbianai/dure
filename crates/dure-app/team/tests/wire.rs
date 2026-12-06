@@ -8,7 +8,7 @@ use dure_team::home::{HomeRefusal, MentionPolicy, Origin};
 use dure_team::host::{Acting, Command, Query, Refusal, Reply, Settlement};
 use dure_team::id::{ClientId, DeliveryId};
 use serde_json::json;
-use support::world::{World, conversation, principal};
+use support::world::{World, agent, conversation, principal};
 
 #[test]
 fn a_command_keeps_its_shape() {
@@ -43,6 +43,16 @@ fn a_command_keeps_its_shape() {
             visibility: Visibility::Private,
         }
     );
+    let register = Command::RegisterAgent {
+        agent: agent("lead"),
+        managers: vec![principal("prn-chief")],
+    };
+    let document = json!({"do": "register_agent", "agent": "lead", "managers": ["prn-chief"]});
+    assert_eq!(serde_json::to_value(&register).expect("encodes"), document);
+    // An agent is never known without its chain: a document that leaves the
+    // chain out is no registration.
+    let chainless = json!({"do": "register_agent", "agent": "lead"});
+    assert!(serde_json::from_value::<Command>(chainless).is_err());
     let settle = Command::Settle {
         delivery: DeliveryId::new("dlv-1").expect("valid"),
         settlement: Settlement::Refused,

@@ -4,9 +4,9 @@ use super::post::Posting;
 use super::staged::Staged;
 use super::{Caller, Change, Command, Host, IdSource, Outcome, Refusal, Reply, Settlement};
 use crate::conversation::{Conversation, DeliveryState};
-use crate::id::{DeliveryId, PrincipalId, ResourceId, RoleName};
+use crate::id::{DeliveryId, PrincipalId, PrincipalKind, ResourceId, RoleName};
 use crate::names::{action, role};
-use crate::policy::{Actor, Condition, Context, PolicyFacts, RelationRow, Subject, check_row};
+use crate::policy::{Actor, Condition, Context, RelationRow, Subject, check_row};
 use crate::resource::ResourceRef;
 
 /// Decides one command: the changes to store and the reply, or why not.
@@ -48,7 +48,9 @@ impl Draft<'_> {
             // What a backend says about one of its agents is its person's
             // word, on that backend. It is not something an agent does, so
             // it is not taken from one.
-            Command::RegisterAgent { agent } => self.as_backend()?.register_agent(agent),
+            Command::RegisterAgent { agent, managers } => {
+                self.as_backend()?.register_agent(agent, managers)
+            }
             Command::SetManagers { agent, managers } => {
                 self.as_backend()?.set_managers(agent, managers)
             }
@@ -179,8 +181,7 @@ impl Draft<'_> {
         )
     }
 
-    /// Whether `principal` holds `name` on `on` by a row of its own, stored
-    /// or drafted so far.
+    /// Whether `principal` holds `name` on `on` by a stored row of its own.
     pub(super) fn holds(
         &self,
         principal: &PrincipalId,
@@ -188,11 +189,8 @@ impl Draft<'_> {
         on: &ResourceRef,
     ) -> bool {
         let role = role::of(name);
-        let staged = Staged {
-            facts: self.host.facts,
-            rows: &self.rows,
-        };
-        staged
+        self.host
+            .facts
             .own_rows(principal, on)
             .iter()
             .any(|row| row.role == role)
@@ -211,6 +209,13 @@ impl Draft<'_> {
                 self.changes.push(Change::RevokeRelation(row.id));
             }
         }
+    }
+
+    pub(super) fn is_agent(&self, principal: &PrincipalId) -> bool {
+        self.host
+            .facts
+            .principal(principal)
+            .is_some_and(|facts| facts.kind.is(PrincipalKind::AGENT))
     }
 
     pub(super) fn conversation(&self, id: &ResourceId) -> Result<Conversation, Refusal> {
@@ -240,5 +245,77 @@ impl Draft<'_> {
             });
         }
         Ok(Reply::Done)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::id::OrgId;
+    use crate::memory::{Counter, MemoryHost};
+    use crate::policy::{Policy, RowError};
+    use crate::principal::{OrganizationFacts, OrganizationKind, PrincipalFacts, Standing};
+    use crate::resource::Scope;
+
+    /// A transition drafts no row that could not be written. No command
+    /// asks for such a row today, so the check is asked directly: a member
+    /// row for an agent.
+    #[test]
+    fn a_row_that_could_not_be_written_is_not_drafted() {
+        let policy = Policy::v1();
+        let organization = OrgId::new("org-harbor").expect("valid");
+        let facts = OrganizationFacts {
+            kind: OrganizationKind::Team,
+            person: None,
+        };
+        let mut store = MemoryHost::new(organization.clone(), facts);
+        let owner = PrincipalId::new("prn-mina").expect("valid");
+        let agent = PrincipalId::new("prn-lead").expect("valid");
+        let principals = [
+            (&owner, PrincipalKind::PERSON, None),
+            (&agent, PrincipalKind::AGENT, Some(owner.clone())),
+        ];
+        for (id, kind, owned_by) in principals {
+            let facts = PrincipalFacts {
+                scope: Scope::Organization(organization.clone()),
+                kind: PrincipalKind::known(kind),
+                standing: Standing::Active,
+                owner: owned_by,
+                expires_at_ms: None,
+            };
+            store.policy_facts().add_principal(id.clone(), facts);
+        }
+        let host = Host {
+            policy: &policy,
+            facts: &store,
+            organization: &organization,
+        };
+        let caller = Caller {
+            principal: owner,
+            device: None,
+            home: None,
+            acting: None,
+            context: Context {
+                now_ms: 1_000,
+                attested: true,
+            },
+        };
+        let mut ids = Counter::default();
+        let mut draft = Draft {
+            host: &host,
+            ids: &mut ids,
+            caller: &caller,
+            context: &caller.context,
+            rows: Vec::new(),
+            changes: Vec::new(),
+        };
+        let channel = host.conversation_ref(&ResourceId::new("general").expect("valid"));
+
+        let refused = draft.grant_to(&agent, role::CONVERSATION_MEMBER, &channel);
+        assert_eq!(refused, Err(Refusal::Row(RowError::HolderKind)));
+        assert!(draft.changes.is_empty());
+        // A row that may be written is drafted.
+        assert_eq!(draft.grant_to(&agent, role::AGENT_SEAT, &channel), Ok(()));
+        assert_eq!(draft.changes.len(), 1);
     }
 }
