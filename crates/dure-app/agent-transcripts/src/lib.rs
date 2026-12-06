@@ -12,8 +12,10 @@
 //! launches use (`resolve_account_profile_directory`), and a shared overlay
 //! link that resolves to a directory already searched is not searched again.
 //!
-//! The roots are the caller's to give ([`TranscriptLocations`]): nothing here
-//! reads the environment. [`follow`] watches a transcript while it is written.
+//! The roots are the caller's to give ([`TranscriptLocations`]). A host that
+//! resolves them the way the providers themselves do, from this process's
+//! environment, uses [`TranscriptLocations::from_environment`], the one place
+//! here that reads it. [`follow`] watches a transcript while it is written.
 
 pub mod follow;
 
@@ -41,6 +43,38 @@ pub struct TranscriptLocations {
 }
 
 impl TranscriptLocations {
+    /// Where this process's user keeps the transcripts, with each provider's
+    /// root resolved as the provider resolves it: `CLAUDE_CONFIG_DIR` or
+    /// `~/.claude`, `CODEX_HOME` or `~/.codex`, and
+    /// `PI_CODING_AGENT_SESSION_DIR`, or `PI_CODING_AGENT_DIR` (or
+    /// `~/.pi/agent`) with `sessions`. An empty variable is no variable, as for
+    /// the providers. Without `HOME`, no account profile is searched.
+    #[must_use]
+    pub fn from_environment() -> Self {
+        let variable = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
+        let home = variable("HOME").map(PathBuf::from);
+        let base = home.clone().unwrap_or_default();
+        let pi_sessions = variable("PI_CODING_AGENT_SESSION_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                variable("PI_CODING_AGENT_DIR")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| base.join(".pi/agent"))
+                    .join("sessions")
+            });
+        Self {
+            roots: ProviderStateRoots {
+                pi_sessions: Some(pi_sessions),
+                ..ProviderStateRoots::resolve(
+                    &base,
+                    variable("CLAUDE_CONFIG_DIR"),
+                    variable("CODEX_HOME"),
+                )
+            },
+            home,
+        }
+    }
+
     /// The provider's account profile directories that managed launches
     /// would accept: `<home>/.dure/accounts/<provider>-*`, owned real
     /// directories.

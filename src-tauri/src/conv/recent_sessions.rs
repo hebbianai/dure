@@ -10,7 +10,7 @@ pub use dure_provider_profile::transcript::{
 use dure_provider_profile::transcript::{
     bounded_prefix, bounded_suffix, bounded_windows, claude_turn, codex_content_text, codex_turn,
     find_claude_conversation, mtime, provider_context_injection, safe_id, text_content,
-    transcript_name, ProviderStateRoots, MAX_TRANSCRIPT_DISCOVERY_ENTRIES,
+    transcript_name, MAX_TRANSCRIPT_DISCOVERY_ENTRIES,
 };
 use serde::Serialize;
 #[path = "pi_sessions.rs"]
@@ -261,24 +261,13 @@ impl DiscoveryRoots {
             .filter(|value| !value.is_empty())
             .map(PathBuf::from)
             .unwrap_or_default();
-        let claude = std::env::var_os("CLAUDE_CONFIG_DIR")
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join(".claude"));
+        // Claude's, Codex's and Pi's roots, as the transcript readers resolve
+        // them (`dure_agent_transcripts`).
+        let transcripts = TranscriptLocations::from_environment().roots;
         let gemini = std::env::var_os("GEMINI_CLI_HOME")
             .filter(|value| !value.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(".gemini"));
-        let pi_sessions = std::env::var_os("PI_CODING_AGENT_SESSION_DIR")
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                std::env::var_os("PI_CODING_AGENT_DIR")
-                    .filter(|value| !value.is_empty())
-                    .map(PathBuf::from)
-                    .unwrap_or_else(|| home.join(".pi/agent"))
-                    .join("sessions")
-            });
         let grok = std::env::var_os("GROK_HOME")
             .filter(|value| !value.is_empty())
             .map(PathBuf::from)
@@ -298,11 +287,11 @@ impl DiscoveryRoots {
                     opencode_data.join(value)
                 }
             });
-        let codex_root = std::env::var_os("CODEX_HOME")
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join(".codex"));
-        let codex_sessions = codex_root.join("sessions");
+        let codex_root = transcripts
+            .codex_sessions
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_default();
         let codex_state_database = codex_state_database_path(
             &codex_root,
             std::env::var_os("CODEX_SQLITE_HOME")
@@ -311,11 +300,11 @@ impl DiscoveryRoots {
         );
 
         Self {
-            claude_projects: claude.join("projects"),
-            codex_sessions,
+            claude_projects: transcripts.claude_projects,
+            codex_sessions: transcripts.codex_sessions,
             codex_state_database,
             gemini,
-            pi_sessions,
+            pi_sessions: transcripts.pi_sessions.unwrap_or_default(),
             grok,
             opencode_data,
             opencode_db_override,
@@ -1605,17 +1594,7 @@ pub fn transcript_global(
 /// profiles under its home (`dure_agent_transcripts`). The desktop's
 /// conversation view reads through it, and the phone hub hosted here does.
 pub fn transcript_locations() -> TranscriptLocations {
-    let roots = DiscoveryRoots::from_environment();
-    TranscriptLocations {
-        roots: ProviderStateRoots {
-            claude_projects: roots.claude_projects,
-            codex_sessions: roots.codex_sessions,
-            pi_sessions: Some(roots.pi_sessions),
-        },
-        home: std::env::var_os("HOME")
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from),
-    }
+    TranscriptLocations::from_environment()
 }
 
 fn claude_details(

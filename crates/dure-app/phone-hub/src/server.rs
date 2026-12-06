@@ -81,9 +81,34 @@ pub struct HubStatus {
 /// serves, the hmux binary and the discovery root the host chose.
 #[derive(Clone)]
 pub struct GatewayProcess {
-    pub box_id: String,
-    pub binary: PathBuf,
-    pub discovery_root: PathBuf,
+    pub(crate) box_id: String,
+    pub(crate) binary: PathBuf,
+    pub(crate) discovery_root: PathBuf,
+    /// Run before each spawn, when the host validated the binary: an `Err`
+    /// says it is no longer the binary the host checked, and nothing runs.
+    pub(crate) verify: Option<GatewayCheck>,
+}
+
+/// A host's check of its hmux binary before the gateway is spawned.
+pub type GatewayCheck = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
+
+impl GatewayProcess {
+    #[must_use]
+    pub fn new(box_id: String, binary: PathBuf, discovery_root: PathBuf) -> Self {
+        Self {
+            box_id,
+            binary,
+            discovery_root,
+            verify: None,
+        }
+    }
+
+    /// Check the binary with `check` before each spawn.
+    #[must_use]
+    pub fn verified_by(mut self, check: GatewayCheck) -> Self {
+        self.verify = Some(check);
+        self
+    }
 }
 
 /// 이 연결이 닿을 수 있는 것들.

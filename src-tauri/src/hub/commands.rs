@@ -22,6 +22,7 @@ use dure_phone_hub::agent_setting::PendingAgentSetting;
 use dure_phone_hub::devices::{DeviceRegistry, PairedDevice};
 use dure_phone_hub::file_diff::PendingFileDiff;
 use dure_phone_hub::git_status::PendingGitStatus;
+use dure_phone_hub::host::{this_box_label, THIS_BOX_ID};
 use dure_phone_hub::identity;
 use dure_phone_hub::layout::{LayoutState, SidebarLayout};
 use dure_phone_hub::listener;
@@ -38,12 +39,6 @@ use std::time::Duration;
 use tauri::Emitter as _;
 use tauri::Manager as _;
 
-/// 이 상자의 안정된 id.
-///
-/// 호스트 이름이 아니다 — 사람은 컴퓨터 이름을 바꾸고, 그때마다 폰의 목록에서
-/// 세션이 통째로 다른 상자로 옮겨 간 것처럼 보이면 안 된다. 보여주는 이름만
-/// 호스트 이름을 따른다.
-const THIS_BOX_ID: &str = "this-laptop";
 const DEFAULT_RELAY_ENDPOINT: &str = "dure-relay.fly.dev:8787";
 const RELAY_REGISTRATION_TIMEOUT: Duration = Duration::from_secs(15);
 const RELAY_STATUS_POLL_INTERVAL: Duration = Duration::from_millis(50);
@@ -153,35 +148,13 @@ fn hub_root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     Ok(root)
 }
 
-/// 폰의 목록에 이 컴퓨터가 어떤 이름으로 보일지.
-fn this_box_label() -> String {
-    #[cfg(unix)]
-    {
-        if let Ok(output) = std::process::Command::new("hostname").arg("-s").output() {
-            let name = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            if !name.is_empty() {
-                return name;
-            }
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        if let Ok(name) = std::env::var("COMPUTERNAME") {
-            if !name.is_empty() {
-                return name;
-            }
-        }
-    }
-    "This computer".to_string()
-}
-
 fn gateway_process(app: &tauri::AppHandle) -> Result<GatewayProcess, String> {
-    Ok(GatewayProcess {
-        box_id: THIS_BOX_ID.to_string(),
-        binary: crate::mobile_pairing::resolve_hmux(app)?,
-        discovery_root: crate::hmux::product_discovery_root_path()
+    Ok(GatewayProcess::new(
+        THIS_BOX_ID.to_string(),
+        crate::mobile_pairing::resolve_hmux(app)?,
+        crate::hmux::product_discovery_root_path()
             .ok_or_else(|| "Could not find the Hmux session storage location".to_string())?,
-    })
+    ))
 }
 
 /// 허브를 켠다. 어느 주소에 붙일지는 화면이 고른다
@@ -526,13 +499,6 @@ pub async fn hub_pairing_offer(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// 호스트 이름을 읽지 못해도 이름이 비지 않아야 한다 — 폰의 목록에서 이름
-    /// 없는 상자는 세션이 어디 있는지 말해 주지 못한다.
-    #[test]
-    fn this_box_always_has_a_name() {
-        assert!(!this_box_label().is_empty());
-    }
 
     /// The screen's reply crosses the window boundary as the TypeScript bridge
     /// writes it, and a reading outside 0–100 is clamped rather than wrapped.
