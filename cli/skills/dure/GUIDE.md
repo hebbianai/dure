@@ -80,6 +80,28 @@ a character class or `**` counts as a possible match. A claim stays until its
 holder or anyone else runs `dure claim --release HOLDER`; it does not expire
 with its Session.
 
+## Check disk space and reclaim finished worktrees
+
+When a shared host runs low on space, see which project and worktree holds the
+build output before anyone deletes anything:
+
+```sh
+dure storage                       # free space, then build output per worktree, largest first
+dure storage --project ID --all    # every worktree of one registered project
+dure storage reclaim               # finished worktrees Dure created that can go
+dure storage reclaim --yes         # remove them; branches and commits are kept
+```
+
+Build output means a checkout's `target` folders (Cargo, Maven) up to five
+folders deep, outside `node_modules`, `.git` and nested worktrees. A worktree
+Dure created for a Run is reclaimable when no session uses it, it is clean, Git
+has not locked it, and its commits are on a branch; `merged` marks one whose
+branch is already on the default branch. `reclaim --yes` checks each worktree
+again and removes it with `git worktree remove`; a worktree that changed in
+between is kept and named. Worktrees Dure did not create are listed but never
+removed. Measuring reads every build-output folder, so it takes a while on a
+busy host; `--json` returns the backend's full answer.
+
 ## Stop and clean up an agent
 
 ```sh

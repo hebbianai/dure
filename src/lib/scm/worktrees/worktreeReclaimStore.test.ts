@@ -3,10 +3,25 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 const scanReclaimableWorktrees = vi.fn();
 const reclaimWorktrees = vi.fn();
 vi.mock("@/lib/ipc", () => ({
-	scanReclaimableWorktrees: (path: string) => scanReclaimableWorktrees(path),
-	reclaimWorktrees: (path: string, instances: unknown[]) =>
-		reclaimWorktrees(path, instances),
+	scanReclaimableWorktrees: (path: string, protectedRoots: string[]) =>
+		scanReclaimableWorktrees(path, protectedRoots),
+	reclaimWorktrees: (path: string, instances: unknown[], protectedRoots: string[]) =>
+		reclaimWorktrees(path, instances, protectedRoots),
 }));
+vi.mock("@/store", () => ({
+	useStore: {
+		getState: () => ({
+			projects: [
+				{ kind: "local", path: "/work/app" },
+				{ kind: "local", path: "/work/app/.worktrees/run-1/tools" },
+				{ kind: "ssh", path: "/srv/remote" },
+			],
+		}),
+	},
+}));
+
+/** The registered local project folders the authority must never remove. */
+const PROTECTED = ["/work/app", "/work/app/.worktrees/run-1/tools"];
 
 import {
 	dismissLowDiskNotice,
@@ -67,10 +82,12 @@ describe("worktree reclaim store", () => {
 
 		await reclaimProjectWorktrees("/work/app");
 
-		expect(reclaimWorktrees).toHaveBeenCalledWith("/work/app", [
-			clean.instance,
-			other.instance,
-		]);
+		expect(scanReclaimableWorktrees).toHaveBeenCalledWith("/work/app", PROTECTED);
+		expect(reclaimWorktrees).toHaveBeenCalledWith(
+			"/work/app",
+			[clean.instance, other.instance],
+			PROTECTED,
+		);
 		expect(getWorktreeReclaimState().projects["/work/app"]).toMatchObject({
 			status: "ready",
 			summary: {
