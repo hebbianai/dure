@@ -38,6 +38,11 @@ vi.mock("@tauri-apps/api/webviewWindow", async (original) => ({
 	...(await original<typeof import("@tauri-apps/api/webviewWindow")>()),
 	getCurrentWebviewWindow: () => ({ label: "main" }),
 }));
+// The agents' backend records the forwarded move.
+vi.mock("@/lib/ipc/dureAgentManager", async (original) => ({
+	...(await original<typeof import("@/lib/ipc/dureAgentManager")>()),
+	chooseAgentManager: async () => undefined,
+}));
 vi.mock("@/lib/cli/cliServerObservers", () => ({
 	startCliServerObservers: async () => () => {},
 }));
@@ -122,7 +127,7 @@ it("routes unopened visibility through the installed CLI listener to the UI stor
 	}
 });
 
-it("routes a manager choice through the installed CLI listener to the Agent record", async () => {
+it("forwards an older CLI's manager choice through the installed CLI listener", async () => {
 	const before = useStore.getState();
 	const lead = managedAgentFixture({
 		id: "manager-cli-lead",

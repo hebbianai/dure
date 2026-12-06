@@ -114,6 +114,10 @@ impl Budget {
     pub fn deadline(self) -> Instant {
         self.deadline
     }
+
+    pub(crate) fn output_limit(self) -> usize {
+        self.output_limit
+    }
 }
 
 /// Why a command did not produce an answer.

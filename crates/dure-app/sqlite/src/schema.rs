@@ -2188,6 +2188,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::workflow_graph::execution_schema::ACTIVE_INDEX,
     crate::work_claims::CREATE_CLAIMS,
     crate::child_result_policies::CREATE_CHILD_RESULT_POLICIES,
+    crate::agent_manager_choices::CREATE_AGENT_MANAGER_CHOICES,
     crate::agent_recovery_pin::CREATE_PINS,
 ];
 
@@ -3313,6 +3314,20 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 .await?;
             }
             62 => {
+                // A person's choice of an Agent's manager is a backend fact,
+                // so it holds while the app is closed.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    62,
+                    63,
+                    &[crate::agent_manager_choices::CREATE_AGENT_MANAGER_CHOICES],
+                    "migrate_v62_to_v63",
+                )
+                .await?;
+            }
+            63 => {
                 // A person can keep an Agent on its account, and a recovery
                 // attempt records the logins it refused for their
                 // organization, which an older host cannot read.
@@ -3320,10 +3335,10 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     pool,
                     &mut backup,
                     metadata.migration,
-                    62,
                     63,
+                    64,
                     &[crate::agent_recovery_pin::CREATE_PINS],
-                    "migrate_v62_to_v63",
+                    "migrate_v63_to_v64",
                 )
                 .await?;
             }

@@ -7,6 +7,7 @@ import {
 } from "@/lib/agents/structuredRunPresentation";
 import type { CliManagedRunPresentationState } from "@/lib/cli/managedRunPresentationModel";
 import type { DureStructuredAgentRunResultV1 } from "@/lib/ipc/dureAgentRun";
+import { WORKER_COLUMN_FULL } from "@/lib/workspace/dock/workerColumnPlacement";
 import type { Project } from "@/types";
 
 const project: Project = {
@@ -338,7 +339,7 @@ describe("presentStructuredRun", () => {
 			);
 
 			if (panelId) {
-				expect((await presentation).pane.panelId).toBe(panelId);
+				expect((await presentation).pane?.panelId).toBe(panelId);
 			} else {
 				await expect(presentation).rejects.toThrow(
 					"structured Agent target Space moved before presentation",
@@ -398,7 +399,7 @@ describe("presentStructuredRun", () => {
 			},
 			dependencies,
 		);
-		expect(presented.pane.panelId).toBe("presented-pane");
+		expect(presented.pane?.panelId).toBe("presented-pane");
 
 		expect(openAgent).toHaveBeenCalledWith(
 			"space-1",
@@ -409,7 +410,58 @@ describe("presentStructuredRun", () => {
 			}),
 			undefined,
 			undefined,
+			"always",
 		);
+	});
+
+	it("projects a Chat worker its lead's column has no readable cell for, with no pane", async () => {
+		let current: CliManagedRunPresentationState = {
+			...state(),
+			spaces: [{ id: "space-1", name: "Build" }],
+		};
+		const openAgent = vi.fn<StructuredRunPresentationDependencies["openAgent"]>(
+			() => WORKER_COLUMN_FULL,
+		);
+		const presented = await presentStructuredRun(
+			run,
+			{
+				projectPath: project.path,
+				spaceId: "space-1",
+				windowLabel: "main",
+				workerColumnFloor: true,
+			},
+			{
+				windowLabel: () => "main",
+				readState: () => current,
+				setState: (producer) => {
+					current = { ...current, ...producer(current) };
+				},
+				ensureProject: vi.fn(async () => project),
+				requestSpaceMount: vi.fn(),
+				waitForSpace: vi.fn(async () => ({})),
+				resolveReference: vi.fn(),
+				openAgent,
+			},
+		);
+
+		expect(presented).toEqual({
+			ok: true,
+			reason: "worker_column_full",
+			agent: {
+				agentId: run.agentId,
+				interactionSessionId: run.interactionSessionId,
+			},
+		});
+		expect(openAgent).toHaveBeenCalledWith(
+			"space-1",
+			expect.objectContaining({ id: run.agentId }),
+			undefined,
+			undefined,
+			"readable",
+		);
+		expect(current.agents).toEqual([
+			expect.objectContaining({ id: run.agentId }),
+		]);
 	});
 
 	it("commits one lead's concurrent Chat workers in start order", async () => {
@@ -515,6 +567,7 @@ describe("presentStructuredRun", () => {
 				expect.objectContaining({ id: run.agentId }),
 				explicitDrop ? position : undefined,
 				explicitDrop ? undefined : "caller-pane",
+				"always",
 			);
 			if (explicitDrop) expect(resolveReference).not.toHaveBeenCalled();
 			else expect(resolveReference).toHaveBeenCalledWith("caller-pane");

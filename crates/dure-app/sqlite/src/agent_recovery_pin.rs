@@ -73,14 +73,14 @@ mod tests {
 
     /// A store from before pins gains their table and can pin an Agent.
     #[tokio::test]
-    async fn schema_sixty_two_gains_agent_pins() {
+    async fn schema_sixty_three_gains_agent_pins() {
         let root = TempDir::new().unwrap();
         let path = root.path().join("store.sqlite");
         let store = SqliteDomainStore::open(&path).await.unwrap();
         let mut connection = store.pool.acquire().await.unwrap();
         for statement in [
             "DROP TABLE agent_recovery_pins",
-            "UPDATE store_metadata SET schema_version = 62",
+            "UPDATE store_metadata SET schema_version = 63",
         ] {
             sqlx::query(statement)
                 .execute(&mut *connection)

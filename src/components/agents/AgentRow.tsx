@@ -122,13 +122,21 @@ function activityText(activity: AgentRowActivity): {
 	}
 }
 
+/** How many agents a person is needed for, in the words every summary of
+ * several agents uses. */
+export function managedNeedYouText(count: number): string {
+	return count === 1
+		? t("agents.row.managedNeedYou.one")
+		: t("agents.row.managedNeedYou.other", { n: count });
+}
+
 /** What an agent manages, in one line: the same words on its row and on its
  * team line. */
 export function agentRowManagedText(managed: AgentRowManagedSummary): string {
 	return [
 		t("agents.row.manages", { n: managed.count }),
 		managed.needsPerson > 0
-			? t("agents.row.managedNeedYou", { n: managed.needsPerson })
+			? managedNeedYouText(managed.needsPerson)
 			: undefined,
 		managed.working > 0
 			? t("agents.row.managedWorking", { n: managed.working })

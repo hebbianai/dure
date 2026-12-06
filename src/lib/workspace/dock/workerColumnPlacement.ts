@@ -3,7 +3,9 @@
 // lead is an Agent's pane or a plain shell pane. The column is laid out again
 // whenever one of its workers' panes opens or closes; panes outside it keep
 // their place. A worker never shares a group with another pane: a group is
-// one pane, and its header has room for that pane alone (#1294).
+// one pane, and its header has room for that pane alone (#1294). A Run
+// presentation may ask for readable cells only: once the next grid step would
+// cut the column's cells below the floor, its new worker gets no pane (#1304).
 import type {
 	DockviewApi,
 	DockviewGroupPanel,
@@ -16,7 +18,12 @@ import {
 } from "@/lib/agents/relations/agentRelationFacts";
 import { findAgentPanel } from "@/lib/workspace/dock/dockPanelParameters";
 import { commitExplicitDockviewMutation } from "@/lib/workspace/dock/explicitDockviewCommit";
-import { workerGridRows } from "@/lib/workspace/dock/workerGrid";
+import {
+	type PaneSize,
+	workerColumnHasRoom,
+	workerColumnSize,
+	workerGridRows,
+} from "@/lib/workspace/dock/workerGrid";
 import { PaneCommandError } from "@/lib/workspace/pane/paneCommandError";
 import { restoreMaximizedPane } from "@/lib/workspace/pane/paneMaximize";
 import type { PanelPosition } from "@/lib/workspace/pane/panePlacement";
@@ -48,6 +55,16 @@ function relationNodePanel(
 		return pane ? api.getPanel(pane.key) : undefined;
 	};
 }
+
+/** How a new worker pane joins its lead's column: `"always"` takes a cell
+ * however small, as an explicit open does; `"readable"` leaves the worker
+ * without a pane once the column has no readable cell left for it. */
+export type WorkerColumnAdmission = "always" | "readable";
+
+/** The answer for a new worker its lead's column has no readable cell left
+ * for: the worker runs on without a pane here. */
+export const WORKER_COLUMN_FULL = { unplaced: "worker_column_full" } as const;
+export type WorkerPaneUnplaced = typeof WORKER_COLUMN_FULL;
 
 interface WorkerColumn {
 	readonly leadGroup: DockviewGroupPanel;
@@ -81,6 +98,40 @@ function workerColumnOf(
 		return panel && group && group.id !== leadGroup.id ? [panel] : [];
 	});
 	return { leadGroup, panels };
+}
+
+function paneSize(group: DockviewGroupPanel): PaneSize {
+	return { width: group.width, height: group.height };
+}
+
+/** The room the column's next worker shares: the column's cells, or for the
+ * first worker the half of the lead's pane it splits off. */
+function workerColumnRoom({ leadGroup, panels }: WorkerColumn): PaneSize {
+	if (panels.length === 0) {
+		const lead = paneSize(leadGroup);
+		return { width: lead.width / 2, height: lead.height };
+	}
+	return workerColumnSize(
+		workerGridRows(panels).map((row) =>
+			row.map(({ group }) => paneSize(group)),
+		),
+	);
+}
+
+/** Whether `worker`'s new pane would join its lead's column here although the
+ * column has no readable cell left for it. A worker without a column here
+ * never fills one: its pane goes wherever the caller places it. */
+export function workerColumnIsFull(
+	api: DockviewApi,
+	desktopId: string,
+	worker: RunParentedAgent,
+	facts: AgentRelationFacts,
+): boolean {
+	const column = workerColumnOf(api, desktopId, worker, facts);
+	return (
+		column !== undefined &&
+		!workerColumnHasRoom(column.panels.length, workerColumnRoom(column))
+	);
 }
 
 /** Give each pane of one splitview the same share of it. The splitview is the

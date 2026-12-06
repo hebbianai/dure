@@ -921,3 +921,26 @@ fn ended_items_from_an_earlier_process_are_not_listed_and_the_list_is_bounded() 
         format!("b{}", total - MAX_BACKGROUND_WORK_ITEMS)
     );
 }
+
+#[test]
+fn beside_running_keeps_what_ended_since_the_earliest_running_item_started() {
+    let mut s = Session::new();
+    shell(&mut s, T0, "tu-1", "before", "Ended before the rest");
+    s.notification(T0 + 1_000, "before", "tu-1", "completed");
+    shell(&mut s, T0 + 5_000, "tu-2", "running", "Still running");
+    shell(&mut s, T0 + 6_000, "tu-3", "failed", "Failed beside it");
+    s.notification(T0 + 9_000, "failed", "tu-3", "failed");
+    let list = s.read(None, T0 + 10_000).beside_running();
+
+    let ids = |items: &[BackgroundWorkItem]| -> Vec<String> {
+        items.iter().map(|item| item.id.clone()).collect()
+    };
+    assert_eq!(ids(&list.items), ["running"]);
+    assert_eq!(ids(&list.ended), ["failed"]);
+
+    // Once nothing runs, nothing that ended is kept either.
+    s.notification(T0 + 11_000, "running", "tu-2", "completed");
+    let list = s.read(None, T0 + 12_000).beside_running();
+    assert!(list.items.is_empty());
+    assert!(list.ended.is_empty());
+}

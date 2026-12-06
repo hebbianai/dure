@@ -57,6 +57,7 @@ function snapshot(
 		providerId,
 		policy: null,
 		profiles: [],
+		agentRan: null,
 		routeAuthority: testDureBackendRouteAuthority(
 			backend,
 			"generation-1",

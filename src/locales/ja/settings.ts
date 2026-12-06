@@ -372,6 +372,7 @@ export const settings: Record<string, string> = {
 		"フィードバックを送信すると、入力したメッセージ、そのダイアログに表示される6つの環境値、記入した場合は連絡先、送信頻度の制限に使う端末ごとのランダムなトークン、そして削除しない限り画面に映っていたままのアプリウィンドウのスクリーンショットが含まれます。送信ボタンを押すまで何も送信されません。",
 	"settings.privacy.feedback.onlyWhenSent": "送信したときだけ",
 	"settings.accounts.systemLoginLabel": "この端末のシステム {label} ログイン",
+	"settings.accounts.noAgentRanYet": "まだ Dure でこのアカウントを使って実行したエージェントはありません",
 	"settings.notifications.test.body": "この通知が表示されれば、エージェントの完了通知も同じ経路で配信されます。",
 	"settings.privacy.usageData.desc": "どの機能を使ったかを PostHog（米国）経由で Dure チームに共有します。ファイルパス、プロンプト、リポジトリ名、ターミナルの内容は決して送信しません。オンにするまで何も送信されません。",
 	"settings.privacy.usageData.notInBuild": "このビルドには含まれません",

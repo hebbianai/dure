@@ -2,8 +2,8 @@ import { ActivityDot } from "@/components/agents/StatusBits";
 import { useAgentBackgroundWork } from "@/components/agents/useAgentBackgroundWork";
 import { useNativeAgentResponseState } from "@/components/agents/useAgentDisplayState";
 import { FoldLine } from "@/components/ui/pane-line";
+import { backgroundWorkHiddenCount } from "@/lib/agents/backgroundWorkRows";
 import {
-	backgroundWorkHiddenCount,
 	backgroundWorkSession,
 	sessionWorkRows,
 	sessionWorkSummary,
@@ -34,7 +34,7 @@ export function WorkBackgroundWork({
 	);
 	const rows = list ? sessionWorkRows(list, now()) : [];
 	if (!list || rows.length === 0) return null;
-	const hidden = backgroundWorkHiddenCount(list);
+	const hidden = backgroundWorkHiddenCount(list.counts, list.items.length);
 	return (
 		<FoldLine
 			aria-label={t("agents.backgroundWork.label")}
