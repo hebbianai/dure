@@ -1,14 +1,16 @@
 import { describe, expect, it } from "vitest";
 import {
-  BUILD_STORAGE_BUDGETS,
+  BUILD_STORAGE_CLASSES,
   buildOutputEligibility,
-  buildStorageBudget,
+  buildStorageClass,
+  buildStorageRequestBytes,
   DEFAULT_FLOOR_BYTES,
   DEFAULT_GOAL_BYTES,
   DEFAULT_LOCAL_CACHE_BUDGET_BYTES,
   formatBytes,
   GIB,
   isBuildOutputPath,
+  MIN_BUILD_STORAGE_REQUEST_BYTES,
   isolatedBuildOutputEligibility,
   parseDfAvailableBytes,
   planReclaim,
@@ -97,15 +99,18 @@ describe("reclaimNeed", () => {
   it("keeps a dev build admissible on a volume that holds one full build", () => {
     // The regression this pins: floor + budget once exceeded the free space a
     // 926GB host ever has, so `pnpm app:dev:deploy` could never relaunch.
-    expect(DEFAULT_FLOOR_BYTES + buildStorageBudget("dev")).toBeLessThan(
+    expect(DEFAULT_FLOOR_BYTES + buildStorageClass("dev").budgetBytes).toBeLessThan(
       100 * GIB,
     );
   });
 });
 
-describe("buildStorageBudget", () => {
-  it("fixes one worst-case budget per reusable execution class", () => {
-    expect(BUILD_STORAGE_BUDGETS).toEqual({
+describe("buildStorageClass", () => {
+  it("fixes one worst-case budget and its cargo workspaces per execution class", () => {
+    const budgets = Object.fromEntries(
+      Object.entries(BUILD_STORAGE_CLASSES).map(([kind, entry]) => [kind, entry.budgetBytes]),
+    );
+    expect(budgets).toEqual({
       frontend: 10 * GIB,
       cli: 4 * GIB,
       mobile: 35 * GIB,
@@ -113,20 +118,57 @@ describe("buildStorageBudget", () => {
       qa: 50 * GIB,
       dev: 20 * GIB,
     });
-    expect(buildStorageBudget("frontend")).toBe(10 * GIB);
-    expect(buildStorageBudget("full")).toBe(50 * GIB);
+    expect(buildStorageClass("frontend")).toEqual({
+      budgetBytes: 10 * GIB, cargoWorkspaces: [],
+    });
+    expect(buildStorageClass("qa").cargoWorkspaces).toEqual([
+      "hmux", "src-tauri", "crates/dure-app", "mobile/src-tauri",
+    ]);
+    expect(Object.isFrozen(buildStorageClass("qa").cargoWorkspaces)).toBe(true);
   });
 
-  it("fails closed when a caller invents a second budget name", () => {
-    expect(() => buildStorageBudget("desktop-ish")).toThrow(
-      "unknown build storage budget",
+  it("fails closed when a caller invents a second class name", () => {
+    expect(() => buildStorageClass("desktop-ish")).toThrow(
+      "unknown build storage class",
     );
     // `rust` promised a whole-workspace budget but only ever admitted the
     // one-package CLI control-plane build. Retiring the name makes a caller
     // that meant the workspace fail loudly instead of under-booking silently.
-    expect(() => buildStorageBudget("rust")).toThrow(
-      "unknown build storage budget",
+    expect(() => buildStorageClass("rust")).toThrow(
+      "unknown build storage class",
     );
+    expect(() => buildStorageClass("toString")).toThrow(
+      "unknown build storage class",
+    );
+  });
+});
+
+describe("buildStorageRequestBytes", () => {
+  const qa = buildStorageClass("qa").budgetBytes;
+
+  it("requests the whole budget for a fresh build", () => {
+    expect(buildStorageRequestBytes({ budgetBytes: qa, warmBytes: 0 })).toBe(qa);
+    expect(buildStorageRequestBytes({ budgetBytes: qa })).toBe(qa);
+  });
+
+  it("requests what a warm rebuild can still add", () => {
+    // The #1278 QA worktree: 16.5 GiB already built, refused at 86-94 GiB free.
+    const warmBytes = Math.round(16.5 * GIB);
+    expect(buildStorageRequestBytes({ budgetBytes: qa, warmBytes })).toBe(qa - warmBytes);
+  });
+
+  it("never requests less than the minimum, nor more than a small budget", () => {
+    expect(MIN_BUILD_STORAGE_REQUEST_BYTES).toBe(8 * GIB);
+    expect(buildStorageRequestBytes({ budgetBytes: qa, warmBytes: 49 * GIB })).toBe(8 * GIB);
+    expect(buildStorageRequestBytes({ budgetBytes: qa, warmBytes: 200 * GIB })).toBe(8 * GIB);
+    const cli = buildStorageClass("cli").budgetBytes;
+    expect(buildStorageRequestBytes({ budgetBytes: cli, warmBytes: 3 * GIB })).toBe(cli);
+  });
+
+  it("treats an unreadable warm measurement as a fresh build", () => {
+    for (const warmBytes of [null, undefined, Number.NaN, -GIB, Infinity, 1.5]) {
+      expect(buildStorageRequestBytes({ budgetBytes: qa, warmBytes })).toBe(qa);
+    }
   });
 });
 

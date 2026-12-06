@@ -4,8 +4,8 @@
 //!
 //! - **The transcript** is read with the desktop's provider transcript reader,
 //!   for the conversation the Hmux Host observed on the session, from the
-//!   default state root or the account profile the agent runs under
-//!   (`conv::transcript_activity_any_account`): the newest messages, or, while
+//!   default state root or the account profile the agent runs under (the
+//!   host's `ProviderTranscripts`, `host.rs`): the newest messages, or, while
 //!   the agent works, only what was appended since the phone's cursor, by the
 //!   rules `hmux mobile-gateway` answers a server's sessions by too
 //!   (`dure_hub_conversation`). The phone names a session, never a provider
@@ -35,6 +35,7 @@
 //! Sessions on remote hosts are refused `remote_unsupported` for now: their
 //! transcript lives on the remote machine.
 
+use super::host::{LocalBox, ProviderTranscripts};
 use super::record_images::{RecordImages, RecordKey};
 use super::watch::Changes;
 use dure_hub_conversation::{
@@ -427,21 +428,14 @@ pub fn background_work_answer(
 }
 
 /// When the provider process started, on the wall clock the provider's
-/// records use: the Windows runtime's start marker, or the operating system's
-/// process start on macOS and Linux. Unknown leaves the Host gate alone.
-fn provider_started_unix_ms(process: &hmux_client::ProcessDescriptor) -> Option<u64> {
-    if let Some(started) = windows_start_marker_unix_ms(&process.start_marker) {
-        return Some(started);
-    }
-    #[cfg(unix)]
-    {
-        hebbian_process_sampler::process_start_time(process.process_id)
-            .and_then(crate::hmux::process_start_unix_ms)
-    }
-    #[cfg(not(unix))]
-    {
-        None
-    }
+/// records use: the Windows runtime's start marker, or the process start the
+/// box reports on macOS and Linux. Unknown leaves the Host gate alone.
+fn provider_started_unix_ms(
+    local: &dyn LocalBox,
+    process: &hmux_client::ProcessDescriptor,
+) -> Option<u64> {
+    windows_start_marker_unix_ms(&process.start_marker)
+        .or_else(|| local.process_started_unix_ms(process.process_id))
 }
 
 /// `windows-proc-start-v1:<FILETIME>`, the marker Hmux's Windows runtime gives
@@ -662,32 +656,40 @@ fn approval_answer_refusal(code: &str) -> Option<HubAgentPromptResult> {
     }
 }
 
-/// This desktop's own Hmux sessions.
+/// This box's own Hmux sessions.
 pub struct LocalConversations {
+    /// Where this box's sessions are looked up.
+    local: Arc<dyn LocalBox>,
+    /// Where their agents' transcripts are read.
+    transcripts: Arc<dyn ProviderTranscripts>,
     /// The record whose images the phone read last.
     record_images: Arc<RecordImages>,
 }
 
-impl Default for LocalConversations {
-    fn default() -> Self {
+impl LocalConversations {
+    pub fn new(local: Arc<dyn LocalBox>, transcripts: Arc<dyn ProviderTranscripts>) -> Self {
         Self {
+            local,
+            transcripts,
             record_images: RecordImages::new(super::record_images::KEPT_FOR),
         }
     }
-}
 
-impl LocalConversations {
     /// The running background work of one local session, behind the same
     /// lookup and one bounded Host handshake as its transcript.
     pub fn background_work(
+        &self,
         workspace_id: &str,
         session_id: &str,
     ) -> Result<BackgroundWorkList, Refusal> {
-        let (observed, descriptor) = Self::observe(workspace_id, session_id)?;
+        let (observed, descriptor) = self.observe(workspace_id, session_id)?;
         Ok(background_work_answer(
             &observed,
-            provider_started_unix_ms(&descriptor.provider_process),
-            crate::conv::background_work_any_account,
+            provider_started_unix_ms(self.local.as_ref(), &descriptor.provider_process),
+            |provider, conversation_id, since_unix_ms| {
+                self.transcripts
+                    .background_work(provider, conversation_id, since_unix_ms)
+            },
         ))
     }
 
@@ -695,10 +697,11 @@ impl LocalConversations {
     /// bounded handshake every read is decided on, with the session as that
     /// handshake found it.
     fn observe(
+        &self,
         workspace_id: &str,
         session_id: &str,
     ) -> Result<(ObservedAgent, SessionDescriptor), Refusal> {
-        let (catalog, descriptor) = Self::session(workspace_id, session_id)?;
+        let (catalog, descriptor) = self.session(workspace_id, session_id)?;
         let inspection = hmux_client::inspect_local_session(&catalog, descriptor);
         if let Some((code, detail)) = health_refusal(inspection.health) {
             return Err((code, detail.to_string()));
@@ -712,10 +715,11 @@ impl LocalConversations {
     }
 
     fn session(
+        &self,
         workspace_id: &str,
         session_id: &str,
     ) -> Result<(LocalSessionCatalog, SessionDescriptor), Refusal> {
-        let catalog = crate::hmux::product_catalog().map_err(|error| {
+        let catalog = self.local.catalog().map_err(|error| {
             (
                 ConversationRefusal::Unavailable,
                 format!("Could not open the session list ({})", error.code()),
@@ -752,11 +756,13 @@ impl LocalConversations {
     /// looking at: the rest of the fence comes from the catalog, and the
     /// attach refuses a Host that moved since.
     fn exact_session(
+        &self,
         workspace_id: &str,
         session_id: &str,
         expected_terminal_epoch: &str,
     ) -> Result<(LocalSessionCatalog, SessionDescriptor, SessionFence), HubAgentPromptResult> {
-        let (catalog, descriptor) = Self::session(workspace_id, session_id)
+        let (catalog, descriptor) = self
+            .session(workspace_id, session_id)
             .map_err(|(code, detail)| HubAgentPromptResult::refused(code, detail))?;
         if descriptor.terminal_epoch != expected_terminal_epoch {
             return Err(identity_changed());
@@ -785,13 +791,15 @@ impl ConversationSink for LocalConversations {
         // The one bounded handshake that tells whether a turn completed. When
         // nothing did and the agent is idle, it is the whole cost of the
         // answer: the provider file is not read.
-        match Self::observe(&request.workspace_id, &request.session_id) {
+        match self.observe(&request.workspace_id, &request.session_id) {
             Ok((observed, _)) => transcript_answer(
                 &observed,
                 request.limit,
                 request.after.as_ref(),
                 MAX_TRANSCRIPT_BYTES,
-                crate::conv::transcript_activity_any_account,
+                |provider, conversation_id, page| {
+                    self.transcripts.activity(provider, conversation_id, page)
+                },
             ),
             Err((code, detail)) => HubConversationTranscriptResult::refused(code, detail),
         }
@@ -807,13 +815,14 @@ impl ConversationSink for LocalConversations {
             record: request.record,
         };
         let images = self.record_images.get(&key, || {
-            let (observed, _) = Self::observe(&request.workspace_id, &request.session_id)
+            let (observed, _) = self
+                .observe(&request.workspace_id, &request.session_id)
                 .map_err(|(code, detail)| HubConversationImageResult::refused(code, detail))?;
             hub::record_images(
                 observed.conversation_ids(),
                 &request.expected_conversation_id,
                 |provider, conversation_id| {
-                    let path = crate::conv::transcript_file_any_account(provider, conversation_id)?;
+                    let path = self.transcripts.file(provider, conversation_id)?;
                     hub::read_record_images(&path, provider, request.record)
                 },
             )
@@ -825,19 +834,19 @@ impl ConversationSink for LocalConversations {
     }
 
     fn watch(&self, request: SessionRequest) -> Result<Box<dyn Changes>, Refusal> {
-        let (observed, _) = Self::observe(&request.workspace_id, &request.session_id)?;
-        super::conversation_watch::follow(&observed)
+        let (observed, _) = self.observe(&request.workspace_id, &request.session_id)?;
+        super::conversation_watch::follow(self.transcripts.as_ref(), &observed)
     }
 
     fn background_work(&self, request: SessionRequest) -> HubAgentBackgroundWorkResult {
-        match Self::background_work(&request.workspace_id, &request.session_id) {
+        match Self::background_work(self, &request.workspace_id, &request.session_id) {
             Ok(list) => hub_background_work(list),
             Err((code, detail)) => HubAgentBackgroundWorkResult::refused(code, detail),
         }
     }
 
     fn approval_answer(&self, request: ApprovalAnswerRequest) -> HubAgentPromptResult {
-        let (catalog, descriptor, fence) = match Self::exact_session(
+        let (catalog, descriptor, fence) = match self.exact_session(
             &request.workspace_id,
             &request.session_id,
             &request.expected_terminal_epoch,
@@ -879,7 +888,7 @@ impl ConversationSink for LocalConversations {
     }
 
     fn prompt(&self, request: PromptRequest) -> HubAgentPromptResult {
-        let (catalog, descriptor, fence) = match Self::exact_session(
+        let (catalog, descriptor, fence) = match self.exact_session(
             &request.workspace_id,
             &request.session_id,
             &request.expected_terminal_epoch,
@@ -1331,12 +1340,15 @@ mod tests {
                 started_unix_ms: 1_793_600_000_000,
                 steps: None,
                 tokens: None,
+                last_activity_unix_ms: None,
+                end: None,
             }],
             counts: BackgroundWorkCounts {
                 shells: 1,
                 ..BackgroundWorkCounts::default()
             },
             truncated: false,
+            ended: Vec::new(),
         }
     }
 

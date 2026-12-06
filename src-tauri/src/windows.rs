@@ -345,6 +345,7 @@ pub fn run() {
             crate::git_checkout_instance::locate_git_checkout_paths,
             crate::git_checkout_instance::remove_git_checkout_instance,
             crate::git_checkout_instance::scan_reclaimable_worktrees,
+            crate::git_checkout_instance::inspect_checkout_storage,
             crate::git_checkout_instance::reclaim_worktrees,
             crate::remote_git_checkout_helper::prepare_remote_git_checkout_helper,
             list_branches,

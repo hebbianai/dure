@@ -74,23 +74,41 @@ const MESSAGES = Object.freeze({
   backend_profiles_trust_invalid: "backend profile trust policy is invalid",
   backend_profiles_unknown_field: "backend profiles configuration has an unknown field",
   backend_profiles_add_host_key_unknown:
-    "that SSH host's key is not in known_hosts; connect to it once with ssh, then retry",
+    "that SSH host's key is not in known_hosts",
   backend_profiles_add_key_unavailable:
     "that SSH host's key file is missing or is not an owner-only regular file",
   backend_profiles_add_no_backend:
     "no Dure backend answered on that SSH host; nothing was installed or written",
   backend_profiles_add_password_auth:
-    "an SSH host that uses password authentication cannot be a backend profile; register it with a key file or an SSH agent",
+    "an SSH host that uses password authentication cannot be a backend profile",
   backend_profiles_add_profile_exists:
     "that backend profile ID already points to a different destination",
-  backend_profiles_add_ssh_failed:
-    "could not connect to that SSH host; check its key, SSH agent and network, then retry",
+  backend_profiles_add_ssh_failed: "could not connect to that SSH host",
+});
+
+export const BACKEND_SETUP_GUIDE =
+  "https://docs.dureai.dev/en/cli-and-automation#add-a-remote-backend";
+
+/** What to do about a refusal. It follows the message and its detail, so the
+ * reason is read first and the remedy last. */
+const NEXT_STEPS = Object.freeze({
+  backend_profiles_add_host_key_unknown: "Connect to it once with ssh, then retry",
+  backend_profiles_add_no_backend:
+    "Start one there: on a Linux host, run `dure backend install` from this computer " +
+    "with the same ID and --host, which installs this computer's release there and adds " +
+    "this profile; on a Mac, open the Dure app, then retry; on another host, build the " +
+    "Dure CLI there from the source revision `dure version --json` prints on this " +
+    `computer, run \`dure backend activate\`, then retry. Steps: ${BACKEND_SETUP_GUIDE}`,
+  backend_profiles_add_password_auth: "Register it with a key file or an SSH agent",
+  backend_profiles_add_ssh_failed: "Check its key, SSH agent and network, then retry",
 });
 
 export class BackendProfileError extends Error {
   constructor(code, options = {}) {
     const message = MESSAGES[code] ?? "backend profiles operation failed";
-    super(options.detail === undefined ? message : `${message}: ${options.detail}`, options);
+    const stated = options.detail === undefined ? message : `${message}: ${options.detail}`;
+    const nextStep = NEXT_STEPS[code];
+    super(nextStep === undefined ? stated : `${stated}. ${nextStep}`, options);
     this.code = code;
     this.name = "BackendProfileError";
   }

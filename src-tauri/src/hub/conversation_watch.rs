@@ -2,19 +2,19 @@
 //! (`ConversationWatchV1`; `dure_hub_protocol::conversation`, "Being told of
 //! a change").
 //!
-//! The desktop follows the transcript's file through its one follow registry
-//! (`conv::transcript_follow`), the way its own conversation view does, and
-//! tells the phone only *that* the provider wrote to it, at most once a
-//! second ([`WATCH_PACE`]). The phone then asks with its cursor and is
-//! answered with what was appended (`dure_hub_conversation::transcript_answer`),
-//! so no text rides the watch. The follow lasts as long as the stream: the
-//! phone holds one only while the chat is shown and the agent works.
+//! The host follows the transcript's file (`host::ProviderTranscripts`; on
+//! the desktop, its one follow registry `conv::transcript_follow`, the way
+//! its own conversation view does). The hub tells the phone only *that* the
+//! provider wrote to it, at most once a second ([`WATCH_PACE`]). The phone
+//! then asks with its cursor and is answered with what was appended
+//! (`dure_hub_conversation::transcript_answer`), so no text rides the watch.
+//! The follow lasts as long as the stream: the phone holds one only while the
+//! chat is shown and the agent works.
 
 use super::conversation::{open_watch, BoxRoute, ConversationSink, Refusal, SessionRequest};
+use super::host::ProviderTranscripts;
 use super::watch::{self, Change, Changes, WatchPace};
-use crate::conv::transcript_follow::{
-    self, FollowError, FollowMessage, FollowedConversation, HubFollow,
-};
+use crate::conv::transcript_follow::{FollowError, FollowMessage, FollowedConversation, HubFollow};
 use dure_hub_conversation::ObservedAgent;
 use dure_hub_protocol::conversation::{
     encode_watch_event, ConversationRefusal, HubConversationWatchEvent,
@@ -54,7 +54,10 @@ pub fn serve_watch(
 }
 
 /// Follow the transcript of the conversation the Host observes.
-pub fn follow(observed: &ObservedAgent) -> Result<Box<dyn Changes>, Refusal> {
+pub fn follow(
+    transcripts: &dyn ProviderTranscripts,
+    observed: &ObservedAgent,
+) -> Result<Box<dyn Changes>, Refusal> {
     let conversation = observed.conversation.as_ref().ok_or_else(|| {
         (
             ConversationRefusal::ConversationUnknown,
@@ -65,10 +68,7 @@ pub fn follow(observed: &ObservedAgent) -> Result<Box<dyn Changes>, Refusal> {
         provider: conversation.provider_id.clone(),
         conversation_id: conversation.conversation_id.clone(),
     };
-    transcript_follow::transcript_path(&conversation)
-        .and_then(|path| transcript_follow::follow_for_hub(path, conversation))
-        .map(|follow| Box::new(follow) as Box<dyn Changes>)
-        .map_err(follow_refusal)
+    transcripts.follow(conversation).map_err(follow_refusal)
 }
 
 /// A follow that did not start, as the phone's refusal.
@@ -241,7 +241,9 @@ mod tests {
     #[test]
     fn an_agent_without_a_conversation_has_nothing_to_follow() {
         let observed = ObservedAgent::from_host("terminal-1", None, None);
-        let refusal = follow(&observed).err().expect("refused");
+        let refusal = follow(&crate::hub::desktop_host::ThisDesktop, &observed)
+            .err()
+            .expect("refused");
         assert_eq!(refusal.0, ConversationRefusal::ConversationUnknown);
     }
 
@@ -289,7 +291,7 @@ mod tests {
             unreachable!("the phone only reads the transcript")
         }
         fn watch(&self, _: SessionRequest) -> Result<Box<dyn Changes>, Refusal> {
-            transcript_follow::follow_for_hub(self.path.clone(), self.conversation())
+            crate::conv::transcript_follow::follow_for_hub(self.path.clone(), self.conversation())
                 .map(|follow| Box::new(follow) as Box<dyn Changes>)
                 .map_err(follow_refusal)
         }

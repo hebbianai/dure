@@ -1,10 +1,13 @@
 import type { ProviderConversationSubagent } from "@/lib/agents/providerConversationDiscovery";
+import type { ProviderTaskStatus } from "@/lib/agents/providerTaskStatus";
 import { t } from "@/lib/i18n";
 import type {
+	BackgroundWorkItem,
 	BackgroundWorkKind,
 	BackgroundWorkList,
 } from "@/lib/ipc/conversations";
 import { isLocalHmuxManagedBinding } from "@/lib/terminal/terminalBinding";
+import { formatRelativeAge } from "@/lib/ui/relativeAge";
 import type { AgentRuntimeBindingV1 } from "@/types";
 
 /** How long a view of the background work waits after one read before the
@@ -116,6 +119,90 @@ export function backgroundWorkRows(
 			tokens: item.tokens == null ? null : formatTokens(item.tokens),
 		};
 	});
+}
+
+/** One piece of an agent's own work as its Work detail lists it: what it
+ * is, where it stands and when it last did something. */
+export interface SessionWorkRow {
+	key: string;
+	label: string;
+	kindLabel: string;
+	status: Exclude<ProviderTaskStatus, "unknown">;
+	/** Where it stands in words, with when it ended or last wrote to its
+	 * own records, or how long it has run when they say nothing more (a
+	 * shell): "failed 3m ago", "active just now", "running for 4m". */
+	when: string;
+}
+
+/** The words for a row's `when`, by where it stands. */
+const WHEN_COPY: Readonly<Record<SessionWorkRow["status"], string>> = {
+	running: "work.backgroundWork.activeAgo",
+	completed: "work.backgroundWork.doneAgo",
+	failed: "work.backgroundWork.failedAgo",
+	stopped: "work.backgroundWork.stoppedAgo",
+};
+
+/** The agent's own work while any of it runs: the running items, then the
+ * ones that ended since the earliest of them started, so a failure among
+ * work still in flight stays in view beside it. Empty while nothing runs,
+ * so an agent with no work of its own shows nothing for it. */
+export function sessionWorkRows(
+	list: BackgroundWorkList,
+	nowMs: number,
+): SessionWorkRow[] {
+	if (list.items.length === 0) return [];
+	const since = Math.min(...list.items.map((item) => item.startedUnixMs));
+	const ended = (list.ended ?? []).filter(
+		(item) => item.end !== undefined && item.end.endedUnixMs >= since,
+	);
+	return [...list.items, ...ended].map((item) => sessionWorkRow(item, nowMs));
+}
+
+function sessionWorkRow(
+	item: BackgroundWorkItem,
+	nowMs: number,
+): SessionWorkRow {
+	const kindLabel = t(KIND_COPY[item.kind]);
+	const status = item.end?.outcome ?? "running";
+	const at = item.end?.endedUnixMs ?? item.lastActivityUnixMs;
+	return {
+		key: `${item.kind}:${item.id}`,
+		label: item.label || kindLabel,
+		kindLabel,
+		status,
+		when:
+			at === undefined
+				? t("work.backgroundWork.runningFor", {
+						elapsed: formatElapsed(nowMs - item.startedUnixMs),
+					})
+				: t(WHEN_COPY[status], { age: formatRelativeAge(at, nowMs) }),
+	};
+}
+
+/** The words for ended rows, most telling first. */
+const ENDED_COPY: ReadonlyArray<
+	readonly [SessionWorkRow["status"], string]
+> = [
+	["failed", "work.backgroundWork.failed"],
+	["stopped", "work.backgroundWork.stopped"],
+	["completed", "work.backgroundWork.done"],
+];
+
+/** The folded line over `rows`, in states only: how much runs, of every
+ * kind, then how many of the rows ended each way. The rows name the kinds. */
+export function sessionWorkSummary(
+	list: BackgroundWorkList,
+	rows: readonly SessionWorkRow[],
+): string {
+	const { subagents, workflows, shells, monitors } = list.counts;
+	const running = subagents + workflows + shells + monitors;
+	const ended = ENDED_COPY.flatMap(([status, key]) => {
+		const n = rows.filter((row) => row.status === status).length;
+		return n > 0 ? [t(key, { n })] : [];
+	});
+	return [t("agents.backgroundWork.running", { n: running }), ...ended].join(
+		" · ",
+	);
 }
 
 /** Items a truncated list counted but did not carry. */

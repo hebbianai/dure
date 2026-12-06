@@ -120,6 +120,7 @@
       "backend.scope.v1",
       "agent_goal.v1",
       "work_claim.v1",
+      "storage.v1",
       "workspace_environment.v1",
       "workflow.delegate_once",
       "workflow.delegate_once.complete",

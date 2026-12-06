@@ -1,0 +1,240 @@
+//! Where a Message the backend writes reaches the Agent or Session that
+//! started a Run. A terminal Session receives one durable Message through the
+//! same path as `dure send --track` and is woken to read it. A Chat Agent
+//! receives the text as queued input in its conversation, which starts its
+//! next turn once no turn is running, so a running turn is never interrupted.
+//!
+//! Each Message carries IDs its sender derives from what it reports, which
+//! are also its idempotency keys: a restarted control plane that sends the
+//! same Message again finds it already delivered. Child results
+//! ([`crate::child_result_delivery`]) and the low disk warning
+//! ([`crate::storage_warning`]) are sent this way.
+
+use dure_app::{
+    AgentClientMessageIdV1, AgentInteractionBindingV1, AgentRuntimeBindingAuthorityV1,
+    AgentSpawnParentV1, AgentStartTurnIntentV1, AgentTurnIdV1, DomainStoreErrorV1, ProviderIdV1,
+    WorkflowSessionGenerationV1,
+};
+
+use crate::agent_conversation::AgentConversationErrorV1;
+use crate::agent_conversation_api::AgentConversationApiErrorV1;
+use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_locked};
+use crate::child_result_delivery::ChildParent;
+use crate::hmux_session_inspection::HmuxSessionInspection;
+use crate::{
+    BackendDispatchError, ExactSessionMessageOpenBody, ServiceState, exact_orchestration_context,
+    now_ms, open_exact_session_message, query_hmux_sessions,
+};
+
+/// The recipient can't receive now: it is stopped, changing runtime, or its
+/// Session exited while the Agent lives on. It may receive again, so the
+/// sender backs off and tries again.
+const RECIPIENT_UNAVAILABLE: &str = "agent_inbox_unavailable";
+
+/// The IDs one Message takes in each kind of inbox.
+pub(crate) struct InboxMessageIds {
+    pub(crate) interaction_id: String,
+    pub(crate) input_id: String,
+}
+
+/// Where the recipient receives Messages now.
+pub(crate) enum AgentInbox {
+    /// A terminal Session's durable inbox; the Session is woken to read it.
+    Session(WorkflowSessionGenerationV1),
+    /// A Chat conversation's queued input, which starts its next turn.
+    Conversation(AgentInteractionBindingV1),
+}
+
+impl AgentInbox {
+    /// Where the recipient receives Messages now, or `None` once it never can
+    /// again. A Session that exited is gone. An Agent is reached on the
+    /// runtime it runs on now; while it is stopped or changing runtime it
+    /// can't receive yet. An Agent this backend doesn't manage is reached in
+    /// the Session the Run recorded beside it, as a Session recipient is.
+    pub(crate) async fn of(
+        state: &ServiceState,
+        recipient: &ChildParent,
+    ) -> Result<Option<Self>, BackendDispatchError> {
+        let (agent_id, recorded_session) = match recipient {
+            ChildParent::Session(session) => return session_inbox(state, session).await,
+            ChildParent::Agent { agent_id, session } => (agent_id, session),
+        };
+        let observed = {
+            let _guard = state.agent_operations.acquire(agent_id).await;
+            read_locked(state, agent_id).await?
+        };
+        match observed {
+            AgentRuntimeObservedV1::Stable { authority, .. } => match *authority {
+                AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => {
+                    Ok(Some(Self::Conversation(binding)))
+                }
+                // Moved into its Terminal, the Agent reads its Session's inbox.
+                // The Agent outlives that Session, so an exit is not the end.
+                AgentRuntimeBindingAuthorityV1::NativeCli { authority } => {
+                    let session = AgentSpawnParentV1 {
+                        session_id: authority.binding.session_id,
+                        workspace_id: authority.runtime_workspace_id,
+                    };
+                    match current_session(state, &session).await? {
+                        Some(session) => Ok(Some(Self::Session(session))),
+                        None => Err(RECIPIENT_UNAVAILABLE.into()),
+                    }
+                }
+            },
+            AgentRuntimeObservedV1::Unmanaged => match recorded_session {
+                Some(session) => session_inbox(state, session).await,
+                // A removed Agent, or one this backend never ran, has no inbox.
+                None => Ok(None),
+            },
+            AgentRuntimeObservedV1::Closed { owner, .. } if !owner.admits_successor() => Ok(None),
+            AgentRuntimeObservedV1::Closed { .. }
+            | AgentRuntimeObservedV1::Transitioning { .. } => Err(RECIPIENT_UNAVAILABLE.into()),
+        }
+    }
+
+    /// Sends one Message: `title` and `markdown` to a Session's inbox, or
+    /// `markdown` alone as a conversation's next input.
+    pub(crate) async fn deliver(
+        self,
+        state: &ServiceState,
+        ids: InboxMessageIds,
+        title: String,
+        markdown: String,
+    ) -> Result<(), BackendDispatchError> {
+        match self {
+            Self::Session(session) => {
+                open_message(state, session, ids.interaction_id, title, markdown).await
+            }
+            Self::Conversation(binding) => {
+                queue_input(state, &binding, ids.input_id, markdown).await
+            }
+        }
+    }
+}
+
+/// A terminal Session's inbox, or `None` once the Session exited.
+async fn session_inbox(
+    state: &ServiceState,
+    session: &AgentSpawnParentV1,
+) -> Result<Option<AgentInbox>, BackendDispatchError> {
+    Ok(current_session(state, session)
+        .await?
+        .map(AgentInbox::Session))
+}
+
+/// The Session's current generation, or `None` once it has exited.
+async fn current_session(
+    state: &ServiceState,
+    session: &AgentSpawnParentV1,
+) -> Result<Option<WorkflowSessionGenerationV1>, BackendDispatchError> {
+    let value = query_hmux_sessions(
+        &state.hmux_identity,
+        &[
+            "session".into(),
+            "show".into(),
+            session.session_id.clone(),
+            "--workspace".into(),
+            session.workspace_id.clone(),
+        ],
+    )
+    .await?;
+    let inspection: HmuxSessionInspection = serde_json::from_value(value)
+        .map_err(|_| BackendDispatchError::from("hmux_session_payload_invalid"))?;
+    if inspection.session_id != session.session_id
+        || inspection.workspace_id != session.workspace_id
+    {
+        return Err("hmux_descriptor_mismatch".into());
+    }
+    if inspection.lifecycle == "exited" {
+        return Ok(None);
+    }
+    // The message path verifies this exact generation again before writing.
+    Ok(Some(WorkflowSessionGenerationV1 {
+        session_id: inspection.session_id,
+        workspace_id: inspection.workspace_id,
+        provider_id: ProviderIdV1::new(inspection.provider_id)
+            .map_err(|_| BackendDispatchError::from("hmux_session_payload_invalid"))?,
+        runner_principal: inspection.runner_principal,
+        runner_instance: inspection.runner_instance,
+        channel_epoch: inspection.channel_epoch,
+        host_instance_id: inspection.host_instance_id,
+        terminal_epoch: inspection.terminal_epoch,
+    }))
+}
+
+/// Opens one Message in the Session's inbox, which wakes the Session to read
+/// it.
+async fn open_message(
+    state: &ServiceState,
+    session: WorkflowSessionGenerationV1,
+    interaction_id: String,
+    title: String,
+    description_markdown: String,
+) -> Result<(), BackendDispatchError> {
+    let context = exact_orchestration_context(state, &session).await?;
+    let opened = open_exact_session_message(
+        state,
+        ExactSessionMessageOpenBody {
+            schema_version: agent_orchestration::domain::INTERACTION_SCHEMA_VERSION,
+            session,
+            expected_endpoint_ref: context.endpoint_fence.endpoint_ref.as_str().to_owned(),
+            idempotency_key: interaction_id.clone(),
+            interaction_id,
+            title,
+            description_markdown,
+            opened_at_ms: now_ms()
+                .map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?,
+            sender: None,
+        },
+    )
+    .await;
+    match opened {
+        Ok(_) => Ok(()),
+        // The stable ID already opened this Message, before a restart.
+        Err(error) if already_opened(&error) => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+/// Queues the Message as the next input of the conversation. Its queue starts
+/// it as a turn once no turn is running and no request waits for an answer.
+async fn queue_input(
+    state: &ServiceState,
+    binding: &AgentInteractionBindingV1,
+    id: String,
+    input: String,
+) -> Result<(), BackendDispatchError> {
+    let invalid = |_| BackendDispatchError::from("agent_inbox_input_invalid");
+    let intent = AgentStartTurnIntentV1 {
+        schema_version: dure_app::AGENT_TIMELINE_SCHEMA_VERSION_V1,
+        interaction_session_id: binding.interaction_session_id.clone(),
+        runtime: binding.runtime.clone(),
+        turn_id: AgentTurnIdV1::new(id.clone()).map_err(invalid)?,
+        client_message_id: AgentClientMessageIdV1::new(id).map_err(invalid)?,
+        input,
+        requested_at_ms: now_ms()
+            .map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?,
+    };
+    match state.agent_conversations.enqueue_turn_intent(&intent).await {
+        Ok(_) => Ok(()),
+        // A replay carries a new request time, so the same input ID is a
+        // conflict: the stable ID already queued this Message.
+        Err(AgentConversationErrorV1::Store(DomainStoreErrorV1::IdempotencyConflict {
+            ..
+        })) => Ok(()),
+        Err(error) => Err(AgentConversationApiErrorV1::from(error).code().into()),
+    }
+}
+
+/// A replay carries a new open time, so the same key is a conflict rather
+/// than an idempotent receipt. After the recipient's Dispatch rolled over, the
+/// same interaction ID already exists under its authority.
+fn already_opened(error: &BackendDispatchError) -> bool {
+    error.code == "orchestration_idempotency_conflict"
+        || (error.code == "orchestration_state_conflict"
+            && error
+                .details
+                .as_ref()
+                .and_then(|details| details.get("reasonCode"))
+                .is_some_and(|code| code == "interaction_id_exists"))
+}

@@ -80,6 +80,33 @@ a character class or `**` counts as a possible match. A claim stays until its
 holder or anyone else runs `dure claim --release HOLDER`; it does not expire
 with its Session.
 
+## Check disk space and reclaim finished worktrees
+
+When a shared host runs low on space, see which project and worktree holds the
+build output before anyone deletes anything:
+
+```sh
+dure storage                       # free space, then build output per worktree, largest first
+dure storage --project ID --all    # every worktree of one registered project
+dure storage reclaim               # finished worktrees Dure created that can go
+dure storage reclaim --yes         # remove them; branches and commits are kept
+```
+
+Build output means a checkout's `target` folders (Cargo, Maven) up to five
+folders deep, outside `node_modules`, `.git` and nested worktrees. A worktree
+Dure created for a Run is reclaimable when no session uses it, it is clean, Git
+has not locked it, and its commits are on a branch; `merged` marks one whose
+branch is already on the default branch. `reclaim --yes` checks each worktree
+again and removes it with `git worktree remove`; a worktree that changed in
+between is kept and named. Worktrees Dure did not create are listed but never
+removed. Measuring reads every build-output folder, so it takes a while on a
+busy host; `--json` returns the backend's full answer.
+
+When a volume holding registered projects runs low, or its free space falls
+fast, the backend sends one Message per episode to the lead of each live Run
+in those projects (the Agent or Session that started it), not to its workers.
+Run `dure storage` when you receive it.
+
 ## Stop and clean up an agent
 
 ```sh
@@ -339,7 +366,7 @@ It preserves the conversation and current Chat/Terminal mode. It works without
 an open app, with local or SSH backends; keep the same `--backend ID` throughout.
 
 ```sh
-dure recovery get claude          # each login once: IDs, profile name, sign-in, usage, pace
+dure accounts list                # each login once, per provider: IDs, profile name, sign-in, usage, pace
 dure recovery get codex --json    # adds policy, generations and registeredAccounts
 dure runs switch-account worker --account ACCOUNT_ID --json  # preview only
 dure runs switch-account worker --account ACCOUNT_ID --confirm-restart --json
@@ -358,8 +385,10 @@ An unregistered account needs preparation through Dure's account settings first.
 On a headless backend, sign in on that host with the provider's own CLI pointed
 at a directory like `~/.dure/accounts/codex-work`, then run
 `dure accounts register codex --dir codex-work --backend ID`. The directory name
-is the account ID, and running the command again keeps it. `dure accounts help`
-has the exact sign-in commands. Dure never copies credentials between machines.
+is the account ID, and running the command again keeps it. `dure accounts list
+--backend ID` then shows whether each login is signed in on that host and how
+much of its limits it has used. `dure accounts help` has the exact sign-in
+commands. Dure never copies credentials between machines.
 `--account default` explicitly selects the provider's default credentials and
 needs no registration.
 
@@ -866,7 +895,9 @@ flag is opt-in because it writes a durable backend project.
 An unavailable/older backend is reported as unchecked, not unregistered. For an
 SSH app project, run the printed command on its owning host, or run the printed
 `dure profiles add ID --host APP_SSH_HOST_ID` to use a Dure backend already running
-there as `--backend ID`; it installs nothing and stops if none answers. An app host
+there as `--backend ID`; it installs nothing and stops if none answers. On a Linux
+host, `dure backend install ID --host APP_SSH_HOST_ID` installs this CLI's release
+there first, then pins the same profile and lists what the host still misses. An app host
 ID is not a backend profile ID. The app project ID is never a schedule project selector.
 `split` creates the pane through the app's existing correlated transaction.
 
@@ -1069,6 +1100,11 @@ five or more unread messages waiting, it gets one digest of them (how many,
 since when, from whom) instead of one wake per message; the messages stay in
 its inbox, and their held wakes count as written by that digest. `dure wait
 --message --until turn_started` on any of them follows the digest's turn.
+A wake reaches a target whose provider takes typed input during a turn, such
+as Claude Code, at its next step, as a plain `dure send` does; any other target
+gets it once it is idle at its prompt. An open question, approval or dialog,
+or unsent text at its prompt, holds the wake until it closes, and `dure wait
+--message` names the reason meanwhile.
 
 The header marks input from an agent or a script. It is not a security control:
 a missing header does not prove that a person typed the text. Approvals for

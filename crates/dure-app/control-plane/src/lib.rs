@@ -35,6 +35,7 @@ mod agent_spawn_preview;
 mod agent_spawn_worktree;
 use agent_spawn_preview::{preview_agent_spawn, unattended_interaction_preference};
 mod agent_goal;
+mod agent_inbox;
 mod agent_recovery;
 mod agent_spawn_apply;
 mod agent_spawn_records;
@@ -105,10 +106,14 @@ mod provider_permission;
 mod provider_timeline_journal;
 mod provider_turn_settings;
 mod request_execution;
+mod run_links;
 mod schedule_runtime;
 mod workflow_graph;
 use orchestration_invoke::invoke_orchestration;
 mod service_lifecycle;
+mod storage_api;
+mod storage_pressure;
+mod storage_warning;
 mod structured_provider_composition;
 mod structured_provider_runtime;
 mod work_claim;
@@ -704,6 +709,8 @@ struct ServiceState {
     agent_conversation_runtimes: Arc<agent_conversation_api::AgentConversationRuntimeRegistry>,
     agent_conversations: Arc<agent_conversation_api::AgentConversationApi<SqliteDomainStore>>,
     agent_operations: agent_operation_lock::AgentOperationLocks,
+    /// Each parent-linked Run, shared by child results and the disk warning.
+    run_links: run_links::RunLinks,
     agent_runtime_changes: agent_runtime_changes::AgentRuntimeChanges,
     agent_runtime_recovery_wake: Notify,
     stable_runtime_requests: agent_runtime_recovery::StableRuntimeRequests,
@@ -3838,6 +3845,9 @@ async fn dispatch_authorized(
         }
         "work_claim.put" | "work_claim.list" | "work_claim.release" => {
             boxed_operation(|| work_claim::invoke(state, &request.operation, &request.body)).await
+        }
+        storage_api::INSPECT_OPERATION | storage_api::RECLAIM_OPERATION => {
+            boxed_operation(|| storage_api::invoke(state, &request.operation, &request.body)).await
         }
         child_result_policy::GET_OPERATION | child_result_policy::PUT_OPERATION => {
             boxed_operation(|| {

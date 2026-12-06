@@ -81,6 +81,7 @@ export const DEV_PARENT_SOURCE_PATHS = Object.freeze([
   "scripts/lib/process-group-witness.mjs",
   "scripts/lib/process-identity.mjs",
   "scripts/lib/unix-process-tools.mjs",
+  "scripts/lib/warm-build-output.mjs",
   "scripts/lib/worktree-inventory.mjs",
   "scripts/lib/windows-process-identity.mjs",
   "scripts/lib/windows-process-job.mjs",

@@ -16,6 +16,7 @@ export function useQuickDispatch() {
 	const accounts = useStore((s) => s.accounts);
 	const activeAccounts = useStore((s) => s.activeAccounts);
 	const quickCommands = useStore((s) => s.uiPrefs.quickCommands);
+	const defaultAgentPane = useStore((s) => s.uiPrefs.defaultAgentPane);
 	const ensureProjectForPath = useStore((s) => s.ensureProjectForPath);
 	return {
 		projects,
@@ -27,6 +28,7 @@ export function useQuickDispatch() {
 		activeAccounts,
 		sshHosts,
 		quickCommands,
+		defaultAgentPane,
 		ensureProjectForPath,
 	};
 }
