@@ -47,18 +47,39 @@ describe("paneRelationKey", () => {
 });
 
 describe("workersWithoutPane", () => {
-	it("keeps the live workers with no pane, in start order", () => {
-		const paned = new Set(["work-2"]);
+	const paned = new Set(["work-2"]);
+	const hasPane = (agentId: string) => paned.has(agentId);
+
+	it("counts the live workers with no pane", () => {
 		expect(
 			workersWithoutPane(
 				["work-1", "work-2", "work-3", "work-4"],
-				(agentId) => paned.has(agentId),
+				hasPane,
 				{ "work-1": "working", "work-3": "exited" },
+				new Map(),
 			),
-		).toEqual(["work-1", "work-4"]);
+		).toEqual({ count: 2, needsPerson: 0 });
+	});
+
+	it("names the ones a person is needed for, an unexpected exit included", () => {
+		expect(
+			workersWithoutPane(
+				["work-1", "work-2", "work-3", "work-4"],
+				hasPane,
+				{ "work-1": "input", "work-2": "blocked", "work-3": "exited" },
+				new Map([
+					["work-1", { reason: "input" }],
+					["work-2", { reason: "approval" }],
+					["work-3", { reason: "unexpected_exit" }],
+				]),
+			),
+		).toEqual({ count: 3, needsPerson: 2 });
 	});
 
 	it("has none without workers", () => {
-		expect(workersWithoutPane([], () => false, {})).toEqual([]);
+		expect(workersWithoutPane([], () => false, {}, new Map())).toEqual({
+			count: 0,
+			needsPerson: 0,
+		});
 	});
 });

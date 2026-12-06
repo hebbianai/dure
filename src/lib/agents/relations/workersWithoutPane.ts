@@ -1,8 +1,10 @@
 // Which of a lead's workers have no pane in a Space: the ones its worker
 // column had no readable cell for (#1304), or whose pane a person closed. A
-// worker that exited is done and is not counted. Pure; the pane lookup and
-// the display states are the caller's.
+// worker that exited is done and is not counted, unless a person is needed
+// for it. Pure; the pane lookup, the display states and the needs-person map
+// are the caller's.
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
+import type { NeedsPersonMap } from "@/lib/agents/needsPerson";
 import type { ShellRelationNodeIndex } from "@/lib/agents/relations/shellRelationNodes";
 
 /** The relation node a pane stands for: its Agent, or the shell node a
@@ -24,13 +26,28 @@ export function paneRelationKey(
 	)?.key;
 }
 
-/** The workers, in start order, that are not exited and have no pane. */
+/** How many workers have no pane, and how many of those a person is needed
+ * for: an approval, an answer, a sign-in, an error or an unexpected exit. */
+export interface WorkersWithoutPane {
+	readonly count: number;
+	readonly needsPerson: number;
+}
+
 export function workersWithoutPane(
 	workers: readonly string[],
 	hasPane: (agentId: string) => boolean,
 	displayStates: Readonly<Record<string, AgentDisplayState | undefined>>,
-): string[] {
-	return workers.filter(
-		(agentId) => displayStates[agentId] !== "exited" && !hasPane(agentId),
-	);
+	needsPerson: NeedsPersonMap,
+): WorkersWithoutPane {
+	let count = 0;
+	let needed = 0;
+	for (const agentId of workers) {
+		const needs = needsPerson.has(agentId);
+		if (hasPane(agentId) || (displayStates[agentId] === "exited" && !needs)) {
+			continue;
+		}
+		count += 1;
+		if (needs) needed += 1;
+	}
+	return { count, needsPerson: needed };
 }

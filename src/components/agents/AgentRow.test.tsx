@@ -44,7 +44,7 @@ describe("AgentRow", () => {
 			expect(element.textContent).toContain(
 				[
 					t("agents.row.manages", { n: 4 }),
-					t("agents.row.managedNeedYou", { n: 1 }),
+					t("agents.row.managedNeedYou.one"),
 					t("agents.row.managedWorking", { n: 2 }),
 				].join(" · "),
 			);
@@ -65,7 +65,7 @@ describe("AgentRow", () => {
 				"repo",
 				"Review",
 				t("agents.row.manages", { n: 4 }),
-				t("agents.row.managedNeedYou", { n: 1 }),
+				t("agents.row.managedNeedYou.one"),
 				t("agents.row.managedWorking", { n: 2 }),
 			].join(" · "),
 		);

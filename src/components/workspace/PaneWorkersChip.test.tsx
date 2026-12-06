@@ -87,7 +87,7 @@ function chip(api: DockviewApi, agentId: string) {
 }
 
 describe("PaneWorkersChip", () => {
-	it("counts the lead's live workers with no pane here and follows panes as they open", () => {
+	it("counts the lead's live workers with no pane here, names who needs a person, and follows panes as they open", () => {
 		useStore.setState({
 			agents: [
 				agentFixture({
@@ -101,23 +101,28 @@ describe("PaneWorkersChip", () => {
 				worker("work-4"),
 			],
 		});
-		useAgentAttention.setState({ displayStates: { "work-4": "exited" } });
+		useAgentAttention.setState({
+			displayStates: { "work-3": "blocked", "work-4": "exited" },
+		});
 		const api = space();
 		openPane(api, "lead");
 		openPane(api, "work-1");
 
 		chip(api, "lead");
+		const needYou = t("agents.row.managedNeedYou.one");
+		const two = screen.getByRole("button", {
+			name: `${t("workspace.pane.workersWithoutPane.other", { n: 2 })} · ${needYou}`,
+		});
+		expect(two.textContent).toContain(needYou);
 		expect(
-			screen.getByRole("button", {
-				name: t("workspace.pane.workersWithoutPane.other", { n: 2 }),
-			}),
+			two.querySelector('.agent-status-dot[data-agent-tone="attention"]'),
 		).toBeTruthy();
 
 		act(() => {
 			openPane(api, "work-2");
 		});
 		const one = screen.getByRole("button", {
-			name: t("workspace.pane.workersWithoutPane.one"),
+			name: `${t("workspace.pane.workersWithoutPane.one")} · ${needYou}`,
 		});
 
 		useWorkViewStore.getState().setManagedOpen(false);
@@ -127,6 +132,17 @@ describe("PaneWorkersChip", () => {
 			managedOpen: true,
 		});
 		expect(useWindowSidebarStore.getState().tab).toBe("work");
+
+		// A person answered: the chip is quiet again.
+		act(() => {
+			useAgentAttention.setState({
+				displayStates: { "work-3": "working", "work-4": "exited" },
+			});
+		});
+		const quiet = screen.getByRole("button", {
+			name: t("workspace.pane.workersWithoutPane.one"),
+		});
+		expect(quiet.querySelector(".agent-status-dot")).toBeNull();
 
 		act(() => {
 			openPane(api, "work-3");
