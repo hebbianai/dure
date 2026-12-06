@@ -37,7 +37,6 @@ pub(crate) use standalone_creation::AppStandaloneCreateRequest;
 pub use managed_create::ManagedCreateSummary;
 pub(crate) use managed_create::ManagedCreateLaunch;
 pub use conversion::{SessionConversionReceipt, SessionConversionRequest};
-pub(crate) use conversation::ClaudeSessionStart;
 pub use conversation::{
     ExistingManagedWriterInspection, ExistingManagedWriterRequest, ManagedConversationIdentity,
 };
@@ -2420,7 +2419,7 @@ fn encode_bytes(bytes: &[u8]) -> String {
 }
 
 impl ReportedSessionFence {
-    fn into_session_fence(self) -> Result<SessionFence, String> {
+    pub(crate) fn into_session_fence(self) -> Result<SessionFence, String> {
         for (name, value) in [
             ("workspace id", self.workspace_id.as_str()),
             ("session id", self.session_id.as_str()),
