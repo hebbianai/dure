@@ -354,8 +354,9 @@ pub enum HubRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_conversation_id: Option<String>,
     },
-    /// List the agent's running subagents, workflows, background shells and
-    /// monitors, for the chat's line above the composer.
+    /// List the agent's subagents, workflows, background shells and monitors
+    /// for the chat's line above the composer: what runs, then what ended
+    /// since the earliest of it started.
     ///
     /// Its own request, not part of the transcript: the transcript answers
     /// `unchanged` while no turn moves, and background work moves without

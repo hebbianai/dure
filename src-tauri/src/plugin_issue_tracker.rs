@@ -1898,8 +1898,8 @@ fn pinned_repository(activated: &ActivatedProvider) -> Result<&str, IssueTracker
 }
 
 /// A pinned `gh` invocation: the activated executable, the login-shell
-/// environment it was resolved with, and the non-interactive settings ghx.rs
-/// uses so a prompt can never park the watcher.
+/// environment it was resolved with, and the non-interactive settings every
+/// `gh` Dure runs gets, so a prompt can never park the watcher.
 fn prepare_gh_command(
     root: &Path,
     activated: &ActivatedProvider,
@@ -1921,7 +1921,7 @@ fn prepare_gh_command(
     for (key, value) in activated.environment.iter() {
         command.env(key, value);
     }
-    for (key, value) in crate::ghx::NON_INTERACTIVE_ENVIRONMENT {
+    for (key, value) in dure_source_control::forge::NON_INTERACTIVE_ENVIRONMENT {
         command.env(key, value);
     }
     command.args(arguments).current_dir(root);
@@ -3495,7 +3495,7 @@ mod tests {
         assert_eq!(command.program(), Path::new("/trusted/bin/gh"));
         assert_eq!(command.current_directory(), Some(root.as_path()));
         assert_eq!(environment.get("PATH").map(String::as_str), Some("/trusted/bin"));
-        for (key, value) in crate::ghx::NON_INTERACTIVE_ENVIRONMENT {
+        for (key, value) in dure_source_control::forge::NON_INTERACTIVE_ENVIRONMENT {
             assert_eq!(environment.get(key).map(String::as_str), Some(value), "{key}");
         }
         // The same activation cannot be driven through the other backend's
