@@ -138,4 +138,20 @@ describe("dure notify", () => {
     expect(JSON.parse(result.stderr).error.message).toContain("No running Dure app");
     expect(requests).toEqual([]);
   });
+
+  // A watcher on a server that runs only the backend (#1297): the person
+  // learns why nothing arrived and where that is tracked, before and after.
+  it("says a backend-only host cannot reach the person yet and names the issue", async () => {
+    const { root, run } = await fixture();
+    unlinkSync(join(root, ".dure/server.json"));
+    const issue = "https://github.com/hebbianai/dure/issues/1297";
+    const help = await run(["--help"]);
+    expect(help.stdout).toContain("host that runs only the Dure backend");
+    expect(help.stdout).toContain(issue);
+    const result = await run(["Disk almost full"]);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("host that runs only the Dure backend");
+    expect(result.stderr).toContain("your phone");
+    expect(result.stderr).toContain(issue);
+  });
 });

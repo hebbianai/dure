@@ -12,6 +12,7 @@ import {
   reserveBuildStorage,
   storageVolumeId,
 } from "./build-storage-reservation.mjs";
+import { GIB } from "./disk-space.mjs";
 
 const readBoundary = vi.hoisted(() => ({ metadata: undefined, content: undefined }));
 vi.mock("node:fs", async (original) => {
@@ -344,13 +345,52 @@ describe("build storage reservation", () => {
       observeProcesses: completeProcessObservation(identities),
       ownerIdentity: "fixture:99",
       pid: 99,
-      requestedBytes: 10,
+      coverBytes: 10,
       reservationRoot,
     });
 
     expect(adopted).toMatchObject({ owned: false });
     expect(adopted.release()).toBe(false);
     expect(lease.reservation.release()).toBe(true);
+  });
+
+  it("covers a nested build by the class budget a sized lease was cut from", () => {
+    const cwd = temporaryRoot();
+    const reservationRoot = join(temporaryRoot(), "reservations");
+    const identities = new Map([[41, "fixture:41"], [42, "fixture:42"]]);
+    const lease = (pid, buildClass) => reserveBuildStorage({
+      availableBytes: 100 * GIB,
+      cwd,
+      floorBytes: 20 * GIB,
+      label: "fixture",
+      nowMs: 1_000,
+      observeProcesses: completeProcessObservation(identities),
+      ownerIdentity: `fixture:${pid}`,
+      pid,
+      // A very warm rebuild's minimum request.
+      requestedBytes: 8 * GIB,
+      reservationRoot,
+      ...(buildClass ? { buildClass } : {}),
+    });
+    const adopt = (capability, coverBytes) => adoptBuildStorageReservation({
+      capability,
+      coverBytes,
+      cwd,
+      observeProcesses: completeProcessObservation(identities),
+      ownerIdentity: "fixture:99",
+      pid: 99,
+      reservationRoot,
+    });
+    const sized = lease(41, "full");
+    const explicit = lease(42);
+    for (const coverBytes of [8 * GIB, 10 * GIB, 50 * GIB]) {
+      expect(adopt(sized.reservation.capability, coverBytes)).toMatchObject({ owned: false });
+    }
+    expect(adopt(sized.reservation.capability, 50 * GIB + 1)).toBeNull();
+    expect(adopt(explicit.reservation.capability, 8 * GIB)).toMatchObject({ owned: false });
+    expect(adopt(explicit.reservation.capability, 10 * GIB)).toBeNull();
+    sized.reservation.release();
+    explicit.reservation.release();
   });
 
   it("restores exact lease ownership after an in-place process exec", () => {
@@ -370,7 +410,7 @@ describe("build storage reservation", () => {
       observeProcesses: completeProcessObservation(identities),
       ownerIdentity: "fixture:41",
       pid: 41,
-      requestedBytes: 10,
+      coverBytes: 10,
       reservationRoot,
     });
 

@@ -36,6 +36,7 @@ export async function collectRunAccountSwitch({
       : `Account switching requires a stable or stopped runtime. ${agentRuntimeSourceUnavailableReason(observation)}`);
   }
   let credentialGeneration;
+  let accountAgentRan;
   if (account !== "default") {
     const profiles = await readRegisteredAccountProfiles({ providerId: run.providerId, backend, requestBackend });
     if (!profiles) {
@@ -47,14 +48,18 @@ export async function collectRunAccountSwitch({
         providerId: run.providerId, account, profiles, backendId: backend.profile.id }));
     }
     credentialGeneration = matches[0].credentialGeneration;
+    // Read before the switch, which makes it a login an Agent ran on.
+    accountAgentRan = matches[0].agentRan;
   }
   const requestId = randomUUID();
   const target = mode === "native_cli" ? "terminal" : "chat";
+  // A provider's one-time notices are dialogs in its terminal.
+  const firstAgent = target === "terminal" && typeof accountAgentRan === "boolean" ? { accountAgentRan } : {};
   const start = ["runtime", "switch", run.agentId, target, "--account", account,
     ...(credentialGeneration ? ["--credential-generation", credentialGeneration] : []),
     "--expected-revision", String(sourceRevision), "--idempotency-key", requestId,
     "--backend", backend.profile.id, "--json"];
-  const prepared = { ...base, ok: true, state: "preview", continuation: {
+  const prepared = { ...base, ...firstAgent, ok: true, state: "preview", continuation: {
     requestId, start, retry: [...start],
     status: ["runtime", "get", run.agentId, "--backend", backend.profile.id, "--json"],
   } };
@@ -126,6 +131,11 @@ function restartLines(report) {
       `Resume: ${dureCommandLine(report.continuation.resume)}`];
 }
 
+/** Said when the selected account is one no Agent ran on through Dure yet:
+ * its provider may open on a one-time notice that waits for a person. */
+const firstAgentLine = (report) =>
+  `The new session may open on a one-time provider notice; check it with dure read ${report.agentId} before sending.`;
+
 /** What a preview's Apply does to its source, by `report.source`. */
 const SOURCE_PREVIEW = {
   stopped: "This Agent is stopped. Apply restarts it with this account and its retained conversation.",
@@ -139,6 +149,7 @@ export function formatRunAccountSwitch(report) {
     `${report.agentId}: account ${report.account} (${report.state ?? "unavailable"})`,
     ...(report.state === "preview" && SOURCE_PREVIEW[report.source] ? [SOURCE_PREVIEW[report.source]] : []),
     ...(report.state === "completed" && report.conversationId ? [`Conversation: ${report.conversationId}`] : []),
+    ...(["preview", "completed"].includes(report.state) && report.accountAgentRan === false ? [firstAgentLine(report)] : []),
     ...(report.error ? [`${refusalLabel(report.error)}: ${report.error.message ?? "Account switch failed"}`] : []),
     ...(report.restart ? restartLines(report) : []),
     ...(report.continuation?.resume && !report.restart ? [

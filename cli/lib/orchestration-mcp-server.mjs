@@ -11,7 +11,7 @@ import {
 } from "./orchestration-client.mjs";
 import { BackendTransportError } from "./backend-transport.mjs";
 import { withSenderClaim } from "./orchestration-sender-claim.mjs";
-import { deferredWake } from "./deferred-wake.mjs";
+import { deferredWake, inboxReadWakeNotice } from "./deferred-wake.mjs";
 import { orchestrationFailureDetail } from "./orchestration-failure.mjs";
 import { runEntryPoint } from "./process-exit.mjs";
 import { completionRequestSchema } from "./contracts/orchestration-completion.mjs";
@@ -645,7 +645,7 @@ export async function handleMcpRequest(
         endpoint,
       }),
     );
-    return toolResult(receipt);
+    return withNotice(toolResult(receipt), inboxReadWakeNotice(receipt?.receipt?.deliveries));
   }
   const method = Object.hasOwn(ORCHESTRATION_MCP_TOOL_METHODS, name)
     ? ORCHESTRATION_MCP_TOOL_METHODS[name]

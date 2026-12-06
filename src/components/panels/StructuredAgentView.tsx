@@ -6,7 +6,7 @@ import { AgentConversationHistoryControl } from "@/components/agents/AgentConver
 import { AgentCredentialSwitcher } from "@/components/agents/AgentCredentialSwitcher";
 import { AgentProjectMove } from "@/components/agents/AgentProjectMove";
 import { AgentRuntimeProfileSwitch } from "@/components/agents/AgentRuntimeProfileSwitch";
-import type { ChatTurnFailureRecovery } from "@/components/agents/chat/ChatComposer";
+import type { ChatTurnFailureRecovery } from "@/components/agents/chat/ChatTurnFailureActions";
 import { StructuredAgentChatSurface } from "@/components/agents/chat/StructuredAgentChatSurface";
 import {
 	AgentToolbarSurfaceProvider,

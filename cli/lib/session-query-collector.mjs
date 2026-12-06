@@ -1,8 +1,9 @@
 import { backendReleaseCurrency, observeBackendRelease } from "./backend-release.mjs";
 import { recordedManagedLocalProfile } from "./local-backend.mjs";
 import { readRecoveryWaits } from "./recovery-waits.mjs";
+import { asksBackendForAgents, readBackendProjection } from "./session-backend-projection.mjs";
 import { collectAliveSessionQuery, collectLiveFirstSessionQuery } from "./session-census.mjs";
-import { DEFAULT_SESSION_QUERY_DEADLINE_MS } from "./session-query.mjs";
+import { DEFAULT_SESSION_QUERY_DEADLINE_MS, namingProjection } from "./session-query.mjs";
 
 // What `dure ls` and `dure inspect` collect: the session census, plus what the
 // backend that owns a listing reports beside it, each read once for the whole
@@ -18,7 +19,10 @@ export function sessionQueryCollector({ alive = false, backend = null, clientVer
   const localBackend = localProfile && { profile: localProfile, transportOptions: {} };
   return withBackendRelease(
     withRecoveryWaits(
-      alive ? collectAliveSessionQuery : collectLiveFirstSessionQuery,
+      withBackendProjections(
+        alive ? collectAliveSessionQuery : collectLiveFirstSessionQuery,
+        { localBackend },
+      ),
       { localBackend },
     ),
     { clientVersion, localBackend },
@@ -46,13 +50,47 @@ export function withRecoveryWaits(collect, {
     const attach = (session) => ({
       ...session,
       recoveryWaits: waits && waits.filter((wait) =>
-        session.clientProjection.agents.some((agent) => agent.id === wait.agentId)),
+        namingProjection(session).agents.some((agent) => agent.id === wait.agentId)),
     });
     if (report.kind === "dure.sessions.list") {
       return { ...report, sessions: report.sessions.map(attach) };
     }
     return report.kind === "dure.sessions.show"
       ? { ...report, session: attach(report.session) }
+      : report;
+  };
+}
+
+/** Each live row the app names no Agent for also says which Agents the
+ * backend that owns the listing binds to it, read after the census within its
+ * deadline: a listing of this machine's backend asks it, and a Hmux listing
+ * of this machine the managed local backend. `backendProjection` is shaped
+ * like `clientProjection`; it is null for the rows the app names Agents for,
+ * the rows that are not alive, the rows of a backend reached over SSH, and
+ * when that backend cannot say. */
+export function withBackendProjections(collect, {
+  localBackend = null,
+  readProjection = readBackendProjection,
+} = {}) {
+  return async (query) => {
+    const report = await collect(query);
+    const backend = query.backend ?? localBackend;
+    const options = {
+      requestBackend: query.requestBackend,
+      deadlineMs: query.deadlineMs ?? DEFAULT_SESSION_QUERY_DEADLINE_MS,
+      signal: query.signal,
+    };
+    const attach = async (session) => ({
+      ...session,
+      backendProjection: asksBackendForAgents(backend, session)
+        ? await readProjection(backend, session, options)
+        : null,
+    });
+    if (report.kind === "dure.sessions.list") {
+      return { ...report, sessions: await Promise.all(report.sessions.map(attach)) };
+    }
+    return report.kind === "dure.sessions.show"
+      ? { ...report, session: await attach(report.session) }
       : report;
   };
 }
