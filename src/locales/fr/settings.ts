@@ -331,6 +331,7 @@ export const settings: Record<string, string> = {
 	"settings.common.app": "Application",
 	"settings.accounts.recovery.removeKeepsFiles": "Retirer un compte de la liste des applications ne supprime pas ses fichiers de profil.",
 	"settings.accounts.removeFromApp": "Retirer de l'application",
+	"settings.accounts.activeSignedOut": "Déconnecté. Les nouveaux agents utilisent ce compte : reconnectez-vous ou choisissez-en un autre.",
 	"settings.storage.appState.name": "État de l'app",
 	"settings.general.description": "Paramètres et maintenance de l'application",
 	"settings.storage.appHome.name": "Dossier de l'app",

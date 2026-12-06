@@ -333,6 +333,7 @@ export const settingsEnglishTranslations = {
 	"settings.common.app": "App",
 	"settings.accounts.recovery.removeKeepsFiles": "Removing an account from the app list does not delete its profile files.",
 	"settings.accounts.removeFromApp": "Remove from app",
+	"settings.accounts.activeSignedOut": "Signed out. New agents use this account, so sign in again or choose another.",
 	"settings.storage.appState.name": "App state",
 	"settings.general.description": "App settings and maintenance",
 	"settings.storage.appHome.name": "App home",

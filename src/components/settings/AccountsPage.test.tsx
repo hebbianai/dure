@@ -43,8 +43,12 @@ vi.mock("@/components/usage/useRecentUsage", () => ({
 	useRecentUsage: useRecentUsageMock,
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ confirm: vi.fn(async () => false) }));
-vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn(async () => {}) }));
+vi.mock("@tauri-apps/plugin-opener", () => ({
+	openUrl: vi.fn(async () => {}),
+	revealItemInDir: vi.fn(async () => {}),
+}));
 
+import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { AccountsPage } from "@/components/settings/AccountsPage";
 import { availableProviders } from "@/lib/agents/agentInstalls";
 import { preflightAccountProfileCreation } from "@/lib/agents/accountProfilePreflight";
@@ -427,6 +431,7 @@ describe("AccountsPage sign-in state", () => {
 			name: t("common.loginWithName", { name: "lapsed" }),
 		});
 		expect(screen.getAllByText(t("agents.status.signedOut"))).toHaveLength(1);
+		expect(screen.queryByText(t("settings.accounts.activeSignedOut"))).toBeNull();
 		expect(
 			screen.queryByRole("button", {
 				name: t("common.loginWithName", { name: "current" }),
@@ -443,17 +448,45 @@ describe("AccountsPage sign-in state", () => {
 		expect(useStore.getState().activeAccounts.claude).toBeUndefined();
 	});
 
-	it("offers a sign-in for the default login before any account is added", async () => {
+	it("warns that new agents use the active login when it is signed out", async () => {
 		signOut("codex|");
 		render(<AccountsPage onClose={() => {}} />);
 		const name = t("common.systemDefault");
-		fireEvent.click(
-			await screen.findByRole("button", { name: t("common.loginWithName", { name }) }),
-		);
+		const signIn = await screen.findByRole("button", {
+			name: t("common.loginWithName", { name }),
+		});
+		// Before any account is added, the default login is the active one.
+		expect(screen.getByText(t("settings.accounts.activeSignedOut"))).toBeTruthy();
+		expect(screen.queryByText(t("agents.status.signedOut"))).toBeNull();
+		fireEvent.click(signIn);
 		expect(openCommandTerminalOn).toHaveBeenCalledWith(
 			expect.anything(),
 			expect.objectContaining({ command: providerLoginCmd("codex") }),
 		);
+	});
+});
+
+describe("AccountsPage account rows", () => {
+	it("shows email and plan on one line and keeps the profile folder in the menu", async () => {
+		const dir = "/tmp/claude-identity-row";
+		useStore.setState({
+			accounts: [{ id: "acc-identity", provider: "claude", name: "identity", dir }],
+		});
+		accountLoginIdentityMock.mockImplementation(async (_provider, requested) =>
+			requested === dir
+				? { status: "authenticated", email: "row@example.com", plan: "Max" }
+				: login("authenticated"),
+		);
+		render(<AccountsPage onClose={() => {}} />);
+		expect(await screen.findByText("row@example.com · Max")).toBeTruthy();
+		expect(screen.queryByText(dir)).toBeNull();
+		fireEvent.pointerDown(screen.getByTitle(t("settings.accounts.actionsMenu")), {
+			button: 0,
+			ctrlKey: false,
+		});
+		expect(await screen.findByText(dir)).toBeTruthy();
+		fireEvent.click(screen.getByRole("menuitem", { name: t("settings.storage.revealInFolder") }));
+		expect(revealItemInDir).toHaveBeenCalledWith(dir);
 	});
 });
 

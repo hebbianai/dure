@@ -6,10 +6,11 @@
 // 없앴다 — 어느 계정이 활성인지는 아래 목록의 "활성" 배지가 이미 말하고,
 // 빈 상태 안내는 카드 본문과 같은 말을 두 번 하고 있었다.
 
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import {
 	EllipsisVertical,
 	ExternalLink,
+	Folder,
 	PenLine,
 	Plus,
 	Trash2,
@@ -17,7 +18,6 @@ import {
 } from "lucide-react";
 import { Fragment, type ReactNode, useState } from "react";
 import { ProviderGlyph } from "@/components/agents/ProviderLogo";
-import { Titled } from "@/components/ui/tooltip";
 import { PageTitle } from "@/components/settings/PageTitle";
 import { SettingsSection } from "@/components/settings/SettingsSection";
 import { useAccountsPageState } from "@/components/settings/useAccountsPageState";
@@ -29,6 +29,7 @@ import {
 	DropdownMenu,
 	DropdownMenuContent,
 	DropdownMenuItem,
+	DropdownMenuLabel,
 	DropdownMenuSeparator,
 	DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
@@ -44,6 +45,7 @@ import { openProviderSignIn } from "@/lib/agents/providerSignIn";
 import { supportsAccounts } from "@/lib/agents/providers";
 import { t } from "@/lib/i18n";
 import { createAccountDir } from "@/lib/ipc";
+import { showToast } from "@/lib/toast";
 import {
 	type AccountUsageMeter,
 	providerAccountMeter,
@@ -56,7 +58,8 @@ import {
 import { cn } from "@/lib/utils";
 import { type AccountProfile, PROVIDERS, type Provider } from "@/types";
 
-/** One window of the summary: what it is and when it resets, then its use. */
+/** One window of the summary: what it is and when it resets, then its use.
+ *  It keeps its full width; the identity line beside it gives way instead. */
 function AccountUsageLine({
 	label,
 	pct,
@@ -67,19 +70,15 @@ function AccountUsageLine({
 	dataSlot: string;
 }) {
 	return (
-		<Titled title={`${label} · ${Math.round(pct)}%`}>
-			<div
-				data-slot={dataSlot}
-				className="grid w-40 shrink-0 grid-cols-[minmax(0,1fr)_2.5rem] items-center gap-2 text-right"
-			>
-				<span className="min-w-0 truncate text-meta text-muted-foreground">
-					{label}
-				</span>
-				<span className="font-mono text-xs text-foreground tabular-nums">
-					{Math.round(pct)}%
-				</span>
-			</div>
-		</Titled>
+		<div
+			data-slot={dataSlot}
+			className="grid grid-cols-[auto_2.5rem] items-center gap-2 text-right whitespace-nowrap"
+		>
+			<span className="text-meta text-muted-foreground">{label}</span>
+			<span className="font-mono text-xs text-foreground tabular-nums">
+				{Math.round(pct)}%
+			</span>
+		</div>
 	);
 }
 
@@ -94,7 +93,7 @@ function AccountUsageSummary({
 		return (
 			<span
 				aria-hidden="true"
-				className="w-40 shrink-0 text-right font-mono text-xs text-muted-foreground"
+				className="w-10 shrink-0 text-right font-mono text-xs text-muted-foreground"
 			>
 				—
 			</span>
@@ -109,13 +108,9 @@ function AccountUsageSummary({
 		separate.length === 0
 	) {
 		return (
-			<Titled title={t("usage.status.noneObserved")}>
-				<span
-					className="w-40 shrink-0 truncate text-right text-meta text-muted-foreground"
-				>
-					{t("usage.status.noneObserved")}
-				</span>
-			</Titled>
+			<span className="shrink-0 text-right text-meta whitespace-nowrap text-muted-foreground">
+				{t("usage.status.noneObserved")}
+			</span>
 		);
 	}
 	const general =
@@ -135,7 +130,7 @@ function AccountUsageSummary({
 				})()
 			: null;
 	return (
-		<div className="flex w-40 shrink-0 flex-col gap-0.5">
+		<div className="flex shrink-0 flex-col items-end gap-0.5">
 			{general && (
 				<AccountUsageLine
 					label={general.label}
@@ -162,52 +157,42 @@ interface AccountLogin {
 	account?: AccountProfile;
 	/** The row's name, which titles its sign-in pane. */
 	name: string;
-	/** Shown when the row shows no identity, or none is stored. */
-	fallback: string;
-	showIdentity: boolean;
+	/** Shown when the login names no email or plan. */
+	fallback?: string;
 	usage: ReactNode;
 	onSignIn: () => void;
 }
 
-/** A row's description and trailing slot: who its login is signed in as and
- *  the login's usage, or, once the provider holds no login there, "Signed
- *  out" and a sign-in in place of the stale usage. */
-function useAccountLoginParts({
-	provider,
-	account,
-	name,
-	fallback,
-	showIdentity,
-	usage,
-	onSignIn,
-}: AccountLogin): { desc: ReactNode; trailing: ReactNode } {
+/** A row's identity line and trailing slot: who its login is signed in as
+ *  and the login's usage, or, once the provider holds no login there,
+ *  "Signed out" and a sign-in in place of the stale usage. The active login
+ *  says what that costs, since new agents start on it. */
+function useAccountLoginParts(
+	{ provider, account, name, fallback, usage, onSignIn }: AccountLogin,
+	active: boolean,
+): { desc: ReactNode; trailing: ReactNode } {
 	const identity = useLoginIdentity(provider, account?.dir);
 	const detail =
-		(showIdentity &&
-			[identity?.email, identity?.plan].filter(Boolean).join(" · ")) ||
-		fallback;
-	const described = showIdentity ? (
-		<Titled title={account?.dir ?? fallback}>
-			<span className="font-mono text-[10px]">{detail}</span>
-		</Titled>
-	) : (
-		detail
-	);
+		[identity?.email, identity?.plan].filter(Boolean).join(" · ") || fallback;
 	if (identity?.status !== "unauthenticated")
-		return { desc: described, trailing: usage };
+		// Hold the line while the identity loads, so the row does not grow.
+		return { desc: identity ? detail : "\u00a0", trailing: usage };
 	return {
-		desc: (
+		desc: active ? (
+			<span className="whitespace-normal font-medium text-status-warn">
+				{t("settings.accounts.activeSignedOut")}
+			</span>
+		) : (
 			<>
 				<span className="text-status-warn">{t("agents.status.signedOut")}</span>
-				{" · "}
-				{described}
+				{detail && ` · ${detail}`}
 			</>
 		),
 		trailing: (
 			<Button
 				type="button"
 				size="xs"
-				variant="outline"
+				variant={active ? "default" : "outline"}
 				className="shrink-0"
 				aria-label={t("common.loginWithName", { name })}
 				onClick={(event) => {
@@ -230,7 +215,7 @@ function AccountCard({
 	active: boolean;
 	login: AccountLogin;
 }) {
-	const { desc, trailing } = useAccountLoginParts(login);
+	const { desc, trailing } = useAccountLoginParts(login, active);
 	return (
 		<Card className="flex w-full flex-row items-center gap-3 rounded-[11px]">
 			<div className="flex min-w-0 flex-1 flex-col gap-1.5">
@@ -244,7 +229,9 @@ function AccountCard({
 						</Badge>
 					)}
 				</div>
-				<div className="truncate text-xs text-muted-foreground">{desc}</div>
+				{desc && (
+					<div className="truncate text-xs text-muted-foreground">{desc}</div>
+				)}
 			</div>
 			{trailing}
 		</Card>
@@ -266,7 +253,7 @@ function AccountRow({
 	/** 이름 변경 중이면 제목 자리에 대신 렌더된다 */
 	editor?: ReactNode;
 }) {
-	const { desc, trailing } = useAccountLoginParts(login);
+	const { desc, trailing } = useAccountLoginParts(login, active);
 	return (
 		<div
 			onClick={onSelect}
@@ -302,19 +289,21 @@ function AccountRow({
 						</>
 					)}
 				</div>
-				<div className="w-full truncate text-xs text-muted-foreground">
-					{desc}
-				</div>
+				{desc && (
+					<div className="w-full truncate text-xs text-muted-foreground">
+						{desc}
+					</div>
+				)}
 			</div>
 			{trailing}
-			{menu && (
-				<span
-					className="flex h-5 w-6 shrink-0 items-center justify-center"
-					onClick={(e) => e.stopPropagation()}
-				>
-					{menu}
-				</span>
-			)}
+			{/* Every row keeps the menu's column, so the usage column lines up. */}
+			<span
+				aria-hidden={menu ? undefined : true}
+				className="flex h-5 w-6 shrink-0 items-center justify-center"
+				onClick={menu ? (e) => e.stopPropagation() : undefined}
+			>
+				{menu}
+			</span>
 		</div>
 	);
 }
@@ -349,12 +338,10 @@ function AccountRecoveryNotice({
 export function AccountsPage({
 	onClose,
 	recovery,
-	showLoginIdentity = false,
 	initialAddingProvider,
 }: {
 	onClose: () => void;
 	recovery?: CredentialProfileRecovery;
-	showLoginIdentity?: boolean;
 	initialAddingProvider?: Provider;
 }) {
 	const {
@@ -418,14 +405,12 @@ export function AccountsPage({
 	const loginFor = (
 		provider: Provider,
 		name: string,
-		fallback: string,
-		account?: AccountProfile,
+		{ account, fallback }: { account?: AccountProfile; fallback?: string },
 	): AccountLogin => ({
 		provider,
 		account,
 		name,
 		fallback,
-		showIdentity: showLoginIdentity,
 		usage: accountUsageSummary(provider, account?.id, account?.dir),
 		onSignIn: () => signIn(provider, name, account),
 	});
@@ -570,13 +555,11 @@ export function AccountsPage({
 									// 관리 계정이 없으면 고를 대상이 이것뿐이라 안내 카드로 둔다.
 									<AccountCard
 										active={!activeId}
-										login={loginFor(
-											provider,
-											t("common.systemDefault"),
-											t("settings.accounts.systemLoginUntilManaged", {
+										login={loginFor(provider, t("common.systemDefault"), {
+											fallback: t("settings.accounts.systemLoginUntilManaged", {
 												label: PROVIDERS[provider].label,
 											}),
-										)}
+										})}
 									/>
 								) : (
 									<Card
@@ -585,13 +568,11 @@ export function AccountsPage({
 									>
 										<AccountRow
 											active={!activeId}
-											login={loginFor(
-												provider,
-												t("common.systemDefault"),
-												t("settings.accounts.systemLoginLabel", {
+											login={loginFor(provider, t("common.systemDefault"), {
+												fallback: t("settings.accounts.systemLoginLabel", {
 													label: PROVIDERS[provider].label,
 												}),
-											)}
+											})}
 											onSelect={() => setActiveAccount(provider, undefined)}
 										/>
 										{pool.map((a) => (
@@ -614,7 +595,7 @@ export function AccountsPage({
 												) : (
 												<AccountRow
 													active={activeId === a.id}
-													login={loginFor(provider, a.name, a.dir, a)}
+													login={loginFor(provider, a.name, { account: a })}
 													onSelect={() => setActiveAccount(provider, a.id)}
 													editor={
 														renaming === a.id ? (
@@ -651,8 +632,28 @@ export function AccountsPage({
 																/* 닫힐 때 Radix가 포커스를 트리거로 되돌리면 이름 변경
 																   인풋의 autoFocus를 뺏어가 blur가 아예 발생하지 않는다. */
 																onCloseAutoFocus={(e) => e.preventDefault()}
-																className="w-auto min-w-56"
+																className="w-auto max-w-80 min-w-56"
 															>
+																{/* The profile folder: a value to check or open,
+																    not a line every row needs. */}
+																<DropdownMenuLabel
+																	data-selectable
+																	title={a.dir}
+																	className="truncate text-meta font-normal text-muted-foreground"
+																>
+																	{a.dir}
+																</DropdownMenuLabel>
+																<DropdownMenuItem
+																	onSelect={() => {
+																		void revealItemInDir(a.dir).catch(() =>
+																			showToast(t("common.openFailedPathMissing")),
+																		);
+																	}}
+																>
+																	<Folder />
+																	{t("settings.storage.revealInFolder")}
+																</DropdownMenuItem>
+																<DropdownMenuSeparator />
 																<DropdownMenuItem
 																	onSelect={() => {
 																		setRenameDraft(a.name);

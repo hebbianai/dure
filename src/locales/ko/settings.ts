@@ -330,6 +330,7 @@ export const settings: Record<string, string> = {
 	"settings.common.app": "앱",
 	"settings.accounts.recovery.removeKeepsFiles": "앱 목록에서 계정을 제거해도 프로필 파일은 삭제되지 않습니다.",
 	"settings.accounts.removeFromApp": "앱 목록에서 제거",
+	"settings.accounts.activeSignedOut": "로그아웃됨. 새 에이전트가 이 계정을 쓰니 다시 로그인하거나 다른 계정을 고르세요.",
 	"settings.storage.appState.name": "앱 상태",
 	"settings.general.description": "앱 설정 및 유지 관리",
 	"settings.storage.appHome.name": "앱 홈",

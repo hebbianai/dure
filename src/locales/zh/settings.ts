@@ -330,6 +330,7 @@ export const settings: Record<string, string> = {
 	"settings.common.app": "应用",
 	"settings.accounts.recovery.removeKeepsFiles": "从应用列表中移除账户不会删除其配置文件。",
 	"settings.accounts.removeFromApp": "从应用中移除",
+	"settings.accounts.activeSignedOut": "已退出登录。新的智能体会使用此账户，请重新登录或选择其他账户。",
 	"settings.storage.appState.name": "应用状态",
 	"settings.general.description": "应用设置与维护",
 	"settings.storage.appHome.name": "应用主目录",
