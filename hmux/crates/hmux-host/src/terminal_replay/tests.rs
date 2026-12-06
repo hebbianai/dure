@@ -2293,7 +2293,7 @@ fn provider_reports_without_attention_preserve_the_current_episode() {
         AgentStateReportFold::NoOp
     );
 
-    // Completion keeps the same episode identity while counting the turn.
+    // A completed turn is past what it asked: it counts and ends the episode.
     let completed = applied(
         replay
             .apply_agent_state_report(state_report(
@@ -2303,11 +2303,21 @@ fn provider_reports_without_attention_preserve_the_current_episode() {
             ))
             .unwrap(),
     );
-    assert_eq!(completed.attention, AgentRuntimeAttention::ApprovalRequired);
-    assert_eq!(completed.attention_id, blocked.attention_id);
+    assert_eq!(completed.attention, AgentRuntimeAttention::None);
+    assert!(completed.attention_id.is_none());
     assert_eq!(completed.turn_completed_count, 1);
 
-    // A working report legitimately ends the attention episode.
+    // A working report legitimately ends the attention episode too.
+    let asked = applied(
+        replay
+            .apply_agent_state_report(state_report(
+                AgentRuntimeActivity::Waiting,
+                AgentRuntimeAttention::ApprovalRequired,
+                false,
+            ))
+            .unwrap(),
+    );
+    assert_ne!(asked.attention_id, blocked.attention_id);
     let resumed = applied(
         replay
             .apply_agent_state_report(state_report(
@@ -2357,8 +2367,8 @@ fn an_open_provider_prompt_lasts_until_the_provider_moves_past_it() {
         .unwrap();
     assert!(replay.has_open_provider_prompt());
 
-    // The turn could only end past its prompt. The projection keeps the
-    // episode's attention identity; the prompt itself is closed.
+    // The turn could only end past its prompt, which closes with the
+    // episode.
     let completed = applied(
         replay
             .apply_agent_state_report(state_report(
@@ -2368,7 +2378,7 @@ fn an_open_provider_prompt_lasts_until_the_provider_moves_past_it() {
             ))
             .unwrap(),
     );
-    assert_eq!(completed.attention, AgentRuntimeAttention::ApprovalRequired);
+    assert_eq!(completed.attention, AgentRuntimeAttention::None);
     assert!(!replay.has_open_provider_prompt());
 
     // A later question opens a new prompt; resumed work closes it.

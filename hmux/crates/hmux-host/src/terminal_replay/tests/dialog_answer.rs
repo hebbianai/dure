@@ -555,3 +555,127 @@ fn bare_enters_on_an_empty_line_each_answer() {
     replay.ingest_output(DONE).unwrap();
     assert_eq!(admission(&replay), AgentPromptAdmission::Eligible);
 }
+
+/// A provider in a turn that asks the person to approve a tool call. The
+/// next report's sequence is 3.
+fn approval_asked_in_a_turn() -> (TerminalReplay, Instant) {
+    let (mut replay, _) = provider_ready_for_agent_prompt();
+    let now = Instant::now();
+    replay
+        .apply_agent_state_report_at(report(1, "turn-1", false), now)
+        .unwrap();
+    replay.ingest_output(WORKING).unwrap();
+    let mut asks = report(2, "turn-1", false);
+    asks.activity = AgentRuntimeActivity::Waiting;
+    asks.attention = AgentRuntimeAttention::ApprovalRequired;
+    let asked = applied(replay.apply_agent_state_report_at(asks, now).unwrap());
+    assert_eq!(asked.attention, AgentRuntimeAttention::ApprovalRequired);
+    replay.ingest_output(DIALOG_OPEN).unwrap();
+    (replay, now)
+}
+
+fn approve_in_the_terminal(replay: &mut TerminalReplay) {
+    replay.record_controller_key_input();
+    replay
+        .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
+        .unwrap();
+}
+
+/// The turn's Stop as report `sequence`, settled.
+fn stop(replay: &mut TerminalReplay, sequence: u64, now: Instant) {
+    replay
+        .apply_agent_state_report_at(report(sequence, "turn-1", true), now)
+        .unwrap();
+    replay
+        .expire_agent_runtime_state(now + Duration::from_secs(1))
+        .unwrap();
+}
+
+fn attention_and_turns(replay: &TerminalReplay) -> (AgentRuntimeAttention, bool, u64) {
+    let state = replay.agent_runtime_state().unwrap();
+    assert_eq!(state.activity, AgentRuntimeActivity::Waiting);
+    (
+        state.attention,
+        state.attention_id.is_some(),
+        state.turn_completed_count,
+    )
+}
+
+/// The person approves with Enter in the terminal (#1279). Whether the
+/// next report is the turn's Stop (the approved tool was the last call, or
+/// the reporter left out the tool calls after it) or a later tool call, the
+/// turn ends past the approval it asked, and it counts: the answer belongs
+/// to that turn.
+#[test]
+fn an_approval_answered_in_the_terminal_ends_with_its_turn() {
+    for next_tool_call_reported in [false, true] {
+        let (mut replay, now) = approval_asked_in_a_turn();
+        approve_in_the_terminal(&mut replay);
+        let mut sequence = 3;
+        if next_tool_call_reported {
+            replay
+                .apply_agent_state_report_at(report(sequence, "turn-1", false), now)
+                .unwrap();
+            sequence += 1;
+        }
+        stop(&mut replay, sequence, now);
+        assert_eq!(
+            attention_and_turns(&replay),
+            (AgentRuntimeAttention::None, false, 1),
+            "next tool call reported: {next_tool_call_reported}"
+        );
+    }
+}
+
+/// The Host writes the answer from a chat card or the phone, which submits
+/// nothing. The turn's Stop ends the approval the same way.
+#[test]
+fn an_approval_answered_through_the_host_ends_with_its_turn() {
+    let (mut replay, now) = approval_asked_in_a_turn();
+    replay.record_controller_key_input();
+    replay.record_controller_non_inserting_key().unwrap();
+    stop(&mut replay, 3, now);
+    assert_eq!(
+        attention_and_turns(&replay),
+        (AgentRuntimeAttention::None, false, 1)
+    );
+}
+
+/// A prompt typed over the turn, alone or after the approval's answer,
+/// waits for a turn of its own. The Stop still ends the approval, but counts
+/// no turn a waiter could take for that prompt's; the prompt's turn does.
+#[test]
+fn a_prompt_typed_over_an_approval_waits_for_its_own_turn() {
+    for answered_first in [false, true] {
+        let (mut replay, now) = approval_asked_in_a_turn();
+        if answered_first {
+            approve_in_the_terminal(&mut replay);
+        }
+        replay
+            .record_controller_submit(SubmitWrite::OrdinaryText, ProgramStatusRead::Settled)
+            .unwrap();
+        stop(&mut replay, 3, now);
+        assert_eq!(
+            attention_and_turns(&replay),
+            (AgentRuntimeAttention::None, false, 0),
+            "answered first: {answered_first}"
+        );
+        assert!(replay.has_pending_controller_input());
+
+        replay
+            .apply_agent_state_report_at(report(4, "turn-2", false), now)
+            .unwrap();
+        assert!(!replay.has_pending_controller_input());
+        replay
+            .apply_agent_state_report_at(report(5, "turn-2", true), now)
+            .unwrap();
+        replay
+            .expire_agent_runtime_state(now + Duration::from_secs(2))
+            .unwrap();
+        assert_eq!(
+            attention_and_turns(&replay).2,
+            1,
+            "answered first: {answered_first}"
+        );
+    }
+}
