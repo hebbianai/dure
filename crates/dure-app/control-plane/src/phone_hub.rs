@@ -1,8 +1,16 @@
 //! The phone hub, hosted by this backend (#1246).
 //!
 //! The hub itself is `dure-phone-hub`. This backend hosts it only in a build
-//! that advertises [`HOST_CAPABILITY`]: until then the desktop app hosts it
+//! that advertises [`CAPABILITY`]: until then the desktop app hosts it
 //! as before, and nothing here runs.
+//!
+//! # One capability
+//!
+//! The phone hub takes one slot in the control-plane manifest, [`CAPABILITY`].
+//! What it speaks inside that is negotiated in its own contract:
+//! `phone_hub.status` lists [`FEATURES`], and a client checks a feature there
+//! before it relies on it. A new feature adds a name to that list, not a slot
+//! to the manifest.
 //!
 //! # When it hosts
 //!
@@ -37,8 +45,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
-/// Advertised when this backend hosts the phone hub.
-pub(crate) const HOST_CAPABILITY: &str = "phone_hub.host.v1";
+/// The phone hub's one control-plane capability, advertised when this backend
+/// hosts the phone hub.
+pub(crate) const CAPABILITY: &str = "phone_hub.v1";
+
+/// What this hub speaks inside [`CAPABILITY`], as `phone_hub.status` lists it.
+/// `host.v1`: it hosts the hub on the relay, with pairing, devices and the
+/// operations below.
+pub(crate) const FEATURES: [&str; 1] = ["host.v1"];
 
 const STATUS: &str = "phone_hub.status";
 const ENABLE: &str = "phone_hub.enable";
@@ -54,7 +68,7 @@ pub(crate) const OPERATIONS: [&str; 6] = [STATUS, ENABLE, DISABLE, PAIR, DEVICES
 pub(crate) fn hosts() -> bool {
     crate::control_plane_capabilities()
         .iter()
-        .any(|capability| capability == HOST_CAPABILITY)
+        .any(|capability| capability == CAPABILITY)
 }
 
 pub(crate) struct PhoneHubService {
@@ -310,6 +324,7 @@ fn status(hosting: &Hosting) -> Value {
     };
     json!({
         "schemaVersion": 1,
+        "features": FEATURES,
         "home": home,
         "detail": detail,
         "fingerprint": identity.map(|identity| identity.certificate.fingerprint()),
