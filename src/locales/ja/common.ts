@@ -14,6 +14,7 @@ export const common: Record<string, string> = {
 	"common.agentRename.description": "表示名だけが変わります。ワークツリー、ブランチ、実行中のセッションはそのまま維持されます。",
 	"common.agentRename.menu": "名前を変更…",
 	"common.agentRename.title": "エージェント名を変更",
+	"common.agentRename.tooltip": "名前を変更",
 	"common.agentToolingInstallRequired": "エージェントツールをインストールする必要があります。",
 	"common.agentToolingUpdateRequired": "エージェントツールを更新する必要があります。",
 	"common.back": "戻る",

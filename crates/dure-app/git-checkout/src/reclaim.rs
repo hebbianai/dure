@@ -4,16 +4,21 @@
 //! candidate. It is offered when removing it with plain `git worktree remove`
 //! cannot lose anything: no claim or retained working directory holds it, Git
 //! has not locked it, it has no uncommitted or untracked changes, and its HEAD
-//! is on a branch or reachable from a branch, tag or remote ref. Removal keeps
-//! every branch and commit, so the checkout can be created again.
+//! is on a branch or reachable from a branch, tag or remote ref. It must also
+//! hold no other checkout: Dure excludes `.worktrees/` from Git status, so a
+//! worktree or registered project nested inside it would read as clean and
+//! be deleted with it. Removal keeps every branch and commit, so the checkout
+//! can be created again.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use dure_app_protocol::OperationIdV1;
 use serde::Serialize;
 
 use super::authority::{ReclaimMembership, reclaim_membership};
+use super::background::{in_background, lower_current_thread};
+use super::disk_usage::{Measure, NOT_CANCELLED, Usage, measure};
 use super::git_process::{GIT_TIMEOUT, capture_git_output, checkout_is_clean_for_plain_remove};
 use super::{
     GitCheckoutInstanceError, GitCheckoutInstanceV1, GitCheckoutRegistrationV1,
@@ -21,8 +26,7 @@ use super::{
     git_output, observe_repository, path_string, reobserve_git_checkout_instance_at,
 };
 
-/// Each check runs Git and the size walk reads every file, so a project with
-/// hundreds of checkouts is classified a few at a time.
+/// Checkouts inspected at once; see `in_parallel`.
 const SCAN_WORKERS: usize = 4;
 
 /// Why a checkout the product created is kept.
@@ -33,6 +37,9 @@ pub enum GitCheckoutReclaimHold {
     InUse,
     /// `git worktree lock` protects it.
     Locked,
+    /// Another worktree of the repository, or a registered project, lies
+    /// inside it and would be deleted with it.
+    ContainsCheckout,
     /// It has uncommitted or untracked changes.
     Dirty,
     /// Its detached HEAD is on no branch, tag or remote ref.
@@ -79,13 +86,127 @@ pub enum GitCheckoutReclaimOutcome {
 
 /// One `git worktree list --porcelain` record.
 #[derive(Debug, Default)]
-struct ListedWorktree {
-    path: PathBuf,
+pub(super) struct ListedWorktree {
+    pub(super) path: PathBuf,
     head: Option<String>,
     branch: Option<String>,
     locked: bool,
     prunable: bool,
     bare: bool,
+}
+
+impl ListedWorktree {
+    /// The checked-out branch, without `refs/heads/`; `None` when detached.
+    pub(super) fn branch_name(&self) -> Option<String> {
+        self.branch.as_deref().map(|branch| {
+            branch
+                .strip_prefix("refs/heads/")
+                .unwrap_or(branch)
+                .to_owned()
+        })
+    }
+}
+
+/// A repository's worktrees that have a working tree on disk, as Git lists
+/// them.
+pub(super) struct RepositoryWorktrees {
+    /// The repository's own checkout; `None` for a bare repository.
+    pub(super) main: Option<ListedWorktree>,
+    pub(super) linked: Vec<ListedWorktree>,
+    /// Every path Git lists, bare and prunable included.
+    listed_paths: Vec<PathBuf>,
+}
+
+impl RepositoryWorktrees {
+    /// What lives inside a checkout of this repository, given the registered
+    /// project roots the caller protects.
+    pub(super) fn occupants(&self, protected_roots: &[PathBuf]) -> Occupants {
+        let canonical = |path: &PathBuf| dunce::canonicalize(path).unwrap_or_else(|_| path.clone());
+        Occupants {
+            worktrees: self.listed_paths.iter().map(canonical).collect(),
+            protected_roots: protected_roots.iter().map(canonical).collect(),
+        }
+    }
+}
+
+pub(super) fn repository_worktrees(
+    root: &Path,
+) -> Result<RepositoryWorktrees, GitCheckoutInstanceError> {
+    let checked_out = |worktree: &ListedWorktree| !worktree.prunable && !worktree.bare;
+    let listed = listed_worktrees(root)?;
+    let listed_paths = listed
+        .iter()
+        .map(|worktree| worktree.path.clone())
+        .collect();
+    // Git lists the main worktree first.
+    let mut listed = listed.into_iter();
+    Ok(RepositoryWorktrees {
+        main: listed.next().filter(checked_out),
+        linked: listed.filter(checked_out).collect(),
+        listed_paths,
+    })
+}
+
+/// The checkouts and registered projects that removing a checkout would take
+/// with it.
+pub(super) struct Occupants {
+    worktrees: Vec<PathBuf>,
+    protected_roots: Vec<PathBuf>,
+}
+
+impl Occupants {
+    /// Whether another worktree lies inside `checkout`, or a registered
+    /// project root is `checkout` or lies inside it.
+    pub(super) fn hold(&self, checkout: &Path) -> bool {
+        self.worktrees
+            .iter()
+            .any(|worktree| worktree != checkout && worktree.starts_with(checkout))
+            || self
+                .protected_roots
+                .iter()
+                .any(|root| root.starts_with(checkout))
+    }
+}
+
+/// `inspect` applied to every item a few at a time on threads at background
+/// priority, results in item order; once `cancel` is set no further item
+/// starts. Each check runs Git and size walks read
+/// every file, so a project with hundreds of checkouts is never inspected all
+/// at once.
+pub(super) fn in_parallel<T: Sync, R: Send>(
+    items: &[T],
+    cancel: &AtomicBool,
+    inspect: impl Fn(&T) -> Option<R> + Sync,
+) -> Vec<R> {
+    let next = AtomicUsize::new(0);
+    let mut found: Vec<(usize, R)> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..SCAN_WORKERS.min(items.len()))
+            .map(|_| {
+                scope.spawn(|| {
+                    lower_current_thread();
+                    let mut found = Vec::new();
+                    loop {
+                        let index = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(item) = items.get(index) else {
+                            break found;
+                        };
+                        if cancel.load(Ordering::Relaxed) {
+                            break found;
+                        }
+                        if let Some(result) = inspect(item) {
+                            found.push((index, result));
+                        }
+                    }
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|worker| worker.join().unwrap_or_default())
+            .collect()
+    });
+    found.sort_by_key(|(index, _)| *index);
+    found.into_iter().map(|(_, result)| result).collect()
 }
 
 fn listed_worktrees(repository: &Path) -> Result<Vec<ListedWorktree>, GitCheckoutInstanceError> {
@@ -128,54 +249,52 @@ fn listed_worktrees(repository: &Path) -> Result<Vec<ListedWorktree>, GitCheckou
 }
 
 /// Every linked worktree of `repository` the product created, each with
-/// whether it may be removed and why not. Read-only: nothing is claimed,
-/// reserved or marked, and a checkout without the product's instance token is
-/// never given one.
+/// whether it may be removed and why not. `protected_roots` are the caller's
+/// registered project folders. Read-only: nothing is claimed, reserved or
+/// marked, and a checkout without the product's instance token is never given
+/// one.
 pub fn scan_reclaimable_checkouts(
     repository: &Path,
+    protected_roots: &[PathBuf],
 ) -> Result<GitCheckoutReclaimScan, GitCheckoutInstanceError> {
     let root = observe_repository(repository)?.checkout_root;
-    // Git lists the main worktree first; it is never a candidate.
-    let listed: Vec<_> = listed_worktrees(&root)?
-        .into_iter()
-        .skip(1)
-        .filter(|worktree| !worktree.prunable && !worktree.bare)
-        .collect();
-    let next = AtomicUsize::new(0);
-    let mut classified: Vec<(usize, GitCheckoutReclaimCandidate)> = std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..SCAN_WORKERS.min(listed.len()))
-            .map(|_| {
-                scope.spawn(|| {
-                    let mut found = Vec::new();
-                    loop {
-                        let index = next.fetch_add(1, Ordering::Relaxed);
-                        let Some(worktree) = listed.get(index) else {
-                            break found;
-                        };
-                        if let Some(candidate) = classify(&root, worktree) {
-                            found.push((index, candidate));
-                        }
-                    }
-                })
-            })
-            .collect();
-        workers
-            .into_iter()
-            .flat_map(|worker| worker.join().unwrap_or_default())
-            .collect()
-    });
-    classified.sort_by_key(|(index, _)| *index);
+    let worktrees = repository_worktrees(&root)?;
+    let occupants = worktrees.occupants(protected_roots);
+    // The main worktree is never a candidate.
     Ok(GitCheckoutReclaimScan {
         repository_path: path_string(&root, "repository checkout root")?,
-        checkouts: classified
-            .into_iter()
-            .map(|(_, candidate)| candidate)
-            .collect(),
+        checkouts: in_parallel(&worktrees.linked, &NOT_CANCELLED, |worktree| {
+            let mut candidate = classify(&root, worktree, &occupants)?;
+            if candidate.hold.is_none() {
+                let checkout = Path::new(&candidate.instance.canonical_path);
+                let usage = measure(checkout, Measure::Everything, &NOT_CANCELLED)?;
+                settle_removable(&mut candidate, &usage);
+            }
+            Some(candidate)
+        }),
     })
 }
 
-/// `None` unless the checkout authority proves it created this exact checkout.
-fn classify(repository: &Path, worktree: &ListedWorktree) -> Option<GitCheckoutReclaimCandidate> {
+/// Completes a removable candidate from the walk of the whole checkout: its
+/// size, or the hold that keeps it after all when another repository or
+/// worktree lies below it. Git status cannot show one that is ignored, as
+/// `.worktrees/` is.
+pub(super) fn settle_removable(candidate: &mut GitCheckoutReclaimCandidate, usage: &Usage) {
+    if usage.holds_repository {
+        candidate.hold = Some(GitCheckoutReclaimHold::ContainsCheckout);
+        candidate.size_bytes = None;
+    } else {
+        candidate.size_bytes = Some(usage.total_bytes);
+    }
+}
+
+/// `None` unless the checkout authority proves it created this exact
+/// checkout. Nothing is measured: `size_bytes` is left for the caller.
+pub(super) fn classify(
+    repository: &Path,
+    worktree: &ListedWorktree,
+    occupants: &Occupants,
+) -> Option<GitCheckoutReclaimCandidate> {
     // Only an existing token: observing must never mark a checkout as ours.
     let instance = reobserve_git_checkout_instance_at(repository, &worktree.path).ok()?;
     let registration = GitCheckoutRegistrationV1 {
@@ -187,16 +306,11 @@ fn classify(repository: &Path, worktree: &ListedWorktree) -> Option<GitCheckoutR
         return None;
     }
     let checkout = PathBuf::from(&registration.instance.canonical_path);
-    let hold = first_hold(repository, &checkout, worktree, membership)
+    let hold = first_hold(repository, &checkout, worktree, membership, occupants)
         .unwrap_or(Some(GitCheckoutReclaimHold::Unavailable));
     Some(GitCheckoutReclaimCandidate {
-        size_bytes: hold.is_none().then(|| disk_usage(&checkout)),
-        branch: worktree.branch.as_deref().map(|branch| {
-            branch
-                .strip_prefix("refs/heads/")
-                .unwrap_or(branch)
-                .to_owned()
-        }),
+        size_bytes: None,
+        branch: worktree.branch_name(),
         hold,
         instance: registration.instance,
     })
@@ -208,12 +322,16 @@ fn first_hold(
     checkout: &Path,
     worktree: &ListedWorktree,
     membership: ReclaimMembership,
+    occupants: &Occupants,
 ) -> Result<Option<GitCheckoutReclaimHold>, GitCheckoutInstanceError> {
     if membership == ReclaimMembership::Held {
         return Ok(Some(GitCheckoutReclaimHold::InUse));
     }
     if worktree.locked {
         return Ok(Some(GitCheckoutReclaimHold::Locked));
+    }
+    if occupants.hold(checkout) {
+        return Ok(Some(GitCheckoutReclaimHold::ContainsCheckout));
     }
     if !checkout_is_clean_for_plain_remove(checkout)? {
         return Ok(Some(GitCheckoutReclaimHold::Dirty));
@@ -256,52 +374,16 @@ fn head_is_reachable(
     Ok(!output.stdout.is_empty())
 }
 
-/// Bytes removal frees, ignored build output included. Symbolic links are
-/// counted, never followed. A file with other hard links (a package store's
-/// shared copy) stays on disk, so it is left out, and an entry that cannot be
-/// read counts as nothing: the total never overstates what removal frees.
-fn disk_usage(root: &Path) -> u64 {
-    let mut total = 0;
-    let mut pending = vec![root.to_path_buf()];
-    while let Some(directory) = pending.pop() {
-        let Ok(entries) = std::fs::read_dir(&directory) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let Ok(metadata) = entry.metadata() else {
-                continue;
-            };
-            total += allocated_bytes(&metadata);
-            if metadata.is_dir() {
-                pending.push(entry.path());
-            }
-        }
-    }
-    total
-}
-
-#[cfg(unix)]
-fn allocated_bytes(metadata: &std::fs::Metadata) -> u64 {
-    use std::os::unix::fs::MetadataExt;
-    if metadata.is_file() && metadata.nlink() > 1 {
-        return 0;
-    }
-    metadata.blocks() * 512
-}
-
-#[cfg(not(unix))]
-fn allocated_bytes(metadata: &std::fs::Metadata) -> u64 {
-    metadata.len()
-}
-
 /// Remove one offered checkout if it is still exactly what was offered and
-/// still safe: every check runs again, and the authority's removal admission
-/// fences claims once more before plain `git worktree remove`.
+/// still safe: every check runs again, `protected_roots` included, and the
+/// authority's removal admission fences claims once more before plain
+/// `git worktree remove`.
 pub fn reclaim_checkout(
     repository: &Path,
     instance: &GitCheckoutInstanceV1,
+    protected_roots: &[PathBuf],
 ) -> GitCheckoutReclaimOutcome {
-    reclaim(repository, instance).unwrap_or_else(|error| {
+    reclaim(repository, instance, protected_roots).unwrap_or_else(|error| {
         if error.code == "checkout_use_in_use" {
             return GitCheckoutReclaimOutcome::Kept {
                 hold: GitCheckoutReclaimHold::InUse,
@@ -317,6 +399,7 @@ pub fn reclaim_checkout(
 fn reclaim(
     repository: &Path,
     instance: &GitCheckoutInstanceV1,
+    protected_roots: &[PathBuf],
 ) -> Result<GitCheckoutReclaimOutcome, GitCheckoutInstanceError> {
     let changed = || {
         GitCheckoutInstanceError::new(
@@ -325,15 +408,17 @@ fn reclaim(
         )
     };
     let root = observe_repository(repository)?.checkout_root;
-    let worktree = listed_worktrees(&root)?
-        .into_iter()
-        .skip(1)
+    let worktrees = repository_worktrees(&root)?;
+    let occupants = worktrees.occupants(protected_roots);
+    let worktree = worktrees
+        .linked
+        .iter()
         .find(|worktree| {
             dunce::canonicalize(&worktree.path)
                 .is_ok_and(|path| path == Path::new(&instance.canonical_path))
         })
         .ok_or_else(changed)?;
-    let candidate = classify(&root, &worktree).ok_or_else(changed)?;
+    let candidate = classify(&root, worktree, &occupants).ok_or_else(changed)?;
     if candidate.instance != *instance {
         return Err(changed());
     }
@@ -345,6 +430,22 @@ fn reclaim(
         instance: instance.clone(),
         policy: GitCheckoutRemovalPolicyV1::RequireClean,
     };
+    let checkout = PathBuf::from(&instance.canonical_path);
+    let mut measured = candidate;
+    let usage = in_background(|| measure(&checkout, Measure::Everything, &NOT_CANCELLED))
+        .ok_or_else(changed)?;
+    settle_removable(&mut measured, &usage);
+    // Anything nested since the first look keeps it too.
+    if repository_worktrees(&root)?
+        .occupants(protected_roots)
+        .hold(&checkout)
+    {
+        measured.hold = Some(GitCheckoutReclaimHold::ContainsCheckout);
+    }
+    if let Some(hold) = measured.hold {
+        return Ok(GitCheckoutReclaimOutcome::Kept { hold });
+    }
+    let freed_bytes = usage.total_bytes;
     let operation_id = OperationIdV1::new(format!("checkout-reclaim-{}", instance.instance_token))
         .map_err(|_| GitCheckoutInstanceError::new("worktree_request_invalid", "invalid token"))?;
     let removal = || GitCheckoutRemovalOperation::new(&request, &operation_id);
@@ -352,9 +453,7 @@ fn reclaim(
         // Leave it usable: a held permit would refuse the next session there.
         let _ = removal().and_then(GitCheckoutRemovalOperation::abort);
     })?;
-    Ok(GitCheckoutReclaimOutcome::Removed {
-        freed_bytes: candidate.size_bytes.unwrap_or(0),
-    })
+    Ok(GitCheckoutReclaimOutcome::Removed { freed_bytes })
 }
 
 #[cfg(all(test, unix))]

@@ -867,6 +867,21 @@ impl TransitionDeliveryWakeRequest {
     }
 }
 
+impl EventKind {
+    /// The interaction the Event is about: the one it opens, blocks on,
+    /// answers, unblocks or completes with. A Run's creation names none.
+    pub fn interaction_id(&self) -> Option<&InteractionId> {
+        match self {
+            Self::RunCreated { .. } => None,
+            Self::InteractionOpened { interaction_id } => Some(interaction_id),
+            Self::DispatchBlocked { decision_id }
+            | Self::DecisionAnswered { decision_id }
+            | Self::DispatchUnblocked { decision_id } => Some(decision_id),
+            Self::DispatchCompleted { message_id } => Some(message_id),
+        }
+    }
+}
+
 impl Event {
     pub(crate) fn validate(&self) -> Result<(), ValidationError> {
         self.target.validate()?;

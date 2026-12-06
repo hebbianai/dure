@@ -1,12 +1,20 @@
 use super::inbox::Senders;
 use super::*;
 use crate::contract::{
-    EventAcknowledgementReceipt, EventOrder, InspectEventsRequest, ReadEventsReceipt,
-    ReadEventsRequest,
+    EventAcknowledgement, EventAcknowledgementReceipt, EventOrder, InspectEventsRequest,
+    ReadEventsReceipt, ReadEventsRequest,
 };
 use crate::ports::{ReadEventsStoreRequest, ReadEventsStoreResult};
 
 impl StoreState {
+    /// Reads only the reader's rows: its deliveries after `request.after`,
+    /// the Dispatch of `request.target`, the deliveries the capability fence
+    /// refuses (`checked_event_cursors`), and for an acknowledgement its key
+    /// (`acknowledgement_key`), the delivery at `through` and the reader's
+    /// unacknowledged deliveries; with each delivery its Event, that Event's
+    /// Dispatch and the interaction it names. An adapter may restore just
+    /// those rows for it, so a change that reads more must widen what
+    /// adapters restore.
     pub fn read_events(
         &mut self,
         request: ReadEventsRequest,
@@ -27,25 +35,7 @@ impl StoreState {
             let fingerprint = acknowledgement_fingerprint.ok_or(StoreError::Corrupt {
                 code: "acknowledgement_fingerprint_missing",
             })?;
-            let endpoint_key = request.endpoint_fence.as_ref().map_or_else(
-                || "client".to_owned(),
-                |fence| {
-                    let generation = fence.generation.get().to_string();
-                    stable_key([
-                        fence.endpoint_ref.as_str(),
-                        fence.session_identity.as_str(),
-                        generation.as_str(),
-                    ])
-                },
-            );
-            let scope = scope_key(&request.authority);
-            let operation = stable_key([
-                "ack",
-                scope.as_str(),
-                request.participant.as_str(),
-                endpoint_key.as_str(),
-            ]);
-            let key = operation_key(&operation, &acknowledgement.idempotency_key);
+            let key = acknowledgement_key(&request, acknowledgement);
             let mut idempotent = false;
             if let Some(existing) = self.acknowledgement_idempotency.get(&key) {
                 if existing != &fingerprint {
@@ -258,6 +248,33 @@ impl StoreState {
             selection: request.selection.clone(),
         }
     }
+}
+
+/// The key a read's acknowledgement is recorded under: one per reader,
+/// endpoint and idempotency key.
+pub fn acknowledgement_key(
+    request: &ReadEventsRequest,
+    acknowledgement: &EventAcknowledgement,
+) -> String {
+    let endpoint_key = request.endpoint_fence.as_ref().map_or_else(
+        || "client".to_owned(),
+        |fence| {
+            let generation = fence.generation.get().to_string();
+            stable_key([
+                fence.endpoint_ref.as_str(),
+                fence.session_identity.as_str(),
+                generation.as_str(),
+            ])
+        },
+    );
+    let scope = scope_key(&request.authority);
+    let operation = stable_key([
+        "ack",
+        scope.as_str(),
+        request.participant.as_str(),
+        endpoint_key.as_str(),
+    ]);
+    operation_key(&operation, &acknowledgement.idempotency_key)
 }
 
 fn event_in_scope(

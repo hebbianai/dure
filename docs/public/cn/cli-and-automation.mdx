@@ -105,6 +105,19 @@ dure claim --release
 
 在 Dure 终端面板内，声明归属于该会话，并记录它的分支和工作树。在面板外，请指定持有者名称：`dure claim engine-2 --issue 2 --paths 'Sources/Engine/**'`。`dure claim` 会列出同一仓库中议题、分支或工作树相同，或路径可能指向同一文件的其他声明；只要发现重叠，就以退出码 3 结束。`--check` 只报告重叠而不记录声明，机器人可以在开始前先检查。声明仅供参考，不会锁定任何内容，并会一直保留到被释放。请给路径模式加引号，以免 shell 展开它们。
 
+## 查看共享主机的磁盘空间
+
+许多智能体在同一台机器上构建时，`dure storage` 会显示已注册项目所在卷的剩余空间，并按仓库列出主检出和每个工作树占用的构建产物（`target` 文件夹）大小，从大到小排列：
+
+```sh
+dure storage
+dure storage --project ID --all
+dure storage reclaim
+dure storage reclaim --yes
+```
+
+每个工作树都会标出状态：使用中、有未提交的更改、已锁定、不是 Dure 创建的，或可回收。Dure 为 Run 创建的工作树，如果没有会话在使用、没有未提交或未跟踪的更改、未被 Git 锁定，并且提交都在某个分支上，就可以回收；`merged` 表示它的分支已经合入默认分支。`dure storage reclaim` 会列出这些工作树，加上 `--yes` 后会逐个重新检查，再用 `git worktree remove` 删除。分支和提交都会保留，因此可以重新创建工作树。不是 Dure 创建的工作树永远不会被删除。测量时会读取所有构建产物文件夹，在繁忙的主机上可能需要一些时间。不会在后台进行任何测量。
+
 ## 调度重复任务
 
 在项目目录执行：
@@ -121,6 +134,17 @@ dure schedule runs daily-review
 
 执行服务和机器必须可用。关闭应用视图与停止该服务不同；睡眠或关机的机器无法正常执行任务。
 
+## 添加远程后端
+
+要在通过 SSH 连接的另一台计算机上运行智能体，请在那台计算机上启动 Dure 后端，再从你的计算机把它固定为配置。
+
+1. 在应用中把那台计算机[添加为 SSH 主机](/cn/remote-and-ssh)，并使用密钥文件或 SSH agent 认证；使用密码认证的主机不能作为后端。应用会在该主机上安装 Hmux。
+2. 在该主机上启动后端。如果是 Linux 主机，请按下文所述在你的计算机上运行 `dure backend install <ID> --host <HOST>`，它也会完成第 3 步。如果是 Mac，请在那里安装并打开 Dure 应用。在其他主机上，或在 `dure backend install` 拒绝的 Linux 主机上，用与你的 CLI 相同的源码在那里构建 Dure CLI：在你的计算机上运行 `dure version --json`，记下 `sourceRevision`（没有该字段时，使用发布标签 `v<packageVersion>`）。在主机上按该提交准备[开发环境](https://github.com/hebbianai/dure/blob/main/CONTRIBUTING.md#development-installation)，然后运行 `pnpm dure:install` 和 `dure backend activate`。
+3. 在你的计算机上，用应用中的 SSH 主机 ID 运行 `dure profiles add <ID> --host <HOST>`，再用 `dure profiles test <ID>` 检查。
+4. 对要在该后端使用的每个项目，运行 `dure projects register <project-id> --path <主机上的绝对路径> --backend <ID>` 进行注册。
+
+要在已在应用中注册为 SSH 主机的 Linux 计算机（x86_64 或 ARM64，64 位用户空间，glibc 2.34 或更高版本，例如 Ubuntu 22.04 或 Debian 12）上设置后端，请在你的计算机上运行 `dure backend install <ID> --host <HOST>`。它先在不改动主机的情况下读取主机信息，并拒绝无法设置的主机：其他系统、musl 或更旧的 glibc、32 位用户空间、主目录可用空间不足，或比你的版本更新的 Dure 版本（加上 `--allow-downgrade` 仍会安装你的版本）。它安装你的计算机正在运行的 Dure 版本：下载该版本的 Linux 安装包，用版本记录的摘要和 Dure 的发布签名进行校验，无需 root 即可把 Dure CLI 安装到主机用户的主目录并启动其后端。如果新后端没有启动，它会恢复主机上原有的 Dure 命令。随后它像 `dure profiles add` 一样添加后端配置 `<ID>`，在主机上下载 Claude 聊天运行时，并列出那里尚未就绪的内容以及要运行的命令。终端会话 Run 仍需要该主机上有 Dure 应用；聊天 Run 不需要。在主机上，如果下载 Claude 聊天运行时那一步失败，`dure backend prepare` 会重新下载，`dure doctor` 会显示缺少的内容。
+
 ## 选择远程后端
 
 SSH 执行使用 `--backend` 指定已配置的后端 ID。选定后端解析项目路径，并需要自己的提供商配置。显式权限覆盖选项见 `dure run --help`，请按任务选择。
@@ -129,7 +153,7 @@ SSH 执行使用 `--backend` 指定已配置的后端 ID。选定后端解析项
 
 当后端运行的 Dure 版本比你所用的 CLI 旧时，`dure ls` 和 `dure doctor` 会提示并列出两个版本。后端在它自己的主机上更新；在此之前，无论使用它的计算机是什么版本，它都按旧版本运行。
 
-1. 在后端所在主机上更新 Dure。在 Mac 上，[更新应用](/cn/install#更新已有安装)并打开它；应用启动时会把该主机的后端切换到应用自身的版本。在没有应用的主机上，先在那里安装新版 Dure CLI，再在该主机上运行 `dure backend activate`。只安装 CLI 不会替换正在运行的后端。
+1. 在后端所在主机上更新 Dure。在 Mac 上，[更新应用](/cn/install#更新已有安装)并打开它；应用启动时会把该主机的后端切换到应用自身的版本。对于没有应用的 Linux 主机，在装有新版 Dure 的计算机上再次运行 `dure backend install <ID> --host <HOST>`；它会安装并激活该计算机的版本，同时刷新该计算机上的配置，因此第 2 步只需在其他计算机上进行。在没有应用的其他主机上，先在那里安装新版 Dure CLI，再在该主机上运行 `dure backend activate`。只安装 CLI 不会替换正在运行的后端。
 2. 在其他通过 SSH 配置文件使用该后端的每台计算机上，用相同的配置 ID 和 SSH 主机再次运行 `dure profiles add <ID> --host <HOST>`。更新后的后端是新的实例，更新前添加的配置在重新添加之前会被拒绝。
 
 结构化消息与决策见[智能体协调](/cn/orchestration)。

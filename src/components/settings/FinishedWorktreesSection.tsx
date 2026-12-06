@@ -37,6 +37,8 @@ function holdLabel(hold: WorktreeReclaimHold): string {
 			return t("settings.storage.worktrees.hold.inUse");
 		case "locked":
 			return t("settings.storage.worktrees.hold.locked");
+		case "contains_checkout":
+			return t("settings.storage.worktrees.hold.containsCheckout");
 		case "dirty":
 			return t("settings.storage.worktrees.hold.dirty");
 		case "detached_unreachable":

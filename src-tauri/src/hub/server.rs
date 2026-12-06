@@ -26,6 +26,7 @@ use super::session_account;
 use super::start_agent;
 use super::catalog::{self, HubCatalog, HubCatalogEntry, UnreachableBox, HUB_CATALOG_VERSION};
 use super::devices::DeviceRegistry;
+use super::host::{LocalBox, RemoteBoxes};
 use super::identity::HubCertificate;
 use super::listener;
 use super::terminal_width::TerminalWidths;
@@ -504,6 +505,15 @@ pub trait CatalogSource: Send + Sync + 'static {
     fn remote_host(&self, _box_id: &str) -> Option<super::layout::RemoteHost> {
         None
     }
+
+    /// How to open the Hmux gateway of a remote box this source lists.
+    fn remote_gateway(
+        &self,
+        _host: &super::layout::RemoteHost,
+        _writable: bool,
+    ) -> Result<hmux_ssh_transport::SshExecConfig, String> {
+        Err("this hub reaches no remote box".to_string())
+    }
 }
 
 /// 이 기계의 로컬 세션.
@@ -515,6 +525,10 @@ pub struct LocalSessions {
     /// 공유된다 — 화면은 store 가 바뀔 때마다 갱신하고, 카탈로그는 폰이 붙을
     /// 때마다 읽는다. 그 둘은 서로 다른 시각에 일어난다.
     pub layout: Arc<super::layout::LayoutState>,
+    /// Where this box's sessions are counted.
+    pub local: Arc<dyn LocalBox>,
+    /// How the remote boxes the layout names are reached.
+    pub remotes: Arc<dyn RemoteBoxes>,
 }
 
 impl CatalogSource for LocalSessions {
@@ -524,12 +538,10 @@ impl CatalogSource for LocalSessions {
             let remote = layout
                 .remote_hosts
                 .iter()
-                .map(|host| (host, scope.spawn(move || crate::remote_hmux::hub_remote_catalog(host))))
+                .map(|host| (host, scope.spawn(move || self.remotes.catalog(host))))
                 .collect::<Vec<_>>();
-            let mut catalog = match crate::hmux::product_catalog_census(
-                std::time::Duration::from_millis(1_500),
-            ) {
-                Ok((_catalog, sessions)) => HubCatalog {
+            let mut catalog = match self.local.census(std::time::Duration::from_millis(1_500)) {
+                Ok(sessions) => HubCatalog {
                     chat_sessions: layout.chat_sessions(&self.box_id, &self.box_label),
                     hub_catalog_version: HUB_CATALOG_VERSION,
                     sessions: sessions
@@ -588,6 +600,14 @@ impl CatalogSource for LocalSessions {
 
     fn remote_host(&self, box_id: &str) -> Option<super::layout::RemoteHost> {
         self.layout.remote_host(box_id)
+    }
+
+    fn remote_gateway(
+        &self,
+        host: &super::layout::RemoteHost,
+        writable: bool,
+    ) -> Result<hmux_ssh_transport::SshExecConfig, String> {
+        self.remotes.gateway(host, writable)
     }
 }
 

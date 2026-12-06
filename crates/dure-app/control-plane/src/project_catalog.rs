@@ -108,6 +108,10 @@ impl ProjectCatalog {
             .collect()
     }
 
+    pub(crate) fn projects(&self) -> impl Iterator<Item = ProjectAuthority> + '_ {
+        self.projects.iter().map(ProjectAuthority::from)
+    }
+
     pub(crate) fn project(&self, project_id: &str) -> Option<ProjectAuthority> {
         self.projects
             .iter()

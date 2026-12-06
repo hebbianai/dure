@@ -1,5 +1,10 @@
 //! Provider-owned discovery for launch menus, independent of conversation lifetime.
 //! Initialization only: no thread, prompt, tools, MCP servers, or workspace hooks.
+//!
+//! The installed CLI answers. When the backend's Chat runtime runs a provider
+//! program pinned apart from that CLI, the response also names its version
+//! (`chatRuntimeVersion`), and rows with a recorded minimum carry it
+//! (`minimumRuntimeVersion`), so a Chat picker can tell what it can run.
 
 use std::path::Path;
 use std::process::Stdio;
@@ -10,8 +15,10 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
+use crate::structured_provider_runtime::StructuredProviderRuntimeRegistry;
 use crate::{BackendDispatchError, resolve_provider_executable};
 
+mod claude;
 mod opencode;
 
 const MAX_OUTPUT: u64 = 1024 * 1024;
@@ -42,7 +49,10 @@ impl Drop for CatalogProcess {
     }
 }
 
-pub(crate) async fn read(body: Value) -> Result<Value, BackendDispatchError> {
+pub(crate) async fn read(
+    body: Value,
+    chat_runtimes: &StructuredProviderRuntimeRegistry,
+) -> Result<Value, BackendDispatchError> {
     let request: CatalogRequest = serde_json::from_value(body)
         .map_err(|_| BackendDispatchError::from("provider_catalog_request_invalid"))?;
     if request.schema_version != 1 {
@@ -170,9 +180,28 @@ pub(crate) async fn read(body: Value) -> Result<Value, BackendDispatchError> {
         unsafe { libc::kill(-(id as i32), libc::SIGKILL) };
     }
     let _ = process.0.wait().await;
-    result
-        .map(|models| json!({"schemaVersion": 1, "models": models}))
-        .map_err(Into::into)
+    let chat_runtime_version = dure_app::ProviderIdV1::new(&request.provider_id)
+        .ok()
+        .and_then(|provider| chat_runtimes.runtime_version(&provider));
+    Ok(catalog_response(result?, chat_runtime_version))
+}
+
+fn catalog_response(models: Vec<Value>, chat_runtime_version: Option<String>) -> Value {
+    let mut response = json!({"schemaVersion": 1, "models": models});
+    if let Some(version) = chat_runtime_version.filter(|version| exact_version(version)) {
+        response["chatRuntimeVersion"] = version.into();
+    }
+    response
+}
+
+/// An exact `x.y.z` version: the only form a runtime version or a recorded
+/// minimum takes on the wire.
+fn exact_version(version: &str) -> bool {
+    let parts: Vec<_> = version.split('.').collect();
+    parts.len() == 3
+        && parts
+            .iter()
+            .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
 async fn send(stdin: &mut ChildStdin, value: Value) -> Result<(), &'static str> {
@@ -240,7 +269,7 @@ async fn discover(
             }
             return response["response"]["response"]["models"]
                 .as_array()
-                .map(|models| models.iter().cloned().map(claude_catalog_model).collect())
+                .map(|models| models.iter().cloned().map(claude::catalog_model).collect())
                 .ok_or("provider_catalog_unavailable");
         }
         if response["id"] == 1 {
@@ -274,16 +303,6 @@ async fn discover(
             }
         }
     }
-}
-
-/// Claude's `default` alias is the model a launch without `--model` gets.
-fn claude_catalog_model(mut model: Value) -> Value {
-    if model["value"] == "default"
-        && let Some(entry) = model.as_object_mut()
-    {
-        entry.insert("isDefault".into(), Value::Bool(true));
-    }
-    model
 }
 
 #[cfg(test)]
@@ -358,6 +377,22 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_pinned_chat_runtime_names_its_exact_version() {
+        let models = vec![json!({"value": "fable", "minimumRuntimeVersion": "2.1.290"})];
+        assert_eq!(
+            catalog_response(models.clone(), Some("2.1.337".into())),
+            json!({"schemaVersion": 1, "models": models, "chatRuntimeVersion": "2.1.337"})
+        );
+        for version in [None, Some("2.1"), Some("2.1.337-beta"), Some("v2.1.337")] {
+            assert_eq!(
+                catalog_response(models.clone(), version.map(Into::into)),
+                json!({"schemaVersion": 1, "models": models}),
+                "{version:?}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn provider_failure_never_returns_a_fallback_catalog() {
         let error = fixture(
@@ -375,9 +410,12 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires an isolated HOME and OpenCode on PATH with a configured fixture provider"]
     async fn live_opencode_catalog() {
-        let catalog = read(json!({"schemaVersion": 1, "providerId": "opencode"}))
-            .await
-            .unwrap();
+        let catalog = read(
+            json!({"schemaVersion": 1, "providerId": "opencode"}),
+            &StructuredProviderRuntimeRegistry::default(),
+        )
+        .await
+        .unwrap();
         let models = catalog["models"].as_array().unwrap();
         assert!(!models.is_empty());
         for model in models {
@@ -391,9 +429,12 @@ mod tests {
     #[ignore = "requires installed authenticated provider CLIs; initialization only, no prompts"]
     async fn live_provider_catalogs() {
         for provider in ["codex", "claude"] {
-            let catalog = read(json!({"schemaVersion": 1, "providerId": provider}))
-                .await
-                .unwrap();
+            let catalog = read(
+                json!({"schemaVersion": 1, "providerId": provider}),
+                &StructuredProviderRuntimeRegistry::default(),
+            )
+            .await
+            .unwrap();
             let models = catalog["models"].as_array().unwrap();
             assert!(!models.is_empty(), "{provider}");
             eprintln!(
