@@ -1,0 +1,321 @@
+//! The transition that answers a command.
+
+use super::post::Posting;
+use super::staged::Staged;
+use super::{Caller, Change, Command, Host, IdSource, Outcome, Refusal, Reply, Settlement};
+use crate::conversation::{Conversation, DeliveryState};
+use crate::id::{DeliveryId, PrincipalId, PrincipalKind, ResourceId, RoleName};
+use crate::names::{action, role};
+use crate::policy::{Actor, Condition, Context, RelationRow, Subject, check_row};
+use crate::resource::ResourceRef;
+
+/// Decides one command: the changes to store and the reply, or why not.
+pub fn decide(
+    host: &Host<'_>,
+    ids: &mut dyn IdSource,
+    caller: &Caller,
+    command: &Command,
+) -> Result<Outcome, Refusal> {
+    let mut draft = Draft {
+        host,
+        ids,
+        caller,
+        context: &caller.context,
+        rows: Vec::new(),
+        changes: Vec::new(),
+    };
+    let reply = draft.carry_out(command)?;
+    Ok(Outcome {
+        changes: draft.changes,
+        reply,
+    })
+}
+
+/// One transition in the making: what it has decided to write so far.
+pub(super) struct Draft<'a> {
+    pub(super) host: &'a Host<'a>,
+    pub(super) ids: &'a mut dyn IdSource,
+    pub(super) caller: &'a Caller,
+    pub(super) context: &'a Context,
+    /// The relation rows drafted so far, read beside the stored ones.
+    rows: Vec<RelationRow>,
+    pub(super) changes: Vec<Change>,
+}
+
+impl Draft<'_> {
+    fn carry_out(&mut self, command: &Command) -> Result<Reply, Refusal> {
+        match command {
+            // What a backend says about one of its agents is its person's
+            // word, on that backend. It is not something an agent does, so
+            // it is not taken from one.
+            Command::RegisterAgent { agent, managers } => {
+                self.as_backend()?.register_agent(agent, managers)
+            }
+            Command::SetManagers { agent, managers } => {
+                self.as_backend()?.set_managers(agent, managers)
+            }
+            Command::Settle {
+                delivery,
+                settlement,
+            } => self.as_backend()?.settle(delivery, *settlement),
+            Command::Unsupported => Err(Refusal::Unsupported),
+
+            // Everything else is done by an actor: the person, or the agent
+            // their backend speaks for.
+            Command::CreateChannel {
+                id,
+                name,
+                visibility,
+            } => self.create_channel(&self.actor()?, id, name, *visibility),
+            Command::OpenDm { id, with, via } => self.open_dm(&self.actor()?, id, with, via),
+            Command::Join { conversation } => self.join(&self.actor()?, conversation),
+            Command::Leave { conversation } => self.leave(&self.actor()?, conversation),
+            Command::SeatAgent {
+                conversation,
+                agent,
+                with_managers,
+            } => self.seat_agent(&self.actor()?, conversation, agent, *with_managers),
+            Command::UnseatAgent {
+                conversation,
+                agent,
+            } => self.unseat_agent(&self.actor()?, conversation, agent),
+            Command::Post {
+                conversation,
+                thread,
+                body,
+                mentions,
+                client_id,
+            } => {
+                let posting = Posting {
+                    conversation,
+                    thread: *thread,
+                    body,
+                    mentions,
+                    client_id,
+                };
+                self.post(&self.host.asked(self.caller)?, &posting)
+            }
+            Command::Edit {
+                conversation,
+                seq,
+                body,
+            } => self.edit(&self.actor()?, conversation, *seq, body),
+            Command::Delete { conversation, seq } => self.remove(
+                &self.actor()?,
+                conversation,
+                *seq,
+                action::MESSAGE_DELETE_OWN,
+            ),
+            Command::Moderate { conversation, seq } => {
+                self.remove(&self.actor()?, conversation, *seq, action::MESSAGE_MODERATE)
+            }
+        }
+    }
+
+    /// Refuses what only a backend says when an agent is the one saying
+    /// it: an agent neither registers agents, nor says who manages it, nor
+    /// settles its own deliveries.
+    fn as_backend(&mut self) -> Result<&mut Self, Refusal> {
+        if self.caller.acting.is_some() {
+            return Err(Refusal::BackendOnly);
+        }
+        Ok(self)
+    }
+
+    fn actor(&self) -> Result<Actor, Refusal> {
+        Ok(self.host.asked(self.caller)?.actor)
+    }
+
+    pub(super) fn allow(
+        &self,
+        actor: &Actor,
+        name: &'static str,
+        on: &ResourceRef,
+    ) -> Result<(), Refusal> {
+        self.host
+            .allow(actor, action::of(name), on, self.context)
+            .map(|_| ())
+    }
+
+    pub(super) fn allows(&self, actor: &Actor, name: &'static str, on: &ResourceRef) -> bool {
+        self.host.allows(actor, action::of(name), on, self.context)
+    }
+
+    /// Drafts a relation row, checked beside the stored rows and the ones
+    /// drafted before it.
+    pub(super) fn grant(
+        &mut self,
+        subject: Subject,
+        name: &'static str,
+        on: &ResourceRef,
+    ) -> Result<(), Refusal> {
+        let row = RelationRow {
+            id: self.ids.relation(),
+            subject,
+            role: role::of(name),
+            object: on.clone(),
+            condition: Condition::default(),
+        };
+        let staged = Staged {
+            facts: self.host.facts,
+            rows: &self.rows,
+        };
+        check_row(self.host.policy, &staged, &row).map_err(Refusal::Row)?;
+        self.rows.push(row.clone());
+        self.changes.push(Change::AddRelation(row));
+        Ok(())
+    }
+
+    pub(super) fn grant_to(
+        &mut self,
+        principal: &PrincipalId,
+        name: &'static str,
+        on: &ResourceRef,
+    ) -> Result<(), Refusal> {
+        self.grant(
+            Subject::Principal {
+                id: principal.clone(),
+            },
+            name,
+            on,
+        )
+    }
+
+    /// Whether `principal` holds `name` on `on` by a stored row of its own.
+    pub(super) fn holds(
+        &self,
+        principal: &PrincipalId,
+        name: &'static str,
+        on: &ResourceRef,
+    ) -> bool {
+        let role = role::of(name);
+        self.host
+            .facts
+            .own_rows(principal, on)
+            .iter()
+            .any(|row| row.role == role)
+    }
+
+    /// Revokes the rows of `principal` on `on` that give one of `names`.
+    pub(super) fn revoke(
+        &mut self,
+        principal: &PrincipalId,
+        names: &[&'static str],
+        on: &ResourceRef,
+    ) {
+        let roles: Vec<RoleName> = names.iter().map(|name| role::of(name)).collect();
+        for row in self.host.facts.own_rows(principal, on) {
+            if roles.contains(&row.role) {
+                self.changes.push(Change::RevokeRelation(row.id));
+            }
+        }
+    }
+
+    pub(super) fn is_agent(&self, principal: &PrincipalId) -> bool {
+        self.host
+            .facts
+            .principal(principal)
+            .is_some_and(|facts| facts.kind.is(PrincipalKind::AGENT))
+    }
+
+    pub(super) fn conversation(&self, id: &ResourceId) -> Result<Conversation, Refusal> {
+        self.host
+            .facts
+            .conversation(id)
+            .ok_or(Refusal::UnknownConversation)
+    }
+
+    /// Records what an agent's backend says became of a delivery.
+    fn settle(&mut self, delivery: &DeliveryId, settlement: Settlement) -> Result<Reply, Refusal> {
+        let found = self
+            .host
+            .facts
+            .delivery(delivery)
+            .ok_or(Refusal::UnknownDelivery)?;
+        self.host.represents(self.caller, &found.principal)?;
+        // Settled once. Saying it again changes nothing.
+        if found.state == DeliveryState::Pending {
+            let state = match settlement {
+                Settlement::Taken => DeliveryState::Taken,
+                Settlement::Refused => DeliveryState::Refused,
+            };
+            self.changes.push(Change::SettleDelivery {
+                id: delivery.clone(),
+                state,
+            });
+        }
+        Ok(Reply::Done)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::id::OrgId;
+    use crate::memory::{Counter, MemoryHost};
+    use crate::policy::{Policy, RowError};
+    use crate::principal::{OrganizationFacts, OrganizationKind, PrincipalFacts, Standing};
+    use crate::resource::Scope;
+
+    /// A transition drafts no row that could not be written. No command
+    /// asks for such a row today, so the check is asked directly: a member
+    /// row for an agent.
+    #[test]
+    fn a_row_that_could_not_be_written_is_not_drafted() {
+        let policy = Policy::v1();
+        let organization = OrgId::new("org-harbor").expect("valid");
+        let facts = OrganizationFacts {
+            kind: OrganizationKind::Team,
+            person: None,
+        };
+        let mut store = MemoryHost::new(organization.clone(), facts);
+        let owner = PrincipalId::new("prn-mina").expect("valid");
+        let agent = PrincipalId::new("prn-lead").expect("valid");
+        let principals = [
+            (&owner, PrincipalKind::PERSON, None),
+            (&agent, PrincipalKind::AGENT, Some(owner.clone())),
+        ];
+        for (id, kind, owned_by) in principals {
+            let facts = PrincipalFacts {
+                scope: Scope::Organization(organization.clone()),
+                kind: PrincipalKind::known(kind),
+                standing: Standing::Active,
+                owner: owned_by,
+                expires_at_ms: None,
+            };
+            store.policy_facts().add_principal(id.clone(), facts);
+        }
+        let host = Host {
+            policy: &policy,
+            facts: &store,
+            organization: &organization,
+        };
+        let caller = Caller {
+            principal: owner,
+            device: None,
+            home: None,
+            acting: None,
+            context: Context {
+                now_ms: 1_000,
+                attested: true,
+            },
+        };
+        let mut ids = Counter::default();
+        let mut draft = Draft {
+            host: &host,
+            ids: &mut ids,
+            caller: &caller,
+            context: &caller.context,
+            rows: Vec::new(),
+            changes: Vec::new(),
+        };
+        let channel = host.conversation_ref(&ResourceId::new("general").expect("valid"));
+
+        let refused = draft.grant_to(&agent, role::CONVERSATION_MEMBER, &channel);
+        assert_eq!(refused, Err(Refusal::Row(RowError::HolderKind)));
+        assert!(draft.changes.is_empty());
+        // A row that may be written is drafted.
+        assert_eq!(draft.grant_to(&agent, role::AGENT_SEAT, &channel), Ok(()));
+        assert_eq!(draft.changes.len(), 1);
+    }
+}

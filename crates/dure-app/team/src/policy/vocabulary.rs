@@ -15,12 +15,15 @@ use crate::resource::ScopeKind;
 pub struct ActionSpec {
     /// The kind of resource the action is asked on.
     pub on: ResourceKind,
-    /// Whether only the resource's owner may do it. No relation row can grant
-    /// a reserved action.
+    /// Whether only the person who owns the resource may do it. No relation
+    /// row can grant a reserved action.
     pub reserved: bool,
-    /// Whether a row on an ancestor of the resource counts. Content actions
-    /// never inherit: only rows on the conversation itself grant them.
+    /// Whether a row on an ancestor of the resource counts, up to the first
+    /// boundary. What is asked on a conversation itself never inherits.
     pub inherits: bool,
+    /// Whether the actor must also be the one who made the resource, as the
+    /// author of a message is. A grant is still needed.
+    pub author_only: bool,
     /// Whether the person an agent is working for must be allowed too.
     pub requester_must_hold: bool,
     /// Whether a person in a team organization must make or confirm the
@@ -28,6 +31,21 @@ pub struct ActionSpec {
     pub needs_attestation: bool,
     /// Whether the action exists only in a team organization.
     pub team_only: bool,
+}
+
+impl ActionSpec {
+    /// An action asked on `kind`, with every attribute off.
+    pub fn on(kind: &str) -> Result<Self, InvalidToken> {
+        Ok(Self {
+            on: ResourceKind::new(kind)?,
+            reserved: false,
+            inherits: false,
+            author_only: false,
+            requester_must_hold: false,
+            needs_attestation: false,
+            team_only: false,
+        })
+    }
 }
 
 /// What the evaluator needs to know about one kind of resource.
@@ -41,13 +59,30 @@ pub struct KindSpec {
     pub boundary: bool,
 }
 
-/// A named bundle of actions, and the kinds of principal that may hold it.
+/// A named bundle of actions, given on one kind of resource to some kinds of
+/// principal.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RoleSpec {
+    /// The kind of resource a row gives the role on. Each action is asked on
+    /// this kind, or on a kind below it that it inherits from.
+    pub on: ResourceKind,
     pub actions: BTreeSet<Action>,
     /// A row gives this role only to a principal of one of these kinds. A
     /// row for any other kind is refused when written and ignored when read.
     pub holders: BTreeSet<PrincipalKind>,
+    /// A role the holder must also hold on the same object, by a row of its
+    /// own, for this one to count: a moderator is a member first.
+    pub requires: Option<RoleName>,
+}
+
+/// One role, as the vocabulary is told about it.
+#[derive(Clone, Copy, Debug)]
+pub struct RoleDef<'a> {
+    pub name: &'a str,
+    pub on: &'a str,
+    pub actions: &'a [&'a str],
+    pub holders: &'a [&'a str],
+    pub requires: Option<&'a str>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -56,18 +91,26 @@ pub enum PolicyError {
     Duplicate(String),
     UnknownKind(String),
     UnknownAction(String),
+    UnknownRole(String),
     /// A role may not carry a reserved action.
     ReservedInRole {
         role: String,
         action: String,
     },
-    /// A role's actions must all be askable where the role is given.
-    MixedRole {
+    /// A role's action must be asked on the role's kind, or on a kind below
+    /// it that the action inherits from without crossing a boundary.
+    OutOfReach {
         role: String,
+        action: String,
     },
     EmptyRole(String),
     /// A role names the kinds of principal that may hold it, each one known.
     RoleHolders {
+        role: String,
+    },
+    /// The role a role requires is given on the same kind, to at least the
+    /// same kinds of principal.
+    RoleRequires {
         role: String,
     },
 }
@@ -79,16 +122,17 @@ impl fmt::Display for PolicyError {
             Self::Duplicate(name) => write!(formatter, "{name} is already defined"),
             Self::UnknownKind(name) => write!(formatter, "unknown resource kind {name}"),
             Self::UnknownAction(name) => write!(formatter, "unknown action {name}"),
+            Self::UnknownRole(name) => write!(formatter, "unknown role {name}"),
             Self::ReservedInRole { role, action } => {
                 write!(
                     formatter,
                     "role {role} may not carry reserved action {action}"
                 )
             }
-            Self::MixedRole { role } => {
+            Self::OutOfReach { role, action } => {
                 write!(
                     formatter,
-                    "role {role} mixes actions of different resource kinds"
+                    "role {role} cannot carry {action} from where it is given"
                 )
             }
             Self::EmptyRole(role) => write!(formatter, "role {role} carries no action"),
@@ -96,6 +140,12 @@ impl fmt::Display for PolicyError {
                 write!(
                     formatter,
                     "role {role} must name known principal kinds as its holders"
+                )
+            }
+            Self::RoleRequires { role } => {
+                write!(
+                    formatter,
+                    "role {role} requires a role its holders cannot hold there"
                 )
             }
         }
@@ -134,6 +184,10 @@ impl Policy {
         self.kinds.get(kind)
     }
 
+    pub fn role(&self, role: &RoleName) -> Option<&RoleSpec> {
+        self.roles.get(role)
+    }
+
     pub fn kinds(&self) -> impl Iterator<Item = (&ResourceKind, &KindSpec)> {
         self.kinds.iter()
     }
@@ -144,13 +198,6 @@ impl Policy {
 
     pub fn roles(&self) -> impl Iterator<Item = (&RoleName, &RoleSpec)> {
         self.roles.iter()
-    }
-
-    /// The kind a role is given on: the one kind all its actions are asked
-    /// on.
-    pub fn role_kind(&self, role: &RoleName) -> Option<&ResourceKind> {
-        let action = self.roles.get(role)?.actions.iter().next()?;
-        Some(&self.actions.get(action)?.on)
     }
 
     /// Whether `role` may be held by a principal of kind `holder`.
@@ -171,22 +218,32 @@ impl Policy {
     }
 
     /// Whether a row may give `role` on an object of kind `object`: on the
-    /// role's own kind, or on a kind above it when every action of the role
-    /// inherits and no boundary lies between the two.
+    /// role's own kind, or on a kind above it that every action of the role
+    /// still reaches.
     pub fn role_fits(&self, role: &RoleName, object: &ResourceKind) -> bool {
-        let Some(spec) = self.roles.get(role) else {
-            return false;
-        };
-        let Some(mut current) = self.role_kind(role) else {
-            return false;
-        };
-        if current == object {
+        self.roles.get(role).is_some_and(|spec| {
+            &spec.on == object
+                || spec.actions.iter().all(|action| {
+                    self.actions
+                        .get(action)
+                        .is_some_and(|action| self.reaches(action, object))
+                })
+        })
+    }
+
+    /// Whether a row on an object of kind `object` can grant `action`: the
+    /// action is asked on that kind, or it inherits and no boundary lies
+    /// between the kind it is asked on and `object`. The boundary may be the
+    /// object itself: a row on a conversation reaches its messages, and a
+    /// row on the organization reaches neither.
+    fn reaches(&self, action: &ActionSpec, object: &ResourceKind) -> bool {
+        if &action.on == object {
             return true;
         }
-        let inherits = |action| self.actions.get(action).is_some_and(|spec| spec.inherits);
-        if !spec.actions.iter().all(inherits) {
+        if !action.inherits {
             return false;
         }
+        let mut current = &action.on;
         for _ in 0..MAX_ANCESTRY {
             let Some(kind) = self.kinds.get(current) else {
                 return false;
@@ -267,63 +324,73 @@ impl Policy {
         Ok(self)
     }
 
-    /// Adds a role. It may carry no reserved action, all its actions must be
-    /// asked on one kind, which is the kind the role is given on, and it
-    /// names the kinds of principal that may hold it.
-    pub fn with_role(
-        mut self,
-        role: &str,
-        actions: &[&str],
-        holders: &[&str],
-    ) -> Result<Self, PolicyError> {
-        let role = RoleName::new(role)?;
+    /// Adds a role. It carries no reserved action, each action reaches the
+    /// kind the role is given on, its holders are known kinds of principal,
+    /// and a role it requires is one its holders can hold on the same kind.
+    pub fn with_role(mut self, def: RoleDef<'_>) -> Result<Self, PolicyError> {
+        let role = RoleName::new(def.name)?;
+        let named = || def.name.to_string();
         if self.roles.contains_key(&role) {
-            return Err(PolicyError::Duplicate(role.to_string()));
+            return Err(PolicyError::Duplicate(named()));
         }
-        let mut carried = BTreeSet::new();
-        let mut on: Option<&ResourceKind> = None;
-        for action in actions {
+        let on = ResourceKind::new(def.on)?;
+        if !self.kinds.contains_key(&on) {
+            return Err(PolicyError::UnknownKind(on.to_string()));
+        }
+
+        let mut actions = BTreeSet::new();
+        for action in def.actions {
             let action = Action::new(*action)?;
             let Some(spec) = self.actions.get(&action) else {
                 return Err(PolicyError::UnknownAction(action.to_string()));
             };
             if spec.reserved {
                 return Err(PolicyError::ReservedInRole {
-                    role: role.to_string(),
+                    role: named(),
                     action: action.to_string(),
                 });
             }
-            if on.is_some_and(|kind| kind != &spec.on) {
-                return Err(PolicyError::MixedRole {
-                    role: role.to_string(),
+            if !self.reaches(spec, &on) {
+                return Err(PolicyError::OutOfReach {
+                    role: named(),
+                    action: action.to_string(),
                 });
             }
-            on = Some(&spec.on);
-            carried.insert(action);
+            actions.insert(action);
         }
-        if carried.is_empty() {
-            return Err(PolicyError::EmptyRole(role.to_string()));
+        if actions.is_empty() {
+            return Err(PolicyError::EmptyRole(named()));
         }
-        let mut allowed = BTreeSet::new();
-        for holder in holders {
+
+        let mut holders = BTreeSet::new();
+        for holder in def.holders {
             let holder = PrincipalKind::new(*holder)?;
             if !holder.is_known() {
-                return Err(PolicyError::RoleHolders {
-                    role: role.to_string(),
-                });
+                return Err(PolicyError::RoleHolders { role: named() });
             }
-            allowed.insert(holder);
+            holders.insert(holder);
         }
-        if allowed.is_empty() {
-            return Err(PolicyError::RoleHolders {
-                role: role.to_string(),
-            });
+        if holders.is_empty() {
+            return Err(PolicyError::RoleHolders { role: named() });
         }
+
+        let requires = def.requires.map(RoleName::new).transpose()?;
+        if let Some(required) = &requires {
+            let Some(spec) = self.roles.get(required) else {
+                return Err(PolicyError::UnknownRole(required.to_string()));
+            };
+            if spec.on != on || !holders.is_subset(&spec.holders) {
+                return Err(PolicyError::RoleRequires { role: named() });
+            }
+        }
+
         self.roles.insert(
             role,
             RoleSpec {
-                actions: carried,
-                holders: allowed,
+                on,
+                actions,
+                holders,
+                requires,
             },
         );
         Ok(self)
@@ -345,13 +412,16 @@ mod tests {
     }
 
     fn spec(on: &str) -> ActionSpec {
-        ActionSpec {
-            on: ResourceKind::new(on).expect("valid"),
-            reserved: false,
-            inherits: false,
-            requester_must_hold: false,
-            needs_attestation: false,
-            team_only: false,
+        ActionSpec::on(on).expect("valid")
+    }
+
+    fn role<'a>(name: &'a str, on: &'a str, actions: &'a [&'a str]) -> RoleDef<'a> {
+        RoleDef {
+            name,
+            on,
+            actions,
+            holders: &["person"],
+            requires: None,
         }
     }
 
@@ -367,17 +437,16 @@ mod tests {
         let member = RoleName::new("conversation.member").expect("valid");
         assert!(policy.role_grants(&member, &kind("person"), &read));
         assert_eq!(
-            policy.role_kind(&member).map(ResourceKind::as_str),
+            policy.role(&member).map(|spec| spec.on.as_str()),
             Some("conversation")
         );
     }
 
     #[test]
     fn a_role_cannot_carry_a_reserved_action() {
-        let policy = Policy::v1();
         assert_eq!(
-            policy
-                .with_role("agent.helper", &["agent.manage"], &["person"])
+            Policy::v1()
+                .with_role(role("agent.helper", "agent", &["agent.manage"]))
                 .unwrap_err(),
             PolicyError::ReservedInRole {
                 role: "agent.helper".into(),
@@ -387,20 +456,34 @@ mod tests {
     }
 
     #[test]
-    fn a_role_is_given_on_one_kind() {
+    fn a_role_carries_only_actions_that_reach_the_kind_it_is_given_on() {
+        // An organization action cannot be carried from a conversation, nor a
+        // conversation action from the organization above its boundary.
+        for (on, action) in [
+            ("conversation", "dm.open"),
+            ("organization", "conversation.read"),
+        ] {
+            assert_eq!(
+                Policy::v1()
+                    .with_role(role("mixed", on, &[action]))
+                    .unwrap_err(),
+                PolicyError::OutOfReach {
+                    role: "mixed".into(),
+                    action: action.into()
+                }
+            );
+        }
         assert_eq!(
             Policy::v1()
-                .with_role("mixed", &["conversation.read", "dm.open"], &["person"])
+                .with_role(role("nothing", "conversation", &[]))
                 .unwrap_err(),
-            PolicyError::MixedRole {
-                role: "mixed".into()
-            }
+            PolicyError::EmptyRole("nothing".into())
         );
         assert_eq!(
             Policy::v1()
-                .with_role("nothing", &[], &["person"])
+                .with_role(role("lost", "hologram", &["conversation.read"]))
                 .unwrap_err(),
-            PolicyError::EmptyRole("nothing".into())
+            PolicyError::UnknownKind("hologram".into())
         );
     }
 
@@ -441,10 +524,12 @@ mod tests {
         assert!(!policy.role_admits(&seat, &kind("person")));
 
         for holders in [&[][..], &["hologram"][..]] {
+            let def = RoleDef {
+                holders,
+                ..role("conversation.guest", "conversation", &["conversation.read"])
+            };
             assert_eq!(
-                Policy::v1()
-                    .with_role("conversation.guest", &["conversation.read"], holders)
-                    .unwrap_err(),
+                Policy::v1().with_role(def).unwrap_err(),
                 PolicyError::RoleHolders {
                     role: "conversation.guest".into()
                 }
@@ -452,31 +537,65 @@ mod tests {
         }
     }
 
-    /// Kinds below a conversation, and one role per shape, registered the
-    /// way a later slice registers messages.
-    fn with_messages() -> Policy {
+    #[test]
+    fn a_required_role_is_one_the_same_holders_can_hold_on_the_same_kind() {
+        let helper = |requires| RoleDef {
+            requires: Some(requires),
+            ..role(
+                "conversation.helper",
+                "conversation",
+                &["conversation.read"],
+            )
+        };
+        assert!(
+            Policy::v1()
+                .with_role(helper("conversation.member"))
+                .is_ok()
+        );
+        // Given on another kind, or held by another kind of principal.
+        for requires in ["organization.member", "agent.seat"] {
+            assert_eq!(
+                Policy::v1().with_role(helper(requires)).unwrap_err(),
+                PolicyError::RoleRequires {
+                    role: "conversation.helper".into()
+                },
+                "{requires}"
+            );
+        }
+        assert_eq!(
+            Policy::v1()
+                .with_role(helper("conversation.janitor"))
+                .unwrap_err(),
+            PolicyError::UnknownRole("conversation.janitor".into())
+        );
+    }
+
+    /// A space with files in it beside the built-in kinds, and one role per
+    /// shape.
+    fn with_files() -> Policy {
         let inherits = |on| ActionSpec {
             inherits: true,
             ..spec(on)
         };
         Policy::v1()
-            .with_kind("message", ScopeKind::Organization, Some("conversation"))
-            .and_then(|policy| {
-                policy.with_kind("space", ScopeKind::Organization, Some("organization"))
-            })
+            .with_kind("space", ScopeKind::Organization, Some("organization"))
             .and_then(|policy| policy.with_kind("file", ScopeKind::Organization, Some("space")))
             .and_then(|policy| policy.with_action("message.pin", inherits("message")))
             .and_then(|policy| policy.with_action("message.flag", spec("message")))
             .and_then(|policy| policy.with_action("file.browse", inherits("file")))
-            .and_then(|policy| policy.with_role("message.pinner", &["message.pin"], &["person"]))
-            .and_then(|policy| policy.with_role("message.flagger", &["message.flag"], &["person"]))
-            .and_then(|policy| policy.with_role("file.reader", &["file.browse"], &["person"]))
+            .and_then(|policy| {
+                policy.with_role(role("message.pinner", "message", &["message.pin"]))
+            })
+            .and_then(|policy| {
+                policy.with_role(role("message.flagger", "message", &["message.flag"]))
+            })
+            .and_then(|policy| policy.with_role(role("file.reader", "file", &["file.browse"])))
             .expect("the rows register")
     }
 
     #[test]
     fn a_role_fits_its_own_kind_and_kinds_above_it_up_to_a_boundary() {
-        let policy = with_messages();
+        let policy = with_files();
         let fits = |role: &str, object: &str| {
             policy.role_fits(
                 &RoleName::new(role).expect("valid"),
