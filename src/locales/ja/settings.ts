@@ -330,6 +330,7 @@ export const settings: Record<string, string> = {
 	"settings.common.app": "アプリ",
 	"settings.accounts.recovery.removeKeepsFiles": "アプリ一覧からアカウントを削除しても、プロファイルファイルは削除されません。",
 	"settings.accounts.removeFromApp": "アプリ一覧から削除",
+	"settings.accounts.activeSignedOut": "サインアウト済み。新しいエージェントはこのアカウントを使うため、再度サインインするか別のアカウントを選んでください。",
 	"settings.storage.appState.name": "アプリの状態",
 	"settings.general.description": "アプリの設定とメンテナンス",
 	"settings.storage.appHome.name": "アプリホーム",

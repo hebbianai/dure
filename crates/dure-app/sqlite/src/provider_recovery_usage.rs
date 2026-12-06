@@ -132,7 +132,62 @@ fn same_login(left: &ProviderCredentialProfileV1, right: &ProviderCredentialProf
             || left.credential_generation == right.credential_generation)
 }
 
-/// Picks the allowed account with the most observed headroom, in policy
+/// The accounts a provider's Agents ran on: each Agent's current runtime
+/// selection, and the source of each of its runtime transitions, where an
+/// account switch or a recovery move keeps the account it left. A rehost
+/// that changed an Agent's account, and an Agent removed since, leave no
+/// record, so a login can be missed; none is named that no Agent ran on.
+const RAN_LOGINS: &str = r#"
+SELECT json_extract(selection_json, '$.executionProfile.reference_id') AS reference_id,
+       json_extract(selection_json, '$.executionProfile.credential_generation')
+           AS credential_generation
+FROM agent_runtime_selections
+WHERE provider_id = ?1
+  AND json_extract(selection_json, '$.executionProfile.kind') = 'credential_reference'
+UNION
+SELECT json_extract(transition.record_json, '$.intent.source.executionProfile.reference_id'),
+       json_extract(transition.record_json,
+           '$.intent.source.executionProfile.credential_generation')
+FROM agent_runtime_transitions AS transition
+JOIN agents ON agents.agent_id = transition.agent_id
+WHERE agents.provider_id = ?1
+  AND json_extract(transition.record_json, '$.intent.source.executionProfile.kind')
+      = 'credential_reference'
+"#;
+
+/// The logins a provider's Agents ran on, as `RAN_LOGINS` reads them. Older
+/// records name an account without its credential generation.
+pub(crate) struct RanLogins(Vec<(String, Option<String>)>);
+
+impl RanLogins {
+    /// Whether an Agent ran on `profile`'s login, by any ID registered for it.
+    pub(crate) fn contains(&self, profile: &ProviderCredentialProfileV1) -> bool {
+        self.0.iter().any(|(reference_id, generation)| {
+            *reference_id == profile.reference_id
+                || generation.as_ref() == Some(&profile.credential_generation)
+        })
+    }
+}
+
+pub(crate) async fn ran_logins_on(
+    connection: &mut SqliteConnection,
+    provider_id: &ProviderIdV1,
+) -> Result<RanLogins, DomainStoreErrorV1> {
+    let rows = sqlx::query(RAN_LOGINS)
+        .bind(provider_id.as_str())
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(|error| map_sqlx("read_provider_recovery_agent_ran", error))?;
+    Ok(RanLogins(
+        rows.into_iter()
+            .map(|row| (row.get("reference_id"), row.get("credential_generation")))
+            .collect(),
+    ))
+}
+
+/// Picks the allowed account with the most observed headroom; between equal
+/// headroom, one an Agent already ran on, since a login no Agent ran on
+/// through Dure may open on its provider's one-time notices; then policy
 /// order. It never returns the source's own login, one in `unusable`, or one
 /// an Agent found signed out since its last reading.
 pub(crate) async fn select_on(
@@ -142,7 +197,12 @@ pub(crate) async fn select_on(
     unusable: &[ProviderCredentialProfileV1],
     observed_at_ms: i64,
 ) -> Result<Option<ProviderRecoveryAccountV1>, DomainStoreErrorV1> {
-    let mut best: Option<(&ProviderRecoveryAccountV1, f64)> = None;
+    // A policy names accounts of its own provider only.
+    let Some(first) = accounts.first() else {
+        return Ok(None);
+    };
+    let ran = ran_logins_on(connection, &first.profile.provider_id).await?;
+    let mut best: Option<(&ProviderRecoveryAccountV1, (f64, bool))> = None;
     for account in accounts {
         let source_login = match source {
             AgentExecutionProfileV1::CredentialReference {
@@ -197,7 +257,10 @@ pub(crate) async fn select_on(
         if usage.is_some_and(|used| used >= 100.0) {
             continue;
         }
-        let rank = usage.unwrap_or(f64::INFINITY);
+        let rank = (
+            usage.unwrap_or(f64::INFINITY),
+            !ran.contains(&account.profile),
+        );
         if best.is_none_or(|(_, previous)| rank < previous) {
             best = Some((account, rank));
         }

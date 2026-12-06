@@ -52,7 +52,7 @@ import {
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import type { StructuredAgentRuntimeProjectionGenerationV1 } from "@/lib/agents/agentRuntimeProjectionRecovery";
 import type { AgentStructuredInteractionProfileV1 } from "@/lib/agents/chat/agentInteractionProfile";
-import { latestTurnFailure } from "@/lib/agents/chat/turnFailureReason";
+import { latestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
 import { usageLimitHandoffState } from "@/lib/agents/usageLimitHandoffState";
 import {
 	providerLoginCmd,

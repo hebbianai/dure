@@ -1053,7 +1053,6 @@ async fn dch1_replay_commits_before_ack_and_reconciles_the_pending_snapshot() {
                         "kind": "assistant_message_completed",
                         "payload": {
                             "blockCount": 1,
-                            "error": null,
                             "parentToolUseId": null,
                             "providerMessageId": "message-claude-1",
                             "providerSessionId": "session-claude-1"
@@ -2171,6 +2170,113 @@ fn a_reported_reset_stays_with_the_failed_turn_before_its_failure() {
         failed(json!({ "clientMessageId": "client-claude-1", "reason": "usage_limit" })).len(),
         1
     );
+}
+
+#[test]
+fn claudes_own_cause_stays_with_the_failed_turn_before_its_failure() {
+    let session = AgentInteractionSessionIdV1::new("interaction-claude-1").unwrap();
+    let failed = |cause: Value| {
+        map_event(
+            &session,
+            &identity(),
+            &ClaudeDch1ProviderEvent {
+                sequence: 7,
+                kind: "turn_failed".into(),
+                payload: json!({
+                    "clientMessageId": "client-claude-1",
+                    "reason": "provider_error",
+                    "cause": cause,
+                }),
+            },
+            1_000,
+        )
+        .unwrap()
+        .mutations
+        .into_iter()
+        .map(|mutation| match mutation {
+            AgentTimelineMutationV1::Append { item } => item,
+            other => panic!("expected appended rows: {other:?}"),
+        })
+        .collect::<Vec<_>>()
+    };
+    let words = "API Error: 400 Claude Code 2.1.234 does not support this model; \
+                 version 2.1.290 or newer is required.";
+    let rows = failed(json!({
+        "error": "unknown",
+        "status": 400,
+        "message": words,
+        "requiredRuntimeVersion": "2.1.290",
+    }));
+    let [evidence, error, terminal] = rows.as_slice() else {
+        panic!("expected the cause, Claude's words, then the failure: {rows:?}");
+    };
+    assert_eq!(
+        evidence.body,
+        AgentTimelineItemBodyV1::ProviderEvidence {
+            namespace: "provider.claude".into(),
+            kind: dure_app::AGENT_TURN_FAILURE_CAUSE_EVIDENCE_KIND_V1.into(),
+            value: json!({
+                "error": "unknown",
+                "status": 400,
+                "requiredRuntimeVersion": "2.1.290",
+            }),
+        }
+    );
+    assert_eq!(
+        error.body,
+        AgentTimelineItemBodyV1::Error {
+            code: dure_app::AGENT_PROVIDER_ERROR_CODE_V1.into(),
+            message: words.into(),
+        }
+    );
+    for row in [evidence, error] {
+        assert_eq!(row.client_message_id, terminal.client_message_id);
+    }
+    assert_eq!(
+        terminal.body,
+        AgentTimelineItemBodyV1::Lifecycle {
+            state: AgentTimelineLifecycleStateV1::TurnFailed,
+            detail: Some("provider_error".into()),
+        }
+    );
+
+    // A dropped connection has no status; without words the class stands in.
+    // A required version that is no version is dropped.
+    let rows = failed(json!({
+        "error": "server_error",
+        "status": null,
+        "message": null,
+        "requiredRuntimeVersion": "2.1",
+    }));
+    assert_eq!(
+        rows.iter().map(|row| row.body.clone()).collect::<Vec<_>>()[..2],
+        [
+            AgentTimelineItemBodyV1::ProviderEvidence {
+                namespace: "provider.claude".into(),
+                kind: dure_app::AGENT_TURN_FAILURE_CAUSE_EVIDENCE_KIND_V1.into(),
+                value: json!({ "error": "server_error", "status": null }),
+            },
+            AgentTimelineItemBodyV1::Error {
+                code: dure_app::AGENT_PROVIDER_ERROR_CODE_V1.into(),
+                message: "server_error".into(),
+            },
+        ]
+    );
+    // A malformed cause is dropped, never the failure it came with.
+    for cause in [
+        json!({ "error": "Server Error", "status": 99, "message": "" }),
+        json!("unknown"),
+    ] {
+        let rows = failed(cause);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert!(matches!(
+            rows[0].body,
+            AgentTimelineItemBodyV1::Lifecycle {
+                state: AgentTimelineLifecycleStateV1::TurnFailed,
+                ..
+            }
+        ));
+    }
 }
 
 #[test]

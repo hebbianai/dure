@@ -7,8 +7,13 @@ import {
 } from "@/lib/agents/chat/agentConversationContract";
 import { presentLifecycleRow } from "@/lib/agents/chat/lifecycleRowPresentation";
 import {
+	isTurnFailureCauseRow,
+	turnFailureCause,
+} from "@/lib/agents/chat/turnFailureCause";
+import {
 	parseTurnFailureReason,
-	type TurnFailureReason,
+	presentTurnFailure,
+	type TurnFailurePresentation,
 } from "@/lib/agents/chat/turnFailureReason";
 
 export type AgentChatActiveTurnV1 = AgentTimelineActiveTurnV1;
@@ -30,9 +35,11 @@ export interface AgentChatTurnBlock {
 	clientMessageId: string | null;
 	rows: AgentChatProjectedRow[];
 	state: AgentChatTurnState;
-	/** Why a failed turn failed, when its terminal row carried the shared
-	 * reason token; absent for every other state. */
-	failureReason?: TurnFailureReason;
+	/** How a failed turn's failure reads, when its terminal row carried the
+	 * shared reason token: with the provider's own cause, whose rows it takes
+	 * out of `rows`, and the terminal row's item id, which names the store's
+	 * latest failure when it is this one. Absent for every other state. */
+	failure?: TurnFailurePresentation & { readonly itemId: string };
 	assistantMarkdown: string;
 	/** Wall-clock span between the turn's durable start and terminal lifecycle
 	 * rows — real backend timestamps, never invented; null while active or when
@@ -340,17 +347,33 @@ function foldToolSnapshots(
 	return projected;
 }
 
+/** `timeline` is the whole projected page: a failed turn's cause rows
+ * include provider evidence, which never joins a turn's rows. */
 function finishTurn(
 	turn: PendingTurn,
 	state: AgentChatTurnState,
 	endedAtMs: number | null = null,
 	terminalRow?: AgentTimelineRowV1,
+	timeline: readonly AgentTimelineRowV1[] = [],
 ): AgentChatTurnBlock {
-	const rows = foldToolSnapshots(turn.rows);
 	const failureReason =
 		state === "failed" && terminalRow?.item.body.type === "lifecycle"
 			? parseTurnFailureReason(terminalRow.item.body.detail)
 			: undefined;
+	const failedMessageId = failureReason
+		? (terminalRow?.item.clientMessageId ?? null)
+		: null;
+	const failure = failureReason &&
+		terminalRow && {
+			itemId: terminalRow.item.itemId,
+			...presentTurnFailure(
+				failureReason,
+				turnFailureCause(timeline, failedMessageId),
+			),
+		};
+	const rows = foldToolSnapshots(
+		turn.rows.filter((row) => !isTurnFailureCauseRow(row, failedMessageId)),
+	);
 	return {
 		kind: "turn",
 		key: turn.key,
@@ -358,7 +381,7 @@ function finishTurn(
 		clientMessageId: turn.clientMessageId,
 		rows,
 		state,
-		...(failureReason ? { failureReason } : {}),
+		...(failure ? { failure } : {}),
 		workedMs:
 			state !== "active" && turn.startedAtMs !== null && endedAtMs !== null
 				? Math.max(0, endedAtMs - turn.startedAtMs)
@@ -454,7 +477,9 @@ export function projectAgentChatTranscript(
 
 		const terminalState = terminalTurnState(row);
 		if (active && terminalState && rowMatchesTurn(row, active)) {
-			blocks.push(finishTurn(active, terminalState, row.item.createdAtMs, row));
+			blocks.push(
+				finishTurn(active, terminalState, row.item.createdAtMs, row, rows),
+			);
 			active = undefined;
 			partialAnchor = timelineRevision(row);
 			continue;
@@ -473,6 +498,7 @@ export function projectAgentChatTranscript(
 					terminalState,
 					null,
 					row,
+					rows,
 				),
 			);
 			partialRows = [];

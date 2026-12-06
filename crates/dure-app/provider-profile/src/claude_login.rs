@@ -74,7 +74,6 @@ mod tests {
 
     #[test]
     fn the_keychain_item_is_named_by_the_config_directory_hash() {
-        // The same vector the app's native login check pins.
         assert_eq!(claude_keychain_service(None), "Claude Code-credentials");
         assert_eq!(
             claude_keychain_service(Some("/tmp/claude-work")),

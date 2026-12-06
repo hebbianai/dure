@@ -261,6 +261,11 @@ if (import.meta.env.DEV) {
 			probe.runChatProviderExitProbe(),
 		);
 	}
+	if (qaParams.has("qaChatTurnFailure")) {
+		void import("./qa/chatTurnFailure").then((probe) =>
+			probe.runChatTurnFailureProbe(),
+		);
+	}
 	if (qaParams.has("qaChatHeldPrompt")) {
 		void import("./qa/chatHeldPrompt").then((probe) =>
 			probe.runChatHeldPromptProbe(),
