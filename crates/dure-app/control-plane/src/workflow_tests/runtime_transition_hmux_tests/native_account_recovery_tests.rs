@@ -7,7 +7,7 @@ use super::*;
 use dure_app::{
     AgentNativeRecoveryContinuationV1, AgentNativeTurnFailureV1, AgentRecoveryAttemptV1,
     AgentRecoveryStopV1, AgentRecoveryStore, AgentTurnFailureReasonV1, ProviderRecoveryAccountV1,
-    ProviderRecoveryPolicyPutV1, ProviderRecoveryStore, agent_runtime_transition_identity,
+    ProviderRecoveryPolicyPutV1, ProviderRecoveryStore,
 };
 use hmux_client::{AgentRuntimeActivity, AgentRuntimeAttention, AgentTurnFailure};
 
@@ -304,21 +304,24 @@ async fn limit_failure_moves_the_conversation_and_continues_it_once() {
     RealHmux::assert_exited(&original).await;
     let operation_id = selection.selected_by_operation_id.clone().unwrap();
     // The unfinished attempt resumes as it is; reading it writes nothing.
-    let Some(AgentRecoveryAttemptV1::Native(switched)) = state
+    let attempt = state
         .store
         .prepare_agent_recovery(&agent_id, now_ms().unwrap(), None)
         .await
-        .unwrap()
-    else {
-        panic!("the switch leaves one unfinished native attempt");
-    };
+        .unwrap();
+    // The source's own login is never a target, so the pool sets it aside
+    // and the switch runs as the attempt's next target.
     assert_eq!(
-        agent_runtime_transition_identity(&switched.attempt_id)
-            .unwrap()
-            .0,
-        operation_id,
+        attempt
+            .as_ref()
+            .map(|attempt| attempt.runtime_operation_id().unwrap()),
+        Some(operation_id.clone()),
         "the switch is the recovery attempt's own operation"
     );
+    let Some(AgentRecoveryAttemptV1::Native(switched)) = attempt else {
+        panic!("the switch leaves one unfinished native attempt");
+    };
+    assert_eq!(switched.unusable_targets, vec![accounts[0].profile.clone()]);
     assert_eq!(
         switched.continuation,
         AgentNativeRecoveryContinuationV1::NotStarted
