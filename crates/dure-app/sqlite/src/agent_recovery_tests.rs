@@ -479,6 +479,76 @@ async fn fresh_usage_precedes_unknown_and_recent_limits_survive_restart() {
     );
 }
 
+/// Between equal headroom, recovery takes a login an Agent already ran on:
+/// one no Agent ran on through Dure may open on its provider's one-time
+/// notices. More headroom still wins. A login an Agent switched away from
+/// still counts, through the switch that left it.
+#[tokio::test]
+async fn equal_headroom_prefers_a_login_an_agent_ran_on() {
+    let root = TempDir::new().unwrap();
+    let store = initialized(&root.path().join("ran.sqlite")).await;
+    let profiles = policy().accounts;
+    let [ran, never_ran, other] = [&profiles[0], &profiles[1], &profiles[2]];
+    let observe = |profile: &ProviderRecoveryAccountV1, used_percent, observed_at_ms| {
+        ProviderRecoveryUsageV1 {
+            profile: profile.profile.clone(),
+            used_percent: Some(used_percent),
+            observed_at_ms,
+        }
+    };
+    let mut connection = store.pool.acquire().await.unwrap();
+    let source = other.execution_profile();
+    let order = [never_ran.clone(), ran.clone()];
+    let pick = |picked: Option<ProviderRecoveryAccountV1>| picked.unwrap().profile.reference_id;
+
+    // The store's Agent runs on account-a; neither login has a reading.
+    let picked =
+        crate::provider_recovery_usage::select_on(&mut connection, &order, &source, &[], 400)
+            .await
+            .unwrap();
+    assert_eq!(pick(picked), ran.profile.reference_id);
+    for account in [never_ran, ran] {
+        crate::provider_recovery_usage::observe_on(&mut connection, &observe(account, 0.0, 390))
+            .await
+            .unwrap();
+    }
+    let picked =
+        crate::provider_recovery_usage::select_on(&mut connection, &order, &source, &[], 400)
+            .await
+            .unwrap();
+    assert_eq!(pick(picked), ran.profile.reference_id, "equal readings");
+    crate::provider_recovery_usage::observe_on(&mut connection, &observe(ran, 10.0, 395))
+        .await
+        .unwrap();
+    let picked =
+        crate::provider_recovery_usage::select_on(&mut connection, &order, &source, &[], 400)
+            .await
+            .unwrap();
+    assert_eq!(
+        pick(picked),
+        never_ran.profile.reference_id,
+        "more headroom wins"
+    );
+    drop(connection);
+
+    // The Agent moves to account-b; account-a stays a login it ran on.
+    let record = prepare(&store).await;
+    switch(&store, &record, &record.attempt_id).await;
+    let mut connection = store.pool.acquire().await.unwrap();
+    let moved = record.target.unwrap();
+    assert_eq!(moved.profile, never_ran.profile);
+    let picked = crate::provider_recovery_usage::select_on(
+        &mut connection,
+        &[other.clone(), ran.clone()],
+        &moved.execution_profile(),
+        &[],
+        31 * 60 * 1000,
+    )
+    .await
+    .unwrap();
+    assert_eq!(pick(picked), ran.profile.reference_id);
+}
+
 #[tokio::test]
 async fn removing_permission_or_changing_the_goal_prevents_retained_resend() {
     use dure_app::{AgentGoalPutRequestV1, AgentGoalStatusV1, AgentGoalStore};

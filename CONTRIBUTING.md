@@ -128,10 +128,13 @@ verified. [Official downloads](https://www.dureai.dev/download/mac/) are availab
 for users who want the distributed build.
 
 The build checks free disk space and concurrent reservations before it starts.
-The current local full-build requirement is 110 GiB free, plus other active build
-reservations. Follow the actual refusal message and inspect `pnpm disk:status`
-instead of bypassing admission. The build budgets are defined in
-[disk-space.mjs](scripts/lib/disk-space.mjs). Refusals and `pnpm disk:status`
+A fresh local full build needs 110 GiB free (a 60 GiB floor plus a 50 GiB
+budget), plus other active build reservations. A rebuild requests its budget
+minus the warm output a completed cargo build already left in its own target
+directories, and never less than 8 GiB; the admission line and any refusal name
+the warm output counted. Follow the actual refusal message and inspect
+`pnpm disk:status` instead of bypassing admission. The build budgets are
+defined in [disk-space.mjs](scripts/lib/disk-space.mjs). Refusals and `pnpm disk:status`
 show up to eight reservation holders, including PID, worktree, build class,
 reserved size, elapsed age and observed liveness. `pnpm disk:status --json`
 provides the same bounded snapshot. Status inspection does not delete caches.

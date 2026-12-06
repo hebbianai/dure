@@ -2020,10 +2020,67 @@ test("a controller without a mid-turn channel refuses steering as unsupported", 
 	client.detach();
 });
 
-test("a failed turn forwards the driver's classified reason and drops anything else", async () => {
+test("a failed turn forwards the driver's classified reason and Claude's bounded cause", async () => {
 	const failure = (fields) => Object.assign(new Error("provider_turn_failed"), fields);
+	const words =
+		"API Error: 400 Claude Code 2.1.234 does not support this model; version 2.1.290 or newer is required.";
 	for (const [index, [thrown, expected, reset]] of [
 		[failure({ reason: "usage_limit" }), "usage_limit", {}],
+		// Claude's own class, status and words travel with the failure.
+		[
+			failure({
+				reason: "provider_error",
+				providerCause: {
+					error: "unknown",
+					message: words,
+					requiredRuntimeVersion: "2.1.290",
+					status: 400,
+				},
+			}),
+			"provider_error",
+			{
+				cause: {
+					error: "unknown",
+					message: words,
+					requiredRuntimeVersion: "2.1.290",
+					status: 400,
+				},
+			},
+		],
+		// A connection that dropped has no HTTP status; a malformed class or
+		// oversized text is dropped, not forwarded.
+		[
+			failure({
+				reason: "provider_error",
+				providerCause: {
+					error: "Server Error",
+					message: "x".repeat(4 * 1024 + 1),
+					status: null,
+				},
+			}),
+			"provider_error",
+			{},
+		],
+		[
+			failure({
+				reason: "provider_error",
+				providerCause: {
+					error: "server_error",
+					message: "API Error: Connection dropped",
+					requiredRuntimeVersion: "newer",
+					status: 0,
+				},
+			}),
+			"provider_error",
+			{
+				cause: {
+					error: "server_error",
+					message: "API Error: Connection dropped",
+					requiredRuntimeVersion: null,
+					status: null,
+				},
+			},
+		],
 		// A limit failure keeps the reset its provider reported; nothing else does.
 		[
 			failure({ reason: "usage_limit", resetsAtMs: 1_800_000_000_000 }),

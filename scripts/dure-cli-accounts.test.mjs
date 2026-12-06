@@ -244,7 +244,7 @@ test("list --json returns each provider's summarized logins", async () => {
   assert.deepEqual(JSON.parse(f.output[0]), { schemaVersion: 1, kind: "dure.accounts.list", backend: "vm",
     providers: [{ providerId: "codex", policy: null, loginsObserved: true, registeredAccounts: [
       { referenceId: "codex-work", aliasReferenceIds: [], credentialGeneration: "credential-v2-work",
-        name: null, profileName: null, signedIn: true, usage: null, organization: null }] }] });
+        name: null, profileName: null, signedIn: true, usage: null, organization: null, agentRan: null }] }] });
 
   const { logins: _, ...unobserved } = listed("codex", []);
   const older = fixture(() => ({ result: unobserved }));

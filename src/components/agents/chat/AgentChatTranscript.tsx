@@ -1,6 +1,10 @@
 import { type ReactNode, useCallback, useEffect, useMemo, useRef } from "react";
 import { TranscriptContents } from "@/components/agents/chat/AgentChatTimelineRows";
 import {
+	type ChatTurnFailureRecovery,
+	ChatTurnFailureSurfaceProvider,
+} from "@/components/agents/chat/ChatTurnFailureActions";
+import {
 	type ProviderHistoryGaps,
 	ProviderHistoryGapContext,
 } from "@/components/agents/chat/ProviderHistoryGapContext";
@@ -24,13 +28,15 @@ import { t } from "@/lib/i18n";
  * than the seeded window and the gaps between its rows loading on request.
  * What follows the conversation is the caller's: the pane and its large
  * window put the team line, goal and composer below it as `children`; the
- * Work view puts the goal and composer there. */
+ * Work view puts the goal and composer there. A failed turn and the composer
+ * below share the pane's `recovery` and one model picker. */
 export function AgentChatTranscript({
 	session,
 	typography,
 	renderPending,
 	onReady,
 	shimmer = true,
+	recovery,
 	children,
 }: {
 	session: AgentChatSessionView;
@@ -43,6 +49,8 @@ export function AgentChatTranscript({
 	/** Whether the active turn's line may shimmer here. One line shimmers per
 	 * pane: while the composer owns it (a launch switch), this is false. */
 	shimmer?: boolean;
+	/** Credential recoveries the pane offers under a failed turn. */
+	recovery?: ChatTurnFailureRecovery;
 	children?: ReactNode;
 }) {
 	const readyReported = useRef(false);
@@ -163,25 +171,27 @@ export function AgentChatTranscript({
 					{t("agents.chat.reconnecting")}
 				</LoadingRow>
 			)}
-			<ProviderHistoryGapContext.Provider value={gaps}>
-				<TranscriptContents
-					page={page}
-					active={Boolean(session.activeTurn)}
-					shimmerTurn={shimmerTurn}
-					loadingOlder={session.loadingOlder || (older?.loading ?? false)}
-					olderHistoryError={
-						session.olderHistoryError ??
-						(older?.failed ? t("agents.chat.historyBoundary") : undefined)
-					}
-					// The store's own older rows come first; past them, the
-					// provider transcript's.
-					onLoadOlder={
-						storePage?.hasMore ? session.loadOlder : loadOlderHistory
-					}
-					renderPending={renderPending}
-				/>
-			</ProviderHistoryGapContext.Provider>
-			{children}
+			<ChatTurnFailureSurfaceProvider recovery={recovery}>
+				<ProviderHistoryGapContext.Provider value={gaps}>
+					<TranscriptContents
+						page={page}
+						active={Boolean(session.activeTurn)}
+						shimmerTurn={shimmerTurn}
+						loadingOlder={session.loadingOlder || (older?.loading ?? false)}
+						olderHistoryError={
+							session.olderHistoryError ??
+							(older?.failed ? t("agents.chat.historyBoundary") : undefined)
+						}
+						// The store's own older rows come first; past them, the
+						// provider transcript's.
+						onLoadOlder={
+							storePage?.hasMore ? session.loadOlder : loadOlderHistory
+						}
+						renderPending={renderPending}
+					/>
+				</ProviderHistoryGapContext.Provider>
+				{children}
+			</ChatTurnFailureSurfaceProvider>
 		</div>
 	);
 }

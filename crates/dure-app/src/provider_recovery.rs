@@ -287,6 +287,14 @@ pub trait ProviderRecoveryStore: Send + Sync {
         &'a self,
         provider_id: &'a ProviderIdV1,
     ) -> DomainStoreFuture<'a, Vec<ProviderRecoverySignedOutV1>>;
+
+    /// The provider's registered logins Dure ran an Agent on, as this store
+    /// records Agents' runtimes. A login missing here may open on its
+    /// provider's one-time notices, which wait for a person.
+    fn provider_recovery_agent_ran<'a>(
+        &'a self,
+        provider_id: &'a ProviderIdV1,
+    ) -> DomainStoreFuture<'a, Vec<ProviderCredentialProfileV1>>;
 }
 
 #[cfg(test)]

@@ -814,6 +814,91 @@ async fn recovery_get_serves_each_login_observation_when_asked() {
     assert!(!observed.to_string().contains("codex-spare"));
 }
 
+/// The account IDs `provider_recovery.get` names as logins an Agent ran on.
+async fn agent_ran(state: &Arc<ServiceState>) -> Vec<String> {
+    let read = request_over_test_connection(
+        Arc::clone(state),
+        "provider_recovery.get",
+        "account_recovery.v1",
+        json!({ "schemaVersion": 1, "providerId": "codex" }),
+    )
+    .await;
+    read["result"]["agentRan"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|profile| profile["referenceId"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// `provider_recovery.get` names the logins Dure ran an Agent on, so a
+/// client can say which one no Agent ran on yet, and recovery prefers a
+/// login an Agent ran on over one with equal headroom that none did: the
+/// latter may open on its provider's one-time notices, which wait for a
+/// person.
+#[tokio::test]
+async fn recovery_serves_and_prefers_the_logins_an_agent_ran_on() {
+    let (_root, state, _, agent_id) =
+        recovery_pool_fixture(&["never-ran", "ran"], &[], |_, _| false).await;
+    let provider_id = ProviderIdV1::new("codex").unwrap();
+    // The limited Agent runs on the provider's default login.
+    assert!(agent_ran(&state).await.is_empty());
+
+    let ran = dure_app::ProviderCredentialProfileStore::provider_credential_profiles(
+        state.store.as_ref(),
+        &provider_id,
+    )
+    .await
+    .unwrap()
+    .into_iter()
+    .find(|profile| profile.reference_id == "ran")
+    .unwrap();
+    let teammate = AgentIdV1::new("account-recovery-teammate").unwrap();
+    state
+        .store
+        .upsert_agent(&AgentRecordV1 {
+            agent_id: teammate.clone(),
+            workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
+            provider_id: provider_id.clone(),
+            display_name: "Teammate".into(),
+            created_at_ms: 3,
+            updated_at_ms: 3,
+        })
+        .await
+        .unwrap();
+    dure_app::AgentRuntimeTransitionStore::initialize_agent_runtime_selection(
+        state.store.as_ref(),
+        &dure_app::AgentRuntimeSelectionV1 {
+            schema_version: 1,
+            agent_id: teammate,
+            provider_id,
+            interaction_profile: dure_app::AgentInteractionProfileV1::StructuredProtocol,
+            execution_profile: AgentExecutionProfileV1::CredentialReference {
+                reference_id: ran.reference_id,
+                credential_generation: Some(ran.credential_generation),
+            },
+            permission_mode: dure_app::ProviderPermissionModeV1::Default,
+            model: None,
+            effort: None,
+            revision: 1,
+            selected_by_operation_id: None,
+            updated_at_ms: 3,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(agent_ran(&state).await, ["ran"]);
+
+    // Neither login has a usage reading; policy order alone would pick
+    // "never-ran".
+    assert_eq!(
+        crate::agent_recovery::advance(&state, &agent_id).await,
+        Ok(crate::agent_recovery::AgentRecoveryHoldV1::Owned)
+    );
+    assert_eq!(selected_reference(&state, &agent_id).await, "ran");
+    assert_eq!(agent_ran(&state).await, ["ran"]);
+}
+
 #[tokio::test]
 async fn independent_clients_observe_the_same_retained_recovery_and_canonical_send_receipt() {
     let (_root, state, runtime, agent_id) = recovery_fixture(false).await;

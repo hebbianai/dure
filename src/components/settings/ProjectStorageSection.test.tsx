@@ -5,12 +5,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
 	scan: vi.fn(),
+	inspect: vi.fn(),
 	reclaim: vi.fn(),
 	openSettingsPage: vi.fn(),
 }));
 vi.mock("@/lib/ipc", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/ipc")>()),
 	scanReclaimableWorktrees: (path: string) => mocks.scan(path),
+	inspectCheckoutStorage: (path: string) => mocks.inspect(path),
 	reclaimWorktrees: (path: string, instances: unknown[]) =>
 		mocks.reclaim(path, instances),
 }));
@@ -20,7 +22,7 @@ vi.mock("@/lib/settings/settingsBus", async (importOriginal) => ({
 }));
 
 import { LowDiskSpaceNotice } from "@/components/scm/LowDiskSpaceNotice";
-import { FinishedWorktreesSection } from "@/components/settings/FinishedWorktreesSection";
+import { ProjectStorageSection } from "@/components/settings/ProjectStorageSection";
 import { setLang } from "@/lib/i18n";
 import {
 	resetWorktreeReclaimStoreForTest,
@@ -50,6 +52,37 @@ const SCAN = {
 	],
 };
 
+const GIB = 1024 * MIB;
+
+interface ScanFixture {
+	repositoryPath: string;
+	checkouts: {
+		instance: ReturnType<typeof instance>;
+		branch: string | null;
+		hold: string | null;
+		sizeBytes: number | null;
+	}[];
+}
+
+/** The same project as a scan, as an inspection reports it. */
+function storageOf(scan: ScanFixture) {
+	return {
+		repositoryPath: scan.repositoryPath,
+		volume: { id: "1", freeBytes: 40 * GIB, totalBytes: 400 * GIB },
+		checkouts: [
+			{ path: "/work/app", branch: "main", main: true, buildOutputBytes: 2 * GIB, reclaim: null, reclaimReason: null },
+			...scan.checkouts.map((checkout, index) => ({
+				path: checkout.instance.canonicalPath,
+				branch: checkout.branch,
+				main: false,
+				buildOutputBytes: [6 * GIB, 0, 12 * GIB, 0][index] ?? 0,
+				reclaim: checkout,
+				reclaimReason: checkout.hold ? null : index === 0 ? "merged" : "no_session",
+			})),
+		],
+	};
+}
+
 beforeEach(() => {
 	setLang("en");
 	useStore.setState({
@@ -64,28 +97,58 @@ afterEach(() => {
 	cleanup();
 	resetWorktreeReclaimStoreForTest();
 	mocks.scan.mockReset();
+	mocks.inspect.mockReset();
 	mocks.reclaim.mockReset();
 	mocks.openSettingsPage.mockReset();
 	useStore.setState({ projects: [] });
 	setLang("ko");
 });
 
-describe("FinishedWorktreesSection", () => {
-	it("scans local projects and lists what is safe to remove and what is kept, with reasons", async () => {
-		mocks.scan.mockResolvedValue(SCAN);
-		render(<FinishedWorktreesSection />);
-		expect(await screen.findByText("2 worktrees are safe to remove · 500MB")).toBeTruthy();
-		expect(mocks.scan.mock.calls).toEqual([["/work/app"]]);
-		expect(screen.getByText(".worktrees/1")).toBeTruthy();
-		expect(screen.getByText("Detached HEAD")).toBeTruthy();
-		expect(screen.getByText("Uncommitted or untracked changes")).toBeTruthy();
-		expect(screen.getByText("Locked")).toBeTruthy();
+describe("ProjectStorageSection", () => {
+	it("inspects local projects and shows free space, build output and what is safe to remove", async () => {
+		mocks.inspect.mockResolvedValue(storageOf(SCAN));
+		render(<ProjectStorageSection />);
+		expect(
+			await screen.findByText("Build output 20GB · 2 removable free 500MB"),
+		).toBeTruthy();
+		expect(mocks.inspect.mock.calls).toEqual([["/work/app"]]);
+		expect(mocks.scan).not.toHaveBeenCalled();
+		expect(screen.getByText("40GB free of 400GB")).toBeTruthy();
+		expect(screen.getByRole("meter", { name: "40GB free of 400GB" }).getAttribute("aria-valuenow")).toBe("90");
+		expect(screen.getByRole("button", { name: "Remove 2 · 500MB" })).toBeTruthy();
+		// One row per worktree: what removing frees, then what stays and why.
+		const list = screen.getByText("Kept").closest("div")?.parentElement;
+		expect(list?.textContent).toMatch(
+			/run-1300MBmerged.*Detached HEAD200MBno session.*Kept.*run-312GBUncommitted or untracked changes.*run-4Locked.*Main checkout\/work\/app2GB/su,
+		);
+		expect(screen.queryByText(".worktrees/1")).toBeNull();
 	});
 
-	it("removes them only after the in-place confirmation, then reports what it freed", async () => {
-		mocks.scan.mockResolvedValueOnce(SCAN);
-		render(<FinishedWorktreesSection />);
-		fireEvent.click(await screen.findByRole("button", { name: "Remove" }));
+	it("names each disk's projects when they are on several", async () => {
+		useStore.setState({
+			projects: [
+				{ id: "app", name: "app", path: "/work/app", kind: "local", isRepo: true },
+				{ id: "tools", name: "tools", path: "/data/tools", kind: "local", isRepo: true },
+			],
+		});
+		mocks.inspect.mockImplementation(async (path: string) =>
+			path === "/work/app"
+				? storageOf(SCAN)
+				: {
+						repositoryPath: "/data/tools",
+						volume: { id: "2", freeBytes: 512 * MIB, totalBytes: 2 * GIB },
+						checkouts: [],
+					},
+		);
+		render(<ProjectStorageSection />);
+		expect(await screen.findByText("40GB free of 400GB · app")).toBeTruthy();
+		expect(await screen.findByText("512MB free of 2GB · tools")).toBeTruthy();
+	});
+
+	it("removes them only after the in-place confirmation, then looks again the same way", async () => {
+		mocks.inspect.mockResolvedValueOnce(storageOf(SCAN));
+		render(<ProjectStorageSection />);
+		fireEvent.click(await screen.findByRole("button", { name: "Remove 2 · 500MB" }));
 		expect(mocks.reclaim).not.toHaveBeenCalled();
 		const confirm = screen.getByRole("alertdialog", {
 			name: "Remove 2 worktrees and free 500MB? Their branches are kept.",
@@ -94,12 +157,14 @@ describe("FinishedWorktreesSection", () => {
 			{ outcome: "removed", freedBytes: 300 * MIB },
 			{ outcome: "kept", hold: "in_use" },
 		]);
-		mocks.scan.mockResolvedValueOnce({
-			...SCAN,
-			checkouts: SCAN.checkouts.slice(1).map((checkout, index) =>
-				index === 0 ? { ...checkout, hold: "in_use", sizeBytes: null } : checkout,
-			),
-		});
+		mocks.inspect.mockResolvedValueOnce(
+			storageOf({
+				...SCAN,
+				checkouts: SCAN.checkouts.slice(1).map((checkout, index) =>
+					index === 0 ? { ...checkout, hold: "in_use", sizeBytes: null } : checkout,
+				),
+			}),
+		);
 		fireEvent.click(
 			Array.from(confirm.querySelectorAll("button")).find(
 				(button) => button.textContent === "Remove",
@@ -117,14 +182,29 @@ describe("FinishedWorktreesSection", () => {
 				`Kept ${SCAN.checkouts[1].instance.canonicalPath}: In use by a session or agent`,
 			),
 		).toBeTruthy();
-		expect(screen.getByText("No finished worktrees to remove")).toBeTruthy();
+		expect(mocks.inspect).toHaveBeenCalledTimes(2);
+		expect(mocks.scan).not.toHaveBeenCalled();
+		expect(await screen.findByText(/No finished worktrees to remove$/u)).toBeTruthy();
+	});
+
+	it("says nothing about build output when a project has none", async () => {
+		mocks.inspect.mockResolvedValue({
+			repositoryPath: "/work/app",
+			volume: { id: "1", freeBytes: 40 * GIB, totalBytes: 400 * GIB },
+			checkouts: [
+				{ path: "/work/app", branch: "main", main: true, buildOutputBytes: 0, reclaim: null, reclaimReason: null },
+			],
+		});
+		render(<ProjectStorageSection />);
+		expect(await screen.findByText("No finished worktrees to remove")).toBeTruthy();
+		expect(screen.queryByText(/^Build output \d/u)).toBeNull();
 	});
 
 	it("draws nothing without a local Git project", () => {
 		useStore.setState({ projects: [] });
-		const { container } = render(<FinishedWorktreesSection />);
+		const { container } = render(<ProjectStorageSection />);
 		expect(container.textContent).toBe("");
-		expect(mocks.scan).not.toHaveBeenCalled();
+		expect(mocks.inspect).not.toHaveBeenCalled();
 	});
 });
 

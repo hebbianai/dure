@@ -15,10 +15,8 @@ import {
 	accountMenuLimitDescription,
 } from "@/components/usage/AccountMenuLabel";
 import { useLoginIdentity } from "@/lib/agents/loginIdentity";
-import { providerLoginCmd } from "@/lib/agents/providers";
+import { openProviderSignIn } from "@/lib/agents/providerSignIn";
 import { t } from "@/lib/i18n";
-import { getDockview } from "@/lib/workspace/dock/dockRegistry";
-import { openCommandTerminalOn } from "@/lib/workspace/dock/openCommandTerminal";
 import { useStore } from "@/store";
 import { type AccountProfile, PROVIDERS, type Provider } from "@/types";
 
@@ -96,7 +94,6 @@ export function UsageAccountMenu({
 }) {
 	const accounts = useStore((state) => state.accounts);
 	const activeId = useStore((state) => state.activeAccounts[provider]);
-	const activeSpaceId = useStore((state) => state.activeSpaceId);
 	const setActiveAccount = useStore((state) => state.setActiveAccount);
 	const profiles: AccountChoice[] = [
 		{
@@ -158,15 +155,9 @@ export function UsageAccountMenu({
 							profile={profile}
 							limit={accountLimit?.(profile) ?? null}
 							onSelect={() => setActiveAccount(provider, profile.id)}
-							onLogin={() => {
-								const api = getDockview(activeSpaceId);
-								if (!api) return;
-								openCommandTerminalOn(api, {
-									title: t("common.loginWithName", { name: profile.name }),
-									command: providerLoginCmd(provider, profile.account),
-									closeOnSuccess: true,
-								});
-							}}
+							onLogin={() =>
+								openProviderSignIn(provider, profile.name, profile.account)
+							}
 						/>
 					))}
 				</DropdownMenuRadioGroup>

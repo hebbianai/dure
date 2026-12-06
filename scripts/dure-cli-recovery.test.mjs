@@ -230,7 +230,7 @@ test("get lists each login once with its local profile name, usage windows and r
   assert.deepEqual({ ...report, registeredAccounts: undefined }, { ...result, registeredAccounts: undefined });
   assert.deepEqual(report.registeredAccounts, [
     { referenceId: "acc-personal", aliasReferenceIds: [], credentialGeneration: "credential-v2-personal",
-      name: null, profileName: "claude-personal", signedIn: true, usage: null, organization: null },
+      name: null, profileName: "claude-personal", signedIn: true, usage: null, organization: null, agentRan: null },
     { referenceId: "acc-work-a", aliasReferenceIds: ["acc-work-b"], credentialGeneration: "credential-v2-work",
       name: null, profileName: "claude-work", signedIn: true, usage: {
         fiveHour: { usedPercent: 42, resetsAtMs: NOW + 2 * HOUR + 10 * MINUTE,
@@ -241,9 +241,36 @@ test("get lists each login once with its local profile name, usage windows and r
             fillsAtMs: NOW - 12 * MINUTE + Math.round((38.6 / ((61.4 * HOUR) / (4128 * MINUTE))) * HOUR) } },
         modelWeekly: [], otherWindows: [],
         observedAtMs: NOW - 12 * MINUTE, credits: null, usageResetsAvailable: null, lastCheck: null },
-      organization: null },
+      organization: null, agentRan: null },
     { referenceId: "acc-unmatched", aliasReferenceIds: [], credentialGeneration: "credential-v2-elsewhere",
-      name: null, profileName: null, signedIn: null, usage: null, organization: null },
+      name: null, profileName: null, signedIn: null, usage: null, organization: null, agentRan: null },
+  ]);
+});
+
+test("get marks each login no agent has run on through Dure yet", async () => {
+  const result = { schemaVersion: 1, policy: null, profiles: [
+    claudeProfile("acc-new", "credential-v2-new"),
+    claudeProfile("acc-work-a", "credential-v2-work"),
+    claudeProfile("acc-work-b", "credential-v2-work"),
+  ],
+  // An agent ran on the login under one of its IDs: the login is one.
+  agentRan: [claudeProfile("acc-work-b", "credential-v2-work")],
+  logins: [] };
+  const human = accountsCommand({ result, kind: "ssh" });
+  assert.equal(await human.run(), true);
+  assert.deepEqual(human.output.join("\n").split("\n").slice(1, 5), [
+    "  acc-new     name unknown  usage unknown",
+    "              No agent has run on this account through Dure yet",
+    "  acc-work-a  name unknown  usage unknown",
+    "              same login, also registered as acc-work-b",
+  ]);
+
+  const json = accountsCommand({ result, kind: "ssh", args: ["--json"] });
+  assert.equal(await json.run(), true);
+  assert.deepEqual(JSON.parse(json.output[0]).registeredAccounts.map(({ referenceId, agentRan }) =>
+    ({ referenceId, agentRan })), [
+    { referenceId: "acc-new", agentRan: false },
+    { referenceId: "acc-work-a", agentRan: true },
   ]);
 });
 
@@ -365,7 +392,7 @@ test("a remote backend's usage and sign-in come from its host without this compu
         fiveHour: { usedPercent: 5, resetsAtMs: NOW + 5 * HOUR - 10 * MINUTE, pace: null }, weekly: null,
         modelWeekly: [],
         otherWindows: [], observedAtMs: NOW, credits: null, usageResetsAvailable: null, lastCheck: null },
-      organization: null },
+      organization: null, agentRan: null },
   ]);
   const human = accountsCommand({ result, kind: "ssh", home, environment });
   assert.equal(await human.run(), true);

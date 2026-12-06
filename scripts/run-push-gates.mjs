@@ -6,7 +6,6 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { ensureHeadroom } from "./lib/build-storage-admission.mjs";
 import { exposeBuildStorageReservation } from "./lib/build-storage-reservation.mjs";
-import { buildStorageBudget } from "./lib/disk-space.mjs";
 import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
 import {
   inspectNodeDependencyInstall,
@@ -150,7 +149,7 @@ function main() {
   // as a source failure.
   const headroom = ensureHeadroom({
     label: "release verification",
-    requestedBytes: buildStorageBudget("full"),
+    buildClass: "full",
   });
   if (!headroom.ok) {
     console.error(headroom.message);
