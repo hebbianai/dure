@@ -16,6 +16,12 @@ export interface RecoveryAccount {
 	profile: RecoveryProfile;
 	name: string;
 }
+/** Accounts a person allowed to share agents whatever their organizations,
+ * by account ID (`default` is the provider's own login). */
+export interface RecoveryGroup {
+	name: string;
+	accounts: string[];
+}
 export interface RecoveryPolicy {
 	schemaVersion: 1;
 	providerId: string;
@@ -24,6 +30,8 @@ export interface RecoveryPolicy {
 	accounts: RecoveryAccount[];
 	/** Continue the same request once when the reported limit resets. */
 	continueAfterReset: boolean;
+	/** Set with the CLI; the app keeps them when it saves the policy. */
+	groups: RecoveryGroup[];
 	activatedAtMs: number | null;
 	updatedAtMs: number;
 }
@@ -68,6 +76,17 @@ export function parseRecoveryProfile(
 	};
 }
 
+function parseGroup(value: unknown): RecoveryGroup | undefined {
+	const group = asRecord(value);
+	return group &&
+		hasOnlyKeys(group, ["name", "accounts"]) &&
+		nonEmptyString(group.name) &&
+		Array.isArray(group.accounts) &&
+		group.accounts.every(nonEmptyString)
+		? { name: group.name, accounts: [...group.accounts] }
+		: undefined;
+}
+
 function parseAccount(value: unknown): RecoveryAccount | undefined {
 	const account = asRecord(value);
 	const profile = parseRecoveryProfile(account?.profile);
@@ -92,6 +111,7 @@ export function parseRecoveryPolicy(
 			"enabled",
 			"accounts",
 			"continueAfterReset",
+			"groups",
 			"activatedAtMs",
 			"updatedAtMs",
 		]) ||
@@ -111,10 +131,18 @@ export function parseRecoveryPolicy(
 	)
 		return;
 	const accounts = policy.accounts.map(parseAccount);
+	// Absent when none, as backends that predate groups send the policy.
+	const groups =
+		policy.groups === undefined
+			? []
+			: Array.isArray(policy.groups)
+				? policy.groups.map(parseGroup)
+				: [undefined];
 	if (
 		accounts.some(
 			(account) => !account || account.profile.providerId !== policy.providerId,
-		)
+		) ||
+		groups.some((group) => !group)
 	)
 		return;
 	return {
@@ -124,6 +152,7 @@ export function parseRecoveryPolicy(
 		enabled: policy.enabled,
 		accounts: accounts as RecoveryAccount[],
 		continueAfterReset: policy.continueAfterReset === true,
+		groups: groups as RecoveryGroup[],
 		activatedAtMs: policy.activatedAtMs,
 		updatedAtMs: policy.updatedAtMs,
 	};

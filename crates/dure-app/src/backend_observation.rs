@@ -10,6 +10,7 @@ pub fn is_durable_agent_observation(operation: &str) -> bool {
             | "agent_conversation.read_provider_history"
             | "agent_conversation.subscribe"
             | "agent_goal.get"
+            | "agent_recovery.pin.get"
             | "agent_recovery.read"
             | "agent_recovery.waits"
             | "agent_runtime.changes.subscribe"

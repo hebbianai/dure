@@ -9,6 +9,10 @@ pub(super) fn operation_body_capability(
         )
     {
         Some("browser.profile_recovery.v1")
+    } else if operation == "provider_recovery.put" && body.get("groups").is_some() {
+        // A backend with recovery groups also has account recovery and
+        // continuing after a reset.
+        Some("account_recovery.boundary.v1")
     } else if operation == "provider_recovery.put" && body.get("continueAfterReset").is_some() {
         // A backend with this switch also has account recovery.
         Some("account_recovery.continue_after_reset.v1")
@@ -195,6 +199,14 @@ mod tests {
                 &serde_json::json!({"enabled": true})
             ),
             Some("account_recovery.v1")
+        );
+        // Groups need the backend that keeps to the organization boundary.
+        assert_eq!(
+            operation_body_capability(
+                "provider_recovery.put",
+                &serde_json::json!({"continueAfterReset": true, "groups": []})
+            ),
+            Some("account_recovery.boundary.v1")
         );
     }
 
