@@ -184,6 +184,11 @@ if (import.meta.env.DEV) {
 			probe.runRunNameTitlesProbe(),
 		);
 	}
+	if (qaParams.has("qaWorkLargeWindow")) {
+		void import("./qa/workLargeWindow").then((probe) =>
+			probe.runWorkLargeWindowProbe(),
+		);
+	}
 	if (qaParams.has("qaWorkViewWindows")) {
 		void import("./qa/workViewWindows").then((probe) =>
 			probe.runWorkViewWindowsProbe(),

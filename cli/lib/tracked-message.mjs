@@ -10,7 +10,12 @@ import { sessionExitedError } from "./send-target-exited.mjs";
 import { collectSessionQuery } from "./session-query.mjs";
 import { sameGeneration } from "./session-runtime-projection.mjs";
 
-async function invoke(backend, method, body, { deadlineMs = 2500, signal } = {}) {
+/** Without `deadlineMs`, a request has the backend profile's deadline. A
+ * message open needs it: the backend answers only after it has stored the
+ * message and written its wake to the target's terminal, which can take
+ * seconds (#1219). Only `dure wait` bounds its repeated reads by its own
+ * request deadline. */
+async function invoke(backend, method, body, { deadlineMs, signal } = {}) {
   if (backend?.error) throw backend.error;
   const response = await performBackendProfileRequest(backend.profile, {
     operation: "orchestration.invoke", body: createOrchestrationRequest({ method, body }),
@@ -131,7 +136,7 @@ export async function sendTrackedMessage(target, text, { backend, hmuxCommand, t
       }
     }
   }
-  throw Object.assign(new Error(`Message submission outcome is unknown (${refusalReason(failure)}). Inspect with dure wait --message ${JSON.stringify(receiptPath)} --json; do not resend.`), { cause: failure, code: "message_submission_unknown", receiptPath });
+  throw Object.assign(new Error(`Message submission outcome is unknown (${refusalReason(failure)}). Read its state now with dure wait --message ${JSON.stringify(receiptPath)} --timeout 0 --json; do not resend.`), { cause: failure, code: "message_submission_unknown", receiptPath });
 }
 
 // A wake prompt names the first 12 characters of its receipt digest

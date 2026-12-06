@@ -92,6 +92,26 @@ function failureReply(messages) {
   return retried ? { content: [{ type: "text", text: fixture.failure.answer }], stop: "end_turn" } : undefined;
 }
 
+/** In the attachments scenario the first turn answers at once; the message
+ * with files is recorded as Claude Code sent it (its text and any image
+ * blocks), then answered. */
+const attached = [];
+function attachmentsReply(messages) {
+  const last = [...messages].reverse().find((message) => message.role === "user");
+  const texts = last ? userTexts(last) : [];
+  if (texts.some((text) => text.includes(fixture.attachments.text))) {
+    attached.push({
+      texts,
+      images: Array.isArray(last.content) ? last.content.filter((block) => block.type === "image").length : 0,
+    });
+    return { content: [{ type: "text", text: fixture.attachments.answer }], stop: "end_turn" };
+  }
+  if (texts.some((text) => text.includes(fixture.attachments.prompt))) {
+    return { content: [{ type: "text", text: fixture.attachments.ready }], stop: "end_turn" };
+  }
+  return undefined;
+}
+
 /** In the background-work scenario the first turn starts a command in the
  * background and ends while it runs; each message the person sends from the
  * composer after that gets its answer as a turn of its own. */
@@ -132,6 +152,13 @@ const server = createServer((request, response) => {
         const next = failureReply(body.messages ?? []);
         requests.push({ at: Date.now(), retried: next !== undefined });
         if (!next) { request.socket.destroy(); return; }
+        await delay(STEP_MS);
+        if (!response.destroyed) answer(response, body, next.content, next.stop);
+        return;
+      }
+      if (main && fixture.scenario === "attachments") {
+        const next = attachmentsReply(body.messages ?? []);
+        if (!next) { answer(response, body, [{ type: "text", text: "Ready when you are." }], "end_turn"); return; }
         await delay(STEP_MS);
         if (!response.destroyed) answer(response, body, next.content, next.stop);
         return;
@@ -268,6 +295,41 @@ function turnFailureFailures(captures) {
   return failures;
 }
 
+/** The screenshot pasted and the log dropped in the Work detail reached the
+ * agent: its request names a saved file for each (the screenshot also counts
+ * when Claude Code attached it as an image), the saved files hold what was
+ * attached, and the sent message shows the image and names the log (#1198). */
+function attachmentsFailures(captures) {
+  const failures = [];
+  const sent = attached[0];
+  if (!sent) return ["the agent's API never received the message with files"];
+  const text = sent.texts.join("\n");
+  const paths = [...text.matchAll(/Read the attached image \d+ before starting: (\/\S+)/gu)].map((match) => match[1]);
+  const log = paths.find((path) => path.endsWith("build.log"));
+  const image = paths.find((path) => path.endsWith("pasted-image.png"));
+  if (!log) failures.push(`the request named no saved log: ${text}`);
+  else if (readFileSync(log, "utf8") !== fixture.attachments.log) failures.push(`the saved log ${log} does not hold what was dropped`);
+  if (!image && sent.images === 0) failures.push(`the request carried no screenshot: ${text}`);
+  if (image && !readFileSync(image).subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) {
+    failures.push(`the saved screenshot ${image} is no PNG`);
+  }
+  for (const theme of ["light", "dark"]) {
+    const before = captures[`attached-${theme}`];
+    const after = captures[`sent-${theme}`];
+    if (!before || !after) { failures.push(`an attachments capture is missing in ${theme}`); continue; }
+    const chips = before.chips.map(({ name, icon }) => `${name}:${icon.includes("lucide-file") ? "file" : "image"}`);
+    if (chips.join(",") !== "pasted-image.png:image,build.log:file") failures.push(`the composer showed ${chips} in ${theme}`);
+    if (!/^(\d+-)?build\.log$/u.test(after.files ?? "") || after.images.length !== 1 || after.referenceText) {
+      failures.push(`the sent message showed ${JSON.stringify(after)} in ${theme}`);
+    }
+    if (after.chipsLeft !== 0 || after.draft !== "") failures.push(`the draft kept ${after.chipsLeft} files and "${after.draft}" in ${theme}`);
+    if (!after.card?.includes(fixture.attachments.text) || /pasted_content|Read the attached/u.test(after.card)) {
+      failures.push(`the card said it was asked ${JSON.stringify(after.card)} in ${theme}`);
+    }
+  }
+  return failures;
+}
+
 /** Only background work ran after each of the two turns, the second time with
  * Claude Code reporting itself done as when a lead waits on work started
  * earlier; the Work detail's composer stayed open both times, and each
@@ -302,6 +364,10 @@ const SCENARIOS = {
   "terminal-dialog": {
     failures: terminalDialogFailures,
     passed: "PASS: a dialog only Claude Code reports reads as the agent's wait for the person, ends when answered, and the approval after it is its own episode",
+  },
+  attachments: {
+    failures: attachmentsFailures,
+    passed: "PASS: a screenshot pasted and a log dropped into a terminal agent's Work composer in WKWebView were saved where its session reads them and reached Claude Code's next request by path",
   },
   "turn-failure": {
     failures: turnFailureFailures,
@@ -342,7 +408,7 @@ try {
   // on a Host already at the current build, left the turn running.
   const rehost = scenario ? undefined : captures["working-light"]?.rehost;
   const failures = [...errors, ...(scenario ? scenario.failures(captures) : queueFailures(captures, rehost))];
-  const report = { result: failures.length === 0 ? "passed" : "failed", failures, rehost, requests, captures };
+  const report = { result: failures.length === 0 ? "passed" : "failed", failures, rehost, requests, attached, captures };
   writeFileSync(join(evidence, "work-composer-queue.json"), JSON.stringify(report, null, 2));
   writeFileSync(join(imageDir, "work-composer-queue.json"), JSON.stringify(report, null, 2));
   assert.deepEqual(failures, [], JSON.stringify(failures));

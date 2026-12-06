@@ -1,7 +1,8 @@
 import type { IDockviewPanelProps } from "dockview-react";
-import { CornerUpLeft, ImageIcon, Square, X, Zap } from "lucide-react";
+import { CornerUpLeft, Square, X, Zap } from "lucide-react";
 import { ActionErrorText } from "@/components/agents/chat/ActionErrorText";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
+import { ChatComposerAttachments } from "@/components/agents/chat/ChatAttachments";
 import { ChatProviderExitNotice } from "@/components/agents/chat/ChatProviderExitNotice";
 import {
 	ChatComposerSendButton,
@@ -731,26 +732,10 @@ export function ChatComposer({
 							)}
 						</div>
 					)}
-					{attachments.length > 0 && (
-						<div className="flex flex-wrap items-center gap-1 px-1 pt-0.5">
-							{attachments.map((file, index) => (
-								<span
-									key={`${index}:${file.fileName}`}
-									className="flex min-w-0 items-center gap-1 rounded-md bg-glass-tint-selected px-1.5 py-0.5 text-[0.85em] text-muted-foreground"
-								>
-									<ImageIcon aria-hidden="true" className="size-3 shrink-0" />
-									<span className="max-w-32 truncate">{file.fileName}</span>
-									<IconButton
-										title={t("agents.chat.attachmentRemove")}
-										className="size-4"
-										onClick={() => removeAttachment(index)}
-									>
-										<X aria-hidden="true" />
-									</IconButton>
-								</span>
-							))}
-						</div>
-					)}
+					<ChatComposerAttachments
+						attachments={attachments}
+						onRemove={removeAttachment}
+					/>
 				</>
 			}
 			popover={

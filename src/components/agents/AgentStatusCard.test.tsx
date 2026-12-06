@@ -163,7 +163,9 @@ describe("AgentStatusCard", () => {
 		expect(
 			screen.queryByRole("button", { name: t("terminal.largeView.openNotice") }),
 		).toBeNull();
-		fireEvent.click(screen.getByRole("button", { name: /Fix the build/ }));
+		// Nothing opens from the card, so it is no button to press.
+		expect(screen.queryByRole("button", { name: /Fix the build/ })).toBeNull();
+		expect(screen.getByText("Fix the build")).toBeTruthy();
 		expect(mocks.openAgentSessionWindow).not.toHaveBeenCalled();
 		expect(
 			screen.getByText(t("workspace.statusCard.enlargeForConversation")),

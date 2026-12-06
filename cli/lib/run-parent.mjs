@@ -1,4 +1,4 @@
-import { selectAgents } from "./client-registry.mjs";
+import { matchingAgents } from "./client-registry.mjs";
 import { CALLER_AGENT_ID_ENVIRONMENT } from "./contracts/caller-agent-environment.mjs";
 import { callerSession } from "./contracts/caller-session.mjs";
 import {
@@ -71,7 +71,7 @@ export function registryAgent(selector, registry, { code = "run_parent", alterna
       `The app's Agent list is unavailable to resolve ${selector}.${alternative ? ` Use ${alternative}.` : ""}`,
     );
   }
-  const matches = selectAgents(registry, selector);
+  const matches = matchingAgents(registry, selector);
   if (matches.length !== 1) {
     fail(
       matches.length === 0 ? `${code}_not_found` : `${code}_ambiguous`,

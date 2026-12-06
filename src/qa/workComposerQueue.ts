@@ -7,6 +7,10 @@ import { homeDir } from "@/lib/ipc";
 import { createDureAgentRuntimeClient } from "@/lib/ipc/dureAgentRuntime";
 import { readFile } from "@/lib/ipc/files";
 import { qaLog } from "@/lib/qa/qaLog";
+import {
+	type AttachmentsFixture,
+	runAttachments,
+} from "@/qa/workComposerAttachments";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
 import { getDockview } from "@/lib/workspace/dock/dockRegistry";
@@ -24,6 +28,7 @@ interface Fixture {
 	};
 	approval: { prompt: string; typed: string };
 	failure: { prompt: string; retry: string; answer: string };
+	attachments: AttachmentsFixture;
 	background: {
 		prompt: string;
 		started: string;
@@ -434,6 +439,19 @@ const SCENARIOS = {
 	"turn-failure": {
 		brief: (fixture: Fixture) => fixture.failure.prompt,
 		run: runTurnFailure,
+	},
+	attachments: {
+		brief: (fixture: Fixture) => fixture.attachments.prompt,
+		run: (agentId: string, step: Step, fixture: Fixture) =>
+			runAttachments(agentId, step, fixture.attachments, {
+				column,
+				waitFor,
+				runtimeOf,
+				working,
+				describe,
+				type,
+				captureBoth,
+			}),
 	},
 	"background-work": {
 		brief: (fixture: Fixture) => fixture.background.prompt,

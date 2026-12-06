@@ -1,13 +1,18 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { t } from "@/lib/i18n";
 import { useStore } from "@/store";
-import { saveSessionFiles } from "./sessionFileTransfer";
+import {
+	saveSessionFiles,
+	saveTerminalSessionAttachments,
+	saveTerminalSessionFiles,
+} from "./sessionFileTransfer";
 
 const mocks = vi.hoisted(() => ({
 	trust: vi.fn(),
 	upload: vi.fn(),
 	save: vi.fn(),
 	route: vi.fn(),
+	chat: vi.fn(),
 }));
 vi.mock("@/lib/ipc", async (original) => {
 	const real = await original<typeof import("@/lib/ipc")>();
@@ -17,6 +22,7 @@ vi.mock("@/lib/ipc", async (original) => {
 		uploadSshFilesToTempDirectory: mocks.upload,
 		saveTempFiles: mocks.save,
 		routeSessionFiles: mocks.route,
+		saveChatAttachments: mocks.chat,
 	};
 });
 const host = {
@@ -160,4 +166,70 @@ it("withholds paths after the SSH host changes during routing", async () => {
 			terminalEpoch: "epoch",
 		}),
 	).rejects.toThrow("session_file_host_changed");
+});
+
+it("saves files for a terminal session where its program reads them: on the binding's Host, routed to that terminal generation", async () => {
+	const local = {
+		source: "local" as const,
+		hostId: "local" as const,
+		sessionId: "agent-session",
+		workspaceId: "workspace",
+	};
+	await expect(
+		saveTerminalSessionFiles(local, "epoch-7", files),
+	).resolves.toEqual(["/tmp/destination/element.png"]);
+	expect(mocks.save).toHaveBeenCalledWith(files);
+	expect(mocks.upload).not.toHaveBeenCalled();
+	expect(mocks.route).toHaveBeenCalledWith({
+		sessionId: "agent-session",
+		workspaceId: "workspace",
+		terminalEpoch: "epoch-7",
+		paths: ["/tmp/local/element.png"],
+	});
+	mocks.route.mockClear();
+	await saveTerminalSessionFiles(
+		{ ...local, source: "ssh", hostId: host.id },
+		"epoch-8",
+		files,
+	);
+	expect(mocks.upload).toHaveBeenCalledOnce();
+	expect(mocks.route).toHaveBeenCalledWith(
+		expect.objectContaining({
+			sessionId: "agent-session",
+			terminalEpoch: "epoch-8",
+			paths: ["/tmp/remote/element.png"],
+		}),
+	);
+});
+
+it("keeps a local session's message attachments where the app reads them back, routed to the session; a remote one's on its Host", async () => {
+	mocks.chat.mockReset().mockResolvedValue(["/app/chat-attachments/native-x/0-shot.png"]);
+	const local = {
+		source: "local" as const,
+		hostId: "local" as const,
+		sessionId: "agent-session",
+		workspaceId: "workspace",
+	};
+	await expect(
+		saveTerminalSessionAttachments(local, "epoch-7", files),
+	).resolves.toEqual(["/tmp/destination/element.png"]);
+	const [key, saved] = mocks.chat.mock.calls[0] ?? [];
+	// A directory of its own for each message.
+	expect(key).toMatch(/^native-[0-9a-f-]{36}$/);
+	expect(saved).toEqual(files);
+	expect(mocks.save).not.toHaveBeenCalled();
+	expect(mocks.route).toHaveBeenCalledWith({
+		sessionId: "agent-session",
+		workspaceId: "workspace",
+		terminalEpoch: "epoch-7",
+		paths: ["/app/chat-attachments/native-x/0-shot.png"],
+	});
+	mocks.chat.mockClear();
+	await saveTerminalSessionAttachments(
+		{ ...local, source: "ssh", hostId: host.id },
+		"epoch-8",
+		files,
+	);
+	expect(mocks.chat).not.toHaveBeenCalled();
+	expect(mocks.upload).toHaveBeenCalledOnce();
 });

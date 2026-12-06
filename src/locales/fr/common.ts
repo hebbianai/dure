@@ -14,6 +14,7 @@ export const common: Record<string, string> = {
 	"common.agentRename.description": "Seul le nom d’affichage change. Le worktree, la branche et la session en cours restent inchangés.",
 	"common.agentRename.menu": "Renommer…",
 	"common.agentRename.title": "Renommer l’agent",
+	"common.agentRename.tooltip": "Renommer",
 	"common.agentToolingInstallRequired": "Les outils d’agent doivent être installés.",
 	"common.agentToolingUpdateRequired": "Les outils d’agent doivent être mis à jour.",
 	"common.back": "Retour",

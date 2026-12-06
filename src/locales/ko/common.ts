@@ -15,6 +15,7 @@ export const common: Record<string, string> = {
 	"common.agentRename.description": "표시 이름만 바뀝니다. Worktree, branch와 실행 중인 세션은 그대로 유지됩니다.",
 	"common.agentRename.menu": "이름 변경…",
 	"common.agentRename.title": "에이전트 이름 변경",
+	"common.agentRename.tooltip": "이름 변경",
 	"common.agentToolingInstallRequired": "에이전트 도구 설치가 필요합니다.",
 	"common.agentToolingUpdateRequired": "에이전트 도구 업데이트가 필요합니다.",
 	"common.back": "뒤로",

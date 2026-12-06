@@ -17,6 +17,7 @@ export const commonEnglishTranslations = {
 	"common.agentRename.description": "Only the display name changes. The worktree, branch, and running session stay unchanged.",
 	"common.agentRename.menu": "Rename…",
 	"common.agentRename.title": "Rename agent",
+	"common.agentRename.tooltip": "Rename",
 	"common.agentToolingInstallRequired": "Agent tooling needs to be installed.",
 	"common.agentToolingUpdateRequired": "Agent tooling needs to be updated.",
 	"common.back": "Back",
