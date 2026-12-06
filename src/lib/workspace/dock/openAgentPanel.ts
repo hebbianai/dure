@@ -6,7 +6,13 @@ import { track } from "@/lib/ipc/telemetry";
 import { findAgentPanel } from "@/lib/workspace/dock/dockPanelParameters";
 import { commitExplicitDockviewMutation } from "@/lib/workspace/dock/explicitDockviewCommit";
 import { autoSplitPosition } from "@/lib/workspace/dock/gridPanePlacement";
-import { openWorkerPane } from "@/lib/workspace/dock/workerColumnPlacement";
+import {
+	openWorkerPane,
+	WORKER_COLUMN_FULL,
+	type WorkerColumnAdmission,
+	type WorkerPaneUnplaced,
+	workerColumnIsFull,
+} from "@/lib/workspace/dock/workerColumnPlacement";
 import type { AgentPaneParameters } from "@/lib/workspace/layout/agentPaneParameters";
 import {
 	clearPaneHiddenAfterRestore,
@@ -30,21 +36,7 @@ const NO_RELATION_FACTS: AgentRelationFacts = {
 	shells: NO_SHELL_RELATION_NODES,
 };
 
-export function openAgentPanelOnDockview(
-	options: Parameters<typeof presentAgentPanelOnDockview>[0],
-): string | false {
-	const presentation = presentAgentPanelOnDockview(options);
-	return presentation ? presentation.panel.id : false;
-}
-
-export function presentAgentPanelOnDockview({
-	desktopId,
-	api,
-	agent,
-	position,
-	preferredPanelId,
-	relationFacts = NO_RELATION_FACTS,
-}: {
+interface AgentPanelOpening {
 	readonly desktopId: string;
 	readonly api: DockviewApi;
 	readonly agent: Agent;
@@ -53,7 +45,33 @@ export function presentAgentPanelOnDockview({
 	/** The client's relation facts, so a worker's new pane joins its lead's
 	 * column. */
 	readonly relationFacts?: AgentRelationFacts;
-}): PanePresentation | false {
+	/** Whether a new worker pane takes any cell of its lead's column or only
+	 * a readable one; `"always"` when absent. */
+	readonly admission?: WorkerColumnAdmission;
+}
+
+export function openAgentPanelOnDockview(
+	options: AgentPanelOpening & { readonly admission?: "always" },
+): string | false {
+	const presentation = presentAgentPanelOnDockview(options);
+	return presentation ? presentation.panel.id : false;
+}
+
+export function presentAgentPanelOnDockview(
+	options: AgentPanelOpening & { readonly admission?: "always" },
+): PanePresentation | false;
+export function presentAgentPanelOnDockview(
+	options: AgentPanelOpening,
+): PanePresentation | WorkerPaneUnplaced | false;
+export function presentAgentPanelOnDockview({
+	desktopId,
+	api,
+	agent,
+	position,
+	preferredPanelId,
+	relationFacts = NO_RELATION_FACTS,
+	admission = "always",
+}: AgentPanelOpening): PanePresentation | WorkerPaneUnplaced | false {
 	const existing = findAgentPanel(api, agent.id);
 	const record = useHiddenPanes.getState().hidden[agent.id];
 	const hidden = record?.desktopId === desktopId ? record : undefined;
@@ -73,6 +91,15 @@ export function presentAgentPanelOnDockview({
 						direction: anchor.direction,
 					}
 				: undefined);
+	const chosen = position ?? restoredPosition;
+	if (
+		admission === "readable" &&
+		!existing &&
+		!chosen &&
+		workerColumnIsFull(api, desktopId, agent, relationFacts)
+	) {
+		return WORKER_COLUMN_FULL;
+	}
 	const opened = commitExplicitDockviewMutation({
 		desktopId,
 		api,
@@ -89,7 +116,6 @@ export function presentAgentPanelOnDockview({
 					} satisfies AgentPaneParameters,
 					...placementOptions(at),
 				});
-			const chosen = position ?? restoredPosition;
 			if (chosen) return add(chosen);
 			return (
 				openWorkerPane(api, desktopId, agent, relationFacts, add) ??

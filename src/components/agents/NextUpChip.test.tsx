@@ -2,6 +2,7 @@
 
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { managedNeedYouText } from "@/components/agents/AgentRow";
 import { activityLabel } from "@/components/agents/StatusBits";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { t } from "@/lib/i18n";
@@ -295,7 +296,7 @@ describe("NextUpChip", () => {
 		const managed = (needYou: number, working?: number) =>
 			[
 				t("agents.row.manages", { n: 2 }),
-				t("agents.row.managedNeedYou", { n: needYou }),
+				managedNeedYouText(needYou),
 				...(working ? [t("agents.row.managedWorking", { n: working })] : []),
 			].join(" · ");
 		expect(coordinator.textContent).toContain(managed(1, 1));

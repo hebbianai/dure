@@ -179,11 +179,29 @@ export function agentRelationFactsOf(
 	return { agents: state.agents, shells: shellRelationNodeIndexOf(state) };
 }
 
-/** The relations the store's facts make now, for code outside React. */
+let stateCache:
+	| {
+			agents: AgentRelationFacts["agents"];
+			shells: ShellRelationNodeIndex;
+			relations: AgentRelations;
+	  }
+	| undefined;
+
+/** The relations the store's facts make now, for code outside React and for
+ * selectors. A store snapshot replaces its Agents array on every edit and
+ * keeps its shells index until a shell changes, so the same two give the
+ * same forest without comparing the facts again. */
 export function agentRelationsOfState(
 	state: Pick<AppState, "agents" | "layouts" | "spaces">,
 ): AgentRelations {
-	return agentRelationsOf(agentRelationFactsOf(state));
+	const facts = agentRelationFactsOf(state);
+	const cached = stateCache;
+	if (cached?.agents === facts.agents && cached.shells === facts.shells) {
+		return cached.relations;
+	}
+	const relations = agentRelationsOf(facts);
+	stateCache = { agents: facts.agents, shells: facts.shells, relations };
+	return relations;
 }
 
 /** Whether an Agent's display manager is an agent that follows it: another
@@ -201,6 +219,8 @@ export function isManagedByAnAgent(
 	const shell = shellRelationNodeIndexOf(state).byKey.get(manager);
 	return (
 		!shell ||
-		shell.panes.some((pane) => shellPaneProvider(pane.sessionId, state) !== null)
+		shell.panes.some(
+			(pane) => shellPaneProvider(pane.sessionId, state) !== null,
+		)
 	);
 }

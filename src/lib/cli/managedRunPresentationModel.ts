@@ -71,7 +71,19 @@ const REQUEST_KEYS = new Set([
 	"referencePanelId",
 	"parent",
 	"startedAtMs",
+	"workerColumnFloor",
 ]);
+/** The fields only the pane-attaching presentation reads: where the pane
+ * goes and how a worker's pane joins its lead's column. */
+const PANE_REQUEST_KEYS = [
+	"spaceId",
+	"windowLabel",
+	"referencePanelId",
+	"workerColumnFloor",
+] as const;
+type PaneRequestKey = (typeof PANE_REQUEST_KEYS)[number];
+const isPaneRequestKey = (key: string) =>
+	(PANE_REQUEST_KEYS as readonly string[]).includes(key);
 /** Receipt-free identity: the backend's current runtime of an Agent that the
  * app launched, resumed or imported. It has no spawn operation or worktree
  * receipt, only the runtime workspace root. */
@@ -84,6 +96,7 @@ const AGENT_RUNTIME_REQUEST_KEYS = new Set([
 				"worktree",
 				"parent",
 				"startedAtMs",
+				"workerColumnFloor",
 			].includes(key),
 	),
 	"identity",
@@ -112,6 +125,11 @@ interface ManagedRunSpawnIdentity {
 	/** When the Run's spawn operation started, sent only to an app that
 	 * advertises `agent.run_start_order_v1`; orders a lead's workers. */
 	startedAtMs?: number;
+	/** Sent only by a CLI that reads the answer, to an app whose
+	 * `agent.run_background_v1` contract lists `worker_column_floor_v1`: a new
+	 * worker whose lead's column has no readable cell left then gets no
+	 * pane, and the answer says the Run continues without one (#1304). */
+	workerColumnFloor?: true;
 }
 
 /** An Agent without a Run record. Presenting it never records a canonical
@@ -125,6 +143,8 @@ interface ManagedRunAgentRuntimeIdentity {
 	launchIdempotencyKey?: string;
 	parent?: undefined;
 	startedAtMs?: undefined;
+	/** An explicit open always takes a cell. */
+	workerColumnFloor?: undefined;
 }
 
 interface CliManagedRunPresentationRequestFields {
@@ -168,12 +188,12 @@ export type CliManagedRunPresentationState = Pick<
 >;
 
 /** Pane-independent subset of the presentation request: everything the store
- * projection reads, minus the window-coupled fields (spaceId, windowLabel,
- * referencePanelId) that only the pane-attaching presentation path needs. */
+ * projection reads, minus the pane fields (PANE_REQUEST_KEYS) that only the
+ * pane-attaching presentation path needs. */
 export type ManagedRunProjectionInput =
 	CliManagedRunPresentationRequest extends infer Request
 		? Request extends unknown
-			? Omit<Request, "spaceId" | "windowLabel" | "referencePanelId"> & {
+			? Omit<Request, PaneRequestKey> & {
 					presentationWorktree?: AgentRunPresentationWorktree;
 				}
 			: never
@@ -236,7 +256,7 @@ function windowLabel(value: unknown): string {
 
 type ManagedRunProjectionCommon = Omit<
 	CliManagedRunPresentationRequestFields,
-	"worktree" | "spaceId" | "windowLabel" | "referencePanelId"
+	"worktree" | PaneRequestKey
 > &
 	BackendPresentationTarget;
 
@@ -345,11 +365,7 @@ export function parseManagedRunProjectionInput(
 ): ManagedRunSpawnProjectionInput {
 	const { raw, ...common } = parseManagedRunProjectionCommon(
 		value,
-		new Set(
-			[...REQUEST_KEYS].filter(
-				(key) => !["spaceId", "windowLabel", "referencePanelId"].includes(key),
-			),
-		),
+		new Set([...REQUEST_KEYS].filter((key) => !isPaneRequestKey(key))),
 	);
 	const operationId = token(raw.operationId, "operationId");
 	if (!isDureDomainIdV1(operationId)) {
@@ -412,9 +428,7 @@ function parseAgentRuntimeProjectionInput(
 	const { raw, ...common } = parseManagedRunProjectionCommon(
 		value,
 		new Set(
-			[...AGENT_RUNTIME_REQUEST_KEYS].filter(
-				(key) => !["spaceId", "windowLabel", "referencePanelId"].includes(key),
-			),
+			[...AGENT_RUNTIME_REQUEST_KEYS].filter((key) => !isPaneRequestKey(key)),
 		),
 	);
 	if (
@@ -472,17 +486,35 @@ export function parseCliManagedRunPresentationRequest(
 		spaceId,
 		windowLabel: label,
 		referencePanelId,
+		workerColumnFloor,
 		...projection
 	} = value;
-	return {
-		...(projection.identity === "agent_runtime"
-			? parseAgentRuntimeProjectionInput(projection)
-			: parseManagedRunProjectionInput(projection)),
+	const pane = {
 		spaceId: token(spaceId, "spaceId"),
 		windowLabel: windowLabel(label),
 		...(referencePanelId === undefined
 			? {}
 			: { referencePanelId: token(referencePanelId, "referencePanelId") }),
+	};
+	if (projection.identity === "agent_runtime") {
+		if (workerColumnFloor !== undefined) {
+			failCliManagedRunPresentation(
+				"invalid_request",
+				"an Agent runtime presentation takes no worker column floor",
+			);
+		}
+		return { ...parseAgentRuntimeProjectionInput(projection), ...pane };
+	}
+	if (workerColumnFloor !== undefined && workerColumnFloor !== true) {
+		failCliManagedRunPresentation(
+			"invalid_request",
+			"workerColumnFloor is invalid",
+		);
+	}
+	return {
+		...parseManagedRunProjectionInput(projection),
+		...pane,
+		...(workerColumnFloor === true ? { workerColumnFloor: true as const } : {}),
 	};
 }
 

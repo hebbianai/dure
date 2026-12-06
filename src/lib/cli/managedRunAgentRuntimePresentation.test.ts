@@ -140,6 +140,8 @@ describe("Agent runtime presentation request", () => {
 			{ ...wire, workspaceRootPath: undefined },
 			{ ...wire, backendProfileId: undefined },
 			{ ...wire, identity: "agent" },
+			// An explicit open always takes a cell of the lead's column.
+			{ ...wire, workerColumnFloor: true },
 		]) {
 			expect(() => parseCliManagedRunPresentationRequest(invalid)).toThrow(
 				CliManagedRunPresentationError,
