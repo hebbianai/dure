@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { createDockview, type DockviewApi } from "dockview-react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	registerDockview,
 	unregisterDockview,
@@ -10,9 +10,14 @@ import {
 	shellNodeKey,
 } from "@/lib/agents/relations/shellRelationNodes";
 import { openAgentPanelOnDockview } from "@/lib/workspace/dock/openAgentPanel";
+import { closePanelById } from "@/lib/workspace/pane/paneCloseCoordinator";
 import { useStore } from "@/store";
 import { agentFixture, managedBindingFixture } from "@/test/agentFixtures";
 import type { Agent } from "@/types";
+
+vi.mock("@tauri-apps/api/window", () => ({
+	getCurrentWindow: () => ({ label: "main" }),
+}));
 
 const disposers: (() => void)[] = [];
 const initial = useStore.getState();
@@ -66,6 +71,7 @@ function fixture(width = 1600, height = 900) {
 	 * presentation does. */
 	const open = (agent: Agent, preferredPanelId?: string) => {
 		agents.push(agent);
+		useStore.setState({ agents: [...agents] });
 		const panelId = openAgentPanelOnDockview({
 			api,
 			desktopId,
@@ -107,7 +113,7 @@ function fixture(width = 1600, height = 900) {
 		shells.push(node);
 		return panel;
 	};
-	return { api, open, openShell };
+	return { api, desktopId, open, openShell };
 }
 
 type Tree = string[] | Tree[];
@@ -130,7 +136,7 @@ function panelsPerGroup(api: DockviewApi): number[] {
 }
 
 describe("worker column placement", () => {
-	it("places a lead's four workers in a column beside it and leaves an unrelated terminal alone", () => {
+	it("lays a lead's four workers out as a 2×2 grid beside it and leaves an unrelated terminal alone", () => {
 		const { api, open } = fixture();
 		const leadPanel = open(lead());
 		const terminal = api.addPanel({
@@ -151,7 +157,10 @@ describe("worker column placement", () => {
 
 		expect(tree(api)).toEqual([
 			["lead"],
-			[["work-1"], ["work-4"], ["work-2"], ["work-3"]],
+			[
+				[["work-1"], ["work-2"]],
+				[["work-3"], ["work-4"]],
+			],
 			["terminal"],
 		]);
 		expect(panelsPerGroup(api)).toEqual([1, 1, 1, 1, 1, 1]);
@@ -163,36 +172,84 @@ describe("worker column placement", () => {
 		);
 	});
 
-	it("splits the column's last group while halves stay tall enough, then its roomiest group", () => {
-		const { api, open } = fixture(1600, 1300);
-		open(lead());
-		for (const id of ["work-1", "work-2", "work-3", "work-4"]) {
-			open(worker(id));
-		}
-		// work-1 has twice the room of work-2 and work-3 when work-4 starts.
-		expect(tree(api)).toEqual([
-			["lead"],
-			[["work-1"], ["work-4"], ["work-2"], ["work-3"]],
-		]);
-	});
+	it.each([
+		[1, [["work-1"]]],
+		[2, [["work-1"], ["work-2"]]],
+		[3, [[["work-1"], ["work-2"]], ["work-3"]]],
+		[
+			6,
+			[
+				[["work-1"], ["work-2"]],
+				[["work-3"], ["work-4"]],
+				[["work-5"], ["work-6"]],
+			],
+		],
+		[
+			7,
+			[
+				[["work-1"], ["work-2"], ["work-3"]],
+				[["work-4"], ["work-5"], ["work-6"]],
+				["work-7"],
+			],
+		],
+	])(
+		"fills the grid in start order, row by row, for %i workers",
+		(count, column) => {
+			const { api, open } = fixture(1600, 900);
+			open(lead());
+			for (let index = 1; index <= count; index += 1) {
+				open(worker(`work-${index}`));
+			}
+			expect(tree(api)).toEqual([
+				["lead"],
+				...(count === 1 ? column : [column]),
+			]);
+			expect(panelsPerGroup(api)).toEqual(Array(count + 1).fill(1));
+		},
+	);
 
-	it("fills a full column by splitting its roomiest groups, never stacking a worker into one", () => {
-		const { api, open } = fixture(1600, 700);
+	it("gives every pane of the grid the same share of the column", () => {
+		const { api, open } = fixture(1600, 900);
 		open(lead());
 		for (let index = 1; index <= 6; index += 1) open(worker(`work-${index}`));
-		// The column holds two 350 px rows; later workers split whichever
-		// group leaves the most readable halves, the newest on a tie.
+		const sizes = api.groups
+			.filter((group) => group.panels[0]?.title !== "lead")
+			.map((group) => [group.api.width, group.api.height]);
+		const [width, height] = sizes[0];
+		for (const [w, h] of sizes) {
+			expect(Math.abs(w - width)).toBeLessThanOrEqual(1);
+			expect(Math.abs(h - height)).toBeLessThanOrEqual(1);
+		}
+		expect(height).toBeGreaterThan(900 / 3 - 10);
+	});
+
+	it("keeps the newly opened worker active while the column is laid out", () => {
+		const { api, open } = fixture(1600, 900);
+		open(lead());
+		open(worker("work-1"));
+		open(worker("work-2"));
+		const opened = open(worker("work-3"));
+		expect(api.activePanel?.id).toBe(opened.id);
+	});
+
+	it("lays the column out again for the workers left when a person closes one", async () => {
+		const { api, desktopId, open } = fixture(1600, 900);
+		open(lead());
+		const panels = ["work-1", "work-2", "work-3", "work-4", "work-5"].map(
+			(id) => open(worker(id)),
+		);
+		await closePanelById(panels[1].id, desktopId);
 		expect(tree(api)).toEqual([
 			["lead"],
 			[
-				[["work-1"], [["work-4"], ["work-5"]]],
-				[["work-2"], [["work-3"], ["work-6"]]],
+				[["work-1"], ["work-3"]],
+				[["work-4"], ["work-5"]],
 			],
 		]);
-		expect(panelsPerGroup(api)).toEqual([1, 1, 1, 1, 1, 1, 1]);
+		expect(panelsPerGroup(api)).toEqual([1, 1, 1, 1, 1]);
 	});
 
-	it("follows the latest worker's group when the user moved the column", () => {
+	it("lays the column out where its latest worker is when the user moved it", () => {
 		const { api, open } = fixture();
 		const leadPanel = open(lead());
 		open(worker("work-1"));
@@ -201,7 +258,10 @@ describe("worker column placement", () => {
 		moved.api.moveTo({ position: "left", group: leadPanel.group });
 		leadPanel.api.setActive();
 		open(worker("work-3"));
-		expect(tree(api)).toEqual([[["work-2"], ["work-3"]], ["lead"], ["work-1"]]);
+		expect(tree(api)).toEqual([
+			[[["work-1"], ["work-2"]], ["work-3"]],
+			["lead"],
+		]);
 	});
 
 	it("stacks the workers of a lead in a plain shell pane beside that pane", () => {

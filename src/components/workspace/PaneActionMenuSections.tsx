@@ -33,6 +33,7 @@ import type {
   PaneActionMenuGroup,
   PaneActionMenuSection,
 } from "@/components/workspace/PaneActionMenu";
+import type { PaneMaximizeToggle } from "@/components/workspace/PaneMaximizeButton";
 import { availableProviders } from "@/lib/agents/agentInstalls";
 import { agentDisplayName } from "@/lib/agents/agentDisplayName";
 import {
@@ -117,6 +118,7 @@ export function buildPaneActionMenuSections({
   switchToAgent,
   togglePin,
   deleteAgent,
+  maximize,
 }: {
   agent: Agent | undefined;
   /** 기본 모드 간소화(2026-08-31): 오케스트레이션·멀티윈도우·플러밍 항목을
@@ -166,6 +168,8 @@ export function buildPaneActionMenuSections({
   switchToAgent: (agent: Agent) => void;
   togglePin: () => void;
   deleteAgent: () => void;
+  /** The pane's Maximize / Restore toggle; grid panes only. */
+  maximize?: PaneMaximizeToggle;
 }) {
   const sections: PaneActionMenuSection[] = [];
   if (refreshConversation) {
@@ -247,7 +251,7 @@ export function buildPaneActionMenuSections({
       // 버튼을 접은 pane에서는 ⋮ 메뉴가 받아 준다(foldedIntoMenu, 승연
       // 2026-09-13: 헤더에서 안 보이는 아이콘은 더보기로).
       hiddenOn: "dropdown",
-      foldedIntoMenu: true,
+      foldedIntoMenu: "split",
       items: [
         {
           id: "split-right",
@@ -382,6 +386,24 @@ export function buildPaneActionMenuSections({
       icon: <History />,
       deferUntilClosed: true,
       onSelect: history,
+    });
+  }
+  // Below 260 px the header folds its pin and maximize buttons. Pin is a
+  // pane action already (outside basic mode, which leaves it to the header by
+  // the 2026-08-31 simplification); maximize comes here (owner review #1302).
+  if (maximize) {
+    sections.push({
+      id: "narrow",
+      hiddenOn: "context",
+      foldedIntoMenu: "narrow",
+      items: [
+        {
+          id: "maximize",
+          label: maximize.label,
+          icon: maximize.icon,
+          onSelect: maximize.toggle,
+        },
+      ],
     });
   }
   sections.push({ id: "pane", items: paneActions });

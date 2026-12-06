@@ -6,7 +6,7 @@ import { track } from "@/lib/ipc/telemetry";
 import { findAgentPanel } from "@/lib/workspace/dock/dockPanelParameters";
 import { commitExplicitDockviewMutation } from "@/lib/workspace/dock/explicitDockviewCommit";
 import { autoSplitPosition } from "@/lib/workspace/dock/gridPanePlacement";
-import { workerColumnPosition } from "@/lib/workspace/dock/workerColumnPlacement";
+import { openWorkerPane } from "@/lib/workspace/dock/workerColumnPlacement";
 import type { AgentPaneParameters } from "@/lib/workspace/layout/agentPaneParameters";
 import {
 	clearPaneHiddenAfterRestore,
@@ -79,30 +79,27 @@ export function presentAgentPanelOnDockview({
 		mutate: () => {
 			if (existing)
 				return restorePanePreservingLayout(api, panelId) ? existing : false;
-			const panel = addPanePreservingSizes(api, {
-				id: panelId,
-				component: "agent",
-				title: agentDisplayName(agent),
-				params: {
-					agentRef: { agentId: agent.id },
-				} satisfies AgentPaneParameters,
-				...placementOptions(
-					position ??
-						restoredPosition ??
-						workerColumnPosition(
-							api,
-							desktopId,
-							agent,
-							relationFacts,
-							AGENT_PANE_MINIMUM_SIZE,
-						) ??
-						autoSplitPosition(api, {
-							preferredPanelId,
-							minimumSize: AGENT_PANE_MINIMUM_SIZE,
-						}),
-				),
-			});
-			return panel;
+			const add = (at: PanelPosition | undefined) =>
+				addPanePreservingSizes(api, {
+					id: panelId,
+					component: "agent",
+					title: agentDisplayName(agent),
+					params: {
+						agentRef: { agentId: agent.id },
+					} satisfies AgentPaneParameters,
+					...placementOptions(at),
+				});
+			const chosen = position ?? restoredPosition;
+			if (chosen) return add(chosen);
+			return (
+				openWorkerPane(api, desktopId, agent, relationFacts, add) ??
+				add(
+					autoSplitPosition(api, {
+						preferredPanelId,
+						minimumSize: AGENT_PANE_MINIMUM_SIZE,
+					}),
+				)
+			);
 		},
 		targetChangedError: () =>
 			new PaneCommandError(

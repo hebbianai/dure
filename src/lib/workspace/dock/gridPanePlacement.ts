@@ -54,7 +54,7 @@ export function rightRailPosition(api: DockviewApi): PanelPosition | undefined {
 	};
 }
 
-export interface PaneSize {
+interface PaneSize {
 	readonly width: number;
 	readonly height: number;
 }

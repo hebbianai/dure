@@ -7,6 +7,7 @@ import {
   PaneActionContextMenu,
   PaneActionDropdown,
   type PaneActionMenuSection,
+  type PaneHeaderFold,
 } from "@/components/workspace/PaneActionMenu";
 import { buildPaneActionMenuSections } from "@/components/workspace/PaneActionMenuSections";
 
@@ -14,7 +15,7 @@ const sections: PaneActionMenuSection[] = [
   {
     id: "split",
     hiddenOn: "dropdown",
-    foldedIntoMenu: true,
+    foldedIntoMenu: "split",
     items: [{ id: "split-right", label: "오른쪽으로 분할", onSelect: () => {} }],
   },
   {
@@ -27,6 +28,11 @@ const sections: PaneActionMenuSection[] = [
         onSelect: () => {},
       },
     ],
+  },  {
+    id: "narrow",
+    hiddenOn: "context",
+    foldedIntoMenu: "narrow",
+    items: [{ id: "maximize", label: "Maximize", onSelect: () => {} }],
   },
 ];
 
@@ -47,10 +53,10 @@ afterEach(cleanup);
 
 function OpenedDropdown({
   sections,
-  headerFolded,
+  foldedHeader,
 }: {
   sections: PaneActionMenuSection[];
-  headerFolded?: boolean;
+  foldedHeader?: ReadonlySet<PaneHeaderFold>;
 }) {
   const [open, setOpen] = useState(true);
   return (
@@ -58,7 +64,7 @@ function OpenedDropdown({
       open={open}
       onOpenChange={setOpen}
       sections={sections}
-      headerFolded={headerFolded}
+      foldedHeader={foldedHeader}
       trigger={<button type="button">Pane 메뉴</button>}
     />
   );
@@ -72,9 +78,34 @@ describe("a folded header hands its split buttons to the ⋯ menu", () => {
   });
 
   it("shows the split section in the dropdown once the header has folded them", async () => {
-    render(<OpenedDropdown sections={sections} headerFolded />);
+    render(<OpenedDropdown sections={sections} foldedHeader={new Set(["split"])} />);
     const menu = await screen.findByRole("menu");
     expect(rowsIn(menu)).toEqual(["오른쪽으로 분할", "---", "Pane 숨기기Spaces에 유지"]);
+  });
+
+  it("carries each folded group on its own: below 260 px maximize joins the split pair", async () => {
+    render(
+      <OpenedDropdown sections={sections} foldedHeader={new Set(["split", "narrow"])} />,
+    );
+    const menu = await screen.findByRole("menu");
+    expect(rowsIn(menu)).toEqual([
+      "오른쪽으로 분할",
+      "---",
+      "Pane 숨기기Spaces에 유지",
+      "---",
+      "Maximize",
+    ]);
+  });
+
+  it("keeps the narrow group off the context menu, which never folds", async () => {
+    render(
+      <PaneActionContextMenu sections={sections}>
+        <div>pane</div>
+      </PaneActionContextMenu>,
+    );
+    fireEvent.contextMenu(screen.getByText("pane"), { clientX: 10, clientY: 10 });
+    const menu = await screen.findByRole("menu");
+    expect(rowsIn(menu)).not.toContain("Maximize");
   });
 });
 
