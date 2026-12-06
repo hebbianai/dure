@@ -15,6 +15,7 @@ import { collectAgentManagerChoice, formatAgentManagerChoice } from "./agent-man
 import { assertNoConversationProjectOptions } from "./conversation-project-options.mjs";
 import { exactRunRetry, formatRunCandidates, listRunRecords, resolveAgentWithoutRun, selectRunRecord } from "./run-agent-selection.mjs";
 import { collectRunConversationResume, formatRunConversationResume } from "./run-conversation-resume.mjs";
+import { pullRequestCell, pullRequestLines, pullRequestObservationLines } from "./run-pull-requests.mjs";
 import { CHILD_RESULT_NOTIFY_MODES, formatChildResultPolicy, formatFinalResponse, readFinalResponse,
   requestChildResultPolicy } from "./run-child-results.mjs";
 
@@ -35,6 +36,8 @@ export const RUNS_HELP = `Usage:
   dure runs parent <agent-id|name|session-id>... (--parent AGENT | --no-parent) [--json]
 
 Lists durable Run records, including headless Runs and earlier app/Host generations.
+List and show add the pull requests the backend observed on each Run's own branch
+(opened, merged; pullRequests in --json) and name any repository it cannot ask.
 launchState describes the original launch, not current process liveness. List is
 bounded to 64 records; continue with nextCursor until null. A name shared by
 several Runs or Agents is refused with each candidate's exact retry command. A
@@ -324,7 +327,7 @@ async function collectConversationResume({ opts, base, failure, resolveBackend, 
 export const runsCommandExitCode = (report) =>
   managedRecoveryExitCode({ ok: report.ok, state: report.recovery?.state ?? report.accountSwitch?.state }, 2);
 
-export function formatRunsCommand(report) {
+export function formatRunsCommand(report, nowMs = Date.now()) {
   if (report.conversationResume) return formatRunConversationResume(report.conversationResume);
   if (report.projectMove) return formatAgentProjectMove(report.projectMove);
   if (report.accountSwitch) return formatRunAccountSwitch(report.accountSwitch);
@@ -332,8 +335,10 @@ export function formatRunsCommand(report) {
     ...formatRunCandidates(report.error.candidates),
     ...(report.recovery?.continuation ? [formatRecovery(report.recovery)] : [])].join("\n");
   if (report.action === "list") return [
-    "AGENT ID\tNAME\tPROVIDER\tLAUNCH STATE (not liveness)",
-    ...report.runs.map((entry) => `${entry.agentId}\t${entry.name}\t${entry.providerId}\t${entry.launchState}`),
+    "AGENT ID\tNAME\tPROVIDER\tLAUNCH STATE (not liveness)\tPULL REQUEST",
+    ...report.runs.map((entry) =>
+      `${entry.agentId}\t${entry.name}\t${entry.providerId}\t${entry.launchState}\t${pullRequestCell(entry)}`),
+    ...pullRequestObservationLines(report.pullRequestObservation, nowMs),
     ...(report.nextCursor ? [`Next cursor: ${report.nextCursor}`] : []),
   ].join("\n");
   if (report.action === "resume") return formatRecovery(report.recovery);
@@ -352,6 +357,7 @@ export function formatRunsCommand(report) {
     ...(source ? [`Session: ${source.binding.sessionId}\nWorkspace: ${source.runtimeWorkspaceId}`] : []),
     ...(report.run ? [
       `Operation: ${report.run.operationId}`,
+      ...pullRequestLines(report.run, nowMs),
       ...(report.run.parentAgent ? [`Parent agent: ${report.run.parentAgent.agentId}`] : []),
       ...(report.run.parent ? [`Parent session: ${report.run.parent.sessionId} --workspace ${report.run.parent.workspaceId}`] : []),
       ...(report.run.sendDelivery ? [`Send delivery: ${report.run.sendDelivery} (dure send uses only its durable inbox)`] : []),

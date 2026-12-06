@@ -18,6 +18,7 @@ use replay::reconcile_existing;
 
 use crate::agent_spawn_support::{random_nonce, store_error};
 use crate::project_catalog::ProjectProjection;
+use crate::pull_requests;
 
 const LOCAL_HMUX_RUNTIME_KIND: &str = "runtime.hmux";
 pub(crate) const PROVIDER_PREFLIGHT_FAILED: &str = "agent_spawn_provider_preflight_failed";
@@ -45,8 +46,11 @@ pub(crate) struct AgentSpawnListBody {
     pub(crate) selector: Option<String>,
 }
 
+/// One page of Run records, each with the pull requests observed for it,
+/// and the repositories whose pull requests are not observed now.
 pub(crate) async fn list(
     store: &SqliteDomainStore,
+    observations: &pull_requests::PullRequestObservations,
     body: AgentSpawnListBody,
 ) -> Result<serde_json::Value, String> {
     if body.schema_version != 1
@@ -62,8 +66,14 @@ pub(crate) async fn list(
         .as_deref()
         .map_or(AgentSpawnListing::All, AgentSpawnListing::Selected);
     let (receipts, next_cursor) = run_page(store, body.after.as_ref(), listing).await?;
-    let runs: Vec<_> = receipts.iter().map(run_entry).collect();
-    Ok(serde_json::json!({ "schemaVersion": 1, "runs": runs, "nextCursor": next_cursor }))
+    let mut runs: Vec<_> = receipts.iter().map(run_entry).collect();
+    pull_requests::attach_to_runs(store, &receipts, &mut runs).await?;
+    let mut page =
+        serde_json::json!({ "schemaVersion": 1, "runs": runs, "nextCursor": next_cursor });
+    if let Some(notices) = pull_requests::observation_json(observations) {
+        page["pullRequestObservation"] = notices;
+    }
+    Ok(page)
 }
 
 /// One page of at most 64 Run records and the cursor of the next, if any.
@@ -977,6 +987,79 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_listed_run_carries_the_pull_requests_observed_for_it() {
+        let root = tempfile::tempdir().unwrap();
+        let store = SqliteDomainStore::open(root.path().join("application-state.sqlite3"))
+            .await
+            .unwrap();
+        let providers = crate::provider_extension::test_local_agent_provider_registry();
+        let receipt = preview(
+            &store,
+            &providers,
+            "dure-local",
+            "generation-1",
+            project(),
+            request("codex-pr"),
+            1,
+        )
+        .await
+        .unwrap();
+        let reference = dure_app::PullRequestRefV1 {
+            repository: "example/app".into(),
+            number: 12,
+            url: "https://github.com/example/app/pull/12".into(),
+            head_branch: "agent/codex-pr".into(),
+        };
+        let subject = dure_app::PullRequestEventSubjectV1 {
+            agent_id: receipt.plan.agent_id.clone(),
+            run: receipt.operation_id.clone(),
+        };
+        store
+            .record_pull_request_events(&[
+                dure_app::PullRequestEventV1::observed(
+                    dure_app::PullRequestEventKindV1::Opened,
+                    reference.clone(),
+                    subject.clone(),
+                    100,
+                    150,
+                ),
+                dure_app::PullRequestEventV1::observed(
+                    dure_app::PullRequestEventKindV1::Merged,
+                    reference,
+                    subject,
+                    200,
+                    250,
+                ),
+            ])
+            .await
+            .unwrap();
+
+        let listed = list(
+            &store,
+            &Default::default(),
+            AgentSpawnListBody {
+                schema_version: 1,
+                after: None,
+                selector: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            listed["runs"][0]["pullRequests"],
+            serde_json::json!([{
+                "number": 12,
+                "url": "https://github.com/example/app/pull/12",
+                "openedAtMs": 100,
+                "mergedAtMs": 200
+            }])
+        );
+        // Every repository is observed, so the page carries no notices.
+        assert!(listed.get("pullRequestObservation").is_none());
+    }
+
+    #[tokio::test]
     async fn parent_link_is_recorded_listed_and_fenced_by_the_idempotency_key() {
         let root = tempfile::tempdir().unwrap();
         let store = SqliteDomainStore::open(root.path().join("application-state.sqlite3"))
@@ -1008,6 +1091,7 @@ mod tests {
 
         let listed = list(
             &store,
+            &Default::default(),
             AgentSpawnListBody {
                 schema_version: 1,
                 after: None,
@@ -1091,6 +1175,7 @@ mod tests {
 
         let listed = list(
             &store,
+            &Default::default(),
             AgentSpawnListBody {
                 schema_version: 1,
                 after: None,
@@ -1169,6 +1254,7 @@ mod tests {
 
         let listed = list(
             &store,
+            &Default::default(),
             AgentSpawnListBody {
                 schema_version: 1,
                 after: None,
@@ -1248,6 +1334,7 @@ mod tests {
         let listed_supplied = move |agent_id: String| async move {
             list(
                 store,
+                &Default::default(),
                 AgentSpawnListBody {
                     schema_version: 1,
                     after: None,

@@ -52,6 +52,7 @@ mod provider_execution;
 mod provider_launch_defaults;
 mod provider_recovery;
 mod provider_runtime_integration;
+mod pull_request;
 mod registry;
 mod runtime_adapter_registry;
 mod schedule;
@@ -331,6 +332,7 @@ pub use provider_runtime_integration::{
     ProviderRuntimeIntegrationContractErrorV1, ProviderRuntimeIntegrationV1,
     ProviderRuntimeIntegrationsV1, codex_lifecycle_hook_arguments_v1,
 };
+pub use pull_request::*;
 pub use registry::{
     ExtensionImplementation, ExtensionProbeContextV1, ExtensionProbeOutcomeV1, ExtensionRegistry,
     RegistrationOutcomeV1,

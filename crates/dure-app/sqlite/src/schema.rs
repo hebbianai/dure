@@ -2188,6 +2188,9 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::workflow_graph::execution_schema::ACTIVE_INDEX,
     crate::work_claims::CREATE_CLAIMS,
     crate::child_result_policies::CREATE_CHILD_RESULT_POLICIES,
+    crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS,
+    crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS_RUN_INDEX,
+    crate::pull_request_events::CREATE_AGENT_SPAWN_RECEIPTS_CREATED_INDEX,
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3308,6 +3311,24 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     62,
                     &statements,
                     "migrate_v61_to_v62",
+                )
+                .await?;
+            }
+            62 => {
+                // The backend records the pull requests it observes for its
+                // Runs, and reads recent Runs through an index on their time.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    62,
+                    63,
+                    &[
+                        crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS,
+                        crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS_RUN_INDEX,
+                        crate::pull_request_events::CREATE_AGENT_SPAWN_RECEIPTS_CREATED_INDEX,
+                    ],
+                    "migrate_v62_to_v63",
                 )
                 .await?;
             }

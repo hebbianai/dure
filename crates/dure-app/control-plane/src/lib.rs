@@ -104,6 +104,7 @@ mod provider_model_catalog;
 mod provider_permission;
 mod provider_timeline_journal;
 mod provider_turn_settings;
+mod pull_requests;
 mod request_execution;
 mod schedule_runtime;
 mod workflow_graph;
@@ -698,6 +699,8 @@ struct ServiceState {
     workflow_prompt_deliverer: Arc<dyn WorkflowPromptDeliverer>,
     workflow_prompt_activity_observer: Arc<dyn WorkflowPromptActivityObserver>,
     workspace_acquirer: Arc<dyn workspace_git::WorkspaceAcquirer>,
+    pull_request_forge: Arc<dyn pull_requests::PullRequestForge>,
+    pull_request_observations: pull_requests::PullRequestObservations,
     store: Arc<SqliteDomainStore>,
     credential_profiles:
         Arc<provider_credential_profile::ProviderCredentialProfileRegistry<SqliteDomainStore>>,
@@ -3911,9 +3914,11 @@ async fn dispatch_authorized(
             let body: agent_spawn_api::AgentSpawnListBody =
                 serde_json::from_value(request.body.clone())
                     .map_err(|_| "agent_spawn_list_request_invalid".to_string())?;
-            boxed_operation(|| agent_spawn_api::list(&state.store, body))
-                .await
-                .map_err(Into::into)
+            boxed_operation(|| {
+                agent_spawn_api::list(&state.store, &state.pull_request_observations, body)
+            })
+            .await
+            .map_err(Into::into)
         }
         agent_spawn_children::OPERATION => {
             boxed_operation(|| agent_spawn_children::list(state, &request.body)).await

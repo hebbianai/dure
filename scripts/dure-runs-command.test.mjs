@@ -180,6 +180,39 @@ describe("durable Run commands", () => {
     expect(f.requestBackend).toHaveBeenCalledOnce();
     expect(formatRunsCommand(report)).toContain("not liveness");
   });
+  it("lists each Run's observed pull request and the repositories it cannot observe", async () => {
+    const f = fixture();
+    const now = Date.UTC(2026, 11, 6, 12);
+    f.page.runs[0] = { ...f.entry, pullRequests: [
+      { number: 9, url: "https://github.com/example/app/pull/9", openedAtMs: now - 9 * 3_600_000 },
+      { number: 12, url: "https://github.com/example/app/pull/12", openedAtMs: now - 5 * 3_600_000,
+        mergedAtMs: now - 2 * 3_600_000 },
+    ] };
+    f.page.pullRequestObservation = [
+      { repository: "/work/app/.git", reason: "not_authenticated", sinceMs: now - 600_000, retryAtMs: now + 60_000 },
+      { repository: "/work/big/.git", reason: "rate_limited", sinceMs: now, retryAtMs: now + 900_000 },
+    ];
+    const report = await collectRunsCommand({ ...f, opts: { rest: ["list"] } });
+    expect(formatRunsCommand(report, now).split("\n")).toEqual([
+      "AGENT ID\tNAME\tPROVIDER\tLAUNCH STATE (not liveness)\tPULL REQUEST",
+      `${f.entry.agentId}\t${f.entry.name}\t${f.entry.providerId}\t${f.entry.launchState}\t#12 merged +1`,
+      "Pull requests in /work/app are not observed: the GitHub CLI is not signed in on the backend's host; run gh auth login there (since 10m ago).",
+      "Pull requests in /work/big are not observed: the GitHub API rate limit is spent until it resets (since just now).",
+    ]);
+    const shown = await collectRunsCommand({ ...f, opts: { rest: ["show", f.entry.name] } });
+    const lines = formatRunsCommand(shown, now).split("\n");
+    expect(lines).toContain("Pull request #9: opened 9h ago (https://github.com/example/app/pull/9)");
+    expect(lines).toContain("Pull request #12: merged 2h ago, opened 5h ago (https://github.com/example/app/pull/12)");
+  });
+  it("prints a dash for a Run with no observed pull request and ignores malformed entries", async () => {
+    const f = fixture();
+    f.page.runs[0] = { ...f.entry, pullRequests: [{ number: "12", url: 1 }] };
+    f.page.pullRequestObservation = [{ reason: "failed" }, "nonsense"];
+    const report = await collectRunsCommand({ ...f, opts: { rest: ["list"] } });
+    expect(formatRunsCommand(report).split("\n").slice(1)).toEqual([
+      `${f.entry.agentId}\t${f.entry.name}\t${f.entry.providerId}\t${f.entry.launchState}\t-`,
+    ]);
+  });
   it("shows the backend's selected source without a registry", async () => {
     const f = fixture();
     expect(await collectRunsCommand(f)).toMatchObject({ ok: true, runtime: f.runtime });
