@@ -462,11 +462,12 @@ When the target's wake is held, the JSON adds `diagnostic` with the same note
 the text output prints; the message stays in the inbox, so do not resend.
 A refusal naming `session_dispatch_unassigned` means the target is live but has
 not opened its durable inbox yet; nothing was sent, so reach it without `--track`.
-A send the backend refused without storing the message fails with
-`message_submission_refused` and its refusal code, keeps no tracking file, and can
-be sent again once the cause is fixed. Only `message_submission_unknown` means the
-outcome could not be read: read its state with
-`dure wait --message <receiptPath> --timeout 0 --json` and do not resend.
+A send whose backend stored the message but answered too late, or not at all, is
+read back once and reported accepted. A send the backend refused without storing
+the message fails with `message_submission_refused` and its refusal code, keeps no
+tracking file, and can be sent again once the cause is fixed. Only
+`message_submission_unknown` means the outcome could not be settled: read its state
+with `dure wait --message <receiptPath> --timeout 0 --json` and do not resend.
 
 `dure wait --message <receiptPath> --timeout 0 --json` reads the receipt once and
 returns: stored (`observation.acceptedAtMs`), wake queued or held (`diagnostic`),
