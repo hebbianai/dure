@@ -155,11 +155,9 @@ function statusText(entry: ProjectWorktreeReclaim | undefined): string {
 			: count === 1
 				? t("settings.storage.worktrees.removableOne", { size })
 				: t("settings.storage.worktrees.removableMany", { count, size });
-	if (!entry.storage) return removable;
-	const built = t("settings.storage.worktrees.buildOutput", {
-		size: formatBytes(buildOutputBytes(entry.storage)),
-	});
-	return `${built} · ${removable}`;
+	const built = entry.storage ? buildOutputBytes(entry.storage) : 0;
+	if (built === 0) return removable;
+	return `${t("settings.storage.worktrees.buildOutput", { size: formatBytes(built) })} · ${removable}`;
 }
 
 function ProjectWorktrees({

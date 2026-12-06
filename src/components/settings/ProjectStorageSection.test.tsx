@@ -185,6 +185,19 @@ describe("ProjectStorageSection", () => {
 		expect(await screen.findByText(/No finished worktrees to remove$/u)).toBeTruthy();
 	});
 
+	it("says nothing about build output when a project has none", async () => {
+		mocks.inspect.mockResolvedValue({
+			repositoryPath: "/work/app",
+			volume: { id: "1", freeBytes: 40 * GIB, totalBytes: 400 * GIB },
+			checkouts: [
+				{ path: "/work/app", branch: "main", main: true, buildOutputBytes: 0, reclaim: null, reclaimReason: null },
+			],
+		});
+		render(<ProjectStorageSection />);
+		expect(await screen.findByText("No finished worktrees to remove")).toBeTruthy();
+		expect(screen.queryByText(/^Build output \d/u)).toBeNull();
+	});
+
 	it("draws nothing without a local Git project", () => {
 		useStore.setState({ projects: [] });
 		const { container } = render(<ProjectStorageSection />);
