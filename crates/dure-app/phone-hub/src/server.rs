@@ -58,7 +58,7 @@ const OWNED_RESTART_BIND_INTERVAL: std::time::Duration = std::time::Duration::fr
 /// `CONNECTION_TIMEOUT` 과 다른 것을 재는 값이다. 그쪽은 read 하나가 기다리는
 /// 시간이고 이쪽은 연결이 인증 없이 살아 있을 수 있는 총 시간이다. 앞의 것만
 /// 있으면 read 마다 예산이 새로 나와서 천천히 흘려보내는 상대를 막지 못한다.
-const PRE_AUTH_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
+pub(super) const PRE_AUTH_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// 붙어 놓고 아무것도 보내지 않는 상대가 슬롯을 잡아 두지 못하게 하는 시간.
 const CONNECTION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
@@ -979,14 +979,18 @@ fn serve_loop(
     }
 }
 
+/// Serve one phone on a connection this hub already holds, closing it unless
+/// it authenticates within `pre_auth_budget` of now: the budget counts from
+/// here, not from the phone's first byte.
 pub(super) fn serve_tracked_paired_connection(
     stream: std::net::TcpStream,
     config: Arc<rustls::ServerConfig>,
     registry: &DeviceRegistry,
     hub: ServedHub<'_>,
     connections: &Arc<LiveConnections>,
+    pre_auth_budget: std::time::Duration,
 ) {
-    let Some(registration) = connections.register(&stream, PRE_AUTH_BUDGET) else {
+    let Some(registration) = connections.register(&stream, pre_auth_budget) else {
         return;
     };
     serve_one(
