@@ -365,6 +365,15 @@ describe("scriptable dure send input", () => {
     expect(requests.map((request) => request.payload.target.sessionId)).toEqual(["session-1", "session-1"]);
   });
 
+  // An inbox message names its sender by Agent ID; a reply can address it as is (#1219).
+  it("sends to an Agent by its exact Agent ID", async () => {
+    const { run, requests } = await fixture({ otherAgents: [namesake] });
+    const result = await run(["agent-1", "hello"]);
+    expect(result).toMatchObject({ code: 0, stderr: "" });
+    expect(result.stdout).toContain("fixture/worker · written to PTY + Enter");
+    expect(requests.map((request) => request.payload.target.sessionId)).toEqual(["session-1"]);
+  });
+
   it("does not turn a refused delivery into success or retry it", async () => {
     const { run, requests } = await fixture({ refused: true });
     const result = await run(["worker", "--stdin", "--json"], "hello");

@@ -2,7 +2,7 @@ import { deferredWake } from "./deferred-wake.mjs";
 import { MESSAGE_NOT_STORED, queryTrackedMessage, readMessageTracking } from "./tracked-message.mjs";
 import { parseArgs } from "node:util";
 import { setTimeout as sleep } from "node:timers/promises";
-import { selectAgents } from "./client-registry.mjs";
+import { matchingAgents } from "./client-registry.mjs";
 import {
   backendObservesRunConversations,
   collectAgentSpawnQuery,
@@ -26,6 +26,8 @@ const WAIT_HELP = `dure wait — Observe one completion condition without contro
   dure wait --children all|any [<parent-agent-or-session> [--workspace ID]]
 
 Options: --backend ID, --timeout SECONDS (default 600), --deadline-ms N (default 2500), --json
+--timeout 0 observes once and reports the current state without waiting: exit 0
+when the condition already holds, otherwise 124 with the observation.
 
 Response: waits for the next Host-reported completed-turn count after the initial
 snapshot. For a fast response or resuming a wait, use --after-turn and --terminal-epoch
@@ -41,6 +43,8 @@ Response end does not prove a particular prompt was accepted or a task succeeded
 Operation: reads the same dure run/spawn request; success means execution setup and
 prompt delivery completed, not provider response or task completion. Never retries execution.
 Message: reads the private tracking file from 'dure send --track'. Default: inbox observed.
+With --timeout 0 it reads the receipt once: stored (acceptedAtMs), wake queued or held
+(diagnostic), or read (observed).
 A message the backend never stored fails with wait_message_not_stored; send it again.
 Turn started proves the wake prompt began a provider turn, not inbox read or comprehension.
 Unsupported or unavailable provider evidence remains unknown; no messages are resent.
@@ -98,10 +102,11 @@ export function parseWaitArguments(args) {
       (values.workspace !== undefined && !boundedString(values.workspace)))) invalid("Use an exact target; --after-turn and --terminal-epoch must be supplied together.");
   if (subject === "message" && (typeof values.message !== "string" || values.message.length === 0 || values.message.length > 4096)) invalid("Message receipt path is invalid");
   if (subject === "message" && values.until !== undefined && !["observed", "acknowledged", "turn_started"].includes(values.until)) invalid("Unknown message condition");
-  const timeoutMs = Number(values.timeout) * 1000;
+  // Seconds as digits, so a blank or signed value never reads as 0.
+  const timeoutMs = /^\d+(?:\.\d+)?$/u.test(values.timeout) ? Number(values.timeout) * 1000 : NaN;
   const deadlineMs = Number(values["deadline-ms"]);
-  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 86400000 ||
-      !Number.isSafeInteger(deadlineMs) || deadlineMs < 1 || deadlineMs > 10000) invalid("Use a timeout up to 86400 seconds and a request deadline of 1–10000 ms.");
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs > 86400000 ||
+      !Number.isSafeInteger(deadlineMs) || deadlineMs < 1 || deadlineMs > 10000) invalid("Use a timeout of 0–86400 seconds and a request deadline of 1–10000 ms.");
   if (subject === "task" && (!/^[1-9][0-9]*$/u.test(values.generation) || !Number.isSafeInteger(Number(values.generation)))) invalid("Task generation must be a positive integer.");
   return {
     messagePath: values.message, until: values.until ?? "observed", childrenMode: values.children,
@@ -135,7 +140,7 @@ async function responseTarget(options, { registry, backend, listRuns, observeRun
   if (options.workspaceId) return { sessionId: options.query, workspaceId: options.workspaceId };
   const registryAvailable = registry?.state === "available";
   const matches = registryAvailable
-    ? selectAgents(registry, options.query, { callerSessionId: environment.HMUX_SESSION_ID }) : [];
+    ? matchingAgents(registry, options.query, { callerSessionId: environment.HMUX_SESSION_ID }) : [];
   if (matches.length > 1) invalid("Select one Agent name, project/name, or exact session ID with --workspace.");
   const binding = matches[0]?.runtimeBinding;
   if (binding && boundedString(binding.sessionId) && boundedString(binding.workspaceId)) {
@@ -245,10 +250,12 @@ export async function collectWait(options, {
       observeChildren = childrenObserver({ parent: target.parent, backend, sessionBackend, hmuxCommand,
         read: readChildren, listRuns, observeRun, querySession });
     }
-    while (!signal?.aborted) {
+    // The first observation always runs, with a whole request deadline when
+    // no time remains: --timeout 0 reports the current state once.
+    for (let observations = 0; !signal?.aborted; observations += 1) {
       const remaining = options.timeoutMs - (now() - startedAt);
-      if (remaining <= 0) return result("unknown", 124, "wait_timeout", "Observation deadline reached. Query the same target; its outcome is not inferred and no execution was retried.");
-      const deadlineMs = Math.max(1, Math.min(options.deadlineMs, Math.ceil(remaining)));
+      if (remaining <= 0 && observations > 0) return result("unknown", 124, "wait_timeout", "Observation deadline reached. Query the same target; its outcome is not inferred and no execution was retried.");
+      const deadlineMs = remaining > 0 ? Math.min(options.deadlineMs, Math.ceil(remaining)) : options.deadlineMs;
       if (subject === "children") {
         const observed = await observeChildren(deadlineMs);
         if (signal?.aborted) break;
