@@ -726,6 +726,11 @@ impl StoreState {
         Ok(receipt)
     }
 
+    /// Reads only the delivery's inbox: the delivery, its Event and that
+    /// Event's Dispatch, the recipient's unacknowledged deliveries on the
+    /// same Dispatch with their Events, and the interactions those Events
+    /// name. An adapter may restore just those rows for it, so a change that
+    /// reads more must widen what adapters restore.
     pub fn transition_delivery_wake(
         &mut self,
         request: TransitionDeliveryWakeRequest,

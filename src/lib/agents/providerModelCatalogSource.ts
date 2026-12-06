@@ -1,7 +1,7 @@
 import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
 import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
 import { providerAccountDirectoryName } from "@/lib/agents/providers";
-import type { ObservedProviderModelV1 } from "@/lib/agents/providerModels";
+import type { ObservedProviderCatalogV1 } from "@/lib/agents/providerModels";
 import {
 	readProviderCatalog,
 	type ProviderCatalogRequest,
@@ -10,7 +10,7 @@ import type { AccountProfile, Agent, Project, Provider } from "@/types";
 
 export interface ProviderCatalogSource {
 	readonly key: string;
-	load(): Promise<readonly ObservedProviderModelV1[]>;
+	load(): Promise<ObservedProviderCatalogV1>;
 }
 
 export function providerCatalogSource(

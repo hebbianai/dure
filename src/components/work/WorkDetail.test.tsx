@@ -3,6 +3,7 @@
 import {
 	act,
 	cleanup,
+	createEvent,
 	fireEvent,
 	render,
 	screen,
@@ -41,6 +42,12 @@ const mocks = vi.hoisted(() => ({
 	answer: vi.fn(),
 	switchCredential: vi.fn(),
 	backgroundWork: vi.fn(),
+	saveFiles: vi.fn(),
+}));
+vi.mock("@/lib/files/sessionFileTransfer", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/files/sessionFileTransfer")>()),
+	saveTerminalSessionAttachments: (...args: unknown[]) =>
+		mocks.saveFiles(...args),
 }));
 vi.mock("@/lib/agents/agentCredentialTransition", () => ({
 	requestAgentCredentialTransition: (...args: unknown[]) =>
@@ -323,6 +330,11 @@ beforeEach(() => {
 	mocks.revealAgent.mockReset();
 	mocks.send.mockReset();
 	mocks.send.mockResolvedValue({ terminalEpoch: "epoch-d", recordId: "1" });
+	mocks.saveFiles.mockReset();
+	mocks.saveFiles.mockResolvedValue([
+		"/tmp/dure-drop/0-pasted-image.png",
+		"/tmp/dure-drop/1-build.log",
+	]);
 	mocks.answer.mockReset();
 	mocks.answer.mockResolvedValue({
 		terminalEpoch: "epoch-d",
@@ -448,12 +460,16 @@ describe("Work detail", () => {
 		const header = column("solo").querySelector("header") as HTMLElement;
 		const card = header.querySelector('[data-slot="agent-row"]') as HTMLElement;
 		// The card's frame holds its row and its controls side by side; the
-		// header has nothing else to show for a top-level agent.
+		// header has nothing else to show for a top-level agent than the card
+		// and the menu around it.
 		const frame = card.parentElement as HTMLElement;
-		expect(Array.from(header.children)).toEqual([frame]);
+		expect(Array.from(header.children)).toEqual([frame.parentElement]);
+		// The card itself is no button: a press on it does nothing. Its name
+		// renames the agent.
+		const name = within(card).getByRole("button", { name: "Agent solo" });
 		const controls = within(frame)
 			.getAllByRole("button")
-			.filter((button) => button !== card);
+			.filter((button) => button !== name);
 		expect(controls.map((button) => button.getAttribute("aria-label"))).toEqual(
 			[
 				t("work.detail.openLargeWindow"),
@@ -464,8 +480,9 @@ describe("Work detail", () => {
 		);
 		// Icons only: each says what it does through its name and tooltip.
 		expect(controls.every((button) => button.textContent === "")).toBe(true);
-		// Tab order is document order: the card, its own controls, then the
-		// column's, ending with the one that closes it.
+		// Tab order is document order: the card's name, its own controls,
+		// then the column's, ending with the one that closes it.
+		expect(within(frame).getAllByRole("button")).toEqual([name, ...controls]);
 		expect(
 			within(frame)
 				.getAllByRole("button")
@@ -473,6 +490,155 @@ describe("Work detail", () => {
 		).toBe(true);
 		act(() => controls[1]?.click());
 		expect(mocks.revealAgent).toHaveBeenCalledWith("solo");
+	});
+
+	it("renames the agent where its card names it: Enter saves, Esc cancels", () => {
+		useWorkViewStore.getState().select("solo");
+		render(<WorkMain />);
+		const card = () =>
+			column("solo").querySelector('header [data-slot="agent-row"]') as HTMLElement;
+		const fieldLabel = t("common.agentRename.title");
+		fireEvent.click(within(card()).getByRole("button", { name: "Agent solo" }));
+		const field = within(card()).getByRole("textbox", {
+			name: fieldLabel,
+		}) as HTMLInputElement;
+		// The field holds the name shown, ready to be typed over.
+		expect(field.value).toBe("Agent solo");
+		expect(document.activeElement).toBe(field);
+		expect([field.selectionStart, field.selectionEnd]).toEqual([0, 10]);
+		// The field is as wide as its text, not the card: an unseen copy of
+		// the text sizes it, and follows what is typed.
+		const sizer = () =>
+			(field.parentElement as HTMLElement).querySelector('[aria-hidden="true"]')
+				?.textContent;
+		expect(sizer()).toBe("Agent solo");
+		fireEvent.change(field, { target: { value: "Release lead" } });
+		expect(sizer()).toBe("Release lead");
+		fireEvent.keyDown(field, { key: "Enter" });
+		// The one owner of display names saved it, so every surface reads it.
+		expect(
+			useStore.getState().agents.find((each) => each.id === "solo")?.displayName,
+		).toBe("Release lead");
+		const renamed = within(card()).getByRole("button", { name: "Release lead" });
+		expect(document.activeElement).toBe(renamed);
+		// The detail is named by the new title too.
+		expect(within(column("solo")).getByRole("region", { name: "Release lead" })).toBeTruthy();
+
+		// Esc leaves the name as it was and keeps the column open: the field
+		// claims it.
+		fireEvent.click(renamed);
+		const again = within(card()).getByRole("textbox", { name: fieldLabel });
+		fireEvent.change(again, { target: { value: "Something else" } });
+		fireEvent.keyDown(again, { key: "Escape" });
+		expect(
+			useStore.getState().agents.find((each) => each.id === "solo")?.displayName,
+		).toBe("Release lead");
+		expect(column("solo")).toBeTruthy();
+		expect(document.activeElement).toBe(
+			within(card()).getByRole("button", { name: "Release lead" }),
+		);
+	});
+
+	it("saves a renamed card when the field is left, and never pins a title that was only shown", () => {
+		useStore.setState({
+			agents: agents.map((each) =>
+				each.id === "solo" ? { ...each, displayName: undefined } : each,
+			),
+		});
+		useWorkViewStore.getState().select("solo");
+		render(<WorkMain />);
+		const card = () =>
+			column("solo").querySelector('header [data-slot="agent-row"]') as HTMLElement;
+		// The automatic title the card shows: the agent's folder.
+		const shown = (column("solo").querySelector("section") as HTMLElement).getAttribute(
+			"aria-label",
+		) as string;
+		expect(shown).not.toBe("Agent solo");
+		const nameButton = () => within(card()).getByRole("button", { name: shown });
+		const displayName = () =>
+			useStore.getState().agents.find((each) => each.id === "solo")?.displayName;
+		const fieldLabel = t("common.agentRename.title");
+		// Opening and closing the field over an automatic title saves nothing.
+		fireEvent.click(nameButton());
+		fireEvent.keyDown(within(card()).getByRole("textbox", { name: fieldLabel }), {
+			key: "Enter",
+		});
+		expect(displayName()).toBeUndefined();
+		expect(nameButton().textContent).toBe(shown);
+		// An Enter that confirms an IME composition is not a save.
+		fireEvent.click(nameButton());
+		const field = within(card()).getByRole("textbox", { name: fieldLabel });
+		fireEvent.change(field, { target: { value: "리뷰 담당" } });
+		fireEvent.keyDown(field, { key: "Enter", isComposing: true });
+		expect(displayName()).toBeUndefined();
+		// Leaving the field saves what it holds.
+		fireEvent.blur(field);
+		expect(displayName()).toBe("리뷰 담당");
+		expect(within(card()).getByRole("button", { name: "리뷰 담당" })).toBeTruthy();
+	});
+
+	it("renames from the card's menu in place", async () => {
+		useWorkViewStore.getState().select("solo");
+		render(<WorkMain />);
+		const card = column("solo").querySelector(
+			'header [data-slot="agent-row"]',
+		) as HTMLElement;
+		fireEvent.contextMenu(card);
+		fireEvent.click(
+			screen.getByRole("menuitem", { name: t("common.agentRename.menu") }),
+		);
+		// The field opens once the menu has finished closing (its focus return
+		// runs a tick later), so wait for it.
+		const field = (await within(card).findByRole("textbox", {
+			name: t("common.agentRename.title"),
+		})) as HTMLInputElement;
+		await waitFor(() => expect(document.activeElement).toBe(field));
+		fireEvent.change(field, { target: { value: "From the menu" } });
+		fireEvent.keyDown(field, { key: "Enter" });
+		expect(
+			useStore.getState().agents.find((each) => each.id === "solo")?.displayName,
+		).toBe("From the menu");
+	});
+
+	it("opens the large window for the agent's pane and leaves the Work view where it was", () => {
+		useStore.setState({
+			spaces: [
+				{ id: "space-a", name: "Main" },
+				{ id: "space-b", name: "Leads" },
+			] as Space[],
+			layouts: {
+				"space-b": {
+					panels: {
+						"pane-solo": {
+							contentComponent: "agent",
+							params: { agentRef: { agentId: "solo" } },
+						},
+					},
+				},
+			},
+			activeSpaceId: "space-a",
+		});
+		useWorkViewStore.getState().select("solo");
+		render(<WorkMain />);
+		const header = column("solo").querySelector("header") as HTMLElement;
+
+		act(() =>
+			within(header)
+				.getByRole("button", { name: t("work.detail.openLargeWindow") })
+				.click(),
+		);
+
+		expect(mocks.open).toHaveBeenCalledWith(
+			"solo",
+			expect.any(String),
+			"space-b:pane-solo",
+		);
+		expect(mocks.revealAgent).not.toHaveBeenCalled();
+		expect({
+			tab: useWindowSidebarStore.getState().tab,
+			activeSpaceId: useStore.getState().activeSpaceId,
+			selected: useWorkViewStore.getState().selected,
+		}).toEqual({ tab: "work", activeSpaceId: "space-a", selected: "solo" });
 	});
 
 	it("folds the agents it manages once for every column, open by default", async () => {
@@ -658,6 +824,148 @@ describe("Work detail", () => {
 		expect(composerOf(conversation).value).toBe("");
 		expect(sendOf(conversation).disabled).toBe(true);
 		expect(mocks.terminal).not.toHaveBeenCalled();
+	});
+
+	it("sends a terminal agent the image pasted and the file dropped into its composer, saved where its session reads them", async () => {
+		// The sent message shows its files as thumbnails, which read their
+		// bytes only once in view: here none comes into view.
+		vi.stubGlobal(
+			"IntersectionObserver",
+			class {
+				observe() {}
+				disconnect() {}
+			},
+		);
+		useWorkViewStore.getState().select("d");
+		render(<WorkMain />);
+		const conversation = screen.getByRole("region", {
+			name: t("work.conversation.label"),
+		});
+		await within(conversation).findByText("Fix the flaky test");
+		const composer = composerOf(conversation);
+		const chips = () =>
+			conversation.querySelector('[data-slot="chat-composer-attachments"]')
+				?.textContent ?? "";
+		// A screenshot pasted, then a log dropped in from Finder.
+		const paste = createEvent.paste(composer, {
+			clipboardData: {
+				items: [
+					{
+						type: "image/png",
+						getAsFile: () => ({
+							arrayBuffer: async () => new Uint8Array([1, 2]).buffer,
+						}),
+					},
+				],
+			},
+		});
+		await act(async () => {
+			fireEvent(composer, paste);
+		});
+		expect(paste.defaultPrevented).toBe(true);
+		const log = {
+			name: "build.log",
+			size: 1,
+			arrayBuffer: async () => new Uint8Array([3]).buffer,
+		};
+		await act(async () => {
+			fireEvent.drop(composer, {
+				dataTransfer: { types: ["Files"], files: [log] },
+			});
+		});
+		expect(chips()).toContain("pasted-image.png");
+		expect(chips()).toContain("build.log");
+		// Files alone could be sent; this one says what to look for too.
+		expect(sendOf(conversation).disabled).toBe(false);
+		fireEvent.change(composer, { target: { value: "Why does this fail?" } });
+		fireEvent.click(sendOf(conversation));
+		await waitFor(() => expect(mocks.send).toHaveBeenCalled());
+		// Saved for the agent's terminal session, as a paste into it is.
+		expect(mocks.saveFiles).toHaveBeenCalledWith(
+			expect.objectContaining({ source: "local", sessionId: "s-d" }),
+			"epoch-d",
+			[
+				{ fileName: "pasted-image.png", dataB64: "AQI=" },
+				{ fileName: "build.log", dataB64: "Aw==" },
+			],
+		);
+		expect(mocks.send).toHaveBeenCalledWith(
+			{
+				agentId: "d",
+				backendProfileId: "local",
+				expectedTerminalEpoch: "epoch-d",
+			},
+			[
+				"Why does this fail?",
+				"",
+				"Read the attached image 1 before starting: /tmp/dure-drop/0-pasted-image.png",
+				"Read the attached image 2 before starting: /tmp/dure-drop/1-build.log",
+			].join("\n"),
+		);
+		// The draft is empty again, files too, and the sent message shows its
+		// words and its files as images, not the references.
+		await waitFor(() => expect(chips()).toBe(""));
+		expect(composer.value).toBe("");
+		expect(within(conversation).getByText("Why does this fail?")).toBeTruthy();
+		expect(
+			within(conversation).queryByText(/Read the attached image/),
+		).toBeNull();
+		// The image as a thumbnail; the log by name, marked as a file.
+		expect(
+			within(conversation)
+				.getAllByRole("img")
+				.map((image) => image.getAttribute("aria-label")),
+		).toContain("0-pasted-image.png");
+		const files = conversation.querySelector('[data-slot="message-files"]');
+		expect(files?.textContent).toBe("1-build.log");
+		vi.unstubAllGlobals();
+	});
+
+	it("keeps a terminal agent's draft and files when they cannot be saved, and says why", async () => {
+		mocks.saveFiles.mockRejectedValue(
+			new Error(t("files.transfer.sessionChanged")),
+		);
+		useWorkViewStore.getState().select("d");
+		render(<WorkMain />);
+		const conversation = screen.getByRole("region", {
+			name: t("work.conversation.label"),
+		});
+		await within(conversation).findByText("Fix the flaky test");
+		const composer = composerOf(conversation);
+		await act(async () => {
+			fireEvent.drop(composer, {
+				dataTransfer: {
+					types: ["Files"],
+					files: [
+						{
+							name: "build.log",
+							size: 1,
+							arrayBuffer: async () => new Uint8Array([3]).buffer,
+						},
+					],
+				},
+			});
+		});
+		fireEvent.change(composer, { target: { value: "Look at this" } });
+		fireEvent.click(sendOf(conversation));
+		// One quiet line inside the composer, above the files it kept.
+		const reason = await within(conversation).findByText(
+			t("files.transfer.sessionChanged"),
+		);
+		const attachments = conversation.querySelector(
+			'[data-slot="chat-composer-attachments"]',
+		) as HTMLElement;
+		expect(attachments.contains(reason)).toBe(true);
+		expect(reason.getAttribute("role")).toBe("alert");
+		expect(mocks.send).not.toHaveBeenCalled();
+		expect(composer.value).toBe("Look at this");
+		expect(attachments.textContent).toContain("build.log");
+		expect(sendOf(conversation).disabled).toBe(false);
+		// The next change to the draft takes the line away.
+		fireEvent.change(composer, { target: { value: "Look at this again" } });
+		expect(
+			within(conversation).queryByText(t("files.transfer.sessionChanged")),
+		).toBeNull();
 	});
 
 	it("keeps a terminal agent's draft while it works and sends nothing until its prompt is idle", async () => {

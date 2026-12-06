@@ -339,7 +339,7 @@ It preserves the conversation and current Chat/Terminal mode. It works without
 an open app, with local or SSH backends; keep the same `--backend ID` throughout.
 
 ```sh
-dure recovery get claude          # each login once: IDs, profile name, sign-in, usage, pace
+dure accounts list                # each login once, per provider: IDs, profile name, sign-in, usage, pace
 dure recovery get codex --json    # adds policy, generations and registeredAccounts
 dure runs switch-account worker --account ACCOUNT_ID --json  # preview only
 dure runs switch-account worker --account ACCOUNT_ID --confirm-restart --json
@@ -358,8 +358,10 @@ An unregistered account needs preparation through Dure's account settings first.
 On a headless backend, sign in on that host with the provider's own CLI pointed
 at a directory like `~/.dure/accounts/codex-work`, then run
 `dure accounts register codex --dir codex-work --backend ID`. The directory name
-is the account ID, and running the command again keeps it. `dure accounts help`
-has the exact sign-in commands. Dure never copies credentials between machines.
+is the account ID, and running the command again keeps it. `dure accounts list
+--backend ID` then shows whether each login is signed in on that host and how
+much of its limits it has used. `dure accounts help` has the exact sign-in
+commands. Dure never copies credentials between machines.
 `--account default` explicitly selects the provider's default credentials and
 needs no registration.
 
@@ -873,7 +875,12 @@ ID is not a backend profile ID. The app project ID is never a schedule project s
 `host add` imports an SSH config alias or registers explicit connection fields
 through the same durable Host transaction as the GUI. It creates no session and
 returns the canonical `registration.host.id` for `client pane create --host ID`.
-Repeated identical key/automatic registrations reuse the saved Host. The first
+Repeated identical key/automatic registrations reuse the saved Host. Dure dials
+the Host directly, so an alias that routes through `ProxyJump` or `ProxyCommand`
+is refused with `ssh_config_route_unsupported`; register an address Dure can
+reach directly with `--hostname`/`--port` instead. The Host's key must already be
+in `known_hosts`: if `remote_hmux_host_untrusted` says none is enrolled, connect
+once with the `ssh` command it names and accept the key. The first
 terminal creation provisions a missing remote Hmux before requesting a session;
 installation errors are returned without creating a pane.
 `pane move` uses the same transaction as the pane menu’s **Move to Space** and
@@ -1030,7 +1037,8 @@ dure read <session-id> --workspace <workspace-id> --backend <id>
 dure send <name> "message"    # explicit terminal control only; never an orchestration transport
 dure send <name> --from ci-bot "build is green"  # recipient reads "[dure send · from <you> · label ci-bot] build is green"
 dure send <name> --track "message" --json  # durable inbox message; receipt.receiptPath
-dure wait --message <receiptPath> --json   # queued, wake held, or read by the agent
+dure wait --message <receiptPath> --timeout 0 --json  # now: stored, wake held, or read
+dure wait --message <receiptPath> --json  # waits until the agent reads it
 ```
 
 A plain send's receipt proves only the write to the terminal. An agent stopped

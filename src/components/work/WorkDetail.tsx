@@ -4,6 +4,7 @@ import {
 	Expand,
 	LayoutGrid,
 	type LucideIcon,
+	PencilLine,
 	Pin,
 	X,
 } from "lucide-react";
@@ -15,6 +16,7 @@ import {
 	useState,
 } from "react";
 import { AgentCredentialSwitcher } from "@/components/agents/AgentCredentialSwitcher";
+import { AgentNameEdit } from "@/components/agents/AgentNameEdit";
 import { AgentRow } from "@/components/agents/AgentRow";
 import { useAgentAccountSwitch } from "@/components/agents/useAgentAccountSwitch";
 import { useAgentDisplayState } from "@/components/agents/useAgentDisplayState";
@@ -29,6 +31,13 @@ import {
 	useAgentRevealSpaceNames,
 	useAgentRevealTargets,
 } from "@/components/agents/useNextUp";
+import { useEditFromMenu } from "@/components/common/InlineNameEdit";
+import {
+	ContextMenu,
+	ContextMenuContent,
+	ContextMenuItem,
+	ContextMenuTrigger,
+} from "@/components/ui/context-menu";
 import { IconButton } from "@/components/ui/icon-button";
 import { WorkBackgroundWork } from "@/components/work/WorkBackgroundWork";
 import { WorkAlsoManagedBy, WorkBreadcrumb } from "@/components/work/WorkBreadcrumb";
@@ -40,7 +49,7 @@ import {
 	type WorkShellEntry,
 } from "@/components/work/useWorkView";
 import { agentCredentialPort } from "@/lib/agents/agentCredentialPort";
-import { agentRowModel } from "@/lib/agents/agentRowModel";
+import { type AgentRowModel, agentRowModel } from "@/lib/agents/agentRowModel";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { t } from "@/lib/i18n";
 import { isHmuxPaneBinding } from "@/lib/terminal/terminalBinding";
@@ -226,9 +235,8 @@ function WorkAgentDetail({
 		<section aria-label={facts.title} className="flex min-h-0 flex-1 flex-col">
 			<header className="flex shrink-0 flex-col gap-1.5 p-3">
 				<WorkBreadcrumb agentId={agent.id} onSelect={select} />
-				<AgentRow
+				<WorkAgentCard
 					row={agentRowModel(cardFacts)}
-					variant="card"
 					actions={
 						<WorkDetailActions
 							column={column}
@@ -276,6 +284,47 @@ function WorkAgentDetail({
 				/>
 			</WorkDetailBody>
 		</section>
+	);
+}
+
+/** An agent's card at the top of its detail. The card names the agent, so
+ * its name renames it in place (AgentNameEdit), and so does the card's
+ * menu's Rename…. */
+function WorkAgentCard({
+	row,
+	actions,
+}: {
+	row: AgentRowModel;
+	actions: ReactNode;
+}) {
+	const [renaming, setRenaming] = useState(false);
+	const renameFromMenu = useEditFromMenu(() => setRenaming(true));
+	return (
+		<ContextMenu>
+			<ContextMenuTrigger asChild>
+				<div data-slot="work-agent-card" className="min-w-0">
+					<AgentRow
+						row={row}
+						variant="card"
+						name={
+							<AgentNameEdit
+								agentId={row.agentId}
+								title={row.title}
+								editing={renaming}
+								onEditingChange={setRenaming}
+							/>
+						}
+						actions={actions}
+					/>
+				</div>
+			</ContextMenuTrigger>
+			<ContextMenuContent {...renameFromMenu.content}>
+				<ContextMenuItem {...renameFromMenu.item}>
+					<PencilLine />
+					{t("common.agentRename.menu")}
+				</ContextMenuItem>
+			</ContextMenuContent>
+		</ContextMenu>
 	);
 }
 

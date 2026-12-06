@@ -19,6 +19,15 @@ import { inspectBuildStorageReservations } from "./build-storage-reservation.mjs
 import { buildStorageBudget, GIB } from "./disk-space.mjs";
 import { withoutLocalGitOverrides } from "./git-environment.mjs";
 
+/** Every fixture lease owner reads as a live process. */
+const observeProcesses = (pids) => ({
+  status: "complete",
+  scope: { kind: "point", requestedPids: pids },
+  members: pids.map((pid) => ({
+    pid, processIdentity: `fixture:${pid}`, state: "live",
+  })),
+});
+
 describe("build storage admission", () => {
   it("keeps no floor and reserves nothing only on a disposable GitHub-hosted runner", () => {
     expect(disposableRunnerAdmission({ RUNNER_ENVIRONMENT: "github-hosted" })).toEqual({
@@ -114,13 +123,6 @@ describe("build storage admission", () => {
       env: environment,
       stdio: "pipe",
     });
-    const observeProcesses = (pids) => ({
-      status: "complete",
-      scope: { kind: "point", requestedPids: pids },
-      members: pids.map((pid) => ({
-        pid, processIdentity: `fixture:${pid}`, state: "live",
-      })),
-    });
     const reclaimOutputs = vi.fn(() => ({
       availableAfter: 77 * GIB, removed: [], removedBytes: 0,
     }));
@@ -193,6 +195,73 @@ describe("build storage admission", () => {
     } finally {
       held?.reservation?.release();
       rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("admits a source tree outside git against its own volume", () => {
+    // An exported source archive (`git archive`, a release tarball) has no
+    // repository. Admission used to refuse it as an unresolvable volume.
+    const root = mkdtempSync(join(tmpdir(), "dure-storage-export-"));
+    const source = join(root, "source");
+    const reservationRoot = join(root, "reservations");
+    mkdirSync(source);
+    const observeAvailableBytes = vi.fn(() => 100 * GIB);
+    const reclaimOutputs = vi.fn();
+    let admitted;
+    try {
+      admitted = ensureHeadroom({
+        cwd: source,
+        environment: {},
+        label: "Dure CLI control-plane build",
+        log: () => {},
+        observeAvailableBytes,
+        reclaimOutputs,
+        requestedBytes: buildStorageBudget("cli"),
+        reservationRoot,
+        reservationOptions: {
+          pid: 41, ownerIdentity: "fixture:41", observeProcesses, nowMs: 1_000,
+        },
+      });
+      expect(admitted).toMatchObject({ ok: true, availableBytes: 100 * GIB });
+      expect(observeAvailableBytes).toHaveBeenCalledWith(source);
+      expect(admitted.reservation.record.cwd).toBe(source);
+      expect(inspectBuildStorageReservations({
+        cwd: source, reservationRoot, observeProcesses,
+      }).active).toHaveLength(1);
+      expect(reclaimOutputs).not.toHaveBeenCalled();
+    } finally {
+      admitted?.reservation?.release();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each([0, 4 * GIB])("refuses a short source tree outside git without reclaiming, requested bytes %s", (requestedBytes) => {
+    const source = mkdtempSync(join(tmpdir(), "dure-storage-export-"));
+    const reclaimOutputs = vi.fn();
+    try {
+      const result = ensureHeadroom({
+        cwd: source,
+        environment: {},
+        floorBytes: 60 * GIB,
+        label: "fixture build",
+        log: () => {},
+        observeAvailableBytes: () => 50 * GIB,
+        reclaimOutputs,
+        requestedBytes,
+        reserve: () => ({
+          ok: false, reason: "insufficient_unreserved_space", reservedBytes: 0,
+        }),
+      });
+      expect(result).toMatchObject({ ok: false, report: null, availableBytes: 50 * GIB });
+      expect(result.message).toContain(
+        `needs ${requestedBytes > 0 ? "64.0" : "60.0"} GiB free; this volume has 50.0 GiB`,
+      );
+      expect(result.message).toContain(`No git checkout could be read at ${source}`);
+      // The disk tools inspect registered worktrees and cannot run here.
+      expect(result.message).not.toContain("pnpm disk:");
+      expect(reclaimOutputs).not.toHaveBeenCalled();
+    } finally {
+      rmSync(source, { recursive: true, force: true });
     }
   });
 

@@ -12,6 +12,7 @@
  */
 
 import type { AgentApprovalChoice, AgentApprovalRequest, ApprovalAnswerState } from "@/lib/agents/approvalRequest";
+import { splitPromptAttachments } from "@/lib/agents/attachmentPrompt";
 import { hostPromptTakesMessage, hostTurnRuns } from "@/lib/agents/hostPromptAdmission";
 import { hostWaitOf } from "@/lib/agents/inputReason";
 import type { AgentRuntimeState } from "./agentRuntimeState";
@@ -417,21 +418,28 @@ export interface ChatRow {
   readonly truncated: boolean;
   /** The images the person attached, which stand where their tokens were. */
   readonly images: readonly ConversationImage[];
+  /** The files the person attached on the computer, by name. */
+  readonly files: readonly string[];
 }
 
 /**
  * Entries become rows one for one; empty messages are left out. A person's
  * message shows the images it names in place of their `[Image #N]` tokens
- * (`presentImages`).
+ * (`presentImages`), and names the files a computer's composer attached by
+ * path, whose reference lines leave its text (`splitPromptAttachments`, the
+ * computer's own rule). The phone cannot read those files, so each one,
+ * image or not, shows by name.
  */
 export function chatRows(entries: readonly ConversationEntry[]): ChatRow[] {
   return entries
     .map((entry): ChatRow => {
-      const role = entry.role === "user" ? "user" : "agent";
-      const { text, images } = role === "user" ? presentImages(entry.text, entry.images) : { text: entry.text, images: [] };
-      return { role, text, truncated: entry.truncated === true, images };
+      const truncated = entry.truncated === true;
+      if (entry.role !== "user") return { role: "agent", text: entry.text, truncated, images: [], files: [] };
+      const { body, attachments } = splitPromptAttachments(entry.text);
+      const { text, images } = presentImages(body, entry.images);
+      return { role: "user", text, truncated, images, files: attachments.map(({ fileName }) => fileName) };
     })
-    .filter((row) => row.text.trim() !== "" || row.images.length > 0);
+    .filter((row) => row.text.trim() !== "" || row.images.length > 0 || row.files.length > 0);
 }
 
 /** A send now goes straight to the agent rather than into the queue. */

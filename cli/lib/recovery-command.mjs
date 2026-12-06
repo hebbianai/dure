@@ -4,12 +4,7 @@ import {
   backendTransportErrorReport,
   performBackendProfileRequest,
 } from "./backend-transport.mjs";
-import {
-  formatRegisteredAccounts,
-  observesLogins,
-  registeredAccountsBody,
-  summarizeRegisteredAccounts,
-} from "./recovery-accounts.mjs";
+import { formatRegisteredAccounts, readRegisteredAccounts } from "./recovery-accounts.mjs";
 import {
   RECOVERY_WAITS_BODY,
   RECOVERY_WAITS_CAPABILITY,
@@ -74,6 +69,10 @@ is eligible; optional observations contain {profile, usedPercent, observedAtMs}.
 A terminal or Chat agent whose sign-in expired moves to the next allowed
 account the same way, with no reset to wait for: with no account to move to,
 recovery stops and the agent waits for someone to sign it in.
+A terminal agent moved to another account gets one prompt to continue, which
+also says that the move ended what its previous session still ran in the
+background or had scheduled, and the settings switched on for that session
+alone; its transcripts stay at the same paths.
 Before switching, the backend also reads the usage the app last observed on
 its host. An attempt skips a login the app or the provider reports signed out
 (or past its time limit), a login an agent found signed out since its last
@@ -121,6 +120,7 @@ export function parseRecoveryCommand(args) {
         rest[index + 1] === undefined) throw new Error(RECOVERY_HELP);
     options[flag] = rest[index + 1];
   }
+  if (action === "get") return { action, providerId: target, backend: options["--backend"], json };
   let body;
   if (action === "put") {
     const revision = Number(options["--expected-revision"]);
@@ -144,8 +144,7 @@ export function parseRecoveryCommand(args) {
   } else if (action === "waits") {
     body = RECOVERY_WAITS_BODY;
   } else {
-    body = { schemaVersion: 1,
-      ...(action === "get" ? { providerId: target } : { agentId: target }) };
+    body = { schemaVersion: 1, agentId: target };
   }
   return {
     action, backend: options["--backend"], body, json,
@@ -175,23 +174,19 @@ export async function runRecoveryCommand(args, {
     const backend = await resolveBackend({ backend: command.backend,
       backendSpecified: command.backend !== undefined });
     if (backend.error) throw backend.error;
-    const response = await requestBackend(backend.profile, {
-      operation: command.operation,
-      body: command.action === "get" ? registeredAccountsBody(command.body, backend.profile) : command.body,
-      requiredCapabilities: command.requiredCapabilities,
-    }, backend.transportOptions);
     if (command.action !== "get") {
+      const response = await requestBackend(backend.profile, {
+        operation: command.operation, body: command.body,
+        requiredCapabilities: command.requiredCapabilities,
+      }, backend.transportOptions);
       output(JSON.stringify(response.result));
       return true;
     }
-    const local = backend.profile.transport?.kind === "local";
-    const accounts = summarizeRegisteredAccounts({ providerId: command.body.providerId,
-      result: response.result, local, environment, homeDirectory });
-    if (!accounts) output(JSON.stringify(response.result));
-    else if (command.json) output(JSON.stringify({ ...response.result, registeredAccounts: accounts }));
-    else output(formatRegisteredAccounts({ providerId: command.body.providerId,
-      backend: backend.profile.id, policy: response.result.policy, accounts, local,
-      observed: observesLogins(response.result), nowMs: now(), environment, homeDirectory }));
+    const listing = await readRegisteredAccounts({ providerId: command.providerId, backend,
+      requestBackend, environment, homeDirectory });
+    if (!listing.accounts) output(JSON.stringify(listing.result));
+    else if (command.json) output(JSON.stringify({ ...listing.result, registeredAccounts: listing.accounts }));
+    else output(formatRegisteredAccounts({ backend, listings: [listing], nowMs: now(), environment, homeDirectory }));
     return true;
   } catch (error) {
     output(JSON.stringify({ ...backendTransportErrorReport(error),

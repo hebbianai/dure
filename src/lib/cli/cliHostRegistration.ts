@@ -136,6 +136,16 @@ export async function handleCliHostRegistration(
 					},
 				);
 			}
+			// Importing only HostName, User and IdentityFile would send the
+			// connection straight to a host the alias deliberately does not dial.
+			if (configured.proxy) {
+				throw Object.assign(
+					new Error(
+						`SSH config alias ${alias} connects through ${configured.proxy}, which Dure does not follow yet; it would dial ${configured.hostName} directly. Register an address Dure can reach directly with --hostname and --port instead.`,
+					),
+					{ code: "ssh_config_route_unsupported" },
+				);
+			}
 			const draft = sshConfigHostDraft(configured, scan.defaultUser);
 			text(draft.user, "user");
 			registration = await deps.registerConfig({
