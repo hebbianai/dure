@@ -15,11 +15,8 @@ import {
 import { t } from "@/lib/i18n";
 import type { ClaudeCollectorState, UsageRecentReport } from "@/lib/ipc";
 import { useLoginIdentity } from "@/lib/agents/loginIdentity";
-import {
-	activeAccount,
-	agentAccount,
-	providerLoginCmd,
-} from "@/lib/agents/providers";
+import { openProviderSignIn } from "@/lib/agents/providerSignIn";
+import { activeAccount, agentAccount } from "@/lib/agents/providers";
 import {
 	accountSnapshotForCredential,
 	accountSnapshotFreshness,
@@ -29,8 +26,6 @@ import type { ProviderUsageView } from "@/lib/usage/providerUsageView";
 import { codexAccountUsage } from "@/lib/usage/usageAccounts";
 import { fmtAgo, fmtReset } from "@/lib/usage/usageMeter";
 import { cn } from "@/lib/utils";
-import { openCommandTerminalOn } from "@/lib/workspace/dock/openCommandTerminal";
-import { getDockview } from "@/lib/workspace/dock/dockRegistry";
 import {
 	useClaudeUsageView,
 	useCodexUsageView,
@@ -65,7 +60,7 @@ function ProviderCredentialList({
 	summaryFor?: (profile: CredentialProfile) => CredentialSummary;
 	dataSlot?: string;
 }) {
-	const { accounts, activeId, activeSpaceId, setActiveAccount } =
+	const { accounts, activeId, setActiveAccount } =
 		useProviderCredentialListState(provider);
 	const pool = accounts.filter((a) => a.provider === provider);
 	if (pool.length === 0) return null;
@@ -95,15 +90,9 @@ function ProviderCredentialList({
 					summary={summaryFor?.(profile)}
 					dataSlot={dataSlot}
 					onSelect={() => setActiveAccount(provider, profile.id)}
-					onLogin={() => {
-						const api = getDockview(activeSpaceId);
-						if (!api) return;
-						openCommandTerminalOn(api, {
-							title: t("common.loginWithName", { name: profile.name }),
-							command: providerLoginCmd(provider, profile.account),
-							closeOnSuccess: true,
-						});
-					}}
+					onLogin={() =>
+						openProviderSignIn(provider, profile.name, profile.account)
+					}
 				/>
 			))}
 		</div>
