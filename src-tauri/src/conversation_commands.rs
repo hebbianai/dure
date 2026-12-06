@@ -260,7 +260,8 @@ pub(crate) async fn read_agent_background_work(
     session_id: String,
 ) -> Result<dure_provider_profile::background_work::BackgroundWorkList, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        crate::hub::conversation::LocalConversations::background_work(&workspace_id, &session_id)
+        crate::hub::desktop_host::local_conversations()
+            .background_work(&workspace_id, &session_id)
             .map_err(|(_, detail)| detail)
     })
     .await

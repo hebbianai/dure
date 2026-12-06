@@ -14,11 +14,11 @@
     "src/lib/persistence/registry.ts": 1
   },
   "godFileLines": {
-    "cli/dure.mjs": 5189,
+    "cli/dure.mjs": 5099,
     "cli/lib/agent-spawn-query.mjs": 1658,
     "cli/lib/local-backend.mjs": 1613,
     "cli/lib/orchestration-integration.mjs": 1144,
-    "cli/lib/session-query.mjs": 1124,
+    "cli/lib/session-query.mjs": 1072,
     "mobile/src/app.ts": 4978,
     "mobile/src/chatView.ts": 926,
     "mobile/src/ipc.ts": 1447,

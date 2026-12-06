@@ -47,7 +47,10 @@ import {
   processGroupMemberStates,
   processIdentity,
 } from "./lib/process-identity.mjs";
-import { signalOwnedProcessGroup } from "./lib/process-group-authority.mjs";
+import {
+  signalExactProcess,
+  signalOwnedProcessGroup,
+} from "./lib/process-group-authority.mjs";
 
 const runnerPath = fileURLToPath(
   new URL("./fixtures/run-dev-app-fixture.mjs", import.meta.url),
@@ -677,9 +680,9 @@ it("preserves the incumbent when a ready app candidate exits during frontend pro
     );
     return descriptor.candidateLaunch ? descriptor : null;
   });
-  const candidateIdentity = processIdentity(preparing.candidateLaunch.pid);
-  expect(candidateIdentity).toBe(preparing.candidateLaunch.processIdentity);
-  process.kill(preparing.candidateLaunch.pid, "SIGTERM");
+  // The candidate can exit on its own before this signal; that absence is the
+  // state awaited below. A different process at its pid still fails the case.
+  await signalExactProcess(preparing.candidateLaunch, "SIGTERM");
   await waitFor(
     () => processIdentity(preparing.candidateLaunch.pid) === null,
   );

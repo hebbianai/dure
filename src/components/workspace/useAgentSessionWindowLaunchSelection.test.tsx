@@ -62,6 +62,7 @@ function launchView(
 function SourcePane({ launch }: { launch: AgentRuntimeLaunchSelectionView }) {
 	const surface = useAgentLaunchSelectionOwner({
 		provider: "codex",
+		runtime: "terminal",
 		launch,
 		catalog: codexModelCatalog,
 		busy: false,

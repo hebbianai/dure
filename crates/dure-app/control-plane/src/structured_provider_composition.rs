@@ -64,6 +64,7 @@ pub(super) fn prepare_claude_structured_runtime(
             host_environment,
         )
         .map_err(|error| ControlPlaneError::Message(error.to_string()))?;
+    let claude_code_version = host_configuration.pinned_claude_code_version();
     let host = Arc::new(
         claude_conversation_host::ClaudeConversationHost::new(
             host_configuration,
@@ -91,7 +92,8 @@ pub(super) fn prepare_claude_structured_runtime(
             conversation_service,
             host,
             store,
-        ),
+        )
+        .with_claude_code_version(claude_code_version),
     ))
 }
 

@@ -133,6 +133,8 @@ export const agents: Record<string, string> = {
 	"agents.quickDispatch.setupSkipped": "Configuración desactivada",
 	"agents.quickDispatch.quickCommandsHint": "Inserta un prompt guardado y revísalo antes de empezar.",
 	"agents.catalog.loadFailed": "No se pudieron cargar los modelos. Vuelve a abrir este menú para reintentar.",
+	"agents.catalog.modelNeedsNewerRuntime": "Requiere {program} {needed}",
+	"agents.catalog.chatRuntimeVersion": "Este Chat usa {program} {running}",
 	"agents.chat.allow": "Permitir",
 	"agents.chat.allowAlways": "Permitir siempre",
 	"agents.chat.answerPlaceholder": "Escribe una respuesta",

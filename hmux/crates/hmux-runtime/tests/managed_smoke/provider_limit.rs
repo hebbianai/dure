@@ -56,6 +56,7 @@ fn a_provider_limit_holds_an_agent_message_only_until_its_known_reset() {
         let outcome = wake.send_existing_agent_message_confirmed(
             prompt.into(),
             &expected,
+            false,
             resets_at,
             None,
             Duration::from_secs(3),

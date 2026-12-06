@@ -42,6 +42,7 @@ import {
   inspectCliIdentity,
   parseDiagnosticRequirements,
   supportsHmuxCapability,
+  versionReport,
 } from "./lib/runtime-diagnostics.mjs";
 import { inspectHubRuns } from "./lib/hub-run-records.mjs";
 import {
@@ -493,6 +494,8 @@ async function cmdOrchestrationTool(opts) {
 }
 
 async function cmdBackend(subcommand, opts) {
+  if (subcommand === "install") return await cmdBackendSetup("runBackendInstallCommand", opts);
+  if (subcommand === "prepare") return await cmdBackendSetup("runBackendPrepareCommand", opts);
   if (subcommand === "reconcile" || subcommand === "activate") {
     if (
       opts.rest.length !== 1 ||
@@ -678,16 +681,7 @@ function currentCliIdentity() {
 function cmdVersion(opts) {
   const identity = currentCliIdentity();
   process.stdout.write(
-    (opts.json
-      ? JSON.stringify({
-          schemaVersion: 1,
-          command: identity.command,
-          packageVersion: identity.packageVersion,
-          buildId: identity.buildId,
-          installation: identity.installation,
-          binary: identity.resolvedPath,
-        })
-      : formatVersion(identity)) + "\n",
+    (opts.json ? JSON.stringify(versionReport(identity)) : formatVersion(identity)) + "\n",
   );
 }
 
@@ -1762,89 +1756,17 @@ async function emitSessionQuery(action, sessionId, opts) {
   process.exitCode = sessionQueryExitCode(report);
 }
 
-const LS_USAGE =
-  "dure ls [--cursor start|CURSOR] [--backend ID | --all-backends] [--json] [--deadline-ms N] [--probe-budget-ms N] [--alive] [--hide-provider ID...]";
-
 async function cmdLs(opts) {
   if (
     opts.rest.length !== 0 ||
     opts.workspace !== undefined ||
     (opts.allBackends && (opts.backendSpecified || opts.cursor !== undefined))
   ) {
+    const { LS_USAGE } = await import("./lib/session-query-help.mjs");
     fail(`Usage: ${LS_USAGE}`);
   }
   return emitSessionQuery("list", undefined, opts);
 }
-
-const SESSION_QUERY_HELP = `Usage: ${LS_USAGE}
-       dure sessions list [--cursor start|CURSOR] [--backend ID] [--json] [--deadline-ms N] [--probe-budget-ms N]
-       dure inspect <session-id> [--workspace ID] [--backend ID] [--json]
-       dure sessions show <session-id> [--workspace ID] [--backend ID] [--json]
-       dure sessions recent [--json]
-
-List and inspect read canonical backend Sessions without requiring a running app.
-inspect accepts a Session ID, not a pane ID. For a pane use:
-  dure client pane state <pane-id> --json
-  dure client observe --json
-Observe includes each pane's session/workspace binding; keep its backend for SSH.
-dure spaces show <space-id> joins every pane in a Space to its session liveness.
-inspect --json includes conversationId and runtime.conversationIdentity when the
-Host has observed them. It does not guess a provider's conversation log path.
-IDLE and idleSinceMs say how long, and since when (Unix ms), the Host has seen an
-agent waiting at a quiet prompt; runtime.semanticIdleMs is the raw age. IDLE shows
-- and idleSinceMs is null while the agent works or needs input or approval, and
-when the Host cannot say.
-CPU and PROCS, and processLoad ({cpuPercent, processCount, windowMs}), say how
-much the Session's provider process tree used over the Host's last few seconds:
-percent of one CPU, so two busy cores read 200%, and its live processes,
-including sub-agents, shells and test runs. Sessions of every project on the
-backend are listed; add --all-backends for the other backends. They show - and
-processLoad is null until the Host has measured once, for exited Sessions, and
-for Hosts that predate the fact.
-ACTIVITY shows error:usage_limit, error:rate_limit or error:provider_error, and
-runtime.agentRuntimeState.turnFailure the same reason, when the agent's last
-turn failed and its provider said why. Claude reports its 5-hour, weekly and
-per-model limits as rate_limit. The reason stays until another turn starts: the
-provider does not retry, a reset alone does not wake the agent, and a message
-sent before the reset starts a turn that stops the same way. On current Hosts
-inbox wakes wait for the reset instead when this machine's usage readings record
-it, and are delivered within minutes after it. Hosts that predate the reason show
-error.
-HELD and heldPrompts ({count, sinceMs}) say how many messages, such as inbox
-wakes, the Host refused because unsent text stands at the agent's prompt, and
-since when. They wait until that text is sent or cleared in the terminal; Dure
-never sends it. HELD shows - and heldPrompts is null when none are held, and
-for Hosts that predate the fact.
-CONTINUES and recoveryWaits ([{agentId, attemptId, resumeAtMs}]) say when the
-backend's recovery continues the row's Agents by itself after the usage limit
-that stopped them resets (see dure recovery --help), read from the backend
-that owns the row; plain dure ls asks this machine's backend only when it
-already runs. CONTINUES shows - and recoveryWaits is [] when none of them
-waits; CONTINUES shows unknown and recoveryWaits is null when that backend
-cannot say.
-For durable Runs after restart, including headless Runs, use dure runs list.
-Use --cursor start for the first ordered page, then pagination.nextCursor until null.
-Pages are live observations ordered by workspace/session ID, not a frozen snapshot.
-complete means the census succeeded; inventoryComplete means no more rows remain
-after this page, and observationComplete means every returned row was probed.
-Recent lists provider history through the connected app. It is not a liveness
-check; use dure ls --alive for live sessions. With --json, a failure prints one
-{kind: "dure.sessions.recent.error", error: {code, message, nextAction}} object
-on stderr.
-
-Filtering options (dure ls only):
-  --alive                   Show only alive sessions from every census page (exclude exited and unknown)
-  --hide-provider ID        Hide sessions from the specified provider ID (can be repeated)
-  --all-backends            List every configured backend profile in one table with a
-                            BACKEND column; --json adds backendProfileId to each row
-                            and a backends array with each backend's status. A backend
-                            that cannot be reached is reported with its error and does
-                            not hide the others. --deadline-ms applies to each backend.
-                            Exits 2 only when no backend answered. To page one backend,
-                            use --backend ID with --cursor. Not with --backend or --cursor.
-
-Use --help or -h to show this help without contacting a backend.
-`;
 
 async function cmdSessions(sub, opts) {
   if (opts.allBackends) fail("--all-backends is only supported by dure ls.");
@@ -3509,6 +3431,7 @@ async function cmdEnvironmentDoctor(opts) {
     }),
   );
   const { backendReleaseDependency } = await import("./lib/backend-release.mjs");
+  const claudeChatRuntime = await import("./lib/claude-chat-runtime.mjs");
   const report = {
     schemaVersion: 1,
     cli: { path: process.argv[1] ?? null },
@@ -3549,6 +3472,9 @@ async function cmdEnvironmentDoctor(opts) {
         })),
       },
       await terminalLaunchIntegrationDependency(),
+      claudeChatRuntime.claudeChatRuntimeDependency(
+        await claudeChatRuntime.inspectClaudeChatRuntime({ cliScriptPath: CLI_SCRIPT_PATH }),
+      ),
       {
         id: "dure-skills",
         label: "Dure skills",
@@ -4261,6 +4187,10 @@ Usage:
                                       --release drops a claim; see dure claim --help
   dure claims [--repo PATH | --all] [--json]
                                       List who claimed which issue, branch and paths
+  dure storage [--project ID] [--all] [--json]
+                                      Free space and build output per project and worktree (Beta)
+  dure storage reclaim [--project ID] [--yes] [--json]
+                                      List finished worktrees Dure created; --yes removes them, keeping branches
   dure resume --all [--dry-run] [--include-exited] [--backend ID] [--json]
                                       Restore every agent whose Host is gone, each into its own conversation
   dure hmux attach --name <name> [--space-id <id>]
@@ -4353,8 +4283,8 @@ Usage:
                                       Register cwd or the specified path on the selected backend
   dure recovery <get|put|status|observe> [--backend ID] [--json]
                                       Discover registered accounts or configure automatic account recovery
-  dure accounts register <provider> --dir NAME [--backend ID] [--json]
-                                      Register a provider login already signed in on the backend host
+  dure accounts <list|register> [provider] [--dir NAME] [--backend ID] [--json]
+                                      List a backend's provider logins with sign-in and usage, or register one
   dure provider-defaults <get|set> [provider mode] [--backend ID] [--json]
                                       Read or change provider permission defaults on the selected backend
   dure providers capabilities [--json]
@@ -4381,6 +4311,9 @@ Usage:
                                       Connect to a compatible owner; recover an unavailable local service
   dure backend activate [--backend ID] [--json]
                                       Activate this verified bundle through the managed replacement transaction
+  dure backend install <ID> --host <APP_SSH_HOST_ID> [--allow-downgrade] [--json]
+                                      Install this release's backend on a registered Linux SSH host and add its profile
+  dure backend prepare [--json]      Download the Claude chat runtime this host's agents need now
   dure server <status|health> ...  Compatibility alias for backend
   dure orch status [--json] [--repo PATH] [--backend ID] [--timeout-ms N] [--cache-ms N]
                                       Read combined CI and host status independently of the app
@@ -4392,7 +4325,7 @@ Usage:
   dure profiles <list|show|resolve|test> [ID] [--backend ID] [--json]
                                       Inspect, select and test backend profiles independently of the app
   dure profiles add <ID> --host <APP_SSH_HOST_ID> [--json]
-                                      Pin a Dure backend already running on a registered app SSH host; installs nothing
+                                      Pin a Dure backend already running on a registered app SSH host
 
 <name> is an agent name, project/name to disambiguate, an Agent ID, or a session ID.
 Deprecated compatibility aliases: hebbian-ade, hebbian-ide (same executable)
@@ -4498,44 +4431,13 @@ async function cmdDoctor(opts) {
   }
 }
 
-const PROFILES_ADD_USAGE = "dure profiles add <ID> --host <APP_SSH_HOST_ID> [--json]";
-const PROFILES_USAGE = `dure profiles <list|show|resolve|test> [ID] [--backend ID] [--json]\n       ${PROFILES_ADD_USAGE}`;
+const PROFILES_USAGE = "dure profiles <list|show|resolve|test> [ID] [--backend ID] [--json]\n       dure profiles add <ID> --host <APP_SSH_HOST_ID> [--json]";
 
-/** Unlike the read actions below, this reads the host from the connected app. */
-async function cmdProfilesAdd(opts) {
-  const {
-    addSshBackendProfile,
-    backendProfileAddErrorReport,
-    formatBackendProfileAddReport,
-    lookupAppSshHost,
-    parseBackendProfileAddArguments,
-  } = await import("./lib/backend-profile-add.mjs");
-  const { loadBackendProfilesWithDefault } = await import("./lib/local-backend.mjs");
-  const request = parseBackendProfileAddArguments(opts.rest.slice(1));
-  if (!request || opts.backendSpecified) fail(`Usage: ${PROFILES_ADD_USAGE}`);
-  try {
-    const report = await addSshBackendProfile(request, {
-      loadCatalog: () =>
-        loadBackendProfilesWithDefault({
-          bootstrapMissing: true,
-          cliScriptPath: CLI_SCRIPT_PATH,
-        }),
-      lookupHost: (hostId) => lookupAppSshHost(hostId, { descriptor: loadServer() }),
-    });
-    process.stdout.write(
-      `${opts.json ? JSON.stringify(report) : formatBackendProfileAddReport(report)}\n`,
-    );
-  } catch (error) {
-    const report = backendProfileAddErrorReport(error);
-    if (opts.json) {
-      process.stdout.write(`${JSON.stringify(report)}\n`);
-    } else {
-      process.stderr.write(
-        `\x1b[31m${report.error.code}: ${report.error.message}\x1b[0m\n`,
-      );
-    }
-    process.exitCode = 2;
-  }
+/** Backend setup: `profiles add` and `backend install` read the host from the connected app. */
+async function cmdBackendSetup(command, opts) {
+  const commands = await import("./lib/backend-setup-command.mjs");
+  const context = { fail, cliScriptPath: CLI_SCRIPT_PATH, loadServer, packageVersion: cliPackageVersion(CLI_SCRIPT_PATH) };
+  return await commands[command](opts, context);
 }
 
 /** backend profile 조회 — 앱 레지스트리나 app daemon이 없어도 동작한다. */
@@ -4559,7 +4461,7 @@ async function cmdProfiles(opts) {
     process.stdout.write(`${PROFILES_USAGE}\n`);
     return;
   }
-  if (action === "add") return await cmdProfilesAdd(opts);
+  if (action === "add") return await cmdBackendSetup("runProfilesAddCommand", opts);
   if (!new Set(["list", "show", "resolve", "test"]).has(action)) {
     fail(`Usage: ${PROFILES_USAGE}`);
   }
@@ -4693,6 +4595,7 @@ async function main() {
     (sessionCommands.includes(cmd) &&
       (optionEnd < 0 ? rest : rest.slice(0, optionEnd)).some((arg) => arg === "--help" || arg === "-h"))
   ) {
+    const { SESSION_QUERY_HELP } = await import("./lib/session-query-help.mjs");
     process.stdout.write(SESSION_QUERY_HELP);
     return;
   }
@@ -4741,24 +4644,10 @@ async function main() {
     }
     return;
   }
-  if (cmd === "goal" || (cmd === "help" && rest[0] === "goal")) {
-    const { runGoalCommand } = await import("./lib/goal-command.mjs");
-    try {
-      process.exitCode = await runGoalCommand(cmd === "help" ? ["--help"] : rest, { resolveBackend: backendProfileQueryContext }) ? 0 : 2;
-    } catch (error) {
-      process.stderr.write(`${error.message}\n`);
-      process.exitCode = 2;
-    }
-    return;
-  }
-  if (cmd === "claim" || cmd === "claims" || (cmd === "help" && (rest[0] === "claim" || rest[0] === "claims"))) {
-    const { runClaimCommand } = await import("./lib/claim-command.mjs");
-    try {
-      process.exitCode = await runClaimCommand(cmd === "help" ? rest[0] : cmd, cmd === "help" ? ["--help"] : rest, { resolveBackend: backendProfileQueryContext });
-    } catch (error) {
-      process.stderr.write(`${error.message}\n`);
-      process.exitCode = 2;
-    }
+  const backendCommands = await import("./lib/backend-module-commands.mjs");
+  const backendModule = backendCommands.backendModuleCommand(cmd, rest);
+  if (backendModule) {
+    process.exitCode = await backendCommands.runBackendModuleCommand(backendModule, { resolveBackend: backendProfileQueryContext });
     return;
   }
   if (cmd === "slack" || (cmd === "help" && rest[0] === "slack")) {

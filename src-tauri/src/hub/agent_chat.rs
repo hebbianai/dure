@@ -959,49 +959,6 @@ fn write_failure(failure: &BackendFailure) -> HubAgentChatActionResult {
     }
 }
 
-/// The desktop's backend transport, for the hub's threads.
-pub struct TransportBackend {
-    pub app: tauri::AppHandle,
-}
-
-impl ChatBackend for TransportBackend {
-    fn request(
-        &self,
-        profile_id: &str,
-        operation: &str,
-        body: Value,
-    ) -> Result<Value, BackendFailure> {
-        use tauri::Manager;
-        let state = self
-            .app
-            .state::<crate::dure_backend_transport::DureBackendTransportState>();
-        // The hub serves each phone on its own thread, outside the async
-        // runtime, so it may wait here.
-        tauri::async_runtime::block_on(state.request_result(profile_id, operation, body))
-            .map_err(transport_failure)
-    }
-
-    fn subscribe(&self, profile_id: &str, body: Value) -> Result<ChatChanges, BackendFailure> {
-        use tauri::Manager;
-        let state = self
-            .app
-            .state::<crate::dure_backend_transport::DureBackendTransportState>();
-        let (subscription, events) =
-            tauri::async_runtime::block_on(state.subscribe_native(profile_id, body))
-                .map_err(transport_failure)?;
-        Ok(ChatChanges::new(events, subscription))
-    }
-}
-
-fn transport_failure(
-    error: crate::dure_backend_transport::DureBackendTransportError,
-) -> BackendFailure {
-    BackendFailure {
-        code: error.code().to_string(),
-        message: error.message().to_string(),
-    }
-}
-
 #[cfg(test)]
 #[path = "agent_chat_tests.rs"]
 mod tests;
