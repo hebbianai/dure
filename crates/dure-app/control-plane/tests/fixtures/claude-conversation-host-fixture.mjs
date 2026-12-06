@@ -43,7 +43,6 @@ function queryFactory() {
 				});
 				emit("assistant_message_completed", {
 					blockCount: 1,
-					error: null,
 					parentToolUseId: null,
 					providerMessageId,
 					providerSessionId: `session-${clientMessageId}`,

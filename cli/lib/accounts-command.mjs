@@ -17,8 +17,9 @@ export const ACCOUNTS_HELP = `dure accounts — list and register provider login
   dure accounts register PROVIDER --dir NAME [--backend ID] [--json]
 
 list shows each login registered on the backend once, with its account IDs,
-whether a launch on that host finds it signed in, and the usage last observed
-there: each limit window, when it resets and how fast it fills. It is the view
+whether a launch on that host finds it signed in, the usage last observed
+there: each limit window, when it resets and how fast it fills, and whether no
+agent has run on it through Dure yet. It is the view
 dure recovery get PROVIDER prints; dure recovery help explains each field.
 Without PROVIDER it lists every provider that has accounts: ${ACCOUNT_PROVIDERS.join(", ")}.
 list --json returns providers, each {providerId, policy, loginsObserved,

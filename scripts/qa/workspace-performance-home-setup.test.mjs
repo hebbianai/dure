@@ -44,6 +44,27 @@ describe("workspace performance isolated home setup", () => {
         .toEqual({ schema: 1, provider, sessionId });
     }
   });
+  test("observer energy shells keep every fake TUI redrawing its working line", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-perf-home-"));
+    roots.push(root);
+    const home = path.join(root, "home");
+    fs.mkdirSync(home, { mode: 0o700 });
+    const { ZDOTDIR: _bridgeZdotdir, ...environment } = process.env;
+    const env = { ...environment, HOME: home, DURE_QA_STATE_ROOT: root,
+      DURE_QA_PERFORMANCE_PHASE: "observers", DURE_QA_SPIN_TICKS: "3" };
+    const setup = spawnSync(process.execPath, [script], { encoding: "utf8", env });
+    expect(setup.status, setup.stderr).toBe(0);
+    const inputPath = path.join(root, "stdin");
+    fs.writeFileSync(inputPath, "");
+    for (const provider of ["claude", "codex"]) {
+      const input = fs.openSync(inputPath, "r");
+      const tui = spawnSync("/bin/zsh", ["-il"], { encoding: "utf8", stdio: [input, "pipe", "pipe"], timeout: 5000,
+        env: { ...env, HMUX_SESSION_ID: `dure-perf-${provider}-d1-p1` } });
+      fs.closeSync(input);
+      expect(tui.status, tui.stderr).toBe(0);
+      expect(tui.stdout.match(/Working… \(0s · esc to interrupt\)/gu)).toHaveLength(3);
+    }
+  });
   test("installs fake providers without modifying product launch policy", () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-perf-home-"));
     roots.push(root);

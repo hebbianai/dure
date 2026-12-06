@@ -41,10 +41,14 @@ recent work, and a Codex account past its window can keep working while it
 has credits. A Claude check reads the account's stored login and never renews
 it: past the login's expiry the check fails until Claude Code next uses that
 account, and the last reading stays.
+"No agent has run on this account through Dure yet" marks a login no agent on
+the backend ran on, as its records show: the provider may open there on a
+one-time notice (a new default or an offer) that waits for a person.
 IDs registered for the same login select the same credential. get --json
 returns the policy, the registered profile handles and this summary as
 registeredAccounts, where signedIn is true, false (signed out) or null (not
-known), and usage holds fiveHour, weekly, modelWeekly ({model, usedPercent,
+known), agentRan is true, false or null (a backend that predates it), and
+usage holds fiveHour, weekly, modelWeekly ({model, usedPercent,
 resetsAtMs, pace}) and otherWindows ({name, usedPercent, resetsAtMs, pace}),
 where pace is {percentPerHour, fillsAtMs} (fillsAtMs null when the window
 resets first) or null. It also carries the backend's own logins list, each
@@ -80,6 +84,8 @@ usage reading, a login whose own window for the agent's selected
 model is used up and not yet reset, a login that signs in as the same provider
 account as the agent's current login, and a target that fails to start, then
 tries the next allowed account; each account is tried at most once per attempt.
+It picks the login with the most headroom observed; between equal ones, a login
+an agent already ran on, then the policy order.
 A failed or uncertain attempt is retained. Reading status never resends work.
 For a manual same-conversation account change (Claude or Codex), use
 dure runs switch-account <name-or-id> --account ACCOUNT_ID; see dure runs --help.

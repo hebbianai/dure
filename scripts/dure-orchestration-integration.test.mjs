@@ -35,7 +35,7 @@ import {
   resolveLifecycleHookPayload,
 } from "../cli/lib/orchestration-lifecycle.mjs";
 import { handleMcpRequest } from "../cli/lib/orchestration-mcp-server.mjs";
-import { deferredWake } from "../cli/lib/deferred-wake.mjs";
+import { deferredWake, inboxReadWakeNotice } from "../cli/lib/deferred-wake.mjs";
 import { artifactDigest } from "../cli/lib/dure-cli-channel-launcher.mjs";
 import { parseNextWorkCandidates } from "../cli/lib/orchestration-next-work.mjs";
 
@@ -3589,6 +3589,36 @@ with open(lock_path, "a+") as lock:
     const eventRead = tools.find((tool) => tool.name === "orchestration_events_read");
     expect(eventRead.inputSchema.properties.includeInteractions).toMatchObject({ type: "boolean" });
     expect(eventRead.description).toContain("includeInteractions");
+  });
+
+  it("explains to the reader why messages it reads during a turn have no wake line yet", async () => {
+    const { receiptPath, environment, context } = currentMcpContextFixture(fixture());
+    const read = async (wakes) => {
+      const receipt = {
+        events: wakes.map((_, index) => ({ cursor: index + 1 })),
+        deliveries: wakes.map((wake, index) => ({ eventCursor: index + 1, state: "observed", wake })),
+        nextCursor: wakes.length,
+      };
+      const request = vi.fn(async (_endpoint, operation) =>
+        operation.method === "dispatch.context.get"
+          ? { receipt: context }
+          : { apiVersion: "dure.orchestration/v1", method: "events.read", receipt },
+      );
+      const result = await handleMcpRequest(
+        { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "orchestration_events_read", arguments: { limit: 1 } } },
+        environment,
+        { receiptPath, request },
+      );
+      expect(result.structuredContent.receipt).toEqual(receipt);
+      return result.content.slice(1).map((entry) => entry.text);
+    };
+    const busy = { state: "queued_until_next_turn", reasonCode: "hmux_agent_prompt_runtime_changed", updatedAtMs: 1_600 };
+    const triggered = { state: "triggered", effectRef: "effect", updatedAtMs: 1_600 };
+    const notes = await read([busy, triggered, busy]);
+    expect(notes).toEqual([inboxReadWakeNotice([{ wake: busy }, { wake: triggered }, { wake: busy }])]);
+    expect(notes[0]).toMatch(/^2 of these messages have no wake line yet/);
+    expect(await read([triggered])).toEqual([]);
+    expect(await read([])).toEqual([]);
   });
 
   it("reads newest first or by sender as one backend selection", async () => {

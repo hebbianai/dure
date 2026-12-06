@@ -315,11 +315,6 @@ export class ProviderExplicitResumeUnsupportedError extends Error {
 	}
 }
 
-/** 계정 로그인용 명령 (로그인 터미널 패널에서 실행) */
-export function loginCmd(account: AccountProfile): string {
-	return providerLoginCmd(account.provider, account);
-}
-
 /** Provider login command for either the system credential or one profile. */
 export function providerLoginCmd(
 	provider: Provider,

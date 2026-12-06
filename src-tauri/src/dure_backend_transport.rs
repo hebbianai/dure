@@ -22,7 +22,7 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use dure_app::{is_durable_agent_observation, MAX_BACKEND_CAPABILITIES_V1};
+use dure_app::{is_durable_agent_observation, MAX_ACCEPTED_BACKEND_CAPABILITIES_V1};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::State;
@@ -42,7 +42,10 @@ const PERSISTENT_CAPABILITY: &str = "backend.connection.persistent";
 const DURE_CONTROL_PLANE_GATEWAY: &str = "~/.local/bin/dure-control-plane";
 const SSH_GATEWAY_CAPABILITY: &str = "backend.transport.ssh_gateway";
 const SUBSCRIBE_CAPABILITY: &str = "agent_conversation.subscribe.v7";
-const MAX_CATALOG_BYTES: u64 = 64 * 1024;
+// Profiles store their backend's capability list, so the profile catalog is
+// read up to the size the CLI accepts (`MAX_BACKEND_PROFILES_READ_BYTES`).
+const MAX_PROFILE_CATALOG_BYTES: u64 = 1024 * 1024;
+const MAX_SSH_REFERENCE_CATALOG_BYTES: u64 = 64 * 1024;
 const MAX_PROFILES: usize = 32;
 const MAX_REQUEST_BYTES: usize = 256 * 1024;
 const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
@@ -527,7 +530,7 @@ fn validate_profile(profile: &BackendProfile) -> Result<(), DureBackendTransport
             &profile.expected.protocol.maximum,
         )
         .is_gt()
-        || profile.expected.capabilities.len() > MAX_BACKEND_CAPABILITIES_V1
+        || profile.expected.capabilities.len() > MAX_ACCEPTED_BACKEND_CAPABILITIES_V1
         || capabilities.len() != profile.expected.capabilities.len()
         || profile
             .expected
@@ -647,7 +650,7 @@ fn read_owner_file(path: &Path) -> Result<Vec<u8>, DureBackendTransportError> {
         || before.uid() != unsafe { libc::geteuid() }
         || before.mode() & 0o077 != 0
         || before.len() == 0
-        || before.len() > MAX_CATALOG_BYTES
+        || before.len() > MAX_PROFILE_CATALOG_BYTES
     {
         return Err(DureBackendTransportError::new(
             "backend_transport_profile_untrusted",
@@ -656,7 +659,7 @@ fn read_owner_file(path: &Path) -> Result<Vec<u8>, DureBackendTransportError> {
     }
     let mut source = Vec::with_capacity(before.len() as usize);
     (&mut file)
-        .take(MAX_CATALOG_BYTES + 1)
+        .take(MAX_PROFILE_CATALOG_BYTES + 1)
         .read_to_end(&mut source)
         .map_err(|_| {
             DureBackendTransportError::new(
@@ -1391,7 +1394,7 @@ fn validate_wire_backend(
             &selected.profile.expected.protocol.maximum,
         )
         .is_gt()
-        || backend.capabilities.len() > MAX_BACKEND_CAPABILITIES_V1
+        || backend.capabilities.len() > MAX_ACCEPTED_BACKEND_CAPABILITIES_V1
         || observed_capabilities.len() != backend.capabilities.len()
         || backend
             .capabilities
@@ -1781,7 +1784,12 @@ mod tests {
         let current: Vec<String> = serde_json::from_value(
             manifest["identity"]["capabilities"].clone()
         ).unwrap();
-        let maximum: Vec<String> = (0..128).map(|index| format!("capability.{index}")).collect();
+        // Readers accept more than any build advertises, so a later build may
+        // advertise more without locking this client out.
+        let maximum: Vec<String> = (0..MAX_ACCEPTED_BACKEND_CAPABILITIES_V1)
+            .map(|index| format!("capability.{index}"))
+            .collect();
+        assert!(maximum.len() > dure_app::MAX_ADVERTISED_BACKEND_CAPABILITIES_V1);
         let mut selected = ssh_selected(ProfileEndpoint::Tcp {
             host: "127.0.0.1".into(),
             port: 4681,
@@ -2791,6 +2799,41 @@ while IFS= read -r _line; do :; done
                 .code,
             "backend_transport_reference_unavailable"
         );
+    }
+
+    #[test]
+    fn profile_catalog_is_read_up_to_the_accepted_size() {
+        let temporary = tempfile::Builder::new()
+            .prefix("dure-backend-profile-catalog-size-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let root = temporary.path();
+        std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let catalog = root.join("backend-profiles.json");
+        let mut profile = local_profile(&root.join("backend.sock"));
+        // Maximal names make the catalog larger than the 64 KiB older readers took.
+        profile["expected"]["capabilities"] = json!((0..MAX_ACCEPTED_BACKEND_CAPABILITIES_V1)
+            .map(|index| format!("capability.{index:0>117}"))
+            .collect::<Vec<_>>());
+        write_catalog(root, profile);
+        let size = std::fs::metadata(&catalog).unwrap().len();
+        assert!(
+            size > 64 * 1024 && size <= MAX_PROFILE_CATALOG_BYTES,
+            "{size}"
+        );
+
+        let selected = selected_profile(root, &RuntimeConfig::default(), Some("local")).unwrap();
+        assert_eq!(
+            selected.profile.expected.capabilities.len(),
+            MAX_ACCEPTED_BACKEND_CAPABILITIES_V1
+        );
+
+        let mut oversized = std::fs::read(&catalog).unwrap();
+        oversized.resize(MAX_PROFILE_CATALOG_BYTES as usize + 1, b' ');
+        std::fs::remove_file(&catalog).unwrap();
+        write_owner_file(&catalog, &oversized, false);
+        let error = selected_profile(root, &RuntimeConfig::default(), Some("local")).unwrap_err();
+        assert_eq!(error.code, "backend_transport_profile_untrusted");
     }
 
     #[test]

@@ -348,6 +348,21 @@ pub enum AgentPromptStateV1 {
 mod prompt_take_up;
 pub use prompt_take_up::waiting_prompts;
 
+/// The provider evidence kind a runtime records in a failed turn, before its
+/// failure, with `{"error": <provider error class> | null, "status": <HTTP
+/// status> | null}`: the provider's own class for the failure and the HTTP
+/// status of the request that failed, plus `"requiredRuntimeVersion"` when
+/// the provider refused the model for the runtime Dure pinned, naming the
+/// version it needs. The provider's words follow as the
+/// turn's [`AGENT_PROVIDER_ERROR_CODE_V1`] error row, which every reader
+/// shows as is; a reader that knows this kind leads with its own sentence for
+/// the cause and shows those words beneath it.
+pub const AGENT_TURN_FAILURE_CAUSE_EVIDENCE_KIND_V1: &str = "turn_failure_cause";
+
+/// The error row code for what the provider itself said about a failure, in
+/// its own words.
+pub const AGENT_PROVIDER_ERROR_CODE_V1: &str = "provider_assistant_error";
+
 /// Why a turn ended in `TurnFailed`. Both provider bridges write it as the
 /// lifecycle `detail` token, so every consumer parses one closed vocabulary
 /// instead of provider prose; the chat surface keys its recovery actions on

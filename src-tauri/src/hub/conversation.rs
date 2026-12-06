@@ -42,14 +42,19 @@ use dure_hub_conversation::{
     health_refusal, serves_conversation, transcript_answer, ObservedAgent,
 };
 use dure_hub_protocol::background_work::{
-    HubAgentBackgroundWorkResult, HubBackgroundWorkCounts, HubBackgroundWorkItem,
-    HubBackgroundWorkKind, HubBackgroundWorkSteps,
+    HubAgentBackgroundWorkResult, HubBackgroundWorkCounts, HubBackgroundWorkEnd,
+    HubBackgroundWorkEndOutcome, HubBackgroundWorkItem, HubBackgroundWorkKind,
+    HubBackgroundWorkSteps,
 };
 use dure_hub_protocol::conversation::{
     normalize_agent_prompt, ConversationCursor, ConversationRefusal, HubAgentPromptResult,
     HubConversationImageResult, HubConversationTranscriptResult, MAX_TRANSCRIPT_BYTES,
 };
-use dure_provider_profile::background_work::{BackgroundWorkKind, BackgroundWorkList};
+// How an item ended, apart from the phone answer's own `BackgroundWorkOutcome`.
+use dure_provider_profile::background_work::{
+    BackgroundWorkItem, BackgroundWorkKind, BackgroundWorkList,
+    BackgroundWorkOutcome as WorkEndOutcome,
+};
 use dure_provider_profile::transcript::hub;
 use hmux_client::{
     ClientError, LocalSessionCatalog, ProviderConversationIdentitySeed, SessionClass,
@@ -250,8 +255,8 @@ fn attention_changed() -> HubAgentPromptResult {
     )
 }
 
-/// List one session's running background work, if it is this desktop's to
-/// read. Routed and admitted exactly as the transcript is.
+/// List one session's background work, if it is this desktop's to read.
+/// Routed and admitted exactly as the transcript is.
 pub fn answer_background_work(
     sink: Option<&dyn ConversationSink>,
     route: BoxRoute,
@@ -266,28 +271,10 @@ pub fn answer_background_work(
 /// The desktop's list in the phone's wire shape.
 #[must_use]
 pub fn hub_background_work(list: BackgroundWorkList) -> HubAgentBackgroundWorkResult {
-    let items = list
-        .items
-        .into_iter()
-        .map(|item| HubBackgroundWorkItem {
-            id: item.id,
-            kind: match item.kind {
-                BackgroundWorkKind::Subagent => HubBackgroundWorkKind::Subagent,
-                BackgroundWorkKind::Workflow => HubBackgroundWorkKind::Workflow,
-                BackgroundWorkKind::Shell => HubBackgroundWorkKind::Shell,
-                BackgroundWorkKind::Monitor => HubBackgroundWorkKind::Monitor,
-            },
-            label: item.label,
-            started_unix_ms: item.started_unix_ms,
-            steps: item.steps.map(|steps| HubBackgroundWorkSteps {
-                done: steps.done,
-                total: steps.total,
-            }),
-            tokens: item.tokens,
-        })
-        .collect();
+    let wire = |items: Vec<BackgroundWorkItem>| items.into_iter().map(hub_item).collect();
     HubAgentBackgroundWorkResult::listed(
-        items,
+        wire(list.items),
+        wire(list.ended),
         HubBackgroundWorkCounts {
             subagents: list.counts.subagents,
             workflows: list.counts.workflows,
@@ -296,6 +283,34 @@ pub fn hub_background_work(list: BackgroundWorkList) -> HubAgentBackgroundWorkRe
         },
         list.truncated,
     )
+}
+
+fn hub_item(item: BackgroundWorkItem) -> HubBackgroundWorkItem {
+    HubBackgroundWorkItem {
+        id: item.id,
+        kind: match item.kind {
+            BackgroundWorkKind::Subagent => HubBackgroundWorkKind::Subagent,
+            BackgroundWorkKind::Workflow => HubBackgroundWorkKind::Workflow,
+            BackgroundWorkKind::Shell => HubBackgroundWorkKind::Shell,
+            BackgroundWorkKind::Monitor => HubBackgroundWorkKind::Monitor,
+        },
+        label: item.label,
+        started_unix_ms: item.started_unix_ms,
+        steps: item.steps.map(|steps| HubBackgroundWorkSteps {
+            done: steps.done,
+            total: steps.total,
+        }),
+        tokens: item.tokens,
+        last_activity_unix_ms: item.last_activity_unix_ms,
+        end: item.end.map(|end| HubBackgroundWorkEnd {
+            outcome: match end.outcome {
+                WorkEndOutcome::Completed => HubBackgroundWorkEndOutcome::Completed,
+                WorkEndOutcome::Failed => HubBackgroundWorkEndOutcome::Failed,
+                WorkEndOutcome::Stopped => HubBackgroundWorkEndOutcome::Stopped,
+            },
+            ended_unix_ms: end.ended_unix_ms,
+        }),
+    }
 }
 
 /// Read one session's conversation, if it is this desktop's to read.
@@ -403,12 +418,14 @@ fn bounded_identifier(value: &str) -> bool {
     !value.is_empty() && value.len() <= 256 && !value.chars().any(char::is_control)
 }
 
-/// The agent's running background work, decided in this one place: the
-/// provider's records list the items and the Host's facts gate them. Nothing
-/// is read unless the Host reports the provider running and working, so an
-/// item whose end the records never got (a crash, a replaced process) cannot
-/// show while the agent is idle, and `provider_started_unix_ms` drops items an
-/// earlier process started. `read` is the provider record reader.
+/// The agent's background work, decided in this one place for the desktop's
+/// views and the phone: the provider's records list the items, the Host's
+/// facts gate them, and only what ended beside the running work is kept
+/// (`BackgroundWorkList::beside_running`). Nothing is read unless the Host
+/// reports the provider running and working, so an item whose end the
+/// records never got (a crash, a replaced process) cannot show while the
+/// agent is idle, and `provider_started_unix_ms` drops items an earlier
+/// process started. `read` is the provider record reader.
 pub fn background_work_answer(
     observed: &ObservedAgent,
     provider_started_unix_ms: Option<u64>,
@@ -425,6 +442,7 @@ pub fn background_work_answer(
         &conversation.conversation_id,
         provider_started_unix_ms,
     )
+    .beside_running()
 }
 
 /// When the provider process started, on the wall clock the provider's
@@ -675,8 +693,8 @@ impl LocalConversations {
         }
     }
 
-    /// The running background work of one local session, behind the same
-    /// lookup and one bounded Host handshake as its transcript.
+    /// The background work of one local session, behind the same lookup and
+    /// one bounded Host handshake as its transcript.
     pub fn background_work(
         &self,
         workspace_id: &str,
@@ -966,7 +984,7 @@ mod tests {
     };
     use dure_hub_protocol::conversation::{AgentPromptState, ImageOutcome, MAX_AGENT_PROMPT_BYTES};
     use dure_provider_profile::background_work::{
-        BackgroundWorkCounts, BackgroundWorkItem, BackgroundWorkKind,
+        BackgroundWorkCounts, BackgroundWorkEnd, BackgroundWorkItem, BackgroundWorkKind,
     };
     use hmux_client::{
         AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeLifecycle,
@@ -1126,8 +1144,70 @@ mod tests {
                 started_unix_ms: 1_793_600_000_000,
                 steps: None,
                 tokens: None,
+                last_activity_unix_ms: None,
+                end: None,
             }]
         );
+        assert!(result.ended.is_empty());
+    }
+
+    #[test]
+    fn ended_work_and_last_activity_cross_to_the_phone() {
+        let mut list = shell_list();
+        list.items[0].last_activity_unix_ms = Some(1_793_600_060_000);
+        list.ended = vec![BackgroundWorkItem {
+            id: "a1".into(),
+            kind: BackgroundWorkKind::Subagent,
+            label: Some("Port the parser".into()),
+            started_unix_ms: 1_793_600_010_000,
+            steps: None,
+            tokens: None,
+            last_activity_unix_ms: None,
+            end: Some(BackgroundWorkEnd {
+                outcome: WorkEndOutcome::Failed,
+                ended_unix_ms: 1_793_600_090_000,
+            }),
+        }];
+        let result = hub_background_work(list);
+        assert_eq!(
+            result.items[0].last_activity_unix_ms,
+            Some(1_793_600_060_000)
+        );
+        assert_eq!(result.items[0].end, None);
+        assert_eq!(result.ended.len(), 1);
+        assert_eq!(result.ended[0].kind, HubBackgroundWorkKind::Subagent);
+        assert_eq!(
+            result.ended[0].end,
+            Some(HubBackgroundWorkEnd {
+                outcome: HubBackgroundWorkEndOutcome::Failed,
+                ended_unix_ms: 1_793_600_090_000,
+            })
+        );
+    }
+
+    #[test]
+    fn only_work_that_ended_beside_the_running_work_is_kept() {
+        let ended = |id: &str, at: u64| BackgroundWorkItem {
+            id: id.into(),
+            kind: BackgroundWorkKind::Shell,
+            label: None,
+            started_unix_ms: at - 1_000,
+            steps: None,
+            tokens: None,
+            last_activity_unix_ms: None,
+            end: Some(BackgroundWorkEnd {
+                outcome: WorkEndOutcome::Completed,
+                ended_unix_ms: at,
+            }),
+        };
+        let mut list = shell_list();
+        list.ended = vec![
+            ended("beside", 1_793_600_005_000),
+            ended("before", 1_793_599_000_000),
+        ];
+        let kept = background_work_answer(&after_turn(), None, |_, _, _| list.clone());
+        let ids: Vec<_> = kept.ended.iter().map(|item| item.id.as_str()).collect();
+        assert_eq!(ids, ["beside"]);
     }
 
     fn read_request() -> TranscriptRequest {
@@ -1340,12 +1420,15 @@ mod tests {
                 started_unix_ms: 1_793_600_000_000,
                 steps: None,
                 tokens: None,
+                last_activity_unix_ms: None,
+                end: None,
             }],
             counts: BackgroundWorkCounts {
                 shells: 1,
                 ..BackgroundWorkCounts::default()
             },
             truncated: false,
+            ended: Vec::new(),
         }
     }
 

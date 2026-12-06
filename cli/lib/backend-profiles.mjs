@@ -10,14 +10,18 @@ import {
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { TextDecoder } from "node:util";
-import { MAX_BACKEND_CAPABILITIES_V1 } from "./backend-capabilities.mjs";
+import { MAX_ACCEPTED_BACKEND_CAPABILITIES_V1 } from "./backend-capabilities.mjs";
 import { isDureBackendProfileIdV1 } from "./contracts/protocol-identity.mjs";
 import { boundedText, record } from "./contracts/wire-validation.mjs";
 
 export const BACKEND_PROFILES_SCHEMA_VERSION = 1;
 export const BACKEND_PROFILES_KIND = "dure.backend_profiles";
 export const BACKEND_PROFILES_FILE = "backend-profiles.json";
-export const MAX_BACKEND_PROFILES_BYTES = 64 * 1024;
+// Profiles store their backend's capability list, so readers accept a catalog
+// sized for MAX_ACCEPTED_BACKEND_CAPABILITIES_V1 while writers stay within the
+// size every reader still in use accepts (backend-capabilities.mjs).
+export const MAX_BACKEND_PROFILES_READ_BYTES = 1024 * 1024;
+export const MAX_BACKEND_PROFILES_WRITE_BYTES = 64 * 1024;
 export const MAX_BACKEND_PROFILES = 32;
 export const DEFAULT_BACKEND_PROFILE_DEADLINE_MS = 10_000;
 export const MAX_BACKEND_PROFILE_DEADLINE_MS = 190_000;
@@ -94,9 +98,11 @@ export const BACKEND_SETUP_GUIDE =
 const NEXT_STEPS = Object.freeze({
   backend_profiles_add_host_key_unknown: "Connect to it once with ssh, then retry",
   backend_profiles_add_no_backend:
-    "Start one there, then retry: on a Mac, open the Dure app; on another host, " +
-    "build the Dure CLI there from the source revision `dure version --json` prints " +
-    `on this computer and run \`dure backend activate\`. Steps: ${BACKEND_SETUP_GUIDE}`,
+    "Start one there: on a Linux host, run `dure backend install` from this computer " +
+    "with the same ID and --host, which installs this computer's release there and adds " +
+    "this profile; on a Mac, open the Dure app, then retry; on another host, build the " +
+    "Dure CLI there from the source revision `dure version --json` prints on this " +
+    `computer, run \`dure backend activate\`, then retry. Steps: ${BACKEND_SETUP_GUIDE}`,
   backend_profiles_add_password_auth: "Register it with a key file or an SSH agent",
   backend_profiles_add_ssh_failed: "Check its key, SSH agent and network, then retry",
 });
@@ -318,7 +324,7 @@ function compareVersions(left, right) {
 
 function parseCapabilities(value) {
   const code = "backend_profiles_capabilities_invalid";
-  if (!Array.isArray(value) || value.length > MAX_BACKEND_CAPABILITIES_V1) fail(code);
+  if (!Array.isArray(value) || value.length > MAX_ACCEPTED_BACKEND_CAPABILITIES_V1) fail(code);
   const capabilities = value.map((capability) => {
     if (
       !validBoundedString(capability, 128) ||
@@ -473,7 +479,7 @@ function assertSecureFile(stat) {
   ) {
     fail("backend_profiles_config_unsafe");
   }
-  if (stat.size > BigInt(MAX_BACKEND_PROFILES_BYTES)) {
+  if (stat.size > BigInt(MAX_BACKEND_PROFILES_READ_BYTES)) {
     fail("backend_profiles_config_too_large");
   }
 }

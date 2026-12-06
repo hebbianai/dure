@@ -994,7 +994,7 @@ fn agent_set_reviewers(
     number: u64,
     add: Vec<String>,
     remove: Vec<String>,
-) -> Result<(), forge::ForgeUnavailable> {
+) -> Result<(), dure_source_control::forge::ForgeUnavailable> {
     forge::set_reviewers(&path, number, &add, &remove)
 }
 
@@ -2311,6 +2311,7 @@ pub fn run() {
             git_checkout_instance::locate_git_checkout_paths,
             git_checkout_instance::remove_git_checkout_instance,
             git_checkout_instance::scan_reclaimable_worktrees,
+            git_checkout_instance::inspect_checkout_storage,
             git_checkout_instance::reclaim_worktrees,
             remote_git_checkout_helper::prepare_remote_git_checkout_helper,
             local_directories::list_dir,

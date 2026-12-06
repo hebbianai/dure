@@ -19,6 +19,11 @@ client and canonical service as Dure desktop, CLI, SDK, and remote workers.
 - A wake line can arrive during your turn. A provider that takes typed input
   while it works, such as Claude Code, gets it at its next step, as it would a
   person's message; any other provider gets it once it is idle at its prompt.
+  Until then the Message waits in the inbox with `wake.state`
+  `queued_until_next_turn`, and `orchestration_events_read` adds a note saying
+  what holds it; a Message you acknowledge first gets no wake line. On a
+  provider that waits for its idle prompt, read the inbox between steps of a
+  long turn; `limit: 1` is enough to see whether anything waits.
 - A backlog of five or more unacknowledged Messages and Decisions gets one
   digest wake instead: after the usual `Dure inbox message:` line it says how
   many wait, since when and from whom. Nothing in it was dropped or marked
