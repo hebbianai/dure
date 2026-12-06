@@ -3822,7 +3822,9 @@ async fn dispatch_authorized(
         | "provider_recovery.put"
         | "provider_recovery.observe_usage"
         | "agent_recovery.read"
-        | "agent_recovery.waits" => {
+        | "agent_recovery.waits"
+        | provider_recovery_api::PIN_GET_OPERATION
+        | provider_recovery_api::PIN_PUT_OPERATION => {
             boxed_operation(|| {
                 provider_recovery_api::invoke(state, &request.operation, &request.body)
             })

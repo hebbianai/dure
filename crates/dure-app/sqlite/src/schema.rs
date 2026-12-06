@@ -2188,6 +2188,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::workflow_graph::execution_schema::ACTIVE_INDEX,
     crate::work_claims::CREATE_CLAIMS,
     crate::child_result_policies::CREATE_CHILD_RESULT_POLICIES,
+    crate::agent_recovery_pin::CREATE_PINS,
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3301,6 +3302,21 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     62,
                     &statements,
                     "migrate_v61_to_v62",
+                )
+                .await?;
+            }
+            62 => {
+                // A person can keep an Agent on its account, and a recovery
+                // attempt records the logins it refused for their
+                // organization, which an older host cannot read.
+                migrate_schema(
+                    pool,
+                    path,
+                    metadata.migration,
+                    62,
+                    63,
+                    &[crate::agent_recovery_pin::CREATE_PINS],
+                    "migrate_v62_to_v63",
                 )
                 .await?;
             }

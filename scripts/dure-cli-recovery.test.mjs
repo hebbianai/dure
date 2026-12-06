@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { test } from "vitest";
 import { LOGIN_OBSERVATION_CAPABILITY } from "../cli/lib/recovery-accounts.mjs";
 import { parseRecoveryCommand, runRecoveryCommand } from "../cli/lib/recovery-command.mjs";
+import { RECOVERY_BOUNDARY_CAPABILITY } from "../cli/lib/recovery-pin.mjs";
 
 const profile = { schemaVersion: 1, providerId: "codex", referenceId: "team",
   credentialGeneration: "registered-generation" };
@@ -59,6 +60,25 @@ test("continuing after a reset is sent only when on and requires its capability"
   ]);
   assert.throws(() => parseRecoveryCommand(["put", "claude", "--enabled", "false", "--accounts",
     "[]", "--expected-revision", "0", "--continue-after-reset", "yes"]));
+});
+
+test("recovery groups are sent only when named and require the boundary capability", async () => {
+  const requests = [];
+  const f = fixture(async (_, request) => {
+    requests.push(request);
+    return { result: { schemaVersion: 1, policy: { revision: 1 } } };
+  });
+  const groups = [{ name: "Both jobs", accounts: ["team", "default"] }];
+  for (const named of [JSON.stringify(groups), "[]"]) {
+    assert.equal(await runRecoveryCommand(["put", "claude", "--enabled", "true", "--accounts", "[]",
+      "--expected-revision", "0", "--groups", named], f.options), true);
+  }
+  assert.deepEqual(requests.map(({ body, requiredCapabilities }) => [body.groups, requiredCapabilities]), [
+    [groups, ["account_recovery.v1", "account_recovery.boundary.v1"]],
+    [undefined, ["account_recovery.v1"]],
+  ]);
+  assert.throws(() => parseRecoveryCommand(["put", "claude", "--enabled", "true", "--accounts", "[]",
+    "--expected-revision", "0", "--groups", "{}"]));
 });
 
 test("a lost mutation response exposes the same retry identity and does not retry or change accounts", async () => {
@@ -210,7 +230,7 @@ test("get lists each login once with its local profile name, usage windows and r
   assert.deepEqual({ ...report, registeredAccounts: undefined }, { ...result, registeredAccounts: undefined });
   assert.deepEqual(report.registeredAccounts, [
     { referenceId: "acc-personal", aliasReferenceIds: [], credentialGeneration: "credential-v2-personal",
-      name: null, profileName: "claude-personal", signedIn: true, usage: null },
+      name: null, profileName: "claude-personal", signedIn: true, usage: null, organization: null },
     { referenceId: "acc-work-a", aliasReferenceIds: ["acc-work-b"], credentialGeneration: "credential-v2-work",
       name: null, profileName: "claude-work", signedIn: true, usage: {
         fiveHour: { usedPercent: 42, resetsAtMs: NOW + 2 * HOUR + 10 * MINUTE,
@@ -220,9 +240,10 @@ test("get lists each login once with its local profile name, usage windows and r
           pace: { percentPerHour: (61.4 * HOUR) / (4128 * MINUTE),
             fillsAtMs: NOW - 12 * MINUTE + Math.round((38.6 / ((61.4 * HOUR) / (4128 * MINUTE))) * HOUR) } },
         modelWeekly: [], otherWindows: [],
-        observedAtMs: NOW - 12 * MINUTE, credits: null, usageResetsAvailable: null, lastCheck: null } },
+        observedAtMs: NOW - 12 * MINUTE, credits: null, usageResetsAvailable: null, lastCheck: null },
+      organization: null },
     { referenceId: "acc-unmatched", aliasReferenceIds: [], credentialGeneration: "credential-v2-elsewhere",
-      name: null, profileName: null, signedIn: null, usage: null },
+      name: null, profileName: null, signedIn: null, usage: null, organization: null },
   ]);
 });
 
@@ -343,7 +364,8 @@ test("a remote backend's usage and sign-in come from its host without this compu
       name: null, profileName: null, signedIn: false, usage: {
         fiveHour: { usedPercent: 5, resetsAtMs: NOW + 5 * HOUR - 10 * MINUTE, pace: null }, weekly: null,
         modelWeekly: [],
-        otherWindows: [], observedAtMs: NOW, credits: null, usageResetsAvailable: null, lastCheck: null } },
+        otherWindows: [], observedAtMs: NOW, credits: null, usageResetsAvailable: null, lastCheck: null },
+      organization: null },
   ]);
   const human = accountsCommand({ result, kind: "ssh", home, environment });
   assert.equal(await human.run(), true);
@@ -482,19 +504,26 @@ test("the login the backend serves is presented as the control plane's test tabl
   const result = { schemaVersion: 1, policy: null, profiles: [claudeProfile("acc-work", login.credentialGeneration)],
     logins: [login] };
   const now = 2_000_000_000_000;
-  const run = async (args) => {
+  const run = async (args, capabilities = [LOGIN_OBSERVATION_CAPABILITY]) => {
     const output = [];
     assert.equal(await runRecoveryCommand(["get", "claude", ...args], {
       resolveBackend: async () => ({ profile: { id: "shared", transport: { kind: "ssh" },
-        expected: { capabilities: [LOGIN_OBSERVATION_CAPABILITY] } }, transportOptions: {} }),
+        expected: { capabilities } }, transportOptions: {} }),
       requestBackend: async () => ({ result }), output: (text) => output.push(text),
       environment: {}, homeDirectory: "/nonexistent", now: () => now,
     }), true);
     return output.join("\n");
   };
-  assert.equal((await run([])).split("\n")[1], "  acc-work  name unknown  signed out · weekly 40% " +
+  const usage = "weekly 40% " +
     "(reset time unknown) · weekly Fable 100% (resets in 1m) · seven_day_lantern 3% (resets in 1m) · " +
-    "unlimited credits · usage resets 1 · observed 1m ago · check failed <1m ago (rate limited)");
+    "unlimited credits · usage resets 1 · observed 1m ago · check failed <1m ago (rate limited)";
+  // A backend that predates the organization boundary reports no organization.
+  assert.equal((await run([])).split("\n")[1], `  acc-work  name unknown  signed out · ${usage}`);
+  const bounded = (await run([], [LOGIN_OBSERVATION_CAPABILITY, RECOVERY_BOUNDARY_CAPABILITY])).split("\n");
+  assert.equal(bounded[1], `  acc-work  name unknown  signed out · organization Example Team (claude_team) · ${usage}`);
+  assert.ok(bounded.some((line) => line.startsWith("Automatic recovery moves an agent only to an account of its own organization")));
+  assert.deepEqual(JSON.parse(await run(["--json"])).registeredAccounts[0].organization,
+    { id: "org-work", name: "Example Team", plan: "claude_team", kind: "company" });
   assert.deepEqual(JSON.parse(await run(["--json"])).registeredAccounts[0].usage, {
     fiveHour: null, weekly: { usedPercent: 40, resetsAtMs: null, pace: null },
     modelWeekly: [{ model: "Fable", usedPercent: 100, resetsAtMs: now + MINUTE, pace: null }],

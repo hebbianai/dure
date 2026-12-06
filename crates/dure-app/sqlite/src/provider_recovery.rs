@@ -99,6 +99,7 @@ async fn put_on(
         enabled: request.enabled,
         accounts: request.accounts.clone(),
         continue_after_reset: request.continue_after_reset,
+        groups: request.groups.clone(),
         activated_at_ms,
         updated_at_ms: observed_at_ms,
     };

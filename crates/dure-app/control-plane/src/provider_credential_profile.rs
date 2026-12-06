@@ -6,10 +6,11 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use dure_app::{
-    AgentExecutionProfileV1, DomainStoreErrorV1, PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1,
-    ProviderCredentialProfileDirectoryNameV1, ProviderCredentialProfileRegistrationV1,
-    ProviderCredentialProfileStore, ProviderCredentialProfileV1, ProviderIdV1,
-    ProviderRecoveryAccountV1, ProviderRecoveryUsageV1, provider_credential_environment_policy_v1,
+    AgentExecutionProfileV1, AgentRecoverySetAsideV1, DomainStoreErrorV1,
+    PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1, ProviderCredentialProfileDirectoryNameV1,
+    ProviderCredentialProfileRegistrationV1, ProviderCredentialProfileStore,
+    ProviderCredentialProfileV1, ProviderIdV1, ProviderOrganizationV1, ProviderRecoveryLoginV1,
+    ProviderRecoveryPolicyV1, ProviderRecoveryUsageV1, provider_credential_environment_policy_v1,
 };
 use hmux_client::ProviderStateEnvironment;
 use serde::Deserialize;
@@ -139,8 +140,10 @@ pub(crate) trait ProviderCredentialProfileLaunchPreparer: Send + Sync {
 pub(crate) struct RecoveryPoolObservationV1 {
     /// The app's latest reading for each account, for the usage owner.
     pub(crate) usage: Vec<ProviderRecoveryUsageV1>,
-    /// Accounts known to be signed out or to be the source's own login.
-    pub(crate) unusable: Vec<ProviderCredentialProfileV1>,
+    /// Accounts known to be signed out or to be the source's own login, and
+    /// accounts outside the source's organization the policy does not group
+    /// with it.
+    pub(crate) set_aside: AgentRecoverySetAsideV1,
 }
 
 pub(crate) struct NativeProviderCredentialProfileLaunchPreparer {
@@ -969,13 +972,16 @@ where
     /// One look at a recovery pool for an agent on `model`: the app's latest
     /// reading for each account and the accounts it must not move to, because
     /// the app found them signed out, found that model's own window used up,
-    /// or they sign in as the same provider account as the source.
+    /// or they sign in as the same provider account as the source, and the
+    /// accounts outside the source's organization that the policy does not
+    /// group with it. A login this host cannot read has no known
+    /// organization.
     pub(crate) async fn observe_recovery_pool(
         &self,
         provider_id: &ProviderIdV1,
         source: &AgentExecutionProfileV1,
         model: Option<&str>,
-        accounts: &[ProviderRecoveryAccountV1],
+        policy: &ProviderRecoveryPolicyV1,
         observed_at_ms: i64,
     ) -> RecoveryPoolObservationV1 {
         let registered = self
@@ -983,21 +989,31 @@ where
             .provider_credential_profiles(provider_id)
             .await
             .unwrap_or_default();
-        let source_account = self
+        let source_login = self
             .observe_login(provider_id, &registered, source, observed_at_ms)
             .await
-            .and_then(|source| source.account);
+            .unwrap_or_default();
         let mut pool = RecoveryPoolObservationV1::default();
-        for account in accounts {
-            let Some(login) = self
-                .observe_login(
-                    provider_id,
-                    &registered,
-                    &account.execution_profile(),
-                    observed_at_ms,
-                )
-                .await
-            else {
+        for account in &policy.accounts {
+            let target = account.execution_profile();
+            let login = self
+                .observe_login(provider_id, &registered, &target, observed_at_ms)
+                .await;
+            if !policy.may_move(
+                ProviderRecoveryLoginV1 {
+                    login: source,
+                    organization: source_login.organization.as_ref(),
+                },
+                ProviderRecoveryLoginV1 {
+                    login: &target,
+                    organization: login.as_ref().and_then(|login| login.organization.as_ref()),
+                },
+            ) {
+                pool.set_aside
+                    .other_organization
+                    .push(account.profile.clone());
+            }
+            let Some(login) = login else {
                 continue;
             };
             if let Some((used_percent, observed_at_ms)) = login.limit_reading() {
@@ -1009,9 +1025,9 @@ where
             }
             if login.signed_in == Some(false)
                 || login.exhausted_for_model(model)
-                || (login.account.is_some() && login.account == source_account)
+                || (login.account.is_some() && login.account == source_login.account)
             {
-                pool.unusable.push(account.profile.clone());
+                pool.set_aside.unusable.push(account.profile.clone());
             }
         }
         pool
@@ -1042,6 +1058,19 @@ where
         self.observe_profile_login(provider_id, profile, observed_at_ms)
             .await?
             .used_up_until(observed_at_ms)
+    }
+
+    /// The organization one execution profile's login signs in to, as its
+    /// provider records it on this host.
+    pub(crate) async fn observe_organization(
+        &self,
+        provider_id: &ProviderIdV1,
+        profile: &AgentExecutionProfileV1,
+        observed_at_ms: i64,
+    ) -> Option<ProviderOrganizationV1> {
+        self.observe_profile_login(provider_id, profile, observed_at_ms)
+            .await?
+            .organization
     }
 
     /// The host's latest record of the login one execution profile runs.
@@ -1166,6 +1195,7 @@ where
             credential_generation: profile.credential_generation.clone(),
             signed_in,
             usage: Some(login.usage).filter(|usage| !usage.is_unknown()),
+            organization: login.organization,
         })
     }
 

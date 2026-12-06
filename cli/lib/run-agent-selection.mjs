@@ -92,7 +92,7 @@ function runtimeStateLabel(observation) {
  * out so the retry previews first and returns its own exact Apply command. */
 export function exactRunRetry({ action, agentId, opts, backendId }) {
   return ["runs", action, agentId,
-    ...(action === "notify" ? opts.rest.slice(2) : []),
+    ...(["notify", "recovery"].includes(action) ? opts.rest.slice(2) : []),
     ...(action === "switch-account" ? ["--account", opts.account] : []),
     ...(action === "open" ? ["--space", opts.space] : []),
     ...(action === "move" ? ["--project", opts.project] : []),

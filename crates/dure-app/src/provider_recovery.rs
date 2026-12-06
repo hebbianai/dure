@@ -25,6 +25,65 @@ impl ProviderRecoveryAccountV1 {
     }
 }
 
+/// The organization a provider login signs in to, as the provider records it
+/// for that login (Claude's organization, Codex's ChatGPT workspace): the
+/// boundary its work and data belong to.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProviderOrganizationV1 {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The provider's name for the login's plan ("claude_max", "team").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
+    /// Whose organization the plan makes it; absent for a plan Dure does not
+    /// know.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<ProviderOrganizationKindV1>,
+}
+
+/// Whose organization a login's plan makes it.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderOrganizationKindV1 {
+    /// An individual plan's own organization or workspace (Claude Free, Pro
+    /// or Max; ChatGPT Free, Go, Plus or Pro), which no company shares.
+    Personal,
+    /// A company's: a team, business, enterprise or education plan.
+    Company,
+}
+
+/// The account ID that names the provider's own login in a recovery group.
+pub const PROVIDER_DEFAULT_ACCOUNT_ID_V1: &str = "default";
+
+/// Accounts a person allows to share agents whatever their organizations.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProviderRecoveryGroupV1 {
+    pub name: String,
+    /// Registered account IDs, and `default` for the provider's own login.
+    pub accounts: Vec<String>,
+}
+
+impl ProviderRecoveryGroupV1 {
+    fn names(&self, login: &AgentExecutionProfileV1) -> bool {
+        let id = match login {
+            AgentExecutionProfileV1::ProviderDefault => PROVIDER_DEFAULT_ACCOUNT_ID_V1,
+            AgentExecutionProfileV1::CredentialReference { reference_id, .. } => reference_id,
+        };
+        self.accounts.iter().any(|account| account == id)
+    }
+}
+
+/// One login on either side of a recovery move: the login an agent runs on,
+/// and the organization its provider reports for it, when it reports one.
+#[derive(Clone, Copy, Debug)]
+pub struct ProviderRecoveryLoginV1<'a> {
+    pub login: &'a AgentExecutionProfileV1,
+    pub organization: Option<&'a ProviderOrganizationV1>,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProviderRecoveryUsageV1 {
@@ -57,12 +116,42 @@ pub struct ProviderRecoveryPolicyV1 {
     /// predate it read an unchanged policy.
     #[serde(default, skip_serializing_if = "is_false")]
     pub continue_after_reset: bool,
+    /// Accounts allowed to share agents across organizations. Absent when
+    /// none, so clients that predate groups read an unchanged policy.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<ProviderRecoveryGroupV1>,
     /// Enabling recovery does not automatically replay older failed work.
     pub activated_at_ms: Option<i64>,
     pub updated_at_ms: i64,
 }
 
 impl ProviderRecoveryPolicyV1 {
+    /// Whether recovery may move an agent from `source` to `target`: both
+    /// logins in one organization their provider reported, both on personal
+    /// plans (one implicit group, since no company owns either), or both
+    /// named in one of the policy's groups. An organization or plan that is
+    /// not known is never the source's.
+    #[must_use]
+    pub fn may_move(
+        &self,
+        source: ProviderRecoveryLoginV1<'_>,
+        target: ProviderRecoveryLoginV1<'_>,
+    ) -> bool {
+        let shared = match (source.organization, target.organization) {
+            (Some(source), Some(target)) => {
+                source.id == target.id
+                    || (source.kind == Some(ProviderOrganizationKindV1::Personal)
+                        && target.kind == Some(ProviderOrganizationKindV1::Personal))
+            }
+            _ => false,
+        };
+        shared
+            || self
+                .groups
+                .iter()
+                .any(|group| group.names(source.login) && group.names(target.login))
+    }
+
     /// Whether any automatic recovery is on for failures from `at_ms` on.
     pub fn active_at(&self, at_ms: i64) -> bool {
         (self.enabled || self.continue_after_reset)
@@ -95,7 +184,7 @@ impl ProviderRecoveryPolicyV1 {
     }
 }
 
-fn is_false(value: &bool) -> bool {
+pub(crate) fn is_false(value: &bool) -> bool {
     !value
 }
 
@@ -111,6 +200,9 @@ pub struct ProviderRecoveryPolicyPutV1 {
     /// Requires the `account_recovery.continue_after_reset.v1` capability.
     #[serde(default, skip_serializing_if = "is_false")]
     pub continue_after_reset: bool,
+    /// Requires the `account_recovery.organization_boundary.v1` capability.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<ProviderRecoveryGroupV1>,
 }
 
 impl ProviderRecoveryPolicyPutV1 {
@@ -132,6 +224,32 @@ impl ProviderRecoveryPolicyPutV1 {
             }
             if !references.insert(&account.profile.reference_id) {
                 return Err(invalid("accounts", "profile references must be unique"));
+            }
+        }
+        let mut names = BTreeSet::new();
+        for group in &self.groups {
+            let name = group.name.trim();
+            if name.is_empty() || name.len() > 80 || name.chars().any(char::is_control) {
+                return Err(invalid("groups", "a group name must contain 1 to 80 bytes"));
+            }
+            if !names.insert(name) {
+                return Err(invalid("groups", "group names must be unique"));
+            }
+            let mut members = BTreeSet::new();
+            for account in &group.accounts {
+                if account != PROVIDER_DEFAULT_ACCOUNT_ID_V1 {
+                    AgentExecutionProfileV1::CredentialReference {
+                        reference_id: account.clone(),
+                        credential_generation: None,
+                    }
+                    .validate()?;
+                }
+                if !members.insert(account) {
+                    return Err(invalid("groups", "a group names each account once"));
+                }
+            }
+            if members.len() < 2 {
+                return Err(invalid("groups", "a group names at least two accounts"));
             }
         }
         Ok(())
@@ -169,4 +287,149 @@ pub trait ProviderRecoveryStore: Send + Sync {
         &'a self,
         provider_id: &'a ProviderIdV1,
     ) -> DomainStoreFuture<'a, Vec<ProviderRecoverySignedOutV1>>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn policy(groups: Vec<ProviderRecoveryGroupV1>) -> ProviderRecoveryPolicyV1 {
+        ProviderRecoveryPolicyV1 {
+            schema_version: 1,
+            provider_id: ProviderIdV1::new("claude").unwrap(),
+            revision: 1,
+            enabled: true,
+            accounts: Vec::new(),
+            continue_after_reset: false,
+            groups,
+            activated_at_ms: Some(1),
+            updated_at_ms: 1,
+        }
+    }
+
+    fn login(reference_id: &str) -> AgentExecutionProfileV1 {
+        AgentExecutionProfileV1::CredentialReference {
+            reference_id: reference_id.into(),
+            credential_generation: Some(format!("generation-{reference_id}")),
+        }
+    }
+
+    fn organization(id: &str, kind: Option<ProviderOrganizationKindV1>) -> ProviderOrganizationV1 {
+        ProviderOrganizationV1 {
+            id: id.into(),
+            name: None,
+            plan: None,
+            kind,
+        }
+    }
+
+    /// Same organization or two personal plans move; a company account, an
+    /// unknown plan or an unknown organization moves only within a group.
+    #[test]
+    fn a_move_stays_within_one_organization_personal_plans_or_a_group() {
+        use ProviderOrganizationKindV1::{Company, Personal};
+        let personal_a = organization("personal-a", Some(Personal));
+        let personal_b = organization("personal-b", Some(Personal));
+        let team_a = organization("team-a", Some(Company));
+        let team_b = organization("team-b", Some(Company));
+        let unknown_plan = organization("console", None);
+        let (source, target) = (login("source"), login("target"));
+        let moves = |policy: &ProviderRecoveryPolicyV1,
+                     from: Option<&ProviderOrganizationV1>,
+                     to: Option<&ProviderOrganizationV1>| {
+            policy.may_move(
+                ProviderRecoveryLoginV1 {
+                    login: &source,
+                    organization: from,
+                },
+                ProviderRecoveryLoginV1 {
+                    login: &target,
+                    organization: to,
+                },
+            )
+        };
+        let ungrouped = policy(Vec::new());
+        for (from, to, expected) in [
+            (Some(&personal_a), Some(&personal_b), true),
+            (Some(&personal_a), Some(&team_a), false),
+            (Some(&team_a), Some(&personal_a), false),
+            (Some(&team_a), Some(&team_b), false),
+            (Some(&team_a), Some(&team_a), true),
+            (Some(&unknown_plan), Some(&personal_b), false),
+            (Some(&personal_a), None, false),
+            (None, Some(&personal_b), false),
+            (None, None, false),
+        ] {
+            assert_eq!(moves(&ungrouped, from, to), expected, "{from:?} -> {to:?}");
+        }
+        let grouped = policy(vec![ProviderRecoveryGroupV1 {
+            name: "Both jobs".into(),
+            accounts: vec!["source".into(), "target".into()],
+        }]);
+        assert!(moves(&grouped, Some(&team_a), Some(&team_b)));
+        assert!(moves(&grouped, None, None));
+        // The provider's own login is named `default`.
+        let default = AgentExecutionProfileV1::ProviderDefault;
+        let with_default = policy(vec![ProviderRecoveryGroupV1 {
+            name: "Home".into(),
+            accounts: vec!["default".into(), "target".into()],
+        }]);
+        assert!(with_default.may_move(
+            ProviderRecoveryLoginV1 {
+                login: &default,
+                organization: Some(&team_a),
+            },
+            ProviderRecoveryLoginV1 {
+                login: &target,
+                organization: Some(&team_b),
+            },
+        ));
+        assert!(!with_default.may_move(
+            ProviderRecoveryLoginV1 {
+                login: &source,
+                organization: Some(&team_a),
+            },
+            ProviderRecoveryLoginV1 {
+                login: &target,
+                organization: Some(&team_b),
+            },
+        ));
+    }
+
+    #[test]
+    fn a_group_names_at_least_two_distinct_accounts_under_a_unique_name() {
+        let put = |groups: Vec<(&str, Vec<&str>)>| ProviderRecoveryPolicyPutV1 {
+            schema_version: 1,
+            provider_id: ProviderIdV1::new("claude").unwrap(),
+            expected_revision: 0,
+            idempotency_key: "groups".into(),
+            enabled: true,
+            accounts: Vec::new(),
+            continue_after_reset: false,
+            groups: groups
+                .into_iter()
+                .map(|(name, accounts)| ProviderRecoveryGroupV1 {
+                    name: name.into(),
+                    accounts: accounts.into_iter().map(str::to_owned).collect(),
+                })
+                .collect(),
+        };
+        assert!(
+            put(vec![("Both jobs", vec!["work", "default"])])
+                .validate()
+                .is_ok()
+        );
+        for invalid in [
+            vec![("Both jobs", vec!["work"])],
+            vec![("Both jobs", vec!["work", "work"])],
+            vec![(" ", vec!["work", "home"])],
+            vec![
+                ("Both jobs", vec!["work", "home"]),
+                ("Both jobs", vec!["a", "b"]),
+            ],
+            vec![("Both jobs", vec!["work", "not an id"])],
+        ] {
+            assert!(put(invalid.clone()).validate().is_err(), "{invalid:?}");
+        }
+    }
 }

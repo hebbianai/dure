@@ -17,6 +17,7 @@ import { exactRunRetry, formatRunCandidates, listRunRecords, resolveAgentWithout
 import { collectRunConversationResume, formatRunConversationResume } from "./run-conversation-resume.mjs";
 import { CHILD_RESULT_NOTIFY_MODES, formatChildResultPolicy, formatFinalResponse, readFinalResponse,
   requestChildResultPolicy } from "./run-child-results.mjs";
+import { formatRecoveryPin, RECOVERY_SWITCHES, requestRecoveryPin } from "./recovery-pin.mjs";
 
 export const RUNS_HELP = `Usage:
   dure runs list [--cursor CURSOR] [--backend ID] [--json]
@@ -31,6 +32,7 @@ export const RUNS_HELP = `Usage:
   dure runs switch-account <agent-id|operation-id|name> --account ACCOUNT_ID|default
                            [--confirm-restart] [--backend ID] [--json]
   dure runs notify <agent-id|operation-id|name> [all|attention|none] [--backend ID] [--json]
+  dure runs recovery <agent-id|operation-id|name> [on|off] [--backend ID] [--json]
   dure runs response <agent-id|operation-id|name> [--backend ID] [--json]
   dure runs parent <agent-id|name|session-id>... (--parent AGENT | --no-parent) [--json]
 
@@ -124,6 +126,14 @@ started it: all (the default: each finished turn, request for input or approval,
 exit and stop), attention (all of those but finished turns) or none. A change applies from
 the child's next reading; an outcome held back reaches the parent if a later policy covers
 it while it is still the child's current one. Only a Run with a parent has a policy.
+Recovery shows, or with on or off sets, whether automatic account recovery may move
+the Agent to another account. off keeps it on its account, as dure run --no-recovery
+does at launch: at its usage limit it stays there, waiting for the limit to reset when
+the provider's recovery policy continues after a reset, and dure recovery status says it
+is held there. It applies from the Agent's next limit, and also to a recovery that has
+not moved the Agent yet. Recovery never moves any Agent to an account of another
+organization unless both are on personal plans or a recovery group names both; see
+dure recovery --help.
 Response prints an Agent's newest finished answer in full: a terminal Agent's from its
 provider's history, a chat Agent's from its conversation, also after it stopped. The
 Message a parent gets quotes only the answer's first paragraph and names this command.
@@ -159,6 +169,8 @@ export function parseRunsOptions(args) {
 }
 
 const PARENT_OPTIONS = new Set(["parent", "no-parent", "json"]);
+// Actions whose optional third word sets a value.
+const SWITCH_VALUES = Object.freeze({ notify: CHILD_RESULT_NOTIFY_MODES, recovery: RECOVERY_SWITCHES });
 // An Agent name, project/name, Agent ID or Session ID, as dure run --parent takes.
 const AGENT_SELECTOR = /^[^\u0000-\u001f\u007f]{1,512}$/u;
 
@@ -186,9 +198,9 @@ export async function collectRunsCommand({
     return { ...base, ...managerChoice };
   }
   if (opts.provider !== undefined || opts.name !== undefined || opts.idempotencyKey !== undefined || opts.worktree !== undefined ||
-      !["list", "show", "open", "resume", "switch-account", "move", "notify", "response"].includes(action) ||
-      (action === "notify" ? ![2, 3].includes(opts.rest.length) ||
-        (opts.rest.length === 3 && !CHILD_RESULT_NOTIFY_MODES.includes(opts.rest[2]))
+      !["list", "show", "open", "resume", "switch-account", "move", "notify", "recovery", "response"].includes(action) ||
+      (Object.hasOwn(SWITCH_VALUES, action) ? ![2, 3].includes(opts.rest.length) ||
+        (opts.rest.length === 3 && !SWITCH_VALUES[action].includes(opts.rest[2]))
         : opts.rest.length !== (action === "list" ? 1 : 2)) ||
       (action !== "list" && !isDureDomainIdV1(selector)) ||
       (opts.cursor !== undefined && (action !== "list" || !isDureDomainIdV1(opts.cursor))) ||
@@ -235,6 +247,11 @@ export async function collectRunsCommand({
     if (action === "response") {
       const { answer, error } = await readFinalResponse({ backend, requestBackend, agentId: selected.agentId });
       return error ? failure(error, owner()) : { ...base, ok: true, ...owner(), answer };
+    }
+    if (action === "recovery") {
+      const { pin, error } = await requestRecoveryPin({ backend, requestBackend, agentId: selected.agentId,
+        pinned: opts.rest[2] === undefined ? undefined : opts.rest[2] === "off" });
+      return error ? failure(error, owner()) : { ...base, ok: true, ...owner(), pin };
     }
     if (action === "move") {
       const projectMove = await collectAgentProjectMove({ agentId: selected.agentId, projectId: opts.project, backend, requestBackend });
@@ -338,6 +355,7 @@ export function formatRunsCommand(report) {
   ].join("\n");
   if (report.action === "resume") return formatRecovery(report.recovery);
   if (report.action === "notify") return formatChildResultPolicy(report.policy, report.run.name);
+  if (report.action === "recovery") return formatRecoveryPin(report.pin, (report.run ?? report.agent).name);
   if (report.action === "parent") return formatAgentManagerChoice(report);
   if (report.action === "response") return formatFinalResponse(report.answer, (report.run ?? report.agent).name);
   if (report.action === "open") {

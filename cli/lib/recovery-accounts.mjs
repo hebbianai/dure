@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { appRootDirectory } from "./app-control-location.mjs";
 import { PROVIDERS } from "./contracts/provider-catalog.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
+import { RECOVERY_BOUNDARY_CAPABILITY } from "./recovery-pin.mjs";
 import { formatPaceRate, windowPace } from "./usage-pace.mjs";
 
 // The backend observes each registered login on its own host: the usage the
@@ -128,6 +129,19 @@ function usageSummary(usage) {
   };
 }
 
+const ORGANIZATION_KINDS = ["personal", "company"];
+
+/** The organization the backend's provider records for one login: its ID,
+ * name and plan, and whether the plan makes it personal or a company's
+ * (null for a plan Dure does not know). Null when the provider records none
+ * or the backend does not report it. */
+function organizationSummary(organization) {
+  if (typeof organization?.id !== "string" || !organization.id) return null;
+  const text = (value) => typeof value === "string" && value ? value : null;
+  return { id: organization.id, name: text(organization.name), plan: text(organization.plan),
+    kind: ORGANIZATION_KINDS.includes(organization.kind) ? organization.kind : null };
+}
+
 /** Generations of the logins the backend saw an agent find signed out, newer
  * than any usage reading; anything malformed names none. */
 function signedOutLogins(result, providerId) {
@@ -180,6 +194,7 @@ function summarizeRegisteredAccounts({ providerId, result, local, environment, h
       signedIn: signedOut.has(credentialGeneration) ? false
         : typeof login?.signedIn === "boolean" ? login.signedIn : null,
       usage: usageSummary(login?.usage),
+      organization: organizationSummary(login?.organization),
     };
   });
 }
@@ -195,6 +210,8 @@ export async function readRegisteredAccounts({ providerId, backend, requestBacke
     body: registeredAccountsBody({ schemaVersion: 1, providerId }, backend.profile),
   }, backend.transportOptions);
   return { providerId, result, policy: result?.policy ?? null, observed: observedLogins(result) !== null,
+    // A backend that predates the boundary neither reports organizations nor keeps to them.
+    boundary: backend.profile.expected?.capabilities?.includes(RECOVERY_BOUNDARY_CAPABILITY) === true,
     accounts: summarizeRegisteredAccounts({ providerId, result, local: onThisComputer(backend.profile),
       environment, homeDirectory }) };
 }
@@ -253,6 +270,16 @@ function formatUsage(usage, nowMs) {
     .join(" · ");
 }
 
+/** Where a login's work belongs, as automatic recovery decides with it. */
+function formatOrganization(organization) {
+  if (!organization) return "organization unknown";
+  const plan = organization.plan ?? "plan unknown";
+  if (organization.kind === "personal") return `personal plan (${plan})`;
+  const name = organization.name ?? organization.id;
+  return organization.kind === "company" ? `organization ${name} (${plan})`
+    : `organization ${name} (${plan}, not known as personal or company)`;
+}
+
 function accountLabel({ name, profileName }) {
   if (name && profileName && name !== profileName) return `${name} (${profileName})`;
   return name ?? profileName ?? "name unknown";
@@ -282,17 +309,21 @@ function policyState(policy) {
 }
 
 /** One provider's heading and a row per login. */
-function providerLines({ providerId, policy, accounts }, backendId, nowMs) {
+function providerLines({ providerId, policy, accounts, boundary }, backendId, nowMs) {
   const lines = [`${providerId} accounts on backend ${backendId} (automatic recovery: ${policyState(policy)})`];
   if (accounts.length === 0) lines.push(`  No ${providerId} accounts are registered on this backend.`);
   const idWidth = Math.max(0, ...accounts.map(({ referenceId }) => referenceId.length));
   const labelWidth = Math.max(0, ...accounts.map((account) => accountLabel(account).length));
   for (const account of accounts) {
     lines.push(`  ${account.referenceId.padEnd(idWidth)}  ${accountLabel(account).padEnd(labelWidth)}  ` +
-      `${account.signedIn === false ? "signed out · " : ""}${formatUsage(account.usage, nowMs)}`);
+      `${account.signedIn === false ? "signed out · " : ""}` +
+      `${boundary ? `${formatOrganization(account.organization)} · ` : ""}${formatUsage(account.usage, nowMs)}`);
     if (account.aliasReferenceIds.length) {
       lines.push(`${" ".repeat(idWidth + 4)}same login, also registered as ${account.aliasReferenceIds.join(", ")}`);
     }
+  }
+  for (const group of Array.isArray(policy?.groups) ? policy.groups : []) {
+    lines.push(`  recovery group ${group.name}: ${group.accounts.join(", ")}`);
   }
   return lines;
 }
@@ -311,6 +342,10 @@ export function formatRegisteredAccounts({ backend, listings, nowMs = Date.now()
   }
   lines.push(...listings.flatMap(({ providerId, accounts }) =>
     signInLines({ providerId, accounts, environment, homeDirectory })));
+  if (listings.some(({ boundary }) => boundary)) {
+    lines.push("Automatic recovery moves an agent only to an account of its own organization, between two " +
+      "personal plans, or within a recovery group; an unknown organization or plan counts as another one.");
+  }
   const provider = listings.length === 1 ? listings[0].providerId : "PROVIDER";
   lines.push("Switch with: dure runs switch-account RUN --account ID. Any ID of one login selects the same credential.");
   lines.push("Use the provider's default login, which needs no registration: dure runs switch-account RUN --account default --confirm-restart");
