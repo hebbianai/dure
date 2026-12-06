@@ -111,7 +111,10 @@ export function buildStorageClass(kind) {
 
 /** The least a class build requests however warm its targets are. An
  *  incremental rebuild writes new artifacts and incremental state beside the
- *  old ones, and cargo never deletes the old ones itself. */
+ *  old ones, and cargo never deletes the old ones itself. Measured here
+ *  (2026-12-06): a one-file rebuild grew a warm target by 0.4GiB, and a
+ *  rebuild that recompiled every path crate of src-tauri or crates/dure-app
+ *  grew it by 2.7-3.3GiB; 8GiB keeps more than twice the larger. */
 export const MIN_BUILD_STORAGE_REQUEST_BYTES = 8 * GIB;
 
 /** What a class build can still add to the volume: its budget minus the warm
