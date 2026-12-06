@@ -11,8 +11,9 @@ use std::time::{Duration, Instant};
 
 mod lease;
 use hmux_client::{ProcessDescriptor, exact_local_process_generation};
-pub use lease::{ClaudeSdkHostLease, ClaudeSdkHostSupervisorError};
+pub use lease::{ClaudeSdkHostLease, ClaudeSdkHostPredecessor, ClaudeSdkHostSupervisorError};
 use lease::{HostLaunchLock, PublishedHost, process_is_live};
+use sha2::{Digest, Sha256};
 
 const HOST_READY_TIMEOUT: Duration = Duration::from_secs(5);
 const HOST_MARKER_MAX_BYTES: u64 = 64 * 1024;
@@ -24,6 +25,9 @@ const SDK_MANIFEST_MAX_BYTES: u64 = 64 * 1024;
 pub struct ClaudeSdkHostSupervisorConfiguration {
     environment: Vec<(String, String)>,
     host_generation: String,
+    /// The build this configuration launches. It names the lease the host is
+    /// published under, so only the same build ever adopts that host.
+    launch_identity: String,
     node: PathBuf,
     runtime_root: PathBuf,
     state_root: PathBuf,
@@ -44,6 +48,7 @@ impl fmt::Debug for ClaudeSdkHostSupervisorConfiguration {
                     .collect::<Vec<_>>(),
             )
             .field("host_generation", &self.host_generation)
+            .field("launch_identity", &self.launch_identity)
             .field("node", &self.node)
             .field("runtime_root", &self.runtime_root)
             .field("state_root", &self.state_root)
@@ -124,6 +129,7 @@ impl ClaudeSdkHostSupervisorConfiguration {
         Ok(Self {
             environment,
             host_generation,
+            launch_identity: launch_identity(&node, &entrypoint, &runtime_root),
             node,
             runtime_root,
             state_root,
@@ -140,6 +146,28 @@ impl ClaudeSdkHostSupervisorConfiguration {
             serde_json::from_reader(std::io::Read::take(manifest, SDK_MANIFEST_MAX_BYTES)).ok()?;
         manifest["claudeCodeVersion"].as_str().map(str::to_owned)
     }
+}
+
+/// Which build a host runs: the interpreter, the entrypoint, the runtime root
+/// it provisions Claude Code into, and the driver manifest beside the
+/// entrypoint, which pins the Claude Agent SDK. Installed bundles already
+/// differ by path; the manifest also tells apart a pin changed in place.
+fn launch_identity(node: &Path, entrypoint: &Path, runtime_root: &Path) -> String {
+    let mut digest = Sha256::new();
+    for path in [node, entrypoint, runtime_root] {
+        digest.update(path.as_os_str().as_bytes());
+        digest.update([0]);
+    }
+    if let Some(manifest) = entrypoint
+        .parent()
+        .and_then(|directory| fs::read(directory.join("package.json")).ok())
+    {
+        digest.update(manifest);
+    }
+    digest.finalize()[..8]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 #[derive(Debug)]
@@ -221,7 +249,8 @@ impl ClaudeSdkHostSupervisor {
         }
 
         let launch_lock = HostLaunchLock::acquire(&self.configuration.state_root)?;
-        if let Some(published) = launch_lock.read(&self.configuration.address_root)? {
+        let record = lease::record_name(&self.configuration.launch_identity);
+        if let Some(published) = launch_lock.read(&record, &self.configuration.address_root)? {
             if published.live()? {
                 let lease = published.lease();
                 self.state = SupervisorState::Running {
@@ -384,12 +413,14 @@ impl ClaudeSdkHostSupervisor {
         };
         let published =
             PublishedHost::new(lease.clone(), process.clone(), runtime_directory.clone());
-        if let Err(error) = launch_lock.publish(&published) {
+        if let Err(error) = launch_lock.publish(&record, &published) {
             let _ = child.kill();
             let _ = child.wait();
             cleanup_runtime_directory(&runtime_directory)?;
             return Err(error);
         }
+        // Only a rollback needs the mirror; this build never reads it back.
+        let _ = launch_lock.mirror_legacy(&published, &self.configuration.address_root);
         self.launch_count += 1;
         self.state = SupervisorState::Running {
             child: Some(child),
@@ -399,6 +430,43 @@ impl ClaudeSdkHostSupervisor {
             runtime_directory,
         };
         Ok(lease)
+    }
+
+    /// The live hosts another build launched and published here. This build
+    /// binds no new Query on them; a controller only reaches the Queries they
+    /// already run. A lease whose host is gone is removed, so each release
+    /// leaves no record behind.
+    pub fn predecessors(
+        &self,
+    ) -> Result<Vec<ClaudeSdkHostPredecessor>, ClaudeSdkHostSupervisorError> {
+        let launch_lock = HostLaunchLock::acquire(&self.configuration.state_root)?;
+        let address_root = &self.configuration.address_root;
+        let own = lease::record_name(&self.configuration.launch_identity);
+        // One host may be published under its build's name and the legacy
+        // one; this build's own host is never its predecessor.
+        let mut seen = BTreeSet::from_iter(
+            launch_lock
+                .read(&own, address_root)?
+                .map(|published| published.runtime_directory),
+        );
+        let mut predecessors = Vec::new();
+        for record in launch_lock.records()? {
+            // Another build's lease this one cannot read names no host it
+            // could reach; it is that build's to repair.
+            let Ok(Some(published)) = launch_lock.read(&record, address_root) else {
+                continue;
+            };
+            if !seen.insert(published.runtime_directory.clone()) {
+                continue;
+            }
+            if published.live()? {
+                predecessors.push(published.predecessor());
+            } else {
+                launch_lock.remove(&record)?;
+                cleanup_runtime_directory(&published.runtime_directory)?;
+            }
+        }
+        Ok(predecessors)
     }
 
     pub fn observe_exit(&mut self) -> Result<bool, ClaudeSdkHostSupervisorError> {
@@ -956,6 +1024,168 @@ mod tests {
         assert_eq!(error.detail(), Some("boom from host"));
         let log = fs::read_to_string(state_root.path().join("host-stderr.log")).unwrap();
         assert!(log.contains("boom from host"));
+    }
+
+    #[test]
+    fn launch_identity_names_the_build_and_its_sdk_pin() {
+        let root = tempfile::tempdir().unwrap();
+        let node = exact_shell();
+        let build = |name: &str, pin: &str| {
+            let directory = root.path().join(name);
+            fs::create_dir_all(&directory).unwrap();
+            let entrypoint = directory.join("shared-sdk-host-entrypoint.mjs");
+            fs::write(&entrypoint, "").unwrap();
+            fs::write(
+                directory.join("package.json"),
+                format!(r#"{{"dependencies":{{"@anthropic-ai/claude-agent-sdk":"{pin}"}}}}"#),
+            )
+            .unwrap();
+            entrypoint
+        };
+        let first = build("first", "0.3.234");
+        let identity = launch_identity(&node, &first, root.path());
+        assert_eq!(identity, launch_identity(&node, &first, root.path()));
+        assert_eq!(identity.len(), 16);
+
+        let second = build("second", "0.3.234");
+        assert_ne!(identity, launch_identity(&node, &second, root.path()));
+        build("first", "0.3.337");
+        assert_ne!(identity, launch_identity(&node, &first, root.path()));
+    }
+
+    fn failing_configuration(
+        state_root: &tempfile::TempDir,
+        runtime_root: &tempfile::TempDir,
+    ) -> ClaudeSdkHostSupervisorConfiguration {
+        for root in [state_root, runtime_root] {
+            fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let entrypoint = runtime_root.path().join("failing-entrypoint.sh");
+        fs::write(&entrypoint, "exit 7\n").unwrap();
+        fs::set_permissions(&entrypoint, fs::Permissions::from_mode(0o600)).unwrap();
+        ClaudeSdkHostSupervisorConfiguration::new(
+            exact_shell(),
+            &entrypoint,
+            state_root.path(),
+            runtime_root.path(),
+            "host-this-build",
+            Vec::new(),
+        )
+        .unwrap()
+    }
+
+    /// Publishes a host lease as another controller left it, for the exact
+    /// process given.
+    fn publish_host(
+        configuration: &ClaudeSdkHostSupervisorConfiguration,
+        record: &str,
+        token: &str,
+        process: ProcessDescriptor,
+    ) -> ClaudeSdkHostLease {
+        let name = format!("ch.{token}");
+        let runtime_directory = configuration.state_root.join(&name);
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&runtime_directory)
+            .unwrap();
+        let lease = ClaudeSdkHostLease {
+            capability: "a".repeat(64),
+            endpoint: configuration.address_root.join(&name).join("host.sock"),
+            host_generation: "host-earlier-controller".into(),
+            process_id: process.process_id,
+        };
+        HostLaunchLock::acquire(&configuration.state_root)
+            .unwrap()
+            .publish(
+                record,
+                &PublishedHost::new(lease.clone(), process, runtime_directory),
+            )
+            .unwrap();
+        lease
+    }
+
+    fn live_process() -> ProcessDescriptor {
+        exact_local_process_generation(std::process::id()).unwrap()
+    }
+
+    /// hebbianai/dure#1252: after `dure backend activate`, the new control
+    /// plane adopted the live host the previous build had published, so every
+    /// new Chat Run kept the previous build's Claude Agent SDK.
+    #[test]
+    fn a_host_another_build_published_is_never_adopted() {
+        let state_root = tempfile::tempdir().unwrap();
+        let runtime_root = tempfile::tempdir().unwrap();
+        let configuration = failing_configuration(&state_root, &runtime_root);
+        let another_build = publish_host(
+            &configuration,
+            "host-0000000000000000.json",
+            "0000000000000001",
+            live_process(),
+        );
+        let before_keyed_leases = publish_host(
+            &configuration,
+            "current-host.json",
+            "0000000000000002",
+            live_process(),
+        );
+        let mut supervisor = ClaudeSdkHostSupervisor::new(configuration);
+
+        // This build launches its own host instead of borrowing either.
+        let error = supervisor.ensure_started().unwrap_err();
+        assert_eq!(error.reason(), "host_exited_before_ready");
+
+        // Both stay reachable for the Queries they already run.
+        let mut predecessors = supervisor
+            .predecessors()
+            .unwrap()
+            .iter()
+            .map(|predecessor| predecessor.lease().endpoint().to_path_buf())
+            .collect::<Vec<_>>();
+        predecessors.sort();
+        assert_eq!(
+            predecessors,
+            vec![
+                another_build.endpoint().to_path_buf(),
+                before_keyed_leases.endpoint().to_path_buf(),
+            ]
+        );
+    }
+
+    /// hebbianai/dure#777 still holds: a restarted control plane of the same
+    /// build adopts the host its predecessor launched.
+    #[test]
+    fn a_host_this_build_published_is_adopted_after_a_restart() {
+        let state_root = tempfile::tempdir().unwrap();
+        let runtime_root = tempfile::tempdir().unwrap();
+        let configuration = failing_configuration(&state_root, &runtime_root);
+        let record = lease::record_name(&configuration.launch_identity);
+        let published = publish_host(&configuration, &record, "0000000000000003", live_process());
+        let mut supervisor = ClaudeSdkHostSupervisor::new(configuration);
+
+        let adopted = supervisor.ensure_started().unwrap();
+        assert_eq!(adopted.endpoint(), published.endpoint());
+        assert_eq!(adopted.process_id(), published.process_id());
+        assert_eq!(supervisor.launch_count(), 0);
+        assert!(supervisor.predecessors().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_lease_whose_host_is_gone_is_removed() {
+        let state_root = tempfile::tempdir().unwrap();
+        let runtime_root = tempfile::tempdir().unwrap();
+        let configuration = failing_configuration(&state_root, &runtime_root);
+        let mut exited = Command::new("/bin/sleep").arg("30").spawn().unwrap();
+        let process = exact_local_process_generation(exited.id()).unwrap();
+        exited.kill().unwrap();
+        exited.wait().unwrap();
+        let record = "host-0000000000000000.json";
+        publish_host(&configuration, record, "0000000000000004", process);
+        let runtime_directory = configuration.state_root.join("ch.0000000000000004");
+        let supervisor = ClaudeSdkHostSupervisor::new(configuration);
+
+        assert!(supervisor.predecessors().unwrap().is_empty());
+        assert!(!state_root.path().join(record).exists());
+        assert!(!runtime_directory.exists());
     }
 
     #[test]
