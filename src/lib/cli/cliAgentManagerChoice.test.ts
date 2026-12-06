@@ -1,8 +1,16 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { useStore } from "@/store";
 import { managedAgentFixture } from "@/test/agentFixtures";
 import { dispatchCliAgentManagerChoice } from "./cliAgentManagerChoice";
+
+// The agents' backend records every move unless a test says otherwise.
+const backend = vi.hoisted(() => ({ choose: vi.fn(async () => undefined) }));
+vi.mock("@/lib/ipc/dureAgentManager", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/ipc/dureAgentManager")>()),
+	chooseAgentManager: backend.choose,
+}));
 
 const agent = (id: string, projectId = "catchtype") =>
 	managedAgentFixture({ id, name: id, sessionId: `s-${id}`, projectId });
@@ -40,6 +48,7 @@ beforeEach(() => {
 	dependencies.claim.mockReset().mockResolvedValue(true);
 	dependencies.complete.mockClear();
 	dependencies.flush.mockClear();
+	backend.choose.mockReset().mockResolvedValue(undefined);
 	useStore.setState({
 		agents: [agent("lead"), agent("w1"), agent("w2"), agent("other", "dure")],
 		layouts: {},
@@ -47,8 +56,8 @@ beforeEach(() => {
 	});
 });
 
-describe("dure runs parent in the app", () => {
-	it("puts the agents under the manager through the one owner, persists it and reports the display manager", async () => {
+describe("an older CLI's dure runs parent, forwarded to the backend", () => {
+	it("puts the agents under the manager through the backend and reports the display manager", async () => {
 		const { result } = await request({
 			agentIds: ["w1", "w2", "w1"],
 			managerChoice: { agentId: "lead" },
@@ -65,6 +74,11 @@ describe("dure runs parent in the app", () => {
 				persisted: true,
 			},
 		});
+		expect(backend.choose).toHaveBeenCalledExactlyOnceWith(
+			"local",
+			["w1", "w2"],
+			{ agentId: "lead" },
+		);
 		expect(managerChoiceOf("w1")).toEqual({ agentId: "lead" });
 		expect(managerChoiceOf("w2")).toEqual({ agentId: "lead" });
 		expect(dependencies.flush).toHaveBeenCalledOnce();
@@ -94,16 +108,12 @@ describe("dure runs parent in the app", () => {
 		expect(managerChoiceOf("w1")).toEqual({ topLevel: true });
 	});
 
-	it("refuses what the row menu would not offer, and changes nothing", async () => {
-		await request({ agentIds: ["w1"], managerChoice: { agentId: "lead" } });
+	it("refuses an agent or manager the app doesn't list, or the agent itself, asking no backend", async () => {
 		const agents = useStore.getState().agents;
-		dependencies.flush.mockClear();
 		for (const [agentIds, manager, code] of [
 			[["gone"], "lead", "agent_not_found"],
 			[["w2"], "gone", "manager_not_found"],
 			[["w2"], "w2", "manager_is_moving"],
-			[["w2"], "other", "manager_other_project"],
-			[["lead"], "w1", "manager_below"],
 		] as const) {
 			const { result } = await request({
 				agentIds,
@@ -111,7 +121,29 @@ describe("dure runs parent in the app", () => {
 			});
 			expect(result).toMatchObject({ ok: false, error: { code } });
 		}
+		expect(backend.choose).not.toHaveBeenCalled();
 		expect(useStore.getState().agents).toBe(agents);
+	});
+
+	it("passes the backend's refusal on in words, and puts the agents back", async () => {
+		backend.choose.mockRejectedValue(
+			new DureBackendRequestError("agent_manager_manager_below", "loop", {
+				kind: "operation",
+				disposition: "terminal",
+			}),
+		);
+		const { result } = await request({
+			agentIds: ["lead"],
+			managerChoice: { agentId: "w1" },
+		});
+		expect(result).toMatchObject({
+			ok: false,
+			error: { code: "agent_manager_manager_below" },
+		});
+		expect(
+			(result as { error: { message: string } }).error.message,
+		).not.toContain("agent_manager");
+		expect(managerChoiceOf("lead")).toBeUndefined();
 		expect(dependencies.flush).not.toHaveBeenCalled();
 	});
 
