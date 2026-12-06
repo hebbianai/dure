@@ -45,6 +45,20 @@ describe("Alert", () => {
 		expect(alert.className).toContain("text-meta");
 	});
 
+	it("floats a failure toast with the tone on its glyph and the copy in the foreground", () => {
+		render(
+			<Alert role="alert" surface="toast">
+				실패
+			</Alert>,
+		);
+		const alert = screen.getByRole("alert");
+		expect(alert.className).toContain("text-foreground");
+		expect(alert.className).not.toContain("text-destructive");
+		expect(
+			alert.querySelector('[data-slot="alert-glyph"]')?.className,
+		).toContain("text-destructive");
+	});
+
 	it("docks to a pane on the pane's fill with the tone's own line", () => {
 		render(
 			<Alert role="alert" surface="dock">

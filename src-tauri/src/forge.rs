@@ -1,14 +1,8 @@
 //! Asking the code host about this branch, and opening a review on it.
 //!
-//! # Why `gh` and not an API client
-//!
-//! The alternative is holding a GitHub token: storing it, refreshing it,
-//! scoping it, and being the thing that leaks it. `gh` already does all of
-//! that, the person who uses this app already has it logged in, and when it is
-//! not logged in the honest answer is its own sentence rather than a 401 this
-//! code would have to interpret. Orca reached the same conclusion for the same
-//! reason (`src/main/github/client.ts`), and its failure text is literally
-//! "Check your gh login".
+//! How `gh` is run, which branch names may become argv and what its refusals
+//! mean live in `dure_source_control::forge`, which `hmux mobile-gateway`
+//! asks with too. This file holds the desktop's own questions and answers.
 //!
 //! # What the phone can cause
 //!
@@ -25,14 +19,28 @@
 
 use std::io::Write as _;
 use std::path::Path;
-use std::process::{Command, Stdio};
 use std::time::Duration;
 
+use dure_source_control::forge::{is_argv_safe_branch, Forge, ForgeUnavailable};
+use dure_source_control::Budget;
 use serde::{Deserialize, Serialize};
 
 /// How long one host round trip may take. This one crosses the network, unlike
 /// every other read in this file's neighbourhood.
 const FORGE_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// What one host answer may print. The reviewer read is a page of a hundred
+/// commits, well over a megabyte on an active repository.
+const FORGE_OUTPUT_LIMIT: usize = 16 * 1024 * 1024;
+
+/// One host round trip: `gh` on this process's `PATH`, inside its own budget.
+fn run_gh(worktree: &Path, arguments: &[&str]) -> Result<String, ForgeUnavailable> {
+    Forge::on_path().run(worktree, arguments, budget())
+}
+
+fn budget() -> Budget {
+    Budget::new(FORGE_TIMEOUT, FORGE_OUTPUT_LIMIT)
+}
 
 /// What the host says about this branch.
 #[derive(Clone, Debug, Serialize)]
@@ -104,24 +112,6 @@ struct ReviewRequestRow {
     login: String,
 }
 
-/// Why the host could not be asked.
-///
-/// A closed set, because the screen branches on it: "log in" and "install it"
-/// and "this is not a GitHub repository" send somebody to three different
-/// places, and none of them is "try again".
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ForgeUnavailable {
-    /// `gh` is not on this computer.
-    ReaderMissing,
-    /// It is there and nobody is logged in.
-    NotAuthenticated,
-    /// The worktree has no GitHub remote this build can name.
-    NotHosted,
-    TimedOut,
-    Failed,
-}
-
 /// The answer to "is there a review open on this branch".
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -134,111 +124,39 @@ pub enum ForgeReview {
     Unavailable { reason: ForgeUnavailable },
 }
 
-fn run_gh(worktree: &Path, arguments: &[&str]) -> Result<String, ForgeUnavailable> {
-    let mut command = Command::new("gh");
-    command.current_dir(worktree);
-    command.args(arguments);
-    // A prompt would hang a request nobody is watching. `gh` reads this and
-    // fails instead of asking.
-    command.env("GH_PROMPT_DISABLED", "1");
-    command.env("GH_NO_UPDATE_NOTIFIER", "1");
-    command.stdin(Stdio::null());
-    command.stdout(Stdio::piped());
-    command.stderr(Stdio::piped());
-
-    let mut child = match command.spawn() {
-        Ok(child) => child,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Err(ForgeUnavailable::ReaderMissing);
-        }
-        Err(_) => return Err(ForgeUnavailable::Failed),
-    };
-    // 한 벽시계로 묶는다. 네트워크 왕복이라 멈춘 채로 영원히 기다릴 수 있고,
-    // 그때 기다리는 것은 폰의 왕복 마감(20초)이 아니라 이 프로세스다.
-    let deadline = std::time::Instant::now() + FORGE_TIMEOUT;
-    let output = loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break child.wait_with_output().map_err(|_| ForgeUnavailable::Failed)?,
-            Ok(None) => {}
-            Err(_) => return Err(ForgeUnavailable::Failed),
-        }
-        if std::time::Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(ForgeUnavailable::TimedOut);
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    };
-    if output.status.success() {
-        return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
-    }
-    let stderr = String::from_utf8_lossy(&output.stderr).to_ascii_lowercase();
-    // The three that send somebody somewhere different. Matching text is not
-    // ideal, but `gh` gives one exit code for all of them and the difference is
-    // exactly what the person needs.
-    if stderr.contains("not logged into") || stderr.contains("authentication") {
-        return Err(ForgeUnavailable::NotAuthenticated);
-    }
-    if stderr.contains("could not determine") || stderr.contains("no git remote") {
-        return Err(ForgeUnavailable::NotHosted);
-    }
-    Err(ForgeUnavailable::Failed)
-}
-
 /// The review open on this worktree's branch, if there is one.
 #[must_use]
 pub fn review(worktree: &str, branch: &str) -> ForgeReview {
-    let worktree = Path::new(worktree);
-    let arguments = [
-        "pr",
-        "list",
-        "--head",
+    let row = match Forge::on_path().read_review::<PullRequestRow>(
+        Path::new(worktree),
         branch,
-        "--state",
-        "all",
-        "--limit",
-        "1",
-        "--json",
         "number,title,state,url,isDraft,baseRefName,reviewRequests,reviewDecision",
-    ];
-    // `pr list` answers an empty array for "no review", where `pr view` exits
-    // non-zero. The distinction between "none" and "could not ask" is the whole
-    // point of this screen, so the shape that keeps it is the one to use.
-    let output = match run_gh(worktree, &arguments) {
-        Ok(output) => output,
+        budget(),
+    ) {
+        Ok(Some(row)) => row,
+        Ok(None) => return ForgeReview::None,
         Err(reason) => return ForgeReview::Unavailable { reason },
     };
-    let rows: Vec<PullRequestRow> = match serde_json::from_str(output.trim()) {
-        Ok(rows) => rows,
-        Err(_) => {
-            return ForgeReview::Unavailable {
-                reason: ForgeUnavailable::Failed,
-            };
-        }
-    };
-    match rows.into_iter().next() {
-        Some(row) => ForgeReview::Open(PullRequest {
-            number: row.number,
-            title: row.title,
-            state: row.state,
-            url: row.url,
-            is_draft: row.is_draft,
-            base_ref: row.base_ref_name,
-            // 팀은 `login` 이 없다. 빈 문자열을 로그인으로 실어 보내면 시트에
-            // 이름 없는 줄이 서고, 그 줄은 아무것도 가리키지 않는다.
-            requested_reviewers: row
-                .review_requests
-                .into_iter()
-                .map(|request| request.login)
-                .filter(|login| !login.is_empty())
-                .collect(),
-            review_decision: row.review_decision,
-            // Asked here rather than by the caller, so one screen never shows a
-            // review from one moment beside checks from another.
-            checks: checks(worktree.to_str().unwrap_or_default(), branch),
-        }),
-        None => ForgeReview::None,
-    }
+    ForgeReview::Open(PullRequest {
+        number: row.number,
+        title: row.title,
+        state: row.state,
+        url: row.url,
+        is_draft: row.is_draft,
+        base_ref: row.base_ref_name,
+        // 팀은 `login` 이 없다. 빈 문자열을 로그인으로 실어 보내면 시트에
+        // 이름 없는 줄이 서고, 그 줄은 아무것도 가리키지 않는다.
+        requested_reviewers: row
+            .review_requests
+            .into_iter()
+            .map(|request| request.login)
+            .filter(|login| !login.is_empty())
+            .collect(),
+        review_decision: row.review_decision,
+        // Asked here rather than by the caller, so one screen never shows a
+        // review from one moment beside checks from another.
+        checks: checks(worktree, branch),
+    })
 }
 
 /// 리뷰를 부탁할 수 있는 사람 하나.
@@ -402,6 +320,9 @@ struct CheckRow {
 /// empty summary: a repository with no CI answers with zero runs, and the two
 /// facts send a person to different places.
 pub fn checks(worktree: &str, branch: &str) -> Option<ChecksSummary> {
+    if !is_argv_safe_branch(branch) {
+        return None;
+    }
     let output = run_gh(
         Path::new(worktree),
         &["pr", "checks", branch, "--json", "bucket"],
@@ -441,6 +362,11 @@ pub fn create_review(
     draft: bool,
 ) -> ForgeReview {
     let path = Path::new(worktree);
+    if !is_argv_safe_branch(branch) {
+        return ForgeReview::Unavailable {
+            reason: ForgeUnavailable::NotHosted,
+        };
+    }
     let title = title.trim();
     if title.is_empty() {
         return ForgeReview::Unavailable {

@@ -194,11 +194,14 @@ An agent that exists without that link, such as a Run started before parents
 were recorded or an agent imported or started from the app, goes under another
 agent of its project with `dure runs parent CHILD... --parent AGENT`, as the
 Work view's **Move under** does; `--no-parent` puts it at the top level, also
-out from under a recorded parent (`agents.manager_choice_v1`, needs the running
-app). Both sides are named as for `--parent`. The app refuses a manager in
-another project, the agent itself or one below it. Only where the app and the
-phone show the agent changes: its Run keeps the parent it was started with,
-which `dure wait --children` and child result Messages follow.
+out from under a recorded parent, and `--run-parent` puts it back under that
+parent. Both sides are named as for `--parent`, or by exact Agent ID. The
+backend that runs them records the choice (`agent_manager.v1`), so it works
+while the app is closed and the app and the phone show it. The backend refuses
+the agent itself, a manager below it and a manager on another backend; a
+manager in another project is refused by the CLI when the app's Agent list names
+both. Its Run keeps the parent it was started with, which `dure wait
+--children` and child result Messages follow.
 
 ```sh
 dure run --worktree fix-12 "fix #12"
@@ -315,6 +318,12 @@ splitting the invoking pane right or below, targeting at least 480×300 px per
 pane. If neither split fits, it chooses another fitting pane. A full Space uses
 the best available split; this does not create another Space or rearrange the
 existing layout. Explicit split directions and drop positions are respected.
+A worker started from its lead's pane joins the lead's worker column, a grid
+beside the lead. Once one more worker would make those cells smaller than
+about 220×160 px, `dure run` gives the new worker no pane: it exits 0 with
+`presentation.state: background` and `reason: worker_column_full`, the worker
+keeps running, and the lead's pane header counts it as "+N workers", which
+opens the lead's workers in Work. `dure runs open` still places it.
 Outside a provable pane, the Run remains headless. A headless Run uses the
 provider's chat runtime when the host has one and has no Session; read it with
 `dure transcript <agent-id>`, inspect it with `dure runs show <agent-id>` and

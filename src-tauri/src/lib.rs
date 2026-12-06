@@ -994,7 +994,7 @@ fn agent_set_reviewers(
     number: u64,
     add: Vec<String>,
     remove: Vec<String>,
-) -> Result<(), forge::ForgeUnavailable> {
+) -> Result<(), dure_source_control::forge::ForgeUnavailable> {
     forge::set_reviewers(&path, number, &add, &remove)
 }
 

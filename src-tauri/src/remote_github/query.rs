@@ -1,4 +1,5 @@
-use crate::ghx::{GhExecOut, NON_INTERACTIVE_ENVIRONMENT};
+use crate::ghx::GhExecOut;
+use dure_source_control::forge::NON_INTERACTIVE_ENVIRONMENT;
 use hebbian_bounded_process::{CommandSpec, OutputLimitAction};
 use serde::Deserialize;
 use serde_json::Value;
