@@ -867,6 +867,7 @@ dependencies = [
  "dure-app",
  "dure-app-sqlite",
  "dure-git-checkout",
+ "dure-hub-protocol",
  "dure-phone-hub",
  "dure-provider-adapter",
  "dure-provider-hooks",
