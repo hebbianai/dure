@@ -155,13 +155,18 @@ fn spawn_unix_bound_command(
     #[cfg(not(feature = "provider-conformance-test-support"))]
     let prepared_barrier: Option<()> = None;
     let has_pre_exec_barrier = prepared_barrier.is_some();
-    if !directory_anchors.is_empty() || prepared_barrier.is_some() {
+    let background = specification.runs_in_background();
+    if !directory_anchors.is_empty() || prepared_barrier.is_some() || background {
         // SAFETY: the hook calls only async-signal-safe fcntl, open, fstat,
-        // close, fchdir, read, write, and getpid operations. All strings are
-        // pre-encoded, and the borrowed anchor plus optional barrier
-        // descriptors outlive this synchronous spawn and run.
+        // close, fchdir, read, write, getpid, setpriority and syscall
+        // operations. All strings are pre-encoded, and the borrowed anchor
+        // plus optional barrier descriptors outlive this synchronous spawn
+        // and run.
         unsafe {
             command.pre_exec(move || {
+                if background {
+                    lower_priority_before_exec();
+                }
                 for anchor in &directory_anchors {
                     if !anchor_matches_retained_directory(anchor) {
                         return Err(io::Error::from_raw_os_error(libc::ESTALE));
@@ -275,6 +280,34 @@ impl PreparedUnixPreExecBarrier {
             child_ready_write: barrier.ready_write.as_raw_fd(),
             child_release_read: barrier.release_read.as_raw_fd(),
         })
+    }
+}
+
+/// Lowers the forked child, which is still single-threaded, before it runs
+/// the program. A refused call only leaves it unlowered; the program runs
+/// either way.
+///
+/// # Safety
+///
+/// Call only between fork and exec: it changes the calling process.
+unsafe fn lower_priority_before_exec() {
+    // SAFETY: each call names only the calling process.
+    unsafe {
+        libc::setpriority(libc::PRIO_PROCESS as _, 0, 19);
+        #[cfg(target_os = "macos")]
+        libc::setpriority(libc::PRIO_DARWIN_PROCESS, 0, libc::PRIO_DARWIN_BG);
+        #[cfg(target_os = "linux")]
+        {
+            const IOPRIO_WHO_PROCESS: libc::c_long = 1;
+            const IOPRIO_CLASS_IDLE: libc::c_long = 3;
+            const IOPRIO_CLASS_SHIFT: libc::c_long = 13;
+            libc::syscall(
+                libc::SYS_ioprio_set,
+                IOPRIO_WHO_PROCESS,
+                0 as libc::c_long,
+                IOPRIO_CLASS_IDLE << IOPRIO_CLASS_SHIFT,
+            );
+        }
     }
 }
 

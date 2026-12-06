@@ -249,6 +249,13 @@ also across a backend restart. Only a parent whose managed Session is still
 running and enrolled in the inbox receives Messages; a parent that restarted
 into a new Session is not covered yet.
 
+Links in an answer are what the child says. What GitHub says comes from the
+backend: it watches the branch of each Run started with its own worktree for 30
+days, with the `gh` sign-in on the backend's host, and records when a pull
+request was opened and merged. `dure runs list` shows it in a `PULL REQUEST`
+column and `dure runs show` with its link (`pullRequests` in `--json`). A
+repository the backend can't ask about gets one line saying why.
+
 A chatty child, such as one that also talks to other agents, finishes many
 turns. Choose which outcomes reach the parent with `dure run --notify MODE` or
 later with `dure runs notify CHILD MODE`
