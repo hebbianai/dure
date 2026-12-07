@@ -4,6 +4,7 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { RecoveryObservation } from "@/lib/agents/accountRecoveryContract";
 import type { LatestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
+import { t } from "@/lib/i18n";
 import { usageRecent } from "@/lib/ipc";
 import { useUsageLimitHandoff } from "./useUsageLimitHandoff";
 
@@ -179,6 +180,33 @@ it("says when the backend continues on the same account and still allows a manua
 		}),
 	);
 	expect(props.performAccountSwitch).not.toHaveBeenCalled();
+});
+
+it("says why recovery kept the conversation on its account instead of no account", async () => {
+	const props = input();
+	const exhausted = {
+		...recovery(null),
+		target: null,
+		stopped: { kind: "exhausted" },
+	} as const;
+	for (const [held, error] of [
+		[undefined, t("agents.recovery.exhausted")],
+		[
+			{ reason: "other_organization", account: "Personal" },
+			t("agents.recovery.heldOtherOrganization", { account: "Personal" }),
+		],
+		[
+			{ reason: "pinned", account: "Personal" },
+			t("agents.recovery.heldPinned", { account: "Personal" }),
+		],
+	] as const) {
+		const view = renderHook(() =>
+			useUsageLimitHandoff({ ...props, recovery: exhausted, held }),
+		);
+		expect(view.result.current.view).toMatchObject({ kind: "failed", error });
+		await act(async () => {});
+		view.unmount();
+	}
 });
 
 it("allows manual recovery after a server failure", async () => {

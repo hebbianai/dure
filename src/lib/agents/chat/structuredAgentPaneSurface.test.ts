@@ -5,6 +5,7 @@ import {
 	parseStructuredAgentPanePresentation,
 	STRUCTURED_AGENT_PANE_UNAVAILABLE,
 	type StructuredAgentPanePresentationV1,
+	structuredAgentPaneMoves,
 } from "@/lib/agents/chat/structuredAgentPaneSurface";
 
 const presentation: StructuredAgentPanePresentationV1 = {
@@ -23,6 +24,15 @@ const presentation: StructuredAgentPanePresentationV1 = {
 		signIn: true,
 		handedOff: { fromName: "Personal", toName: "Work", resend: true },
 		continuesAtMs: 1_800_000_000_000,
+		held: { reason: "other_organization", account: "Personal" },
+		moves: [
+			{
+				failureItemId: "failure-1",
+				from: { account: "Personal", organization: "Example Co" },
+				to: { account: "Work", organization: null },
+				sharedOrganization: null,
+			},
+		],
 	},
 };
 
@@ -56,9 +66,98 @@ describe("structured Agent pane presentation", () => {
 					handedOff: { toName: "Work", resend: true, run: "x" },
 				},
 			},
+			{
+				...presentation,
+				recovery: {
+					...presentation.recovery,
+					held: { reason: "moved", account: "Personal" },
+				},
+			},
+			{
+				...presentation,
+				recovery: { ...presentation.recovery, moves: undefined },
+			},
+			{
+				...presentation,
+				recovery: {
+					...presentation.recovery,
+					moves: [{ failureItemId: "", from: {}, to: {} }],
+				},
+			},
 		]) {
 			expect(parseStructuredAgentPanePresentation(candidate)).toBeUndefined();
 		}
+	});
+});
+
+describe("a Chat's account moves", () => {
+	const side = (
+		name: string,
+		organization: { id: string; name?: string } | null,
+	) => ({
+		name,
+		organization,
+	});
+	it("names a shared organization once, by its id", () => {
+		const team = { id: "org-team", name: "Example Team" };
+		expect(
+			structuredAgentPaneMoves([
+				{
+					attemptId: "a",
+					failureItemId: "f1",
+					from: side("Work", team),
+					to: side("Backup", team),
+				},
+				// Two organizations that share a name are still two: both named.
+				{
+					attemptId: "b",
+					failureItemId: "f2",
+					from: side("Work", team),
+					to: side("Other", { id: "org-other", name: "Example Team" }),
+				},
+				// An unknown side shares nothing.
+				{
+					attemptId: "c",
+					failureItemId: "f3",
+					from: side("Work", team),
+					to: side("Spare", null),
+				},
+				// A terminal Agent's move answers no Chat item.
+				{ attemptId: "d", from: side("Work", team), to: side("Backup", team) },
+				// No name: the id names it.
+				{
+					attemptId: "e",
+					failureItemId: "f4",
+					from: side("Plus", { id: "workspace-1" }),
+					to: side("Plus 2", { id: "workspace-1" }),
+				},
+			]),
+		).toEqual([
+			{
+				failureItemId: "f1",
+				from: { account: "Work", organization: "Example Team" },
+				to: { account: "Backup", organization: "Example Team" },
+				sharedOrganization: "Example Team",
+			},
+			{
+				failureItemId: "f2",
+				from: { account: "Work", organization: "Example Team" },
+				to: { account: "Other", organization: "Example Team" },
+				sharedOrganization: null,
+			},
+			{
+				failureItemId: "f3",
+				from: { account: "Work", organization: "Example Team" },
+				to: { account: "Spare", organization: null },
+				sharedOrganization: null,
+			},
+			{
+				failureItemId: "f4",
+				from: { account: "Plus", organization: "workspace-1" },
+				to: { account: "Plus 2", organization: "workspace-1" },
+				sharedOrganization: "workspace-1",
+			},
+		]);
 	});
 });
 

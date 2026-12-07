@@ -5,7 +5,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { AgentRow, agentRecoveryText } from "@/components/agents/AgentRow";
 import { activityLabel } from "@/components/agents/StatusBits";
 import { agentRowModel } from "@/lib/agents/agentRowModel";
-import { t } from "@/lib/i18n";
+import { continuationTimeLabel } from "@/lib/agents/chat/turnFailureReason";
+import { currentLang, t } from "@/lib/i18n";
 import { takeHeldDraftReview } from "@/lib/workspace/pane/paneHeldDraft";
 
 afterEach(cleanup);
@@ -153,6 +154,26 @@ describe("AgentRow", () => {
 		);
 		// It replaces the bare state a card would otherwise say.
 		expect(text).not.toContain(activityLabel("error"));
+	});
+
+	it("names the account a held agent waits for, and why, after its time", () => {
+		const atMs = Date.now() + 60 * 60_000;
+		const time = continuationTimeLabel(atMs, currentLang());
+		expect(
+			agentRecoveryText({
+				continuesAtMs: atMs,
+				heldReason: "other_organization",
+				heldAccount: "Work",
+			}),
+		).toBe(
+			t("agents.row.heldOtherOrganization", { account: "Work", time }),
+		);
+		// The provider's own login, kept there by a person.
+		expect(
+			agentRecoveryText({ continuesAtMs: atMs, heldReason: "pinned" }),
+		).toBe(
+			t("agents.row.heldPinned", { account: t("common.default"), time }),
+		);
 	});
 
 	it("says why an agent recovery is moving to another account reads connecting", () => {

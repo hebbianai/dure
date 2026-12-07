@@ -58,6 +58,9 @@ pub(super) fn operation_capability(operation: &str) -> Option<&'static str> {
         | "provider_recovery.observe_usage"
         | "agent_recovery.read" => Some("account_recovery.v1"),
         "agent_recovery.waits" => Some("account_recovery.waits.v1"),
+        "agent_recovery.pin.get" | "agent_recovery.pin.put" => {
+            Some("account_recovery.boundary.v1")
+        }
         "browser.resource" => Some("browser.resource.v1"),
         "slack.connector" => Some("slack.connector.v1"),
         "agent_conversation.answer_pending" => Some("agent_conversation.answer_pending"),
@@ -209,6 +212,14 @@ mod tests {
             ),
             Some("account_recovery.boundary.v1")
         );
+        // Keeping one agent on its account is part of the same boundary.
+        for operation in ["agent_recovery.pin.get", "agent_recovery.pin.put"] {
+            assert_eq!(
+                operation_body_capability(operation, &serde_json::json!({})),
+                Some("account_recovery.boundary.v1"),
+                "{operation}"
+            );
+        }
     }
 
     #[test]
