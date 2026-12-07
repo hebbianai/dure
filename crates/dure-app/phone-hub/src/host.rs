@@ -10,9 +10,12 @@
 //! (`dure_agent_transcripts::TranscriptLocations`); it never looks anything
 //! up itself.
 
+use super::catalog::HubCatalogEntry;
 use super::layout::RemoteHost;
+use hmux_client::transport::{FrameWriter, TransportInterrupt};
 use hmux_client::{ClientError, LocalSessionCatalog, SessionDescriptor};
-use hmux_ssh_transport::{RemoteCatalogSession, SshExecConfig};
+use std::io::Read;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// This box's stable id in a phone's lists, whichever process hosts the hub.
@@ -59,14 +62,25 @@ pub trait LocalBox: Send + Sync {
     fn process_started_unix_ms(&self, process_id: u32) -> Option<u64>;
 }
 
-/// The remote boxes this hub reaches over SSH, with the credentials their
-/// hosts were added with.
+/// The remote boxes this hub's host reaches, with the credentials they were
+/// added with. The hub never sees those: it is given rows and open streams.
 pub trait RemoteBoxes: Send + Sync {
-    /// The sessions on one remote box.
-    fn catalog(&self, host: &RemoteHost) -> Result<Vec<RemoteCatalogSession>, String>;
+    /// One remote box's sessions, as the rows a phone reads. The layout
+    /// places them afterwards.
+    fn catalog(&self, host: &RemoteHost) -> Result<Vec<HubCatalogEntry>, String>;
 
-    /// How to run one remote box's `hmux mobile-gateway`.
-    fn gateway(&self, host: &RemoteHost, writable: bool) -> Result<SshExecConfig, String>;
+    /// Open one remote box's `hmux mobile-gateway`.
+    fn gateway(&self, host: &RemoteHost, writable: bool) -> Result<RemoteGateway, String>;
+}
+
+/// An open `hmux mobile-gateway` on a remote box, whatever carries it.
+pub struct RemoteGateway {
+    /// The gateway's frames, as the bytes it sent.
+    pub reader: Box<dyn Read + Send>,
+    /// Takes the phone's frames, each one whole.
+    pub writer: Box<dyn FrameWriter>,
+    /// Ends the stream, also for a reader that is waiting on it.
+    pub interrupt: Arc<dyn TransportInterrupt>,
 }
 
 /// A host that holds no SSH credentials: every remote box is out of reach,
@@ -76,14 +90,18 @@ pub struct NoRemoteBoxes;
 const NO_REMOTE_BOX: &str = "This computer's hub reaches remote servers only while Dure is open";
 
 impl RemoteBoxes for NoRemoteBoxes {
-    fn catalog(&self, _host: &RemoteHost) -> Result<Vec<RemoteCatalogSession>, String> {
+    fn catalog(&self, _host: &RemoteHost) -> Result<Vec<HubCatalogEntry>, String> {
         Err(NO_REMOTE_BOX.to_string())
     }
 
-    fn gateway(&self, _host: &RemoteHost, _writable: bool) -> Result<SshExecConfig, String> {
+    fn gateway(&self, _host: &RemoteHost, _writable: bool) -> Result<RemoteGateway, String> {
         Err(NO_REMOTE_BOX.to_string())
     }
 }
+
+#[cfg(test)]
+#[path = "remote_box_tests.rs"]
+mod remote_box_tests;
 
 #[cfg(test)]
 mod tests {

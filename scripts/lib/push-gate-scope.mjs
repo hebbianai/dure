@@ -224,7 +224,6 @@ const DURE_APP_HMUX_PREFIXES = [
   "hmux/crates/hmux-host/",
   "hmux/crates/hmux-runtime-contract/",
   "hmux/crates/hmux-session-protocol/",
-  "hmux/crates/hmux-ssh-transport/",
 ];
 const HMUX_MOBILE_COMPAT_PREFIXES = [
   "hmux/crates/hmux-client/",

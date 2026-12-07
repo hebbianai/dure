@@ -39,7 +39,6 @@
       "hmux-local-platform",
       "hmux-runtime-contract",
       "hmux-session-protocol",
-      "hmux-ssh-transport",
       "terminal-state-protocol"
     ]
   },
