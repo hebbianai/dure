@@ -4,7 +4,9 @@ use super::asked::Asked;
 use super::decide::Draft;
 use super::{Change, Refusal, Reply};
 use crate::admission::AGENT_REACTIONS;
-use crate::conversation::{MAX_REACTION_KINDS, MAX_REACTIONS, check_reaction};
+use crate::conversation::{
+    MAX_REACTION_KINDS, MAX_REACTION_KINDS_BY_ONE, MAX_REACTIONS, check_reaction,
+};
 use crate::id::ResourceId;
 use crate::names::action;
 
@@ -21,7 +23,6 @@ impl Draft<'_> {
         on: bool,
     ) -> Result<Reply, Refusal> {
         let actor = &asked.actor;
-        self.conversation(conversation)?;
         // Asked before the message is looked for: whoever may not react
         // here does not learn which messages exist.
         self.allow(
@@ -31,6 +32,9 @@ impl Draft<'_> {
         )?;
         let message = self.message(conversation, seq)?;
         check_reaction(emoji).map_err(Refusal::InvalidReaction)?;
+        if self.holds_secret(actor, emoji) {
+            return Err(Refusal::InvalidReaction("secret"));
+        }
 
         let kind = message
             .reactions
@@ -47,7 +51,15 @@ impl Draft<'_> {
                 .map(|reaction| reaction.by.len())
                 .sum();
             let kinds = message.reactions.len();
-            if all >= MAX_REACTIONS || (kind.is_none() && kinds >= MAX_REACTION_KINDS) {
+            let own = message
+                .reactions
+                .iter()
+                .filter(|reaction| reaction.by.contains(&actor.principal))
+                .count();
+            if all >= MAX_REACTIONS
+                || (kind.is_none() && kinds >= MAX_REACTION_KINDS)
+                || own >= MAX_REACTION_KINDS_BY_ONE
+            {
                 return Err(Refusal::TooManyReactions);
             }
         }

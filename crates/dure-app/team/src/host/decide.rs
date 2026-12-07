@@ -128,7 +128,7 @@ impl Draft<'_> {
                 conversation,
                 seq,
                 body,
-            } => self.edit(&self.actor()?, conversation, *seq, body),
+            } => self.edit(&self.host.asked(self.caller)?, conversation, *seq, body),
             Command::Delete { conversation, seq } => self.remove(
                 &self.actor()?,
                 conversation,
@@ -307,6 +307,19 @@ impl Draft<'_> {
             .facts
             .principal(principal)
             .is_some_and(|facts| facts.kind.is(PrincipalKind::AGENT))
+    }
+
+    /// The conversation `id`, for a caller who may do `name` there. Leave
+    /// is asked before the conversation is looked for: whoever may not is
+    /// told so, whether it exists or not.
+    pub(super) fn conversation_for(
+        &self,
+        actor: &Actor,
+        name: &'static str,
+        id: &ResourceId,
+    ) -> Result<Conversation, Refusal> {
+        self.allow(actor, name, &self.host.conversation_ref(id))?;
+        self.conversation(id)
     }
 
     pub(super) fn conversation(&self, id: &ResourceId) -> Result<Conversation, Refusal> {

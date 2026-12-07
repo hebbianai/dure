@@ -136,12 +136,11 @@ impl Draft<'_> {
         actor: &Actor,
         conversation: &ResourceId,
     ) -> Result<Reply, Refusal> {
-        let found = self.conversation(conversation)?;
+        let found = self.conversation_for(actor, action::CONVERSATION_JOIN, conversation)?;
         if found.kind != ConversationKind::Channel {
             return Err(Refusal::NotAChannel);
         }
         let channel = self.host.conversation_ref(conversation);
-        self.allow(actor, action::CONVERSATION_JOIN, &channel)?;
         if !self.holds(&actor.principal, role::CONVERSATION_MEMBER, &channel) {
             self.admit_member(actor, &channel)?;
         }
@@ -157,12 +156,11 @@ impl Draft<'_> {
         conversation: &ResourceId,
         person: &PrincipalId,
     ) -> Result<Reply, Refusal> {
-        let found = self.conversation(conversation)?;
+        let found = self.conversation_for(actor, action::CONVERSATION_MEMBER_ADD, conversation)?;
         if found.kind != ConversationKind::Channel {
             return Err(Refusal::NotAChannel);
         }
         let channel = self.host.conversation_ref(conversation);
-        self.allow(actor, action::CONVERSATION_MEMBER_ADD, &channel)?;
         let added = self
             .host
             .facts
@@ -209,15 +207,19 @@ impl Draft<'_> {
         actor: &Actor,
         conversation: &ResourceId,
     ) -> Result<Reply, Refusal> {
-        let found = self.conversation(conversation)?;
+        let found = self.conversation_for(actor, action::CONVERSATION_LEAVE, conversation)?;
         if found.kind != ConversationKind::Channel {
             return Err(Refusal::NotAChannel);
         }
         let channel = self.host.conversation_ref(conversation);
-        self.allow(actor, action::CONVERSATION_LEAVE, &channel)?;
+        // Every row that put them there: whoever leaves reads no more.
         self.revoke(
             &actor.principal,
-            &[role::CONVERSATION_MEMBER, role::CONVERSATION_MODERATOR],
+            &[
+                role::CONVERSATION_MEMBER,
+                role::CONVERSATION_VIEWER,
+                role::CONVERSATION_MODERATOR,
+            ],
             &channel,
         );
         Ok(Reply::Done)
