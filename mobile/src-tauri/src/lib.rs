@@ -3585,6 +3585,7 @@ mod tests {
                     pending: false,
                     usage: None,
                     separate_limits: Vec::new(),
+                    agent_ran: None,
                 },
                 SessionAccountChoice {
                     account_id: Some("account-work".into()),
@@ -3602,6 +3603,7 @@ mod tests {
                         window: Some(UsageWindow::Weekly),
                         resets_in: Some("1d 2h".into()),
                     }],
+                    agent_ran: Some(false),
                 },
             ],
         )
@@ -3613,6 +3615,7 @@ mod tests {
             serde_json::json!({ "current": false, "pending": false })
         );
         assert_eq!(value["accounts"][1]["usage"]["window"], "five_hour");
+        assert_eq!(value["accounts"][1]["agent_ran"], false);
         assert_eq!(
             value["accounts"][1]["separate_limits"],
             serde_json::json!([

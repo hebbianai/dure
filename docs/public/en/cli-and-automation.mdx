@@ -66,6 +66,10 @@ dure runs notify fix-12                 # show the current setting
 
 `all` is the default and sends every result. `attention` skips finished turns. `none` sends nothing. Only a Run that has a parent has this setting.
 
+### See each Run's pull request
+
+When a Run was given its own branch, the backend watches that branch on GitHub for 30 days, with your `gh` sign-in on the backend's host, even while the app is closed. It records when a pull request was opened and when it was merged, once each. `dure runs list` shows the newest one in its **PULL REQUEST** column, `dure runs show <agent>` lists them with their links, and `--json` carries them as `pullRequests`. If the backend can't ask GitHub about a repository, for example because `gh` is not signed in there, `dure runs list` says so in one line for that repository. Agents' sessions are never interrupted by it.
+
 ## Keep automated messages out of an agent's terminal
 
 By default, `dure send` types its text into the agent's terminal, with a `[dure send · …]` header in front, so the agent reads it like something you typed. To keep messages from scripts and other agents out of the terminal, start the agent with `--send-delivery inbox`:

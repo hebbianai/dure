@@ -21,7 +21,7 @@ use std::io::Write as _;
 use std::path::Path;
 use std::time::Duration;
 
-use dure_source_control::forge::{is_argv_safe_branch, Forge, ForgeUnavailable};
+use dure_source_control::forge::{is_argv_safe_branch, Forge, ForgeRefusal, ForgeUnavailable};
 use dure_source_control::Budget;
 use serde::{Deserialize, Serialize};
 
@@ -35,7 +35,9 @@ const FORGE_OUTPUT_LIMIT: usize = 16 * 1024 * 1024;
 
 /// One host round trip: `gh` on this process's `PATH`, inside its own budget.
 fn run_gh(worktree: &Path, arguments: &[&str]) -> Result<String, ForgeUnavailable> {
-    Forge::on_path().run(worktree, arguments, budget())
+    Forge::on_path()
+        .run(worktree, arguments, budget())
+        .map_err(ForgeRefusal::reason)
 }
 
 fn budget() -> Budget {

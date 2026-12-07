@@ -832,6 +832,52 @@ impl WorkflowPromptActivityObserver for FakePromptActivityObserver {
     }
 }
 
+/// Writes the record a provider keeps for one login under `home`, the
+/// platform home of the fixture's host: in the registered profile directory
+/// `directory`, or the provider's default place without one. The login signs
+/// in to `organization` on `plan`, so recovery reads both as it would from
+/// the provider; Codex keeps the plan as a claim of its stored ID token.
+fn write_provider_login(
+    home: &Path,
+    provider: &str,
+    directory: Option<&str>,
+    organization: &str,
+    plan: &str,
+) {
+    use base64::Engine as _;
+    let profile = directory.map(|directory| home.join("accounts").join(directory));
+    let (path, record) = match provider {
+        "claude" => (
+            profile
+                .unwrap_or_else(|| home.to_path_buf())
+                .join(".claude.json"),
+            json!({"oauthAccount": {
+                "accountUuid": format!("account-{}", directory.unwrap_or("default")),
+                "organizationUuid": organization,
+                "organizationName": format!("Organization {organization}"),
+                "organizationType": plan,
+            }}),
+        ),
+        "codex" => {
+            let claims = json!({"https://api.openai.com/auth": {"chatgpt_plan_type": plan}});
+            let token = format!(
+                "header.{}.signature",
+                base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims.to_string())
+            );
+            (
+                profile
+                    .unwrap_or_else(|| home.join(".codex"))
+                    .join("auth.json"),
+                json!({"tokens": {"account_id": organization, "id_token": token}}),
+            )
+        }
+        other => panic!("no login record for provider {other}"),
+    };
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, record.to_string()).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+}
+
 fn request() -> DelegateOnceRequestV1 {
     DelegateOnceRequestV1 {
         schema_version: DELEGATE_ONCE_SCHEMA_VERSION_V1,
@@ -1288,6 +1334,7 @@ async fn fixture_with_source_launch_authority(
         workflow_prompt_deliverer: Arc::new(prompt_deliverer.clone()),
         workflow_prompt_activity_observer: Arc::new(prompt_activity_observer.clone()),
         workspace_acquirer: Arc::new(workspace_git::GitWorkspaceAcquirer::default()),
+        pull_requests: crate::pull_requests::PullRequestService::on_path(),
         hmux_identity,
         store,
         credential_profiles,
@@ -1565,6 +1612,7 @@ async fn reopen_fixture_service_state_with_prompt_observation(
         workflow_prompt_deliverer: Arc::new(prompt_deliverer.clone()),
         workflow_prompt_activity_observer: Arc::new(prompt_activity_observer.clone()),
         workspace_acquirer: Arc::new(workspace_git::GitWorkspaceAcquirer::default()),
+        pull_requests: crate::pull_requests::PullRequestService::on_path(),
         hmux_identity: state.hmux_identity.clone(),
         store,
         credential_profiles,

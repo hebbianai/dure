@@ -13,13 +13,14 @@ mod native_scan;
 pub(crate) use native_scan::scan_native_failures;
 
 use dure_app::{
-    AccountRecoveryCauseV1, AgentCheckpointBindingAuthorityV1, AgentIdV1,
+    AccountRecoveryCauseV1, AgentCheckpointBindingAuthorityV1, AgentExecutionProfileV1, AgentIdV1,
     AgentInteractionProfileV1, AgentNativeRecoveryContinuationV1, AgentNativeRecoveryRecordV1,
-    AgentNativeTurnFailureV1, AgentRecoveryAttemptV1, AgentRecoveryStopV1, AgentRecoveryStore,
-    AgentRuntimeBindingAuthorityV1, AgentRuntimeSelectionV1, AgentRuntimeSourceStopPolicyV1,
-    AgentRuntimeTransitionStateV1, AgentRuntimeTransitionStore, AgentTimelineReadDirectionV1,
-    AgentTimelineReadRequestV1, AgentTimelineReadV1, AgentTimelineStore, AgentTurnEffectStateV1,
-    OperationIdV1, ProviderRecoveryStore, RuntimeKindIdV1, WorkflowPromptDeliveryIntentV1,
+    AgentNativeTurnFailureV1, AgentRecoveryAttemptV1, AgentRecoverySetAsideV1, AgentRecoveryStopV1,
+    AgentRecoveryStore, AgentRuntimeBindingAuthorityV1, AgentRuntimeSelectionV1,
+    AgentRuntimeSourceStopPolicyV1, AgentRuntimeTransitionStateV1, AgentRuntimeTransitionStore,
+    AgentTimelineReadDirectionV1, AgentTimelineReadRequestV1, AgentTimelineReadV1,
+    AgentTimelineStore, AgentTurnEffectStateV1, OperationIdV1, ProviderIdV1,
+    ProviderOrganizationV1, ProviderRecoveryStore, RuntimeKindIdV1, WorkflowPromptDeliveryIntentV1,
     WorkflowPromptDeliveryRequestV1, WorkflowSessionGenerationV1,
 };
 
@@ -31,20 +32,174 @@ use crate::provider_credential_profile::ProviderCredentialProfileErrorV1;
 use crate::{ServiceState, authority_stop_fence, now_ms, query_hmux_for_runtime_transition};
 
 /// The one prompt a native Agent receives after its conversation moved to
-/// another account: why it moved, then what the move ended. Fixed text, so
-/// it never carries provider output.
-fn native_continuation(cause: Option<AccountRecoveryCauseV1>) -> String {
-    let moved = match cause {
+/// another account: why it moved, which account and organization it left and
+/// which it runs on now, then what the move ended. Fixed text around the
+/// person's names for the accounts and the provider's for the organizations,
+/// each on one quoted line, so it never carries other provider output.
+fn native_continuation(cause: Option<AccountRecoveryCauseV1>, moved: &AccountMoveV1) -> String {
+    let stopped = match cause {
         Some(AccountRecoveryCauseV1::SignedOut) => {
-            "Your previous turn stopped because this account's sign-in expired. Dure moved this \
-            conversation to another account; continue where you left off."
+            "Your previous turn stopped because this account's sign-in expired."
         }
         Some(AccountRecoveryCauseV1::Limit) | None => {
-            "Your previous turn stopped at a usage limit. Dure moved this conversation to \
-            another account; continue where you left off."
+            "Your previous turn stopped at a usage limit."
         }
     };
-    format!("{moved} {NATIVE_MOVE_ENDED}")
+    format!(
+        "{stopped} Dure moved this conversation from {} to {}; continue where you left off. \
+        {NATIVE_MOVE_ENDED}",
+        moved.from, moved.to
+    )
+}
+
+/// The two sides of an account move, as a person reads them.
+struct AccountMoveV1 {
+    from: MovedAccountV1,
+    to: MovedAccountV1,
+}
+
+/// One side of an account move: the person's name for the account and the
+/// organization its provider reports, when it reports one.
+#[derive(Debug, serde::Serialize)]
+pub(crate) struct MovedAccountV1 {
+    name: String,
+    organization: Option<ProviderOrganizationV1>,
+}
+
+/// One move recovery made for an Agent, as `agent_recovery.read` lists it: the
+/// attempt, the failed Chat item it answered (none for a terminal Agent) and
+/// both accounts with their organizations as this host observes them now.
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AgentRecoveryMoveV1 {
+    attempt_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    failure_item_id: Option<dure_app::AgentTimelineItemIdV1>,
+    from: MovedAccountV1,
+    to: MovedAccountV1,
+}
+
+/// The most moves `agent_recovery.read` lists, newest kept.
+const MAX_LISTED_MOVES: usize = 20;
+
+/// Every move recovery made for the Agent, oldest first: each attempt whose
+/// runtime switch to its target committed, whatever happened after it.
+pub(crate) async fn agent_recovery_moves(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+) -> Result<Vec<AgentRecoveryMoveV1>, &'static str> {
+    let attempts = state
+        .store
+        .agent_recovery_attempts(agent_id)
+        .await
+        .map_err(|_| "agent_recovery_store_failed")?;
+    let observed_at_ms = now_ms().map_err(|_| "agent_recovery_clock_unavailable")?;
+    let mut moves = Vec::new();
+    for attempt in &attempts {
+        let Some(target) = attempt.target() else {
+            continue;
+        };
+        let operation_id = attempt
+            .runtime_operation_id()
+            .map_err(|_| "agent_recovery_identity_invalid")?;
+        let committed = state
+            .store
+            .agent_runtime_transition(&operation_id)
+            .await
+            .map_err(|_| "agent_recovery_store_failed")?
+            .is_some_and(|transition| transition.state == AgentRuntimeTransitionStateV1::Committed);
+        if !committed {
+            continue;
+        }
+        moves.push(AgentRecoveryMoveV1 {
+            attempt_id: attempt.attempt_id().to_owned(),
+            failure_item_id: match attempt {
+                AgentRecoveryAttemptV1::Conversation(record) => {
+                    Some(record.failure.item_id.clone())
+                }
+                AgentRecoveryAttemptV1::Native(_) => None,
+            },
+            from: moved_account(
+                state,
+                attempt.provider_id(),
+                attempt.source_execution_profile(),
+                observed_at_ms,
+            )
+            .await?,
+            to: moved_account(
+                state,
+                attempt.provider_id(),
+                &target.execution_profile(),
+                observed_at_ms,
+            )
+            .await?,
+        });
+    }
+    let skipped = moves.len().saturating_sub(MAX_LISTED_MOVES);
+    moves.drain(..skipped);
+    Ok(moves)
+}
+
+/// Longest name a move shows for an account or an organization.
+const MAX_MOVED_NAME_CHARS: usize = 80;
+
+/// A name on one line, without quotes of its own, so a sentence can quote it.
+fn shown_name(name: &str) -> String {
+    name.chars()
+        .map(|character| match character {
+            '"' => '\'',
+            character if character.is_control() => ' ',
+            character => character,
+        })
+        .take(MAX_MOVED_NAME_CHARS)
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}
+
+impl std::fmt::Display for MovedAccountV1 {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "account \"{}\"", shown_name(&self.name))?;
+        match &self.organization {
+            Some(organization) => write!(
+                formatter,
+                " (organization \"{}\")",
+                shown_name(organization.name.as_deref().unwrap_or(&organization.id))
+            ),
+            None => formatter.write_str(" (organization not known)"),
+        }
+    }
+}
+
+/// How a move names one login: the name the recovery policy gives its
+/// account, else its account ID, or the provider's default login, with the
+/// organization this host observes for it.
+async fn moved_account(
+    state: &ServiceState,
+    provider_id: &ProviderIdV1,
+    login: &AgentExecutionProfileV1,
+    observed_at_ms: i64,
+) -> Result<MovedAccountV1, &'static str> {
+    let policy = state
+        .store
+        .provider_recovery_policy(provider_id)
+        .await
+        .map_err(|_| "agent_recovery_store_failed")?;
+    let name = match login {
+        AgentExecutionProfileV1::ProviderDefault => "default".to_owned(),
+        AgentExecutionProfileV1::CredentialReference { reference_id, .. } => policy
+            .iter()
+            .flat_map(|policy| &policy.accounts)
+            .find(|account| &account.profile.reference_id == reference_id)
+            .map_or_else(|| reference_id.clone(), |account| account.name.clone()),
+    };
+    Ok(MovedAccountV1 {
+        name,
+        organization: state
+            .credential_profiles
+            .observe_organization(provider_id, login, observed_at_ms)
+            .await,
+    })
 }
 
 /// What a move to another account ends, so the resumed conversation neither
@@ -158,7 +313,7 @@ async fn check_target(
             record.provider_id(),
             record.source_execution_profile(),
             model.as_ref().map(|model| model.as_str()),
-            &policy.accounts,
+            &policy,
             observed_at_ms,
         )
         .await;
@@ -171,7 +326,7 @@ async fn check_target(
     }
     let mut record = state
         .store
-        .reselect_agent_recovery_target(record.attempt_id(), &pool.unusable, None, observed_at_ms)
+        .reselect_agent_recovery_target(record.attempt_id(), &pool.set_aside, None, observed_at_ms)
         .await
         .map_err(|_| "agent_recovery_store_failed")?;
     while let Some(target) = record.target().filter(|_| record.stopped().is_none()) {
@@ -197,15 +352,18 @@ async fn set_aside_target(
     record: &AgentRecoveryAttemptV1,
     code: &str,
 ) -> Result<AgentRecoveryAttemptV1, &'static str> {
-    let unusable = record
-        .target()
-        .map(|target| vec![target.profile.clone()])
-        .unwrap_or_default();
+    let set_aside = AgentRecoverySetAsideV1 {
+        unusable: record
+            .target()
+            .map(|target| vec![target.profile.clone()])
+            .unwrap_or_default(),
+        ..AgentRecoverySetAsideV1::default()
+    };
     state
         .store
         .reselect_agent_recovery_target(
             record.attempt_id(),
-            &unusable,
+            &set_aside,
             Some(code),
             now_ms().map_err(|_| "agent_recovery_clock_unavailable")?,
         )
@@ -745,10 +903,23 @@ async fn continue_native(
         intent: WorkflowPromptDeliveryIntentV1::ExistingConversation {
             provider_conversation_id,
         },
-        handoff: if after_reset {
-            NATIVE_RESET_CONTINUATION.to_owned()
-        } else {
-            native_continuation(attempt.cause())
+        handoff: match &record.target {
+            Some(target) if !after_reset => {
+                let now = now_ms().map_err(|_| "agent_recovery_clock_unavailable")?;
+                let moved = AccountMoveV1 {
+                    from: moved_account(
+                        state,
+                        &record.provider_id,
+                        &record.source_execution_profile,
+                        now,
+                    )
+                    .await?,
+                    to: moved_account(state, &record.provider_id, &target.execution_profile(), now)
+                        .await?,
+                };
+                native_continuation(attempt.cause(), &moved)
+            }
+            _ => NATIVE_RESET_CONTINUATION.to_owned(),
         },
     };
     match state.workflow_prompt_deliverer.deliver(request).await {

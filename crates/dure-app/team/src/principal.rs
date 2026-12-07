@@ -66,6 +66,9 @@ pub enum OrganizationKind {
     /// One person and the agents that person owns. Nobody else, ever.
     Personal,
     Team,
+    /// A kind this build does not know. It admits nobody.
+    #[serde(other)]
+    Unknown,
 }
 
 /// An organization, as the policy needs to know it.
@@ -83,6 +86,7 @@ impl OrganizationFacts {
     pub fn admits(&self, id: &PrincipalId, principal: &PrincipalFacts) -> bool {
         match self.kind {
             OrganizationKind::Team => true,
+            OrganizationKind::Unknown => false,
             OrganizationKind::Personal => self.person.as_ref().is_some_and(|person| {
                 (principal.kind.is(PrincipalKind::PERSON) && id == person)
                     || (principal.kind.is(PrincipalKind::AGENT)

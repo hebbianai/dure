@@ -198,6 +198,19 @@ function StructuredAgentViewContent({
 				...(presentation.recovery.continuesAtMs !== null
 					? { continuesAtMs: presentation.recovery.continuesAtMs }
 					: {}),
+				...(presentation.recovery.held
+					? { held: presentation.recovery.held }
+					: {}),
+				...(presentation.recovery.moves.length
+					? {
+							moves: new Map(
+								presentation.recovery.moves.map((move) => [
+									move.failureItemId,
+									move,
+								]),
+							),
+						}
+					: {}),
 				// Remote panes sign in on the host through the account switcher
 				// instead of a local terminal.
 				...(presentation.recovery.signIn

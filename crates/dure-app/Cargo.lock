@@ -870,6 +870,7 @@ dependencies = [
  "dure-provider-hooks",
  "dure-provider-profile",
  "dure-session-runtime",
+ "dure-source-control",
  "futures-util",
  "getrandom 0.4.3",
  "hebbian-bounded-process",

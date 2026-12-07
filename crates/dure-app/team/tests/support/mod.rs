@@ -4,6 +4,8 @@
 
 #![allow(dead_code)]
 
+pub mod world;
+
 use std::collections::BTreeMap;
 
 use dure_team::id::{
@@ -57,6 +59,8 @@ pub struct ActionEntry {
     #[serde(default)]
     pub inherits: bool,
     #[serde(default)]
+    pub author_only: bool,
+    #[serde(default)]
     pub requester_must_hold: bool,
     #[serde(default)]
     pub needs_attestation: bool,
@@ -67,8 +71,10 @@ pub struct ActionEntry {
 #[derive(Debug, Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct RoleEntry {
+    pub on: String,
     pub actions: std::collections::BTreeSet<String>,
     pub holders: std::collections::BTreeSet<String>,
+    pub requires: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -100,11 +106,14 @@ struct DeviceEntry {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ResourceEntry {
     #[serde(rename = "ref")]
     resource: String,
     parent: Option<String>,
     owner: Option<PrincipalId>,
+    #[serde(default)]
+    made_for: Vec<PrincipalId>,
 }
 
 #[derive(Deserialize)]
@@ -130,7 +139,10 @@ pub struct Case {
     pub name: String,
     pub principal: PrincipalId,
     pub device: Option<DeviceId>,
-    pub on_behalf_of: Option<PrincipalId>,
+    #[serde(default)]
+    pub on_behalf_of: Vec<PrincipalId>,
+    #[serde(default)]
+    pub managers: Vec<PrincipalId>,
     pub action: Action,
     pub on: String,
     pub attested: Option<bool>,
@@ -156,12 +168,8 @@ pub fn fixture() -> Fixture {
 /// tests add them the way the phone hub will.
 pub fn policy() -> Policy {
     let reserved = |on: &str| ActionSpec {
-        on: ResourceKind::new(on).expect("valid"),
         reserved: true,
-        inherits: false,
-        requester_must_hold: false,
-        needs_attestation: false,
-        team_only: false,
+        ..ActionSpec::on(on).expect("valid")
     };
     Policy::v1()
         .with_kind("host", ScopeKind::Home, None)
@@ -209,7 +217,7 @@ impl Fixture {
     pub fn snapshot(&self) -> PolicySnapshot {
         let mut snapshot = PolicySnapshot::new();
         for entry in &self.organizations {
-            snapshot.organization(
+            snapshot.add_organization(
                 entry.id.clone(),
                 OrganizationFacts {
                     kind: entry.kind,
@@ -218,7 +226,7 @@ impl Fixture {
             );
         }
         for entry in &self.principals {
-            snapshot.principal(
+            snapshot.add_principal(
                 entry.id.clone(),
                 PrincipalFacts {
                     scope: scope(&entry.scope),
@@ -230,7 +238,7 @@ impl Fixture {
             );
         }
         for entry in &self.devices {
-            snapshot.device(
+            snapshot.add_device(
                 entry.id.clone(),
                 DeviceFacts {
                     principal: entry.principal.clone(),
@@ -242,14 +250,17 @@ impl Fixture {
         for entry in &self.resources {
             let child = resource(&entry.resource);
             if let Some(parent) = &entry.parent {
-                snapshot.parent(child.clone(), resource(parent));
+                snapshot.set_parent(child.clone(), resource(parent));
             }
             if let Some(owner) = &entry.owner {
-                snapshot.owner(child, owner.clone());
+                snapshot.set_owner(child.clone(), owner.clone());
+            }
+            if !entry.made_for.is_empty() {
+                snapshot.set_made_for(child, entry.made_for.clone());
             }
         }
         for entry in &self.rows {
-            snapshot.row(RelationRow {
+            snapshot.add_row(RelationRow {
                 id: entry.id.clone(),
                 subject: subject(&entry.subject),
                 role: entry.role.clone(),

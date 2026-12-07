@@ -11,6 +11,8 @@ export const settings: Record<string, string> = {
 	"settings.recovery.accounts": "Permitir estas cuentas para la recuperación automática en este servidor.",
 	"settings.recovery.empty": "Añade una cuenta en este servidor para que aparezca aquí.",
 	"agents.recovery.exhausted": "No hay cuentas permitidas disponibles. Elige una cuenta para continuar.",
+	"agents.recovery.heldOtherOrganization": "Las otras cuentas permitidas pertenecen a otra organización, así que esta conversación sigue en {account}. Elige una cuenta para continuar.",
+	"agents.recovery.heldPinned": "Esta conversación se mantiene en {account}. Elige una cuenta para continuar.",
 	"agents.recovery.failed": "La recuperación automática se detuvo. Revisa la cuenta o continúa manualmente.",
 
 	"settings.general.defaultAgentPane.title": "Panel de agente predeterminado",

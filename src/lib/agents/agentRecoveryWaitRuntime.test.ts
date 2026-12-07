@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
+	RecoveryHold,
 	RecoveryWait,
 	RecoveryWaits,
 	SignedOutSwitch,
@@ -134,6 +135,51 @@ describe("recovery waits", () => {
 			waits: { a: 10, c: 30 },
 			signedOutSwitches: { a: move("a"), b: move("b") },
 			unknown: {},
+		});
+	});
+
+	it("says why a waiting Agent stays, only from its backend and only while it waits", () => {
+		const state = {
+			agents: [terminal("a"), terminal("b", "team"), chat("c", "team")],
+			projects: [project],
+		};
+		const held = (agentId: string, reason: RecoveryHold) => ({
+			agentId,
+			held: reason,
+		});
+		expect(
+			mergeRecoveryWaits(
+				state,
+				new Map([
+					[
+						"local",
+						report(
+							{
+								...lists([wait("a", 10)]),
+								// Another backend's hold never speaks for its Agent.
+								held: [held("a", "pinned"), held("c", "pinned")],
+							},
+							["a"],
+						),
+					],
+					[
+						"team",
+						report(
+							{
+								...lists([wait("c", 30)]),
+								// A hold without a wait says nothing a row shows.
+								held: [held("b", "pinned"), held("c", "other_organization")],
+							},
+							["b", "c"],
+						),
+					],
+				]),
+			),
+		).toEqual({
+			waits: { a: 10, c: 30 },
+			signedOutSwitches: {},
+			unknown: {},
+			held: { a: "pinned", c: "other_organization" },
 		});
 	});
 

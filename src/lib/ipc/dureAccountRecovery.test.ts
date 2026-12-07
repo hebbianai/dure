@@ -120,7 +120,16 @@ it("lists the backend's recovery waits and rejects a malformed one", async () =>
 	const invoke = vi
 		.fn()
 		.mockResolvedValueOnce(
-			envelope({ waits: [wait], signedOutSwitches: [move, moving] }),
+			envelope({
+				waits: [wait],
+				signedOutSwitches: [move, moving],
+				// Why each waiting agent stays; an entry it cannot read costs
+				// only itself.
+				held: [
+					{ agentId: "agent-1", held: "other_organization" },
+					{ agentId: "agent-2", held: "moved" },
+				],
+			}),
 		)
 		// A backend that predates the sign-out list moves no sign-out.
 		.mockResolvedValueOnce(envelope({ waits: [wait] }))
@@ -132,6 +141,7 @@ it("lists the backend's recovery waits and rejects a malformed one", async () =>
 	await expect(client.waits()).resolves.toEqual({
 		waits: [wait],
 		signedOutSwitches: [move, moving],
+		held: [{ agentId: "agent-1", held: "other_organization" }],
 	});
 	expect(invoke.mock.calls[0]?.[1]).toMatchObject({
 		operation: "agent_recovery.waits",
@@ -141,6 +151,7 @@ it("lists the backend's recovery waits and rejects a malformed one", async () =>
 	await expect(client.waits()).resolves.toEqual({
 		waits: [wait],
 		signedOutSwitches: [],
+		held: [],
 	});
 	for (let malformed = 0; malformed < 2; malformed += 1) {
 		await expect(client.waits()).rejects.toMatchObject({
@@ -173,5 +184,98 @@ it("keeps the rest of the waits read past one sign-out entry it cannot read", as
 	).resolves.toEqual({
 		waits: [wait],
 		signedOutSwitches: [move],
+		held: [],
 	});
+});
+
+it("reads why recovery holds an agent and every move it made", async () => {
+	const side = (name: string, organization: unknown) => ({ name, organization });
+	const invoke = vi
+		.fn()
+		.mockResolvedValueOnce(
+			envelope({
+				recovery: null,
+				held: "other_organization",
+				moves: [
+					{
+						attemptId: "recovery-1",
+						failureItemId: "failure-1",
+						from: side("Personal", { id: "org-a", name: "Example Co", plan: "team" }),
+						to: side("Work", null),
+					},
+					// A terminal agent's move answers no Chat item.
+					{
+						attemptId: "recovery-2",
+						from: side("Work", null),
+						to: side("Personal", { id: "org-a", kind: "company" }),
+					},
+					// One it cannot read costs only itself.
+					{ attemptId: "recovery-3", from: side("", null), to: side("x", null) },
+				],
+			}),
+		)
+		// A backend that predates both says nothing either way.
+		.mockResolvedValueOnce(envelope({ recovery: null }))
+		.mockResolvedValueOnce(envelope({ recovery: null, held: "maybe" }));
+	const client = createAccountRecoveryClient("team", invoke);
+	await expect(client.read("agent-1")).resolves.toEqual({
+		held: "other_organization",
+		moves: [
+			{
+				attemptId: "recovery-1",
+				failureItemId: "failure-1",
+				from: side("Personal", { id: "org-a", name: "Example Co", plan: "team" }),
+				to: side("Work", null),
+			},
+			{
+				attemptId: "recovery-2",
+				from: side("Work", null),
+				to: side("Personal", { id: "org-a" }),
+			},
+		],
+	});
+	expect(invoke.mock.calls[0]?.[1]).toMatchObject({
+		operation: "agent_recovery.read",
+		body: { schemaVersion: 1, agentId: "agent-1" },
+	});
+	await expect(client.read("agent-1")).resolves.toEqual({ held: null, moves: [] });
+	await expect(client.read("agent-1")).rejects.toMatchObject({
+		code: "provider_recovery_response_invalid",
+	});
+});
+
+it("keeps an agent on its account only against the backend that served its pin", async () => {
+	const pin = (pinned: boolean) => ({
+		agentId: "agent-1",
+		pinned,
+		pinnedAtMs: pinned ? 7 : null,
+	});
+	const invoke = vi
+		.fn()
+		.mockResolvedValueOnce(envelope(pin(false)))
+		.mockResolvedValueOnce(envelope(pin(true)))
+		// A pin for another agent, or one the backend did not record.
+		.mockResolvedValueOnce(envelope({ ...pin(true), agentId: "agent-2" }))
+		.mockResolvedValueOnce(envelope(pin(false)));
+	const client = createAccountRecoveryClient("team", invoke);
+	const read = await client.pin("agent-1");
+	expect(read).toEqual({ pin: pin(false), routeAuthority: authority });
+	expect(invoke.mock.calls[0]?.[1]).toMatchObject({
+		operation: "agent_recovery.pin.get",
+		body: { schemaVersion: 1, agentId: "agent-1" },
+	});
+	await expect(
+		client.setPin("agent-1", true, read.routeAuthority),
+	).resolves.toEqual(pin(true));
+	expect(invoke.mock.calls[1]?.[1]).toMatchObject({
+		operation: "agent_recovery.pin.put",
+		route: { kind: "exact", authority },
+		body: { schemaVersion: 1, agentId: "agent-1", pinned: true },
+	});
+	await expect(client.pin("agent-1")).rejects.toMatchObject({
+		code: "provider_recovery_response_invalid",
+	});
+	await expect(
+		client.setPin("agent-1", true, read.routeAuthority),
+	).rejects.toMatchObject({ code: "provider_recovery_response_invalid" });
 });

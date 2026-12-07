@@ -1,3 +1,4 @@
+import type { RecoveryHold } from "@/lib/agents/accountRecoveryContract";
 import { shallow } from "zustand/shallow";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { SessionRuntimeStoreSlice } from "@/lib/sessions/runtime/sessionRuntimeStoreSlice";
@@ -19,6 +20,7 @@ type AttentionRecords = {
 	episodes: Record<string, number>;
 	acks: Record<string, number>;
 	recoveryWaits: Record<string, number>;
+	recoveryHeld: Record<string, RecoveryHold>;
 	switchingAccount: Record<string, true>;
 };
 
@@ -79,6 +81,7 @@ export function createSpacesAttentionSelector(agentIds: readonly string[]) {
 		episodes: agentIds,
 		acks: agentIds,
 		recoveryWaits: agentIds,
+		recoveryHeld: agentIds,
 		switchingAccount: agentIds,
 	});
 }
