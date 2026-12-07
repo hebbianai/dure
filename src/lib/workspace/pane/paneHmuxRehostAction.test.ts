@@ -102,6 +102,31 @@ it("executes standalone recovery only when requested", async () => {
 	expect(mocks.executeStandalone).toHaveBeenCalledWith(inspection);
 });
 
+it("rehosts an agent's standalone shell by conversion, never by restarting the shell", async () => {
+	const binding = hmuxStandaloneBinding("standalone-agent", "workspace-1");
+	const prepared = { request: {}, inspection: {} };
+	mocks.prepareConversion.mockResolvedValue(prepared);
+	useStore.setState({ sessionAgent: { [binding.sessionId]: "claude" } });
+
+	await executeLocalHmuxPaneRehost({
+		component: "terminal",
+		panelId: "term:agent",
+		binding,
+		readParameters: () => ({ sessionId: binding.sessionId, binding }),
+		persistParameters: vi.fn(),
+	});
+
+	expect(mocks.prepareConversion).toHaveBeenCalledWith({
+		sourceSessionId: binding.sessionId,
+		sourceWorkspaceId: binding.workspaceId,
+		panelId: "term:agent",
+		target: "managed",
+	});
+	expect(mocks.commitConversion).toHaveBeenCalledWith(prepared);
+	expect(mocks.inspectStandalone).not.toHaveBeenCalled();
+	expect(mocks.executeStandalone).not.toHaveBeenCalled();
+});
+
 it("atomically moves a managed pane to its recovered generation", async () => {
 	const binding = {
 		...hmuxManagedBinding(

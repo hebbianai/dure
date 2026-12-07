@@ -8,13 +8,14 @@
 //! app's backend transport.
 
 use dure_phone_hub::agent_chat::{BackendFailure, ChatBackend, ChatChanges};
+use dure_phone_hub::catalog::{serialized_name, HubCatalogEntry};
 use dure_phone_hub::conversation::LocalConversations;
-use dure_phone_hub::host::{ChatAgents, LocalBox, RemoteBoxes};
+use dure_phone_hub::host::{ChatAgents, LocalBox, RemoteBoxes, RemoteGateway};
 use dure_phone_hub::layout::{LayoutState, RemoteHost};
 use dure_phone_hub::push::PushService;
 use dure_phone_hub::server::LocalSessions;
 use hmux_client::{ClientError, LocalSessionCatalog, SessionDescriptor};
-use hmux_ssh_transport::{RemoteCatalogSession, SshExecConfig};
+use hmux_ssh_transport::{RemoteCatalogSession, SshExecDialer};
 use serde_json::Value;
 use std::future::Future;
 use std::sync::Arc;
@@ -47,12 +48,57 @@ impl LocalBox for ThisDesktop {
 }
 
 impl RemoteBoxes for ThisDesktop {
-    fn catalog(&self, host: &RemoteHost) -> Result<Vec<RemoteCatalogSession>, String> {
-        crate::remote_hmux::hub_remote_catalog(host)
+    fn catalog(&self, host: &RemoteHost) -> Result<Vec<HubCatalogEntry>, String> {
+        let sessions = crate::remote_hmux::hub_remote_catalog(host)?;
+        Ok(sessions
+            .iter()
+            .map(|session| remote_entry_from(session, &host.id, &host.name))
+            .collect())
     }
 
-    fn gateway(&self, host: &RemoteHost, writable: bool) -> Result<SshExecConfig, String> {
-        crate::remote_hmux::hub_remote_gateway_config(host, writable)
+    fn gateway(&self, host: &RemoteHost, writable: bool) -> Result<RemoteGateway, String> {
+        let config = crate::remote_hmux::hub_remote_gateway_config(host, writable)?;
+        let ssh = SshExecDialer::open_halves(config).map_err(|error| error.to_string())?;
+        Ok(RemoteGateway {
+            reader: Box::new(ssh.reader),
+            writer: Box::new(ssh.writer),
+            interrupt: ssh.interrupt,
+        })
+    }
+}
+
+/// A remote host's session. Its conversation is not served yet
+/// (`dure_phone_hub::conversation`), so the entry never offers one.
+fn remote_entry_from(
+    descriptor: &RemoteCatalogSession,
+    box_id: &str,
+    box_label: &str,
+) -> HubCatalogEntry {
+    HubCatalogEntry {
+        session_id: descriptor.session_id.clone(),
+        session_name: descriptor.session_name.clone(),
+        display_title: None,
+        presentation: None,
+        workspace_id: descriptor.workspace_id.clone(),
+        session_class: serialized_name(&descriptor.session_class),
+        lifecycle: serialized_name(&descriptor.lifecycle),
+        provider_id: descriptor.provider_id.clone(),
+        runner_principal: descriptor.runner_principal.clone(),
+        runner_instance: descriptor.runner_instance.clone(),
+        channel_epoch: descriptor.channel_epoch.clone(),
+        host_instance_id: descriptor.host_instance_id.clone(),
+        terminal_epoch: descriptor.terminal_epoch.clone(),
+        capabilities: descriptor.capabilities.clone(),
+        launch_program: descriptor.launch_program.clone(),
+        conversation: false,
+        background_work: false,
+        approval_answer: false,
+        conversation_watch: false,
+        prompt_while_working: false,
+        // The remote catalog carries no failure capsule yet.
+        failure: None,
+        box_id: box_id.to_string(),
+        box_label: box_label.to_string(),
     }
 }
 

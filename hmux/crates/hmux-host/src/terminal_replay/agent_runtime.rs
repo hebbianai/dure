@@ -137,6 +137,14 @@ impl AgentStateReportObservation {
             self.activity
         }
     }
+
+    /// The report describes background work alone: a subagent's tool call,
+    /// or a stop that leaves tasks running. It says nothing of the
+    /// foreground, so it never moves the provider past what the foreground
+    /// is stopped at.
+    pub(super) fn reports_only_background_work(&self) -> bool {
+        self.background_work && !self.turn_completed
+    }
 }
 
 /// Fold outcome for one agent state report. `Applied` carries the projection
@@ -748,6 +756,19 @@ impl TerminalReplay {
                 && self.agent_runtime_state().is_some_and(|state| {
                     state.is_settled_turn_failure() || state.is_settled_startup_gate()
                 }))
+    }
+
+    /// The provider's foreground stopped on its login: its turn settled on a
+    /// usage or rate limit, or it waits at its sign-in. Background work it
+    /// started on that login meets the same stop, so its reports never move
+    /// the foreground on. After any other failure that work can still run,
+    /// and it keeps the session busy.
+    pub(super) fn stopped_on_its_login(&self) -> bool {
+        self.agent_runtime_state().is_some_and(|state| {
+            state.is_settled_at_provider_limit()
+                || (state.is_settled_startup_gate()
+                    && state.startup_gate == Some(AgentStartupGate::Login))
+        })
     }
 
     /// The gate the running provider last reported it is stopped at, such
