@@ -1,15 +1,21 @@
 /**
- * Settings → Mobile when phones cannot connect (#1246, design v2 4.6).
+ * Settings → Mobile when phones cannot connect, or their list cannot be
+ * read (#1246, design v2 4.6).
  *
- * One sentence and one action per cause, in the page's warn Alert layout (the
- * same card as a failed device removal). The causes, their copy and which of
- * them replace the page are data in `HUB_NOTICES`; this component only draws
- * one and runs its action. What follows the action arrives as a new host
- * state, so the notice has no state of its own beyond the press.
+ * One sentence and one action, in the page's warn Alert layout (the same card
+ * as a failed device removal). Codes and raw reasons stay behind the failure
+ * detail affordance, never in the sentence. The causes and their copy are
+ * data in `HUB_NOTICES`; these components only draw a notice and run its
+ * action. What follows an action arrives as a new host state.
  */
 
 import { useState } from "react";
 import { DialogActionFooter } from "@/components/common/DialogActionFooter";
+import {
+	CopyFailureDetailsButton,
+	FailureDetailsPanel,
+	ViewFailureDetailsButton,
+} from "@/components/common/FailureDetails";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
@@ -19,28 +25,63 @@ import {
 	DialogHeader,
 	DialogTitle,
 } from "@/components/ui/dialog";
-import { ErrorText } from "@/components/ui/error-text";
 import { HUB_NOTICE_ACTION, type HubHostNotice } from "@/lib/hub/hostState";
 import { t } from "@/lib/i18n";
 import { hubHostAct } from "@/lib/ipc";
 import { HUB_NOTICES } from "@/lib/settings/mobilePairing";
 
+/** The notice for why phones cannot connect, as the host task published it. */
 export function PhoneConnectionNotice({ notice }: { notice: HubHostNotice }) {
 	const copy = HUB_NOTICES[notice.cause];
+	return (
+		<MobileNotice
+			sentence={t(copy.sentence)}
+			details={"reason" in notice ? notice.reason : undefined}
+			action={{
+				label: t(copy.action),
+				run: () => hubHostAct(HUB_NOTICE_ACTION[notice.cause]),
+				confirm: copy.confirm && {
+					title: t(copy.confirm.title),
+					description: t(copy.confirm.description),
+					destructive: copy.confirm.destructive,
+				},
+			}}
+		/>
+	);
+}
+
+/** One sentence, one action, and the technical details on demand. */
+export function MobileNotice({
+	sentence,
+	details,
+	action,
+}: {
+	sentence: string;
+	/** What the failure detail affordance copies and shows. */
+	details?: string;
+	action: {
+		label: string;
+		run: () => Promise<void>;
+		/** Asked before the action runs. */
+		confirm?: { title: string; description: string; destructive?: boolean };
+	};
+}) {
 	const [confirming, setConfirming] = useState(false);
 	const [busy, setBusy] = useState(false);
-	const [error, setError] = useState<string | undefined>();
+	const [failure, setFailure] = useState<string | undefined>();
+	const [detailsOpen, setDetailsOpen] = useState(false);
+	const shownDetails = [details, failure].filter(Boolean).join("\n");
 
 	const act = async () => {
 		setBusy(true);
-		setError(undefined);
+		setFailure(undefined);
 		try {
-			await hubHostAct(HUB_NOTICE_ACTION[notice.cause]);
-			setConfirming(false);
+			await action.run();
 		} catch (cause) {
-			setError(String(cause));
+			setFailure(String(cause));
 		} finally {
 			setBusy(false);
+			setConfirming(false);
 		}
 	};
 
@@ -52,26 +93,39 @@ export function PhoneConnectionNotice({ notice }: { notice: HubHostNotice }) {
 				role="alert"
 				className="grid gap-2 text-sm"
 			>
-				<p className="font-medium">
-					{t(
-						copy.sentence,
-						"reason" in notice ? { reason: notice.reason } : undefined,
+				<div className="grid gap-1">
+					<p className="font-medium">{sentence}</p>
+					{failure !== undefined && (
+						<p className="text-muted-foreground">
+							{t("settings.mobile.connection.actionFailed")}
+						</p>
 					)}
-				</p>
-				{error && !confirming && <ErrorText>{error}</ErrorText>}
-				<div className="flex flex-wrap gap-2">
+				</div>
+				<div className="flex flex-wrap items-center gap-2">
 					<Button
 						type="button"
 						variant="outline"
 						size="sm"
 						disabled={busy}
-						onClick={() => (copy.confirm ? setConfirming(true) : void act())}
+						onClick={() => (action.confirm ? setConfirming(true) : void act())}
 					>
-						{t(copy.action)}
+						{action.label}
 					</Button>
+					{shownDetails && (
+						<>
+							<CopyFailureDetailsButton details={shownDetails} />
+							<ViewFailureDetailsButton
+								open={detailsOpen}
+								onToggle={() => setDetailsOpen((open) => !open)}
+							/>
+						</>
+					)}
 				</div>
+				{shownDetails && detailsOpen && (
+					<FailureDetailsPanel details={shownDetails} />
+				)}
 			</Alert>
-			{copy.confirm && (
+			{action.confirm && (
 				<Dialog
 					open={confirming}
 					onOpenChange={(open) => {
@@ -80,17 +134,16 @@ export function PhoneConnectionNotice({ notice }: { notice: HubHostNotice }) {
 				>
 					<DialogContent showCloseButton={false}>
 						<DialogHeader>
-							<DialogTitle>{t(copy.confirm.title)}</DialogTitle>
+							<DialogTitle>{action.confirm.title}</DialogTitle>
 							<DialogDescription>
-								{t(copy.confirm.description)}
+								{action.confirm.description}
 							</DialogDescription>
 						</DialogHeader>
-						{error && <ErrorText>{error}</ErrorText>}
 						<DialogActionFooter
 							onCancel={() => setConfirming(false)}
-							confirmLabel={t(copy.action)}
+							confirmLabel={action.label}
 							busy={busy}
-							variant={copy.confirm.destructive ? "destructive" : "default"}
+							variant={action.confirm.destructive ? "destructive" : "default"}
 							onConfirm={() => void act()}
 						/>
 					</DialogContent>

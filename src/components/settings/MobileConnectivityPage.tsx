@@ -31,7 +31,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { DialogActionFooter } from "@/components/common/DialogActionFooter";
 import { useCopyFeedback } from "@/components/common/useCopyFeedback";
 import { PageTitle } from "@/components/settings/PageTitle";
-import { PhoneConnectionNotice } from "@/components/settings/PhoneConnectionNotice";
+import {
+	MobileNotice,
+	PhoneConnectionNotice,
+} from "@/components/settings/PhoneConnectionNotice";
 import { QrImage } from "@/components/settings/QrImage";
 import { Button } from "@/components/ui/button";
 import {
@@ -284,12 +287,16 @@ export function MobileConnectivityPage() {
 				</Alert>
 			)}
 			{body === "notice" || body === "loading" ? null : body === "readFailed" ? (
-				<div className="grid justify-items-start gap-2">
-					<ErrorText className="text-sm">{readError}</ErrorText>
-					<Button type="button" variant="outline" size="sm" onClick={() => void load()}>
-						{t("common.retry")}
-					</Button>
-				</div>
+				<MobileNotice
+					sentence={t("settings.mobile.devices.readFailed")}
+					details={readError}
+					action={{
+						label: t("common.retry"),
+						run: async () => {
+							await load();
+						},
+					}}
+				/>
 			) : body === "devices" ? (
 				<DeviceList
 					devices={devices}
@@ -591,17 +598,13 @@ function DeviceList({
 						className="flex items-center gap-3 border-b border-border px-4 py-3.5 last:border-b-0"
 					>
 						<Smartphone className="size-4 shrink-0 text-muted-foreground" />
-						<div className="flex min-w-0 flex-1 flex-col gap-1">
-							<span className="truncate text-sm font-medium text-foreground">
-								{device.label}
-							</span>
-							{/* 시안은 여기에 "iOS 18.4 · 방금 연결"을 적는다. 허브는 기기의
-							    플랫폼도 마지막 연결 시각도 기록하지 않으므로, 지어내는 대신
-							    실제로 가진 사실 — 그 기기의 id — 를 적는다. */}
-							<span data-selectable className="truncate font-mono text-xs text-muted-foreground">
-								{device.device_id}
-							</span>
-						</div>
+						{/* The mockup reads "iOS 18.4 · just connected" here, but the
+						    hub records neither the platform nor a time. A long id is
+						    no help where a name will do (#1351), so the name stands
+						    alone; the id stays only in the Remove call. */}
+						<span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
+							{device.label}
+						</span>
 						<button
 							type="button"
 							onClick={() => onRevoke(device.device_id)}

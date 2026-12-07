@@ -317,7 +317,7 @@ pub fn hub_status(app: tauri::AppHandle) -> Result<HubStatus, String> {
 #[tauri::command]
 pub async fn hub_devices(app: tauri::AppHandle) -> Result<Vec<PairedDevice>, String> {
     let route = app.state::<HubState>().host.current().route;
-    phones::devices(&app, route).await
+    phones::devices(&phones::AppHubs(&app), route).await
 }
 
 /// 기기를 지운다. `revoked`는 실제로 지워졌는지 — 없던 기기를 지우는 것은
@@ -333,7 +333,13 @@ pub async fn hub_device_revoke(
     forget_unreachable: Option<bool>,
 ) -> Result<HubDeviceRevokeOutcome, String> {
     let route = app.state::<HubState>().host.current().route;
-    phones::revoke_device(&app, route, &device_id, forget_unreachable.unwrap_or(false)).await
+    phones::revoke_device(
+        &phones::AppHubs(&app),
+        route,
+        &device_id,
+        forget_unreachable.unwrap_or(false),
+    )
+    .await
 }
 
 /// Creates one complete phone pairing offer.
@@ -354,7 +360,7 @@ pub async fn hub_pairing_offer(
         advertised_address,
         relay_endpoint,
     };
-    phones::pairing_offer(&app, route, request).await
+    phones::pairing_offer(&phones::AppHubs(&app), route, request).await
 }
 
 /// The hub this app hosts, as pairing, the device list, revoking and alerts
@@ -1211,7 +1217,7 @@ pub async fn hub_push_agent_notification(
 ) {
     // Sent outside the host task, so it reads the route itself.
     let route = app.state::<HubState>().host.current().route;
-    phones::alert(&app, route, event, provider.as_deref()).await;
+    phones::alert(&phones::AppHubs(&app), route, event, provider.as_deref()).await;
 }
 
 #[tauri::command]

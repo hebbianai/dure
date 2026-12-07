@@ -100,7 +100,8 @@ export function mobilePageBody({
 
 /** One cause's sentence and confirmation, as translation IDs. */
 export interface HubNoticeCopy {
-	/** The one sentence. `{reason}` is the backend's own words. */
+	/** The one sentence, in words. A notice's reason, the backend's own,
+	 *  goes behind the failure detail affordance instead. */
 	sentence: string;
 	/** The action's label. */
 	action: string;

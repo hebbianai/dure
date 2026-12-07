@@ -306,11 +306,7 @@ async fn an_alert_goes_to_the_backends_hub_as_raised() {
     let script = ScriptedBackend::default()
         .then("phone_hub.alert", Ok(json!({ "schemaVersion": 1 })))
         .then("phone_hub.alert", Err(BackendHubError::NotHosted));
-    let event: PushEvent = serde_json::from_value(json!({
-        "kind": "done",
-        "eventId": "turn-7",
-    }))
-    .expect("an alert");
+    let event = done_event();
 
     PhoneHost::alert(&hub(&script), event.clone(), Some("claude"))
         .await
@@ -319,4 +315,204 @@ async fn an_alert_goes_to_the_backends_hub_as_raised() {
     assert_eq!(asked["provider"], "claude");
     assert_eq!(asked["event"], serde_json::to_value(&event).unwrap());
     assert!(PhoneHost::alert(&hub(&script), event, None).await.is_err());
+}
+
+/// Two hubs and the SSH side, each writing what it was asked into one log.
+#[derive(Default)]
+struct Recorded {
+    log: Mutex<Vec<String>>,
+    failing: bool,
+}
+
+impl Recorded {
+    fn note(&self, entry: String) -> Result<(), String> {
+        self.log.lock().unwrap().push(entry);
+        if self.failing {
+            Err("the push service did not answer".to_string())
+        } else {
+            Ok(())
+        }
+    }
+
+    fn log(&self) -> Vec<String> {
+        self.log.lock().unwrap().clone()
+    }
+}
+
+struct Named<'a> {
+    name: &'static str,
+    log: &'a Recorded,
+}
+
+impl PhoneHost for Named<'_> {
+    async fn endpoint(&self, advertised: &str) -> Result<(String, u16), String> {
+        self.log.note(format!("{} endpoint", self.name))?;
+        Ok((advertised.trim().to_string(), 0))
+    }
+
+    async fn relay(&self) -> Result<RelayStatus, String> {
+        self.log.note(format!("{} relay", self.name))?;
+        Ok(RelayStatus {
+            running: true,
+            registered: true,
+            endpoint: Some(DEFAULT_RELAY_ENDPOINT.to_string()),
+            server_id: Some("server-1".to_string()),
+            detail: None,
+        })
+    }
+
+    async fn dial_relay(&self, _endpoint: &str) -> Result<(), String> {
+        self.log.note(format!("{} dial_relay", self.name))
+    }
+
+    async fn register(&self, label: String) -> Result<Registration, String> {
+        self.log.note(format!("{} register", self.name))?;
+        Ok(Registration {
+            device: DeviceToken {
+                device_id: "phone-1".into(),
+                label,
+                token: "B".repeat(43),
+                push: None,
+            },
+            fingerprint: format!("SHA256:{}", "C".repeat(43)),
+            box_label: "Studio".into(),
+        })
+    }
+
+    async fn revoke(&self, device_id: &str) -> Result<bool, String> {
+        self.log.note(format!("{} revoke {device_id}", self.name))?;
+        Ok(true)
+    }
+
+    async fn devices(&self) -> Result<Vec<PairedDevice>, String> {
+        self.log.note(format!("{} devices", self.name))?;
+        Ok(Vec::new())
+    }
+
+    async fn alert(&self, _event: PushEvent, _provider: Option<&str>) -> Result<(), String> {
+        self.log.note(format!("{} alert", self.name))
+    }
+}
+
+impl SshInvites for &Recorded {
+    async fn start(&self, _address: &str, device_id: &str) -> Result<String, String> {
+        self.note(format!("ssh start {device_id}"))?;
+        Ok(DIRECT.to_string())
+    }
+
+    async fn revoke(
+        &self,
+        device_id: &str,
+        _forget_unreachable: bool,
+    ) -> Result<Vec<PairingRevokeFailure>, String> {
+        self.note(format!("ssh revoke {device_id}"))?;
+        Ok(Vec::new())
+    }
+}
+
+impl Hubs for Recorded {
+    fn in_app(&self) -> impl PhoneHost + '_ {
+        Named {
+            name: "in_app",
+            log: self,
+        }
+    }
+
+    fn backend(&self) -> Result<impl PhoneHost + '_, String> {
+        Ok(Named {
+            name: "backend",
+            log: self,
+        })
+    }
+
+    fn invites(&self) -> impl SshInvites + '_ {
+        self
+    }
+}
+
+#[test]
+fn each_route_picks_its_hub_and_the_move_picks_none() {
+    assert_eq!(serving(HubRoute::InApp), Ok(Serving::InApp));
+    assert_eq!(serving(HubRoute::Backend), Ok(Serving::Backend));
+    assert_eq!(serving(HubRoute::Moving), Err(MOVING));
+}
+
+#[tokio::test]
+async fn the_device_list_comes_from_the_routes_hub() {
+    for (route, asked) in [
+        (HubRoute::InApp, "in_app devices"),
+        (HubRoute::Backend, "backend devices"),
+    ] {
+        let hubs = Recorded::default();
+        devices(&hubs, route).await.expect("a list");
+        assert_eq!(hubs.log(), [asked], "{route:?}");
+    }
+}
+
+#[tokio::test]
+async fn nothing_reaches_either_hub_or_the_servers_while_the_identity_moves() {
+    let hubs = Recorded::default();
+    assert_eq!(
+        devices(&hubs, HubRoute::Moving).await.err().as_deref(),
+        Some(MOVING)
+    );
+    assert_eq!(
+        revoke_device(&hubs, HubRoute::Moving, "phone-1", false)
+            .await
+            .err()
+            .as_deref(),
+        Some(MOVING)
+    );
+    assert_eq!(
+        pairing_offer(&hubs, HubRoute::Moving, request())
+            .await
+            .err()
+            .as_deref(),
+        Some(MOVING)
+    );
+    alert(&hubs, HubRoute::Moving, done_event(), None).await;
+    assert!(hubs.log().is_empty(), "{:?}", hubs.log());
+}
+
+#[tokio::test]
+async fn pairing_and_revoking_reach_the_routes_hub_and_the_servers() {
+    let hubs = Recorded::default();
+    pairing_offer(&hubs, HubRoute::Backend, request())
+        .await
+        .expect("an offer");
+    revoke_device(&hubs, HubRoute::InApp, "phone-1", false)
+        .await
+        .expect("removed");
+    assert_eq!(
+        hubs.log(),
+        [
+            "backend endpoint",
+            "backend relay",
+            "backend relay",
+            "backend register",
+            "ssh start phone-1",
+            "ssh revoke phone-1",
+            "in_app revoke phone-1",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_failed_alert_is_dropped_on_either_hub() {
+    for (route, asked) in [
+        (HubRoute::InApp, "in_app alert"),
+        (HubRoute::Backend, "backend alert"),
+    ] {
+        let hubs = Recorded {
+            failing: true,
+            ..Recorded::default()
+        };
+        // It returns nothing to fail with: the error is logged and dropped.
+        let () = alert(&hubs, route, done_event(), Some("claude")).await;
+        assert_eq!(hubs.log(), [asked], "{route:?}");
+    }
+}
+
+fn done_event() -> PushEvent {
+    serde_json::from_value(json!({ "kind": "done", "eventId": "turn-7" })).expect("an alert")
 }

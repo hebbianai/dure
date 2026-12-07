@@ -57,6 +57,7 @@ vi.mock("@/lib/scheduling/maintenanceLaneInterval", () => ({
 }));
 
 import type { HubHostState } from "@/lib/hub/hostState";
+import { t } from "@/lib/i18n";
 import { MobileConnectivityPage } from "./MobileConnectivityPage";
 
 afterEach(() => {
@@ -193,6 +194,8 @@ describe("설정 → 모바일", () => {
 
 		expect(await screen.findByText("등록된 기기")).toBeTruthy();
 		expect(screen.getByText("내 폰")).toBeTruthy();
+		// The name stands alone; the id is only what the removal names (#1351).
+		expect(screen.queryByText("phone-1")).toBeNull();
 		expect(screen.queryByText("앱을 받고 페어링하세요.")).toBeNull();
 
 		fireEvent.click(screen.getByRole("button", { name: "등록 해제" }));
@@ -327,9 +330,13 @@ describe("Settings → Mobile once the backend hosts the hub", () => {
 		hubDevices.mockResolvedValue([{ device_id: "phone-1", label: "내 폰" }]);
 		render(<MobileConnectivityPage />);
 
-		expect(await screen.findByText(/phone_hub_not_hosted/)).toBeTruthy();
+		expect(await screen.findByText("Dure 백엔드에서 폰 목록을 읽지 못했습니다.")).toBeTruthy();
 		await waitFor(() => expect(hubDevices).toHaveBeenCalledTimes(2));
 		expect(screen.queryByText("앱을 받고 페어링하세요.")).toBeNull();
+		// The code stays behind the detail affordance.
+		expect(screen.queryByText(/phone_hub_not_hosted/)).toBeNull();
+		fireEvent.click(screen.getByRole("button", { name: t("common.viewErrorDetails") }));
+		expect(screen.getByText(/phone_hub_not_hosted/)).toBeTruthy();
 		fireEvent.click(screen.getByRole("button", { name: "다시 시도" }));
 		expect(await screen.findByText("내 폰")).toBeTruthy();
 		expect(screen.queryByText(/phone_hub_not_hosted/)).toBeNull();
@@ -357,8 +364,8 @@ describe("Settings → Mobile once the backend hosts the hub", () => {
 			sent: "turn_on_here",
 		},
 		{
-			notice: { cause: "broken", reason: "기기 목록을 읽을 수 없습니다" },
-			sentence: "폰 연결이 꺼져 있습니다: 기기 목록을 읽을 수 없습니다",
+			notice: { cause: "broken", reason: "hub-autostart.json is not a record this host reads" },
+			sentence: "폰 연결이 꺼져 있습니다: 저장된 설정을 읽을 수 없습니다.",
 			action: "처음부터 다시",
 			confirm: "모든 폰을 다시 페어링해야 합니다.",
 			sent: "start_over",
@@ -380,6 +387,14 @@ describe("Settings → Mobile once the backend hosts the hub", () => {
 		expect(screen.queryByText("내 폰")).toBeNull();
 		expect(screen.queryByText("앱을 받고 페어링하세요.")).toBeNull();
 		expect(screen.queryByRole("button", { name: /다른 장치와 페어링/ })).toBeNull();
+		const reason = "reason" in row.notice ? row.notice.reason : undefined;
+		if (reason !== undefined) {
+			expect(screen.queryByText(reason)).toBeNull();
+			fireEvent.click(screen.getByRole("button", { name: t("common.viewErrorDetails") }));
+			expect(screen.getByText(reason)).toBeTruthy();
+		} else {
+			expect(screen.queryByRole("button", { name: t("common.viewErrorDetails") })).toBeNull();
+		}
 
 		fireEvent.click(screen.getByRole("button", { name: row.action }));
 		if (row.confirm) {
@@ -400,7 +415,9 @@ describe("Settings → Mobile once the backend hosts the hub", () => {
 		render(<MobileConnectivityPage />);
 
 		expect(
-			await screen.findByText("폰 연결을 Dure 백엔드로 옮기지 못했습니다: 백엔드가 답하지 않았습니다"),
+			await screen.findByText(
+				"폰은 계속 이 앱을 통해 연결됩니다. 연결을 Dure 백엔드로 옮기는 작업이 끝나지 않았습니다.",
+			),
 		).toBeTruthy();
 		expect(await screen.findByText("내 폰")).toBeTruthy();
 		fireEvent.click(screen.getByRole("button", { name: "다시 시도" }));
@@ -413,7 +430,10 @@ describe("Settings → Mobile once the backend hosts the hub", () => {
 		render(<MobileConnectivityPage />);
 
 		fireEvent.click(await screen.findByRole("button", { name: "이 앱의 백엔드 사용" }));
-		expect(await screen.findByText(/backend_reconcile_cli_unavailable/)).toBeTruthy();
+		expect(await screen.findByText("실행하지 못했습니다.")).toBeTruthy();
+		expect(screen.queryByText(/backend_reconcile_cli_unavailable/)).toBeNull();
+		fireEvent.click(screen.getByRole("button", { name: t("common.viewErrorDetails") }));
+		expect(screen.getByText(/backend_reconcile_cli_unavailable/)).toBeTruthy();
 		expect(screen.getByRole("button", { name: "이 앱의 백엔드 사용" })).toBeTruthy();
 	});
 });

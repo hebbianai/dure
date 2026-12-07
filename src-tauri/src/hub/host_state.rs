@@ -5,12 +5,13 @@
 //! state stays in-app with no notice: the app hosts the hub as every release
 //! has, and everything routed by this state behaves as before.
 //!
-//! Settings → Mobile reads the state with [`hub_host_state`] and [`EVENT`].
+//! Settings → Mobile reads the state with [`hub_host_state`] and [`EVENT`],
+//! and sends a notice's action to the task's entry point ([`hub_host_act`]).
 //! Pairing, the device list and revoking take the route as an argument, from
 //! whoever runs them. Alerts read [`HostStateCell::current`] themselves,
 //! because they are sent outside the task.
 
-use super::backend_hub::BackendHub;
+use super::backend_hub::{BackendHub, PhoneHubRequests};
 use serde::{Deserialize, Serialize};
 use std::sync::{Mutex, PoisonError};
 use tauri::{Emitter as _, Manager as _};
@@ -44,6 +45,18 @@ pub enum HubNotice {
     BackendUnsupported,
     /// The handover failed and the in-app hub serves again.
     HandoverFailed { reason: String },
+}
+
+impl HubNotice {
+    /// The one action that answers this notice.
+    fn action(&self) -> HubHostAction {
+        match self {
+            Self::Copied => HubHostAction::TurnOnHere,
+            Self::Broken { .. } => HubHostAction::StartOver,
+            Self::BackendUnsupported => HubHostAction::UseThisAppsBackend,
+            Self::HandoverFailed { .. } => HubHostAction::TryAgain,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -105,33 +118,177 @@ pub enum HubHostAction {
     TryAgain,
 }
 
-/// Runs a notice's action. What follows comes as a new host state.
+/// Runs a notice's action through the host task's entry point ([`act`]).
+/// What follows comes as a new host state.
 #[tauri::command]
 pub async fn hub_host_act(app: tauri::AppHandle, action: HubHostAction) -> Result<(), String> {
-    let backend = || BackendHub::local(&app);
-    match action {
-        HubHostAction::TurnOnHere => backend()?
+    let hub = app.state::<super::commands::HubState>();
+    if let Some(next) = act(&BackendHub::local(&app)?, &hub.host, action).await? {
+        hub.host.publish(&app, next);
+    }
+    Ok(())
+}
+
+const UNAVAILABLE: &str = "hub_host_action_unavailable: this build cannot do that yet";
+
+/// The host task's entry point for a notice's action (design 4.1): the
+/// action runs, then the task decides again, one message at a time with
+/// everything else that decides who hosts.
+///
+/// PR 6 moves this into its task. There the task also activates this app's
+/// backend ([`HubHostAction::UseThisAppsBackend`]) and hands over again
+/// ([`HubHostAction::TryAgain`]), and its decision reads `phone_hub.status`
+/// to pick the row of the design's table. Until then this stands in for the
+/// task: it runs the two actions that need only the backend, and decides
+/// that the notice it answered is gone.
+///
+/// An action answers only the notice on screen. A second press, or one on a
+/// notice that has since gone, runs nothing: turning a hosted home on again
+/// would restart its relay link and drop every phone, and starting over a
+/// home that is no longer broken is refused.
+///
+/// Returns the state to publish, when there is a new one.
+async fn act<R: PhoneHubRequests>(
+    backend: &BackendHub<R>,
+    host: &HostStateCell,
+    action: HubHostAction,
+) -> Result<Option<HubHostState>, String> {
+    let current = host.current();
+    if current.notice.as_ref().map(HubNotice::action) != Some(action) {
+        return Ok(None);
+    }
+    let done = match action {
+        HubHostAction::TurnOnHere => backend
             .enable(super::phones::DEFAULT_RELAY_ENDPOINT, None)
             .await
-            .map(drop)
-            .map_err(|error| error.to_string()),
-        HubHostAction::StartOver => backend()?
-            .start_over()
-            .await
-            .map(drop)
-            .map_err(|error| error.to_string()),
-        // Activating a backend and handing over belong to the host task,
-        // which decides again after each.
+            .map(drop),
+        HubHostAction::StartOver => backend.start_over().await.map(drop),
         HubHostAction::UseThisAppsBackend | HubHostAction::TryAgain => {
-            Err("hub_host_action_unavailable: this build cannot do that yet".to_string())
+            return Err(UNAVAILABLE.to_string())
         }
+    };
+    done.map_err(|error| error.to_string())?;
+    Ok(Some(decide_after_action(current)))
+}
+
+/// The decision after a notice's action succeeded. The stand-in knows only
+/// that the action answered its notice.
+fn decide_after_action(current: HubHostState) -> HubHostState {
+    HubHostState {
+        notice: None,
+        ..current
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::backend_hub::script::{status, ScriptedBackend};
+    use super::super::backend_hub::BackendHubError;
     use super::*;
     use serde_json::json;
+
+    fn showing(notice: HubNotice) -> HostStateCell {
+        let cell = HostStateCell::default();
+        cell.replace(HubHostState {
+            route: HubRoute::InApp,
+            notice: Some(notice),
+        });
+        cell
+    }
+
+    fn broken() -> HubNotice {
+        HubNotice::Broken {
+            reason: "unreadable".into(),
+        }
+    }
+
+    fn relay_off() -> serde_json::Value {
+        status(
+            json!({ "running": false, "registered": false, "endpoint": null, "server_id": null, "detail": null }),
+        )
+    }
+
+    #[tokio::test]
+    async fn an_action_runs_once_for_its_notice_and_the_notice_goes() {
+        let script = ScriptedBackend::default()
+            .then("phone_hub.enable", Ok(relay_off()))
+            .then("phone_hub.start_over", Ok(relay_off()));
+        let backend = BackendHub::new(&script, "stable".to_string());
+
+        let copied = showing(HubNotice::Copied);
+        let next = act(&backend, &copied, HubHostAction::TurnOnHere)
+            .await
+            .unwrap();
+        assert_eq!(next, Some(HubHostState::default()));
+        let enable = script.asked.lock().unwrap()[0].1.clone();
+        assert_eq!(
+            enable["relayEndpoint"],
+            super::super::phones::DEFAULT_RELAY_ENDPOINT
+        );
+        assert_eq!(enable["ownerChannel"], "stable");
+
+        let next = act(&backend, &showing(broken()), HubHostAction::StartOver)
+            .await
+            .unwrap();
+        assert_eq!(next.and_then(|state| state.notice), None);
+        assert_eq!(
+            script.operations(),
+            ["phone_hub.enable", "phone_hub.start_over"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_press_without_its_notice_runs_nothing() {
+        // Nothing is scripted: any request would fail the test.
+        let script = ScriptedBackend::default();
+        let backend = BackendHub::new(&script, "stable".to_string());
+        for (cell, action) in [
+            (HostStateCell::default(), HubHostAction::TurnOnHere),
+            (HostStateCell::default(), HubHostAction::StartOver),
+            (showing(HubNotice::Copied), HubHostAction::StartOver),
+            (showing(broken()), HubHostAction::TurnOnHere),
+        ] {
+            assert_eq!(act(&backend, &cell, action).await, Ok(None), "{action:?}");
+        }
+        assert!(script.operations().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_failed_action_keeps_its_notice() {
+        let script = ScriptedBackend::default().then(
+            "phone_hub.enable",
+            Err(BackendHubError::Failed {
+                code: "phone_hub_storage_failed".into(),
+                message: "phone_hub_storage_failed: disk full".into(),
+            }),
+        );
+        let backend = BackendHub::new(&script, "stable".to_string());
+        let copied = showing(HubNotice::Copied);
+        assert_eq!(
+            act(&backend, &copied, HubHostAction::TurnOnHere).await,
+            Err("phone_hub_storage_failed: disk full".to_string())
+        );
+        assert_eq!(copied.current().notice, Some(HubNotice::Copied));
+    }
+
+    #[tokio::test]
+    async fn the_actions_that_need_the_host_task_wait_for_it() {
+        let script = ScriptedBackend::default();
+        let backend = BackendHub::new(&script, "stable".to_string());
+        let unsupported = showing(HubNotice::BackendUnsupported);
+        let failed = showing(HubNotice::HandoverFailed {
+            reason: "timed out".into(),
+        });
+        assert_eq!(
+            act(&backend, &unsupported, HubHostAction::UseThisAppsBackend).await,
+            Err(UNAVAILABLE.to_string())
+        );
+        assert_eq!(
+            act(&backend, &failed, HubHostAction::TryAgain).await,
+            Err(UNAVAILABLE.to_string())
+        );
+        assert!(script.operations().is_empty());
+    }
 
     #[test]
     fn the_page_reads_the_state_as_its_typescript_reads_it() {

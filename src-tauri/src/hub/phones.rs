@@ -3,7 +3,7 @@
 //!
 //! Each is one flow, whichever hub serves the phones. The hub this app hosts
 //! and the hub its Dure backend hosts are two [`PhoneHost`]s, and the route the
-//! host task publishes picks one ([`on_route`]). So the order that keeps a
+//! host task publishes picks one ([`serving`]). So the order that keeps a
 //! phone's grants in step stays in one place: the SSH invite is started after
 //! the hub registers the phone and rolled back with it, and a phone's server
 //! keys are removed before its hub token.
@@ -29,7 +29,7 @@ pub(super) const NO_ADDRESS: &str =
 const MOVING: &str = "The phone connection is moving to the Dure backend. Try again in a moment";
 
 /// A hub that serves this app's phones.
-pub(super) trait PhoneHost: Sync {
+pub(super) trait PhoneHost: Send + Sync {
     /// The address and port a pairing QR names. The hub this app hosts
     /// starts its listener on `advertised` first if it is off. The backend's
     /// hub has no listener, and phones only ever dial the relay, so its QR
@@ -79,22 +79,47 @@ pub(super) trait SshInvites: Sync {
     ) -> impl Future<Output = Result<Vec<PairingRevokeFailure>, String>> + Send;
 }
 
-/// Run `$body` with `$host` bound to the hub `$route` names. The one place
-/// that maps a route to a hub. `$body` calls [`PhoneHost`] methods by the
-/// trait's name: `BackendHub`'s own methods of the same names answer its
-/// typed errors.
+/// The two hubs a route can pick, and the SSH side every pairing shares.
+/// The app's are [`AppHubs`]; tests script them.
+pub(super) trait Hubs: Sync {
+    fn in_app(&self) -> impl PhoneHost + '_;
+    fn backend(&self) -> Result<impl PhoneHost + '_, String>;
+    fn invites(&self) -> impl SshInvites + '_;
+}
+
+/// Which hub serves the phones on a route.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Serving {
+    InApp,
+    Backend,
+}
+
+/// The one place a route picks a hub. While the identity moves, neither
+/// serves: a pairing, a revoke or an alert then would write to the home it
+/// is leaving, or reach a hub that has not started.
+fn serving(route: HubRoute) -> Result<Serving, &'static str> {
+    match route {
+        HubRoute::InApp => Ok(Serving::InApp),
+        HubRoute::Backend => Ok(Serving::Backend),
+        HubRoute::Moving => Err(MOVING),
+    }
+}
+
+/// Run `$body` with `$host` bound to the hub [`serving`] picks for `$route`.
+/// `$body` calls [`PhoneHost`] methods by the trait's name: `BackendHub`'s
+/// own methods of the same names answer its typed errors.
 macro_rules! on_route {
-    ($app:expr, $route:expr, |$host:ident| $body:expr) => {
-        match $route {
-            HubRoute::InApp => {
-                let $host = &super::commands::InAppHub::new($app);
+    ($hubs:expr, $route:expr, |$host:ident| $body:expr) => {
+        match serving($route) {
+            Ok(Serving::InApp) => {
+                let $host = &$hubs.in_app();
                 $body
             }
-            HubRoute::Backend => {
-                let $host = &BackendHub::local($app)?;
+            Ok(Serving::Backend) => {
+                let $host = &$hubs.backend()?;
                 $body
             }
-            HubRoute::Moving => Err(MOVING.to_string()),
+            Err(refusal) => Err(refusal.to_string()),
         }
     };
 }
@@ -127,30 +152,29 @@ pub struct HubDeviceRevokeOutcome {
 }
 
 pub(super) async fn pairing_offer(
-    app: &tauri::AppHandle,
+    hubs: &impl Hubs,
     route: HubRoute,
     request: PairingRequest,
 ) -> Result<PairingOffer, String> {
-    let invites = AppInvites(app.clone());
-    on_route!(app, route, |host| offer(host, &invites, request).await)
+    on_route!(hubs, route, |host| offer(host, &hubs.invites(), request)
+        .await)
 }
 
 pub(super) async fn devices(
-    app: &tauri::AppHandle,
+    hubs: &impl Hubs,
     route: HubRoute,
 ) -> Result<Vec<PairedDevice>, String> {
-    on_route!(app, route, |host| PhoneHost::devices(host).await)
+    on_route!(hubs, route, |host| PhoneHost::devices(host).await)
 }
 
 pub(super) async fn revoke_device(
-    app: &tauri::AppHandle,
+    hubs: &impl Hubs,
     route: HubRoute,
     device_id: &str,
     forget_unreachable: bool,
 ) -> Result<HubDeviceRevokeOutcome, String> {
-    let invites = AppInvites(app.clone());
-    on_route!(app, route, |host| {
-        revoke(host, &invites, device_id, forget_unreachable).await
+    on_route!(hubs, route, |host| {
+        revoke(host, &hubs.invites(), device_id, forget_unreachable).await
     })
 }
 
@@ -158,13 +182,13 @@ pub(super) async fn revoke_device(
 /// while the phone connection moves, is logged and dropped: nobody waits on
 /// it, and the next alert goes on as usual.
 pub(super) async fn alert(
-    app: &tauri::AppHandle,
+    hubs: &impl Hubs,
     route: HubRoute,
     event: PushEvent,
     provider: Option<&str>,
 ) {
     let sent: Result<(), String> = async {
-        on_route!(app, route, |host| PhoneHost::alert(host, event, provider)
+        on_route!(hubs, route, |host| PhoneHost::alert(host, event, provider)
             .await)
     }
     .await;
@@ -328,7 +352,23 @@ impl<R: PhoneHubRequests> PhoneHost for BackendHub<R> {
     }
 }
 
-/// The SSH invites this app's `hmux pair` starts and removes.
+/// This app's hubs, and the SSH invites its `hmux pair` starts and removes.
+pub(super) struct AppHubs<'a>(pub &'a tauri::AppHandle);
+
+impl Hubs for AppHubs<'_> {
+    fn in_app(&self) -> impl PhoneHost + '_ {
+        super::commands::InAppHub::new(self.0)
+    }
+
+    fn backend(&self) -> Result<impl PhoneHost + '_, String> {
+        BackendHub::local(self.0)
+    }
+
+    fn invites(&self) -> impl SshInvites + '_ {
+        AppInvites(self.0.clone())
+    }
+}
+
 struct AppInvites(tauri::AppHandle);
 
 impl SshInvites for AppInvites {
