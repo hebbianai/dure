@@ -52,16 +52,18 @@ const typeLine = async (panelId, text) => {
   dure("client", "pane", "act", panelId, "terminal.input", "--args-json", JSON.stringify({ text, appendEnter: true }));
 };
 // The Host process is one this run's app started, named by its own manifest.
-const killHost = (sessionId) => process.kill(session(sessionId).host_process.process_id, "SIGKILL");
+const killHost = (sessionId) => {
+  process.kill(session(sessionId).host_process.process_id, "SIGKILL");
+  return Date.now();
+};
 
 /** The one shell the pane went on in, and proof that no other was started. */
-async function restartedShell(panelId, previous, known) {
-  const started = Date.now();
+async function restartedShell(panelId, previous, known, killedAt) {
   const next = await until(() => {
     const current = paneSession(panelId);
     return current && current !== previous && current;
   }, `the pane still shows ${previous}`, { timeoutMs: RESTART_MS, intervalMs: 500 });
-  const seconds = Math.round((Date.now() - started) / 1000);
+  const seconds = Math.round((Date.now() - killedAt) / 100) / 10;
   await delay(SETTLE_MS);
   const added = sessions().map((candidate) => candidate.session_id).filter((id) => !known.has(id));
   if (added.length !== 1 || added[0] !== next || paneSession(panelId) !== next) {
@@ -96,10 +98,8 @@ screenshot("attached");
 
 const known = new Set(sessions().map((candidate) => candidate.session_id));
 killHost(agent.sessionId);
-killHost(empty.sessionId);
-await delay(1_500);
-screenshot("hosts-killed");
-const first = await restartedShell(empty.panelId, empty.sessionId, known);
+const emptyKilledAt = killHost(empty.sessionId);
+const first = await restartedShell(empty.panelId, empty.sessionId, known, emptyKilledAt);
 screenshot("restarted");
 note("empty-shell-restarted", { seconds: first.seconds, sameFolder: first.folder === movedFolder });
 if (first.folder !== movedFolder) throw new Error(`the shell restarted in ${first.folder}, not ${movedFolder}`);
@@ -110,7 +110,7 @@ note("agent-shell-kept");
 // the pane's own restart asked for at the same moment starts no second one.
 await typeLine(empty.panelId, "true");
 known.add(first.next);
-killHost(first.next);
+const replacementKilledAt = killHost(first.next);
 const { port, token } = JSON.parse(readFileSync(serverPath, "utf8"));
 const response = await fetch(`http://127.0.0.1:${port}/hmux/upgrade`, {
   method: "POST",
@@ -119,7 +119,7 @@ const response = await fetch(`http://127.0.0.1:${port}/hmux/upgrade`, {
   signal: AbortSignal.timeout(120_000),
 });
 const requested = await response.json();
-const second = await restartedShell(empty.panelId, first.next, known);
+const second = await restartedShell(empty.panelId, first.next, known, replacementKilledAt);
 note("restarted-once-with-both", { requested: requested.upgrade?.outcome ?? requested.error?.code,
   seconds: second.seconds, sameFolder: second.folder === movedFolder });
 if (second.folder !== movedFolder) throw new Error(`the shell restarted in ${second.folder}, not ${movedFolder}`);
