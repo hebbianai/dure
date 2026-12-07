@@ -29,7 +29,9 @@ mod staged;
 mod watch;
 
 pub use audit::{AuditPage, Request, witnessed};
-pub use command::{Acting, Caller, Change, Command, IdSource, Outcome, Refusal, Reply, Settlement};
+pub use command::{
+    Acting, Caller, Change, Command, IdSource, Outcome, Refusal, Reply, Settlement, Why,
+};
 pub use decide::decide;
 pub use deliver::{Deliver, Dispatch, dispatch};
 pub use facts::HostFacts;

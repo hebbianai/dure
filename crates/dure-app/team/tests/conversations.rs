@@ -118,11 +118,11 @@ fn a_channel_needs_a_free_name_and_someone_who_may_create_it() {
     );
     assert_eq!(
         world.run("prn-theo", create("  ", "c-b")),
-        Err(Refusal::InvalidName("empty"))
+        Err(Refusal::InvalidName("empty".into()))
     );
     assert_eq!(
         world.run("prn-theo", create("two\nlines", "c-c")),
-        Err(Refusal::InvalidName("not_one_line"))
+        Err(Refusal::InvalidName("not_one_line".into()))
     );
     assert_eq!(
         world.run("prn-vera", create("viewers", "c-d")),
@@ -582,7 +582,7 @@ fn a_message_body_is_text_of_a_bounded_size() {
         let command = world.message("general", None, &body, &[]);
         assert_eq!(
             world.run("prn-mina", command),
-            Err(Refusal::InvalidBody(reason))
+            Err(Refusal::InvalidBody(reason.into()))
         );
     }
     world.post("prn-mina", "general", None, "two\nlines\tand a tab", &[]);

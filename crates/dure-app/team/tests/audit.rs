@@ -533,7 +533,7 @@ fn a_denial_is_recorded_once_per_window_whoever_was_denied() {
     let empty = world.message("general", None, "  ", &[]);
     assert_eq!(
         world.run("prn-theo", empty),
-        Err(Refusal::InvalidBody("empty"))
+        Err(Refusal::InvalidBody("empty".into()))
     );
     assert!(recorded(&world, &mut from).is_empty());
 

@@ -1,0 +1,96 @@
+{
+  "about": "Documents of the team contract as version 1 writes them: what a host answers a query with, and how it refuses. Each must decode, and encode again to the same document. `kind` says what it is a document of.",
+  "documents": [
+    {"name": "denied, with the reason", "kind": "refusal",
+     "document": {"refused": "denied", "why": "no_grant"}},
+    {"name": "a row that may not exist", "kind": "refusal",
+     "document": {"refused": "row", "why": "holder_kind"}},
+    {"name": "refused with nothing more to say", "kind": "refusal",
+     "document": {"refused": "unknown_message"}},
+    {"name": "refused for what a text is", "kind": "refusal",
+     "document": {"refused": "invalid_body", "why": "too_long"}},
+    {"name": "refused for now, with when to come back", "kind": "refusal",
+     "document": {"refused": "limited", "why": {"limit": "agent.posts", "digest": true, "untilMs": 600000}}},
+    {"name": "refused for now, with no time to come back at", "kind": "refusal",
+     "document": {"refused": "limited", "why": {"limit": "member.storage", "digest": false, "untilMs": null}}},
+    {"name": "a request this build does not know", "kind": "refusal",
+     "document": {"refused": "unsupported"}},
+
+    {"name": "a list of conversations", "kind": "answer",
+     "document": {"answer": "conversations", "with": {
+       "items": [
+         {"conversation": {"id": "cnv-1", "kind": "channel", "visibility": "open", "name": "general", "lastSeq": 7, "purgedThrough": 2},
+          "lastReadSeq": 5, "unread": 2, "mentions": 1,
+          "notifications": {"level": "mentions", "mutedUntilMs": 60000},
+          "retention": {"maxAgeMs": 86400000, "hold": false}},
+         {"conversation": {"id": "cnv-2", "kind": "dm", "visibility": "private", "parties": ["prn-mina", "prn-theo"], "lastSeq": 0, "purgedThrough": 0},
+          "lastReadSeq": 0, "unread": 0, "mentions": 0}
+       ],
+       "next": "cnv-2",
+       "validUntilMs": 9000}}},
+    {"name": "the last page of a list", "kind": "answer",
+     "document": {"answer": "conversations", "with": {"items": []}}},
+    {"name": "a page of a conversation", "kind": "answer",
+     "document": {"answer": "messages", "with": {
+       "messages": [
+         {"id": "msg-1", "conversation": "cnv-1", "seq": 1, "author": "prn-mina", "onBehalfOf": [],
+          "body": "the plan", "mentions": ["prn-theo"], "clientId": "c-1", "createdAtMs": 1000, "replies": 1,
+          "reactions": [{"emoji": "👍", "by": ["prn-theo"]}],
+          "attachments": [{"id": "att-1", "name": "plan.png", "mediaType": "image/png", "bytes": 2048,
+                           "sha256": "abababababababababababababababababababababababababababababababab"}]},
+         {"id": "msg-2", "conversation": "cnv-1", "seq": 2, "author": "prn-000004", "onBehalfOf": ["prn-theo"],
+          "body": "", "mentions": [], "clientId": "c-2", "createdAtMs": 2000, "editedAtMs": 2500, "deletedAtMs": 3000,
+          "replies": 0, "notDelivered": [{"agent": "prn-000005", "limit": "conversation.agent_run"}]}
+       ],
+       "more": true}}},
+    {"name": "a page of a thread", "kind": "answer",
+     "document": {"answer": "messages", "with": {
+       "messages": [
+         {"id": "msg-3", "conversation": "cnv-1", "seq": 3, "threadRoot": 1, "author": "prn-theo", "onBehalfOf": [],
+          "body": "looks good", "mentions": [], "clientId": "c-3", "createdAtMs": 4000, "replies": 0}
+       ],
+       "more": false, "following": true}}},
+    {"name": "what the caller may do", "kind": "answer",
+     "document": {"answer": "granted", "with": ["conversation.read", "message.post"]}},
+    {"name": "what happened since", "kind": "answer",
+     "document": {"answer": "watched", "with": {
+       "gap": true,
+       "events": [
+         {"seq": 41, "event": {"event": "conversation", "id": "cnv-1", "kind": "channel", "visibility": "private", "name": "plans", "lastSeq": 3, "purgedThrough": 0}},
+         {"seq": 42, "event": {"event": "posted", "id": "msg-3", "conversation": "cnv-1", "seq": 3, "author": "prn-theo", "onBehalfOf": [],
+                              "body": "looks good", "mentions": [], "clientId": "c-3", "createdAtMs": 4000, "replies": 0}},
+         {"seq": 43, "event": {"event": "reacted", "conversation": "cnv-1", "seq": 3, "reactions": [{"emoji": "🎉", "by": ["prn-mina"]}]}},
+         {"seq": 44, "event": {"event": "purged", "conversation": "cnv-1", "through": 2}},
+         {"seq": 45, "event": {"event": "entered", "conversation": "cnv-1", "principal": "prn-zoe"}},
+         {"seq": 46, "event": {"event": "left", "conversation": "cnv-1", "principal": "prn-zoe"}}
+       ],
+       "next": 46, "more": false}}},
+    {"name": "one file of a message", "kind": "answer",
+     "document": {"answer": "attachment", "with": {"id": "att-1", "name": "plan.png", "mediaType": "image/png", "bytes": 2048,
+       "sha256": "abababababababababababababababababababababababababababababababab"}}},
+    {"name": "what the caller chose", "kind": "answer",
+     "document": {"answer": "notifications", "with": {"default": {"level": "none"}, "muted": ["prn-zoe"]}}},
+    {"name": "nothing chosen", "kind": "answer",
+     "document": {"answer": "notifications", "with": {"muted": []}}},
+    {"name": "what was found", "kind": "answer",
+     "document": {"answer": "found", "with": {
+       "hits": [
+         {"id": "msg-3", "conversation": "cnv-1", "seq": 3, "threadRoot": 1, "author": "prn-theo", "onBehalfOf": [],
+          "body": "looks good", "mentions": [], "clientId": "c-3", "createdAtMs": 4000, "replies": 0}
+       ],
+       "next": {"atMs": 4000, "conversation": "cnv-1", "seq": 3},
+       "complete": false}}},
+    {"name": "a page of the audit", "kind": "answer",
+     "document": {"answer": "audit", "with": {
+       "entries": [
+         {"seq": 1, "previousHash": "0000000000000000000000000000000000000000000000000000000000000000",
+          "hash": "df4d5442031ff73972ad047043454c75f4191fae1641ded2137a430b1c52d1d9",
+          "atMs": 1000, "principal": "prn-mina", "action": "conversation.create",
+          "resource": {"scope": {"in": "organization", "id": "org-harbor"}, "kind": "organization", "id": "org-harbor"}}
+       ],
+       "more": true}}},
+
+    {"name": "a page of messages on its own", "kind": "messagePage",
+     "document": {"messages": [], "more": false}}
+  ]
+}

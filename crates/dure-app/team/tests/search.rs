@@ -259,7 +259,7 @@ fn a_search_is_for_one_line_of_text() {
     ] {
         assert_eq!(
             world.ask("prn-mina", search(text, None, None, 5)),
-            Err(Refusal::InvalidSearch(why)),
+            Err(Refusal::InvalidSearch(why.into())),
             "{text:?}"
         );
     }

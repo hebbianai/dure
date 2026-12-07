@@ -60,7 +60,7 @@ impl Draft<'_> {
         }
         let files = self.attached(actor, posting, &place)?;
         let body = self.wording(actor, posting.body);
-        check_body(&body, !files.is_empty()).map_err(Refusal::InvalidBody)?;
+        check_body(&body, !files.is_empty()).map_err(|why| Refusal::InvalidBody(why.into()))?;
 
         let mentions = self.mentions(actor, posting.mentions, &found, &place)?;
         let sender = self.sender(asked)?;
@@ -285,7 +285,8 @@ impl Draft<'_> {
             &self.host.message_ref(&message.id),
         )?;
         let body = self.wording(actor, body);
-        check_body(&body, !message.attachments.is_empty()).map_err(Refusal::InvalidBody)?;
+        check_body(&body, !message.attachments.is_empty())
+            .map_err(|why| Refusal::InvalidBody(why.into()))?;
         self.changes.push(Change::EditMessage {
             conversation: conversation.clone(),
             seq,

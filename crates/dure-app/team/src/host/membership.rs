@@ -46,7 +46,7 @@ impl Draft<'_> {
                 Err(Refusal::ClientIdReused)
             };
         }
-        check_name(name).map_err(Refusal::InvalidName)?;
+        check_name(name).map_err(|why| Refusal::InvalidName(why.into()))?;
         if self.host.facts.channel_named(name).is_some() {
             return Err(Refusal::NameTaken);
         }

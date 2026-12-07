@@ -853,3 +853,198 @@ fn what_became_of_a_delivery_that_waited_keeps_its_shape() {
         assert_eq!(serde_json::to_value(state).expect("encodes"), json!(name));
     }
 }
+
+#[derive(serde::Deserialize)]
+struct Golden {
+    documents: Vec<GoldenDocument>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GoldenDocument {
+    name: String,
+    kind: String,
+    document: serde_json::Value,
+}
+
+/// Decodes `document` as `T` and encodes it again.
+fn through<T>(document: &serde_json::Value, name: &str) -> serde_json::Value
+where
+    T: serde::de::DeserializeOwned + serde::Serialize,
+{
+    let decoded: T = serde_json::from_value(document.clone())
+        .unwrap_or_else(|error| panic!("{name} decodes: {error}"));
+    serde_json::to_value(&decoded).expect("encodes")
+}
+
+#[test]
+fn the_golden_documents_decode_and_encode_to_themselves() {
+    use dure_team::host::{Answer, MessagePage};
+
+    let golden: Golden = serde_json::from_str(include_str!("../testdata/wire-v1.json"))
+        .expect("the documents parse");
+    let mut kinds = std::collections::BTreeMap::new();
+    for golden in &golden.documents {
+        let again = match golden.kind.as_str() {
+            "refusal" => through::<Refusal>(&golden.document, &golden.name),
+            "answer" => through::<Answer>(&golden.document, &golden.name),
+            "messagePage" => through::<MessagePage>(&golden.document, &golden.name),
+            other => panic!("{}: unknown kind {other}", golden.name),
+        };
+        assert_eq!(again, golden.document, "{}", golden.name);
+        *kinds.entry(golden.kind.as_str()).or_insert(0) += 1;
+    }
+    assert_eq!(
+        kinds.into_iter().collect::<Vec<_>>(),
+        [("answer", 11), ("messagePage", 1), ("refusal", 7)]
+    );
+    // None of them read as something this build does not know.
+    for golden in &golden.documents {
+        match golden.kind.as_str() {
+            "refusal" => assert_ne!(
+                serde_json::from_value::<Refusal>(golden.document.clone()).expect("decodes"),
+                Refusal::Unknown,
+                "{}",
+                golden.name
+            ),
+            "answer" => assert_ne!(
+                serde_json::from_value::<Answer>(golden.document.clone()).expect("decodes"),
+                Answer::Unknown,
+                "{}",
+                golden.name
+            ),
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn a_refusal_and_an_answer_say_what_they_are() {
+    use dure_team::host::{Answer, Event, MessagePage};
+    use dure_team::id::LimitKind;
+    use dure_team::policy::{DenyReason, RowError};
+
+    // What this build refuses with reads as what it was.
+    for (refusal, document) in [
+        (
+            Refusal::Denied(DenyReason::NeedsAttestation),
+            json!({"refused": "denied", "why": "needs_attestation"}),
+        ),
+        (
+            Refusal::Row(RowError::RequiresRole),
+            json!({"refused": "row", "why": "requires_role"}),
+        ),
+        (
+            Refusal::InvalidFile("too_large".into()),
+            json!({"refused": "invalid_file", "why": "too_large"}),
+        ),
+        (
+            Refusal::Limited {
+                limit: LimitKind::new("agent.reactions").expect("valid"),
+                digest: false,
+                until_ms: Some(60_000),
+            },
+            json!({
+                "refused": "limited",
+                "why": {"limit": "agent.reactions", "digest": false, "untilMs": 60000},
+            }),
+        ),
+        (Refusal::PersonOnly, json!({"refused": "person_only"})),
+        (Refusal::DiskLow, json!({"refused": "disk_low"})),
+    ] {
+        assert_eq!(serde_json::to_value(&refusal).expect("encodes"), document);
+        assert_eq!(
+            serde_json::from_value::<Refusal>(document).expect("decodes"),
+            refusal
+        );
+    }
+    // What a newer host refuses with, or says a text is, is not guessed
+    // at: the refusal is one this build does not know, the reason is kept
+    // as it came, and a reason for a denial or a row reads as unknown.
+    let newer = json!({"refused": "quota_exceeded", "why": {"quota": "seats", "max": 5}});
+    assert_eq!(
+        serde_json::from_value::<Refusal>(newer).expect("decodes"),
+        Refusal::Unknown
+    );
+    assert_eq!(
+        serde_json::from_value::<Refusal>(json!({"refused": "new_and_bare"})).expect("decodes"),
+        Refusal::Unknown
+    );
+    // A refusal this build knows as saying nothing more is still what it
+    // says when a newer host puts something beside it.
+    let with_more = json!({"refused": "unknown_message", "why": {"seq": 9}});
+    assert_eq!(
+        serde_json::from_value::<Refusal>(with_more).expect("decodes"),
+        Refusal::UnknownMessage
+    );
+    // One that must say more, and says it wrongly or not at all, is not
+    // read: nothing is made up for it.
+    for malformed in [
+        json!({"refused": "limited", "why": "soon"}),
+        json!({"refused": "limited"}),
+        json!({"refused": "invalid_body"}),
+        json!({"why": "no_grant"}),
+        json!("denied"),
+    ] {
+        assert!(
+            serde_json::from_value::<Refusal>(malformed.clone()).is_err(),
+            "{malformed}"
+        );
+    }
+    assert_eq!(
+        serde_json::from_value::<Refusal>(json!({"refused": "invalid_body", "why": "too_poetic"}))
+            .expect("decodes"),
+        Refusal::InvalidBody("too_poetic".into())
+    );
+    assert_eq!(
+        serde_json::from_value::<Refusal>(json!({"refused": "denied", "why": "bad_moon"}))
+            .expect("decodes"),
+        Refusal::Denied(DenyReason::Unknown)
+    );
+    assert_eq!(
+        serde_json::from_value::<Refusal>(json!({"refused": "row", "why": "bad_moon"}))
+            .expect("decodes"),
+        Refusal::Row(RowError::Unknown)
+    );
+
+    // An answer this build does not know reads as unknown, and so does one
+    // event among others: the rest of the page is read.
+    let newer = json!({"answer": "poll_results", "with": {"votes": [1, 2, 3]}});
+    assert_eq!(
+        serde_json::from_value::<Answer>(newer).expect("decodes"),
+        Answer::Unknown
+    );
+    let page = json!({
+        "answer": "watched",
+        "with": {
+            "gap": false,
+            "events": [
+                {"seq": 7, "event": {"event": "pinned", "conversation": "cnv-1", "seq": 3}},
+                {"seq": 8, "event": {"event": "left", "conversation": "cnv-1", "principal": "prn-zoe"}},
+            ],
+            "next": 8,
+            "more": false,
+        },
+    });
+    let Answer::Watched(watched) = serde_json::from_value::<Answer>(page).expect("decodes") else {
+        panic!("a page of events");
+    };
+    assert_eq!(watched.events[0].event, Event::Unknown);
+    assert_eq!(
+        watched.events[1].event,
+        Event::Left {
+            conversation: conversation("cnv-1"),
+            principal: principal("prn-zoe"),
+        }
+    );
+    // A timeline's page does not say whether a thread is followed.
+    let timeline = MessagePage {
+        messages: Vec::new(),
+        more: false,
+        following: None,
+    };
+    assert_eq!(
+        serde_json::to_value(Answer::Messages(timeline)).expect("encodes"),
+        json!({"answer": "messages", "with": {"messages": [], "more": false}})
+    );
+}

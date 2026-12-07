@@ -1,6 +1,8 @@
 //! What a principal has read: one mark per conversation, kept on the host
 //! so it follows a person across their devices.
 
+use serde::{Deserialize, Serialize};
+
 use super::decide::Draft;
 use super::{Change, Host, Refusal, Reply};
 use crate::conversation::Conversation;
@@ -15,7 +17,8 @@ use crate::retention::Retention;
 pub const MAX_MENTIONS_COUNTED: usize = 100;
 
 /// One conversation in a list, with what its reader has not read yet.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Listed {
     pub conversation: Conversation,
     /// The last message the reader has read, or zero.
@@ -25,9 +28,11 @@ pub struct Listed {
     /// How many of those name the reader, up to [`MAX_MENTIONS_COUNTED`].
     pub mentions: usize,
     /// What the reader chose to be alerted by here, if they chose.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notifications: Option<NotificationPref>,
     /// How long messages are kept here, when anything says: the
     /// conversation's own retention, or else the organization's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retention: Option<Retention>,
 }
 

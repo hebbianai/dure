@@ -157,7 +157,7 @@ fn a_reaction_is_one_short_token() {
     ] {
         assert_eq!(
             world.run("prn-theo", react("general", 1, emoji, true)),
-            Err(Refusal::InvalidReaction(why)),
+            Err(Refusal::InvalidReaction(why.into())),
             "{emoji:?}"
         );
     }

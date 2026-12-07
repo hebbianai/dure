@@ -1,11 +1,14 @@
 //! What a relation row must satisfy before a store writes it.
 
+use serde::{Deserialize, Serialize};
+
 use crate::policy::facts::{MAX_SET_ROWS, PolicyFacts};
 use crate::policy::relation::{RelationRow, Subject};
 use crate::policy::vocabulary::Policy;
 use crate::resource::Scope;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum RowError {
     UnknownRole,
     UnknownResourceKind,
@@ -28,6 +31,9 @@ pub enum RowError {
     /// The set's role is not one that can be held on the set's object.
     SetRoleNotForObject,
     TooManySetRows,
+    /// A reason a newer peer sent that this build does not know.
+    #[serde(other)]
+    Unknown,
 }
 
 /// Whether `row` may be written. A store calls this inside the transaction

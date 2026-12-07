@@ -291,7 +291,7 @@ fn a_file_is_refused_when_its_name_or_what_was_received_is_not_acceptable() {
     ] {
         assert_eq!(
             world.run("prn-theo", command.clone()),
-            Err(Refusal::InvalidFile(why)),
+            Err(Refusal::InvalidFile(why.into())),
             "{command:?}"
         );
     }
@@ -406,19 +406,19 @@ fn a_message_says_something_or_carries_a_file() {
     let empty = carrying(&mut world, "general", "", &[]);
     assert_eq!(
         world.run("prn-theo", empty),
-        Err(Refusal::InvalidBody("empty"))
+        Err(Refusal::InvalidBody("empty".into()))
     );
     // Beside a file the text may be empty, and is otherwise held to what
     // any text is.
     let blank = carrying(&mut world, "general", "  ", &[&file]);
     assert_eq!(
         world.run("prn-theo", blank),
-        Err(Refusal::InvalidBody("empty"))
+        Err(Refusal::InvalidBody("empty".into()))
     );
     let bell = carrying(&mut world, "general", "a\u{7}", &[&file]);
     assert_eq!(
         world.run("prn-theo", bell),
-        Err(Refusal::InvalidBody("control_character"))
+        Err(Refusal::InvalidBody("control_character".into()))
     );
     let only_file = carrying(&mut world, "general", "", &[&file]);
     let seq = posted(world.run("prn-theo", only_file));
@@ -438,7 +438,7 @@ fn a_message_says_something_or_carries_a_file() {
     let plain = world.post("prn-theo", "general", None, "words", &[]);
     assert_eq!(
         world.run("prn-theo", edit(plain, "")),
-        Err(Refusal::InvalidBody("empty"))
+        Err(Refusal::InvalidBody("empty".into()))
     );
 }
 

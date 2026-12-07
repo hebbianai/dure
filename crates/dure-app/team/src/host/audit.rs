@@ -9,6 +9,8 @@
 //!   working for, whoever owns it.
 //! - A denial is recorded once per window, whoever was denied.
 
+use serde::{Deserialize, Serialize};
+
 use super::{Caller, Change, Command, Host, Query, Refusal};
 use crate::audit::{AuditEntry, AuditRecord, GENESIS, seal, window_start};
 use crate::names::action;
@@ -23,7 +25,8 @@ pub enum Request<'a> {
 }
 
 /// A page of the audit log, oldest first.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AuditPage {
     pub entries: Vec<AuditEntry>,
     /// Whether more entries follow the last one of this page.

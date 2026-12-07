@@ -328,21 +328,24 @@ fn only_who_manages_the_organization_sets_a_limit_and_only_one_that_can_hold() {
             ),
             Refusal::UnknownPrincipal,
         ),
-        (posts(at_once(5)), Refusal::InvalidLimit("window_missing")),
+        (
+            posts(at_once(5)),
+            Refusal::InvalidLimit("window_missing".into()),
+        ),
         (
             set("agent.queued", for_principal(&lead), per_minute(5)),
-            Refusal::InvalidLimit("window_not_counted"),
+            Refusal::InvalidLimit("window_not_counted".into()),
         ),
         (
             set("agent.incoming", in_conversation("general"), per_minute(5)),
-            Refusal::InvalidLimit("not_counted_there"),
+            Refusal::InvalidLimit("not_counted_there".into()),
         ),
         (
             posts(Some(Limit {
                 max: 5,
                 window_ms: Some(1),
             })),
-            Refusal::InvalidLimit("window_out_of_range"),
+            Refusal::InvalidLimit("window_out_of_range".into()),
         ),
     ];
     let written = world.host.written();

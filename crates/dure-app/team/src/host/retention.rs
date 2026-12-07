@@ -40,7 +40,7 @@ impl Draft<'_> {
             self.conversation(conversation)?;
         }
         if let Some(retention) = to {
-            check_retention(retention).map_err(Refusal::InvalidRetention)?;
+            check_retention(retention).map_err(|why| Refusal::InvalidRetention(why.into()))?;
         }
         if self.host.facts.retention(conversation).as_ref() != to {
             self.changes.push(Change::SetRetention {

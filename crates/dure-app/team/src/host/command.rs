@@ -1,6 +1,8 @@
 //! What can be asked of a host, what it answers, and what it writes.
 
-use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
+
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::log::Happened;
 use crate::admission::{Counter, CounterKey, Limit, LimitPlace};
@@ -17,6 +19,7 @@ use crate::notify::{Alert, NotificationPref};
 use crate::policy::{Actor, Context, DenyReason, RelationRow, RowError};
 use crate::principal::PrincipalFacts;
 use crate::retention::Retention;
+use crate::wire::or_bare;
 
 /// Who sends a command, as the transport proved it.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -260,8 +263,21 @@ pub enum Reply {
     },
 }
 
-/// Why a command was not carried out. Nothing was changed.
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// A short name for why something a request said is not acceptable, such
+/// as `too_long`. The names this build gives are its own; one a newer host
+/// gives is carried as it came.
+pub type Why = Cow<'static, str>;
+
+/// Why a command was not carried out, or a query not answered. Nothing was
+/// changed.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(
+    remote = "Self",
+    tag = "refused",
+    content = "why",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
 pub enum Refusal {
     Denied(DenyReason),
     /// A relation row the command would write is not one that may exist.
@@ -293,11 +309,11 @@ pub enum Refusal {
     /// The client id was already used for something else: another message,
     /// another file, another channel.
     ClientIdReused,
-    InvalidName(&'static str),
-    InvalidBody(&'static str),
-    InvalidReaction(&'static str),
-    InvalidFile(&'static str),
-    InvalidSearch(&'static str),
+    InvalidName(Why),
+    InvalidBody(Why),
+    InvalidReaction(Why),
+    InvalidFile(Why),
+    InvalidSearch(Why),
     TooManyAttachments,
     /// No such file for the author to attach, or for the asker to fetch
     /// through that message. Someone else's file, one of another
@@ -338,10 +354,28 @@ pub enum Refusal {
     },
     /// A limit this build does not ask.
     UnknownLimit,
-    InvalidLimit(&'static str),
-    InvalidRetention(&'static str),
+    InvalidLimit(Why),
+    InvalidRetention(Why),
     /// A command or query this build does not know.
     Unsupported,
+    /// A refusal a newer host gave that this build does not know. Nothing
+    /// was done, and no more is known of why.
+    #[serde(other)]
+    Unknown,
+}
+
+impl Serialize for Refusal {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        Refusal::serialize(self, serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Refusal {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        or_bare(deserializer, "refused", |document| {
+            Refusal::deserialize(document)
+        })
+    }
 }
 
 impl From<DenyReason> for Refusal {

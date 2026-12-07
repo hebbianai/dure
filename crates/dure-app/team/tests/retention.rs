@@ -93,11 +93,11 @@ fn only_who_manages_the_organization_sets_how_long_messages_are_kept() {
         ),
         (
             retention(None, keeps(Some(HOUR - 1), None)),
-            Refusal::InvalidRetention("age_too_short"),
+            Refusal::InvalidRetention("age_too_short".into()),
         ),
         (
             retention(Some("general"), keeps(None, Some(0))),
-            Refusal::InvalidRetention("keeps_nothing"),
+            Refusal::InvalidRetention("keeps_nothing".into()),
         ),
     ] {
         assert_eq!(

@@ -1,6 +1,6 @@
 //! What can be read from a host. Reading changes nothing.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::audit::AuditPage;
 use super::files::fetch;
@@ -15,6 +15,7 @@ use crate::id::{Action, AttachmentId, ResourceId};
 use crate::names::action;
 use crate::policy::{Actor, DenyReason, MAX_PAGE, PageRequest, authorized_objects};
 use crate::resource::ResourceRef;
+use crate::wire::or_bare;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(
@@ -80,12 +81,21 @@ pub enum Query {
     Unsupported,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(
+    remote = "Self",
+    tag = "answer",
+    content = "with",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
 pub enum Answer {
     Conversations {
         items: Vec<Listed>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         next: Option<ResourceId>,
         /// Until when the list holds if no relation or standing changes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         valid_until_ms: Option<i64>,
     },
     Messages(MessagePage),
@@ -97,16 +107,35 @@ pub enum Answer {
     /// The file, as the message carries it. The store hands its bytes to
     /// whoever was answered this.
     Attachment(Attachment),
+    /// An answer a newer host gave that this build does not know.
+    #[serde(other)]
+    Unknown,
+}
+
+impl Serialize for Answer {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        Answer::serialize(self, serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Answer {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        or_bare(deserializer, "answer", |document| {
+            Answer::deserialize(document)
+        })
+    }
 }
 
 /// Messages in sequence order, oldest first.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MessagePage {
     pub messages: Vec<Message>,
     /// Whether more messages lie beyond this page, in the direction asked.
     pub more: bool,
     /// For the replies to a message: whether the caller follows that
     /// thread. `None` for a conversation's top-level messages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub following: Option<bool>,
 }
 

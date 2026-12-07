@@ -43,11 +43,13 @@ impl SearchCursor {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Hits {
     /// The messages that match, newest first, as they are now.
     pub hits: Vec<Message>,
     /// Where to search on from, when more may match.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next: Option<SearchCursor>,
     /// Whether every conversation the asker reads was searched. Not so
     /// when they read more than one search covers.
@@ -70,7 +72,7 @@ pub(super) fn search(
     caller: &Caller,
     wanted: &Wanted<'_>,
 ) -> Result<Hits, Refusal> {
-    check_line(wanted.text, MAX_SEARCH_BYTES).map_err(Refusal::InvalidSearch)?;
+    check_line(wanted.text, MAX_SEARCH_BYTES).map_err(|why| Refusal::InvalidSearch(why.into()))?;
     let (readable, complete) = searched(host, actor, caller, wanted.conversation)?;
     let limit = wanted.limit.clamp(1, MAX_PAGE);
     let asked: Vec<ResourceId> = readable.iter().cloned().collect();

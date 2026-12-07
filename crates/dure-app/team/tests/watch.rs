@@ -66,6 +66,7 @@ fn told(event: &Event) -> String {
             conversation,
             principal,
         } => format!("left {conversation} {principal}"),
+        Event::Unknown => "unknown".to_string(),
     }
 }
 

@@ -201,7 +201,7 @@ fn a_text_is_measured_as_it_is_kept() {
     let from_agent = world.message("general", None, long.trim_end(), &[]);
     assert_eq!(
         world.as_agent("prn-theo", "bot", NOW, from_agent),
-        Err(LinkRefusal::Host(Refusal::InvalidBody("too_long")))
+        Err(LinkRefusal::Host(Refusal::InvalidBody("too_long".into())))
     );
     // A person's is kept as written, so it is measured as written.
     world.post("prn-theo", "general", None, long.trim_end(), &[]);

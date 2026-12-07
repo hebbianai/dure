@@ -136,7 +136,7 @@ impl Draft<'_> {
             }
         }
         if let Some(limit) = to {
-            check_limit(spec, place, limit).map_err(Refusal::InvalidLimit)?;
+            check_limit(spec, place, limit).map_err(|why| Refusal::InvalidLimit(why.into()))?;
         }
         // Setting what is already set writes nothing.
         if self.host.facts.limit(kind, place).as_ref() != to {

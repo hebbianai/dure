@@ -30,7 +30,7 @@ impl Draft<'_> {
             &self.host.conversation_ref(conversation),
         )?;
         let message = self.message(conversation, seq)?;
-        check_reaction(emoji).map_err(Refusal::InvalidReaction)?;
+        check_reaction(emoji).map_err(|why| Refusal::InvalidReaction(why.into()))?;
 
         let kind = message
             .reactions
