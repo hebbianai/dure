@@ -204,9 +204,10 @@ export async function tryUpgradeManagedHmuxShell(
 		);
 	}
 	const state = useStore.getState();
+	// The Host also reports that it found no agent, which is stored as null.
 	if (
-		state.sessionAgentPin[sourceBinding.sessionId] !== undefined ||
-		state.sessionAgent[sourceBinding.sessionId] !== undefined ||
+		state.sessionAgentPin[sourceBinding.sessionId] ||
+		state.sessionAgent[sourceBinding.sessionId] ||
 		state.agents.some((agent) => agent.sessionId === sourceBinding.sessionId)
 	) {
 		throw new PaneCommandError(

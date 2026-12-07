@@ -1,5 +1,9 @@
-//! Bounded transport for the app-owned Claude hook. The app's existing hook
-//! endpoint normalizes the event and the Host owns identity/activity admission.
+//! Bounded transport for the managed Claude hook. The Host's state-report
+//! broker decides each event (#1277): the published hook names the app's
+//! validated `hmux-runtime` in `DURE_HMUX_RUNTIME_EXECUTABLE`, and the event
+//! goes to that runtime's broker whether or not the app runs. A hook published
+//! before that names no runtime and posts to the app's `/hooks/claude`, which
+//! hands the event to the same broker.
 
 mod coalescing;
 mod descriptor;
@@ -7,7 +11,7 @@ mod descriptor;
 use std::{
     collections::{BTreeMap, VecDeque},
     io::Write,
-    path::Path,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -26,6 +30,9 @@ const TOTAL_TIMEOUT: Duration = Duration::from_millis(2_400);
 const PING_TIMEOUT: Duration = Duration::from_millis(350);
 const CAPABILITY: &str = "managed_claude_host_report_causality_v1";
 const SOURCE_SEQUENCE_HEADER: &str = "x-hebbian-hmux-source-sequence";
+/// The `hmux-runtime` whose broker decides this hook's events, as the
+/// published hook names it.
+const RUNTIME_ENV: &str = "DURE_HMUX_RUNTIME_EXECUTABLE";
 const PARENT_PROCESS_HEADER: &str = "x-hebbian-hook-parent-process-id";
 const FENCE_HEADERS: [(&str, &str); 7] = [
     ("X-Hebbian-Hmux-Session-Id", "HMUX_SESSION_ID"),
@@ -46,10 +53,13 @@ pub enum HookFailure {
     AppNotFound,
     /// The app answered the report with a refusal it named.
     Rejected,
-    /// The app is published but did not answer: busy, restarting or closed.
+    /// The app or the broker did not answer: busy, restarting or closed.
     Unavailable,
-    /// The app has not confirmed the report within the budget.
+    /// The report was not confirmed within the budget.
     Timeout,
+    /// The broker answered, but the Host did not take the report: its session
+    /// moved to another generation or exited since the event.
+    NotApplied,
 }
 
 impl HookFailure {
@@ -62,6 +72,7 @@ impl HookFailure {
             Self::Rejected => "managed_hook_report_rejected",
             Self::Unavailable => "managed_hook_report_unavailable",
             Self::Timeout => "managed_hook_report_timeout",
+            Self::NotApplied => "managed_hook_report_not_applied",
         }
     }
 
@@ -70,7 +81,7 @@ impl HookFailure {
     /// fails the hook: input or fence that cannot be reported, no app at all,
     /// or an app that refuses the report.
     pub fn degrades(self) -> bool {
-        matches!(self, Self::Unavailable | Self::Timeout)
+        matches!(self, Self::Unavailable | Self::Timeout | Self::NotApplied)
     }
 }
 
@@ -123,6 +134,31 @@ fn fence_headers(environment: &BTreeMap<String, String>) -> Result<HeaderMap, Ho
         );
     }
     Ok(headers)
+}
+
+/// The exact Host generation the hook's environment names, validated as
+/// [`fence_headers`] validates it.
+fn session_fence(
+    environment: &BTreeMap<String, String>,
+) -> Result<hmux_client::SessionFence, HookFailure> {
+    fence_headers(environment)?;
+    let value = |variable: &str| {
+        environment
+            .get(variable)
+            .map(|value| value.trim().to_owned())
+            .ok_or(HookFailure::InvalidFence)
+    };
+    Ok(hmux_client::SessionFence {
+        workspace_id: value("HMUX_WORKSPACE_ID")?,
+        session_id: value("HMUX_SESSION_ID")?,
+        runner_principal: value("HMUX_RUNNER_PRINCIPAL")?,
+        runner_instance: value("HMUX_RUNNER_INSTANCE")?,
+        channel_epoch: value("HMUX_CHANNEL_EPOCH")?
+            .parse()
+            .map_err(|_| HookFailure::InvalidFence)?,
+        host_instance_id: value("HMUX_HOST_INSTANCE_ID")?,
+        terminal_epoch: value("HMUX_TERMINAL_EPOCH")?,
+    })
 }
 
 /// The process that ran this hook. Claude starts each hook command as its own
@@ -427,6 +463,66 @@ async fn deliver_to_candidates(
     remaining(deadline).and(Err(HookFailure::Unavailable))
 }
 
+/// The coalescing stamp of a PreToolUse: one the hook reported moments ago
+/// for the same conversation needs no second report.
+fn pre_tool_stamp(
+    root: Option<&descriptor::AppRoot>,
+    input: &Input,
+    headers: &HeaderMap,
+) -> Option<coalescing::Stamp> {
+    let root = root?;
+    input
+        .pre_tool_conversation
+        .as_deref()
+        .map(|conversation| coalescing::Stamp::new(&root.path, conversation, headers))
+}
+
+/// Hand the event to `runtime`'s broker, which decides it with the
+/// provider-owned rules and delivers it to the exact Host generation.
+async fn report_to_broker(
+    runtime: PathBuf,
+    fence: hmux_client::SessionFence,
+    headers: HeaderMap,
+    sequence: u64,
+    parent_process: Option<u32>,
+    raw: Vec<u8>,
+) -> Result<(), HookFailure> {
+    let input = bounded_body(raw)?;
+    let root = descriptor::app_root();
+    let stamp = pre_tool_stamp(root.as_ref(), &input, &headers);
+    if stamp.as_ref().is_some_and(coalescing::Stamp::recent) {
+        return Ok(());
+    }
+    let event: Value =
+        serde_json::from_slice(&input.body).map_err(|_| HookFailure::InvalidInput)?;
+    let directory = runtime
+        .parent()
+        .map(Path::to_path_buf)
+        .ok_or(HookFailure::Unavailable)?;
+    let reported = tokio::task::spawn_blocking(move || {
+        hmux_client::ManagedClaudeHookReporter::new(runtime, directory).report(
+            fence,
+            event,
+            sequence,
+            parent_process,
+        )
+    })
+    .await
+    .map_err(|_| HookFailure::Unavailable)?;
+    match reported {
+        Ok(_) => {
+            if let (Some(stamp), Some(true)) = (&stamp, root.map(|root| root.writable)) {
+                stamp.record();
+            }
+            Ok(())
+        }
+        Err(error) if error.code() == "hmux_claude_hook_report_refused" => {
+            Err(HookFailure::NotApplied)
+        }
+        Err(_) => Err(HookFailure::Unavailable),
+    }
+}
+
 async fn deliver(
     root: descriptor::AppRoot,
     headers: HeaderMap,
@@ -434,10 +530,7 @@ async fn deliver(
     deadline: Instant,
 ) -> Result<(), HookFailure> {
     let input = bounded_body(raw)?;
-    let stamp = input
-        .pre_tool_conversation
-        .as_deref()
-        .map(|conversation| coalescing::Stamp::new(&root.path, conversation, &headers));
+    let stamp = pre_tool_stamp(Some(&root), &input, &headers);
     if stamp.as_ref().is_some_and(coalescing::Stamp::recent) {
         return Ok(());
     }
@@ -522,7 +615,11 @@ pub async fn run() -> Result<(), HookFailure> {
                 .map(|value| ((*variable).into(), value))
         })
         .collect();
-    let headers = report_headers(&environment, sequence, hook_parent_process())?;
+    let parent_process = hook_parent_process();
+    let headers = report_headers(&environment, sequence, parent_process)?;
+    let runtime = std::env::var_os(RUNTIME_ENV)
+        .map(PathBuf::from)
+        .filter(|runtime| runtime.is_absolute());
     let deadline = Instant::now() + TOTAL_TIMEOUT;
     let expires = tokio::time::Instant::from_std(deadline);
     let mut raw = Vec::new();
@@ -542,12 +639,24 @@ pub async fn run() -> Result<(), HookFailure> {
         let mut stdout = std::io::stdout().lock();
         let _ = writeln!(stdout, "{output}").and_then(|()| stdout.flush());
     }
-    let delivered = match descriptor::app_root() {
-        Some(root) => tokio::time::timeout_at(expires, deliver(root, headers, raw, deadline))
+    let delivered = match (runtime, descriptor::app_root()) {
+        (Some(runtime), _) => {
+            let fence = session_fence(&environment)?;
+            tokio::time::timeout_at(
+                expires,
+                report_to_broker(runtime, fence, headers, sequence, parent_process, raw),
+            )
             .await
             .map_err(|_| HookFailure::Timeout)
-            .and_then(|delivered| delivered),
-        None => Err(HookFailure::AppNotFound),
+            .and_then(|delivered| delivered)
+        }
+        (None, Some(root)) => {
+            tokio::time::timeout_at(expires, deliver(root, headers, raw, deadline))
+                .await
+                .map_err(|_| HookFailure::Timeout)
+                .and_then(|delivered| delivered)
+        }
+        (None, None) => Err(HookFailure::AppNotFound),
     };
     completed(delivered, guidance.is_some())
 }
