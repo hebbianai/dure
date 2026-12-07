@@ -4,7 +4,7 @@ mod support;
 
 use dure_team::conversation::{DeliveryState, Visibility};
 use dure_team::home::{
-    AgentSettings, HomeRefusal, MentionPolicy, TurnCause, acting_for, start_child,
+    AgentSettings, HomeRefusal, MentionPolicy, Observed, TurnCause, acting_for, start_child,
 };
 use dure_team::host::{Acting, Answer, Command, HostFacts, Query, Refusal, Reply, Settlement};
 use dure_team::id::PrincipalId;
@@ -927,4 +927,121 @@ fn whoever_may_write_but_not_call_on_agents_reaches_no_agent() {
     // unnamed either.
     world.post("prn-vera", "design", Some(root), "looks fine", &[]);
     assert!(deliveries(&world).is_empty());
+}
+
+/// The state of the one delivery of message `seq`.
+fn state_of(world: &World, seq: u64) -> DeliveryState {
+    let mut made = world
+        .host
+        .deliveries()
+        .filter(|delivery| delivery.seq == seq);
+    let state = made.next().expect("a delivery").state;
+    assert!(made.next().is_none(), "one delivery of that message");
+    state
+}
+
+#[test]
+fn a_delivery_that_waits_for_a_turn_to_end_is_held_then_taken() {
+    let Design {
+        mut world, lead, ..
+    } = design();
+    // The lead is in a turn of Mina's own. What Theo sends it waits.
+    world.turn_starts("prn-mina", "lead", TurnCause::Owner);
+    let seq = world.post("prn-theo", "design", None, "lead, a question", &[&lead]);
+    assert!(world.link("prn-mina").deliver(NOW).is_empty());
+    assert_eq!(state_of(&world, seq), DeliveryState::Held);
+    // It is at the backend now: the host does not send it again, and it no
+    // longer counts as waiting to be sent.
+    assert!(world.link("prn-mina").deliver(NOW).is_empty());
+    assert_eq!(world.host.queued(&lead, 10), 0);
+
+    // The turn ends, the agent gets it, and the host is told.
+    let moved = world.turn_ends("prn-mina", "lead");
+    assert_eq!(moved.inbox.len(), 1);
+    assert_eq!(state_of(&world, seq), DeliveryState::Taken);
+    // Telling it again, or anything else after the end, changes nothing.
+    let delivery = world
+        .host
+        .deliveries()
+        .find(|delivery| delivery.seq == seq)
+        .expect("made")
+        .id
+        .clone();
+    let written = world.host.written();
+    for settlement in [
+        Settlement::Taken,
+        Settlement::Held,
+        Settlement::Dropped,
+        Settlement::Refused,
+    ] {
+        let settle = Command::Settle {
+            delivery: delivery.clone(),
+            settlement,
+        };
+        let from_mina = caller_at("prn-mina", "home-mina");
+        assert_eq!(
+            world.host.run(&world.policy, &from_mina, &settle),
+            Ok(Reply::Done)
+        );
+    }
+    assert_eq!(world.host.written(), written);
+    assert_eq!(state_of(&world, seq), DeliveryState::Taken);
+}
+
+#[test]
+fn a_delivery_that_waited_and_was_let_go_is_reported_as_dropped() {
+    let Design {
+        mut world, lead, ..
+    } = design();
+    // Held while the lead works for Mina, and the lead's process exits:
+    // nothing that waited will be read.
+    world.turn_starts("prn-mina", "lead", TurnCause::Owner);
+    let first = world.post("prn-theo", "design", None, "lead?", &[&lead]);
+    assert!(world.link("prn-mina").deliver(NOW).is_empty());
+    assert_eq!(state_of(&world, first), DeliveryState::Held);
+    let moved = world.observe("prn-mina", "lead", &Observed::Exited);
+    assert_eq!(moved.dropped.len(), 1);
+    assert_eq!(state_of(&world, first), DeliveryState::Dropped);
+
+    // Held again, and Mina closes her lead to everyone but herself before
+    // the turn ends: it is dropped then, and the host is told the same.
+    world.turn_starts("prn-mina", "lead", TurnCause::Owner);
+    let second = world.post("prn-theo", "design", None, "lead??", &[&lead]);
+    assert!(world.link("prn-mina").deliver(NOW).is_empty());
+    let owner_only = AgentSettings {
+        mentions: Some(MentionPolicy::OwnerOnly),
+        ..AgentSettings::default()
+    };
+    world.mina_home.set_settings(agent("lead"), owner_only);
+    let moved = world.turn_ends("prn-mina", "lead");
+    assert!(moved.inbox.is_empty());
+    assert_eq!(state_of(&world, second), DeliveryState::Dropped);
+    // What was dropped stays dropped.
+    assert_eq!(state_of(&world, first), DeliveryState::Dropped);
+}
+
+#[test]
+fn a_backend_that_never_said_it_held_a_delivery_still_says_what_became_of_it() {
+    let Design {
+        mut world, lead, ..
+    } = design();
+    let seq = world.post("prn-theo", "design", None, "lead?", &[&lead]);
+    let delivery = world
+        .host
+        .deliveries()
+        .find(|delivery| delivery.seq == seq)
+        .expect("made")
+        .id
+        .clone();
+    // The word that it was held never arrived. That it was dropped does.
+    let from_mina = caller_at("prn-mina", "home-mina");
+    let dropped = Command::Settle {
+        delivery,
+        settlement: Settlement::Dropped,
+    };
+    assert_eq!(
+        world.host.run(&world.policy, &from_mina, &dropped),
+        Ok(Reply::Done)
+    );
+    assert_eq!(state_of(&world, seq), DeliveryState::Dropped);
 }

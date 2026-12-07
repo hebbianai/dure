@@ -12,7 +12,7 @@ mod turn;
 
 pub use acting::{act, acting_for, chain, clear_origin, outgoing, spawned, start_child};
 pub use inbox::{Produced, Receipt, receive, receive_produced};
-pub use turn::{Moved, Observed, observe};
+pub use turn::{Moved, Observed, Settled, observe};
 
 use serde::{Deserialize, Serialize};
 

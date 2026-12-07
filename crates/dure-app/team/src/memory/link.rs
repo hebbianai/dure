@@ -6,7 +6,7 @@
 //! function calls, and nothing else passes between the two stores.
 
 use super::{MemoryHome, MemoryHost};
-use crate::home::{HomeRefusal, InboxItem, Receipt, act, chain, outgoing, receive};
+use crate::home::{HomeRefusal, InboxItem, Moved, Receipt, act, chain, outgoing, receive};
 use crate::host::{Answer, Caller, Command, Query, Refusal, Reply, Settlement};
 use crate::id::{AgentRef, PrincipalId};
 use crate::policy::{Context, Policy};
@@ -116,7 +116,7 @@ impl Link<'_> {
                 }
                 Receipt::Held { changes } => {
                     self.home.apply(changes);
-                    Settlement::Taken
+                    Settlement::Held
                 }
                 Receipt::Duplicate => Settlement::Taken,
                 Receipt::Refused(_) => Settlement::Refused,
@@ -130,5 +130,24 @@ impl Link<'_> {
             let _ = self.host.run(self.policy, &self.caller(now_ms), &settle);
         }
         inbox
+    }
+
+    /// Tells the host what became of its deliveries that waited at this
+    /// backend, once a turn's end or an agent's exit moved them: taken, or
+    /// dropped. A backend does this each time it brings an agent's turn
+    /// record in step.
+    pub fn report(&mut self, moved: &Moved, now_ms: i64) {
+        for settled in &moved.settled {
+            if &settled.organization != self.host.organization() {
+                continue;
+            }
+            let settle = Command::Settle {
+                delivery: settled.delivery.clone(),
+                settlement: settled.settlement,
+            };
+            // As with a first settlement: one the host refuses is not lost
+            // to it, since the host still holds the delivery as it was.
+            let _ = self.host.run(self.policy, &self.caller(now_ms), &settle);
+        }
     }
 }

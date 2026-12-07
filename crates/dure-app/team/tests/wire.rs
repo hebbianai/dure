@@ -813,3 +813,30 @@ fn the_audit_keeps_its_shape() {
     );
     assert_eq!(serde_json::to_value(&entry).expect("encodes"), document);
 }
+
+#[test]
+fn what_became_of_a_delivery_that_waited_keeps_its_shape() {
+    for (settlement, name) in [
+        (Settlement::Taken, "taken"),
+        (Settlement::Refused, "refused"),
+        (Settlement::Held, "held"),
+        (Settlement::Dropped, "dropped"),
+    ] {
+        let settle = Command::Settle {
+            delivery: DeliveryId::new("dlv-7").expect("valid"),
+            settlement,
+        };
+        let document = json!({"do": "settle", "delivery": "dlv-7", "settlement": name});
+        assert_eq!(serde_json::to_value(&settle).expect("encodes"), document);
+        assert_eq!(
+            serde_json::from_value::<Command>(document).expect("decodes"),
+            settle
+        );
+    }
+    for (state, name) in [
+        (DeliveryState::Held, "held"),
+        (DeliveryState::Dropped, "dropped"),
+    ] {
+        assert_eq!(serde_json::to_value(state).expect("encodes"), json!(name));
+    }
+}

@@ -222,8 +222,14 @@ pub enum Command {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Settlement {
+    /// The agent has it.
     Taken,
     Refused,
+    /// It waits at the agent's backend until the agent's turn ends. The
+    /// backend says what became of it then: taken, or dropped.
+    Held,
+    /// It waited, and was let go unread.
+    Dropped,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

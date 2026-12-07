@@ -328,6 +328,8 @@ impl World {
         let backend = self.home_of(owner);
         let moved = observe(&*backend, &agent(name), observed);
         backend.apply(moved.changes.clone());
+        // The backend tells the host what became of what waited.
+        self.link(owner).report(&moved, NOW);
         moved
     }
 

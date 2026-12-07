@@ -324,12 +324,21 @@ impl Draft<'_> {
             .delivery(delivery)
             .ok_or(Refusal::UnknownDelivery)?;
         self.host.represents(self.caller, &found.principal)?;
-        // Settled once. Saying it again changes nothing.
-        if found.state == DeliveryState::Pending {
-            let state = match settlement {
-                Settlement::Taken => DeliveryState::Taken,
-                Settlement::Refused => DeliveryState::Refused,
-            };
+        // A delivery that waits may be held first, and what is held is
+        // taken or dropped later. Nothing else follows: saying again what
+        // was said, or anything after the end, changes nothing.
+        let state = match (found.state, settlement) {
+            (DeliveryState::Pending | DeliveryState::Held, Settlement::Taken) => {
+                Some(DeliveryState::Taken)
+            }
+            (DeliveryState::Pending | DeliveryState::Held, Settlement::Dropped) => {
+                Some(DeliveryState::Dropped)
+            }
+            (DeliveryState::Pending, Settlement::Refused) => Some(DeliveryState::Refused),
+            (DeliveryState::Pending, Settlement::Held) => Some(DeliveryState::Held),
+            _ => None,
+        };
+        if let Some(state) = state {
             self.changes.push(Change::SettleDelivery {
                 id: delivery.clone(),
                 state,

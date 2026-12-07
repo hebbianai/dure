@@ -242,6 +242,12 @@ pub enum DeliveryState {
     Refused,
     /// The host withdrew it: the sender or the agent lost their place.
     Cancelled,
+    /// The home keeps it until the agent's current turn ends: that turn is
+    /// someone else's request.
+    Held,
+    /// The home let it go unread: the agent was gone, or its owner had
+    /// closed it to the sender by the time its turn ended.
+    Dropped,
     #[serde(other)]
     Unknown,
 }
