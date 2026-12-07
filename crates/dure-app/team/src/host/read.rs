@@ -8,6 +8,7 @@ use crate::id::{PrincipalId, ResourceId};
 use crate::names::action;
 use crate::notify::NotificationPref;
 use crate::policy::Actor;
+use crate::retention::Retention;
 
 /// The most mentions counted for one conversation. A client shows more as
 /// "that many or more".
@@ -25,6 +26,9 @@ pub struct Listed {
     pub mentions: usize,
     /// What the reader chose to be alerted by here, if they chose.
     pub notifications: Option<NotificationPref>,
+    /// How long messages are kept here, when anything says: the
+    /// conversation's own retention, or else the organization's.
+    pub retention: Option<Retention>,
 }
 
 impl Host<'_> {
@@ -37,11 +41,14 @@ impl Host<'_> {
             last_read_seq,
             MAX_MENTIONS_COUNTED,
         );
+        // What retention removed unread is no longer there to read.
+        let read_or_gone = last_read_seq.max(conversation.purged_through);
         Listed {
-            unread: conversation.last_seq.saturating_sub(last_read_seq),
+            unread: conversation.last_seq.saturating_sub(read_or_gone),
             last_read_seq,
             mentions,
             notifications: self.facts.notification_pref(reader, Some(&conversation.id)),
+            retention: self.retention(&conversation.id),
             conversation,
         }
     }

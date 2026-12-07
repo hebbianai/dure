@@ -56,6 +56,10 @@ pub struct Conversation {
     pub parties: Option<[PrincipalId; 2]>,
     /// The sequence number of its newest message, or zero.
     pub last_seq: u64,
+    /// Every message up to this sequence number was removed by retention.
+    /// Zero when none was.
+    #[serde(default)]
+    pub purged_through: u64,
 }
 
 /// One message. Its place is `(conversation, seq)` and never changes: an

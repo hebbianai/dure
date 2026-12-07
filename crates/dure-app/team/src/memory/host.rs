@@ -7,7 +7,7 @@ use crate::conversation::{Conversation, Delivery, DeliveryState, Message, Range,
 use crate::file::Upload;
 use crate::host::{
     Answer, Caller, Change, Command, Deliver, Dispatch, Host, HostFacts, IdSource, LogEntry,
-    Notice, Query, Refusal, Reply, SearchCursor, announce, answer, decide, dispatch,
+    Notice, Query, Refusal, Reply, SearchCursor, announce, answer, decide, dispatch, swept,
 };
 use crate::id::{
     AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, HomeId, LimitKind, OrgId, PrincipalId,
@@ -18,6 +18,7 @@ use crate::notify::{Alert, NotificationPref};
 use crate::policy::{Policy, PolicyFacts, PolicySnapshot, RelationRow};
 use crate::principal::{DeviceFacts, OrganizationFacts, PrincipalFacts};
 use crate::resource::{ResourceRef, Scope};
+use crate::retention::Retention;
 
 #[derive(Clone, Debug)]
 pub struct MemoryHost {
@@ -35,6 +36,7 @@ pub struct MemoryHost {
     /// The files received, by conversation. Their bytes are not kept here.
     uploads: BTreeMap<(ResourceId, AttachmentId), Upload>,
     disk_low: bool,
+    retention: BTreeMap<Option<ResourceId>, Retention>,
     prefs: BTreeMap<(PrincipalId, Option<ResourceId>), NotificationPref>,
     /// The people each principal muted, in the order they did.
     muted: BTreeMap<PrincipalId, Vec<PrincipalId>>,
@@ -126,6 +128,7 @@ impl MemoryHost {
             deliveries: BTreeMap::new(),
             uploads: BTreeMap::new(),
             disk_low: false,
+            retention: BTreeMap::new(),
             prefs: BTreeMap::new(),
             muted: BTreeMap::new(),
             follows: BTreeMap::new(),
@@ -218,6 +221,25 @@ impl MemoryHost {
         }
         self.apply(closed);
         sent
+    }
+
+    /// Sweeps every conversation once at `now_ms`, and says how many
+    /// changes that made. Whatever runs sweeps runs them again while one
+    /// removes anything.
+    pub fn sweep(&mut self, policy: &Policy, now_ms: i64) -> usize {
+        let conversations: Vec<ResourceId> = self.conversations.keys().cloned().collect();
+        let mut changes = Vec::new();
+        for conversation in conversations {
+            let host = Host {
+                policy,
+                facts: &*self,
+                organization: &self.organization,
+            };
+            changes.extend(swept(&host, &conversation, now_ms));
+        }
+        let made = changes.len();
+        self.apply(changes);
+        made
     }
 
     /// The alerts that wait to be sent, for a test to read what was queued.
@@ -374,6 +396,34 @@ impl MemoryHost {
                     thread.push((principal, on));
                 }
                 Change::Alert(alert) => self.alerts.push(alert),
+                Change::SetRetention { conversation, to } => match to {
+                    Some(to) => {
+                        self.retention.insert(conversation, to);
+                    }
+                    None => {
+                        self.retention.remove(&conversation);
+                    }
+                },
+                Change::Purge {
+                    conversation,
+                    through,
+                } => {
+                    let gone = |at: &ResourceId, seq: u64| at == &conversation && seq <= through;
+                    self.messages.retain(|(at, seq), _| !gone(at, *seq));
+                    self.places.retain(|_, (at, seq)| !gone(at, *seq));
+                    self.uploads.retain(|(at, _), upload| {
+                        !upload.attached_to.is_some_and(|seq| gone(at, seq))
+                    });
+                    self.deliveries
+                        .retain(|_, delivery| !gone(&delivery.conversation, delivery.seq));
+                    self.follows.retain(|(at, root), _| !gone(at, *root));
+                    if let Some(found) = self.conversations.get_mut(&conversation) {
+                        found.purged_through = through;
+                    }
+                }
+                Change::DropUpload { conversation, id } => {
+                    self.uploads.remove(&(conversation, id));
+                }
                 Change::SetLimit { limit, place, to } => match to {
                     Some(to) => {
                         self.limits.insert((limit, place), to);
@@ -745,6 +795,47 @@ impl HostFacts for MemoryHost {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    fn retention(&self, conversation: Option<&ResourceId>) -> Option<Retention> {
+        self.retention.get(&conversation.cloned()).copied()
+    }
+
+    fn seq_before(&self, conversation: &ResourceId, at_ms: i64) -> u64 {
+        let mut through = 0;
+        for ((_, seq), message) in self
+            .messages
+            .range((conversation.clone(), 0)..=(conversation.clone(), u64::MAX))
+        {
+            if message.created_at_ms >= at_ms {
+                break;
+            }
+            through = *seq;
+        }
+        through
+    }
+
+    fn stale_uploads(
+        &self,
+        conversation: &ResourceId,
+        at_ms: i64,
+        limit: usize,
+    ) -> Vec<AttachmentId> {
+        let mut stale: Vec<&Upload> = self
+            .uploads
+            .values()
+            .filter(|upload| {
+                &upload.conversation == conversation
+                    && upload.attached_to.is_none()
+                    && upload.created_at_ms < at_ms
+            })
+            .collect();
+        stale.sort_by_key(|upload| upload.created_at_ms);
+        stale
+            .into_iter()
+            .take(limit)
+            .map(|upload| upload.file.id.clone())
+            .collect()
     }
 
     fn limit(&self, kind: &LimitKind, place: &LimitPlace) -> Option<Limit> {

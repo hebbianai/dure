@@ -46,6 +46,7 @@ impl Draft<'_> {
             name: Some(name.to_string()),
             parties: None,
             last_seq: 0,
+            purged_through: 0,
         }));
         let channel = self.host.conversation_ref(id);
         self.admit_member(actor, &channel)?;
@@ -112,6 +113,7 @@ impl Draft<'_> {
             name: None,
             parties: Some(parties),
             last_seq: 0,
+            purged_through: 0,
         }));
         let dm = self.host.conversation_ref(id);
         self.grant_to(&actor.principal, role::CONVERSATION_MEMBER, &dm)?;

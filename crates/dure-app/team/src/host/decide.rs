@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use super::log::logged;
+use super::log::with_log;
 use super::post::Posting;
 use super::staged::Staged;
 use super::{Caller, Change, Command, Host, IdSource, Outcome, Refusal, Reply, Settlement};
@@ -60,17 +60,7 @@ impl Draft<'_> {
                 .into_iter()
                 .map(|(key, counter)| Change::Count { key, counter }),
         );
-        let entries: Vec<Change> = self
-            .changes
-            .iter()
-            .filter_map(|change| logged(self.host.policy, change))
-            .map(|happened| Change::Log {
-                at_ms: self.context.now_ms,
-                happened,
-            })
-            .collect();
-        self.changes.extend(entries);
-        self.changes
+        with_log(self.host.policy, self.changes, self.context.now_ms)
     }
 
     fn carry_out(&mut self, command: &Command) -> Result<Reply, Refusal> {
@@ -184,6 +174,9 @@ impl Draft<'_> {
                 seq,
                 on,
             } => self.follow_thread(&self.themselves()?, conversation, *seq, *on),
+            Command::SetRetention { conversation, to } => {
+                self.set_retention(&self.actor()?, conversation.as_ref(), to.as_ref())
+            }
             Command::SetLimit { limit, place, to } => {
                 self.set_limit(&self.actor()?, limit, place, to.as_ref())
             }

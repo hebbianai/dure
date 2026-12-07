@@ -15,6 +15,7 @@ use crate::id::{
 use crate::notify::{Alert, NotificationPref};
 use crate::policy::{Actor, Context, DenyReason, RelationRow, RowError};
 use crate::principal::PrincipalFacts;
+use crate::retention::Retention;
 
 /// Who sends a command, as the transport proved it.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -201,6 +202,15 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         to: Option<Limit>,
     },
+    /// Sets how long messages are kept: in one conversation, or with none
+    /// named, in the organization. Without `to`, what was set there is
+    /// removed and the next wider one holds again.
+    SetRetention {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        conversation: Option<ResourceId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<Retention>,
+    },
     /// A command this build does not know. It is refused, never guessed at.
     #[serde(other)]
     Unsupported,
@@ -319,6 +329,7 @@ pub enum Refusal {
     /// A limit this build does not ask.
     UnknownLimit,
     InvalidLimit(&'static str),
+    InvalidRetention(&'static str),
     /// A command or query this build does not know.
     Unsupported,
 }
@@ -406,6 +417,24 @@ pub enum Change {
     },
     /// Queues an alert for whatever sends alerts to a person's devices.
     Alert(Alert),
+    /// Stores the retention of one conversation, or with none named, of
+    /// the organization. Or removes it.
+    SetRetention {
+        conversation: Option<ResourceId>,
+        to: Option<Retention>,
+    },
+    /// Removes every message of the conversation up to `through`, with
+    /// its reactions, its files and their bytes, and the deliveries made
+    /// of it, and records on the conversation that they are gone.
+    Purge {
+        conversation: ResourceId,
+        through: u64,
+    },
+    /// Removes a file no message carries, with its bytes.
+    DropUpload {
+        conversation: ResourceId,
+        id: AttachmentId,
+    },
     /// Stores the limit of `limit` at `place`, or removes it.
     SetLimit {
         limit: LimitKind,

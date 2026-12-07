@@ -10,6 +10,7 @@ use crate::id::{
 };
 use crate::notify::NotificationPref;
 use crate::policy::PolicyFacts;
+use crate::retention::Retention;
 
 /// One organization, as its host's store holds it. Every method is a keyed
 /// lookup or a bounded page. The policy facts it extends also answer for the
@@ -123,6 +124,25 @@ pub trait HostFacts: PolicyFacts {
     /// Those recorded as following the thread of `root`, in the order they
     /// began to, at most `limit`.
     fn followers(&self, conversation: &ResourceId, root: u64, limit: usize) -> Vec<PrincipalId>;
+
+    /// The retention set for `conversation`, or with none named, for the
+    /// organization. Exactly that: one is not answered for the other.
+    fn retention(&self, conversation: Option<&ResourceId>) -> Option<Retention>;
+
+    /// Up to which sequence number every message of `conversation` that is
+    /// still there was written before `at_ms`: the one just before the
+    /// oldest message that was not, or the newest when all were. Zero when
+    /// none was.
+    fn seq_before(&self, conversation: &ResourceId, at_ms: i64) -> u64;
+
+    /// The files received for `conversation` before `at_ms` that no
+    /// message carries, oldest first, at most `limit`.
+    fn stale_uploads(
+        &self,
+        conversation: &ResourceId,
+        at_ms: i64,
+        limit: usize,
+    ) -> Vec<AttachmentId>;
 
     /// The limit stored for `kind` at exactly `place`, if one was set.
     fn limit(&self, kind: &LimitKind, place: &LimitPlace) -> Option<Limit>;

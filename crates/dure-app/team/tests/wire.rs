@@ -681,3 +681,65 @@ fn adding_a_member_keeps_its_shape() {
         add
     );
 }
+
+#[test]
+fn what_retention_adds_keeps_its_shape() {
+    use dure_team::conversation::Conversation;
+    use dure_team::host::Happened;
+    use dure_team::retention::Retention;
+
+    let set = json!({
+        "do": "set_retention", "conversation": "general",
+        "to": {"maxAgeMs": 86400000, "maxCount": 500, "hold": false},
+    });
+    let decoded = Command::SetRetention {
+        conversation: Some(conversation("general")),
+        to: Some(Retention {
+            max_age_ms: Some(86_400_000),
+            max_count: Some(500),
+            hold: false,
+        }),
+    };
+    assert_eq!(serde_json::to_value(&decoded).expect("encodes"), set);
+    assert_eq!(
+        serde_json::from_value::<Command>(set).expect("decodes"),
+        decoded
+    );
+    // For the organization, and removing what was set. A retention that
+    // says nothing keeps everything, and holds nothing.
+    assert_eq!(
+        serde_json::from_value::<Command>(json!({"do": "set_retention"})).expect("decodes"),
+        Command::SetRetention {
+            conversation: None,
+            to: None,
+        }
+    );
+    assert_eq!(
+        serde_json::from_value::<Retention>(json!({})).expect("decodes"),
+        Retention::default()
+    );
+    assert_eq!(
+        serde_json::to_value(Retention::default()).expect("encodes"),
+        json!({"hold": false})
+    );
+
+    // A conversation written before retention existed has lost nothing.
+    let earlier = json!({
+        "id": "general", "kind": "channel", "visibility": "open", "name": "general",
+        "lastSeq": 7,
+    });
+    let found: Conversation = serde_json::from_value(earlier).expect("decodes");
+    assert_eq!(found.purged_through, 0);
+    assert_eq!(
+        serde_json::to_value(&found).expect("encodes")["purgedThrough"],
+        json!(0)
+    );
+    let entry = json!({"what": "purged", "conversation": "general", "through": 40});
+    assert_eq!(
+        serde_json::from_value::<Happened>(entry).expect("decodes"),
+        Happened::Purged {
+            conversation: conversation("general"),
+            through: 40,
+        }
+    );
+}
