@@ -715,6 +715,7 @@ pub fn reserve(
             canonical_payload: None,
             legacy_request_fingerprint: None,
             fingerprint_binding: FingerprintBinding::AdmittedRequest,
+            reopen_completed_outcome: None,
         },
         &|_| (),
     )
@@ -745,6 +746,38 @@ pub fn reserve_prepared_observed<G>(
     canonical_payload: Option<String>,
     observe: impl Fn(RecoveryReservationPhase) -> G,
 ) -> Result<RecoveryReservationState, String> {
+    reserve_prepared_with(discovery_root, identity, canonical_payload, None, observe)
+}
+
+/// Reserve like [`reserve_prepared_observed`], except that a completed record
+/// whose outcome is `no_effect_outcome` becomes a fresh reservation of
+/// `canonical_payload`. Name only an outcome that proves the operation changed
+/// nothing, such as a refusal before any effect: the next request is then
+/// admitted and validated against current state instead of replaying that
+/// refusal forever. Every other completion still replays exactly once.
+pub fn reserve_prepared_reopening_observed<G>(
+    discovery_root: &Path,
+    identity: PreparedRecoveryIdentity,
+    canonical_payload: String,
+    no_effect_outcome: &str,
+    observe: impl Fn(RecoveryReservationPhase) -> G,
+) -> Result<RecoveryReservationState, String> {
+    reserve_prepared_with(
+        discovery_root,
+        identity,
+        Some(canonical_payload),
+        Some(no_effect_outcome),
+        observe,
+    )
+}
+
+fn reserve_prepared_with<G>(
+    discovery_root: &Path,
+    identity: PreparedRecoveryIdentity,
+    canonical_payload: Option<String>,
+    reopen_completed_outcome: Option<&str>,
+    observe: impl Fn(RecoveryReservationPhase) -> G,
+) -> Result<RecoveryReservationState, String> {
     if let Some(payload) = canonical_payload.as_deref() {
         validate_operation_payload(payload)?;
     }
@@ -764,6 +797,7 @@ pub fn reserve_prepared_observed<G>(
             canonical_payload: canonical_payload.as_deref(),
             legacy_request_fingerprint: identity.legacy_request_fingerprint.as_deref(),
             fingerprint_binding: FingerprintBinding::CanonicalPayload,
+            reopen_completed_outcome,
         },
         &observe,
     )

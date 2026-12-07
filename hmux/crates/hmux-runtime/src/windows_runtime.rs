@@ -749,6 +749,11 @@ enum WindowsManagedStopError {
 }
 
 impl WindowsManagedStopError {
+    /// Refused before the provider was asked to terminate.
+    fn changed_nothing(&self) -> bool {
+        matches!(self, Self::Refused(_))
+    }
+
     fn code(&self) -> &'static str {
         match self {
             Self::Refused(_) => "hmux_managed_stop_unavailable",
@@ -825,6 +830,9 @@ fn stop_managed_provider(
         &ManagedStopReconcileRequest::from_stop_request(request)
             .map_err(|error| WindowsManagedStopError::Refused(error.to_string()))?,
     ) {
+        // A refusal before termination changed nothing: admit this request
+        // again below and validate it against the current generation.
+        Ok(managed_stop_intent::ManagedStopIntent::Refused) => {}
         Ok(intent) => return continue_managed_stop_intent(&root, intent),
         Err(error) if error.not_found() => {}
         Err(error) => return Err(managed_stop_intent_error(error)),
@@ -874,9 +882,12 @@ fn continue_managed_stop_intent(
             .map_err(WindowsManagedStopError::OutcomeUnknown)?;
             Ok(receipt)
         }
+        // Nothing changed when it was refused, so no stop is pending or done:
+        // the caller sends the stop again and admission validates it anew.
         managed_stop_intent::ManagedStopIntent::Refused => {
-            Err(WindowsManagedStopError::Refused(
-                "managed stop was previously refused".to_string(),
+            Err(WindowsManagedStopError::IntentNotFound(
+                "managed stop was refused before provider termination and changed nothing"
+                    .to_string(),
             ))
         }
     }
