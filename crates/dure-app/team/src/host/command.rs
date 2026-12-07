@@ -266,6 +266,7 @@ pub enum Refusal {
     InvalidBody(&'static str),
     InvalidReaction(&'static str),
     InvalidFile(&'static str),
+    InvalidSearch(&'static str),
     TooManyAttachments,
     /// No such file for the author to attach, or for the asker to fetch
     /// through that message. Someone else's file, one of another

@@ -22,6 +22,7 @@ mod post;
 mod query;
 mod react;
 mod read;
+mod search;
 mod staged;
 mod watch;
 
@@ -33,6 +34,7 @@ pub use log::{Happened, LogEntry};
 pub use notify::{Chosen, Notice, announce};
 pub use query::{Answer, MessagePage, Query, answer};
 pub use read::{Listed, MAX_MENTIONS_COUNTED};
+pub use search::{Hits, MAX_SEARCH_BYTES, MAX_SEARCHED, SearchCursor};
 pub use watch::{Event, MAX_BEHIND, Sent, Watched};
 
 use crate::id::{Action, OrgId, PrincipalId, ResourceId};

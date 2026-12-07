@@ -7,7 +7,7 @@ use crate::conversation::{Conversation, Delivery, DeliveryState, Message, Range,
 use crate::file::Upload;
 use crate::host::{
     Answer, Caller, Change, Command, Deliver, Dispatch, Host, HostFacts, IdSource, LogEntry,
-    Notice, Query, Refusal, Reply, announce, answer, decide, dispatch,
+    Notice, Query, Refusal, Reply, SearchCursor, announce, answer, decide, dispatch,
 };
 use crate::id::{
     AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, HomeId, LimitKind, OrgId, PrincipalId,
@@ -595,6 +595,31 @@ impl HostFacts for MemoryHost {
         limit: usize,
     ) -> Vec<Message> {
         self.page(conversation, Some(root), range, limit)
+    }
+
+    /// A text matches when the message says every word of it, in any
+    /// case.
+    fn search(
+        &self,
+        text: &str,
+        conversations: &[ResourceId],
+        before: Option<&SearchCursor>,
+        limit: usize,
+    ) -> Vec<Message> {
+        let words: Vec<String> = text.split_whitespace().map(str::to_lowercase).collect();
+        let mut found: Vec<&Message> = self
+            .messages
+            .values()
+            .filter(|message| {
+                let body = message.body.to_lowercase();
+                conversations.contains(&message.conversation)
+                    && message.deleted_at_ms.is_none()
+                    && words.iter().all(|word| body.contains(word))
+                    && before.is_none_or(|before| &SearchCursor::of(message) < before)
+            })
+            .collect();
+        found.sort_by_key(|message| std::cmp::Reverse(SearchCursor::of(message)));
+        found.into_iter().take(limit).cloned().collect()
     }
 
     fn agent_principal(

@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use super::files::fetch;
 use super::notify::Chosen;
 use super::read::Listed;
+use super::search::{Hits, SearchCursor, Wanted, search};
 use super::watch::{Watched, watch};
 use super::{Caller, Host, Refusal};
 use crate::conversation::{Message, Range};
@@ -48,6 +49,17 @@ pub enum Query {
         seq: u64,
         attachment: AttachmentId,
     },
+    /// The messages the caller may read whose text matches, newest first:
+    /// in one conversation, or in all they read. `before` is the `next` of
+    /// the page before.
+    Search {
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        conversation: Option<ResourceId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<SearchCursor>,
+        limit: usize,
+    },
     /// What the caller chose that holds everywhere: what alerts them where
     /// they chose nothing else, and whom they muted.
     Notifications,
@@ -76,6 +88,7 @@ pub enum Answer {
     Granted(Vec<Action>),
     Watched(Watched),
     Notifications(Chosen),
+    Found(Hits),
     /// The file, as the message carries it. The store hands its bytes to
     /// whoever was answered this.
     Attachment(Attachment),
@@ -163,6 +176,20 @@ pub fn answer(host: &Host<'_>, caller: &Caller, query: &Query) -> Result<Answer,
             seq,
             attachment,
         } => fetch(host, &actor, caller, conversation, *seq, attachment).map(Answer::Attachment),
+        Query::Search {
+            text,
+            conversation,
+            before,
+            limit,
+        } => {
+            let wanted = Wanted {
+                text,
+                conversation: conversation.as_ref(),
+                before: before.as_ref(),
+                limit: *limit,
+            };
+            search(host, &actor, caller, &wanted).map(Answer::Found)
+        }
         Query::Notifications => {
             // A person's own choices, read by that person: an agent has
             // none, and is not told its owner's.

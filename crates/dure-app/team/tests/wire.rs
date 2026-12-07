@@ -629,3 +629,41 @@ fn what_notifications_add_keeps_its_shape() {
         AlertReason::Unknown
     );
 }
+
+#[test]
+fn a_search_keeps_its_shape() {
+    use dure_team::host::SearchCursor;
+
+    let cursor = SearchCursor {
+        at_ms: 1_000,
+        conversation: conversation("general"),
+        seq: 4,
+    };
+    let search = Query::Search {
+        text: "plan".to_string(),
+        conversation: Some(conversation("general")),
+        before: Some(cursor),
+        limit: 20,
+    };
+    let document = json!({
+        "read": "search", "text": "plan", "conversation": "general",
+        "before": {"atMs": 1000, "conversation": "general", "seq": 4},
+        "limit": 20,
+    });
+    assert_eq!(serde_json::to_value(&search).expect("encodes"), document);
+    assert_eq!(
+        serde_json::from_value::<Query>(document).expect("decodes"),
+        search
+    );
+    // Everywhere the asker reads, from the newest.
+    assert_eq!(
+        serde_json::from_value::<Query>(json!({"read": "search", "text": "plan", "limit": 20}))
+            .expect("decodes"),
+        Query::Search {
+            text: "plan".to_string(),
+            conversation: None,
+            before: None,
+            limit: 20,
+        }
+    );
+}

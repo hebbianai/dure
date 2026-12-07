@@ -1,6 +1,7 @@
 //! What the host role asks about an organization, beyond the policy facts.
 
 use super::log::LogEntry;
+use super::search::SearchCursor;
 use crate::admission::{Counter, CounterKey, Limit, LimitPlace};
 use crate::conversation::{Conversation, Delivery, Message, Range};
 use crate::file::Upload;
@@ -39,6 +40,19 @@ pub trait HostFacts: PolicyFacts {
         conversation: &ResourceId,
         root: u64,
         range: Range,
+        limit: usize,
+    ) -> Vec<Message>;
+
+    /// The messages of `conversations` whose text matches `text` and that
+    /// are still there, newest first ([`SearchCursor`]), after the place
+    /// `before` in that order, at most `limit`. How a text matches is the
+    /// store's own. Which conversations to search is not: it searches
+    /// exactly the ones it is given.
+    fn search(
+        &self,
+        text: &str,
+        conversations: &[ResourceId],
+        before: Option<&SearchCursor>,
         limit: usize,
     ) -> Vec<Message>;
 
