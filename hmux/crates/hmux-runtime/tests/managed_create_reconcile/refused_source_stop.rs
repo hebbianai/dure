@@ -718,3 +718,196 @@ fn a_replayed_refresh_refuses_before_stopping_when_another_writer_took_the_targe
     fixture.wait_for_exited(&other);
     fixture.wait_for_exited(&source);
 }
+
+/// The replacement root identity of a request.
+fn replacement_root(request: &ManagedCreateRequest) -> ManagedCreateReconcileRequest {
+    let root = hmux_client::managed_replacement_root_request(request).unwrap();
+    ManagedCreateReconcileRequest::new(
+        root.idempotency_key(),
+        root.session_id(),
+        root.workspace_id(),
+    )
+    .unwrap()
+}
+
+fn wait_for_ready(
+    fixture: &RefreshFixture,
+    identity: &ManagedCreateReconcileRequest,
+) -> SessionDescriptor {
+    let catalog = LocalSessionCatalog::new(&fixture.discovery_root);
+    let selector = SessionSelector::new(
+        identity.session_id(),
+        Some(identity.workspace_id().to_string()),
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Ok(descriptor) = catalog.find(&selector) {
+            if descriptor.lifecycle == SessionLifecycle::Ready {
+                return descriptor;
+            }
+        }
+        assert!(Instant::now() < deadline, "the released target did not become ready");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// An exact Resume of another conversation stopped the source, and its target
+/// Host got Ready only after the launch had given up on it (a Host slower than
+/// the launch wait). No one took that target: the replacement completes only
+/// with it. The next Refresh asks for the source's own conversation, so it
+/// retires that target and starts its own, never answering with the other.
+#[test]
+fn a_pending_replacement_whose_target_got_ready_late_follows_the_next_request() {
+    let fixture = RefreshFixture::new("replan-after-late-target");
+    let source = fixture.source();
+    let resume_other = fixture.refresh();
+    let cut = refresh_broker(
+        &fixture,
+        &resume_other,
+        &[(
+            "HMUX_TEST_MANAGED_CREATE_FAULT",
+            "after_host_launch_packet_write".as_ref(),
+        )],
+    );
+    assert!(cut.is_none(), "the target launch was not cut: {cut:?}");
+    fixture.wait_for_exited(&source);
+    let late = wait_for_ready(&fixture, &replacement_root(&resume_other));
+
+    let refresh = fixture.request.clone();
+    let target = advanced(
+        fixture
+            .creator()
+            .replace_current_and_advance(refresh.clone())
+            .expect("Refresh must start the conversation it asks for"),
+    );
+    assert_eq!(
+        target.session_id,
+        replacement_root(&refresh).session_id(),
+        "Refresh answered with the target of another conversation"
+    );
+    fixture.wait_for_exited(&late);
+    fixture.release(&target);
+}
+
+/// The frozen target's Host was released but died before it started its
+/// provider. On Windows every post-spawn failure leaves this record: it is
+/// never reset to pre-spawn. The next Refresh asks for the source's own
+/// conversation: it abandons that dead target and starts its own.
+#[test]
+fn a_pending_replacement_whose_target_died_after_release_follows_the_next_request() {
+    let fixture = RefreshFixture::new("replan-after-dead-target");
+    let source = fixture.source();
+    let resume_other = fixture.refresh();
+    let cut = refresh_broker(
+        &fixture,
+        &resume_other,
+        &[(
+            "HMUX_TEST_MANAGED_CREATE_FAULT",
+            "after_launch_released_before_packet_write".as_ref(),
+        )],
+    );
+    assert!(cut.is_none(), "the target launch was not cut: {cut:?}");
+    fixture.wait_for_exited(&source);
+    let frozen = replacement_root(&resume_other);
+    let host = match reconcile_identity(&fixture.discovery_root, &frozen).unwrap() {
+        ManagedCreateReconcileLedgerState::LaunchReleased { host_process, .. } => host_process,
+        _ => panic!("the cut target must stay released, as a Windows post-spawn failure leaves it"),
+    };
+    wait_for_exact_process_absence(&host, "released target Host");
+
+    let refresh = fixture.request.clone();
+    let target = advanced(
+        fixture
+            .creator()
+            .replace_current_and_advance(refresh.clone())
+            .expect("Refresh must start the conversation it asks for"),
+    );
+    assert_eq!(
+        target.session_id,
+        replacement_root(&refresh).session_id(),
+        "Refresh launched the frozen request of another conversation"
+    );
+    assert!(matches!(
+        reconcile_identity(&fixture.discovery_root, &frozen).unwrap(),
+        ManagedCreateReconcileLedgerState::AbandonedBeforeCompletion
+    ));
+    fixture.release(&target);
+}
+
+/// A Resume refused because another session writes its conversation changed
+/// nothing, so it leaves no launch behind: once that writer stopped, the next
+/// Resume of the conversation starts with its own policy, not the refused one.
+#[test]
+fn a_refused_resume_leaves_no_launch_for_the_next_one() {
+    let fixture = RefreshFixture::new("refused-resume-policy");
+    let source = fixture.source();
+    let other = fixture
+        .creator()
+        .create(fixture.switched())
+        .expect("another generation writes the conversation");
+    let other = other.session().descriptor().clone();
+    let mut bypass = serde_json::to_value(fixture.refresh()).unwrap();
+    bypass["permissionMode"] = serde_json::json!("bypass_approvals");
+    let bypass: ManagedCreateRequest = serde_json::from_value(bypass).unwrap();
+
+    let error = fixture
+        .creator()
+        .replace_current_and_advance(bypass)
+        .expect_err("a Resume of a conversation another session writes must be refused");
+    assert_eq!(
+        error.code(),
+        hmux_runtime_contract::MANAGED_CONVERSATION_WRITER_CONFLICT_CODE
+    );
+    assert_eq!(fixture.lifecycle(&source), SessionLifecycle::Ready);
+    fixture
+        .stop(&other, "other-writer-stop", CONTINUED)
+        .expect("the other writer stops");
+    wait_for_conversation_writer_release(
+        &fixture.discovery_root,
+        &other.workspace_id,
+        &other.session_id,
+    );
+
+    let resumed = match fixture
+        .creator()
+        .replace_current_and_advance(fixture.refresh())
+        .expect("the Resume starts once the other writer stopped")
+    {
+        ManagedCreateAdvanceResolution::Advanced(resumed) => resumed,
+        other => panic!("the Resume did not start its target: {other:?}"),
+    };
+    let permission_mode = resumed.receipt().permission_mode();
+    let resumed = resumed.session().descriptor().clone();
+    fixture.wait_for_exited(&source);
+    fixture.release(&resumed);
+    assert_eq!(
+        permission_mode,
+        PermissionMode::Default,
+        "the Resume launched the policy of the refused one"
+    );
+}
+
+/// The source Host died while starting and its provider is gone too, so its
+/// manifest stays Starting. Refresh retires that abandoned generation and
+/// starts its target instead of asking for a retry that never succeeds.
+#[test]
+fn refresh_of_a_source_that_died_while_starting_starts_its_target() {
+    let mut fixture = CheckpointedRetryFixture::new("refresh-dead-starting-source");
+    terminate_exact_provider_session(
+        fixture.generation.provider_process(),
+        "checkpointed provider",
+    );
+    fixture.stop_broker();
+    let refreshed = ManagedSessionCreator::new(env!("CARGO_BIN_EXE_hmux-runtime"))
+        .with_discovery_root(&fixture.discovery_root)
+        .replace_current_and_advance(fixture.request.clone());
+    if let Ok(ManagedCreateAdvanceResolution::Advanced(target)) = &refreshed {
+        let descriptor = target.session().descriptor();
+        terminate_exact_provider_session(&descriptor.provider_process, "target provider");
+        terminate_exact_process(&descriptor.host_process, "target Host");
+    }
+    assert!(
+        matches!(refreshed, Ok(ManagedCreateAdvanceResolution::Advanced(_))),
+        "Refresh must retire the abandoned source and start its target: {refreshed:?}"
+    );
+}

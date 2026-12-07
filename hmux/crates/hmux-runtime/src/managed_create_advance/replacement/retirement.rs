@@ -35,6 +35,16 @@ pub(super) fn resume(
     }?;
     match reserved {
         RecoveryReservationState::Pending(mut reservation) => {
+            // Before any effect of this replay, as a fresh request before it
+            // reserves: another writer of the target conversation keeps both
+            // live generations, and the refusal changes nothing.
+            if !source_retired(&reservation) {
+                let target =
+                    replacement_root_request(&request).map_err(|error| error.to_string())?;
+                if let Some(refused) = super::refuse_another_target_writer(&request, &target)? {
+                    return Ok(Some(refused));
+                }
+            }
             replan(catalog.discovery_root(), &mut reservation, &request)?;
             continue_pending(catalog.discovery_root(), reservation).map(Some)
         }
@@ -45,9 +55,11 @@ pub(super) fn resume(
     }
 }
 
-/// The replay chose another conversation than the frozen plan, whose target
-/// never started. Terminalize that unstarted target, which releases its
-/// writer claim, and keep only the source retirement under the new plan.
+/// The replay names another conversation than the frozen plan. No one holds
+/// the frozen target: the replacement completes only with it. So it retires
+/// first: one never started or found dead is abandoned, which releases its
+/// writer claim, and one that got Ready is stopped exactly. While it still
+/// starts, the replay is retried. Only the source retirement carries over.
 fn replan(
     root: &Path,
     reservation: &mut RecoveryReservation,
@@ -63,12 +75,14 @@ fn replan(
     }
     let frozen_target =
         replacement_root_request(&prepared.request).map_err(|error| error.to_string())?;
-    if !matches!(
-        managed_create_reconcile::reconcile(root, &reconcile_identity(&frozen_target)?),
-        ManagedCreateReconcileBrokerResponse::NotFound
-            | ManagedCreateReconcileBrokerResponse::AbandonedBeforeCompletion
-    ) {
-        return Err("the frozen replacement target started before it could be re-planned".into());
+    match managed_create_reconcile::reconcile_request(root, &frozen_target) {
+        ManagedCreateReconcileBrokerResponse::NotFound => {}
+        reconciled => {
+            let identity = reconcile_identity(&frozen_target)?;
+            if let Some(stop) = super::exact_generation_retirement(root, &identity, reconciled)? {
+                stop_managed_provider(&stop).map_err(|error| error.to_string())?;
+            }
+        }
     }
     let replanned = PreparedReplacement {
         request: request.clone(),
@@ -161,6 +175,12 @@ fn retirement_owner(stop: &ManagedStopRequest) -> Result<Option<ManagedStopRecon
     Ok(Some(request))
 }
 
+fn source_retired(reservation: &RecoveryReservation) -> bool {
+    reservation
+        .operation_checkpoint()
+        .is_some_and(|checkpoint| checkpoint.source_stop_receipt.is_some())
+}
+
 fn continue_pending(
     root: &Path,
     mut reservation: RecoveryReservation,
@@ -192,17 +212,8 @@ fn continue_pending(
     .map_err(|error| error.to_string())?;
     // A checkpointed receipt proves the source already retired, so a replay
     // never asks for a second stop.
-    let retired = reservation
-        .operation_checkpoint()
-        .is_some_and(|checkpoint| checkpoint.source_stop_receipt.is_some());
+    let retired = source_retired(&reservation);
     let target = replacement_root_request(&prepared.request).map_err(|error| error.to_string())?;
-    // Before any source effect, fresh or replayed: another writer of the
-    // target conversation keeps both live generations.
-    if !retired {
-        if let Some(refused) = super::refuse_another_target_writer(&prepared.request, &target)? {
-            return Ok(refused);
-        }
-    }
     // Persist the complete launch before closing source admission or stopping
     // its process. Reconnects consume this journal, never new client hints.
     let closed = {

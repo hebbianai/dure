@@ -31,9 +31,15 @@ pub(super) fn execute(source_request: ManagedCreateRequest) -> ManagedCreateAdva
         Err(error) => return admission_failure(error, false),
     };
     match source_retirement(&source_request) {
-        Ok(Some(stop)) => {
-            retirement::execute(source_request, stop).unwrap_or_else(retirement_failure)
-        }
+        // A refusal before the replacement is reserved changed nothing and
+        // leaves no launch for a later request to replay.
+        Ok(Some(stop)) => match refuse_another_target_writer(&source_request, &target_request) {
+            Ok(None) => {
+                retirement::execute(source_request, stop).unwrap_or_else(retirement_failure)
+            }
+            Ok(Some(refused)) => refused,
+            Err(error) => retirement_failure(error),
+        },
         Ok(None) => launch_without_source(&source_request, &target_request),
         Err(error) => retirement_failure(error),
     }
@@ -259,17 +265,33 @@ fn source_retirement(
                 ..
             },
         ) => return Ok(None),
+        // A source not Ready yet still names its generation. Its create
+        // reconciliation retires it once its Host and provider are gone, and
+        // asks for a retry only while it still starts.
+        Ok(_)
+        | Err(DiscoveryError::StaleDiscovery {
+            reason: StaleDiscoveryReason::NotReady,
+            ..
+        }) => {}
         Err(error) => return Err(error.to_string()),
-        Ok(_) => {}
     }
     let source_identity = reconcile_identity(source_request)?;
-    match managed_create_reconcile::reconcile(catalog.discovery_root(), &source_identity) {
+    let reconciled =
+        managed_create_reconcile::reconcile(catalog.discovery_root(), &source_identity);
+    exact_generation_retirement(catalog.discovery_root(), &source_identity, reconciled)
+}
+
+/// The stop that retires the exact generation `identity` names, from its
+/// create reconciliation: `None` once it was abandoned before completion or
+/// retired, a retry while it still starts.
+fn exact_generation_retirement(
+    discovery_root: &std::path::Path,
+    identity: &ManagedCreateReconcileRequest,
+    reconciled: ManagedCreateReconcileBrokerResponse,
+) -> Result<Option<ManagedStopRequest>, String> {
+    match reconciled {
         ManagedCreateReconcileBrokerResponse::Completed(receipt) => {
-            let evidence = completed_source_evidence(
-                catalog.discovery_root(),
-                &source_identity,
-                receipt.as_ref(),
-            )?;
+            let evidence = completed_source_evidence(discovery_root, identity, receipt.as_ref())?;
             managed_create_failure::exact_generation_stop_request(&evidence)
                 .map(Some)
                 .map_err(|error| error.to_string())
@@ -277,10 +299,10 @@ fn source_retirement(
         ManagedCreateReconcileBrokerResponse::AbandonedBeforeCompletion
         | ManagedCreateReconcileBrokerResponse::Retired => Ok(None),
         ManagedCreateReconcileBrokerResponse::Pending => {
-            Err("managed replace-current source is still pending".into())
+            Err("the managed generation is still starting".into())
         }
         ManagedCreateReconcileBrokerResponse::NotFound => {
-            Err("managed replace-current source is absent".into())
+            Err("the managed generation has no create record".into())
         }
         ManagedCreateReconcileBrokerResponse::AuthorityUnavailable(authority) => {
             Err(authority.message)
