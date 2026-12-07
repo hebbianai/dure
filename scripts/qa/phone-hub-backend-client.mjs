@@ -123,6 +123,10 @@ const ask = (request, ...file) => {
   return { answer, ms: Date.now() - started };
 };
 const catalog = () => ask({ kind: "catalog" }).answer;
+// What the phone draws its home screen from, for its captures.
+const keepCatalog = (name) => {
+  if (evidence) writeFileSync(path.join(evidence, `catalog-${name}.json`), `${JSON.stringify(catalog(), null, 2)}\n`);
+};
 // An agent's row, with the seat the phone draws it in.
 const listed = (session) => {
   const now = catalog();
@@ -252,6 +256,7 @@ async function everyQuestionToTheOpenApp(session) {
   answered("start an agent", started, started.answer.agent_id);
   await waitFor("the phone to list the agent it started", () =>
     catalog().sessions.some((entry) => entry.presentation?.agentId === started.answer.agent_id && entry.lifecycle === "ready"), 60_000);
+  keepCatalog("app-open");
 }
 
 /** With no app, the phone goes on, and what needs the app says so at once. */
@@ -264,6 +269,7 @@ async function withoutTheApp(open) {
   const closed = run("started-closed", "--account", "default");
   note("started-while-closed", await waitFor("the phone to list the agent started without the app", () => listed(closed), 30_000));
   await chatWithoutTheApp();
+  keepCatalog("app-closed");
 }
 
 /** The backend goes away while the app runs. The app starts it again, the
