@@ -108,7 +108,7 @@ it.each([
 		expect(resume).toHaveBeenCalledOnce();
 		expect(screen.queryByText(/store is busy/)).toBeNull();
 		await act(async () =>
-			screen.getByRole("button", { name: t("terminal.recovery.viewDetails") }).click(),
+			screen.getByRole("button", { name: t("common.viewErrorDetails") }).click(),
 		);
 		expect(
 			screen.getByText(/store is busy during prepare_session_checkout/).textContent,
@@ -219,8 +219,8 @@ it("offers the running Agent that holds the conversation instead of any way to r
 	).toBeTruthy();
 	expect(screen.getAllByRole("button").map((button) => button.getAttribute("aria-label") ?? button.textContent)).toEqual([
 		t("terminal.recovery.showAgent", { name: "resumed" }),
-		t("terminal.recovery.copyDetails"),
-		t("terminal.recovery.viewDetails"),
+		t("common.copyErrorDetails"),
+		t("common.viewErrorDetails"),
 	]);
 	expect(actions()).toEqual(["show_agent"]);
 	await act(async () =>

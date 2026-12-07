@@ -31,7 +31,7 @@ use dure_hub_protocol::relay::{
 };
 use ring::rand::SystemRandom;
 use ring::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::io::Write as _;
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -91,7 +91,10 @@ fn backoff_after(current: Duration, registered: bool) -> Duration {
 /// `running` 과 `registered` 를 나누는 것이 요점이다. 스위치가 켜져 있다는 것과
 /// 릴레이가 이 기계를 안다는 것은 다른 사실이고, 하나로 묶으면 사용자는 폰에서
 /// 왜 안 보이는지 알 수 없다.
-#[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
+///
+/// The desktop app also reads it back from `phone_hub.status`, where the
+/// backend reports its own link.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub struct RelayStatus {
     pub running: bool,
     pub registered: bool,

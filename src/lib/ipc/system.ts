@@ -5,6 +5,12 @@
 // invoke 래퍼는 이 디렉토리에만 둔다(architecture fitness 게이트가 강제).
 
 import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import {
+	type HubHostAction,
+	type HubHostState,
+	readHubHostState,
+} from "@/lib/hub/hostState";
 import type { HubTerminalWidthSnapshot } from "@/lib/hub/terminalWidthStore";
 import type { HubAgentSettingReply } from "@/lib/hub/agentSettingWire";
 import type { HubFileDiffReply, RemoteFileDiff } from "@/lib/hub/fileDiffBridge";
@@ -537,6 +543,21 @@ export const hubPairingOffer = (
 		advertisedAddress,
 		relayEndpoint,
 	});
+
+/** Where this app's phone connection lives, as the host task last published it. */
+export const hubHostState = () => invoke<unknown>("hub_host_state").then(readHubHostState);
+
+/** Each change of where this app's phone connection lives. */
+export const onHubHostState = (
+	callback: (state: HubHostState) => void,
+): Promise<UnlistenFn> =>
+	listen<unknown>("hub://host-state", ({ payload }) => callback(readHubHostState(payload)));
+
+/**
+ * Runs a Settings notice's action. It resolves once the action has run; what
+ * follows comes as a new host state.
+ */
+export const hubHostAct = (action: HubHostAction) => invoke<void>("hub_host_act", { action });
 
 /**
  * 사이드바 묶음을 허브에게 알린다.

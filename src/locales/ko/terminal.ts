@@ -40,8 +40,6 @@ export const terminal: Record<string, string> = {
 	"terminal.recovery.recreatingWorktree": "워크트리를 다시 만드는 중…",
 	"terminal.recovery.resumeWithoutWorktree": "워크트리 없이 재개",
 	"terminal.recovery.worktreeRecreateFailed": "워크트리를 다시 만들지 못했어요. 다른 항목은 변경하지 않았습니다.",
-	"terminal.recovery.copyDetails": "오류 상세 복사",
-	"terminal.recovery.viewDetails": "오류 상세 보기",
 	"terminal.retiredPane.title": "이 pane은 은퇴한 legacy 터미널의 것입니다",
 	"terminal.retiredPane.body":
 		"legacy PTY 런타임이 hmux 세션으로 대체되어 이 세션에는 더 이상 연결할 수 없습니다. pane을 닫고 새 터미널을 여세요.",
