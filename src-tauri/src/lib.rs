@@ -2164,6 +2164,7 @@ pub fn run() {
                         server::start(app_handle, cli_request_broker, app_instance);
                     }
                 })?;
+            hub::host::start(app.handle())?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

@@ -227,3 +227,46 @@ fn nothing_brings_the_in_app_hub_back_after_the_move() {
         }
     }
 }
+
+/// The Settings page reads these shapes (`src/lib/hub/hostState.ts`).
+#[test]
+fn the_page_reads_the_state_as_its_typescript_does() {
+    assert_eq!(
+        serde_json::to_value(HostState::default()).unwrap(),
+        json!({ "route": "in_app", "notice": null })
+    );
+    let reason = || "unreadable".to_string();
+    for (notice, shape, action) in [
+        (Notice::Copied, json!({ "cause": "copied" }), "turn_on_here"),
+        (
+            Notice::Broken { reason: reason() },
+            json!({ "cause": "broken", "reason": "unreadable" }),
+            "start_over",
+        ),
+        (
+            Notice::BackendUnsupported,
+            json!({ "cause": "backend_unsupported" }),
+            "use_this_apps_backend",
+        ),
+        (
+            Notice::HandoverFailed { reason: reason() },
+            json!({ "cause": "handover_failed", "reason": "unreadable" }),
+            "try_again",
+        ),
+    ] {
+        let pressed: Action = serde_json::from_value(json!(action)).unwrap();
+        assert_eq!(pressed, notice.action());
+        let state = HostState {
+            route: Route::Backend,
+            notice: Some(notice),
+        };
+        assert_eq!(
+            serde_json::to_value(state).unwrap(),
+            json!({ "route": "backend", "notice": shape })
+        );
+    }
+    assert_eq!(
+        serde_json::to_value(Route::Moving).unwrap(),
+        json!("moving")
+    );
+}

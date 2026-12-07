@@ -6,6 +6,7 @@
 //! task of its own, so a caller that stops waiting never leaves an answer
 //! unread on the connection the desktop's own requests share.
 
+use dure_phone_hub::app_host::BackendStatus;
 use dure_phone_hub::devices::PairedDevice;
 use dure_phone_hub::push::PushEvent;
 use dure_phone_hub::relay_dial::RelayStatus;
@@ -13,12 +14,15 @@ use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::future::Future;
-use std::path::Path;
+use std::path::PathBuf;
 
 /// The backend profile that runs on this computer.
 const LOCAL_PROFILE: &str = "local";
 /// The one capability the backend's phone hub takes.
 const CAPABILITY: &str = "phone_hub.v1";
+
+/// An answer that could not be read. The request may have been done.
+pub(super) const ANSWER_INVALID: &str = "phone_hub_answer_invalid";
 
 /// Why a `phone_hub.*` request got no answer.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -103,56 +107,14 @@ impl PhoneHubRequests for LocalBackend {
     }
 }
 
-/// What the backend's home for the hub holds.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum HubHome {
-    /// No identity yet.
-    Absent,
-    /// An identity the backend cannot read. Only starting over leaves it.
-    Broken,
-    /// An identity copied or restored from another computer. It stays off
-    /// until it is turned on here.
-    Copied,
-    Hosted,
-}
-
-/// Where the app dials as the hub's screen, and whether one is attached.
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct ScreenStatus {
-    pub socket: String,
-    /// The backend generation the screen's control hello names.
-    pub generation: String,
-    pub attached: bool,
-}
-
 /// `phone_hub.status`, and what `enable` and `start_over` answer.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct BackendHubStatus {
-    /// What the hub speaks inside its capability (`host.v1`, `screen.v1`).
-    pub features: Vec<String>,
-    pub home: HubHome,
-    /// Why a home is broken or copied.
-    #[serde(default)]
-    pub detail: Option<String>,
-    #[serde(default)]
-    pub fingerprint: Option<String>,
-    #[serde(default)]
-    pub server_id: Option<String>,
-    /// How many phones are paired.
-    #[serde(default)]
-    pub devices: Option<usize>,
+    /// What decides where the phones live.
+    #[serde(flatten)]
+    pub hub: BackendStatus,
     pub relay: RelayStatus,
-    /// The app channel the home belongs to; null when it is absent, copied
-    /// or broken. Older backends leave it out.
-    #[serde(default)]
-    pub owner_channel: Option<String>,
-    /// Null while there is no socket; older backends leave it out. Read it
-    /// again after a failed dial.
-    #[serde(default)]
-    pub screen: Option<ScreenStatus>,
 }
 
 /// A phone the backend has just registered, with what its QR carries.
@@ -184,6 +146,9 @@ pub struct BackendHub<R = LocalBackend> {
     /// This app's channel: the owner the home records when the app turns
     /// the hub on.
     owner_channel: String,
+    /// Where this app kept the hub's identity. A backend without one takes it
+    /// from there when the hub is turned on, so the phones paired with it stay.
+    app_data: Option<PathBuf>,
 }
 
 impl BackendHub<LocalBackend> {
@@ -192,7 +157,8 @@ impl BackendHub<LocalBackend> {
         Ok(Self::new(
             LocalBackend(app.clone()),
             crate::app_instance::current()?.channel().name.clone(),
-        ))
+        )
+        .with_app_data(super::commands::hub_root(app)?))
     }
 }
 
@@ -201,7 +167,13 @@ impl<R: PhoneHubRequests> BackendHub<R> {
         Self {
             requests,
             owner_channel,
+            app_data: None,
         }
+    }
+
+    pub fn with_app_data(mut self, app_data: PathBuf) -> Self {
+        self.app_data = Some(app_data);
+        self
     }
 
     async fn call<T: DeserializeOwned>(
@@ -213,7 +185,7 @@ impl<R: PhoneHubRequests> BackendHub<R> {
         let answer = self.requests.request(operation, body).await?;
         serde_json::from_value(answer).map_err(|error| {
             BackendHubError::failed(
-                "phone_hub_answer_invalid",
+                ANSWER_INVALID,
                 format!("The Dure backend's {operation} answer could not be read: {error}"),
             )
         })
@@ -223,19 +195,15 @@ impl<R: PhoneHubRequests> BackendHub<R> {
         self.call("phone_hub.status", json!({})).await
     }
 
-    /// Turn the hub on toward `relay_endpoint`. An absent home takes the
-    /// identity in `app_data`, or a new one. Every call restarts the relay
-    /// link, which drops every phone for a moment.
-    pub async fn enable(
-        &self,
-        relay_endpoint: &str,
-        app_data: Option<&Path>,
-    ) -> Result<BackendHubStatus, BackendHubError> {
+    /// Turn the hub on toward `relay_endpoint`. An absent home takes this
+    /// app's identity, or a new one when the app has none. Every call restarts
+    /// the relay link, which drops every phone for a moment.
+    pub async fn enable(&self, relay_endpoint: &str) -> Result<BackendHubStatus, BackendHubError> {
         let mut body = json!({
             "relayEndpoint": relay_endpoint,
             "ownerChannel": self.owner_channel,
         });
-        if let Some(app_data) = app_data {
+        if let Some(app_data) = &self.app_data {
             body["appData"] = json!(app_data.to_string_lossy());
         }
         self.call("phone_hub.enable", body).await
@@ -357,6 +325,7 @@ pub(super) mod script {
 mod tests {
     use super::script::{status, ScriptedBackend};
     use super::*;
+    use dure_phone_hub::app_host::{Home, ScreenAddress};
 
     fn hub(script: &ScriptedBackend) -> BackendHub<&ScriptedBackend> {
         BackendHub::new(script, "stable".to_string())
@@ -379,9 +348,12 @@ mod tests {
         let hub = hub(&script);
 
         let hosted = hub.status().await.expect("a status");
-        assert_eq!(hosted.home, HubHome::Hosted);
+        assert_eq!(hosted.hub.home, Home::Hosted);
         assert!(hosted.relay.registered);
-        assert_eq!(hosted.owner_channel, None, "an older backend leaves it out");
+        assert_eq!(
+            hosted.hub.owner_channel, None,
+            "an older backend leaves it out"
+        );
         assert_eq!(hub.status().await, Err(BackendHubError::NotHosted));
         assert_eq!(hub.status().await, Err(BackendHubError::Unsupported));
         assert!(
@@ -396,14 +368,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn enable_names_this_app_as_owner_and_moves_only_what_it_is_given() {
+    async fn enable_names_this_app_as_owner_and_where_its_identity_is() {
         let relay = json!({ "running": true, "registered": false, "endpoint": "relay:1", "server_id": null, "detail": null });
         let script = ScriptedBackend::default()
             .then("phone_hub.enable", Ok(status(relay.clone())))
             .then("phone_hub.enable", Ok(status(relay)));
-        let hub = hub(&script);
-        hub.enable("relay:1", None).await.unwrap();
-        hub.enable("relay:1", Some(Path::new("/app/data")))
+        hub(&script).enable("relay:1").await.unwrap();
+        hub(&script)
+            .with_app_data("/app/data".into())
+            .enable("relay:1")
             .await
             .unwrap();
         let asked = script.asked.lock().unwrap();
@@ -427,10 +400,10 @@ mod tests {
             script.asked.lock().unwrap()[0].1,
             json!({ "schemaVersion": 1, "ownerChannel": "stable" })
         );
-        assert_eq!(started.owner_channel.as_deref(), Some("stable"));
+        assert_eq!(started.hub.owner_channel.as_deref(), Some("stable"));
         assert_eq!(
-            started.screen,
-            Some(ScreenStatus {
+            started.hub.screen,
+            Some(ScreenAddress {
                 socket: "/run/dure/screen.sock".into(),
                 generation: "process-7".into(),
                 attached: false
