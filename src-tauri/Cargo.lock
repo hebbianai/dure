@@ -1564,7 +1564,6 @@ dependencies = [
  "hmux-client",
  "hmux-runtime-contract",
  "hmux-session-protocol",
- "hmux-ssh-transport",
  "rcgen",
  "ring",
  "rustls",
