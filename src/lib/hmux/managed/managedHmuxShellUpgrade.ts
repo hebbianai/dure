@@ -4,10 +4,13 @@ import {
 	HMUX_LOCAL_SHELL_WORKSPACE_ID,
 	isHmuxLocalShellBinding,
 } from "@/lib/hmux/identity/hmuxProviderSessionSource";
-import { nearestExistingFolder } from "@/lib/files/existingFolder";
-import { type HmuxManagedStopFenceV1, hmux, homeDir } from "@/lib/ipc";
+import { type HmuxManagedStopFenceV1, hmux } from "@/lib/ipc";
 import { sessionHasAgent } from "@/lib/sessions/runtime/runningProvider";
 import { replacePaneBinding } from "@/lib/terminal/paneBindingLineage";
+import {
+	shellReplacementDigest,
+	shellReplacementFolder,
+} from "@/lib/terminal/shellReplacement";
 import {
 	type HmuxManagedPaneBindingV1,
 	hmuxManagedBinding,
@@ -57,31 +60,6 @@ function marker(value: unknown): ManagedShellUpgradeMarkerV1 | undefined {
 		typeof candidate.targetWorkspaceId === "string"
 		? (candidate as ManagedShellUpgradeMarkerV1)
 		: undefined;
-}
-
-async function identityDigest(parts: readonly string[]): Promise<string> {
-	const encoded = new TextEncoder().encode(parts.join("\0"));
-	const bytes = new Uint8Array(
-		await globalThis.crypto.subtle.digest("SHA-256", encoded),
-	);
-	return [...bytes]
-		.slice(0, 16)
-		.map((value) => value.toString(16).padStart(2, "0"))
-		.join("");
-}
-
-/** Where the replacement shell opens. The folder the shell was in can be gone
- * (a removed worktree, /tmp after a boot), and a shell can't start in one. */
-async function replacementFolder(
-	params: Record<string, unknown>,
-	liveCwd: string | undefined,
-): Promise<string> {
-	for (const folder of [params.cwd || liveCwd, params.launchCwd]) {
-		if (typeof folder !== "string" || !folder) continue;
-		const existing = await nearestExistingFolder(folder);
-		if (existing) return existing;
-	}
-	return homeDir();
 }
 
 async function clearMarker(
@@ -290,11 +268,11 @@ export async function tryUpgradeManagedHmuxShell(
 	}
 	if (!(await claimRequest())) return null;
 
-	const cwd = await replacementFolder(
+	const cwd = await shellReplacementFolder(
 		initialParams,
 		state.sessionCwd[sourceBinding.sessionId],
 	);
-	const digest = await identityDigest([
+	const digest = await shellReplacementDigest([
 		"managed-shell-build-upgrade-v1",
 		sourceBinding.workspaceId,
 		sourceBinding.sessionId,
