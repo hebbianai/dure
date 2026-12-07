@@ -27,10 +27,10 @@ import {
   hmux,
   homeDir,
 } from "@/lib/ipc";
-import { projectAttachedStandaloneHmuxWorkingDirectory } from "@/lib/hmux/standalone/standaloneHmuxWorkingDirectory";
 import { runningProvider } from "@/lib/sessions/runtime/runningProvider";
 import { projectManagedPaneConversationIdentity } from "@/lib/terminal/managedPaneConversationIdentity";
 import { replacePaneBinding } from "@/lib/terminal/paneBindingLineage";
+import { projectShellPaneWorkingDirectory } from "@/lib/terminal/shellPaneWorkingDirectory";
 import { hmuxStandaloneBinding } from "@/lib/terminal/terminalBinding";
 import { terminalRuntimePresentationOwnerKey } from "@/lib/terminal/terminalRuntimePresentationOwner";
 import { providerRunCmd, providerSupportsExplicitResume } from "@/lib/agents/providers";
@@ -291,7 +291,7 @@ export function TerminalPanel(props: IDockviewPanelProps<TerminalPanelParams>) {
       const currentPanel = props.containerApi.getPanel(props.api.id);
       if (!currentPanel || currentPanel.api !== props.api) return;
       if (
-        !projectAttachedStandaloneHmuxWorkingDirectory(
+        !projectShellPaneWorkingDirectory(
           dockPanelParameters(currentPanel),
           attachedBinding,
           workingDirectory.path,
@@ -311,7 +311,7 @@ export function TerminalPanel(props: IDockviewPanelProps<TerminalPanelParams>) {
                 `terminal pane ${props.api.id} changed before cwd projection`,
               );
             }
-            const next = projectAttachedStandaloneHmuxWorkingDirectory(
+            const next = projectShellPaneWorkingDirectory(
               dockPanelParameters(livePanel),
               attachedBinding,
               workingDirectory.path,
