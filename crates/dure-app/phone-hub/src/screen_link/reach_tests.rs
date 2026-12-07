@@ -8,7 +8,7 @@ use crate::host::remote_box_tests::{
     sessions_reaching,
 };
 use crate::host::{ChatAgents, LOCAL_PROFILE, ListedChats, RemoteBoxes as _, RemoteGateway};
-use crate::layout::{ChatAgent, LayoutState};
+use crate::layout::{ChatAgent, LayoutState, SidebarLayout};
 use crate::screen_link::chats::{self, ChatsByProfile};
 use crate::screen_link::remote_boxes::{ScreenBoxes, answer_attach};
 use crate::server::{CatalogSource as _, LocalSessions};
@@ -25,27 +25,33 @@ struct Desktop {
     boxes: Mutex<Sender<UnixStream>>,
     chats: Arc<Backend>,
     widths: Mutex<Sender<Snapshot>>,
+    /// The time it was given to list each box.
+    listed_within: Mutex<Sender<Duration>>,
 }
 
 struct Reached {
     boxes: Receiver<UnixStream>,
     chats: Arc<Backend>,
     widths: Receiver<Snapshot>,
+    listed_within: Receiver<Duration>,
 }
 
 fn desktop() -> (Arc<Desktop>, Reached) {
     let (opened, boxes) = channel();
     let (told, widths) = channel();
+    let (given, listed_within) = channel();
     let chats = Arc::new(Backend::default());
     let desktop = Desktop {
         boxes: Mutex::new(opened),
         chats: Arc::clone(&chats),
         widths: Mutex::new(told),
+        listed_within: Mutex::new(given),
     };
     let reached = Reached {
         boxes,
         chats,
         widths,
+        listed_within,
     };
     (Arc::new(desktop), reached)
 }
@@ -76,7 +82,7 @@ impl Answers for Desktop {
     }
 
     fn remote_rows(&self, host_id: &str, within: Duration) -> Result<Vec<HubCatalogEntry>, String> {
-        assert!(within > Duration::from_secs(10), "{within:?}");
+        let _ = self.listed_within.lock().unwrap().send(within);
         rows_of(host_id)
     }
 
@@ -152,6 +158,43 @@ fn a_remote_box_is_unreachable_in_time_when_the_screen_is_silent_or_leaves() {
         assert_eq!(waiting.join().unwrap(), Err(NO_ANSWER.to_string()));
         assert!(left.elapsed() < SOON, "{:?}", left.elapsed());
     });
+}
+
+/// This backend's chat agents, read in no less than the given time.
+struct SlowChats(Duration);
+
+impl ChatAgents for SlowChats {
+    fn list(&self, _: &SidebarLayout, _: Duration) -> ListedChats {
+        std::thread::sleep(self.0);
+        ListedChats::default()
+    }
+
+    fn find(&self, _: &str, _: Duration) -> Result<Option<ChatAgent>, String> {
+        unreachable!("a list finds no agent")
+    }
+}
+
+/// The hub has 16 s for a whole list. A remote box gets 15 s of it at most, and
+/// no more than reading the chat agents left. The screen is told its time, less
+/// what the hub needs to pass the answer on.
+#[test]
+fn a_remote_box_is_given_what_the_list_has_left() {
+    const WHOLE_LIST: Duration = Duration::from_secs(16);
+    const ONE_BOX: Duration = Duration::from_secs(15);
+    let hub = Hub::hosting();
+    let (desktop, reached) = desktop();
+    let (_screen, _) = hub.attach(desktop);
+    let slow = Duration::from_secs(3);
+    for (chats_take, at_most) in [(Duration::ZERO, ONE_BOX), (slow, WHOLE_LIST - slow)] {
+        let mut sessions = sessions(&hub);
+        sessions.chats = Arc::new(SlowChats(chats_take));
+        sessions.catalog();
+        for _ in [REMOTE_BOX, SILENT_BOX] {
+            let within = reached.listed_within.recv_timeout(SOON).unwrap();
+            let given = at_most - Duration::from_secs(2)..at_most;
+            assert!(given.contains(&within), "{within:?} of {at_most:?}");
+        }
+    }
 }
 
 /// A phone attached to the remote box through the screen, and the box's end.
