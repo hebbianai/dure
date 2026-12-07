@@ -1440,6 +1440,7 @@ dependencies = [
  "libc",
  "mac-notification-sys",
  "memchr",
+ "nix 0.31.3",
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
@@ -3626,6 +3627,7 @@ dependencies = [
  "cfg-if",
  "cfg_aliases 0.2.2",
  "libc",
+ "memoffset",
 ]
 
 [[package]]
