@@ -113,6 +113,7 @@ impl HostTask {
             ended: task.messages.downgrade(),
             asked: Arc::clone(&task.asked),
             state: HostState::default(),
+            moved: false,
             attached: None,
             attachments: 0,
             replaced: false,
@@ -169,6 +170,8 @@ struct Work<E: AppEffects> {
     ended: mpsc::WeakUnboundedSender<Message>,
     asked: Arc<AtomicBool>,
     state: HostState,
+    /// The phones moved, whether or not that could be written down.
+    moved: bool,
     /// The current attachment and its number. The hub ends an older one after
     /// a newer one began, so an end counts only for the number it names.
     attached: Option<(u64, E::Attachment)>,
@@ -185,6 +188,11 @@ struct Work<E: AppEffects> {
 
 impl<E: AppEffects> Work<E> {
     async fn run(mut self) {
+        // Phones that moved are the backend's from the first moment, also while
+        // it says nothing yet. The app would mint a second identity for them.
+        if self.facts().handed_over {
+            self.publish(Route::Backend, None);
+        }
         self.effects.startup_settled().await;
         self.decide().await;
         loop {
@@ -250,9 +258,15 @@ impl<E: AppEffects> Work<E> {
         }
     }
 
+    fn facts(&self) -> AppFacts {
+        let mut facts = self.effects.facts();
+        facts.handed_over |= self.moved;
+        facts
+    }
+
     async fn ask(&mut self) -> (Decision, BackendHub) {
         let backend = self.effects.backend().await;
-        let decision = decide(&self.effects.facts(), &backend);
+        let decision = decide(&self.facts(), &backend);
         // The backend may have the app's hub by now. Nobody hosts it until
         // somebody says where it is.
         if self.state.route == Route::Moving && backend == BackendHub::NoAnswer {
@@ -317,6 +331,7 @@ impl<E: AppEffects> Work<E> {
 
     async fn attach(&mut self, status: BackendStatus) {
         self.effects.stop_in_app().await;
+        self.moved = true;
         self.effects.mark_handed_over();
         self.refused = None;
         self.publish(Route::Backend, None);
@@ -368,7 +383,7 @@ impl<E: AppEffects> Work<E> {
         self.refused
             .take_if(|(refusing, _)| *refusing != generation);
         if self.refused.is_some() {
-            self.follow(Decision::InApp, BackendHub::Undeclared).await;
+            self.stay().await;
             return;
         }
         self.publish(Route::Moving, None);
@@ -376,7 +391,7 @@ impl<E: AppEffects> Work<E> {
         if let Err(HandOverError::Refused(reason)) = self.effects.hand_over().await {
             eprintln!("[hub] The backend did not take the phone hub: {reason}");
             self.refused = Some((generation, reason));
-            self.follow(Decision::InApp, BackendHub::Undeclared).await;
+            self.stay().await;
             return;
         }
         // Whatever the answer was, what the backend says now is what is. A home
@@ -384,6 +399,13 @@ impl<E: AppEffects> Work<E> {
         // it again. While the backend does not say, nobody may host it.
         let (decision, backend) = self.ask().await;
         self.follow(decision, backend).await;
+    }
+
+    /// The backend refused: host in the app until something changes.
+    async fn stay(&mut self) {
+        self.ask_again = None;
+        self.rest = FIRST_REST;
+        self.in_app().await;
     }
 
     fn publish(&mut self, route: Route, notice: Option<Notice>) {

@@ -22,6 +22,8 @@ struct State {
     /// What happens to the next move. Empty: the backend takes it.
     moves: Vec<Move>,
     in_app_runs: bool,
+    /// Whether the note of a move can be written.
+    marks: bool,
     started: bool,
     did: Vec<&'static str>,
     published: Vec<HostState>,
@@ -88,6 +90,7 @@ impl World {
                 backend,
                 moves: Vec::new(),
                 in_app_runs: false,
+                marks: true,
                 started: true,
                 did: Vec::new(),
                 published: Vec::new(),
@@ -224,7 +227,7 @@ impl AppEffects for World {
 
     fn mark_handed_over(&self) {
         let mut state = self.state();
-        if !std::mem::replace(&mut state.facts.handed_over, true) {
+        if state.marks && !std::mem::replace(&mut state.facts.handed_over, true) {
             state.did.push("mark");
         }
     }
@@ -448,6 +451,51 @@ async fn nothing_is_hosted_in_the_app_after_the_move() {
         assert_eq!(world.now().route, Route::Backend, "{home:?}");
     }
     assert_eq!(world.did(), [""; 0]);
+}
+
+/// The app starts while its backend is still starting, or is down. Its phones
+/// are the backend's from the first moment: a pairing or an alert that went to
+/// the app would find no phone there and mint a second identity.
+#[tokio::test(start_paused = true)]
+async fn phones_that_moved_are_never_the_apps_while_the_backend_is_silent() {
+    for silent in [BackendHub::NotYet, BackendHub::NoAnswer] {
+        let world = World::handed_over(silent);
+        world.state().started = false;
+        let task = world.start();
+        settle().await;
+        assert_eq!(
+            world.now(),
+            IN_BACKEND,
+            "an alert before the first decision"
+        );
+
+        world.state().started = true;
+        world.0.started.notify_one();
+        let route = task.inside(|route| async move { Ok(route) }).await;
+        assert_eq!(route, Ok(Route::Backend));
+    }
+}
+
+/// The disk may be full when the move is noted. This app remembers it all the
+/// same.
+#[tokio::test(start_paused = true)]
+async fn a_move_that_could_not_be_noted_still_holds() {
+    let world = World::new(supported(Home::Hosted, "g-1"));
+    world.state().marks = false;
+    world.state().facts.in_app_on = false;
+    let task = world.start();
+    settle().await;
+    assert_eq!(world.did(), ["attach"]);
+    assert!(!world.state().facts.handed_over);
+
+    world.state().backend = BackendHub::Undeclared;
+    task.decide();
+    settle().await;
+    assert_eq!(
+        world.now().notice,
+        Some(Notice::BackendUnsupported),
+        "the app took its phones back"
+    );
 }
 
 /// The backend was replaced: its stream closed, and the new one hosts after a
