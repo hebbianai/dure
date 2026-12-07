@@ -140,7 +140,15 @@ try {
   git("commit", "-q", "-m", "QA project");
   writeFileSync(path.join(project, "changed.txt"), "after\n");
   writeFileSync(path.join(home, ".claude.json"), JSON.stringify({ projects: { [project]: { hasTrustDialogAccepted: true } } }), { mode: 0o600 });
-  cli("projects", "register", "phone", "--path", project);
+  // A busy machine can miss the CLI's 2.5 s deadline. Asking again registers
+  // the same project.
+  await waitFor("the project to be registered", () => {
+    try { return cli("projects", "register", "phone", "--path", project); } catch (error) {
+      if (!String(error.stdout).includes("backend_transport_timeout")) throw error;
+      note("registered-again-after-a-timeout");
+      return false;
+    }
+  });
   const space = cli("client", "space", "create", "--name", "Phone QA", "--select").space.spaceId;
   const open = run("started-open", "--space", space);
   note("listed-with-the-app-open", await waitFor("the phone to list the agent", () => listed(open)));
