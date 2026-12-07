@@ -29,12 +29,19 @@
 //! the desktop's screen answers (source control, launches, accounts, settings,
 //! files) and remote servers are refused, as they are while the app's window
 //! is closed.
+//!
+//! It keeps the sidebar layout the screen last published (`kept_layout.rs`),
+//! and seats this backend's running agents that layout does not place
+//! (`unplaced.rs`), so a phone that remembers the sidebar lists an agent
+//! started while the app was closed.
 
 mod chats;
 mod home;
+mod kept_layout;
 mod local_box;
 #[cfg(test)]
 pub(crate) mod test_support;
+mod unplaced;
 
 use crate::{BackendDispatchError, HmuxToolchainIdentity, ServiceState};
 use dure_agent_transcripts::TranscriptLocations;
@@ -47,6 +54,7 @@ use dure_phone_hub::relay_dial::{self, RelayLink, RelayStatus};
 use dure_phone_hub::roundtrip::ROUND_TRIP_DEADLINE;
 use dure_phone_hub::server::{GatewayProcess, HubServices, LocalSessions};
 use home::{Adoption, HomeState, HostLock, HostedIdentity, HubHome};
+use kept_layout::KeptLayout;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -97,6 +105,8 @@ struct Hosting {
     lock: HostLock,
     state: HomeState,
     link: Arc<RelayLink>,
+    /// The sidebar layout this hub keeps for its phones.
+    kept: Arc<KeptLayout>,
     /// The service this hub answers for.
     backend: Weak<ServiceState>,
 }
@@ -230,19 +240,26 @@ impl PhoneHubService {
     async fn begin(&self, lock: HostLock, backend: Weak<ServiceState>) {
         let state = self.home.state(&lock);
         let link = Arc::new(RelayLink::default());
+        let directory = self.home.directory();
+        let kept = Arc::new(
+            tokio::task::spawn_blocking(move || KeptLayout::open(&directory))
+                .await
+                .expect("opening the kept layout does not panic"),
+        );
         if let HomeState::Hosted(identity) = &state {
             if let Some(endpoint) = identity
                 .record
                 .as_ref()
                 .and_then(|record| record.relay_endpoint.clone())
             {
-                self.start_link(&link, identity, endpoint, &backend);
+                self.start_link(&link, identity, endpoint, &backend, &kept);
             }
         }
         *self.hosting.lock().await = Some(Hosting {
             lock,
             state,
             link,
+            kept,
             backend,
         });
     }
@@ -283,6 +300,7 @@ impl PhoneHubService {
             identity,
             request.relay_endpoint,
             &hosting.backend,
+            &hosting.kept,
         );
         hosting.state = self.home.state(&hosting.lock);
         Ok(status(hosting))
@@ -294,6 +312,7 @@ impl PhoneHubService {
         identity: &HostedIdentity,
         endpoint: String,
         backend: &Weak<ServiceState>,
+        kept: &KeptLayout,
     ) {
         let Ok(tls) = dure_phone_hub::listener::server_config(&identity.certificate) else {
             eprintln!("[phone-hub] Could not build the hub's TLS config");
@@ -306,12 +325,13 @@ impl PhoneHubService {
             Arc::clone(&identity.certificate),
             tls,
             Arc::clone(&identity.registry),
-            self.services(backend),
+            self.services(backend, kept.layout()),
         );
     }
 
-    /// What a phone reaches through this backend.
-    fn services(&self, backend: &Weak<ServiceState>) -> HubServices {
+    /// What a phone reaches through this backend, its sessions placed by
+    /// `layout`.
+    fn services(&self, backend: &Weak<ServiceState>, layout: Arc<LayoutState>) -> HubServices {
         let local = Arc::new(local_box::BackendBox {
             hmux: self.hmux.clone(),
         });
@@ -321,10 +341,11 @@ impl PhoneHubService {
             Arc::new(LocalSessions {
                 box_id: THIS_BOX_ID.to_string(),
                 box_label: this_box_label(),
-                layout: Arc::new(LayoutState::default()),
+                layout,
                 chats: chats.clone(),
                 local: local.clone(),
                 remotes: Arc::new(NoRemoteBoxes),
+                unplaced: chats.clone(),
             }),
             GatewayProcess::new(
                 THIS_BOX_ID.to_string(),
@@ -357,13 +378,34 @@ impl PhoneHubService {
     }
 
     /// Stop hosting: the relay link stops and is joined before the lock goes,
-    /// so the next host's registration is the relay's route.
+    /// so the next host's registration is the relay's route, and the kept
+    /// layout is written, so the next host reads it.
     pub(crate) async fn shutdown(&self) {
         let Some(hosting) = self.hosting.lock().await.take() else {
             return;
         };
         stop_link(&hosting.link).await;
+        let kept = Arc::clone(&hosting.kept);
+        let _ = tokio::task::spawn_blocking(move || kept.close()).await;
         drop(hosting.lock);
+    }
+
+    /// Who names this backend's agents that no seat names, as the hub asks.
+    #[cfg(test)]
+    pub(crate) fn unplaced_agents(
+        backend: Weak<ServiceState>,
+    ) -> Arc<dyn dure_phone_hub::host::UnplacedAgents> {
+        Arc::new(chats::BackendChats::new(backend))
+    }
+
+    /// The sidebar layout this hub keeps, while it hosts.
+    #[cfg(test)]
+    pub(crate) async fn kept_layout(&self) -> Option<Arc<KeptLayout>> {
+        self.hosting
+            .lock()
+            .await
+            .as_ref()
+            .map(|hosting| Arc::clone(&hosting.kept))
     }
 }
 

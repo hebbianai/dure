@@ -11,6 +11,7 @@
 //! up itself.
 
 use super::layout::{ChatAgent, RemoteHost, SidebarLayout};
+use super::seats::{SessionKey, UnplacedAgent};
 use hmux_client::{ClientError, LocalSessionCatalog, SessionDescriptor};
 use hmux_ssh_transport::{RemoteCatalogSession, SshExecConfig};
 use std::time::Duration;
@@ -78,6 +79,32 @@ pub trait ChatAgents: Send + Sync {
 pub struct ListedChats {
     pub agents: Vec<ChatAgent>,
     pub unread: Option<String>,
+}
+
+/// This box's running agents that no screen placed (#1246).
+///
+/// The screen seats every agent it knows. A host that outlives the screen
+/// also knows agents the screen never saw, such as one started while the app
+/// was closed: it names them here, and the hub seats them (`seats.rs`).
+pub trait UnplacedAgents: Send + Sync {
+    /// The agents among `sessions`, this box's running sessions that no seat
+    /// names, and `chats`, the chat-owned agents no seat names, within
+    /// `within`. A session that is no agent's current one is left out.
+    fn find(
+        &self,
+        sessions: &[SessionKey],
+        chats: &[ChatAgent],
+        within: Duration,
+    ) -> Vec<UnplacedAgent>;
+}
+
+/// A host whose screen seats every agent it knows: the desktop app.
+pub struct NoUnplacedAgents;
+
+impl UnplacedAgents for NoUnplacedAgents {
+    fn find(&self, _: &[SessionKey], _: &[ChatAgent], _: Duration) -> Vec<UnplacedAgent> {
+        Vec::new()
+    }
 }
 
 /// The remote boxes this hub reaches over SSH, with the credentials their

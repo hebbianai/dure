@@ -148,58 +148,7 @@ fn serialized_name<T: serde::Serialize>(value: &T) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// `SessionDescriptor` 는 `Deserialize` 가 아니라 구조체 리터럴로 만든다.
-    ///
-    /// 이게 오히려 낫다: 매니페스트에 필드가 하나 늘면 이 픽스처가 컴파일되지
-    /// 않고, 그때 위 허용 목록을 다시 보게 된다. JSON 픽스처였다면 새 필드는
-    /// 조용히 무시되고, 그 필드가 비밀이어도 아무도 묻지 않는다.
-    fn descriptor() -> SessionDescriptor {
-        SessionDescriptor {
-            launch_program: None,
-            schema_version: 1,
-            session_id: "standalone_abc".into(),
-            session_name: Some("feat/mobile".into()),
-            workspace_id: "workspace_1".into(),
-            session_class: hmux_client::SessionClass::Standalone,
-            lifecycle: hmux_client::SessionLifecycle::Ready,
-            provider_id: "claude-code".into(),
-            runtime_host: None,
-            worktree_alias: None,
-            branch: None,
-            runner_principal: "local-user".into(),
-            runner_instance: "runner_1".into(),
-            channel_epoch: "1".into(),
-            host_instance_id: "host_1".into(),
-            terminal_epoch: "terminal_1".into(),
-            output_seq: "0".into(),
-            host_build_version: "0.1.4".into(),
-            supported_protocol: hmux_client::VersionRange {
-                minimum: hmux_client::ProtocolVersion { major: 1, minor: 0 },
-                maximum: hmux_client::ProtocolVersion { major: 1, minor: 0 },
-            },
-            capabilities: vec!["live_output".into(), "screen_snapshot".into()],
-            retirement_policy: None,
-            host_process: hmux_client::ProcessDescriptor {
-                process_id: 4242,
-                start_marker: "4242-1".into(),
-            },
-            provider_process: hmux_client::ProcessDescriptor {
-                process_id: 4243,
-                start_marker: "4243-1".into(),
-            },
-            // 소켓 주소는 폰의 커널에서 아무 뜻도 없다. 나가지 않는 것을
-            // 아래 시험이 확인한다.
-            endpoint: hmux_client::EndpointDescriptor {
-                kind: hmux_client::EndpointKind::UnixSocket,
-                address: "/tmp/hmux/abc.sock".into(),
-            },
-            created_unix_ms: "1".into(),
-            lifecycle_changed_unix_ms: "1".into(),
-            exit: None,
-            failure: None,
-        }
-    }
+    use crate::test_hub::descriptor;
 
     /// A chat is offered only for a running managed agent this desktop can
     /// serve: an exited one would be refused, and a shell has no

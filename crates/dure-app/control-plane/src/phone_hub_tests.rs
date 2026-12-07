@@ -139,6 +139,39 @@ async fn a_replacement_takes_the_relay_route_when_the_first_lets_go() {
     next.shutdown().await;
 }
 
+/// A backend that restarts while the app is closed still sends the sidebar
+/// its screen last published, without what that screen observed live.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restarted_backend_still_sends_the_kept_sidebar() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let first = hosting(dure_home.path()).await;
+    turn_on(&first, &relay()).await;
+    let phone = Phone::pair(&first).await;
+    let published: dure_phone_hub::layout::SidebarLayout = serde_json::from_value(json!({
+        "placements": { "session-1": {
+            "desktop": "Workspace", "project": "dure", "title": "Fix the build", "order": 0,
+            "presentation": { "displayState": "working", "agentId": "agent-1" },
+        } },
+        "desktop_order": ["Workspace"],
+    }))
+    .unwrap();
+    first
+        .kept_layout()
+        .await
+        .unwrap()
+        .publish(published.clone());
+    first.shutdown().await;
+
+    let next = hosting(dure_home.path()).await;
+    wait_registered(&next).await;
+    assert_eq!(phone.catalog().await.layout, published.to_catalog_layout());
+    assert_eq!(
+        next.kept_layout().await.unwrap().layout().get(),
+        published.kept()
+    );
+    next.shutdown().await;
+}
+
 /// A push service that records each request, and answers a send the way the
 /// test says.
 struct RecordedPush {
