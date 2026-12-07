@@ -58,10 +58,22 @@ pub struct SessionPlacement {
     pub presentation: Option<dure_hub_protocol::catalog::SessionPresentation>,
 }
 
+/// A remote box the sidebar shows: the id a phone keeps its rows under, the
+/// name it lists it by, and how the screen reaches it.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct RemoteHost {
     pub id: String,
     pub name: String,
+    /// None for a box a hub kept without its screen ([`SidebarLayout::kept`]):
+    /// the hub can still name it as out of reach, and cannot reach it.
+    #[serde(flatten)]
+    pub ssh: Option<SshAccess>,
+}
+
+/// How the screen reaches a remote box over SSH. The secret itself stays in
+/// the screen's keychain; `secret_id` only names it.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct SshAccess {
     pub host: String,
     pub port: u16,
     pub user: String,
@@ -150,9 +162,10 @@ impl SidebarLayout {
 
     /// What a hub keeps of this layout once its screen is gone (#1246):
     /// every seat and the group order, each seat with only the presentation
-    /// that holds without a screen ([`kept_presentation`]). Remote hosts and
-    /// the chat agents' backend profiles are the screen's to reach, so they
-    /// go with it.
+    /// that holds without a screen ([`kept_presentation`]), and each remote
+    /// box by its id and name, so a phone hears it is out of reach rather
+    /// than seeing it vanish. How to reach a box, and the chat agents'
+    /// backend profiles, are the screen's, so they go with it.
     #[must_use]
     pub fn kept(&self) -> Self {
         Self {
@@ -174,7 +187,15 @@ impl SidebarLayout {
                 })
                 .collect(),
             desktop_order: self.desktop_order.clone(),
-            remote_hosts: Vec::new(),
+            remote_hosts: self
+                .remote_hosts
+                .iter()
+                .map(|host| RemoteHost {
+                    id: host.id.clone(),
+                    name: host.name.clone(),
+                    ssh: None,
+                })
+                .collect(),
             chat_agents: Vec::new(),
         }
     }
@@ -350,8 +371,37 @@ mod tests {
         assert!(state.get().placements["session"].presentation.is_some());
     }
 
+    /// A remote box reads with how the screen reaches it, in the shape the
+    /// screen sends, and writes back the same; one kept by name alone reads
+    /// with none.
+    #[test]
+    fn a_remote_box_reads_with_how_the_screen_reaches_it() {
+        let sent = serde_json::json!({
+            "id": "box-1", "name": "Box", "host": "box.example", "port": 2222,
+            "user": "me", "auth": "key", "secret_id": null, "key_path": "/keys/box",
+        });
+        let host: RemoteHost = serde_json::from_value(sent.clone()).unwrap();
+        assert_eq!(
+            host.ssh,
+            Some(SshAccess {
+                host: "box.example".into(),
+                port: 2222,
+                user: "me".into(),
+                auth: "key".into(),
+                secret_id: None,
+                key_path: Some("/keys/box".into()),
+            })
+        );
+        assert_eq!(serde_json::to_value(&host).unwrap(), sent);
+
+        let named: RemoteHost =
+            serde_json::from_value(serde_json::json!({ "id": "box-1", "name": "Box" })).unwrap();
+        assert_eq!(named.ssh, None);
+    }
+
     /// What a hub keeps once its screen is gone: every seat where it was,
-    /// and of each row's presentation only what holds without a screen.
+    /// of each row's presentation only what holds without a screen, and
+    /// each remote box by its name alone.
     #[test]
     fn a_kept_layout_keeps_the_seats_and_drops_what_the_screen_observes_live() {
         let live: dure_hub_protocol::catalog::SessionPresentation =
@@ -382,12 +432,14 @@ mod tests {
             remote_hosts: vec![RemoteHost {
                 id: "box-1".into(),
                 name: "Box".into(),
-                host: "box.example".into(),
-                port: 22,
-                user: "me".into(),
-                auth: "key".into(),
-                secret_id: None,
-                key_path: None,
+                ssh: Some(SshAccess {
+                    host: "box.example".into(),
+                    port: 22,
+                    user: "me".into(),
+                    auth: "key".into(),
+                    secret_id: Some("secret-1".into()),
+                    key_path: Some("/keys/box".into()),
+                }),
             }],
             chat_agents: vec![ChatAgent {
                 agent_id: "agent-2".into(),
@@ -401,7 +453,12 @@ mod tests {
 
         assert_eq!(kept.to_catalog_layout(), layout.to_catalog_layout());
         assert_eq!(kept.placements["session"].title, seat.title);
-        assert!(kept.remote_hosts.is_empty() && kept.chat_agents.is_empty());
+        assert_eq!(
+            serde_json::to_value(&kept.remote_hosts).unwrap(),
+            serde_json::json!([{ "id": "box-1", "name": "Box" }]),
+            "a remote box is kept by its name, not how the screen reaches it"
+        );
+        assert!(kept.chat_agents.is_empty());
         assert_eq!(
             kept.placements["session"].presentation,
             Some(

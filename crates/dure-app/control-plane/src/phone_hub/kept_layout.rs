@@ -13,7 +13,7 @@
 //! writes what is pending before the lock goes.
 
 use crate::{ControlPlaneError, private_record};
-use dure_phone_hub::layout::{LayoutState, SessionPlacement, SidebarLayout};
+use dure_phone_hub::layout::{LayoutState, RemoteHost, SessionPlacement, SidebarLayout};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -27,13 +27,16 @@ const VERSION: u16 = 1;
 /// (`dure_hub_protocol::frame::MAX_CATALOG_BYTES`), so it is never larger.
 const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 
-/// The file: the kept seats and the group order. Unknown fields are ignored,
-/// so a later field needs no new version.
+/// The file: the kept seats, the group order and each remote box by its id
+/// and name. Unknown fields are ignored, so a later field needs no new
+/// version.
 #[derive(Deserialize, Serialize)]
 struct KeptFile {
     screen_layout_version: u16,
     placements: HashMap<String, SessionPlacement>,
     desktop_order: Vec<String>,
+    #[serde(default)]
+    remote_hosts: Vec<RemoteHost>,
 }
 
 pub(crate) struct KeptLayout {
@@ -230,6 +233,7 @@ fn read(path: &Path) -> Result<SidebarLayout, ControlPlaneError> {
     Ok(SidebarLayout {
         placements: file.placements,
         desktop_order: file.desktop_order,
+        remote_hosts: file.remote_hosts,
         ..SidebarLayout::default()
     })
 }
@@ -241,6 +245,7 @@ fn write(path: &Path, kept: &SidebarLayout) -> Result<(), ControlPlaneError> {
             screen_layout_version: VERSION,
             placements: kept.placements.clone(),
             desktop_order: kept.desktop_order.clone(),
+            remote_hosts: kept.remote_hosts.clone(),
         },
     )
 }
@@ -314,6 +319,32 @@ mod tests {
             kept.layout().get(),
             seated("Fix the build", "working").kept()
         );
+    }
+
+    /// A remote server is kept by its id and name alone, so a phone is still
+    /// told it is out of reach. How the screen reaches it (address, user,
+    /// key) is the screen's, and never reaches the file.
+    #[test]
+    fn a_remote_server_is_kept_by_its_name_alone() {
+        let home = home();
+        let directory = home.path().join("phone-hub");
+        let kept = KeptLayout::open(&directory);
+        let mut layout = seated("Fix the build", "working");
+        layout.remote_hosts = serde_json::from_value(serde_json::json!([{
+            "id": "gate", "name": "Gate", "host": "gate.invalid", "port": 22, "user": "dev",
+            "auth": "key", "secret_id": "secret-1", "key_path": "/keys/gate",
+        }]))
+        .unwrap();
+        kept.publish(layout.clone());
+        kept.close();
+
+        let file: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(directory.join(FILE)).unwrap()).unwrap();
+        assert_eq!(
+            file["remote_hosts"],
+            serde_json::json!([{ "id": "gate", "name": "Gate" }])
+        );
+        assert_eq!(KeptLayout::open(&directory).layout().get(), layout.kept());
     }
 
     /// An app that has not published yet sends the layout it starts with,
