@@ -24,6 +24,10 @@ pub enum Level {
     /// Only being named.
     Mentions,
     None,
+    /// A level a newer peer names that this build does not know. A host
+    /// stores none it does not know, so nobody has chosen this one.
+    #[serde(other)]
+    Unknown,
 }
 
 /// What one person chose for one conversation, or for every conversation
@@ -71,7 +75,8 @@ pub fn alerts(why: AlertReason, pref: &NotificationPref, muted_sender: bool, now
         return false;
     }
     match pref.level {
-        Level::All => true,
+        // What was not chosen here is as if nothing was chosen.
+        Level::All | Level::Unknown => true,
         Level::Mentions => why == AlertReason::Mention,
         Level::None => false,
     }
@@ -100,6 +105,8 @@ mod tests {
                 "{why:?}"
             );
             assert!(alerts(why, &chose(Level::All), false, 0), "{why:?}");
+            // A level nobody chose here is as if nothing was chosen.
+            assert!(alerts(why, &chose(Level::Unknown), false, 0), "{why:?}");
             assert!(!alerts(why, &chose(Level::None), false, 0), "{why:?}");
             assert_eq!(
                 alerts(why, &chose(Level::Mentions), false, 0),

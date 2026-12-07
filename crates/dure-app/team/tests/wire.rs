@@ -581,8 +581,16 @@ fn what_notifications_add_keeps_its_shape() {
             json!({"level": name})
         );
     }
-    // A level this build does not know is not guessed at.
-    assert!(serde_json::from_value::<NotificationPref>(json!({"level": "loud"})).is_err());
+    // A level this build does not know reads as unknown, so one choice a
+    // newer host lists does not cost the list it came in. No host stores
+    // it: asking for it is refused.
+    assert_eq!(
+        serde_json::from_value::<NotificationPref>(json!({"level": "loud"})).expect("decodes"),
+        NotificationPref {
+            level: Level::Unknown,
+            muted_until_ms: None,
+        }
+    );
 
     let mute = json!({"do": "mute_person", "person": "prn-theo", "on": true});
     assert_eq!(
