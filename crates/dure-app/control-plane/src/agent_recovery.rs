@@ -19,9 +19,9 @@ use dure_app::{
     AgentInteractionProfileV1, AgentNativeRecoveryContinuationV1, AgentNativeRecoveryRecordV1,
     AgentNativeTurnFailureV1, AgentRecoveryAttemptV1, AgentRecoverySetAsideV1, AgentRecoveryStopV1,
     AgentRecoveryStore, AgentRuntimeBindingAuthorityV1, AgentRuntimeSelectionV1,
-    AgentRuntimeSourceStopPolicyV1, AgentRuntimeTransitionStateV1, AgentRuntimeTransitionStore,
-    AgentTimelineReadDirectionV1, AgentTimelineReadRequestV1, AgentTimelineReadV1,
-    AgentTimelineStore, AgentTurnEffectStateV1, OperationIdV1, ProviderIdV1,
+    AgentRuntimeSourceStopPolicyV1, AgentRuntimeTransitionRecordV1, AgentRuntimeTransitionStateV1,
+    AgentRuntimeTransitionStore, AgentTimelineReadDirectionV1, AgentTimelineReadRequestV1,
+    AgentTimelineReadV1, AgentTimelineStore, AgentTurnEffectStateV1, OperationIdV1, ProviderIdV1,
     ProviderOrganizationV1, ProviderRecoveryStore, RuntimeKindIdV1, WorkflowPromptDeliveryIntentV1,
     WorkflowPromptDeliveryRequestV1, WorkflowSessionGenerationV1,
 };
@@ -373,32 +373,29 @@ async fn set_aside_target(
         .map_err(|_| "agent_recovery_store_failed")
 }
 
-/// A target failed when it could not start after the source stopped, or its
-/// login was refused before anything was admitted. Source-side refusals are
-/// not the account's fault and stop the attempt as before.
-async fn target_failed(
-    state: &ServiceState,
-    record: &AgentRecoveryAttemptV1,
-    code: &str,
-) -> Result<bool, &'static str> {
-    let operation_id = record
-        .runtime_operation_id()
-        .map_err(|_| "agent_recovery_identity_invalid")?;
-    let transition = state
-        .store
-        .agent_runtime_transition(&operation_id)
-        .await
-        .map_err(|_| "agent_recovery_store_failed")?;
-    Ok(match transition.map(|transition| transition.state) {
-        Some(AgentRuntimeTransitionStateV1::RepairRequired) => true,
-        None => [
-            ProviderCredentialProfileErrorV1::Unavailable,
-            ProviderCredentialProfileErrorV1::StaleGeneration,
-        ]
-        .iter()
-        .any(|error| error.code() == code),
-        Some(_) => false,
-    })
+/// The code to stop with when a target that failed to start after the source
+/// stopped failed on something every account would meet: the runtime, Hmux
+/// or the source, such as a writer conflict, a stop refusal or a launch
+/// fence. Recovery then stops and leaves every account usable. `None` when
+/// the target's own login failed, which gives the next account a reason to
+/// succeed.
+fn failure_every_account_meets(transition: &AgentRuntimeTransitionRecordV1) -> Option<&str> {
+    match &transition.target_failure {
+        Some(failure) if failure.kind.is_login_failure() => None,
+        Some(failure) => Some(&failure.provider_code),
+        None => Some(REPAIR_REQUIRED),
+    }
+}
+
+/// Whether an apply refused before admission because the target's login
+/// itself is unavailable or changed since it was chosen.
+fn login_refused_before_admission(code: &str) -> bool {
+    [
+        ProviderCredentialProfileErrorV1::Unavailable,
+        ProviderCredentialProfileErrorV1::StaleGeneration,
+    ]
+    .iter()
+    .any(|error| error.code() == code)
 }
 
 /// `after_failed_target` means an earlier target of this attempt failed to
@@ -544,6 +541,14 @@ async fn advance_locked(
             .map_err(|_| "agent_recovery_store_failed")?;
         match transition.as_ref().map(|transition| transition.state) {
             Some(AgentRuntimeTransitionStateV1::RepairRequired) => {
+                if let Some(code) = transition.as_ref().and_then(failure_every_account_meets) {
+                    return stop(
+                        state,
+                        &record,
+                        AgentRecoveryStopV1::Failed { code: code.into() },
+                    )
+                    .await;
+                }
                 record = set_aside_target(state, &record, REPAIR_REQUIRED).await?;
                 continue;
             }
@@ -592,7 +597,7 @@ async fn advance_locked(
         };
         // The conversation stays in the runtime mode it failed in. Preserve
         // stops a native source only at its exact settled failure.
-        let Err(error) = agent_runtime_transition_apply::apply_locked(
+        let applied = agent_runtime_transition_apply::apply_locked(
             state,
             &record.runtime_attempt_id(),
             AgentRuntimeTransitionApplyBodyV1 {
@@ -606,22 +611,39 @@ async fn advance_locked(
                 target_launch_selection: None,
             },
         )
-        .await
-        else {
-            break record
-                .runtime_operation_id()
-                .map_err(|_| "agent_recovery_identity_invalid")?;
-        };
-        if target_failed(state, &record, &error.code).await? {
-            record = set_aside_target(state, &record, &error.code).await?;
-            continue;
-        }
-        return stop(
-            state,
-            &record,
-            AgentRecoveryStopV1::Failed { code: error.code },
-        )
         .await;
+        // The target check may have chosen another target since this pass
+        // began, and with it another operation.
+        let operation_id = record
+            .runtime_operation_id()
+            .map_err(|_| "agent_recovery_identity_invalid")?;
+        let Err(error) = applied else {
+            break operation_id;
+        };
+        let transition = state
+            .store
+            .agent_runtime_transition(&operation_id)
+            .await
+            .map_err(|_| "agent_recovery_store_failed")?;
+        match transition.map(|transition| transition.state) {
+            // The target failed after the source stopped: the next pass
+            // reads why from its journal, as a replay does.
+            Some(AgentRuntimeTransitionStateV1::RepairRequired) => continue,
+            None if login_refused_before_admission(&error.code) => {
+                record = set_aside_target(state, &record, &error.code).await?;
+                continue;
+            }
+            // Any other refusal, such as the source's, is not the
+            // account's fault either.
+            _ => {
+                return stop(
+                    state,
+                    &record,
+                    AgentRecoveryStopV1::Failed { code: error.code },
+                )
+                .await;
+            }
+        }
     };
     let record = match record {
         AgentRecoveryAttemptV1::Native(native) => {

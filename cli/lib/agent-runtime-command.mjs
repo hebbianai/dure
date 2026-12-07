@@ -63,7 +63,7 @@ account requires its exact --credential-generation; default requires none.
 Both account selections require --expected-revision. A local Terminal switch
 whose provider exits as it starts is saved but not running; it reports
 agent_runtime_target_exited with the dure runs resume command that restarts it.
-Use dure runs switch-account <name-or-id> --account ACCOUNT_ID to preview a
+Use dure runs switch-account <name-or-id> --account ACCOUNT to preview a
 same-conversation switch and obtain the revision-fenced command, including for
 an Agent without a Run record. recovery get PROVIDER lists registered accounts
 with names and usage; --json adds IDs/generations. Claude and Codex use the same path.

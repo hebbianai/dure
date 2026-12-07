@@ -660,6 +660,24 @@ pub enum AgentRuntimeTargetFailureKindV1 {
     AuthorityPublishFailed,
 }
 
+impl AgentRuntimeTargetFailureKindV1 {
+    /// The target's own login could not run: it is unavailable, such as
+    /// signed out or refused, or it changed since it was chosen. Every other
+    /// kind belongs to the request, the runtime or Hmux, and another login
+    /// would meet it too.
+    #[must_use]
+    pub fn is_login_failure(self) -> bool {
+        match self {
+            Self::CredentialUnavailable | Self::CredentialStale => true,
+            Self::TargetInvalid
+            | Self::RuntimeUnavailable
+            | Self::LaunchFailed
+            | Self::IdentityMismatch
+            | Self::AuthorityPublishFailed => false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AgentRuntimeTargetFailureV1 {

@@ -23,6 +23,13 @@ struct NativeRecovery {
 /// A running terminal Agent on account A of a recovery pool [A, B], whose
 /// Host knows its conversation.
 async fn native_recovery(key: &str) -> NativeRecovery {
+    native_recovery_claiming(key, Some(CONVERSATION)).await
+}
+
+/// `native_recovery` whose source session was launched resuming `claimed`,
+/// which makes it that conversation's writer; with `None` it claims none,
+/// and its Host still learns the conversation from the provider's report.
+async fn native_recovery_claiming(key: &str, claimed: Option<&str>) -> NativeRecovery {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
     write_fixture_executable(
         root.path().join("codex-fixture"),
@@ -79,7 +86,7 @@ async fn native_recovery(key: &str) -> NativeRecovery {
     let prompts = FakePromptDeliverer::new(vec![DeliveryOutcome::Succeed]);
     state.workflow_prompt_deliverer = Arc::new(prompts.clone());
     let agent_id = AgentIdV1::new(format!("{key}-agent")).unwrap();
-    let source = launch(&state, &hmux, &format!("{key}-source")).await;
+    let source = launch_conversation(&state, &hmux, &format!("{key}-source"), claimed).await;
     bind_source_profile(
         &state,
         &agent_id,
@@ -249,6 +256,7 @@ async fn native_usage_limit_switches_account_and_continues_uses_real_hmux() {
     limit_failure_moves_the_conversation_and_continues_it_once().await;
     a_person_who_resumed_first_supersedes_the_attempt().await;
     a_dialog_on_the_next_account_keeps_the_continuation_until_it_is_answered().await;
+    a_writer_conflict_stops_recovery_without_setting_accounts_aside().await;
 }
 
 async fn limit_failure_moves_the_conversation_and_continues_it_once() {
@@ -273,6 +281,12 @@ async fn limit_failure_moves_the_conversation_and_continues_it_once() {
     assert_eq!(hmux.requests().len(), 1);
 
     state_reporter::report_turn_failure(&hmux, &source, Some(AgentTurnFailure::RateLimit));
+    // A subagent the failed turn left running calls a tool, then the
+    // provider stops with it still running: neither moves the stopped
+    // foreground past its limit.
+    for activity in [AgentRuntimeActivity::Working, AgentRuntimeActivity::Waiting] {
+        state_reporter::report_background_work(&hmux, &source, activity);
+    }
     assert!(
         agent_recovery::advance(&state, &agent_id)
             .await
@@ -896,6 +910,57 @@ async fn a_person_who_resumed_first_supersedes_the_attempt() {
     )
     .await
     .unwrap();
+}
+
+/// A target refused for a reason every account would meet is not that
+/// account's fault. Here another live session still holds the conversation's
+/// writer claim, so resuming it on the next account is refused with a writer
+/// conflict: recovery stops with that code and leaves the next account
+/// usable for a later attempt. Only the source's own login, which is never a
+/// target, is set aside.
+async fn a_writer_conflict_stops_recovery_without_setting_accounts_aside() {
+    let NativeRecovery {
+        hmux,
+        state,
+        agent_id,
+        source,
+        accounts,
+        prompts,
+    } = native_recovery_claiming("native-writer-conflict", None).await;
+    let holder = launch(&state, &hmux, "native-writer-conflict-holder").await;
+    let held = hmux.session(&holder);
+    state_reporter::report_turn_failure(&hmux, &source, Some(AgentTurnFailure::RateLimit));
+    assert_eq!(
+        agent_recovery::advance(&state, &agent_id).await,
+        Err("agent_recovery_failed")
+    );
+    let attempts = state
+        .store
+        .agent_recovery_attempts(&agent_id)
+        .await
+        .unwrap();
+    let [AgentRecoveryAttemptV1::Native(attempt)] = attempts.as_slice() else {
+        panic!("expected one native attempt, got {attempts:?}");
+    };
+    assert_eq!(
+        attempt.stopped,
+        Some(AgentRecoveryStopV1::Failed {
+            code: hmux_runtime_contract::MANAGED_CONVERSATION_WRITER_CONFLICT_CODE.into()
+        })
+    );
+    assert_eq!(attempt.unusable_targets, vec![accounts[0].profile.clone()]);
+    assert!(prompts.requests().is_empty());
+    // The stopped attempt owns nothing and launches nothing more.
+    let launched = hmux.requests().len();
+    assert!(
+        !agent_recovery::advance(&state, &agent_id)
+            .await
+            .unwrap()
+            .owns()
+    );
+    assert_eq!(hmux.requests().len(), launched);
+    // Recovery stopped nothing it does not own: the writer keeps running.
+    assert!(hmux.session(&holder).same_generation(&held));
 }
 
 /// When the backend's inbox wake asks the Host to hold its prompt: only

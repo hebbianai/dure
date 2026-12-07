@@ -85,7 +85,7 @@ describe("dure schedule prune", () => {
     expect(text).toContain("Schedule nightly: 9 idle Runs would be stopped; workspaces are kept.");
     expect(text).toContain("input\tWaiting for input; awaiting report");
     expect(text).toContain("Left alone: 2 working, 1 asleep after idle, 1 with no runtime status; run again to include it.");
-    expect(text).toContain("Stop them: dure 'schedule' 'prune' 'nightly' '--backend' 'devbox' '--yes'");
+    expect(text).toContain("Stop them: dure schedule prune nightly --backend devbox --yes");
   });
 
   it("stops each idle Run by its Agent ID through the stop path and reports every result", async () => {
