@@ -161,16 +161,41 @@ fn what_a_home_sends_and_keeps_has_a_shape_too() {
         json!({"agent": "prn-lead", "forDelivery": "dlv-7"})
     );
     // A backend names the delivery its agent's turn started with, and
-    // nobody: a name it sends for whom the agent works is not read.
-    let named: Acting =
-        serde_json::from_value(json!({"agent": "prn-bot", "onBehalfOf": "prn-mina"}))
-            .expect("decodes");
+    // nobody. That the agent works under its owner alone is something it
+    // says, not something a document means by leaving the field out: one
+    // that does, or that names for whom instead, is not read.
+    let alone = Acting {
+        agent: principal("prn-bot"),
+        for_delivery: None,
+    };
+    let said = json!({"agent": "prn-bot", "forDelivery": null});
+    assert_eq!(serde_json::to_value(&alone).expect("encodes"), said);
     assert_eq!(
-        named,
-        Acting {
-            agent: principal("prn-bot"),
-            for_delivery: None
-        }
+        serde_json::from_value::<Acting>(said).expect("decodes"),
+        alone
+    );
+    for unsaid in [
+        json!({"agent": "prn-bot"}),
+        json!({"agent": "prn-bot", "onBehalfOf": "prn-mina"}),
+    ] {
+        assert!(serde_json::from_value::<Acting>(unsaid).is_err());
+    }
+    // The same holds for whom a message was written for and whose agents
+    // a request passed through: none is said, never assumed.
+    let message = json!({
+        "id": "msg-1", "conversation": "general", "seq": 1, "author": "prn-lead",
+        "body": "hello", "mentions": [], "clientId": "c-1", "createdAtMs": 1000,
+    });
+    assert!(serde_json::from_value::<dure_team::conversation::Message>(message).is_err());
+    let sender = json!({"author": "prn-lead", "kind": "agent", "requester": "prn-mina"});
+    assert!(serde_json::from_value::<dure_team::conversation::Sender>(sender).is_err());
+    let person = dure_team::conversation::Sender::person(
+        principal("prn-mina"),
+        dure_team::id::PrincipalKind::new("person").expect("valid"),
+    );
+    assert_eq!(
+        serde_json::to_value(&person).expect("encodes"),
+        json!({"author": "prn-mina", "kind": "person", "requester": "prn-mina", "through": []})
     );
     assert_eq!(
         serde_json::to_value(Origin::Direct).expect("encodes"),
@@ -282,7 +307,8 @@ fn what_admission_the_log_and_read_marks_add_keeps_its_shape() {
     );
     let earlier = json!({
         "id": "msg-1", "conversation": "general", "seq": 1, "author": "prn-mina",
-        "body": "hello", "mentions": [], "clientId": "c-1", "createdAtMs": 1000,
+        "onBehalfOf": [], "body": "hello", "mentions": [], "clientId": "c-1",
+        "createdAtMs": 1000,
     });
     let message: Message = serde_json::from_value(earlier).expect("decodes");
     assert!(message.not_delivered.is_empty());
@@ -380,7 +406,8 @@ fn what_reactions_add_keeps_its_shape() {
     // before they existed reads as one with none.
     let earlier = json!({
         "id": "msg-1", "conversation": "general", "seq": 1, "author": "prn-mina",
-        "body": "hello", "mentions": [], "clientId": "c-1", "createdAtMs": 1000,
+        "onBehalfOf": [], "body": "hello", "mentions": [], "clientId": "c-1",
+        "createdAtMs": 1000,
     });
     let mut message: Message = serde_json::from_value(earlier.clone()).expect("decodes");
     assert!(message.reactions.is_empty());
@@ -504,7 +531,8 @@ fn what_files_add_keeps_its_shape_and_no_document_is_an_upload() {
     );
     let plain = json!({
         "id": "msg-1", "conversation": "general", "seq": 1, "author": "prn-mina",
-        "body": "hello", "mentions": [], "clientId": "c-1", "createdAtMs": 1000,
+        "onBehalfOf": [], "body": "hello", "mentions": [], "clientId": "c-1",
+        "createdAtMs": 1000,
     });
     let mut message: Message = serde_json::from_value(plain).expect("decodes");
     assert!(message.attachments.is_empty());

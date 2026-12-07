@@ -64,8 +64,9 @@ pub struct TeamOrigin {
     /// The person the request goes back to, however many agents it passed
     /// through.
     pub requester: PrincipalId,
-    /// The owner of every agent it passed through on its way here.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// The owner of every agent it passed through on its way here. Always
+    /// stated, though it may be nobody.
+    #[serde(deserialize_with = "crate::wire::stated")]
     pub through: Vec<PrincipalId>,
     /// Whether the request is this backend's owner's own from end to end.
     pub by_owner: bool,

@@ -27,3 +27,4 @@ pub mod principal;
 pub mod redact;
 pub mod resource;
 pub mod retention;
+mod wire;

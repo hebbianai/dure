@@ -77,8 +77,10 @@ pub struct Message {
     pub thread_root: Option<u64>,
     pub author: PrincipalId,
     /// The people an authoring agent's turn was bounded by, besides its
-    /// owner, when it wrote this. Empty for a person's own message.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// owner, when it wrote this. Empty for a person's own message, and
+    /// always stated: a message that does not say is not read as one
+    /// written for nobody else.
+    #[serde(deserialize_with = "crate::wire::stated")]
     pub on_behalf_of: Vec<PrincipalId>,
     /// Empty once deleted, and for a message that only carries files.
     pub body: String,
@@ -150,8 +152,9 @@ pub struct Sender {
     pub requester: PrincipalId,
     /// The owner of every agent the request passed through on its way
     /// here, the authoring agent's included. Empty for a person's own
-    /// message.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// message, and always stated: a sender that does not say is not read
+    /// as one whose request passed through nobody.
+    #[serde(deserialize_with = "crate::wire::stated")]
     pub through: Vec<PrincipalId>,
 }
 

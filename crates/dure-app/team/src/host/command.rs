@@ -52,9 +52,11 @@ pub struct Acting {
     pub agent: PrincipalId,
     /// The delivery that started the agent's current turn, as its backend
     /// recorded it. The host reads whose request it was from its own record
-    /// of that delivery; the backend names nobody. Absent when the agent
-    /// works under its owner alone.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// of that delivery; the backend names nobody. `None` when the agent
+    /// works under its owner alone, and a backend says so: a document that
+    /// leaves this out is not read as one that claims the owner's
+    /// authority.
+    #[serde(deserialize_with = "crate::wire::stated")]
     pub for_delivery: Option<DeliveryId>,
 }
 
