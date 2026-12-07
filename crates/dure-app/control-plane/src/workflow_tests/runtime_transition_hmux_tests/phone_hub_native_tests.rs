@@ -66,6 +66,8 @@ async fn phone_hub_serves_a_phone_from_real_hmux_with_no_app() {
             home: None,
         },
         dure_phone_hub::push::PushService::new(None),
+        ensure_backend_root(&dure_home).unwrap(),
+        "native-test",
     );
     hub.host(std::sync::Weak::new()).await.unwrap();
     turn_on(&hub, &relay()).await;

@@ -266,11 +266,15 @@ impl HubLink {
             screen_link_version: wire::VERSION,
             attach_id: screen.attach_id.clone(),
         });
-        let writing = std::thread::spawn({
+        let writing = std::thread::Builder::new().spawn({
             let screen = Arc::clone(&screen);
             let link = Arc::clone(self);
             move || screen.write_control(writer, &link.widths, link.write_limit)
         });
+        if writing.is_err() {
+            // Nobody would greet it. The reader below ends at once.
+            let _ = screen.control.shutdown(Shutdown::Both);
+        }
         while let Ok(bytes) = frame::read_bytes(&mut reader, wire::MAX_CONTROL_BYTES) {
             // What this build cannot read is a later screen's, or broken. It
             // is left out; the stream itself is still in step.
@@ -296,7 +300,9 @@ impl HubLink {
         if left.is_some() {
             self.published.screen_left();
         }
-        let _ = writing.join();
+        if let Ok(writing) = writing {
+            let _ = writing.join();
+        }
     }
 
     fn is_current(&self, screen: &Arc<Screen>) -> bool {
