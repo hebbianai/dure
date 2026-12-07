@@ -885,13 +885,13 @@ impl HostFacts for MemoryHost {
             .collect()
     }
 
-    fn denials_since(&self, principal: &PrincipalId, since_ms: i64, limit: usize) -> usize {
+    fn denials_since(&self, caller: &PrincipalId, since_ms: i64, limit: usize) -> usize {
         self.audit
             .borrow()
             .iter()
             .rev()
             .take_while(|entry| entry.record.at_ms >= since_ms)
-            .filter(|entry| &entry.record.principal == principal && entry.record.denied.is_some())
+            .filter(|entry| &entry.record.caller == caller && entry.record.denied.is_some())
             .take(limit)
             .count()
     }

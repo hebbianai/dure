@@ -789,7 +789,7 @@ fn what_retention_adds_keeps_its_shape() {
 
 #[test]
 fn the_audit_keeps_its_shape() {
-    use dure_team::audit::{AuditEntry, GENESIS};
+    use dure_team::audit::{AuditEntry, Denial, GENESIS};
     use dure_team::policy::DenyReason;
 
     assert_eq!(
@@ -808,6 +808,7 @@ fn the_audit_keeps_its_shape() {
         "hash": "ab".repeat(32),
         "atMs": 1000,
         "principal": "prn-zoe",
+        "caller": "prn-zoe",
         "action": "conversation.read",
         "resource": {
             "scope": {"in": "organization", "id": "org-harbor"},
@@ -817,7 +818,8 @@ fn the_audit_keeps_its_shape() {
         "denied": "no_grant",
     });
     let entry: AuditEntry = serde_json::from_value(document.clone()).expect("decodes");
-    assert_eq!(entry.record.denied, Some(DenyReason::NoGrant));
+    let reason = |entry: &AuditEntry| entry.record.denied.as_ref().map(Denial::reason);
+    assert_eq!(reason(&entry), Some(DenyReason::NoGrant));
     assert_eq!(
         (
             &entry.record.device,
@@ -827,4 +829,22 @@ fn the_audit_keeps_its_shape() {
         (&None, &None, 0)
     );
     assert_eq!(serde_json::to_value(&entry).expect("encodes"), document);
+
+    // A reason a newer host wrote is kept by the name it was written
+    // with: this build reads it as one it does not know, and writes it
+    // back as it came.
+    let mut newer = document.clone();
+    newer["denied"] = json!("not_in_office_hours");
+    let entry: AuditEntry = serde_json::from_value(newer.clone()).expect("decodes");
+    assert_eq!(reason(&entry), Some(DenyReason::Unknown));
+    assert_eq!(serde_json::to_value(&entry).expect("encodes"), newer);
+    // A reason's name is a name: nothing else is read as one.
+    for name in ["", "No Grant", "no_grant\n-", &"a".repeat(65)] {
+        let mut malformed = document.clone();
+        malformed["denied"] = json!(name);
+        assert!(
+            serde_json::from_value::<AuditEntry>(malformed).is_err(),
+            "{name:?}"
+        );
+    }
 }
