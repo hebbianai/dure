@@ -6,11 +6,13 @@ mod support;
 use dure_team::admission::{CounterKey, Limit, LimitPlace, MEMBER_ALERTS};
 use dure_team::conversation::{Range, Visibility};
 use dure_team::host::{Answer, Change, Chosen, Command, HostFacts, Query, Refusal, Reply};
-use dure_team::id::RelationId;
+use dure_team::id::{PrincipalKind, RelationId, ResourceId, ResourceKind, RoleName};
 use dure_team::memory::LinkRefusal;
-use dure_team::notify::{Level, MAX_MUTED, NotificationPref};
-use dure_team::policy::DenyReason;
-use support::world::{NOW, World, agent, caller, conversation, member_row, principal};
+use dure_team::notify::{Level, MAX_FOLLOWERS_ALERTED, MAX_MUTED, NotificationPref};
+use dure_team::policy::{Condition, DenyReason, RelationRow, Subject};
+use dure_team::principal::{PrincipalFacts, Standing};
+use dure_team::resource::{ResourceRef, Scope};
+use support::world::{HARBOR, NOW, World, agent, caller, conversation, member_row, org, principal};
 
 const MINUTE: i64 = 60_000;
 
@@ -238,6 +240,15 @@ fn a_reply_alerts_whoever_follows_its_thread() {
         alerted(&world, &mut seen),
         ["prn-mina general 6 thread", "prn-vera general 6 thread"]
     );
+    // An agent that replies follows nothing: it is delivered to, not
+    // alerted.
+    let bot = world.register("prn-theo", "bot", None);
+    world.seat("prn-theo", "general", &bot).expect("seated");
+    let reply = world.message("general", Some(1), "the bot agrees", &[]);
+    world
+        .as_agent("prn-theo", "bot", NOW, reply)
+        .expect("posted");
+    assert_eq!(world.host.follows(&bot, &conversation("general"), 1), None);
     // A conversation's own messages are no thread to follow.
     let timeline = Query::Timeline {
         conversation: conversation("general"),
@@ -248,6 +259,69 @@ fn a_reply_alerts_whoever_follows_its_thread() {
         Ok(Answer::Messages(page)) => assert_eq!(page.following, None),
         other => panic!("the timeline: {other:?}"),
     }
+}
+
+#[test]
+fn a_reply_alerts_only_so_many_followers() {
+    let mut world = general();
+    world.post("prn-mina", "general", None, "a popular plan", &[]);
+    // One more person than one reply alerts follows the thread: each a
+    // member of Harbor, who reads the open channel.
+    let organization = ResourceRef::new(
+        Scope::Organization(org(HARBOR)),
+        ResourceKind::new("organization").expect("valid"),
+        ResourceId::of_organization(&org(HARBOR)),
+    );
+    let mut follows = Vec::new();
+    for nth in 0..=MAX_FOLLOWERS_ALERTED {
+        let person = principal(&format!("prn-crowd-{nth:02}"));
+        let facts = PrincipalFacts {
+            scope: Scope::Organization(org(HARBOR)),
+            kind: PrincipalKind::new("person").expect("valid"),
+            standing: Standing::Active,
+            owner: None,
+            expires_at_ms: None,
+        };
+        world
+            .host
+            .policy_facts()
+            .add_principal(person.clone(), facts)
+            .add_row(RelationRow {
+                id: RelationId::new(format!("r-crowd-{nth:02}")).expect("valid"),
+                subject: Subject::Principal { id: person.clone() },
+                role: RoleName::new("organization.member").expect("valid"),
+                object: organization.clone(),
+                condition: Condition::default(),
+            });
+        follows.push(Change::Follow {
+            principal: person,
+            conversation: conversation("general"),
+            root: 1,
+            on: true,
+        });
+    }
+    world.host.apply(follows);
+    world.limit(
+        "member.alerts",
+        LimitPlace::Organization,
+        Some(Limit {
+            max: 1_000,
+            window_ms: Some(MINUTE),
+        }),
+    );
+
+    let mut seen = 0;
+    world.post("prn-theo", "general", Some(1), "me too", &[]);
+    let alerts = alerted(&world, &mut seen);
+    // Its starter, and the first so many of those who follow it.
+    assert_eq!(alerts.len(), 1 + MAX_FOLLOWERS_ALERTED);
+    assert_eq!(alerts[0], "prn-mina general 2 thread");
+    assert_eq!(alerts[1], "prn-crowd-00 general 2 thread");
+    let last = format!(
+        "prn-crowd-{:02} general 2 thread",
+        MAX_FOLLOWERS_ALERTED - 1
+    );
+    assert_eq!(alerts.last(), Some(&last));
 }
 
 #[test]

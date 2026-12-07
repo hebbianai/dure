@@ -180,14 +180,15 @@ impl Draft<'_> {
     }
 
     /// A person who replies in a thread follows it from then on, unless
-    /// they have said whether they do. Its starter follows it anyway.
+    /// it is already recorded whether they do. An agent follows nothing:
+    /// it is delivered to, not alerted.
     pub(super) fn follow_reply(&mut self, sender: &Sender, root: &Message) {
         let author = &sender.author;
         let said = self
             .host
             .facts
             .follows(author, &root.conversation, root.seq);
-        if sender.kind.is(PrincipalKind::PERSON) && &root.author != author && said.is_none() {
+        if sender.kind.is(PrincipalKind::PERSON) && said.is_none() {
             self.changes.push(Change::Follow {
                 principal: author.clone(),
                 conversation: root.conversation.clone(),

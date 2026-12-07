@@ -277,11 +277,17 @@ fn whoever_reads_more_conversations_than_one_search_covers_is_told() {
     }
     let last = format!("c{MAX_SEARCHED:04}");
     world.post("prn-mina", &last, None, "the plan", &[]);
+    // The first and the last that it does reach say it too.
     world.post("prn-mina", "c0000", None, "a plan too", &[]);
+    let reached = format!("c{:04}", MAX_SEARCHED - 1);
+    world.post("prn-mina", &reached, None, "and a plan here", &[]);
 
     let hits = found(&world, "prn-zoe", search("plan", None, None, 50));
     assert!(!hits.complete);
-    assert_eq!(places(&hits), ["c0000 1"]);
+    assert_eq!(
+        places(&hits),
+        [format!("{reached} 1"), "c0000 1".to_string()]
+    );
     // Narrowed to one conversation, a search is complete.
     let narrowed = found(&world, "prn-zoe", search("plan", Some(&last), None, 50));
     assert!(narrowed.complete);
