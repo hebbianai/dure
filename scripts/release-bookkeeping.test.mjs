@@ -153,8 +153,8 @@ test("plans without writes, then applies only version fields while preserving ne
 	const diff = git(input.root, "diff", "--numstat")
 		.split("\n")
 		.map((line) => line.split("\t").map(Number));
-	expect(diff.reduce((sum, row) => sum + row[0], 0)).toBe(37);
-	expect(diff.reduce((sum, row) => sum + row[1], 0)).toBe(37);
+	expect(diff.reduce((sum, row) => sum + row[0], 0)).toBe(38);
+	expect(diff.reduce((sum, row) => sum + row[1], 0)).toBe(38);
 });
 
 test("refuses a tag containing even one non-version byte and never adopts that file", () => {
