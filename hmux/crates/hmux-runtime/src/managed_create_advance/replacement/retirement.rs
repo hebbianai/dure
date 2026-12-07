@@ -4,7 +4,7 @@ use hmux_client::recovery_journal::{
     managed_replacement::{ACTION, PreparedReplacement, identity, replay_request},
     reserve_prepared_observed,
 };
-use hmux_runtime_contract::{ManagedCreateGenerationFence, ManagedCreateReceipt};
+use hmux_runtime_contract::{ManagedCreateGenerationFence, ManagedCreateReceipt, ManagedStopReceipt};
 use std::path::Path;
 
 /// Pending execution resumes its frozen launch. Completed replay uses the same
@@ -75,6 +75,25 @@ pub(super) fn execute(
     }
 }
 
+/// Stops the frozen source. A stop refused before termination changed nothing,
+/// so a replacement frozen with an older retirement fence stops the exact
+/// generation its create ledger names now, instead of replaying that refusal.
+/// `None` means the source no longer runs and nothing is left to retire.
+fn retire_source(prepared: &PreparedReplacement) -> Result<Option<ManagedStopReceipt>, String> {
+    let refusal = match stop_managed_provider(&prepared.stop) {
+        Ok(receipt) => return Ok(Some(receipt)),
+        Err(error) if error.changed_nothing() => error.to_string(),
+        Err(error) => return Err(error.to_string()),
+    };
+    match super::source_retirement(&prepared.request)? {
+        None => Ok(None),
+        Some(current) if current.stop != prepared.stop => stop_managed_provider(&current.stop)
+            .map(Some)
+            .map_err(|error| error.to_string()),
+        Some(_) => Err(refusal),
+    }
+}
+
 fn continue_pending(
     root: &Path,
     mut reservation: RecoveryReservation,
@@ -116,15 +135,23 @@ fn continue_pending(
     if !closed {
         return Err("managed replacement source has a competing successor or generation".into());
     }
-    let stopped = {
-        #[cfg(unix)]
-        let _phase = broker_timing::phase(Phase::SourceStop);
-        stop_managed_provider(stop)
+    // A checkpointed receipt proves the source already retired, so a replay
+    // never asks for a second stop.
+    let retired = reservation
+        .operation_checkpoint()
+        .is_some_and(|checkpoint| checkpoint.source_stop_receipt.is_some());
+    if !retired {
+        let stopped = {
+            #[cfg(unix)]
+            let _phase = broker_timing::phase(Phase::SourceStop);
+            retire_source(&prepared)
+        }?;
+        if let Some(stopped) = stopped {
+            reservation.checkpoint_source_stop_receipt(
+                serde_json::to_string(&stopped).map_err(|error| error.to_string())?,
+            )?;
+        }
     }
-    .map_err(|error| error.to_string())?;
-    reservation.checkpoint_source_stop_receipt(
-        serde_json::to_string(&stopped).map_err(|error| error.to_string())?,
-    )?;
     let target = replacement_root_request(&prepared.request).map_err(|error| error.to_string())?;
     let result = ready
         .map(ManagedCreateAdvanceBrokerResponse::Advanced)

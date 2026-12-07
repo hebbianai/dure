@@ -1171,6 +1171,11 @@ fn managed_stop_intent_error(
 }
 
 impl ManagedStopProviderError {
+    /// Refused before the provider was asked to terminate.
+    fn changed_nothing(&self) -> bool {
+        matches!(self, Self::Refused(_))
+    }
+
     fn code(&self) -> &'static str {
         match self {
             Self::Refused(_) => "hmux_managed_stop_unavailable",
@@ -1274,11 +1279,9 @@ fn stop_managed_provider_at(
         Ok(managed_stop_intent::ManagedStopIntent::Checkpointed { receipt, intent }) => {
             return finalize_checkpointed_managed_stop(discovery_root, receipt, intent);
         }
-        Ok(managed_stop_intent::ManagedStopIntent::Refused) => {
-            return Err(managed_stop_refused(
-                "managed stop was previously refused before provider termination",
-            ));
-        }
+        // A refusal before termination changed nothing: admit this request
+        // again below and validate it against the current generation.
+        Ok(managed_stop_intent::ManagedStopIntent::Refused) => {}
         Ok(managed_stop_intent::ManagedStopIntent::Resume { request, intent }) => {
             return continue_reserved_managed_stop(discovery_root, &request, intent, false);
         }
@@ -1314,8 +1317,8 @@ fn stop_managed_provider_at(
         managed_stop_intent::ManagedStopIntent::Checkpointed { receipt, intent } => {
             finalize_checkpointed_managed_stop(discovery_root, receipt, intent)
         }
-        managed_stop_intent::ManagedStopIntent::Refused => Err(managed_stop_refused(
-            "managed stop was previously refused before provider termination",
+        managed_stop_intent::ManagedStopIntent::Refused => Err(managed_stop_outcome_unknown(
+            "managed stop admission unexpectedly replayed a refusal",
         )),
     }
 }
