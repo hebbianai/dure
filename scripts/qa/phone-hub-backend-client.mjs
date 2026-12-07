@@ -3,8 +3,9 @@
 // quits and opens the installed app; on macOS the runner's supervisor restarts
 // it once, and the last steps end it.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { requestDevLaunchRestart } from "../lib/dev-launch-client.mjs";
 import { withoutLocalGitOverrides } from "../lib/git-environment.mjs";
 import { appWindowId, captureAppWindow } from "./lib/app-window-capture.mjs";
@@ -24,7 +25,8 @@ const serverPath = required("DURE_QA_SERVER_DESCRIPTOR");
 const qaPhone = required("DURE_QA_PHONE");
 const evidence = process.env.DURE_QA_EVIDENCE_DIR?.trim();
 const appData = appDataDirectory();
-const dure = path.join(home, ".local/share/hebbian-ide-cli/current/bin/dure");
+const installed = path.join(home, ".local/share/hebbian-ide-cli/current/bin");
+const dure = path.join(installed, "dure");
 const project = path.join(home, "phone-project");
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const steps = [];
@@ -139,6 +141,44 @@ const run = (name, ...options) => {
   return started.summary.sessionId;
 };
 
+/** The backend's own Claude for chat agents is downloaded with an account's
+ * first chat. This run has none: a stand-in that echoes takes its place. */
+function installStandInForChat() {
+  const fixtures = fileURLToPath(new URL("../../crates/dure-app/control-plane/tests/fixtures", import.meta.url));
+  // The installer finds the driver beside its own directory: the installed one.
+  const scratch = path.join(stateRoot, "chat-stand-in");
+  mkdirSync(path.join(scratch, "tests/fixtures"), { recursive: true });
+  symlinkSync(path.join(installed, "provider-drivers"), path.join(scratch, "provider-drivers"));
+  const installer = path.join(scratch, "tests/fixtures/claude-runtime-install.mjs");
+  copyFileSync(path.join(fixtures, "claude-runtime-install.mjs"), installer);
+  execFileSync(path.join(installed, "node"), [installer,
+    "--runtime-root", path.join(dureHome, "runtimes/claude-code"),
+    "--source", path.join(fixtures, "fake-claude-agent-sdk-cli.mjs")], { encoding: "utf8" });
+}
+
+/** With no app: a chat agent is started, the phone lists it, writes to it and
+ * reads its answer. */
+async function chatWithoutTheApp() {
+  installStandInForChat();
+  const started = cli("run", "--project", "phone", "--name", "chat-closed", "--runtime", "chat", "--skip-permissions", "--account", "default", "hello");
+  const agent = started.summary?.agentId;
+  check(agent, `dure run named no agent: ${JSON.stringify(started).slice(0, 800)}`);
+  const row = await waitFor("the phone to list the chat agent", () => {
+    const now = catalog();
+    const chat = now.chat_sessions?.find((entry) => entry.agent_id === agent);
+    const seat = now.layout?.placements?.[agent];
+    return chat && seat && { box: chat.box_id, title: chat.display_title, desktop: seat.desktop, project: seat.project };
+  }, 60_000);
+  note("chat-agent-started-while-closed", { title: row.title, desktop: row.desktop, project: row.project });
+  const chat = { box_id: row.box, agent_id: agent };
+  const says = (text) => waitFor(`the chat to say ${text}`, () =>
+    JSON.stringify(ask({ kind: "agent_chat_timeline_v1", ...chat }).answer.timeline?.items ?? []).includes(text), 60_000);
+  await says("sdk-echo:");
+  const { answer, ms } = ask({ kind: "agent_chat_send_v1", ...chat, action_id: "qa-send-1", text: "written on the phone" });
+  await says("sdk-echo:written on the phone");
+  note("phone-wrote-to-the-chat-agent", { outcome: answer.outcome, ms });
+}
+
 /** The updated app handed the identity over, and the phone's pairing holds. */
 async function moved(since) {
   await waitFor("the phone's first answer after the update", () => catalog().hub_catalog_version);
@@ -184,6 +224,7 @@ async function withoutTheApp(open) {
   // Only the app knows which account it has selected, so this names one.
   const closed = run("started-closed", "--account", "default");
   note("started-while-closed", await waitFor("the phone to list the agent started without the app", () => listed(closed), 30_000));
+  await chatWithoutTheApp();
 }
 
 /** The backend goes away while the app runs. The app starts it again, the
