@@ -179,15 +179,26 @@ async fn a_replacement_takes_the_relay_route_when_the_first_lets_go() {
     next.shutdown().await;
 }
 
-/// A push service that records the event each request carries, `None` for a
-/// registration, and answers a send the way the test says.
+/// A push service that records each request, and answers a send the way the
+/// test says.
 struct RecordedPush {
-    sent: std::sync::Mutex<Vec<Option<Value>>>,
-    send: Box<dyn Fn() -> u16 + Send + Sync>,
+    sent: std::sync::Mutex<Vec<Sent>>,
+    send: Box<dyn Fn() -> Result<u16, Unreachable> + Send + Sync>,
+}
+
+/// One request the push service was sent.
+#[derive(Debug, PartialEq)]
+struct Sent {
+    /// The phone's alert token.
+    to: String,
+    /// The alert, or `None` for a registration.
+    event: Option<Value>,
 }
 
 impl RecordedPush {
-    fn answering(send: impl Fn() -> u16 + Send + Sync + 'static) -> (Arc<Self>, PushService) {
+    fn answering(
+        send: impl Fn() -> Result<u16, Unreachable> + Send + Sync + 'static,
+    ) -> (Arc<Self>, PushService) {
         let recorded = Arc::new(Self {
             sent: std::sync::Mutex::default(),
             send: Box::new(send),
@@ -198,7 +209,7 @@ impl RecordedPush {
     }
 
     /// What was sent since the last time this was asked.
-    fn take(&self) -> Vec<Option<Value>> {
+    fn take(&self) -> Vec<Sent> {
         std::mem::take(&mut self.sent.lock().unwrap())
     }
 }
@@ -213,8 +224,11 @@ impl PushHttp for RecordedPush {
         let message: Value = serde_json::from_slice(&message).unwrap();
         let event = Some(message["event"].clone()).filter(|event| !event.is_null());
         let registering = event.is_none();
-        self.sent.lock().unwrap().push(event);
-        Ok(if registering { 200 } else { (self.send)() })
+        self.sent.lock().unwrap().push(Sent {
+            to: message["subscription"]["token"].as_str().unwrap().into(),
+            event,
+        });
+        if registering { Ok(200) } else { (self.send)() }
     }
 }
 
@@ -232,10 +246,20 @@ fn done(episode: &str) -> Value {
     })
 }
 
-/// Pair a phone and turn its alerts on as it does: over the relay.
+/// The alert `episode` as the push service is sent it for the phone `to`.
+fn alerted(to: &str, episode: &str) -> Sent {
+    Sent {
+        to: to.repeat(32),
+        event: Some(done(episode)["event"].clone()),
+    }
+}
+
+/// Pair a phone and turn its alerts on as it does: over the relay. Its alert
+/// token is `alerts_to`, repeated.
 async fn phone_with_alerts(
     service: &PhoneHubService,
     relay: &str,
+    alerts_to: &str,
     preference: PushPreference,
 ) -> String {
     let paired = ask(
@@ -251,9 +275,10 @@ async fn phone_with_alerts(
         field("fingerprint"),
         field("token"),
     );
+    let alerts_to = alerts_to.repeat(32);
     let saved = tokio::task::spawn_blocking(move || {
         let subscription = PushSubscription {
-            token: "ab".repeat(32).try_into().unwrap(),
+            token: alerts_to.try_into().unwrap(),
             environment: ApnsEnvironment::Sandbox,
             preference,
             language: PushLanguage::En,
@@ -290,14 +315,18 @@ async fn hosting_on_relay(dure_home: &Path, push: PushService) -> (PhoneHubServi
 #[tokio::test(flavor = "multi_thread")]
 async fn alerts_reach_the_phones_that_accept_them_until_they_are_revoked() {
     let dure_home = tempfile::tempdir().unwrap();
-    let (push, service) = RecordedPush::answering(|| 202);
+    let (push, service) = RecordedPush::answering(|| Ok(202));
     let (service, relay) = hosting_on_relay(dure_home.path(), service).await;
-    let phone = phone_with_alerts(&service, &relay, PushPreference::All).await;
-    phone_with_alerts(&service, &relay, PushPreference::Approvals).await;
-    assert_eq!(push.take(), [None, None], "each phone was registered once");
+    let phone = phone_with_alerts(&service, &relay, "aa", PushPreference::All).await;
+    phone_with_alerts(&service, &relay, "bb", PushPreference::Approvals).await;
+    let registered = ["aa", "bb"].map(|to| Sent {
+        to: to.repeat(32),
+        event: None,
+    });
+    assert_eq!(push.take(), registered, "each phone was registered once");
 
     ask(&service, ALERT, done("1")).await;
-    assert_eq!(push.take(), [Some(done("1")["event"].clone())]);
+    assert_eq!(push.take(), [alerted("aa", "1")]);
 
     ask(
         &service,
@@ -313,15 +342,86 @@ async fn alerts_reach_the_phones_that_accept_them_until_they_are_revoked() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_subscription_the_push_service_retires_is_not_sent_to_again() {
     let dure_home = tempfile::tempdir().unwrap();
-    let (push, service) = RecordedPush::answering(|| 410);
+    let (push, service) = RecordedPush::answering(|| Ok(410));
     let (service, relay) = hosting_on_relay(dure_home.path(), service).await;
-    phone_with_alerts(&service, &relay, PushPreference::All).await;
+    phone_with_alerts(&service, &relay, "aa", PushPreference::All).await;
     push.take();
 
     ask(&service, ALERT, done("1")).await;
     assert_eq!(push.take().len(), 1);
     ask(&service, ALERT, done("2")).await;
     assert_eq!(push.take(), []);
+    service.shutdown().await;
+}
+
+/// A service that fails for a while must not cost a phone its alerts: only
+/// the answer that says the subscription is gone retires it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_push_service_that_fails_keeps_every_subscription() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let answer = Arc::new(std::sync::Mutex::new(Ok(202)));
+    let (push, service) = RecordedPush::answering({
+        let answer = Arc::clone(&answer);
+        move || *answer.lock().unwrap()
+    });
+    let (service, relay) = hosting_on_relay(dure_home.path(), service).await;
+    phone_with_alerts(&service, &relay, "aa", PushPreference::All).await;
+    push.take();
+
+    for failing in [Ok(429), Ok(403), Ok(500), Ok(503), Err(Unreachable)] {
+        *answer.lock().unwrap() = failing;
+        let failed = service.dispatch(ALERT, &done("1")).await.unwrap_err();
+        assert!(
+            failed.code.starts_with("phone_hub_alert_failed"),
+            "{failing:?}: {}",
+            failed.code
+        );
+        assert_eq!(push.take(), [alerted("aa", "1")], "{failing:?}");
+        *answer.lock().unwrap() = Ok(202);
+        ask(&service, ALERT, done("2")).await;
+        assert_eq!(push.take(), [alerted("aa", "2")], "after {failing:?}");
+    }
+    service.shutdown().await;
+}
+
+/// The hub's state is not held while an alert goes out, so a phone can be
+/// revoked between two of its sends. It is sent nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_revoked_while_an_alert_goes_out_is_not_sent_it() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let (reached, sending) = mpsc::channel();
+    let (answer, answered) = mpsc::channel::<()>();
+    let answered = std::sync::Mutex::new(answered);
+    let (push, service) = RecordedPush::answering(move || {
+        // Only the first send is waited for.
+        let _ = reached.send(());
+        answered.lock().unwrap().recv().unwrap();
+        Ok(202)
+    });
+    let (service, relay) = hosting_on_relay(dure_home.path(), service).await;
+    phone_with_alerts(&service, &relay, "aa", PushPreference::All).await;
+    let revoked = phone_with_alerts(&service, &relay, "bb", PushPreference::All).await;
+    push.take();
+    let service = Arc::new(service);
+
+    let alert = tokio::spawn({
+        let service = Arc::clone(&service);
+        async move { ask(&service, ALERT, done("1")).await }
+    });
+    tokio::task::spawn_blocking(move || sending.recv_timeout(Duration::from_secs(10)).unwrap())
+        .await
+        .unwrap();
+    ask(
+        &service,
+        REVOKE,
+        json!({ "schemaVersion": 1, "deviceId": revoked }),
+    )
+    .await;
+    // One answer for each phone, so a send to the revoked one would end too.
+    answer.send(()).unwrap();
+    answer.send(()).unwrap();
+    alert.await.unwrap();
+    assert_eq!(push.take(), [alerted("aa", "1")]);
     service.shutdown().await;
 }
 
@@ -334,10 +434,10 @@ async fn a_slow_push_service_does_not_hold_up_the_hub() {
     let (_, service) = RecordedPush::answering(move || {
         reached.send(()).unwrap();
         answered.lock().unwrap().recv().unwrap();
-        202
+        Ok(202)
     });
     let (service, relay) = hosting_on_relay(dure_home.path(), service).await;
-    phone_with_alerts(&service, &relay, PushPreference::All).await;
+    phone_with_alerts(&service, &relay, "aa", PushPreference::All).await;
     let service = Arc::new(service);
 
     let alert = tokio::spawn({
@@ -363,9 +463,9 @@ async fn a_slow_push_service_does_not_hold_up_the_hub() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_alert_never_mints_an_identity() {
     let dure_home = tempfile::tempdir().unwrap();
-    let (push, service) = RecordedPush::answering(|| 202);
+    let (push, service) = RecordedPush::answering(|| Ok(202));
     let (service, relay) = hosting_on_relay(dure_home.path(), service).await;
-    phone_with_alerts(&service, &relay, PushPreference::All).await;
+    phone_with_alerts(&service, &relay, "aa", PushPreference::All).await;
     push.take();
     let certificate = dure_home.path().join("phone-hub/hub-certificate.der");
     std::fs::remove_file(&certificate).unwrap();
@@ -386,9 +486,9 @@ async fn an_alert_never_mints_an_identity() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_copied_home_sends_no_alerts() {
     let dure_home = tempfile::tempdir().unwrap();
-    let (_, service) = RecordedPush::answering(|| 202);
+    let (_, service) = RecordedPush::answering(|| Ok(202));
     let (original, relay) = hosting_on_relay(dure_home.path(), service).await;
-    phone_with_alerts(&original, &relay, PushPreference::All).await;
+    phone_with_alerts(&original, &relay, "aa", PushPreference::All).await;
     original.shutdown().await;
 
     let copy = tempfile::tempdir().unwrap();
@@ -397,9 +497,22 @@ async fn a_copied_home_sends_no_alerts() {
         let file = file.unwrap();
         std::fs::copy(file.path(), copied.join(file.file_name())).unwrap();
     }
-    let (push, service) = RecordedPush::answering(|| 202);
+    let (push, service) = RecordedPush::answering(|| Ok(202));
     let service = hosting_with(copy.path(), service).await;
     let refused = service.dispatch(ALERT, &done("1")).await.unwrap_err();
+    assert_eq!(refused.code, "phone_hub_home_copied");
+
+    // Turning the hub off there is not turning it on, also after a restart.
+    let off = ask(&service, DISABLE, json!({ "schemaVersion": 1 })).await;
+    assert_eq!(off["home"], "copied");
+    let refused = service.dispatch(ALERT, &done("2")).await.unwrap_err();
+    assert_eq!(refused.code, "phone_hub_home_copied");
+    service.shutdown().await;
+    let service = {
+        let (_, unused) = RecordedPush::answering(|| Ok(202));
+        hosting_with(copy.path(), unused).await
+    };
+    let refused = service.dispatch(ALERT, &done("3")).await.unwrap_err();
     assert_eq!(refused.code, "phone_hub_home_copied");
     assert_eq!(push.take(), []);
     service.shutdown().await;

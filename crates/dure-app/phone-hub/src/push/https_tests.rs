@@ -3,7 +3,8 @@ use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::TcpListener;
 use std::sync::mpsc;
 
-/// A push service on loopback that gives `answer` to each request, and the
+/// A push service on loopback that gives `answer` to each request, or holds
+/// the connection open and says nothing when that is empty. It keeps the
 /// requests it read: the request line and headers, then the body.
 struct Service {
     url: Url,
@@ -31,6 +32,7 @@ impl Service {
         let port = listener.local_addr().unwrap().port();
         let (read, requests) = mpsc::channel();
         std::thread::spawn(move || {
+            let mut held = Vec::new();
             for socket in listener.incoming() {
                 let connection = rustls::ServerConnection::new(Arc::clone(&config)).unwrap();
                 let mut tls = BufReader::new(rustls::StreamOwned::new(connection, socket.unwrap()));
@@ -53,6 +55,9 @@ impl Service {
                 read.send((head, body)).unwrap();
                 let _ = tls.get_mut().write_all(answer.as_bytes());
                 let _ = tls.get_mut().flush();
+                if answer.is_empty() {
+                    held.push(tls);
+                }
             }
         });
         Self {
@@ -69,6 +74,7 @@ impl Service {
             roots: RootCerts::from(vec![
                 ureq::tls::Certificate::from_der(&self.certificate).to_owned(),
             ]),
+            timeout: TIMEOUT,
         }
     }
 }
@@ -126,5 +132,36 @@ fn a_service_the_system_does_not_trust_is_never_sent_a_request() {
             .requests
             .recv_timeout(Duration::from_millis(300))
             .is_err()
+    );
+}
+
+/// A send holds its slot until the request ends, so one that is accepted and
+/// never answered must end on its own.
+#[test]
+fn a_service_that_never_answers_is_given_up_on() {
+    // One reads the whole request, the other never even speaks TLS.
+    let silent = Service::answering("");
+    let mute = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let mute_url = format!("https://localhost:{}/", mute.local_addr().unwrap().port());
+    for url in [silent.url.clone(), Url::parse(&mute_url).unwrap()] {
+        let client = HttpsPush {
+            timeout: Duration::from_millis(400),
+            ..silent.trusted()
+        };
+        let (ended, end) = mpsc::channel();
+        std::thread::spawn(move || {
+            let started = std::time::Instant::now();
+            let answer = client.post(&url, &request());
+            let _ = ended.send((answer, started.elapsed()));
+        });
+        let (answer, took) = end
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the request never ended");
+        assert_eq!(answer, Err(Unreachable));
+        assert!(took >= Duration::from_millis(400), "{took:?}: it failed");
+    }
+    assert!(
+        silent.requests.try_recv().is_ok(),
+        "the silent service read the request"
     );
 }

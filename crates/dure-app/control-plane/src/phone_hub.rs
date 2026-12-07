@@ -128,7 +128,12 @@ impl PhoneHubService {
             DISABLE => {
                 expect_schema(body)?;
                 stop_link(&hosting.link).await;
-                if let HomeState::Hosted(identity) = &hosting.state {
+                // A record written here makes this directory the hub's home,
+                // which only turning the hub on may do to a copy. A copy has
+                // no relay to forget: it never restores one.
+                if let HomeState::Hosted(identity) = &hosting.state
+                    && !identity.copied
+                {
                     self.home
                         .remember_relay(&hosting.lock, identity, None)
                         .map_err(storage_failure)?;
