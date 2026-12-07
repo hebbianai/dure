@@ -49,6 +49,19 @@ fn a_command_keeps_its_shape() {
             client_id: ClientId::new("c-9").expect("valid"),
         }
     );
+    // A visibility a newer client names reads as unknown, and is no kind
+    // of channel this build makes.
+    let newer = json!({
+        "do": "create_channel", "name": "plans", "visibility": "by_invite", "clientId": "c-9",
+    });
+    assert_eq!(
+        serde_json::from_value::<Command>(newer).expect("decodes"),
+        Command::CreateChannel {
+            name: "plans".to_string(),
+            visibility: Visibility::Unknown,
+            client_id: ClientId::new("c-9").expect("valid"),
+        }
+    );
     let open = json!({"do": "open_dm", "with": "prn-theo", "via": "general"});
     assert_eq!(
         serde_json::from_value::<Command>(open).expect("decodes"),

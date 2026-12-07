@@ -128,6 +128,15 @@ fn a_channel_needs_a_free_name_and_someone_who_may_create_it() {
         world.run("prn-vera", create("viewers", "c-d")),
         Err(Refusal::Denied(DenyReason::NoGrant))
     );
+    // A visibility this build does not know is not made into one it does.
+    let written = world.host.written();
+    let newer = Command::CreateChannel {
+        name: "elsewhere".to_string(),
+        visibility: Visibility::Unknown,
+        client_id: ClientId::new("c-f").expect("valid"),
+    };
+    assert_eq!(world.run("prn-theo", newer), Err(Refusal::Unsupported));
+    assert_eq!(world.host.written(), written);
     // The host gives a channel its id: nobody chooses one, so nobody
     // guesses one either.
     let Ok(Reply::Conversation { id }) = world.run("prn-theo", create("mine", "c-e")) else {

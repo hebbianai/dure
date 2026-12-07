@@ -30,6 +30,9 @@ impl Draft<'_> {
     ) -> Result<Reply, Refusal> {
         let organization = self.host.organization_ref();
         self.allow(actor, action::CONVERSATION_CREATE, &organization)?;
+        if visibility == Visibility::Unknown {
+            return Err(Refusal::Unsupported);
+        }
         // Sending the same request twice makes one channel. Under the same
         // name for the request, anything else is a mistake.
         let made = self

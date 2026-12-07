@@ -42,6 +42,11 @@ pub enum Visibility {
     /// Every member of the organization may read and join.
     Open,
     Private,
+    /// A visibility a newer peer names that this build does not know. It
+    /// opens nothing: who reads a conversation is said by rows, and no
+    /// host makes a conversation of a visibility it does not know.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
