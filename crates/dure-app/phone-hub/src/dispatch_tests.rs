@@ -1,0 +1,348 @@
+//! Each request kind reaches the side that answers it and comes back in its
+//! own document, over the real listener.
+
+use crate::git_status::{GitStatusIntent, GitStatusRequest};
+use crate::roundtrip::Deliver;
+use crate::start_agent::LaunchOfferState;
+use crate::test_hub::TestHub;
+use dure_hub_protocol::hello::{GitStatusWant, HubRequest, SourceControlAction};
+use dure_hub_protocol::launch_offer::HubLaunchOffer;
+use dure_hub_protocol::start_agent::HubStartAgentResult;
+use dure_hub_protocol::{HubFileDiffResult, HubGitStatusResult};
+use serde::Serialize;
+use std::io::Read as _;
+use std::sync::{Arc, Mutex};
+
+/// A screen that answers every question with `reply` and keeps each one as
+/// the screen's listener receives it.
+struct Screen<A> {
+    heard: Mutex<Vec<serde_json::Value>>,
+    reply: A,
+}
+
+impl<A> Screen<A> {
+    fn answering(reply: A) -> Arc<Self> {
+        Arc::new(Self {
+            heard: Mutex::new(Vec::new()),
+            reply,
+        })
+    }
+
+    fn heard(&self) -> Vec<serde_json::Value> {
+        self.heard.lock().unwrap().clone()
+    }
+}
+
+impl<Q: Serialize, A: Clone + Send + Sync> Deliver<Q, A> for Screen<A> {
+    fn deliver(&self, request: Q) -> A {
+        self.heard
+            .lock()
+            .unwrap()
+            .push(serde_json::to_value(&request).unwrap());
+        self.reply.clone()
+    }
+}
+
+fn json(request: GitStatusRequest) -> serde_json::Value {
+    serde_json::to_value(request).unwrap()
+}
+
+/// Every source-control kind goes to the one screen that knows the
+/// session's worktree, each as the tab and intent it stands for.
+#[test]
+fn source_control_requests_reach_the_screen_as_their_intent() {
+    let screen = Screen::answering(HubGitStatusResult::refused("answered by the screen"));
+    let hub = TestHub::start(|services| services.reporting_status(screen.clone()));
+    let session = || "session-1".to_string();
+    let requests = [
+        HubRequest::GitStatus {
+            session_id: session(),
+            want: GitStatusWant::Commits,
+        },
+        HubRequest::CreatePullRequest {
+            session_id: session(),
+            title: "Title".into(),
+            body: "Body".into(),
+            draft: true,
+        },
+        HubRequest::CommitDetail {
+            session_id: session(),
+            commit: "abc123".into(),
+        },
+        HubRequest::SetReviewers {
+            session_id: session(),
+            action_id: "press-1".into(),
+            number: 7,
+            add: vec!["ana".into()],
+            remove: vec!["bo".into()],
+        },
+        HubRequest::SourceControlWrite {
+            session_id: session(),
+            action_id: "press-2".into(),
+            action: SourceControlAction::Checkout {
+                branch: "main".into(),
+            },
+        },
+    ];
+
+    for request in requests {
+        let mut stream = hub.ask(request);
+        let answer = dure_hub_protocol::git_status::read(&mut stream).unwrap();
+        assert_eq!(answer, screen.reply);
+    }
+
+    assert_eq!(
+        screen.heard(),
+        [
+            json(GitStatusRequest {
+                session_id: session(),
+                want: GitStatusWant::Commits,
+                intent: GitStatusIntent::Read,
+            }),
+            json(GitStatusRequest {
+                session_id: session(),
+                want: GitStatusWant::PullRequest,
+                intent: GitStatusIntent::CreateReview {
+                    title: "Title".into(),
+                    body: "Body".into(),
+                    draft: true,
+                },
+            }),
+            json(GitStatusRequest {
+                session_id: session(),
+                want: GitStatusWant::Commits,
+                intent: GitStatusIntent::CommitDetail {
+                    commit: "abc123".into(),
+                },
+            }),
+            json(GitStatusRequest {
+                session_id: session(),
+                want: GitStatusWant::PullRequest,
+                intent: GitStatusIntent::SetReviewers {
+                    action_id: "press-1".into(),
+                    number: 7,
+                    add: vec!["ana".into()],
+                    remove: vec!["bo".into()],
+                },
+            }),
+            json(GitStatusRequest {
+                session_id: session(),
+                want: GitStatusWant::Changes,
+                intent: GitStatusIntent::Write {
+                    action_id: "press-2".into(),
+                    action: SourceControlAction::Checkout {
+                        branch: "main".into(),
+                    },
+                },
+            }),
+        ]
+    );
+}
+
+/// A patch and a launch reach their own screens, and the launch offer is the
+/// one the screen published.
+#[test]
+fn patches_launches_and_the_offer_reach_their_own_screens() {
+    let diffs = Screen::answering(HubFileDiffResult::read("src/a.rs", "+a".into()));
+    let launches = Screen::answering(HubStartAgentResult::refused_with_code(
+        "answered by the screen",
+        "test",
+    ));
+    let offer = Arc::new(LaunchOfferState::default());
+    let published = HubLaunchOffer {
+        published: true,
+        ..HubLaunchOffer::unpublished()
+    };
+    offer.set(published.clone());
+    let hub = TestHub::start(|services| {
+        services
+            .reporting_diffs(diffs.clone())
+            .launching(launches.clone(), Arc::clone(&offer))
+    });
+
+    let mut patch = hub.ask(HubRequest::FileDiff {
+        session_id: "session-1".into(),
+        path: "src/a.rs".into(),
+        commit: Some("abc123".into()),
+    });
+    assert_eq!(
+        dure_hub_protocol::file_diff::read(&mut patch).unwrap(),
+        diffs.reply
+    );
+    assert_eq!(
+        diffs.heard(),
+        [serde_json::json!({
+            "session_id": "session-1",
+            "path": "src/a.rs",
+            "commit": "abc123",
+        })]
+    );
+
+    let mut launched = hub.ask(HubRequest::StartAgent {
+        target_id: "target-1".into(),
+        kind_id: "kind-1".into(),
+        action_id: "press-1".into(),
+        use_worktree: true,
+        branch: Some("topic".into()),
+    });
+    assert_eq!(
+        dure_hub_protocol::start_agent::read(&mut launched).unwrap(),
+        launches.reply
+    );
+    assert_eq!(
+        launches.heard(),
+        [serde_json::json!({
+            "target_id": "target-1",
+            "kind_id": "kind-1",
+            "action_id": "press-1",
+            "use_worktree": true,
+            "branch": "topic",
+        })]
+    );
+
+    let mut listed = hub.ask(HubRequest::LaunchOffer);
+    assert_eq!(
+        dure_hub_protocol::launch_offer::read(&mut listed).unwrap(),
+        published
+    );
+}
+
+/// A desktop started without a screen (a test listener) still answers each
+/// kind in its own document, with a reason a person can act on, rather than
+/// closing in silence.
+#[test]
+fn a_desktop_without_a_screen_refuses_each_request_with_its_reason() {
+    let hub = TestHub::start(|services| services);
+    let session = || "session-1".to_string();
+    let source_control = [
+        (
+            HubRequest::GitStatus {
+                session_id: session(),
+                want: GitStatusWant::Changes,
+            },
+            "This desktop cannot read the change list",
+        ),
+        (
+            HubRequest::CreatePullRequest {
+                session_id: session(),
+                title: "Title".into(),
+                body: String::new(),
+                draft: false,
+            },
+            "This desktop cannot open reviews",
+        ),
+        (
+            HubRequest::CommitDetail {
+                session_id: session(),
+                commit: "abc123".into(),
+            },
+            "This desktop cannot read commits",
+        ),
+        (
+            HubRequest::SetReviewers {
+                session_id: session(),
+                action_id: "press-1".into(),
+                number: 7,
+                add: Vec::new(),
+                remove: Vec::new(),
+            },
+            "This desktop cannot change reviewers",
+        ),
+        (
+            HubRequest::SourceControlWrite {
+                session_id: session(),
+                action_id: "press-1".into(),
+                action: SourceControlAction::Checkout {
+                    branch: "main".into(),
+                },
+            },
+            "This desktop cannot modify the repository",
+        ),
+    ];
+    for (request, detail) in source_control {
+        let mut stream = hub.ask(request);
+        assert_eq!(
+            dure_hub_protocol::git_status::read(&mut stream).unwrap(),
+            HubGitStatusResult::refused(detail)
+        );
+    }
+
+    let mut patch = hub.ask(HubRequest::FileDiff {
+        session_id: session(),
+        path: "src/a.rs".into(),
+        commit: None,
+    });
+    assert_eq!(
+        dure_hub_protocol::file_diff::read(&mut patch).unwrap(),
+        HubFileDiffResult::refused("src/a.rs", "This desktop cannot read patches")
+    );
+
+    let mut launched = hub.ask(HubRequest::StartAgent {
+        target_id: "target-1".into(),
+        kind_id: "kind-1".into(),
+        action_id: "press-1".into(),
+        use_worktree: false,
+        branch: None,
+    });
+    assert_eq!(
+        dure_hub_protocol::start_agent::read(&mut launched).unwrap(),
+        HubStartAgentResult::refused_with_code(
+            "This desktop cannot launch agents",
+            "screen_unreachable"
+        )
+    );
+
+    let mut listed = hub.ask(HubRequest::LaunchOffer);
+    assert_eq!(
+        dure_hub_protocol::launch_offer::read(&mut listed).unwrap(),
+        HubLaunchOffer::unpublished()
+    );
+
+    let mut accounts = hub.ask(HubRequest::SessionAccountsV1 {
+        session_id: session(),
+    });
+    assert_eq!(
+        dure_hub_protocol::session_account::read(&mut accounts)
+            .unwrap()
+            .code
+            .as_deref(),
+        Some("screen_unreachable")
+    );
+}
+
+/// A folder this desktop cannot open is refused before any screen hears of
+/// the launch.
+#[test]
+fn a_launch_in_a_folder_this_desktop_cannot_open_never_reaches_the_screen() {
+    let launches = Screen::answering(HubStartAgentResult::refused_with_code("unused", "test"));
+    let hub = TestHub::start(|services| {
+        services.launching(launches.clone(), Arc::new(LaunchOfferState::default()))
+    });
+
+    let mut launched = hub.ask(HubRequest::StartAgentInFolder {
+        target_id: "target-1".into(),
+        folder_path: "/no-such-folder-for-a-dure-hub-test".into(),
+        kind_id: "kind-1".into(),
+        action_id: "press-1".into(),
+        use_worktree: false,
+        branch: None,
+    });
+    let answer = dure_hub_protocol::start_agent::read(&mut launched).unwrap();
+
+    assert!(!answer.started);
+    assert_eq!(answer.code.as_deref(), Some("folder_unavailable"));
+    assert!(launches.heard().is_empty());
+}
+
+/// A request this build cannot read gets the acknowledgement and then
+/// nothing: never the session list, which the phone would misread.
+#[test]
+fn a_request_this_build_does_not_know_gets_nothing_after_the_ack() {
+    let hub = TestHub::start(|services| services);
+
+    let mut stream = hub.ask(HubRequest::Unsupported);
+    let mut rest = Vec::new();
+    let _ = stream.read_to_end(&mut rest);
+
+    assert!(rest.is_empty(), "{} bytes followed the ack", rest.len());
+}

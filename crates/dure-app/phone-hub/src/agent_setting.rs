@@ -1,0 +1,155 @@
+//! A phone asked to change one setting of the desktop's Agent, such as muting
+//! its notifications.
+//!
+//! # Why the screen answers
+//!
+//! The setting is a field of the Agent record the desktop client owns and
+//! saves (`agentNotificationMute.ts` owns the mute). This module delivers the
+//! request there and waits, like [`super::session_account`]; a Rust copy of
+//! the record would be a second owner.
+//!
+//! # What is decided here
+//!
+//! Only that the request names an agent. Whether this desktop has that agent
+//! is the screen's to say.
+
+use super::roundtrip::{Deliver, deliver_or};
+use dure_hub_protocol::agent_setting::{AgentSetting, AgentSettingRefusal, HubAgentSettingResult};
+use serde::Serialize;
+use std::time::Duration;
+
+/// What the screen is asked.
+#[derive(Clone, Debug, Serialize)]
+pub struct AgentSettingRequest {
+    /// The catalog row's `presentation.agent_id`.
+    pub agent_id: String,
+    pub setting: AgentSetting,
+}
+
+/// The side that owns the Agent record — the desktop screen.
+pub type AgentSettingSink = dyn Deliver<AgentSettingRequest, HubAgentSettingResult>;
+
+/// Round trips still waiting for the screen. The rules are [`super::roundtrip`]'s.
+pub type PendingAgentSetting = super::roundtrip::PendingRoundTrips<HubAgentSettingResult>;
+
+impl super::roundtrip::RoundTrip for HubAgentSettingResult {
+    const PREFIX: &'static str = "agent-setting";
+    const EVENT: &'static str = "hub://agent-setting";
+    /// Setting a field on the Agent record takes the screen a frame, so a
+    /// silent screen is told sooner than the work kinds'
+    /// [`super::roundtrip::ROUND_TRIP_DEADLINE`].
+    const DEADLINE: Duration = Duration::from_secs(8);
+
+    fn undeliverable() -> Self {
+        Self::refused(
+            "Could not forward the request to the desktop client",
+            AgentSettingRefusal::ScreenUnreachable,
+        )
+    }
+
+    /// The setting carries its value, so asking again is safe: the phone
+    /// may offer the same press once more.
+    fn timed_out() -> Self {
+        Self::refused(
+            "The desktop client did not respond in time",
+            AgentSettingRefusal::ScreenSilent,
+        )
+    }
+}
+
+/// Change the setting, once the request names an agent.
+pub fn answer(
+    sink: Option<&AgentSettingSink>,
+    agent_id: String,
+    setting: AgentSetting,
+) -> HubAgentSettingResult {
+    if agent_id.trim().is_empty() {
+        return HubAgentSettingResult::refused(
+            "The request names no agent",
+            AgentSettingRefusal::InvalidRequest,
+        );
+    }
+    deliver_or(sink, AgentSettingRequest { agent_id, setting }, |_| {
+        HubAgentSettingResult::refused(
+            "This desktop cannot change agent settings",
+            AgentSettingRefusal::ScreenUnreachable,
+        )
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct Recorder(Mutex<Vec<serde_json::Value>>);
+
+    impl Deliver<AgentSettingRequest, HubAgentSettingResult> for Recorder {
+        fn deliver(&self, request: AgentSettingRequest) -> HubAgentSettingResult {
+            self.0
+                .lock()
+                .unwrap()
+                .push(serde_json::to_value(&request).unwrap());
+            HubAgentSettingResult::applied()
+        }
+    }
+
+    const MUTE: AgentSetting = AgentSetting::NotificationsMuted { muted: true };
+
+    /// The screen hears the agent and the setting under the names its
+    /// dispatch type reads (`agentSettingWire.ts`).
+    #[test]
+    fn a_setting_reaches_the_screen_as_the_phone_sent_it() {
+        let screen = Recorder::default();
+
+        let result = answer(Some(&screen), "agent-1".to_string(), MUTE);
+
+        assert!(result.applied);
+        assert_eq!(
+            screen.0.lock().unwrap().as_slice(),
+            [serde_json::json!({
+                "agent_id": "agent-1",
+                "setting": { "kind": "notifications_muted", "muted": true },
+            })]
+        );
+    }
+
+    #[test]
+    fn a_request_without_an_agent_stops_at_the_hub() {
+        let screen = Recorder::default();
+
+        let result = answer(Some(&screen), "  ".to_string(), MUTE);
+
+        assert!(!result.applied);
+        assert_eq!(result.code, Some(AgentSettingRefusal::InvalidRequest));
+        assert!(screen.0.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_desktop_without_a_screen_says_so() {
+        let result = answer(None, "agent-1".to_string(), MUTE);
+
+        assert!(!result.applied);
+        assert_eq!(result.code, Some(AgentSettingRefusal::ScreenUnreachable));
+    }
+
+    /// A paired phone's greeting reaches the screen's side and its answer
+    /// comes back framed, the path `mobile/src-tauri` reads.
+    #[test]
+    fn a_paired_phone_hears_whether_its_setting_was_applied() {
+        let screen = std::sync::Arc::new(Recorder::default());
+        let hub = crate::test_hub::TestHub::start(|services| {
+            services.changing_agent_settings(screen.clone())
+        });
+
+        let mut stream = hub.ask(dure_hub_protocol::hello::HubRequest::SetAgentSettingV1 {
+            agent_id: "agent-1".to_string(),
+            setting: MUTE,
+        });
+        let result = dure_hub_protocol::agent_setting::read(&mut stream).unwrap();
+
+        assert!(result.applied);
+        assert_eq!(screen.0.lock().unwrap().len(), 1);
+    }
+}

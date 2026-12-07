@@ -2,29 +2,27 @@
 //!
 //! Each seam is answered the way the app reads the same facts for its own
 //! views: this box's sessions from the product discovery root (`hmux`), the
-//! transcripts from the provider roots and Dure's account profiles under this
-//! user's home (`conv`), remote boxes over SSH with the credentials the hosts
-//! were added with (`remote_hmux`), and chat agents through the app's backend
-//! transport.
+//! transcripts where its conversation view reads them
+//! (`conv::transcript_locations`), remote boxes over SSH with the credentials
+//! the hosts were added with (`remote_hmux`), and chat agents through the
+//! app's backend transport.
 
-use super::agent_chat::{BackendFailure, ChatBackend, ChatChanges};
-use super::conversation::LocalConversations;
-use super::host::{LocalBox, ProviderTranscripts, RemoteBoxes};
-use super::layout::{LayoutState, RemoteHost};
-use super::server::LocalSessions;
-use super::watch::Changes;
-use crate::conv::transcript_follow::{self, FollowError, FollowedConversation};
-use dure_provider_profile::background_work::BackgroundWorkList;
-use dure_provider_profile::transcript::{ActivityPage, ProviderConversationActivity};
+use dure_phone_hub::agent_chat::{BackendFailure, ChatBackend, ChatChanges};
+use dure_phone_hub::conversation::LocalConversations;
+use dure_phone_hub::host::{LocalBox, RemoteBoxes};
+use dure_phone_hub::layout::{LayoutState, RemoteHost};
+use dure_phone_hub::push::{PushHttp, PushHttpAnswer, PushHttpFailure, PushService, SignedRequest};
+use dure_phone_hub::server::LocalSessions;
 use hmux_client::{ClientError, LocalSessionCatalog, SessionDescriptor};
 use hmux_ssh_transport::{RemoteCatalogSession, SshExecConfig};
 use serde_json::Value;
-use std::path::PathBuf;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
+use url::Url;
 
-/// This desktop: its own box, its agents' transcripts and the remote boxes
-/// it was given.
+/// This desktop: its own box and the remote boxes it was given.
 pub struct ThisDesktop;
 
 impl LocalBox for ThisDesktop {
@@ -47,36 +45,6 @@ impl LocalBox for ThisDesktop {
             let _ = process_id;
             None
         }
-    }
-}
-
-impl ProviderTranscripts for ThisDesktop {
-    fn activity(
-        &self,
-        provider: &str,
-        conversation_id: &str,
-        page: ActivityPage,
-    ) -> Result<ProviderConversationActivity, String> {
-        crate::conv::transcript_activity_any_account(provider, conversation_id, page)
-    }
-
-    fn file(&self, provider: &str, conversation_id: &str) -> Result<PathBuf, String> {
-        crate::conv::transcript_file_any_account(provider, conversation_id)
-    }
-
-    fn background_work(
-        &self,
-        provider: &str,
-        conversation_id: &str,
-        since_unix_ms: Option<u64>,
-    ) -> BackgroundWorkList {
-        crate::conv::background_work_any_account(provider, conversation_id, since_unix_ms)
-    }
-
-    fn follow(&self, conversation: FollowedConversation) -> Result<Box<dyn Changes>, FollowError> {
-        transcript_follow::transcript_path(&conversation)
-            .and_then(|path| transcript_follow::follow_for_hub(path, conversation))
-            .map(|follow| Box::new(follow) as Box<dyn Changes>)
     }
 }
 
@@ -105,9 +73,60 @@ pub fn local_sessions(
     }
 }
 
-/// The conversations of this desktop's own agents.
+/// The conversations of this desktop's own agents, read where the desktop's
+/// own conversation view reads them.
 pub fn local_conversations() -> LocalConversations {
-    LocalConversations::new(Arc::new(ThisDesktop), Arc::new(ThisDesktop))
+    LocalConversations::new(Arc::new(ThisDesktop), crate::conv::transcript_locations())
+}
+
+/// The push service this desktop was configured with (`DURE_PUSH_ENDPOINT`),
+/// reached through [`DesktopPushHttp`].
+pub fn push_service() -> PushService {
+    PushService::new(
+        std::env::var("DURE_PUSH_ENDPOINT").ok(),
+        Arc::new(DesktopPushHttp),
+    )
+}
+
+/// The desktop's HTTP client for the push service: no redirect, eight
+/// seconds for the whole request.
+pub struct DesktopPushHttp;
+
+const PUSH_TIMEOUT: Duration = Duration::from_secs(8);
+
+impl PushHttp for DesktopPushHttp {
+    fn post_blocking(&self, url: &Url, request: &SignedRequest) -> PushHttpAnswer {
+        reqwest::blocking::Client::builder()
+            .timeout(PUSH_TIMEOUT)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|_| PushHttpFailure::NoClient)?
+            .post(url.clone())
+            .json(request)
+            .send()
+            .map(|response| response.status().as_u16())
+            .map_err(|_| PushHttpFailure::Unreachable)
+    }
+
+    fn post<'a>(
+        &'a self,
+        url: &'a Url,
+        request: &'a SignedRequest,
+    ) -> Pin<Box<dyn Future<Output = PushHttpAnswer> + Send + 'a>> {
+        Box::pin(async move {
+            reqwest::Client::builder()
+                .timeout(PUSH_TIMEOUT)
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .map_err(|_| PushHttpFailure::NoClient)?
+                .post(url.clone())
+                .json(request)
+                .send()
+                .await
+                .map(|response| response.status().as_u16())
+                .map_err(|_| PushHttpFailure::Unreachable)
+        })
+    }
 }
 
 /// The desktop's backend transport, for the hub's threads.
