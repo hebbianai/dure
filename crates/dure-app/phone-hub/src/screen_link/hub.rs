@@ -316,17 +316,27 @@ impl HubLink {
             .is_some_and(|current| Arc::ptr_eq(current, screen))
     }
 
+    /// The screen to ask now, and a name for the question.
+    fn to_ask(&self, prefix: &str) -> Option<(Arc<Screen>, String)> {
+        let mut state = self.state();
+        if state.held > 0 {
+            return None;
+        }
+        let screen = state.current.clone()?;
+        Some((screen, state.name(prefix)))
+    }
+
+    /// Whether a question that is expected by now can still be asked. `hold`
+    /// and a detach end everything that is expected; one that came before this
+    /// question was did not end it.
+    fn still_asks(&self, screen: &Arc<Screen>) -> bool {
+        self.state().held == 0 && self.is_current(screen)
+    }
+
     /// Ask the screen for a stream that answers `serves`, to be used until
     /// `until`. None when no screen will: the question was not handed over.
     pub fn open(&self, serves: &str, until: Instant) -> Option<RequestStream> {
-        let (screen, stream_id) = {
-            let mut state = self.state();
-            if state.held > 0 {
-                return None;
-            }
-            let screen = state.current.clone()?;
-            (screen, state.name("stream"))
-        };
+        let (screen, stream_id) = self.to_ask("stream")?;
         if !screen.serves.contains(serves) {
             return None;
         }
@@ -340,9 +350,7 @@ impl HubLink {
             stream_id: stream_id.clone(),
             screen: Arc::downgrade(&screen),
         };
-        // `hold` and a detach end every stream that is expected. One that came
-        // in between ended this one's before it was expected.
-        if self.state().held > 0 || !self.is_current(&screen) {
+        if !self.still_asks(&screen) {
             return None;
         }
         screen.outbox.tell(ToScreen::Open {
@@ -382,22 +390,12 @@ impl HubLink {
         host_id: &str,
         until: Instant,
     ) -> Result<RemoteRows, Unanswered> {
-        let (screen, id) = {
-            let mut state = self.state();
-            if state.held > 0 {
-                return Err(Unanswered::NotAsked);
-            }
-            let screen = state.current.clone().ok_or(Unanswered::NotAsked)?;
-            (screen, state.name("rows"))
-        };
+        let (screen, id) = self.to_ask("rows").ok_or(Unanswered::NotAsked)?;
         let (listed, rows) = sync_channel(1);
         if !screen.expect_rows(&id, listed) {
             return Err(Unanswered::NotAsked);
         }
-        let answered = if self.state().held > 0 || !self.is_current(&screen) {
-            // As in `open`: it was ended before it was expected.
-            Err(Unanswered::NotAsked)
-        } else {
+        let answered = if self.still_asks(&screen) {
             let left = until.saturating_duration_since(Instant::now());
             screen.outbox.tell(ToScreen::RemoteRowsAsk {
                 id: id.clone(),
@@ -405,6 +403,8 @@ impl HubLink {
                 within_ms: screens_share_ms(left),
             });
             rows.recv_timeout(left).map_err(|_| Unanswered::Lost)
+        } else {
+            Err(Unanswered::NotAsked)
         };
         screen.requests().rows.remove(&id);
         answered
