@@ -22,7 +22,7 @@
 //! Text the Host counted can leave the line without a key it can count:
 //! Ctrl+C or a second Escape clears it, or a card took the key and it was
 //! never there. It is gone once the program drew since the last key and the
-//! line reads empty for `COUNTED_TEXT_GONE`.
+//! line then reads empty for `COUNTED_TEXT_GONE`.
 //!
 //! Suggestions and placeholders are drawn faint after the cursor. They are
 //! not the person's text until a key accepts them, so a line that shows only
@@ -40,7 +40,8 @@ pub(super) const LINE_SETTLE: Duration = Duration::from_secs(1);
 /// How long the line must have read empty before text the Host counted there
 /// is gone. The Host wrote that text itself, so an empty line is first taken
 /// for a program slow to draw it: releasing text a person still sees would
-/// send it with the next message. Every look in between must read empty.
+/// send it with the next message. Every look in between must read empty, and
+/// the wait starts only once the program drew since the last key.
 pub(super) const COUNTED_TEXT_GONE: Duration = Duration::from_secs(5);
 
 /// One cell of a screen row, as the person sees it.
@@ -223,7 +224,8 @@ pub(super) struct LineView {
     reading: Option<DraftText>,
     /// The program drew something after the last key.
     drew_since_key: bool,
-    /// Since when every look at the line after the last key read it empty.
+    /// Since when every look at the line read it empty, from the first one
+    /// after the program drew since the last key.
     empty_since: Option<Instant>,
 }
 
@@ -325,15 +327,18 @@ impl LineView {
     }
 
     /// Looks at the line at `now` for text the Host counted there. Returns
-    /// whether it is gone: the program drew since the last key, and each
-    /// look for `COUNTED_TEXT_GONE` read the line empty.
+    /// whether it is gone: each look for `COUNTED_TEXT_GONE` read the line
+    /// empty. Only looks after the program drew since the last key count: a
+    /// program that stalled may draw a frame from before the key first, and
+    /// needs the whole wait from there to draw the text.
     pub(super) fn counted_text_gone(&mut self, row: &CursorRow, now: Instant) -> bool {
-        if self.line_on(row).is_none_or(|text| text.chars() > 0) {
+        let reads_empty = self.line_on(row).is_some_and(|text| text.chars() == 0);
+        if !(self.drew_since_key && reads_empty) {
             self.empty_since = None;
             return false;
         }
         let since = *self.empty_since.get_or_insert(now);
-        self.drew_since_key && now.saturating_duration_since(since) >= COUNTED_TEXT_GONE
+        now.saturating_duration_since(since) >= COUNTED_TEXT_GONE
     }
 
     /// The text the line showed once the program had drawn the last key, if

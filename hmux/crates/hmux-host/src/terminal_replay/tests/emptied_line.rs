@@ -87,7 +87,15 @@ fn ticks_for(
     replay: &mut TerminalReplay,
     duration: Duration,
 ) -> Option<AgentRuntimeStateProjection> {
-    let start = Instant::now();
+    ticks_from(replay, Instant::now(), duration)
+}
+
+/// `ticks_for`, from `start`.
+fn ticks_from(
+    replay: &mut TerminalReplay,
+    start: Instant,
+    duration: Duration,
+) -> Option<AgentRuntimeStateProjection> {
     let interval = Duration::from_millis(750);
     let mut published = None;
     let mut elapsed = Duration::ZERO;
@@ -171,6 +179,36 @@ fn typed_text_is_held_while_it_may_still_be_on_the_line() {
     draws(&mut replay, &input_box(30, 100, &["ship it"]));
     ticks_for(&mut replay, long);
     assert!(replay.has_unsubmitted_controller_draft(), "drawn late");
+}
+
+#[test]
+fn a_stale_frame_after_a_stall_does_not_release_typed_text() {
+    // Claude stalls while the person types, drawing nothing for longer than
+    // the wait. Its first frame then still shows the line without their text.
+    let stall = COUNTED_TEXT_GONE * 4;
+    let mut replay = at_prompt();
+    types(&mut replay, "ship it");
+    holds_a_message(&mut replay);
+    let typed_at = Instant::now();
+    ticks_from(&mut replay, typed_at, stall);
+    draws(&mut replay, &input_box(30, 100, &[""]));
+    let drawn_at = typed_at + stall + Duration::from_secs(1);
+    ticks_from(
+        &mut replay,
+        drawn_at,
+        COUNTED_TEXT_GONE - Duration::from_millis(1),
+    );
+    assert!(
+        replay.has_unsubmitted_controller_draft(),
+        "the wait starts at the first look after the draw"
+    );
+    // The text was never on the line: it is gone once the wait is over.
+    let published = ticks_from(
+        &mut replay,
+        drawn_at + COUNTED_TEXT_GONE,
+        Duration::from_secs(1),
+    );
+    assert_released(&replay, published);
 }
 
 #[test]
