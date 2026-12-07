@@ -60,22 +60,32 @@ impl UntilStream {
 
     /// The stream without a deadline, for what stays open.
     pub fn into_unbounded(self) -> io::Result<UnixStream> {
-        self.stream.set_read_timeout(None)?;
-        self.stream.set_write_timeout(None)?;
+        unless_gone(self.stream.set_read_timeout(None))?;
+        unless_gone(self.stream.set_write_timeout(None))?;
         Ok(self.stream)
+    }
+}
+
+/// macOS takes no more options on a socket whose peer closed it, also while
+/// what the peer wrote last still waits to be read. Nothing blocks on it then,
+/// so it needs no timeout.
+fn unless_gone(set: io::Result<()>) -> io::Result<()> {
+    match set {
+        Err(error) if error.kind() == io::ErrorKind::InvalidInput => Ok(()),
+        set => set,
     }
 }
 
 impl Read for UntilStream {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        self.stream.set_read_timeout(Some(self.left()?))?;
+        unless_gone(self.stream.set_read_timeout(Some(self.left()?)))?;
         self.stream.read(buffer)
     }
 }
 
 impl Write for UntilStream {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.stream.set_write_timeout(Some(self.left()?))?;
+        unless_gone(self.stream.set_write_timeout(Some(self.left()?)))?;
         self.stream.write(bytes)
     }
 
