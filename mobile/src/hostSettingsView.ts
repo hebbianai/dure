@@ -5,6 +5,7 @@ import iconPlus from "./assets/icon-plus.svg";
 import iconRefresh from "./assets/icon-refresh-cw.svg";
 import iconTrash from "./assets/icon-trash.svg";
 import { element, fadeWhileScrollable, glyph } from "./dom";
+import { placeLine } from "./hubs";
 import { t } from "./i18n";
 import type { ServerDraft } from "./servers";
 import "./hostSettingsView.css";
@@ -67,7 +68,8 @@ export interface HostSettingsDetailActions {
 interface ComputerListItem {
 	readonly id: string;
 	readonly label: string;
-	readonly endpoint: string;
+	/** Absent for a computer reached through the relay (`shownEndpoint`). */
+	readonly endpoint?: string;
 	/** Korean source sentence from `hubReach`; the view translates. */
 	readonly reach: string;
 }
@@ -154,7 +156,7 @@ export function renderComputerListScreen(
 				element(
 					"span",
 					"host-settings__endpoint",
-					`${computer.endpoint} · ${t(computer.reach)}`,
+					placeLine(computer.endpoint, t(computer.reach)),
 				),
 			);
 			const forget = element("button", "host-settings__forget");
