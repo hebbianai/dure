@@ -194,21 +194,24 @@ pub enum Command {
         on: bool,
     },
     /// Sets how much of something may happen: for the organization, one
-    /// conversation or one principal. Without `to`, the limit set there is
-    /// removed and the next wider one holds again.
+    /// conversation or one principal. With no `to`, the limit set there is
+    /// removed and the next wider one holds again. A document says which:
+    /// one that leaves `to` out is not read as taking a limit away.
     SetLimit {
         limit: LimitKind,
         place: LimitPlace,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(deserialize_with = "crate::wire::stated")]
         to: Option<Limit>,
     },
-    /// Sets how long messages are kept: in one conversation, or with none
-    /// named, in the organization. Without `to`, what was set there is
-    /// removed and the next wider one holds again.
+    /// Sets how long messages are kept: in one conversation, or with none,
+    /// in the organization. With no `to`, what was set there is removed
+    /// and the next wider one holds again. A document says both: one that
+    /// leaves the conversation out is not read as meaning every
+    /// conversation, nor one that leaves `to` out as keeping everything.
     SetRetention {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(deserialize_with = "crate::wire::stated")]
         conversation: Option<ResourceId>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(deserialize_with = "crate::wire::stated")]
         to: Option<Retention>,
     },
     /// A command this build does not know. It is refused, never guessed at.

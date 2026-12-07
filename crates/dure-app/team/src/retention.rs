@@ -30,8 +30,9 @@ pub struct Retention {
     /// Only this many of the newest messages are kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_count: Option<u64>,
-    /// While set, nothing is removed, whatever the rest says.
-    #[serde(default)]
+    /// While set, nothing is removed, whatever the rest says. A document
+    /// says whether it is: one that leaves it out is not read as lifting a
+    /// hold.
     pub hold: bool,
 }
 

@@ -58,8 +58,7 @@ impl Draft<'_> {
             };
         }
         let files = self.attached(actor, posting, &place)?;
-        let body = self.wording(actor, posting.body);
-        check_body(&body, !files.is_empty()).map_err(Refusal::InvalidBody)?;
+        let body = self.wording(actor, posting.body, !files.is_empty())?;
 
         let mentions = self.mentions(actor, posting.mentions, &found, &place)?;
         let sender = self.sender(asked)?;
@@ -120,16 +119,30 @@ impl Draft<'_> {
         Ok(Reply::Posted { seq, not_delivered })
     }
 
-    /// The text as it is kept. A person's own words are theirs and are not
-    /// rewritten. From anything else, what looks like a secret is taken
-    /// out: an agent's backend does that before the text leaves it, and
-    /// the host does it again.
-    fn wording(&self, actor: &Actor, text: &str) -> String {
+    /// The text as it is kept, once it is one a message may have. A
+    /// person's own words are theirs and are not rewritten. From anything
+    /// else, what looks like a secret is taken out: an agent's backend does
+    /// that before the text leaves it, and the host does it again.
+    ///
+    /// A text is measured as it came before anything reads through it, so
+    /// one that is too long costs nothing more to refuse. It is measured
+    /// again as it is kept: taking a secret out can make a text longer.
+    fn wording(&self, actor: &Actor, text: &str, has_files: bool) -> Result<String, Refusal> {
+        let acceptable = |text: &str| check_body(text, has_files).map_err(Refusal::InvalidBody);
+        acceptable(text)?;
         if self.is_person(&actor.principal) {
-            text.to_string()
-        } else {
-            redact(text).text
+            return Ok(text.to_string());
         }
+        let kept = redact(text).text;
+        acceptable(&kept)?;
+        Ok(kept)
+    }
+
+    /// Whether a short text of an agent's holds what looks like a secret.
+    /// A message's text is rewritten ([`Draft::wording`]). A reaction or a
+    /// file's name is one token with no rest to keep, and is refused.
+    pub(super) fn holds_secret(&self, actor: &Actor, text: &str) -> bool {
+        !self.is_person(&actor.principal) && !redact(text).found.is_empty()
     }
 
     /// Who the message comes from: a person as themselves, an agent for the
@@ -292,19 +305,24 @@ impl Draft<'_> {
 
     pub(super) fn edit(
         &mut self,
-        actor: &Actor,
+        asked: &Asked,
         conversation: &ResourceId,
         seq: u64,
         body: &str,
     ) -> Result<Reply, Refusal> {
+        let actor = &asked.actor;
         let message = self.readable(actor, conversation, seq)?;
         self.allow(
             actor,
             action::MESSAGE_EDIT_OWN,
             &self.host.message_ref(&message.id),
         )?;
-        let body = self.wording(actor, body);
-        check_body(&body, !message.attachments.is_empty()).map_err(Refusal::InvalidBody)?;
+        let body = self.wording(actor, body, !message.attachments.is_empty())?;
+        // What an agent writes into a conversation counts against its rate
+        // there, a changed message as a new one: everyone watching is told
+        // of both.
+        let sender = self.sender(asked)?;
+        self.admit_own(&AGENT_POSTS, &sender, conversation)?;
         self.changes.push(Change::EditMessage {
             conversation: conversation.clone(),
             seq,

@@ -125,7 +125,7 @@ impl Draft<'_> {
                 conversation,
                 seq,
                 body,
-            } => self.edit(&self.actor()?, conversation, *seq, body),
+            } => self.edit(&self.host.asked(self.caller)?, conversation, *seq, body),
             Command::Delete { conversation, seq } => self.remove(
                 &self.actor()?,
                 conversation,

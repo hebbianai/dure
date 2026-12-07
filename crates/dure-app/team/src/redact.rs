@@ -175,10 +175,21 @@ fn is_token(byte: u8) -> bool {
 
 /// Where the run of bytes `allowed` lets through ends, from `from`.
 fn run(bytes: &[u8], from: usize, allowed: impl Fn(u8) -> bool) -> usize {
+    run_within(bytes, from, bytes.len(), allowed)
+}
+
+/// Where the run of bytes `allowed` lets through ends, from `from`, read
+/// no further than `most` bytes on. A name or a scheme longer than any
+/// that is looked for is not read to its end to find that out.
+fn run_within(bytes: &[u8], from: usize, most: usize, allowed: impl Fn(u8) -> bool) -> usize {
+    let from = from.min(bytes.len());
     let length = bytes[from..]
         .iter()
+        .take(most)
         .take_while(|byte| allowed(**byte))
         .count();
+    #[cfg(test)]
+    tests::READ.with(|read| read.set(read.get() + length));
     from + length
 }
 
@@ -190,9 +201,13 @@ impl Find {
         let rest = &text[at..];
         match self {
             Self::Prefixed { prefix, min } => {
+                // Nothing is read on from a place the prefix is not at.
+                if !rest.starts_with(prefix) {
+                    return None;
+                }
                 let body = at + prefix.len();
-                let end = run(bytes, body.min(bytes.len()), is_token);
-                (rest.starts_with(prefix) && end - body >= *min).then_some((at, end))
+                let end = run(bytes, body, is_token);
+                (end - body >= *min).then_some((at, end))
             }
             Self::SignedToken => {
                 if !rest.starts_with("eyJ") {
@@ -239,7 +254,7 @@ impl Find {
                 Some((at, end))
             }
             Self::UrlPassword => {
-                let scheme = run(bytes, at, |byte| {
+                let scheme = run_within(bytes, at, MAX_SCHEME + 1, |byte| {
                     byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'.' | b'-')
                 });
                 if scheme == at || scheme - at > MAX_SCHEME || !text[scheme..].starts_with("://") {
@@ -259,7 +274,7 @@ impl Find {
                 (password < host && &text[password..host] != REDACTED).then_some((password, host))
             }
             Self::Assigned => {
-                let name = run(bytes, at, |byte| {
+                let name = run_within(bytes, at, MAX_NAME + 1, |byte| {
                     byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.')
                 });
                 if name - at > MAX_NAME || !names_a_secret(&text[at..name]) {
@@ -279,24 +294,30 @@ impl Find {
                 next = run(bytes, next + 1, blank);
                 // A quoted value runs to its closing quote on the same
                 // line; a bare one to the next space.
-                let end = match bytes.get(next).copied().filter(|byte| quote(*byte)) {
-                    Some(opening) => {
-                        next += 1;
-                        run(bytes, next, |byte| byte != opening && byte != b'\n')
-                    }
+                let opening = bytes.get(next).copied().filter(|byte| quote(*byte));
+                if opening.is_some() {
+                    next += 1;
+                }
+                // What stands for a secret is not one, and is not read to
+                // its end to find that out.
+                if text[next..].starts_with(REDACTED) {
+                    return None;
+                }
+                let end = match opening {
+                    Some(opening) => run(bytes, next, |byte| byte != opening && byte != b'\n'),
                     None => run(bytes, next, |byte| !byte.is_ascii_whitespace()),
                 };
                 let value = &text[next..end];
                 let only_digits = value.bytes().all(|byte| byte.is_ascii_digit());
-                (value.len() >= MIN_VALUE && !only_digits && !value.starts_with(REDACTED))
-                    .then_some((next, end))
+                (value.len() >= MIN_VALUE && !only_digits).then_some((next, end))
             }
             Self::Link { scheme } => {
+                if !rest.starts_with(scheme) {
+                    return None;
+                }
                 let body = at + scheme.len();
-                let end = run(bytes, body.min(bytes.len()), |byte| {
-                    !byte.is_ascii_whitespace()
-                });
-                (rest.starts_with(scheme) && end > body).then_some((at, end))
+                let end = run(bytes, body, |byte| !byte.is_ascii_whitespace());
+                (end > body).then_some((at, end))
             }
         }
     }
@@ -315,7 +336,53 @@ fn names_a_secret(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use super::*;
+
+    thread_local! {
+        /// The bytes read by every run since it was last set to nothing.
+        pub(super) static READ: Cell<usize> = const { Cell::new(0) };
+    }
+
+    #[test]
+    fn a_text_is_read_through_a_few_times_however_it_is_made() {
+        // Texts made to be read again from every place in them: a word
+        // begins at every other byte, and each could be the start of a
+        // name, a scheme or a token that never ends.
+        let texts = [
+            "a-".repeat(8 * 1024),
+            "a.".repeat(8 * 1024),
+            "token=[redacted].".repeat(1024),
+            "\"token\": \"[redacted]".repeat(1024),
+            "x://".repeat(4 * 1024),
+            "x://a.".repeat(3 * 1024),
+            "sk-".repeat(5 * 1024),
+            "eyJ.".repeat(4 * 1024),
+            "bearer ".repeat(2 * 1024),
+            "password=12345678901234567890 ".repeat(512),
+            "-----BEGIN ".repeat(1024),
+        ];
+        for text in texts {
+            READ.with(|read| read.set(0));
+            let once = redact(&text);
+            let read = READ.with(Cell::get);
+            // From each place a word begins, a name and a scheme are read
+            // at most as far as the longest that is looked for, and what is
+            // taken out is read once: so many bytes for each byte of the
+            // text, whatever its length. Read again from every place, this
+            // text would cost thousands of times its length.
+            let most_from_a_place = MAX_NAME + MAX_SCHEME + 2;
+            assert!(
+                read <= most_from_a_place * text.len(),
+                "{} bytes read for {} of {:?}...",
+                read,
+                text.len(),
+                &text[..12]
+            );
+            assert_eq!(redact(&once.text).text, once.text);
+        }
+    }
 
     #[test]
     fn a_name_says_it_holds_a_secret_by_how_it_ends() {
