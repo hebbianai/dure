@@ -381,7 +381,7 @@ impl PhoneHost for InAppHub<'_> {
     }
 
     async fn dial_relay(&self, endpoint: &str) -> Result<(), String> {
-        hub_relay_start(self.app.clone(), endpoint.to_string()).map(drop)
+        hub_relay_start(self.app.clone(), endpoint.to_string())
     }
 
     async fn register(&self, label: String) -> Result<Registration, String> {
