@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "cases": [
+    {
+      "name": "the checkout's own target",
+      "directories": ["target/debug/deps", "src"],
+      "buildOutputs": ["target"]
+    },
+    {
+      "name": "one target per workspace",
+      "directories": [
+        "crates/a/target/debug",
+        "crates/b/src",
+        "hmux/target",
+        "mobile/src-tauri/target/release"
+      ],
+      "buildOutputs": ["crates/a/target", "hmux/target", "mobile/src-tauri/target"]
+    },
+    {
+      "name": "a target inside build output is part of it",
+      "directories": ["target/debug/build/pkg/out/target", "crates/a/target/target"],
+      "buildOutputs": ["crates/a/target", "target"]
+    },
+    {
+      "name": "package installs, Git, other checkouts and reclaim quarantine are skipped",
+      "directories": [
+        ".git/target",
+        "node_modules/pkg/target",
+        "web/node_modules/pkg/target",
+        "dist/target",
+        ".worktrees/run-1/target",
+        ".claude-worktrees/run-2/target",
+        ".dure-reclaim/target"
+      ],
+      "buildOutputs": []
+    },
+    {
+      "name": "the search stops five folders below the checkout",
+      "directories": ["a/b/c/d/e/target", "a/b/c/d/e/f/target"],
+      "buildOutputs": ["a/b/c/d/e/target"]
+    },
+    {
+      "name": "symbolic links are not followed",
+      "directories": ["real/target", "elsewhere"],
+      "symlinks": [["linked", "real"], ["target", "elsewhere"]],
+      "buildOutputs": ["real/target"]
+    }
+  ]
+}

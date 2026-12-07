@@ -29,6 +29,19 @@ struct Read {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Pin {
+    schema_version: u16,
+    agent_id: AgentIdV1,
+    /// The pin to record; only `put` carries one.
+    #[serde(default)]
+    pinned: Option<bool>,
+}
+
+pub(crate) const PIN_GET_OPERATION: &str = "agent_recovery.pin.get";
+pub(crate) const PIN_PUT_OPERATION: &str = "agent_recovery.pin.put";
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Waits {
     schema_version: u16,
 }
@@ -80,11 +93,19 @@ pub(crate) async fn invoke(
                 .provider_recovery_signed_out(&request.provider_id)
                 .await
                 .map_err(store_error)?;
+            // Logins Dure ran an Agent on. Clients say which one no Agent ran
+            // on yet: it may open on its provider's one-time notices.
+            let agent_ran = state
+                .store
+                .provider_recovery_agent_ran(&request.provider_id)
+                .await
+                .map_err(store_error)?;
             let mut result = json!({
                 "schemaVersion": 1,
                 "policy": policy,
                 "profiles": profiles,
                 "signedOut": signed_out,
+                "agentRan": agent_ran,
             });
             if request.observe_logins {
                 result["logins"] = json!(
@@ -149,11 +170,65 @@ pub(crate) async fn invoke(
                 .map_err(store_error)?
                 .into_iter()
                 .find(|wait| wait.agent_id == request.agent_id);
-            let mut result = json!({ "schemaVersion": 1, "recovery": recovery });
+            // Why the attempt keeps the Agent on its own account, when it
+            // does; omitted otherwise.
+            let attempt_id = recovery
+                .as_ref()
+                .map(|recovery| recovery.attempt_id.as_str())
+                .or(wait.as_ref().map(|wait| wait.attempt_id.as_str()));
+            let held = match attempt_id {
+                Some(attempt_id) => state
+                    .store
+                    .agent_recovery(attempt_id)
+                    .await
+                    .map_err(store_error)?
+                    .and_then(|attempt| attempt.held()),
+                None => None,
+            };
+            // Every move recovery made for the Agent, naming both accounts
+            // and their organizations; older clients ignore the list.
+            let moves = crate::agent_recovery::agent_recovery_moves(state, &request.agent_id)
+                .await
+                .map_err(|_| "provider_recovery_store_failed")?;
+            let mut result = json!({ "schemaVersion": 1, "recovery": recovery, "moves": moves });
             if let Some(wait) = wait {
                 result["wait"] = json!(wait);
             }
+            if let Some(held) = held {
+                result["held"] = json!(held);
+            }
             Ok(result)
+        }
+        PIN_GET_OPERATION | PIN_PUT_OPERATION => {
+            let request: Pin = serde_json::from_value(body.clone())
+                .map_err(|_| "provider_recovery_request_invalid")?;
+            if request.schema_version != 1
+                || request.pinned.is_some() != (operation == PIN_PUT_OPERATION)
+            {
+                return Err("provider_recovery_request_invalid".into());
+            }
+            let pinned_at_ms = match request.pinned {
+                Some(pinned) => state
+                    .store
+                    .put_agent_recovery_pin(
+                        &request.agent_id,
+                        pinned,
+                        now_ms().map_err(|_| "provider_recovery_clock_unavailable")?,
+                    )
+                    .await
+                    .map_err(store_error)?,
+                None => state
+                    .store
+                    .agent_recovery_pin(&request.agent_id)
+                    .await
+                    .map_err(store_error)?,
+            };
+            Ok(json!({
+                "schemaVersion": 1,
+                "agentId": request.agent_id,
+                "pinned": pinned_at_ms.is_some(),
+                "pinnedAtMs": pinned_at_ms,
+            }))
         }
         "agent_recovery.waits" => {
             let request: Waits = serde_json::from_value(body.clone())
@@ -181,10 +256,25 @@ pub(crate) async fn invoke(
                 )
                 .await
                 .map_err(store_error)?;
+            // Why a waiting Agent stays on its own account, when it does. A
+            // list beside the waits, since a wait entry's keys are exact.
+            let mut held = Vec::new();
+            for wait in &waits {
+                if let Some(reason) = state
+                    .store
+                    .agent_recovery(&wait.attempt_id)
+                    .await
+                    .map_err(store_error)?
+                    .and_then(|attempt| attempt.held())
+                {
+                    held.push(json!({ "agentId": wait.agent_id, "held": reason }));
+                }
+            }
             Ok(json!({
                 "schemaVersion": 1,
                 "waits": waits,
                 "signedOutSwitches": signed_out_switches,
+                "held": held,
             }))
         }
         _ => Err("provider_recovery_operation_unsupported".into()),

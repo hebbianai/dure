@@ -1,10 +1,11 @@
 import { spawnSync } from "node:child_process";
 import { realpathSync } from "node:fs";
-import { basename, dirname, isAbsolute, posix, relative, resolve } from "node:path";
+import { isAbsolute, posix, relative, resolve } from "node:path";
 import {
   backendTransportErrorReport,
   performBackendProfileRequest,
 } from "./backend-transport.mjs";
+import { ageAgo, repositoryDisplay } from "./phrases.mjs";
 
 const CLAIM_CAPABILITY = "work_claim.v1";
 export const CLAIM_OVERLAP_EXIT_CODE = 3;
@@ -137,10 +138,6 @@ export function inspectRepository(directory, { git = defaultGit, realpath = real
   };
 }
 
-function repositoryDisplay(repository) {
-  return basename(repository) === ".git" ? dirname(repository) : repository;
-}
-
 /** Repository-relative, `/`-separated patterns without `.` or `..`. A pattern
  *  naming the whole checkout becomes `**`. */
 export function normalizeClaimPaths(patterns, { root, prefix }, platform = process.platform) {
@@ -172,14 +169,6 @@ function describeClaim(record) {
   if (claim.issue) parts.push(/^\d+$/u.test(claim.issue) ? `#${claim.issue}` : claim.issue);
   if (claim.branch) parts.push(`branch ${claim.branch}`);
   return parts.length > 0 ? `${claim.holder} (${parts.join(", ")})` : claim.holder;
-}
-
-function age(milliseconds) {
-  const minutes = Math.floor(Math.max(0, milliseconds) / 60_000);
-  if (minutes < 1) return "just now";
-  if (minutes < 60) return `${minutes}m ago`;
-  const hours = Math.floor(minutes / 60);
-  return hours < 48 ? `${hours}h ago` : `${Math.floor(hours / 24)}d ago`;
 }
 
 const REASONS = Object.freeze({
@@ -216,7 +205,7 @@ function formatClaimReceipt(receipt, nowMs = Date.now()) {
     for (const overlap of receipt.overlaps) {
       if (nowMs - overlap.held.updatedAtMs > 24 * 60 * 60 * 1000) {
         lines.push(
-          `  ${overlap.held.claim.holder} last claimed ${age(nowMs - overlap.held.updatedAtMs)}; release a stale claim with: dure claim --release ${overlap.held.claim.holder}`,
+          `  ${overlap.held.claim.holder} last claimed ${ageAgo(nowMs - overlap.held.updatedAtMs)}; release a stale claim with: dure claim --release ${overlap.held.claim.holder}`,
         );
       }
     }
@@ -235,7 +224,7 @@ export function formatClaimList(result, nowMs = Date.now()) {
       if (lines.length > 0) lines.push("");
       lines.push(repositoryDisplay(repository));
     }
-    lines.push(`  ${describeClaim(record)}  ${age(nowMs - record.updatedAtMs)}`);
+    lines.push(`  ${describeClaim(record)}  ${ageAgo(nowMs - record.updatedAtMs)}`);
     if (claim.worktree) lines.push(`    worktree ${claim.worktree}`);
     if (claim.paths.length > 0) lines.push(`    paths ${claim.paths.join(", ")}`);
     if (claim.note) lines.push(`    note ${claim.note}`);

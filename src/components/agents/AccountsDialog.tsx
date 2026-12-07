@@ -47,7 +47,6 @@ export function AccountsDialog({
 					}}
 					recovery={recovery}
 					initialAddingProvider={initialAddingProvider}
-					showLoginIdentity
 				/>
 			</DialogContent>
 		</Dialog>

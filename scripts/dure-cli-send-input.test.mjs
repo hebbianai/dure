@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { formatDureSendHeader } from "../cli/lib/contracts/dure-send-header.mjs";
-import { writeRegistry } from "./lib/dure-session-test-fixture.mjs";
+import { savedClientPresentation, savedPane, writeRegistry } from "./lib/dure-session-test-fixture.mjs";
 
 const cli = fileURLToPath(new URL("../cli/dure.mjs", import.meta.url));
 const cleanups = [];
@@ -16,7 +16,7 @@ afterEach(async () => {
 
 const structuredProfile = { schemaVersion: 1, kind: "structured_protocol", backendProfileId: "local", interactionSessionId: "interaction-1" };
 
-async function fixture({ refused = false, refusal = { code: "stale_generation", message: "stale_generation" }, structured = false, wrongReceipt = false, panelId = "agent:agent-1", lostResponse = false, omitPaneId = false, inputPatch = {}, appCapabilities = ["hmux.input.draft_guard_v1"], unguardedHost = false, otherAgents = [], environment = {} } = {}) {
+async function fixture({ refused = false, refusal = { code: "stale_generation", message: "stale_generation" }, structured = false, wrongReceipt = false, panelId = "agent:agent-1", lostResponse = false, omitPaneId = false, inputPatch = {}, appCapabilities = ["hmux.input.draft_guard_v1"], unguardedHost = false, otherAgents = [], clientPresentation, environment = {} } = {}) {
   const root = mkdtempSync(join(tmpdir(), "dure-send-input-"));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
   const requests = [];
@@ -56,7 +56,7 @@ async function fixture({ refused = false, refusal = { code: "stale_generation", 
     ...(structured ? { interactionProfile: structuredProfile } : {
       runtimeBinding: { runtime: "hmux_managed_v1", source: "local", hostId: "local",
         sessionId: "session-1", workspaceId: "workspace-1" },
-    }) }, ...otherAgents]);
+    }) }, ...otherAgents], clientPresentation);
   const runCommand = (command, args, stdin = "") => new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [cli, command, ...args], {
       env: { PATH: process.env.PATH, HOME: root, DURE_HOME: root,
@@ -363,6 +363,26 @@ describe("scriptable dure send input", () => {
     const submitted = await enter(["worker"]);
     expect(submitted).toMatchObject({ code: 0, stderr: "" });
     expect(requests.map((request) => request.payload.target.sessionId)).toEqual(["session-1", "session-1"]);
+  });
+
+  // An inbox message names its sender by Agent ID; a reply can address it as is (#1219).
+  it("sends to an Agent by its exact Agent ID", async () => {
+    const { run, requests } = await fixture({ otherAgents: [namesake] });
+    const result = await run(["agent-1", "hello"]);
+    expect(result).toMatchObject({ code: 0, stderr: "" });
+    expect(result.stdout).toContain("fixture/worker · written to PTY + Enter");
+    expect(requests.map((request) => request.payload.target.sessionId)).toEqual(["session-1"]);
+  });
+
+  it("sends to the Agent a pane shows by the pane's ID, though its name is shared (#1211)", async () => {
+    // The app's saved projection lists the pane whether or not a window mounts it.
+    const clientPresentation = savedClientPresentation([
+      savedPane("pane-worker", { agentId: "agent-1" }), savedPane("pane-namesake", { agentId: "agent-stale" })]);
+    const { run, requests } = await fixture({ otherAgents: [namesake], clientPresentation });
+    const result = await run(["pane-worker", "hello"]);
+    expect(result).toMatchObject({ code: 0, stderr: "" });
+    expect(result.stdout).toContain("fixture/worker · written to PTY + Enter");
+    expect(requests.map((request) => request.payload.target.sessionId)).toEqual(["session-1"]);
   });
 
   it("does not turn a refused delivery into success or retry it", async () => {

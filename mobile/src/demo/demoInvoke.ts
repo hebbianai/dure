@@ -35,8 +35,6 @@ import type {
   ScmWriteAction,
   ServerListing,
   ServerRow,
-  SessionAccountChoice,
-  SessionAccountOutcome,
   SourceControlCommit,
   SourceControlFile,
   SourceControlOutcome,
@@ -45,6 +43,7 @@ import type {
   StartAgentOutcome,
 } from "../ipc";
 import type { RemoteSession } from "../sessions";
+import type { SessionAccountChoice, SessionAccountOutcome } from "../sessionAccountWire";
 import {
   BRANCHES,
   COMMITS,
@@ -771,6 +770,14 @@ function demoAccounts(sessionId: string): SessionAccountChoice[] {
       pending: false,
       usage: { used_percent: 18, window: "weekly", resets_in: "3d 4h" },
       separate_limits: [{ name: "Fable 5.1", used_percent: 100, window: "weekly", resets_in: "1d 2h" }],
+      agent_ran: true,
+    },
+    {
+      account_id: "demo-new",
+      label: "New",
+      current: false,
+      pending: false,
+      agent_ran: false,
     },
   ];
   return choices.map((choice) => ({ ...choice, current: (choice.account_id ?? null) === current }));

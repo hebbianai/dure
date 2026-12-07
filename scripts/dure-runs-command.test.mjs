@@ -180,6 +180,39 @@ describe("durable Run commands", () => {
     expect(f.requestBackend).toHaveBeenCalledOnce();
     expect(formatRunsCommand(report)).toContain("not liveness");
   });
+  it("lists each Run's observed pull request and the repositories it cannot observe", async () => {
+    const f = fixture();
+    const now = Date.UTC(2026, 11, 6, 12);
+    f.page.runs[0] = { ...f.entry, pullRequests: [
+      { number: 9, url: "https://github.com/example/app/pull/9", openedAtMs: now - 9 * 3_600_000 },
+      { number: 12, url: "https://github.com/example/app/pull/12", openedAtMs: now - 5 * 3_600_000,
+        mergedAtMs: now - 2 * 3_600_000 },
+    ] };
+    f.page.pullRequestObservation = [
+      { repository: "/work/app/.git", reason: "not_authenticated", sinceMs: now - 600_000, retryAtMs: now + 60_000 },
+      { repository: "/work/big/.git", reason: "rate_limited", sinceMs: now, retryAtMs: now + 900_000 },
+    ];
+    const report = await collectRunsCommand({ ...f, opts: { rest: ["list"] } });
+    expect(formatRunsCommand(report, now).split("\n")).toEqual([
+      "AGENT ID\tNAME\tPROVIDER\tLAUNCH STATE (not liveness)\tPULL REQUEST",
+      `${f.entry.agentId}\t${f.entry.name}\t${f.entry.providerId}\t${f.entry.launchState}\t#12 merged +1`,
+      "Pull requests in /work/app are not observed: the GitHub CLI is not signed in on the backend's host; run gh auth login there (since 10m ago).",
+      "Pull requests in /work/big are not observed: the GitHub API rate limit is spent until it resets (since just now).",
+    ]);
+    const shown = await collectRunsCommand({ ...f, opts: { rest: ["show", f.entry.name] } });
+    const lines = formatRunsCommand(shown, now).split("\n");
+    expect(lines).toContain("Pull request #9: opened 9h ago (https://github.com/example/app/pull/9)");
+    expect(lines).toContain("Pull request #12: merged 2h ago, opened 5h ago (https://github.com/example/app/pull/12)");
+  });
+  it("prints a dash for a Run with no observed pull request and ignores malformed entries", async () => {
+    const f = fixture();
+    f.page.runs[0] = { ...f.entry, pullRequests: [{ number: "12", url: 1 }] };
+    f.page.pullRequestObservation = [{ reason: "failed" }, "nonsense"];
+    const report = await collectRunsCommand({ ...f, opts: { rest: ["list"] } });
+    expect(formatRunsCommand(report).split("\n").slice(1)).toEqual([
+      `${f.entry.agentId}\t${f.entry.name}\t${f.entry.providerId}\t${f.entry.launchState}\t-`,
+    ]);
+  });
   it("shows the backend's selected source without a registry", async () => {
     const f = fixture();
     expect(await collectRunsCommand(f)).toMatchObject({ ok: true, runtime: f.runtime });
@@ -577,7 +610,9 @@ else { process.stderr.write("hmux: error: hmux_managed_rehost_unavailable: sourc
 });
 
 describe("Run account switching", () => {
-  function accountFixture(provider = "claude", kind = "local", mode = "native_cli") {
+  /** `agentRan`: whether the backend says an agent ran on the "work" login;
+   * undefined for a backend that predates the list. */
+  function accountFixture(provider = "claude", kind = "local", mode = "native_cli", { agentRan } = {}) {
     const f = fixture();
     f.entry.providerId = provider;
     f.runtime.receipt.providerId = provider;
@@ -590,7 +625,8 @@ describe("Run account switching", () => {
     f.requestBackend.mockImplementation(async (_backend, request) => {
       if (request.operation === "agent_spawn.list") return { result: f.page };
       if (request.operation === "agent_runtime.projection.inspect") return { result: f.runtime };
-      if (request.operation === "provider_recovery.get") return { result: { schemaVersion: 1, profiles: [profile], policy: null } };
+      if (request.operation === "provider_recovery.get") return { result: { schemaVersion: 1, profiles: [profile], policy: null,
+        ...(agentRan === undefined ? {} : { agentRan: agentRan ? [profile] : [] }) } };
       if (request.operation === "agent_runtime.transition") return { result: { schemaVersion: 1, receipt: {
         ...f.runtime.receipt, selectionRevision: 2, executionProfile: request.body.targetExecutionProfile,
       } } };
@@ -598,6 +634,32 @@ describe("Run account switching", () => {
     });
     return { ...f, profile, opts: { rest: ["switch-account", f.entry.name], account: "work" } };
   }
+
+  it("tells a Terminal switch to an account no agent has run on to read the new session before sending", async () => {
+    const notice = (f) => "The new session may open on a one-time provider notice; " +
+      `check it with dure read ${f.entry.agentId} before sending.`;
+    const fresh = accountFixture("claude", "local", "native_cli", { agentRan: false });
+    const preview = await collectRunsCommand(fresh);
+    expect(preview.accountSwitch).toMatchObject({ state: "preview", accountAgentRan: false });
+    expect(formatRunsCommand(preview)).toContain(notice(fresh));
+    const applied = await collectRunsCommand({ ...fresh, opts: { ...fresh.opts, confirmRestart: true } });
+    expect(applied.accountSwitch).toMatchObject({ state: "completed", accountAgentRan: false });
+    expect(formatRunsCommand(applied).split("\n").filter((line) => line === notice(fresh))).toHaveLength(1);
+
+    const used = accountFixture("claude", "local", "native_cli", { agentRan: true });
+    const switched = await collectRunsCommand({ ...used, opts: { ...used.opts, confirmRestart: true } });
+    expect(switched.accountSwitch).toMatchObject({ state: "completed", accountAgentRan: true });
+    expect(formatRunsCommand(switched)).not.toContain("one-time provider notice");
+
+    // A Chat session draws no provider dialog, and an older backend says
+    // nothing either way.
+    for (const f of [accountFixture("claude", "local", "structured_protocol", { agentRan: false }),
+      accountFixture()]) {
+      const report = await collectRunsCommand(f);
+      expect(report.accountSwitch).not.toHaveProperty("accountAgentRan");
+      expect(formatRunsCommand(report)).not.toContain("one-time provider notice");
+    }
+  });
 
   it.each(["claude", "codex"])("previews %s account selection with an exact replay command and no mutations", async (provider) => {
     const f = accountFixture(provider);

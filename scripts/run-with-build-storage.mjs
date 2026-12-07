@@ -10,8 +10,8 @@ import {
 import { exposeBuildStorageReservation } from "./lib/build-storage-reservation.mjs";
 import { waitForReleaseHostLease } from "./lib/release-host-lease.mjs";
 import {
-  BUILD_STORAGE_BUDGETS,
-  buildStorageBudget,
+  BUILD_STORAGE_CLASSES,
+  buildStorageClass,
 } from "./lib/disk-space.mjs";
 
 // Storage frees when a peer build ends or lands, so a re-check needs no
@@ -35,11 +35,11 @@ export function parseBuildStorageCommand(arguments_) {
   const separator = rest.indexOf("--");
   if (separator !== 1 || rest.length < 3) {
     throw new Error(
-      `usage: run-with-build-storage.mjs [--wait-minutes N] <${Object.keys(BUILD_STORAGE_BUDGETS).join("|")}> -- <command> [args...]`,
+      `usage: run-with-build-storage.mjs [--wait-minutes N] <${Object.keys(BUILD_STORAGE_CLASSES).join("|")}> -- <command> [args...]`,
     );
   }
   const kind = rest[0];
-  buildStorageBudget(kind);
+  buildStorageClass(kind);
   return { kind, command: rest[2], args: rest.slice(3), waitMs };
 }
 
@@ -80,7 +80,6 @@ export function runWithBuildStorage(
       environment,
       label,
       buildClass: command.kind,
-      requestedBytes: buildStorageBudget(command.kind),
       ...disposableRunnerAdmission(environment),
     }),
     { label, sleep, log, now },

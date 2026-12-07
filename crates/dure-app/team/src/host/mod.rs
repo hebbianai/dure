@@ -1,0 +1,103 @@
+//! The host role: the one backend that holds an organization and is its only
+//! writer.
+//!
+//! Every command is a pure transition. [`decide`] reads the organization
+//! through [`HostFacts`], asks [`authorize`] for every permission, and
+//! returns the changes to store. It writes nothing itself, so a store applies
+//! a transition's changes in one transaction or not at all.
+
+mod agents;
+mod asked;
+mod command;
+mod decide;
+mod deliver;
+mod facts;
+mod membership;
+mod post;
+mod query;
+mod staged;
+
+pub use command::{Acting, Caller, Change, Command, IdSource, Outcome, Refusal, Reply, Settlement};
+pub use decide::decide;
+pub use deliver::{Deliver, Dispatch, dispatch};
+pub use facts::HostFacts;
+pub use query::{Answer, MessagePage, Query, answer};
+
+use crate::id::{Action, OrgId, PrincipalId, ResourceId};
+use crate::names::kind;
+use crate::policy::{AccessRequest, Actor, Allowance, Context, Decision, Policy, authorize};
+use crate::resource::{ResourceRef, Scope};
+
+/// One organization on its host: the vocabulary, the facts, and which
+/// organization they are about.
+pub struct Host<'a> {
+    pub policy: &'a Policy,
+    pub facts: &'a dyn HostFacts,
+    pub organization: &'a OrgId,
+}
+
+impl Host<'_> {
+    fn scope(&self) -> Scope {
+        Scope::Organization(self.organization.clone())
+    }
+
+    /// The organization itself, as the resource organization-wide actions
+    /// are asked on. Its id is the organization's.
+    fn organization_ref(&self) -> ResourceRef {
+        let id = ResourceId::of_organization(self.organization);
+        ResourceRef::new(self.scope(), kind::of(kind::ORGANIZATION), id)
+    }
+
+    fn conversation_ref(&self, id: &ResourceId) -> ResourceRef {
+        ResourceRef::new(self.scope(), kind::of(kind::CONVERSATION), id.clone())
+    }
+
+    fn message_ref(&self, id: &ResourceId) -> ResourceRef {
+        ResourceRef::new(self.scope(), kind::of(kind::MESSAGE), id.clone())
+    }
+
+    /// An agent as a resource. Its id is its principal's.
+    fn agent_ref(&self, principal: &PrincipalId) -> ResourceRef {
+        let id = ResourceId::of_principal(principal);
+        ResourceRef::new(self.scope(), kind::of(kind::AGENT), id)
+    }
+
+    fn decision(
+        &self,
+        actor: &Actor,
+        action: Action,
+        resource: &ResourceRef,
+        context: &Context,
+    ) -> Decision {
+        let request = AccessRequest {
+            actor: actor.clone(),
+            action,
+            resource: resource.clone(),
+            context: context.clone(),
+        };
+        authorize(self.policy, self.facts, &request)
+    }
+
+    fn allow(
+        &self,
+        actor: &Actor,
+        action: Action,
+        resource: &ResourceRef,
+        context: &Context,
+    ) -> Result<Allowance, Refusal> {
+        match self.decision(actor, action, resource, context) {
+            Decision::Allow(allowance) => Ok(allowance),
+            Decision::Deny(reason) => Err(Refusal::Denied(reason)),
+        }
+    }
+
+    fn allows(
+        &self,
+        actor: &Actor,
+        action: Action,
+        resource: &ResourceRef,
+        context: &Context,
+    ) -> bool {
+        self.decision(actor, action, resource, context).is_allowed()
+    }
+}

@@ -4,6 +4,7 @@
 #[cfg(not(unix))]
 compile_error!("dure-control-plane builds only for Unix targets");
 
+mod agent_change_feed;
 mod agent_checkpoint_binding;
 pub mod agent_conversation;
 mod agent_conversation_activity;
@@ -13,6 +14,7 @@ mod agent_conversation_outcome;
 mod agent_conversation_recover;
 mod agent_dispatch_stop_apply;
 mod agent_final_response;
+mod agent_manager;
 mod agent_operation_lock;
 mod agent_runtime_api;
 mod agent_runtime_changes;
@@ -35,6 +37,7 @@ mod agent_spawn_preview;
 mod agent_spawn_worktree;
 use agent_spawn_preview::{preview_agent_spawn, unattended_interaction_preference};
 mod agent_goal;
+mod agent_inbox;
 mod agent_recovery;
 mod agent_spawn_apply;
 mod agent_spawn_records;
@@ -105,11 +108,16 @@ mod provider_model_catalog;
 mod provider_permission;
 mod provider_timeline_journal;
 mod provider_turn_settings;
+mod pull_requests;
 mod request_execution;
+mod run_links;
 mod schedule_runtime;
 mod workflow_graph;
 use orchestration_invoke::invoke_orchestration;
 mod service_lifecycle;
+mod storage_api;
+mod storage_pressure;
+mod storage_warning;
 mod structured_provider_composition;
 mod structured_provider_runtime;
 mod work_claim;
@@ -699,6 +707,7 @@ struct ServiceState {
     workflow_prompt_deliverer: Arc<dyn WorkflowPromptDeliverer>,
     workflow_prompt_activity_observer: Arc<dyn WorkflowPromptActivityObserver>,
     workspace_acquirer: Arc<dyn workspace_git::WorkspaceAcquirer>,
+    pull_requests: pull_requests::PullRequestService,
     store: Arc<SqliteDomainStore>,
     credential_profiles:
         Arc<provider_credential_profile::ProviderCredentialProfileRegistry<SqliteDomainStore>>,
@@ -706,7 +715,10 @@ struct ServiceState {
     agent_conversation_runtimes: Arc<agent_conversation_api::AgentConversationRuntimeRegistry>,
     agent_conversations: Arc<agent_conversation_api::AgentConversationApi<SqliteDomainStore>>,
     agent_operations: agent_operation_lock::AgentOperationLocks,
-    agent_runtime_changes: agent_runtime_changes::AgentRuntimeChanges,
+    /// Each parent-linked Run, shared by child results and the disk warning.
+    run_links: run_links::RunLinks,
+    agent_runtime_changes: agent_change_feed::AgentChangeTopic,
+    agent_manager_changes: agent_change_feed::AgentChangeTopic,
     agent_runtime_recovery_wake: Notify,
     stable_runtime_requests: agent_runtime_recovery::StableRuntimeRequests,
     managed_rehost_recovery_wake: Notify,
@@ -714,6 +726,8 @@ struct ServiceState {
     runtime_idle: agent_runtime_transition_apply::deferred::idle::IdleRuntime,
     project_catalog_lock: Mutex<()>,
     workflow_lock: Mutex<()>,
+    /// Serializes `agent_manager.choose`, so crossing moves can't store a loop.
+    agent_manager_lock: Mutex<()>,
     request_slots: Arc<Semaphore>,
     subscription_slots: Arc<Semaphore>,
     connection_slots: Arc<Semaphore>,
@@ -2247,6 +2261,9 @@ async fn apply_agent_spawn(
         validate_agent_spawn_source_authority(state, &receipt).await?;
     }
     let applied = agent_spawn_apply::apply(&state.store, receipt, &body, execution).await?;
+    if applied.state == dure_app::AgentSpawnJournalStateV1::Succeeded {
+        state.pull_requests.run_changed();
+    }
     Ok(json!({ "schemaVersion": 1, "receipt": applied }))
 }
 
@@ -3828,7 +3845,9 @@ async fn dispatch_authorized(
         | "provider_recovery.put"
         | "provider_recovery.observe_usage"
         | "agent_recovery.read"
-        | "agent_recovery.waits" => {
+        | "agent_recovery.waits"
+        | provider_recovery_api::PIN_GET_OPERATION
+        | provider_recovery_api::PIN_PUT_OPERATION => {
             boxed_operation(|| {
                 provider_recovery_api::invoke(state, &request.operation, &request.body)
             })
@@ -3845,6 +3864,9 @@ async fn dispatch_authorized(
         "work_claim.put" | "work_claim.list" | "work_claim.release" => {
             boxed_operation(|| work_claim::invoke(state, &request.operation, &request.body)).await
         }
+        storage_api::INSPECT_OPERATION | storage_api::RECLAIM_OPERATION => {
+            boxed_operation(|| storage_api::invoke(state, &request.operation, &request.body)).await
+        }
         child_result_policy::GET_OPERATION | child_result_policy::PUT_OPERATION => {
             boxed_operation(|| {
                 child_result_policy::invoke(state, &request.operation, &request.body)
@@ -3853,6 +3875,12 @@ async fn dispatch_authorized(
         }
         agent_final_response::READ_OPERATION => {
             boxed_operation(|| agent_final_response::read(state, &request.body)).await
+        }
+        agent_manager::LINKS_OPERATION => {
+            boxed_operation(|| agent_manager::links(state, &request.body)).await
+        }
+        agent_manager::CHOOSE_OPERATION => {
+            boxed_operation(|| agent_manager::choose(state, &request.body)).await
         }
         "backend.scope" => {
             if request.body != json!({ "schemaVersion": 1 }) {
@@ -3913,9 +3941,11 @@ async fn dispatch_authorized(
             let body: agent_spawn_api::AgentSpawnListBody =
                 serde_json::from_value(request.body.clone())
                     .map_err(|_| "agent_spawn_list_request_invalid".to_string())?;
-            boxed_operation(|| agent_spawn_api::list(&state.store, body))
-                .await
-                .map_err(Into::into)
+            boxed_operation(|| {
+                agent_spawn_api::list(&state.store, state.pull_requests.observations(), body)
+            })
+            .await
+            .map_err(Into::into)
         }
         agent_spawn_children::OPERATION => {
             boxed_operation(|| agent_spawn_children::list(state, &request.body)).await
@@ -4425,6 +4455,9 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
         }
         if request.operation == agent_runtime_changes::SUBSCRIBE_OPERATION {
             return agent_runtime_changes::handle_subscription(state, reader, request).await;
+        }
+        if request.operation == agent_manager::SUBSCRIBE_OPERATION {
+            return agent_manager::handle_subscription(state, reader, request).await;
         }
         let request_id = request.request_id.clone();
         let request_operation = request.operation.clone();

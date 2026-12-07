@@ -1,11 +1,12 @@
 import { exchangeSshStdio } from "./backend-ssh-stdio.mjs";
-import { MAX_BACKEND_CAPABILITIES_V1 } from "./backend-capabilities.mjs";
+import { MAX_ACCEPTED_BACKEND_CAPABILITIES_V1 } from "./backend-capabilities.mjs";
 import { normalizeBackgroundWork } from "./background-work-summary.mjs";
 import { record } from "./contracts/wire-validation.mjs";
 import { randomUUID } from "node:crypto";
 import { lstatSync } from "node:fs";
 import { createConnection } from "node:net";
 import { isAbsolute } from "node:path";
+import { isReadable } from "node:stream";
 import { TextDecoder } from "node:util";
 
 export const BACKEND_TRANSPORT_SCHEMA_VERSION = 1;
@@ -15,6 +16,8 @@ export const MAX_BACKEND_TRANSPORT_RESPONSE_BYTES = 256 * 1024;
 
 const MAX_TOKEN_LENGTH = 128;
 const MAX_MESSAGE_LENGTH = 512;
+// A fixed command an SSH server hands to the login shell; well below ARG_MAX.
+const MAX_REMOTE_COMMAND_LENGTH = 4096;
 const MAX_PATH_LENGTH = 1_024;
 const MAX_CLOCK_SKEW_MS = 60_000;
 const MAX_BACKEND_TRANSPORT_LARGE_RESPONSE_BYTES = 2 * 1024 * 1024;
@@ -153,7 +156,7 @@ function compareVersions(left, right) {
 function parseCapabilities(value) {
   if (
     !Array.isArray(value) ||
-    value.length > MAX_BACKEND_CAPABILITIES_V1 ||
+    value.length > MAX_ACCEPTED_BACKEND_CAPABILITIES_V1 ||
     value.some((capability) => !validToken(capability)) ||
     new Set(value).size !== value.length
   ) {
@@ -165,7 +168,7 @@ function parseCapabilities(value) {
 function normalizeRequiredCapabilities(profile, requiredCapabilities) {
   if (
     !Array.isArray(requiredCapabilities) ||
-    requiredCapabilities.length > MAX_BACKEND_CAPABILITIES_V1 ||
+    requiredCapabilities.length > MAX_ACCEPTED_BACKEND_CAPABILITIES_V1 ||
     requiredCapabilities.some((capability) => !validToken(capability))
   ) {
     fail("backend_transport_invalid_request");
@@ -553,17 +556,38 @@ function buildSshTransportArgv(
   return argv;
 }
 
+/** SSH argv that runs one fixed remote command; the caller owns its quoting. */
+export function buildSshCommandArgv(
+  profile,
+  resolvedReferences,
+  command,
+  options = {},
+) {
+  if (
+    typeof command !== "string" ||
+    command.length === 0 ||
+    command.length > MAX_REMOTE_COMMAND_LENGTH ||
+    /[\u0000-\u001f\u007f]/.test(command)
+  ) {
+    fail("backend_transport_invalid_request");
+  }
+  return [
+    ...buildSshTransportArgv(profile, resolvedReferences, options),
+    "--",
+    profile.transport.host,
+    command,
+  ];
+}
+
+/** The remote command that runs a POSIX shell script sent on stdin. */
+export const SSH_STDIN_SHELL = "/bin/sh -s";
+
 export function buildSshStdinShellArgv(
   profile,
   resolvedReferences,
   options = {},
 ) {
-  return [
-    ...buildSshTransportArgv(profile, resolvedReferences, options),
-    "--",
-    profile.transport.host,
-    "/bin/sh -s",
-  ];
+  return buildSshCommandArgv(profile, resolvedReferences, SSH_STDIN_SHELL, options);
 }
 
 export function buildBackendSshArgv(
@@ -709,7 +733,8 @@ export function exchangeSshBackendRequest(
   },
 ) {
   if (
-    !Array.isArray(argv) || !validMessage(argv[0]) || !Buffer.isBuffer(input) ||
+    !Array.isArray(argv) || !validMessage(argv[0]) ||
+    !(Buffer.isBuffer(input) || isReadable(input)) ||
     !Number.isSafeInteger(deadlineMs) || deadlineMs < 1
   ) {
     return Promise.resolve({ kind: "unavailable", stdout: Buffer.alloc(0) });

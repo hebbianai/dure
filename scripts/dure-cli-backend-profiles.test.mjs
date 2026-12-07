@@ -20,7 +20,7 @@ import {
   DEFAULT_BACKEND_PROFILE_DEADLINE_MS,
   MAX_BACKEND_PROFILE_DEADLINE_MS,
   MAX_BACKEND_PROFILES,
-  MAX_BACKEND_PROFILES_BYTES,
+  MAX_BACKEND_PROFILES_READ_BYTES,
   BackendProfileError,
   loadBackendProfiles,
   parseBackendProfiles,
@@ -29,6 +29,7 @@ import {
   resolveBackendProfilesPath,
   selectBackendProfile,
 } from "../cli/lib/backend-profiles.mjs";
+import { MAX_ACCEPTED_BACKEND_CAPABILITIES_V1 } from "../cli/lib/backend-capabilities.mjs";
 import {
   identityFileAuth,
   sshBackendProfile,
@@ -682,13 +683,34 @@ describe("Dure backend profiles", () => {
       "backend_profiles_config_unsafe",
     );
 
-    writeFileSync(configPath, "x".repeat(MAX_BACKEND_PROFILES_BYTES + 1), {
+    writeFileSync(configPath, "x".repeat(MAX_BACKEND_PROFILES_READ_BYTES + 1), {
       mode: 0o600,
     });
     chmodSync(configPath, 0o600);
     expectCode(
       () => loadBackendProfiles({ configPath }),
       "backend_profiles_config_too_large",
+    );
+  });
+
+  it("reads a catalog larger than older readers took, up to the accepted size", () => {
+    const root = temporaryRoot();
+    // Profiles store their backend's whole capability list, so a catalog of
+    // profiles at the accepted list size outgrows the 64 KiB writers produce.
+    const capabilities = Array.from(
+      { length: MAX_ACCEPTED_BACKEND_CAPABILITIES_V1 },
+      (_, index) => `capability.${String(index).padStart(117, "0")}`,
+    );
+    const configPath = writeCatalog(root, catalog([
+      localProfile({ expected: { ...localProfile().expected, capabilities } }),
+    ]));
+    const size = readFileSync(configPath).byteLength;
+    expect(size).toBeGreaterThan(64 * 1024);
+    expect(size).toBeLessThanOrEqual(MAX_BACKEND_PROFILES_READ_BYTES);
+
+    const loaded = loadBackendProfiles({ configPath });
+    expect(loaded.profiles[0].expected.capabilities).toHaveLength(
+      MAX_ACCEPTED_BACKEND_CAPABILITIES_V1,
     );
   });
 

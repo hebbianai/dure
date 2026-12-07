@@ -8,7 +8,11 @@
 // Facts this window has not heard yet are not known, which is not "nothing":
 // the store says which. Panes never poll, and nothing here starts, stops or
 // answers a recovery.
-import type { RecoveryWaits } from "@/lib/agents/accountRecoveryContract";
+import type {
+	RecoveryHold,
+	RecoveryWaits,
+	SignedOutSwitch,
+} from "@/lib/agents/accountRecoveryContract";
 import {
 	type AgentRecoveryFacts,
 	useAgentAttention,
@@ -99,11 +103,12 @@ export function mergeRecoveryWaits(
 	state: RecoveryWaitState,
 	reported: ReadonlyMap<string, BackendRecoveryReport>,
 ): AgentRecoveryFacts {
-	const facts: AgentRecoveryFacts = {
-		waits: {},
-		signedOutSwitches: {},
-		unknown: {},
-	};
+	const facts = {
+		waits: {} as Record<string, number>,
+		signedOutSwitches: {} as Record<string, SignedOutSwitch>,
+		unknown: {} as Record<string, true>,
+	} satisfies AgentRecoveryFacts;
+	const held: Record<string, RecoveryHold> = {};
 	for (const [agentId, profileId] of agentProfiles(state)) {
 		const report = reported.get(profileId);
 		// A backend that keeps failing reports nothing.
@@ -114,12 +119,15 @@ export function mergeRecoveryWaits(
 		}
 		const wait = report.lists.waits.find((entry) => entry.agentId === agentId);
 		if (wait) facts.waits[agentId] = wait.resumeAtMs;
+		const hold = report.lists.held?.find((entry) => entry.agentId === agentId);
+		if (wait && hold) held[agentId] = hold.held;
 		const move = report.lists.signedOutSwitches.find(
 			(entry) => entry.agentId === agentId,
 		);
 		if (move) facts.signedOutSwitches[agentId] = move;
 	}
-	return facts;
+	// Absent when no Agent is held, so facts without holds stay as they were.
+	return Object.keys(held).length ? { ...facts, held } : facts;
 }
 
 export function installAgentRecoveryWaitRuntime(

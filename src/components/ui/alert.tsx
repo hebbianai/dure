@@ -52,7 +52,10 @@ import { cn } from "@/lib/utils";
  * terminal output on exactly this material, so a toast wears it too. It has
  * a fill where the outline band has none because it covers content it is
  * unrelated to. Its neutral tone is the brief toast's plain report ("Copied
- * to clipboard"): foreground copy, no glyph.
+ * to clipboard"): foreground copy, no glyph. A failure keeps the copy in the
+ * foreground too and spends its tone on the glyph, as the strip does: a
+ * whole sentence in red read as louder than the other notices (design
+ * review 2026-12-06, #1288).
  *
  * `surface="strip"` heads the surface it belongs to, such as the chat
  * composer's glass box: no ring or fill of its own and a hairline below,
@@ -152,7 +155,7 @@ const SURFACES: Record<
 	},
 	toast: {
 		frame: () => cn("gap-1 px-3 py-2 text-meta", FLOATING_SURFACE),
-		toneOn: "copy",
+		toneOn: "glyph",
 		scale: "meta",
 	},
 	strip: {

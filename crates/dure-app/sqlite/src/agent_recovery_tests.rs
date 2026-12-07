@@ -1,14 +1,22 @@
 use super::*;
 use dure_app::{
     AgentCompleteTurnEffectV1, AgentInteractionProfileV1, AgentProviderConversationPlanV1,
-    AgentQueuedTurnStore, AgentRecoveryAttemptV1, AgentRecoveryRecordV1, AgentRecoveryStopV1,
-    AgentRecoveryStore, AgentRuntimeBindingAuthorityV1, AgentRuntimeSelectionV1,
-    AgentRuntimeSourceStopPolicyV1, AgentRuntimeTransitionAdvanceRequestV1,
-    AgentRuntimeTransitionAdvanceV1, AgentRuntimeTransitionIntentV1, AgentRuntimeTransitionStore,
-    ProviderCredentialProfileV1, ProviderPermissionModeV1, ProviderRecoveryAccountV1,
-    ProviderRecoveryPolicyPutV1, ProviderRecoveryStore, ProviderRecoveryUsageV1,
-    agent_runtime_transition_identity,
+    AgentQueuedTurnStore, AgentRecoveryAttemptV1, AgentRecoveryRecordV1, AgentRecoverySetAsideV1,
+    AgentRecoveryStopV1, AgentRecoveryStore, AgentRuntimeBindingAuthorityV1,
+    AgentRuntimeSelectionV1, AgentRuntimeSourceStopPolicyV1,
+    AgentRuntimeTransitionAdvanceRequestV1, AgentRuntimeTransitionAdvanceV1,
+    AgentRuntimeTransitionIntentV1, AgentRuntimeTransitionStore, ProviderCredentialProfileV1,
+    ProviderPermissionModeV1, ProviderRecoveryAccountV1, ProviderRecoveryPolicyPutV1,
+    ProviderRecoveryStore, ProviderRecoveryUsageV1, agent_runtime_transition_identity,
 };
+
+/// Logins an attempt cannot use, set aside before it selects again.
+fn unusable<const N: usize>(profiles: [ProviderCredentialProfileV1; N]) -> AgentRecoverySetAsideV1 {
+    AgentRecoverySetAsideV1 {
+        unusable: profiles.into(),
+        ..AgentRecoverySetAsideV1::default()
+    }
+}
 
 fn policy() -> ProviderRecoveryPolicyPutV1 {
     let provider_id = interaction_binding().provider_id;
@@ -36,6 +44,7 @@ fn policy() -> ProviderRecoveryPolicyPutV1 {
         })
         .collect(),
         continue_after_reset: false,
+        groups: Vec::new(),
     }
 }
 
@@ -468,6 +477,76 @@ async fn fresh_usage_precedes_unknown_and_recent_limits_survive_restart() {
         .is_some(),
         "stale telemetry does not deny a configured account"
     );
+}
+
+/// Between equal headroom, recovery takes a login an Agent already ran on:
+/// one no Agent ran on through Dure may open on its provider's one-time
+/// notices. More headroom still wins. A login an Agent switched away from
+/// still counts, through the switch that left it.
+#[tokio::test]
+async fn equal_headroom_prefers_a_login_an_agent_ran_on() {
+    let root = TempDir::new().unwrap();
+    let store = initialized(&root.path().join("ran.sqlite")).await;
+    let profiles = policy().accounts;
+    let [ran, never_ran, other] = [&profiles[0], &profiles[1], &profiles[2]];
+    let observe = |profile: &ProviderRecoveryAccountV1, used_percent, observed_at_ms| {
+        ProviderRecoveryUsageV1 {
+            profile: profile.profile.clone(),
+            used_percent: Some(used_percent),
+            observed_at_ms,
+        }
+    };
+    let mut connection = store.pool.acquire().await.unwrap();
+    let source = other.execution_profile();
+    let order = [never_ran.clone(), ran.clone()];
+    let pick = |picked: Option<ProviderRecoveryAccountV1>| picked.unwrap().profile.reference_id;
+
+    // The store's Agent runs on account-a; neither login has a reading.
+    let picked =
+        crate::provider_recovery_usage::select_on(&mut connection, &order, &source, &[], 400)
+            .await
+            .unwrap();
+    assert_eq!(pick(picked), ran.profile.reference_id);
+    for account in [never_ran, ran] {
+        crate::provider_recovery_usage::observe_on(&mut connection, &observe(account, 0.0, 390))
+            .await
+            .unwrap();
+    }
+    let picked =
+        crate::provider_recovery_usage::select_on(&mut connection, &order, &source, &[], 400)
+            .await
+            .unwrap();
+    assert_eq!(pick(picked), ran.profile.reference_id, "equal readings");
+    crate::provider_recovery_usage::observe_on(&mut connection, &observe(ran, 10.0, 395))
+        .await
+        .unwrap();
+    let picked =
+        crate::provider_recovery_usage::select_on(&mut connection, &order, &source, &[], 400)
+            .await
+            .unwrap();
+    assert_eq!(
+        pick(picked),
+        never_ran.profile.reference_id,
+        "more headroom wins"
+    );
+    drop(connection);
+
+    // The Agent moves to account-b; account-a stays a login it ran on.
+    let record = prepare(&store).await;
+    switch(&store, &record, &record.attempt_id).await;
+    let mut connection = store.pool.acquire().await.unwrap();
+    let moved = record.target.unwrap();
+    assert_eq!(moved.profile, never_ran.profile);
+    let picked = crate::provider_recovery_usage::select_on(
+        &mut connection,
+        &[other.clone(), ran.clone()],
+        &moved.execution_profile(),
+        &[],
+        31 * 60 * 1000,
+    )
+    .await
+    .unwrap();
+    assert_eq!(pick(picked), ran.profile.reference_id);
 }
 
 #[tokio::test]
@@ -1584,7 +1663,7 @@ mod native {
             attempt = store
                 .reselect_agent_recovery_target(
                     &record.attempt_id,
-                    std::slice::from_ref(profile),
+                    &unusable([profile.clone()]),
                     Some("agent_recovery_target_signed_out"),
                     300,
                 )
@@ -1614,7 +1693,7 @@ mod native {
             again_attempt = store
                 .reselect_agent_recovery_target(
                     &again.attempt_id,
-                    std::slice::from_ref(profile),
+                    &unusable([profile.clone()]),
                     Some("agent_recovery_target_signed_out"),
                     300,
                 )
@@ -1809,7 +1888,7 @@ async fn set_aside_logins_are_skipped_until_none_remains() {
         .await
         .unwrap();
     let reordered = store
-        .reselect_agent_recovery_target(&first.attempt_id, &[], None, 300)
+        .reselect_agent_recovery_target(&first.attempt_id, &unusable([]), None, 300)
         .await
         .unwrap();
     assert!(reordered.unusable_targets().is_empty());
@@ -1823,7 +1902,7 @@ async fn set_aside_logins_are_skipped_until_none_remains() {
     let next = store
         .reselect_agent_recovery_target(
             &first.attempt_id,
-            &[profiles[2].profile.clone()],
+            &unusable([profiles[2].profile.clone()]),
             Some("agent_runtime_repair_required"),
             300,
         )
@@ -1853,7 +1932,7 @@ async fn set_aside_logins_are_skipped_until_none_remains() {
     let stopped = reopened
         .reselect_agent_recovery_target(
             &first.attempt_id,
-            &[profiles[1].profile.clone()],
+            &unusable([profiles[1].profile.clone()]),
             Some("agent_runtime_repair_required"),
             320,
         )
@@ -1868,7 +1947,7 @@ async fn set_aside_logins_are_skipped_until_none_remains() {
     );
     assert_eq!(
         reopened
-            .reselect_agent_recovery_target(&first.attempt_id, &[], None, 330)
+            .reselect_agent_recovery_target(&first.attempt_id, &unusable([]), None, 330)
             .await
             .unwrap(),
         stopped,
@@ -1885,7 +1964,7 @@ async fn logins_set_aside_without_a_failure_exhaust_the_attempt() {
     let exhausted = store
         .reselect_agent_recovery_target(
             &record.attempt_id,
-            &[profiles[1].profile.clone(), profiles[2].profile.clone()],
+            &unusable([profiles[1].profile.clone(), profiles[2].profile.clone()]),
             None,
             300,
         )
@@ -2058,6 +2137,7 @@ async fn a_limit_without_a_reported_reset_or_the_switch_off_stops_as_exhausted()
         (
             ProviderRecoveryPolicyPutV1 {
                 continue_after_reset: false,
+                groups: Vec::new(),
                 enabled: true,
                 accounts: Vec::new(),
                 ..policy()
@@ -2102,7 +2182,7 @@ async fn every_login_set_aside_before_any_apply_waits_for_the_reset_instead() {
     let waiting = store
         .reselect_agent_recovery_target(
             &record.attempt_id,
-            &[profiles[1].profile.clone(), profiles[2].profile.clone()],
+            &unusable([profiles[1].profile.clone(), profiles[2].profile.clone()]),
             Some("agent_recovery_target_signed_out"),
             300,
         )
@@ -2162,7 +2242,7 @@ async fn a_target_that_reached_the_runtime_journal_never_falls_back_to_waiting()
     let stopped = store
         .reselect_agent_recovery_target(
             &record.attempt_id,
-            &[profiles[1].profile.clone(), profiles[2].profile.clone()],
+            &unusable([profiles[1].profile.clone(), profiles[2].profile.clone()]),
             Some("agent_runtime_repair_required"),
             300,
         )
@@ -2175,5 +2255,94 @@ async fn a_target_that_reached_the_runtime_journal_never_falls_back_to_waiting()
         Some(&AgentRecoveryStopV1::Failed {
             code: "agent_runtime_repair_required".into()
         })
+    );
+}
+
+/// Logins outside the source's organization are skipped like unusable ones
+/// and stay recorded through later selections, so an attempt left without a
+/// target says it was held at the organization boundary.
+#[tokio::test]
+async fn logins_refused_for_their_organization_hold_the_agent_on_its_account() {
+    let root = TempDir::new().unwrap();
+    let store = initialized(&root.path().join("other-organization.sqlite")).await;
+    let profiles = policy().accounts;
+    let record = prepare(&store).await;
+    assert_eq!(record.target.as_ref().unwrap().profile, profiles[1].profile);
+    let reselected = store
+        .reselect_agent_recovery_target(
+            &record.attempt_id,
+            &AgentRecoverySetAsideV1 {
+                unusable: Vec::new(),
+                other_organization: vec![profiles[1].profile.clone()],
+            },
+            None,
+            300,
+        )
+        .await
+        .unwrap();
+    assert_eq!(reselected.target().unwrap().profile, profiles[2].profile);
+    assert_eq!(reselected.held(), None, "an account to move to wins");
+    let held = store
+        .reselect_agent_recovery_target(
+            &record.attempt_id,
+            &unusable([profiles[2].profile.clone()]),
+            None,
+            300,
+        )
+        .await
+        .unwrap();
+    assert_eq!(held.target(), None);
+    assert_eq!(held.stopped(), Some(&AgentRecoveryStopV1::Exhausted));
+    assert_eq!(
+        held.other_organization_targets(),
+        [profiles[1].profile.clone()]
+    );
+    assert_eq!(
+        held.held(),
+        Some(dure_app::AgentRecoveryHoldV1::OtherOrganization)
+    );
+}
+
+/// A pinned Agent's attempt never selects a target. A pin survives reopening
+/// and keeps its first time; unpinning lets the next attempt move again.
+#[tokio::test]
+async fn a_pinned_agents_attempt_selects_no_account() {
+    let root = TempDir::new().unwrap();
+    let path = root.path().join("pinned.sqlite");
+    let store = initialized(&path).await;
+    let agent_id = interaction_binding().agent_id;
+    assert_eq!(store.agent_recovery_pin(&agent_id).await.unwrap(), None);
+    assert_eq!(
+        store
+            .put_agent_recovery_pin(&agent_id, true, 200)
+            .await
+            .unwrap(),
+        Some(200)
+    );
+    assert_eq!(
+        store
+            .put_agent_recovery_pin(&agent_id, true, 250)
+            .await
+            .unwrap(),
+        Some(200),
+        "pinning again keeps the first pin"
+    );
+    store.close().await;
+    let store = SqliteDomainStore::open(&path).await.unwrap();
+    assert_eq!(
+        store.agent_recovery_pin(&agent_id).await.unwrap(),
+        Some(200)
+    );
+    let record = prepare(&store).await;
+    assert!(record.pinned);
+    assert_eq!(record.target, None);
+    assert_eq!(record.stopped, Some(AgentRecoveryStopV1::Exhausted));
+    assert_eq!(record.held(), Some(dure_app::AgentRecoveryHoldV1::Pinned));
+    assert_eq!(
+        store
+            .put_agent_recovery_pin(&agent_id, false, 300)
+            .await
+            .unwrap(),
+        None
     );
 }

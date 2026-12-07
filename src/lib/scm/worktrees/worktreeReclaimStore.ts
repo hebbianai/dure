@@ -1,13 +1,23 @@
-// Finished-worktree scans per local project and the low-disk offer (#623).
+// Finished-worktree scans per local project and the low-disk offer (#623),
+// with the build output Settings → Storage shows (#1235).
 //
 // Settings → Storage and the low-disk notice read one state: a scan made for
 // the notice is the list the page opens on, and a removal on the page clears
-// the notice. The backend's checkout authority owns every decision; this only
-// remembers its latest answers for the window.
+// the notice. The notice scans only the reclaim list; the page inspects, which
+// also walks each checkout's build output. A later scan keeps the last
+// inspection's sizes. The backend's checkout authority owns every decision;
+// this only remembers its latest answers for the window.
 
-import { reclaimWorktrees, scanReclaimableWorktrees } from "@/lib/ipc";
-import { createValueStore } from "@/lib/state/broadcast";
 import {
+	inspectCheckoutStorage,
+	reclaimWorktrees,
+	scanReclaimableWorktrees,
+} from "@/lib/ipc";
+import { createValueStore } from "@/lib/state/broadcast";
+import { useStore } from "@/store";
+import {
+	type CheckoutStorage,
+	reclaimScanOf,
 	removableBytes,
 	removableWorktrees,
 	summarizeWorktreeReclaim,
@@ -15,17 +25,30 @@ import {
 	type WorktreeReclaimSummary,
 } from "@/lib/scm/worktrees/worktreeReclaim";
 
+/** What one look at a project found: the reclaim list, and its build output
+ *  when the page asked. */
+interface ProjectReading {
+	scan: WorktreeReclaimScan;
+	storage?: CheckoutStorage;
+}
+
 export type ProjectWorktreeReclaim =
-	| { status: "scanning"; scan?: WorktreeReclaimScan }
+	| { status: "scanning"; scan?: WorktreeReclaimScan; storage?: CheckoutStorage }
 	| {
 			status: "ready";
 			scan: WorktreeReclaimScan;
+			storage?: CheckoutStorage;
 			scannedAtMs: number;
 			/** The last removal's result, until the next one. */
 			summary?: WorktreeReclaimSummary;
 	  }
-	| { status: "removing"; scan: WorktreeReclaimScan }
-	| { status: "error"; message: string; scan?: WorktreeReclaimScan };
+	| { status: "removing"; scan: WorktreeReclaimScan; storage?: CheckoutStorage }
+	| {
+			status: "error";
+			message: string;
+			scan?: WorktreeReclaimScan;
+			storage?: CheckoutStorage;
+	  };
 
 /** Projects on a volume whose free space is low, and how much is left. */
 export interface LowDiskSpace {
@@ -60,25 +83,46 @@ function lastScan(path: string): WorktreeReclaimScan | undefined {
 	return store.get().projects[path]?.scan;
 }
 
+function lastStorage(path: string): CheckoutStorage | undefined {
+	return store.get().projects[path]?.storage;
+}
+
 function message(cause: unknown): string {
 	return cause instanceof Error ? cause.message : String(cause);
 }
 
-/** One scan per project at a time; a second request waits on the first. */
+/** Every local project folder the person registered: the checkout authority
+ *  keeps a worktree that holds one. */
+function registeredProjectRoots(): string[] {
+	return useStore
+		.getState()
+		.projects.filter((project) => project.kind === "local")
+		.map((project) => project.path);
+}
+
+/** One look per project at a time; a second request waits on the first. */
 const scansInFlight = new Map<string, Promise<void>>();
 
-export function scanProjectWorktrees(path: string): Promise<void> {
+function refreshProject(
+	path: string,
+	read: () => Promise<ProjectReading>,
+): Promise<void> {
 	const running = scansInFlight.get(path);
 	if (running) return running;
 	const current = store.get().projects[path];
 	if (current?.status === "removing") return Promise.resolve();
 	const summary = current?.status === "ready" ? current.summary : undefined;
-	setProject(path, { status: "scanning", scan: lastScan(path) });
-	const scan = scanReclaimableWorktrees(path)
-		.then((result) =>
+	setProject(path, {
+		status: "scanning",
+		scan: lastScan(path),
+		storage: lastStorage(path),
+	});
+	const refresh = read()
+		.then(({ scan, storage }) =>
 			setProject(path, {
 				status: "ready",
-				scan: result,
+				scan,
+				storage: storage ?? lastStorage(path),
 				scannedAtMs: Date.now(),
 				...(summary ? { summary } : {}),
 			}),
@@ -88,11 +132,28 @@ export function scanProjectWorktrees(path: string): Promise<void> {
 				status: "error",
 				message: message(cause),
 				scan: lastScan(path),
+				storage: lastStorage(path),
 			}),
 		)
 		.finally(() => scansInFlight.delete(path));
-	scansInFlight.set(path, scan);
-	return scan;
+	scansInFlight.set(path, refresh);
+	return refresh;
+}
+
+/** The reclaim list alone; no build output is walked. */
+export function scanProjectWorktrees(path: string): Promise<void> {
+	return refreshProject(path, async () => ({
+		scan: await scanReclaimableWorktrees(path, registeredProjectRoots()),
+	}));
+}
+
+/** The reclaim list with every checkout's build output and the free space of
+ *  its volume. */
+export function inspectProjectStorage(path: string): Promise<void> {
+	return refreshProject(path, async () => {
+		const storage = await inspectCheckoutStorage(path, registeredProjectRoots());
+		return { scan: reclaimScanOf(storage), storage };
+	});
 }
 
 /** Remove every worktree the latest scan offered, then look again. */
@@ -103,23 +164,29 @@ export async function reclaimProjectWorktrees(path: string): Promise<void> {
 		(checkout) => checkout.instance,
 	);
 	if (instances.length === 0) return;
-	setProject(path, { status: "removing", scan: current.scan });
+	setProject(path, {
+		status: "removing",
+		scan: current.scan,
+		storage: current.storage,
+	});
 	let summary: WorktreeReclaimSummary;
 	try {
 		summary = summarizeWorktreeReclaim(
 			instances,
-			await reclaimWorktrees(path, instances),
+			await reclaimWorktrees(path, instances, registeredProjectRoots()),
 		);
 	} catch (cause) {
 		setProject(path, {
 			status: "error",
 			message: message(cause),
 			scan: current.scan,
+			storage: current.storage,
 		});
 		return;
 	}
 	setProject(path, { ...current, summary });
-	await scanProjectWorktrees(path);
+	// Look again the way the page last looked.
+	await (current.storage ? inspectProjectStorage : scanProjectWorktrees)(path);
 }
 
 export function setLowDiskSpace(lowDisk: LowDiskSpace | null): void {

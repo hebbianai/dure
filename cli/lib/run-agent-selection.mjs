@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { collectAgentRuntimeCommand } from "./agent-runtime-command.mjs";
-import { agentDisplayName, selectAgents } from "./client-registry.mjs";
+import { agentDisplayName, matchingAgents } from "./client-registry.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 
@@ -39,9 +39,9 @@ export async function listRunRecords({ backend, requestBackend, selector, cursor
 }
 
 /** The backend runtime observation of one Agent, or the error reading it. */
-async function inspectAgentRuntime({ backend, requestBackend }, agentId) {
+export async function inspectAgentRuntime({ backend, requestBackend, deadlineMs }, agentId) {
   const report = await collectAgentRuntimeCommand({ args: ["get", agentId],
-    resolveBackend: async () => backend, requestBackend });
+    resolveBackend: async () => backend, requestBackend, ...(deadlineMs === undefined ? {} : { deadlineMs }) });
   return report.ok ? { observation: report.result } : { error: report.error };
 }
 
@@ -92,7 +92,7 @@ function runtimeStateLabel(observation) {
  * out so the retry previews first and returns its own exact Apply command. */
 export function exactRunRetry({ action, agentId, opts, backendId }) {
   return ["runs", action, agentId,
-    ...(action === "notify" ? opts.rest.slice(2) : []),
+    ...(["notify", "recovery"].includes(action) ? opts.rest.slice(2) : []),
     ...(action === "switch-account" ? ["--account", opts.account] : []),
     ...(action === "open" ? ["--space", opts.space] : []),
     ...(action === "move" ? ["--project", opts.project] : []),
@@ -111,7 +111,7 @@ export function formatRunCandidates(candidates = []) {
  * proves that the selected backend owns a runtime for that Agent. */
 function clientAgentCandidates(registry, selector) {
   if (registry?.state !== "available") return [];
-  const matches = selectAgents(registry, selector);
+  const matches = matchingAgents(registry, selector);
   const seen = new Set();
   return matches.filter((agent) => isDureDomainIdV1(agent.id) && !seen.has(agent.id) && seen.add(agent.id))
     .map((agent) => ({ agentId: agent.id, name: agentDisplayName(agent) ?? null,

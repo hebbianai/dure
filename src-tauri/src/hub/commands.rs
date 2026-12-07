@@ -515,10 +515,12 @@ mod tests {
                         { "name": "Fable 5.1", "usedPercent": 99.6, "window": "weekly", "resetsIn": "1d 2h" },
                         { "name": " ", "usedPercent": 7.2, "resetsIn": "" },
                     ],
+                    "agentRan": true,
                 },
                 {
                     "accountId": "account-spare", "label": "Spare", "current": false, "pending": true,
                     "usage": { "usedPercent": 11.6, "window": "five_hour", "resetsIn": " " },
+                    "agentRan": false,
                 },
             ],
         }))
@@ -551,6 +553,11 @@ mod tests {
         assert_eq!(spare.resets_in, None);
         assert!(result.accounts[2].pending);
         assert!(result.accounts[2].separate_limits.is_empty());
+        // Whether an agent ran crosses as the bridge said it, and the default
+        // account, which the bridge never marks, stays unknown.
+        assert_eq!(result.accounts[0].agent_ran, None);
+        assert_eq!(result.accounts[1].agent_ran, Some(true));
+        assert_eq!(result.accounts[2].agent_ran, Some(false));
     }
 
     /// The bridge's reply as `agentSettingBridge.ts` writes it: an applied
@@ -1143,6 +1150,8 @@ struct HubSessionAccountChoiceReply {
     usage: Option<HubAccountUsageReply>,
     #[serde(default)]
     separate_limits: Vec<HubSeparateLimitReply>,
+    #[serde(default)]
+    agent_ran: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -1216,6 +1225,7 @@ impl HubSessionAccountReply {
                         })
                     })
                     .collect(),
+                agent_ran: choice.agent_ran,
             })
             .collect();
         let mut result = HubSessionAccountResult::answered(self.outcome, accounts);

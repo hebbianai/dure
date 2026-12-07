@@ -31,7 +31,7 @@ import {
   BACKEND_PROFILES_FILE,
   BACKEND_PROFILES_KIND,
   BACKEND_PROFILES_SCHEMA_VERSION,
-  MAX_BACKEND_PROFILES_BYTES,
+  MAX_BACKEND_PROFILES_READ_BYTES,
   BackendProfileError,
   loadBackendProfiles,
   parseBackendProfiles,
@@ -148,7 +148,7 @@ function replacementOperation(operation) {
   }
 }
 
-function appHome(environment) {
+export function appHome(environment = process.env) {
   return dirname(
     resolveBackendProfilesPath({
       environment,
@@ -437,7 +437,7 @@ function writeMissingCatalog(root, profile) {
 
 function replaceCanonicalLocalProfile(root, catalog, profile, environment) {
   const path = join(root, BACKEND_PROFILES_FILE);
-  const source = readOwnerFile(path, MAX_BACKEND_PROFILES_BYTES);
+  const source = readOwnerFile(path, MAX_BACKEND_PROFILES_READ_BYTES);
   if (source === null) fail("local_backend_catalog_changed");
   const observed = parseBackendProfiles(source);
   const selected = observed.profiles.find((candidate) => candidate.id === LOCAL_PROFILE_ID);
@@ -467,7 +467,7 @@ export function replaceOwnerStateFile(path, source, expectedSource) {
     fsyncSync(descriptor);
     closeSync(descriptor);
     descriptor = undefined;
-    if (readOwnerFile(path, MAX_BACKEND_PROFILES_BYTES) !== expectedSource) {
+    if (readOwnerFile(path, MAX_BACKEND_PROFILES_READ_BYTES) !== expectedSource) {
       fail("local_backend_catalog_changed");
     }
     renameSync(temporary, path);

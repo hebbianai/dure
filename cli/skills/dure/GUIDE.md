@@ -80,6 +80,33 @@ a character class or `**` counts as a possible match. A claim stays until its
 holder or anyone else runs `dure claim --release HOLDER`; it does not expire
 with its Session.
 
+## Check disk space and reclaim finished worktrees
+
+When a shared host runs low on space, see which project and worktree holds the
+build output before anyone deletes anything:
+
+```sh
+dure storage                       # free space, then build output per worktree, largest first
+dure storage --project ID --all    # every worktree of one registered project
+dure storage reclaim               # finished worktrees Dure created that can go
+dure storage reclaim --yes         # remove them; branches and commits are kept
+```
+
+Build output means a checkout's `target` folders (Cargo, Maven) up to five
+folders deep, outside `node_modules`, `.git` and nested worktrees. A worktree
+Dure created for a Run is reclaimable when no session uses it, it is clean, Git
+has not locked it, and its commits are on a branch; `merged` marks one whose
+branch is already on the default branch. `reclaim --yes` checks each worktree
+again and removes it with `git worktree remove`; a worktree that changed in
+between is kept and named. Worktrees Dure did not create are listed but never
+removed. Measuring reads every build-output folder, so it takes a while on a
+busy host; `--json` returns the backend's full answer.
+
+When a volume holding registered projects runs low, or its free space falls
+fast, the backend sends one Message per episode to the lead of each live Run
+in those projects (the Agent or Session that started it), not to its workers.
+Run `dure storage` when you receive it.
+
 ## Stop and clean up an agent
 
 ```sh
@@ -167,11 +194,14 @@ An agent that exists without that link, such as a Run started before parents
 were recorded or an agent imported or started from the app, goes under another
 agent of its project with `dure runs parent CHILD... --parent AGENT`, as the
 Work view's **Move under** does; `--no-parent` puts it at the top level, also
-out from under a recorded parent (`agents.manager_choice_v1`, needs the running
-app). Both sides are named as for `--parent`. The app refuses a manager in
-another project, the agent itself or one below it. Only where the app and the
-phone show the agent changes: its Run keeps the parent it was started with,
-which `dure wait --children` and child result Messages follow.
+out from under a recorded parent, and `--run-parent` puts it back under that
+parent. Both sides are named as for `--parent`, or by exact Agent ID. The
+backend that runs them records the choice (`agent_manager.v1`), so it works
+while the app is closed and the app and the phone show it. The backend refuses
+the agent itself, a manager below it and a manager on another backend; a
+manager in another project is refused by the CLI when the app's Agent list names
+both. Its Run keeps the parent it was started with, which `dure wait
+--children` and child result Messages follow.
 
 ```sh
 dure run --worktree fix-12 "fix #12"
@@ -218,6 +248,13 @@ Read it with the installed dure-orchestration tools. Each outcome is sent once,
 also across a backend restart. Only a parent whose managed Session is still
 running and enrolled in the inbox receives Messages; a parent that restarted
 into a new Session is not covered yet.
+
+Links in an answer are what the child says. What GitHub says comes from the
+backend: it watches the branch of each Run started with its own worktree for 30
+days, with the `gh` sign-in on the backend's host, and records when a pull
+request was opened and merged. `dure runs list` shows it in a `PULL REQUEST`
+column and `dure runs show` with its link (`pullRequests` in `--json`). A
+repository the backend can't ask about gets one line saying why.
 
 A chatty child, such as one that also talks to other agents, finishes many
 turns. Choose which outcomes reach the parent with `dure run --notify MODE` or
@@ -288,6 +325,12 @@ splitting the invoking pane right or below, targeting at least 480×300 px per
 pane. If neither split fits, it chooses another fitting pane. A full Space uses
 the best available split; this does not create another Space or rearrange the
 existing layout. Explicit split directions and drop positions are respected.
+A worker started from its lead's pane joins the lead's worker column, a grid
+beside the lead. Once one more worker would make those cells smaller than
+about 220×160 px, `dure run` gives the new worker no pane: it exits 0 with
+`presentation.state: background` and `reason: worker_column_full`, the worker
+keeps running, and the lead's pane header counts it as "+N workers", which
+opens the lead's workers in Work. `dure runs open` still places it.
 Outside a provable pane, the Run remains headless. A headless Run uses the
 provider's chat runtime when the host has one and has no Session; read it with
 `dure transcript <agent-id>`, inspect it with `dure runs show <agent-id>` and
@@ -331,6 +374,10 @@ fails before launch, because the app's selected account is unknown.
 The Run receipt's `plan.request.executionProfile` records the non-secret account
 reference and credential generation. Human output includes `account`; `dure ls`
 shows the account from a current client projection, or `unknown` when unavailable.
+Automatic account recovery moves an agent only within its account's organization,
+between personal plans, or within a recovery group (`dure recovery --help`). Add
+`--no-recovery` to keep the Run on its account even then; at its limit it waits
+instead. `dure runs recovery NAME on|off` changes that later.
 
 ## Switch an existing Agent's account
 
@@ -339,7 +386,7 @@ It preserves the conversation and current Chat/Terminal mode. It works without
 an open app, with local or SSH backends; keep the same `--backend ID` throughout.
 
 ```sh
-dure recovery get claude          # each login once: IDs, profile name, sign-in, usage, pace
+dure accounts list                # each login once, per provider: IDs, profile name, sign-in, usage, pace
 dure recovery get codex --json    # adds policy, generations and registeredAccounts
 dure runs switch-account worker --account ACCOUNT_ID --json  # preview only
 dure runs switch-account worker --account ACCOUNT_ID --confirm-restart --json
@@ -358,8 +405,12 @@ An unregistered account needs preparation through Dure's account settings first.
 On a headless backend, sign in on that host with the provider's own CLI pointed
 at a directory like `~/.dure/accounts/codex-work`, then run
 `dure accounts register codex --dir codex-work --backend ID`. The directory name
-is the account ID, and running the command again keeps it. `dure accounts help`
-has the exact sign-in commands. Dure never copies credentials between machines.
+is the account ID, and running the command again keeps it. `dure accounts list
+--backend ID` then shows whether each login is signed in on that host, how
+much of its limits it has used, and whether no agent has run on it through
+Dure yet: a Terminal session switched there may open on a one-time provider
+notice, so read it with `dure read` before you send. `dure accounts help` has
+the exact sign-in commands. Dure never copies credentials between machines.
 `--account default` explicitly selects the provider's default credentials and
 needs no registration.
 
@@ -866,7 +917,9 @@ flag is opt-in because it writes a durable backend project.
 An unavailable/older backend is reported as unchecked, not unregistered. For an
 SSH app project, run the printed command on its owning host, or run the printed
 `dure profiles add ID --host APP_SSH_HOST_ID` to use a Dure backend already running
-there as `--backend ID`; it installs nothing and stops if none answers. An app host
+there as `--backend ID`; it installs nothing and stops if none answers. On a Linux
+host, `dure backend install ID --host APP_SSH_HOST_ID` installs this CLI's release
+there first, then pins the same profile and lists what the host still misses. An app host
 ID is not a backend profile ID. The app project ID is never a schedule project selector.
 `split` creates the pane through the app's existing correlated transaction.
 
@@ -1035,7 +1088,8 @@ dure read <session-id> --workspace <workspace-id> --backend <id>
 dure send <name> "message"    # explicit terminal control only; never an orchestration transport
 dure send <name> --from ci-bot "build is green"  # recipient reads "[dure send · from <you> · label ci-bot] build is green"
 dure send <name> --track "message" --json  # durable inbox message; receipt.receiptPath
-dure wait --message <receiptPath> --json   # queued, wake held, or read by the agent
+dure wait --message <receiptPath> --timeout 0 --json  # now: stored, wake held, or read
+dure wait --message <receiptPath> --json  # waits until the agent reads it
 ```
 
 A plain send's receipt proves only the write to the terminal. An agent stopped
@@ -1068,6 +1122,11 @@ five or more unread messages waiting, it gets one digest of them (how many,
 since when, from whom) instead of one wake per message; the messages stay in
 its inbox, and their held wakes count as written by that digest. `dure wait
 --message --until turn_started` on any of them follows the digest's turn.
+A wake reaches a target whose provider takes typed input during a turn, such
+as Claude Code, at its next step, as a plain `dure send` does; any other target
+gets it once it is idle at its prompt. An open question, approval or dialog,
+or unsent text at its prompt, holds the wake until it closes, and `dure wait
+--message` names the reason meanwhile.
 
 The header marks input from an agent or a script. It is not a security control:
 a missing header does not prove that a person typed the text. Approvals for

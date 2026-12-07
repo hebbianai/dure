@@ -761,6 +761,7 @@ mod tests {
     fn a_background_work_answer_is_read_after_the_ack() {
         let answer = dure_hub_protocol::background_work::HubAgentBackgroundWorkResult::listed(
             Vec::new(),
+            Vec::new(),
             dure_hub_protocol::background_work::HubBackgroundWorkCounts {
                 shells: 1,
                 ..Default::default()

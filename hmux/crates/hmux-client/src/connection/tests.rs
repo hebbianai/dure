@@ -1667,6 +1667,136 @@ fn terminal_surface_advances_output_before_delivering_runtime_state_at_that_view
     assert_eq!(runtime.observed_through_output_seq, 2);
 }
 
+/// A Host stream where each semantic control is staged until a later
+/// viewport covers its output: state at 2, identity at 3, then Exit.
+#[cfg(feature = "terminal-state-stream")]
+fn terminal_surface_with_controls_between_frames() -> crate::TerminalSurfaceAttachment {
+    use hmux_runtime_contract::{
+        TERMINAL_STATE_BINARY_CAPABILITY, TERMINAL_VIEWPORT_PROJECTION_CAPABILITY,
+    };
+    use hmux_session_protocol::{
+        AGENT_RUNTIME_STATE_CAPABILITY, AgentRuntimeActivity, AgentRuntimeAttention,
+        AgentRuntimeLifecycle, AgentRuntimeStateProjection, AgentRuntimeStateSource,
+        PROVIDER_CONVERSATION_IDENTITY_CAPABILITY, ProviderConversationIdentityProjection,
+        ProviderConversationIdentitySource,
+    };
+    use terminal_state_protocol::encode_record;
+
+    let (client, mut host) = MemoryEndpoint::pair();
+    let mut ack = hello_ack(&[
+        TERMINAL_STATE_BINARY_CAPABILITY,
+        TERMINAL_VIEWPORT_PROJECTION_CAPABILITY,
+        AGENT_RUNTIME_STATE_CAPABILITY,
+        PROVIDER_CONVERSATION_IDENTITY_CAPABILITY,
+    ]);
+    ack.current_output_seq = 1;
+    let mut frame_id = 0;
+    let mut write_control = |host: &mut MemoryEndpoint, body| {
+        frame_id += 1;
+        host.write_frame(
+            &codec()
+                .encode(&WireFrame {
+                    protocol_version: PROTOCOL_V1,
+                    frame_id,
+                    body,
+                })
+                .unwrap(),
+        )
+        .unwrap();
+    };
+    let write_viewport = |host: &mut MemoryEndpoint, revision: u64| {
+        let record = viewport_record_at(revision, &format!("frame-{revision}"));
+        write_opaque_payload(host, &encode_record(100 + revision, &record).unwrap());
+    };
+    write_control(&mut host, FrameBody::HelloAck(ack));
+    write_opaque_payload(
+        &mut host,
+        &encode_record(100, &viewport_seed_record()).unwrap(),
+    );
+    write_control(
+        &mut host,
+        FrameBody::AgentRuntimeState(AgentRuntimeStateProjection {
+            approval_request: None,
+            progress: None,
+            terminal_epoch: "terminal-1".into(),
+            revision: 7,
+            observed_through_output_seq: 2,
+            lifecycle: AgentRuntimeLifecycle::Running,
+            activity: AgentRuntimeActivity::Working,
+            attention: AgentRuntimeAttention::None,
+            attention_id: None,
+            source: AgentRuntimeStateSource::ProviderEvent,
+            turn_completed_count: 0,
+            program_status: None,
+            background_work: false,
+            held_prompts: None,
+            turn_failure: None,
+            startup_gate: None,
+            input_reason: None,
+        }),
+    );
+    write_viewport(&mut host, 2);
+    write_control(
+        &mut host,
+        FrameBody::ProviderConversationIdentity(ProviderConversationIdentityProjection {
+            fence: fence(),
+            revision: 1,
+            observed_through_output_seq: 3,
+            provider_id: "codex".into(),
+            conversation_id: "conversation-opaque".into(),
+            source: ProviderConversationIdentitySource::ProviderEvent,
+        }),
+    );
+    write_viewport(&mut host, 3);
+    write_control(
+        &mut host,
+        FrameBody::Exit(Exit {
+            final_output_seq: 3,
+            exit_code: Some(0),
+            platform_status: None,
+            reason: "test exit".into(),
+        }),
+    );
+    let connection = terminal_surface_connection(client, crate::TerminalSurfaceAccess::ReadOnly);
+    crate::TerminalSurfaceAttachment::from_connection(connection).unwrap()
+}
+
+#[cfg(feature = "terminal-state-stream")]
+#[test]
+fn control_reader_returns_the_delivery_controls_in_order_without_frames() {
+    let mut delivery = terminal_surface_with_controls_between_frames();
+    let mut delivered = Vec::new();
+    while !matches!(delivered.last(), Some(FrameBody::Exit(_))) {
+        if let ConnectionRecord::Control(body) = delivery.read_delivery_record().unwrap() {
+            delivered.push(*body);
+        }
+    }
+
+    let mut surface = terminal_surface_with_controls_between_frames();
+    let mut controls = Vec::new();
+    let mut applied_titles = Vec::new();
+    for _ in 0..delivered.len() {
+        controls.push(*surface.read_control_record().unwrap());
+        applied_titles.push(surface.current_frame().viewport().title.clone());
+    }
+
+    assert!(matches!(
+        controls.as_slice(),
+        [
+            FrameBody::AgentRuntimeState(_),
+            FrameBody::ProviderConversationIdentity(_),
+            FrameBody::Exit(_),
+        ]
+    ));
+    assert_eq!(controls, delivered);
+    // Each control arrives only after the frame covering its output applied.
+    assert_eq!(applied_titles, ["frame-2", "frame-3", "frame-3"]);
+    assert_eq!(
+        surface.read_delivery_record().unwrap_err().code(),
+        "hmux_terminal_surface_delivery_mode_changed"
+    );
+}
+
 #[cfg(feature = "terminal-state-stream")]
 #[test]
 fn terminal_surface_stages_latest_semantics_until_async_viewport_catches_up() {
@@ -3593,6 +3723,9 @@ fn targeted_agent_prompts_never_fall_back_to_the_legacy_capability() {
     assert!(host.try_read_complete_payload(&codec()).unwrap().is_none());
 }
 
+/// The person's own prompt and another agent's message, such as an inbox
+/// wake, both carry the exact conversation and declare that its provider
+/// takes input while a turn runs only to a Host that negotiated it.
 #[cfg(feature = "terminal-state-stream")]
 #[test]
 fn existing_conversation_agent_prompt_carries_exact_identity_without_waiting() {
@@ -3608,8 +3741,37 @@ fn existing_conversation_agent_prompt_carries_exact_identity_without_waiting() {
         PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY,
     };
 
+    type Send = fn(
+        &mut crate::TerminalSurfaceAttachment,
+        &crate::ProviderConversationIdentitySeed,
+        bool,
+    )
+        -> Result<crate::TerminalAgentPromptReceipt, crate::TerminalAgentPromptError>;
+    let senders: [(&str, Send); 2] = [
+        ("the person's prompt", |surface, expected, asked| {
+            surface.send_existing_agent_prompt_confirmed(
+                "continue".into(),
+                expected,
+                asked,
+                Duration::from_secs(1),
+            )
+        }),
+        ("an agent message", |surface, expected, asked| {
+            surface.send_existing_agent_message_confirmed(
+                "continue".into(),
+                expected,
+                asked,
+                None,
+                None,
+                Duration::from_secs(1),
+            )
+        }),
+    ];
     // The declaration reaches the Host only when the Host negotiated it.
-    for (asked, negotiated) in [(false, true), (true, true), (true, false)] {
+    for ((sender, send), (asked, negotiated)) in senders
+        .into_iter()
+        .flat_map(|sender| [(false, true), (true, true), (true, false)].map(|case| (sender, case)))
+    {
         let (mut surface, mut host) = if negotiated {
             agent_prompt_surface_with_capabilities([
                 AGENT_PROMPT_CAPABILITY,
@@ -3639,10 +3801,14 @@ fn existing_conversation_agent_prompt_carries_exact_identity_without_waiting() {
             };
             assert_eq!(target.expected_provider_id, "codex");
             assert_eq!(target.expected_conversation_id, "conversation-1");
-            assert_eq!(target.accepts_input_while_working, asked && negotiated);
+            assert_eq!(
+                target.accepts_input_while_working,
+                asked && negotiated,
+                "{sender} asked {asked}, Host negotiated {negotiated}"
+            );
             assert_eq!(
                 target.limit_hold_until_unix_ms, 0,
-                "the person's prompt is never held"
+                "{sender} without a known reset is never held"
             );
             write_opaque_payload(
                 &mut host,
@@ -3670,14 +3836,7 @@ fn existing_conversation_agent_prompt_carries_exact_identity_without_waiting() {
 
         let expected = crate::ProviderConversationIdentitySeed::new("codex", "conversation-1")
             .expect("fixture identity is valid");
-        let receipt = surface
-            .send_existing_agent_prompt_confirmed(
-                "continue".into(),
-                &expected,
-                asked,
-                Duration::from_secs(1),
-            )
-            .unwrap();
+        let receipt = send(&mut surface, &expected, asked).unwrap();
         assert_eq!(receipt.input_baseline_output_sequence(), 8);
         assert_eq!(receipt.admitted_agent_runtime_revision(), Some(3));
         host_task.join().unwrap();
@@ -3767,6 +3926,7 @@ fn an_agent_message_declares_itself_and_names_a_hold_at_a_provider_limit() {
         .send_existing_agent_message_confirmed(
             "read your inbox".into(),
             &expected,
+            false,
             Some(1_900_000_000_000),
             Some(&crate::HeldMessages {
                 count: 4,

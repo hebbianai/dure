@@ -214,17 +214,49 @@ fn record_path(directory: &Path, operation: &str) -> PathBuf {
     ))
 }
 
-/// Records decoded by one resolution, and whether it still scanned the journal.
-fn decoded_by(resolve: impl FnOnce()) -> usize {
-    let reads = RECORD_READ_COUNT.get();
+/// Journal scans and record decodes made by one resolution.
+fn reads_by(resolve: impl FnOnce()) -> (usize, usize) {
     let scans = JOURNAL_SCAN_COUNT.get();
+    let reads = RECORD_READ_COUNT.get();
     resolve();
-    assert_eq!(
+    (
         JOURNAL_SCAN_COUNT.get() - scans,
-        1,
-        "every transaction scans and validates the journal under its own lock"
-    );
-    RECORD_READ_COUNT.get() - reads
+        RECORD_READ_COUNT.get() - reads,
+    )
+}
+
+/// Records decoded by one resolution.
+fn decoded_by(resolve: impl FnOnce()) -> usize {
+    reads_by(resolve).1
+}
+
+/// Change the records the last transaction left for `directory`.
+fn edit_decoded(directory: &Path, edit: impl FnOnce(&mut DecodedRecords)) {
+    let mut readers = readers().unwrap();
+    let entry = readers.get_mut(directory).unwrap();
+    let mut decoded = Arc::into_inner(entry.decoded.take().unwrap()).unwrap();
+    edit(&mut decoded);
+    entry.decoded = Some(Arc::new(decoded));
+}
+
+/// As if the records were decoded `age` ago.
+fn decoded_ago(age: Duration) -> impl FnOnce(&mut DecodedRecords) {
+    move |decoded| decoded.observed_at = std::time::Instant::now().checked_sub(age).unwrap()
+}
+
+/// Set the journal directory's modification time `age` before now.
+#[cfg(unix)]
+fn set_directory_age(directory: &Path, age: Duration) {
+    File::open(directory)
+        .unwrap()
+        .set_modified(SystemTime::now() - age)
+        .unwrap();
+}
+
+/// As if the journal directory last changed a minute ago.
+#[cfg(unix)]
+fn settle(directory: &Path) {
+    set_directory_age(directory, Duration::from_secs(60));
 }
 
 #[test]
@@ -291,15 +323,12 @@ fn decoded_records_are_not_reused_past_their_age_bound() {
         decoded_by(|| assert!(retry_required(root, "source", "first"))),
         1
     );
-    {
-        let mut readers = readers().unwrap();
-        let entry = readers.get_mut(&directory).unwrap();
-        let mut decoded = Arc::into_inner(entry.decoded.take().unwrap()).unwrap();
-        decoded.observed_at = std::time::Instant::now()
-            .checked_sub(DECODED_RECORDS_MAX_AGE)
-            .unwrap();
-        entry.decoded = Some(Arc::new(decoded));
-    }
+    // Only a record-file comparison is bounded by age; drop any stamp so this
+    // transaction has to compare files.
+    edit_decoded(&directory, |decoded| {
+        decoded_ago(DECODED_RECORDS_MAX_AGE)(decoded);
+        decoded.directory = None;
+    });
     assert_eq!(
         decoded_by(|| assert!(retry_required(root, "source", "first"))),
         1,
@@ -308,5 +337,134 @@ fn decoded_records_are_not_reused_past_their_age_bound() {
     assert_eq!(
         decoded_by(|| assert!(retry_required(root, "source", "first"))),
         0
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_settled_unchanged_directory_is_reused_without_a_scan() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let directory = directory(root);
+    pending(root, "first", "source");
+    for index in 0..4 {
+        pending(root, &format!("other-{index}"), &format!("other-{index}"));
+    }
+    settle(&directory);
+    assert_eq!(
+        reads_by(|| assert!(retry_required(root, "source", "first"))),
+        (1, 5)
+    );
+    for _ in 0..3 {
+        assert_eq!(
+            reads_by(|| assert!(retry_required(root, "source", "first"))),
+            (0, 0),
+            "an unchanged journal directory must not be scanned again"
+        );
+    }
+    edit_decoded(&directory, decoded_ago(DECODED_RECORDS_MAX_AGE));
+    assert_eq!(
+        reads_by(|| assert!(retry_required(root, "source", "first"))),
+        (0, 0),
+        "an unchanged directory keeps its records past the record-file age bound"
+    );
+    edit_decoded(&directory, decoded_ago(STAMPED_RECORDS_MAX_AGE));
+    assert_eq!(
+        reads_by(|| assert!(retry_required(root, "source", "first"))),
+        (1, 5),
+        "even an unchanged directory is read again past its own age bound"
+    );
+    assert_eq!(
+        reads_by(|| assert!(retry_required(root, "source", "first"))),
+        (0, 0)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn every_entry_change_after_a_settled_directory_is_scanned() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let directory = directory(root);
+    pending(root, "first", "source");
+    settle(&directory);
+    assert_eq!(
+        reads_by(|| assert!(retry_required(root, "source", "first"))),
+        (1, 1)
+    );
+
+    pending(root, "second", "second-source");
+    assert_eq!(
+        reads_by(|| assert!(retry_required(root, "second-source", "second"))),
+        (1, 2),
+        "a new record file is scanned and decoded"
+    );
+    settle(&directory);
+    assert_eq!(
+        reads_by(|| assert!(retry_required(root, "second-source", "second"))),
+        (1, 0),
+        "a settled directory is stamped once the record files are confirmed"
+    );
+    assert_eq!(
+        reads_by(|| assert!(retry_required(root, "second-source", "second"))),
+        (0, 0)
+    );
+
+    let first = record_path(&directory, "first");
+    let record = read_record(&first).unwrap();
+    write_record(&directory, &first, &record).unwrap();
+    assert_eq!(
+        reads_by(|| assert!(retry_required(root, "source", "first"))),
+        (1, 2),
+        "a republished record is decoded again even with identical bytes"
+    );
+    settle(&directory);
+    assert_eq!(
+        reads_by(|| assert!(retry_required(root, "source", "first"))),
+        (1, 0)
+    );
+
+    open_private_lock(&directory.join(format!("operation_{}.lock", digest("unrelated")))).unwrap();
+    assert_eq!(
+        reads_by(|| assert!(retry_required(root, "source", "first"))),
+        (1, 0),
+        "a new non-record entry is scanned and validated without a decode"
+    );
+    settle(&directory);
+    assert_eq!(
+        reads_by(|| assert!(retry_required(root, "source", "first"))),
+        (1, 0)
+    );
+
+    let writer = acquire_admission_lock(&directory).unwrap();
+    fs::remove_file(&first).unwrap();
+    drop(writer);
+    assert_eq!(
+        reads_by(|| assert!(matches!(
+            resolve_managed_rehost_current(root, "workspace", "source").unwrap(),
+            ManagedRehostResolutionLookup::NotFound
+        ))),
+        (1, 1),
+        "a removed record disappears for the next reader"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_directory_changed_within_the_timestamp_granularity_is_not_stamped() {
+    let temp = tempfile::tempdir().unwrap();
+    let directory = directory(temp.path());
+    set_directory_age(&directory, Duration::ZERO);
+    assert_eq!(DirectoryStamp::observe(&directory).unwrap(), None);
+    set_directory_age(&directory, DIRECTORY_TIMESTAMP_GRANULARITY);
+    assert!(DirectoryStamp::observe(&directory).unwrap().is_some());
+    File::open(&directory)
+        .unwrap()
+        .set_modified(SystemTime::now() + Duration::from_secs(60))
+        .unwrap();
+    assert_eq!(
+        DirectoryStamp::observe(&directory).unwrap(),
+        None,
+        "a modification time ahead of the clock proves nothing"
     );
 }

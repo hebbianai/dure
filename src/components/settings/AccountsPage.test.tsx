@@ -5,10 +5,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { UsageRecentReport } from "@/lib/ipc";
 
-const { addPanel, openCommandTerminalOn, useRecentUsageMock } = vi.hoisted(() => {
+const {
+	addPanel,
+	openCommandTerminalOn,
+	useRecentUsageMock,
+	useAccountsWithoutAgentRunsMock,
+} = vi.hoisted(() => {
 	const addPanel = vi.fn();
 	return {
 		addPanel,
+		useAccountsWithoutAgentRunsMock: vi.fn(
+			(): ReadonlySet<string> => new Set(),
+		),
 		useRecentUsageMock: vi.fn(() => ({
 			u5: null as UsageRecentReport | null,
 			u24: null as UsageRecentReport | null,
@@ -27,6 +35,7 @@ const { addPanel, openCommandTerminalOn, useRecentUsageMock } = vi.hoisted(() =>
 vi.mock("@/lib/ipc", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/ipc")>()),
 	createAccountDir: vi.fn(async () => "/tmp/claude-work"),
+	accountLoginIdentity: vi.fn(),
 }));
 vi.mock("@/lib/agents/accountProfilePreflight", () => ({
 	preflightAccountProfileCreation: vi.fn(async () => {}),
@@ -41,18 +50,38 @@ vi.mock("@/lib/workspace/dock/openCommandTerminal", () => ({
 vi.mock("@/components/usage/useRecentUsage", () => ({
 	useRecentUsage: useRecentUsageMock,
 }));
+vi.mock("@/components/settings/useAccountsWithoutAgentRuns", () => ({
+	useAccountsWithoutAgentRuns: useAccountsWithoutAgentRunsMock,
+}));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ confirm: vi.fn(async () => false) }));
-vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn(async () => {}) }));
+vi.mock("@tauri-apps/plugin-opener", () => ({
+	openUrl: vi.fn(async () => {}),
+	revealItemInDir: vi.fn(async () => {}),
+}));
 
+import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { AccountsPage } from "@/components/settings/AccountsPage";
 import { availableProviders } from "@/lib/agents/agentInstalls";
 import { preflightAccountProfileCreation } from "@/lib/agents/accountProfilePreflight";
-import { accountProviders } from "@/lib/agents/providers";
-import { createAccountDir } from "@/lib/ipc";
+import { accountProviders, providerLoginCmd } from "@/lib/agents/providers";
+import { t } from "@/lib/i18n";
+import { type AccountLoginIdentity, accountLoginIdentity, createAccountDir } from "@/lib/ipc";
 import { useStore } from "@/store";
-import { PROVIDERS, type Provider } from "@/types";
+import { type AccountProfile, PROVIDERS, type Provider } from "@/types";
 
 const createAccountDirMock = vi.mocked(createAccountDir);
+const accountLoginIdentityMock = vi.mocked(accountLoginIdentity);
+const login = (status: AccountLoginIdentity["status"]): AccountLoginIdentity => ({
+	status,
+	email: null,
+	plan: null,
+});
+/** The provider holds no login for these `provider|directory` keys; an empty
+ * directory is the provider's default login. */
+const signOut = (...logins: string[]) =>
+	accountLoginIdentityMock.mockImplementation(async (provider, dir) =>
+		login(logins.includes(`${provider}|${dir ?? ""}`) ? "unauthenticated" : "authenticated"),
+	);
 const preflightAccountProfileCreationMock = vi.mocked(
 	preflightAccountProfileCreation,
 );
@@ -87,6 +116,7 @@ beforeEach(() => {
 	useStore.setState({
 		uiPrefs: { ...useStore.getState().uiPrefs, interfaceMode: "pro" },
 	});
+	signOut();
 });
 
 afterEach(() => {
@@ -98,6 +128,8 @@ afterEach(() => {
 	preflightAccountProfileCreationMock.mockResolvedValue();
 	createAccountDirMock.mockReset();
 	createAccountDirMock.mockResolvedValue("/tmp/claude-work");
+	useAccountsWithoutAgentRunsMock.mockReset();
+	useAccountsWithoutAgentRunsMock.mockReturnValue(new Set());
 	useRecentUsageMock.mockReset();
 	useRecentUsageMock.mockReturnValue({
 		u5: null,
@@ -227,6 +259,24 @@ describe("AccountsPage", () => {
 		expect(scope.getByText("7%")).toBeTruthy();
 		expect(scope.getByText("18%")).toBeTruthy();
 		expect(scope.getByText(/3일 후 리셋|resets in 3d/i)).toBeTruthy();
+	});
+
+	it("says which account no agent has run on through Dure yet", () => {
+		useStore.setState({
+			accounts: [
+				{ id: "acc-used", provider: "claude", name: "used", dir: "/tmp/claude-used" },
+				{ id: "acc-new", provider: "claude", name: "new", dir: "/tmp/claude-new" },
+			],
+		});
+		useAccountsWithoutAgentRunsMock.mockReturnValue(new Set(["acc-new"]));
+		render(<AccountsPage onClose={() => {}} />);
+		const notes = document.querySelectorAll('[data-slot="account-note"]');
+		expect(notes).toHaveLength(1);
+		const row = notes[0]?.closest('[role="radio"]') as HTMLElement;
+		expect(within(row).getByText("new")).toBeTruthy();
+		expect(notes[0]?.textContent).toMatch(
+			/아직 Dure에서 이 계정으로 실행한 에이전트가 없습니다|No agent has run on this account through Dure yet/,
+		);
 	});
 
 	it("shows each Claude account's own model weekly window from the account usage check", () => {
@@ -379,6 +429,95 @@ describe("AccountsPage", () => {
 		expect(preflightAccountProfileCreationMock).toHaveBeenCalledWith(
 			accountProviders()[0],
 		);
+	});
+});
+
+describe("AccountsPage sign-in state", () => {
+	// Every earlier render cached its logins' identities for 20 s.
+	let hoursAhead = 0;
+	let clock: { mockRestore(): void } | undefined;
+	beforeEach(() => {
+		hoursAhead += 1;
+		clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + hoursAhead * 3_600_000);
+	});
+	afterEach(() => clock?.mockRestore());
+
+	it("offers a sign-in for an account its provider holds no login for (#1293)", async () => {
+		const lapsed: AccountProfile = {
+			id: "acc-lapsed",
+			provider: "claude",
+			name: "lapsed",
+			dir: "/tmp/claude-lapsed",
+		};
+		useStore.setState({
+			accounts: [
+				lapsed,
+				{ id: "acc-current", provider: "claude", name: "current", dir: "/tmp/claude-current" },
+			],
+		});
+		signOut(`claude|${lapsed.dir}`);
+		const onClose = vi.fn();
+		render(<AccountsPage onClose={onClose} />);
+		const signIn = await screen.findByRole("button", {
+			name: t("common.loginWithName", { name: "lapsed" }),
+		});
+		expect(screen.getAllByText(t("agents.status.signedOut"))).toHaveLength(1);
+		expect(screen.queryByText(t("settings.accounts.activeSignedOut"))).toBeNull();
+		expect(
+			screen.queryByRole("button", {
+				name: t("common.loginWithName", { name: "current" }),
+			}),
+		).toBeNull();
+		fireEvent.click(signIn);
+		expect(openCommandTerminalOn).toHaveBeenCalledWith(expect.anything(), {
+			title: t("common.loginWithName", { name: "lapsed" }),
+			command: providerLoginCmd("claude", lapsed),
+			closeOnSuccess: true,
+		});
+		expect(onClose).toHaveBeenCalledOnce();
+		// The sign-in is not a click on the row, which would switch accounts.
+		expect(useStore.getState().activeAccounts.claude).toBeUndefined();
+	});
+
+	it("warns that new agents use the active login when it is signed out", async () => {
+		signOut("codex|");
+		render(<AccountsPage onClose={() => {}} />);
+		const name = t("common.systemDefault");
+		const signIn = await screen.findByRole("button", {
+			name: t("common.loginWithName", { name }),
+		});
+		// Before any account is added, the default login is the active one.
+		expect(screen.getByText(t("settings.accounts.activeSignedOut"))).toBeTruthy();
+		expect(screen.queryByText(t("agents.status.signedOut"))).toBeNull();
+		fireEvent.click(signIn);
+		expect(openCommandTerminalOn).toHaveBeenCalledWith(
+			expect.anything(),
+			expect.objectContaining({ command: providerLoginCmd("codex") }),
+		);
+	});
+});
+
+describe("AccountsPage account rows", () => {
+	it("shows email and plan on one line and keeps the profile folder in the menu", async () => {
+		const dir = "/tmp/claude-identity-row";
+		useStore.setState({
+			accounts: [{ id: "acc-identity", provider: "claude", name: "identity", dir }],
+		});
+		accountLoginIdentityMock.mockImplementation(async (_provider, requested) =>
+			requested === dir
+				? { status: "authenticated", email: "row@example.com", plan: "Max" }
+				: login("authenticated"),
+		);
+		render(<AccountsPage onClose={() => {}} />);
+		expect(await screen.findByText("row@example.com · Max")).toBeTruthy();
+		expect(screen.queryByText(dir)).toBeNull();
+		fireEvent.pointerDown(screen.getByTitle(t("settings.accounts.actionsMenu")), {
+			button: 0,
+			ctrlKey: false,
+		});
+		expect(await screen.findByText(dir)).toBeTruthy();
+		fireEvent.click(screen.getByRole("menuitem", { name: t("settings.storage.revealInFolder") }));
+		expect(revealItemInDir).toHaveBeenCalledWith(dir);
 	});
 });
 

@@ -5,7 +5,6 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ensureHeadroom } from "../lib/build-storage-admission.mjs";
-import { buildStorageBudget } from "../lib/disk-space.mjs";
 import { availableBytes, repositoryRoots } from "../lib/disk-reclaim.mjs";
 import { rustToolchainTestEnvironment } from "../lib/rust-toolchain-test-environment.mjs";
 
@@ -14,7 +13,6 @@ const admission = ensureHeadroom({
   cwd: repo,
   label: "app startup ownership module tests",
   buildClass: "cli",
-  requestedBytes: buildStorageBudget("cli"),
   // Preserve caches while applying the existing budget/floor/reservation
   // authority. Refuse admission if it would require reclaiming outputs.
   reclaimOutputs: () => ({

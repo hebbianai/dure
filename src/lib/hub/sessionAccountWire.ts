@@ -47,6 +47,9 @@ export interface SessionAccountChoiceReply {
 	};
 	/** The separate limits the desktop's account rows list; absent when none is in use. */
 	readonly separateLimits?: readonly SessionAccountSeparateLimitReply[];
+	/** Whether the backend hosting the session ran an Agent on this account
+	 * through Dure. Absent when it does not say, and for the default account. */
+	readonly agentRan?: boolean;
 }
 
 type HubSessionAccountOutcome =

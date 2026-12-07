@@ -33,6 +33,16 @@ pub struct AgentRecoveryRecordV1 {
     /// start. Selection skips them for the rest of the attempt.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unusable_targets: Vec<ProviderCredentialProfileV1>,
+    /// Logins this attempt did not move to because they belong to another
+    /// organization than the source's, or to one not known, and the policy
+    /// does not group them with it. Selection skips them too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other_organization_targets: Vec<ProviderCredentialProfileV1>,
+    /// A person kept the Agent on its account, so this attempt never moves
+    /// it: it waits for the reported reset when the policy continues after
+    /// one, and otherwise stops.
+    #[serde(default, skip_serializing_if = "crate::provider_recovery::is_false")]
+    pub pinned: bool,
     /// With no target, when the same account resends the input: the reset
     /// the provider reported for this failure plus a stable jitter. A turn
     /// sent this way never waits again.
@@ -42,6 +52,48 @@ pub struct AgentRecoveryRecordV1 {
     pub continuation: Option<AgentContinueTurnRequestV1>,
     pub stopped: Option<AgentRecoveryStopV1>,
     pub created_at_ms: i64,
+}
+
+impl AgentRecoveryRecordV1 {
+    /// Why the attempt keeps the Agent on its own account, while it has no
+    /// target: a person pinned it there, or every other account it could
+    /// use belongs to another organization.
+    #[must_use]
+    pub fn held(&self) -> Option<AgentRecoveryHoldV1> {
+        hold(
+            self.target.as_ref(),
+            self.pinned,
+            &self.other_organization_targets,
+        )
+    }
+}
+
+impl AgentNativeRecoveryRecordV1 {
+    /// See `AgentRecoveryRecordV1::held`.
+    #[must_use]
+    pub fn held(&self) -> Option<AgentRecoveryHoldV1> {
+        hold(
+            self.target.as_ref(),
+            self.pinned,
+            &self.other_organization_targets,
+        )
+    }
+}
+
+fn hold(
+    target: Option<&ProviderRecoveryAccountV1>,
+    pinned: bool,
+    other_organization_targets: &[ProviderCredentialProfileV1],
+) -> Option<AgentRecoveryHoldV1> {
+    if target.is_some() {
+        None
+    } else if pinned {
+        Some(AgentRecoveryHoldV1::Pinned)
+    } else if !other_organization_targets.is_empty() {
+        Some(AgentRecoveryHoldV1::OtherOrganization)
+    } else {
+        None
+    }
 }
 
 /// A native terminal turn its Host saw settle on a typed API failure: the
@@ -101,6 +153,12 @@ pub struct AgentNativeRecoveryRecordV1 {
     /// start. Selection skips them for the rest of the attempt.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unusable_targets: Vec<ProviderCredentialProfileV1>,
+    /// See `AgentRecoveryRecordV1::other_organization_targets`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other_organization_targets: Vec<ProviderCredentialProfileV1>,
+    /// See `AgentRecoveryRecordV1::pinned`.
+    #[serde(default, skip_serializing_if = "crate::provider_recovery::is_false")]
+    pub pinned: bool,
     /// With no target, when the same terminal receives the continuation: the
     /// reported reset plus a stable jitter. A terminal that fails again
     /// before completing another turn never waits again.
@@ -229,6 +287,24 @@ impl AgentRecoveryAttemptV1 {
     }
 
     #[must_use]
+    pub fn other_organization_targets(&self) -> &[ProviderCredentialProfileV1] {
+        match self {
+            Self::Conversation(record) => &record.other_organization_targets,
+            Self::Native(record) => &record.other_organization_targets,
+        }
+    }
+
+    /// Why the attempt keeps the Agent on its own account; see
+    /// `AgentRecoveryRecordV1::held`.
+    #[must_use]
+    pub fn held(&self) -> Option<AgentRecoveryHoldV1> {
+        match self {
+            Self::Conversation(record) => record.held(),
+            Self::Native(record) => record.held(),
+        }
+    }
+
+    #[must_use]
     pub fn stopped(&self) -> Option<&AgentRecoveryStopV1> {
         match self {
             Self::Conversation(record) => record.stopped.as_ref(),
@@ -282,6 +358,17 @@ fn runtime_attempt_at(attempt_id: &str, index: usize) -> String {
     } else {
         format!("{attempt_id}-target-{index}")
     }
+}
+
+/// Why recovery keeps an Agent on its own account instead of moving it.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentRecoveryHoldV1 {
+    /// A person kept the Agent on its account.
+    Pinned,
+    /// Every other account recovery could use belongs to another
+    /// organization than the Agent's account, or to one not known.
+    OtherOrganization,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -341,7 +428,32 @@ pub struct AgentSignedOutSwitchV1 {
     pub stopped_attention_id: Option<String>,
 }
 
+/// Logins an attempt sets aside before it selects again, by why: ones it
+/// cannot use, and ones outside the source's organization.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct AgentRecoverySetAsideV1 {
+    pub unusable: Vec<ProviderCredentialProfileV1>,
+    pub other_organization: Vec<ProviderCredentialProfileV1>,
+}
+
 pub trait AgentRecoveryStore: Send + Sync {
+    /// When a person kept the Agent on its account, or `None` when recovery
+    /// may move it.
+    fn agent_recovery_pin<'a>(
+        &'a self,
+        agent_id: &'a AgentIdV1,
+    ) -> DomainStoreFuture<'a, Option<i64>>;
+
+    /// Keeps the Agent on its account (`pinned`), or lets recovery move it
+    /// again. An attempt that has not moved the Agent yet stays on its
+    /// account from its next selection. Returns the pin as stored.
+    fn put_agent_recovery_pin<'a>(
+        &'a self,
+        agent_id: &'a AgentIdV1,
+        pinned: bool,
+        observed_at_ms: i64,
+    ) -> DomainStoreFuture<'a, Option<i64>>;
+
     fn latest_agent_recovery<'a>(
         &'a self,
         agent_id: &'a AgentIdV1,
@@ -378,6 +490,13 @@ pub trait AgentRecoveryStore: Send + Sync {
         attempt_id: &'a str,
     ) -> DomainStoreFuture<'a, Option<AgentRecoveryAttemptV1>>;
 
+    /// Every attempt recovery made for the Agent, oldest first, Chat and
+    /// terminal alike.
+    fn agent_recovery_attempts<'a>(
+        &'a self,
+        agent_id: &'a AgentIdV1,
+    ) -> DomainStoreFuture<'a, Vec<AgentRecoveryAttemptV1>>;
+
     fn agents_with_recovery(&self) -> DomainStoreFuture<'_, Vec<AgentIdV1>>;
 
     /// Atomically retains the exact continuation and admits its existing
@@ -388,7 +507,7 @@ pub trait AgentRecoveryStore: Send + Sync {
         observed_at_ms: i64,
     ) -> DomainStoreFuture<'a, Option<AgentTurnEffectReceiptV1>>;
 
-    /// Sets `unusable` aside for an attempt that has not started its
+    /// Sets the `set_aside` logins aside for an attempt that has not started its
     /// continuation and selects again from the policy with the same rule as
     /// the first choice, so fresh usage can also reorder it. Without a next
     /// account the attempt follows the first choice's rule too: while none of
@@ -399,7 +518,7 @@ pub trait AgentRecoveryStore: Send + Sync {
     fn reselect_agent_recovery_target<'a>(
         &'a self,
         attempt_id: &'a str,
-        unusable: &'a [ProviderCredentialProfileV1],
+        set_aside: &'a AgentRecoverySetAsideV1,
         failure_code: Option<&'a str>,
         observed_at_ms: i64,
     ) -> DomainStoreFuture<'a, AgentRecoveryAttemptV1>;

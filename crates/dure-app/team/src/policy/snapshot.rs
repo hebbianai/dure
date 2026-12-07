@@ -1,0 +1,163 @@
+//! Policy facts held in memory: what a store loads for one evaluation, and
+//! what the contract tests run against with no store at all.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::id::{DeviceId, OrgId, PrincipalId, RelationId, ResourceId, ResourceKind, RoleName};
+use crate::policy::facts::{MAX_SET_ROWS, PolicyFacts};
+use crate::policy::relation::{RelationRow, Subject};
+use crate::principal::{DeviceFacts, OrganizationFacts, PrincipalFacts};
+use crate::resource::{ResourceRef, Scope};
+
+#[derive(Clone, Debug, Default)]
+pub struct PolicySnapshot {
+    organizations: BTreeMap<OrgId, OrganizationFacts>,
+    principals: BTreeMap<PrincipalId, PrincipalFacts>,
+    devices: BTreeMap<DeviceId, DeviceFacts>,
+    parents: BTreeMap<ResourceRef, ResourceRef>,
+    owners: BTreeMap<ResourceRef, PrincipalId>,
+    made_for: BTreeMap<ResourceRef, Vec<PrincipalId>>,
+    rows: Vec<RelationRow>,
+}
+
+impl PolicySnapshot {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn add_organization(&mut self, id: OrgId, facts: OrganizationFacts) -> &mut Self {
+        self.organizations.insert(id, facts);
+        self
+    }
+
+    pub fn add_principal(&mut self, id: PrincipalId, facts: PrincipalFacts) -> &mut Self {
+        self.principals.insert(id, facts);
+        self
+    }
+
+    pub fn add_device(&mut self, id: DeviceId, facts: DeviceFacts) -> &mut Self {
+        self.devices.insert(id, facts);
+        self
+    }
+
+    pub fn set_parent(&mut self, child: ResourceRef, parent: ResourceRef) -> &mut Self {
+        self.parents.insert(child, parent);
+        self
+    }
+
+    pub fn set_owner(&mut self, resource: ResourceRef, owner: PrincipalId) -> &mut Self {
+        self.owners.insert(resource, owner);
+        self
+    }
+
+    pub fn set_made_for(&mut self, resource: ResourceRef, people: Vec<PrincipalId>) -> &mut Self {
+        self.made_for.insert(resource, people);
+        self
+    }
+
+    pub fn add_row(&mut self, row: RelationRow) -> &mut Self {
+        self.rows.push(row);
+        self
+    }
+
+    pub fn remove_row(&mut self, id: &RelationId) -> &mut Self {
+        self.rows.retain(|row| &row.id != id);
+        self
+    }
+
+    pub fn rows(&self) -> &[RelationRow] {
+        &self.rows
+    }
+}
+
+fn is_own(row: &RelationRow, principal: &PrincipalId) -> bool {
+    matches!(&row.subject, Subject::Principal { id } if id == principal)
+}
+
+fn page<T: Ord + Clone>(found: BTreeSet<T>, after: Option<&T>, limit: usize) -> Vec<T> {
+    found
+        .into_iter()
+        .filter(|item| after.is_none_or(|after| item > after))
+        .take(limit)
+        .collect()
+}
+
+impl PolicyFacts for PolicySnapshot {
+    fn principal(&self, id: &PrincipalId) -> Option<PrincipalFacts> {
+        self.principals.get(id).cloned()
+    }
+
+    fn device(&self, id: &DeviceId) -> Option<DeviceFacts> {
+        self.devices.get(id).cloned()
+    }
+
+    fn organization(&self, id: &OrgId) -> Option<OrganizationFacts> {
+        self.organizations.get(id).cloned()
+    }
+
+    fn parent(&self, resource: &ResourceRef) -> Option<ResourceRef> {
+        self.parents.get(resource).cloned()
+    }
+
+    fn owner(&self, resource: &ResourceRef) -> Option<PrincipalId> {
+        self.owners.get(resource).cloned()
+    }
+
+    fn made_for(&self, resource: &ResourceRef) -> Vec<PrincipalId> {
+        self.made_for.get(resource).cloned().unwrap_or_default()
+    }
+
+    fn own_rows(&self, principal: &PrincipalId, object: &ResourceRef) -> Vec<RelationRow> {
+        self.rows
+            .iter()
+            .filter(|row| &row.object == object && is_own(row, principal))
+            .cloned()
+            .collect()
+    }
+
+    fn set_rows(&self, object: &ResourceRef) -> Vec<RelationRow> {
+        self.rows
+            .iter()
+            .filter(|row| &row.object == object && matches!(row.subject, Subject::Set(_)))
+            .take(MAX_SET_ROWS)
+            .cloned()
+            .collect()
+    }
+
+    fn candidate_objects(
+        &self,
+        principal: &PrincipalId,
+        scope: &Scope,
+        kind: &ResourceKind,
+        after: Option<&ResourceId>,
+        limit: usize,
+    ) -> Vec<ResourceId> {
+        let found = self
+            .rows
+            .iter()
+            .filter(|row| &row.object.scope == scope && &row.object.kind == kind)
+            .filter(|row| is_own(row, principal) || matches!(row.subject, Subject::Set(_)))
+            .map(|row| row.object.id.clone())
+            .collect();
+        page(found, after, limit)
+    }
+
+    fn holders(
+        &self,
+        object: &ResourceRef,
+        role: Option<&RoleName>,
+        after: Option<&PrincipalId>,
+        limit: usize,
+    ) -> Vec<PrincipalId> {
+        let found = self
+            .rows
+            .iter()
+            .filter(|row| &row.object == object && role.is_none_or(|role| &row.role == role))
+            .filter_map(|row| match &row.subject {
+                Subject::Principal { id } => Some(id.clone()),
+                Subject::Set(_) => None,
+            })
+            .collect();
+        page(found, after, limit)
+    }
+}

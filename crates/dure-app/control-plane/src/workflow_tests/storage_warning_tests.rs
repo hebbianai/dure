@@ -1,0 +1,114 @@
+use super::child_result_delivery_tests::{
+    PARENT_SESSION, PARENT_WORKSPACE, parent_message, report_child, spawn_linked_child,
+};
+use super::*;
+use crate::child_result_delivery::ChildParent;
+use crate::storage_warning::{self, StorageWarnings, lead_key, message_ids};
+use dure_app::AgentSpawnParentV1;
+use dure_git_checkout::GitCheckoutVolume;
+
+const GIB: u64 = 1024 * 1024 * 1024;
+const VOLUME: &str = "fixture-volume";
+
+fn volume(free_bytes: u64) -> Option<GitCheckoutVolume> {
+    Some(GitCheckoutVolume {
+        id: VOLUME.into(),
+        free_bytes,
+        total_bytes: 1000 * GIB,
+    })
+}
+
+fn roomy(_: &std::path::Path) -> Option<GitCheckoutVolume> {
+    volume(500 * GIB)
+}
+
+fn low(_: &std::path::Path) -> Option<GitCheckoutVolume> {
+    volume(10 * GIB)
+}
+
+#[tokio::test]
+async fn a_low_volume_warns_the_lead_of_its_projects_runs_once() {
+    let (_root, mut state, _launcher, prompt_deliverer) = fixture_with_delivery(
+        vec![LaunchOutcome::Succeed],
+        vec![DeliveryOutcome::Succeed; 4],
+    )
+    .await;
+    make_fixture_mutation_authority(&mut state);
+    let (context, _) = prepare_exact_session_run(&state).await;
+    let (_child, _repository) = spawn_linked_child(&state).await;
+    let mut warnings = StorageWarnings::default();
+
+    storage_warning::tick(&state, &mut warnings, roomy)
+        .await
+        .unwrap();
+    assert!(warnings.episode(VOLUME).is_none());
+    assert!(prompt_deliverer.requests().is_empty());
+
+    storage_warning::tick(&state, &mut warnings, low)
+        .await
+        .unwrap();
+    let episode = warnings.episode(VOLUME).unwrap().clone();
+    assert_eq!(episode.lowest_free_bytes, 10 * GIB);
+    let lead = ChildParent::Session(AgentSpawnParentV1 {
+        session_id: PARENT_SESSION.into(),
+        workspace_id: PARENT_WORKSPACE.into(),
+    });
+    let ids = message_ids(VOLUME, &episode, &lead_key(&lead));
+    let message = parent_message(&state, &context, &ids.interaction_id).await;
+    assert_eq!(message["kind"], "message", "{message}");
+    assert_eq!(message["common"]["title"], "Disk space is low on this host");
+    let body = message["common"]["descriptionMarkdown"].as_str().unwrap();
+    assert!(
+        body.starts_with(
+            "Free space on the volume holding Child result fixture is **10.0 GiB of 1000.0 GiB**, below the 20.0 GiB line."
+        ),
+        "{body}"
+    );
+    assert!(body.contains("`dure storage`"));
+    // The lead is woken once; the worker it started is not told.
+    let wakes = prompt_deliverer.requests();
+    assert_eq!(wakes.len(), 1);
+    assert_eq!(wakes[0].session.session_id, PARENT_SESSION);
+
+    // Still low: the episode has already warned its lead.
+    storage_warning::tick(&state, &mut warnings, low)
+        .await
+        .unwrap();
+    // A restarted control plane reads the episode back and warns nobody.
+    let mut restarted = StorageWarnings::default();
+    storage_warning::tick(&state, &mut restarted, low)
+        .await
+        .unwrap();
+    assert_eq!(restarted.episode(VOLUME), Some(&episode));
+    assert_eq!(prompt_deliverer.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn a_lead_whose_runs_there_have_all_ended_hears_nothing() {
+    let (_root, mut state, _launcher, prompt_deliverer) = fixture_with_delivery(
+        vec![LaunchOutcome::Succeed],
+        vec![DeliveryOutcome::Succeed; 4],
+    )
+    .await;
+    make_fixture_mutation_authority(&mut state);
+    prepare_exact_session_run(&state).await;
+    let (child, _repository) = spawn_linked_child(&state).await;
+    // The child's own Host says its terminal exited.
+    let authority = state
+        .store
+        .agent_checkpoint_binding_authority(&child.plan.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    report_child(&state, &authority, "exited", "waiting", ("none", None), "1");
+
+    let mut warnings = StorageWarnings::default();
+    storage_warning::tick(&state, &mut warnings, low)
+        .await
+        .unwrap();
+    assert!(
+        warnings.episode(VOLUME).is_some(),
+        "the episode still opens"
+    );
+    assert!(prompt_deliverer.requests().is_empty());
+}

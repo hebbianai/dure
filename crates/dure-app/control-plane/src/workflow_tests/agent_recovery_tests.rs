@@ -257,6 +257,24 @@ async fn recovery_pool_fixture_on(
             name: format!("Shared account {reference}"),
         });
     }
+    // Each login is an individual plan in its own organization, so recovery
+    // may move between them; a test about the boundary rewrites them.
+    let personal = if provider == "claude" {
+        "claude_max"
+    } else {
+        "plus"
+    };
+    let home = accounts_root.parent().unwrap();
+    write_provider_login(home, provider, None, "personal-source", personal);
+    for reference in accounts {
+        write_provider_login(
+            home,
+            provider,
+            Some(&format!("{provider}-{reference}")),
+            &format!("personal-{reference}"),
+            personal,
+        );
+    }
     // A reset fixture fails ten minutes ago, after recovery was turned on.
     let failed_at_ms = now_ms().unwrap() - reset_at_ms.map_or(0, |_| 10 * 60 * 1000);
     state
@@ -270,6 +288,7 @@ async fn recovery_pool_fixture_on(
                 enabled: reset_at_ms.is_none() || !pool.is_empty(),
                 accounts: pool,
                 continue_after_reset: reset_at_ms.is_some(),
+                groups: Vec::new(),
             },
             failed_at_ms - 1,
         )
@@ -795,6 +814,91 @@ async fn recovery_get_serves_each_login_observation_when_asked() {
     assert!(!observed.to_string().contains("codex-spare"));
 }
 
+/// The account IDs `provider_recovery.get` names as logins an Agent ran on.
+async fn agent_ran(state: &Arc<ServiceState>) -> Vec<String> {
+    let read = request_over_test_connection(
+        Arc::clone(state),
+        "provider_recovery.get",
+        "account_recovery.v1",
+        json!({ "schemaVersion": 1, "providerId": "codex" }),
+    )
+    .await;
+    read["result"]["agentRan"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|profile| profile["referenceId"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// `provider_recovery.get` names the logins Dure ran an Agent on, so a
+/// client can say which one no Agent ran on yet, and recovery prefers a
+/// login an Agent ran on over one with equal headroom that none did: the
+/// latter may open on its provider's one-time notices, which wait for a
+/// person.
+#[tokio::test]
+async fn recovery_serves_and_prefers_the_logins_an_agent_ran_on() {
+    let (_root, state, _, agent_id) =
+        recovery_pool_fixture(&["never-ran", "ran"], &[], |_, _| false).await;
+    let provider_id = ProviderIdV1::new("codex").unwrap();
+    // The limited Agent runs on the provider's default login.
+    assert!(agent_ran(&state).await.is_empty());
+
+    let ran = dure_app::ProviderCredentialProfileStore::provider_credential_profiles(
+        state.store.as_ref(),
+        &provider_id,
+    )
+    .await
+    .unwrap()
+    .into_iter()
+    .find(|profile| profile.reference_id == "ran")
+    .unwrap();
+    let teammate = AgentIdV1::new("account-recovery-teammate").unwrap();
+    state
+        .store
+        .upsert_agent(&AgentRecordV1 {
+            agent_id: teammate.clone(),
+            workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
+            provider_id: provider_id.clone(),
+            display_name: "Teammate".into(),
+            created_at_ms: 3,
+            updated_at_ms: 3,
+        })
+        .await
+        .unwrap();
+    dure_app::AgentRuntimeTransitionStore::initialize_agent_runtime_selection(
+        state.store.as_ref(),
+        &dure_app::AgentRuntimeSelectionV1 {
+            schema_version: 1,
+            agent_id: teammate,
+            provider_id,
+            interaction_profile: dure_app::AgentInteractionProfileV1::StructuredProtocol,
+            execution_profile: AgentExecutionProfileV1::CredentialReference {
+                reference_id: ran.reference_id,
+                credential_generation: Some(ran.credential_generation),
+            },
+            permission_mode: dure_app::ProviderPermissionModeV1::Default,
+            model: None,
+            effort: None,
+            revision: 1,
+            selected_by_operation_id: None,
+            updated_at_ms: 3,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(agent_ran(&state).await, ["ran"]);
+
+    // Neither login has a usage reading; policy order alone would pick
+    // "never-ran".
+    assert_eq!(
+        crate::agent_recovery::advance(&state, &agent_id).await,
+        Ok(crate::agent_recovery::AgentRecoveryHoldV1::Owned)
+    );
+    assert_eq!(selected_reference(&state, &agent_id).await, "ran");
+    assert_eq!(agent_ran(&state).await, ["ran"]);
+}
+
 #[tokio::test]
 async fn independent_clients_observe_the_same_retained_recovery_and_canonical_send_receipt() {
     let (_root, state, runtime, agent_id) = recovery_fixture(false).await;
@@ -807,6 +911,7 @@ async fn independent_clients_observe_the_same_retained_recovery_and_canonical_se
     )
     .await;
     assert!(empty["result"]["recovery"].is_null());
+    assert_eq!(empty["result"]["moves"], json!([]));
     let record = state
         .store
         .prepare_agent_recovery(&agent_id, now_ms().unwrap(), None)
@@ -842,6 +947,11 @@ async fn independent_clients_observe_the_same_retained_recovery_and_canonical_se
             record.attempt_id
         );
         assert_eq!(settled["result"]["recovery"]["turnState"], "accepted");
+        // Every client lists the same move, on the failed item it answered.
+        let moves = settled["result"]["moves"].as_array().unwrap();
+        assert_eq!(moves.len(), 1, "{settled}");
+        assert_eq!(moves[0]["attemptId"], record.attempt_id);
+        assert_eq!(moves[0]["failureItemId"], record.failure.item_id.as_str());
     }
     assert_eq!(runtime.opens.load(Ordering::SeqCst), 1);
     assert_eq!(runtime.commands.inputs.lock().unwrap().len(), 1);
@@ -1062,13 +1172,13 @@ async fn recovery_skips_signed_out_full_and_same_logins_the_app_observed() {
                 ]}),
             );
             // The source runs on the default login, which is also registered.
-            write(
-                home.join(".codex/auth.json"),
-                json!({"tokens": {"account_id": "chatgpt-shared"}}),
-            );
-            write(
-                home.join("accounts/codex-same-login/auth.json"),
-                json!({"tokens": {"account_id": "chatgpt-shared"}}),
+            write_provider_login(home, "codex", None, "chatgpt-shared", "plus");
+            write_provider_login(
+                home,
+                "codex",
+                Some("codex-same-login"),
+                "chatgpt-shared",
+                "plus",
             );
             false
         },
@@ -1254,7 +1364,7 @@ async fn a_limited_turn_waits_for_its_reported_reset_without_sending() {
     // A Chat Agent's sign-out is its failed turn, not a terminal to move.
     assert_eq!(
         waits["result"],
-        json!({ "schemaVersion": 1, "waits": [wait], "signedOutSwitches": [] })
+        json!({ "schemaVersion": 1, "waits": [wait], "signedOutSwitches": [], "held": [] })
     );
     // A stopped wait leaves the list, and its Agent's read omits it.
     state
@@ -1409,4 +1519,349 @@ async fn a_switch_with_every_login_set_aside_waits_for_the_reset_instead() {
         })
     );
     assert!(runtime.commands.inputs.lock().unwrap().is_empty());
+}
+
+/// Every login answers signed in without running Claude Code.
+fn claude_logins_signed_in(state: &mut ServiceState, home: &Path) {
+    state.credential_profiles = Arc::new(
+        provider_credential_profile::ProviderCredentialProfileRegistry::with_launch_preparer(
+            home.to_path_buf(),
+            Arc::clone(&state.store),
+            Arc::new(SignedOutProfiles {
+                signed_out: Vec::new(),
+                delegate:
+                    provider_credential_profile::NativeProviderCredentialProfileLaunchPreparer::new(
+                        home.to_path_buf(),
+                        Some(home.to_path_buf()),
+                    ),
+            }),
+        ),
+    );
+}
+
+/// One move the organization boundary decides for a Claude agent stopped at
+/// its limit: the organization and plan the provider records for the
+/// agent's login and for the one allowed account, `None` for a login with no
+/// record, and whether the policy groups the two.
+struct BoundaryCase {
+    name: &'static str,
+    source: Option<(&'static str, &'static str)>,
+    target: Option<(&'static str, &'static str)>,
+    grouped: bool,
+    moves: bool,
+}
+
+const BOUNDARY_CASES: &[BoundaryCase] = &[
+    BoundaryCase {
+        name: "personal to personal",
+        source: Some(("org-personal-a", "claude_max")),
+        target: Some(("org-personal-b", "claude_pro")),
+        grouped: false,
+        moves: true,
+    },
+    BoundaryCase {
+        name: "personal to team",
+        source: Some(("org-personal-a", "claude_max")),
+        target: Some(("org-team-a", "claude_team")),
+        grouped: false,
+        moves: false,
+    },
+    BoundaryCase {
+        name: "team A to team B",
+        source: Some(("org-team-a", "claude_team")),
+        target: Some(("org-team-b", "claude_enterprise")),
+        grouped: false,
+        moves: false,
+    },
+    BoundaryCase {
+        name: "team A to team A",
+        source: Some(("org-team-a", "claude_team")),
+        target: Some(("org-team-a", "claude_team")),
+        grouped: false,
+        moves: true,
+    },
+    BoundaryCase {
+        name: "unknown plan",
+        source: Some(("org-console", "api_console")),
+        target: Some(("org-personal-b", "claude_pro")),
+        grouped: false,
+        moves: false,
+    },
+    BoundaryCase {
+        name: "unknown organization",
+        source: Some(("org-personal-a", "claude_max")),
+        target: None,
+        grouped: false,
+        moves: false,
+    },
+    BoundaryCase {
+        name: "explicit group across organizations",
+        source: Some(("org-team-a", "claude_team")),
+        target: Some(("org-team-b", "claude_enterprise")),
+        grouped: true,
+        moves: true,
+    },
+];
+
+/// Recovery moves an agent only within its login's organization, between
+/// two personal plans, or within a group the policy names. A refused move
+/// leaves the agent on its account, says why, and launches nothing.
+#[tokio::test]
+async fn recovery_moves_an_agent_only_within_its_organizations_boundary() {
+    for case in BOUNDARY_CASES {
+        let (_root, state, runtime, agent_id) = recovery_pool_fixture_on(
+            "claude",
+            None,
+            &["other"],
+            &[],
+            |state, home| {
+                claude_logins_signed_in(state, home);
+                for (directory, login) in [(None, case.source), (Some("claude-other"), case.target)]
+                {
+                    match login {
+                        Some((organization, plan)) => {
+                            write_provider_login(home, "claude", directory, organization, plan)
+                        }
+                        None => {
+                            let record = directory
+                                .map_or_else(
+                                    || home.to_path_buf(),
+                                    |name| home.join("accounts").join(name),
+                                )
+                                .join(".claude.json");
+                            fs::remove_file(record).unwrap();
+                        }
+                    }
+                }
+                false
+            },
+            None,
+        )
+        .await;
+        if case.grouped {
+            let policy = state
+                .store
+                .provider_recovery_policy(&ProviderIdV1::new("claude").unwrap())
+                .await
+                .unwrap()
+                .unwrap();
+            state
+                .store
+                .put_provider_recovery_policy(
+                    &ProviderRecoveryPolicyPutV1 {
+                        schema_version: 1,
+                        provider_id: policy.provider_id,
+                        expected_revision: policy.revision,
+                        idempotency_key: "group-default-and-other".into(),
+                        enabled: true,
+                        accounts: policy.accounts,
+                        continue_after_reset: false,
+                        groups: vec![dure_app::ProviderRecoveryGroupV1 {
+                            name: "Both companies".into(),
+                            accounts: vec!["default".into(), "other".into()],
+                        }],
+                    },
+                    policy.updated_at_ms,
+                )
+                .await
+                .unwrap();
+        }
+        let advanced = crate::agent_recovery::advance(&state, &agent_id).await;
+        let record = recovery_record(&state, &agent_id).await;
+        let read = request_over_test_connection(
+            Arc::clone(&state),
+            "agent_recovery.read",
+            "account_recovery.v1",
+            json!({ "schemaVersion": 1, "agentId": agent_id }),
+        )
+        .await;
+        if case.moves {
+            assert_eq!(
+                advanced,
+                Ok(crate::agent_recovery::AgentRecoveryHoldV1::Owned),
+                "{}: {record:?}",
+                case.name
+            );
+            assert!(
+                record.other_organization_targets.is_empty(),
+                "{}",
+                case.name
+            );
+            assert_eq!(
+                selected_reference(&state, &agent_id).await,
+                "other",
+                "{}",
+                case.name
+            );
+            assert!(
+                read["result"].get("held").is_none(),
+                "{}: {read}",
+                case.name
+            );
+            // The move names both accounts and the organizations their
+            // provider reports, for the Chat item it answered.
+            let moves = read["result"]["moves"].as_array().unwrap();
+            assert_eq!(moves.len(), 1, "{}: {read}", case.name);
+            assert_eq!(
+                moves[0]["failureItemId"],
+                record.failure.item_id.as_str(),
+                "{}",
+                case.name
+            );
+            for (side, name, login) in [
+                ("from", "default", case.source),
+                ("to", "Shared account other", case.target),
+            ] {
+                let (organization, plan) = login.unwrap();
+                assert_eq!(moves[0][side]["name"], name, "{}: {read}", case.name);
+                assert_eq!(
+                    moves[0][side]["organization"]["id"], organization,
+                    "{}: {read}",
+                    case.name
+                );
+                assert_eq!(
+                    moves[0][side]["organization"]["plan"], plan,
+                    "{}: {read}",
+                    case.name
+                );
+            }
+        } else {
+            assert_eq!(
+                advanced,
+                Err("agent_recovery_accounts_exhausted"),
+                "{}: {record:?}",
+                case.name
+            );
+            assert_eq!(
+                reference_ids(&record.other_organization_targets),
+                ["other"],
+                "{}",
+                case.name
+            );
+            assert_eq!(record.target, None, "{}", case.name);
+            assert_eq!(
+                record.stopped,
+                Some(AgentRecoveryStopV1::Exhausted),
+                "{}",
+                case.name
+            );
+            assert_eq!(
+                read["result"]["held"], "other_organization",
+                "{}: {read}",
+                case.name
+            );
+            assert_eq!(read["result"]["moves"], json!([]), "{}", case.name);
+            assert_eq!(runtime.opens.load(Ordering::SeqCst), 0, "{}", case.name);
+            assert_eq!(
+                selected_reference(&state, &agent_id).await,
+                "default",
+                "{}",
+                case.name
+            );
+            assert!(
+                runtime.commands.inputs.lock().unwrap().is_empty(),
+                "{}",
+                case.name
+            );
+        }
+    }
+}
+
+/// A pinned agent stays on its account at its limit: it waits for the
+/// reported reset when the policy continues after one, and otherwise stops,
+/// saying it was kept there. A pin set after the attempt chose a target
+/// still keeps it, since the target is checked again before the move.
+#[tokio::test]
+async fn a_pinned_agent_waits_on_its_own_account_instead_of_moving() {
+    let pin = |state: &Arc<ServiceState>, agent_id: &AgentIdV1, pinned: Option<bool>| {
+        let operation = if pinned.is_some() {
+            "agent_recovery.pin.put"
+        } else {
+            "agent_recovery.pin.get"
+        };
+        let mut body = json!({ "schemaVersion": 1, "agentId": agent_id });
+        if let Some(pinned) = pinned {
+            body["pinned"] = json!(pinned);
+        }
+        request_over_test_connection(
+            Arc::clone(state),
+            operation,
+            "account_recovery.boundary.v1",
+            body,
+        )
+    };
+    let read = |state: &Arc<ServiceState>, agent_id: &AgentIdV1| {
+        request_over_test_connection(
+            Arc::clone(state),
+            "agent_recovery.read",
+            "account_recovery.v1",
+            json!({ "schemaVersion": 1, "agentId": agent_id }),
+        )
+    };
+
+    // Pinned before the limit, with continuing after a reset on: it waits.
+    let reset_at_ms = now_ms().unwrap() + 60 * 60 * 1000;
+    let (_root, state, runtime, agent_id) =
+        recovery_pool_fixture_with(&["other"], &[], |_, _| false, Some(reset_at_ms)).await;
+    let pinned = pin(&state, &agent_id, Some(true)).await;
+    assert_eq!(pinned["result"]["pinned"], true, "{pinned}");
+    assert!(pinned["result"]["pinnedAtMs"].is_i64(), "{pinned}");
+    let hold = crate::agent_recovery::advance(&state, &agent_id).await;
+    assert!(
+        matches!(
+            hold,
+            Ok(crate::agent_recovery::AgentRecoveryHoldV1::WaitsUntil(_))
+        ),
+        "{hold:?}"
+    );
+    let record = recovery_record(&state, &agent_id).await;
+    assert!(record.pinned);
+    assert_eq!(record.target, None);
+    assert_eq!(read(&state, &agent_id).await["result"]["held"], "pinned");
+    // Every client's list of waits says why this one stays.
+    let waits = request_over_test_connection(
+        Arc::clone(&state),
+        "agent_recovery.waits",
+        "account_recovery.waits.v1",
+        json!({ "schemaVersion": 1 }),
+    )
+    .await;
+    assert_eq!(
+        waits["result"]["held"],
+        json!([{ "agentId": agent_id, "held": "pinned" }]),
+        "{waits}"
+    );
+    assert_eq!(runtime.opens.load(Ordering::SeqCst), 0);
+    assert_eq!(selected_reference(&state, &agent_id).await, "default");
+
+    // Pinned after the attempt chose a target, with no reset to wait for.
+    let (_root, state, runtime, agent_id) =
+        recovery_pool_fixture(&["other"], &[], |_, _| false).await;
+    let prepared = state
+        .store
+        .prepare_agent_recovery(&agent_id, now_ms().unwrap(), None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(prepared.target().unwrap().profile.reference_id, "other");
+    assert_eq!(
+        pin(&state, &agent_id, None).await["result"]["pinned"],
+        false
+    );
+    pin(&state, &agent_id, Some(true)).await;
+    assert_eq!(
+        crate::agent_recovery::advance(&state, &agent_id).await,
+        Err("agent_recovery_accounts_exhausted")
+    );
+    let record = recovery_record(&state, &agent_id).await;
+    assert!(record.pinned);
+    assert_eq!(record.stopped, Some(AgentRecoveryStopV1::Exhausted));
+    assert_eq!(read(&state, &agent_id).await["result"]["held"], "pinned");
+    assert_eq!(runtime.opens.load(Ordering::SeqCst), 0);
+    assert_eq!(selected_reference(&state, &agent_id).await, "default");
+
+    // Unpinned, the agent's next failure may move again.
+    let unpinned = pin(&state, &agent_id, Some(false)).await;
+    assert_eq!(unpinned["result"]["pinned"], false, "{unpinned}");
+    assert!(unpinned["result"]["pinnedAtMs"].is_null(), "{unpinned}");
 }

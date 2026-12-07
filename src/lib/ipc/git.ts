@@ -19,6 +19,7 @@ import {
 	type RemoteGitCheckoutHelperPath,
 } from "@/lib/scm/worktrees/remoteGitCheckoutHelper";
 import {
+	parseCheckoutStorage,
 	parseVolumeSpaces,
 	parseWorktreeReclaimOutcomes,
 	parseWorktreeReclaimScan,
@@ -148,10 +149,26 @@ export const removeGitCheckoutInstance = (
 		});
 
 /** The linked worktrees Dure created for one local project, each with whether
- *  it may be removed. Read-only; the backend's checkout authority decides. */
-export const scanReclaimableWorktrees = (repo: string) =>
-	invoke<unknown>("scan_reclaimable_worktrees", { repo }).then(
+ *  it may be removed. A worktree holding one of `protectedRoots`, the
+ *  registered project folders, is kept. Read-only; the backend's checkout
+ *  authority decides. */
+export const scanReclaimableWorktrees = (
+	repo: string,
+	protectedRoots: readonly string[],
+) =>
+	invoke<unknown>("scan_reclaimable_worktrees", { repo, protectedRoots }).then(
 		parseWorktreeReclaimScan,
+	);
+
+/** Every checkout of one local project with its build output and the free
+ *  space of its volume, plus the reclaim view of a scan. Walks the build
+ *  output, so it runs when Settings → Storage asks, not on a timer. */
+export const inspectCheckoutStorage = (
+	repo: string,
+	protectedRoots: readonly string[],
+) =>
+	invoke<unknown>("inspect_checkout_storage", { repo, protectedRoots }).then(
+		parseCheckoutStorage,
 	);
 
 /** Remove offered worktrees with plain `git worktree remove`, each re-checked
@@ -159,9 +176,10 @@ export const scanReclaimableWorktrees = (repo: string) =>
 export const reclaimWorktrees = (
 	repo: string,
 	instances: readonly GitCheckoutInstanceV1[],
+	protectedRoots: readonly string[],
 ) =>
-	invoke<unknown>("reclaim_worktrees", { repo, instances }).then((outcomes) =>
-		parseWorktreeReclaimOutcomes(outcomes, instances.length),
+	invoke<unknown>("reclaim_worktrees", { repo, instances, protectedRoots }).then(
+		(outcomes) => parseWorktreeReclaimOutcomes(outcomes, instances.length),
 	);
 
 /** Free space of the volume holding each local path, in order. */

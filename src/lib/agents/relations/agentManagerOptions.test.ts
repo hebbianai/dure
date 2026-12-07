@@ -3,7 +3,6 @@ import {
 	type AgentManagerCandidateFacts,
 	agentManagerCandidateDetails,
 	agentManagerCandidates,
-	agentManagerChoiceRefusal,
 } from "@/lib/agents/relations/agentManagerOptions";
 import { buildAgentRelations } from "@/lib/agents/relations/agentRelations";
 
@@ -100,60 +99,69 @@ describe("agentManagerCandidates", () => {
 		expect([...options.likely, ...options.rest]).toEqual([]);
 		expect(options.topLevel).toBe(true);
 	});
-});
 
-describe("agentManagerChoiceRefusal", () => {
-	const agents = [
-		{ id: "lead", projectId: "catchtype" },
-		{ id: "worker", projectId: "catchtype" },
-		{ id: "helper", projectId: "catchtype" },
-		{ id: "other", projectId: "dure" },
-		{ id: "solo", projectId: "catchtype" },
-	];
-	const relations = buildAgentRelations(
-		agents.map((agent) => agent.id),
-		[
-			{ child: "worker", manager: "lead", source: "run_parent_session" },
-			{ child: "helper", manager: "worker", source: "run_parent_session" },
-		],
-	);
-	const refusal = (agentIds: string[], manager: string) =>
-		agentManagerChoiceRefusal(
-			agentIds,
-			{ agentId: manager },
+	it("offers only managers that can hold the link: on the agents' backend, or none for agents no backend runs", () => {
+		const backends: Record<string, string | undefined> = {
+			lead: "local",
+			worker: "local",
+			helper: "remote",
+			solo: "local",
+			busy: undefined,
+		};
+		const backendOf = (agent: { id: string }) => backends[agent.id];
+		const onLocal = agentManagerCandidates(
+			["solo"],
 			agents,
 			relations,
+			{},
+			backendOf,
 		);
-
-	it("accepts every manager the menu offers", () => {
-		for (const manager of ["lead", "worker", "helper"]) {
-			expect(refusal(["solo"], manager)).toBeUndefined();
-		}
-		expect(refusal(["solo", "helper"], "lead")).toBeUndefined();
+		expect([...ids(onLocal.likely), ...ids(onLocal.rest)]).toEqual([
+			"lead",
+			"worker",
+		]);
+		const unbacked = agentManagerCandidates(
+			["busy"],
+			agents,
+			relations,
+			{},
+			backendOf,
+		);
+		expect([...unbacked.likely, ...unbacked.rest]).toEqual([]);
+		const mixed = agentManagerCandidates(
+			["solo", "busy"],
+			agents,
+			relations,
+			{},
+			backendOf,
+		);
+		expect([...mixed.likely, ...mixed.rest]).toEqual([]);
 	});
 
-	it("puts any Agent at the top level, and refuses one that is gone", () => {
-		const top = { topLevel: true } as const;
-		expect(
-			agentManagerChoiceRefusal(["helper", "other"], top, agents, relations),
-		).toBeUndefined();
-		for (const agentIds of [["gone"], ["solo", "gone"], []]) {
-			expect(agentManagerChoiceRefusal(agentIds, top, agents, relations)).toBe(
-				"agent_not_found",
-			);
-		}
-		expect(refusal(["solo", "gone"], "lead")).toBe("agent_not_found");
-	});
-
-	it("names why the menu would not offer a manager", () => {
-		expect(refusal(["solo"], "gone")).toBe("manager_not_found");
-		expect(refusal(["solo"], "solo")).toBe("manager_is_moving");
-		expect(refusal(["solo", "lead"], "lead")).toBe("manager_is_moving");
-		expect(refusal(["solo"], "other")).toBe("manager_other_project");
-		expect(refusal(["solo", "other"], "lead")).toBe("manager_other_project");
-		// Under an agent below it would close a cycle.
-		expect(refusal(["lead"], "helper")).toBe("manager_below");
-		expect(refusal(["solo", "worker"], "helper")).toBe("manager_below");
+	it("can put back only agents a person moved off their Run parent", () => {
+		const chosen = [
+			{ id: "lead", projectId: "catchtype" },
+			{
+				id: "moved",
+				projectId: "catchtype",
+				managerChoice: { topLevel: true } as const,
+			},
+			{
+				id: "back",
+				projectId: "catchtype",
+				managerChoice: { runParent: true } as const,
+			},
+		];
+		const forest = buildAgentRelations(
+			chosen.map((agent) => agent.id),
+			[],
+		);
+		const options = (agentIds: string[]) =>
+			agentManagerCandidates(agentIds, chosen, forest, {}).overridden;
+		expect(options(["moved"])).toBe(true);
+		expect(options(["back", "moved"])).toBe(true);
+		expect(options(["back"])).toBe(false);
+		expect(options(["lead"])).toBe(false);
 	});
 });
 

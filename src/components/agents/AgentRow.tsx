@@ -47,11 +47,18 @@ export function agentRecoveryText(
 	nowMs?: number,
 ): string | undefined {
 	if (note.switchingAccount) return t("agents.row.switchingAccount");
-	return note.continuesAtMs === undefined
-		? undefined
-		: t("agents.row.continuesAt", {
-				time: continuationTimeLabel(note.continuesAtMs, currentLang(), nowMs),
-			});
+	if (note.continuesAtMs === undefined) return undefined;
+	const time = continuationTimeLabel(note.continuesAtMs, currentLang(), nowMs);
+	// The time leads and the reason comes last, so a narrow row cuts the
+	// reason, never the time, whatever the account's name.
+	return note.heldReason
+		? t(
+				note.heldReason === "pinned"
+					? "agents.row.heldPinned"
+					: "agents.row.heldOtherOrganization",
+				{ account: note.heldAccount ?? t("common.default"), time },
+			)
+		: t("agents.row.continuesAt", { time });
 }
 
 /** What a program waits on in its terminal, in Dure's words, by the name
@@ -122,13 +129,21 @@ function activityText(activity: AgentRowActivity): {
 	}
 }
 
+/** How many agents a person is needed for, in the words every summary of
+ * several agents uses. */
+export function managedNeedYouText(count: number): string {
+	return count === 1
+		? t("agents.row.managedNeedYou.one")
+		: t("agents.row.managedNeedYou.other", { n: count });
+}
+
 /** What an agent manages, in one line: the same words on its row and on its
  * team line. */
 export function agentRowManagedText(managed: AgentRowManagedSummary): string {
 	return [
 		t("agents.row.manages", { n: managed.count }),
 		managed.needsPerson > 0
-			? t("agents.row.managedNeedYou", { n: managed.needsPerson })
+			? managedNeedYouText(managed.needsPerson)
 			: undefined,
 		managed.working > 0
 			? t("agents.row.managedWorking", { n: managed.working })
@@ -162,6 +177,7 @@ export function AgentRow({
 	selected = false,
 	picked,
 	onSelect,
+	name,
 	actions,
 }: {
 	row: AgentRowModel;
@@ -171,11 +187,23 @@ export function AgentRow({
 	/** Where it sits among the rows a list picked to act on together
 	 * (rowPicks.ts); absent when it is not picked. */
 	picked?: PickedRun;
-	onSelect?: (agentId: string, event: MouseEvent<HTMLButtonElement>) => void;
 	/** A card's controls, at its trailing edge beside the title. They use the
 	 * card's top corner, not a line of their own. Cards only. */
 	actions?: ReactNode;
-}) {
+} & (
+	| {
+			onSelect?: (agentId: string, event: MouseEvent<HTMLButtonElement>) => void;
+			name?: never;
+	  }
+	| {
+			onSelect?: never;
+			/** What the title line shows in place of the title's text: a control
+			 * of its own, such as the Work card's in-place rename
+			 * (AgentNameEdit). A row that holds a control is no button, so it
+			 * takes no onSelect. */
+			name?: ReactNode;
+	  }
+)) {
 	const now = useNowTick();
 	const meta = [
 		// Why the row is listed. A card stands in for a whole pane, so without
@@ -208,12 +236,13 @@ export function AgentRow({
 	if (variant === "line") {
 		const trailing = [meta, managed].filter(Boolean).join(" · ");
 		return (
-			<button
-				type="button"
-				data-slot="agent-row"
+			<AgentRowRoot
+				onPress={select}
 				data-variant="line"
-				className="flex w-full min-w-0 items-center gap-2 rounded-md px-1.5 py-1 text-left text-meta leading-4 outline-none hover:bg-glass-tint-hover focus-visible:inset-ring-1 focus-visible:inset-ring-ring"
-				onClick={select}
+				className={cn(
+					"flex w-full min-w-0 items-center gap-2 rounded-md px-1.5 py-1 text-left text-meta leading-4 outline-none focus-visible:inset-ring-1 focus-visible:inset-ring-ring",
+					select && "hover:bg-glass-tint-hover",
+				)}
 			>
 				{dot}
 				{path && (
@@ -221,21 +250,20 @@ export function AgentRow({
 						{path} ›
 					</span>
 				)}
-				<span className="min-w-0 flex-1 truncate text-foreground">{row.title}</span>
+				<span className={titleClass(name)}>{name ?? row.title}</span>
 				{trailing && (
 					<span className="min-w-0 shrink truncate text-muted-foreground">
 						{trailing}
 					</span>
 				)}
-			</button>
+			</AgentRowRoot>
 		);
 	}
 
 	const card = variant === "card";
-	const button = (
-		<button
-			type="button"
-			data-slot="agent-row"
+	const rowElement = (
+		<AgentRowRoot
+			onPress={select}
 			data-variant={variant}
 			data-agent-row-key={row.agentId}
 			aria-current={selected ? "true" : undefined}
@@ -250,10 +278,9 @@ export function AgentRow({
 								? pickedRowSurface(picked)
 								: selected
 									? "bg-glass-tint-selected"
-									: "hover:bg-glass-tint-hover",
+									: select && "hover:bg-glass-tint-hover",
 						),
 			)}
-			onClick={select}
 		>
 			<span className="flex h-4 shrink-0 items-center">{dot}</span>
 			<span
@@ -270,11 +297,11 @@ export function AgentRow({
 				<span className="flex min-w-0 items-center gap-2">
 					<span
 						className={cn(
-							"min-w-0 flex-1 truncate text-foreground",
+							titleClass(name),
 							card ? "text-sm leading-5" : "text-xs leading-4",
 						)}
 					>
-						{row.title}
+						{name ?? row.title}
 					</span>
 					<AgentDiffBadge agentId={row.agentId} />
 				</span>
@@ -304,13 +331,50 @@ export function AgentRow({
 					</span>
 				)}
 			</span>
-		</button>
+		</AgentRowRoot>
 	);
-	if (!card) return button;
-	return <AgentCardFrame actions={actions}>{button}</AgentCardFrame>;
+	if (!card) return rowElement;
+	return <AgentCardFrame actions={actions}>{rowElement}</AgentCardFrame>;
 }
 
-/** A card's frame around its row button. A button cannot hold buttons, so the
+/** The title line's text, or the control that stands for it (`name`), which
+ * truncates itself so its own edges are not clipped. */
+function titleClass(name: ReactNode): string {
+	return cn("min-w-0 flex-1 text-foreground", name === undefined && "truncate");
+}
+
+/** A row's root element: a button when selecting it does something. A row
+ * nobody selects is a plain box: a press on it does nothing, so it is no tab
+ * stop and shows no hover, and it can hold a control of its own (`name`). */
+function AgentRowRoot({
+	onPress,
+	className,
+	children,
+	...attributes
+}: {
+	onPress: ((event: MouseEvent<HTMLButtonElement>) => void) | undefined;
+	className: string;
+	children: ReactNode;
+	"aria-current"?: "true";
+} & { [data: `data-${string}`]: string | undefined }) {
+	return onPress ? (
+		<button
+			type="button"
+			data-slot="agent-row"
+			className={className}
+			onClick={onPress}
+			{...attributes}
+		>
+			{children}
+		</button>
+	) : (
+		<div data-slot="agent-row" className={className} {...attributes}>
+			{children}
+		</div>
+	);
+}
+
+/** A card's frame around its row. A button cannot hold buttons, so the
  * card's controls sit beside it in the frame's top-trailing corner. They are
  * level with the first line, which keeps clear of them (holdCardClearance).
  * The lines below run the card's full width. */

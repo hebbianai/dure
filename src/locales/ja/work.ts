@@ -29,4 +29,13 @@ export const work: Record<string, string> = {
 	"work.conversation.label": "会話",
 	"work.conversation.none": "ここに表示できる会話の記録はありません。",
 	"work.conversation.ended": "このセッションは終了しました",
+	"work.backgroundWork.failed": "{n} 件失敗",
+	"work.backgroundWork.stopped": "{n} 件停止",
+	"work.backgroundWork.done": "{n} 件完了",
+	"work.backgroundWork.activeAgo": "最終活動 {age}",
+	"work.backgroundWork.runningFor": "{elapsed} 実行中",
+	"work.backgroundWork.doneAgo": "完了 {age}",
+	"work.backgroundWork.failedAgo": "失敗 {age}",
+	"work.backgroundWork.stoppedAgo": "停止 {age}",
+	"work.backgroundWork.readOnly": "読み取り専用です。見守りや指示ができる並列作業は、dure run で始めるようエージェントに依頼してください。",
 };

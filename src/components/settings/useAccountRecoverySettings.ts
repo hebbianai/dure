@@ -147,6 +147,7 @@ export function useAccountRecoverySettings(
 					enabled,
 					accounts: permitted,
 					continueAfterReset,
+					groups: snapshot.policy?.groups,
 				},
 				snapshot.routeAuthority,
 			);

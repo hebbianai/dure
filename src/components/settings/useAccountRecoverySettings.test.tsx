@@ -57,6 +57,7 @@ function snapshot(
 		providerId,
 		policy: null,
 		profiles: [],
+		agentRan: null,
 		routeAuthority: testDureBackendRouteAuthority(
 			backend,
 			"generation-1",
@@ -149,6 +150,33 @@ it("saves continuing after a reset on its own, without allowing any account", as
 		enabled: false,
 		accounts: [],
 		continueAfterReset: true,
+	});
+});
+
+it("keeps the policy's recovery groups when it saves", async () => {
+	const groups = [{ name: "Both jobs", accounts: ["work", "default"] }];
+	mocks.get.mockImplementation(async (backend, provider) => ({
+		...snapshot(backend, provider),
+		policy: {
+			schemaVersion: 1,
+			providerId: provider,
+			revision: 3,
+			enabled: false,
+			accounts: [],
+			continueAfterReset: false,
+			groups,
+			activatedAtMs: null,
+			updatedAtMs: 100,
+		},
+	}));
+	const view = renderHook(useAccountRecoverySettings);
+	await waitFor(() => expect(view.result.current.ready).toBe(true));
+	act(() => view.result.current.setContinueAfterReset(true));
+	await act(async () => view.result.current.save());
+	expect(mocks.put.mock.calls[0][0]).toMatchObject({
+		expectedRevision: 3,
+		continueAfterReset: true,
+		groups,
 	});
 });
 

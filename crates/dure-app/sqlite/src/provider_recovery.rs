@@ -99,6 +99,7 @@ async fn put_on(
         enabled: request.enabled,
         accounts: request.accounts.clone(),
         continue_after_reset: request.continue_after_reset,
+        groups: request.groups.clone(),
         activated_at_ms,
         updated_at_ms: observed_at_ms,
     };
@@ -193,6 +194,29 @@ impl ProviderRecoveryStore for SqliteDomainStore {
                 .await
                 .map_err(|error| map_sqlx("read_provider_recovery_signed_out", error))?;
             crate::provider_recovery_usage::signed_out_on(&mut connection, provider_id).await
+        })
+    }
+
+    fn provider_recovery_agent_ran<'a>(
+        &'a self,
+        provider_id: &'a dure_app::ProviderIdV1,
+    ) -> DomainStoreFuture<'a, Vec<dure_app::ProviderCredentialProfileV1>> {
+        Box::pin(async move {
+            let mut connection = self
+                .pool
+                .acquire()
+                .await
+                .map_err(|error| map_sqlx("read_provider_recovery_agent_ran", error))?;
+            let ran =
+                crate::provider_recovery_usage::ran_logins_on(&mut connection, provider_id).await?;
+            drop(connection);
+            Ok(
+                crate::provider_credential_profiles::profiles(&self.pool, provider_id)
+                    .await?
+                    .into_iter()
+                    .filter(|profile| ran.contains(profile))
+                    .collect(),
+            )
         })
     }
 }

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { backendCapabilityUnsupported } from "./backend-request-failure.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 
 /**
@@ -21,18 +22,10 @@ function invalidResponse(message) {
   return Object.assign(new Error(message), { code: "runs_response_invalid" });
 }
 
-function unsupported(backend, capability, what) {
-  if (backend?.profile?.expected?.capabilities?.includes(capability) === true) return null;
-  return {
-    code: "backend_capability_unsupported",
-    message: `The selected backend can't ${what}. Update Dure on that host.`,
-    details: { capability },
-  };
-}
 
 /** Why this backend can't record a Run's notify policy, or null. */
 export const childResultPolicyUnsupported = (backend) =>
-  unsupported(backend, CHILD_RESULT_POLICY_CAPABILITY, "set which outcomes reach a parent");
+  backendCapabilityUnsupported(backend, CHILD_RESULT_POLICY_CAPABILITY, "set which outcomes reach a parent");
 
 function validPolicy(value, operationId) {
   return value?.schemaVersion === 1 && value.operationId === operationId &&
@@ -58,7 +51,7 @@ export async function requestChildResultPolicy({ backend, requestBackend, operat
 
 /** The Agent's newest answer on the interface it runs on now. */
 export async function readFinalResponse({ backend, requestBackend, agentId }) {
-  const refused = unsupported(backend, FINAL_RESPONSE_CAPABILITY, "read an Agent's last response");
+  const refused = backendCapabilityUnsupported(backend, FINAL_RESPONSE_CAPABILITY, "read an Agent's last response");
   if (refused) return { error: refused };
   const response = await requestBackend(backend.profile, {
     requestId: randomUUID(),

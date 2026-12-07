@@ -8,9 +8,9 @@ pub use dure_provider_profile::transcript::{
     ProviderConversationTranscript,
 };
 use dure_provider_profile::transcript::{
-    bounded_prefix, bounded_suffix, bounded_windows, claude_turn, codex_content_text, codex_turn,
+    bounded_prefix, bounded_suffix, claude_turn, codex_content_text, codex_turn,
     find_claude_conversation, mtime, provider_context_injection, safe_id, text_content,
-    transcript_name, MAX_TRANSCRIPT_DISCOVERY_ENTRIES,
+    transcript_name, TranscriptWindows, MAX_TRANSCRIPT_DISCOVERY_ENTRIES,
 };
 use serde::Serialize;
 #[path = "pi_sessions.rs"]
@@ -18,6 +18,8 @@ mod pi_sessions;
 #[cfg(test)]
 #[path = "session_title_tests.rs"]
 mod session_title_tests;
+#[path = "transcript_facts.rs"]
+mod transcript_facts;
 use super::codex_thread_index::state_database_path as codex_state_database_path;
 use serde_json::Value;
 use sqlx::{
@@ -30,11 +32,12 @@ use std::{
     fs,
     io::{Read, Seek},
     path::{Path, PathBuf},
-    sync::{Mutex, OnceLock},
+    sync::OnceLock,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use crate::usage_cache::FileStamp;
+use crate::{conv::stamped_cache::StampedCache, usage_cache::FileStamp};
+use transcript_facts::{transcript_cache, TranscriptCache, TranscriptFacts, TranscriptOutcome};
 
 use ssh2::Sftp;
 
@@ -42,10 +45,6 @@ const MAX_DISCOVERED_SESSIONS: usize = 200;
 const MAX_PROVIDER_RECORDS: usize = 200;
 const MAX_PROVIDER_DIRECTORIES: usize = 256;
 const MAX_SESSION_BYTES: u64 = 1024 * 1024;
-/// Upper bound on entries per provider-scan cache; far above any real session
-/// tree (about 1k files today). Reaching it clears the map — a one-off
-/// re-read, never staleness.
-const CODEX_SCAN_CACHE_CAP: usize = 16_384;
 const MAX_METADATA_BYTES: u64 = 1024 * 1024;
 const MAX_OPENCODE_DATABASES: usize = 8;
 // Remote discovery runs automatically during first-run preview. Keep both the
@@ -544,26 +543,43 @@ fn remote_prefix_with_size(
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
+/// The whole records in the last `max_bytes` of a remote file of `size`
+/// bytes. `Ok(None)` when no whole record fits in the window; `Err` when the
+/// read failed, as on a dropped session or a timeout.
 fn remote_suffix_with_size(
     sftp: &Sftp,
     path: &Path,
     size: u64,
     max_bytes: u64,
-) -> Option<String> {
+) -> std::io::Result<Option<String>> {
     if size == 0 {
-        return None;
+        return Ok(None);
     }
-    let mut file = sftp.open(path).ok()?;
+    let mut file = sftp.open(path).map_err(std::io::Error::from)?;
     let start = size.saturating_sub(max_bytes);
-    file.seek(std::io::SeekFrom::Start(start)).ok()?;
+    file.seek(std::io::SeekFrom::Start(start))?;
     let mut bytes = Vec::new();
-    file.take(max_bytes).read_to_end(&mut bytes).ok()?;
+    file.take(max_bytes).read_to_end(&mut bytes)?;
     let mut text = String::from_utf8_lossy(&bytes).into_owned();
     if start > 0 {
-        let newline = text.find('\n')?;
+        let Some(newline) = text.find('\n') else {
+            return Ok(None);
+        };
         text.drain(..=newline);
     }
-    Some(text)
+    Ok(Some(text))
+}
+
+/// The suffix a details read shows of a remote transcript of `size` bytes:
+/// none when its prefix holds it all, or when the read failed. Details are
+/// read afresh each time they are asked for, so nothing partial is kept.
+fn remote_details_suffix(sftp: &Sftp, path: &Path, size: u64) -> Option<String> {
+    if size <= MAX_REMOTE_PREFIX_BYTES {
+        return None;
+    }
+    remote_suffix_with_size(sftp, path, size, MAX_REMOTE_SUFFIX_BYTES)
+        .ok()
+        .flatten()
 }
 
 /// One POSIX shell answer for [`remote_location`]: whether the directory
@@ -975,6 +991,10 @@ fn remote_claude_subagent_files(
 }
 
 fn collect_claude(root: &Path, output: &mut Vec<Candidate>) {
+    collect_claude_with_cache(root, output, transcript_cache());
+}
+
+fn collect_claude_with_cache(root: &Path, output: &mut Vec<Candidate>, cache: &TranscriptCache) {
     let Ok(projects) = fs::read_dir(root) else {
         return;
     };
@@ -1000,53 +1020,21 @@ fn collect_claude(root: &Path, output: &mut Vec<Candidate>) {
                 continue;
             }
             let path = file.path();
-            let file_size = file
-                .metadata()
-                .map(|metadata| metadata.len())
-                .unwrap_or(MAX_SESSION_BYTES.saturating_add(1));
-            let Some(prefix) = bounded_prefix(&path, MAX_SESSION_BYTES) else {
-                continue;
-            };
             let Some(id) = path.file_stem().and_then(|value| value.to_str()) else {
                 continue;
             };
-            let (cwd, identity, auxiliary) = claude_metadata(&prefix);
-            if auxiliary {
-                continue;
-            }
-            let Some(cwd) = cwd else {
+            let Some(TranscriptOutcome::Conversation(facts)) =
+                transcript_facts::local_claude(cache, &path, id)
+            else {
                 continue;
             };
-            let suffix = bounded_suffix(&path, MAX_SESSION_BYTES);
-            let title = super::claude_session_title::named_title(&prefix, suffix.as_deref(), id)
-                .or_else(|| suffix.as_deref().and_then(latest_claude_title))
-                .or_else(|| latest_claude_title(&prefix));
-            if let Some(mut candidate) = record(
-                "claude",
-                id,
-                &cwd,
-                title,
-                "Claude Code",
-                mtime(&path),
-                identity,
-            ) {
-                candidate.record.branch = claude_branch(&prefix);
-                (candidate.record.model, candidate.record.effort) =
-                    claude_session_settings(&prefix, suffix.as_deref());
-                candidate.record.recent_turns = recent_turns_from_bounded_windows(
-                    &prefix,
-                    suffix.as_deref(),
-                    file_size <= MAX_SESSION_BYTES,
-                    claude_turn,
-                );
+            if let Some(mut candidate) = facts.local_candidate(mtime(&path)) {
                 candidate.record.subagent_count = claude_subagent_count(&project.path(), id);
                 output.push(candidate);
             }
         }
     }
 }
-
-
 
 fn codex_user_text(value: &Value) -> Option<String> {
     let payload = value.get("payload").unwrap_or(value);
@@ -1128,6 +1116,14 @@ fn codex_session_settings(
     (suffix.0.or(prefix.0), suffix.1.or(prefix.1))
 }
 
+/// The `session_meta` record that heads a Codex rollout.
+fn codex_session_meta(prefix: &str) -> Option<Value> {
+    prefix
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|value| value.get("type").and_then(Value::as_str) == Some("session_meta"))
+}
+
 fn codex_is_subagent(metadata: &Value) -> bool {
     metadata
         .pointer("/payload/thread_source")
@@ -1140,35 +1136,6 @@ fn codex_is_subagent(metadata: &Value) -> bool {
 struct CodexSubagentReference {
     parent_id: String,
     id: String,
-}
-
-/// Per-file outcome of one bounded codex rollout inspection, replayable from
-/// the scan cache when the file's (mtime, size) fingerprint is unchanged.
-#[derive(Clone)]
-enum CodexFileOutcome {
-    /// Inspected and skipped (no session_meta, subagent duplicate shell,
-    /// missing id/cwd, or an unrecordable cwd). Content-derived, so it stays
-    /// valid until the file changes.
-    Skip,
-    Subagent(CodexSubagentReference),
-    Candidate(Box<Candidate>),
-}
-
-struct CachedCodexFile {
-    stamp: FileStamp,
-    outcome: CodexFileOutcome,
-}
-
-/// Codex rollout scan cache. Consumers refresh the conversation listing on a
-/// 30s-class staleness while a real `~/.codex/sessions` tree can hold 100GB;
-/// re-reading every unchanged file's bounded prefix+suffix (≤2MiB each)
-/// summed to ~5MB/s of steady disk reads on the 2026-08-24 live daily driver
-/// (~430GB/day of cumulative I/O in Activity Monitor). Entries are shared
-/// in place — concurrent scans are the production norm, so a scan must never
-/// drop entries it did not visit — and bounded by CODEX_SCAN_CACHE_CAP.
-fn codex_scan_cache() -> &'static Mutex<HashMap<PathBuf, CachedCodexFile>> {
-    static CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedCodexFile>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 fn codex_subagent_reference(metadata: &Value) -> Option<CodexSubagentReference> {
@@ -1231,123 +1198,36 @@ fn observe_input_authority(
     });
 }
 
-/// Read one rollout file's bounded windows, plain or compressed, and derive
-/// its scan outcome. `None` means the file could not be read at all — that is
-/// not cached, so a transient permission or race failure retries on the next
-/// scan.
-fn inspect_codex_file(path: &Path) -> Option<CodexFileOutcome> {
-    let windows = bounded_windows(path, MAX_SESSION_BYTES)?;
-    let (prefix, suffix) = (windows.prefix, windows.suffix);
-    let Some(metadata) = prefix
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .find(|value| value.get("type").and_then(Value::as_str) == Some("session_meta"))
-    else {
-        return Some(CodexFileOutcome::Skip);
-    };
-    if codex_is_subagent(&metadata) {
-        return Some(match codex_subagent_reference(&metadata) {
-            Some(subagent) => CodexFileOutcome::Subagent(subagent),
-            None => CodexFileOutcome::Skip,
-        });
-    }
-    let Some(id) = metadata.pointer("/payload/id").and_then(Value::as_str) else {
-        return Some(CodexFileOutcome::Skip);
-    };
-    let Some(cwd) = metadata.pointer("/payload/cwd").and_then(Value::as_str) else {
-        return Some(CodexFileOutcome::Skip);
-    };
-    let title = suffix
-        .as_deref()
-        .and_then(latest_codex_title)
-        .or_else(|| latest_codex_title(&prefix));
-    let Some(mut candidate) = record(
-        "codex",
-        id,
-        cwd,
-        title,
-        "Codex",
-        mtime(path),
-        Some(id.to_string()),
-    ) else {
-        return Some(CodexFileOutcome::Skip);
-    };
-    candidate.record.interaction_kind = codex_interaction_kind(&metadata);
-    candidate.record.branch = codex_branch(&metadata);
-    (candidate.record.model, candidate.record.effort) =
-        codex_session_settings(&prefix, suffix.as_deref());
-    candidate.record.recent_turns =
-        recent_turns_from_bounded_windows(&prefix, suffix.as_deref(), windows.whole, codex_turn);
-    Some(CodexFileOutcome::Candidate(Box::new(candidate)))
-}
-
-fn collect_codex_files(
-    root: &Path,
-    output: &mut Vec<Candidate>,
-    subagents: &mut Vec<CodexSubagentReference>,
-    cache: &Mutex<HashMap<PathBuf, CachedCodexFile>>,
-) {
-    for path in super::codex_rollout_files::recent(root, MAX_PROVIDER_RECORDS) {
-        let stamp = FileStamp::of(&path);
-        let cached_outcome = stamp.and_then(|now| {
-            cache.lock().ok().and_then(|entries| {
-                entries
-                    .get(&path)
-                    .filter(|cached| cached.stamp == now)
-                    .map(|cached| cached.outcome.clone())
-            })
-        });
-        let outcome = match (stamp, cached_outcome) {
-            // Unchanged fingerprint — replay without opening the file.
-            (_, Some(outcome)) => outcome,
-            (stamp, None) => {
-                let Some(outcome) = inspect_codex_file(&path) else {
-                    continue;
-                };
-                // A file rewritten mid-inspection would be cached under the
-                // pre-read stamp and caught by the next fingerprint check.
-                if stamp.is_none() {
-                    // Unfingerprintable files are never cached.
-                    match &outcome {
-                        CodexFileOutcome::Skip => {}
-                        CodexFileOutcome::Subagent(subagent) => subagents.push(subagent.clone()),
-                        CodexFileOutcome::Candidate(candidate) => {
-                            output.push((**candidate).clone());
-                        }
-                    }
-                    continue;
-                }
-                outcome
-            }
-        };
-        match &outcome {
-            CodexFileOutcome::Skip => {}
-            CodexFileOutcome::Subagent(subagent) => subagents.push(subagent.clone()),
-            CodexFileOutcome::Candidate(candidate) => output.push((**candidate).clone()),
-        }
-        if let Some(stamp) = stamp {
-            if let Ok(mut entries) = cache.lock() {
-                if entries.len() >= CODEX_SCAN_CACHE_CAP {
-                    entries.clear();
-                }
-                entries.insert(path, CachedCodexFile { stamp, outcome });
-            }
-        }
-    }
-}
-
 fn collect_codex(root: &Path, output: &mut Vec<Candidate>) {
-    collect_codex_with_cache(root, output, codex_scan_cache());
+    collect_codex_with_cache(root, output, transcript_cache());
 }
 
-fn collect_codex_with_cache(
-    root: &Path,
-    output: &mut Vec<Candidate>,
-    cache: &Mutex<HashMap<PathBuf, CachedCodexFile>>,
-) {
+fn collect_codex_with_cache(root: &Path, output: &mut Vec<Candidate>, cache: &TranscriptCache) {
     let output_start = output.len();
     let mut subagents = Vec::new();
-    collect_codex_files(root, output, &mut subagents, cache);
+    for path in super::codex_rollout_files::recent(root, MAX_PROVIDER_RECORDS) {
+        match transcript_facts::local_codex(cache, &path) {
+            Some(TranscriptOutcome::Conversation(facts)) => {
+                output.extend(facts.local_candidate(mtime(&path)));
+            }
+            Some(TranscriptOutcome::Subagent(subagent)) => subagents.push(subagent),
+            Some(TranscriptOutcome::Skip) | None => {}
+        }
+    }
+    count_codex_subagents(&mut output[output_start..], subagents);
+    if let Some(provider_root) = root.parent() {
+        let provider_titles = super::codex_thread_index::titles(provider_root);
+        for candidate in &mut output[output_start..] {
+            if let Some(title) = provider_titles.get(&candidate.record.id) {
+                candidate.record.title = title.clone();
+            }
+        }
+    }
+}
+
+/// Each Codex conversation's distinct subagents among the rollouts one scan
+/// read.
+fn count_codex_subagents(candidates: &mut [Candidate], subagents: Vec<CodexSubagentReference>) {
     let mut seen = HashSet::new();
     let mut counts = HashMap::new();
     for subagent in subagents {
@@ -1356,16 +1236,8 @@ fn collect_codex_with_cache(
         }
         *counts.entry(subagent.parent_id).or_insert(0usize) += 1;
     }
-    for candidate in &mut output[output_start..] {
+    for candidate in candidates {
         candidate.record.subagent_count = counts.remove(&candidate.record.id).unwrap_or(0);
-    }
-    if let Some(provider_root) = root.parent() {
-        let provider_titles = super::codex_thread_index::titles(provider_root);
-        for candidate in &mut output[output_start..] {
-            if let Some(title) = provider_titles.get(&candidate.record.id) {
-                candidate.record.title = title.clone();
-            }
-        }
     }
 }
 
@@ -1716,19 +1588,15 @@ enum CodexSubagentScan {
     },
 }
 
-struct CachedCodexSubagentScan {
-    stamp: FileStamp,
-    scan: CodexSubagentScan,
-}
+type CodexSubagentScanCache = StampedCache<PathBuf, CodexSubagentScan>;
 
 /// Subagent walk cache. Mounted conversation surfaces legitimately re-request
 /// details on refresh, and each uncached walk re-read every rollout's bounded
 /// prefix (2026-08-24 live daily driver: ~880MB disk-read bursts every ~60s
-/// from two mounted codex panes). Same fingerprint idiom as the candidate
-/// scan cache above; shared in place and bounded by CODEX_SCAN_CACHE_CAP.
-fn codex_subagent_scan_cache() -> &'static Mutex<HashMap<PathBuf, CachedCodexSubagentScan>> {
-    static CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedCodexSubagentScan>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+/// from two mounted codex panes).
+fn codex_subagent_scan_cache() -> &'static CodexSubagentScanCache {
+    static CACHE: OnceLock<CodexSubagentScanCache> = OnceLock::new();
+    CACHE.get_or_init(CodexSubagentScanCache::default)
 }
 
 fn collect_codex_subagent_files_with_cache(
@@ -1736,7 +1604,7 @@ fn collect_codex_subagent_files_with_cache(
     parent_id: &str,
     inspected: &mut usize,
     output: &mut HashMap<String, CodexSubagentFile>,
-    cache: &Mutex<HashMap<PathBuf, CachedCodexSubagentScan>>,
+    cache: &CodexSubagentScanCache,
 ) {
     collect_codex_subagent_files(root, parent_id, 0, inspected, output, cache);
 }
@@ -1747,7 +1615,7 @@ fn collect_codex_subagent_files(
     depth: usize,
     inspected: &mut usize,
     output: &mut HashMap<String, CodexSubagentFile>,
-    cache: &Mutex<HashMap<PathBuf, CachedCodexSubagentScan>>,
+    cache: &CodexSubagentScanCache,
 ) {
     if depth > 4 || *inspected >= MAX_PROVIDER_RECORDS {
         return;
@@ -1778,57 +1646,25 @@ fn collect_codex_subagent_files(
             continue;
         }
         let path = entry.path();
-        let stamp = FileStamp::of(&path);
-        // Shared in-place lookup: concurrent walks are the production norm
-        // (multiple mounted conversation panes refresh together), so entries
-        // must never be dropped by a walk that did not visit them.
-        let cached_scan = stamp.and_then(|now| {
-            cache.lock().ok().and_then(|entries| {
-                entries
-                    .get(&path)
-                    .filter(|cached| cached.stamp == now)
-                    .map(|cached| cached.scan.clone())
-            })
-        });
-        let (scan, fresh_prefix) = match (stamp, cached_scan) {
-            // Unchanged fingerprint — replay without opening the file.
-            (_, Some(scan)) => (scan, None),
-            (stamp, None) => {
-                let Some(prefix) = bounded_prefix(&path, MAX_SESSION_BYTES) else {
-                    // Unreadable files are never cached, so a transient
-                    // failure retries on the next walk.
-                    continue;
-                };
-                let metadata = prefix
-                    .lines()
-                    .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-                    .find(|value| {
-                        value.get("type").and_then(Value::as_str) == Some("session_meta")
-                    });
-                let scan = match metadata.as_ref().and_then(codex_subagent_reference) {
-                    Some(reference) => CodexSubagentScan::Subagent {
+        // Only a walk that read the file holds its prefix; the preview step
+        // reads it again for the few kept files it shows.
+        let mut fresh_prefix = None;
+        let Some(scan) = cache.get_or_derive(path.clone(), FileStamp::of(&path), || {
+            let prefix = bounded_prefix(&path, MAX_SESSION_BYTES)?;
+            let scan = codex_session_meta(&prefix)
+                .and_then(|metadata| {
+                    let reference = codex_subagent_reference(&metadata)?;
+                    Some(CodexSubagentScan::Subagent {
                         parent_id: reference.parent_id,
                         id: reference.id,
-                        metadata: metadata.expect("reference implies metadata"),
-                    },
-                    None => CodexSubagentScan::NotSubagent,
-                };
-                if let Some(stamp) = stamp {
-                    if let Ok(mut entries) = cache.lock() {
-                        if entries.len() >= CODEX_SCAN_CACHE_CAP {
-                            entries.clear();
-                        }
-                        entries.insert(
-                            path.clone(),
-                            CachedCodexSubagentScan {
-                                stamp,
-                                scan: scan.clone(),
-                            },
-                        );
-                    }
-                }
-                (scan, Some(prefix))
-            }
+                        metadata,
+                    })
+                })
+                .unwrap_or(CodexSubagentScan::NotSubagent);
+            fresh_prefix = Some(prefix);
+            Some(scan)
+        }) else {
+            continue;
         };
         let CodexSubagentScan::Subagent {
             parent_id: file_parent_id,
@@ -1887,14 +1723,7 @@ fn exact_codex_rollout_input_authority(
         return ProviderConversationInputAuthority::Unverified;
     }
     let authority = bounded_prefix(&path, MAX_SESSION_BYTES)
-        .and_then(|prefix| {
-            prefix
-                .lines()
-                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-                .find(|value| {
-                    value.get("type").and_then(Value::as_str) == Some("session_meta")
-                })
-        })
+        .and_then(|prefix| codex_session_meta(&prefix))
         .and_then(|metadata| codex_input_authority(&metadata, conversation_id));
     match authority {
         Some(ProviderConversationInputAuthority::Independent)
@@ -2091,16 +1920,7 @@ fn remote_claude_details(
         parent.size,
         MAX_REMOTE_PREFIX_BYTES,
     );
-    let parent_suffix = if parent.size > MAX_REMOTE_PREFIX_BYTES {
-        remote_suffix_with_size(
-            sftp,
-            &parent.path,
-            parent.size,
-            MAX_REMOTE_SUFFIX_BYTES,
-        )
-    } else {
-        None
-    };
+    let parent_suffix = remote_details_suffix(sftp, &parent.path, parent.size);
     let mut parent_facts = HashMap::new();
     if let Some(prefix) = parent_prefix.as_deref() {
         collect_claude_parent_facts(prefix, &mut parent_facts);
@@ -2121,16 +1941,7 @@ fn remote_claude_details(
                 file.size,
                 MAX_REMOTE_PREFIX_BYTES,
             );
-            let suffix = if file.size > MAX_REMOTE_PREFIX_BYTES {
-                remote_suffix_with_size(
-                    sftp,
-                    &file.path,
-                    file.size,
-                    MAX_REMOTE_SUFFIX_BYTES,
-                )
-            } else {
-                None
-            };
+            let suffix = remote_details_suffix(sftp, &file.path, file.size);
             let metadata = remote_bounded_prefix(
                 sftp,
                 &file.path.with_extension("meta.json"),
@@ -2207,11 +2018,7 @@ fn collect_remote_codex_subagent_files(
         else {
             continue;
         };
-        let Some(session) = prefix
-            .lines()
-            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .find(|value| value.get("type").and_then(Value::as_str) == Some("session_meta"))
-        else {
+        let Some(session) = codex_session_meta(&prefix) else {
             continue;
         };
         let modified = metadata.mtime.unwrap_or(0);
@@ -2267,16 +2074,7 @@ fn remote_codex_details(
         .into_iter()
         .take(MAX_SUBAGENT_PREVIEWS)
         .map(|file| {
-            let suffix = if file.size > MAX_REMOTE_PREFIX_BYTES {
-                remote_suffix_with_size(
-                    sftp,
-                    &file.path,
-                    file.size,
-                    MAX_REMOTE_SUFFIX_BYTES,
-                )
-            } else {
-                None
-            };
+            let suffix = remote_details_suffix(sftp, &file.path, file.size);
             codex_subagent_preview(
                 file.id,
                 file.modified,
@@ -2295,14 +2093,51 @@ fn remote_codex_details(
     }
 }
 
-fn collect_remote_claude(
-    sftp: &Sftp,
-    root: &Path,
-    host_id: &str,
-    locations: &mut RemoteLocations<'_>,
+/// One SSH host's listing: its SFTP loan, where its working directories are,
+/// the oldest activity it lists, and the transcripts read before.
+struct RemoteScan<'a> {
+    sftp: &'a Sftp,
+    host_id: &'a str,
+    locations: RemoteLocations<'a>,
     minimum_mtime: u64,
-    output: &mut Vec<Candidate>,
-) {
+    cache: &'a TranscriptCache,
+}
+
+impl RemoteScan<'_> {
+    /// What one listed file says, when it is a JSONL transcript written
+    /// recently enough to list, with its modified time.
+    fn transcript(
+        &self,
+        path: &Path,
+        metadata: &ssh2::FileStat,
+        outcome: impl FnOnce(&TranscriptWindows) -> TranscriptOutcome,
+    ) -> Option<(TranscriptOutcome, u64)> {
+        let mtime = metadata.mtime.unwrap_or(0);
+        let size = metadata.size?;
+        if !metadata.is_file()
+            || mtime < self.minimum_mtime
+            || path.extension().and_then(|value| value.to_str()) != Some("jsonl")
+        {
+            return None;
+        }
+        let outcome = transcript_facts::remote(
+            self.cache,
+            self.sftp,
+            self.host_id,
+            path,
+            (size, mtime),
+            outcome,
+        )?;
+        Some((outcome, mtime))
+    }
+
+    fn candidate(&mut self, facts: &TranscriptFacts, mtime: u64) -> Option<Candidate> {
+        facts.remote_candidate(&mut self.locations, self.host_id, mtime)
+    }
+}
+
+fn collect_remote_claude(scan: &mut RemoteScan<'_>, root: &Path, output: &mut Vec<Candidate>) {
+    let sftp = scan.sftp;
     let Ok(mut projects) = sftp.readdir(root) else {
         return;
     };
@@ -2324,61 +2159,17 @@ fn collect_remote_claude(
                 return;
             }
             inspected += 1;
-            let file_mtime = metadata.mtime.unwrap_or(0);
-            let Some(file_size) = metadata.size else {
-                continue;
-            };
-            if !metadata.is_file()
-                || file_mtime < minimum_mtime
-                || path.extension().and_then(|value| value.to_str()) != Some("jsonl")
-            {
-                continue;
-            }
-            let Some(prefix) =
-                remote_prefix_with_size(sftp, &path, file_size, MAX_REMOTE_PREFIX_BYTES)
-            else {
-                continue;
-            };
             let Some(id) = path.file_stem().and_then(|value| value.to_str()) else {
                 continue;
             };
-            let (cwd, identity, auxiliary) = claude_metadata(&prefix);
-            if auxiliary {
-                continue;
-            }
-            let Some(cwd) = cwd else {
+            let Some((TranscriptOutcome::Conversation(facts), mtime)) =
+                scan.transcript(&path, &metadata, |windows| {
+                    TranscriptOutcome::claude(id, windows)
+                })
+            else {
                 continue;
             };
-            let suffix = if file_size <= MAX_REMOTE_PREFIX_BYTES {
-                None
-            } else {
-                remote_suffix_with_size(sftp, &path, file_size, MAX_REMOTE_SUFFIX_BYTES)
-            };
-            let title = super::claude_session_title::named_title(&prefix, suffix.as_deref(), id)
-                .or_else(|| suffix.as_deref().and_then(latest_claude_title))
-                .or_else(|| latest_claude_title(&prefix));
-            if let Some(mut candidate) = remote_record(
-                locations,
-                RemoteRecord {
-                    host_id,
-                    provider: "claude",
-                    id,
-                    cwd: &cwd,
-                    title,
-                    fallback_title: "Claude Code",
-                    mtime: file_mtime,
-                    logical_identity: identity,
-                },
-            ) {
-                candidate.record.branch = claude_branch(&prefix);
-                (candidate.record.model, candidate.record.effort) =
-                    claude_session_settings(&prefix, suffix.as_deref());
-                candidate.record.recent_turns = recent_turns_from_bounded_windows(
-                    &prefix,
-                    suffix.as_deref(),
-                    file_size <= MAX_REMOTE_PREFIX_BYTES,
-                    claude_turn,
-                );
+            if let Some(mut candidate) = scan.candidate(&facts, mtime) {
                 candidate.record.subagent_count =
                     remote_claude_subagent_files(sftp, &project, id).len();
                 output.push(candidate);
@@ -2388,11 +2179,8 @@ fn collect_remote_claude(
 }
 
 struct RemoteCodexScan<'a, 's> {
-    sftp: &'a Sftp,
-    host_id: &'a str,
-    locations: &'a mut RemoteLocations<'s>,
-    subagents: &'a mut Vec<CodexSubagentReference>,
-    minimum_mtime: u64,
+    scan: &'a mut RemoteScan<'s>,
+    subagents: Vec<CodexSubagentReference>,
     inspected: usize,
 }
 
@@ -2401,7 +2189,7 @@ impl RemoteCodexScan<'_, '_> {
         if depth > 4 || self.inspected >= MAX_REMOTE_PROVIDER_RECORDS {
             return;
         }
-        let Ok(mut entries) = self.sftp.readdir(directory) else {
+        let Ok(mut entries) = self.scan.sftp.readdir(directory) else {
             return;
         };
         entries.sort_by_key(|(_, metadata)| Reverse(metadata.mtime.unwrap_or(0)));
@@ -2414,111 +2202,29 @@ impl RemoteCodexScan<'_, '_> {
                 self.collect_directory(&path, depth + 1, output);
                 continue;
             }
-            let file_mtime = metadata.mtime.unwrap_or(0);
-            let Some(file_size) = metadata.size else {
-                continue;
-            };
-            if !metadata.is_file()
-                || file_mtime < self.minimum_mtime
-                || path.extension().and_then(|value| value.to_str()) != Some("jsonl")
+            match self
+                .scan
+                .transcript(&path, &metadata, TranscriptOutcome::codex)
             {
-                continue;
-            }
-            let Some(prefix) = remote_prefix_with_size(
-                self.sftp,
-                &path,
-                file_size,
-                MAX_REMOTE_PREFIX_BYTES,
-            ) else {
-                continue;
-            };
-            let Some(session) = prefix
-                .lines()
-                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-                .find(|value| value.get("type").and_then(Value::as_str) == Some("session_meta"))
-            else {
-                continue;
-            };
-            if codex_is_subagent(&session) {
-                if let Some(subagent) = codex_subagent_reference(&session) {
-                    self.subagents.push(subagent);
+                Some((TranscriptOutcome::Conversation(facts), mtime)) => {
+                    output.extend(self.scan.candidate(&facts, mtime));
                 }
-                continue;
-            }
-            let Some(id) = session.pointer("/payload/id").and_then(Value::as_str) else {
-                continue;
-            };
-            let Some(cwd) = session.pointer("/payload/cwd").and_then(Value::as_str) else {
-                continue;
-            };
-            let suffix = if file_size <= MAX_REMOTE_PREFIX_BYTES {
-                None
-            } else {
-                remote_suffix_with_size(self.sftp, &path, file_size, MAX_REMOTE_SUFFIX_BYTES)
-            };
-            let title = suffix
-                .as_deref()
-                .and_then(latest_codex_title)
-                .or_else(|| latest_codex_title(&prefix));
-            if let Some(mut candidate) = remote_record(
-                self.locations,
-                RemoteRecord {
-                    host_id: self.host_id,
-                    provider: "codex",
-                    id,
-                    cwd,
-                    title,
-                    fallback_title: "Codex",
-                    mtime: file_mtime,
-                    logical_identity: Some(id.to_string()),
-                },
-            ) {
-                candidate.record.interaction_kind = codex_interaction_kind(&session);
-                candidate.record.branch = codex_branch(&session);
-                (candidate.record.model, candidate.record.effort) =
-                    codex_session_settings(&prefix, suffix.as_deref());
-                candidate.record.recent_turns = recent_turns_from_bounded_windows(
-                    &prefix,
-                    suffix.as_deref(),
-                    file_size <= MAX_REMOTE_PREFIX_BYTES,
-                    codex_turn,
-                );
-                output.push(candidate);
+                Some((TranscriptOutcome::Subagent(subagent), _)) => self.subagents.push(subagent),
+                Some((TranscriptOutcome::Skip, _)) | None => {}
             }
         }
     }
 }
 
-fn collect_remote_codex(
-    sftp: &Sftp,
-    root: &Path,
-    host_id: &str,
-    locations: &mut RemoteLocations<'_>,
-    minimum_mtime: u64,
-    output: &mut Vec<Candidate>,
-) {
+fn collect_remote_codex(scan: &mut RemoteScan<'_>, root: &Path, output: &mut Vec<Candidate>) {
     let output_start = output.len();
-    let mut subagents = Vec::new();
-    RemoteCodexScan {
-        sftp,
-        host_id,
-        locations,
-        subagents: &mut subagents,
-        minimum_mtime,
+    let mut codex = RemoteCodexScan {
+        scan,
+        subagents: Vec::new(),
         inspected: 0,
-    }
-    .collect_directory(root, 0, output);
-    let mut seen = HashSet::new();
-    let mut counts = HashMap::new();
-    for subagent in subagents {
-        if !seen.insert((subagent.parent_id.clone(), subagent.id)) {
-            continue;
-        }
-        *counts.entry(subagent.parent_id).or_insert(0usize) += 1;
-    }
-    for candidate in &mut output[output_start..] {
-        candidate.record.subagent_count = counts.remove(&candidate.record.id).unwrap_or(0);
-    }
+    };
+    codex.collect_directory(root, 0, output);
+    count_codex_subagents(&mut output[output_start..], codex.subagents);
 }
 
 fn gemini_user_title(value: &Value) -> Option<String> {
@@ -3024,28 +2730,19 @@ pub fn list_remote(
         .realpath(Path::new("."))
         .map_err(|error| format!("resolve remote home: {error}"))?;
     let mut candidates = Vec::new();
-    let mut locations = RemoteLocations::new(sftp.session());
-    let minimum_mtime = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-        .saturating_sub(MAX_REMOTE_AGE_SECONDS);
-    collect_remote_claude(
-        &sftp,
-        &home.join(".claude/projects"),
+    let mut scan = RemoteScan {
+        sftp: &sftp,
         host_id,
-        &mut locations,
-        minimum_mtime,
-        &mut candidates,
-    );
-    collect_remote_codex(
-        &sftp,
-        &home.join(".codex/sessions"),
-        host_id,
-        &mut locations,
-        minimum_mtime,
-        &mut candidates,
-    );
+        locations: RemoteLocations::new(sftp.session()),
+        minimum_mtime: SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs()
+            .saturating_sub(MAX_REMOTE_AGE_SECONDS),
+        cache: transcript_cache(),
+    };
+    collect_remote_claude(&mut scan, &home.join(".claude/projects"), &mut candidates);
+    collect_remote_codex(&mut scan, &home.join(".codex/sessions"), &mut candidates);
     Ok(finalize(candidates))
 }
 
@@ -3986,7 +3683,7 @@ mod tests {
             .to_string()
         };
         fs::write(&path, body("parent-aaaa")).unwrap();
-        let cache = Mutex::new(HashMap::new());
+        let cache = StampedCache::default();
 
         let mut warm = HashMap::new();
         collect_codex_subagent_files_with_cache(
@@ -4056,7 +3753,7 @@ mod tests {
             .to_string()
         };
         fs::write(&path, body("parent-aaaa")).unwrap();
-        let cache = Mutex::new(HashMap::new());
+        let cache = StampedCache::default();
 
         let mut first = HashMap::new();
         collect_codex_subagent_files_with_cache(
@@ -4142,7 +3839,7 @@ mod tests {
         fs::write(&codex, body("Original 1title")).unwrap();
         // Test-local cache: the global one is shared by parallel tests, and a
         // concurrent scan taking it between our passes would force a re-read.
-        let cache = Mutex::new(HashMap::new());
+        let cache = StampedCache::default();
 
         let mut first = Vec::new();
         collect_codex_with_cache(&roots.codex_sessions, &mut first, &cache);
@@ -4177,6 +3874,126 @@ mod tests {
             finalize(third).into_iter().next().unwrap().title,
             "Rewritten title"
         );
+    }
+
+    fn claude_turns(cwd: &Path, prompts: &[&str]) -> String {
+        prompts
+            .iter()
+            .enumerate()
+            .map(|(index, prompt)| {
+                serde_json::json!({
+                    "type": "user",
+                    "uuid": format!("message-{index}"),
+                    "cwd": cwd,
+                    "message": {"content": prompt}
+                })
+                .to_string()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn rewrite_keeping_modified(path: &Path, content: &str) {
+        let modified = fs::metadata(path).unwrap().modified().unwrap();
+        fs::write(path, content).unwrap();
+        let file = fs::File::options().write(true).open(path).unwrap();
+        file.set_modified(modified).unwrap();
+    }
+
+    #[test]
+    fn unchanged_claude_transcript_is_served_from_the_scan_cache_without_rereading() {
+        // Every listing parsed each Claude transcript's bounded prefix and
+        // suffix several times over: 7% of the app's CPU with 35 live
+        // sessions (#1250). An unchanged stamp must replay what the file said;
+        // a grown file is read again.
+        let temporary = tempfile::tempdir().unwrap();
+        let roots = roots(&temporary);
+        let cwd = temporary.path().join("work");
+        fs::create_dir_all(&cwd).unwrap();
+        let path = roots
+            .claude_projects
+            .join("project/conversation-cache.jsonl");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, claude_turns(&cwd, &["Original 1title"])).unwrap();
+        let cache = TranscriptCache::default();
+        let listed = |cache: &TranscriptCache| {
+            let mut output = Vec::new();
+            collect_claude_with_cache(&roots.claude_projects, &mut output, cache);
+            finalize(output).into_iter().next().unwrap()
+        };
+        assert_eq!(listed(&cache).title, "Original 1title");
+
+        // Same length, same modified time: the stamp is unchanged, so the
+        // scan must not see the rewritten content.
+        rewrite_keeping_modified(&path, &claude_turns(&cwd, &["Rewritten title"]));
+        assert_eq!(listed(&cache).title, "Original 1title");
+
+        // An agent at work appends, which moves the stamp.
+        fs::write(
+            &path,
+            claude_turns(&cwd, &["Rewritten title", "Next question"]),
+        )
+        .unwrap();
+        let record = listed(&cache);
+        assert_eq!(record.title, "Next question");
+        assert_eq!(record.recent_turns.len(), 2);
+    }
+
+    #[test]
+    fn a_cached_transcript_is_placed_where_its_working_directory_is_now() {
+        // The cache keeps only what the transcript says. A worktree removed
+        // while its transcript is unchanged must read unavailable on the next
+        // scan, and its subagents are counted again too.
+        let temporary = tempfile::tempdir().unwrap();
+        let roots = roots(&temporary);
+        let cwd = temporary.path().join("worktree");
+        fs::create_dir_all(&cwd).unwrap();
+        let claude = roots
+            .claude_projects
+            .join("project/conversation-placed.jsonl");
+        fs::create_dir_all(claude.parent().unwrap()).unwrap();
+        fs::write(&claude, claude_turns(&cwd, &["Work in the worktree"])).unwrap();
+        let codex = roots.codex_sessions.join("2026/12/01/rollout-placed.jsonl");
+        fs::create_dir_all(codex.parent().unwrap()).unwrap();
+        fs::write(
+            &codex,
+            serde_json::json!({
+                "type": "session_meta",
+                "payload": {"id": "codex-placed", "cwd": cwd}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let cache = TranscriptCache::default();
+        let listed = |cache: &TranscriptCache| {
+            let mut output = Vec::new();
+            collect_claude_with_cache(&roots.claude_projects, &mut output, cache);
+            collect_codex_with_cache(&roots.codex_sessions, &mut output, cache);
+            finalize(output)
+        };
+        let before = listed(&cache);
+        assert_eq!(before.len(), 2);
+        assert!(before
+            .iter()
+            .all(|record| record.working_directory_available));
+        assert!(before.iter().all(|record| record.subagent_count == 0));
+
+        fs::remove_dir_all(&cwd).unwrap();
+        let subagents = roots
+            .claude_projects
+            .join("project/conversation-placed/subagents");
+        fs::create_dir_all(&subagents).unwrap();
+        fs::write(subagents.join("agent-later.jsonl"), "{}").unwrap();
+        let after = listed(&cache);
+        assert_eq!(after.len(), 2);
+        assert!(after
+            .iter()
+            .all(|record| !record.working_directory_available));
+        let claude_record = after
+            .iter()
+            .find(|record| record.provider == "claude")
+            .unwrap();
+        assert_eq!(claude_record.subagent_count, 1);
     }
 
     #[test]

@@ -874,6 +874,7 @@ dependencies = [
  "dure-provider-profile",
  "dure-relay",
  "dure-session-runtime",
+ "dure-source-control",
  "futures-util",
  "getrandom 0.4.3",
  "hebbian-bounded-process",
@@ -1047,6 +1048,14 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "dure-team"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1574,7 +1583,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-client"
-version = "0.2.88"
+version = "0.2.93"
 dependencies = [
  "dirs",
  "fs2",
@@ -1595,7 +1604,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-host"
-version = "0.2.88"
+version = "0.2.93"
 dependencies = [
  "fs2",
  "hmux-local-platform",
@@ -1608,7 +1617,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-local-platform"
-version = "0.2.88"
+version = "0.2.93"
 dependencies = [
  "hmux-session-protocol",
  "libc",
@@ -1617,7 +1626,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-runtime-contract"
-version = "0.2.88"
+version = "0.2.93"
 dependencies = [
  "hmux-session-protocol",
  "serde",
@@ -1626,7 +1635,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-session-protocol"
-version = "0.2.88"
+version = "0.2.93"
 dependencies = [
  "base64 0.23.1",
  "hebbian-agent-provider",
@@ -1636,7 +1645,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-ssh-transport"
-version = "0.2.88"
+version = "0.2.93"
 dependencies = [
  "hmux-client",
  "hmux-runtime-contract",
@@ -3806,7 +3815,7 @@ dependencies = [
 
 [[package]]
 name = "terminal-state-protocol"
-version = "0.2.88"
+version = "0.2.93"
 dependencies = [
  "prost",
 ]
