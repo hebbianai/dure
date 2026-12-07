@@ -62,38 +62,48 @@ describe("Run account while the app is closed", () => {
   const registered=(referenceId,credentialGeneration=`generation-${referenceId}`) =>
     ({schemaVersion:1,providerId:"codex",referenceId,credentialGeneration});
   const selected=(referenceId,appChannel="stable") => ({appChannel,referenceId});
-  /** A backend profile and the accounts it answers with. */
-  const backendWith=(id,{profiles=[registered("acc-work"),registered("acc-home")],signedIn={},selectedAccounts,...rest}={}) => ({
+  /** A backend profile and the accounts it answers with. Like the backend, it
+   * observes only the logins a request asks for. */
+  const backendWith=(id,{profiles=[registered("acc-work"),registered("acc-home")],signedIn={},selectedAccounts,logins,...rest}={}) => ({
     profile:{id,transport:{kind:"ssh"},expected:{capabilities:["account_recovery.login_observation.v1"]}},transportOptions:{},
-    result:{schemaVersion:1,profiles,selectedAccounts,policy:{accounts:[{profile:registered("acc-work"),name:"Work"}]},
-      logins:profiles.map(({referenceId,credentialGeneration}) => ({credentialGeneration,signedIn:signedIn[referenceId] ?? true})),...rest}});
+    result:{schemaVersion:1,profiles,selectedAccounts,policy:{accounts:[{profile:registered("acc-work"),name:"Work"}]},...rest},
+    logins:logins ?? profiles.map(({referenceId,credentialGeneration}) => ({referenceId,credentialGeneration,signedIn:signedIn[referenceId] ?? true}))});
   const resolve=(target,{appBackend,...options}={}) => {
-    const requestBackend=vi.fn(async (profile) => {
-      const {result}=[target,appBackend].find((backend) => backend?.profile===profile);
+    const requestBackend=vi.fn(async (profile,{body}) => {
+      const {result,logins}=[target,appBackend].find((backend) => backend?.profile===profile);
       if (result instanceof Error) throw result;
-      return {result};
+      return {result:body.observeLogins || body.observeLogin
+        ? {...result,logins:logins.filter(({referenceId}) => body.observeLogins || referenceId===body.observeLogin)} : result};
     });
     const resolveAppBackend=vi.fn(async () => appBackend);
-    return {requestBackend,resolveAppBackend,resolved:resolveAgentRunAccount({descriptor:closedApp,providerId:"codex",
-      backendProfileId:target.profile.id,backend:target,requestBackend,resolveAppBackend,requestClient:closed,...options})};
+    return {requestBackend,resolveAppBackend,
+      /** Which backend was read, and which logins it was asked to observe. */
+      reads:() => requestBackend.mock.calls.map(([{id},{body:{schemaVersion:_,providerId:__,...observation}}]) => [id,observation]),
+      resolved:resolveAgentRunAccount({descriptor:closedApp,providerId:"codex",
+        backendProfileId:target.profile.id,backend:target,requestBackend,resolveAppBackend,requestClient:closed,...options})};
   };
   const work={kind:"credential_reference",reference_id:"acc-work",credential_generation:"generation-acc-work"};
 
-  it("uses the account this app channel last selected", async () => {
-    const {resolved,requestBackend,resolveAppBackend}=resolve(backendWith("local",
+  it("uses the account this app channel last selected, observing only its login", async () => {
+    const {resolved,reads,resolveAppBackend}=resolve(backendWith("local",
       {selectedAccounts:[selected("acc-home","dev-feature"),selected("acc-work")]}));
     expect(await resolved).toEqual(work);
-    expect(requestBackend).toHaveBeenCalledTimes(1);
+    expect(reads()).toEqual([["local",{}],["local",{observeLogin:"acc-work"}]]);
     expect(resolveAppBackend).not.toHaveBeenCalled();
   });
-  it.each([[[]],[[selected("acc-home","dev-feature")]]])("uses the provider default when this app selected none: %j", async (selectedAccounts) => {
-    expect(await resolve(backendWith("local",{selectedAccounts})).resolved).toEqual({kind:"provider_default"});
+  it.each([[[]],[[selected("acc-home","dev-feature")]]])("uses the provider default without observing a login when this app selected none: %j", async (selectedAccounts) => {
+    const {resolved,reads}=resolve(backendWith("local",{selectedAccounts}));
+    expect(await resolved).toEqual({kind:"provider_default"});
+    expect(reads()).toEqual([["local",{}]]);
+    const remote=resolve(backendWith("vm",{selectedAccounts:[]}),{appBackend:backendWith("local",{selectedAccounts})});
+    expect(await remote.resolved).toEqual({kind:"provider_default"});
+    expect(remote.reads()).toEqual([["local",{}]]);
   });
   it.each([
     ["is signed out",{signedIn:{"acc-work":false}}],
     ["is signed out",{signedOut:[{profile:registered("acc-work")}]}],
     ["is not registered",{profiles:[registered("acc-home")]}],
-    ["has no usable profile directory",{logins:[{credentialGeneration:"generation-acc-home",signedIn:true}]}],
+    ["has no usable profile directory",{logins:[{referenceId:"acc-home",credentialGeneration:"generation-acc-home",signedIn:true}]}],
   ])("refuses a last-selected account that %s instead of using another login", async (reason,state) => {
     const error=await resolve(backendWith("local",{selectedAccounts:[selected("acc-work")],...state})).resolved.catch((caught) => caught);
     expect(error).toMatchObject({code:"agent_launch_account_unavailable"});
@@ -102,12 +112,19 @@ describe("Run account while the app is closed", () => {
     expect(error.message).toContain("dure accounts list codex --backend local");
   });
   it("accepts a login whose sign-in the backend cannot observe", async () => {
-    expect(await resolve(backendWith("local",{selectedAccounts:[selected("acc-work")],logins:undefined})).resolved).toEqual(work);
+    expect(await resolve(backendWith("local",{selectedAccounts:[selected("acc-work")],
+      logins:[{referenceId:"acc-work",credentialGeneration:"generation-acc-work",signedIn:null}]})).resolved).toEqual(work);
   });
   it("starts a Run on another backend on the account this computer's app selected", async () => {
     const appBackend=backendWith("local",{selectedAccounts:[selected("acc-work")]});
     const remote=backendWith("vm",{profiles:[registered("acc-work","generation-vm")],selectedAccounts:[]});
-    expect(await resolve(remote,{appBackend}).resolved).toEqual({...work,credential_generation:"generation-vm"});
+    const started=resolve(remote,{appBackend});
+    expect(await started.resolved).toEqual({...work,credential_generation:"generation-vm"});
+    expect(started.reads()).toEqual([["local",{}],["vm",{}],["vm",{observeLogin:"acc-work"}]]);
+    // A backend from before selections cannot observe one login, so it is not asked to.
+    const older=resolve(backendWith("vm",{signedIn:{"acc-work":false}}),{appBackend});
+    expect(await older.resolved).toEqual(work);
+    expect(older.reads()).toEqual([["local",{}],["vm",{}]]);
     const missing=await resolve(backendWith("vm",{profiles:[],selectedAccounts:[]}),{appBackend}).resolved.catch((caught) => caught);
     expect(missing.message).toContain("Work, is not registered on backend vm");
   });

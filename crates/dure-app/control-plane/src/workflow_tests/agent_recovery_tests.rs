@@ -837,6 +837,33 @@ async fn recovery_get_serves_each_login_observation_when_asked() {
     .await;
     assert!(listed["result"].get("logins").is_none(), "{listed}");
     let mut asked = get;
+    // A caller about to launch on one account has only its login observed.
+    for (account, logins) in [("spare", 1), ("unregistered", 0)] {
+        let mut one = asked.clone();
+        one["observeLogin"] = json!(account);
+        let observed = request_over_test_connection(
+            Arc::clone(&state),
+            "provider_recovery.get",
+            "account_recovery.v1",
+            one.clone(),
+        )
+        .await;
+        let result = &observed["result"];
+        assert_eq!(result["logins"].as_array().unwrap().len(), logins);
+        assert_eq!(result["profiles"].as_array().unwrap().len(), 2);
+        for login in result["logins"].as_array().unwrap() {
+            assert_eq!(login["usage"]["fiveHour"]["usedPercent"], 12.0);
+        }
+        one["observeLogins"] = json!(true);
+        let both = request_over_test_connection(
+            Arc::clone(&state),
+            "provider_recovery.get",
+            "account_recovery.v1",
+            one,
+        )
+        .await;
+        assert_eq!(both["error"]["code"], "provider_recovery_request_invalid");
+    }
     asked["observeLogins"] = json!(true);
     let observed = request_over_test_connection(
         Arc::clone(&state),

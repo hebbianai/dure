@@ -2,7 +2,8 @@
 
 use dure_app::{
     AgentIdV1, AgentRecoveryStore, DomainStoreErrorV1, ProviderCredentialProfileStore,
-    ProviderIdV1, ProviderRecoveryPolicyPutV1, ProviderRecoveryStore, ProviderRecoveryUsageV1,
+    ProviderCredentialProfileV1, ProviderIdV1, ProviderRecoveryPolicyPutV1, ProviderRecoveryStore,
+    ProviderRecoveryUsageV1,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -18,6 +19,33 @@ struct Get {
     /// provider about every login, so only a caller that shows it asks.
     #[serde(default)]
     observe_logins: bool,
+    /// Observe only this account's login, for a caller about to launch on it.
+    #[serde(default)]
+    observe_login: Option<String>,
+}
+
+impl Get {
+    /// The registered accounts whose logins the caller asked to observe, or
+    /// `None` when it asked for none. Every account ID of one login counts.
+    fn observed(
+        &self,
+        registered: &[ProviderCredentialProfileV1],
+    ) -> Option<Vec<ProviderCredentialProfileV1>> {
+        let Some(reference_id) = &self.observe_login else {
+            return self.observe_logins.then(|| registered.to_vec());
+        };
+        let generation = registered
+            .iter()
+            .find(|profile| profile.reference_id == *reference_id)
+            .map(|profile| &profile.credential_generation);
+        Some(
+            registered
+                .iter()
+                .filter(|profile| Some(&profile.credential_generation) == generation)
+                .cloned()
+                .collect(),
+        )
+    }
 }
 
 #[derive(Deserialize)]
@@ -73,7 +101,9 @@ pub(crate) async fn invoke(
         "provider_recovery.get" => {
             let request: Get = serde_json::from_value(body.clone())
                 .map_err(|_| "provider_recovery_request_invalid")?;
-            if request.schema_version != 1 {
+            if request.schema_version != 1
+                || (request.observe_logins && request.observe_login.is_some())
+            {
                 return Err("provider_recovery_request_invalid".into());
             }
             let policy = state
@@ -115,13 +145,13 @@ pub(crate) async fn invoke(
                 "agentRan": agent_ran,
                 "selectedAccounts": selected_accounts,
             });
-            if request.observe_logins {
+            if let Some(observed) = request.observed(&profiles) {
                 result["logins"] = json!(
                     state
                         .credential_profiles
                         .observe_registered_logins(
                             &request.provider_id,
-                            &profiles,
+                            &observed,
                             now_ms().map_err(|_| "provider_recovery_clock_unavailable")?,
                         )
                         .await
