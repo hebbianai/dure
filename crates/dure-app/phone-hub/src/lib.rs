@@ -42,4 +42,6 @@ pub mod start_agent;
 pub mod terminal_width;
 #[cfg(test)]
 mod test_hub;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_phone;
 pub mod watch;

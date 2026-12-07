@@ -132,9 +132,15 @@ pub fn server_config(
     let key = rustls::pki_types::PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(
         certificate.private_key_der.clone(),
     ));
-    let config = rustls::ServerConfig::builder()
-        .with_no_client_auth()
-        .with_single_cert(chain, key)?;
+    // The provider is named rather than taken from the process: a host decides
+    // its other TLS clients' provider for itself, and this config must not
+    // depend on that choice, or on two providers being compiled into it.
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()?
+    .with_no_client_auth()
+    .with_single_cert(chain, key)?;
     Ok(Arc::new(config))
 }
 

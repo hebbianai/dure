@@ -15,6 +15,37 @@ use hmux_client::{ClientError, LocalSessionCatalog, SessionDescriptor};
 use hmux_ssh_transport::{RemoteCatalogSession, SshExecConfig};
 use std::time::Duration;
 
+/// This box's stable id in a phone's lists, whichever process hosts the hub.
+///
+/// 호스트 이름이 아니다 — 사람은 컴퓨터 이름을 바꾸고, 그때마다 폰의 목록에서
+/// 세션이 통째로 다른 상자로 옮겨 간 것처럼 보이면 안 된다. 보여주는 이름만
+/// 호스트 이름을 따른다. A phone keeps its routes and its remembered layout under
+/// this id, so every host of one identity names its box the same.
+pub const THIS_BOX_ID: &str = "this-laptop";
+
+/// 폰의 목록에 이 컴퓨터가 어떤 이름으로 보일지.
+#[must_use]
+pub fn this_box_label() -> String {
+    #[cfg(unix)]
+    {
+        if let Ok(output) = std::process::Command::new("hostname").arg("-s").output() {
+            let name = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            if !name.is_empty() {
+                return name;
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        if let Ok(name) = std::env::var("COMPUTERNAME") {
+            if !name.is_empty() {
+                return name;
+            }
+        }
+    }
+    "This computer".to_string()
+}
+
 /// This box's Hmux sessions and processes.
 pub trait LocalBox: Send + Sync {
     /// The catalog one of this box's sessions is looked up in.
@@ -36,4 +67,30 @@ pub trait RemoteBoxes: Send + Sync {
 
     /// How to run one remote box's `hmux mobile-gateway`.
     fn gateway(&self, host: &RemoteHost, writable: bool) -> Result<SshExecConfig, String>;
+}
+
+/// A host that holds no SSH credentials: every remote box is out of reach,
+/// and says so.
+pub struct NoRemoteBoxes;
+
+const NO_REMOTE_BOX: &str = "This computer's hub reaches remote servers only while Dure is open";
+
+impl RemoteBoxes for NoRemoteBoxes {
+    fn catalog(&self, _host: &RemoteHost) -> Result<Vec<RemoteCatalogSession>, String> {
+        Err(NO_REMOTE_BOX.to_string())
+    }
+
+    fn gateway(&self, _host: &RemoteHost, _writable: bool) -> Result<SshExecConfig, String> {
+        Err(NO_REMOTE_BOX.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// 호스트 이름을 읽지 못해도 이름이 비지 않아야 한다 — 폰의 목록에서 이름
+    /// 없는 상자는 세션이 어디 있는지 말해 주지 못한다.
+    #[test]
+    fn this_box_always_has_a_name() {
+        assert!(!super::this_box_label().is_empty());
+    }
 }

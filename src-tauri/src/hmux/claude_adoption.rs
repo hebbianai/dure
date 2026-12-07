@@ -358,7 +358,7 @@ fn valid_conversation_id(value: &str) -> bool {
 }
 
 fn process_start_evidence(process_start_time: u64) -> Result<ProcessStartEvidence, String> {
-    let unix_ms = process_start_unix_ms(process_start_time).ok_or_else(|| {
+    let unix_ms = hebbian_process_sampler::process_start_unix_ms(process_start_time).ok_or_else(|| {
         "conversation_identity_process_unverified: provider start time is unavailable".to_string()
     })?;
     // On Linux Claude records the kernel's start ticks (`/proc/<pid>/stat`),
@@ -412,35 +412,6 @@ fn utc_label(unix_ms: u64) -> Result<String, String> {
     ))
 }
 
-#[cfg(any(target_os = "macos", target_os = "ios"))]
-pub(crate) fn process_start_unix_ms(process_start_time: u64) -> Option<u64> {
-    process_start_time.checked_div(1_000)
-}
-
-#[cfg(target_os = "linux")]
-pub(crate) fn process_start_unix_ms(process_start_time: u64) -> Option<u64> {
-    let boot_seconds = fs::read_to_string("/proc/stat")
-        .ok()?
-        .lines()
-        .find_map(|line| line.strip_prefix("btime "))?
-        .parse::<u64>()
-        .ok()?;
-    // SAFETY: sysconf reads a process-global constant and has no pointer args.
-    let ticks_per_second = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
-    let ticks_per_second = u64::try_from(ticks_per_second)
-        .ok()
-        .filter(|value| *value > 0)?;
-    boot_seconds.checked_mul(1_000)?.checked_add(
-        process_start_time
-            .checked_mul(1_000)?
-            .checked_div(ticks_per_second)?,
-    )
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))]
-pub(crate) fn process_start_unix_ms(_process_start_time: u64) -> Option<u64> {
-    None
-}
 
 #[cfg(test)]
 mod tests {

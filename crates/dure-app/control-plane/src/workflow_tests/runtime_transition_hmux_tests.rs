@@ -9,6 +9,7 @@ mod native_deferred_tests;
 mod native_publication_tests;
 mod native_run_rehost_tests;
 mod native_stop_conversation_tests;
+mod phone_hub_native_tests;
 mod project_move_smoke;
 mod state_reporter;
 
@@ -477,6 +478,23 @@ async fn launch_conversation(
     key: &str,
     conversation: Option<&str>,
 ) -> WorkflowSessionGenerationV1 {
+    launch_provider(state, hmux, key, "codex", conversation).await
+}
+
+/// Launch `provider`'s fixture, `<provider>-fixture` in the Hmux root,
+/// resuming `conversation` as that provider's command line would.
+async fn launch_provider(
+    state: &ServiceState,
+    hmux: &RealHmux,
+    key: &str,
+    provider: &str,
+    conversation: Option<&str>,
+) -> WorkflowSessionGenerationV1 {
+    let resume = if provider == "codex" {
+        "resume"
+    } else {
+        "--resume"
+    };
     state
         .credential_aware_workflow_launcher
         .launch_with_provider_state(
@@ -485,12 +503,17 @@ async fn launch_conversation(
                 launch_idempotency_key: key.into(),
                 session_id: key.into(),
                 workspace_id: "workspace-1".into(),
-                provider_id: ProviderIdV1::new("codex").unwrap(),
+                provider_id: ProviderIdV1::new(provider).unwrap(),
                 provider_conversation_ref: conversation.map(str::to_owned),
                 permission_mode: ProviderPermissionModeV1::Default,
-                provider_executable: hmux.root.join("codex-fixture").to_str().unwrap().into(),
+                provider_executable: hmux
+                    .root
+                    .join(format!("{provider}-fixture"))
+                    .to_str()
+                    .unwrap()
+                    .into(),
                 provider_arguments: conversation
-                    .map(|id| vec!["resume".into(), id.into()])
+                    .map(|id| vec![resume.into(), id.into()])
                     .unwrap_or_default(),
                 provider_resume: None,
                 initial_prompt: None,

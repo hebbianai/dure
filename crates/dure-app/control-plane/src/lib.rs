@@ -87,6 +87,7 @@ mod orchestration_event_inspection;
 mod orchestration_invoke;
 mod orchestration_session_observation;
 mod owner_write_access;
+mod phone_hub;
 pub mod pi_connection_driver;
 mod pi_session_client;
 mod pi_timeline_bridge;
@@ -693,6 +694,7 @@ struct ServiceState {
     scope_id: String,
     browser: browser_service::BrowserService,
     slack: slack_connector::SlackConnectorService,
+    phone_hub: phone_hub::PhoneHubService,
     descriptor: ServiceDescriptor,
     canonical_descriptor_path: PathBuf,
     hmux_identity: HmuxToolchainIdentity,
@@ -1187,13 +1189,14 @@ fn resolve_executable_identity(executable: &Path) -> Result<ExecutableIdentity, 
     }
     let path = fs::canonicalize(executable)?;
     let metadata = fs::metadata(&path)?;
-    if !metadata.is_file()
-        || metadata.mode() & 0o111 == 0
-        || metadata.len() == 0
-        || metadata.len() > MAX_LOCAL_EXECUTABLE_BYTES
-    {
+    if !metadata.is_file() || metadata.mode() & 0o111 == 0 || metadata.len() == 0 {
         return Err(ControlPlaneError::Invalid(
             "executable identities must reference executable regular files",
+        ));
+    }
+    if metadata.len() > MAX_LOCAL_EXECUTABLE_BYTES {
+        return Err(ControlPlaneError::Invalid(
+            "executable identities must not exceed 256 MiB",
         ));
     }
     let mut file = File::open(&path)?;
@@ -3821,6 +3824,10 @@ async fn dispatch_authorized(
     }
     if request.operation == browser_service::OPERATION {
         return boxed_operation(|| state.browser.dispatch(&state.store, &request.body)).await;
+    }
+    if phone_hub::OPERATIONS.contains(&request.operation.as_str()) {
+        return boxed_operation(|| state.phone_hub.dispatch(&request.operation, &request.body))
+            .await;
     }
     if let Some(result) = boxed_operation(|| {
         state
