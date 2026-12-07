@@ -40,7 +40,7 @@ export async function requestRecoveryPin({ backend, requestBackend, agentId, pin
 }
 
 export function formatRecoveryPin(pin, name) {
-  return `${name ?? pin.agentId}: automatic account recovery ${pin.pinned
+  return `${name}: automatic account recovery ${pin.pinned
     ? `off (kept on its account since ${new Date(pin.pinnedAtMs).toISOString()})`
     : "on"}`;
 }

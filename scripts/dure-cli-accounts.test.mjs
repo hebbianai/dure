@@ -177,7 +177,7 @@ const listed = (providerId, profiles, { logins = [], policy = null } = {}) => ({
     ({ schemaVersion: 1, providerId, referenceId, credentialGeneration })), signedOut: [], logins });
 const servesListings = (listings) => ({ body }) => ({ result: listings[body.providerId] ?? listed(body.providerId, []) });
 const FOOTER = [
-  "Switch with: dure runs switch-account RUN --account ID. Any ID of one login selects the same credential.",
+  "Switch with: dure runs switch-account RUN --account NAME, or an account ID. Any ID of one login selects the same credential.",
   "Use the provider's default login, which needs no registration: dure runs switch-account RUN --account default --confirm-restart",
 ];
 

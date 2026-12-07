@@ -361,11 +361,10 @@ describe("push-gate-scope", () => {
         "mobile-rust",
       ]);
     }
-    // The phone hub (crates/dure-app/phone-hub) reaches remote boxes with it.
+    // Only the desktop and the phone dial SSH; the backend links none of it.
     expect(
       classifyChangedPaths(["hmux/crates/hmux-ssh-transport/src/lib.rs"]),
     ).toEqual([
-      "app-core",
       "desktop",
       "hmux-core",
       "hmux-mobile-compat",

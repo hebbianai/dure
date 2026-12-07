@@ -136,6 +136,7 @@ struct NativeTransitionFixture<'a> {
     target_credential_reference_id: &'a str,
     binding_generation: i64,
     requested_at_ms: i64,
+    resumed_conversation: Option<&'a str>,
 }
 
 async fn start_native_runtime_transition(
@@ -154,6 +155,7 @@ async fn start_native_runtime_transition(
         target_credential_reference_id,
         binding_generation,
         requested_at_ms,
+        resumed_conversation,
     } = fixture;
     let operation_id = OperationIdV1::new(operation).unwrap();
     let launch_identity = dure_app::agent_runtime_native_launch_identity_v1(&operation_id);
@@ -167,13 +169,14 @@ async fn start_native_runtime_transition(
         host_instance_id: format!("transition-host-{binding_generation}"),
         terminal_epoch: format!("transition-terminal-{binding_generation}"),
     };
-    let target_authority = runtime_transition_target_authority(
+    let mut target_authority = runtime_transition_target_authority(
         &source.agent_id,
         &target_session,
         binding_generation,
         target_credential_reference_id,
         requested_at_ms + 2,
     );
+    target_authority.binding.provider_conversation_id = resumed_conversation.map(str::to_owned);
     let target_execution_profile = AgentExecutionProfileV1::CredentialReference {
         reference_id: target_credential_reference_id.into(),
         credential_generation: Some(format!("{target_credential_reference_id}-generation")),
@@ -189,7 +192,10 @@ async fn start_native_runtime_transition(
                 authority: source_authority.clone(),
             },
             source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
-            provider_conversation_ref: dure_app::AgentProviderConversationPlanV1::fresh(),
+            provider_conversation_ref: dure_app::AgentProviderConversationPlanV1::from_option(
+                resumed_conversation.map(str::to_owned),
+            )
+            .unwrap(),
             target_interaction_profile: AgentInteractionProfileV1::NativeCli,
             target_execution_profile,
             target_launch_selection: None,
@@ -1101,6 +1107,7 @@ async fn native_runtime_transition_commit_atomically_moves_the_hidden_reporting_
             target_credential_reference_id: "account-b",
             binding_generation: 2,
             requested_at_ms: 20,
+            resumed_conversation: None,
         },
     )
     .await;
@@ -1339,6 +1346,7 @@ async fn committed_native_runtime_transition_chain_recovers_when_hmux_forgets_re
                 target_credential_reference_id: "account-b",
                 binding_generation: 2,
                 requested_at_ms: 20,
+                resumed_conversation: None,
             },
         )
         .await;
@@ -1352,6 +1360,7 @@ async fn committed_native_runtime_transition_chain_recovers_when_hmux_forgets_re
             target_credential_reference_id: "account-c",
             binding_generation: 3,
             requested_at_ms: 30,
+            resumed_conversation: None,
         },
     )
     .await;
@@ -3451,4 +3460,85 @@ async fn native_rehost_atomically_converges_the_exact_hmux_successor() {
     );
 
     drop(root);
+}
+
+/// Claude may continue into a new conversation id right after an account
+/// switch resumed one (#1347). The binding follows that verified successor
+/// without a new selection, so every stable read of the Agent, which account
+/// switch, `dure runs show` and Refresh run first, must still answer.
+#[tokio::test]
+async fn committed_native_transition_reads_stable_after_its_conversation_continues() {
+    const RESUMED: &str = "account-switch-resumed-conversation";
+    const CONTINUED: &str = "account-switch-continued-conversation";
+    let agent_id = AgentIdV1::new("continued-after-switch-agent").unwrap();
+    let (_root, state, _launcher, _prompt_deliverer, _activity_observer) =
+        fixture_with_source_launch_authority(
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            HmuxPermissionMode::Default,
+            "coordinator-terminal",
+            SourceLaunchAuthorityFixture {
+                agent_id: agent_id.clone(),
+                agent_provider_id: ProviderIdV1::new("codex").unwrap(),
+                conversation_id: Some(RESUMED.into()),
+                ..SourceLaunchAuthorityFixture::default()
+            },
+        )
+        .await;
+    let source_authority = state
+        .store
+        .agent_checkpoint_binding_authority(&agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let source = state
+        .store
+        .initialize_agent_runtime_selection(&AgentRuntimeSelectionV1 {
+            schema_version: 1,
+            agent_id: agent_id.clone(),
+            provider_id: ProviderIdV1::new("codex").unwrap(),
+            interaction_profile: AgentInteractionProfileV1::NativeCli,
+            execution_profile: AgentExecutionProfileV1::ProviderDefault,
+            permission_mode: ProviderPermissionModeV1::Default,
+            model: None,
+            effort: None,
+            revision: 1,
+            selected_by_operation_id: None,
+            updated_at_ms: 10,
+        })
+        .await
+        .unwrap();
+    let (_selected, target_authority, _target_session) = commit_native_runtime_transition(
+        &state,
+        &source,
+        &source_authority,
+        NativeTransitionFixture {
+            operation: "continued-after-switch",
+            target_workspace_id: "agent-workspace:continued-after-switch-agent",
+            target_credential_reference_id: "account-b",
+            binding_generation: 2,
+            requested_at_ms: 20,
+            resumed_conversation: Some(RESUMED),
+        },
+    )
+    .await;
+    state
+        .store
+        .converge_agent_checkpoint_provider_conversation(&target_authority, CONTINUED)
+        .await
+        .unwrap();
+
+    let observation = agent_runtime_transition_apply::inspect(
+        &state,
+        agent_runtime_transition_apply::AgentRuntimeInspectBodyV1 {
+            schema_version: 1,
+            agent_id,
+        },
+    )
+    .await
+    .expect("a stable read must follow the conversation its Host verified");
+    let observation = serde_json::to_value(observation).unwrap();
+    assert_eq!(observation["state"], "stable");
+    assert_eq!(observation["receipt"]["providerConversationRef"], CONTINUED);
 }

@@ -24,7 +24,7 @@ use super::conversation;
 use super::devices::DeviceRegistry;
 use super::file_diff;
 use super::git_status;
-use super::host::{ChatAgents, LocalBox, RemoteBoxes, UnplacedAgents};
+use super::host::{ChatAgents, LocalBox, RemoteBoxes, RemoteGateway, UnplacedAgents};
 use super::identity::HubCertificate;
 use super::layout::{ChatAgent, SidebarLayout};
 use super::listener;
@@ -612,12 +612,12 @@ pub trait CatalogSource: Send + Sync + 'static {
         None
     }
 
-    /// How to open the Hmux gateway of a remote box this source lists.
+    /// Open the Hmux gateway of a remote box this source lists.
     fn remote_gateway(
         &self,
         _host: &super::layout::RemoteHost,
         _writable: bool,
-    ) -> Result<hmux_ssh_transport::SshExecConfig, String> {
+    ) -> Result<RemoteGateway, String> {
         Err("this hub reaches no remote box".to_string())
     }
 }
@@ -739,13 +739,9 @@ impl CatalogSource for LocalSessions {
                 }));
             for (host, task) in remote {
                 match task.join() {
-                    Ok(Ok(sessions)) => {
-                        catalog.sessions.extend(sessions.iter().map(|descriptor| {
-                            let mut entry =
-                                catalog::remote_entry_from(descriptor, &host.id, &host.name);
-                            layout.present(&mut entry);
-                            entry
-                        }));
+                    Ok(Ok(mut rows)) => {
+                        rows.iter_mut().for_each(|row| layout.present(row));
+                        catalog.sessions.extend(rows);
                     }
                     Ok(Err(detail)) => catalog.unreachable.push(UnreachableBox {
                         box_id: host.id.clone(),
@@ -771,7 +767,7 @@ impl CatalogSource for LocalSessions {
         &self,
         host: &super::layout::RemoteHost,
         writable: bool,
-    ) -> Result<hmux_ssh_transport::SshExecConfig, String> {
+    ) -> Result<RemoteGateway, String> {
         self.remotes.gateway(host, writable)
     }
 }
