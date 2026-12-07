@@ -190,7 +190,6 @@ export function useSpaces() {
 		sessionCwd,
 		sessionTitle,
 		sessionAgent,
-		sessionAgentPin,
 		sessionActivity,
 	} = useStore(
 		useMemo(
@@ -253,7 +252,6 @@ export function useSpaces() {
 					? undefined
 					: shellPaneSession(space, {
 							sessionCwd,
-							sessionAgentPin,
 							sessionAgent,
 						});
 			const cwd = shell
@@ -416,7 +414,6 @@ export function useSpaces() {
 				/** A plain shell's mark, read as the rest watch reads it. */
 				shellState: shell
 					? shellPaneState(space, {
-							sessionAgentPin,
 							sessionAgent,
 							sessionAgentRuntimeState,
 							endedSessions: endedByMetadataKey,
@@ -481,7 +478,6 @@ export function useSpaces() {
 		shellNodes,
 		sessionCwd,
 		sessionTitle,
-		sessionAgentPin,
 		sessionAgent,
 		projects,
 		sshHosts,

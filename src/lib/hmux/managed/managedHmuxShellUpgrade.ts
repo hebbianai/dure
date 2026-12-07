@@ -5,6 +5,7 @@ import {
 	isHmuxLocalShellBinding,
 } from "@/lib/hmux/identity/hmuxProviderSessionSource";
 import { type HmuxManagedStopFenceV1, hmux, homeDir } from "@/lib/ipc";
+import { sessionHasAgent } from "@/lib/sessions/runtime/runningProvider";
 import { replacePaneBinding } from "@/lib/terminal/paneBindingLineage";
 import {
 	type HmuxManagedPaneBindingV1,
@@ -204,12 +205,7 @@ export async function tryUpgradeManagedHmuxShell(
 		);
 	}
 	const state = useStore.getState();
-	// The Host also reports that it found no agent, which is stored as null.
-	if (
-		state.sessionAgentPin[sourceBinding.sessionId] ||
-		state.sessionAgent[sourceBinding.sessionId] ||
-		state.agents.some((agent) => agent.sessionId === sourceBinding.sessionId)
-	) {
+	if (sessionHasAgent(sourceBinding.sessionId, state)) {
 		throw new PaneCommandError(
 			"invalid_request",
 			"managed Agent panes must use conversation-preserving rehost",

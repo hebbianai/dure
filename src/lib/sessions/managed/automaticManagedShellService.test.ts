@@ -167,7 +167,6 @@ beforeEach(() => {
 		layouts: { "desktop-1": sourceLayout() },
 		agents: [],
 		sessionAgent: {},
-		sessionAgentPin: {},
 		hmuxSessionMetadata: {},
 	});
 });

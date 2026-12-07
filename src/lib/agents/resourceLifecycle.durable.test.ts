@@ -237,7 +237,6 @@ async function installBaseline(
 		gitStatusErrors: {},
 		sessionActivity: {},
 		sessionAgent: {},
-		sessionAgentPin: {},
 		sessionAgentRuntimeState: {},
 		sessionCwd,
 		sessionTitle: {},

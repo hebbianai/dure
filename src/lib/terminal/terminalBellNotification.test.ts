@@ -49,7 +49,6 @@ describe("terminal bell notification policy", () => {
     const state = {
       notifyPrefs: enabledBell,
       agents: [{ sessionId: "agent-session", provider: "codex" as const }],
-      sessionAgentPin: {},
       sessionAgent: {},
       sessionTitle: {},
     };
@@ -74,7 +73,6 @@ describe("terminal bell notification policy", () => {
       getState: () => ({
         notifyPrefs: enabledBell,
         agents: [],
-        sessionAgentPin: {},
         sessionAgent: {},
         sessionTitle: {},
       }),
@@ -96,7 +94,6 @@ describe("terminal bell notification policy", () => {
       getState: () => ({
         notifyPrefs: enabledBell,
         agents: [],
-        sessionAgentPin: {},
         sessionAgent: {},
         sessionTitle: { "shell-session": " Build logs " },
       }),
