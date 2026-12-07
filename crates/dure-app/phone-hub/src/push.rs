@@ -1,20 +1,24 @@
 //! Paired-device delivery. The notification service alone owns APNs credentials
 //! and deduplication; the existing registry owns consent and token replacement.
 //!
-//! Which service, and the HTTP client that reaches it, are the host's: a hub
-//! is given a [`PushService`], and decides here what to sign, whom to send to
-//! and what an answer means.
+//! Which service is the host's to say: a hub is given a [`PushService`], and
+//! decides here what to sign, whom to send to and what an answer means.
+
+mod https;
+
+use super::devices::DeviceRegistry;
 use super::identity;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use dure_hub_protocol::push::{
     PushApproval, PushId, PushKind, PushReply, PushSubscription, PushSubscriptionResult,
 };
 use serde::{Deserialize, Deserializer, Serialize};
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use url::Url;
+
+/// Names the push service's base URL in a host's environment.
+pub const ENDPOINT_ENV: &str = "DURE_PUSH_ENDPOINT";
 
 const SIGNING_CONTEXT: &[u8] = b"dure-push-request-v1\0";
 static SEND_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
@@ -99,31 +103,15 @@ pub struct SignedRequest {
     signature: String,
 }
 
-/// Why a request did not reach the push service.
+/// The service did not answer.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum PushHttpFailure {
-    /// The host could not make its HTTP client.
-    NoClient,
-    /// The service did not answer.
-    Unreachable,
-}
-
-/// The answer's status, or why there was none.
-pub type PushHttpAnswer = Result<u16, PushHttpFailure>;
+pub struct Unreachable;
 
 /// The HTTP client a hub's signed requests go out through. It posts the
-/// request as JSON, follows no redirect and gives up after the host's
-/// timeout.
+/// request as JSON, follows no redirect and gives up after a timeout.
 pub trait PushHttp: Send + Sync {
-    /// Post from a thread that may block.
-    fn post_blocking(&self, url: &Url, request: &SignedRequest) -> PushHttpAnswer;
-
-    /// Post from an async runtime.
-    fn post<'a>(
-        &'a self,
-        url: &'a Url,
-        request: &'a SignedRequest,
-    ) -> Pin<Box<dyn Future<Output = PushHttpAnswer> + Send + 'a>>;
+    /// Post from a thread that may block, and return the answer's status.
+    fn post(&self, url: &Url, request: &SignedRequest) -> Result<u16, Unreachable>;
 }
 
 /// The push service a hub's host configured, and the client that reaches it.
@@ -135,7 +123,13 @@ pub struct PushService {
 }
 
 impl PushService {
-    pub fn new(endpoint: Option<String>, http: Arc<dyn PushHttp>) -> Self {
+    /// The service at `endpoint`, over HTTPS.
+    pub fn new(endpoint: Option<String>) -> Self {
+        Self::reached_through(endpoint, Arc::new(https::HttpsPush::default()))
+    }
+
+    /// The service at `endpoint`, through a given client.
+    pub fn reached_through(endpoint: Option<String>, http: Arc<dyn PushHttp>) -> Self {
         Self { endpoint, http }
     }
 
@@ -159,8 +153,6 @@ impl PushService {
         Ok(url)
     }
 }
-
-const NO_CLIENT: &str = "Could not create push transport";
 
 fn sign_request(
     certificate: &identity::HubCertificate,
@@ -197,7 +189,7 @@ fn sign_request(
 /// Answer a phone that replaced its own subscription: saved, or why not. A
 /// hub given no push service saves it and says this computer has none.
 pub(super) fn answer_subscription(
-    registry: &super::devices::DeviceRegistry,
+    registry: &DeviceRegistry,
     push: Option<&PushService>,
     token: &str,
     subscription: Option<PushSubscription>,
@@ -213,7 +205,7 @@ pub(super) fn answer_subscription(
 /// Report delivery readiness separately from the device's latest consent.
 /// A provider outage must never retain an older, more permissive preference.
 fn update_subscription(
-    registry: &super::devices::DeviceRegistry,
+    registry: &DeviceRegistry,
     token: &str,
     subscription: Option<PushSubscription>,
     check: impl FnOnce(&PushSubscription) -> Result<(), String>,
@@ -225,7 +217,7 @@ fn update_subscription(
 }
 
 fn check_registration(
-    registry: &super::devices::DeviceRegistry,
+    registry: &DeviceRegistry,
     push: Option<&PushService>,
     subscription: &PushSubscription,
 ) -> Result<(), String> {
@@ -234,20 +226,16 @@ fn check_registration(
         .endpoint()?
         .join("register")
         .map_err(|_| "Invalid push registration endpoint")?;
-    let certificate =
-        identity::load_or_create_certificate(registry.root()).map_err(|e| e.to_string())?;
+    let certificate = identity::load_certificate(registry.root()).map_err(|e| e.to_string())?;
     let issued_at = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| "Could not read the notification clock")?
         .as_secs();
     let request = sign_request(&certificate, subscription, None, issued_at)?;
-    match push.http.post_blocking(&url, &request) {
+    match push.http.post(&url, &request) {
         Ok(200) => Ok(()),
         Ok(status) => Err(format!("Push service refused registration ({status})")),
-        Err(PushHttpFailure::NoClient) => Err(NO_CLIENT.into()),
-        Err(PushHttpFailure::Unreachable) => {
-            Err("Could not reach the push service. Push is not ready.".into())
-        }
+        Err(Unreachable) => Err("Could not reach the push service. Push is not ready.".into()),
     }
 }
 
@@ -255,8 +243,8 @@ fn check_registration(
 /// kind, signed by this hub's certificate, and retire a subscription the
 /// push service says will never deliver again.
 pub async fn send_agent_notification(
-    registry: &super::devices::DeviceRegistry,
-    push: &PushService,
+    registry: Arc<DeviceRegistry>,
+    push: Arc<PushService>,
     mut event: PushEvent,
     provider: Option<&str>,
 ) -> Result<(), String> {
@@ -273,13 +261,30 @@ pub async fn send_agent_notification(
     }
     // Distinct simultaneous episodes wait for transport capacity; capacity
     // never acts as a time throttle that silently drops their event IDs.
-    let _slot = SEND_SLOTS
+    let slot = SEND_SLOTS
         .acquire()
         .await
         .map_err(|_| "Phone notification delivery stopped")?;
+    tokio::task::spawn_blocking(move || {
+        // Held by the send itself, which goes on if its caller stops waiting.
+        let _slot = slot;
+        deliver(&registry, &push, &event, recipients)
+    })
+    .await
+    .map_err(|_| "Phone notification delivery stopped")?
+}
+
+fn deliver(
+    registry: &DeviceRegistry,
+    push: &PushService,
+    event: &PushEvent,
+    recipients: Vec<identity::DeviceToken>,
+) -> Result<(), String> {
     let url = push.endpoint()?;
+    // A phone to send to was paired with this identity: one that is missing
+    // now is reported, never replaced by a new one no phone pins.
     let certificate =
-        identity::load_or_create_certificate(registry.root()).map_err(|error| error.to_string())?;
+        identity::load_certificate(registry.root()).map_err(|error| error.to_string())?;
     let mut failure = None;
     for device in recipients {
         let Some(subscription) = device.push.filter(|s| s.accepts(event.kind)) else {
@@ -297,24 +302,19 @@ pub async fn send_agent_notification(
             .duration_since(UNIX_EPOCH)
             .map_err(|_| "Could not read the notification clock")?
             .as_secs();
-        let request = sign_request(&certificate, &subscription, Some(&event), issued_at)?;
-        let status = match push.http.post(&url, &request).await {
-            Ok(status) => status,
-            Err(PushHttpFailure::NoClient) => return Err(NO_CLIENT.into()),
-            Err(PushHttpFailure::Unreachable) => {
-                failure = Some("Could not reach the phone notification service".to_string());
-                continue;
-            }
-        };
-        match status {
-            200 | 202 => (),
-            410 => registry
+        let request = sign_request(&certificate, &subscription, Some(event), issued_at)?;
+        match push.http.post(&url, &request) {
+            Ok(200 | 202) => (),
+            Ok(410) => registry
                 .retire_push(&device.device_id, &subscription)
                 .map_err(|error| error.to_string())?,
-            status => {
+            Ok(status) => {
                 failure = Some(format!(
                     "Phone notification service refused delivery ({status})"
                 ))
+            }
+            Err(Unreachable) => {
+                failure = Some("Could not reach the phone notification service".to_string());
             }
         }
     }

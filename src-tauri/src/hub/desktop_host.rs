@@ -11,16 +11,13 @@ use dure_phone_hub::agent_chat::{BackendFailure, ChatBackend, ChatChanges};
 use dure_phone_hub::conversation::LocalConversations;
 use dure_phone_hub::host::{LocalBox, RemoteBoxes};
 use dure_phone_hub::layout::{LayoutState, RemoteHost};
-use dure_phone_hub::push::{PushHttp, PushHttpAnswer, PushHttpFailure, PushService, SignedRequest};
+use dure_phone_hub::push::PushService;
 use dure_phone_hub::server::LocalSessions;
 use hmux_client::{ClientError, LocalSessionCatalog, SessionDescriptor};
 use hmux_ssh_transport::{RemoteCatalogSession, SshExecConfig};
 use serde_json::Value;
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
-use url::Url;
 
 /// This desktop: its own box and the remote boxes it was given.
 pub struct ThisDesktop;
@@ -79,54 +76,9 @@ pub fn local_conversations() -> LocalConversations {
     LocalConversations::new(Arc::new(ThisDesktop), crate::conv::transcript_locations())
 }
 
-/// The push service this desktop was configured with (`DURE_PUSH_ENDPOINT`),
-/// reached through [`DesktopPushHttp`].
+/// The push service this desktop was configured with.
 pub fn push_service() -> PushService {
-    PushService::new(
-        std::env::var("DURE_PUSH_ENDPOINT").ok(),
-        Arc::new(DesktopPushHttp),
-    )
-}
-
-/// The desktop's HTTP client for the push service: no redirect, eight
-/// seconds for the whole request.
-pub struct DesktopPushHttp;
-
-const PUSH_TIMEOUT: Duration = Duration::from_secs(8);
-
-impl PushHttp for DesktopPushHttp {
-    fn post_blocking(&self, url: &Url, request: &SignedRequest) -> PushHttpAnswer {
-        reqwest::blocking::Client::builder()
-            .timeout(PUSH_TIMEOUT)
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|_| PushHttpFailure::NoClient)?
-            .post(url.clone())
-            .json(request)
-            .send()
-            .map(|response| response.status().as_u16())
-            .map_err(|_| PushHttpFailure::Unreachable)
-    }
-
-    fn post<'a>(
-        &'a self,
-        url: &'a Url,
-        request: &'a SignedRequest,
-    ) -> Pin<Box<dyn Future<Output = PushHttpAnswer> + Send + 'a>> {
-        Box::pin(async move {
-            reqwest::Client::builder()
-                .timeout(PUSH_TIMEOUT)
-                .redirect(reqwest::redirect::Policy::none())
-                .build()
-                .map_err(|_| PushHttpFailure::NoClient)?
-                .post(url.clone())
-                .json(request)
-                .send()
-                .await
-                .map(|response| response.status().as_u16())
-                .map_err(|_| PushHttpFailure::Unreachable)
-        })
-    }
+    PushService::new(std::env::var(dure_phone_hub::push::ENDPOINT_ENV).ok())
 }
 
 /// The desktop's backend transport, for the hub's threads.
