@@ -55,11 +55,14 @@ pub(super) fn resume(
     }
 }
 
-/// The replay names another conversation than the frozen plan. No one holds
-/// the frozen target: the replacement completes only with it. So it retires
-/// first: one never started or found dead is abandoned, which releases its
-/// writer claim, and one that got Ready is stopped exactly. While it still
-/// starts, the replay is retried. Only the source retirement carries over.
+/// The replay asks for another launch than the frozen plan. The generation the
+/// frozen target's chain ends at decides. One never started or found dead is
+/// abandoned, which releases its writer claim, and the plan follows the
+/// request. One that got Ready runs exactly once: the replay adopts it for the
+/// same conversation. For another conversation it is stopped exactly first;
+/// no one holds it, since the replacement completes only with it. While it
+/// still starts, the replay is retried. Only the source retirement carries
+/// over a new plan.
 fn replan(
     root: &Path,
     reservation: &mut RecoveryReservation,
@@ -73,10 +76,19 @@ fn replan(
     if prepared.request == *request {
         return Ok(());
     }
-    let frozen_target =
-        replacement_root_request(&prepared.request).map_err(|error| error.to_string())?;
+    let frozen_target = chain_tip(
+        root,
+        replacement_root_request(&prepared.request).map_err(|error| error.to_string())?,
+    )?;
     match managed_create_reconcile::reconcile_request(root, &frozen_target) {
         ManagedCreateReconcileBrokerResponse::NotFound => {}
+        // A target of the same conversation that started under the saved
+        // launch runs exactly once: the replay adopts it, whatever its hints.
+        ManagedCreateReconcileBrokerResponse::Completed(_)
+            if prepared.request.conversation_identity() == request.conversation_identity() =>
+        {
+            return Ok(());
+        }
         reconciled => {
             let identity = reconcile_identity(&frozen_target)?;
             if let Some(stop) = super::exact_generation_retirement(root, &identity, reconciled)? {
@@ -91,6 +103,30 @@ fn replan(
     reservation.replan_operation_payload(RecoveryOperationPayload::new(
         serde_json::to_string(&replanned).map_err(|error| error.to_string())?,
     )?)
+}
+
+/// The request of the generation a target's successor chain ends at: the
+/// target itself, or the successor an earlier corrected launch advanced to.
+fn chain_tip(
+    root: &Path,
+    target: ManagedCreateRequest,
+) -> Result<ManagedCreateRequest, String> {
+    use managed_create_ledger::ManagedCreateSuccessorChainResolution as Chain;
+    let chain = match managed_create_ledger::resolve_successor_chain(root, &reconcile_identity(&target)?)? {
+        Chain::NotFound => return Ok(target),
+        Chain::Completed { chain, .. }
+        | Chain::Pending { chain }
+        | Chain::UnbornSuccessor { chain, .. }
+        | Chain::Retiring { chain, .. }
+        | Chain::TerminalWithoutSuccessor { chain, .. } => chain,
+    };
+    let tip = chain.effective();
+    if tip.session_id() == target.session_id() && tip.idempotency_key() == target.idempotency_key() {
+        return Ok(target);
+    }
+    target
+        .retarget_identity(tip.idempotency_key(), tip.session_id())
+        .map_err(|error| error.to_string())
 }
 
 pub(super) fn execute(

@@ -914,3 +914,110 @@ fn refresh_of_a_source_that_died_while_starting_starts_its_target() {
         "Refresh must retire the abandoned source and start its target: {refreshed:?}"
     );
 }
+
+/// The same Refresh with a provider path that does not exist, so its target
+/// fails definitely before it is Ready.
+fn with_missing_provider(request: &ManagedCreateRequest, name: &str) -> ManagedCreateRequest {
+    let mut request = serde_json::to_value(request).unwrap();
+    request["command"] = serde_json::json!([format!("/nonexistent/{name}")]);
+    serde_json::from_value(request).unwrap()
+}
+
+fn assert_failed(
+    refreshed: &Result<ManagedCreateAdvanceResolution, hmux_client::ManagedCreateError>,
+) {
+    assert!(
+        !matches!(
+            refreshed,
+            Ok(ManagedCreateAdvanceResolution::Current(_)
+                | ManagedCreateAdvanceResolution::Advanced(_))
+        ),
+        "a provider path that does not exist must not start: {refreshed:?}"
+    );
+}
+
+/// A Refresh whose launch failed definitely (a wrong provider path) stopped
+/// the source and left its replacement pending. The app corrects the request:
+/// the next Refresh starts the corrected launch, never the frozen failure.
+#[test]
+fn a_refresh_corrected_after_a_definite_launch_failure_starts() {
+    let fixture = RefreshFixture::new("corrected-refresh");
+    let source = fixture.source();
+    assert_failed(
+        &fixture
+            .creator()
+            .replace_current_and_advance(with_missing_provider(&fixture.request, "first")),
+    );
+    fixture.wait_for_exited(&source);
+
+    let target = advanced(
+        fixture
+            .creator()
+            .replace_current_and_advance(fixture.request.clone())
+            .expect("the corrected Refresh must start"),
+    );
+    assert_eq!(fixture.lifecycle(&target), SessionLifecycle::Ready);
+    fixture.release(&target);
+}
+
+/// A first correction that still fails definitely is corrected again: the
+/// second correction starts too, past the launch the first one left behind.
+#[test]
+fn a_refresh_corrected_twice_after_definite_launch_failures_starts() {
+    let fixture = RefreshFixture::new("twice-corrected-refresh");
+    let source = fixture.source();
+    for name in ["first", "second"] {
+        assert_failed(
+            &fixture
+                .creator()
+                .replace_current_and_advance(with_missing_provider(&fixture.request, name)),
+        );
+    }
+    fixture.wait_for_exited(&source);
+
+    let target = advanced(
+        fixture
+            .creator()
+            .replace_current_and_advance(fixture.request.clone())
+            .expect("the second correction must start"),
+    );
+    assert_eq!(fixture.lifecycle(&target), SessionLifecycle::Ready);
+    fixture.release(&target);
+}
+
+/// A target that got Ready under the saved launch runs exactly once: a
+/// Refresh that changed its policy before the first one completed adopts it
+/// with that launch, never a second target.
+#[test]
+fn a_started_target_runs_once_when_the_next_refresh_changes_its_policy() {
+    let fixture = RefreshFixture::new("started-target-once");
+    let source = fixture.source();
+    let cut = refresh_broker(
+        &fixture,
+        &fixture.request,
+        &[(
+            "HMUX_TEST_MANAGED_CREATE_ADVANCE_FAULT",
+            "replacement_after_target_ready_before_completion".as_ref(),
+        )],
+    );
+    assert!(cut.is_none(), "the replacement was not cut: {cut:?}");
+    fixture.wait_for_exited(&source);
+    let started = wait_for_ready(&fixture, &replacement_root(&fixture.request));
+
+    let mut changed = serde_json::to_value(&fixture.request).unwrap();
+    changed["permissionMode"] = serde_json::json!("bypass_approvals");
+    let adopted = match fixture
+        .creator()
+        .replace_current_and_advance(serde_json::from_value(changed).unwrap())
+        .expect("the Refresh must answer with the started target")
+    {
+        ManagedCreateAdvanceResolution::Advanced(adopted) => adopted,
+        other => panic!("the Refresh did not answer with a generation: {other:?}"),
+    };
+    let permission_mode = adopted.receipt().permission_mode();
+    let adopted = adopted.session().descriptor().clone();
+    fixture.release(&adopted);
+    assert_eq!(adopted.session_id, started.session_id);
+    assert_eq!(adopted.host_instance_id, started.host_instance_id);
+    assert_eq!(permission_mode, PermissionMode::Default);
+}

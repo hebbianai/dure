@@ -1,6 +1,7 @@
 use super::*;
 
-fn interrupted_replacement(shared_writer: bool, fault: Option<&str>) {
+/// `launches` is the permission mode the reconnect's target must run with.
+fn interrupted_replacement(shared_writer: bool, fault: Option<&str>, launches: PermissionMode) {
     let state = tempfile::tempdir().unwrap();
     let discovery_root = state.path().join("discovery");
     let cwd = state.path().canonicalize().unwrap();
@@ -93,8 +94,9 @@ fn interrupted_replacement(shared_writer: bool, fault: Option<&str>) {
             .unwrap()
             .map(|evidence| evidence.receipt().generation_fence().cloned());
 
-    // A reconnect carries identity, but no longer owns the interrupted launch
-    // inputs. It must not substitute a new policy or lose the saved conversation.
+    // A reconnect that lost its conversation hint must not substitute a new
+    // policy or lose the saved conversation. Without a conversation there is no
+    // hint to lose: a target that never started follows the current policy.
     let mut drift = serde_json::to_value(&request).unwrap();
     drift["permissionMode"] = serde_json::json!("bypass_approvals");
     drift["conversationIdentity"] = serde_json::Value::Null;
@@ -136,19 +138,30 @@ fn interrupted_replacement(shared_writer: bool, fault: Option<&str>) {
     assert!(same_target, "reconnect replaced the already-ready target");
     assert_eq!(
         observed,
-        Some((PermissionMode::Default, SessionLifecycle::Ready)),
-        "interrupted replacement did not resume its durable inputs: {retried:?}"
+        Some((launches, SessionLifecycle::Ready)),
+        "interrupted replacement did not launch the expected inputs: {retried:?}"
+    );
+}
+
+/// The source retired before the target launched, and the request names no
+/// conversation: the replay starts the target with its current policy, so a
+/// corrected launch is never replaced by a frozen one (#1384).
+#[test]
+fn explicit_replace_current_after_source_retirement_starts_the_current_launch() {
+    interrupted_replacement(
+        false,
+        Some("after_create_ledger_retirement"),
+        PermissionMode::BypassApprovals,
     );
 }
 
 #[test]
-fn explicit_replace_current_recovers_after_target_ready_and_source_retirement() {
-    interrupted_replacement(false, Some("after_create_ledger_retirement"));
-}
-
-#[test]
 fn explicit_replace_current_recovers_before_target_launch_without_conversation_hint() {
-    interrupted_replacement(true, Some("after_create_ledger_retirement"));
+    interrupted_replacement(
+        true,
+        Some("after_create_ledger_retirement"),
+        PermissionMode::Default,
+    );
 }
 
 #[test]
@@ -156,10 +169,11 @@ fn explicit_replace_current_reuses_ready_target_before_replacement_completion() 
     interrupted_replacement(
         true,
         Some("replacement_after_target_ready_before_completion"),
+        PermissionMode::Default,
     );
 }
 
 #[test]
 fn explicit_replace_current_replays_completed_target_without_conversation_hint() {
-    interrupted_replacement(true, None);
+    interrupted_replacement(true, None, PermissionMode::Default);
 }

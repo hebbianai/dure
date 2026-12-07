@@ -162,10 +162,16 @@ fn launch_target(
     }
     // A living successor can own the writer claim while this root is retired.
     // The existing advance authority distinguishes that replay from an unrelated writer.
+    // A root that never ran under its earlier launch policy advances to a
+    // successor under the corrected one.
     if managed_create_failure::exact_exited_generation(error.as_ref()).is_some()
         || matches!(
             managed_create_failure::admission_code(error.as_ref()),
-            Some(MANAGED_CREATE_RETIRED_EXACT_CODE | MANAGED_CONVERSATION_WRITER_CONFLICT_CODE)
+            Some(
+                MANAGED_CREATE_RETIRED_EXACT_CODE
+                    | MANAGED_CONVERSATION_WRITER_CONFLICT_CODE
+                    | MANAGED_CREATE_REQUEST_DIGEST_CONFLICT_CODE
+            )
         )
     {
         return match execute_advance(target_request.clone()) {
