@@ -6860,8 +6860,25 @@ describe("설정 › 컴퓨터", () => {
     // #660: the computers still paired get the epoch the forget raised.
     expect(calls.indexOf("sync_push_notifications", forget)).toBeGreaterThan(forget);
     expect(root.querySelector(".confirm-dialog")).toBeNull();
-    expect(root.textContent).not.toContain("192.168.0.12:47821");
-    expect(root.textContent).toContain("192.168.0.13:47821");
+    const left = [...root.querySelectorAll(".host-settings__row-name")].map((name) => name.textContent);
+    expect(left).toEqual(["작업실"]);
+  });
+
+  /** #1246: phones reach a relay computer only through the relay, and a
+   *  computer whose backend hosts the hub names port 0. */
+  it("설정 › 컴퓨터는 릴레이로 닿는 컴퓨터의 주소를 적지 않는다", async () => {
+    hubRows = [
+      { ...hubRow(), endpoint: "192.168.0.12:0" },
+      { ...hubRow(), id: `${HUB_ID}-2`, box_label: "작업실", relay_offered: false },
+    ];
+    const root = await openComputers();
+
+    const lines = [...root.querySelectorAll(".host-settings__endpoint")].map((line) => line.textContent);
+    expect(lines).toEqual([
+      t("밖에서도 연결됩니다"),
+      `${hubRow().endpoint} · ${t("인터넷 릴레이가 없습니다 · 다시 페어링하세요")}`,
+    ]);
+    expect(root.textContent).not.toContain(":0");
   });
 
   it("잊기를 취소하면 아무것도 부르지 않는다", async () => {

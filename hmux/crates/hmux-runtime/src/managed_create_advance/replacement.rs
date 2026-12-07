@@ -5,15 +5,15 @@ use super::super::{
 use super::*;
 use hmux_client::managed_replacement_root_request as replacement_root_request;
 use hmux_host::local_discovery::{DiscoveryError, DiscoveryRoot};
-use hmux_runtime_contract::ProviderConversationIdentitySeed;
 
 #[path = "replacement/retirement.rs"]
 mod retirement;
 
-/// Exact Resume is a target-first transaction. The target identity is derived
-/// by Hmux and launched as an independent root, so an absent or pre-ledger
-/// source cannot reject the attempt. A live writer is the only launch outcome
-/// that requires exact source retirement before replaying the same target.
+/// Exact Resume and Refresh replace the current generation. A running source
+/// retires before its replacement starts, so a conversation never has two
+/// writers and a stop that is refused leaves no target behind. The target
+/// identity is derived by Hmux and launched as an independent root, so an
+/// absent, retired or pre-ledger source cannot reject the attempt.
 pub(super) fn execute(source_request: ManagedCreateRequest) -> ManagedCreateAdvanceBrokerResponse {
     let replay = {
         #[cfg(unix)]
@@ -29,67 +29,75 @@ pub(super) fn execute(source_request: ManagedCreateRequest) -> ManagedCreateAdva
         Ok(request) => request,
         Err(error) => return admission_failure(error, false),
     };
-    let writer_conflict = match launch_target(&target_request, false) {
-        ManagedCreateAdvanceBrokerResponse::Advanced(ready) => {
-            return match source_retirement(&source_request) {
-                Ok(Some(source)) => retirement::execute(source_request, source.stop, Some(ready))
-                    .unwrap_or_else(retirement_failure),
-                _ => {
-                    // The independently admitted target remains usable without
-                    // a current source to stop. Close only already-finalized
-                    // history; absence alone never retires it or follows an edge.
-                    if let Ok(catalog) = LocalSessionCatalog::from_environment() {
-                        if let Ok(identity) = ManagedCreateReconcileRequest::new(
-                            source_request.idempotency_key(),
-                            source_request.session_id(),
-                            source_request.workspace_id(),
-                        ) {
-                            let _ = managed_create_ledger::close_finalized_create(
-                                catalog.discovery_root(),
-                                &identity,
-                            );
-                        }
-                    }
-                    ManagedCreateAdvanceBrokerResponse::Advanced(ready)
-                }
-            };
-        }
-        ManagedCreateAdvanceBrokerResponse::Refused(failure)
-            if failure.code == MANAGED_CONVERSATION_WRITER_CONFLICT_CODE =>
-        {
-            failure.message
-        }
-        other => return other,
+    let stop = match source_retirement(&source_request) {
+        Ok(Some(stop)) => stop,
+        Ok(None) | Err(_) => return launch_without_source(&source_request, &target_request),
     };
-
-    let source = match source_retirement(&source_request) {
-        Ok(Some(source)) => source,
-        Ok(None) | Err(_) => {
+    // Retiring this source releases only its own writer claim. Another writer
+    // of the target conversation keeps both live generations.
+    match other_target_writer(&source_request, &target_request) {
+        Ok(None) => {}
+        Ok(Some(holder)) => {
             return ManagedCreateAdvanceBrokerResponse::refused(
                 MANAGED_CONVERSATION_WRITER_CONFLICT_CODE,
-                writer_conflict,
+                format!(
+                    "the target conversation is written by session {} in workspace {}",
+                    holder.session_id(),
+                    holder.workspace_id()
+                ),
             );
         }
-    };
-    // Retiring this source can release only its own conversation writer claim.
-    // A conflict on another conversation must preserve both live generations.
-    if !matches!(
-        (source.writer_claim.as_ref(), target_request.conversation_identity()),
-        (Some(claim), Some(target)) if claim == target
-    ) {
-        return ManagedCreateAdvanceBrokerResponse::refused(
-            MANAGED_CONVERSATION_WRITER_CONFLICT_CODE,
-            writer_conflict,
-        );
+        Err(error) => return retirement_failure(error),
     }
-    retirement::execute(source_request, source.stop, None).unwrap_or_else(retirement_failure)
+    retirement::execute(source_request, stop).unwrap_or_else(retirement_failure)
 }
 
-/// The exact stop that retires a replaced source, and the conversation writer
-/// claim its create ledger releases when it retires.
-struct SourceRetirement {
-    stop: ManagedStopRequest,
-    writer_claim: Option<ProviderConversationIdentitySeed>,
+/// The independently admitted target needs no current source to stop. Close
+/// only already-finalized history; absence alone never retires it or follows
+/// an edge.
+fn launch_without_source(
+    source_request: &ManagedCreateRequest,
+    target_request: &ManagedCreateRequest,
+) -> ManagedCreateAdvanceBrokerResponse {
+    let launched = launch_target(target_request, false);
+    if matches!(launched, ManagedCreateAdvanceBrokerResponse::Advanced(_)) {
+        if let (Ok(catalog), Ok(identity)) = (
+            LocalSessionCatalog::from_environment(),
+            reconcile_identity(source_request),
+        ) {
+            let _ = managed_create_ledger::close_finalized_create(catalog.discovery_root(), &identity);
+        }
+    }
+    launched
+}
+
+/// The live generation, other than this source and its target, that writes
+/// the conversation the target resumes.
+fn other_target_writer(
+    source_request: &ManagedCreateRequest,
+    target_request: &ManagedCreateRequest,
+) -> Result<Option<ManagedCreateReconcileRequest>, String> {
+    let Some(conversation) = target_request.conversation_identity() else {
+        return Ok(None);
+    };
+    let catalog = LocalSessionCatalog::from_environment().map_err(|error| error.to_string())?;
+    managed_create_ledger::conversation_writer_holder(
+        catalog.discovery_root(),
+        conversation,
+        &[
+            &reconcile_identity(source_request)?,
+            &reconcile_identity(target_request)?,
+        ],
+    )
+}
+
+fn reconcile_identity(request: &ManagedCreateRequest) -> Result<ManagedCreateReconcileRequest, String> {
+    ManagedCreateReconcileRequest::new(
+        request.idempotency_key(),
+        request.session_id(),
+        request.workspace_id(),
+    )
+    .map_err(|error| error.to_string())
 }
 
 fn retirement_failure(error: String) -> ManagedCreateAdvanceBrokerResponse {
@@ -216,7 +224,7 @@ fn completed_replacement_root_receipt(
 /// whatever conversation its provider continued into since it was created.
 fn source_retirement(
     source_request: &ManagedCreateRequest,
-) -> Result<Option<SourceRetirement>, String> {
+) -> Result<Option<ManagedStopRequest>, String> {
     #[cfg(unix)]
     let _phase = broker_timing::phase(Phase::SourceLookup);
     let catalog = LocalSessionCatalog::from_environment().map_err(|error| error.to_string())?;
@@ -232,12 +240,7 @@ fn source_retirement(
         Err(error) => return Err(error.to_string()),
         Ok(_) => {}
     }
-    let source_identity = ManagedCreateReconcileRequest::new(
-        source_request.idempotency_key(),
-        source_request.session_id(),
-        source_request.workspace_id(),
-    )
-    .map_err(|error| error.to_string())?;
+    let source_identity = reconcile_identity(source_request)?;
     match managed_create_reconcile::reconcile(catalog.discovery_root(), &source_identity) {
         ManagedCreateReconcileBrokerResponse::Completed(receipt) => {
             let evidence = completed_source_evidence(
@@ -245,12 +248,9 @@ fn source_retirement(
                 &source_identity,
                 receipt.as_ref(),
             )?;
-            let stop = managed_create_failure::exact_generation_stop_request(&evidence)
-                .map_err(|error| error.to_string())?;
-            Ok(Some(SourceRetirement {
-                stop,
-                writer_claim: evidence.conversation_identity().cloned(),
-            }))
+            managed_create_failure::exact_generation_stop_request(&evidence)
+                .map(Some)
+                .map_err(|error| error.to_string())
         }
         ManagedCreateReconcileBrokerResponse::AbandonedBeforeCompletion
         | ManagedCreateReconcileBrokerResponse::Retired => Ok(None),

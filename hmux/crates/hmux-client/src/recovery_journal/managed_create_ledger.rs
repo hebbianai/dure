@@ -5338,16 +5338,9 @@ pub fn release_exited_conversation_writer(
 ) -> Result<bool, String> {
     SessionLookupKey::new(workspace_id, session_id)
         .map_err(|error| format!("hmux_managed_create_ledger_invalid: {error}"))?;
-    let directory = discovery_root.join(LEDGER_DIRECTORY);
-    match fs::symlink_metadata(&directory) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(_) => {
-            return Err(
-                "hmux_managed_create_ledger_invalid: ledger directory is unreadable".to_string(),
-            );
-        }
-        Ok(_) => ensure_private_directory(&directory)?,
-    }
+    let Some(directory) = existing_ledger_directory(discovery_root)? else {
+        return Ok(false);
+    };
     let record_key = logical_key(workspace_id, session_id);
     let (lock_path, shard_path) = shard_paths(&directory, &record_key)?;
     if !private_path_exists(&shard_path)? {
@@ -5375,6 +5368,66 @@ pub fn release_exited_conversation_writer(
     shard.records.insert(record_key, released);
     write_shard(&directory, &shard_path, &shard)?;
     Ok(true)
+}
+
+/// The live generation, other than `own`, that holds this exact
+/// conversation's writer claim. A caller that retires its own generation
+/// before it starts a replacement asks this first, so a conflict held by
+/// another generation stops nothing. Only the exit checkpoint every admission
+/// repeats is written.
+pub fn conversation_writer_holder(
+    discovery_root: &Path,
+    identity: &ProviderConversationIdentitySeed,
+    own: &[&ManagedCreateReconcileRequest],
+) -> Result<Option<ManagedCreateReconcileRequest>, String> {
+    let Some(directory) = existing_ledger_directory(discovery_root)? else {
+        return Ok(None);
+    };
+    let admission = begin_conversation_writer_admission(&directory, identity)?;
+    let Some(claim) = admission.claim() else {
+        return Ok(None);
+    };
+    let is_own = |owner: &ManagedConversationWriterOwner| {
+        own.iter().any(|request| {
+            request.workspace_id() == owner.workspace_id
+                && request.session_id() == owner.session_id
+                && request.idempotency_key() == owner.idempotency_key
+        })
+    };
+    if is_own(&claim.owner) {
+        return Ok(None);
+    }
+    let holder = if conversation_writer_owner_is_released(discovery_root, &directory, claim)? {
+        conversation_writer_successor_owner(&directory, claim)?
+    } else {
+        Some(claim.owner.clone())
+    };
+    holder
+        .filter(|owner| !is_own(owner))
+        .map(|owner| {
+            ManagedCreateReconcileRequest::new(
+                owner.idempotency_key,
+                owner.session_id,
+                owner.workspace_id,
+            )
+            .map_err(|error| format!("hmux_managed_create_ledger_invalid: {error}"))
+        })
+        .transpose()
+}
+
+/// The private ledger directory, when one was ever created; never creates it.
+fn existing_ledger_directory(discovery_root: &Path) -> Result<Option<PathBuf>, String> {
+    let directory = discovery_root.join(LEDGER_DIRECTORY);
+    match fs::symlink_metadata(&directory) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => {
+            Err("hmux_managed_create_ledger_invalid: ledger directory is unreadable".to_string())
+        }
+        Ok(_) => {
+            ensure_private_directory(&directory)?;
+            Ok(Some(directory))
+        }
+    }
 }
 
 fn conversation_writer_is_released(record: &ManagedCreateLedgerRecord) -> bool {
