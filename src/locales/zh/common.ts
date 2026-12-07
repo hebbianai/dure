@@ -38,6 +38,8 @@ export const common: Record<string, string> = {
 	"common.copy": "复制",
 	"common.copyCode": "复制代码",
 	"common.copyToClipboardFailed": "无法复制到剪贴板",
+	"common.copyErrorDetails": "复制错误详情",
+	"common.viewErrorDetails": "查看错误详情",
 	"common.default": "默认",
 	"common.delegateTask": "委派任务",
 	"common.deleteAgent": "删除代理",

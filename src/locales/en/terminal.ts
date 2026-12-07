@@ -39,8 +39,6 @@ export const terminalEnglishTranslations = {
 	"terminal.recovery.recreatingWorktree": "Recreating the worktree…",
 	"terminal.recovery.resumeWithoutWorktree": "Resume without worktree",
 	"terminal.recovery.worktreeRecreateFailed": "The worktree could not be recreated. Nothing else was changed.",
-	"terminal.recovery.copyDetails": "Copy error details",
-	"terminal.recovery.viewDetails": "View error details",
 	"terminal.retiredPane.title":
 		"This pane belongs to the retired legacy terminal",
 	"terminal.retiredPane.body":

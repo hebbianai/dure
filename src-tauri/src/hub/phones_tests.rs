@@ -1,0 +1,518 @@
+//! The pairing and revoking flows against the backend's hub, with a scripted
+//! backend and scripted SSH invites (#1246, design v2 4.5).
+
+use super::super::backend_hub::script::{status, ScriptedBackend};
+use super::super::backend_hub::{BackendHub, BackendHubError};
+use super::*;
+use serde_json::{json, Value};
+use std::sync::Mutex;
+
+const DIRECT: &str = "hmux-pair:1?a=192.168.0.7&p=47821&t=dGVzdC10b2tlbi12YWx1ZS1oZXJlLTMyLWJ5dGVz&k=ssh-ed25519&f=abcdEFGH-_1234abcdEFGH-_1234abcdEFGH-_123&e=1800000000000";
+
+fn relay(running: bool, registered: bool, endpoint: &str, detail: Option<&str>) -> Value {
+    json!({
+        "running": running,
+        "registered": registered,
+        "endpoint": endpoint,
+        "server_id": registered.then_some("server-1"),
+        "detail": detail,
+    })
+}
+
+fn registered_here() -> Value {
+    status(relay(true, true, DEFAULT_RELAY_ENDPOINT, None))
+}
+
+fn paired() -> Value {
+    json!({
+        "schemaVersion": 1,
+        "deviceId": "phone-1",
+        "token": "B".repeat(43),
+        "serverId": "server-1",
+        "fingerprint": format!("SHA256:{}", "C".repeat(43)),
+        "relayEndpoint": DEFAULT_RELAY_ENDPOINT,
+        "boxLabel": "Studio",
+    })
+}
+
+fn request() -> PairingRequest {
+    PairingRequest {
+        device_label: "Phone".into(),
+        advertised_address: " 192.168.0.11 ".into(),
+        relay_endpoint: String::new(),
+    }
+}
+
+/// SSH invites that answer from a script and check, when asked to remove a
+/// device's keys, that the hub still holds its token.
+struct Invites<'a> {
+    backend: &'a ScriptedBackend,
+    start: Result<String, String>,
+    unreachable: Vec<PairingRevokeFailure>,
+    asked: Mutex<Vec<String>>,
+}
+
+impl<'a> Invites<'a> {
+    fn new(backend: &'a ScriptedBackend) -> Self {
+        Self {
+            backend,
+            start: Ok(DIRECT.to_string()),
+            unreachable: Vec::new(),
+            asked: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+impl SshInvites for Invites<'_> {
+    async fn start(&self, address: &str, device_id: &str) -> Result<String, String> {
+        self.asked
+            .lock()
+            .unwrap()
+            .push(format!("start {address} {device_id}"));
+        self.start.clone()
+    }
+
+    async fn revoke(
+        &self,
+        device_id: &str,
+        forget_unreachable: bool,
+    ) -> Result<Vec<PairingRevokeFailure>, String> {
+        assert!(
+            !self.backend.operations().contains(&"phone_hub.revoke"),
+            "the server keys go before the hub token"
+        );
+        self.asked
+            .lock()
+            .unwrap()
+            .push(format!("revoke {device_id} forget={forget_unreachable}"));
+        Ok(self.unreachable.clone())
+    }
+}
+
+fn hub(script: &ScriptedBackend) -> BackendHub<&ScriptedBackend> {
+    BackendHub::new(script, "stable".to_string())
+}
+
+#[tokio::test]
+async fn pairing_leaves_a_registered_relay_alone_and_names_the_relay_in_the_qr() {
+    let script = ScriptedBackend::default()
+        .then("phone_hub.status", Ok(registered_here()))
+        .then("phone_hub.status", Ok(registered_here()))
+        .then("phone_hub.pair", Ok(paired()));
+    let invites = Invites::new(&script);
+
+    let made = offer(&hub(&script), &invites, request())
+        .await
+        .expect("an offer");
+
+    assert_eq!(
+        script.operations(),
+        ["phone_hub.status", "phone_hub.status", "phone_hub.pair"]
+    );
+    assert_eq!(made.device_id, "phone-1");
+    assert_eq!(
+        *invites.asked.lock().unwrap(),
+        ["start 192.168.0.11 phone-1"]
+    );
+    let qr = pairing::decode(&made.payload).expect("the QR decodes");
+    // No listener: the computer is named by its LAN address with port 0.
+    assert_eq!(qr.endpoint, "192.168.0.11:0");
+    assert_eq!(qr.fingerprint, format!("SHA256:{}", "C".repeat(43)));
+    assert_eq!(qr.token, "B".repeat(43));
+    assert_eq!(qr.box_label, "Studio");
+    assert_eq!(qr.relay_endpoint.as_deref(), Some(DEFAULT_RELAY_ENDPOINT));
+    assert_eq!(qr.server_id.as_deref(), Some("server-1"));
+    assert_eq!(qr.direct_pairing_payload.as_deref(), Some(DIRECT));
+    assert_eq!(script.asked.lock().unwrap()[2].1["label"], "Phone");
+}
+
+#[tokio::test]
+async fn pairing_turns_the_hub_on_only_under_todays_condition() {
+    for before in [
+        relay(false, false, DEFAULT_RELAY_ENDPOINT, None),
+        relay(true, true, "relay.other:8787", None),
+        relay(true, false, DEFAULT_RELAY_ENDPOINT, Some("refused")),
+    ] {
+        let script = ScriptedBackend::default()
+            .then("phone_hub.status", Ok(status(before.clone())))
+            .then(
+                "phone_hub.enable",
+                Ok(status(relay(true, false, DEFAULT_RELAY_ENDPOINT, None))),
+            )
+            .then(
+                "phone_hub.status",
+                Ok(status(relay(true, false, DEFAULT_RELAY_ENDPOINT, None))),
+            )
+            .then("phone_hub.status", Ok(registered_here()))
+            .then("phone_hub.pair", Ok(paired()));
+
+        offer(&hub(&script), &Invites::new(&script), request())
+            .await
+            .unwrap_or_else(|error| panic!("{before}: {error}"));
+
+        assert_eq!(
+            script.operations(),
+            [
+                "phone_hub.status",
+                "phone_hub.enable",
+                "phone_hub.status",
+                "phone_hub.status",
+                "phone_hub.pair"
+            ],
+            "{before}"
+        );
+        let enable = &script.asked.lock().unwrap()[1].1;
+        assert_eq!(enable["relayEndpoint"], DEFAULT_RELAY_ENDPOINT);
+        assert_eq!(enable["ownerChannel"], "stable");
+        assert!(
+            enable.get("appData").is_none(),
+            "an identity moves only in the handover"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_failed_ssh_invite_removes_the_device_from_the_backend_again() {
+    let script = ScriptedBackend::default()
+        .then("phone_hub.status", Ok(registered_here()))
+        .then("phone_hub.status", Ok(registered_here()))
+        .then("phone_hub.pair", Ok(paired()))
+        .then(
+            "phone_hub.revoke",
+            Ok(json!({ "schemaVersion": 1, "revoked": true })),
+        );
+    let mut invites = Invites::new(&script);
+    invites.start = Err("Could not start the SSH invite".to_string());
+
+    let error = offer(&hub(&script), &invites, request()).await.err();
+
+    assert_eq!(error.as_deref(), Some("Could not start the SSH invite"));
+    assert_eq!(script.operations().last(), Some(&"phone_hub.revoke"));
+    assert_eq!(script.asked.lock().unwrap()[3].1["deviceId"], "phone-1");
+}
+
+#[tokio::test]
+async fn pairing_says_why_the_relay_did_not_register() {
+    let script = ScriptedBackend::default()
+        .then("phone_hub.status", Ok(registered_here()))
+        .then(
+            "phone_hub.status",
+            Ok(status(relay(
+                true,
+                false,
+                DEFAULT_RELAY_ENDPOINT,
+                Some("relay refused the server id"),
+            ))),
+        );
+    let error = offer(&hub(&script), &Invites::new(&script), request())
+        .await
+        .err();
+    assert_eq!(
+        error.as_deref(),
+        Some("Could not register with the relay: relay refused the server id")
+    );
+    assert!(!script.operations().contains(&"phone_hub.pair"));
+}
+
+#[tokio::test]
+async fn pairing_needs_an_address_and_a_hosting_backend() {
+    let script = ScriptedBackend::default();
+    let mut blank = request();
+    blank.advertised_address = " ".into();
+    assert_eq!(
+        offer(&hub(&script), &Invites::new(&script), blank)
+            .await
+            .err()
+            .as_deref(),
+        Some(NO_ADDRESS)
+    );
+
+    let script =
+        ScriptedBackend::default().then("phone_hub.status", Err(BackendHubError::NotHosted));
+    let error = offer(&hub(&script), &Invites::new(&script), request())
+        .await
+        .err();
+    assert_eq!(error, Some(BackendHubError::NotHosted.to_string()));
+}
+
+#[tokio::test]
+async fn revoking_removes_the_server_keys_before_the_hub_token() {
+    let script = ScriptedBackend::default().then(
+        "phone_hub.revoke",
+        Ok(json!({ "schemaVersion": 1, "revoked": true })),
+    );
+    let invites = Invites::new(&script);
+
+    let outcome = revoke(&hub(&script), &invites, "phone-1", false)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        outcome,
+        HubDeviceRevokeOutcome {
+            revoked: true,
+            failures: Vec::new()
+        }
+    );
+    assert_eq!(
+        *invites.asked.lock().unwrap(),
+        ["revoke phone-1 forget=false"]
+    );
+    assert_eq!(script.operations(), ["phone_hub.revoke"]);
+}
+
+#[tokio::test]
+async fn an_unreachable_server_keeps_the_hub_token_until_the_person_forgets_it() {
+    let unreachable = vec![PairingRevokeFailure {
+        name: "build box".into(),
+        failure: "Offline".into(),
+    }];
+
+    let script = ScriptedBackend::default();
+    let mut invites = Invites::new(&script);
+    invites.unreachable = unreachable.clone();
+    let kept = revoke(&hub(&script), &invites, "phone-1", false)
+        .await
+        .unwrap();
+    assert_eq!(
+        kept,
+        HubDeviceRevokeOutcome {
+            revoked: false,
+            failures: unreachable.clone()
+        }
+    );
+    assert!(script.operations().is_empty());
+
+    let script = ScriptedBackend::default().then(
+        "phone_hub.revoke",
+        Ok(json!({ "schemaVersion": 1, "revoked": true })),
+    );
+    let mut invites = Invites::new(&script);
+    invites.unreachable = unreachable.clone();
+    let forgotten = revoke(&hub(&script), &invites, "phone-1", true)
+        .await
+        .unwrap();
+    assert_eq!(
+        forgotten,
+        HubDeviceRevokeOutcome {
+            revoked: true,
+            failures: unreachable
+        }
+    );
+}
+
+#[tokio::test]
+async fn an_alert_goes_to_the_backends_hub_as_raised() {
+    let script = ScriptedBackend::default()
+        .then("phone_hub.alert", Ok(json!({ "schemaVersion": 1 })))
+        .then("phone_hub.alert", Err(BackendHubError::NotHosted));
+    let event = done_event();
+
+    PhoneHost::alert(&hub(&script), event.clone(), Some("claude"))
+        .await
+        .expect("sent");
+    let asked = script.asked.lock().unwrap()[0].1.clone();
+    assert_eq!(asked["provider"], "claude");
+    assert_eq!(asked["event"], serde_json::to_value(&event).unwrap());
+    assert!(PhoneHost::alert(&hub(&script), event, None).await.is_err());
+}
+
+/// Two hubs and the SSH side, each writing what it was asked into one log.
+#[derive(Default)]
+struct Recorded {
+    log: Mutex<Vec<String>>,
+    failing: bool,
+}
+
+impl Recorded {
+    fn note(&self, entry: String) -> Result<(), String> {
+        self.log.lock().unwrap().push(entry);
+        if self.failing {
+            Err("the push service did not answer".to_string())
+        } else {
+            Ok(())
+        }
+    }
+
+    fn log(&self) -> Vec<String> {
+        self.log.lock().unwrap().clone()
+    }
+}
+
+struct Named<'a> {
+    name: &'static str,
+    log: &'a Recorded,
+}
+
+impl PhoneHost for Named<'_> {
+    async fn endpoint(&self, advertised: &str) -> Result<(String, u16), String> {
+        self.log.note(format!("{} endpoint", self.name))?;
+        Ok((advertised.trim().to_string(), 0))
+    }
+
+    async fn relay(&self) -> Result<RelayStatus, String> {
+        self.log.note(format!("{} relay", self.name))?;
+        Ok(RelayStatus {
+            running: true,
+            registered: true,
+            endpoint: Some(DEFAULT_RELAY_ENDPOINT.to_string()),
+            server_id: Some("server-1".to_string()),
+            detail: None,
+        })
+    }
+
+    async fn dial_relay(&self, _endpoint: &str) -> Result<(), String> {
+        self.log.note(format!("{} dial_relay", self.name))
+    }
+
+    async fn register(&self, label: String) -> Result<Registration, String> {
+        self.log.note(format!("{} register", self.name))?;
+        Ok(Registration {
+            device: DeviceToken {
+                device_id: "phone-1".into(),
+                label,
+                token: "B".repeat(43),
+                push: None,
+            },
+            fingerprint: format!("SHA256:{}", "C".repeat(43)),
+            box_label: "Studio".into(),
+        })
+    }
+
+    async fn revoke(&self, device_id: &str) -> Result<bool, String> {
+        self.log.note(format!("{} revoke {device_id}", self.name))?;
+        Ok(true)
+    }
+
+    async fn devices(&self) -> Result<Vec<PairedDevice>, String> {
+        self.log.note(format!("{} devices", self.name))?;
+        Ok(Vec::new())
+    }
+
+    async fn alert(&self, _event: PushEvent, _provider: Option<&str>) -> Result<(), String> {
+        self.log.note(format!("{} alert", self.name))
+    }
+}
+
+impl SshInvites for &Recorded {
+    async fn start(&self, _address: &str, device_id: &str) -> Result<String, String> {
+        self.note(format!("ssh start {device_id}"))?;
+        Ok(DIRECT.to_string())
+    }
+
+    async fn revoke(
+        &self,
+        device_id: &str,
+        _forget_unreachable: bool,
+    ) -> Result<Vec<PairingRevokeFailure>, String> {
+        self.note(format!("ssh revoke {device_id}"))?;
+        Ok(Vec::new())
+    }
+}
+
+impl Hubs for Recorded {
+    fn in_app(&self) -> impl PhoneHost + '_ {
+        Named {
+            name: "in_app",
+            log: self,
+        }
+    }
+
+    fn backend(&self) -> Result<impl PhoneHost + '_, String> {
+        Ok(Named {
+            name: "backend",
+            log: self,
+        })
+    }
+
+    fn invites(&self) -> impl SshInvites + '_ {
+        self
+    }
+}
+
+#[test]
+fn each_route_picks_its_hub_and_the_move_picks_none() {
+    assert_eq!(serving(HubRoute::InApp), Ok(Serving::InApp));
+    assert_eq!(serving(HubRoute::Backend), Ok(Serving::Backend));
+    assert_eq!(serving(HubRoute::Moving), Err(MOVING));
+}
+
+#[tokio::test]
+async fn the_device_list_comes_from_the_routes_hub() {
+    for (route, asked) in [
+        (HubRoute::InApp, "in_app devices"),
+        (HubRoute::Backend, "backend devices"),
+    ] {
+        let hubs = Recorded::default();
+        devices(&hubs, route).await.expect("a list");
+        assert_eq!(hubs.log(), [asked], "{route:?}");
+    }
+}
+
+#[tokio::test]
+async fn nothing_reaches_either_hub_or_the_servers_while_the_identity_moves() {
+    let hubs = Recorded::default();
+    assert_eq!(
+        devices(&hubs, HubRoute::Moving).await.err().as_deref(),
+        Some(MOVING)
+    );
+    assert_eq!(
+        revoke_device(&hubs, HubRoute::Moving, "phone-1", false)
+            .await
+            .err()
+            .as_deref(),
+        Some(MOVING)
+    );
+    assert_eq!(
+        pairing_offer(&hubs, HubRoute::Moving, request())
+            .await
+            .err()
+            .as_deref(),
+        Some(MOVING)
+    );
+    alert(&hubs, HubRoute::Moving, done_event(), None).await;
+    assert!(hubs.log().is_empty(), "{:?}", hubs.log());
+}
+
+#[tokio::test]
+async fn pairing_and_revoking_reach_the_routes_hub_and_the_servers() {
+    let hubs = Recorded::default();
+    pairing_offer(&hubs, HubRoute::Backend, request())
+        .await
+        .expect("an offer");
+    revoke_device(&hubs, HubRoute::InApp, "phone-1", false)
+        .await
+        .expect("removed");
+    assert_eq!(
+        hubs.log(),
+        [
+            "backend endpoint",
+            "backend relay",
+            "backend relay",
+            "backend register",
+            "ssh start phone-1",
+            "ssh revoke phone-1",
+            "in_app revoke phone-1",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_failed_alert_is_dropped_on_either_hub() {
+    for (route, asked) in [
+        (HubRoute::InApp, "in_app alert"),
+        (HubRoute::Backend, "backend alert"),
+    ] {
+        let hubs = Recorded {
+            failing: true,
+            ..Recorded::default()
+        };
+        // It returns nothing to fail with: the error is logged and dropped.
+        let () = alert(&hubs, route, done_event(), Some("claude")).await;
+        assert_eq!(hubs.log(), [asked], "{route:?}");
+    }
+}
+
+fn done_event() -> PushEvent {
+    serde_json::from_value(json!({ "kind": "done", "eventId": "turn-7" })).expect("an alert")
+}
