@@ -80,7 +80,6 @@ beforeEach(() => {
 	useStore.setState({
 		agents: [],
 		sessionAgent: {},
-		sessionAgentPin: {},
 		sessionCwd: {},
 		hmuxSessionMetadata: {},
 	});
@@ -206,7 +205,7 @@ it("rehosts a detected provider in a managed local shell through exact conversat
 		new Error("managed Agent panes must use conversation-preserving rehost"),
 	);
 	useStore.setState({
-		sessionAgentPin: { [binding.sessionId]: "codex" },
+		sessionAgent: { [binding.sessionId]: "codex" },
 	});
 
 	await expect(
@@ -243,7 +242,7 @@ it("uses managed Agent recovery after a local shell has been promoted", async ()
 	};
 	mocks.executeManaged.mockResolvedValue(managedReceipt(binding.workspaceId));
 	useStore.setState({
-		sessionAgentPin: { [binding.sessionId]: "codex" },
+		sessionAgent: { [binding.sessionId]: "codex" },
 	});
 	let current = { sessionId: binding.sessionId, binding };
 

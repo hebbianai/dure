@@ -4,6 +4,7 @@
 // its own useStore subscription so rerender semantics match the previous
 // inline wiring exactly.
 import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
+import { runningProvider } from "@/lib/sessions/runtime/runningProvider";
 import {
 	getHmuxPaneHealth,
 	useHmuxPaneHealthPresentation,
@@ -89,9 +90,7 @@ export function usePaneChromeState({
 		sessionId ? s.sessionTitle[sessionId] : undefined,
 	);
 	const sessionProvider = useStore((s) =>
-		sessionId
-			? (s.sessionAgentPin[sessionId] ?? s.sessionAgent[sessionId] ?? null)
-			: null,
+		sessionId ? runningProvider(sessionId, s) : null,
 	);
 	const sessionAgentRuntimeState = useStore((s) =>
 		sessionId ? s.sessionAgentRuntimeState[sessionId] : undefined,

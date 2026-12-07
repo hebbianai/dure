@@ -31,6 +31,7 @@ import {
 	managedShellMigrationTargetBinding,
 	projectManagedShellMigrationLayout,
 } from "@/lib/sessions/managed/managedShellMigration";
+import { sessionHasAgent } from "@/lib/sessions/runtime/runningProvider";
 import { publishHmuxPaneHealthObservation } from "@/lib/terminal/hmuxPaneHealthStore";
 import { isTerminalPaneBindingV1 } from "@/lib/terminal/terminalBinding";
 import { hmuxPaneHealthId } from "@/lib/terminal/terminalHealth";
@@ -156,11 +157,7 @@ function candidates(
 			sourceConsumerCount:
 				consumerCounts.get(sourceKey(binding.workspaceId, binding.sessionId)) ??
 				0,
-			agentDetected: Boolean(
-				state.sessionAgentPin[binding.sessionId] ??
-					state.sessionAgent[binding.sessionId] ??
-					state.agents.some((agent) => agent.sessionId === binding.sessionId),
-			),
+			agentDetected: sessionHasAgent(binding.sessionId, state),
 			desktopVisible:
 				observation.visibleDesktopIds.has(desktopId) ||
 				mountedDesktopIds.has(desktopId),
@@ -237,7 +234,6 @@ async function recoverRebootStaleShells(
 	const claimedSessionIds = new Set([
 		...snapshot.agents.map((agent) => agent.sessionId),
 		...Object.keys(snapshot.sessionAgent),
-		...Object.keys(snapshot.sessionAgentPin),
 	]);
 	const managedCandidates = automaticManagedShellRebootRecoveryCandidates({
 		layouts: snapshot.layouts,
@@ -284,7 +280,6 @@ async function recoverRebootStaleShells(
 					const freshClaimedSessionIds = new Set([
 						...freshState.agents.map((agent) => agent.sessionId),
 						...Object.keys(freshState.sessionAgent),
-						...Object.keys(freshState.sessionAgentPin),
 					]);
 					return automaticManagedShellRebootRecoveryCandidates({
 						layouts: freshState.layouts,

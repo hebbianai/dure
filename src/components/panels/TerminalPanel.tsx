@@ -28,6 +28,7 @@ import {
   homeDir,
 } from "@/lib/ipc";
 import { projectAttachedStandaloneHmuxWorkingDirectory } from "@/lib/hmux/standalone/standaloneHmuxWorkingDirectory";
+import { runningProvider } from "@/lib/sessions/runtime/runningProvider";
 import { projectManagedPaneConversationIdentity } from "@/lib/terminal/managedPaneConversationIdentity";
 import { replacePaneBinding } from "@/lib/terminal/paneBindingLineage";
 import { hmuxStandaloneBinding } from "@/lib/terminal/terminalBinding";
@@ -266,8 +267,6 @@ export function TerminalPanel(props: IDockviewPanelProps<TerminalPanelParams>) {
       identity: HmuxProviderConversationIdentity,
       attachedBinding: HmuxPaneBindingV1,
     ) => {
-      // The Host's conversation identity names the provider that reported it.
-      useStore.getState().setSessionAgentPin(identity.sessionId, identity.providerId);
       const current = paramsRef.current;
       const nextBinding = projectManagedPaneConversationIdentity(
         current.binding,
@@ -366,8 +365,7 @@ export function TerminalPanel(props: IDockviewPanelProps<TerminalPanelParams>) {
                 // conversation through the reviewed adapter — never a
                 // continue-latest guess, never an invented flag.
                 resume: async () => {
-                  const provider =
-                    useStore.getState().sessionAgent[sessionId] ?? null;
+                  const provider = runningProvider(sessionId, useStore.getState());
                   const conversationId =
                     hmuxPaneConversationId(binding) ?? undefined;
                   const commandLine =
