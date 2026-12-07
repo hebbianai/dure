@@ -80,6 +80,7 @@ mod orchestration_completion_tests;
 mod orchestration_interaction_answer_tests;
 mod orchestration_interaction_open_tests;
 mod orchestration_observation_tests;
+mod phone_hub_chat_tests;
 mod prompt_recovery_tests;
 mod real_hmux;
 mod run_conversation_observation_tests;
@@ -1335,6 +1336,8 @@ async fn fixture_with_source_launch_authority(
             hmux_identity.clone(),
             no_transcripts(),
             dure_phone_hub::push::PushService::new(None),
+            Arc::clone(&store),
+            Arc::clone(&agent_conversations),
         ),
         descriptor,
         canonical_descriptor_path,
@@ -1623,6 +1626,8 @@ async fn reopen_fixture_service_state_with_prompt_observation(
             state.hmux_identity.clone(),
             no_transcripts(),
             dure_phone_hub::push::PushService::new(None),
+            Arc::clone(&store),
+            Arc::clone(&agent_conversations),
         ),
         descriptor: state.descriptor.clone(),
         canonical_descriptor_path: state.canonical_descriptor_path.clone(),

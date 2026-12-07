@@ -1,11 +1,10 @@
+use super::test_support::{Phone, operation, relay, turn_on, wait_registered};
 use super::*;
 use dure_hub_protocol::hello::HubRequest;
 use dure_hub_protocol::push::{
     ApnsEnvironment, PushLanguage, PushPreference, PushSubscription, PushSubscriptionResult,
 };
 use dure_phone_hub::push::{PushHttp, SignedRequest, Unreachable};
-use dure_phone_hub::test_phone;
-use std::net::TcpListener;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -42,53 +41,55 @@ fn nowhere() -> TranscriptLocations {
     }
 }
 
-/// A real relay on loopback.
-fn relay() -> String {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    let endpoint = listener.local_addr().unwrap().to_string();
-    let relay = Arc::new(dure_relay::Relay::new());
-    std::thread::spawn(move || dure_relay::serve(&listener, &relay));
-    endpoint
-}
-
 /// This service, holding the host lock, as `host_when_active` leaves it.
 async fn hosting(dure_home: &Path) -> PhoneHubService {
     hosting_with(dure_home, PushService::new(None)).await
 }
 
 async fn hosting_with(dure_home: &Path, push: PushService) -> PhoneHubService {
-    let service = PhoneHubService::new(dure_home, toolchain(dure_home), nowhere(), push);
+    let service = unhosted(dure_home, push).await;
     service.host().await.unwrap();
     service
 }
 
-async fn ask(service: &PhoneHubService, operation: &str, body: Value) -> Value {
-    service
-        .dispatch(operation, &body)
-        .await
-        .unwrap_or_else(|error| panic!("{operation}: {}", error.code))
+/// A store with no agents.
+async fn no_agents(
+    dure_home: &Path,
+) -> (
+    Arc<SqliteDomainStore>,
+    Arc<AgentConversationApi<SqliteDomainStore>>,
+) {
+    let store = Arc::new(
+        SqliteDomainStore::open(dure_home.join("agents.sqlite"))
+            .await
+            .unwrap(),
+    );
+    let conversations = Arc::new(AgentConversationApi::new(
+        Arc::new(crate::agent_conversation::AgentConversationService::new(
+            Arc::clone(&store),
+        )),
+        Arc::default(),
+    ));
+    (store, conversations)
 }
 
-async fn wait_registered(service: &PhoneHubService) -> Value {
-    for _ in 0..200 {
-        let status = ask(service, STATUS, json!({ "schemaVersion": 1 })).await;
-        if status["relay"]["registered"] == true {
-            return status;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    panic!("the hub never registered with the relay");
+/// A service that does not host yet.
+async fn unhosted(dure_home: &Path, push: PushService) -> PhoneHubService {
+    let (store, conversations) = no_agents(dure_home).await;
+    PhoneHubService::new(
+        dure_home,
+        toolchain(dure_home),
+        nowhere(),
+        push,
+        store,
+        conversations,
+    )
 }
 
 #[tokio::test]
 async fn a_backend_that_does_not_host_answers_nothing() {
     let dure_home = tempfile::tempdir().unwrap();
-    let service = PhoneHubService::new(
-        dure_home.path(),
-        toolchain(dure_home.path()),
-        nowhere(),
-        PushService::new(None),
-    );
+    let service = unhosted(dure_home.path(), PushService::new(None)).await;
 
     for (operation, body) in [(STATUS, json!({ "schemaVersion": 1 })), (ALERT, done("1"))] {
         let refused = service.dispatch(operation, &body).await.unwrap_err();
@@ -103,21 +104,15 @@ async fn turning_the_hub_on_registers_and_pairs_phones() {
     let dure_home = tempfile::tempdir().unwrap();
     let relay = relay();
     let service = hosting(dure_home.path()).await;
-    let status = ask(&service, STATUS, json!({ "schemaVersion": 1 })).await;
+    let status = operation(&service, STATUS, json!({ "schemaVersion": 1 })).await;
     assert_eq!(status["features"], json!(["host.v1"]));
     assert_eq!(status["home"], "absent");
 
-    ask(
-        &service,
-        ENABLE,
-        json!({ "schemaVersion": 1, "relayEndpoint": relay, "ownerChannel": "stable" }),
-    )
-    .await;
-    let status = wait_registered(&service).await;
+    let status = turn_on(&service, &relay).await;
     assert_eq!(status["home"], "hosted");
     assert_eq!(status["devices"], 0);
 
-    let paired = ask(
+    let paired = operation(
         &service,
         PAIR,
         json!({ "schemaVersion": 1, "label": "phone" }),
@@ -126,10 +121,10 @@ async fn turning_the_hub_on_registers_and_pairs_phones() {
     assert_eq!(paired["serverId"], status["serverId"]);
     assert_eq!(paired["fingerprint"], status["fingerprint"]);
     assert_eq!(paired["relayEndpoint"], relay);
-    let devices = ask(&service, DEVICES, json!({ "schemaVersion": 1 })).await;
+    let devices = operation(&service, DEVICES, json!({ "schemaVersion": 1 })).await;
     assert_eq!(devices["devices"][0]["device_id"], paired["deviceId"]);
 
-    let revoked = ask(
+    let revoked = operation(
         &service,
         REVOKE,
         json!({ "schemaVersion": 1, "deviceId": paired["deviceId"] }),
@@ -137,7 +132,7 @@ async fn turning_the_hub_on_registers_and_pairs_phones() {
     .await;
     assert_eq!(revoked["revoked"], true);
 
-    let off = ask(&service, DISABLE, json!({ "schemaVersion": 1 })).await;
+    let off = operation(&service, DISABLE, json!({ "schemaVersion": 1 })).await;
     assert_eq!(off["relay"]["running"], false);
     service.shutdown().await;
 }
@@ -148,15 +143,8 @@ async fn turning_the_hub_on_registers_and_pairs_phones() {
 #[tokio::test]
 async fn a_replacement_takes_the_relay_route_when_the_first_lets_go() {
     let dure_home = tempfile::tempdir().unwrap();
-    let relay = relay();
     let first = hosting(dure_home.path()).await;
-    ask(
-        &first,
-        ENABLE,
-        json!({ "schemaVersion": 1, "relayEndpoint": relay, "ownerChannel": "stable" }),
-    )
-    .await;
-    let registered = wait_registered(&first).await;
+    let registered = turn_on(&first, &relay()).await;
 
     let next = tokio::spawn({
         let dure_home = dure_home.path().to_path_buf();
@@ -233,55 +221,26 @@ fn done(episode: &str) -> Value {
 }
 
 /// Pair a phone and turn its alerts on as it does: over the relay.
-async fn phone_with_alerts(
-    service: &PhoneHubService,
-    relay: &str,
-    preference: PushPreference,
-) -> String {
-    let paired = ask(
-        service,
-        PAIR,
-        json!({ "schemaVersion": 1, "label": "phone" }),
-    )
-    .await;
-    let field = |name: &str| paired[name].as_str().unwrap().to_string();
-    let (relay, server, fingerprint, token) = (
-        relay.to_string(),
-        field("serverId"),
-        field("fingerprint"),
-        field("token"),
-    );
-    let saved = tokio::task::spawn_blocking(move || {
-        let subscription = PushSubscription {
-            token: "ab".repeat(32).try_into().unwrap(),
-            environment: ApnsEnvironment::Sandbox,
-            preference,
-            language: PushLanguage::En,
-        };
-        let request = HubRequest::UpdatePushSubscriptionV1 {
-            subscription: Some(subscription),
-        };
-        let (_, mut stream) =
-            test_phone::ask(&relay, &server, &fingerprint, &token, request).unwrap();
-        test_phone::answer::<PushSubscriptionResult>(&mut stream).unwrap()
-    })
-    .await
-    .unwrap();
+async fn phone_with_alerts(service: &PhoneHubService, preference: PushPreference) -> String {
+    let phone = Phone::pair(service).await;
+    let saved: PushSubscriptionResult = phone
+        .ask(HubRequest::UpdatePushSubscriptionV1 {
+            subscription: Some(PushSubscription {
+                token: "ab".repeat(32).try_into().unwrap(),
+                environment: ApnsEnvironment::Sandbox,
+                preference,
+                language: PushLanguage::En,
+            }),
+        })
+        .await;
     assert_eq!(saved, PushSubscriptionResult::Saved);
-    field("deviceId")
+    phone.field("deviceId").to_string()
 }
 
-async fn hosting_on_relay(dure_home: &Path, push: PushService) -> (PhoneHubService, String) {
-    let relay = relay();
+async fn hosting_on_relay(dure_home: &Path, push: PushService) -> PhoneHubService {
     let service = hosting_with(dure_home, push).await;
-    ask(
-        &service,
-        ENABLE,
-        json!({ "schemaVersion": 1, "relayEndpoint": relay, "ownerChannel": "stable" }),
-    )
-    .await;
-    wait_registered(&service).await;
-    (service, relay)
+    turn_on(&service, &relay()).await;
+    service
 }
 
 /// With no app, a phone turns its alerts on through the relay and this
@@ -291,21 +250,21 @@ async fn hosting_on_relay(dure_home: &Path, push: PushService) -> (PhoneHubServi
 async fn alerts_reach_the_phones_that_accept_them_until_they_are_revoked() {
     let dure_home = tempfile::tempdir().unwrap();
     let (push, service) = RecordedPush::answering(|| 202);
-    let (service, relay) = hosting_on_relay(dure_home.path(), service).await;
-    let phone = phone_with_alerts(&service, &relay, PushPreference::All).await;
-    phone_with_alerts(&service, &relay, PushPreference::Approvals).await;
+    let service = hosting_on_relay(dure_home.path(), service).await;
+    let phone = phone_with_alerts(&service, PushPreference::All).await;
+    phone_with_alerts(&service, PushPreference::Approvals).await;
     assert_eq!(push.take(), [None, None], "each phone was registered once");
 
-    ask(&service, ALERT, done("1")).await;
+    operation(&service, ALERT, done("1")).await;
     assert_eq!(push.take(), [Some(done("1")["event"].clone())]);
 
-    ask(
+    operation(
         &service,
         REVOKE,
         json!({ "schemaVersion": 1, "deviceId": phone }),
     )
     .await;
-    ask(&service, ALERT, done("2")).await;
+    operation(&service, ALERT, done("2")).await;
     assert_eq!(push.take(), []);
     service.shutdown().await;
 }
@@ -314,13 +273,13 @@ async fn alerts_reach_the_phones_that_accept_them_until_they_are_revoked() {
 async fn a_subscription_the_push_service_retires_is_not_sent_to_again() {
     let dure_home = tempfile::tempdir().unwrap();
     let (push, service) = RecordedPush::answering(|| 410);
-    let (service, relay) = hosting_on_relay(dure_home.path(), service).await;
-    phone_with_alerts(&service, &relay, PushPreference::All).await;
+    let service = hosting_on_relay(dure_home.path(), service).await;
+    phone_with_alerts(&service, PushPreference::All).await;
     push.take();
 
-    ask(&service, ALERT, done("1")).await;
+    operation(&service, ALERT, done("1")).await;
     assert_eq!(push.take().len(), 1);
-    ask(&service, ALERT, done("2")).await;
+    operation(&service, ALERT, done("2")).await;
     assert_eq!(push.take(), []);
     service.shutdown().await;
 }
@@ -336,20 +295,20 @@ async fn a_slow_push_service_does_not_hold_up_the_hub() {
         answered.lock().unwrap().recv().unwrap();
         202
     });
-    let (service, relay) = hosting_on_relay(dure_home.path(), service).await;
-    phone_with_alerts(&service, &relay, PushPreference::All).await;
+    let service = hosting_on_relay(dure_home.path(), service).await;
+    phone_with_alerts(&service, PushPreference::All).await;
     let service = Arc::new(service);
 
     let alert = tokio::spawn({
         let service = Arc::clone(&service);
-        async move { ask(&service, ALERT, done("1")).await }
+        async move { operation(&service, ALERT, done("1")).await }
     });
     tokio::task::spawn_blocking(move || sending.recv_timeout(Duration::from_secs(10)).unwrap())
         .await
         .unwrap();
     tokio::time::timeout(
         Duration::from_secs(5),
-        ask(&service, STATUS, json!({ "schemaVersion": 1 })),
+        operation(&service, STATUS, json!({ "schemaVersion": 1 })),
     )
     .await
     .expect("the hub waited for the push service");
@@ -364,8 +323,8 @@ async fn a_slow_push_service_does_not_hold_up_the_hub() {
 async fn an_alert_never_mints_an_identity() {
     let dure_home = tempfile::tempdir().unwrap();
     let (push, service) = RecordedPush::answering(|| 202);
-    let (service, relay) = hosting_on_relay(dure_home.path(), service).await;
-    phone_with_alerts(&service, &relay, PushPreference::All).await;
+    let service = hosting_on_relay(dure_home.path(), service).await;
+    phone_with_alerts(&service, PushPreference::All).await;
     push.take();
     let certificate = dure_home.path().join("phone-hub/hub-certificate.der");
     std::fs::remove_file(&certificate).unwrap();
@@ -387,8 +346,8 @@ async fn an_alert_never_mints_an_identity() {
 async fn a_copied_home_sends_no_alerts() {
     let dure_home = tempfile::tempdir().unwrap();
     let (_, service) = RecordedPush::answering(|| 202);
-    let (original, relay) = hosting_on_relay(dure_home.path(), service).await;
-    phone_with_alerts(&original, &relay, PushPreference::All).await;
+    let original = hosting_on_relay(dure_home.path(), service).await;
+    phone_with_alerts(&original, PushPreference::All).await;
     original.shutdown().await;
 
     let copy = tempfile::tempdir().unwrap();

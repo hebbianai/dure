@@ -5,12 +5,12 @@
 //! - **The backend** owns the timeline, the turns, the queue and the pending
 //!   requests (`agent_conversation.*`). This module asks it exactly what the
 //!   desktop's structured chat asks (`src/lib/ipc/dureAgentConversation.ts`),
-//!   on the backend profile the screen published for the agent.
+//!   on the backend profile the agent is listed with.
 //! - **The send rule** is the desktop composer's
 //!   (`AgentChatSessionController.steerOrQueue` and `send`): a message starts
 //!   a turn when none runs, steers the running turn, and waits behind it when
 //!   the provider cannot be steered.
-//! - **This module** routes (this desktop's box, agents the sidebar listed),
+//! - **This module** routes (this box, the agents its host lists),
 //!   projects the timeline to what may cross to the phone
 //!   (`dure_hub_protocol::agent_chat`), and names the backend ids after the
 //!   phone's action id, so a retried press finds what it already did instead
@@ -22,7 +22,7 @@
 //!   projection above stays the only thing that crosses.
 
 use super::conversation::BoxRoute;
-use super::layout::LayoutState;
+use super::host::ChatAgents;
 use super::watch::{self, Change, Changes, WatchPace};
 use dure_app::{
     AgentClientMessageIdV1, AgentInputReceiptV1, AgentInteractionBindingV1,
@@ -56,8 +56,8 @@ pub struct BackendFailure {
 }
 
 /// The side that carries one request to a backend profile and returns the
-/// operation's result. The desktop's backend transport in the app; a script
-/// in the tests.
+/// operation's result. The desktop's backend transport in the app; the
+/// conversation service itself in the backend; a script in the tests.
 pub trait ChatBackend: Send + Sync {
     fn request(
         &self,
@@ -268,9 +268,9 @@ pub fn serve_watch(
     }
 }
 
-/// Chat-owned agents the sidebar listed, served from their backend profile.
+/// The chat-owned agents this hub lists, served from their backend profile.
 pub struct BackendAgentChats {
-    pub layout: Arc<LayoutState>,
+    pub agents: Arc<dyn ChatAgents>,
     pub backend: Arc<dyn ChatBackend>,
     /// The clock `requestedAtMs` is read from.
     pub now_ms: fn() -> i64,
@@ -293,7 +293,11 @@ impl BackendAgentChats {
     }
 
     fn bound(&self, agent_id: &str) -> Result<Bound, Refusal> {
-        let Some(agent) = self.layout.chat_agent(agent_id) else {
+        let listed = self
+            .agents
+            .find(agent_id)
+            .map_err(|detail| (AgentChatRefusal::Unavailable, detail))?;
+        let Some(agent) = listed else {
             return Err((
                 AgentChatRefusal::AgentNotFound,
                 "This desktop lists no such chat agent".to_string(),

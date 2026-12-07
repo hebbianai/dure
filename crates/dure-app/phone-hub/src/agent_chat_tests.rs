@@ -1,5 +1,5 @@
 use super::*;
-use crate::layout::{ChatAgent, SessionPlacement, SidebarLayout};
+use crate::layout::{ChatAgent, LayoutState, SessionPlacement, SidebarLayout};
 use dure_hub_protocol::agent_chat::{
     AgentChatActionState, AgentChatTimelineOutcome, read_action, read_timeline, read_watch_event,
 };
@@ -243,6 +243,7 @@ fn layout() -> Arc<LayoutState> {
             agent_id: "agent-1".to_string(),
             backend_profile_id: "local".to_string(),
             provider_id: "claude".to_string(),
+            name: None,
         }],
         ..Default::default()
     });
@@ -251,7 +252,7 @@ fn layout() -> Arc<LayoutState> {
 
 fn chats(backend: &Arc<Scripted>) -> BackendAgentChats {
     BackendAgentChats {
-        layout: layout(),
+        agents: layout(),
         backend: Arc::clone(backend) as Arc<dyn ChatBackend>,
         now_ms: || 1_700_000_000_000,
     }

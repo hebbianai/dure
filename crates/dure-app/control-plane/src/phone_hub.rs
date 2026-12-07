@@ -24,16 +24,23 @@
 //!
 //! It reaches phones through the relay only: shipped phones never dial a
 //! listener. It serves this box's sessions and their conversations, read with
-//! the toolchain this backend validated, and sends phone alerts
-//! ([`PhoneHubService::alert`]). What the desktop's screen answers
-//! (source control, launches, accounts, settings, files) and remote servers
-//! are refused, as they are while the app's window is closed.
+//! the toolchain this backend validated, and this backend's own chat agents
+//! (`chats.rs`), and it sends phone alerts ([`PhoneHubService::alert`]). What
+//! the desktop's screen answers (source control, launches, accounts, settings,
+//! files) and remote servers are refused, as they are while the app's window
+//! is closed.
 
+mod chats;
 mod home;
 mod local_box;
+#[cfg(test)]
+pub(crate) mod test_support;
 
+use crate::agent_conversation_api::AgentConversationApi;
 use crate::{BackendDispatchError, HmuxToolchainIdentity, ServiceState};
 use dure_agent_transcripts::TranscriptLocations;
+use dure_app_sqlite::SqliteDomainStore;
+use dure_phone_hub::agent_chat::BackendAgentChats;
 use dure_phone_hub::conversation::LocalConversations;
 use dure_phone_hub::host::{NoRemoteBoxes, THIS_BOX_ID, this_box_label};
 use dure_phone_hub::layout::LayoutState;
@@ -80,6 +87,8 @@ pub(crate) struct PhoneHubService {
     /// Where this user's agents keep their transcripts.
     transcripts: TranscriptLocations,
     push: Arc<PushService>,
+    store: Arc<SqliteDomainStore>,
+    conversations: Arc<AgentConversationApi<SqliteDomainStore>>,
     hosting: Mutex<Option<Hosting>>,
 }
 
@@ -96,12 +105,16 @@ impl PhoneHubService {
         hmux: HmuxToolchainIdentity,
         transcripts: TranscriptLocations,
         push: PushService,
+        store: Arc<SqliteDomainStore>,
+        conversations: Arc<AgentConversationApi<SqliteDomainStore>>,
     ) -> Self {
         Self {
             home: HubHome::in_dure_home(dure_home),
             hmux,
             transcripts,
             push: Arc::new(push),
+            store,
+            conversations,
             hosting: Mutex::new(None),
         }
     }
@@ -282,12 +295,17 @@ impl PhoneHubService {
         let local = Arc::new(local_box::BackendBox {
             hmux: self.hmux.clone(),
         });
+        let chats = Arc::new(chats::BackendChats::new(
+            Arc::clone(&self.store),
+            Arc::clone(&self.conversations),
+        ));
         let check_identity = self.hmux.clone();
         let services = HubServices::with_gateway(
             Arc::new(LocalSessions {
                 box_id: THIS_BOX_ID.to_string(),
                 box_label: this_box_label(),
                 layout: Arc::new(LayoutState::default()),
+                chats: chats.clone(),
                 local: local.clone(),
                 remotes: Arc::new(NoRemoteBoxes),
             }),
@@ -307,6 +325,12 @@ impl PhoneHubService {
             local,
             self.transcripts.clone(),
         )))
+        .serving_agent_chats(Arc::new(BackendAgentChats {
+            agents: chats.clone(),
+            backend: chats,
+            // As the app's hub: the backend refuses a zero.
+            now_ms: || crate::provider_timeline_journal::now_ms().unwrap_or(0),
+        }))
         .registering_push_with(Arc::clone(&self.push));
         match user_home() {
             Some(home) => services.browsing_folders_in(home),

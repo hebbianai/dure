@@ -9,7 +9,7 @@
 
 use dure_phone_hub::agent_chat::{BackendFailure, ChatBackend, ChatChanges};
 use dure_phone_hub::conversation::LocalConversations;
-use dure_phone_hub::host::{LocalBox, RemoteBoxes};
+use dure_phone_hub::host::{ChatAgents, LocalBox, RemoteBoxes};
 use dure_phone_hub::layout::{LayoutState, RemoteHost};
 use dure_phone_hub::push::PushService;
 use dure_phone_hub::server::LocalSessions;
@@ -64,6 +64,7 @@ pub fn local_sessions(
     LocalSessions {
         box_id,
         box_label,
+        chats: Arc::clone(&layout) as Arc<dyn ChatAgents>,
         layout,
         local: Arc::new(ThisDesktop),
         remotes: Arc::new(ThisDesktop),

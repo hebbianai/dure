@@ -10,7 +10,7 @@
 //! (`dure_agent_transcripts::TranscriptLocations`); it never looks anything
 //! up itself.
 
-use super::layout::RemoteHost;
+use super::layout::{ChatAgent, RemoteHost};
 use hmux_client::{ClientError, LocalSessionCatalog, SessionDescriptor};
 use hmux_ssh_transport::{RemoteCatalogSession, SshExecConfig};
 use std::time::Duration;
@@ -57,6 +57,19 @@ pub trait LocalBox: Send + Sync {
     /// When process `process_id` started, on the wall clock provider records
     /// use. Unknown when this box cannot tell.
     fn process_started_unix_ms(&self, process_id: u32) -> Option<u64>;
+}
+
+/// The chat-owned agents this box lists (#562).
+///
+/// They are not Hmux sessions, so no census finds them: whoever keeps the
+/// agents names them. A phone reads and drives only an agent listed here. An
+/// error is a list that could not be read, never an empty one.
+pub trait ChatAgents: Send + Sync {
+    /// Every chat-owned agent a phone may open.
+    fn list(&self) -> Result<Vec<ChatAgent>, String>;
+
+    /// The listed agent with this id.
+    fn find(&self, agent_id: &str) -> Result<Option<ChatAgent>, String>;
 }
 
 /// The remote boxes this hub reaches over SSH, with the credentials their

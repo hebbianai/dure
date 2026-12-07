@@ -75,7 +75,7 @@ fn agent_chats(
     state: &HubState,
 ) -> Arc<dyn dure_phone_hub::agent_chat::AgentChatSink> {
     Arc::new(dure_phone_hub::agent_chat::BackendAgentChats {
-        layout: Arc::clone(&state.layout),
+        agents: Arc::clone(&state.layout) as Arc<dyn dure_phone_hub::host::ChatAgents>,
         backend: Arc::new(super::desktop_host::TransportBackend { app: app.clone() }),
         // A clock before 1970 is not a time to stamp a press with; the
         // backend refuses the zero rather than ordering it.

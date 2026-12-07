@@ -24,7 +24,7 @@ use super::conversation;
 use super::devices::DeviceRegistry;
 use super::file_diff;
 use super::git_status;
-use super::host::{LocalBox, RemoteBoxes};
+use super::host::{ChatAgents, LocalBox, RemoteBoxes};
 use super::identity::HubCertificate;
 use super::listener;
 use super::session_account;
@@ -628,6 +628,8 @@ pub struct LocalSessions {
     /// 공유된다 — 화면은 store 가 바뀔 때마다 갱신하고, 카탈로그는 폰이 붙을
     /// 때마다 읽는다. 그 둘은 서로 다른 시각에 일어난다.
     pub layout: Arc<super::layout::LayoutState>,
+    /// The chat-owned agents listed beside the sessions.
+    pub chats: Arc<dyn ChatAgents>,
     /// Where this box's sessions are counted.
     pub local: Arc<dyn LocalBox>,
     /// How the remote boxes the layout names are reached.
@@ -637,6 +639,13 @@ pub struct LocalSessions {
 impl CatalogSource for LocalSessions {
     fn catalog(&self) -> HubCatalog {
         let layout = self.layout.get();
+        // Chat-owned agents live on the backend, not in Hmux: a census that
+        // fails does not take their rows away.
+        let (chats, chats_unread) = match self.chats.list() {
+            Ok(chats) => (chats, None),
+            Err(detail) => (Vec::new(), Some(detail)),
+        };
+        let chat_sessions = layout.chat_sessions(chats, &self.box_id, &self.box_label);
         std::thread::scope(|scope| {
             let remote = layout
                 .remote_hosts
@@ -645,7 +654,7 @@ impl CatalogSource for LocalSessions {
                 .collect::<Vec<_>>();
             let mut catalog = match self.local.census(std::time::Duration::from_millis(1_500)) {
                 Ok(sessions) => HubCatalog {
-                    chat_sessions: layout.chat_sessions(&self.box_id, &self.box_label),
+                    chat_sessions,
                     hub_catalog_version: HUB_CATALOG_VERSION,
                     sessions: sessions
                         .iter()
@@ -660,10 +669,8 @@ impl CatalogSource for LocalSessions {
                     layout: self.layout.to_catalog_layout(),
                     push_registration: None,
                 },
-                // Chat-owned agents live on the backend, not in Hmux: a census
-                // that fails does not take their rows away.
                 Err(error) => HubCatalog {
-                    chat_sessions: layout.chat_sessions(&self.box_id, &self.box_label),
+                    chat_sessions,
                     hub_catalog_version: HUB_CATALOG_VERSION,
                     layout: self.layout.to_catalog_layout(),
                     push_registration: None,
@@ -675,6 +682,13 @@ impl CatalogSource for LocalSessions {
                     }],
                 },
             };
+            catalog
+                .unreachable
+                .extend(chats_unread.map(|detail| UnreachableBox {
+                    box_id: self.box_id.clone(),
+                    box_label: self.box_label.clone(),
+                    detail,
+                }));
             for (host, task) in remote {
                 match task.join() {
                     Ok(Ok(sessions)) => {
