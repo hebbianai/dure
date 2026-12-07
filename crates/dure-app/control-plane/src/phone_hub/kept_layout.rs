@@ -125,6 +125,15 @@ impl KeptLayout {
         self.layout.set(self.layout.get().kept());
     }
 
+    /// The home is a new one, without this hub's file: write what is kept.
+    pub(crate) fn home_is_new(&self) {
+        self.writer.pending().queued = None;
+        let layout = self.layout.get();
+        if layout.is_published() {
+            self.writer.queue(layout.kept());
+        }
+    }
+
     /// Write what is pending and stop writing. Before the host lock goes.
     pub(crate) fn close(&self) {
         self.writer.close();

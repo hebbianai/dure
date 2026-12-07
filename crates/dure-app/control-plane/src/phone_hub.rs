@@ -268,6 +268,7 @@ impl PhoneHubService {
                 let begun = self.home.start_over(&hosting.lock, &request.owner_channel);
                 hosting.read(&self.home);
                 begun.map_err(storage_failure)?;
+                hosting.kept.home_is_new();
                 Ok(status(hosting))
             }
             PAIR => {

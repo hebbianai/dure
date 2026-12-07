@@ -1082,6 +1082,42 @@ async fn a_home_put_right_on_disk_is_used_again() {
     }
 }
 
+/// The sidebar is the person's, not the identity's: it goes on into the new
+/// home, for the next backend too.
+#[tokio::test]
+async fn starting_over_keeps_the_sidebar() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let service = hosting(dure_home.path()).await;
+    turn_on(&service, &relay()).await;
+    let sidebar = SidebarLayout {
+        desktop_order: vec!["Work".into()],
+        ..SidebarLayout::default()
+    };
+    let kept = service.kept_layout().await.unwrap();
+    kept.publish(sidebar.clone());
+    let written = dure_home.path().join("phone-hub").join(kept_layout::FILE);
+    for _ in 0..200 {
+        if written.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(written.exists(), "the first home has the sidebar");
+    std::fs::remove_file(dure_home.path().join("phone-hub/hub-certificate-key.der")).unwrap();
+    operation(
+        &service,
+        START_OVER,
+        json!({ "schemaVersion": 1, "ownerChannel": "stable" }),
+    )
+    .await;
+    service.shutdown().await;
+
+    let next = hosting(dure_home.path()).await;
+    let kept = next.kept_layout().await.unwrap();
+    assert_eq!(kept.layout().get(), sidebar);
+    next.shutdown().await;
+}
+
 /// A home that breaks while its hub is on is still dialed for. Starting over
 /// ends that: the old identity is not this computer's any more.
 #[tokio::test]
