@@ -235,6 +235,38 @@ describe("managed Hmux shell upgrade", () => {
 		);
 	});
 
+	it("restarts in the folder the shell was in, under its own create request", async () => {
+		const { panel, sourceBinding } = installShellPane();
+		mocks.inspectExact.mockResolvedValue(undefined);
+		installCreatedShellReceipt();
+		const restartIn = async (sessionCwd: Record<string, string>) => {
+			panel.params = {
+				sessionId: sourceBinding.sessionId,
+				cwd: "/Users/test/project",
+				binding: sourceBinding,
+			};
+			useStore.setState({ sessionCwd });
+			await tryUpgradeManagedHmuxShell(
+				{ targetPanelId: panel.id, confirmRestart: true, forceRestart: true },
+				async () => true,
+			);
+			return mocks.createManagedShell.mock.lastCall?.[0];
+		};
+
+		const moved = await restartIn({
+			[sourceBinding.sessionId]: "/Users/test/project/src",
+		});
+		expect(moved.cwd).toBe("/Users/test/project/src");
+		expect(panel.params.cwd).toBe("/Users/test/project/src");
+
+		// Hmux binds a Session to its first create request for good, so a retry
+		// that knows another folder (the app restarted) must name another one.
+		const launchFolder = await restartIn({});
+		expect(launchFolder.cwd).toBe("/Users/test/project");
+		expect(launchFolder.idempotencyKey).not.toBe(moved.idempotencyKey);
+		expect(launchFolder.sessionId).not.toBe(moved.sessionId);
+	});
+
 	it("refuses a shell the Host found an agent in", async () => {
 		const { sourceBinding } = installShellPane();
 		useStore.setState({ sessionAgent: { [sourceBinding.sessionId]: "claude" } });

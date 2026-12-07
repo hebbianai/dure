@@ -275,15 +275,19 @@ export async function tryUpgradeManagedHmuxShell(
 	}
 	if (!(await claimRequest())) return null;
 
+	// The folder the shell was in, else the one the pane opened it in.
 	const cwd =
-		(typeof initialParams.cwd === "string" && initialParams.cwd) ||
 		state.sessionCwd[sourceBinding.sessionId] ||
+		(typeof initialParams.cwd === "string" && initialParams.cwd) ||
 		(await homeDir());
 	const digest = await identityDigest([
 		"managed-shell-build-upgrade-v1",
 		sourceBinding.workspaceId,
 		sourceBinding.sessionId,
 		sourceStopFence.terminalEpoch,
+		// Hmux binds a Session to its first create request for good. A retry
+		// after the app restarted no longer knows the live folder.
+		cwd,
 	]);
 	const operationId = `upgrade_shell_${digest}`;
 	const targetSessionId = `managed_shell_${digest}`;
