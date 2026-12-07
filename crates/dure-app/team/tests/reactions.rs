@@ -340,6 +340,9 @@ fn an_agent_gives_and_takes_back_reactions_only_so_often() {
     let later = 10 * AGENT_REACTIONS.default.window_ms.expect("a window");
     while as_bot(&mut world, later, react("side", 1, "🔁", taken % 2 == 0)).is_ok() {
         taken += 1;
+        // A limit that never holds is a failure, not a test that never
+        // ends.
+        assert!(taken <= 10 * AGENT_REACTIONS.default.max, "never limited");
     }
     assert_eq!(taken, AGENT_REACTIONS.default.max);
 }

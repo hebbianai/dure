@@ -194,6 +194,8 @@ fn hits_come_in_pages_that_follow_one_another() {
     loop {
         let hits = found(&world, "prn-mina", search("plan", None, before, 4));
         pages += 1;
+        // Pages that never end are a failure, not a test that never ends.
+        assert!(pages <= 10, "a search that goes on forever");
         paged.extend(places(&hits));
         match hits.next {
             Some(next) => {
