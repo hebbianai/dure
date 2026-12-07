@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  agentMayRunOn,
+  agentSelector,
   ambiguousAgentsMessage,
   matchingAgents,
   qualifiedAgentName,
@@ -43,6 +45,32 @@ describe("name selection scoped to the caller's project", () => {
   it("leaves a unique match and an exact Agent ID unchanged", () => {
     expect(matchingAgents(registry, "beta/reviewer", { callerSessionId: "session-lead" })).toEqual([stale]);
     expect(matchingAgents(registry, "agent-stale", { callerSessionId: "session-lead" })).toEqual([stale]);
+  });
+});
+
+describe("the name that selects one Agent again", () => {
+  it("is the name alone, or project/name when another Agent shares it", () => {
+    expect(agentSelector(registry, caller)).toBe("lead");
+    expect(agentSelector(registry, live)).toBe("alpha/reviewer");
+    expect(matchingAgents(registry, agentSelector(registry, live))).toEqual([live]);
+  });
+
+  it("is none when no name tells two Agents apart", () => {
+    const twin = agent("agent-twin", "reviewer", "alpha");
+    expect(agentSelector({ agents: [live, twin] }, live)).toBeUndefined();
+  });
+});
+
+describe("the backend the app's Agent list places an Agent on", () => {
+  const local = { profile: { id: "local", transport: { kind: "local" } } };
+  const devbox = { profile: { id: "devbox", transport: { kind: "ssh" } } };
+  it.each([
+    ["a terminal Agent", { runtimeBinding: { source: "ssh", hostId: "devbox" } }, false, true],
+    ["a Chat Agent", { interactionProfile: { kind: "structured_protocol", backendProfileId: "local" } }, true, false],
+    ["an Agent it places nowhere", {}, true, true],
+  ])("decides where %s can run", (_case, placed, onLocal, onDevbox) => {
+    expect(agentMayRunOn({ ...live, ...placed }, local)).toBe(onLocal);
+    expect(agentMayRunOn({ ...live, ...placed }, devbox)).toBe(onDevbox);
   });
 });
 

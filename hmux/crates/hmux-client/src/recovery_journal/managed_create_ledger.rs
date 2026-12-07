@@ -49,6 +49,7 @@ pub use request_admission::{
 use reservation::reserve_with_lineage_admission;
 pub use retirement::{
     ManagedSessionRetirementObservation, final_stop_receipt, observe_session_retirement,
+    retiring_stop_receipt,
 };
 #[cfg(any(feature = "local-runtime", test))]
 pub use retirement::{close_finalized_create, close_stopped_creation};

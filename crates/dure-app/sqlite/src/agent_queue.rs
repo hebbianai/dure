@@ -1,17 +1,18 @@
 use dure_app::{
     AgentCancelQueuedTurnV1, AgentClientMessageIdV1, AgentIdV1, AgentInputReceiptV1,
-    AgentInteractionBindingV1, AgentInteractionSessionIdV1, AgentProviderRuntimeFenceV1,
-    AgentQueuedInputPageV1, AgentQueuedInputV1, AgentQueuedTurnRecordV1, AgentQueuedTurnStateV1,
-    AgentQueuedTurnStore, AgentStartTurnIntentV1, AgentTimelineItemBodyV1,
-    AgentTimelineItemDraftV1, AgentTimelineItemIdV1, AgentTurnEffectReceiptV1, DomainStoreErrorV1,
-    DomainStoreFuture,
+    AgentInteractionBindingV1, AgentInteractionProfileV1, AgentInteractionSessionIdV1,
+    AgentProviderRuntimeFenceV1, AgentQueuedInputPageV1, AgentQueuedInputV1,
+    AgentQueuedTurnRecordV1, AgentQueuedTurnStateV1, AgentQueuedTurnStore, AgentRuntimeSelectionV1,
+    AgentStartTurnIntentV1, AgentTimelineItemBodyV1, AgentTimelineItemDraftV1,
+    AgentTimelineItemIdV1, AgentTurnEffectReceiptV1, DomainStoreErrorV1, DomainStoreFuture,
 };
 use sha2::{Digest, Sha256};
 use sqlx::{Row, SqliteConnection};
 
 use crate::SqliteDomainStore;
+use crate::agent_runtime_transition::{active_transition_on, selection_on};
 use crate::agent_timeline::{
-    active_turn_for_session, append_item_on, binding_on, pending_for_runtime,
+    active_turn_for_session, append_item_on, binding_for_agent_on, binding_on, pending_for_runtime,
     record_turn_intent_on, required_binding, timeline_cursor_on, turn_effect_on,
     validate_current_runtime,
 };
@@ -117,8 +118,10 @@ pub(crate) async fn has_pending_on(
 }
 
 /// Cancels the input still queued for `binding`'s conversation, in its own
-/// timeline, when a runtime replacement resumes another conversation: a
-/// prompt written for one conversation is never sent into another.
+/// timeline, so the conversation shows it was not delivered: when a runtime
+/// replacement resumes another conversation (a prompt written for one
+/// conversation is never sent into another), and when the Agent moves to a
+/// runtime that runs no queued input ([`settle_for_selection_on`]).
 pub(crate) async fn cancel_pending_on(
     connection: &mut SqliteConnection,
     binding: &AgentInteractionBindingV1,
@@ -144,6 +147,58 @@ pub(crate) async fn cancel_pending_on(
         .await?;
     }
     Ok(())
+}
+
+/// Whether an Agent on `profile` has a chat runtime to start the input
+/// queued in its conversation. A terminal has none.
+const fn runs_queued_input(profile: AgentInteractionProfileV1) -> bool {
+    match profile {
+        AgentInteractionProfileV1::StructuredProtocol => true,
+        AgentInteractionProfileV1::NativeCli => false,
+    }
+}
+
+/// Refuses input for an Agent that is in a terminal, or whose change of
+/// runtime ends in one: nothing would ever start it. Input queued before such
+/// a change is canceled when the change commits ([`settle_for_selection_on`]).
+async fn ensure_runs_queued_input_on(
+    connection: &mut SqliteConnection,
+    agent_id: &AgentIdV1,
+) -> Result<(), DomainStoreErrorV1> {
+    let selected = selection_on(connection, agent_id)
+        .await?
+        .map(|selection| selection.interaction_profile);
+    let switching_to = active_transition_on(connection, agent_id)
+        .await?
+        .map(|transition| transition.intent.target_interaction_profile);
+    if selected
+        .into_iter()
+        .chain(switching_to)
+        .all(runs_queued_input)
+    {
+        return Ok(());
+    }
+    Err(DomainStoreErrorV1::Unavailable {
+        entity: "agent_conversation",
+        id: agent_id.to_string(),
+        reason: "the Agent is in a terminal or is switching to one".into(),
+    })
+}
+
+/// Settles the queue of an Agent whose runtime selection just changed. On a
+/// runtime that runs no queued input, the input still waiting in its
+/// conversation is canceled there instead of waiting forever.
+pub(crate) async fn settle_for_selection_on(
+    connection: &mut SqliteConnection,
+    selection: &AgentRuntimeSelectionV1,
+) -> Result<(), DomainStoreErrorV1> {
+    if runs_queued_input(selection.interaction_profile) {
+        return Ok(());
+    }
+    match binding_for_agent_on(connection, &selection.agent_id).await? {
+        Some(binding) => cancel_pending_on(connection, &binding, selection.updated_at_ms).await,
+        None => Ok(()),
+    }
 }
 
 pub(crate) async fn ensure_not_queued_on(
@@ -269,6 +324,7 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
                 validate_current_runtime(&mut tx, &intent.interaction_session_id, &intent.runtime)
                     .await?;
             crate::agent_runtime_close::ensure_open_on(&mut tx, &binding.agent_id).await?;
+            ensure_runs_queued_input_on(&mut tx, &binding.agent_id).await?;
             let already_started: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_turn_effects WHERE interaction_session_id = ?1 AND client_message_id = ?2)")
                 .bind(intent.interaction_session_id.as_str()).bind(intent.client_message_id.as_str())
                 .fetch_one(&mut *tx).await.map_err(|error| map_sqlx("enqueue_agent_turn", error))?;

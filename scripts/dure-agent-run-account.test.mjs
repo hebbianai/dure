@@ -33,11 +33,11 @@ describe("Run account selection on the backend registry", () => {
     expect(await resolveAgentRunAccount({providerId:"codex",account:"recovery-ref",backend,requestBackend}))
       .toMatchObject({reference_id:"recovery-ref",credential_generation:"generation-2"});
   });
-  it("lists usable account IDs when neither the app nor the backend has the account", async () => {
+  it("lists usable accounts when neither the app nor the backend has the account", async () => {
     const error=await resolveAgentRunAccount({descriptor,providerId:"codex",account:"sssky",backend,requestBackend,
       requestClient:unknownToApp}).catch((caught) => caught);
     expect(error).toMatchObject({code:"agent_launch_account_unavailable"});
-    expect(error.message).toContain("recovery-ref (Work)");
+    expect(error.message).toContain("Usable accounts: Work.");
     expect(error.message).toContain("dure recovery get codex --backend local");
   });
   // #908: an app that accepts and closes connections must not stop a Run whose account the backend holds.
