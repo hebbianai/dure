@@ -1,4 +1,4 @@
-import { matchingAgents } from "./client-registry.mjs";
+import { backendProfileId, matchingAgents } from "./client-registry.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { CALLER_AGENT_ID_ENVIRONMENT } from "./contracts/caller-agent-environment.mjs";
 import { callerSession } from "./contracts/caller-session.mjs";
@@ -55,10 +55,6 @@ function backendRecordsParent(backend, claim) {
 
 function localBackend(backend) {
   return backend?.profile?.transport?.kind === "local";
-}
-
-function backendProfileId(backend) {
-  return backend?.profile?.transport?.kind === "ssh" ? backend.profile.id : "local";
 }
 
 /** The one Agent an Agent name, project/name, Agent ID or Session ID names in

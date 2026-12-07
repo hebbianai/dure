@@ -105,7 +105,7 @@ It picks the login with the most headroom observed; between equal ones, a login
 an agent already ran on, then the policy order.
 A failed or uncertain attempt is retained. Reading status never resends work.
 For a manual same-conversation account change (Claude or Codex), use
-dure runs switch-account <name-or-id> --account ACCOUNT_ID; see dure runs --help.
+dure runs switch-account <name-or-id> --account ACCOUNT; see dure runs --help.
 The provider's default login on the backend needs no registration:
 dure runs switch-account RUN --account default --confirm-restart.
 Add a login signed in on the backend host with dure accounts register; see

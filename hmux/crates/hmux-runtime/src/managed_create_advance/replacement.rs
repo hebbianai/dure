@@ -1,10 +1,11 @@
 use super::super::{
     launch_managed, managed_create_failure, managed_create_intent, managed_create_reconcile,
-    stop_managed_provider,
+    reconcile_managed_stop, stop_managed_provider,
 };
 use super::*;
 use hmux_client::managed_replacement_root_request as replacement_root_request;
 use hmux_host::local_discovery::{DiscoveryError, DiscoveryRoot};
+use hmux_runtime_contract::ProviderConversationIdentitySeed;
 
 #[path = "replacement/retirement.rs"]
 mod retirement;
@@ -30,8 +31,8 @@ pub(super) fn execute(source_request: ManagedCreateRequest) -> ManagedCreateAdva
     };
     let writer_conflict = match launch_target(&target_request, false) {
         ManagedCreateAdvanceBrokerResponse::Advanced(ready) => {
-            return match replacement_source_stop_request(&source_request) {
-                Ok(Some(stop)) => retirement::execute(source_request, stop, Some(ready))
+            return match source_retirement(&source_request) {
+                Ok(Some(source)) => retirement::execute(source_request, source.stop, Some(ready))
                     .unwrap_or_else(retirement_failure),
                 _ => {
                     // The independently admitted target remains usable without
@@ -61,8 +62,8 @@ pub(super) fn execute(source_request: ManagedCreateRequest) -> ManagedCreateAdva
         other => return other,
     };
 
-    let stop_request = match replacement_source_stop_request(&source_request) {
-        Ok(Some(request)) => request,
+    let source = match source_retirement(&source_request) {
+        Ok(Some(source)) => source,
         Ok(None) | Err(_) => {
             return ManagedCreateAdvanceBrokerResponse::refused(
                 MANAGED_CONVERSATION_WRITER_CONFLICT_CODE,
@@ -73,17 +74,22 @@ pub(super) fn execute(source_request: ManagedCreateRequest) -> ManagedCreateAdva
     // Retiring this source can release only its own conversation writer claim.
     // A conflict on another conversation must preserve both live generations.
     if !matches!(
-        (stop_request.expected_conversation(), target_request.conversation_identity()),
-        (Some(source), Some(target))
-            if source.provider_id() == target.provider_id()
-                && source.conversation_id() == Some(target.conversation_id())
+        (source.writer_claim.as_ref(), target_request.conversation_identity()),
+        (Some(claim), Some(target)) if claim == target
     ) {
         return ManagedCreateAdvanceBrokerResponse::refused(
             MANAGED_CONVERSATION_WRITER_CONFLICT_CODE,
             writer_conflict,
         );
     }
-    retirement::execute(source_request, stop_request, None).unwrap_or_else(retirement_failure)
+    retirement::execute(source_request, source.stop, None).unwrap_or_else(retirement_failure)
+}
+
+/// The exact stop that retires a replaced source, and the conversation writer
+/// claim its create ledger releases when it retires.
+struct SourceRetirement {
+    stop: ManagedStopRequest,
+    writer_claim: Option<ProviderConversationIdentitySeed>,
 }
 
 fn retirement_failure(error: String) -> ManagedCreateAdvanceBrokerResponse {
@@ -206,9 +212,11 @@ fn completed_replacement_root_receipt(
     Some(receipt.clone())
 }
 
-fn replacement_source_stop_request(
+/// Refresh and exact Resume retire the exact source generation they replace,
+/// whatever conversation its provider continued into since it was created.
+fn source_retirement(
     source_request: &ManagedCreateRequest,
-) -> Result<Option<ManagedStopRequest>, String> {
+) -> Result<Option<SourceRetirement>, String> {
     #[cfg(unix)]
     let _phase = broker_timing::phase(Phase::SourceLookup);
     let catalog = LocalSessionCatalog::from_environment().map_err(|error| error.to_string())?;
@@ -231,12 +239,19 @@ fn replacement_source_stop_request(
     )
     .map_err(|error| error.to_string())?;
     match managed_create_reconcile::reconcile(catalog.discovery_root(), &source_identity) {
-        ManagedCreateReconcileBrokerResponse::Completed(receipt) => completed_source_stop_request(
-            catalog.discovery_root(),
-            &source_identity,
-            receipt.as_ref(),
-        )
-        .map(Some),
+        ManagedCreateReconcileBrokerResponse::Completed(receipt) => {
+            let evidence = completed_source_evidence(
+                catalog.discovery_root(),
+                &source_identity,
+                receipt.as_ref(),
+            )?;
+            let stop = managed_create_failure::exact_generation_stop_request(&evidence)
+                .map_err(|error| error.to_string())?;
+            Ok(Some(SourceRetirement {
+                stop,
+                writer_claim: evidence.conversation_identity().cloned(),
+            }))
+        }
         ManagedCreateReconcileBrokerResponse::AbandonedBeforeCompletion
         | ManagedCreateReconcileBrokerResponse::Retired => Ok(None),
         ManagedCreateReconcileBrokerResponse::Pending => {
