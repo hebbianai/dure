@@ -1,0 +1,85 @@
+// `dure ls`, `dure inspect` and `dure sessions` usage, readable offline.
+
+export const LS_USAGE =
+  "dure ls [--cursor start|CURSOR] [--backend ID | --all-backends] [--json] [--deadline-ms N] [--probe-budget-ms N] [--alive] [--hide-provider ID...]";
+
+export const SESSION_QUERY_HELP = `Usage: ${LS_USAGE}
+       dure sessions list [--cursor start|CURSOR] [--backend ID] [--json] [--deadline-ms N] [--probe-budget-ms N]
+       dure inspect <session-id> [--workspace ID] [--backend ID] [--json]
+       dure sessions show <session-id> [--workspace ID] [--backend ID] [--json]
+       dure sessions recent [--json]
+
+List and inspect read canonical backend Sessions without requiring a running app.
+inspect accepts a Session ID, not a pane ID. For a pane use:
+  dure client pane state <pane-id> --json
+  dure client observe --json
+Observe includes each pane's session/workspace binding; keep its backend for SSH.
+dure spaces show <space-id> joins every pane in a Space to its session liveness.
+inspect --json includes conversationId and runtime.conversationIdentity when the
+Host has observed them. It does not guess a provider's conversation log path.
+IDLE and idleSinceMs say how long, and since when (Unix ms), the Host has seen an
+agent waiting at a quiet prompt; runtime.semanticIdleMs is the raw age. IDLE shows
+- and idleSinceMs is null while the agent works or needs input or approval, and
+when the Host cannot say.
+CPU and PROCS, and processLoad ({cpuPercent, processCount, windowMs}), say how
+much the Session's provider process tree used over the Host's last few seconds:
+percent of one CPU, so two busy cores read 200%, and its live processes,
+including sub-agents, shells and test runs. Sessions of every project on the
+backend are listed; add --all-backends for the other backends. They show - and
+processLoad is null until the Host has measured once, for exited Sessions, and
+for Hosts that predate the fact.
+ACTIVITY shows error:usage_limit, error:rate_limit or error:provider_error, and
+runtime.agentRuntimeState.turnFailure the same reason, when the agent's last
+turn failed and its provider said why. Claude reports its 5-hour, weekly and
+per-model limits as rate_limit. The reason stays until another turn starts: the
+provider does not retry, a reset alone does not wake the agent, and a message
+sent before the reset starts a turn that stops the same way. On current Hosts
+inbox wakes wait for the reset instead when this machine's usage readings record
+it, and are delivered within minutes after it. Hosts that predate the reason show
+error.
+HELD and heldPrompts ({count, sinceMs}) say how many messages, such as inbox
+wakes, the Host refused because unsent text stands at the agent's prompt, and
+since when. They wait until that text is sent or cleared in the terminal; Dure
+never sends it. HELD shows - and heldPrompts is null when none are held, and
+for Hosts that predate the fact.
+CONTINUES and recoveryWaits ([{agentId, attemptId, resumeAtMs}]) say when the
+backend's recovery continues the row's Agents by itself after the usage limit
+that stopped them resets (see dure recovery --help), read from the backend
+that owns the row; plain dure ls asks this machine's backend only when it
+already runs. CONTINUES shows - and recoveryWaits is [] when none of them
+waits; CONTINUES shows unknown and recoveryWaits is null when that backend
+cannot say.
+AGENTS and ACCOUNT name the Session's Agents and the account each runs on, as
+the app lists them (clientProjection). For a live Session the app names none
+for, such as a Run started without a window, they come from this machine's
+backend when it already runs (backendProjection, null otherwise; a backend
+reached over SSH is not asked, and dure runs show <session-id> names the Agent
+there). ACCOUNT shows unknown when no Agent is bound to the Session's exact
+runtime.
+For durable Runs after restart, including headless Runs, use dure runs list.
+Plain dure ls lists every live Session first, reading the rest of the census when
+its first page of 128 rows is full, and fills the page with Sessions that are not
+alive. aliveComplete means no live Session is missing from the listing; when rows
+are left out, the last line says whether live ones can be among them.
+Use --cursor start for the first ordered page, then pagination.nextCursor until null.
+Pages are live observations ordered by workspace/session ID, not a frozen snapshot.
+complete means the census succeeded; inventoryComplete means no more rows remain
+after this page, and observationComplete means every returned row was probed.
+Recent lists provider history through the connected app. It is not a liveness
+check; use dure ls --alive for live sessions. With --json, a failure prints one
+{kind: "dure.sessions.recent.error", error: {code, message, nextAction}} object
+on stderr.
+
+Filtering options (dure ls only):
+  --alive                   Show only alive sessions from every census page (exclude exited and unknown)
+  --hide-provider ID        Hide sessions from the specified provider ID (can be repeated)
+  --all-backends            List every configured backend profile in one table with a
+                            BACKEND column; --json adds backendProfileId to each row
+                            and a backends array with each backend's status. A backend
+                            that cannot be reached is reported with its error and does
+                            not hide the others. --deadline-ms applies to each backend.
+                            Exits 2 only when no backend answered. To page one backend,
+                            use --backend ID with --cursor. Not with --backend or --cursor.
+
+Use --help or -h to show this help without contacting a backend.
+`;

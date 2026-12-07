@@ -29,4 +29,13 @@ export const work: Record<string, string> = {
 	"work.conversation.label": "Conversación",
 	"work.conversation.none": "No hay registro de conversación que mostrar aquí.",
 	"work.conversation.ended": "Esta sesión terminó",
+	"work.backgroundWork.failed": "{n} con error",
+	"work.backgroundWork.stopped": "{n} detenido(s)",
+	"work.backgroundWork.done": "{n} terminado(s)",
+	"work.backgroundWork.activeAgo": "activo {age}",
+	"work.backgroundWork.runningFor": "en curso desde hace {elapsed}",
+	"work.backgroundWork.doneAgo": "terminado {age}",
+	"work.backgroundWork.failedAgo": "falló {age}",
+	"work.backgroundWork.stoppedAgo": "detenido {age}",
+	"work.backgroundWork.readOnly": "Solo lectura. Para trabajo en paralelo que puedas seguir y dirigir, pide al agente que lo inicie con dure run.",
 };

@@ -994,7 +994,7 @@ fn agent_set_reviewers(
     number: u64,
     add: Vec<String>,
     remove: Vec<String>,
-) -> Result<(), forge::ForgeUnavailable> {
+) -> Result<(), dure_source_control::forge::ForgeUnavailable> {
     forge::set_reviewers(&path, number, &add, &remove)
 }
 
@@ -2123,7 +2123,7 @@ pub fn run() {
     #[cfg(target_os = "macos")]
     let builder = builder.on_web_content_process_terminate(|webview| {
         mobile_simulator::live::close_window(webview.label());
-        conv::transcript_follow::end_page(webview.label(), true);
+        dure_agent_transcripts::follow::end_page(webview.label(), true);
         let retired_plugin_subscribers = webview
             .app_handle()
             .state::<plugin_issue_tracker::DureIssueTrackerState>()
@@ -2311,6 +2311,7 @@ pub fn run() {
             git_checkout_instance::locate_git_checkout_paths,
             git_checkout_instance::remove_git_checkout_instance,
             git_checkout_instance::scan_reclaimable_worktrees,
+            git_checkout_instance::inspect_checkout_storage,
             git_checkout_instance::reclaim_worktrees,
             remote_git_checkout_helper::prepare_remote_git_checkout_helper,
             local_directories::list_dir,

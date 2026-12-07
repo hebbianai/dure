@@ -146,7 +146,7 @@ describe("hmuxManagedAgentSemanticObserverClient", () => {
 		expect(mocks.detachStructured).toHaveBeenCalledOnce();
 	});
 
-	it("consumes the shared structured stream with read-only authority", async () => {
+	it("follows the structured stream with semantic access", async () => {
 		const onRuntimeState = vi.fn();
 		const onConversationIdentity = vi.fn();
 		const onDisconnected = vi.fn();
@@ -165,7 +165,7 @@ describe("hmuxManagedAgentSemanticObserverClient", () => {
 
 		expect(mocks.attachStructured).toHaveBeenCalledWith(
 			expect.objectContaining({
-				access: "read_only",
+				access: "semantic",
 				binding,
 				sshHosts: [],
 			}),
@@ -446,7 +446,7 @@ describe("hmuxManagedAgentSemanticObserverClient", () => {
 
 		expect(mocks.attachStructured).toHaveBeenCalledWith(
 			expect.objectContaining({
-				access: "read_only",
+				access: "semantic",
 				binding: remoteBinding,
 				sshHosts,
 			}),

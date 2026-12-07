@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
-import { MAX_BACKEND_CAPABILITIES_V1 } from "./backend-capabilities.mjs";
+import { MAX_ADVERTISED_BACKEND_CAPABILITIES_V1 } from "./backend-capabilities.mjs";
 
 const MAX_IDENTITY_BYTES = 16 * 1024;
 const SAFE_TOKEN = /^[A-Za-z0-9][A-Za-z0-9._+/-]{0,255}$/;
@@ -66,7 +66,7 @@ function parseBuildIdentityManifest() {
     !SAFE_TOKEN.test(identity.kind) ||
     !Array.isArray(capabilities) ||
     capabilities.length < 1 ||
-    capabilities.length > MAX_BACKEND_CAPABILITIES_V1 ||
+    capabilities.length > MAX_ADVERTISED_BACKEND_CAPABILITIES_V1 ||
     capabilities.some(
       (capability) =>
         typeof capability !== "string" || !SAFE_TOKEN.test(capability),
@@ -150,7 +150,7 @@ function parseIdentity(source) {
     !SAFE_TOKEN.test(value.buildId) ||
     !Array.isArray(value.capabilities) ||
     value.capabilities.length < 1 ||
-    value.capabilities.length > MAX_BACKEND_CAPABILITIES_V1 ||
+    value.capabilities.length > MAX_ADVERTISED_BACKEND_CAPABILITIES_V1 ||
     value.capabilities.some((capability) => !SAFE_TOKEN.test(capability)) ||
     new Set(value.capabilities).size !== value.capabilities.length
   ) {

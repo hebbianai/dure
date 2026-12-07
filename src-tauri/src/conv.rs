@@ -20,6 +20,7 @@ mod codex_thread_index;
 pub(crate) mod presentation_metadata;
 mod recent_sessions;
 pub(crate) mod remote_presentation_metadata;
+mod stamped_cache;
 pub(crate) mod transcript_follow;
 pub use recent_sessions::{
     details_global, details_remote, list_global, list_remote, transcript_global,

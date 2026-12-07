@@ -30,6 +30,7 @@ export const DEFAULT_SESSION_QUERY_DEADLINE_MS = 2_500;
 const MAX_SESSION_QUERY_DEADLINE_MS = 10_000;
 const DEFAULT_SESSION_PROBE_BUDGET_MS = 1_000;
 const MAX_SESSION_QUERY_ITEMS = 128;
+const MAX_PROJECTED_AGENTS = 8;
 export const MAX_SESSION_QUERY_OUTPUT_BYTES = 1024 * 1024;
 const MAX_HMUX_SESSION_CATALOG_BYTES = 960 * 1024;
 const BOUNDED_BACKEND_SESSION_CATALOG_CAPABILITY =
@@ -119,13 +120,15 @@ function currentClientBindingTargets(registry, bindingSource, bindingHostId) {
     });
 }
 
-function sessionIdentity(session) {
+export function sessionIdentity(session) {
   const workspaceId = session.workspaceId ?? session.workspace_id;
   const sessionId = session.sessionId ?? session.session_id;
   return boundedString(workspaceId) && boundedString(sessionId)
     ? `${workspaceId}\u0000${sessionId}`
     : null;
 }
+
+export const isUnprobed = (session) => session.liveness.health === "unprobed";
 
 function prioritizeCurrentClientBindings(
   sessions,
@@ -218,37 +221,35 @@ function clientProjection(
       bindingHostId,
     ),
   );
-  if (candidates.length === 0) {
-    return { state: "absent", ...source, agents: [] };
-  }
-  if (!exactRuntimeGeneration) {
-    return {
-      state: "runtime_unknown",
-      ...source,
-      agents: candidates.slice(0, 8).map(
-        (agent) => clientAgentProjection(agent, presentation),
-      ),
-    };
-  }
-  const exact = candidates.filter((agent) =>
-    exactBindingGeneration(agent.runtimeBinding, generation),
-  );
-  if (exact.length === 0) {
-    return {
-      state: "stale",
-      ...source,
-      agents: candidates.slice(0, 8).map(
-        (agent) => clientAgentProjection(agent, presentation),
-      ),
-    };
-  }
-  return {
-    state: exact.length === 1 ? "current" : "ambiguous",
-    ...source,
-    agents: exact.slice(0, 8).map(
-      (agent) => clientAgentProjection(agent, presentation),
-    ),
-  };
+  const { state, agents } = bindingProjection(candidates, {
+    exactRuntimeGeneration,
+    exact: (agent) => exactBindingGeneration(agent.runtimeBinding, generation),
+    project: (agent) => clientAgentProjection(agent, presentation),
+  });
+  return { state, ...source, agents };
+}
+
+/** How the Agents bound to one Session project onto its row, whichever list
+ * binds them: none is absent; a runtime whose generation is not exact cannot
+ * tell which binding is current; bindings to an earlier generation of the
+ * Session are stale; exactly one binding to this generation is current. */
+export function bindingProjection(candidates, { exactRuntimeGeneration, exact, project }) {
+  if (candidates.length === 0) return { state: "absent", agents: [] };
+  const matched = exactRuntimeGeneration ? candidates.filter(exact) : [];
+  const state = !exactRuntimeGeneration ? "runtime_unknown"
+    : matched.length === 0 ? "stale"
+      : matched.length === 1 ? "current" : "ambiguous";
+  const shown = matched.length > 0 ? matched : candidates;
+  return { state, agents: shown.slice(0, MAX_PROJECTED_AGENTS).map(project) };
+}
+
+/** The projection that names a row's Agents: the app's, or the backend's for
+ * a live Session the app names none for, such as a Run started without a
+ * window that no app registered (#1295). */
+export function namingProjection(session) {
+  return session.clientProjection.agents.length === 0 && session.backendProjection?.agents.length
+    ? session.backendProjection
+    : session.clientProjection;
 }
 
 function boundedMilliseconds(value, fallback, minimum = 1) {
@@ -922,9 +923,7 @@ export async function collectSessionQuery({
     (parsed.omittedCount ?? 0) +
     Math.max(0, prioritized.length - MAX_SESSION_QUERY_ITEMS);
   const sessions = prioritized.slice(0, MAX_SESSION_QUERY_ITEMS);
-  const observationIncomplete = sessions.some(
-    (session) => session.liveness.health === "unprobed",
-  );
+  const observationIncomplete = sessions.some(isUnprobed);
   const base = {
     schemaVersion: SESSION_QUERY_SCHEMA_VERSION,
     apiVersion: "dure.sessions/v1",
@@ -932,6 +931,8 @@ export async function collectSessionQuery({
     complete: true,
     inventoryComplete: omittedCount === 0,
     observationComplete: !observationIncomplete,
+    // Only a page that holds the whole census leaves no live Session out.
+    aliveComplete: omittedCount === 0 && !page?.after,
     partial: omittedCount > 0 || observationIncomplete,
     observedAtMs,
     durationMs,
@@ -958,64 +959,6 @@ export async function collectSessionQuery({
     );
   }
   return report;
-}
-
-const MAX_ALIVE_SESSION_QUERY_PAGES = 16;
-
-/** Filters the whole census, not only its first bounded page. After a restart
- * or account switch an exited predecessor keeps the first page's client-binding
- * priority while its live successor can sort past the cut-off, so filtering one
- * truncated page would hide exactly the Session to find. */
-export async function collectFilteredSessionQuery(options, keep, collect = collectSessionQuery) {
-  const first = await collect({ ...options, action: "list" });
-  if (first.kind !== "dure.sessions.list") return first;
-  if (options.cursor !== undefined || first.inventoryComplete) {
-    return { ...first, sessions: first.sessions.filter(keep) };
-  }
-  const startedAt = Date.now();
-  const sessions = new Map();
-  const add = (page) => {
-    for (const session of page.sessions.filter(keep)) {
-      const key = `${session.workspaceId}\u0000${session.sessionId}`;
-      if (!sessions.has(key)) sessions.set(key, session);
-    }
-  };
-  add(first);
-  let observationComplete = first.observationComplete;
-  let cursor = "start";
-  let last = first;
-  for (let pages = 0; cursor && pages < MAX_ALIVE_SESSION_QUERY_PAGES; pages += 1) {
-    const page = await collect({ ...options, action: "list", cursor });
-    // An older Hmux or backend without pagination keeps the first page's
-    // explicit truncation instead of failing the whole listing.
-    if (page.kind !== "dure.sessions.list") break;
-    add(page);
-    observationComplete &&= page.observationComplete;
-    last = page;
-    cursor = page.pagination?.nextCursor ?? null;
-  }
-  const inventoryComplete = last !== first && cursor === null;
-  const omittedCount = inventoryComplete ? 0 : Math.max(1, last.truncation.omittedCount);
-  return {
-    ...first,
-    inventoryComplete,
-    observationComplete,
-    partial: !inventoryComplete || !observationComplete,
-    durationMs: first.durationMs + Math.max(0, Date.now() - startedAt),
-    truncation: { items: !inventoryComplete, omittedCount },
-    ...(inventoryComplete || last === first
-      ? {}
-      : { pagination: { nextCursor: cursor, consistency: "live" } }),
-    sessions: [...sessions.values()],
-  };
-}
-
-export function collectAliveSessionQuery(options, collect = collectSessionQuery) {
-  return collectFilteredSessionQuery(
-    options,
-    (session) => session.liveness.state === "alive",
-    collect,
-  );
 }
 
 export function sessionQueryExitCode(report) {
@@ -1052,7 +995,7 @@ function heldColumn(session) {
 // on is unknown; a wait whose time has come is due.
 function continuesColumn(session) {
   const waits = session.recoveryWaits;
-  if (waits === null) return session.clientProjection.agents.length > 0 ? "unknown" : "-";
+  if (waits === null) return namingProjection(session).agents.length > 0 ? "unknown" : "-";
   if (!waits?.length) return "-";
   return waits.map((wait) => {
     const remainingMs = wait.resumeAtMs - session.liveness.observedAtMs;
@@ -1064,6 +1007,7 @@ export const SESSION_TABLE_HEADER =
   "SESSION\tWORKSPACE\tPROVIDER\tPID\tLIVE\tCPU\tPROCS\tCWD\tACTIVITY\tIDLE\tHELD\tAGENTS\tACCOUNT\tFAILURE\tPROGRESS\tCONTINUES";
 
 export function sessionTableRow(session) {
+  const named = namingProjection(session);
   return [
     session.sessionId,
     session.workspaceId,
@@ -1078,10 +1022,10 @@ export function sessionTableRow(session) {
     // The age the Host measured, so the column does not grow while it is read.
     session.runtime?.semanticIdleMs ? formatDuration(Number(session.runtime.semanticIdleMs)) : "-",
     heldColumn(session),
-    session.clientProjection.agents
+    named.agents
       .map((agent) => agent.displayName ?? agent.name ?? agent.id ?? "?")
       .join(",") || "-",
-    session.clientProjection.state === "current" ? session.clientProjection.agents.map((agent) => agent.accountReference ?? "unknown").join(",") : "unknown",
+    named.state === "current" ? named.agents.map((agent) => agent.accountReference ?? "unknown").join(",") : "unknown",
     session.failure
       ? `${session.failure.code} (${session.failure.correlationId})`
       : "-",
@@ -1090,15 +1034,19 @@ export function sessionTableRow(session) {
   ].join("\t");
 }
 
-/** How to reach the rows a page left out, or null when none remain. */
+/** How to reach the rows a page left out, or null when none remain. A listing
+ * that left rows out also says whether a live Session can be among them. */
 export function sessionPageNotice(report) {
   const backend = report.source.profileId ? ` --backend ${report.source.profileId}` : "";
   if (report.pagination?.nextCursor) {
     return `Next page: dure ls --cursor ${report.pagination.nextCursor}${backend}`;
   }
-  return report.truncation.items
-    ? `Inventory truncated. Use dure ls --cursor start${backend} to enumerate all pages.`
-    : null;
+  if (!report.truncation.items) return null;
+  const pages = `Use dure ls --cursor start${backend} to enumerate all pages.`;
+  if (!report.aliveComplete) return `Inventory truncated; live sessions may be missing. ${pages}`;
+  const omitted = report.truncation.omittedCount;
+  const rows = omitted === 1 ? "1 session that is" : `${omitted} sessions that are`;
+  return `Every live session is listed. Not shown: ${rows} not alive. ${pages}`;
 }
 
 export function formatSessionQuery(report) {

@@ -398,6 +398,7 @@ where
     credential_profiles: Arc<ProviderCredentialProfileRegistry<S>>,
     host: Arc<ClaudeConversationHost<S>>,
     store: Arc<S>,
+    claude_code_version: Option<String>,
 }
 
 impl<S> ClaudeStructuredRuntimeManager<S>
@@ -422,7 +423,18 @@ where
             credential_profiles,
             host,
             store,
+            claude_code_version: None,
         }
+    }
+
+    /// Names the Claude Code version every Chat turn of this runtime runs.
+    pub fn with_claude_code_version(mut self, version: Option<String>) -> Self {
+        self.claude_code_version = version;
+        self
+    }
+
+    pub(crate) fn claude_code_version(&self) -> Option<&str> {
+        self.claude_code_version.as_deref()
     }
 
     async fn runtime_context(

@@ -10,6 +10,14 @@ import { takeHeldDraftReview } from "@/lib/workspace/pane/paneHeldDraft";
 
 afterEach(cleanup);
 
+/** The one row rendered: a button when it can be selected, a plain box
+ * otherwise. */
+function agentRow(): HTMLElement {
+	const element = document.querySelector<HTMLElement>('[data-slot="agent-row"]');
+	if (!element) throw new Error("no agent row rendered");
+	return element;
+}
+
 const row = agentRowModel({
 	agentId: "worker",
 	title: "Fix the build",
@@ -26,42 +34,42 @@ describe("AgentRow", () => {
 	it("reads the same in every variant: status, place, path, team and activity", () => {
 		for (const variant of ["list", "compact", "card"] as const) {
 			render(<AgentRow row={row} variant={variant} />);
-			const button = screen.getByRole("button");
-			expect(button.getAttribute("data-variant")).toBe(variant);
-			expect(button.textContent).toContain("coordinator › lead");
-			expect(button.textContent).toContain("Fix the build");
-			expect(button.textContent).toContain(
+			const element = agentRow();
+			expect(element.getAttribute("data-variant")).toBe(variant);
+			expect(element.textContent).toContain("coordinator › lead");
+			expect(element.textContent).toContain("Fix the build");
+			expect(element.textContent).toContain(
 				[activityLabel("blocked"), "repo", "Review"].join(" · "),
 			);
-			expect(button.textContent).toContain(
+			expect(element.textContent).toContain(
 				[
 					t("agents.row.manages", { n: 4 }),
-					t("agents.row.managedNeedYou", { n: 1 }),
+					t("agents.row.managedNeedYou.one"),
 					t("agents.row.managedWorking", { n: 2 }),
 				].join(" · "),
 			);
-			expect(button.textContent).toContain(t("agents.row.approval", { tool: "Bash" }));
+			expect(element.textContent).toContain(t("agents.row.approval", { tool: "Bash" }));
 			cleanup();
 		}
 	});
 
 	it("fits on one line inside another agent's conversation", () => {
 		render(<AgentRow row={row} variant="line" />);
-		const button = screen.getByRole("button");
-		expect(button.getAttribute("data-variant")).toBe("line");
-		expect(button.textContent).toContain("coordinator › lead ›");
-		expect(button.textContent).toContain("Fix the build");
-		expect(button.textContent).toContain(
+		const element = agentRow();
+		expect(element.getAttribute("data-variant")).toBe("line");
+		expect(element.textContent).toContain("coordinator › lead ›");
+		expect(element.textContent).toContain("Fix the build");
+		expect(element.textContent).toContain(
 			[
 				activityLabel("blocked"),
 				"repo",
 				"Review",
 				t("agents.row.manages", { n: 4 }),
-				t("agents.row.managedNeedYou", { n: 1 }),
+				t("agents.row.managedNeedYou.one"),
 				t("agents.row.managedWorking", { n: 2 }),
 			].join(" · "),
 		);
-		expect(button.textContent).not.toContain(t("agents.row.approval", { tool: "Bash" }));
+		expect(element.textContent).not.toContain(t("agents.row.approval", { tool: "Bash" }));
 	});
 
 	it("says the state in words on a card that nothing lists for attention", () => {
@@ -72,13 +80,13 @@ describe("AgentRow", () => {
 			projectName: "repo",
 		});
 		render(<AgentRow row={working} variant="card" />);
-		expect(screen.getByRole("button").textContent).toContain(
+		expect(agentRow().textContent).toContain(
 			[activityLabel("working"), "repo"].join(" · "),
 		);
 		cleanup();
 		// A list or line row leaves the state to its dot.
 		render(<AgentRow row={working} variant="list" />);
-		expect(screen.getByRole("button").textContent).not.toContain(
+		expect(agentRow().textContent).not.toContain(
 			activityLabel("working"),
 		);
 	});
@@ -91,10 +99,10 @@ describe("AgentRow", () => {
 				actions={<button type="button">Close</button>}
 			/>,
 		);
-		const card = screen.getByRole("button", { name: /Fix the build/ });
+		const card = agentRow();
 		const controls = screen.getByRole("button", { name: "Close" });
-		// A button cannot hold buttons: the card's frame holds both, the
-		// controls in its top-trailing corner.
+		// A row can be a button, and a button cannot hold buttons: the card's
+		// frame holds both, the controls in its top-trailing corner.
 		expect(card.contains(controls)).toBe(false);
 		expect(controls.parentElement?.className).toContain("absolute");
 		expect(controls.parentElement?.parentElement).toBe(card.parentElement);
@@ -114,15 +122,15 @@ describe("AgentRow", () => {
 		// A card without controls reserves nothing.
 		render(<AgentRow row={row} variant="card" />);
 		expect(
-			(
-				screen.getByRole("button").parentElement as HTMLElement
-			).style.getPropertyValue("--agent-card-clearance"),
+			(agentRow().parentElement as HTMLElement).style.getPropertyValue(
+				"--agent-card-clearance",
+			),
 		).toBe("");
 	});
 
 	it("adds nothing for facts it lacks", () => {
 		render(<AgentRow row={agentRowModel({ agentId: "a", title: "Plain" })} />);
-		expect(screen.getByRole("button").textContent).toBe("Plain");
+		expect(agentRow().textContent).toBe("Plain");
 	});
 
 	it("says when an agent its backend continues after the limit resets goes on", () => {
@@ -139,7 +147,7 @@ describe("AgentRow", () => {
 				variant="card"
 			/>,
 		);
-		const text = screen.getByRole("button").textContent ?? "";
+		const text = agentRow().textContent ?? "";
 		expect(text).toContain(
 			[agentRecoveryText({ continuesAtMs: atMs }), "repo"].join(" · "),
 		);
@@ -156,7 +164,7 @@ describe("AgentRow", () => {
 					variant={variant}
 				/>,
 			);
-			const text = screen.getByRole("button").textContent ?? "";
+			const text = agentRow().textContent ?? "";
 			expect(text).toContain(
 				[t("agents.row.switchingAccount"), "repo"].join(" · "),
 			);
@@ -174,7 +182,7 @@ describe("AgentRow", () => {
 				})}
 			/>,
 		);
-		const text = screen.getByRole("button").textContent ?? "";
+		const text = agentRow().textContent ?? "";
 		expect(text).toContain(activityLabel("signedOut"));
 		expect(text).not.toContain(t("agents.row.switchingAccount"));
 	});
@@ -190,7 +198,7 @@ describe("AgentRow", () => {
 				})}
 			/>,
 		);
-		expect(screen.getByRole("button").textContent).toContain(
+		expect(agentRow().textContent).toContain(
 			t("agents.row.signInExit"),
 		);
 	});
@@ -215,6 +223,33 @@ describe("AgentRow", () => {
 		expect(takeHeldDraftReview("worker"), "other rows ask for nothing").toBe(false);
 	});
 
+	it("is a button only when selecting it does something, and otherwise can hold a name control", () => {
+		for (const variant of ["list", "compact", "card", "line"] as const) {
+			render(<AgentRow row={row} variant={variant} onSelect={vi.fn()} />);
+			expect(agentRow().tagName, variant).toBe("BUTTON");
+			cleanup();
+			// Nothing happens on a press: no tab stop, no hover.
+			render(<AgentRow row={row} variant={variant} />);
+			expect(agentRow().tagName, variant).toBe("DIV");
+			expect(agentRow().className, variant).not.toContain("hover:");
+			expect(screen.queryByRole("button"), variant).toBeNull();
+			cleanup();
+		}
+		render(
+			<AgentRow
+				row={row}
+				variant="card"
+				name={<button type="button">Rename me</button>}
+			/>,
+		);
+		const name = screen.getByRole("button", { name: "Rename me" });
+		// The control stands where the title's text would, and the title's
+		// text is not shown beside it.
+		expect(agentRow().contains(name)).toBe(true);
+		expect(agentRow().textContent).not.toContain("Fix the build");
+		expect(name.parentElement?.className).not.toContain("truncate");
+	});
+
 	it("leaves selecting to the caller, with the click's modifiers", () => {
 		const onSelect = vi.fn();
 		render(<AgentRow row={row} onSelect={onSelect} />);
@@ -226,16 +261,19 @@ describe("AgentRow", () => {
 	});
 
 	it("shows a picked row as picked over the selection", () => {
-		const { rerender } = render(<AgentRow row={row} selected />);
+		const onSelect = vi.fn();
+		const { rerender } = render(
+			<AgentRow row={row} selected onSelect={onSelect} />,
+		);
 		const button = screen.getByRole("button");
 		expect(button.getAttribute("aria-current")).toBe("true");
 		expect(button.hasAttribute("data-picked")).toBe(false);
-		rerender(<AgentRow row={row} selected picked="alone" />);
+		rerender(<AgentRow row={row} selected picked="alone" onSelect={onSelect} />);
 		expect(button.dataset.picked).toBe("alone");
 		expect(button.className).toContain("bg-glass-pane/75");
 		expect(button.className).not.toContain("bg-glass-tint-selected");
 		// Inside a run of picks it keeps its outer edges only.
-		rerender(<AgentRow row={row} selected picked="middle" />);
+		rerender(<AgentRow row={row} selected picked="middle" onSelect={onSelect} />);
 		expect(button.classList.contains("rounded-none")).toBe(true);
 		expect(button.classList.contains("inset-ring-1")).toBe(false);
 	});

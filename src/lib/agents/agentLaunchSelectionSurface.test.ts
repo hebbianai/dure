@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { checkForAppUpdatesInSettings } from "@/lib/platform/updater";
 import { codexModelCatalog } from "@/test/providerModelCatalogFixtures";
 import {
 	type AgentLaunchSelectionCommand,
@@ -9,6 +10,11 @@ import {
 } from "./agentLaunchSelectionSurface";
 import type { AgentRuntimeLaunchSelectionView } from "./agentRuntimeLaunchSelection";
 import { agentRuntimeSettingActions } from "./agentRuntimeSettingActions";
+
+vi.mock("@/lib/platform/updater", async (orig) => ({
+	...(await orig<object>()),
+	checkForAppUpdatesInSettings: vi.fn(),
+}));
 
 function launchView(
 	patch: Partial<AgentRuntimeLaunchSelectionView> = {},
@@ -94,6 +100,49 @@ describe("launch selection presentation", () => {
 		).toEqual(presentation);
 	});
 
+	it("sends a model the Chat runtime can't run with the reason the pane shows", () => {
+		const launch = launchView();
+		const settings = agentRuntimeSettingActions({
+			provider: "claude",
+			launch,
+			models: [
+				{ ...codexModelCatalog[0], minimumRuntimeVersion: "2.1.290" },
+				codexModelCatalog[1],
+			],
+			runtimeVersion: "2.1.234",
+			observedModel: null,
+			busy: false,
+		});
+		const presentation = agentLaunchSelectionPresentation({
+			launch,
+			settings,
+			observedModel: null,
+			catalog: { offered: true, status: "idle" },
+		});
+		expect(presentation.modelOptions[0].unavailableReason).toBe(
+			settings.modelOptions[0].unavailableReason,
+		);
+		expect(presentation.modelOptions[0].unavailableReason).toBeTruthy();
+		expect(presentation.modelOptions[1]).not.toHaveProperty("unavailableReason");
+		expect(presentation.modelRuntimeNote).toBe(settings.modelRuntimeNote);
+		expect(presentation.modelRuntimeNote).toBeTruthy();
+		expect(
+			parseAgentLaunchSelectionPresentation(
+				JSON.parse(JSON.stringify(presentation)),
+			),
+		).toEqual(presentation);
+		expect(
+			parseAgentLaunchSelectionPresentation({
+				...presentation,
+				modelOptions: [{ value: "fable", label: "Fable", unavailableReason: 1 }],
+			}),
+		).toBeUndefined();
+		expect(
+			parseAgentLaunchSelectionPresentation({ ...presentation, modelRuntimeNote: 1 }),
+		).toBeUndefined();
+		expect(presentationOf(launchView())).not.toHaveProperty("modelRuntimeNote");
+	});
+
 	it("refuses a malformed presentation from another window", () => {
 		const presentation = presentationOf(launchView());
 		for (const malformed of [
@@ -150,6 +199,7 @@ describe("launch selection commands", () => {
 			{ kind: "apply_pending" },
 			{ kind: "cancel_pending" },
 			{ kind: "load_catalog" },
+			{ kind: "check_for_updates" },
 			{ kind: "retry_hydration" },
 			{ kind: "dismiss_error" },
 		];
@@ -165,6 +215,8 @@ describe("launch selection commands", () => {
 		expect(actions["settings.applyPending"]).toHaveBeenCalledOnce();
 		expect(actions["settings.cancelPending"]).toHaveBeenCalledOnce();
 		expect(actions["settings.catalog"]).toHaveBeenCalledOnce();
+		// The footer's update check runs where the pane is, not as a pane action.
+		expect(checkForAppUpdatesInSettings).toHaveBeenCalledOnce();
 		expect(launch.retryHydration).toHaveBeenCalledOnce();
 		expect(launch.dismissError).toHaveBeenCalledOnce();
 	});

@@ -8,6 +8,7 @@ mod agent_bootstrap;
 mod agent_dispatch_stop;
 mod agent_goal;
 mod agent_integration;
+mod agent_manager_choice;
 mod agent_plugin_cli;
 mod agent_plugin_cli_invocation;
 mod agent_plugin_cli_plan;
@@ -72,6 +73,7 @@ pub use agent_integration::{
     AgentIntegrationUninstallActionV2, AgentIntegrationUninstallPlanV2,
     plan_agent_integration_install, plan_agent_integration_uninstall,
 };
+pub use agent_manager_choice::*;
 pub use agent_plugin_cli::{
     AgentNativePluginCliCapabilityV2, AgentNativePluginCliCommandV2, AgentNativePluginCliOutputV2,
     AgentNativePluginCliPlanRequestV2, AgentNativePluginCliPlanV2, AgentNativePluginCliProbeV2,
@@ -166,7 +168,8 @@ pub use dure_app_protocol::{
     GitCheckoutRemovalReceiptV1, GitCheckoutRemovalRequestV1, GitCheckoutUseActionV1,
     GitCheckoutUseClaimV1, GitCheckoutUseOutcomeV1, GitCheckoutUsePhaseV1,
     GitCheckoutUsePhysicalRemovalRequestV1, GitCheckoutUseReceiptV1, GitCheckoutUseRequestV1,
-    GitCheckoutUseRevisionV1, MAX_BACKEND_CAPABILITIES_V1, MAX_GIT_CHECKOUT_USE_ACTIVE_CLAIMS_V1,
+    GitCheckoutUseRevisionV1, MAX_ACCEPTED_BACKEND_CAPABILITIES_V1,
+    MAX_ADVERTISED_BACKEND_CAPABILITIES_V1, MAX_GIT_CHECKOUT_USE_ACTIVE_CLAIMS_V1,
     MAX_GIT_CHECKOUT_USE_PATH_BYTES_V1, MAX_GIT_CHECKOUT_USE_REVISION_V1,
 };
 pub use issue_tracker::{

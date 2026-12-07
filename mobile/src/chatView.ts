@@ -39,13 +39,10 @@
 
 import "./chatView.css";
 import { type AgentApprovalChoice, approvalShown, pendingApproval } from "@/lib/agents/approvalRequest";
+import { PROVIDER_TASK_STATUS } from "@/lib/agents/providerTaskStatus";
 import type { AgentRuntimeState } from "./agentRuntimeState";
-import {
-  type BackgroundWorkAnswer,
-  backgroundWorkHiddenCount,
-  backgroundWorkRows,
-  backgroundWorkSummary,
-} from "./backgroundWork";
+import iconChevronRight from "./assets/icon-chevron-right.svg";
+import { type BackgroundWorkAnswer, backgroundWorkView } from "./backgroundWork";
 import {
   type ApprovalAnswer,
   type AttentionNotice,
@@ -69,11 +66,10 @@ import {
   type TranscriptStep,
   transcriptFailure,
 } from "./chat";
-import { codeBlock, type CopyText } from "./chatCodeBlock";
+import type { CopyText } from "./chatCodeBlock";
 import { createChatFrame } from "./chatFrame";
 import type { AskImage } from "./chatImages";
 import { createChatImages } from "./chatImagesView";
-import { type ChatBlock, type ChatInline, chatBlocks } from "./chatMarkdown";
 import {
   afterDelivery,
   type DeliveryResult,
@@ -90,7 +86,8 @@ import {
   saveReturnedDraft,
   settleDelivery,
 } from "./chatQueue";
-import { element, loader } from "./dom";
+import { messageRow } from "./chatMessageRow";
+import { agentDot, element, glyph, loader } from "./dom";
 import { createHubWatch } from "./hubWatch";
 import { t } from "./i18n";
 import type {
@@ -233,61 +230,6 @@ function problemText(problem: PromptProblem): string {
   }
 }
 
-function inline(spans: readonly ChatInline[]): Node[] {
-  return spans.map((span) => {
-    if (span.kind === "code") return element("code", "chat__inline-code", span.text);
-    if (span.kind === "strong") return element("strong", undefined, span.text);
-    return document.createTextNode(span.text);
-  });
-}
-
-function block(item: ChatBlock, copyText: CopyText): HTMLElement {
-  switch (item.kind) {
-    case "paragraph": {
-      const paragraph = element("p", "chat__p");
-      paragraph.append(...inline(item.inline));
-      return paragraph;
-    }
-    case "code":
-      return codeBlock(item.text, copyText);
-    case "list": {
-      const list = element(item.ordered ? "ol" : "ul", "chat__list-block");
-      if (item.ordered && item.start !== 1) list.setAttribute("start", String(item.start));
-      for (const entry of item.items) {
-        const li = element("li");
-        li.append(...inline(entry));
-        list.append(li);
-      }
-      return list;
-    }
-  }
-}
-
-/**
- * One message as a bubble. The chat of a chat-owned agent draws the same rows.
- * The agent's answer is read as markdown, and each of its code blocks copies
- * through `copyText`; the person's own words are drawn as written. `images`
- * (`chatImagesView`) sit above the person's words; a message of only images
- * shows them without the bubble's fill.
- */
-export function messageRow(
-  role: "user" | "agent",
-  text: string,
-  truncated: boolean,
-  copyText: CopyText,
-  images?: HTMLElement,
-): HTMLElement {
-  const row = element("div", `chat__row chat__row--${role}`);
-  const bubble = element("div", "chat__bubble");
-  if (images) bubble.append(images);
-  if (role === "agent") bubble.append(...chatBlocks(text).map((item) => block(item, copyText)));
-  else if (text.trim() !== "") bubble.append(element("p", "chat__p", text));
-  else if (images) bubble.classList.add("chat__bubble--pictures");
-  if (truncated) bubble.append(element("p", "chat__truncated", t("chat.truncated")));
-  row.append(bubble);
-  return row;
-}
-
 /** One delivery on its way to the computer. */
 interface Flight {
   readonly prompt: QueuedPrompt;
@@ -362,11 +304,15 @@ export function createChatView(options: ChatViewOptions): ChatController {
   approval.append(approvalTitle, approvalSummary, approvalProblem, approvalActions);
   approval.hidden = true;
 
-  // The agent's subagents, workflows, shells and monitors: one line, collapsed.
+  // The agent's subagents, workflows, shells and monitors: one line,
+  // collapsed, over what runs and what ended beside it. Its chevron says it
+  // folds, as the desktop's fold does, and stands on the rows' mark column.
   const background = element("details", "chat__background");
   background.hidden = true;
   background.setAttribute("aria-label", t("chat.backgroundWork.label"));
   const backgroundSummary = element("summary", "chat__background-summary");
+  const backgroundSummaryText = element("span", "chat__background-summary-text");
+  backgroundSummary.append(glyph(iconChevronRight, 12, "chat__background-chevron"), backgroundSummaryText);
   const backgroundRows = element("ul", "chat__background-rows");
   background.append(backgroundSummary, backgroundRows);
   const frame = createChatFrame({
@@ -375,6 +321,9 @@ export function createChatView(options: ChatViewOptions): ChatController {
     refresh: () => void refresh(true),
   });
   const { list, outgoing, status, note: composerNote, input, send, followEnd, fitInput } = frame;
+  // Opening the rows takes room from the conversation; one that follows its
+  // end keeps its latest line in view.
+  background.addEventListener("toggle", () => followEnd());
   input.placeholder = t("chat.composer.placeholder");
 
   const readiness = () => agentReadiness(runtime);
@@ -419,6 +368,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
             row.truncated,
             row.images,
             row.images.length > 0 ? conversationId : undefined,
+            row.files,
           ]),
           draw: () =>
             messageRow(
@@ -427,6 +377,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
               row.truncated,
               options.copyText,
               row.images.length > 0 ? images.render(conversationId, row.images) : undefined,
+              row.files,
             ),
         })),
       );
@@ -623,36 +574,29 @@ export function createChatView(options: ChatViewOptions): ChatController {
     watcher?.hold(visible && !disposed && !fallback && agentWorking() ? transcript?.conversationId : undefined);
 
   const paintBackground = () => {
-    const summary =
-      backgroundAnswer && agentWorking() ? backgroundWorkSummary(backgroundAnswer) : null;
-    const rows = summary && backgroundAnswer ? backgroundWorkRows(backgroundAnswer, now()) : [];
-    const hiddenCount =
-      summary && backgroundAnswer ? backgroundWorkHiddenCount(backgroundAnswer) : 0;
-    const drawn = JSON.stringify([summary, rows, hiddenCount]);
+    const view =
+      backgroundAnswer && agentWorking() ? backgroundWorkView(backgroundAnswer, now()) : null;
+    const drawn = JSON.stringify(view);
     if (drawn === backgroundDrawn) return;
     backgroundDrawn = drawn;
-    background.hidden = summary === null;
-    backgroundSummary.textContent = summary ?? "";
+    background.hidden = view === null;
+    backgroundSummaryText.textContent = view?.summary ?? "";
     backgroundRows.replaceChildren(
-      ...rows.map((row) => {
+      ...(view?.rows ?? []).map((row) => {
         const item = element("li", "chat__background-row");
-        const bar = element("span", "chat__background-bar");
-        if (row.progress !== null) {
-          const fill = element("span", "chat__background-fill");
-          fill.style.width = `${Math.round(row.progress * 100)}%`;
-          bar.append(fill);
-        }
+        item.dataset.status = row.status;
+        // The words beside it say where it stands, so the mark only draws it.
+        const mark = agentDot(PROVIDER_TASK_STATUS[row.status].state, { decorative: true });
         item.append(
+          mark,
           element("span", "chat__background-label", row.label),
-          bar,
-          element("span", "chat__background-meta", row.steps ?? ""),
-          element("span", "chat__background-meta", row.elapsed),
-          element("span", "chat__background-meta", row.tokens ?? ""),
+          element("span", "chat__background-kind", row.kind),
+          element("span", "chat__background-when", row.when),
         );
         return item;
       }),
-      ...(hiddenCount > 0
-        ? [element("li", "chat__background-more", t("chat.backgroundWork.more", { n: hiddenCount }))]
+      ...(view && view.hidden > 0
+        ? [element("li", "chat__background-more", t("chat.backgroundWork.more", { n: view.hidden }))]
         : []),
     );
   };

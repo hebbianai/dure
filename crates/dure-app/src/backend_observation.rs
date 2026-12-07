@@ -10,6 +10,8 @@ pub fn is_durable_agent_observation(operation: &str) -> bool {
             | "agent_conversation.read_provider_history"
             | "agent_conversation.subscribe"
             | "agent_goal.get"
+            | "agent_manager.changes.subscribe"
+            | "agent_manager.links"
             | "agent_recovery.read"
             | "agent_recovery.waits"
             | "agent_runtime.changes.subscribe"
@@ -36,6 +38,8 @@ mod tests {
             "agent_conversation.read_provider_history",
             "agent_conversation.subscribe",
             "agent_goal.get",
+            "agent_manager.changes.subscribe",
+            "agent_manager.links",
             "agent_recovery.waits",
             "agent_runtime.changes.subscribe",
             "agent_runtime.inspect",
@@ -53,6 +57,7 @@ mod tests {
             "agent_conversation.start_turn",
             "agent_conversation.continue_turn",
             "agent_goal.put",
+            "agent_manager.choose",
             "agent_runtime.transition",
             "provider_credential_profile.register",
             "agent_spawn.child_result_policy.put",

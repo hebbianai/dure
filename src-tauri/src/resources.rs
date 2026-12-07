@@ -22,11 +22,16 @@ pub struct SystemResources {
     pub memory_total_bytes: u64,
     /// 요청한 경로가 놓인 볼륨. 경로를 못 찾으면 가장 긴 마운트가 아니라
     /// 아무 값도 주지 않는다 — 엉뚱한 볼륨의 숫자는 없느니만 못하다.
+    /// The widget keeps sysinfo's figure on purpose, the one Finder shows. The
+    /// low-disk notice and the backend's warning instead read the space this
+    /// account can use (`dure_git_checkout::checkout_volume`), so the line
+    /// they share is drawn from one number.
     pub disk_free_bytes: Option<u64>,
     pub disk_total_bytes: Option<u64>,
 }
 
-/// Free and total bytes of the volume holding one path.
+/// Free and total bytes of the volume holding one path, for the low-disk
+/// notice.
 #[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct VolumeSpace {
@@ -40,19 +45,20 @@ fn volume_for(path: &str) -> Option<(u64, u64)> {
     volume_in(&Disks::new_with_refreshed_list().ok()?, path)
 }
 
-/// The volume holding each path, in order, from one disk listing. Unlike
-/// `sample` this reads no CPU counters, so a periodic check cannot skew the
+/// The volume holding each path, in order, for the low-disk notice: the space
+/// this account can use, as `dure_git_checkout::checkout_volume` reads it for
+/// the backend's low-disk warning too, so the line they share is drawn from
+/// one number. It reads no CPU counters, so a periodic check cannot skew the
 /// status-bar widget's next CPU delta.
 pub fn volume_spaces(paths: &[String]) -> Vec<Option<VolumeSpace>> {
-    let Ok(disks) = Disks::new_with_refreshed_list() else {
-        return vec![None; paths.len()];
-    };
     paths
         .iter()
         .map(|path| {
-            volume_in(&disks, path).map(|(free_bytes, total_bytes)| VolumeSpace {
-                free_bytes,
-                total_bytes,
+            dure_git_checkout::checkout_volume(std::path::Path::new(path)).map(|volume| {
+                VolumeSpace {
+                    free_bytes: volume.free_bytes,
+                    total_bytes: volume.total_bytes,
+                }
             })
         })
         .collect()
@@ -132,8 +138,7 @@ mod tests {
         let root = std::env::temp_dir().to_string_lossy().into_owned();
         let spaces = volume_spaces(&[root, "\u{0}not-a-path".to_owned()]);
         assert_eq!(spaces.len(), 2);
-        // A sandbox may list no disks at all; a listed one must be coherent.
-        assert!(spaces[0].is_none_or(|space| space.free_bytes <= space.total_bytes));
+        assert!(spaces[0].is_some_and(|space| space.free_bytes <= space.total_bytes));
         assert!(spaces[1].is_none());
     }
 

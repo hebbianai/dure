@@ -174,6 +174,9 @@ Exit 3 means the worker started (`summary.state: succeeded`) and only its pane
 did not open (`presentation.state: failed`): the worker is already running, so
 count and track it like any other and never dispatch it again;
 `dure runs open AGENT_ID --space SPACE_ID` reattaches a pane when one is wanted.
+Exit 0 with `presentation.state: background` (`reason: worker_column_full`)
+means your worker column had no readable cell left: the worker runs without a
+pane and counts like any other.
 A `succeeded` receipt whose session later shows
 `liveness.state: exited` with no pull request is a crashed worker; see §5.
 

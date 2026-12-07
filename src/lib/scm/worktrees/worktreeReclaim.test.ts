@@ -1,6 +1,12 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
+	buildOutputBytes,
 	isLowDiskSpace,
+	parseCheckoutStorage,
+	reclaimScanOf,
+	volumesOf,
 	keptWorktrees,
 	parseVolumeSpaces,
 	parseWorktreeReclaimOutcomes,
@@ -10,8 +16,6 @@ import {
 	summarizeWorktreeReclaim,
 	worktreeDisplayPath,
 } from "@/lib/scm/worktrees/worktreeReclaim";
-
-const GIB = 1024 ** 3;
 
 function instance(name: string) {
 	return {
@@ -65,9 +69,9 @@ describe("worktree reclaim scan", () => {
 
 	it("names a worktree by its path under the repository", () => {
 		const [first] = parseWorktreeReclaimScan(SCAN).checkouts;
-		expect(worktreeDisplayPath("/work/app", first)).toBe(".worktrees/a");
-		expect(worktreeDisplayPath("/work/app/", first)).toBe(".worktrees/a");
-		expect(worktreeDisplayPath("/work/ap", first)).toBe(first.instance.canonicalPath);
+		expect(worktreeDisplayPath("/work/app", first.instance.canonicalPath)).toBe(".worktrees/a");
+		expect(worktreeDisplayPath("/work/app/", first.instance.canonicalPath)).toBe(".worktrees/a");
+		expect(worktreeDisplayPath("/work/ap", first.instance.canonicalPath)).toBe(first.instance.canonicalPath);
 	});
 });
 
@@ -97,13 +101,31 @@ describe("worktree reclaim outcomes", () => {
 	});
 });
 
+// The backend's lead warning draws the same line (dure-git-checkout
+// `GitCheckoutVolume::is_low`); both answer this table.
+const lowDiskVectors = JSON.parse(
+	readFileSync(
+		fileURLToPath(
+			new URL(
+				"../../../../crates/dure-app/git-checkout/test-vectors/low-disk-v1.json",
+				import.meta.url,
+			),
+		),
+		"utf8",
+	),
+) as {
+	gib: number;
+	cases: { name: string; freeGib: number; totalGib: number; low: boolean }[];
+};
+
 describe("low disk space", () => {
-	it("is under 20 GiB free, or under a tenth of a small disk", () => {
-		expect(isLowDiskSpace({ freeBytes: 19 * GIB, totalBytes: 1000 * GIB })).toBe(true);
-		expect(isLowDiskSpace({ freeBytes: 21 * GIB, totalBytes: 1000 * GIB })).toBe(false);
-		// 128 GiB disk: the line is 12.8 GiB.
-		expect(isLowDiskSpace({ freeBytes: 12 * GIB, totalBytes: 128 * GIB })).toBe(true);
-		expect(isLowDiskSpace({ freeBytes: 13 * GIB, totalBytes: 128 * GIB })).toBe(false);
+	it.each(lowDiskVectors.cases)("$name", ({ freeGib, totalGib, low }) => {
+		expect(
+			isLowDiskSpace({
+				freeBytes: freeGib * lowDiskVectors.gib,
+				totalBytes: totalGib * lowDiskVectors.gib,
+			}),
+		).toBe(low);
 	});
 
 	it("never calls an unmeasured disk low", () => {
@@ -117,5 +139,71 @@ describe("low disk space", () => {
 		).toEqual([{ freeBytes: 1, totalBytes: 2 }, null]);
 		expect(() => parseVolumeSpaces([null], 2)).toThrow();
 		expect(() => parseVolumeSpaces([{ freeBytes: -1, totalBytes: 2 }], 1)).toThrow();
+	});
+});
+
+const GIB = 1024 ** 3;
+
+/** One project's inspection as dure-git-checkout serializes it. */
+const STORAGE = {
+	repositoryPath: "/work/app",
+	volume: { id: "16777230", freeBytes: 40 * GIB, totalBytes: 400 * GIB },
+	checkouts: [
+		{ path: "/work/app", branch: "main", main: true, buildOutputBytes: 8 * GIB, reclaim: null, reclaimReason: null },
+		{
+			path: "/work/app/.worktrees/a",
+			branch: "run-a",
+			main: false,
+			buildOutputBytes: 30 * GIB,
+			reclaim: SCAN.checkouts[0],
+			reclaimReason: "merged",
+		},
+		{
+			path: "/work/app/.worktrees/d",
+			branch: "run-d",
+			main: false,
+			buildOutputBytes: 12 * GIB,
+			reclaim: SCAN.checkouts[3],
+			reclaimReason: null,
+		},
+		{ path: "/work/app/.worktrees/by-hand", branch: "x", main: false, buildOutputBytes: 0, reclaim: null, reclaimReason: null },
+	],
+};
+
+describe("checkout storage", () => {
+	it("totals build output and keeps the reclaim view", () => {
+		const storage = parseCheckoutStorage(STORAGE);
+		expect(buildOutputBytes(storage)).toBe(50 * GIB);
+		const scan = reclaimScanOf(storage);
+		expect(scan.repositoryPath).toBe("/work/app");
+		expect(removableWorktrees(scan).map((checkout) => checkout.branch)).toEqual(["run-a"]);
+		expect(keptWorktrees(scan).map((checkout) => checkout.hold)).toEqual(["in_use"]);
+	});
+
+	it("names each volume once with the projects on it", () => {
+		const storage = parseCheckoutStorage(STORAGE);
+		const other = parseCheckoutStorage({ ...STORAGE, volume: { id: "2", freeBytes: 1, totalBytes: 2 } });
+		const unread = parseCheckoutStorage({ ...STORAGE, volume: null });
+		expect(
+			volumesOf([
+				{ project: "app", storage },
+				{ project: "docs", storage },
+				{ project: "tools", storage: other },
+				{ project: "lost", storage: unread },
+			]).map(({ volume, projects }) => [volume.id, projects]),
+		).toEqual([
+			["16777230", ["app", "docs"]],
+			["2", ["tools"]],
+		]);
+	});
+
+	it("refuses a malformed inspection", () => {
+		expect(() => parseCheckoutStorage({ ...STORAGE, volume: { id: 1 } })).toThrow();
+		expect(() =>
+			parseCheckoutStorage({
+				...STORAGE,
+				checkouts: [{ ...STORAGE.checkouts[1], reclaimReason: "abandoned" }],
+			}),
+		).toThrow();
 	});
 });

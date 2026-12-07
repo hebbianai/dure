@@ -128,10 +128,13 @@ verified. [Official downloads](https://www.dureai.dev/download/mac/) are availab
 for users who want the distributed build.
 
 The build checks free disk space and concurrent reservations before it starts.
-The current local full-build requirement is 110 GiB free, plus other active build
-reservations. Follow the actual refusal message and inspect `pnpm disk:status`
-instead of bypassing admission. The build budgets are defined in
-[disk-space.mjs](scripts/lib/disk-space.mjs). Refusals and `pnpm disk:status`
+A fresh local full build needs 110 GiB free (a 60 GiB floor plus a 50 GiB
+budget), plus other active build reservations. A rebuild requests its budget
+minus the warm output a completed cargo build already left in its own target
+directories, and never less than 8 GiB; the admission line and any refusal name
+the warm output counted. Follow the actual refusal message and inspect
+`pnpm disk:status` instead of bypassing admission. The build budgets are
+defined in [disk-space.mjs](scripts/lib/disk-space.mjs). Refusals and `pnpm disk:status`
 show up to eight reservation holders, including PID, worktree, build class,
 reserved size, elapsed age and observed liveness. `pnpm disk:status --json`
 provides the same bounded snapshot. Status inspection does not delete caches.
@@ -147,6 +150,11 @@ before automatic reclamation, while retaining the same floor, build budget and
 peer reservations. The setting is inherited by child build commands. For example,
 on macOS/Linux: `DURE_BUILD_PRESERVE_CACHES=1 pnpm build:app`. This does not change
 explicit `pnpm disk:gc` operations; do not run those when preserving caches.
+
+A source tree that is not a git checkout, such as an exported release archive,
+is admitted against its own volume with the same floor, budget and reservations.
+Automatic reclamation and the `pnpm disk:*` commands need a git checkout, so a
+refused build there names the shortfall without reclaiming anything.
 
 For frontend-only work, `pnpm build:frontend` builds the web UI. It does not
 produce the native desktop app.
@@ -323,6 +331,25 @@ principles apply to both human contributors and coding agents.
 - When changing shared code, inspect its real consumers and verify their behavior
   at the affected contracts, including failure cases and supported platforms.
   Keep improvements focused and preserve existing behavior outside the change.
+
+### Backend capabilities
+
+A backend advertises its operations and features as capability names in
+`cli/lib/control-plane-build-identity.json`. Clients and backends update
+independently, and every reader refuses a list longer than its own limit.
+
+- A build advertises only what the oldest reader still in use accepts. Readers
+  accept as many capabilities as `cli/lib/backend-capability-accept-limit.json`
+  allows. Builds list at most `cli/lib/backend-capability-limit.json`, which
+  stays at what older releases accept. Raising it is a staged change: readers
+  learn the larger limit first, and builds advertise more only once those
+  readers are in use.
+- A new subsystem takes one capability and negotiates its finer features inside
+  its own contract, as the planned `team.v1` and `phone_hub.v1` do. A new
+  feature of an existing operation takes its own capability only when an older
+  backend would refuse or misread the request without it.
+- `scripts/backend-capability-limits.test.mjs` keeps two slots free and states
+  the current limits.
 
 ## Branches and releases
 

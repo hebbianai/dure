@@ -6,11 +6,15 @@ import { join } from "node:path";
 import { test } from "vitest";
 import { ACCOUNTS_HELP, parseAccountsCommand, runAccountsCommand } from "../cli/lib/accounts-command.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
+import { LOGIN_OBSERVATION_CAPABILITY } from "../cli/lib/recovery-accounts.mjs";
 
 const registered = (providerId, referenceId) => ({ schemaVersion: 1, profile: { schemaVersion: 1,
   providerId, referenceId, credentialGeneration: "credential-v2-generation" } });
 const remoteError = (code) => new BackendTransportError("backend_transport_remote_error",
   { details: { code } });
+
+const MINUTE = 60_000;
+const NOW = Date.parse("2026-12-05T09:00:00Z");
 
 function fixture(requestBackend, backendId = "vm") {
   const output = [];
@@ -20,8 +24,9 @@ function fixture(requestBackend, backendId = "vm") {
   return { output, errors, routes, requests, options: {
     resolveBackend: async (selection) => {
       routes.push(selection);
-      return { profile: { id: backendId, transport: { kind: "ssh_stdio" } },
-        transportOptions: { deadlineMs: 5000 } };
+      return { profile: { id: backendId, transport: { kind: "ssh_stdio" },
+        expected: { capabilities: ["account_recovery.v1", LOGIN_OBSERVATION_CAPABILITY] } },
+      transportOptions: { deadlineMs: 5000 } };
     },
     requestBackend: async (profile, request, transportOptions) => {
       requests.push({ profile, request, transportOptions });
@@ -29,6 +34,7 @@ function fixture(requestBackend, backendId = "vm") {
     },
     output: (text) => output.push(text),
     errorOutput: (text) => errors.push(text),
+    now: () => NOW,
   } };
 }
 
@@ -86,7 +92,8 @@ test("a directory that is not one provider-scoped name is refused before any bac
 test("incomplete or unknown invocations show the command's usage", () => {
   for (const args of [["register"], ["register", "--dir", "codex-work"], ["register", "codex"],
     ["add", "codex", "--dir", "codex-work"], ["register", "codex", "--dir", "codex-a", "--dir", "codex-b"],
-    ["register", "codex", "--dir", "codex-a", "--profile", "x"]]) {
+    ["register", "codex", "--dir", "codex-a", "--profile", "x"], ["status"], ["list", "claude", "codex"],
+    ["list", "claude", "--dir", "claude-work"], ["list", "--backend"], ["list", "../claude"]]) {
     assert.throws(() => parseAccountsCommand(args), (error) => error.message === ACCOUNTS_HELP, args.join(" "));
   }
   for (const args of [[], ["help"], ["--help"], ["register", "--help"], ["register", "codex", "-h"]]) {
@@ -114,7 +121,7 @@ test("a directory the app already registered points at its existing account ID",
   assert.equal(await runAccountsCommand(["register", "codex", "--dir", "codex-app",
     "--backend", "vm"], f.options), false);
   assert.match(f.errors[0], /registered differently on backend vm/u);
-  assert.ok(f.errors[0].includes("dure recovery get codex --backend vm"));
+  assert.ok(f.errors[0].includes("dure accounts list codex --backend vm"));
 });
 
 test("--json failures keep the backend's code and add the same guidance", async () => {
@@ -127,7 +134,7 @@ test("--json failures keep the backend's code and add the same guidance", async 
   assert.equal(report.complete, false);
   assert.equal(report.error.remoteCode, "provider_credential_profile_conflict");
   assert.equal(report.error.profileId, "vm");
-  assert.match(report.error.guidance, /dure recovery get codex --backend vm/u);
+  assert.match(report.error.guidance, /dure accounts list codex --backend vm/u);
 });
 
 test("a missing backend capability or an unselectable backend is reported, not guessed", async () => {
@@ -161,5 +168,113 @@ test("the CLI dispatches accounts help without an app, registry or backend", () 
     HMUX_DISCOVERY_ROOT: join(root, "discovery") };
   for (const args of [["accounts", "--help"], ["help", "accounts"]]) {
     assert.equal(execFileSync(process.execPath, [cli, ...args], { env, encoding: "utf8" }).trim(), ACCOUNTS_HELP);
+  }
+});
+
+/** One provider's registered logins as the backend lists them. */
+const listed = (providerId, profiles, { logins = [], policy = null } = {}) => ({ schemaVersion: 1, policy,
+  profiles: profiles.map(([referenceId, credentialGeneration]) =>
+    ({ schemaVersion: 1, providerId, referenceId, credentialGeneration })), signedOut: [], logins });
+const servesListings = (listings) => ({ body }) => ({ result: listings[body.providerId] ?? listed(body.providerId, []) });
+const FOOTER = [
+  "Switch with: dure runs switch-account RUN --account ID. Any ID of one login selects the same credential.",
+  "Use the provider's default login, which needs no registration: dure runs switch-account RUN --account default --confirm-restart",
+];
+
+test("list parses an optional provider, the backend and --json", () => {
+  for (const [args, expected] of [
+    [["list"], { providerId: undefined, backend: undefined, json: false }],
+    [["list", "claude"], { providerId: "claude", backend: undefined, json: false }],
+    [["list", "--backend", "vm", "--json"], { providerId: undefined, backend: "vm", json: true }],
+    [["list", "codex", "--json", "--backend", "vm"], { providerId: "codex", backend: "vm", json: true }],
+  ]) {
+    const { action, providerId, backend, json } = parseAccountsCommand(args);
+    assert.deepEqual({ action, providerId, backend, json }, { action: "list", ...expected }, args.join(" "));
+  }
+});
+
+test("list shows one provider's logins on the chosen backend, signed in or not, with their usage", async () => {
+  const f = fixture(servesListings({ claude: listed("claude",
+    [["claude-work", "credential-v2-work"], ["claude-spare", "credential-v2-spare"]], { logins: [
+      { credentialGeneration: "credential-v2-work", signedIn: true, usage: { capturedAtMs: NOW - 5 * MINUTE,
+        fiveHour: { usedPercent: 100, resetsAtMs: null, capturedAtMs: NOW - 5 * MINUTE } } },
+      { credentialGeneration: "credential-v2-spare", signedIn: false, usage: null },
+    ] }) }));
+  assert.equal(await runAccountsCommand(["list", "claude", "--backend", "vm"], f.options), true);
+  assert.deepEqual(f.routes, [{ backend: "vm", backendSpecified: true }]);
+  assert.deepEqual(f.requests.map(({ request }) => request), [{ operation: "provider_recovery.get",
+    requiredCapabilities: ["account_recovery.v1"],
+    body: { schemaVersion: 1, providerId: "claude", observeLogins: true } }]);
+  assert.deepEqual(f.requests[0].transportOptions, { deadlineMs: 5000 });
+  assert.equal(f.output.join("\n"), [
+    "claude accounts on backend vm (automatic recovery: not configured)",
+    "  claude-work   name unknown  5h 100% (reset time unknown) · observed 5m ago",
+    "  claude-spare  name unknown  signed out · usage unknown",
+    "Profile directory names are read from this computer, so they are unknown for remote backend vm.",
+    ...FOOTER,
+    "Add a login signed in on this backend's host: dure accounts register claude --dir NAME --backend vm (see dure accounts help)",
+  ].join("\n"));
+  assert.deepEqual(f.errors, []);
+});
+
+test("list without a provider lists every provider that has accounts, with the shared notes once", async () => {
+  const f = fixture(servesListings({ claude: listed("claude", [["claude-work", "credential-v2-work"]],
+    { policy: { enabled: false, revision: 2 } }) }));
+  assert.equal(await runAccountsCommand(["list"], f.options), true);
+  assert.deepEqual(f.routes, [{ backend: undefined, backendSpecified: false }]);
+  assert.deepEqual(f.requests.map(({ request }) => request.body),
+    ["claude", "codex", "kimi"].map((providerId) => ({ schemaVersion: 1, providerId, observeLogins: true })));
+  assert.equal(f.output.join("\n"), [
+    "claude accounts on backend vm (automatic recovery: off, revision 2)",
+    "  claude-work  name unknown  usage unknown",
+    "codex accounts on backend vm (automatic recovery: not configured)",
+    "  No codex accounts are registered on this backend.",
+    "kimi accounts on backend vm (automatic recovery: not configured)",
+    "  No kimi accounts are registered on this backend.",
+    "Profile directory names are read from this computer, so they are unknown for remote backend vm.",
+    ...FOOTER,
+    "Add a login signed in on this backend's host: dure accounts register PROVIDER --dir NAME --backend vm (see dure accounts help)",
+  ].join("\n"));
+});
+
+test("list --json returns each provider's summarized logins", async () => {
+  const f = fixture(servesListings({ codex: listed("codex", [["codex-work", "credential-v2-work"]], { logins: [
+    { credentialGeneration: "credential-v2-work", signedIn: true, usage: null }] }) }));
+  assert.equal(await runAccountsCommand(["list", "codex", "--json"], f.options), true);
+  assert.deepEqual(JSON.parse(f.output[0]), { schemaVersion: 1, kind: "dure.accounts.list", backend: "vm",
+    providers: [{ providerId: "codex", policy: null, loginsObserved: true, registeredAccounts: [
+      { referenceId: "codex-work", aliasReferenceIds: [], credentialGeneration: "credential-v2-work",
+        name: null, profileName: null, signedIn: true, usage: null, agentRan: null }] }] });
+
+  const { logins: _, ...unobserved } = listed("codex", []);
+  const older = fixture(() => ({ result: unobserved }));
+  older.options.resolveBackend = async () => ({ profile: { id: "vm", transport: { kind: "ssh_stdio" },
+    expected: { capabilities: ["account_recovery.v1"] } }, transportOptions: {} });
+  assert.equal(await runAccountsCommand(["list", "codex", "--json"], older.options), true);
+  assert.deepEqual(older.requests[0].request.body, { schemaVersion: 1, providerId: "codex" });
+  assert.equal(JSON.parse(older.output[0]).providers[0].loginsObserved, false);
+});
+
+test("list reports a backend that cannot list accounts instead of a partial list", async () => {
+  const missing = fixture(() => { throw new BackendTransportError("backend_transport_capability_missing",
+    { details: { capability: "account_recovery.v1" } }); });
+  assert.equal(await runAccountsCommand(["list", "--json"], missing.options), false);
+  const report = JSON.parse(missing.output.at(-1));
+  assert.equal(report.kind, "dure.accounts.error");
+  assert.equal(report.action, "list");
+  assert.equal(report.error.capability, "account_recovery.v1");
+  assert.equal(report.error.profileId, "vm");
+
+  const human = fixture(() => { throw new BackendTransportError("backend_transport_capability_missing",
+    { details: { capability: "account_recovery.v1" } }); });
+  assert.equal(await runAccountsCommand(["list", "claude"], human.options), false);
+  assert.deepEqual(human.output, []);
+  assert.match(human.errors[0], /^Could not list accounts on backend vm: /u);
+
+  for (const result of [{}, { schemaVersion: 1, profiles: [{ providerId: "codex" }] }]) {
+    const invalid = fixture(() => ({ result }));
+    assert.equal(await runAccountsCommand(["list", "claude"], invalid.options), false);
+    assert.deepEqual(invalid.output, []);
+    assert.match(invalid.errors[0], /invalid account list/u);
   }
 });

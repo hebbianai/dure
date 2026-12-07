@@ -6,12 +6,17 @@
 //! id is the app's provider id (`cli/lib/contracts/provider-catalog.mjs`), and
 //! it selects the logo and label in the UI, so ids never change.
 //!
+//! [`AgentProvider::opens_conversation`] reads one command line of a CLI:
+//! whether it opens the conversation or runs one of the CLI's own commands.
+//!
 //! The crate is cross-platform and has no dependency besides serde, so the
 //! protocol can link it on every client.
 
 #![forbid(unsafe_code)]
 
 use serde::{Deserialize, Serialize};
+
+mod invocation;
 
 /// Declares the enum, its serde names, [`AgentProvider::ALL`] and
 /// [`AgentProvider::as_str`] from one table, so each id is written once.

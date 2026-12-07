@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.85"
 license = "Apache-2.0"
 publish = false
-description = "Agent CLI identity shared by the process sampler and the session protocol"
+description = "Agent CLI identity and command-line reading shared by the process sampler, the session protocol and Hmux"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

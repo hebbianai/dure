@@ -143,6 +143,11 @@ if (import.meta.env.DEV) {
 			probe.runProgramStatusSpacesProbe(),
 		);
 	}
+	if (qaParams.has("qaStorageSettings")) {
+		void import("./qa/storageSettings").then((probe) =>
+			probe.runStorageSettingsProbe(),
+		);
+	}
 	if (qaParams.has("qaWorkDetailLayout")) {
 		void import("./qa/workDetailLayout").then((probe) =>
 			probe.runWorkDetailLayoutProbe(),
@@ -254,6 +259,11 @@ if (import.meta.env.DEV) {
 	if (qaParams.has("qaChatProviderExit")) {
 		void import("./qa/chatProviderExit").then((probe) =>
 			probe.runChatProviderExitProbe(),
+		);
+	}
+	if (qaParams.has("qaChatTurnFailure")) {
+		void import("./qa/chatTurnFailure").then((probe) =>
+			probe.runChatTurnFailureProbe(),
 		);
 	}
 	if (qaParams.has("qaChatHeldPrompt")) {

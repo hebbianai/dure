@@ -66,6 +66,30 @@ it("rejects a different provider snapshot rather than offering its profiles", as
 	).rejects.toMatchObject({ code: "provider_recovery_response_invalid" });
 });
 
+it("reads the logins an Agent ran on, and nothing either way from an older backend", async () => {
+	const invoke = vi
+		.fn()
+		.mockResolvedValueOnce(
+			envelope({ policy: null, profiles: [profile], agentRan: [profile] }),
+		)
+		.mockResolvedValueOnce(envelope({ policy: null, profiles: [profile] }))
+		.mockResolvedValueOnce(
+			envelope({
+				policy: null,
+				profiles: [profile],
+				agentRan: [{ ...profile, providerId: "claude" }],
+			}),
+		);
+	const client = createAccountRecoveryClient("team", invoke);
+	await expect(client.get("codex")).resolves.toMatchObject({
+		agentRan: [profile],
+	});
+	await expect(client.get("codex")).resolves.toMatchObject({ agentRan: null });
+	await expect(client.get("codex")).rejects.toMatchObject({
+		code: "provider_recovery_response_invalid",
+	});
+});
+
 it("reads account choices against the conversation's exact server route", async () => {
 	const invoke = vi
 		.fn()

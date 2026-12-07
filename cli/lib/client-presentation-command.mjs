@@ -103,6 +103,7 @@ A failed local create sets error.retryable=true only after its pane and session 
 Use pane state/act for the mounted pane's actions (including terminal.input).
 Pane state answers only panes a window has mounted. For every saved pane's session
 liveness and idle time in a Space, mounted or not, use dure spaces show <space-id>.
+An Agent pane's ID also selects its Agent for dure read, send and wait, mounted or not.
 Pane close --exited selects the panes in that Space whose session dure spaces show
 reports exited (never stale or unknown) and lists them without closing anything.
 Add --yes to close each one through the same close transaction; a pane bound to

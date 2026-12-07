@@ -153,6 +153,19 @@ export function parseClientPresentation(value) {
   return { ...value, spaces };
 }
 
+/** The IDs of the Agents a saved pane shows, by the pane's exact ID. The
+ * projection lists every saved pane, so this also answers for a pane no
+ * window has mounted. */
+export function paneAgentIds(presentation, paneId) {
+  if (!presentation || !paneId) return new Set();
+  return new Set(
+    presentation.spaces
+      .flatMap((space) => space.panes)
+      .filter((pane) => pane.id === paneId && pane.agentId !== null)
+      .map((pane) => pane.agentId),
+  );
+}
+
 /** Select a unique current Agent view from a complete parsed snapshot. */
 export function findAgentPane(presentation, agentId) {
   if (!presentation?.complete || !agentId) return null;

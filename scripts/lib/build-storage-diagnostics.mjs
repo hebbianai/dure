@@ -1,4 +1,4 @@
-import { BUILD_STORAGE_BUDGETS, formatBytes } from "./disk-space.mjs";
+import { BUILD_STORAGE_CLASSES, formatBytes } from "./disk-space.mjs";
 
 const MAX_HOLDERS = 8;
 
@@ -28,7 +28,7 @@ export function buildStorageReservationDiagnostics(
       label: boundedContext(record.label, 96),
       // Older standard runner leases already carry the class in their label.
       buildClass: record.buildClass ??
-        Object.keys(BUILD_STORAGE_BUDGETS).find(
+        Object.keys(BUILD_STORAGE_CLASSES).find(
           (kind) => record.label === `${kind} build`,
         ) ?? "unknown",
       liveness,

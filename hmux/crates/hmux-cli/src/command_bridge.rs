@@ -1,13 +1,15 @@
 //! `hmux command-bridge`: launch a provider in a managed Host from inside a
-//! Dure remote shell and hold the shell until that provider exits.
+//! Dure remote shell and hold the shell until that provider exits. A command
+//! line that is one of the provider's own commands (`claude auth login`,
+//! `codex exec …`) opens no conversation, so it runs in the shell as typed.
 
 use crate::{CliError, command_bridge_executable, resolve_runtime_executable};
 use base64::Engine as _;
 use clap::Args;
 use hmux_client::{
-    HMUX_SESSION_ID_ENV, HMUX_WORKSPACE_ID_ENV, LocalSessionCatalog, ManagedCreateRequest,
-    ManagedSessionCreator, PermissionMode, SessionClass, SessionDescriptor, SessionLifecycle,
-    SessionSelector,
+    AgentProvider, HMUX_SESSION_ID_ENV, HMUX_WORKSPACE_ID_ENV, LocalSessionCatalog,
+    ManagedCreateRequest, ManagedSessionCreator, PermissionMode, SessionClass, SessionDescriptor,
+    SessionLifecycle, SessionSelector,
 };
 use hmux_host::local_discovery::workspace_id_for_path;
 use std::io::Write;
@@ -69,6 +71,50 @@ pub(crate) fn execute(
     args: CommandBridgeArgs,
     catalog: &LocalSessionCatalog,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let resolved = command_bridge_executable::resolve(&args.bridge_dir, &args.executable)?;
+    let mut command = resolved.command;
+    command.extend(args.arguments.iter().cloned());
+    if !opens_conversation(&args.provider_id, &args.arguments) {
+        return run_in_place(command);
+    }
+    launch_in_managed_host(args, command, catalog)
+}
+
+/// An unknown provider id keeps the bridge's managed launch: only a reviewed
+/// CLI's own commands are known to open no conversation.
+fn opens_conversation(provider_id: &str, arguments: &[String]) -> bool {
+    AgentProvider::from_id(provider_id)
+        .is_none_or(|provider| provider.opens_conversation(arguments))
+}
+
+/// Replace this hidden bridge with the provider's own command, so a login or
+/// a version print keeps the shell's terminal, signals and exit status.
+fn run_in_place(command: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
+    let (program, arguments) = command
+        .split_first()
+        .ok_or_else(|| CliError("command bridge resolved no executable".into()))?;
+    let mut process = std::process::Command::new(program);
+    process.args(arguments);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        let error = process.exec();
+        Err(Box::new(CliError(format!(
+            "command bridge could not run `{program}`: {error}"
+        ))))
+    }
+    #[cfg(not(unix))]
+    {
+        let status = process.status()?;
+        std::process::exit(status.code().unwrap_or(1));
+    }
+}
+
+fn launch_in_managed_host(
+    args: CommandBridgeArgs,
+    command: Vec<String>,
+    catalog: &LocalSessionCatalog,
+) -> Result<(), Box<dyn std::error::Error>> {
     let expected_nonce = std::env::var("DURE_HMUX_COMMAND_BRIDGE_NONCE")
         .map_err(|_| CliError("command bridge is not inside a Dure remote shell".into()))?;
     if expected_nonce != args.bridge_nonce {
@@ -91,15 +137,12 @@ pub(crate) fn execute(
             "command bridge source is not a ready standalone session".into(),
         )));
     }
-    let resolved = command_bridge_executable::resolve(&args.bridge_dir, &args.executable)?;
     let cwd = std::env::current_dir()?.canonicalize()?;
     let workspace_id = workspace_id_for_path(&cwd);
     let operation = Uuid::new_v4().simple().to_string();
     let idempotency_key = format!("command_bridge_{operation}");
     let session_id = format!("managed_{}", &operation[..24]);
     let (columns, rows) = crossterm::terminal::size().unwrap_or((80, 24));
-    let mut command = resolved.command;
-    command.extend(args.arguments);
     let request = ManagedCreateRequest::new(
         &idempotency_key,
         &session_id,

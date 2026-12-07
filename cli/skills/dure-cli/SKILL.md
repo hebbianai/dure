@@ -19,14 +19,19 @@ driving and waiting on a session. Parse `--json` — `dure.sessions/v1`,
   registry, so only for an agent a client has seen. A name agents in several
   projects share selects your own project's agent (not for `stop`); a name
   that still matches several is refused with exit 1 and nothing is sent.
-- **Agent id** (`agent-…`) — `stop` also accepts this exact identity; it is not
-  the Session ID consumed by `attach` or backend session reads.
+- **Agent id** (`agent-…`) — every command that takes an Agent name also takes
+  this exact identity, the one an inbox message names as its sender, so reply with
+  `dure send <agent-id> --track`. It is not the Session ID consumed by `attach`
+  or backend session reads.
 - **Session id + workspace id** (`session_…`, `agent-workspace:…`) — the
   registry-free pair. `attach` requires both; `wait`, local `send`, `send-keys`, and `read` accept them in
   place of a name, and `read` demands them once `--backend` or
   `DURE_BACKEND_PROFILE` selects a backend. `inspect` needs only the session id.
 - **Space/pane id** (`desk-…`, `pane-…`) and **project id** — consumed by
   `dure run --space`, `dure run --project` and `dure client`, all in the `dure` skill.
+  The id of a pane that shows an agent also selects that agent for `read`,
+  `send`, `send-keys`, `wait`, `logs` and `enter`, whether or not a window has
+  mounted the pane; `client pane state` answers only mounted panes.
 
 Showing the person a result needs no identifier: present the file you made
 with `dure client pane open file PATH --window` (MCP: `app_file_present`). It
@@ -39,6 +44,11 @@ dure projects list             # project ids; dure spaces list gives desk ids
 ```
 
 `FAILURE`, not `LIVE`, is the column that explains a broken session.
+
+Plain `dure ls` lists every live session first, then fills its page of 128
+rows with sessions that are not alive. Do not conclude that an unlisted
+session is down unless `aliveComplete` is true in `--json`; when rows are
+left out, the table's last line says whether live sessions may be among them.
 
 For a full backend inventory, start with `dure ls --cursor start --json` and
 pass each `pagination.nextCursor` back to `--cursor` until it is `null`. Keep
@@ -75,8 +85,12 @@ of creating a second agent. Exit 0 succeeded, 1 the receipt is not `succeeded`,
 same key), 3 the Run succeeded but its pane did not open. On 3 the agent is
 already working headlessly (`summary.state` is `succeeded`, `summary.presentation`
 is `failed`): never start it again; `dure runs open AGENT_ID --space ID` reopens
-a pane. Success means setup and prompt delivery finished, never that the
-provider answered.
+a pane. Exit 0 with `summary.presentation` `background` and
+`presentation.reason` `worker_column_full` means the lead's worker column had
+no readable cell left, so the worker runs without a pane: track it like any
+other, and `dure runs open AGENT_ID --space ID` gives it one when wanted.
+Success means setup and prompt delivery finished, never that the provider
+answered.
 
 With `--json` the receipt starts with `summary` — `agentId`, `sessionId`,
 `workspaceId`, `panelId`, `spaceId`, `state`, `presentation`,
@@ -147,7 +161,7 @@ It preserves the conversation and current Chat/Terminal mode. It works without
 an open app, with local or SSH backends; keep the same `--backend ID` throughout.
 
 ```sh
-dure recovery get claude          # each login once: IDs, profile name, sign-in, usage, pace
+dure accounts list                # each login once, per provider: IDs, profile name, sign-in, usage, pace
 dure recovery get codex --json    # adds policy, generations and registeredAccounts
 dure runs switch-account worker --account ACCOUNT_ID --json  # preview only
 dure runs switch-account worker --account ACCOUNT_ID --confirm-restart --json
@@ -166,8 +180,12 @@ An unregistered account needs preparation through Dure's account settings first.
 On a headless backend, sign in on that host with the provider's own CLI pointed
 at a directory like `~/.dure/accounts/codex-work`, then run
 `dure accounts register codex --dir codex-work --backend ID`. The directory name
-is the account ID, and running the command again keeps it. `dure accounts help`
-has the exact sign-in commands. Dure never copies credentials between machines.
+is the account ID, and running the command again keeps it. `dure accounts list
+--backend ID` then shows whether each login is signed in on that host, how
+much of its limits it has used, and whether no agent has run on it through
+Dure yet: a Terminal session switched there may open on a one-time provider
+notice, so read it with `dure read` before you send. `dure accounts help` has
+the exact sign-in commands. Dure never copies credentials between machines.
 `--account default` explicitly selects the provider's default credentials and
 needs no registration.
 
@@ -458,14 +476,20 @@ When the target's wake is held, the JSON adds `diagnostic` with the same note
 the text output prints; the message stays in the inbox, so do not resend.
 A refusal naming `session_dispatch_unassigned` means the target is live but has
 not opened its durable inbox yet; nothing was sent, so reach it without `--track`.
-A send the backend refused without storing the message fails with
-`message_submission_refused` and its refusal code, keeps no tracking file, and can
-be sent again once the cause is fixed. Only `message_submission_unknown` means the
-outcome could not be read: inspect it with `dure wait --message` and do not resend.
+A send whose backend stored the message but answered too late, or not at all, is
+read back once and reported accepted. A send the backend refused without storing
+the message fails with `message_submission_refused` and its refusal code, keeps no
+tracking file, and can be sent again once the cause is fixed. Only
+`message_submission_unknown` means the outcome could not be settled: read its state
+with `dure wait --message <receiptPath> --timeout 0 --json` and do not resend.
 
-`dure wait --message <receiptPath> --json` waits for an authenticated inbox read.
+`dure wait --message <receiptPath> --timeout 0 --json` reads the receipt once and
+returns: stored (`observation.acceptedAtMs`), wake queued or held (`diagnostic`),
+or read (`observation.observed`, exit 0). Without `--timeout 0` it waits, up to
+`--timeout` (default 600 s), for an authenticated inbox read.
 Use `--until acknowledged` for cursor acknowledgement, or `--until turn_started`
-for a supported native Codex wake turn. A wake turn does not prove inbox read,
+for a supported native Codex wake turn; a Claude Code target reports no wake
+turn, so wait for the inbox read instead. A wake turn does not prove inbox read,
 comprehension, or task success. Use the existing exact `--task`, `--dispatch`, and
 `--generation` wait for task completion. Do not resend after a timeout. A wait that
 fails with `wait_message_not_stored` means the backend never stored that message;

@@ -61,6 +61,7 @@
   "scripts/lib/owner-only-state.mjs",
   "scripts/lib/disk-space.mjs",
   "scripts/lib/disk-reclaim.mjs",
+  "scripts/lib/warm-build-output.mjs",
   "scripts/lib/disk-gc-scope.mjs",
   "scripts/lib/worktree-inventory.mjs",
   "scripts/lib/daily-driver.mjs",

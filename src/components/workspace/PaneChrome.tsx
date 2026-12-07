@@ -81,11 +81,13 @@ import { QuickCommandDialog } from "@/components/workspace/QuickCommandDialog";
 import { ErrorText } from "@/components/ui/error-text";
 import { PaneAgentSessionWindowAction } from "@/components/workspace/PaneAgentSessionWindowAction";
 import { PaneInfoDialog } from "@/components/workspace/PaneInfoDialog";
+import { PaneWorkersChip } from "@/components/workspace/PaneWorkersChip";
 import { planAgentWorktreeRemoval } from "@/lib/scm/worktrees/worktreeRemoval";
 import { useManagedCredentialSwitchHealthState } from "@/lib/sessions/managed/managedCredentialSwitchTransition";
 import {
   PaneActionContextMenu,
   PaneActionDropdown,
+  type PaneHeaderFold,
 } from "@/components/workspace/PaneActionMenu";
 import { buildPaneActionMenuSections } from "@/components/workspace/PaneActionMenuSections";
 import { usePanePermissionModeActions } from "@/components/workspace/usePanePermissionModeActions";
@@ -95,7 +97,10 @@ import { syncSpacesPaneHoverGroup } from "@/lib/workspace/dockviewGroupPresentat
 import { useDockviewGroupActive } from "@/components/workspace/useDockviewGroupActive";
 import { useDockviewPaneFloating } from "@/components/workspace/useDockviewPaneFloating";
 import { PaneActionButton } from "@/components/workspace/PaneActionButton";
-import { PaneMaximizeButton } from "@/components/workspace/PaneMaximizeButton";
+import {
+  PaneMaximizeButton,
+  usePaneMaximizeToggle,
+} from "@/components/workspace/PaneMaximizeButton";
 import { usePaneExternalWorkspaceOpen } from "@/components/workspace/usePaneExternalWorkspaceOpen";
 import {
   buildPaneInfoModel,
@@ -149,12 +154,23 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
   const paneParamsRef = useRef<PaneParams>(params ?? {});
   paneParamsRef.current = params ?? {};
   const [paneMenuOpen, setPaneMenuOpen] = useState(false);
-  // Whether the header has folded its split buttons (the @min-[320px]
-  // container query on their span). Read once, when the ⋯ menu opens — the
-  // CSS decides, this only asks the DOM what it did — so no width is mirrored
-  // into React state on every sash move (the 2026-08-12 concern).
+  // Which button groups the header has folded (the container queries on
+  // their spans). Read once, when the ⋯ menu opens — the CSS decides, this
+  // only asks the DOM what it did — so no width is mirrored into React state
+  // on every sash move (the 2026-08-12 concern).
   const splitButtons = useRef<HTMLSpanElement>(null);
-  const [headerFolded, setHeaderFolded] = useState(false);
+  const narrowButtons = useRef<HTMLSpanElement>(null);
+  const [foldedHeader, setFoldedHeader] = useState<ReadonlySet<PaneHeaderFold>>(
+    () => new Set(),
+  );
+  const readFoldedHeader = () => {
+    const folded = (span: HTMLSpanElement | null) =>
+      !span || getComputedStyle(span).display === "none";
+    return new Set<PaneHeaderFold>([
+      ...(folded(splitButtons.current) ? (["split"] as const) : []),
+      ...(folded(narrowButtons.current) ? (["narrow"] as const) : []),
+    ]);
+  };
   const [paneContextMenuOpen, setPaneContextMenuOpen] = useState(false);
   // 고정 — 설정 › 일반 › 탐색 › 고정된 탭을 닫기 전에 확인이 켜져 있으면
   // 이 pane의 닫기 경로(여기 X 버튼과 ⌘W)가 확인을 한 번 거친다.
@@ -433,6 +449,7 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
     });
   };
 
+  const maximize = usePaneMaximizeToggle(props);
   const paneMenuSections = buildPaneActionMenuSections({
     basicInterface: interfaceMode === "basic",
     agent,
@@ -478,6 +495,7 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
     deleteAgent: () => {
       if (agent) openAgentRemovalDialog(agent);
     },
+    maximize,
   });
 
   // Dialog가 열릴 때만 상세 projection을 만든다. 평소 모든 pane header가
@@ -598,6 +616,14 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
         paneId={paneRuntimeId}
         agentId={agent?.id}
       />
+      {desktopId && (
+        <PaneWorkersChip
+          api={props.containerApi}
+          desktopId={desktopId}
+          panelId={props.api.id}
+          agentId={agent?.id}
+        />
+      )}
       {gitError && (
         <Titled title={t("workspace.pane.gitStatusRefreshFailed", { error: gitError })}>
           <span
@@ -673,10 +699,11 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
           Fold thresholds: the five buttons take 142px with their gaps and the
           bar's padding, and a typical title ("local · dure-internal", 13px)
           takes ~180px with its glyph and insets, so the split pair stays up
-          to 320px and folds below; the pin folds below 260px. 420/340 folded
-          them while the bar still had a hand's width of air (owner report
-          2026-09-13). Maximize never folds: the narrowest pane needs it most,
-          so it takes its 26px from the title instead (#392). */}
+          to 320px and folds below; pin and maximize fold below 260px, where
+          the title keeps about 12 characters (owner review #1302; until then
+          maximize never folded, #392). 420/340 folded them while the bar still
+          had a hand's width of air (owner report 2026-09-13). The ⋯ menu
+          carries whatever is folded, and close never folds. */}
       <div data-pane-actions="" className="flex shrink-0 items-center gap-1 pl-2">
         {/* 분할·고정·세션 전환은 한 메뉴로 — 버튼 줄이 길수록 top bar hover의
             우선권(제목 대신 액션)이 흐려진다(사용자 요청 2026-08-01). 고정된
@@ -712,7 +739,10 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
             <PanelsTopLeft />
           </PaneActionButton>
         )}
-        <span className="hidden shrink-0 @min-[260px]/pane-chrome:flex">
+        <span
+          ref={narrowButtons}
+          className="hidden shrink-0 items-center gap-1 @min-[260px]/pane-chrome:flex"
+        >
           <PaneActionButton
             label={pinned ? t("workspace.pane.unpin") : t("workspace.pane.pin")}
             onClick={() => togglePanePin(pinKey)}
@@ -720,19 +750,16 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
           >
             {pinned ? <PinOff /> : <Pin />}
           </PaneActionButton>
+          <PaneMaximizeButton toggle={maximize} />
         </span>
-        <PaneMaximizeButton api={props.api} containerApi={props.containerApi} />
         <PaneActionDropdown
           open={paneMenuOpen}
           onOpenChange={(open) => {
-            if (open) {
-              const span = splitButtons.current;
-              setHeaderFolded(!span || getComputedStyle(span).display === "none");
-            }
+            if (open) setFoldedHeader(readFoldedHeader());
             setPaneMenuOpen(open);
             quickCommands.captureTarget(open);
           }}
-          headerFolded={headerFolded}
+          foldedHeader={foldedHeader}
           sections={hmuxBinding ? [quickCommands.section, ...paneMenuSections] : paneMenuSections}
           trigger={
             // Not on the shared tooltip: this element is the dropdown's own

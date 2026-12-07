@@ -1,0 +1,102 @@
+/** Reads a failed turn's provider cause from the rows the backend records
+ * with that turn's failure; turnFailureReason words it. */
+
+import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationTypes";
+import type {
+	AgentTimelineFailureV1,
+	TurnFailureCause,
+	TurnFailureReason,
+} from "@/lib/agents/chat/turnFailureReason";
+
+/** dure_app::AGENT_TURN_FAILURE_CAUSE_EVIDENCE_KIND_V1 */
+const CAUSE_EVIDENCE_KIND = "turn_failure_cause";
+/** dure_app::AGENT_PROVIDER_ERROR_CODE_V1 */
+const PROVIDER_ERROR_CODE = "provider_assistant_error";
+
+/** Whether `row` is part of the cause of the failed turn that sent
+ * `clientMessageId`, shown with that failure rather than as a row of its own. */
+export function isTurnFailureCauseRow(
+	row: AgentTimelineRowV1,
+	clientMessageId: string | null,
+): boolean {
+	const body = row.item.body;
+	return (
+		clientMessageId !== null &&
+		row.item.clientMessageId === clientMessageId &&
+		((body.type === "provider_evidence" && body.kind === CAUSE_EVIDENCE_KIND) ||
+			(body.type === "error" && body.code === PROVIDER_ERROR_CODE))
+	);
+}
+
+/** The provider's cause of the failed turn that sent `clientMessageId`, from
+ * the cause rows the backend records before that turn's failure. */
+export function turnFailureCause(
+	rows: readonly AgentTimelineRowV1[],
+	clientMessageId: string | null,
+): TurnFailureCause | undefined {
+	let cause: TurnFailureCause | undefined;
+	for (const row of rows) {
+		if (!isTurnFailureCauseRow(row, clientMessageId)) continue;
+		const body = row.item.body;
+		cause ??= {
+			error: null,
+			status: null,
+			words: null,
+			requiredRuntimeVersion: null,
+		};
+		if (body.type === "error") {
+			cause = { ...cause, words: body.message };
+		} else if (body.type === "provider_evidence") {
+			const value = body.value as {
+				error?: unknown;
+				status?: unknown;
+				requiredRuntimeVersion?: unknown;
+			} | null;
+			cause = {
+				...cause,
+				error: typeof value?.error === "string" ? value.error : null,
+				status: Number.isSafeInteger(value?.status)
+					? (value?.status as number)
+					: null,
+				requiredRuntimeVersion:
+					typeof value?.requiredRuntimeVersion === "string"
+						? value.requiredRuntimeVersion
+						: null,
+			};
+		}
+	}
+	return cause;
+}
+
+export interface LatestTurnFailure {
+	readonly reason: TurnFailureReason;
+	/** What the provider said, when the loaded rows hold the failed turn's
+	 * cause. */
+	readonly cause?: TurnFailureCause;
+	/** Identity of the failed lifecycle row, so a dismissal is scoped to it. */
+	readonly itemId: string;
+	/** Provider timestamp of the failure; stable across history replay into a
+	 * new session, which is what a once-per-episode fence must key on. */
+	readonly createdAtMs: number;
+	/** The user message that opened the failed turn, so it can be resent
+	 * verbatim after a recovery; absent when the turn had no user row. */
+	readonly userInput?: string;
+}
+
+/** The authoritative failure, with its provider cause when `rows` (the
+ * loaded page) hold the failed turn's cause rows. */
+export function latestTurnFailure(
+	failure: AgentTimelineFailureV1 | null | undefined,
+	rows: readonly AgentTimelineRowV1[] = [],
+): LatestTurnFailure | undefined {
+	if (!failure) return undefined;
+	const failed = rows.find((row) => row.item.itemId === failure.itemId);
+	const cause = failed && turnFailureCause(rows, failed.item.clientMessageId);
+	return {
+		reason: failure.reason,
+		...(cause ? { cause } : {}),
+		itemId: failure.itemId,
+		createdAtMs: failure.createdAtMs,
+		...(failure.userInput !== null ? { userInput: failure.userInput } : {}),
+	};
+}

@@ -26,7 +26,6 @@ import {
   disposableRunnerAdmission,
   ensureHeadroom,
 } from "./lib/build-storage-admission.mjs";
-import { buildStorageBudget } from "./lib/disk-space.mjs";
 import { resolveBuiltDureControlPlane } from "./lib/dure-cli-install-paths.mjs";
 import { signMacosExecutables } from "./lib/macos-executable-signing.mjs";
 import { nativeBuildCommand } from "./lib/native-build-slot.mjs";
@@ -164,7 +163,7 @@ if (controlPlaneSource) {
   const headroom = ensureHeadroom({
     cwd: repositoryRoot,
     label: "Dure CLI control-plane build",
-    requestedBytes: buildStorageBudget("cli"),
+    buildClass: "cli",
     ...disposableRunnerAdmission(),
   });
   if (!headroom.ok) throw new Error(headroom.message);
