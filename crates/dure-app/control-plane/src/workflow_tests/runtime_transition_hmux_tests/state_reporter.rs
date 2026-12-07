@@ -90,12 +90,35 @@ pub(super) fn report_approval(
     );
 }
 
-/// What a report says about its attention beyond activity and attention.
+/// Report what the managed Claude hook reports for background work alone:
+/// a subagent's tool call (`working`), or a stop that leaves tasks running
+/// (`waiting`).
+pub(super) fn report_background_work(
+    hmux: &RealHmux,
+    source: &WorkflowSessionGenerationV1,
+    activity: hmux_client::AgentRuntimeActivity,
+) {
+    report_state(
+        hmux,
+        source,
+        activity,
+        hmux_client::AgentRuntimeAttention::None,
+        false,
+        None,
+        Detail {
+            background_work: true,
+            ..Detail::default()
+        },
+    );
+}
+
+/// What a report says beyond activity and attention.
 #[derive(Default)]
 struct Detail {
     turn_failure: Option<hmux_client::AgentTurnFailure>,
     startup_gate: Option<hmux_client::AgentStartupGate>,
     approval_request: Option<hmux_client::AgentApprovalRequest>,
+    background_work: bool,
 }
 
 fn report_state(
@@ -109,6 +132,7 @@ fn report_state(
         turn_failure,
         startup_gate,
         approval_request,
+        background_work,
     }: Detail,
 ) {
     let fence = hmux_client::SessionFence {
@@ -146,7 +170,7 @@ fn report_state(
                 }
             }),
             expected_observation: None,
-            background_work: false,
+            background_work,
             startup_gate,
             turn_failure,
             resolved_startup_gate: None,

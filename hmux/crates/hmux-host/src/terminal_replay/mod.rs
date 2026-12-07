@@ -1570,9 +1570,10 @@ impl TerminalReplay {
     /// expressed as a plain observation: exited epochs drop the report before
     /// any observation exists, lifecycle is never changed by a report, a
     /// `none` attention preserves the current attention episode unless the
-    /// turn ended after key input that may have answered it, and
-    /// `turn_completed` bypasses no-op suppression so completion counts
-    /// always reach subscribers.
+    /// turn ended after key input that may have answered it, background work
+    /// alone never ends a limit or a sign-in, and `turn_completed`
+    /// bypasses no-op suppression so completion counts always reach
+    /// subscribers.
     pub fn apply_agent_state_report(
         &mut self,
         report: AgentStateReportObservation,
@@ -1717,8 +1718,18 @@ impl TerminalReplay {
         // attention episode: providers whose idle notifications carry no
         // attention detail must not churn or duplicate attention identities.
         // A working report legitimately ends the episode because non-none
-        // attention always implies waiting.
-        let activity = report.projected_activity();
+        // attention always implies waiting. Background work alone does not
+        // end a limit or a sign-in: a subagent's tool call, or a stop that
+        // leaves tasks running, cannot get past the login that stopped the
+        // foreground, so the episode stands, waiting, as an idle report keeps
+        // it. After any other failure that work still runs and is busy work,
+        // and an approval or a question may be its own, which its next
+        // report answers.
+        let activity = if report.reports_only_background_work() && self.stopped_on_its_login() {
+            AgentRuntimeActivity::Waiting
+        } else {
+            report.projected_activity()
+        };
         // The provider moved past the gate it is stopped at: that ends the
         // episode an idle report would keep. A sign-in at no gate changes
         // nothing here (`signs_in_at_no_gate`).
@@ -1743,8 +1754,10 @@ impl TerminalReplay {
         };
         // An ended turn's report grants a ready prompt. Background work seen
         // later keeps that grant but never makes one: it cannot tell whether
-        // a foreground turn started meanwhile.
-        let background_work = report.background_work
+        // a foreground turn started meanwhile. It is projected only beside
+        // working, so a standing episode does not carry it.
+        let background_work = activity == AgentRuntimeActivity::Working
+            && report.background_work
             && (report.activity == AgentRuntimeActivity::Waiting
                 || self
                     .agent_runtime_state
@@ -1788,12 +1801,11 @@ impl TerminalReplay {
         // foreground report that moves on, a completed turn, or the person's
         // answer settling closes it.
         let previous_sign_in_confirmation = self.sign_in_confirmation;
-        let reports_only_background_work = report.background_work && !report.turn_completed;
         self.sign_in_confirmation = if report.resolved_startup_gate.is_some()
             && lifecycle == AgentRuntimeLifecycle::Running
         {
             SignInConfirmation::Open
-        } else if keeps_attention_episode || reports_only_background_work {
+        } else if keeps_attention_episode || report.reports_only_background_work() {
             previous_sign_in_confirmation
         } else {
             SignInConfirmation::Closed
