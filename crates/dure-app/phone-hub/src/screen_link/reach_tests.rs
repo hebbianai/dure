@@ -104,7 +104,7 @@ fn each_box(detail: &str) -> Vec<(String, String)> {
 }
 
 const NO_SCREEN: &str = "This computer's hub reaches remote servers only while Dure is open";
-const NO_ANSWER: &str = "Dure did not answer for this server in time";
+const NO_ANSWER: &str = "Dure did not answer for this server";
 
 #[test]
 fn a_remote_box_is_listed_through_the_screen() {

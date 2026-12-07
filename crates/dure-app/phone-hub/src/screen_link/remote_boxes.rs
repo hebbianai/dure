@@ -23,7 +23,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const NO_SCREEN: &str = "This computer's hub reaches remote servers only while Dure is open";
-const NO_ANSWER: &str = "Dure did not answer for this server in time";
+const NO_ANSWER: &str = "Dure did not answer for this server";
 
 fn unanswered(why: Unanswered) -> String {
     match why {
