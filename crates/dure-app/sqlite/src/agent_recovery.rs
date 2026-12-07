@@ -16,6 +16,7 @@ use crate::agent_timeline::{
     prepare_continuation_on, prepare_continuation_with_goal_on, timeline_cursor_on,
 };
 use crate::error::{corrupt_identifier, map_sqlx, serialization};
+use crate::provider_recovery_usage::UsableAccounts;
 
 pub(crate) const CREATE_RECOVERIES: &str = r#"
 CREATE TABLE IF NOT EXISTS agent_recoveries (
@@ -309,21 +310,21 @@ async fn prepare_on(
     }
 }
 
-/// The account an attempt first moves the Agent to, by usage alone, and
+/// The accounts an attempt may first move the Agent to, by usage alone, and
 /// whether a person pinned the Agent to its account. A pinned Agent, or a
 /// policy that does not switch accounts, gets none.
-async fn first_target_on(
+async fn first_targets_on<'a>(
     connection: &mut SqliteConnection,
     agent_id: &AgentIdV1,
-    policy: &ProviderRecoveryPolicyV1,
+    policy: &'a ProviderRecoveryPolicyV1,
     source: &dure_app::AgentExecutionProfileV1,
     observed_at_ms: i64,
-) -> Result<(Option<dure_app::ProviderRecoveryAccountV1>, bool), DomainStoreErrorV1> {
+) -> Result<(UsableAccounts<'a>, bool), DomainStoreErrorV1> {
     let pinned = crate::agent_recovery_pin::read_on(connection, agent_id)
         .await?
         .is_some();
-    let target = if policy.enabled && !pinned {
-        crate::provider_recovery_usage::select_on(
+    let targets = if policy.enabled && !pinned {
+        crate::provider_recovery_usage::usable_on(
             connection,
             &policy.accounts,
             source,
@@ -332,9 +333,9 @@ async fn first_target_on(
         )
         .await?
     } else {
-        None
+        UsableAccounts::default()
     };
-    Ok((target, pinned))
+    Ok((targets, pinned))
 }
 
 /// What native recovery acts on for an Agent at `at_ms`: its native terminal
@@ -424,7 +425,7 @@ async fn prepare_native_on(
         native.observed_at_ms,
     )
     .await?;
-    let (target, pinned) = first_target_on(
+    let (targets, pinned) = first_targets_on(
         connection,
         agent_id,
         &policy,
@@ -432,6 +433,7 @@ async fn prepare_native_on(
         observed_at_ms,
     )
     .await?;
+    let target = targets.best_on(connection).await?;
     let mut record = AgentRecoveryAttemptV1::Native(Box::new(AgentNativeRecoveryRecordV1 {
         schema_version: 1,
         attempt_id,
@@ -541,7 +543,7 @@ async fn prepare_conversation_on(
         failure.created_at_ms,
     )
     .await?;
-    let (target, pinned) = first_target_on(
+    let (targets, pinned) = first_targets_on(
         connection,
         agent_id,
         &policy,
@@ -549,6 +551,7 @@ async fn prepare_conversation_on(
         observed_at_ms,
     )
     .await?;
+    let target = targets.best_on(connection).await?;
     let goal = crate::agent_goals::read_on(connection, agent_id).await?;
     if is_goal_continuation
         && goal
@@ -895,7 +898,7 @@ async fn switch_ready_on(
     let Some(scope) = native_scope_on(connection, agent_id, at_ms).await? else {
         return Ok(None);
     };
-    let (target, _) = first_target_on(
+    let (targets, _) = first_targets_on(
         connection,
         agent_id,
         &scope.policy,
@@ -903,7 +906,8 @@ async fn switch_ready_on(
         at_ms,
     )
     .await?;
-    Ok(target.map(|_| scope.terminal_epoch))
+    let ready = !targets.is_empty();
+    Ok(ready.then_some(scope.terminal_epoch))
 }
 
 async fn signed_out_switch_on(

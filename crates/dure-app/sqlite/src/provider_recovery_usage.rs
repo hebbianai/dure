@@ -185,24 +185,64 @@ pub(crate) async fn ran_logins_on(
     ))
 }
 
-/// Picks the allowed account with the most observed headroom; between equal
-/// headroom, one an Agent already ran on, since a login no Agent ran on
-/// through Dure may open on its provider's one-time notices; then policy
-/// order. It never returns the source's own login, one in `unusable`, or one
-/// an Agent found signed out since its last reading.
-pub(crate) async fn select_on(
+/// The accounts of a policy that recovery may move an Agent to, in policy
+/// order, each with the share of its limit a recent reading shows used. An
+/// account without a recent reading counts as fuller than any with one.
+#[derive(Default)]
+pub(crate) struct UsableAccounts<'a>(Vec<(&'a ProviderRecoveryAccountV1, f64)>);
+
+impl UsableAccounts<'_> {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The account with the most observed headroom; between equal headroom,
+    /// one an Agent already ran on, since a login no Agent ran on through Dure
+    /// may open on its provider's one-time notices; then policy order. Only a
+    /// tie reads which logins Agents ran on: that scans every Agent's runtime
+    /// history.
+    pub(crate) async fn best_on(
+        self,
+        connection: &mut SqliteConnection,
+    ) -> Result<Option<ProviderRecoveryAccountV1>, DomainStoreErrorV1> {
+        let least_used = self
+            .0
+            .iter()
+            .map(|(_, used)| *used)
+            .fold(f64::INFINITY, f64::min);
+        let tied = self
+            .0
+            .into_iter()
+            .filter(|(_, used)| *used == least_used)
+            .map(|(account, _)| account)
+            .collect::<Vec<_>>();
+        let best = match tied.as_slice() {
+            [] => None,
+            [only] => Some(*only),
+            [first, ..] => {
+                // A policy names accounts of its own provider only.
+                let ran = ran_logins_on(connection, &first.profile.provider_id).await?;
+                tied.iter()
+                    .find(|account| ran.contains(&account.profile))
+                    .or(Some(first))
+                    .copied()
+            }
+        };
+        Ok(best.cloned())
+    }
+}
+
+/// The accounts recovery may move an Agent on `source` to: never the source's
+/// own login, one in `unusable`, one an Agent found signed out since its last
+/// reading, or one at its limit.
+pub(crate) async fn usable_on<'a>(
     connection: &mut SqliteConnection,
-    accounts: &[ProviderRecoveryAccountV1],
+    accounts: &'a [ProviderRecoveryAccountV1],
     source: &AgentExecutionProfileV1,
     unusable: &[ProviderCredentialProfileV1],
     observed_at_ms: i64,
-) -> Result<Option<ProviderRecoveryAccountV1>, DomainStoreErrorV1> {
-    // A policy names accounts of its own provider only.
-    let Some(first) = accounts.first() else {
-        return Ok(None);
-    };
-    let ran = ran_logins_on(connection, &first.profile.provider_id).await?;
-    let mut best: Option<(&ProviderRecoveryAccountV1, (f64, bool))> = None;
+) -> Result<UsableAccounts<'a>, DomainStoreErrorV1> {
+    let mut usable = Vec::new();
     for account in accounts {
         let source_login = match source {
             AgentExecutionProfileV1::CredentialReference {
@@ -257,15 +297,23 @@ pub(crate) async fn select_on(
         if usage.is_some_and(|used| used >= 100.0) {
             continue;
         }
-        let rank = (
-            usage.unwrap_or(f64::INFINITY),
-            !ran.contains(&account.profile),
-        );
-        if best.is_none_or(|(_, previous)| rank < previous) {
-            best = Some((account, rank));
-        }
+        usable.push((account, usage.unwrap_or(f64::INFINITY)));
     }
-    Ok(best.map(|(account, _)| account.clone()))
+    Ok(UsableAccounts(usable))
+}
+
+/// The best of the accounts recovery may move an Agent on `source` to.
+pub(crate) async fn select_on(
+    connection: &mut SqliteConnection,
+    accounts: &[ProviderRecoveryAccountV1],
+    source: &AgentExecutionProfileV1,
+    unusable: &[ProviderCredentialProfileV1],
+    observed_at_ms: i64,
+) -> Result<Option<ProviderRecoveryAccountV1>, DomainStoreErrorV1> {
+    usable_on(connection, accounts, source, unusable, observed_at_ms)
+        .await?
+        .best_on(connection)
+        .await
 }
 
 #[cfg(test)]
