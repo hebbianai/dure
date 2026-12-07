@@ -3,7 +3,7 @@
 use super::child_result_delivery_tests::chat_coordinator;
 use super::*;
 use crate::phone_hub::test_support::{Phone, relay, turn_on};
-use dure_app::AgentTimelineMessageRoleV1;
+use dure_app::{AgentQueuedTurnStore as _, AgentTimelineMessageRoleV1};
 use dure_hub_protocol::agent_chat::{
     AgentChatActionState, AgentChatDelivery, AgentChatItem, AgentChatRefusal,
     HubAgentChatActionResult, HubAgentChatTimelineResult, HubAgentChatWatchEvent,
@@ -106,6 +106,36 @@ async fn a_phone_lists_reads_watches_and_messages_a_chat_agent_with_no_app() {
     let refused = send(&phone, "press-2", "Are you there?").await;
     assert_eq!(refused.code, Some(AgentChatRefusal::AgentNotFound));
     assert_eq!(provider.inputs(), ["Run the tests again"]);
+    state.phone_hub.shutdown().await;
+}
+
+/// An agent whose provider ended keeps its place: the message waits in its
+/// conversation, which is what makes the backend start the provider again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_agent_whose_provider_ended_is_still_listed_and_keeps_the_message() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    let (conversation, provider) = chat_coordinator(&state).await;
+    state.phone_hub.host().await.unwrap();
+    turn_on(&state.phone_hub, &relay()).await;
+    let phone = Phone::pair(&state.phone_hub).await;
+    let binding = &conversation.binding;
+    assert!(
+        state
+            .agent_conversation_runtimes
+            .retire(&binding.interaction_session_id, &binding.runtime)
+            .unwrap()
+    );
+
+    assert_eq!(phone.catalog().await.chat_sessions.len(), 1);
+    let sent = send(&phone, "press-1", "Run the tests again").await;
+    assert_eq!(
+        sent.delivery,
+        Some(AgentChatDelivery::Relaunching),
+        "{sent:?}"
+    );
+    assert!(provider.inputs().is_empty());
+    let queued = state.store.agents_with_queued_turns().await.unwrap();
+    assert_eq!(queued, [binding.agent_id.clone()]);
     state.phone_hub.shutdown().await;
 }
 

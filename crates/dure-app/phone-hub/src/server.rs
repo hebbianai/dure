@@ -1105,6 +1105,79 @@ mod tests {
     /// `is_err()` 로 판정하면 읽기 타임아웃이 "닫혔다" 로 세어져, 연결이 멀쩡히
     /// 살아 있을 때도 통과하는 시험이 된다 — 실제로 한 번 그렇게 썼고, 고친 코드를
     /// 되돌려도 통과하는 것으로 들켰다.
+    /// A box with no sessions, whose chat agents are `chats`.
+    struct OnlyChats(Result<Vec<crate::layout::ChatAgent>, String>);
+
+    impl LocalBox for OnlyChats {
+        fn catalog(&self) -> Result<hmux_client::LocalSessionCatalog, hmux_client::ClientError> {
+            unreachable!("the list opens no session")
+        }
+
+        fn census(
+            &self,
+            _budget: std::time::Duration,
+        ) -> Result<Vec<hmux_client::SessionDescriptor>, String> {
+            Ok(Vec::new())
+        }
+
+        fn process_started_unix_ms(&self, _process_id: u32) -> Option<u64> {
+            None
+        }
+    }
+
+    impl ChatAgents for OnlyChats {
+        fn list(&self) -> Result<Vec<crate::layout::ChatAgent>, String> {
+            self.0.clone()
+        }
+
+        fn find(&self, _agent_id: &str) -> Result<Option<crate::layout::ChatAgent>, String> {
+            unreachable!("the list names every agent itself")
+        }
+    }
+
+    fn listed(chats: Result<Vec<crate::layout::ChatAgent>, String>) -> HubCatalog {
+        let this_box = Arc::new(OnlyChats(chats));
+        LocalSessions {
+            box_id: "this-laptop".into(),
+            box_label: "Laptop".into(),
+            layout: Arc::default(),
+            chats: this_box.clone(),
+            local: this_box,
+            remotes: Arc::new(crate::host::NoRemoteBoxes),
+        }
+        .catalog()
+    }
+
+    /// "No chat agents" and "they could not be read" are different facts, and
+    /// the phone is told which.
+    #[test]
+    fn chat_agents_that_cannot_be_read_are_reported_not_left_out() {
+        let none = listed(Ok(Vec::new()));
+        assert!(none.chat_sessions.is_empty() && none.unreachable.is_empty());
+
+        let unread = listed(Err("could not read them".into()));
+        assert!(unread.chat_sessions.is_empty());
+        assert_eq!(unread.unreachable.len(), 1);
+        assert_eq!(unread.unreachable[0].box_id, "this-laptop");
+        assert_eq!(unread.unreachable[0].detail, "could not read them");
+    }
+
+    /// An agent no sidebar placed is listed by the name its backend records.
+    #[test]
+    fn a_chat_agent_with_no_seat_is_listed_by_its_own_name() {
+        let catalog = listed(Ok(vec![crate::layout::ChatAgent {
+            agent_id: "agent-1".into(),
+            backend_profile_id: "local".into(),
+            provider_id: "claude".into(),
+            name: Some("Fix the build".into()),
+        }]));
+        assert_eq!(catalog.chat_sessions.len(), 1);
+        assert_eq!(
+            catalog.chat_sessions[0].display_title.as_deref(),
+            Some("Fix the build")
+        );
+    }
+
     fn is_closed(outcome: &std::io::Result<usize>) -> bool {
         match outcome {
             Ok(0) => true,
