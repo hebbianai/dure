@@ -175,8 +175,9 @@ async function chatWithoutTheApp() {
     JSON.stringify(ask({ kind: "agent_chat_timeline_v1", ...chat }).answer.timeline?.items ?? []).includes(text), 60_000);
   await says("sdk-echo:");
   const { answer, ms } = ask({ kind: "agent_chat_send_v1", ...chat, action_id: "qa-send-1", text: "written on the phone" });
+  check(answer.state === "done", `the chat did not take the phone's message: ${JSON.stringify(answer)}`);
   await says("sdk-echo:written on the phone");
-  note("phone-wrote-to-the-chat-agent", { outcome: answer.outcome, ms });
+  note("phone-wrote-to-the-chat-agent", { delivery: answer.delivery, ms });
 }
 
 /** The updated app handed the identity over, and the phone's pairing holds. */
