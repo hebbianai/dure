@@ -6,4 +6,5 @@
 //! a session reports the same state wherever its provider runs.
 
 pub mod claude;
+pub mod claude_continuation;
 pub mod native_approval;

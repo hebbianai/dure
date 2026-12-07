@@ -44,6 +44,8 @@ mod windows_process_generation;
 // a locally resolved binary and working directory, so they stand or fall with
 // `runtime_broker` itself.
 #[cfg(feature = "local-runtime")]
+mod claude_hook_report;
+#[cfg(feature = "local-runtime")]
 mod managed_attach;
 #[cfg(feature = "local-runtime")]
 mod managed_create;
@@ -242,6 +244,8 @@ pub use legacy_terminate::{
 mod boot_identity;
 #[cfg(all(unix, feature = "local-runtime"))]
 pub use boot_identity::local_boot_identity;
+#[cfg(feature = "local-runtime")]
+pub use claude_hook_report::{ClaudeHookReceipt, ManagedClaudeHookReporter};
 pub use local_session::LocalSession;
 #[cfg(feature = "local-runtime")]
 pub use managed_attach::ManagedSessionAttacher;

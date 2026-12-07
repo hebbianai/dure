@@ -266,6 +266,8 @@ export function TerminalPanel(props: IDockviewPanelProps<TerminalPanelParams>) {
       identity: HmuxProviderConversationIdentity,
       attachedBinding: HmuxPaneBindingV1,
     ) => {
+      // The Host's conversation identity names the provider that reported it.
+      useStore.getState().setSessionAgentPin(identity.sessionId, identity.providerId);
       const current = paramsRef.current;
       const nextBinding = projectManagedPaneConversationIdentity(
         current.binding,

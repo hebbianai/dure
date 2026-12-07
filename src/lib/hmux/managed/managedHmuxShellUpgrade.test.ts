@@ -200,6 +200,8 @@ describe("managed Hmux shell upgrade", () => {
 
 	it("rehosts a healthy current-build shell when the pane action explicitly requests restart", async () => {
 		const { sourceBinding } = installShellPane();
+		// The Host inspected the shell and found no agent in it.
+		useStore.setState({ sessionAgent: { [sourceBinding.sessionId]: null } });
 		mocks.inspectExact.mockResolvedValue({
 			sessionId: sourceBinding.sessionId,
 			workspaceId: sourceBinding.workspaceId,
@@ -232,6 +234,19 @@ describe("managed Hmux shell upgrade", () => {
 			sourceBinding.sessionId,
 			sourceBinding.workspaceId,
 		);
+	});
+
+	it("refuses a shell the Host found an agent in", async () => {
+		const { sourceBinding } = installShellPane();
+		useStore.setState({ sessionAgent: { [sourceBinding.sessionId]: "claude" } });
+
+		await expect(
+			tryUpgradeManagedHmuxShell(
+				{ targetPanelId: "term:term-desk-AZ3_pX", confirmRestart: true, forceRestart: true },
+				async () => true,
+			),
+		).rejects.toThrow("managed Agent panes must use conversation-preserving rehost");
+		expect(mocks.createManagedShell).not.toHaveBeenCalled();
 	});
 
 	it("rehosts from the pane's exact fence after the source manifest disappears", async () => {
