@@ -1,0 +1,484 @@
+//! Refresh must never stay blocked by a source stop that changed nothing.
+//! A provider may continue past its create-time conversation, and a stop
+//! refused before termination is validated again by the next request.
+
+use super::*;
+use hmux_client::recovery_journal::{
+    RecoveryReservationState, managed_replacement::PreparedReplacement, reserve_prepared,
+};
+use hmux_client::{
+    AgentStateReport, AgentStateReportCausality, AgentStateReportOutcome,
+    ManagedAgentStateReporter, ManagedAttachRequest, ProviderConversationIdentity,
+    SessionDescriptor,
+};
+use hmux_runtime_contract::{ManagedStopConversationFence, ManagedStopRequest};
+
+const CREATED: &str = "created-conversation";
+const CONTINUED: &str = "continued-conversation";
+
+struct RefreshFixture {
+    name: &'static str,
+    state: tempfile::TempDir,
+    discovery_root: std::path::PathBuf,
+    cwd: std::path::PathBuf,
+    request: ManagedCreateRequest,
+}
+
+impl RefreshFixture {
+    fn new(name: &'static str) -> Self {
+        let state = tempfile::tempdir().unwrap();
+        let discovery_root = state.path().join("discovery");
+        let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
+        fs::write(state.path().join("hold-open"), b"1").unwrap();
+        let request = ManagedCreateRequest::new(
+            format!("{name}-create"),
+            format!("{name}-session"),
+            format!("{name}-workspace"),
+            "fixture",
+            PermissionMode::Default,
+            &cwd,
+            fixture_provider_command(),
+            24,
+            80,
+        )
+        .unwrap()
+        .with_provider_state_environment(
+            ProviderStateEnvironment::new(BTreeMap::from([(
+                FIXTURE_STATE_DIR_ENV.into(),
+                state.path().to_string_lossy().into_owned(),
+            )]))
+            .unwrap(),
+        )
+        .unwrap()
+        .with_conversation_identity(
+            ProviderConversationIdentitySeed::new("fixture", CREATED).unwrap(),
+        )
+        .unwrap()
+        .with_required_managed_stop_request_version(
+            hmux_client::MANAGED_STOP_CONVERSATION_FENCE_REQUEST_VERSION,
+        )
+        .unwrap();
+        Self {
+            name,
+            state,
+            discovery_root,
+            cwd,
+            request,
+        }
+    }
+
+    fn creator(&self) -> ManagedSessionCreator {
+        ManagedSessionCreator::new(env!("CARGO_BIN_EXE_hmux-runtime"))
+            .with_discovery_root(&self.discovery_root)
+    }
+
+    fn source(&self) -> SessionDescriptor {
+        let source = self.creator().create(self.request.clone()).unwrap();
+        source.session().descriptor().clone()
+    }
+
+    /// Start the source, whose provider then continues into a new
+    /// conversation, as Claude does when a resume or a clear starts a new id.
+    fn continued_source(&self) -> SessionDescriptor {
+        let source = self.source();
+        self.continue_conversation(&source);
+        source
+    }
+
+    fn continue_conversation(&self, source: &SessionDescriptor) {
+        let fence = source.fence().unwrap();
+        let continued = ProviderConversationIdentity {
+            provider_id: "fixture".into(),
+            conversation_id: CONTINUED.into(),
+            previous_conversation_id: Some(CREATED.into()),
+            expected_fence: Some(fence.clone()),
+        };
+        let outcome = ManagedAgentStateReporter::new(env!("CARGO_BIN_EXE_hmux-runtime"), &self.cwd)
+            .with_discovery_root(&self.discovery_root)
+            .report_agent_state_for_fence(
+                ManagedAttachRequest::new(&source.session_id, &source.workspace_id).unwrap(),
+                AgentStateReport {
+                    identity_only: false,
+                    causality: Some(AgentStateReportCausality {
+                        sequence: 1,
+                        work_id: None,
+                    }),
+                    ..AgentStateReport::identity_only(continued)
+                },
+                fence,
+            )
+            .unwrap();
+        assert_eq!(outcome, AgentStateReportOutcome::Applied);
+    }
+
+    /// What a Refresh sends: the same source, resuming the conversation the
+    /// agent runs now.
+    fn refresh(&self) -> ManagedCreateRequest {
+        self.request
+            .clone()
+            .with_conversation_identity(
+                ProviderConversationIdentitySeed::new("fixture", CONTINUED).unwrap(),
+            )
+            .unwrap()
+    }
+
+    /// One exact stop of a generation, fenced on a conversation, as an
+    /// account switch sends it.
+    fn stop(
+        &self,
+        session: &SessionDescriptor,
+        stop_id: &str,
+        conversation: &str,
+    ) -> Result<(), hmux_client::ClientError> {
+        let request = conversation_stop(session, stop_id, conversation);
+        ManagedSessionStopper::new(env!("CARGO_BIN_EXE_hmux-runtime"), &self.cwd)
+            .with_discovery_root(&self.discovery_root)
+            .stop(request)
+            .map(|_| ())
+    }
+
+    /// An account switch starts the conversation again as an independent
+    /// generation once the current one stopped.
+    fn switched(&self) -> ManagedCreateRequest {
+        let mut request = serde_json::to_value(self.refresh()).unwrap();
+        request["idempotencyKey"] = serde_json::json!(format!("{}-switched-create", self.name));
+        request["sessionId"] = serde_json::json!(format!("{}-switched-session", self.name));
+        serde_json::from_value(request).unwrap()
+    }
+
+    fn lifecycle(&self, session: &SessionDescriptor) -> SessionLifecycle {
+        LocalSessionCatalog::new(&self.discovery_root)
+            .find(&SessionSelector::new(
+                &session.session_id,
+                Some(session.workspace_id.clone()),
+            ))
+            .unwrap()
+            .lifecycle
+    }
+
+    fn wait_for_exited(&self, session: &SessionDescriptor) {
+        wait_for_exited(
+            &self.discovery_root,
+            &session.workspace_id,
+            &session.session_id,
+        );
+    }
+
+    fn release(self, live: &SessionDescriptor) {
+        fs::remove_file(self.state.path().join("hold-open")).unwrap();
+        self.wait_for_exited(live);
+    }
+}
+
+fn conversation_stop(
+    session: &SessionDescriptor,
+    stop_id: &str,
+    conversation: &str,
+) -> ManagedStopRequest {
+    let fence = session.fence().unwrap();
+    ManagedStopRequest::new(stop_id, &session.session_id, &session.workspace_id)
+        .unwrap()
+        .with_expected_fence(
+            fence.runner_principal,
+            fence.runner_instance,
+            fence.channel_epoch,
+            fence.host_instance_id,
+            fence.terminal_epoch,
+        )
+        .unwrap()
+        .with_expected_conversation(
+            ManagedStopConversationFence::new("fixture", Some(conversation.into())).unwrap(),
+        )
+        .unwrap()
+}
+
+fn advanced(resolution: ManagedCreateAdvanceResolution) -> SessionDescriptor {
+    match resolution {
+        ManagedCreateAdvanceResolution::Advanced(target) => target.session().descriptor().clone(),
+        other => panic!("Refresh did not return its new generation: {other:?}"),
+    }
+}
+
+#[test]
+fn refresh_retires_a_source_that_continued_past_its_created_conversation() {
+    let fixture = RefreshFixture::new("refresh-continued");
+    let source = fixture.continued_source();
+
+    let target = advanced(
+        fixture
+            .creator()
+            .replace_current_and_advance(fixture.refresh())
+            .expect("Refresh must retire the exact source whatever conversation it continued"),
+    );
+
+    fixture.wait_for_exited(&source);
+    assert_eq!(fixture.lifecycle(&target), SessionLifecycle::Ready);
+    fixture.release(&target);
+}
+
+#[test]
+fn a_stop_refused_before_termination_is_validated_again_by_the_same_request() {
+    let fixture = RefreshFixture::new("stop-refused-live");
+    let source = fixture.source();
+
+    // A stop fenced on a conversation the source does not run yet changes
+    // nothing. The same stop, once the source runs that conversation, does.
+    assert!(
+        fixture
+            .stop(&source, "account-switch-stop", CONTINUED)
+            .is_err(),
+        "a conversation fence the source does not match must refuse"
+    );
+    assert_eq!(fixture.lifecycle(&source), SessionLifecycle::Ready);
+    fixture.continue_conversation(&source);
+    if let Err(error) = fixture.stop(&source, "account-switch-stop", CONTINUED) {
+        panic!("the same stop must be validated again, not replay its refusal: {error}");
+    }
+    fixture.wait_for_exited(&source);
+    fixture.release(&source);
+}
+
+/// The state the founder's agent reached: a Refresh started its target,
+/// froze a source stop fenced on the create-time conversation, and the Host
+/// refused that stop before termination because the provider had continued
+/// into another conversation. The replacement stayed pending and replayed its
+/// refusal on every Refresh. With `launched_target`, the target that Refresh
+/// had already started runs too; it started before the source's continuation
+/// was recorded, as on runtimes whose writer claim did not follow it.
+struct FrozenReplacement {
+    source: SessionDescriptor,
+    target: Option<SessionDescriptor>,
+    refresh: ManagedCreateRequest,
+}
+
+fn frozen_refused_replacement(
+    fixture: &RefreshFixture,
+    launched_target: bool,
+) -> FrozenReplacement {
+    let source = fixture.source();
+    let refresh = fixture.refresh();
+    let target = launched_target.then(|| {
+        let target = hmux_client::managed_replacement_root_request(&refresh).unwrap();
+        let target = fixture.creator().create(target).unwrap();
+        target.session().descriptor().clone()
+    });
+    fixture.continue_conversation(&source);
+    let frozen = conversation_stop(&source, "frozen-replacement-stop", CREATED);
+    assert!(
+        fixture
+            .stop(&source, "frozen-replacement-stop", CREATED)
+            .is_err(),
+        "the create-time conversation fence must refuse the continued source"
+    );
+    let payload = serde_json::to_string(&PreparedReplacement {
+        request: refresh.clone(),
+        stop: frozen,
+    })
+    .unwrap();
+    let RecoveryReservationState::Pending(pending) = reserve_prepared(
+        &fixture.discovery_root,
+        hmux_client::recovery_journal::managed_replacement::identity(&refresh),
+        Some(payload),
+    )
+    .unwrap() else {
+        panic!("the frozen replacement must stay pending")
+    };
+    drop(pending);
+    FrozenReplacement {
+        source,
+        target,
+        refresh,
+    }
+}
+
+/// One Refresh through the broker with test-only environment; `None` when the
+/// broker was cut before it answered.
+fn refresh_broker(
+    fixture: &RefreshFixture,
+    refresh: &ManagedCreateRequest,
+    environment: &[(&str, &std::ffi::OsStr)],
+) -> Option<ManagedCreateAdvanceBrokerResponse> {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_hmux-runtime"));
+    command
+        .arg("--no-autostart")
+        .arg(MANAGED_CREATE_ADVANCE_BROKER_SUBCOMMAND)
+        .current_dir(&fixture.cwd)
+        .env(hmux_client::DISCOVERY_ROOT_ENV, &fixture.discovery_root)
+        .env_remove("HMUX_BROKER_TIMING_REQUEST")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped());
+    for (name, value) in environment {
+        command.env(name, value);
+    }
+    let mut broker = command.spawn().unwrap();
+    write_json_frame(
+        broker.stdin.as_mut().unwrap(),
+        &ManagedCreateAdvanceRequest::replace_current(refresh.clone()).unwrap(),
+    )
+    .unwrap();
+    drop(broker.stdin.take());
+    let response = read_json_frame(broker.stdout.as_mut().unwrap()).ok();
+    broker.wait().unwrap();
+    response
+}
+
+/// The replayed Refresh adopts the target the first one started, never a
+/// second one.
+fn assert_adopted(expected: Option<&SessionDescriptor>, adopted: &SessionDescriptor) {
+    if let Some(expected) = expected {
+        assert_eq!(adopted.session_id, expected.session_id);
+        assert_eq!(adopted.host_instance_id, expected.host_instance_id);
+    }
+}
+
+/// Refresh re-plans the exact-generation stop from the create ledger instead of
+/// replaying the frozen refusal, while the source still runs.
+#[test]
+fn refresh_after_a_refused_source_stop_retires_the_still_running_source() {
+    let fixture = RefreshFixture::new("refresh-refused-live");
+    let frozen = frozen_refused_replacement(&fixture, true);
+
+    let target = advanced(
+        fixture
+            .creator()
+            .replace_current_and_advance(frozen.refresh)
+            .expect("Refresh must stop the current source, not replay the first refusal"),
+    );
+    fixture.wait_for_exited(&frozen.source);
+    assert_adopted(frozen.target.as_ref(), &target);
+    assert_eq!(fixture.lifecycle(&target), SessionLifecycle::Ready);
+    fixture.release(&target);
+}
+
+/// The re-planned stop terminated the source and checkpointed its ledger
+/// retirement, then the broker died before finalizing it. Ledger retirement is
+/// exact to that stop, so the next Refresh finishes it instead of the frozen
+/// one.
+#[test]
+fn refresh_after_a_re_planned_stop_cut_between_its_ledger_writes_finishes_that_stop() {
+    let fixture = RefreshFixture::new("refresh-replanned-cut");
+    let frozen = frozen_refused_replacement(&fixture, true);
+    let cut = refresh_broker(
+        &fixture,
+        &frozen.refresh,
+        &[(
+            "HMUX_TEST_MANAGED_STOP_FAULT",
+            "after_create_ledger_retirement_checkpoint".as_ref(),
+        )],
+    );
+    assert!(cut.is_none(), "the re-planned stop was not cut: {cut:?}");
+    fixture.wait_for_exited(&frozen.source);
+
+    let target = advanced(
+        fixture
+            .creator()
+            .replace_current_and_advance(frozen.refresh)
+            .expect("Refresh must finish the stop that owns the source's retirement"),
+    );
+    assert_adopted(frozen.target.as_ref(), &target);
+    assert_eq!(fixture.lifecycle(&target), SessionLifecycle::Ready);
+    fixture.release(&target);
+}
+
+/// The target launch fails after Refresh stopped the source. The next Refresh
+/// resumes from the durable stop receipt without asking for a second stop and
+/// starts the target; a later one replays it.
+#[test]
+fn refresh_after_a_failed_target_launch_resumes_without_a_second_stop() {
+    let fixture = RefreshFixture::new("refresh-launch-failed");
+    let frozen = frozen_refused_replacement(&fixture, false);
+    let spawn_fault = fixture.state.path().join("target-spawn-fault");
+    fs::write(&spawn_fault, b"fail").unwrap();
+    let failed = refresh_broker(
+        &fixture,
+        &frozen.refresh,
+        &[(
+            "HMUX_RUNTIME_TEST_HOST_SPAWN_BEFORE_START_FAULT_MARKER",
+            spawn_fault.as_os_str(),
+        )],
+    );
+    assert!(
+        matches!(&failed, Some(response) if !matches!(response, ManagedCreateAdvanceBrokerResponse::Advanced(_))),
+        "the failed target launch must not report a new generation: {failed:?}"
+    );
+    assert_eq!(fs::read(&spawn_fault).unwrap(), b"observed");
+    fixture.wait_for_exited(&frozen.source);
+
+    let replayed = refresh_broker(
+        &fixture,
+        &frozen.refresh,
+        &[(
+            "HMUX_BROKER_TIMING_REQUEST",
+            frozen.refresh.idempotency_key().as_ref(),
+        )],
+    );
+    let Some(ManagedCreateAdvanceBrokerResponse::Advanced(target)) = replayed else {
+        panic!("the next Refresh must start the target of the stopped source: {replayed:?}");
+    };
+    let timing = fs::read_to_string(
+        fixture
+            .discovery_root
+            .join(".diagnostics/runtime-v1/broker-timing.jsonl"),
+    )
+    .unwrap();
+    let timing: serde_json::Value = serde_json::from_str(timing.trim()).unwrap();
+    assert!(
+        timing["phases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|phase| phase["phase"] != "source_stop"),
+        "a replay with a durable stop receipt asked for a second stop: {timing}"
+    );
+    let again = advanced(
+        fixture
+            .creator()
+            .replace_current_and_advance(frozen.refresh)
+            .expect("a completed Refresh replays its target"),
+    );
+    assert_eq!(again.session_id, target.session_id());
+    assert_eq!(
+        again.host_instance_id,
+        target.generation_fence().unwrap().host_instance_id()
+    );
+    fixture.release(&again);
+}
+
+/// An account switch stopped the source after the refusal. Refresh counts that
+/// exited source as stopped, and the agent still takes an account switch.
+#[test]
+fn refresh_after_a_refused_source_stop_counts_an_exited_source_as_stopped() {
+    let fixture = RefreshFixture::new("refresh-refused");
+    let frozen = frozen_refused_replacement(&fixture, true);
+    fixture
+        .stop(&frozen.source, "account-switch-source-stop", CONTINUED)
+        .expect("the account switch must stop the exact source");
+    fixture.wait_for_exited(&frozen.source);
+
+    let target = advanced(
+        fixture
+            .creator()
+            .replace_current_and_advance(frozen.refresh)
+            .expect("Refresh must validate the current source, not replay the first refusal"),
+    );
+    assert_adopted(frozen.target.as_ref(), &target);
+    assert_eq!(fixture.lifecycle(&target), SessionLifecycle::Ready);
+
+    // The agent is not wedged: an account switch stops the new generation
+    // and starts another one on the same conversation.
+    fixture
+        .stop(&target, "account-switch-target-stop", CONTINUED)
+        .expect("the account switch must stop the Refresh generation");
+    wait_for_conversation_writer_release(
+        &fixture.discovery_root,
+        &target.workspace_id,
+        &target.session_id,
+    );
+    let switched = fixture
+        .creator()
+        .create(fixture.switched())
+        .expect("an account switch must start the conversation once its writer stopped");
+    let switched = switched.session().descriptor().clone();
+    assert_eq!(fixture.lifecycle(&switched), SessionLifecycle::Ready);
+    fixture.release(&switched);
+}

@@ -132,7 +132,7 @@ export async function collectManagedRehostPreview({
   if (matches.length === 0) {
     return failure({ code: "rehost_name_not_found",
       message: `No Agent named ${name} is in the app's name projection. A closed or dispatched Agent can leave it; ` +
-        "find its Agent ID with dure runs list or dure ls and preview recovery with dure runs resume <agent-id>." });
+        "find it with dure runs list or dure ls and preview recovery with dure runs resume <name>." });
   }
   if (matches.length !== 1 || !isDureDomainIdV1(matches[0]?.id)) {
     return failure({ code: "rehost_name_not_unique", candidates: nameCandidates(matches, name),
@@ -302,16 +302,21 @@ export async function collectManagedRehostPreview({
 }
 
 /** Recoveries the backend runs, by continuation kind: what it recovers, what
- * the command does, and the command's label. `transition` recoveries apply
- * one revision-fenced runtime switch. Native rehost has none of these. */
+ * the command does, what its exact command must keep, and the command's label.
+ * `transition` recoveries apply one revision-fenced runtime switch; a
+ * `repeatable` one changes nothing when it is asked for again. Native rehost
+ * has none of these. */
 export const BACKEND_RECOVERY = {
   runtime_wake: { subject: "dormant runtime", label: "Wake",
-    guidance: "The backend owns wake and binding publication. Retain this exact operation, revision and request key." },
+    guidance: "The backend owns wake and binding publication.",
+    retain: "Retain this exact operation, revision and request key." },
   runtime_restart: { subject: "stopped runtime", label: "Restart", transition: true,
-    guidance: "This Agent is stopped. The backend restarts it with its retained conversation through the app's transition. Retain this exact revision and request key." },
+    guidance: "This Agent is stopped. The backend restarts it with its retained conversation through the app's transition.",
+    retain: "Retain this exact revision and request key." },
   runtime_repair: { subject: "unfinished runtime change", label: "Restart", transition: true,
-    guidance: "A change to this Agent's runtime, such as an account switch, did not start its provider, so nothing is running and its queued input waits. The backend restarts it as it was before that change, with the same account, mode, folder and conversation, through the app's repair. Retain this exact operation, revision and request key." },
-  runtime_recover: { subject: "Chat runtime", label: "Recover",
+    guidance: "A change to this Agent's runtime, such as an account switch, did not start its provider, so nothing is running and its queued input waits. The backend restarts it as it was before that change, with the same account, mode, folder and conversation, through the app's repair.",
+    retain: "Retain this exact operation, revision and request key." },
+  runtime_recover: { subject: "Chat runtime", label: "Recover", repeatable: true,
     guidance: "This is a Chat Agent. If its provider process ended, the backend relaunches it on the same conversation, through the same recover the app uses. A provider that is still running is left as it is, so repeating this never restarts it." },
 };
 
@@ -324,20 +329,28 @@ export function formatRecoveryOutcome(report) {
     : "The backend finds its provider running, so nothing was restarted."];
 }
 
+/** What a recovery does, or undefined for a plain native rehost. */
+export function recoveryGuidance(continuation) {
+  const held = continuation.retained;
+  if (BACKEND_RECOVERY[continuation.kind]) return BACKEND_RECOVERY[continuation.kind].guidance;
+  if (held) {
+    return held.nativeState === "running"
+      ? `Hmux is still applying a restart of this Agent (operation ${held.operationId}). Finish waits for it and publishes it once; do not start another operation.`
+      : `Hmux already restarted this Agent (operation ${held.operationId}), but its binding is not published yet. Finish publishes it once without restarting again.`;
+  }
+  return continuation.sourceHost === "absent"
+    ? `This Agent's Hmux Host is gone, for example after a reboot. The restart starts a replacement on conversation ${continuation.expectedConversationId} once Hmux proves the old Host is gone; it never contacts that Host.`
+    : undefined;
+}
+
 export function formatManagedRecoveryCommands(continuation) {
   if (!continuation) return [];
   const backend = BACKEND_RECOVERY[continuation.kind];
   const held = continuation.retained;
   return [
-    backend
-      ? backend.guidance
-      : held?.nativeState === "running"
-        ? `Hmux is still applying a restart of this Agent (operation ${held.operationId}). Finish waits for it and publishes it once; do not start another operation.`
-        : held
-          ? `Hmux already restarted this Agent (operation ${held.operationId}), but its binding is not published yet. Finish publishes it once without restarting again.`
-          : continuation.sourceHost === "absent"
-            ? `This Agent's Hmux Host is gone, for example after a reboot. The restart starts a replacement on conversation ${continuation.expectedConversationId} once Hmux proves the old Host is gone; it never contacts that Host.`
-            : "Retain these exact commands for this attempt; another name request proposes a different operation.",
+    [recoveryGuidance(continuation) ??
+      "Retain these exact commands for this attempt; another name request proposes a different operation.",
+    ...(backend?.retain ? [backend.retain] : [])].join(" "),
     ...(continuation.finish ? [`Finish: ${dureCommandLine(continuation.finish)}`] : []),
     // A held operation's start is its retry; print it once.
     ...(held ? [] : [`${backend?.label ?? "Start"}: ${dureCommandLine(continuation.start)}`]),
