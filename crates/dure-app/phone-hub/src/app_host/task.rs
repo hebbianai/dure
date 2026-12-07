@@ -78,7 +78,7 @@ pub trait AppEffects: Send + Sync + 'static {
 pub enum HandOverError {
     /// It may have: the answer was lost.
     Unknown,
-    /// It did not.
+    /// It said no. It may have taken the identity and failed after that.
     Refused(String),
 }
 
@@ -162,6 +162,12 @@ impl HostTask {
 }
 
 const CLOSING: &str = "Dure is closing";
+
+/// Which backend this is.
+fn generation(status: &BackendStatus) -> String {
+    let screen = status.screen.as_ref();
+    screen.map_or_else(String::new, |screen| screen.generation.clone())
+}
 
 struct Work<E: AppEffects> {
     effects: E,
@@ -277,12 +283,15 @@ impl<E: AppEffects> Work<E> {
 
     async fn decide(&mut self) {
         match self.ask().await {
-            (Decision::HandOver, BackendHub::Status(status)) => self.hand_over(&status).await,
+            (Decision::HandOver, BackendHub::Status(status)) if !self.refused_by(&status) => {
+                self.hand_over(&status).await;
+            }
             (decision, backend) => self.follow(decision, backend).await,
         }
     }
 
-    /// Do what was decided, short of a move.
+    /// Do what was decided, short of a move. A hub that is not to move now stays
+    /// in the app.
     async fn follow(&mut self, decision: Decision, backend: BackendHub) {
         if decision == Decision::AskAgain {
             self.later();
@@ -372,40 +381,29 @@ impl<E: AppEffects> Work<E> {
         }
     }
 
+    /// Whether this backend refused the app's hub. Another one may take it.
+    fn refused_by(&mut self, status: &BackendStatus) -> bool {
+        let generation = generation(status);
+        self.refused
+            .take_if(|(refusing, _)| *refusing != generation);
+        self.refused.is_some()
+    }
+
     /// Give the app's hub to the backend. The hub in the app is gone first:
     /// the backend dials with the same identity.
     async fn hand_over(&mut self, status: &BackendStatus) {
-        let generation = status
-            .screen
-            .as_ref()
-            .map(|screen| screen.generation.clone())
-            .unwrap_or_default();
-        self.refused
-            .take_if(|(refusing, _)| *refusing != generation);
-        if self.refused.is_some() {
-            self.stay().await;
-            return;
-        }
         self.publish(Route::Moving, None);
         self.effects.stop_in_app().await;
         if let Err(HandOverError::Refused(reason)) = self.effects.hand_over().await {
             eprintln!("[hub] The backend did not take the phone hub: {reason}");
-            self.refused = Some((generation, reason));
-            self.stay().await;
-            return;
+            self.refused = Some((generation(status), reason));
         }
-        // Whatever the answer was, what the backend says now is what is. A home
+        // Whatever the answer was, what the backend says now is what is. Also a
+        // refusal: it may have the identity and have failed after that. A home
         // that is still absent left the identity whole in the app, which hosts
         // it again. While the backend does not say, nobody may host it.
         let (decision, backend) = self.ask().await;
         self.follow(decision, backend).await;
-    }
-
-    /// The backend refused: host in the app until something changes.
-    async fn stay(&mut self) {
-        self.ask_again = None;
-        self.rest = FIRST_REST;
-        self.in_app().await;
     }
 
     fn publish(&mut self, route: Route, notice: Option<Notice>) {

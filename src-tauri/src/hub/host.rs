@@ -193,8 +193,9 @@ fn heard(status: Result<BackendHubStatus, BackendHubError>) -> app_host::Backend
     }
 }
 
-/// Whether the backend may have done what it was asked all the same. Its status
-/// says so then.
+/// Whether the hub's own answer is missing. A move is then tried again; one the
+/// hub refused waits for the person. Its status says who has the identity, after
+/// either.
 fn answer_lost(error: &BackendHubError) -> bool {
     match error {
         BackendHubError::Unsupported | BackendHubError::NotHosted => true,
@@ -325,11 +326,10 @@ mod tests {
         }
     }
 
-    /// Only the hub's own refusal is final. After anything else the backend may
-    /// have the identity, and hosting it in the app as well would split the
-    /// phones between the two.
+    /// Only the hub's own refusal has a reason to show the person, and waits for
+    /// them. Anything else is tried again by itself.
     #[test]
-    fn only_the_hubs_own_refusal_says_it_did_not_take_the_identity() {
+    fn only_the_hubs_own_refusal_waits_for_the_person() {
         for refused in ["phone_hub_storage_failed", "phone_hub_identity_broken"] {
             assert!(!answer_lost(&failed(refused)), "{refused}");
         }

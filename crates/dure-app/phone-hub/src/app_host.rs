@@ -187,21 +187,26 @@ pub fn decide(app: &AppFacts, backend: &BackendHub) -> Decision {
     {
         return unsupported();
     }
+    let owner = status.owner_channel.as_deref() == Some(&app.channel);
     match status.home {
-        Home::Hosted if status.owner_channel.as_deref() == Some(&app.channel) => Decision::Attach,
+        Home::Hosted if owner => Decision::Attach,
         Home::Absent if app.stable && app.in_app_on && !app.handed_over => Decision::HandOver,
-        Home::Absent if app.stable || app.handed_over => Decision::WaitForPairing,
+        Home::Absent if app.stable || owner => Decision::WaitForPairing,
         Home::Copied if app.stable => Decision::Off(Some(Notice::Copied)),
         Home::Broken if app.stable => Decision::Off(Some(Notice::Broken {
             reason: status.detail.clone().unwrap_or_default(),
         })),
-        // Not this app's to judge: a later backend's state.
-        Home::Unknown => Decision::AskAgain,
+        // A later backend's state, of a home that is this app's or may become so.
+        Home::Unknown if owner || (app.stable && status.owner_channel.is_none()) => {
+            Decision::AskAgain
+        }
         // Another channel's home, or one only the stable app may act on.
-        Home::Absent | Home::Hosted | Home::Copied | Home::Broken => {
+        Home::Absent | Home::Hosted | Home::Copied | Home::Broken | Home::Unknown => {
             let hosted_there =
                 app.in_app_server_id.is_some() && app.in_app_server_id == status.server_id;
-            if app.handed_over || hosted_there {
+            // A channel that only once owned a home has none here to wait for.
+            let moved = app.handed_over && (app.stable || owner);
+            if moved || hosted_there {
                 Decision::Off(None)
             } else {
                 Decision::InApp

@@ -315,14 +315,12 @@ impl PhoneHubService {
         *self.hosting.lock().await = Some(hosting);
     }
 
-    /// Read the home, and dial the relay it records if it could not be used
-    /// until now. The person may put a broken one right while this backend
-    /// runs.
+    /// Read the home, and dial the relay it records if nothing does. The person
+    /// may put a broken one right while this backend runs, and a request may
+    /// fail after it stopped the link or made the home.
     fn open_home(&self, hosting: &mut Hosting) {
-        let used = matches!(hosting.state, HomeState::Hosted(_));
         hosting.read(&self.home);
-        if !used
-            && !hosting.link.status().running
+        if !hosting.link.status().running
             && let HomeState::Hosted(identity) = &hosting.state
             && let Some(record) = &identity.record
             && let Some(endpoint) = record.relay_endpoint.clone()

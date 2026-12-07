@@ -41,9 +41,29 @@ enum Silence {
     NoAnswer,
 }
 
+impl From<Silence> for BackendHub {
+    fn from(silence: Silence) -> Self {
+        match silence {
+            Silence::NotYet => Self::NotYet,
+            Silence::NoAnswer => Self::NoAnswer,
+        }
+    }
+}
+
+/// The app's copies of an identity the backend has taken.
+#[derive(Clone, Copy, Debug)]
+enum Copies {
+    Renamed,
+    Left,
+}
+
 #[derive(Clone, Copy)]
 enum Move {
     Refused,
+    /// Refused, although the backend has the hub by then.
+    RefusedAfter(Copies),
+    /// Refused, and nothing is heard of the backend for a while.
+    RefusedInSilence(Silence),
     /// The answer is lost, and the backend has the hub.
     LostAfter,
     /// The answer is lost, and the backend does not have it.
@@ -210,16 +230,25 @@ impl AppEffects for World {
         }
         match state.moves.remove(0) {
             Move::Refused => Err(HandOverError::Refused("disk full".into())),
+            Move::RefusedAfter(copies) => {
+                let before = state.facts.clone();
+                state.take_the_hub();
+                if let Copies::Left = copies {
+                    state.facts = before;
+                }
+                Err(HandOverError::Refused("disk full".into()))
+            }
+            Move::RefusedInSilence(silence) => {
+                state.backend = silence.into();
+                Err(HandOverError::Refused("disk full".into()))
+            }
             Move::LostAfter => {
                 state.take_the_hub();
                 Err(HandOverError::Unknown)
             }
             Move::LostBefore => Err(HandOverError::Unknown),
             Move::LostInSilence(silence) => {
-                state.backend = match silence {
-                    Silence::NotYet => BackendHub::NotYet,
-                    Silence::NoAnswer => BackendHub::NoAnswer,
-                };
+                state.backend = silence.into();
                 Err(HandOverError::Unknown)
             }
         }
@@ -428,6 +457,41 @@ async fn a_refused_move_waits_for_the_person_or_another_backend() {
     settle().await;
     assert_eq!(world.did(), ["stop in app", "hand over", "mark", "attach"]);
     assert_eq!(world.now(), IN_BACKEND);
+}
+
+/// The backend may refuse after it took the identity: the last thing it writes
+/// fails. What it says next settles that too. The app would host an identity the
+/// backend hosts, or pair a phone with a second one.
+#[tokio::test(start_paused = true)]
+async fn a_refusal_after_the_move_is_settled_by_what_the_backend_says() {
+    for copies in [Copies::Renamed, Copies::Left] {
+        let world = World::new(supported(Home::Absent, "g-1"));
+        world.state().moves = vec![Move::RefusedAfter(copies)];
+        let _task = world.start();
+        settle().await;
+        assert_eq!(world.did(), ["hand over", "mark", "attach"], "{copies:?}");
+        assert_eq!(world.now(), IN_BACKEND);
+    }
+
+    for silence in [Silence::NotYet, Silence::NoAnswer] {
+        let world = World::new(supported(Home::Absent, "g-1"));
+        world.state().moves = vec![Move::RefusedInSilence(silence)];
+        let _task = world.start();
+        settle().await;
+        assert_eq!(world.did(), ["hand over"]);
+        assert_eq!(world.now().route, Route::Moving, "nobody knows who has it");
+
+        world.state().backend = supported(Home::Absent, "g-1");
+        tokio::time::sleep(FIRST_REST).await;
+        settle().await;
+        assert_eq!(world.did(), ["start in app"], "and it is not asked again");
+        assert_eq!(
+            world.now().notice,
+            Some(Notice::HandoverFailed {
+                reason: "disk full".into()
+            })
+        );
+    }
 }
 
 /// Once the phones moved, no answer of a backend brings a hub back into the

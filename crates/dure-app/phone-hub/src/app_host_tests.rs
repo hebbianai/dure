@@ -85,14 +85,21 @@ fn a_backend_that_cannot_do_both_changes_nothing_before_the_move() {
     }
 }
 
-/// Row 3. A backend that is starting or handing over decides nothing.
+/// Row 3. A backend that is starting or handing over decides nothing. A state
+/// this app does not know decides nothing either for the app whose home it is.
 #[test]
 fn a_backend_that_does_not_answer_yet_is_asked_again() {
-    let later = says(status("a-later-state", None));
     for app in [app(), never_on(), handed_over(), dev()] {
         assert_eq!(decide(&app, &BackendHub::NotYet), Decision::AskAgain);
-        assert_eq!(decide(&app, &later), Decision::AskAgain);
     }
+    for app in [app(), never_on(), handed_over()] {
+        for owner in [None, Some("stable")] {
+            let later = says(status("a-later-state", owner));
+            assert_eq!(decide(&app, &later), Decision::AskAgain, "{owner:?}");
+        }
+    }
+    let theirs = says(status("a-later-state", Some("dev-1")));
+    assert_eq!(decide(&dev(), &theirs), Decision::AskAgain);
 }
 
 /// A backend that did not start says nothing about what it can do. The app's
@@ -161,23 +168,37 @@ fn a_home_that_is_a_copy_or_broken_is_told_to_the_stable_app() {
 }
 
 /// Row 9. A channel that does not own the home hosts in the app as today and
-/// never creates, moves, repairs or takes over the home.
+/// never creates, moves, repairs or takes over the home, whatever state that is
+/// in. So does one that once owned a home that is gone: the backend's route
+/// would let its next pairing create the home under its channel.
 #[test]
 fn another_channel_keeps_its_own_hub() {
+    let once_moved = AppFacts {
+        channel: "dev-1".into(),
+        stable: false,
+        ..handed_over()
+    };
     for backend in [
         status("absent", None),
         status("hosted", Some("stable")),
         status("copied", None),
+        status("copied", Some("stable")),
         status("broken", None),
+        status("a-later-state", None),
+        status("a-later-state", Some("stable")),
     ] {
-        assert_eq!(
-            decide(&dev(), &says(backend.clone())),
-            Decision::InApp,
-            "{backend:?}"
-        );
+        for app in [dev(), once_moved.clone()] {
+            assert_eq!(
+                decide(&app, &says(backend.clone())),
+                Decision::InApp,
+                "{app:?} {backend:?}"
+            );
+        }
     }
-    let theirs = says(status("hosted", Some("dev-1")));
-    assert_eq!(decide(&app(), &theirs), Decision::InApp);
+    for home in ["hosted", "a-later-state"] {
+        let theirs = says(status(home, Some("dev-1")));
+        assert_eq!(decide(&app(), &theirs), Decision::InApp, "{home}");
+    }
 }
 
 /// Two dialers of one identity take the phones from each other, so the app
@@ -188,30 +209,37 @@ fn an_identity_the_backend_hosts_is_never_hosted_in_the_app() {
         in_app_server_id: Some("server-home".into()),
         ..dev()
     };
-    let backend = says(status("hosted", Some("stable")));
-    assert_eq!(decide(&same, &backend), Decision::Off(None));
-
-    let moved = AppFacts {
-        handed_over: true,
-        ..dev()
-    };
-    assert_eq!(decide(&moved, &backend), Decision::Off(None));
+    for moved in [false, true] {
+        let same = AppFacts {
+            handed_over: moved,
+            ..same.clone()
+        };
+        let backend = says(status("hosted", Some("stable")));
+        assert_eq!(decide(&same, &backend), Decision::Off(None));
+    }
 }
 
-/// No answer of any backend makes an app that handed over host again.
+/// No answer of any backend makes the stable app host again after it handed
+/// over, nor another channel whose home it still is.
 #[test]
 fn nothing_brings_the_in_app_hub_back_after_the_move() {
-    let mut backends = vec![
-        BackendHub::Undeclared,
-        BackendHub::NotYet,
-        BackendHub::NoAnswer,
-    ];
-    for home in ["absent", "hosted", "copied", "broken", "later"] {
-        for owner in [None, Some("stable"), Some("dev-1")] {
-            backends.push(says(status(home, owner)));
+    let homes = |owners: &[Option<&str>]| {
+        let mut backends = vec![
+            BackendHub::Undeclared,
+            BackendHub::NotYet,
+            BackendHub::NoAnswer,
+        ];
+        for home in ["absent", "hosted", "copied", "broken", "later"] {
+            for owner in owners {
+                backends.push(says(status(home, *owner)));
+            }
         }
-    }
-    for channel in ["stable", "dev-1", "dev-2"] {
+        backends
+    };
+    for (channel, backends) in [
+        ("stable", homes(&[None, Some("stable"), Some("dev-1")])),
+        ("dev-1", homes(&[Some("dev-1")])),
+    ] {
         let app = AppFacts {
             channel: channel.into(),
             stable: channel == "stable",

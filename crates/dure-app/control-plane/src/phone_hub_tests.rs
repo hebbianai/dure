@@ -4,6 +4,8 @@ use dure_hub_protocol::hello::HubRequest;
 use dure_hub_protocol::push::{
     ApnsEnvironment, PushLanguage, PushPreference, PushSubscription, PushSubscriptionResult,
 };
+use dure_phone_hub::devices::DeviceRegistry;
+use dure_phone_hub::identity;
 use dure_phone_hub::layout::SidebarLayout;
 use dure_phone_hub::push::{PushHttp, SignedRequest, Unreachable};
 use dure_phone_hub::screen_link::{
@@ -687,6 +689,71 @@ async fn starting_over_sets_a_broken_home_aside() {
     let aside = dure_home.path().join("phone-hub.broken-1");
     let kept = std::fs::read_to_string(aside.join("hub-devices.json")).unwrap();
     assert!(kept.contains("phone"), "{kept}");
+    service.shutdown().await;
+}
+
+/// Make `directory` refuse new names while `run` runs.
+async fn read_only<T>(directory: &Path, run: impl Future<Output = T>) -> T {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mode = |mode| std::fs::set_permissions(directory, std::fs::Permissions::from_mode(mode));
+    mode(0o500).unwrap();
+    let done = run.await;
+    mode(0o700).unwrap();
+    done
+}
+
+/// The move makes the home first and then renames the app's copies. When that
+/// fails, turning the hub on fails, and the backend has the identity all the
+/// same: it says so, and serves its phones.
+#[tokio::test]
+async fn a_move_that_failed_after_the_home_was_made_is_one() {
+    let (dure_home, app_data) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let certificate = identity::load_or_create_certificate(app_data.path()).unwrap();
+    let server_id = identity::load_or_create_server_id(app_data.path()).unwrap();
+    let devices = DeviceRegistry::new(app_data.path());
+    devices.register("phone".into()).unwrap();
+    let endpoint = relay();
+    let record = json!({
+        "hub_autostart_version": 1, "address": "127.0.0.1", "relay_endpoint": endpoint,
+    });
+    let record_file = app_data.path().join("hub-autostart.json");
+    std::fs::write(record_file, record.to_string()).unwrap();
+    let service = hosting(dure_home.path()).await;
+    let on = json!({
+        "schemaVersion": 1, "relayEndpoint": endpoint, "ownerChannel": "stable",
+        "appData": app_data.path(),
+    });
+
+    let refused = read_only(app_data.path(), service.dispatch(ENABLE, &on)).await;
+
+    let code = refused.unwrap_err().code;
+    assert!(code.starts_with("phone_hub_storage_failed"), "{code}");
+    assert!(app_data.path().join(identity::CERTIFICATE_FILE).exists());
+    let status = wait_registered(&service).await;
+    assert_eq!(status["home"], "hosted");
+    assert_eq!(status["ownerChannel"], "stable");
+    assert_eq!(status["serverId"], server_id);
+    assert_eq!(status["fingerprint"], certificate.fingerprint());
+    assert_eq!(status["devices"], 1);
+    service.shutdown().await;
+}
+
+/// Whether the hub dials its relay is what its record says, also after a request
+/// that failed half way. This one stopped the link and could not write the
+/// record: the phones would be cut off until the next start.
+#[tokio::test]
+async fn a_hub_whose_record_could_not_be_written_goes_on() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let service = hosting(dure_home.path()).await;
+    turn_on(&service, &relay()).await;
+    let off = json!({ "schemaVersion": 1 });
+
+    let home = dure_home.path().join("phone-hub");
+    let refused = read_only(&home, service.dispatch(DISABLE, &off)).await;
+
+    let code = refused.unwrap_err().code;
+    assert!(code.starts_with("phone_hub_storage_failed"), "{code}");
+    wait_registered(&service).await;
     service.shutdown().await;
 }
 
