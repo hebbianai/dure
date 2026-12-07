@@ -1,14 +1,14 @@
 #[cfg(unix)]
 use crate::runtime_diagnostics::broker_timing::{self, Phase};
 use hmux_client::recovery_journal::managed_stop::{
-    completed_receipt, decode_completed_request, decode_receipt, identity,
-    validate_reconcile_receipt, validate_reconcile_request,
+    REFUSED_BEFORE_TERMINATION_OUTCOME, completed_receipt, decode_completed_request,
+    decode_receipt, identity, validate_reconcile_receipt, validate_reconcile_request,
 };
 use hmux_client::recovery_journal::{
     MANAGED_STOP_RECOVERY_ACTION, PreparedRecoveryIdentity, RecoveryCompletion,
     RecoveryJournalGcPolicy, RecoveryReservation, RecoveryReservationState,
     existing_operation::reopen_prepared, garbage_collect_completed_action,
-    reserve_prepared_observed,
+    reserve_prepared_reopening_observed,
 };
 use hmux_runtime_contract::{ManagedStopReceipt, ManagedStopReconcileRequest, ManagedStopRequest};
 use std::fmt;
@@ -62,6 +62,8 @@ pub(crate) enum ManagedStopIntent {
         intent: ManagedStopIntentGuard,
     },
     Completed(ManagedStopReceipt),
+    /// Lookup only: the stop was refused before its provider was asked to
+    /// terminate. Admission never returns it; a new request is validated again.
     Refused,
 }
 
@@ -69,6 +71,9 @@ pub(crate) struct ManagedStopIntentGuard {
     reservation: RecoveryReservation,
 }
 
+/// Admit one exact stop request. A stop refused before termination changed
+/// nothing, so the same request is admitted and validated against current
+/// state again; completed and checkpointed stops keep their exact receipts.
 pub(crate) fn acquire(
     discovery_root: &Path,
     request: &ManagedStopRequest,
@@ -122,9 +127,6 @@ pub(crate) fn acquire(
             }))
         }
         RecoveryReservationState::Completed(completion) => {
-            if completion.outcome == "refused_precondition" {
-                return Ok(ManagedStopIntent::Refused);
-            }
             let receipt = completed_receipt(&completion).map_err(outcome_unknown)?;
             validate_receipt(request, &receipt)?;
             Ok(ManagedStopIntent::Completed(receipt))
@@ -180,12 +182,18 @@ fn reserve_timed(
 ) -> Result<RecoveryReservationState, String> {
     #[cfg(unix)]
     let timing = broker_timing::phase(phase);
-    reserve_prepared_observed(discovery_root, identity, Some(canonical_payload), |_step| {
-        #[cfg(unix)]
-        {
-            timing.reservation_step(_step)
-        }
-    })
+    reserve_prepared_reopening_observed(
+        discovery_root,
+        identity,
+        canonical_payload,
+        REFUSED_BEFORE_TERMINATION_OUTCOME,
+        |_step| {
+            #[cfg(unix)]
+            {
+                timing.reservation_step(_step)
+            }
+        },
+    )
 }
 
 pub(crate) fn reconcile(
@@ -229,7 +237,7 @@ pub(crate) fn reconcile(
         RecoveryReservationState::Completed(completion) => {
             let stored = decode_completed_request(&completion).map_err(outcome_unknown)?;
             validate_reconcile_request(request, &stored).map_err(outcome_unknown)?;
-            if completion.outcome == "refused_precondition" {
+            if completion.outcome == REFUSED_BEFORE_TERMINATION_OUTCOME {
                 return Ok(ManagedStopIntent::Refused);
             }
             let receipt = completed_receipt(&completion).map_err(outcome_unknown)?;
@@ -344,7 +352,7 @@ impl ManagedStopIntentGuard {
                 target_workspace_id: request.workspace_id().to_string(),
                 target_build_id: "precondition".to_string(),
                 action: MANAGED_STOP_ACTION.to_string(),
-                outcome: "refused_precondition".to_string(),
+                outcome: REFUSED_BEFORE_TERMINATION_OUTCOME.to_string(),
                 resume_checkpoint: None,
                 operation_checkpoint: None,
             })
@@ -755,7 +763,7 @@ mod tests {
     }
 
     #[test]
-    fn precondition_refusal_is_terminal_and_retryable() {
+    fn refusal_before_termination_answers_lookups_but_readmits_a_new_request() {
         let state = private_state();
         let exact = request("stop-refused", "terminal-1");
         let ManagedStopIntent::Pending(mut intent) = acquire(state.path(), &exact).unwrap() else {
@@ -763,10 +771,25 @@ mod tests {
         };
         intent.refuse(&exact).unwrap();
         drop(intent);
+        let reconciliation = ManagedStopReconcileRequest::from_stop_request(&exact).unwrap();
+        assert!(matches!(
+            reconcile(state.path(), &reconciliation).unwrap(),
+            ManagedStopIntent::Refused
+        ));
 
+        // Nothing changed when it was refused, so the same stop is admitted
+        // fresh and its caller validates current state again.
+        let ManagedStopIntent::Pending(mut intent) = acquire(state.path(), &exact).unwrap() else {
+            panic!("a refusal before termination must not decide a new request")
+        };
+        assert!(!intent.reservation.was_existing());
+        let expected = receipt(&exact);
+        intent.checkpoint_receipt(&exact, &expected).unwrap();
+        intent.finish_checkpointed(&expected).unwrap();
+        drop(intent);
         assert!(matches!(
             acquire(state.path(), &exact).unwrap(),
-            ManagedStopIntent::Refused
+            ManagedStopIntent::Completed(receipt) if receipt == expected
         ));
     }
 

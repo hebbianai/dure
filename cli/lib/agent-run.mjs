@@ -9,7 +9,7 @@ import {
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
-import { readRegisteredAccountProfiles, registeredAccountUnavailableMessage } from "./registered-account-profiles.mjs";
+import { readRegisteredAccountProfiles, registeredAccountUnavailableMessage, selectRegisteredAccount } from "./registered-account-profiles.mjs";
 import { recoveryPinUnsupported, requestRecoveryPin } from "./recovery-pin.mjs";
 import { childResultPolicyUnsupported, requestChildResultPolicy } from "./run-child-results.mjs";
 import { appAdoptsBackgroundRuns } from "./run-presentation.mjs";
@@ -139,9 +139,10 @@ export async function resolveAgentRunAccount({ descriptor, providerId, backendPr
   }
   if (!profiles) throw new AppControlClientError("agent_launch_account_profiles_invalid",
     "The backend returned invalid credential profile handles.");
-  const matches = profiles.filter((profile) => profile.referenceId === account);
-  if (matches.length === 1) {
-    return { kind: "credential_reference", reference_id: account, credential_generation: matches[0].credentialGeneration };
+  const profile = selectRegisteredAccount(profiles, account);
+  if (profile) {
+    return { kind: "credential_reference", reference_id: profile.referenceId,
+      credential_generation: profile.credentialGeneration };
   }
   // The app may list an account the backend does not, so its outage stays the cause.
   if (isAppConnectionError(appError)) throw appError;

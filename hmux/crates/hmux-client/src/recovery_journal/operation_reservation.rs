@@ -30,6 +30,9 @@ pub(super) struct RecoveryReservationInput<'a> {
     pub(super) canonical_payload: Option<&'a str>,
     pub(super) legacy_request_fingerprint: Option<&'a str>,
     pub(super) fingerprint_binding: FingerprintBinding,
+    /// A completed outcome that proves the operation changed nothing. Such a
+    /// record is reopened as a fresh reservation of `canonical_payload`.
+    pub(super) reopen_completed_outcome: Option<&'a str>,
 }
 
 pub(super) fn reserve_internal<G>(
@@ -46,6 +49,7 @@ pub(super) fn reserve_internal<G>(
         canonical_payload,
         legacy_request_fingerprint,
         fingerprint_binding,
+        reopen_completed_outcome,
     } = input;
     // A submitted execution payload owns initial namespace creation. Reopen
     // and observation paths cannot create a missing writer on their own.
@@ -65,7 +69,7 @@ pub(super) fn reserve_internal<G>(
     })?;
     let lock_path = directory.join(format!("operation_{digest}.lock"));
     let record_path = directory.join(format!("operation_{digest}.json"));
-    let was_existing = private_path_exists(&record_path)?;
+    let mut was_existing = private_path_exists(&record_path)?;
     // Compaction changes storage, not operation identity. Admission owns the
     // check so stale callers cannot replace a completed upgrade with new intent.
     #[cfg(feature = "local-runtime")]
@@ -144,18 +148,15 @@ pub(super) fn reserve_internal<G>(
         entries.len(),
         usize::from(!lock_was_existing) + usize::from(!was_existing),
     )?;
-    let candidate = if was_existing {
-        None
-    } else {
-        let request_fingerprint = expected_request_fingerprint
-            .map(ToOwned::to_owned)
-            .unwrap_or_else(|| request_fingerprint(&[canonical_payload.unwrap_or_default()]));
+    let fresh_record = || {
         let record = RecoveryRecord {
             schema_version: RECOVERY_SCHEMA_VERSION,
             recovery_id: recovery_id.to_string(),
             source_session_id: source_session_id.to_string(),
             source_workspace_id: source_workspace_id.to_string(),
-            request_fingerprint,
+            request_fingerprint: expected_request_fingerprint
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| request_fingerprint(&[canonical_payload.unwrap_or_default()])),
             action: action.to_string(),
             created_unix_ms: unix_time_ms(),
             state: RecoveryRecordState::Reserved {
@@ -171,7 +172,12 @@ pub(super) fn reserve_internal<G>(
         };
         #[cfg(feature = "local-runtime")]
         standalone_upgrade::admit_prepared(&admission, &directory, &record)?;
-        Some(record)
+        Ok::<_, String>(record)
+    };
+    let candidate = if was_existing {
+        None
+    } else {
+        Some(fresh_record()?)
     };
     let lock_file = open_private_lock(&lock_path)?;
     let lock = {
@@ -183,8 +189,32 @@ pub(super) fn reserve_internal<G>(
         write_record_admitted(&admission, &directory, &record_path, &record)?;
         record
     } else {
-        let _scope = observe(RecoveryReservationPhase::RecordRead);
-        read_record(&record_path)?
+        let record = {
+            let _scope = observe(RecoveryReservationPhase::RecordRead);
+            read_record(&record_path)?
+        };
+        if reopens_completed(&record, reopen_completed_outcome) && canonical_payload.is_some() {
+            // The completion proves nothing changed, so it cannot decide this
+            // request. Admit it again under the same operation identity.
+            validate_prepared_record(
+                &record,
+                &PreparedRecoveryIdentity {
+                    recovery_id: recovery_id.to_string(),
+                    source_session_id: source_session_id.to_string(),
+                    source_workspace_id: source_workspace_id.to_string(),
+                    action,
+                    legacy_request_fingerprint: None,
+                },
+                None,
+            )?;
+            let reopened = fresh_record()?;
+            let _scope = observe(RecoveryReservationPhase::RecordPublish);
+            write_record_admitted(&admission, &directory, &record_path, &reopened)?;
+            was_existing = false;
+            reopened
+        } else {
+            record
+        }
     };
     if let Some(request_fingerprint) = expected_request_fingerprint {
         validate_record(
@@ -307,4 +337,11 @@ fn compact_completed_stops_for_admission(
         }
     }
     Ok(retired)
+}
+
+fn reopens_completed(record: &RecoveryRecord, no_effect_outcome: Option<&str>) -> bool {
+    matches!(
+        (&record.state, no_effect_outcome),
+        (RecoveryRecordState::Completed { outcome, .. }, Some(no_effect)) if outcome == no_effect
+    )
 }

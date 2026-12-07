@@ -71,7 +71,7 @@ function registeredAccountsBody(body, profile) {
 
 /** Whether the backend runs on this computer, where its profile directories
  * can be named. */
-function onThisComputer(profile) {
+export function onThisComputer(profile) {
   return profile.transport?.kind === "local";
 }
 
@@ -173,6 +173,20 @@ function validProfiles(result, providerId) {
     isDureDomainIdV1(profile.credentialGeneration)) ? profiles : null;
 }
 
+/** What people call a registered account: the name its recovery policy gives
+ * it, and its profile directory when the backend runs on this computer. Each
+ * is undefined when unknown. */
+export function registeredAccountNames({ providerId, result, local, environment = process.env,
+  homeDirectory = homedir() }) {
+  const names = new Map((Array.isArray(result?.policy?.accounts) ? result.policy.accounts : [])
+    .filter((account) => typeof account?.name === "string" && account.name.trim())
+    .map((account) => [account.profile?.referenceId, account.name.trim()]));
+  const profileNames = local ? readLocalProfileNames({ providerId,
+    accountsRoot: join(appRootDirectory(environment, homeDirectory), "accounts") }) : new Map();
+  return ({ referenceId, credentialGeneration }) =>
+    ({ name: names.get(referenceId), profileName: profileNames.get(credentialGeneration) });
+}
+
 /** One entry per registered credential. Client-local account IDs that the
  * backend aliased to one profile directory share its generation, so they are
  * one login; the policy-named ID is offered first. `signedIn` and `usage`
@@ -185,11 +199,7 @@ function summarizeRegisteredAccounts({ providerId, result, local, environment, h
   const signedOut = signedOutLogins(result, providerId);
   const agentRan = agentRanLogins(result, providerId);
   const observed = observedLogins(result);
-  const names = new Map((Array.isArray(result.policy?.accounts) ? result.policy.accounts : [])
-    .filter((account) => typeof account?.name === "string" && account.name.trim())
-    .map((account) => [account.profile?.referenceId, account.name.trim()]));
-  const profileNames = local ? readLocalProfileNames({ providerId,
-    accountsRoot: join(appRootDirectory(environment, homeDirectory), "accounts") }) : new Map();
+  const namesOf = registeredAccountNames({ providerId, result, local, environment, homeDirectory });
   const logins = new Map();
   for (const { referenceId, credentialGeneration } of profiles) {
     const ids = logins.get(credentialGeneration) ?? [];
@@ -197,14 +207,15 @@ function summarizeRegisteredAccounts({ providerId, result, local, environment, h
     logins.set(credentialGeneration, ids);
   }
   return [...logins].map(([credentialGeneration, ids]) => {
-    const referenceId = ids.find((id) => names.has(id)) ?? ids[0];
+    const referenceId = ids.find((id) => namesOf({ referenceId: id }).name) ?? ids[0];
+    const { name, profileName } = namesOf({ referenceId, credentialGeneration });
     const login = observed?.get(credentialGeneration);
     return {
       referenceId,
       aliasReferenceIds: ids.filter((id) => id !== referenceId),
       credentialGeneration,
-      name: names.get(referenceId) ?? null,
-      profileName: profileNames.get(credentialGeneration) ?? null,
+      name: name ?? null,
+      profileName: profileName ?? null,
       // An agent that found the sign-in expired outranks a stored login
       // that still looks valid to the backend.
       signedIn: signedOut.has(credentialGeneration) ? false
@@ -366,7 +377,7 @@ export function formatRegisteredAccounts({ backend, listings, nowMs = Date.now()
       "personal plans, or within a recovery group; an unknown organization or plan counts as another one.");
   }
   const provider = listings.length === 1 ? listings[0].providerId : "PROVIDER";
-  lines.push("Switch with: dure runs switch-account RUN --account ID. Any ID of one login selects the same credential.");
+  lines.push("Switch with: dure runs switch-account RUN --account NAME, or an account ID. Any ID of one login selects the same credential.");
   lines.push("Use the provider's default login, which needs no registration: dure runs switch-account RUN --account default --confirm-restart");
   lines.push(`Add a login signed in on this backend's host: dure accounts register ${provider} --dir NAME --backend ${backendId} (see dure accounts help)`);
   return lines.join("\n");

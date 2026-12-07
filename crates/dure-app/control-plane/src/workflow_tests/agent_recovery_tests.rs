@@ -4,7 +4,9 @@ use crate::agent_conversation::{
 };
 use crate::agent_conversation_api::{AgentConversationApi, AgentConversationRuntimeRegistry};
 use crate::structured_provider_runtime::{
-    StructuredProviderOpenRequestV1, StructuredProviderRuntime, StructuredProviderRuntimeFuture,
+    StructuredProviderOpenRequestV1, StructuredProviderRuntime,
+    StructuredProviderRuntimeErrorKindV1, StructuredProviderRuntimeErrorV1,
+    StructuredProviderRuntimeFuture,
 };
 use dure_app::{
     AgentQueuedTurnStore, AgentRecoveryAttemptV1, AgentRecoveryRecordV1, AgentRecoveryStopV1,
@@ -56,8 +58,19 @@ struct RecoveryRuntime {
     opens: AtomicUsize,
     /// Every target start fails with a retryable runtime error.
     fail: bool,
-    /// Accounts whose target start finds no usable credential.
-    credential_unavailable: Vec<String>,
+    /// Accounts whose target start is refused, with the refusal.
+    refusals: StdMutex<Vec<(String, StructuredProviderRuntimeErrorV1)>>,
+}
+
+impl RecoveryRuntime {
+    /// Refuses every target start on `account` with `refusal`, which leaves
+    /// no target running.
+    fn refuse(&self, account: &str, refusal: StructuredProviderRuntimeErrorV1) {
+        self.refusals
+            .lock()
+            .unwrap()
+            .push((account.into(), refusal.without_target()));
+    }
 }
 
 impl StructuredProviderRuntime for RecoveryRuntime {
@@ -85,15 +98,15 @@ impl StructuredProviderRuntime for RecoveryRuntime {
             if self.fail {
                 return Err(CountingStructuredRuntime::unavailable().without_target());
             }
-            if matches!(&request.execution_profile,
-                AgentExecutionProfileV1::CredentialReference { reference_id, .. }
-                    if self.credential_unavailable.contains(reference_id))
+            if let AgentExecutionProfileV1::CredentialReference { reference_id, .. } =
+                &request.execution_profile
             {
-                return Err(structured_provider_runtime::StructuredProviderRuntimeErrorV1::new(
-                    structured_provider_runtime::StructuredProviderRuntimeErrorKindV1::CredentialUnavailable,
-                    "recovery_test_credential_unavailable",
-                )
-                .without_target());
+                let refusals = self.refusals.lock().unwrap();
+                if let Some((_, refusal)) =
+                    refusals.iter().find(|(account, _)| account == reference_id)
+                {
+                    return Err(refusal.clone());
+                }
             }
             let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding: source } =
                 &transition.intent.source_authority
@@ -304,11 +317,17 @@ async fn recovery_pool_fixture_on(
         stops: AtomicUsize::new(0),
         opens: AtomicUsize::new(0),
         fail,
-        credential_unavailable: credential_unavailable
-            .iter()
-            .map(|reference| (*reference).into())
-            .collect(),
+        refusals: StdMutex::default(),
     });
+    for account in credential_unavailable {
+        runtime.refuse(
+            account,
+            StructuredProviderRuntimeErrorV1::new(
+                StructuredProviderRuntimeErrorKindV1::CredentialUnavailable,
+                "recovery_test_credential_unavailable",
+            ),
+        );
+    }
     registry
         .register(binding.clone(), runtime.commands.clone())
         .unwrap();
@@ -1140,6 +1159,50 @@ async fn recovery_tries_each_account_once_when_every_target_fails() {
             .is_err()
     );
     assert_eq!(runtime.opens.load(Ordering::SeqCst), 2);
+    assert!(runtime.commands.inputs.lock().unwrap().is_empty());
+}
+
+/// A target that fails on something every account would meet, such as the
+/// source conversation's writer claim still being held, says nothing of its
+/// account. The native launch path records that as a `launch_failed` target
+/// failure, and this runtime refuses the target the same way. The attempt
+/// stops with that failure's code, tries no other account and sets none
+/// aside, so a later recovery may still use them all.
+#[tokio::test]
+async fn a_launch_failure_every_account_meets_stops_without_setting_accounts_aside() {
+    let (_root, state, runtime, agent_id) =
+        recovery_pool_fixture(&["conflicted", "working"], &[], |_, _| false).await;
+    runtime.refuse(
+        "conflicted",
+        StructuredProviderRuntimeErrorV1::new(
+            StructuredProviderRuntimeErrorKindV1::ExplicitRecoveryRequired,
+            hmux_runtime_contract::MANAGED_CONVERSATION_WRITER_CONFLICT_CODE,
+        ),
+    );
+    assert_eq!(
+        crate::agent_recovery::advance(&state, &agent_id).await,
+        Err("agent_recovery_failed")
+    );
+    let record = recovery_record(&state, &agent_id).await;
+    assert!(
+        record.unusable_targets.is_empty(),
+        "{:?}",
+        reference_ids(&record.unusable_targets)
+    );
+    assert_eq!(
+        record.stopped,
+        Some(AgentRecoveryStopV1::Failed {
+            code: hmux_runtime_contract::MANAGED_CONVERSATION_WRITER_CONFLICT_CODE.into()
+        })
+    );
+    assert_eq!(runtime.opens.load(Ordering::SeqCst), 1);
+    // Replaying the stopped attempt tries nothing more.
+    assert!(
+        crate::agent_recovery::advance(&state, &agent_id)
+            .await
+            .is_err()
+    );
+    assert_eq!(runtime.opens.load(Ordering::SeqCst), 1);
     assert!(runtime.commands.inputs.lock().unwrap().is_empty());
 }
 

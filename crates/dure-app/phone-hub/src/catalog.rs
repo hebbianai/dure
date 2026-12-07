@@ -91,42 +91,6 @@ pub fn entry_from(
     }
 }
 
-/// A remote host's session. Its conversation is not served yet
-/// (`conversation.rs`), so the entry never offers one.
-#[must_use]
-pub fn remote_entry_from(
-    descriptor: &hmux_ssh_transport::RemoteCatalogSession,
-    box_id: &str,
-    box_label: &str,
-) -> HubCatalogEntry {
-    HubCatalogEntry {
-        session_id: descriptor.session_id.clone(),
-        session_name: descriptor.session_name.clone(),
-        display_title: None,
-        presentation: None,
-        workspace_id: descriptor.workspace_id.clone(),
-        session_class: serialized_name(&descriptor.session_class),
-        lifecycle: serialized_name(&descriptor.lifecycle),
-        provider_id: descriptor.provider_id.clone(),
-        runner_principal: descriptor.runner_principal.clone(),
-        runner_instance: descriptor.runner_instance.clone(),
-        channel_epoch: descriptor.channel_epoch.clone(),
-        host_instance_id: descriptor.host_instance_id.clone(),
-        terminal_epoch: descriptor.terminal_epoch.clone(),
-        capabilities: descriptor.capabilities.clone(),
-        launch_program: descriptor.launch_program.clone(),
-        conversation: false,
-        background_work: false,
-        approval_answer: false,
-        conversation_watch: false,
-        prompt_while_working: false,
-        // The remote catalog carries no failure capsule yet.
-        failure: None,
-        box_id: box_id.to_string(),
-        box_label: box_label.to_string(),
-    }
-}
-
 /// hmux 가 이 값에 붙인 직렬화 이름.
 ///
 /// 열거형을 JSON 으로 한 번 굽고 문자열을 꺼낸다. 우회처럼 보이지만 요점이
@@ -137,7 +101,8 @@ pub fn remote_entry_from(
 /// 문자열이 아닌 값이 나오면 — 열거형이 구조체 변종을 갖게 되면 — 그대로 JSON
 /// 표기를 쓴다. 그건 프로토콜이 바뀐 것이고 폰 쪽에서 모르는 값으로 보이는 편이,
 /// 여기서 조용히 빈 문자열이 되는 것보다 낫다.
-fn serialized_name<T: serde::Serialize>(value: &T) -> String {
+#[must_use]
+pub fn serialized_name<T: serde::Serialize>(value: &T) -> String {
     match serde_json::to_value(value) {
         Ok(serde_json::Value::String(name)) => name,
         Ok(other) => other.to_string(),
