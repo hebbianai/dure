@@ -257,7 +257,7 @@ async fn observe(
     state: &ServiceState,
     agent_id: &AgentIdV1,
 ) -> Result<Option<AgentActivityV1>, String> {
-    let (lifecycle, binding) = match chat_runtime(state, agent_id).await? {
+    let (lifecycle, binding) = match chat_runtime(&state.store, agent_id).await? {
         Some(ChatRuntime::Running(binding)) => (ActivityLifecycle::Running, binding),
         Some(ChatRuntime::Changing(binding)) => (ActivityLifecycle::Starting, binding),
         Some(ChatRuntime::Stopped(binding)) => (ActivityLifecycle::Exited, binding),

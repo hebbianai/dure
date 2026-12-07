@@ -251,6 +251,34 @@ pub struct AgentConversationSubscriptionV1 {
     pub notifications: broadcast::Receiver<AgentConversationNotificationV1>,
 }
 
+/// What a subscriber is told next about its conversation.
+pub(crate) enum AgentConversationChangeV1 {
+    Changed(AgentConversationNotificationV1),
+    /// Announcements were dropped: read the conversation again.
+    ResetRequired,
+}
+
+impl AgentConversationSubscriptionV1 {
+    /// The next change to the subscribed conversation, or `None` once the
+    /// conversation service is gone. Dropping the future loses nothing.
+    pub(crate) async fn next(&mut self) -> Option<AgentConversationChangeV1> {
+        loop {
+            match self.notifications.recv().await {
+                Ok(notification)
+                    if notification.interaction_session_id == self.interaction_session_id =>
+                {
+                    return Some(AgentConversationChangeV1::Changed(notification));
+                }
+                Ok(_) => {}
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    return Some(AgentConversationChangeV1::ResetRequired);
+                }
+                Err(broadcast::error::RecvError::Closed) => return None,
+            }
+        }
+    }
+}
+
 pub struct AgentConversationApi<S> {
     runtime_registry: Arc<AgentConversationRuntimeRegistry>,
     service: Arc<AgentConversationService<S>>,
@@ -674,32 +702,27 @@ async fn stream_subscription(
 ) -> io::Result<()> {
     let (mut reader, mut writer) = stream.into_split();
     loop {
-        let notification = tokio::select! {
+        let change = tokio::select! {
             read = reader.read_u8() => {
                 let _ = read;
                 return Ok(());
             }
-            notification = subscription.notifications.recv() => notification,
+            change = subscription.next() => change,
         };
-        let event = match notification {
-            Ok(notification)
-                if notification.interaction_session_id == subscription.interaction_session_id =>
-            {
-                json!({
-                    "schemaVersion": 1,
-                    "topic": "agent_conversation.changed",
-                    "subscriptionRequestId": request_id,
-                    "notification": notification,
-                })
-            }
-            Ok(_) => continue,
-            Err(broadcast::error::RecvError::Lagged(_)) => json!({
+        let event = match change {
+            Some(AgentConversationChangeV1::Changed(notification)) => json!({
+                "schemaVersion": 1,
+                "topic": "agent_conversation.changed",
+                "subscriptionRequestId": request_id,
+                "notification": notification,
+            }),
+            Some(AgentConversationChangeV1::ResetRequired) => json!({
                 "schemaVersion": 1,
                 "topic": "agent_conversation.reset_required",
                 "subscriptionRequestId": request_id,
                 "interactionSessionId": subscription.interaction_session_id,
             }),
-            Err(broadcast::error::RecvError::Closed) => return Ok(()),
+            None => return Ok(()),
         };
         write_subscription_event(&mut writer, &state, event).await?;
     }

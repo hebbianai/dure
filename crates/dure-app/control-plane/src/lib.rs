@@ -187,7 +187,7 @@ use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::process::Command;
-use tokio::sync::{Mutex, Notify, Semaphore};
+use tokio::sync::{Mutex, Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::time::{Duration, timeout};
 
 use project_catalog::{
@@ -757,6 +757,33 @@ impl ServiceState {
         error
     }
 
+    /// One of `slots` to run `operation` in, for every client: the socket's
+    /// and the phone hub's. Only the mutation authority changes agents; a
+    /// backend that is being replaced still answers what reads durable state.
+    fn admit_request(
+        &self,
+        operation: &str,
+        slots: &Arc<Semaphore>,
+    ) -> Result<OwnedSemaphorePermit, BackendDispatchError> {
+        if !matches!(
+            operation,
+            "backend.ping" | "backend.release" | "backend.shutdown"
+        ) && !dure_app::is_durable_agent_observation(operation)
+            && !self.is_mutation_authority()
+        {
+            return Err(BackendDispatchError::retry_same(
+                "recovering",
+                "backend authority is switching generations",
+            ));
+        }
+        Arc::clone(slots).try_acquire_owned().map_err(|_| {
+            BackendDispatchError::retry_same(
+                "backend_busy",
+                "backend request capacity is exhausted",
+            )
+        })
+    }
+
     async fn wait_for_mutation_authority(&self) {
         // Staged activation is published by another process. Both persisted
         // Slack ingress and goal continuation wait for this same authority.
@@ -845,6 +872,16 @@ struct BackendDispatchError {
 }
 
 impl BackendDispatchError {
+    /// Nothing is known to have changed: the same request may be sent again.
+    fn retry_same(code: &str, message: &str) -> Self {
+        Self {
+            code: code.into(),
+            message: message.into(),
+            details: None,
+            disposition: BackendFailureDispositionV1::RetrySame,
+        }
+    }
+
     fn terminal(code: &str) -> Self {
         Self::from(code).with_disposition(BackendFailureDispositionV1::Terminal)
     }
@@ -4370,53 +4407,42 @@ fn backend_error_body(error: BackendDispatchError) -> Value {
     })
 }
 
+/// What became of an executed request, in the codes every client knows.
+fn execution_result(
+    outcome: request_execution::RequestExecutionOutcome<Result<Value, BackendDispatchError>>,
+) -> Result<Value, BackendDispatchError> {
+    use request_execution::RequestExecutionOutcome;
+    match outcome {
+        RequestExecutionOutcome::Completed(result) => result,
+        RequestExecutionOutcome::ResponseDeadlineExceeded => Err(BackendDispatchError::retry_same(
+            "backend_request_deadline_exceeded",
+            "backend request deadline exceeded",
+        )),
+        RequestExecutionOutcome::WorkerFailed => Err(BackendDispatchError::retry_same(
+            "backend_request_worker_failed",
+            "backend request worker failed",
+        )),
+    }
+}
+
 fn backend_request_response(
     descriptor: &ServiceDescriptor,
     request_id: &str,
-    outcome: request_execution::RequestExecutionOutcome<Result<Value, BackendDispatchError>>,
+    result: Result<Value, BackendDispatchError>,
 ) -> Value {
-    match outcome {
-        request_execution::RequestExecutionOutcome::ResponseDeadlineExceeded => json!({
-            "schemaVersion": 1,
-            "apiVersion": BACKEND_PROTOCOL_API,
-            "kind": BACKEND_ERROR_KIND,
-            "requestId": request_id,
-            "backend": backend_observation(descriptor),
-            "error": {
-                "code": "backend_request_deadline_exceeded",
-                "message": "backend request deadline exceeded",
-                "details": { "disposition": "retry_same" }
-            },
-        }),
-        request_execution::RequestExecutionOutcome::Completed(Ok(result)) => json!({
-            "schemaVersion": 1,
-            "apiVersion": BACKEND_PROTOCOL_API,
-            "kind": BACKEND_RESPONSE_KIND,
-            "requestId": request_id,
-            "backend": backend_observation(descriptor),
-            "result": result,
-        }),
-        request_execution::RequestExecutionOutcome::Completed(Err(error)) => json!({
-            "schemaVersion": 1,
-            "apiVersion": BACKEND_PROTOCOL_API,
-            "kind": BACKEND_ERROR_KIND,
-            "requestId": request_id,
-            "backend": backend_observation(descriptor),
-            "error": backend_error_body(error),
-        }),
-        request_execution::RequestExecutionOutcome::WorkerFailed => json!({
-            "schemaVersion": 1,
-            "apiVersion": BACKEND_PROTOCOL_API,
-            "kind": BACKEND_ERROR_KIND,
-            "requestId": request_id,
-            "backend": backend_observation(descriptor),
-            "error": {
-                "code": "backend_request_worker_failed",
-                "message": "backend request worker failed",
-                "details": { "disposition": "retry_same" }
-            },
-        }),
-    }
+    let (kind, field, value) = match result {
+        Ok(result) => (BACKEND_RESPONSE_KIND, "result", result),
+        Err(error) => (BACKEND_ERROR_KIND, "error", backend_error_body(error)),
+    };
+    let mut response = json!({
+        "schemaVersion": 1,
+        "apiVersion": BACKEND_PROTOCOL_API,
+        "kind": kind,
+        "requestId": request_id,
+        "backend": backend_observation(descriptor),
+    });
+    response[field] = value;
+    response
 }
 
 async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::Result<()> {
@@ -4468,53 +4494,27 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
         }
         let result = validate_request(&request, &state);
         let response = match result {
-            Ok(_)
-                if !matches!(
-                    request_operation.as_str(),
-                    "backend.ping" | "backend.release" | "backend.shutdown"
-                ) && !dure_app::is_durable_agent_observation(&request_operation)
-                    && !state.is_mutation_authority() =>
-            {
-                json!({
-                    "schemaVersion": 1,
-                    "apiVersion": BACKEND_PROTOCOL_API,
-                    "kind": BACKEND_ERROR_KIND,
-                    "requestId": request_id,
-                    "backend": backend_observation(&state.descriptor),
-                    "error": {
-                        "code": "recovering",
-                        "message": "backend authority is switching generations",
-                        "details": { "disposition": "retry_same" }
-                    },
-                })
+            Ok(authority) => {
+                let dispatched = match state.admit_request(&request_operation, &state.request_slots)
+                {
+                    Err(refused) => Err(refused),
+                    Ok(permit) => {
+                        let policy = request_execution::policy_for(
+                            &request_operation,
+                            REQUEST_DEADLINE,
+                            WORKFLOW_REQUEST_DEADLINE,
+                        );
+                        let dispatch_state = Arc::clone(&state);
+                        execution_result(
+                            request_execution::execute(policy, permit, async move {
+                                dispatch_authorized(&dispatch_state, authority, &request).await
+                            })
+                            .await,
+                        )
+                    }
+                };
+                backend_request_response(&state.descriptor, &request_id, dispatched)
             }
-            Ok(authority) => match Arc::clone(&state.request_slots).try_acquire_owned() {
-                Err(_) => json!({
-                    "schemaVersion": 1,
-                    "apiVersion": BACKEND_PROTOCOL_API,
-                    "kind": BACKEND_ERROR_KIND,
-                    "requestId": request_id,
-                    "backend": backend_observation(&state.descriptor),
-                    "error": {
-                        "code": "backend_busy",
-                        "message": "backend request capacity is exhausted",
-                        "details": { "disposition": "retry_same" }
-                    },
-                }),
-                Ok(permit) => {
-                    let policy = request_execution::policy_for(
-                        &request_operation,
-                        REQUEST_DEADLINE,
-                        WORKFLOW_REQUEST_DEADLINE,
-                    );
-                    let dispatch_state = Arc::clone(&state);
-                    let dispatched = request_execution::execute(policy, permit, async move {
-                        dispatch_authorized(&dispatch_state, authority, &request).await
-                    })
-                    .await;
-                    backend_request_response(&state.descriptor, &request_id, dispatched)
-                }
-            },
             Err(code) => json!({
                 "schemaVersion": 1,
                 "apiVersion": BACKEND_PROTOCOL_API,

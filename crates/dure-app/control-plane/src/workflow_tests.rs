@@ -80,6 +80,7 @@ mod orchestration_completion_tests;
 mod orchestration_interaction_answer_tests;
 mod orchestration_interaction_open_tests;
 mod orchestration_observation_tests;
+mod phone_hub_chat_tests;
 mod prompt_recovery_tests;
 mod real_hmux;
 mod run_conversation_observation_tests;

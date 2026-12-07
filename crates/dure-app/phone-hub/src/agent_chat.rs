@@ -5,12 +5,12 @@
 //! - **The backend** owns the timeline, the turns, the queue and the pending
 //!   requests (`agent_conversation.*`). This module asks it exactly what the
 //!   desktop's structured chat asks (`src/lib/ipc/dureAgentConversation.ts`),
-//!   on the backend profile the screen published for the agent.
+//!   on the backend profile the agent is listed with.
 //! - **The send rule** is the desktop composer's
 //!   (`AgentChatSessionController.steerOrQueue` and `send`): a message starts
 //!   a turn when none runs, steers the running turn, and waits behind it when
 //!   the provider cannot be steered.
-//! - **This module** routes (this desktop's box, agents the sidebar listed),
+//! - **This module** routes (this box, the agents its host lists),
 //!   projects the timeline to what may cross to the phone
 //!   (`dure_hub_protocol::agent_chat`), and names the backend ids after the
 //!   phone's action id, so a retried press finds what it already did instead
@@ -22,7 +22,7 @@
 //!   projection above stays the only thing that crosses.
 
 use super::conversation::BoxRoute;
-use super::layout::LayoutState;
+use super::host::ChatAgents;
 use super::watch::{self, Change, Changes, WatchPace};
 use dure_app::{
     AgentClientMessageIdV1, AgentInputReceiptV1, AgentInteractionBindingV1,
@@ -46,7 +46,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::io::Write;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// A failed backend request, by the backend's or the transport's code.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,19 +55,40 @@ pub struct BackendFailure {
     pub message: String,
 }
 
+impl BackendFailure {
+    /// The phone's wait ended before the request did. The code is the
+    /// backend's own for a request it gave up on.
+    pub fn deadline_exceeded() -> Self {
+        Self {
+            code: "backend_request_deadline_exceeded".to_string(),
+            message: "The agent did not answer in time".to_string(),
+        }
+    }
+}
+
 /// The side that carries one request to a backend profile and returns the
-/// operation's result. The desktop's backend transport in the app; a script
-/// in the tests.
+/// operation's result. The desktop's backend transport in the app; the
+/// conversation service itself in the backend; a script in the tests.
+///
+/// Each waits no longer than `within` ([`BackendFailure::deadline_exceeded`]).
+/// The hub answers a phone on a thread of its own, so a provider that never
+/// answers must not hold it. A write that was started may still be done.
 pub trait ChatBackend: Send + Sync {
     fn request(
         &self,
         profile_id: &str,
         operation: &str,
         body: Value,
+        within: Duration,
     ) -> Result<Value, BackendFailure>;
     /// Subscribe to one conversation (`agent_conversation.subscribe`), the
     /// way the desktop's chat subscribes.
-    fn subscribe(&self, profile_id: &str, body: Value) -> Result<ChatChanges, BackendFailure>;
+    fn subscribe(
+        &self,
+        profile_id: &str,
+        body: Value,
+        within: Duration,
+    ) -> Result<ChatChanges, BackendFailure>;
 }
 
 /// One open subscription to an agent's conversation. Each message is one the
@@ -268,12 +289,32 @@ pub fn serve_watch(
     }
 }
 
-/// Chat-owned agents the sidebar listed, served from their backend profile.
+/// The chat-owned agents this hub lists, served from their backend profile.
 pub struct BackendAgentChats {
-    pub layout: Arc<LayoutState>,
+    pub agents: Arc<dyn ChatAgents>,
     pub backend: Arc<dyn ChatBackend>,
     /// The clock `requestedAtMs` is read from.
     pub now_ms: fn() -> i64,
+    /// How long one phone request may take, with everything it asks
+    /// (`roundtrip::ROUND_TRIP_DEADLINE`).
+    pub deadline: Duration,
+}
+
+impl BackendAgentChats {
+    /// One phone request, from now on.
+    fn asked(&self) -> Asked<'_> {
+        Asked {
+            chats: self,
+            until: Instant::now() + self.deadline,
+        }
+    }
+}
+
+/// One phone request. Everything it asks shares one deadline, so the phone is
+/// answered before it gives up on the connection.
+struct Asked<'a> {
+    chats: &'a BackendAgentChats,
+    until: Instant,
 }
 
 /// The agent's binding and the profile its conversation lives on.
@@ -282,18 +323,35 @@ struct Bound {
     binding: AgentInteractionBindingV1,
 }
 
-impl BackendAgentChats {
+impl Asked<'_> {
+    /// What is left of the wait. Nothing new is started once it is over.
+    fn within(&self) -> Result<Duration, BackendFailure> {
+        match self.until.saturating_duration_since(Instant::now()) {
+            Duration::ZERO => Err(BackendFailure::deadline_exceeded()),
+            within => Ok(within),
+        }
+    }
+
     fn call(
         &self,
         profile_id: &str,
         operation: &str,
         body: Value,
     ) -> Result<Value, BackendFailure> {
-        self.backend.request(profile_id, operation, body)
+        let within = self.within()?;
+        self.chats
+            .backend
+            .request(profile_id, operation, body, within)
     }
 
     fn bound(&self, agent_id: &str) -> Result<Bound, Refusal> {
-        let Some(agent) = self.layout.chat_agent(agent_id) else {
+        let within = self.within().map_err(read_refusal)?;
+        let listed = self
+            .chats
+            .agents
+            .find(agent_id, within)
+            .map_err(|detail| (AgentChatRefusal::Unavailable, detail))?;
+        let Some(agent) = listed else {
             return Err((
                 AgentChatRefusal::AgentNotFound,
                 "This desktop lists no such chat agent".to_string(),
@@ -424,7 +482,7 @@ impl BackendAgentChats {
                 "turnId": turn_id,
                 "clientMessageId": message_id,
                 "input": input,
-                "requestedAtMs": (self.now_ms)(),
+                "requestedAtMs": (self.chats.now_ms)(),
             })
         };
         let write = |operation: &str, turn_id: &str| {
@@ -495,7 +553,7 @@ impl BackendAgentChats {
                 "turnId": active.turn_id,
                 "clientMessageId": active.client_message_id,
                 "interruptRequestId": format!("phone-interrupt-{action_id}"),
-                "requestedAtMs": (self.now_ms)(),
+                "requestedAtMs": (self.chats.now_ms)(),
             }),
         )
         .map_or_else(
@@ -536,7 +594,7 @@ impl BackendAgentChats {
             "clientMessageId": pending.request.client_message_id,
             "idempotencyKey": format!("phone-answer-{action_id}"),
             "answer": answer,
-            "requestedAtMs": (self.now_ms)(),
+            "requestedAtMs": (self.chats.now_ms)(),
         });
         match self.call(&bound.profile_id, "agent_conversation.answer_pending", body) {
             Ok(result) => {
@@ -574,9 +632,10 @@ impl AgentChatSink for BackendAgentChats {
             .map_or(MAX_AGENT_CHAT_ITEMS, |limit| {
                 limit.clamp(1, MAX_AGENT_CHAT_ITEMS)
             });
-        let read = self
+        let asked = self.asked();
+        let read = asked
             .bound(agent_id)
-            .and_then(|bound| self.page(&bound, before, limit).map(|page| (bound, page)));
+            .and_then(|bound| asked.page(&bound, before, limit).map(|page| (bound, page)));
         match read {
             Ok((bound, page)) => {
                 // Only the newest page holds the row that ends a prompt's
@@ -598,23 +657,26 @@ impl AgentChatSink for BackendAgentChats {
         action_id: &str,
         action: ChatAction<'_>,
     ) -> HubAgentChatActionResult {
-        let (bound, page) = match self.current(agent_id) {
+        let asked = self.asked();
+        let (bound, page) = match asked.current(agent_id) {
             Ok(current) => current,
             Err((code, detail)) => return HubAgentChatActionResult::refused(code, detail),
         };
         match action {
-            ChatAction::Send { text } => self.send_message(&bound, &page, action_id, text),
+            ChatAction::Send { text } => asked.send_message(&bound, &page, action_id, text),
             ChatAction::Interrupt { turn_id } => {
-                self.interrupt_turn(&bound, &page, action_id, turn_id)
+                asked.interrupt_turn(&bound, &page, action_id, turn_id)
             }
             ChatAction::Answer { request_id, answer } => {
-                self.answer_pending(&bound, &page, action_id, request_id, answer)
+                asked.answer_pending(&bound, &page, action_id, request_id, answer)
             }
         }
     }
 
     fn watch(&self, agent_id: &str) -> Result<ChatChanges, Refusal> {
-        let bound = self.bound(agent_id)?;
+        let asked = self.asked();
+        let bound = asked.bound(agent_id)?;
+        let within = asked.within().map_err(read_refusal)?;
         self.backend
             .subscribe(
                 &bound.profile_id,
@@ -625,6 +687,7 @@ impl AgentChatSink for BackendAgentChats {
                     "cursor": null,
                     "limit": 1,
                 }),
+                within,
             )
             .map_err(read_refusal)
     }
@@ -928,6 +991,9 @@ fn backend_refusal(code: &str) -> Option<AgentChatRefusal> {
         "agent_conversation_not_found" => Some(AgentChatRefusal::AgentNotFound),
         "agent_conversation_request_invalid" => Some(AgentChatRefusal::InvalidRequest),
         "agent_conversation_runtime_unavailable" => Some(AgentChatRefusal::RuntimeUnavailable),
+        // Refused before anything was done: the backend is handing over to its
+        // replacement, or has no room. The same press may be sent again.
+        "recovering" | "backend_busy" => Some(AgentChatRefusal::Unavailable),
         "agent_conversation_provider_failed" | "agent_conversation_steer_unsupported" => {
             Some(AgentChatRefusal::Rejected)
         }

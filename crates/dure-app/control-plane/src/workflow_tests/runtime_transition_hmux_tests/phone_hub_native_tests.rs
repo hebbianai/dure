@@ -2,13 +2,11 @@
 //! with no desktop app running.
 
 use super::*;
+use crate::phone_hub::test_support::{Phone, operation, relay, turn_on};
 use dure_hub_protocol::conversation::{
     AgentPromptState, HubAgentPromptResult, HubConversationTranscriptResult, TranscriptOutcome,
 };
 use dure_hub_protocol::hello::HubRequest;
-use dure_phone_hub::test_phone;
-use serde::de::DeserializeOwned;
-use std::net::TcpListener;
 use std::time::{Duration, Instant};
 
 /// With no app running, a phone paired with the backend's hub lists this
@@ -69,31 +67,12 @@ async fn phone_hub_serves_a_phone_from_real_hmux_with_no_app() {
         },
         dure_phone_hub::push::PushService::new(None),
     );
-    hub.host().await.unwrap();
-    let relay = relay();
-    operation(
-        &hub,
-        "phone_hub.enable",
-        json!({ "schemaVersion": 1, "relayEndpoint": relay, "ownerChannel": "stable" }),
-    )
-    .await;
-    wait_registered(&hub).await;
-    let phone = Phone(
-        operation(
-            &hub,
-            "phone_hub.pair",
-            json!({ "schemaVersion": 1, "label": "phone" }),
-        )
-        .await,
-    );
+    hub.host(std::sync::Weak::new()).await.unwrap();
+    turn_on(&hub, &relay()).await;
+    let phone = Phone::pair(&hub).await;
 
     // List: the agent is this box's, and offers a chat and approval answers.
-    let catalog = tokio::task::spawn_blocking({
-        let phone = phone.clone();
-        move || phone.catalog()
-    })
-    .await
-    .unwrap();
+    let catalog = phone.catalog().await;
     let entry = catalog
         .sessions
         .iter()
@@ -186,67 +165,6 @@ async fn phone_hub_serves_a_phone_from_real_hmux_with_no_app() {
     operation(&hub, "phone_hub.disable", json!({ "schemaVersion": 1 })).await;
     hub.shutdown().await;
     hmux.stop(&source);
-}
-
-/// A paired phone, from the pair operation's answer.
-#[derive(Clone)]
-struct Phone(Value);
-
-impl Phone {
-    fn field(&self, name: &str) -> &str {
-        self.0[name].as_str().unwrap()
-    }
-
-    fn connect(&self, request: HubRequest) -> test_phone::PhoneStream {
-        let (_, stream) = test_phone::ask(
-            self.field("relayEndpoint"),
-            self.field("serverId"),
-            self.field("fingerprint"),
-            self.field("token"),
-            request,
-        )
-        .expect("the hub accepts the paired phone");
-        stream
-    }
-
-    fn catalog(&self) -> dure_hub_protocol::catalog::HubCatalog {
-        dure_hub_protocol::catalog::read(&mut self.connect(HubRequest::Catalog)).unwrap()
-    }
-
-    async fn ask<T: DeserializeOwned + Send + 'static>(&self, request: HubRequest) -> T {
-        let phone = self.clone();
-        tokio::task::spawn_blocking(move || {
-            test_phone::answer(&mut phone.connect(request)).unwrap()
-        })
-        .await
-        .unwrap()
-    }
-}
-
-/// A real relay on loopback.
-fn relay() -> String {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    let endpoint = listener.local_addr().unwrap().to_string();
-    let relay = Arc::new(dure_relay::Relay::new());
-    std::thread::spawn(move || dure_relay::serve(&listener, &relay));
-    endpoint
-}
-
-async fn operation(hub: &crate::phone_hub::PhoneHubService, name: &str, body: Value) -> Value {
-    hub.dispatch(name, &body)
-        .await
-        .unwrap_or_else(|error| panic!("{name}: {}", error.code))
-}
-
-async fn wait_registered(hub: &crate::phone_hub::PhoneHubService) {
-    for _ in 0..200 {
-        let status = operation(hub, "phone_hub.status", json!({ "schemaVersion": 1 })).await;
-        if status["relay"]["registered"] == true {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    panic!("the hub never registered with the relay");
 }
 
 /// What the provider fixture has recorded, once `arrived` holds.

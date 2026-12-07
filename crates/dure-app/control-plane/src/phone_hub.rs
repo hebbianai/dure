@@ -24,27 +24,34 @@
 //!
 //! It reaches phones through the relay only: shipped phones never dial a
 //! listener. It serves this box's sessions and their conversations, read with
-//! the toolchain this backend validated, and sends phone alerts
-//! ([`PhoneHubService::alert`]). What the desktop's screen answers
-//! (source control, launches, accounts, settings, files) and remote servers
-//! are refused, as they are while the app's window is closed.
+//! the toolchain this backend validated, and this backend's own chat agents
+//! (`chats.rs`), and it sends phone alerts ([`PhoneHubService::alert`]). What
+//! the desktop's screen answers (source control, launches, accounts, settings,
+//! files) and remote servers are refused, as they are while the app's window
+//! is closed.
 
+mod chats;
 mod home;
 mod local_box;
+#[cfg(test)]
+pub(crate) mod test_support;
 
 use crate::{BackendDispatchError, HmuxToolchainIdentity, ServiceState};
 use dure_agent_transcripts::TranscriptLocations;
+use dure_phone_hub::agent_chat::BackendAgentChats;
 use dure_phone_hub::conversation::LocalConversations;
 use dure_phone_hub::host::{NoRemoteBoxes, THIS_BOX_ID, this_box_label};
 use dure_phone_hub::layout::LayoutState;
 use dure_phone_hub::push::{self, PushEvent, PushService};
 use dure_phone_hub::relay_dial::{self, RelayLink, RelayStatus};
+use dure_phone_hub::roundtrip::ROUND_TRIP_DEADLINE;
 use dure_phone_hub::server::{GatewayProcess, HubServices, LocalSessions};
 use home::{Adoption, HomeState, HostLock, HostedIdentity, HubHome};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
+use std::time::Duration;
 use tokio::sync::Mutex;
 
 /// The phone hub's one control-plane capability, advertised when this backend
@@ -80,6 +87,8 @@ pub(crate) struct PhoneHubService {
     /// Where this user's agents keep their transcripts.
     transcripts: TranscriptLocations,
     push: Arc<PushService>,
+    /// How long one request of a phone to a chat agent may take.
+    pub(crate) chat_deadline: Duration,
     hosting: Mutex<Option<Hosting>>,
 }
 
@@ -88,6 +97,8 @@ struct Hosting {
     lock: HostLock,
     state: HomeState,
     link: Arc<RelayLink>,
+    /// The service this hub answers for.
+    backend: Weak<ServiceState>,
 }
 
 impl PhoneHubService {
@@ -102,6 +113,7 @@ impl PhoneHubService {
             hmux,
             transcripts,
             push: Arc::new(push),
+            chat_deadline: ROUND_TRIP_DEADLINE,
             hosting: Mutex::new(None),
         }
     }
@@ -128,14 +140,13 @@ impl PhoneHubService {
             DISABLE => {
                 expect_schema(body)?;
                 stop_link(&hosting.link).await;
-                // A record written here makes this directory the hub's home,
-                // which only turning the hub on may do to a copy. A copy has
-                // no relay to forget: it never restores one.
+                // Without a record there is no relay to forget. A copy has
+                // none, and only turning the hub on may make it a home.
                 if let HomeState::Hosted(identity) = &hosting.state
-                    && !identity.copied
+                    && let Some(record) = &identity.record
                 {
                     self.home
-                        .remember_relay(&hosting.lock, identity, None)
+                        .remember_relay(&hosting.lock, identity, None, &record.owner_channel)
                         .map_err(storage_failure)?;
                 }
                 hosting.state = self.home.state(&hosting.lock);
@@ -205,18 +216,18 @@ impl PhoneHubService {
     }
 
     /// Take the host lock, waiting while another process holds it, then
-    /// host: open the home and restore what it records.
-    pub(crate) async fn host(&self) -> Result<(), String> {
+    /// host for `backend`: open the home and restore what it records.
+    pub(crate) async fn host(&self, backend: Weak<ServiceState>) -> Result<(), String> {
         let home = self.home.clone();
         let lock = tokio::task::spawn_blocking(move || home.lock_host())
             .await
             .map_err(|error| error.to_string())?
             .map_err(|error| error.to_string())?;
-        self.begin(lock).await;
+        self.begin(lock, backend).await;
         Ok(())
     }
 
-    async fn begin(&self, lock: HostLock) {
+    async fn begin(&self, lock: HostLock, backend: Weak<ServiceState>) {
         let state = self.home.state(&lock);
         let link = Arc::new(RelayLink::default());
         if let HomeState::Hosted(identity) = &state {
@@ -225,10 +236,15 @@ impl PhoneHubService {
                 .as_ref()
                 .and_then(|record| record.relay_endpoint.clone())
             {
-                self.start_link(&link, identity, endpoint);
+                self.start_link(&link, identity, endpoint, &backend);
             }
         }
-        *self.hosting.lock().await = Some(Hosting { lock, state, link });
+        *self.hosting.lock().await = Some(Hosting {
+            lock,
+            state,
+            link,
+            backend,
+        });
     }
 
     async fn enable(
@@ -258,15 +274,27 @@ impl PhoneHubService {
                 &hosting.lock,
                 identity,
                 Some(request.relay_endpoint.clone()),
+                &request.owner_channel,
             )
             .map_err(storage_failure)?;
         stop_link(&hosting.link).await;
-        self.start_link(&hosting.link, identity, request.relay_endpoint);
+        self.start_link(
+            &hosting.link,
+            identity,
+            request.relay_endpoint,
+            &hosting.backend,
+        );
         hosting.state = self.home.state(&hosting.lock);
         Ok(status(hosting))
     }
 
-    fn start_link(&self, link: &Arc<RelayLink>, identity: &HostedIdentity, endpoint: String) {
+    fn start_link(
+        &self,
+        link: &Arc<RelayLink>,
+        identity: &HostedIdentity,
+        endpoint: String,
+        backend: &Weak<ServiceState>,
+    ) {
         let Ok(tls) = dure_phone_hub::listener::server_config(&identity.certificate) else {
             eprintln!("[phone-hub] Could not build the hub's TLS config");
             return;
@@ -278,21 +306,23 @@ impl PhoneHubService {
             Arc::clone(&identity.certificate),
             tls,
             Arc::clone(&identity.registry),
-            self.services(),
+            self.services(backend),
         );
     }
 
     /// What a phone reaches through this backend.
-    fn services(&self) -> HubServices {
+    fn services(&self, backend: &Weak<ServiceState>) -> HubServices {
         let local = Arc::new(local_box::BackendBox {
             hmux: self.hmux.clone(),
         });
+        let chats = Arc::new(chats::BackendChats::new(Weak::clone(backend)));
         let check_identity = self.hmux.clone();
         let services = HubServices::with_gateway(
             Arc::new(LocalSessions {
                 box_id: THIS_BOX_ID.to_string(),
                 box_label: this_box_label(),
                 layout: Arc::new(LayoutState::default()),
+                chats: chats.clone(),
                 local: local.clone(),
                 remotes: Arc::new(NoRemoteBoxes),
             }),
@@ -312,6 +342,13 @@ impl PhoneHubService {
             local,
             self.transcripts.clone(),
         )))
+        .serving_agent_chats(Arc::new(BackendAgentChats {
+            agents: chats.clone(),
+            backend: chats,
+            // As the app's hub: the backend refuses a zero.
+            now_ms: || crate::provider_timeline_journal::now_ms().unwrap_or(0),
+            deadline: self.chat_deadline,
+        }))
         .registering_push_with(Arc::clone(&self.push));
         match user_home() {
             Some(home) => services.browsing_folders_in(home),
@@ -337,7 +374,7 @@ pub(crate) async fn host_when_active(state: Arc<ServiceState>) {
         return;
     }
     state.wait_for_mutation_authority().await;
-    if let Err(error) = state.phone_hub.host().await {
+    if let Err(error) = state.phone_hub.host(Arc::downgrade(&state)).await {
         eprintln!("[phone-hub] Could not host the phone hub: {error}");
     }
 }
