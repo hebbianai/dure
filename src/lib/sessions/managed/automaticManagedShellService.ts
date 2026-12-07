@@ -21,6 +21,7 @@ import {
 	observeManagedControlPlane,
 } from "@/lib/sessions/managed/managedControlPlaneObservation";
 import {
+	type AutomaticStandaloneRebootRecoveryCandidate,
 	automaticManagedShellRebootRecoveryCandidates,
 	automaticStandaloneRebootRecoveryCandidates,
 } from "@/lib/sessions/managed/managedRebootRecovery";
@@ -38,6 +39,8 @@ import { hmuxPaneHealthId } from "@/lib/terminal/terminalHealth";
 import { mountedDockviewEntries } from "@/lib/workspace/dock/dockRegistry";
 import { panelsFromLayout } from "@/lib/workspace/layout/layoutLifecycle";
 import { publishLayoutPush } from "@/lib/workspace/layout/layoutPushChannel";
+import { paneActionPending } from "@/lib/workspace/pane/paneActionRegistry";
+import { runPaneRehost } from "@/lib/workspace/pane/paneRehost";
 import { useStore } from "@/store";
 
 const INITIAL_DELAY_MS = 2_000;
@@ -237,6 +240,44 @@ function rebootStaleManagedShells(observation: Observation) {
 	});
 }
 
+/** `settled`: the pane no longer shows this stale shell. `refused`: Hmux won't
+ * restart it, so the pane says the connection failed rather than Recovering. */
+type StandaloneRestart = "restarted" | "refused" | "settled";
+
+/** Restart one stale standalone shell from its own launch, as the pane's one
+ * runtime replacement: its own fresh-shell recovery and its Rehost wait for
+ * it. The pane shows Recovering only once Hmux has agreed to replay it. */
+async function restartStandaloneShell(
+	candidate: AutomaticStandaloneRebootRecoveryCandidate,
+): Promise<StandaloneRestart> {
+	const freshObservation = await observe({ maxAgeMs: 0 });
+	const current = freshObservation
+		? automaticStandaloneRebootRecoveryCandidates({
+				layouts: useStore.getState().layouts,
+				sessions: freshObservation.sessions,
+				visibleDesktopIds: freshObservation.visibleDesktopIds,
+			}).find((entry) => entry.identity === candidate.identity)
+		: undefined;
+	if (!current) return "settled";
+	const inspection = await inspectStandaloneHmuxRecovery(current.panelId);
+	if (!inspection) return "refused";
+	if (
+		inspection.source.desktopId !== current.desktopId ||
+		inspection.source.panelId !== current.panelId ||
+		inspection.source.sessionId !== current.source.sessionId ||
+		inspection.source.workspaceId !== current.source.workspaceId
+	) {
+		return "settled";
+	}
+	// A Rehost already running in the pane replaces the same shell.
+	if (paneActionPending(current.panelId, "rehost")) return "settled";
+	publishPaneRecoveryState(current, "recovering", "automatic_reboot_recovery");
+	await runPaneRehost(current.panelId, () =>
+		executeStandaloneHmuxRecovery(inspection),
+	);
+	return "restarted";
+}
+
 async function recoverRebootStaleShells(
 	observation: Observation,
 	failedAt: Map<string, number>,
@@ -248,7 +289,7 @@ async function recoverRebootStaleShells(
 		visibleDesktopIds: observation.visibleDesktopIds,
 	});
 	const now = Date.now();
-	for (const candidate of [...managedCandidates, ...standaloneCandidates]) {
+	for (const candidate of managedCandidates) {
 		if (now - (failedAt.get(candidate.identity) ?? 0) < FAILURE_COOLDOWN_MS) {
 			continue;
 		}
@@ -308,28 +349,18 @@ async function recoverRebootStaleShells(
 			continue;
 		}
 		try {
-			const freshObservation = await observe({ maxAgeMs: 0 });
-			const current = freshObservation
-				? automaticStandaloneRebootRecoveryCandidates({
-						layouts: useStore.getState().layouts,
-						sessions: freshObservation.sessions,
-						visibleDesktopIds: freshObservation.visibleDesktopIds,
-					}).find((entry) => entry.identity === candidate.identity)
-				: undefined;
-			if (!current) continue;
-			const inspection = await inspectStandaloneHmuxRecovery(current.panelId);
-			if (
-				!inspection ||
-				inspection.source.desktopId !== current.desktopId ||
-				inspection.source.panelId !== current.panelId ||
-				inspection.source.sessionId !== current.source.sessionId ||
-				inspection.source.workspaceId !== current.source.workspaceId
-			) {
-				continue;
+			const attempt = await restartStandaloneShell(candidate);
+			if (attempt === "restarted") {
+				failedAt.delete(candidate.identity);
+				changed = true;
+			} else if (attempt === "refused") {
+				publishPaneRecoveryState(
+					candidate,
+					"error",
+					"automatic_standalone_recovery_refused",
+				);
+				failedAt.set(candidate.identity, Date.now());
 			}
-			await executeStandaloneHmuxRecovery(inspection);
-			failedAt.delete(candidate.identity);
-			changed = true;
 		} catch (error) {
 			publishPaneRecoveryState(
 				candidate,

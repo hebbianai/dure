@@ -1,10 +1,9 @@
 use super::*;
-use crate::hmux::{ambiguous_provider_resume_recipe, verified_resurrection_recipe};
+use crate::hmux::{ambiguous_provider_resume_recipe, standalone_replay};
 use base64::Engine;
-use hmux_client::recovery_journal::standalone_launch;
 use hmux_client::{
-    StandaloneRecipeRequirement, StandaloneRecoveryCreateIdentity, StandaloneUpgradeDecision,
-    StandaloneUpgradePolicyInput, evaluate_standalone_upgrade_policy,
+    StandaloneRecoveryCreateIdentity, StandaloneUpgradeDecision, StandaloneUpgradePolicyInput,
+    evaluate_standalone_upgrade_policy,
 };
 
 pub(super) fn prepare<R: tauri::Runtime>(
@@ -54,18 +53,9 @@ pub(super) fn prepare<R: tauri::Runtime>(
             source_lock,
         ));
     }
-    let create =
-        match standalone_launch::read_for_session(catalog, &source, decode_launch)? {
-            Some(create) => create,
-            None => {
-                let Some(recipe) =
-                    verified_resurrection_recipe(catalog.discovery_root(), &request.session_name)
-                else {
-                    return Ok(refuse("verified_resurrection_recipe_required", false));
-                };
-                recipe.to_create_request().map_err(message)?
-            }
-        };
+    let Some(create) = standalone_replay::replay_launch(catalog, &source)? else {
+        return Ok(refuse("verified_resurrection_recipe_required", false));
+    };
     if let Some(reason) = ambiguous_provider_resume_recipe(create.command()) {
         return Ok(refuse(reason, false));
     }
@@ -99,25 +89,13 @@ pub(super) fn prepare<R: tauri::Runtime>(
     getrandom::fill(&mut proof)
         .map_err(|_| "hmux_recovery_random_failed: launch proof generation failed".to_string())?;
     let predecessor = exact_source.presentation_predecessor()?;
-    let requirement = create
-        .recovery_identity()
-        .map_or(StandaloneRecipeRequirement::Existing, |identity| {
-            identity.recipe_requirement()
-        });
     let identity = StandaloneRecoveryCreateIdentity::new(
         format!("standalone_{}", &target[..12]),
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(proof),
     )
-    .and_then(|identity| {
-        identity
-            .with_recipe_requirement(requirement)
-            .with_source_predecessor(predecessor)
-    })
+    .and_then(|identity| identity.with_source_predecessor(predecessor))
     .map_err(message)?;
-    let create = create
-        .without_recovery_identity()
-        .with_recovery_identity(identity)
-        .map_err(message)?;
+    let create = standalone_replay::bind_replacement(create, identity)?;
     // An old, unprepared reservation keeps its original launch namespace.
     // Fresh intent belongs to the exact source and freezes the caller's target.
     let target_root = operation_root.unwrap_or(catalog.discovery_root());
@@ -147,16 +125,6 @@ pub(super) fn prepare<R: tauri::Runtime>(
         }),
         source_lock,
     ))
-}
-
-fn decode_launch(
-    action: &str,
-    checkpoint: &recovery::RecoveryOperationCheckpoint,
-) -> Result<Option<StandaloneCreateRequest>, String> {
-    if let Some(create) = crate::hmux::conversion::read_standalone_launch(action, checkpoint)? {
-        return Ok(Some(create));
-    }
-    crate::hmux::plain_shell_recovery::read_standalone_launch(action, checkpoint)
 }
 
 fn refusal(

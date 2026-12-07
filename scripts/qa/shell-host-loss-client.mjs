@@ -1,10 +1,11 @@
-// Native QA for #1334 (sh scripts/qa/shell-host-loss-smoke.sh), with the app
-// open and attached to two managed shells. One is empty and has moved to
-// another folder; the QA Claude stand-in runs in the other. Both Hosts are
+// Native QA for #1334 and #1340 (sh scripts/qa/shell-host-loss-smoke.sh), with
+// the app open and attached to two managed shells. One is empty and has moved
+// to another folder; the QA Claude stand-in runs in the other. Both Hosts are
 // killed: the empty shell restarts by itself, once, in the folder it was in,
 // and the agent's shell stays as it is. Its folder is then removed under it: it
-// restarts in the nearest one left. Last, the Host is killed while the pane's
-// own restart is asked for too: still one new shell.
+// restarts in the nearest one left. Then the Host is killed while the pane's
+// own restart is asked for too: still one new shell. Last, the standalone shell
+// `pane create` opened restarts by itself each time its Host dies.
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
@@ -135,6 +136,18 @@ const third = await restartedShell(empty.panelId, second.next, known, replacemen
 note("restarted-once-with-both", { requested: requested.upgrade?.outcome ?? requested.error?.code,
   seconds: third.seconds, sameFolder: third.folder === second.folder });
 if (third.folder !== second.folder) throw new Error(`the shell restarted in ${third.folder}, not ${second.folder}`);
+
+// The standalone shell restarts from its own launch, in the folder it opened
+// in, and so does its replacement.
+known.add(third.next);
+const standalone = await restartedShell(reference.panelId, reference.sessionId, known,
+  killHost(reference.sessionId));
+note("standalone-shell-restarted", { seconds: standalone.seconds, sameFolder: standalone.folder === launchFolder });
+if (standalone.folder !== launchFolder) throw new Error(`the standalone shell restarted in ${standalone.folder}`);
+known.add(standalone.next);
+const standaloneAgain = await restartedShell(reference.panelId, standalone.next, known, killHost(standalone.next));
+note("standalone-shell-restarted-again", { seconds: standaloneAgain.seconds });
+screenshot("standalone-restarted");
 
 // A minute and more after its Host died, the agent's pane says so.
 const agentPane = dure("client", "pane", "state", agent.panelId).pane;

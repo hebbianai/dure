@@ -19,7 +19,13 @@ fn native_current_app_upgrade_replays_without_a_recipe_or_runtime_activation() {
     .unwrap();
     // An ordinary app creation is request-bound; it must not need a general
     // resurrection recipe merely to acknowledge that its build is current.
-    assert!(crate::hmux::verified_resurrection_recipe(catalog.discovery_root(), &name).is_none());
+    assert!(
+        crate::hmux::standalone_replay::verified_resurrection_recipe(
+            catalog.discovery_root(),
+            &name
+        )
+        .is_none()
+    );
     let request = StandaloneUpgradeRequest {
         upgrade_id: "current-app-upgrade".into(),
         session_id: created.session_id.clone(),
