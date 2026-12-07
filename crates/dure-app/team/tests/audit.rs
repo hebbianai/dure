@@ -5,7 +5,9 @@
 
 mod support;
 
-use dure_team::audit::{AUDIT_WINDOW_MS, AuditEntry, Broken, GENESIS, seal, verify};
+use dure_team::audit::{
+    AUDIT_WINDOW_MS, AuditEntry, Broken, GENESIS, MAX_DENIALS_RECORDED, seal, verify,
+};
 use dure_team::conversation::{Range, Visibility};
 use dure_team::host::{Answer, AuditPage, Command, Query, Refusal, Reply};
 use dure_team::id::{DeviceId, LimitKind};
@@ -563,6 +565,44 @@ fn a_denial_is_recorded_once_per_window_whoever_was_denied() {
         recorded(&world, &mut from),
         ["prn-zoe conversation.read plans denied NoGrant"]
     );
+}
+
+#[test]
+fn only_so_many_denials_are_recorded_for_one_asker_in_one_window() {
+    let world = general();
+    let before = world.host.audit().len();
+    // Zoe asks for one conversation after another that she may not read,
+    // or that does not exist: each would be an entry of its own, with a
+    // name she chose.
+    let ask = |world: &World, person: &str, nth: usize, now_ms: i64| {
+        let query = timeline(&format!("guess-{nth}"));
+        assert_eq!(
+            world
+                .host
+                .ask(&world.policy, &caller_when(person, now_ms), &query),
+            Err(Refusal::Denied(DenyReason::NoGrant))
+        );
+    };
+    for nth in 0..MAX_DENIALS_RECORDED + 5 {
+        ask(&world, "prn-zoe", nth, NOW);
+    }
+    assert_eq!(world.host.audit().len(), before + MAX_DENIALS_RECORDED);
+    // The bound is each asker's own, and each window's.
+    ask(&world, "prn-theo", 0, NOW);
+    assert_eq!(world.host.audit().len(), before + MAX_DENIALS_RECORDED + 1);
+    ask(&world, "prn-zoe", 99, AUDIT_WINDOW_MS);
+    assert_eq!(world.host.audit().len(), before + MAX_DENIALS_RECORDED + 2);
+    // What she is allowed is recorded as before: the bound is on denials.
+    world
+        .host
+        .ask(
+            &world.policy,
+            &caller_when("prn-zoe", NOW),
+            &timeline("general"),
+        )
+        .expect("read");
+    assert_eq!(world.host.audit().len(), before + MAX_DENIALS_RECORDED + 3);
+    assert_eq!(verify(&world.host.audit(), None), Ok(()));
 }
 
 #[test]
