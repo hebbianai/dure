@@ -59,10 +59,26 @@ const temporaryRoots = [];
 const runningRunners = [];
 const fixtureProcesses = createDevLaunchFixtureRegistry({ timeoutMs: 5_000 });
 
-function waitFor(predicate, timeoutMs = 10_000) {
-  const deadline = Date.now() + timeoutMs;
+// `work` is whatever has to bring the state about: a pending restart or a
+// starting runner. The wait then lasts exactly as long as that work, so a slow
+// machine cannot expire it, and a state the work never reached fails with the
+// work's own outcome. Without it, the state must follow directly from something
+// the case has already done.
+function waitFor(predicate, work) {
+  const deadline = work ? Infinity : Date.now() + 10_000;
+  let outcome;
+  work?.then(
+    (value) => {
+      outcome = { value };
+    },
+    (error) => {
+      outcome = { error: error.message };
+    },
+  );
   return new Promise((resolve, reject) => {
     const poll = () => {
+      // Read first: work may reach the state and settle between two polls.
+      const ended = outcome;
       try {
         const value = predicate();
         if (value) {
@@ -70,6 +86,14 @@ function waitFor(predicate, timeoutMs = 10_000) {
           return;
         }
       } catch {}
+      if (ended) {
+        reject(
+          new Error(
+            `fixture work ended without the expected state: ${JSON.stringify(ended)}`,
+          ),
+        );
+        return;
+      }
       if (Date.now() >= deadline) {
         reject(new Error("frontend authority fixture observation timed out"));
         return;
@@ -106,6 +130,24 @@ function jsonLines(pathname) {
 
 function appStarts(pathname) {
   return jsonLines(pathname).filter((event) => event.type === "started");
+}
+
+function waitForReadyDescriptor(descriptorPath, work, accepts = () => true) {
+  return waitFor(() => {
+    const descriptor = JSON.parse(readFileSync(descriptorPath, "utf8"));
+    return descriptor.state === "ready" && accepts(descriptor)
+      ? descriptor
+      : null;
+  }, work);
+}
+
+function waitForSuccessorDescriptor(fixture, runner) {
+  return waitForReadyDescriptor(
+    fixture.descriptorPath,
+    runner.exited,
+    ({ supervisor }) =>
+      supervisor.generation !== fixture.initialDescriptor.supervisor.generation,
+  );
 }
 
 function recoveryClaimPath(descriptorPath, supervisorGeneration) {
@@ -187,6 +229,7 @@ function createFixtureRepository() {
   writeFileSync(
     join(root, "scripts", "run-dev-frontend.mjs"),
     `import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { appendFileSync, existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { computeBackendRuntimeFingerprint } from ${JSON.stringify(new URL("./lib/backend-runtime-fingerprint.mjs", import.meta.url).href)};
@@ -226,26 +269,29 @@ if (
 }
 const cleanupTrap = existsSync(process.env.DURE_TEST_FRONTEND_CLEANUP_TRAP) &&
   Number(readFileSync(process.env.DURE_TEST_FRONTEND_CLEANUP_TRAP, "utf8")) === starts;
-let cleanupHelper = null;
 let activated = false;
 process.once("message", async (message) => {
   if (message.type !== "frontend_activate") process.exit(9);
   await groupWitness.retain();
   activated = true;
   process.send({ schemaVersion: 1, type: "frontend_activated", channel, generation });
-  if (!cleanupTrap) return;
-  cleanupHelper = spawn(
-    process.execPath,
-    [
-      "-e",
-      "const { appendFileSync } = require('node:fs'); let heldSocket; process.on('SIGHUP', () => {}); process.once('SIGTERM', () => process.exit(0)); process.on('message', (_message, socket) => { heldSocket = socket; socket.on('error', () => {}); appendFileSync(process.env.DURE_TEST_FRONTEND_EVENTS, JSON.stringify({ type: 'group_helper', owner: 'frontend', pid: process.pid }) + String.fromCharCode(10)); }); setInterval(() => void heldSocket, 1000)",
-    ],
-    { stdio: ["ignore", "ignore", "ignore", "ipc"] },
-  );
 });
 process.once("disconnect", () => {
   if (!activated) process.exit(1);
 });
+// The supervisor's proof of an activated frontend is short. The helper that
+// takes over its probe boots before readiness, so the proof never waits for it.
+const cleanupHelper = cleanupTrap
+  ? spawn(
+    process.execPath,
+    [
+      "-e",
+      "const { appendFileSync } = require('node:fs'); let heldSocket; process.on('SIGHUP', () => {}); process.once('SIGTERM', () => process.exit(0)); process.on('message', (_message, socket) => { heldSocket = socket; socket.on('error', () => {}); appendFileSync(process.env.DURE_TEST_FRONTEND_EVENTS, JSON.stringify({ type: 'group_helper', owner: 'frontend', pid: process.pid }) + String.fromCharCode(10)); }); setInterval(() => void heldSocket, 1000); process.send('booted')",
+    ],
+    { stdio: ["ignore", "ignore", "ignore", "ipc"] },
+  )
+  : null;
+if (cleanupHelper) await once(cleanupHelper, "message");
 const afterRelease = (holdPath, action) => {
   if (existsSync(holdPath)) {
     setTimeout(afterRelease, 10, holdPath, action);
@@ -478,7 +524,9 @@ function spawnFixtureRunner(worktreeRoot, environment) {
   });
   const exited = new Promise((resolve, reject) => {
     child.once("error", reject);
-    child.once("exit", (code, signal) => resolve({ code, signal }));
+    child.once("exit", (code, signal) =>
+      resolve({ code, signal, stdout, stderr }),
+    );
   });
   const completed = new Promise((resolve) => {
     child.once("close", (code, signal) =>
@@ -538,22 +586,13 @@ async function createRunningFixture(instance, { legacyFrontend = false } = {}) {
   delete environment.HEBBIAN_DEV_PORT;
   fixtureProcesses.registerDescriptor(descriptorPath);
   const runner = spawnFixtureRunner(worktreeRoot, environment);
-  let initialDescriptor;
-  try {
-    initialDescriptor = await waitFor(() => {
-      if (!existsSync(descriptorPath)) return null;
-      const descriptor = JSON.parse(readFileSync(descriptorPath, "utf8"));
-      return descriptor.state === "ready" &&
-        appStarts(appEvents).length === 1 &&
-        jsonLines(frontendEvents).some((event) => event.type === "ready")
-        ? descriptor
-        : null;
-    });
-  } catch (error) {
-    throw new Error(
-      `${error.message}; runner output: ${JSON.stringify(runner.output())}`,
-    );
-  }
+  const initialDescriptor = await waitForReadyDescriptor(
+    descriptorPath,
+    runner.exited,
+    () =>
+      appStarts(appEvents).length === 1 &&
+      jsonLines(frontendEvents).some((event) => event.type === "ready"),
+  );
   const [incumbentFrontend] = jsonLines(frontendEvents).filter(
     (event) => event.type === "ready",
   );
@@ -606,11 +645,13 @@ function holdAppProof(fixture, proof) {
   writeFileSync(fixture.frontendProofHold, `${proof}\n`, { mode: 0o600 });
 }
 
-async function exitAppCandidateInHeldProof(fixture, signal) {
-  const { candidateLaunch } = await waitFor(() =>
-    jsonLines(fixture.frontendEvents).find(
-      (event) => event.type === "proof_held",
-    ),
+async function exitAppCandidateInHeldProof(fixture, restart, signal) {
+  const { candidateLaunch } = await waitFor(
+    () =>
+      jsonLines(fixture.frontendEvents).find(
+        (event) => event.type === "proof_held",
+      ),
+    restart,
   );
   expect(await signalExactProcess(candidateLaunch, signal)).toBe(true);
   await waitFor(() => processIdentity(candidateLaunch.pid) === null);
@@ -689,14 +730,10 @@ it("preserves the incumbent app and frontend when a candidate frontend fails bef
 it("preserves the incumbent when a ready app candidate exits during frontend proof", async () => {
   const fixture = await createRunningFixture("app-ready-exit");
   holdAppProof(fixture, APP_PROOF.beforeRetirement);
-  const restart = requestFixtureRestart(fixture).then(
-    (receipt) => ({ receipt }),
-    (error) => ({ error }),
-  );
-  await exitAppCandidateInHeldProof(fixture, "SIGTERM");
+  const restart = requestFixtureRestart(fixture);
+  await exitAppCandidateInHeldProof(fixture, restart, "SIGTERM");
 
-  const result = await restart;
-  expect(result.error).toMatchObject({
+  await expect(restart).rejects.toMatchObject({
     destructiveBoundaryCrossed: false,
     message: expect.stringContaining(
       "restart candidate before predecessor retirement exited",
@@ -737,14 +774,14 @@ it.runIf(process.platform !== "win32")(
     );
     writeFileSync(fixture.frontendCleanupTrap, "1\n", { mode: 0o600 });
 
-    const restart = requestFixtureRestart(fixture).then(
-      (value) => ({ value }),
-      (error) => ({ error }),
-    );
-    const helper = await waitFor(() =>
-      jsonLines(fixture.frontendEvents).find(
-        (event) => event.type === "group_helper" && event.owner === "frontend",
-      ),
+    const restart = requestFixtureRestart(fixture);
+    const helper = await waitFor(
+      () =>
+        jsonLines(fixture.frontendEvents).find(
+          (event) =>
+            event.type === "group_helper" && event.owner === "frontend",
+        ),
+      restart,
     );
     const helperIdentity = processIdentity(helper.pid);
     expect(helperIdentity).toBeTruthy();
@@ -758,8 +795,7 @@ it.runIf(process.platform !== "win32")(
     process.kill(trappedCandidate.pid, "SIGKILL");
     await waitFor(() => processIdentity(trappedCandidate.pid) === null);
 
-    const { error: restartFailure } = await restart;
-    expect(restartFailure).toMatchObject({
+    await expect(restart).rejects.toMatchObject({
       destructiveBoundaryCrossed: false,
       message: expect.stringContaining("lost exact readiness during activation"),
     });
@@ -780,10 +816,7 @@ it.runIf(process.platform !== "win32")(
 
     unlinkSync(fixture.frontendCleanupTrap);
     await requestFixtureRestart(fixture);
-    const recovered = await waitFor(() => {
-      const descriptor = JSON.parse(readFileSync(fixture.descriptorPath, "utf8"));
-      return descriptor.state === "ready" ? descriptor : null;
-    });
+    const recovered = await waitForReadyDescriptor(fixture.descriptorPath);
     expect(recovered.candidateFrontend).toBeUndefined();
     expect(processGroupAlive(fixture.initialDescriptor.frontend.pid)).toBe(false);
     expect(processIdentity(recovered.frontend.pid)).toBe(
@@ -808,24 +841,26 @@ it.runIf(process.platform !== "win32").each([
     writeFileSync(fixture.appCleanupTrap, "1\n", { mode: 0o600 });
     holdAppProof(fixture, APP_PROOF.beforeCommit);
 
-    const restart = requestFixtureRestart(fixture).then(
-      (value) => ({ value }),
-      (error) => ({ error }),
-    );
-    const helper = await waitFor(() =>
-      jsonLines(fixture.appEvents).find(
-        (event) => event.type === "group_helper" && event.owner === "app",
-      ),
+    const restart = requestFixtureRestart(fixture);
+    const helper = await waitFor(
+      () =>
+        jsonLines(fixture.appEvents).find(
+          (event) => event.type === "group_helper" && event.owner === "app",
+        ),
+      restart,
     );
     const helperGroupId = processGroupId(helper.pid);
     if (frontend === "lost") {
       writeFileSync(fixture.wrongGeneration, "wrong\n", { mode: 0o600 });
     }
-    const leader = await exitAppCandidateInHeldProof(fixture, "SIGKILL");
+    const leader = await exitAppCandidateInHeldProof(
+      fixture,
+      restart,
+      "SIGKILL",
+    );
     expect(helperGroupId).toBe(leader.pid);
 
-    const { error: restartFailure } = await restart;
-    expect(restartFailure).toMatchObject({
+    await expect(restart).rejects.toMatchObject({
       destructiveBoundaryCrossed: true,
       message: expect.stringContaining(reason),
     });
@@ -839,13 +874,14 @@ it.runIf(process.platform !== "win32").each([
     );
     await waitFor(() => !existsSync(fixture.descriptorPath));
 
-    spawnFixtureRunner(fixture.worktreeRoot, fixture.environment);
-    const recovered = await waitFor(() => {
-      const descriptor = JSON.parse(
-        readFileSync(fixture.descriptorPath, "utf8"),
-      );
-      return descriptor.state === "ready" ? descriptor : null;
-    });
+    const successor = spawnFixtureRunner(
+      fixture.worktreeRoot,
+      fixture.environment,
+    );
+    const recovered = await waitForReadyDescriptor(
+      fixture.descriptorPath,
+      successor.exited,
+    );
     expect(recovered.candidateLaunch).toBeUndefined();
     expect(processIdentity(recovered.launch.pid)).toBe(
       recovered.launch.processIdentity,
@@ -859,10 +895,12 @@ it("converges on the exact incumbent after strict-port conflict and one re-probe
   writeFileSync(fixture.portConflictHold, "hold\n", { mode: 0o600 });
 
   const restart = requestFixtureRestart(fixture);
-  await waitFor(() =>
-    jsonLines(fixture.frontendEvents).some(
-      (event) => event.type === "failed" && event.code === "EADDRINUSE",
-    ),
+  await waitFor(
+    () =>
+      jsonLines(fixture.frontendEvents).some(
+        (event) => event.type === "failed" && event.code === "EADDRINUSE",
+      ),
+    restart,
   );
   unlinkSync(fixture.wrongGeneration);
   unlinkSync(fixture.portConflictHold);
@@ -1210,7 +1248,6 @@ it.runIf(process.platform !== "win32")(
   "adopts the exact app and frontend after supervisor SIGKILL",
   async () => {
     const fixture = await createRunningFixture("frontend-adopt");
-    const previousSupervisor = fixture.initialDescriptor.supervisor;
     fixture.runner.child.kill("SIGKILL");
     await expect(fixture.runner.exited).resolves.toMatchObject({
       code: null,
@@ -1227,15 +1264,7 @@ it.runIf(process.platform !== "win32")(
       fixture.worktreeRoot,
       fixture.environment,
     );
-    const adopted = await waitFor(() => {
-      const descriptor = JSON.parse(
-        readFileSync(fixture.descriptorPath, "utf8"),
-      );
-      return descriptor.state === "ready" &&
-        descriptor.supervisor.generation !== previousSupervisor.generation
-        ? descriptor
-        : null;
-    });
+    const adopted = await waitForSuccessorDescriptor(fixture, successor);
     expect(adopted.launch).toEqual(fixture.initialDescriptor.launch);
     expect(adopted.frontend).toEqual(fixture.initialDescriptor.frontend);
     expect(
@@ -1290,16 +1319,7 @@ it.runIf(process.platform !== "win32")(
       fixture.worktreeRoot,
       fixture.environment,
     );
-    const recovered = await waitFor(() => {
-      const descriptor = JSON.parse(
-        readFileSync(fixture.descriptorPath, "utf8"),
-      );
-      return descriptor.state === "ready" &&
-        descriptor.supervisor.generation !==
-          fixture.initialDescriptor.supervisor.generation
-        ? descriptor
-        : null;
-    });
+    const recovered = await waitForSuccessorDescriptor(fixture, successor);
 
     expect(recovered.launch).toEqual(fixture.initialDescriptor.launch);
     expect(recovered.frontend.generation).not.toBe(
@@ -1325,17 +1345,11 @@ it.runIf(process.platform !== "win32")(
     const fixture = await createRunningFixture("frontend-watch");
     fixture.runner.child.kill("SIGKILL");
     await fixture.runner.exited;
-    spawnFixtureRunner(fixture.worktreeRoot, fixture.environment);
-    const adopted = await waitFor(() => {
-      const descriptor = JSON.parse(
-        readFileSync(fixture.descriptorPath, "utf8"),
-      );
-      return descriptor.state === "ready" &&
-        descriptor.supervisor.generation !==
-          fixture.initialDescriptor.supervisor.generation
-        ? descriptor
-        : null;
-    });
+    const successor = spawnFixtureRunner(
+      fixture.worktreeRoot,
+      fixture.environment,
+    );
+    const adopted = await waitForSuccessorDescriptor(fixture, successor);
 
     process.kill(adopted.frontend.pid, "SIGTERM");
     await waitFor(() => {
@@ -1375,16 +1389,7 @@ it.runIf(process.platform !== "win32")(
       fixture.worktreeRoot,
       fixture.environment,
     );
-    const adopted = await waitFor(() => {
-      const descriptor = JSON.parse(
-        readFileSync(fixture.descriptorPath, "utf8"),
-      );
-      return descriptor.state === "ready" &&
-        descriptor.supervisor.generation !==
-          fixture.initialDescriptor.supervisor.generation
-        ? descriptor
-        : null;
-    });
+    const adopted = await waitForSuccessorDescriptor(fixture, successor);
 
     process.kill(adopted.launch.pid, "SIGTERM");
     await waitFor(() => {
@@ -1443,15 +1448,11 @@ it.runIf(process.platform !== "win32")(
     ).toHaveLength(0);
 
     unlinkSync(claimPath);
-    spawnFixtureRunner(fixture.worktreeRoot, fixture.environment);
-    await waitFor(() => {
-      const descriptor = JSON.parse(
-        readFileSync(fixture.descriptorPath, "utf8"),
-      );
-      return descriptor.state === "ready" &&
-        descriptor.supervisor.generation !==
-          fixture.initialDescriptor.supervisor.generation;
-    });
+    const successor = spawnFixtureRunner(
+      fixture.worktreeRoot,
+      fixture.environment,
+    );
+    await waitForSuccessorDescriptor(fixture, successor);
   },
 );
 
@@ -1578,19 +1579,12 @@ await reclaimStaleDescriptor({
       spawnFixtureRunner(fixture.worktreeRoot, fixture.environment),
       spawnFixtureRunner(fixture.worktreeRoot, fixture.environment),
     ];
-    const recovered = await waitFor(() => {
-      const descriptor = JSON.parse(
-        readFileSync(fixture.descriptorPath, "utf8"),
-      );
-      return descriptor.state === "ready" &&
-        descriptor.supervisor.generation !==
-          crashedDescriptor.supervisor.generation &&
-        successors.some(
-          ({ child }) => child.pid === descriptor.supervisor.pid,
-        )
-        ? descriptor
-        : null;
-    });
+    const recovered = await waitForReadyDescriptor(
+      fixture.descriptorPath,
+      Promise.all(successors.map(({ exited }) => exited)),
+      ({ supervisor }) =>
+        successors.some(({ child }) => child.pid === supervisor.pid),
+    );
     const loser = successors.find(
       ({ child }) => child.pid !== recovered.supervisor.pid,
     );
@@ -1644,15 +1638,15 @@ it.runIf(process.platform !== "win32")(
       })}\n`,
     );
 
-    spawnFixtureRunner(fixture.worktreeRoot, fixture.environment);
-    const recovered = await waitFor(() => {
-      const descriptor = JSON.parse(
-        readFileSync(fixture.descriptorPath, "utf8"),
-      );
-      return descriptor.state === "ready" && descriptor.frontend
-        ? descriptor
-        : null;
-    });
+    const successor = spawnFixtureRunner(
+      fixture.worktreeRoot,
+      fixture.environment,
+    );
+    const recovered = await waitForReadyDescriptor(
+      fixture.descriptorPath,
+      successor.exited,
+      ({ frontend }) => frontend,
+    );
     expect(processIdentity(fixture.initialDescriptor.launch.pid)).toBeNull();
     expect(processIdentity(legacyLaunch.pid)).toBeNull();
     expect(recovered.launch.generation).not.toBe(
@@ -1739,16 +1733,15 @@ it.runIf(process.platform !== "win32")(
       })}\n`,
     );
 
-    spawnFixtureRunner(fixture.worktreeRoot, fixture.environment);
-    const recovered = await waitFor(() => {
-      const descriptor = JSON.parse(
-        readFileSync(fixture.descriptorPath, "utf8"),
-      );
-      return descriptor.state === "ready" &&
-        descriptor.supervisor.generation !== claimantGeneration
-        ? descriptor
-        : null;
-    });
+    const successor = spawnFixtureRunner(
+      fixture.worktreeRoot,
+      fixture.environment,
+    );
+    const recovered = await waitForReadyDescriptor(
+      fixture.descriptorPath,
+      successor.exited,
+      ({ supervisor }) => supervisor.generation !== claimantGeneration,
+    );
     expect(existsSync(claimPath)).toBe(true);
     expect(
       existsSync(recoveryClaimPath(fixture.descriptorPath, claimantGeneration)),
@@ -1992,15 +1985,12 @@ it.runIf(process.platform !== "win32")(
       spawnFixtureRunner(fixture.worktreeRoot, fixture.environment),
       spawnFixtureRunner(fixture.worktreeRoot, fixture.environment),
     ];
-    const winner = await waitFor(() => {
-      const descriptor = JSON.parse(
-        readFileSync(fixture.descriptorPath, "utf8"),
-      );
-      return descriptor.state === "ready" &&
-        contenders.some(({ child }) => child.pid === descriptor.supervisor.pid)
-        ? descriptor
-        : null;
-    });
+    const winner = await waitForReadyDescriptor(
+      fixture.descriptorPath,
+      Promise.all(contenders.map(({ exited }) => exited)),
+      ({ supervisor }) =>
+        contenders.some(({ child }) => child.pid === supervisor.pid),
+    );
     const loser = contenders.find(
       ({ child }) => child.pid !== winner.supervisor.pid,
     );
@@ -2048,16 +2038,7 @@ it.runIf(process.platform !== "win32")(
       fixture.worktreeRoot,
       fixture.environment,
     );
-    const recovered = await waitFor(() => {
-      const descriptor = JSON.parse(
-        readFileSync(fixture.descriptorPath, "utf8"),
-      );
-      return descriptor.state === "ready" &&
-        descriptor.supervisor.generation !==
-          fixture.initialDescriptor.supervisor.generation
-        ? descriptor
-        : null;
-    });
+    const recovered = await waitForSuccessorDescriptor(fixture, successor);
     expect(recovered.launch).toEqual(fixture.initialDescriptor.launch);
     expect(recovered.frontend.generation).not.toBe(
       fixture.initialDescriptor.frontend.generation,
