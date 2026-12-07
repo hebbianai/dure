@@ -164,7 +164,7 @@ describe("dure runs response", () => {
       .toBe(`${test.entry.name} has no finished turn to show yet. Read its terminal with dure read ${test.entry.name}.`);
     test.setAnswer({ interface: "chat" });
     expect(formatRunsCommand(await test.run(["response", test.entry.name])))
-      .toContain(`Read its conversation with dure transcript ${test.entry.agentId}.`);
+      .toContain(`Read its conversation with dure transcript ${test.entry.name}.`);
   });
 
   it("refuses a malformed answer instead of printing it", async () => {

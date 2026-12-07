@@ -5,6 +5,7 @@ import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { isDureDomainIdV1, isDureProviderConversationRefV1 } from "./contracts/protocol-identity.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { runReceiptSummary } from "./run-presentation.mjs";
+import { withAgentId } from "./run-reference.mjs";
 
 /** The Hmux create refusal for a conversation another managed session holds. */
 const CONVERSATION_WRITER_CONFLICT = "hmux_managed_conversation_writer_conflict";
@@ -98,9 +99,9 @@ export async function collectRunConversationResume({
 
 export function formatRunConversationResume(report) {
   const head = `${report.providerId} conversation ${report.conversationId}: ${report.state}`;
-  return [
+  return withAgentId([
     head,
-    ...(report.agentId ? [`Agent: ${report.agentId} (${report.agentName}) in project ${report.projectId}` +
+    ...(report.agentId ? [`Agent: ${report.agentName} in project ${report.projectId}` +
       (report.worktreePath ? `, worktree ${report.worktreePath}` : "")] : []),
     ...(report.state === "preview" ? [
       `Apply starts a new terminal Agent on this conversation in ${report.worktreePath
@@ -113,5 +114,5 @@ export function formatRunConversationResume(report) {
       `${report.state === "preview" ? "Apply" : "Retry"}: ${dureCommandLine(report.continuation.apply)}`,
       `Status: ${dureCommandLine(report.continuation.status)}`,
     ] : []),
-  ].join("\n");
+  ], report).join("\n");
 }
