@@ -107,7 +107,7 @@ impl TerminalWidths {
         self.snapshot_locked(&self.state.lock().unwrap_or_else(|error| error.into_inner()))
     }
 
-    fn update(&self, id: u64, observation: Option<Observation>) {
+    pub(crate) fn update(&self, id: u64, observation: Option<Observation>) {
         let snapshot = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             if state.observations.get(&id) == observation.as_ref() {
