@@ -5,8 +5,7 @@ use hmux_client::recovery_journal::{
     reserve_prepared_observed,
 };
 use hmux_runtime_contract::{
-    ManagedCreateGenerationFence, ManagedCreateReceipt, ManagedStopReceipt,
-    ManagedStopReconcileRequest,
+    ManagedCreateGenerationFence, ManagedStopReceipt, ManagedStopReconcileRequest,
 };
 use std::path::Path;
 
@@ -36,7 +35,7 @@ pub(super) fn resume(
     }?;
     match reserved {
         RecoveryReservationState::Pending(reservation) => {
-            continue_pending(catalog.discovery_root(), reservation, None).map(Some)
+            continue_pending(catalog.discovery_root(), reservation).map(Some)
         }
         RecoveryReservationState::Completed(_) => {
             let target = replacement_root_request(&request).map_err(|error| error.to_string())?;
@@ -48,7 +47,6 @@ pub(super) fn resume(
 pub(super) fn execute(
     request: ManagedCreateRequest,
     stop: ManagedStopRequest,
-    ready: Option<Box<ManagedCreateReceipt>>,
 ) -> Result<ManagedCreateAdvanceBrokerResponse, String> {
     let catalog = LocalSessionCatalog::from_environment().map_err(|error| error.to_string())?;
     let identity = identity(&request);
@@ -66,14 +64,12 @@ pub(super) fn execute(
     }?;
     match reserved {
         RecoveryReservationState::Pending(reservation) => {
-            continue_pending(catalog.discovery_root(), reservation, ready)
+            continue_pending(catalog.discovery_root(), reservation)
         }
         RecoveryReservationState::Completed(_) => {
             let target =
                 replacement_root_request(&prepared.request).map_err(|error| error.to_string())?;
-            Ok(ready
-                .map(ManagedCreateAdvanceBrokerResponse::Advanced)
-                .unwrap_or_else(|| launch_target(&target, false)))
+            Ok(launch_target(&target, false))
         }
     }
 }
@@ -97,7 +93,7 @@ fn retire_source(prepared: &PreparedReplacement) -> Result<Option<ManagedStopRec
     };
     match super::source_retirement(&prepared.request)? {
         None => Ok(None),
-        Some(current) if current.stop != prepared.stop => stop_managed_provider(&current.stop)
+        Some(current) if current != prepared.stop => stop_managed_provider(&current)
             .map(Some)
             .map_err(|error| error.to_string()),
         Some(_) => Err(refusal),
@@ -133,7 +129,6 @@ fn retirement_owner(stop: &ManagedStopRequest) -> Result<Option<ManagedStopRecon
 fn continue_pending(
     root: &Path,
     mut reservation: RecoveryReservation,
-    ready: Option<Box<ManagedCreateReceipt>>,
 ) -> Result<ManagedCreateAdvanceBrokerResponse, String> {
     let payload = &reservation
         .operation_checkpoint()
@@ -189,9 +184,7 @@ fn continue_pending(
         }
     }
     let target = replacement_root_request(&prepared.request).map_err(|error| error.to_string())?;
-    let result = ready
-        .map(ManagedCreateAdvanceBrokerResponse::Advanced)
-        .unwrap_or_else(|| launch_target(&target, true));
+    let result = launch_target(&target, true);
     if let ManagedCreateAdvanceBrokerResponse::Advanced(receipt) = &result {
         #[cfg(unix)]
         let _phase = broker_timing::phase(Phase::ReplacementCompletion);

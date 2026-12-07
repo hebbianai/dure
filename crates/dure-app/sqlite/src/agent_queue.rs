@@ -120,7 +120,7 @@ pub(crate) async fn has_pending_on(
 /// Cancels the input still queued for `binding`'s conversation, in its own
 /// timeline, so the conversation shows it was not delivered: when a runtime
 /// replacement resumes another conversation (a prompt written for one
-/// conversation is never sent into another), and when the Agent moves to a
+/// conversation is never sent into another), and when the Agent ends on a
 /// runtime that runs no queued input ([`settle_for_selection_on`]).
 pub(crate) async fn cancel_pending_on(
     connection: &mut SqliteConnection,
@@ -158,24 +158,21 @@ const fn runs_queued_input(profile: AgentInteractionProfileV1) -> bool {
     }
 }
 
-/// Refuses input for an Agent that is in a terminal, or whose change of
-/// runtime ends in one: nothing would ever start it. Input queued before such
-/// a change is canceled when the change commits ([`settle_for_selection_on`]).
+/// Refuses input for an Agent that ends in a terminal: nothing would ever
+/// start it. An Agent ends where its change of runtime takes it, or stays
+/// where it is when none is under way. Input already queued when it ends in a
+/// terminal is canceled then ([`settle_for_selection_on`]).
 async fn ensure_runs_queued_input_on(
     connection: &mut SqliteConnection,
     agent_id: &AgentIdV1,
 ) -> Result<(), DomainStoreErrorV1> {
-    let selected = selection_on(connection, agent_id)
-        .await?
-        .map(|selection| selection.interaction_profile);
-    let switching_to = active_transition_on(connection, agent_id)
-        .await?
-        .map(|transition| transition.intent.target_interaction_profile);
-    if selected
-        .into_iter()
-        .chain(switching_to)
-        .all(runs_queued_input)
-    {
+    let ends_in = match active_transition_on(connection, agent_id).await? {
+        Some(transition) => Some(transition.intent.target_interaction_profile),
+        None => selection_on(connection, agent_id)
+            .await?
+            .map(|selection| selection.interaction_profile),
+    };
+    if ends_in.is_none_or(runs_queued_input) {
         return Ok(());
     }
     Err(DomainStoreErrorV1::Unavailable {
@@ -185,18 +182,20 @@ async fn ensure_runs_queued_input_on(
     })
 }
 
-/// Settles the queue of an Agent whose runtime selection just changed. On a
-/// runtime that runs no queued input, the input still waiting in its
+/// Settles the queue of an Agent whose change of runtime ended on `selection`
+/// at `at_ms`: a new one, or the one it had when the change kept its source.
+/// On a runtime that runs no queued input, the input still waiting in its
 /// conversation is canceled there instead of waiting forever.
 pub(crate) async fn settle_for_selection_on(
     connection: &mut SqliteConnection,
     selection: &AgentRuntimeSelectionV1,
+    at_ms: i64,
 ) -> Result<(), DomainStoreErrorV1> {
     if runs_queued_input(selection.interaction_profile) {
         return Ok(());
     }
     match binding_for_agent_on(connection, &selection.agent_id).await? {
-        Some(binding) => cancel_pending_on(connection, &binding, selection.updated_at_ms).await,
+        Some(binding) => cancel_pending_on(connection, &binding, at_ms).await,
         None => Ok(()),
     }
 }

@@ -42,7 +42,9 @@ struct DevicesFile {
 /// 토큰이 프런트엔드로 나가는 유일한 순간은 방금 만들어 QR 에 실을 때 하나뿐이다
 /// (`register` 의 반환값). 목록 조회가 토큰을 함께 주면 그 값이 화면 상태와
 /// 개발자 도구와 로그에 계속 살아 있게 된다.
-#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+///
+/// The desktop app also reads it back from `phone_hub.devices`.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct PairedDevice {
     pub device_id: String,
     pub label: String,

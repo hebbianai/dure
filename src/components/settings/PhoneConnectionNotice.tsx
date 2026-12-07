@@ -1,0 +1,154 @@
+/**
+ * Settings → Mobile when phones cannot connect, or their list cannot be
+ * read (#1246, design v2 4.6).
+ *
+ * One sentence and one action, in the page's warn Alert layout (the same card
+ * as a failed device removal). Codes and raw reasons stay behind the failure
+ * detail affordance, never in the sentence. The causes and their copy are
+ * data in `HUB_NOTICES`; these components only draw a notice and run its
+ * action. What follows an action arrives as a new host state.
+ */
+
+import { useState } from "react";
+import { DialogActionFooter } from "@/components/common/DialogActionFooter";
+import {
+	CopyFailureDetailsButton,
+	FailureDetailsPanel,
+	ViewFailureDetailsButton,
+} from "@/components/common/FailureDetails";
+import { Alert } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import {
+	Dialog,
+	DialogContent,
+	DialogDescription,
+	DialogHeader,
+	DialogTitle,
+} from "@/components/ui/dialog";
+import { HUB_NOTICE_ACTION, type HubHostNotice } from "@/lib/hub/hostState";
+import { t } from "@/lib/i18n";
+import { hubHostAct } from "@/lib/ipc";
+import { HUB_NOTICES } from "@/lib/settings/mobilePairing";
+
+/** The notice for why phones cannot connect, as the host task published it. */
+export function PhoneConnectionNotice({ notice }: { notice: HubHostNotice }) {
+	const copy = HUB_NOTICES[notice.cause];
+	return (
+		<MobileNotice
+			sentence={t(copy.sentence)}
+			details={"reason" in notice ? notice.reason : undefined}
+			action={{
+				label: t(copy.action),
+				run: () => hubHostAct(HUB_NOTICE_ACTION[notice.cause]),
+				confirm: copy.confirm && {
+					title: t(copy.confirm.title),
+					description: t(copy.confirm.description),
+					destructive: copy.confirm.destructive,
+				},
+			}}
+		/>
+	);
+}
+
+/** One sentence, one action, and the technical details on demand. */
+export function MobileNotice({
+	sentence,
+	details,
+	action,
+}: {
+	sentence: string;
+	/** What the failure detail affordance copies and shows. */
+	details?: string;
+	action: {
+		label: string;
+		run: () => Promise<void>;
+		/** Asked before the action runs. */
+		confirm?: { title: string; description: string; destructive?: boolean };
+	};
+}) {
+	const [confirming, setConfirming] = useState(false);
+	const [busy, setBusy] = useState(false);
+	const [failure, setFailure] = useState<string | undefined>();
+	const [detailsOpen, setDetailsOpen] = useState(false);
+	const shownDetails = [details, failure].filter(Boolean).join("\n");
+
+	const act = async () => {
+		setBusy(true);
+		setFailure(undefined);
+		try {
+			await action.run();
+		} catch (cause) {
+			setFailure(String(cause));
+		} finally {
+			setBusy(false);
+			setConfirming(false);
+		}
+	};
+
+	return (
+		<>
+			<Alert
+				icon={false}
+				tone="warn"
+				role="alert"
+				className="grid gap-2 text-sm"
+			>
+				<div className="grid gap-1">
+					<p className="font-medium">{sentence}</p>
+					{failure !== undefined && (
+						<p className="text-muted-foreground">
+							{t("settings.mobile.connection.actionFailed")}
+						</p>
+					)}
+				</div>
+				<div className="flex flex-wrap items-center gap-2">
+					<Button
+						type="button"
+						variant="outline"
+						size="sm"
+						disabled={busy}
+						onClick={() => (action.confirm ? setConfirming(true) : void act())}
+					>
+						{action.label}
+					</Button>
+					{shownDetails && (
+						<>
+							<CopyFailureDetailsButton details={shownDetails} />
+							<ViewFailureDetailsButton
+								open={detailsOpen}
+								onToggle={() => setDetailsOpen((open) => !open)}
+							/>
+						</>
+					)}
+				</div>
+				{shownDetails && detailsOpen && (
+					<FailureDetailsPanel details={shownDetails} />
+				)}
+			</Alert>
+			{action.confirm && (
+				<Dialog
+					open={confirming}
+					onOpenChange={(open) => {
+						if (!open && !busy) setConfirming(false);
+					}}
+				>
+					<DialogContent showCloseButton={false}>
+						<DialogHeader>
+							<DialogTitle>{action.confirm.title}</DialogTitle>
+							<DialogDescription>
+								{action.confirm.description}
+							</DialogDescription>
+						</DialogHeader>
+						<DialogActionFooter
+							onCancel={() => setConfirming(false)}
+							confirmLabel={action.label}
+							busy={busy}
+							variant={action.confirm.destructive ? "destructive" : "default"}
+							onConfirm={() => void act()}
+						/>
+					</DialogContent>
+				</Dialog>
+			)}
+		</>
+	);
+}
