@@ -77,6 +77,9 @@ pub enum IdentityError {
     Generate(String),
     /// 저장된 파일이 인증서가 아니다.
     Corrupt(&'static str),
+    /// A file of an identity a host was given is gone. The host stops rather
+    /// than become a new hub that no paired phone can pin.
+    Missing(&'static str),
 }
 
 impl std::fmt::Display for IdentityError {
@@ -89,6 +92,10 @@ impl std::fmt::Display for IdentityError {
             Self::Corrupt(detail) => write!(
                 formatter,
                 "Could not read the saved hub identity: {detail}. Deleting the file regenerates it, but paired devices must be paired again with the new fingerprint"
+            ),
+            Self::Missing(file) => write!(
+                formatter,
+                "The hub identity is incomplete: {file} is missing. Paired phones reach this computer again once it is restored"
             ),
         }
     }
@@ -127,14 +134,7 @@ fn server_id_path(root: &Path) -> PathBuf {
 pub fn load_or_create_server_id(root: &Path) -> Result<String, IdentityError> {
     let path = server_id_path(root);
     if path.is_file() {
-        let stored = std::fs::read_to_string(&path)?;
-        let stored = stored.trim().to_string();
-        // 빈 파일은 "아직 없음" 이 아니라 **망가진 상태**다. 조용히 새로
-        // 만들면 릴레이에 등록된 이름이 바뀌고, 폰들은 이유 없이 못 붙는다.
-        if stored.is_empty() {
-            return Err(IdentityError::Corrupt("The saved server ID is empty"));
-        }
-        return Ok(stored);
+        return load_server_id(root);
     }
 
     let mut bytes = [0u8; 16];
@@ -149,6 +149,44 @@ pub fn load_or_create_server_id(root: &Path) -> Result<String, IdentityError> {
     Ok(server_id)
 }
 
+/// The server ID of an identity a host was given. Unlike
+/// [`load_or_create_server_id`], a missing file is an error, never a new name.
+pub fn load_server_id(root: &Path) -> Result<String, IdentityError> {
+    let stored = read_identity_file(&server_id_path(root), "hub-server-id")?;
+    let stored = String::from_utf8(stored)
+        .map_err(|_| IdentityError::Corrupt("The saved server ID is not text"))?
+        .trim()
+        .to_string();
+    // 빈 파일은 "아직 없음" 이 아니라 **망가진 상태**다. 조용히 새로
+    // 만들면 릴레이에 등록된 이름이 바뀌고, 폰들은 이유 없이 못 붙는다.
+    if stored.is_empty() {
+        return Err(IdentityError::Corrupt("The saved server ID is empty"));
+    }
+    Ok(stored)
+}
+
+/// The certificate of an identity a host was given. Unlike
+/// [`load_or_create_certificate`], a missing file is an error, never a new
+/// certificate.
+pub fn load_certificate(root: &Path) -> Result<HubCertificate, IdentityError> {
+    let der = read_identity_file(&certificate_path(root), "hub-certificate.der")?;
+    let private_key_der = read_identity_file(&key_path(root), "hub-certificate-key.der")?;
+    if der.is_empty() || private_key_der.is_empty() {
+        return Err(IdentityError::Corrupt("The file is empty"));
+    }
+    Ok(HubCertificate {
+        der,
+        private_key_der,
+    })
+}
+
+fn read_identity_file(path: &Path, name: &'static str) -> Result<Vec<u8>, IdentityError> {
+    std::fs::read(path).map_err(|error| match error.kind() {
+        std::io::ErrorKind::NotFound => IdentityError::Missing(name),
+        _ => IdentityError::Io(error),
+    })
+}
+
 /// 이 기계의 인증서. 없으면 만들고, 있으면 그대로 쓴다.
 ///
 /// 만들 때 개인키를 0600 으로 쓴다. 앱 데이터 디렉터리는 보통 사용자만 읽을 수
@@ -158,15 +196,7 @@ pub fn load_or_create_certificate(root: &Path) -> Result<HubCertificate, Identit
     let certificate = certificate_path(root);
     let key = key_path(root);
     if certificate.is_file() && key.is_file() {
-        let der = std::fs::read(&certificate)?;
-        let private_key_der = std::fs::read(&key)?;
-        if der.is_empty() || private_key_der.is_empty() {
-            return Err(IdentityError::Corrupt("The file is empty"));
-        }
-        return Ok(HubCertificate {
-            der,
-            private_key_der,
-        });
+        return load_certificate(root);
     }
 
     std::fs::create_dir_all(root)?;
@@ -281,6 +311,35 @@ pub fn authenticate<'a>(presented: &str, devices: &'a [DeviceToken]) -> Option<&
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_identity_a_host_was_given_is_never_minted_again() {
+        let root = tempfile::tempdir().unwrap();
+
+        assert!(matches!(
+            load_certificate(root.path()),
+            Err(IdentityError::Missing("hub-certificate.der"))
+        ));
+        assert!(matches!(
+            load_server_id(root.path()),
+            Err(IdentityError::Missing("hub-server-id"))
+        ));
+        assert!(
+            std::fs::read_dir(root.path()).unwrap().next().is_none(),
+            "a load wrote something"
+        );
+
+        let created = load_or_create_certificate(root.path()).unwrap();
+        let server_id = load_or_create_server_id(root.path()).unwrap();
+        assert_eq!(load_certificate(root.path()).unwrap().der, created.der);
+        assert_eq!(load_server_id(root.path()).unwrap(), server_id);
+
+        std::fs::remove_file(root.path().join("hub-certificate-key.der")).unwrap();
+        assert!(matches!(
+            load_certificate(root.path()),
+            Err(IdentityError::Missing("hub-certificate-key.der"))
+        ));
+    }
 
     #[test]
     fn a_certificate_is_created_once_and_reused() {

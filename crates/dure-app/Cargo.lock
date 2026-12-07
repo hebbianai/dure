@@ -941,6 +941,7 @@ dependencies = [
  "dure-provider-hooks",
  "dure-provider-profile",
  "dure-relay",
+ "fs2",
  "getrandom 0.4.3",
  "hmux-client",
  "hmux-runtime-contract",

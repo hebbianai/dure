@@ -58,7 +58,7 @@ const OWNED_RESTART_BIND_INTERVAL: std::time::Duration = std::time::Duration::fr
 /// `CONNECTION_TIMEOUT` 과 다른 것을 재는 값이다. 그쪽은 read 하나가 기다리는
 /// 시간이고 이쪽은 연결이 인증 없이 살아 있을 수 있는 총 시간이다. 앞의 것만
 /// 있으면 read 마다 예산이 새로 나와서 천천히 흘려보내는 상대를 막지 못한다.
-const PRE_AUTH_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
+pub(super) const PRE_AUTH_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// 붙어 놓고 아무것도 보내지 않는 상대가 슬롯을 잡아 두지 못하게 하는 시간.
 const CONNECTION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
@@ -375,6 +375,9 @@ impl StoppedEndpoint {
 #[derive(Default)]
 pub(super) struct LiveConnections {
     entries: Mutex<Vec<LiveConnection>>,
+    /// Wakes the deadline sweeper ([`Self::enforce_deadlines`]) when a
+    /// connection arrives or the registry closes.
+    changed: std::sync::Condvar,
     next_id: AtomicUsize,
     /// `close_all` 이 한 번이라도 돌았다. 그 뒤로는 아무것도 등록하지 않는다.
     ///
@@ -437,6 +440,7 @@ impl LiveConnections {
             authenticated: Arc::clone(&authenticated),
             device_id: Arc::clone(&device_id),
         });
+        self.changed.notify_all();
         Some(ConnectionRegistration {
             id,
             authenticated,
@@ -469,17 +473,47 @@ impl LiveConnections {
     /// 등록부에서 지우지는 않는다. 지우는 것은 연결 스레드의 몫이고, 그 스레드는
     /// 닫힌 소켓에서 곧 오류를 받아 빠져나온다 — 여기서 함께 지우면 같은 id 를
     /// 두 번 지우는 경합이 생긴다.
+    #[cfg(test)]
     fn close_expired(&self) {
-        let now = std::time::Instant::now();
         let entries = self
             .entries
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        for entry in entries.iter() {
-            if entry.authenticated.load(Ordering::Acquire) || now < entry.deadline {
-                continue;
-            }
-            let _ = entry.handle.shutdown(std::net::Shutdown::Both);
+        close_expired_in(&entries, std::time::Instant::now());
+    }
+
+    /// Close each connection that has not authenticated by its deadline, from
+    /// a thread of its own, until [`Self::close_all`]. The thread sleeps until
+    /// the earliest deadline still pending, so the budget never depends on a
+    /// loop waking for something else: the relay link's loop blocks on its
+    /// control socket, and the listener's on `accept`.
+    pub(super) fn enforce_deadlines(self: &Arc<Self>) -> std::io::Result<()> {
+        let registry = Arc::clone(self);
+        std::thread::Builder::new()
+            .name("hub-pre-auth-deadlines".to_string())
+            .spawn(move || registry.sweep())
+            .map(|_| ())
+    }
+
+    fn sweep(&self) {
+        let mut entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        while !self.closed.load(Ordering::Acquire) {
+            let now = std::time::Instant::now();
+            entries = match close_expired_in(&entries, now) {
+                Some(next) => {
+                    self.changed
+                        .wait_timeout(entries, next.saturating_duration_since(now))
+                        .unwrap_or_else(|error| error.into_inner())
+                        .0
+                }
+                None => self
+                    .changed
+                    .wait(entries)
+                    .unwrap_or_else(|error| error.into_inner()),
+            };
         }
     }
 
@@ -496,6 +530,7 @@ impl LiveConnections {
         for entry in entries.iter() {
             let _ = entry.handle.shutdown(std::net::Shutdown::Both);
         }
+        self.changed.notify_all();
     }
 
     pub(super) fn close_device(&self, device_id: &str) {
@@ -515,6 +550,26 @@ impl LiveConnections {
             }
         }
     }
+}
+
+/// Close each connection in `entries` that is past its deadline without
+/// having authenticated, and answer when the next pending one expires.
+fn close_expired_in(
+    entries: &[LiveConnection],
+    now: std::time::Instant,
+) -> Option<std::time::Instant> {
+    let mut next = None::<std::time::Instant>;
+    for entry in entries {
+        if entry.authenticated.load(Ordering::Acquire) {
+            continue;
+        }
+        if now < entry.deadline {
+            next = Some(next.map_or(entry.deadline, |next| next.min(entry.deadline)));
+        } else {
+            let _ = entry.handle.shutdown(std::net::Shutdown::Both);
+        }
+    }
+    next
 }
 
 /// 목록을 만들어 주는 것.
@@ -705,6 +760,11 @@ impl HubServer {
 
         let stop = Arc::new(AtomicBool::new(false));
         let connections = Arc::new(LiveConnections::default());
+        // 인증 마감은 등록부의 청소 스레드가 집행한다. 그것 없이 연결을 받으면
+        // 마감 없는 슬롯이 생기므로, 띄우지 못하면 켜지 않는다.
+        connections
+            .enforce_deadlines()
+            .map_err(|error| format!("Could not enforce the connection deadline: {error}"))?;
         let fingerprint = certificate.fingerprint();
         let handle = std::thread::spawn({
             let stop = stop.clone();
@@ -851,9 +911,6 @@ fn serve_loop(
 ) {
     let live = Arc::new(AtomicUsize::new(0));
     while !stop.load(Ordering::Acquire) {
-        connections.close_expired();
-        // 인증 마감은 여기서 집행한다. 이 루프는 어차피 `ACCEPT_IDLE` 마다
-        // 깨어 있으므로 타이머 스레드를 따로 두지 않는다.
         match socket.accept() {
             Ok((stream, _)) => {
                 // 상한을 넘으면 받자마자 닫는다. 대기열에 쌓으면 메모리로 같은
@@ -897,14 +954,18 @@ fn serve_loop(
     }
 }
 
+/// Serve one phone on a connection this hub already holds, closing it unless
+/// it authenticates within `pre_auth_budget` of now: the budget counts from
+/// here, not from the phone's first byte.
 pub(super) fn serve_tracked_paired_connection(
     stream: std::net::TcpStream,
     config: Arc<rustls::ServerConfig>,
     registry: &DeviceRegistry,
     hub: ServedHub<'_>,
     connections: &Arc<LiveConnections>,
+    pre_auth_budget: std::time::Duration,
 ) {
-    let Some(registration) = connections.register(&stream, PRE_AUTH_BUDGET) else {
+    let Some(registration) = connections.register(&stream, pre_auth_budget) else {
         return;
     };
     serve_one(
@@ -1412,6 +1473,50 @@ mod tests {
             !is_closed(&outcome),
             "인증을 마친 연결이 마감에 닫혔다: {outcome:?}"
         );
+    }
+
+    /// The registry's own sweeper closes a connection that never
+    /// authenticates, with no loop calling for it: the relay link's loop
+    /// blocks on its control socket and would never ask. An authenticated
+    /// connection stays.
+    #[test]
+    fn the_deadline_sweeper_closes_only_what_never_authenticated() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = listener.local_addr().unwrap();
+        let connections = Arc::new(LiveConnections::default());
+        connections.enforce_deadlines().unwrap();
+
+        let mut silent = std::net::TcpStream::connect(endpoint).unwrap();
+        let (accepted_silent, _) = listener.accept().unwrap();
+        let _silent = connections
+            .register(&accepted_silent, std::time::Duration::from_millis(50))
+            .unwrap();
+        let mut paired = std::net::TcpStream::connect(endpoint).unwrap();
+        let (accepted_paired, _) = listener.accept().unwrap();
+        let registration = connections
+            .register(&accepted_paired, std::time::Duration::from_millis(300))
+            .unwrap();
+        registration.authenticated.store(true, Ordering::Release);
+
+        silent
+            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+        let mut byte = [0_u8; 1];
+        let outcome = silent.read(&mut byte);
+        assert!(is_closed(&outcome), "the silent peer is open: {outcome:?}");
+
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        paired
+            .set_read_timeout(Some(std::time::Duration::from_millis(100)))
+            .unwrap();
+        let outcome = paired.read(&mut byte);
+        assert!(
+            !is_closed(&outcome),
+            "the paired peer was closed: {outcome:?}"
+        );
+
+        // Closing the registry ends the sweeper with it.
+        connections.close_all();
     }
 
     #[test]
