@@ -1388,6 +1388,33 @@ mod native {
         );
     }
 
+    /// Every window reads the sign-out list on a short timer, for every open
+    /// terminal Agent. Whether an account is free to move to never depends on
+    /// which Agents ran on it, so the list leaves their runtime history unread.
+    #[tokio::test]
+    async fn the_sign_out_list_reads_no_runtime_history() {
+        let root = TempDir::new().unwrap();
+        let store = native_store(
+            &root.path().join("history.sqlite"),
+            AgentInteractionProfileV1::NativeCli,
+            policy(),
+        )
+        .await;
+        sqlx::query(
+            "INSERT INTO agent_runtime_transitions (operation_id, idempotency_key, agent_id, \
+             state, journal_revision, record_json, created_at_ms, updated_at_ms) \
+             VALUES ('settled-switch', 'settled-switch', ?1, 'committed', 4, '{', 10, 20)",
+        )
+        .bind(agent().as_str())
+        .execute(&store.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            store.agent_signed_out_switches(300).await.unwrap(),
+            signed_out_switch("terminal-epoch-1", None)
+        );
+    }
+
     #[tokio::test]
     async fn native_failures_that_cannot_recover_write_no_attempt() {
         let root = TempDir::new().unwrap();
