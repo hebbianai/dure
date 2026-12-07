@@ -1,0 +1,71 @@
+//! The app's own Refresh and Resume command, driven as the screen does.
+
+use serde_json::{json, Value};
+
+use crate::disposable_launch_home;
+
+#[test]
+fn refresh_carries_a_moved_conversations_answer() {
+    disposable_launch_home::run("conversation_account::launch_tests::refresh_command_process");
+}
+
+#[test]
+#[ignore = "child process entry point for the Refresh command test"]
+fn refresh_command_process() {
+    let home = disposable_launch_home::home();
+    crate::managed_hooks::publish_claude_settings_for_test(&home.join(".dure")).unwrap();
+    let project = home.join("project");
+    std::fs::create_dir(&project).unwrap();
+    let app = tauri::test::mock_builder()
+        .manage(crate::AppState::default())
+        .invoke_handler(tauri::generate_handler![
+            crate::hmux_managed_create_advance_v1
+        ])
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    let window = tauri::WebviewWindowBuilder::new(&app, "refresh", Default::default())
+        .build()
+        .unwrap();
+    // No Hmux runtime is installed here, so the command fails after it has
+    // composed the launch.
+    let refresh = |launch: &str, moved: bool| {
+        super::remember(launch, moved);
+        let refused = tauri::test::get_ipc_response(
+            &window,
+            tauri::webview::InvokeRequest {
+                cmd: "hmux_managed_create_advance_v1".into(),
+                callback: tauri::ipc::CallbackFn(0),
+                error: tauri::ipc::CallbackFn(1),
+                url: "tauri://localhost".parse().unwrap(),
+                body: tauri::ipc::InvokeBody::Json(json!({ "request": {
+                    "replaceCurrent": true,
+                    "idempotencyKey": launch,
+                    "sessionId": "refresh-session",
+                    "workspaceId": "refresh-workspace",
+                    "providerId": "claude",
+                    "conversationId": "conversation-1",
+                    "permissionMode": "default",
+                    "credentialId": null,
+                    "credentialDirectory": null,
+                    "credentialGeneration": null,
+                    "cwd": project,
+                    "command": "claude --resume conversation-1",
+                    "rows": 24,
+                    "columns": 80,
+                    "terminalEnv": null,
+                    "terminalDefaultColors": hmux_client::TerminalDefaultColors::default(),
+                } })),
+                headers: Default::default(),
+                invoke_key: tauri::test::INVOKE_KEY.into(),
+            },
+        )
+        .expect_err("no Hmux runtime is installed");
+        assert!(refused.to_string().contains("untime"), "{refused}");
+        disposable_launch_home::composed_claude_environments(&home)
+    };
+    assert_eq!(refresh("refresh-own", false), Vec::<Value>::new());
+    assert_eq!(
+        refresh("refresh-moved", true),
+        [json!({ "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG": "1" })]
+    );
+}

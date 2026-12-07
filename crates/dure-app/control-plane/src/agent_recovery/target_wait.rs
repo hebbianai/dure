@@ -50,13 +50,14 @@ pub(super) enum TargetStep {
     Stop(AgentRecoveryStopV1),
 }
 
-/// `asked_after_turns` is how many turns the runtime had completed when it
-/// first waited for a person. `start_expired` is a start that took longer than
-/// [`super::NATIVE_TARGET_READY_TIMEOUT_MS`]. A Host that did not answer
-/// (`None`) says nothing about the runtime, so it never ends the attempt.
+/// `engaged_after_turns` is how many turns the runtime had completed when the
+/// owner first saw it wait for a person or work. `start_expired` is a start
+/// that took longer than [`super::NATIVE_TARGET_READY_TIMEOUT_MS`]. A Host
+/// that did not answer (`None`) says nothing about the runtime, so it never
+/// ends the attempt.
 pub(super) fn next_step(
     facts: Option<TargetFacts>,
-    asked_after_turns: Option<u64>,
+    engaged_after_turns: Option<u64>,
     start_expired: bool,
 ) -> TargetStep {
     let failed = |code: &str| TargetStep::Stop(AgentRecoveryStopV1::Failed { code: code.into() });
@@ -66,10 +67,10 @@ pub(super) fn next_step(
     if facts.exited {
         return failed("agent_recovery_target_exited");
     }
-    // A provider can take a turn of its own as it starts, such as for
-    // background work the move ended. Once it asked a person something, or
-    // long after the start, a turn means the conversation already went on.
-    let continued = asked_after_turns
+    // A provider can take a short turn of its own as it starts, before anyone
+    // acted. Once it was seen asking or working, or long after the start, a
+    // completed turn means the conversation already went on.
+    let continued = engaged_after_turns
         .or(start_expired.then_some(0))
         .is_some_and(|turns| facts.completed_turns > turns || facts.background_work);
     if continued {
@@ -100,7 +101,7 @@ struct TargetWatch {
     terminal_epoch: String,
     /// The Host's runtime revision, or `None` while it has not answered.
     revision: Option<String>,
-    asked_after_turns: Option<u64>,
+    engaged_after_turns: Option<u64>,
     looked_at: Instant,
 }
 
@@ -109,7 +110,7 @@ impl TargetWatches {
         work(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
-    pub(super) fn asked_after_turns(
+    pub(super) fn engaged_after_turns(
         &self,
         agent_id: &AgentIdV1,
         terminal_epoch: &str,
@@ -118,7 +119,7 @@ impl TargetWatches {
             watches
                 .get(agent_id)
                 .filter(|watch| watch.terminal_epoch == terminal_epoch)?
-                .asked_after_turns
+                .engaged_after_turns
         })
     }
 
@@ -134,11 +135,11 @@ impl TargetWatches {
             let before = watches
                 .remove(agent_id)
                 .filter(|watch| watch.terminal_epoch == terminal_epoch);
-            let (revision, asked_after_turns) = before
-                .map(|watch| (watch.revision, watch.asked_after_turns))
+            let (revision, engaged_after_turns) = before
+                .map(|watch| (watch.revision, watch.engaged_after_turns))
                 .unwrap_or_default();
-            let asked_now = seen
-                .filter(|(_, facts)| facts.awaits_person)
+            let engaged_now = seen
+                .filter(|(_, facts)| facts.awaits_person || facts.working)
                 .map(|(_, facts)| facts.completed_turns);
             watches.insert(
                 agent_id.clone(),
@@ -148,7 +149,7 @@ impl TargetWatches {
                         .and_then(|(inspection, _)| inspection.runtime_revision())
                         .map(str::to_owned)
                         .or(revision),
-                    asked_after_turns: asked_after_turns.or(asked_now),
+                    engaged_after_turns: engaged_after_turns.or(engaged_now),
                     looked_at: Instant::now(),
                 },
             );
@@ -239,7 +240,7 @@ mod tests {
     }
 
     #[test]
-    fn a_turn_after_the_question_means_the_person_went_on() {
+    fn a_turn_after_it_asked_or_worked_means_the_conversation_went_on() {
         let turns = |completed_turns| {
             Some(TargetFacts {
                 completed_turns,
@@ -247,13 +248,13 @@ mod tests {
             })
         };
         let superseded = TargetStep::Stop(AgentRecoveryStopV1::Superseded);
-        // A turn of the provider's own while it starts.
+        // A turn nobody saw begin, right after the start: the provider's own.
         assert_eq!(next_step(turns(1), None, false), TargetStep::Deliver);
-        // The person answered and did nothing else.
+        // It asked or worked, and has not completed a turn since.
         assert_eq!(next_step(turns(1), Some(1), false), TargetStep::Deliver);
-        // They answered, typed and finished a turn between two looks.
+        // It has: a person answered or typed, and their turn ended.
         assert_eq!(next_step(turns(2), Some(1), false), superseded);
-        // The same while the backend was away and remembers no question.
+        // The same while the backend was away and remembers nothing.
         assert_eq!(next_step(turns(1), None, true), superseded);
         // A turn that left background work running never counts as completed.
         let left_work = Some(TargetFacts {
@@ -274,12 +275,12 @@ mod tests {
         watches.with(|watches| {
             let watch = watches.get_mut(&agent).unwrap();
             watch.revision = Some("3".into());
-            watch.asked_after_turns = Some(1);
+            watch.engaged_after_turns = Some(1);
         });
         watches.wait(&agent, "terminal-1", None);
         assert!(watches.saw(&agent, "3"));
-        assert_eq!(watches.asked_after_turns(&agent, "terminal-1"), Some(1));
-        assert_eq!(watches.asked_after_turns(&agent, "terminal-2"), None);
+        assert_eq!(watches.engaged_after_turns(&agent, "terminal-1"), Some(1));
+        assert_eq!(watches.engaged_after_turns(&agent, "terminal-2"), None);
         watches.settle(&agent);
         assert!(!watches.watches(&agent, "terminal-1"));
     }
