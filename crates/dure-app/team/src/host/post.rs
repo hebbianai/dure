@@ -71,8 +71,8 @@ impl Draft<'_> {
             not_delivered,
         } = self.admit_reach(&sender, reached, posting.conversation);
         let seq = found.last_seq + 1;
-        let thread_root = root.map(|root| root.seq);
-        self.changes.push(Change::AppendMessage(Message {
+        let thread_root = root.as_ref().map(|root| root.seq);
+        let message = Message {
             id: self.ids.message(),
             conversation: posting.conversation.clone(),
             seq,
@@ -89,7 +89,8 @@ impl Draft<'_> {
             not_delivered: not_delivered.clone(),
             reactions: Vec::new(),
             attachments: files,
-        }));
+        };
+        self.changes.push(Change::AppendMessage(message.clone()));
         for agent in delivered {
             let (home, agent_ref) = self
                 .host
@@ -110,6 +111,10 @@ impl Draft<'_> {
                 created_at_ms: self.context.now_ms,
             }));
         }
+        if let Some(root) = &root {
+            self.follow_reply(&sender, root);
+        }
+        self.alert(&sender, &found, root.as_ref(), &message);
         self.keep_read(&actor.principal, &found, seq);
         Ok(Reply::Posted { seq, not_delivered })
     }
@@ -130,22 +135,32 @@ impl Draft<'_> {
         Sender::agent(id, author.kind, owner, asked.started_by.as_ref()).ok_or(Refusal::TooManyHops)
     }
 
-    /// The top-level message a reply belongs to. A reply to a reply belongs
-    /// to the same one: threads are one level deep.
+    /// The top-level message a reply belongs to.
     fn thread_root(&self, posting: &Posting<'_>) -> Result<Option<Message>, Refusal> {
-        let Some(seq) = posting.thread else {
-            return Ok(None);
-        };
+        posting
+            .thread
+            .map(|seq| self.thread_of(posting.conversation, seq))
+            .transpose()
+    }
+
+    /// The top-level message whose thread a message belongs to: itself, or
+    /// the one it replies to. A reply to a reply belongs to the same one:
+    /// threads are one level deep.
+    pub(super) fn thread_of(
+        &self,
+        conversation: &ResourceId,
+        seq: u64,
+    ) -> Result<Message, Refusal> {
         let message = |seq| {
             self.host
                 .facts
-                .message(posting.conversation, seq)
+                .message(conversation, seq)
                 .ok_or(Refusal::UnknownMessage)
         };
-        let replied = message(seq)?;
-        match replied.thread_root {
-            None => Ok(Some(replied)),
-            Some(root) => message(root).map(Some),
+        let named = message(seq)?;
+        match named.thread_root {
+            None => Ok(named),
+            Some(root) => message(root),
         }
     }
 

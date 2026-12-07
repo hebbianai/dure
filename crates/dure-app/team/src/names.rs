@@ -91,6 +91,7 @@ names!(
         AGENT_POSTS = "agent.posts",
         AGENT_REACTIONS = "agent.reactions",
         MEMBER_MENTIONS = "member.mentions",
+        MEMBER_ALERTS = "member.alerts",
         AGENT_INCOMING = "agent.incoming",
         AGENT_QUEUED = "agent.queued",
         MEMBER_STORAGE = "member.storage",

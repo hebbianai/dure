@@ -6,14 +6,15 @@ use crate::admission::{Counter, CounterKey, Limit, LimitPlace};
 use crate::conversation::{Conversation, Delivery, DeliveryState, Message, Range, Reaction};
 use crate::file::Upload;
 use crate::host::{
-    Answer, Caller, Change, Command, Deliver, Dispatch, Host, HostFacts, IdSource, LogEntry, Query,
-    Refusal, Reply, answer, decide, dispatch,
+    Answer, Caller, Change, Command, Deliver, Dispatch, Host, HostFacts, IdSource, LogEntry,
+    Notice, Query, Refusal, Reply, announce, answer, decide, dispatch,
 };
 use crate::id::{
     AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, HomeId, LimitKind, OrgId, PrincipalId,
     RelationId, ResourceId, ResourceKind, RoleName,
 };
 use crate::names::kind;
+use crate::notify::{Alert, NotificationPref};
 use crate::policy::{Policy, PolicyFacts, PolicySnapshot, RelationRow};
 use crate::principal::{DeviceFacts, OrganizationFacts, PrincipalFacts};
 use crate::resource::{ResourceRef, Scope};
@@ -34,6 +35,14 @@ pub struct MemoryHost {
     /// The files received, by conversation. Their bytes are not kept here.
     uploads: BTreeMap<(ResourceId, AttachmentId), Upload>,
     disk_low: bool,
+    prefs: BTreeMap<(PrincipalId, Option<ResourceId>), NotificationPref>,
+    /// The people each principal muted, in the order they did.
+    muted: BTreeMap<PrincipalId, Vec<PrincipalId>>,
+    /// Who was recorded as following, or as not following, each thread, in
+    /// the order they were.
+    follows: BTreeMap<(ResourceId, u64), Vec<(PrincipalId, bool)>>,
+    /// The alerts not yet handed to whatever sends them.
+    alerts: Vec<Alert>,
     limits: BTreeMap<(LimitKind, LimitPlace), Limit>,
     counters: BTreeMap<CounterKey, Counter>,
     /// The log, oldest first. An entry's sequence number is its place.
@@ -117,6 +126,10 @@ impl MemoryHost {
             deliveries: BTreeMap::new(),
             uploads: BTreeMap::new(),
             disk_low: false,
+            prefs: BTreeMap::new(),
+            muted: BTreeMap::new(),
+            follows: BTreeMap::new(),
+            alerts: Vec::new(),
             limits: BTreeMap::new(),
             counters: BTreeMap::new(),
             log: Vec::new(),
@@ -205,6 +218,26 @@ impl MemoryHost {
         }
         self.apply(closed);
         sent
+    }
+
+    /// The alerts that wait to be sent, for a test to read what was queued.
+    pub fn alerts(&self) -> &[Alert] {
+        &self.alerts
+    }
+
+    /// What goes to people's devices now: each waiting alert, decided
+    /// again. One that may no longer go is dropped here.
+    pub fn notices(&mut self, policy: &Policy, now_ms: i64) -> Vec<Notice> {
+        let waiting = std::mem::take(&mut self.alerts);
+        let host = Host {
+            policy,
+            facts: &*self,
+            organization: &self.organization,
+        };
+        waiting
+            .iter()
+            .filter_map(|alert| announce(&host, alert, now_ms))
+            .collect()
     }
 
     /// How many changes have been applied so far: a command that changes
@@ -307,6 +340,40 @@ impl MemoryHost {
                         delivery.state = state;
                     }
                 }
+                Change::SetNotifications {
+                    principal,
+                    conversation,
+                    to,
+                } => match to {
+                    Some(to) => {
+                        self.prefs.insert((principal, conversation), to);
+                    }
+                    None => {
+                        self.prefs.remove(&(principal, conversation));
+                    }
+                },
+                Change::Mute {
+                    principal,
+                    person,
+                    on,
+                } => {
+                    let muted = self.muted.entry(principal).or_default();
+                    muted.retain(|already| already != &person);
+                    if on {
+                        muted.push(person);
+                    }
+                }
+                Change::Follow {
+                    principal,
+                    conversation,
+                    root,
+                    on,
+                } => {
+                    let thread = self.follows.entry((conversation, root)).or_default();
+                    thread.retain(|(already, _)| already != &principal);
+                    thread.push((principal, on));
+                }
+                Change::Alert(alert) => self.alerts.push(alert),
                 Change::SetLimit { limit, place, to } => match to {
                     Some(to) => {
                         self.limits.insert((limit, place), to);
@@ -603,6 +670,56 @@ impl HostFacts for MemoryHost {
 
     fn disk_low(&self) -> bool {
         self.disk_low
+    }
+
+    fn notification_pref(
+        &self,
+        principal: &PrincipalId,
+        conversation: Option<&ResourceId>,
+    ) -> Option<NotificationPref> {
+        self.prefs
+            .get(&(principal.clone(), conversation.cloned()))
+            .copied()
+    }
+
+    fn muted(&self, principal: &PrincipalId, limit: usize) -> Vec<PrincipalId> {
+        self.muted
+            .get(principal)
+            .map(|muted| muted.iter().take(limit).cloned().collect())
+            .unwrap_or_default()
+    }
+
+    fn is_muted(&self, principal: &PrincipalId, person: &PrincipalId) -> bool {
+        self.muted
+            .get(principal)
+            .is_some_and(|muted| muted.contains(person))
+    }
+
+    fn follows(
+        &self,
+        principal: &PrincipalId,
+        conversation: &ResourceId,
+        root: u64,
+    ) -> Option<bool> {
+        self.follows
+            .get(&(conversation.clone(), root))?
+            .iter()
+            .find(|(follower, _)| follower == principal)
+            .map(|(_, on)| *on)
+    }
+
+    fn followers(&self, conversation: &ResourceId, root: u64, limit: usize) -> Vec<PrincipalId> {
+        self.follows
+            .get(&(conversation.clone(), root))
+            .map(|thread| {
+                thread
+                    .iter()
+                    .filter(|(_, on)| *on)
+                    .take(limit)
+                    .map(|(follower, _)| follower.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     fn limit(&self, kind: &LimitKind, place: &LimitPlace) -> Option<Limit> {

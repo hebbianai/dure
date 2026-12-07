@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::files::fetch;
+use super::notify::Chosen;
 use super::read::Listed;
 use super::watch::{Watched, watch};
 use super::{Caller, Host, Refusal};
@@ -47,6 +48,9 @@ pub enum Query {
         seq: u64,
         attachment: AttachmentId,
     },
+    /// What the caller chose that holds everywhere: what alerts them where
+    /// they chose nothing else, and whom they muted.
+    Notifications,
     /// What the caller may do on one resource. A client shows the controls
     /// this lists and no others.
     Granted { resource: ResourceRef },
@@ -71,6 +75,7 @@ pub enum Answer {
     Messages(MessagePage),
     Granted(Vec<Action>),
     Watched(Watched),
+    Notifications(Chosen),
     /// The file, as the message carries it. The store hands its bytes to
     /// whoever was answered this.
     Attachment(Attachment),
@@ -82,6 +87,9 @@ pub struct MessagePage {
     pub messages: Vec<Message>,
     /// Whether more messages lie beyond this page, in the direction asked.
     pub more: bool,
+    /// For the replies to a message: whether the caller follows that
+    /// thread. `None` for a conversation's top-level messages.
+    pub following: Option<bool>,
 }
 
 /// Answers one query, or says why not.
@@ -123,11 +131,11 @@ pub fn answer(host: &Host<'_>, caller: &Caller, query: &Query) -> Result<Answer,
         } => {
             read(host, &actor, caller, conversation)?;
             let limit = (*limit).clamp(1, MAX_PAGE);
-            Ok(page(
+            Ok(Answer::Messages(page(
                 host.facts.timeline(conversation, *range, limit + 1),
                 *range,
                 limit,
-            ))
+            )))
         }
         Query::Thread {
             conversation,
@@ -137,17 +145,33 @@ pub fn answer(host: &Host<'_>, caller: &Caller, query: &Query) -> Result<Answer,
         } => {
             read(host, &actor, caller, conversation)?;
             let limit = (*limit).clamp(1, MAX_PAGE);
-            Ok(page(
-                host.facts.replies(conversation, *root, *range, limit + 1),
-                *range,
-                limit,
-            ))
+            let following = host
+                .facts
+                .message(conversation, *root)
+                .is_some_and(|root| host.following(&actor.principal, &root));
+            Ok(Answer::Messages(MessagePage {
+                following: Some(following),
+                ..page(
+                    host.facts.replies(conversation, *root, *range, limit + 1),
+                    *range,
+                    limit,
+                )
+            }))
         }
         Query::Attachment {
             conversation,
             seq,
             attachment,
         } => fetch(host, &actor, caller, conversation, *seq, attachment).map(Answer::Attachment),
+        Query::Notifications => {
+            // A person's own choices, read by that person: an agent has
+            // none, and is not told its owner's.
+            if caller.acting.is_some() {
+                return Err(Refusal::PersonOnly);
+            }
+            host.chosen(&actor, &caller.context)
+                .map(Answer::Notifications)
+        }
         Query::Granted { resource } => {
             let granted = host
                 .policy
@@ -199,7 +223,7 @@ fn read(
 
 /// One page out of `limit + 1` messages read in sequence order: the extra
 /// one only says that more exist, on the side the range reads away from.
-fn page(mut messages: Vec<Message>, range: Range, limit: usize) -> Answer {
+fn page(mut messages: Vec<Message>, range: Range, limit: usize) -> MessagePage {
     let more = messages.len() > limit;
     if more {
         match range {
@@ -210,5 +234,9 @@ fn page(mut messages: Vec<Message>, range: Range, limit: usize) -> Answer {
             Range::After(_) => messages.truncate(limit),
         }
     }
-    Answer::Messages(MessagePage { messages, more })
+    MessagePage {
+        messages,
+        more,
+        following: None,
+    }
 }

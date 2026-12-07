@@ -94,6 +94,10 @@ pub const MEMBER_MENTIONS: LimitSpec = spec(
     Some(TEN_MINUTES_MS),
     Over::Refuse,
 );
+/// The alerts to other people that one person's requests raise: by their
+/// own messages, and by what agents write for them.
+pub const MEMBER_ALERTS: LimitSpec =
+    spec(limit::MEMBER_ALERTS, 60, Some(TEN_MINUTES_MS), Over::Refuse);
 /// What reaches one agent that is not its owner's own request.
 pub const AGENT_INCOMING: LimitSpec = spec(
     limit::AGENT_INCOMING,
@@ -120,6 +124,7 @@ pub const LIMITS: &[LimitSpec] = &[
     AGENT_POSTS,
     AGENT_REACTIONS,
     MEMBER_MENTIONS,
+    MEMBER_ALERTS,
     AGENT_INCOMING,
     AGENT_QUEUED,
     MEMBER_STORAGE,
@@ -283,16 +288,14 @@ pub fn kibibytes(bytes: u64) -> u32 {
     u32::try_from(bytes.div_ceil(1024)).unwrap_or(u32::MAX)
 }
 
-/// The person whose reach one delivery to an agent uses
-/// ([`MEMBER_MENTIONS`]): the person whose request it is, whoever wrote the
-/// message. So a member's agents reach no further than the member does.
-/// Nobody's when the request is wholly the agent's own owner's: that costs
-/// nobody else.
-pub fn reach_used<'a>(
-    sender: &'a Sender,
-    agent_owner: Option<&PrincipalId>,
-) -> Option<&'a PrincipalId> {
-    let own = agent_owner.is_some_and(|owner| sender.wholly(owner));
+/// The person whose reach is used by one delivery to an agent
+/// ([`MEMBER_MENTIONS`]) or one alert to a person ([`MEMBER_ALERTS`]): the
+/// person whose request it is, whoever wrote the message. So a member's
+/// agents reach no further than the member does. Nobody's when the request
+/// is wholly that of `whose`, the agent's own owner or the person alerted:
+/// that costs nobody else.
+pub fn reach_used<'a>(sender: &'a Sender, whose: Option<&PrincipalId>) -> Option<&'a PrincipalId> {
+    let own = whose.is_some_and(|owner| sender.wholly(owner));
     (!own).then_some(&sender.requester)
 }
 

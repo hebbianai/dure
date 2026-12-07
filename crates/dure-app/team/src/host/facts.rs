@@ -7,6 +7,7 @@ use crate::file::Upload;
 use crate::id::{
     AgentRef, AttachmentId, ClientId, DeliveryId, HomeId, LimitKind, PrincipalId, ResourceId,
 };
+use crate::notify::NotificationPref;
 use crate::policy::PolicyFacts;
 
 /// One organization, as its host's store holds it. Every method is a keyed
@@ -80,6 +81,34 @@ pub trait HostFacts: PolicyFacts {
     /// keeps free. The floor is the machine's, so the store says this and
     /// no organization's limit sets it.
     fn disk_low(&self) -> bool;
+
+    /// What `principal` chose for `conversation`, or with none, for every
+    /// conversation they chose nothing else for. Exactly that: one is not
+    /// answered for the other.
+    fn notification_pref(
+        &self,
+        principal: &PrincipalId,
+        conversation: Option<&ResourceId>,
+    ) -> Option<NotificationPref>;
+
+    /// The people `principal` muted, in the order they did, at most
+    /// `limit`.
+    fn muted(&self, principal: &PrincipalId, limit: usize) -> Vec<PrincipalId>;
+
+    fn is_muted(&self, principal: &PrincipalId, person: &PrincipalId) -> bool;
+
+    /// Whether `principal` follows the thread of `root`, if that was ever
+    /// recorded.
+    fn follows(
+        &self,
+        principal: &PrincipalId,
+        conversation: &ResourceId,
+        root: u64,
+    ) -> Option<bool>;
+
+    /// Those recorded as following the thread of `root`, in the order they
+    /// began to, at most `limit`.
+    fn followers(&self, conversation: &ResourceId, root: u64, limit: usize) -> Vec<PrincipalId>;
 
     /// The limit stored for `kind` at exactly `place`, if one was set.
     fn limit(&self, kind: &LimitKind, place: &LimitPlace) -> Option<Limit>;
