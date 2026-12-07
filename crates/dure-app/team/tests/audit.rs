@@ -9,15 +9,17 @@ use dure_team::audit::{
     AUDIT_WINDOW_MS, AuditEntry, Broken, GENESIS, MAX_DENIALS_RECORDED, seal, verify,
 };
 use dure_team::conversation::{Range, Visibility};
-use dure_team::host::{Answer, AuditPage, Command, Query, Refusal, Reply};
-use dure_team::id::{DeviceId, LimitKind};
+use dure_team::host::{Answer, AuditPage, Caller, Command, Query, Refusal, Reply};
+use dure_team::id::{DeviceId, LimitKind, RelationId, ResourceId, ResourceKind, RoleName};
 use dure_team::memory::LinkRefusal;
-use dure_team::policy::DenyReason;
+use dure_team::policy::{Condition, Context, DenyReason, RelationRow, Subject};
 use dure_team::principal::{DeviceFacts, Standing};
+use dure_team::resource::{ResourceRef, Scope};
 use dure_team::retention::Retention;
 use serde::Deserialize;
 use support::world::{
-    NOW, World, agent, caller, caller_at, caller_when, conversation, member_row, principal,
+    HARBOR, NOW, World, agent, caller, caller_at, caller_when, conversation, member_row, org,
+    principal,
 };
 
 #[derive(Deserialize)]
@@ -395,6 +397,46 @@ fn whoever_may_read_the_audit_is_not_recorded_reading_and_writing() {
         )
         .expect("watched");
     assert!(recorded(&world, &mut from).is_empty());
+    // The audit is hers to read whether or not she confirmed this request
+    // on a device that holds Harbor's key: reading a conversation asks
+    // for no such thing, and is not recorded for her either way.
+    let unconfirmed = Caller {
+        context: Context {
+            now_ms: NOW,
+            attested: false,
+        },
+        ..caller("prn-mina")
+    };
+    world
+        .host
+        .ask(&world.policy, &unconfirmed, &timeline("general"))
+        .expect("read");
+    assert!(recorded(&world, &mut from).is_empty());
+
+    // Theo owned Harbor for a while. That row has run out and is still
+    // stored: the audit is not his to read, so what he reads is recorded.
+    let lapsed = RelationRow {
+        id: RelationId::new("r-org-theo-owner").expect("valid"),
+        subject: Subject::Principal {
+            id: principal("prn-theo"),
+        },
+        role: RoleName::new("organization.owner").expect("valid"),
+        object: ResourceRef::new(
+            Scope::Organization(org(HARBOR)),
+            ResourceKind::new("organization").expect("valid"),
+            ResourceId::new(HARBOR).expect("valid"),
+        ),
+        condition: Condition {
+            expires_at_ms: Some(NOW - 1),
+            ..Condition::default()
+        },
+    };
+    world.host.policy_facts().add_row(lapsed);
+    world.ask("prn-theo", timeline("general")).expect("read");
+    assert_eq!(
+        recorded(&world, &mut from),
+        ["prn-theo conversation.read general"]
+    );
 }
 
 #[test]

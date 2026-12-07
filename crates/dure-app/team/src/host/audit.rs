@@ -152,19 +152,11 @@ impl Host<'_> {
         })
     }
 
-    /// Whether `actor` may read the audit themselves: they hold a row of
-    /// their own on the organization that lets them. What a role gives is
-    /// asked of the vocabulary, and no agent holds such a row.
-    fn reads_audit(&self, actor: &Actor) -> bool {
+    /// Whether `actor` may read the audit themselves, were they to ask
+    /// for it and confirm it ([`Host::may`]). No agent may.
+    fn reads_audit(&self, actor: &Actor, now_ms: i64) -> bool {
         let reads = action::of(action::AUDIT_READ);
-        self.facts
-            .own_rows(&actor.principal, &self.organization_ref())
-            .iter()
-            .any(|row| {
-                self.policy
-                    .role(&row.role)
-                    .is_some_and(|role| role.actions.contains(&reads))
-            })
+        self.may(&actor.principal, reads, &self.organization_ref(), now_ms)
     }
 
     /// A page of the audit log after entry `after`, for whoever may read
@@ -217,7 +209,8 @@ pub fn witnessed(
     let actor = host
         .asked(caller)
         .map_or_else(|_| caller.person(), |asked| asked.actor);
-    if denied.is_none() && kept == Kept::OthersOnce && host.reads_audit(&actor) {
+    let now_ms = caller.context.now_ms;
+    if denied.is_none() && kept == Kept::OthersOnce && host.reads_audit(&actor, now_ms) {
         return Vec::new();
     }
     // A denial is recorded once per window, whatever was denied.
