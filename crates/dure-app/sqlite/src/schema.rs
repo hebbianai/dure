@@ -2190,6 +2190,9 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::child_result_policies::CREATE_CHILD_RESULT_POLICIES,
     crate::agent_manager_choices::CREATE_AGENT_MANAGER_CHOICES,
     crate::agent_recovery_pin::CREATE_PINS,
+    crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS,
+    crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS_RUN_INDEX,
+    crate::pull_request_events::CREATE_AGENT_SPAWN_RECEIPTS_UPDATED_INDEX,
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3339,6 +3342,25 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     64,
                     &[crate::agent_recovery_pin::CREATE_PINS],
                     "migrate_v63_to_v64",
+                )
+                .await?;
+            }
+            64 => {
+                // The backend records the pull requests it observes for its
+                // Runs, and reads the Runs that changed through an index on
+                // when their receipts changed.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    64,
+                    65,
+                    &[
+                        crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS,
+                        crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS_RUN_INDEX,
+                        crate::pull_request_events::CREATE_AGENT_SPAWN_RECEIPTS_UPDATED_INDEX,
+                    ],
+                    "migrate_v64_to_v65",
                 )
                 .await?;
             }

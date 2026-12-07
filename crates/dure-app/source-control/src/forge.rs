@@ -9,7 +9,9 @@
 //! - which branch names may become argv;
 //! - how `gh` runs: bounded, its process tree owned;
 //! - how its refusals become a closed set of reasons;
-//! - the review read both of them ask.
+//! - the review read both of them ask;
+//! - the batched pull request read the backend's observer asks
+//!   ([`HeadPullRequestQuery`]).
 //!
 //! Each caller keeps its own [`Budget`] and its own answer type, and decides
 //! how a [`ForgeUnavailable`] reaches a person.
@@ -21,14 +23,21 @@
 //! have to interpret. Nothing here holds a token.
 
 use std::ffi::OsStr;
+use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use hebbian_bounded_process::{CommandFailure, CommandOutput, CommandSpec, OutputLimitAction};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::Budget;
+
+mod head_pull_requests;
+
+pub use head_pull_requests::{
+    ForgeRateLimit, HeadPullRequest, HeadPullRequestQuery, HeadPullRequests, MAX_HEAD_BRANCHES,
+};
 
 /// Variables every `gh` Dure runs gets, so a prompt can never park a request
 /// nobody is watching. `gh` does not page or colour output that is not a
@@ -97,10 +106,40 @@ impl ForgeUnavailable {
     }
 }
 
+/// Why one `gh` run gave no answer.
+///
+/// A screen shows a [`ForgeUnavailable`]. A caller that schedules its own
+/// requests also needs to know that the host refused because the person's
+/// rate limit is spent, so it waits for the reset instead of asking again.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ForgeRefusal {
+    Unavailable(ForgeUnavailable),
+    RateLimited,
+}
+
+impl ForgeRefusal {
+    /// The reason a screen shows. Today's screens have no sentence for a
+    /// rate limit, so it reads as [`ForgeUnavailable::Failed`] there.
+    #[must_use]
+    pub fn reason(self) -> ForgeUnavailable {
+        match self {
+            Self::Unavailable(reason) => reason,
+            Self::RateLimited => ForgeUnavailable::Failed,
+        }
+    }
+}
+
+impl From<ForgeUnavailable> for ForgeRefusal {
+    fn from(reason: ForgeUnavailable) -> Self {
+        Self::Unavailable(reason)
+    }
+}
+
 /// The `gh` a caller runs: the one on `PATH`, or a stand-in at a known path.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Forge {
     program: PathBuf,
+    background: bool,
 }
 
 impl Forge {
@@ -115,6 +154,16 @@ impl Forge {
     pub fn at(program: impl Into<PathBuf>) -> Self {
         Self {
             program: program.into(),
+            background: false,
+        }
+    }
+
+    /// This `gh`, started at background priority, for reads nobody waits on.
+    #[must_use]
+    pub fn in_background(self) -> Self {
+        Self {
+            background: true,
+            ..self
         }
     }
 
@@ -128,17 +177,37 @@ impl Forge {
         directory: &Path,
         arguments: &[S],
         budget: Budget,
-    ) -> Result<String, ForgeUnavailable> {
-        let remaining = budget.deadline().saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(ForgeUnavailable::TimedOut);
-        }
+    ) -> Result<String, ForgeRefusal> {
+        let remaining = remaining(budget)?;
         let output = hebbian_bounded_process::run(
             &self.command(directory, arguments),
             remaining,
             budget.output_limit(),
         )
         .map_err(unavailable)?;
+        answer(&output)
+    }
+
+    /// [`Forge::run`] on the caller's async timer. Dropping the future ends
+    /// `gh` and everything it started.
+    pub async fn run_async<S, Sleep, Slept>(
+        &self,
+        directory: &Path,
+        arguments: &[S],
+        budget: Budget,
+        sleep: Sleep,
+    ) -> Result<String, ForgeRefusal>
+    where
+        S: AsRef<OsStr>,
+        Sleep: FnMut(Duration) -> Slept,
+        Slept: Future<Output = ()>,
+    {
+        let remaining = remaining(budget)?;
+        let command = self.command(directory, arguments);
+        let output =
+            hebbian_bounded_process::run_async(&command, remaining, budget.output_limit(), sleep)
+                .await
+                .map_err(unavailable)?;
         answer(&output)
     }
 
@@ -159,13 +228,16 @@ impl Forge {
         if !is_argv_safe_branch(branch) {
             return Err(ForgeUnavailable::NotHosted);
         }
-        let output = self.run(
-            directory,
-            &[
-                "pr", "list", "--head", branch, "--state", "all", "--limit", "1", "--json", fields,
-            ],
-            budget,
-        )?;
+        let output = self
+            .run(
+                directory,
+                &[
+                    "pr", "list", "--head", branch, "--state", "all", "--limit", "1", "--json",
+                    fields,
+                ],
+                budget,
+            )
+            .map_err(ForgeRefusal::reason)?;
         let rows: Vec<T> = serde_json::from_str(&output).map_err(|_| ForgeUnavailable::Failed)?;
         Ok(rows.into_iter().next())
     }
@@ -176,6 +248,7 @@ impl Forge {
             .current_dir(directory)
             .args(arguments)
             .capture_stderr(true)
+            .background_priority(self.background)
             .on_output_limit(OutputLimitAction::TerminateProcessTree);
         for (name, value) in NON_INTERACTIVE_ENVIRONMENT {
             command.env(name, value);
@@ -184,17 +257,26 @@ impl Forge {
     }
 }
 
-fn unavailable(failure: CommandFailure) -> ForgeUnavailable {
+fn remaining(budget: Budget) -> Result<Duration, ForgeRefusal> {
+    let remaining = budget.deadline().saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(ForgeUnavailable::TimedOut.into());
+    }
+    Ok(remaining)
+}
+
+fn unavailable(failure: CommandFailure) -> ForgeRefusal {
     match failure {
         CommandFailure::ProgramNotFound => ForgeUnavailable::ReaderMissing,
         CommandFailure::Timeout(_) => ForgeUnavailable::TimedOut,
         _ => ForgeUnavailable::Failed,
     }
+    .into()
 }
 
-fn answer(output: &CommandOutput) -> Result<String, ForgeUnavailable> {
+fn answer(output: &CommandOutput) -> Result<String, ForgeRefusal> {
     if output.exceeded_limit {
-        return Err(ForgeUnavailable::Failed);
+        return Err(ForgeUnavailable::Failed.into());
     }
     if output.status.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
@@ -203,17 +285,21 @@ fn answer(output: &CommandOutput) -> Result<String, ForgeUnavailable> {
 }
 
 /// What a non-zero exit means. `gh` gives one exit code for all of these, and
-/// the difference is exactly what the person needs: sign in, or this is not a
-/// hosted repository. The host's text is read only to tell them apart.
-fn refusal(stderr: &[u8]) -> ForgeUnavailable {
+/// the difference is exactly what the person needs: wait for the rate limit,
+/// sign in, or this is not a hosted repository. The host's text is read only
+/// to tell them apart.
+fn refusal(stderr: &[u8]) -> ForgeRefusal {
     let stderr = String::from_utf8_lossy(stderr).to_ascii_lowercase();
+    if stderr.contains("rate limit") {
+        return ForgeRefusal::RateLimited;
+    }
     if stderr.contains("not logged into") || stderr.contains("authentication") {
-        return ForgeUnavailable::NotAuthenticated;
+        return ForgeUnavailable::NotAuthenticated.into();
     }
     if stderr.contains("could not determine") || stderr.contains("no git remote") {
-        return ForgeUnavailable::NotHosted;
+        return ForgeUnavailable::NotHosted.into();
     }
-    ForgeUnavailable::Failed
+    ForgeUnavailable::Failed.into()
 }
 
 #[cfg(test)]
@@ -251,8 +337,21 @@ mod tests {
             ("HTTP 502: Bad Gateway", ForgeUnavailable::Failed),
             ("", ForgeUnavailable::Failed),
         ] {
-            assert_eq!(refusal(stderr.as_bytes()), reason, "{stderr:?}");
+            assert_eq!(refusal(stderr.as_bytes()), reason.into(), "{stderr:?}");
         }
+        for stderr in [
+            "GraphQL: API rate limit exceeded for user ID 1.",
+            "gh: API rate limit exceeded for user ID 1. (HTTP 403)",
+            "You have exceeded a secondary rate limit. Please wait a few minutes.",
+        ] {
+            assert_eq!(
+                refusal(stderr.as_bytes()),
+                ForgeRefusal::RateLimited,
+                "{stderr:?}"
+            );
+        }
+        // A screen has no sentence for a rate limit.
+        assert_eq!(ForgeRefusal::RateLimited.reason(), ForgeUnavailable::Failed);
     }
 
     /// The serialized reasons are what screens and the phone branch on.
@@ -279,7 +378,7 @@ mod tests {
 
         assert_eq!(
             forge.run(directory.path(), &["pr", "list"], budget()),
-            Err(ForgeUnavailable::ReaderMissing)
+            Err(ForgeUnavailable::ReaderMissing.into())
         );
     }
 
@@ -293,7 +392,7 @@ mod tests {
         // been started.
         assert_eq!(
             forge.run(directory.path(), &["pr", "list"], spent),
-            Err(ForgeUnavailable::TimedOut)
+            Err(ForgeUnavailable::TimedOut.into())
         );
     }
 
@@ -359,7 +458,7 @@ mod tests {
 
             assert_eq!(
                 forge.run(directory.path(), &["pr", "list"], budget()),
-                Err(ForgeUnavailable::NotAuthenticated)
+                Err(ForgeUnavailable::NotAuthenticated.into())
             );
         }
 
@@ -374,7 +473,7 @@ mod tests {
                     &["pr", "list"],
                     Budget::new(Duration::from_millis(300), 1024)
                 ),
-                Err(ForgeUnavailable::TimedOut)
+                Err(ForgeUnavailable::TimedOut.into())
             );
         }
 
@@ -401,8 +500,63 @@ mod tests {
                     &["api"],
                     Budget::new(Duration::from_secs(20), 1024)
                 ),
-                Err(ForgeUnavailable::Failed)
+                Err(ForgeUnavailable::Failed.into())
             );
+        }
+
+        /// A background `gh` runs at nice 19; a foreground one keeps the
+        /// caller's priority.
+        #[test]
+        fn a_background_gh_runs_lowered() {
+            let directory = tempfile::tempdir().unwrap();
+            let forge = stand_in(
+                directory.path(),
+                "if [ -r /proc/$$/stat ]; then cut -d ' ' -f 19 /proc/$$/stat; \
+                 else ps -o nice= -p $$; fi",
+            );
+            let nice = |forge: &Forge| {
+                forge
+                    .run(directory.path(), &["api"], budget())
+                    .unwrap()
+                    .trim()
+                    .parse::<i32>()
+                    .unwrap()
+            };
+
+            assert_eq!(nice(&forge.clone().in_background()), 19);
+            assert!(nice(&forge) < 19);
+        }
+
+        #[test]
+        fn the_async_run_answers_as_the_blocking_one_does() {
+            let directory = tempfile::tempdir().unwrap();
+            let forge = stand_in(
+                directory.path(),
+                "echo 'GraphQL: API rate limit exceeded for user ID 1.' >&2; exit 1",
+            );
+            let sleep = |duration| async move { std::thread::sleep(duration) };
+
+            assert_eq!(
+                block_on(forge.run_async(directory.path(), &["api"], budget(), sleep)),
+                Err(ForgeRefusal::RateLimited)
+            );
+            let forge = stand_in(directory.path(), "printf answered");
+            assert_eq!(
+                block_on(forge.run_async(directory.path(), &["api"], budget(), sleep)),
+                Ok("answered".to_owned())
+            );
+        }
+
+        /// Drives a future whose only waits are the runner's own sleeps.
+        fn block_on<F: Future>(future: F) -> F::Output {
+            use std::task::{Context, Poll, Waker};
+            let mut future = std::pin::pin!(future);
+            let mut context = Context::from_waker(Waker::noop());
+            loop {
+                if let Poll::Ready(output) = future.as_mut().poll(&mut context) {
+                    return output;
+                }
+            }
         }
 
         #[derive(Debug, Eq, PartialEq, serde::Deserialize)]
