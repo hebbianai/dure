@@ -1364,7 +1364,7 @@ async fn a_limited_turn_waits_for_its_reported_reset_without_sending() {
     // A Chat Agent's sign-out is its failed turn, not a terminal to move.
     assert_eq!(
         waits["result"],
-        json!({ "schemaVersion": 1, "waits": [wait], "signedOutSwitches": [], "held": [] })
+        json!({ "schemaVersion": 1, "waits": [wait], "signedOutSwitches": [], "held": [], "pinned": [] })
     );
     // A stopped wait leaves the list, and its Agent's read omits it.
     state
@@ -1831,6 +1831,7 @@ async fn a_pinned_agent_waits_on_its_own_account_instead_of_moving() {
         json!([{ "agentId": agent_id, "held": "pinned" }]),
         "{waits}"
     );
+    assert_eq!(waits["result"]["pinned"], json!([agent_id]), "{waits}");
     assert_eq!(runtime.opens.load(Ordering::SeqCst), 0);
     assert_eq!(selected_reference(&state, &agent_id).await, "default");
 
@@ -1864,4 +1865,13 @@ async fn a_pinned_agent_waits_on_its_own_account_instead_of_moving() {
     let unpinned = pin(&state, &agent_id, Some(false)).await;
     assert_eq!(unpinned["result"]["pinned"], false, "{unpinned}");
     assert!(unpinned["result"]["pinnedAtMs"].is_null(), "{unpinned}");
+    // And no list names it any more.
+    let waits = request_over_test_connection(
+        Arc::clone(&state),
+        "agent_recovery.waits",
+        "account_recovery.waits.v1",
+        json!({ "schemaVersion": 1 }),
+    )
+    .await;
+    assert_eq!(waits["result"]["pinned"], json!([]), "{waits}");
 }

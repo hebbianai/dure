@@ -1,6 +1,5 @@
 import { Check } from "lucide-react";
 import {
-	type RecoveryClient,
 	useAgentRecoveryBackendProfileId,
 	useRecoveryPin,
 } from "@/components/agents/useRecoveryPin";
@@ -9,6 +8,7 @@ import {
 	DropdownMenuLabel,
 	DropdownMenuSeparator,
 } from "@/components/ui/dropdown-menu";
+import type { RecoveryPinClient } from "@/lib/agents/agentRecoveryPin";
 import { t } from "@/lib/i18n";
 import { createAccountRecoveryClient } from "@/lib/ipc/dureAccountRecovery";
 
@@ -23,7 +23,7 @@ export function RecoveryPinMenuItem({
 	agentId: string;
 	/** Whether the menu is open: the pin is read as it opens. */
 	open: boolean;
-	client?: (backendProfileId: string) => RecoveryClient;
+	client?: (backendProfileId: string) => RecoveryPinClient;
 }) {
 	const backendProfileId = useAgentRecoveryBackendProfileId(agentId);
 	const { state, set } = useRecoveryPin(

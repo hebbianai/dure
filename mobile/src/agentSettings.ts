@@ -26,7 +26,9 @@ import type { SessionPresentation } from "@/lib/hub/sessionPresentation";
 import type { HubSessions } from "./allSessions";
 import iconBell from "./assets/icon-bell.svg";
 import iconBellOff from "./assets/icon-bell-off.svg";
+import iconLock from "./assets/icon-lock.svg";
 import { t } from "./i18n";
+import type { RowMenuItem } from "./sessionRowMenu";
 
 /** One menu item: what it says, and the change it asks the computer for. */
 export interface AgentSettingAction {
@@ -37,6 +39,9 @@ export interface AgentSettingAction {
   readonly label: string;
   /** An imported SVG, for the row menu's `glyph`. */
   readonly icon: string;
+  /** A switch's state, for a kind the menu draws as one (checked when on);
+   * absent for a kind whose item names the change instead. */
+  readonly checked?: boolean;
   readonly setting: HubAgentSetting;
   /** The report once the computer applied it. Already through `t()`. */
   readonly done: string;
@@ -45,13 +50,29 @@ export interface AgentSettingAction {
 type ActionCopy = Omit<AgentSettingAction, "id" | "hubId" | "agentId">;
 
 interface KindRule<Kind extends HubAgentSettingKind> {
-  /** The item a row offers: the opposite of its state, as the desktop's does. */
+  /** The item a row offers, as the desktop's menu does: the change to the
+   * opposite of its state, or a switch showing it. */
   readonly offer: (presentation: SessionPresentation) => ActionCopy;
   /** Whether the row already shows this value. */
   readonly shows: (presentation: SessionPresentation, setting: Extract<HubAgentSetting, { kind: Kind }>) => boolean;
 }
 
 const KINDS: { readonly [Kind in HubAgentSettingKind]: KindRule<Kind> } = {
+  // The desktop account menu's switch: at a usage limit, recovery waits for
+  // the reset instead of moving the agent to another account.
+  recovery_pinned: {
+    offer: (presentation) => {
+      const pinned = presentation.recoveryPinned === true;
+      return {
+        label: t("agentSetting.recoveryPin.keep"),
+        icon: iconLock,
+        checked: pinned,
+        setting: { kind: "recovery_pinned", pinned: !pinned },
+        done: t(pinned ? "agentSetting.recoveryPin.released" : "agentSetting.recoveryPin.kept"),
+      };
+    },
+    shows: (presentation, { pinned }) => (presentation.recoveryPinned === true) === pinned,
+  },
   notifications_muted: {
     offer: (presentation) =>
       presentation.notificationsMuted === true
@@ -95,6 +116,18 @@ export function agentSettingActions(
   return [];
 }
 
+/** The row menu's item for an action: its words, glyph and, for a switch,
+ * its state. `run` is what a press does. */
+export function agentSettingMenuItem(action: AgentSettingAction, run: () => void): RowMenuItem {
+  return {
+    id: action.id,
+    label: action.label,
+    icon: action.icon,
+    ...(action.checked === undefined ? {} : { checked: action.checked }),
+    run,
+  };
+}
+
 /**
  * Whether the catalog already shows a change the computer applied.
  *
@@ -106,7 +139,10 @@ export function agentSettingShown(hubs: readonly HubSessions[], action: AgentSet
   const presentation = hubs
     .find((hub) => hub.hubId === action.hubId)
     ?.sessions.find((session) => session.presentation?.agentId === action.agentId)?.presentation;
-  return !presentation || KINDS[action.setting.kind].shows(presentation, action.setting);
+  // Each kind's rule reads its own setting; TypeScript cannot follow that
+  // pairing through an index, so it is widened once here.
+  const rule = KINDS[action.setting.kind] as KindRule<HubAgentSettingKind>;
+  return !presentation || rule.shows(presentation, action.setting);
 }
 
 const REFUSALS: { readonly [Code in HubAgentSettingRefusal]: string } = {
@@ -114,6 +150,7 @@ const REFUSALS: { readonly [Code in HubAgentSettingRefusal]: string } = {
   agent_unknown: "agentSetting.refused.agentUnknown",
   screen_unreachable: "hub.refused.screenUnreachable",
   screen_silent: "agentSetting.refused.screenSilent",
+  apply_failed: "agentSetting.refused.applyFailed",
   unknown: "agentSetting.refused.unknown",
 };
 

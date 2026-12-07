@@ -42,6 +42,7 @@ import type {
   SshHostAdded,
   StartAgentOutcome,
 } from "../ipc";
+import type { HubAgentSettingKind } from "@/lib/hub/agentSettingWire";
 import type { RemoteSession } from "../sessions";
 import type { SessionAccountChoice, SessionAccountOutcome } from "../sessionAccountWire";
 import {
@@ -70,6 +71,15 @@ import { createDemoTerminals } from "./demoTerminal";
 
 type Args = Record<string, unknown>;
 type Handler = (args: Args) => unknown;
+
+/** Each setting kind as the demo session field it sets, by the value in the
+ * request that turns it on. */
+const DEMO_SETTINGS = {
+  notifications_muted: { field: "notificationsMuted", value: "muted" },
+  recovery_pinned: { field: "recoveryPinned", value: "pinned" },
+} as const satisfies {
+  readonly [Kind in HubAgentSettingKind]: { readonly field: keyof DemoSession; readonly value: string };
+};
 
 interface HubState {
   readonly hub: DemoHub;
@@ -666,8 +676,8 @@ const handlers: Record<string, Handler> = {
     demoAccountOf.set(sessionId, target);
     return { outcome: "switched", accounts: demoAccounts(sessionId), detail: null, code: null };
   },
-  // The demo computer applies a mute to its own agent row, the way the
-  // desktop applies it to the Agent record the row names.
+  // The demo computer applies a setting to its own agent row, the way the
+  // desktop applies it to the Agent the row names.
   hub_set_agent_setting: (args): AgentSettingOutcome => {
     const state = hubState(str(args, "id"));
     const input = record(args, "input");
@@ -675,11 +685,12 @@ const handlers: Record<string, Handler> = {
     const index = state.sessions.findIndex(
       (session) => session.id === str(input, "agentId") && session.kind === "agent",
     );
-    if (index < 0 || setting.kind !== "notifications_muted") {
-      return { applied: false, detail: null, code: "agent_unknown" };
-    }
-    const { notificationsMuted: _previous, ...session } = state.sessions[index];
-    state.sessions[index] = setting.muted === true ? { ...session, notificationsMuted: true } : session;
+    const rule = DEMO_SETTINGS[setting.kind as HubAgentSettingKind] as
+      | (typeof DEMO_SETTINGS)[HubAgentSettingKind]
+      | undefined;
+    if (index < 0 || !rule) return { applied: false, detail: null, code: "agent_unknown" };
+    const { [rule.field]: _previous, ...session } = state.sessions[index];
+    state.sessions[index] = setting[rule.value] === true ? { ...session, [rule.field]: true } : session;
     return { applied: true, detail: null, code: null };
   },
   hub_list: (): HubRow[] => hubs.map((state) => ({ ...state.hub.row })),

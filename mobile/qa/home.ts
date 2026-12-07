@@ -9,20 +9,34 @@ import { nextHomeRests } from "../src/homeProjection";
 import { saveHomeViewOptions } from "../src/homeViewPreferences";
 import { preserveHomeScroll } from "../src/homeScroll";
 import { attachPullToRefresh } from "../src/pullToRefresh";
+import { agentSettingActions, agentSettingMenuItem } from "../src/agentSettings";
+import iconArrowUpRight from "../src/assets/icon-arrow-up-right.svg";
+import iconInfo from "../src/assets/icon-info.svg";
+import iconKey from "../src/assets/icon-key.svg";
+import { t } from "../src/i18n";
+import { renderSessionRowMenu, type RowMenuItem } from "../src/sessionRowMenu";
+import { loadSettingsPreferences, saveSettingsPreferences } from "../src/settingsPreferences";
 import {
 	createCatchtypeFixture,
 	createHomeFixture,
 	type EndedScenario,
 	type HeldScenario,
 	type IdleScenario,
+	type RecoveryScenario,
 } from "./homeFixture";
 
 // `?ended=none|few|many` picks how many agents ended, `&idle=none|few|many`
 // how many rest for over an hour (many is the founder's catchtype case) and
-// `&held=none|few|many` how many have unsent text holding their messages.
+// `&held=none|few|many` how many have unsent text holding their messages and
+// `&recovery=none|few|many` how many wait for a limit on their own account.
 // `&open` opens every fold of the first group and `&open=idle` one of them;
-// `&at=fold`, `&at=end` or `&at=<session id>` scrolls there for a capture.
+// `&at=fold`, `&at=end` or `&at=<session id>` scrolls there for a capture, and
+// `&menu=<session id>` opens that row's long-press menu over it. `&lang=en|ko`
+// sets the phone's language first.
 const query = new URLSearchParams(location.search);
+const language = query.get("lang");
+if (language === "en" || language === "ko")
+	saveSettingsPreferences({ ...loadSettingsPreferences(), language });
 const idle = (query.get("idle") ?? "none") as IdleScenario;
 const listing =
 	idle === "many"
@@ -31,6 +45,7 @@ const listing =
 				(query.get("ended") ?? "few") as EndedScenario,
 				idle,
 				(query.get("held") ?? "none") as HeldScenario,
+				(query.get("recovery") ?? "none") as RecoveryScenario,
 			);
 const group = listing.layout.desktop_order[0];
 const opened = query.get("open");
@@ -116,3 +131,28 @@ if (at)
 					: `[data-session-id="${CSS.escape(at)}"]`,
 		)
 		?.scrollIntoView({ block: at === "end" ? "end" : "center" });
+
+/** The long-press menu over one row, with the items `app.ts` builds for an
+ * agent: open, switch account, its settings, then its info. */
+const menu = query.get("menu");
+const held = menu && root.querySelector<HTMLElement>(`[data-session-id="${CSS.escape(menu)}"]`);
+if (menu && held) {
+	const rect = held.getBoundingClientRect();
+	const item = (id: string, label: string, icon: string): RowMenuItem => ({ id, label, icon, run: () => {} });
+	const settings = agentSettingActions(model.hubs, menu).map((action) => agentSettingMenuItem(action, () => {}));
+	document.body.append(
+		renderSessionRowMenu(
+			{
+				anchor: { top: rect.top, left: rect.left, width: rect.width, height: rect.height },
+				title: held.querySelector(".session-row__title")?.textContent ?? menu,
+				items: [
+					item("open", t("세션 열기"), iconArrowUpRight),
+					item("account", t("account.action"), iconKey),
+					...settings,
+					item("info", t("sessionInfo.action"), iconInfo),
+				],
+			},
+			{ dismiss: () => {} },
+		),
+	);
+}

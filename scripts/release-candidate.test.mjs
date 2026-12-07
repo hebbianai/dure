@@ -51,6 +51,7 @@ const fixtureCargoWorkspaces = [
       "hmux-local-platform",
       "hmux-runtime-contract",
       "hmux-session-protocol",
+      "hmux-ssh-transport",
       "terminal-state-protocol",
     ],
   },
@@ -175,6 +176,7 @@ function fixture() {
       "hmux-local-platform",
       "hmux-runtime-contract",
       "hmux-session-protocol",
+      "hmux-ssh-transport",
       "terminal-state-protocol",
     ]),
   );
@@ -289,7 +291,7 @@ describe("bounded release candidate", () => {
       {
         manifestPath: "crates/dure-app/Cargo.toml",
         lockPath: "crates/dure-app/Cargo.lock",
-        versionedPackageCount: 6,
+        versionedPackageCount: 7,
       },
       {
         manifestPath: "mobile/src-tauri/Cargo.toml",
@@ -301,7 +303,7 @@ describe("bounded release candidate", () => {
       RELEASE_CARGO_WORKSPACES.map(({ lockPath }) =>
         versionCount(target.root, lockPath, "1.2.4"),
       ),
-    ).toEqual([8, 11, 6, 7]);
+    ).toEqual([8, 11, 7, 7]);
     expect(
       fs.readFileSync(
         path.join(target.root, "mobile/src-tauri/Cargo.lock"),
@@ -376,4 +378,26 @@ describe("bounded release candidate", () => {
       }),
     ).toThrow(/release_candidate_base_mismatch/);
   });
+});
+
+test("each lockfile's inventory names every released local package it locks", () => {
+  // A path dependency added to a workspace (crates/dure-app gained
+  // hmux-ssh-transport in #1269) must join that lock's inventory, or the
+  // release leaves its lock entry on the previous version.
+  const released = new Set(
+    RELEASE_CARGO_WORKSPACES.flatMap(({ versionedPackages }) => versionedPackages),
+  );
+  const root = path.resolve(import.meta.dirname, "..");
+  for (const { lockPath, versionedPackages } of RELEASE_CARGO_WORKSPACES) {
+    const locked = fs
+      .readFileSync(path.join(root, lockPath), "utf8")
+      .split("\n[[package]]\n")
+      .filter((block) => !/^source = /m.test(block))
+      .map((block) => block.match(/^name = "([^"]+)"$/m)?.[1])
+      .filter((name) => released.has(name));
+    expect({ lockPath, packages: [...new Set(locked)].sort() }).toEqual({
+      lockPath,
+      packages: [...versionedPackages].sort(),
+    });
+  }
 });

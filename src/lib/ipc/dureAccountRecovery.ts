@@ -4,6 +4,7 @@ import {
 	parseRecoveryHeld,
 	parseRecoveryMoves,
 	parseRecoveryPin,
+	parseRecoveryPinned,
 	parseRecoveryPolicy,
 	parseRecoveryProfile,
 	parseRecoveryWaits,
@@ -156,9 +157,10 @@ export function createAccountRecoveryClient(
 				response.result.signedOutSwitches,
 			);
 			const held = parseRecoveryHeld(response.result.held);
-			return waits && signedOutSwitches && held
-				? { waits, signedOutSwitches, held }
-				: invalid();
+			const pinned = parseRecoveryPinned(response.result.pinned);
+			if (!waits || !signedOutSwitches || !held || pinned === undefined)
+				invalid();
+			return { waits, signedOutSwitches, held, ...(pinned ? { pinned } : {}) };
 		},
 		/** Why recovery keeps one Agent on its account, and every account
 		 * move it made for the Agent, oldest first. */
