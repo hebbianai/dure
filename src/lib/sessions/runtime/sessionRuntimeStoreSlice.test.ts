@@ -192,13 +192,15 @@ describe("sessionRuntimeStoreSlice", () => {
 		expect(host.state.sessionTitle).toEqual({ kept: "Kept" });
 	});
 
-	it("provider 핀은 null로 해제되고 같은 값 재기록은 no-op이다", () => {
+	it("a session's provider is the one the Host named last, and repeating it is a no-op", () => {
 		const host = harness();
-		host.state.setSessionAgentPin("s1", "codex");
-		host.state.setSessionAgentPin("s1", "codex");
+		host.state.setSessionAgent("s1", null);
+		host.state.setSessionAgent("s1", "codex");
+		host.state.setSessionAgent("s1", "codex");
 		expect(host.noops).toBe(1);
-		host.state.setSessionAgentPin("s1", null);
-		expect("s1" in host.state.sessionAgentPin).toBe(false);
+		expect(host.state.sessionAgent).toEqual({ s1: "codex" });
+		host.state.setSessionAgent("s1", null);
+		expect(host.state.sessionAgent).toEqual({ s1: null });
 	});
 
 	it("singular Hmux metadata writes retain their exact no-op semantics", () => {

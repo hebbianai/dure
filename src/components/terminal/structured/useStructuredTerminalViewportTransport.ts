@@ -663,9 +663,7 @@ export function useStructuredTerminalViewportTransport({
 				},
 				commits: {
 					agentIdentity: (sessionId, identity) => {
-						const state = useStore.getState();
-						state.setSessionAgentPin(sessionId, null);
-						state.setSessionAgent(sessionId, identity.agent);
+						useStore.getState().setSessionAgent(sessionId, identity.agent);
 					},
 					agentRuntimeState: (_sessionId, state, heldDraft) => {
 						runtimeObservation.publish(state);
@@ -679,6 +677,8 @@ export function useStructuredTerminalViewportTransport({
 			});
 			if (semantic !== undefined) return semantic;
 			if (record.kind === "provider_conversation_identity") {
+				const { sessionId, providerId } = record.identity;
+				useStore.getState().setSessionAgent(sessionId, providerId);
 				onProviderConversationIdentityRef.current?.(record.identity, binding);
 			} else if (record.kind === "closed") {
 				const sequence = upstreamSequenceRef.current;

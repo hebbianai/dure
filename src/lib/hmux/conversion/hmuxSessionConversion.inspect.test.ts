@@ -104,7 +104,6 @@ describe("Hmux conversion response-loss inspection", () => {
       layouts: { "desktop-1": terminalLayout() },
       sessionCwd: { [target.sessionId]: cwd },
       sessionAgent: { [target.sessionId]: "codex" },
-      sessionAgentPin: {},
     });
   });
 
@@ -186,8 +185,7 @@ describe("Hmux conversion response-loss inspection", () => {
         },
       },
       sessionCwd: { [managedShell.sessionId]: cwd },
-      sessionAgent: {},
-      sessionAgentPin: { [managedShell.sessionId]: "codex" },
+      sessionAgent: { [managedShell.sessionId]: "codex" },
     });
     mocks.resolvePaneById.mockResolvedValue({
       desktopId: "desktop-1",

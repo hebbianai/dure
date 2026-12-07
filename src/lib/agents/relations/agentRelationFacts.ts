@@ -28,7 +28,7 @@ import {
 	type ShellRelationNodeIndex,
 	shellRelationNodeIndexOf,
 } from "@/lib/agents/relations/shellRelationNodes";
-import { shellPaneProvider } from "@/lib/spaces/shellRow";
+import { runningProvider } from "@/lib/sessions/runtime/runningProvider";
 import type { AppState } from "@/store";
 
 /** What the forest reads of an Agent. */
@@ -208,10 +208,7 @@ export function agentRelationsOfState(
  * Agent, or a provider running in the plain shell it was started from. A
  * Run a person typed into a plain shell has that person for its lead. */
 export function isManagedByAnAgent(
-	state: Pick<
-		AppState,
-		"agents" | "layouts" | "spaces" | "sessionAgentPin" | "sessionAgent"
-	>,
+	state: Pick<AppState, "agents" | "layouts" | "spaces" | "sessionAgent">,
 	agentId: string,
 ): boolean {
 	const manager = agentRelationsOfState(state).managerOf(agentId);
@@ -220,7 +217,7 @@ export function isManagedByAnAgent(
 	return (
 		!shell ||
 		shell.panes.some(
-			(pane) => shellPaneProvider(pane.sessionId, state) !== null,
+			(pane) => runningProvider(pane.sessionId, state) !== null,
 		)
 	);
 }
