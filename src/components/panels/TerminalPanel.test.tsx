@@ -89,6 +89,7 @@ vi.mock("@/components/workspace/WorkspaceRuntimeContext", () => ({
 vi.mock("@/lib/ipc", () => ({
   homeDir: mocks.homeDir,
   hmux: { createStandalone: mocks.createStandalone },
+  inspectLocalDirectory: async (path: string) => path,
 }));
 
 vi.mock("@/lib/hmux/remote/remoteHmuxControllerResolution", () => ({
@@ -346,6 +347,13 @@ describe("TerminalPanel", () => {
       />,
     );
     await act(() => mocks.attachRecovery!.resume());
+    // A fresh interactive shell in the same folder; nothing it ran runs again.
+    expect(mocks.createStandalone).toHaveBeenCalledWith(
+      expect.objectContaining({ cwd: "/repo" }),
+    );
+    expect(mocks.createStandalone.mock.lastCall?.[0]).not.toHaveProperty(
+      "commandLine",
+    );
     expect(update).toHaveBeenLastCalledWith({
       sessionId: "fresh-shell",
       binding: hmuxStandaloneBinding("fresh-shell", "local-workspace"),

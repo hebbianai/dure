@@ -1,10 +1,12 @@
-// Native QA for #1334 (sh scripts/qa/shell-host-loss-smoke.sh), with the app
-// open and attached to two managed shells. One is empty and has moved to
-// another folder; the QA Claude stand-in runs in the other. Both Hosts are
+// Native QA for #1334 and #1340 (sh scripts/qa/shell-host-loss-smoke.sh), with
+// the app open and attached to two managed shells. One is empty and has moved
+// to another folder; the QA Claude stand-in runs in the other. Both Hosts are
 // killed: the empty shell restarts by itself, once, in the folder it was in,
 // and the agent's shell stays as it is. Its folder is then removed under it: it
-// restarts in the nearest one left. Last, the Host is killed while the pane's
-// own restart is asked for too: still one new shell.
+// restarts in the nearest one left. Then the Host is killed while the pane's
+// own restart is asked for too: still one new shell. Last, the standalone shell
+// `pane create` opened comes back by itself each time its Host dies, and a
+// standalone shell with the stand-in running in it stays as it is.
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
@@ -89,9 +91,12 @@ const agent = splitShell(empty, "below");
 await typeLine(empty.panelId, `cd '${movedFolder}'`);
 await until(() => session(empty.sessionId)?.workingDirectory?.path === movedFolder,
   "the Host did not report the folder the shell moved to", { timeoutMs: 30_000, intervalMs: 500 });
-await typeLine(agent.panelId, `'${path.join(repoRoot, "scripts/qa/fake-provider/claude")}'`);
-await until(() => session(agent.sessionId)?.agentIdentity?.agent === "claude",
-  "the Host named no agent in the second shell", { timeoutMs: 30_000, intervalMs: 500 });
+const standaloneAgent = dure("client", "pane", "create", "--space-id", space, "--cwd", launchFolder).pane;
+for (const pane of [agent, standaloneAgent]) {
+  await typeLine(pane.panelId, `'${path.join(repoRoot, "scripts/qa/fake-provider/claude")}'`);
+  await until(() => session(pane.sessionId)?.agentIdentity?.agent === "claude",
+    `the Host named no agent in ${pane.sessionId}`, { timeoutMs: 30_000, intervalMs: 500 });
+}
 // The app learns both facts from the same records the Host just reported.
 await delay(3_000);
 note("attached", { empty: session(empty.sessionId).agentIdentity ?? null, agent: session(agent.sessionId).agentIdentity.agent });
@@ -135,6 +140,23 @@ const third = await restartedShell(empty.panelId, second.next, known, replacemen
 note("restarted-once-with-both", { requested: requested.upgrade?.outcome ?? requested.error?.code,
   seconds: third.seconds, sameFolder: third.folder === second.folder });
 if (third.folder !== second.folder) throw new Error(`the shell restarted in ${third.folder}, not ${second.folder}`);
+
+// The standalone shell comes back in its folder, and so does its replacement.
+// The one the stand-in runs in loses its Host at the same time and stays.
+known.add(third.next);
+killHost(standaloneAgent.sessionId);
+const standalone = await restartedShell(reference.panelId, reference.sessionId, known,
+  killHost(reference.sessionId));
+note("standalone-shell-restarted", { seconds: standalone.seconds, sameFolder: standalone.folder === launchFolder });
+if (standalone.folder !== launchFolder) throw new Error(`the standalone shell restarted in ${standalone.folder}`);
+known.add(standalone.next);
+const standaloneAgain = await restartedShell(reference.panelId, standalone.next, known, killHost(standalone.next));
+note("standalone-shell-restarted-again", { seconds: standaloneAgain.seconds });
+if (paneSession(standaloneAgent.panelId) !== standaloneAgent.sessionId) {
+  throw new Error("the standalone shell the stand-in ran in was replaced");
+}
+note("standalone-agent-shell-kept");
+screenshot("standalone-restarted");
 
 // A minute and more after its Host died, the agent's pane says so.
 const agentPane = dure("client", "pane", "state", agent.panelId).pane;

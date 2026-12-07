@@ -30,6 +30,7 @@ use super::{
     ServiceState, authority_stop_fence, now_ms, query_hmux_for_runtime_transition, valid_token,
 };
 
+pub(crate) mod account_move;
 mod admission;
 mod inspection;
 pub(crate) mod project_move;

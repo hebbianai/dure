@@ -576,6 +576,12 @@ impl AgentRuntimeTransitionIntentV1 {
         Ok(())
     }
 
+    /// Whether the target runs on another account than the source. A renewed
+    /// login of the same account is not a move.
+    pub fn moves_account(&self) -> bool {
+        self.source.execution_profile.reference_id() != self.target_execution_profile.reference_id()
+    }
+
     /// The launch selection the target runtime installs: the intent's
     /// snapshot when present, otherwise the source's values unchanged.
     pub fn effective_launch_selection(&self) -> AgentRuntimeLaunchSelectionV1 {
