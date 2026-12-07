@@ -141,9 +141,13 @@ impl PhoneHubService {
             DISABLE => {
                 expect_schema(body)?;
                 stop_link(&hosting.link).await;
-                if let HomeState::Hosted(identity) = &hosting.state {
+                // Without a record there is no relay to forget. A copy has
+                // none, and only turning the hub on may make it a home.
+                if let HomeState::Hosted(identity) = &hosting.state
+                    && let Some(record) = &identity.record
+                {
                     self.home
-                        .remember_relay(&hosting.lock, identity, None)
+                        .remember_relay(&hosting.lock, identity, None, &record.owner_channel)
                         .map_err(storage_failure)?;
                 }
                 hosting.state = self.home.state(&hosting.lock);
@@ -266,6 +270,7 @@ impl PhoneHubService {
                 &hosting.lock,
                 identity,
                 Some(request.relay_endpoint.clone()),
+                &request.owner_channel,
             )
             .map_err(storage_failure)?;
         stop_link(&hosting.link).await;
