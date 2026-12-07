@@ -71,6 +71,40 @@ fn the_apps_identity_moves_whole_and_phones_keep_their_pin_and_token() {
     assert!(!dure_home.path().join(STAGING_DIRECTORY).exists());
 }
 
+/// The app revokes a phone while the move starts. The move waits for what the
+/// revoke writes: a list from before it would bring the phone back.
+#[test]
+fn a_revoke_that_races_the_move_never_brings_the_phone_back() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let app_data = tempfile::tempdir().unwrap();
+    let (_, _, token) = app_identity(app_data.path());
+    let home = HubHome::in_dure_home(dure_home.path());
+    let lock = home.lock_host().unwrap();
+    let app = DeviceRegistry::new(app_data.path());
+    // The revoke has its lock, and has not written yet.
+    let revoking = app.writer().unwrap();
+
+    std::thread::scope(|scope| {
+        let moving = scope.spawn(|| home.adopt(&lock, app_data.path(), "stable").unwrap());
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(
+            !moving.is_finished(),
+            "the move did not wait for the revoke"
+        );
+        fs::write(
+            app_data.path().join(DEVICES),
+            r#"{"hub_devices_version":1,"devices":[]}"#,
+        )
+        .unwrap();
+        drop(revoking);
+        assert_eq!(moving.join().unwrap(), Adoption::Moved);
+    });
+
+    let devices = hosted(&home, &lock).registry.load().unwrap();
+    assert!(identity::authenticate(&token, &devices).is_none());
+    assert!(app.load().unwrap().is_empty());
+}
+
 #[test]
 fn an_app_without_an_identity_moves_nothing() {
     let dure_home = tempfile::tempdir().unwrap();
