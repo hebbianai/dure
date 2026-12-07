@@ -270,11 +270,19 @@ pub(crate) async fn invoke(
                     held.push(json!({ "agentId": wait.agent_id, "held": reason }));
                 }
             }
+            // Every Agent a person kept on its account, waiting or not, so a
+            // client shows the pin without asking for each Agent.
+            let pinned = state
+                .store
+                .agent_recovery_pinned()
+                .await
+                .map_err(store_error)?;
             Ok(json!({
                 "schemaVersion": 1,
                 "waits": waits,
                 "signedOutSwitches": signed_out_switches,
                 "held": held,
+                "pinned": pinned,
             }))
         }
         _ => Err("provider_recovery_operation_unsupported".into()),

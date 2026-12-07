@@ -7,14 +7,17 @@
  */
 
 /** Every setting kind this desktop applies for a phone, in the catalog's
- * words. A row's `presentation.agentSettings` lists them. */
-export const HUB_AGENT_SETTING_KINDS = ["notifications_muted"] as const;
+ * words and the order the phone's menu lists them. A row's
+ * `presentation.agentSettings` lists those it offers for its agent. */
+export const HUB_AGENT_SETTING_KINDS = [
+	"recovery_pinned",
+	"notifications_muted",
+] as const;
 
 /** A setting and the value to give it. Mirrors `AgentSetting`. */
-export type HubAgentSetting = {
-	readonly kind: "notifications_muted";
-	readonly muted: boolean;
-};
+export type HubAgentSetting =
+	| { readonly kind: "notifications_muted"; readonly muted: boolean }
+	| { readonly kind: "recovery_pinned"; readonly pinned: boolean };
 
 export type HubAgentSettingKind = HubAgentSetting["kind"];
 
@@ -35,6 +38,7 @@ export type HubAgentSettingRefusal =
 	| "agent_unknown"
 	| "screen_unreachable"
 	| "screen_silent"
+	| "apply_failed"
 	| "unknown";
 
 /** What this computer sends back. Matches `HubAgentSettingReply` in `hub/commands.rs`. */

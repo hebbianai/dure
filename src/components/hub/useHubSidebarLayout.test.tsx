@@ -75,6 +75,8 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 		});
 		useAgentAttention.setState({
 			recoveryWaits: {},
+			recoveryHeld: {},
+			recoveryPinned: {},
 			displayStates: {},
 			switchingAccount: {},
 		});
@@ -265,6 +267,70 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 				.setRecoveryFacts({ waits: {}, signedOutSwitches: {}, unknown: {} }),
 		);
 		expect(wait("hmux-1")).toBeUndefined();
+	});
+
+	/** #1329: a phone row names the account a held agent waits for and why,
+	 * as the desktop's rows do, and its switch shows the agent's pin wherever
+	 * the agent's backend listed it. */
+	it("publishes why recovery holds an Agent, its account and its pin, open or unopened", () => {
+		useStore.setState({
+			accounts: [
+				{ id: "acct-work", provider: "claude", name: "Work", dir: "/profiles/work" },
+			],
+			agents: [{
+				...agent,
+				runtimeBinding: managedBindingFixture({ sessionId: "hmux-1", credentialId: "acct-work" }),
+			}],
+		});
+		const send = vi.fn();
+		renderHook(() => useHubSidebarLayout(send));
+		const presentation = (key: string) => lastSent(send).placements[key].presentation;
+		// Until its backend lists pins, the phone is not offered the switch.
+		expect(presentation("hmux-1")?.agentSettings).toEqual(["notifications_muted"]);
+		act(() =>
+			useAgentAttention.getState().setRecoveryFacts({
+				waits: { [agent.id]: 1_700_000_600_000 },
+				signedOutSwitches: {},
+				unknown: {},
+				held: { [agent.id]: "pinned" },
+				pinned: { [agent.id]: true },
+			}),
+		);
+		expect(presentation("hmux-1")).toMatchObject({
+			continuesAtMs: 1_700_000_600_000,
+			heldReason: "pinned",
+			heldAccount: "Work",
+			recoveryPinned: true,
+			agentSettings: ["recovery_pinned", "notifications_muted"],
+		});
+
+		mocks.spaces = [{
+			key: "agent:one", kind: "term", desktopId: "work", projectName: "Dure",
+			title: "Open agent", hmuxSessionId: "hmux-1", agentId: agent.id,
+		} as (typeof mocks.spaces)[number]];
+		act(() => useStore.setState({ desktops: [{ id: "work", name: "Work" }] }));
+		expect(presentation("hmux-1")).toMatchObject({
+			heldReason: "pinned",
+			heldAccount: "Work",
+			recoveryPinned: true,
+		});
+		// Unpinned and moved on: the switch stays, off, and the hold goes.
+		act(() =>
+			useAgentAttention.getState().setRecoveryFacts({
+				waits: {},
+				signedOutSwitches: {},
+				unknown: {},
+				pinned: { [agent.id]: false },
+			}),
+		);
+		expect(presentation("hmux-1")?.agentSettings).toEqual([
+			"recovery_pinned",
+			"notifications_muted",
+		]);
+		const wire = JSON.stringify(presentation("hmux-1"));
+		for (const gone of ["heldReason", "heldAccount", "recoveryPinned"]) {
+			expect(wire).not.toContain(gone);
+		}
 	});
 
 	/** #879: a phone row says when recovery is switching the agent's account,

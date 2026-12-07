@@ -70,6 +70,49 @@ it("offers the phone the settings it may change on an Agent row and none on othe
 	expect(sessionPresentation({ kind: "term" })).not.toHaveProperty("agentSettings");
 });
 
+it("offers the pin only where the Agent's backend listed it, and carries it when on", () => {
+	const agent = { agentId: "agent-1" };
+	const unpinned = sessionPresentation(
+		{ kind: "agent", recoveryPinned: false },
+		undefined,
+		undefined,
+		agent,
+	);
+	expect(unpinned.agentSettings).toEqual(["recovery_pinned", "notifications_muted"]);
+	expect(unpinned).not.toHaveProperty("recoveryPinned");
+	expect(
+		sessionPresentation({ kind: "agent", recoveryPinned: true }, undefined, undefined, agent),
+	).toMatchObject({
+		recoveryPinned: true,
+		agentSettings: ["recovery_pinned", "notifications_muted"],
+	});
+});
+
+it("names why recovery holds a waiting Agent and the account it waits for", () => {
+	expect(
+		sessionPresentation({
+			kind: "agent",
+			continuesAtMs: 1_700_000_600_000,
+			heldReason: "other_organization",
+			heldAccount: "Work",
+		}),
+	).toMatchObject({
+		continuesAtMs: 1_700_000_600_000,
+		heldReason: "other_organization",
+		heldAccount: "Work",
+	});
+	// The account alone says nothing: it names whom a held Agent waits for.
+	const plain = JSON.stringify(
+		sessionPresentation({
+			kind: "agent",
+			continuesAtMs: 1_700_000_600_000,
+			heldAccount: "Work",
+		}),
+	);
+	expect(plain).not.toContain("heldAccount");
+	expect(plain).not.toContain("heldReason");
+});
+
 it("carries the backend's recovery wait only while one is known", () => {
 	expect(
 		sessionPresentation({ kind: "agent", displayState: "error", continuesAtMs: 1_700_000_600_000 }),

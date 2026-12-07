@@ -38,6 +38,10 @@ pub enum AgentSetting {
     /// Silence the agent's desktop notifications and phone alerts. Attention
     /// is unchanged: the agent still reaches Next up and Needs you.
     NotificationsMuted { muted: bool },
+    /// Keep the agent on its account: at a usage limit its backend's
+    /// recovery waits for the reset instead of moving it to another account.
+    /// The same pin as `dure runs recovery` and the desktop's account menu.
+    RecoveryPinned { pinned: bool },
 }
 
 /// Why a desktop did not apply a setting. The phone words each one itself;
@@ -53,6 +57,9 @@ pub enum AgentSettingRefusal {
     ScreenUnreachable,
     /// The desktop client did not answer in time. It may still apply it.
     ScreenSilent,
+    /// The desktop client tried and could not apply it, for example because
+    /// the agent's backend did not answer. Asking again is safe.
+    ApplyFailed,
     #[serde(other)]
     Unknown,
 }
@@ -161,6 +168,10 @@ mod tests {
         for sent in [
             HubAgentSettingResult::applied(),
             HubAgentSettingResult::refused("No such agent", AgentSettingRefusal::AgentUnknown),
+            HubAgentSettingResult::refused(
+                "The agent's backend did not answer",
+                AgentSettingRefusal::ApplyFailed,
+            ),
         ] {
             let framed = encode(&sent).expect("encode");
             assert_eq!(read(&mut framed.as_slice()).expect("read"), sent);
@@ -171,10 +182,22 @@ mod tests {
     /// capability and builds the request from the same word.
     #[test]
     fn a_setting_is_tagged_with_the_kind_the_catalog_lists() {
-        assert_eq!(
-            serde_json::to_value(AgentSetting::NotificationsMuted { muted: true }).unwrap(),
-            serde_json::json!({ "kind": "notifications_muted", "muted": true })
-        );
+        for (setting, wire) in [
+            (
+                AgentSetting::NotificationsMuted { muted: true },
+                serde_json::json!({ "kind": "notifications_muted", "muted": true }),
+            ),
+            (
+                AgentSetting::RecoveryPinned { pinned: false },
+                serde_json::json!({ "kind": "recovery_pinned", "pinned": false }),
+            ),
+        ] {
+            assert_eq!(serde_json::to_value(&setting).unwrap(), wire);
+            assert_eq!(
+                serde_json::from_value::<AgentSetting>(wire).unwrap(),
+                setting
+            );
+        }
     }
 
     /// The phone reads each reason by its word; one a newer desktop adds

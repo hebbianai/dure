@@ -990,6 +990,17 @@ impl AgentRecoveryStore for SqliteDomainStore {
         })
     }
 
+    fn agent_recovery_pinned(&self) -> DomainStoreFuture<'_, Vec<AgentIdV1>> {
+        Box::pin(async move {
+            let mut connection = self
+                .pool
+                .acquire()
+                .await
+                .map_err(|error| map_sqlx("list_agent_recovery_pins", error))?;
+            crate::agent_recovery_pin::list_on(&mut connection).await
+        })
+    }
+
     fn latest_agent_recovery<'a>(
         &'a self,
         agent_id: &'a AgentIdV1,

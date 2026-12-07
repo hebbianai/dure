@@ -5,6 +5,7 @@ import {
 	type RestSighting,
 	restingSince,
 } from "@/lib/agents/agentIdle";
+import { isRecoveryHold } from "@/lib/agents/accountRecoveryContract";
 import { compareWaitStart, hasResult } from "@/lib/agents/agentResult";
 import { type AgentRowModel, agentRowModel } from "@/lib/agents/agentRowModel";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
@@ -66,6 +67,11 @@ export interface HomeRow extends SpacesFacetSource {
 	/** When the computer's backend continues the agent by itself after its
 	 * usage limit resets, while it waits for that. */
 	readonly continuesAtMs?: number;
+	/** Why the computer's recovery keeps that waiting agent on its own
+	 * account, and the account it waits for. A reason this phone does not
+	 * know reads as a plain wait. */
+	readonly heldReason?: SessionPresentation["heldReason"];
+	readonly heldAccount?: string;
 	/** The computer's recovery is moving the agent's expired sign-in to
 	 * another account, so it reads connecting. */
 	readonly switchingAccount?: true;
@@ -491,6 +497,9 @@ export function homeRows(
 					path: relations.path(view),
 					managed: relations.managed(view),
 					continuesAtMs: view.continuesAtMs,
+					...(isRecoveryHold(view.heldReason)
+						? { heldReason: view.heldReason, heldAccount: view.heldAccount }
+						: {}),
 					switchingAccount: view.switchingAccount,
 				}),
 				...(fold ? { fold } : {}),

@@ -471,6 +471,49 @@ describe("session row", () => {
   });
 
   /**
+   * #1329: an agent kept on its account wears the menu's lock before its
+   * held line instead of "(kept on this account)", which a phone row always
+   * cut. Another organization stays words: it says why there is no move.
+   */
+  it("marks a held agent's pin with the lock, and keeps an organization's reason in words", () => {
+    const held = (heldReason: string) =>
+      renderHomeScreen(
+        model({
+          hubs: [{
+            hubId: "h1",
+            hubLabel: "맥북",
+            reachable: true,
+            sessions: [{
+              ...hubSession("s-9"),
+              presentation: {
+                kind: "agent",
+                displayState: "error",
+                continuesAtMs: Date.now() + 600_000,
+                heldReason,
+                heldAccount: "Work",
+              } as HubProbeSession["presentation"],
+            }],
+          }],
+          layout: layout({ "s-9": { desktop: "Workspace", project: "agent-ide", order: 0 } }, ["Workspace"]),
+        }),
+        noActions,
+      );
+
+    const pinned = held("pinned").querySelector(".session-row__meta > .session-row__field:first-child");
+    const lock = pinned?.firstElementChild;
+    expect(lock?.classList.contains("session-row__pinned")).toBe(true);
+    expect(lock?.getAttribute("role")).toBe("img");
+    expect(lock?.getAttribute("aria-label")).toBe(t("agentSetting.recoveryPin.marker"));
+    expect(pinned?.textContent).toMatch(/^Waiting until .+ on Work$/);
+
+    const organization = held("other_organization");
+    expect(organization.querySelector(".session-row__pinned")).toBeNull();
+    expect(organization.querySelector(".session-row__meta > .session-row__field")?.textContent).toMatch(
+      /^Waiting until .+ on Work \(no other account in its organization\)$/,
+    );
+  });
+
+  /**
    * Greying a row out without a reason reads as a dead session or a stuck app,
    * and the person keeps pressing it. A session that is not ready yet stays
    * where it is, with its real state on its mark and its lifecycle word on

@@ -454,6 +454,10 @@ pub trait AgentRecoveryStore: Send + Sync {
         observed_at_ms: i64,
     ) -> DomainStoreFuture<'a, Option<i64>>;
 
+    /// Every Agent a person kept on its account, in Agent order. It may name
+    /// an Agent whose Run has not started yet, or one that no longer runs.
+    fn agent_recovery_pinned(&self) -> DomainStoreFuture<'_, Vec<AgentIdV1>>;
+
     fn latest_agent_recovery<'a>(
         &'a self,
         agent_id: &'a AgentIdV1,

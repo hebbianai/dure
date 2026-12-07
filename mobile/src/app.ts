@@ -64,6 +64,7 @@ import { type AccountSheetStage, renderAccountSheet } from "./accountSwitchView"
 import {
   type AgentSettingAction,
   agentSettingActions,
+  agentSettingMenuItem,
   agentSettingRefusalText,
   agentSettingShown,
 } from "./agentSettings";
@@ -2144,15 +2145,10 @@ export function startApp(root: HTMLElement): () => void {
     }
     // Only where the computer offers it for this row's agent (#729).
     for (const action of agentSettingActions(Object.values(state.hubSessions), row.sessionId)) {
-      items.push({
-        id: action.id,
-        label: action.label,
-        icon: action.icon,
-        run: () => {
-          close();
-          void changeAgentSetting(action);
-        },
-      });
+      items.push(agentSettingMenuItem(action, () => {
+        close();
+        void changeAgentSetting(action);
+      }));
     }
     // Offered whatever the row's state: a session that will not open is the
     // one somebody most needs to identify (#227).
