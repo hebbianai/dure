@@ -1086,15 +1086,51 @@ fn a_backend_that_never_said_it_held_a_delivery_still_says_what_became_of_it() {
         .expect("made")
         .id
         .clone();
-    // The word that it was held never arrived. That it was dropped does.
     let from_mina = caller_at("prn-mina", "home-mina");
-    let dropped = Command::Settle {
-        delivery,
-        settlement: Settlement::Dropped,
+    let settle = |settlement| Command::Settle {
+        delivery: delivery.clone(),
+        settlement,
     };
+    // What a newer backend says became of it, in a word this build does
+    // not know, settles nothing and is refused as that.
+    let written = world.host.written();
     assert_eq!(
-        world.host.run(&world.policy, &from_mina, &dropped),
+        world
+            .host
+            .run(&world.policy, &from_mina, &settle(Settlement::Unknown)),
+        Err(Refusal::Unsupported)
+    );
+    assert_eq!(world.host.written(), written);
+    assert_eq!(state_of(&world, seq), DeliveryState::Pending);
+
+    // While it is held the agent has not read it: no turn of the lead's
+    // started with it, and nothing is done in Theo's name.
+    let mut held = world.host.clone();
+    held.run(&world.policy, &from_mina, &settle(Settlement::Held))
+        .expect("settled");
+    let citing = dure_team::host::Caller {
+        acting: Some(Acting {
+            agent: lead.clone(),
+            for_delivery: Some(delivery.clone()),
+        }),
+        ..caller_at("prn-mina", "home-mina")
+    };
+    let answer = world.message("design", None, "for Theo", &[]);
+    assert_eq!(
+        held.run(&world.policy, &citing, &answer),
+        Err(Refusal::DeliveryNotTaken)
+    );
+
+    // The word that it was held never arrived. That it was dropped does.
+    assert_eq!(
+        world
+            .host
+            .run(&world.policy, &from_mina, &settle(Settlement::Dropped)),
         Ok(Reply::Done)
     );
     assert_eq!(state_of(&world, seq), DeliveryState::Dropped);
+    assert_eq!(
+        world.host.run(&world.policy, &citing, &answer),
+        Err(Refusal::DeliveryNotTaken)
+    );
 }

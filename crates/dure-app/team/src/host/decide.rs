@@ -337,6 +337,9 @@ impl Draft<'_> {
             .delivery(delivery)
             .ok_or(Refusal::UnknownDelivery)?;
         self.host.represents(self.caller, &found.principal)?;
+        if settlement == Settlement::Unknown {
+            return Err(Refusal::Unsupported);
+        }
         // A delivery that waits may be held first, and what is held is
         // taken or dropped later. Nothing else follows: saying again what
         // was said, or anything after the end, changes nothing.

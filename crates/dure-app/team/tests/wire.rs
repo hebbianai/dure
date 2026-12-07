@@ -1100,6 +1100,23 @@ fn a_refusal_and_an_answer_say_what_they_are() {
             principal: principal("prn-zoe"),
         }
     );
+    // A reply this build does not know reads as unknown, whatever it
+    // carries: the command was carried out all the same.
+    assert_eq!(
+        serde_json::from_value::<Reply>(json!({"reply": "pinned", "seq": 3})).expect("decodes"),
+        Reply::Unknown
+    );
+    // What a newer backend says became of a delivery reads as unknown too,
+    // so the command it is in is read, and refused as one this build does
+    // not know.
+    let settle = json!({"do": "settle", "delivery": "dlv-7", "settlement": "forwarded"});
+    assert_eq!(
+        serde_json::from_value::<Command>(settle).expect("decodes"),
+        Command::Settle {
+            delivery: DeliveryId::new("dlv-7").expect("valid"),
+            settlement: Settlement::Unknown,
+        }
+    );
     // A timeline's page does not say whether a thread is followed.
     let timeline = MessagePage {
         messages: Vec::new(),

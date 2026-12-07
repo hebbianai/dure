@@ -237,6 +237,11 @@ pub enum Settlement {
     Held,
     /// It waited, and was let go unread.
     Dropped,
+    /// Something a newer backend says became of a delivery that this
+    /// build does not know. It settles nothing: the command is refused as
+    /// one this build does not know, and no other part of it is lost.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -264,6 +269,10 @@ pub enum Reply {
     Uploaded {
         attachment: AttachmentId,
     },
+    /// A reply a newer host gave that this build does not know. The
+    /// command was carried out; no more is known of what it answered.
+    #[serde(other)]
+    Unknown,
 }
 
 /// A short name for why something a request said is not acceptable, such
