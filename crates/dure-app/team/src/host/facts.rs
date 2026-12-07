@@ -165,6 +165,10 @@ pub trait HostFacts: PolicyFacts {
     /// ([`AuditRecord::repeats`]).
     fn audited_since(&self, record: &AuditRecord, since_ms: i64) -> bool;
 
+    /// How many denials the audit log holds for `principal` at or after
+    /// `since_ms`, counted up to `limit`.
+    fn denials_since(&self, principal: &PrincipalId, since_ms: i64, limit: usize) -> usize;
+
     /// The limit stored for `kind` at exactly `place`, if one was set.
     fn limit(&self, kind: &LimitKind, place: &LimitPlace) -> Option<Limit>;
 

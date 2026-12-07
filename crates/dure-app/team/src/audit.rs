@@ -18,6 +18,13 @@ use crate::resource::{ResourceRef, Scope};
 /// entry.
 pub const AUDIT_WINDOW_MS: i64 = 5 * 60 * 1_000;
 
+/// The most denials recorded for one asker in one window. Each one names
+/// what was asked for, so whoever is denied chooses what is written:
+/// without a bound, asking for one thing after another that does not exist
+/// would fill the log. What is denied past the bound is denied all the
+/// same, and not recorded until the next window.
+pub const MAX_DENIALS_RECORDED: usize = 20;
+
 /// What the first entry of a log names as the hash before it.
 pub const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
