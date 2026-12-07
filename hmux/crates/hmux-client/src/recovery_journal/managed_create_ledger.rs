@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 
 #[cfg(any(feature = "local-runtime", test))]
 mod cleanup;
+mod conversation_continuation;
 mod conversation_writer_exit;
 #[cfg(test)]
 mod launch_colour_resolution_tests;
@@ -39,6 +40,7 @@ pub use cleanup::{
     close_abandoned_create, close_exact_create, close_retired_create, closed_retired_chain,
     closed_retired_chain_receipt, resolve_create_origin,
 };
+pub use conversation_continuation::{ConversationContinuationClaim, claim_continued_conversation};
 use conversation_writer_exit::completed_conversation_writer_has_exited;
 use request_admission::decode_canonical_rehost_recipe;
 pub use request_admission::{
@@ -74,6 +76,9 @@ const SUCCESSOR_PREDECESSOR_COVERAGE_FILE: &str = "predecessor_coverage_complete
 const SUCCESSOR_PREDECESSOR_COVERAGE_LOCK: &str = "predecessor_coverage.lock";
 const EMPTY_V3_CREATE_SHARD_FENCE_FILE: &str = "create_shard_v3_empty_fence.json";
 const CONVERSATION_WRITER_SCHEMA_VERSION: u16 = 1;
+/// A claim on a conversation its owner's provider continued into. Older
+/// runtimes refuse the whole shard rather than rewrite it without the marker.
+const CONTINUED_CONVERSATION_WRITER_SCHEMA_VERSION: u16 = 2;
 const PROVIDER_RELEASE_GUARD_SCHEMA_VERSION: u16 = 1;
 const MANAGED_STOP_SCHEMA: &str = "hmux-managed-stop-v1";
 const ARCHIVED_UNTOUCHED_STOP_RECEIPT_VERSION: u64 = 3;
@@ -858,6 +863,19 @@ struct ManagedConversationWriterClaim {
     schema_version: u16,
     conversation_identity: ProviderConversationIdentitySeed,
     owner: ManagedConversationWriterOwner,
+    /// The owner's create-time conversation, when its provider continued from
+    /// it into this one. The owner record keeps that create-time identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    continued_from: Option<ProviderConversationIdentitySeed>,
+}
+
+impl ManagedConversationWriterClaim {
+    /// The conversation the owner's create record names.
+    fn owner_conversation(&self) -> &ProviderConversationIdentitySeed {
+        self.continued_from
+            .as_ref()
+            .unwrap_or(&self.conversation_identity)
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -5059,7 +5077,12 @@ impl ManagedConversationWriterAdmission {
             schema_version: CONVERSATION_WRITER_SCHEMA_VERSION,
             conversation_identity: identity.clone(),
             owner,
+            continued_from: None,
         };
+        self.write_claim(claim)
+    }
+
+    fn write_claim(&mut self, claim: ManagedConversationWriterClaim) -> Result<(), String> {
         if self.claim() == Some(&claim) {
             return Ok(());
         }
@@ -5119,7 +5142,7 @@ fn ensure_successor_conversation_writer_available(
     source: &ManagedCreateReconcileRequest,
     successor: &ManagedCreateSuccessorIdentity,
 ) -> Result<(), ManagedCreateAdmissionError> {
-    let (Some(admission), Some(identity)) = (admission, expected_identity) else {
+    let (Some(admission), Some(_)) = (admission, expected_identity) else {
         return Ok(());
     };
     let Some(claim) = admission.claim() else {
@@ -5138,7 +5161,7 @@ fn ensure_successor_conversation_writer_available(
         request_digest: successor_canonical_request_digest(successor).to_string(),
     };
     if (claim.owner == source_owner
-        && source_record.conversation_identity.as_ref() == Some(identity))
+        && source_record.conversation_identity.as_ref() == Some(claim.owner_conversation()))
         || claim.owner == target_owner
     {
         return Ok(());
@@ -5283,7 +5306,7 @@ fn conversation_writer_claim_matches_owner_record(
         && record.session_id == claim.owner.session_id
         && record.idempotency_key == claim.owner.idempotency_key
         && record.request_digest == claim.owner.request_digest
-        && record.conversation_identity.as_ref() == Some(&claim.conversation_identity))
+        && record.conversation_identity.as_ref() == Some(claim.owner_conversation()))
 }
 
 fn conversation_writer_owner_is_released(
@@ -5309,7 +5332,7 @@ fn conversation_writer_owner_is_released(
         || record.session_id != claim.owner.session_id
         || record.idempotency_key != claim.owner.idempotency_key
         || record.request_digest != claim.owner.request_digest
-        || record.conversation_identity.as_ref() != Some(&claim.conversation_identity)
+        || record.conversation_identity.as_ref() != Some(claim.owner_conversation())
     {
         return Err(
             "hmux_managed_create_ledger_invalid: conversation writer owner changed".to_string(),
@@ -5475,7 +5498,15 @@ fn validate_conversation_writer_shard(
             &claim.owner.idempotency_key,
             &claim.owner.request_digest,
         )?;
-        if claim.schema_version != CONVERSATION_WRITER_SCHEMA_VERSION
+        let continuation_valid = match &claim.continued_from {
+            None => claim.schema_version == CONVERSATION_WRITER_SCHEMA_VERSION,
+            Some(created) => {
+                claim.schema_version == CONTINUED_CONVERSATION_WRITER_SCHEMA_VERSION
+                    && created.validate().is_ok()
+                    && *created != claim.conversation_identity
+            }
+        };
+        if !continuation_valid
             || conversation_writer_key(&claim.conversation_identity) != *key
             || shard_index(key)? != expected_index
         {

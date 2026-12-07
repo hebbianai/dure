@@ -556,3 +556,38 @@ fn refresh_after_a_failed_target_launch_resumes_from_the_stopped_source() {
     assert_eq!(replayed.host_instance_id, target.host_instance_id);
     fixture.release(&target);
 }
+
+/// A provider that continued into a new conversation is its writer: another
+/// create that resumes it, such as an account switch from another path, is
+/// refused while the provider runs and starts once it stopped.
+#[test]
+fn a_continued_conversation_has_one_writer() {
+    let fixture = RefreshFixture::new("continued-writer");
+    let source = fixture.continued_source();
+
+    let error = fixture
+        .creator()
+        .create(fixture.switched())
+        .expect_err("a second writer of the continued conversation must be refused");
+    assert_eq!(
+        error.code(),
+        hmux_runtime_contract::MANAGED_CONVERSATION_WRITER_CONFLICT_CODE
+    );
+    assert_eq!(fixture.lifecycle(&source), SessionLifecycle::Ready);
+
+    fixture
+        .stop(&source, "continued-writer-stop", CONTINUED)
+        .expect("the continued source stops");
+    wait_for_conversation_writer_release(
+        &fixture.discovery_root,
+        &source.workspace_id,
+        &source.session_id,
+    );
+    let switched = fixture
+        .creator()
+        .create(fixture.switched())
+        .expect("the conversation starts once its writer stopped");
+    let switched = switched.session().descriptor().clone();
+    assert_eq!(fixture.lifecycle(&switched), SessionLifecycle::Ready);
+    fixture.release(&switched);
+}
