@@ -21,6 +21,8 @@ const LOCAL_PROFILE: &str = "local";
 /// The one capability the backend's phone hub takes.
 const CAPABILITY: &str = "phone_hub.v1";
 
+/// The backend has no identity yet, so no phone is paired.
+const IDENTITY_ABSENT: &str = "phone_hub_identity_absent";
 /// An answer that could not be read. The request may have been done.
 pub(super) const ANSWER_INVALID: &str = "phone_hub_answer_invalid";
 
@@ -229,7 +231,7 @@ impl<R: PhoneHubRequests> BackendHub<R> {
     pub async fn devices(&self) -> Result<Vec<PairedDevice>, BackendHubError> {
         match self.call::<Devices>("phone_hub.devices", json!({})).await {
             Ok(answer) => Ok(answer.devices),
-            Err(error) if error.code() == Some("phone_hub_identity_absent") => Ok(Vec::new()),
+            Err(error) if error.code() == Some(IDENTITY_ABSENT) => Ok(Vec::new()),
             Err(error) => Err(error),
         }
     }
@@ -242,17 +244,18 @@ impl<R: PhoneHubRequests> BackendHub<R> {
             .map(|answer| answer.revoked)
     }
 
+    /// Send an alert to the phones that accept its kind. A home without an
+    /// identity has none.
     pub async fn alert(
         &self,
         event: &PushEvent,
         provider: Option<&str>,
     ) -> Result<(), BackendHubError> {
-        self.call::<Value>(
-            "phone_hub.alert",
-            json!({ "event": event, "provider": provider }),
-        )
-        .await
-        .map(drop)
+        let body = json!({ "event": event, "provider": provider });
+        match self.call::<Value>("phone_hub.alert", body).await {
+            Err(error) if error.code() != Some(IDENTITY_ABSENT) => Err(error),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -409,6 +412,24 @@ mod tests {
                 attached: false
             })
         );
+    }
+
+    #[tokio::test]
+    async fn a_home_without_an_identity_has_no_phones_to_alert() {
+        let alert = json!({ "kind": "done", "eventId": "event-1", "sessionId": "managed_1", "reply": { "terminalEpoch": "7" } });
+        let alert: PushEvent = serde_json::from_value(alert).expect("an alert");
+        let script = ScriptedBackend::default()
+            .then(
+                "phone_hub.alert",
+                Err(BackendHubError::failed(IDENTITY_ABSENT, IDENTITY_ABSENT)),
+            )
+            .then(
+                "phone_hub.alert",
+                Err(BackendHubError::failed("phone_hub_home_copied", "copied")),
+            );
+        let hub = hub(&script);
+        assert_eq!(hub.alert(&alert, None).await, Ok(()));
+        assert!(hub.alert(&alert, None).await.is_err(), "a copy is not empty");
     }
 
     #[tokio::test]
