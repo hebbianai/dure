@@ -35,6 +35,7 @@ pub mod push;
 mod record_images;
 pub mod relay_dial;
 pub mod roundtrip;
+pub mod screen_link;
 pub mod server;
 pub mod session_account;
 pub mod session_file;
