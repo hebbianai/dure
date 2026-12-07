@@ -306,18 +306,21 @@ impl HubHome {
         ensure_owner_subdirectory(&self.dure_home, name)
     }
 
-    /// Remember the relay this host registers with, or that it is off.
+    /// Remember the relay this host registers with, or that it is off. The
+    /// record makes this directory the hub's home. It keeps the owner it
+    /// names; a home without a record, such as a copy, is `owner_channel`'s.
     pub(crate) fn remember_relay(
         &self,
         _lock: &HostLock,
         hosted: &HostedIdentity,
         relay_endpoint: Option<String>,
+        owner_channel: &str,
     ) -> Result<HostRecord, ControlPlaneError> {
         let owner_channel = hosted
             .record
             .as_ref()
-            .map(|record| record.owner_channel.clone())
-            .unwrap_or_default();
+            .map_or(owner_channel, |record| &record.owner_channel)
+            .to_string();
         let record = HostRecord {
             hub_autostart_version: HOST_RECORD_VERSION,
             relay_endpoint,

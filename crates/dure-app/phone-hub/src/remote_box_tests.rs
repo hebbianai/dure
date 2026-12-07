@@ -130,7 +130,7 @@ fn two_remote_boxes() -> (LocalSessions, UnixStream) {
     let seat = serde_json::json!({
         "desktop": "Workspace", "project": "dure", "title": "Seated", "order": 0,
     });
-    let layout = LayoutState::default();
+    let layout = Arc::new(LayoutState::default());
     layout.set(SidebarLayout {
         placements: [("seated".to_string(), serde_json::from_value(seat).unwrap())].into(),
         desktop_order: vec!["Workspace".into()],
@@ -145,7 +145,8 @@ fn two_remote_boxes() -> (LocalSessions, UnixStream) {
     let sessions = LocalSessions {
         box_id: BOX_ID.into(),
         box_label: "Laptop".into(),
-        layout: Arc::new(layout),
+        chats: Arc::clone(&layout) as Arc<dyn ChatAgents>,
+        layout,
         local: Arc::new(NoSessions),
         remotes: Arc::new(OneRemoteBox {
             gateway: Mutex::new(Some(hub_end)),
