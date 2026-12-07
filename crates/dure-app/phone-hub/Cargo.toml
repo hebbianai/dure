@@ -58,3 +58,8 @@ tokio = { version = "1", features = ["macros", "test-util"] }
 # stand-in, the tests pass our own assumptions, and a wrong registration proof
 # or pairing order would not show. A dev-dependency, so no host ships it.
 dure-relay = { path = "../../dure-relay" }
+
+# A phone for native QA (`scripts/qa/phone-hub-backend-client.mjs`).
+[[example]]
+name = "qa-phone"
+required-features = ["test-support"]
