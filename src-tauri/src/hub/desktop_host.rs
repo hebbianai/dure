@@ -16,6 +16,7 @@ use dure_phone_hub::server::LocalSessions;
 use hmux_client::{ClientError, LocalSessionCatalog, SessionDescriptor};
 use hmux_ssh_transport::{RemoteCatalogSession, SshExecConfig};
 use serde_json::Value;
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -87,31 +88,65 @@ pub struct TransportBackend {
     pub app: tauri::AppHandle,
 }
 
+impl TransportBackend {
+    /// Wait for `work` on the desktop's transport for `within`. Past that it
+    /// goes on by itself: a request that is dropped leaves its answer unread on
+    /// the connection the desktop's own requests share.
+    fn wait<T, F>(
+        &self,
+        within: Duration,
+        work: impl FnOnce(tauri::AppHandle) -> F,
+    ) -> Result<T, BackendFailure>
+    where
+        T: Send + 'static,
+        F: Future<Output = Result<T, crate::dure_backend_transport::DureBackendTransportError>>
+            + Send
+            + 'static,
+    {
+        let work = tauri::async_runtime::spawn(work(self.app.clone()));
+        // The hub serves each phone on its own thread, outside the async
+        // runtime, so it may wait here.
+        match tauri::async_runtime::block_on(async { tokio::time::timeout(within, work).await }) {
+            Ok(Ok(done)) => done.map_err(transport_failure),
+            Ok(Err(_)) => Err(BackendFailure {
+                code: "backend_request_worker_failed".to_string(),
+                message: "The desktop's request ended early".to_string(),
+            }),
+            Err(_) => Err(BackendFailure::deadline_exceeded()),
+        }
+    }
+}
+
 impl ChatBackend for TransportBackend {
     fn request(
         &self,
         profile_id: &str,
         operation: &str,
         body: Value,
+        within: Duration,
     ) -> Result<Value, BackendFailure> {
-        use tauri::Manager;
-        let state = self
-            .app
-            .state::<crate::dure_backend_transport::DureBackendTransportState>();
-        // The hub serves each phone on its own thread, outside the async
-        // runtime, so it may wait here.
-        tauri::async_runtime::block_on(state.request_result(profile_id, operation, body))
-            .map_err(transport_failure)
+        let (profile_id, operation) = (profile_id.to_string(), operation.to_string());
+        self.wait(within, |app| async move {
+            use tauri::Manager;
+            app.state::<crate::dure_backend_transport::DureBackendTransportState>()
+                .request_result(&profile_id, &operation, body)
+                .await
+        })
     }
 
-    fn subscribe(&self, profile_id: &str, body: Value) -> Result<ChatChanges, BackendFailure> {
-        use tauri::Manager;
-        let state = self
-            .app
-            .state::<crate::dure_backend_transport::DureBackendTransportState>();
-        let (subscription, events) =
-            tauri::async_runtime::block_on(state.subscribe_native(profile_id, body))
-                .map_err(transport_failure)?;
+    fn subscribe(
+        &self,
+        profile_id: &str,
+        body: Value,
+        within: Duration,
+    ) -> Result<ChatChanges, BackendFailure> {
+        let profile_id = profile_id.to_string();
+        let (subscription, events) = self.wait(within, |app| async move {
+            use tauri::Manager;
+            app.state::<crate::dure_backend_transport::DureBackendTransportState>()
+                .subscribe_native(&profile_id, body)
+                .await
+        })?;
         Ok(ChatChanges::new(events, subscription))
     }
 }

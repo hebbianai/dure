@@ -636,16 +636,16 @@ pub struct LocalSessions {
     pub remotes: Arc<dyn RemoteBoxes>,
 }
 
+/// How long a list waits for the chat agents' records.
+const CHAT_LIST_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
+
 impl CatalogSource for LocalSessions {
     fn catalog(&self) -> HubCatalog {
         let layout = self.layout.get();
         // Chat-owned agents live on the backend, not in Hmux: a census that
         // fails does not take their rows away.
-        let (chats, chats_unread) = match self.chats.list() {
-            Ok(chats) => (chats, None),
-            Err(detail) => (Vec::new(), Some(detail)),
-        };
-        let chat_sessions = layout.chat_sessions(chats, &self.box_id, &self.box_label);
+        let chats = self.chats.list(&layout, CHAT_LIST_BUDGET);
+        let chat_sessions = layout.chat_sessions(chats.agents, &self.box_id, &self.box_label);
         std::thread::scope(|scope| {
             let remote = layout
                 .remote_hosts
@@ -684,7 +684,7 @@ impl CatalogSource for LocalSessions {
             };
             catalog
                 .unreachable
-                .extend(chats_unread.map(|detail| UnreachableBox {
+                .extend(chats.unread.map(|detail| UnreachableBox {
                     box_id: self.box_id.clone(),
                     box_label: self.box_label.clone(),
                     detail,
@@ -1077,6 +1077,8 @@ fn serve_one(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::host::ListedChats;
+    use crate::layout::{ChatAgent, LayoutState, SidebarLayout};
     use std::io::Read as _;
 
     static HUB_TEST_NETWORK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -1105,8 +1107,8 @@ mod tests {
     /// `is_err()` 로 판정하면 읽기 타임아웃이 "닫혔다" 로 세어져, 연결이 멀쩡히
     /// 살아 있을 때도 통과하는 시험이 된다 — 실제로 한 번 그렇게 썼고, 고친 코드를
     /// 되돌려도 통과하는 것으로 들켰다.
-    /// A box with no sessions, whose chat agents are `chats`.
-    struct OnlyChats(Result<Vec<crate::layout::ChatAgent>, String>);
+    /// A box with no sessions, and its chat agents.
+    struct OnlyChats(ListedChats);
 
     impl LocalBox for OnlyChats {
         fn catalog(&self) -> Result<hmux_client::LocalSessionCatalog, hmux_client::ClientError> {
@@ -1126,56 +1128,105 @@ mod tests {
     }
 
     impl ChatAgents for OnlyChats {
-        fn list(&self) -> Result<Vec<crate::layout::ChatAgent>, String> {
+        fn list(&self, _: &SidebarLayout, _: std::time::Duration) -> ListedChats {
             self.0.clone()
         }
 
-        fn find(&self, _agent_id: &str) -> Result<Option<crate::layout::ChatAgent>, String> {
+        fn find(&self, _: &str, _: std::time::Duration) -> Result<Option<ChatAgent>, String> {
             unreachable!("the list names every agent itself")
         }
     }
 
-    fn listed(chats: Result<Vec<crate::layout::ChatAgent>, String>) -> HubCatalog {
-        let this_box = Arc::new(OnlyChats(chats));
+    fn chat(agent_id: &str, name: Option<&str>) -> ChatAgent {
+        ChatAgent {
+            agent_id: agent_id.into(),
+            backend_profile_id: "local".into(),
+            provider_id: "claude".into(),
+            name: name.map(str::to_string),
+        }
+    }
+
+    fn listed(layout: Arc<LayoutState>, chats: Arc<dyn ChatAgents>) -> HubCatalog {
         LocalSessions {
             box_id: "this-laptop".into(),
             box_label: "Laptop".into(),
-            layout: Arc::default(),
-            chats: this_box.clone(),
-            local: this_box,
+            layout,
+            chats,
+            local: Arc::new(OnlyChats(ListedChats::default())),
             remotes: Arc::new(crate::host::NoRemoteBoxes),
         }
         .catalog()
     }
 
-    /// "No chat agents" and "they could not be read" are different facts, and
-    /// the phone is told which.
+    /// "No chat agents" and "some could not be read" are different facts. The
+    /// phone is told which, and still lists the agents that were read.
     #[test]
     fn chat_agents_that_cannot_be_read_are_reported_not_left_out() {
-        let none = listed(Ok(Vec::new()));
+        let none = listed(Arc::default(), Arc::new(OnlyChats(ListedChats::default())));
         assert!(none.chat_sessions.is_empty() && none.unreachable.is_empty());
 
-        let unread = listed(Err("could not read them".into()));
-        assert!(unread.chat_sessions.is_empty());
-        assert_eq!(unread.unreachable.len(), 1);
-        assert_eq!(unread.unreachable[0].box_id, "this-laptop");
-        assert_eq!(unread.unreachable[0].detail, "could not read them");
+        let some = listed(
+            Arc::default(),
+            Arc::new(OnlyChats(ListedChats {
+                agents: vec![chat("agent-1", None)],
+                unread: Some("could not read them all".into()),
+            })),
+        );
+        assert_eq!(some.chat_sessions.len(), 1);
+        assert_eq!(some.unreachable.len(), 1);
+        assert_eq!(some.unreachable[0].box_id, "this-laptop");
+        assert_eq!(some.unreachable[0].detail, "could not read them all");
     }
 
     /// An agent no sidebar placed is listed by the name its backend records.
     #[test]
     fn a_chat_agent_with_no_seat_is_listed_by_its_own_name() {
-        let catalog = listed(Ok(vec![crate::layout::ChatAgent {
-            agent_id: "agent-1".into(),
-            backend_profile_id: "local".into(),
-            provider_id: "claude".into(),
-            name: Some("Fix the build".into()),
-        }]));
+        let catalog = listed(
+            Arc::default(),
+            Arc::new(OnlyChats(ListedChats {
+                agents: vec![chat("agent-1", Some("Fix the build"))],
+                unread: None,
+            })),
+        );
         assert_eq!(catalog.chat_sessions.len(), 1);
         assert_eq!(
             catalog.chat_sessions[0].display_title.as_deref(),
             Some("Fix the build")
         );
+    }
+
+    /// The screen can publish its sidebar at any moment. A list is drawn from
+    /// one of them: a seat that came meanwhile is in the next list, whole.
+    #[test]
+    fn a_list_is_drawn_from_one_layout() {
+        /// Seats an agent just before the sidebar's chats are asked for.
+        struct SeatedMeanwhile(Arc<LayoutState>);
+
+        impl ChatAgents for SeatedMeanwhile {
+            fn list(&self, layout: &SidebarLayout, within: std::time::Duration) -> ListedChats {
+                let seat = serde_json::json!({
+                    "desktop": "Workspace", "project": "dure", "title": "Late", "order": 0,
+                });
+                self.0.set(SidebarLayout {
+                    placements: [("agent-1".to_string(), serde_json::from_value(seat).unwrap())]
+                        .into(),
+                    desktop_order: vec!["Workspace".into()],
+                    chat_agents: vec![chat("agent-1", None)],
+                    ..Default::default()
+                });
+                self.0.list(layout, within)
+            }
+
+            fn find(&self, _: &str, _: std::time::Duration) -> Result<Option<ChatAgent>, String> {
+                unreachable!("the list names every agent itself")
+            }
+        }
+
+        let layout = Arc::new(LayoutState::default());
+        let chats = Arc::new(SeatedMeanwhile(Arc::clone(&layout)));
+        assert!(listed(Arc::clone(&layout), chats).chat_sessions.is_empty());
+        let next = listed(Arc::clone(&layout), layout).chat_sessions;
+        assert_eq!(next[0].display_title.as_deref(), Some("Late"));
     }
 
     fn is_closed(outcome: &std::io::Result<usize>) -> bool {

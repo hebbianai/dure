@@ -27,11 +27,13 @@
 //! 소유자 결정이다. 억지로 "분류 없음" 묶음을 만들면 사용자가 정리한 적 없는
 //! 것들이 화면 아래에 쌓이고, 그건 사이드바를 정리한 사람이 보려던 화면이 아니다.
 
+use super::host::{ChatAgents, ListedChats};
 use dure_hub_protocol::agent_chat::HubChatSession;
 use dure_hub_protocol::catalog::{CatalogLayout, SessionPlacement as WirePlacement};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Mutex;
+use std::time::Duration;
 
 /// 사이드바 한 줄이 속한 자리.
 ///
@@ -105,6 +107,12 @@ impl SidebarLayout {
             entry.display_title = Some(seat.title.clone());
             entry.presentation = seat.presentation.clone();
         }
+    }
+
+    fn placed_chat_agents(&self) -> impl Iterator<Item = &ChatAgent> {
+        self.chat_agents
+            .iter()
+            .filter(|agent| self.placements.contains_key(&agent.agent_id))
     }
 
     /// The chat-owned `agents` as the phone lists them on this box, each
@@ -214,26 +222,25 @@ impl LayoutState {
 
 /// The chat-owned agents the sidebar shows. Only placed agents are listed,
 /// like sessions: the phone draws no row the sidebar does not show.
-impl super::host::ChatAgents for LayoutState {
-    fn list(&self) -> Result<Vec<ChatAgent>, String> {
-        let mut layout = self.get();
-        layout
-            .chat_agents
-            .retain(|agent| layout.placements.contains_key(&agent.agent_id));
-        Ok(layout.chat_agents)
+impl ChatAgents for LayoutState {
+    fn list(&self, layout: &SidebarLayout, _within: Duration) -> ListedChats {
+        ListedChats {
+            agents: layout.placed_chat_agents().cloned().collect(),
+            unread: None,
+        }
     }
 
-    fn find(&self, agent_id: &str) -> Result<Option<ChatAgent>, String> {
+    fn find(&self, agent_id: &str, _within: Duration) -> Result<Option<ChatAgent>, String> {
         Ok(self
-            .list()?
-            .into_iter()
-            .find(|agent| agent.agent_id == agent_id))
+            .get()
+            .placed_chat_agents()
+            .find(|agent| agent.agent_id == agent_id)
+            .cloned())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::host::ChatAgents as _;
     use super::*;
 
     #[test]
@@ -302,17 +309,20 @@ mod tests {
             chat_agents: vec![chat("agent-1"), chat("agent-unplaced")],
             ..Default::default()
         });
-        let listed = state
-            .get()
-            .chat_sessions(state.list().unwrap(), "this-laptop", "Laptop");
+        let layout = state.get();
+        let agents = state.list(&layout, Duration::ZERO).agents;
+        let listed = layout.chat_sessions(agents, "this-laptop", "Laptop");
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].agent_id, "agent-1");
         assert_eq!(listed[0].display_title.as_deref(), Some("mobile"));
         assert_eq!(listed[0].box_id, "this-laptop");
         assert!(listed[0].watch, "this desktop answers the chat's watch");
-        assert_eq!(state.find("agent-1"), Ok(Some(chat("agent-1"))));
-        assert_eq!(state.find("agent-unplaced"), Ok(None));
-        assert_eq!(state.find("agent-unknown"), Ok(None));
+        assert_eq!(
+            state.find("agent-1", Duration::ZERO),
+            Ok(Some(chat("agent-1")))
+        );
+        assert_eq!(state.find("agent-unplaced", Duration::ZERO), Ok(None));
+        assert_eq!(state.find("agent-unknown", Duration::ZERO), Ok(None));
     }
 
     /// The screen names a row's Agent and its manager in the presentation it

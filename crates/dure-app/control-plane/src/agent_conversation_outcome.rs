@@ -8,11 +8,12 @@
 //! the goal and committed rows. Streamed text belongs to the active turn and is
 //! never evidence on its own.
 use dure_app::{
-    AgentGoalStatusV1, AgentIdV1, AgentInteractionBindingV1, AgentInteractionRequestIdV1,
-    AgentPendingRequestKindV1, AgentRuntimeBindingAuthorityV1, AgentRuntimeCloseStateV1,
-    AgentTimelineItemBodyV1, AgentTimelineItemIdV1, AgentTimelineLifecycleStateV1,
-    AgentTimelineMessageRoleV1, AgentTimelinePageV1, AgentTimelineReadDirectionV1,
-    AgentTimelineReadRequestV1, AgentTimelineReadV1, AgentTimelineStore, DomainStoreErrorV1,
+    AgentGoalStatusV1, AgentIdV1, AgentInteractionBindingV1, AgentInteractionProfileV1,
+    AgentInteractionRequestIdV1, AgentPendingRequestKindV1, AgentRuntimeBindingAuthorityV1,
+    AgentRuntimeCloseStateV1, AgentTimelineItemBodyV1, AgentTimelineItemIdV1,
+    AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1, AgentTimelinePageV1,
+    AgentTimelineReadDirectionV1, AgentTimelineReadRequestV1, AgentTimelineReadV1,
+    AgentTimelineStore, DomainStoreErrorV1,
 };
 use dure_app_sqlite::SqliteDomainStore;
 use serde_json::{Value, json};
@@ -175,7 +176,7 @@ pub(crate) enum ChatRuntime {
     /// It runs on this conversation, or is still being stopped: the
     /// conversation is its state.
     Running(AgentInteractionBindingV1),
-    /// A change of runtime is in progress.
+    /// A change of runtime from or to chat is in progress.
     Changing(AgentInteractionBindingV1),
     /// The chat runtime was stopped.
     Stopped(AgentInteractionBindingV1),
@@ -206,6 +207,17 @@ pub(crate) async fn chat_runtime(
                 }
                 AgentRuntimeBindingAuthorityV1::NativeCli { .. } => None,
             }
+        }
+        // An Agent that ran on chat once keeps that conversation's record, also
+        // while it changes from one terminal to another (it hibernates, or
+        // takes another model).
+        AgentRuntimeObservedV1::Transitioning { transition, .. }
+            if transition.intent.source.interaction_profile
+                != AgentInteractionProfileV1::StructuredProtocol
+                && transition.intent.target_interaction_profile
+                    != AgentInteractionProfileV1::StructuredProtocol =>
+        {
+            None
         }
         AgentRuntimeObservedV1::Transitioning { .. } => store
             .agent_interaction_for_agent(agent_id)

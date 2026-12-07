@@ -643,8 +643,6 @@ pub async fn prepare_with_agent_conversation_runtimes(
             dure_phone_hub::push::PushService::new(
                 std::env::var(dure_phone_hub::push::ENDPOINT_ENV).ok(),
             ),
-            Arc::clone(&store),
-            Arc::clone(&agent_conversations),
         ),
         descriptor,
         canonical_descriptor_path: descriptor_path,

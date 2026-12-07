@@ -80,6 +80,7 @@ fn agent_chats(
         // A clock before 1970 is not a time to stamp a press with; the
         // backend refuses the zero rather than ordering it.
         now_ms: || crate::dure_backend_transport::now_ms().unwrap_or(0),
+        deadline: dure_phone_hub::roundtrip::ROUND_TRIP_DEADLINE,
     })
 }
 

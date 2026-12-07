@@ -56,6 +56,7 @@ impl ChatBackend for Scripted {
         profile_id: &str,
         operation: &str,
         body: Value,
+        _within: Duration,
     ) -> Result<Value, BackendFailure> {
         self.calls.lock().unwrap().push((
             profile_id.to_string(),
@@ -65,7 +66,12 @@ impl ChatBackend for Scripted {
         (self.handler)(operation, &body)
     }
 
-    fn subscribe(&self, profile_id: &str, body: Value) -> Result<ChatChanges, BackendFailure> {
+    fn subscribe(
+        &self,
+        profile_id: &str,
+        body: Value,
+        _within: Duration,
+    ) -> Result<ChatChanges, BackendFailure> {
         self.calls.lock().unwrap().push((
             profile_id.to_string(),
             "agent_conversation.subscribe".to_string(),
@@ -255,6 +261,7 @@ fn chats(backend: &Arc<Scripted>) -> BackendAgentChats {
         agents: layout(),
         backend: Arc::clone(backend) as Arc<dyn ChatBackend>,
         now_ms: || 1_700_000_000_000,
+        deadline: Duration::from_secs(10),
     }
 }
 
@@ -638,6 +645,67 @@ fn a_message_starts_a_turn_when_none_runs() {
     );
     let inspect = backend.body_of("agent_conversation.inspect_input");
     assert_eq!(inspect["clientMessageId"], "phone-message-press-1");
+}
+
+/// A send asks the backend several times. They share the phone's one wait: a
+/// slow answer leaves less for the next, and nothing is sent once it is over.
+#[test]
+fn everything_one_request_asks_shares_one_deadline() {
+    let backend = backend(false, |operation, _| {
+        panic!("{operation} was sent too late")
+    });
+    let slow = Arc::new(Slow {
+        each: Duration::from_millis(120),
+        given: Mutex::default(),
+        backend: Arc::clone(&backend),
+    });
+    let chats = BackendAgentChats {
+        backend: slow.clone(),
+        deadline: Duration::from_millis(300),
+        ..chats(&backend)
+    };
+    let result = send(&chats, "press-1", "Run the tests");
+    assert_ne!(result.state, AgentChatActionState::Done, "{result:?}");
+    let given = slow.given.lock().unwrap();
+    assert!(given.len() > 1, "one answer took the whole wait");
+    assert!(given[0] <= Duration::from_millis(300));
+    assert!(
+        given
+            .windows(2)
+            .all(|pair| pair[1] + slow.each <= pair[0] + Duration::from_millis(5)),
+        "{given:?}"
+    );
+}
+
+/// The scripted backend, each answer after a while.
+struct Slow {
+    each: Duration,
+    /// How long each request was given.
+    given: Mutex<Vec<Duration>>,
+    backend: Arc<Scripted>,
+}
+
+impl ChatBackend for Slow {
+    fn request(
+        &self,
+        profile_id: &str,
+        operation: &str,
+        body: Value,
+        within: Duration,
+    ) -> Result<Value, BackendFailure> {
+        self.given.lock().unwrap().push(within);
+        std::thread::sleep(self.each);
+        self.backend.request(profile_id, operation, body, within)
+    }
+
+    fn subscribe(
+        &self,
+        profile_id: &str,
+        body: Value,
+        within: Duration,
+    ) -> Result<ChatChanges, BackendFailure> {
+        self.backend.subscribe(profile_id, body, within)
+    }
 }
 
 #[test]

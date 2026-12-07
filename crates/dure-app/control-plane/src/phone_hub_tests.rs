@@ -47,49 +47,21 @@ async fn hosting(dure_home: &Path) -> PhoneHubService {
 }
 
 async fn hosting_with(dure_home: &Path, push: PushService) -> PhoneHubService {
-    let service = unhosted(dure_home, push).await;
-    service.host().await.unwrap();
+    let service = unhosted(dure_home, push);
+    // These tests ask for no agent of a service.
+    service.host(Weak::new()).await.unwrap();
     service
 }
 
-/// A store with no agents.
-async fn no_agents(
-    dure_home: &Path,
-) -> (
-    Arc<SqliteDomainStore>,
-    Arc<AgentConversationApi<SqliteDomainStore>>,
-) {
-    let store = Arc::new(
-        SqliteDomainStore::open(dure_home.join("agents.sqlite"))
-            .await
-            .unwrap(),
-    );
-    let conversations = Arc::new(AgentConversationApi::new(
-        Arc::new(crate::agent_conversation::AgentConversationService::new(
-            Arc::clone(&store),
-        )),
-        Arc::default(),
-    ));
-    (store, conversations)
-}
-
 /// A service that does not host yet.
-async fn unhosted(dure_home: &Path, push: PushService) -> PhoneHubService {
-    let (store, conversations) = no_agents(dure_home).await;
-    PhoneHubService::new(
-        dure_home,
-        toolchain(dure_home),
-        nowhere(),
-        push,
-        store,
-        conversations,
-    )
+fn unhosted(dure_home: &Path, push: PushService) -> PhoneHubService {
+    PhoneHubService::new(dure_home, toolchain(dure_home), nowhere(), push)
 }
 
 #[tokio::test]
 async fn a_backend_that_does_not_host_answers_nothing() {
     let dure_home = tempfile::tempdir().unwrap();
-    let service = unhosted(dure_home.path(), PushService::new(None)).await;
+    let service = unhosted(dure_home.path(), PushService::new(None));
 
     for (operation, body) in [(STATUS, json!({ "schemaVersion": 1 })), (ALERT, done("1"))] {
         let refused = service.dispatch(operation, &body).await.unwrap_err();
@@ -476,12 +448,18 @@ async fn a_copied_home_sends_no_alerts() {
     assert_eq!(refused.code, "phone_hub_home_copied");
     assert_eq!(push.take(), []);
 
-    // Turning it on there makes this the hub's home, for the app that did.
-    turn_on(&service, &relay()).await;
+    // Turning it on there makes this the hub's home, for the app that did: not
+    // the one the original belongs to.
+    operation(
+        &service,
+        ENABLE,
+        json!({ "schemaVersion": 1, "relayEndpoint": relay(), "ownerChannel": "dev" }),
+    )
+    .await;
     operation(&service, ALERT, done("4")).await;
     assert_eq!(push.take(), [alerted("aa", "4")]);
     let record = std::fs::read(copied.join("hub-autostart.json")).unwrap();
     let record: Value = serde_json::from_slice(&record).unwrap();
-    assert_eq!(record["owner_channel"], "stable");
+    assert_eq!(record["owner_channel"], "dev");
     service.shutdown().await;
 }

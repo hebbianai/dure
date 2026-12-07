@@ -209,6 +209,10 @@ pub(crate) async fn possible_chat_agents(
             SELECT 1 FROM agent_runtime_transitions AS change
             WHERE change.agent_id = conversation.agent_id
               AND change.state NOT IN ('committed', 'source_retained', 'superseded')
+              AND 'structured_protocol' IN (
+                  json_extract(change.record_json, '$.intent.source.interactionProfile'),
+                  json_extract(change.record_json, '$.intent.targetInteractionProfile')
+              )
         ) OR (
             selection.interaction_profile = 'structured_protocol'
             AND NOT EXISTS (

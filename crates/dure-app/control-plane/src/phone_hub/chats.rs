@@ -1,82 +1,112 @@
 //! This backend's own chat agents, as its phone hub lists and drives them.
 //!
 //! The hub's chat module (`dure_phone_hub::agent_chat`) is the same in every
-//! host. It asks the conversation service here directly: the same operations
-//! the desktop's chat asks over the socket, with the same codes back.
+//! host. It asks the conversation service here directly, through the same
+//! admission as the desktop's chat over the socket: a backend that is being
+//! replaced changes nothing, and each request holds a slot and has a deadline.
 //!
 //! The list comes from this backend's records, not from what a screen
 //! published, so it holds with the app closed and after a restart.
 
-use crate::agent_conversation_api::AgentConversationApi;
+use crate::agent_conversation_api::AgentConversationApiErrorV1;
 use crate::agent_conversation_outcome::{ChatRuntime, chat_runtime};
-use crate::{BackendDispatchError, agent_conversation_api_error};
+use crate::{
+    BackendDispatchError, REQUEST_DEADLINE, ServiceState, WORKFLOW_REQUEST_DEADLINE,
+    agent_conversation_api_error, execution_result, request_execution,
+};
 use dure_app::{AgentIdV1, AgentRecordV1, DomainStore as _};
-use dure_app_sqlite::SqliteDomainStore;
 use dure_phone_hub::agent_chat::{BackendFailure, ChatBackend, ChatChanges};
-use dure_phone_hub::host::ChatAgents;
-use dure_phone_hub::layout::ChatAgent;
+use dure_phone_hub::host::{ChatAgents, ListedChats};
+use dure_phone_hub::layout::{ChatAgent, SidebarLayout};
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::future::Future;
 use std::sync::mpsc;
+use std::sync::{Arc, Weak};
+use std::time::Duration;
 use tokio::runtime::Handle;
+use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
 
 /// The profile clients know this backend by on its own computer.
 const LOCAL_PROFILE: &str = "local";
 const UNREADABLE: &str = "This computer could not read its chat agents";
 
+/// How many requests of phones run at once. A write goes on after its phone
+/// stopped waiting, and one to a provider that never answers keeps its slot.
+/// So phones have their own, and never use up the desktop's.
+const SLOTS: usize = 8;
+
 pub(super) struct BackendChats {
-    store: Arc<SqliteDomainStore>,
-    conversations: Arc<AgentConversationApi<SqliteDomainStore>>,
+    /// Weak: the service owns the hub.
+    backend: Weak<ServiceState>,
+    slots: Arc<Semaphore>,
     /// The hub answers each phone on a thread of its own, which waits here.
     runtime: Handle,
 }
 
 impl BackendChats {
     /// On the runtime the caller runs on.
-    pub(super) fn new(
-        store: Arc<SqliteDomainStore>,
-        conversations: Arc<AgentConversationApi<SqliteDomainStore>>,
-    ) -> Self {
+    pub(super) fn new(backend: Weak<ServiceState>) -> Self {
         Self {
-            store,
-            conversations,
+            backend,
+            slots: Arc::new(Semaphore::new(SLOTS)),
             runtime: Handle::current(),
         }
     }
 
-    /// Whether the Agent is on the chat runtime. One that was stopped takes no
-    /// message, and one in a terminal is listed by its session.
-    async fn on_chat(&self, agent_id: &AgentIdV1) -> Result<bool, String> {
-        Ok(match chat_runtime(&self.store, agent_id).await? {
-            Some(ChatRuntime::Running(_) | ChatRuntime::Changing(_)) => true,
-            Some(ChatRuntime::Stopped(_)) | None => false,
+    /// Wait for `work` for `within`. `None` when it did not end in time.
+    fn wait<T>(&self, within: Duration, work: impl Future<Output = T>) -> Option<T> {
+        self.runtime
+            .block_on(async { tokio::time::timeout(within, work).await })
+            .ok()
+    }
+
+    fn backend(&self) -> Result<Arc<ServiceState>, BackendFailure> {
+        self.backend.upgrade().ok_or_else(|| BackendFailure {
+            code: "recovering".to_string(),
+            message: "This computer's backend is closing".to_string(),
         })
     }
+}
 
-    async fn all(&self) -> Result<Vec<ChatAgent>, String> {
-        let possible = self
-            .store
-            .possible_chat_agents()
-            .await
-            .map_err(|error| error.to_string())?;
-        let mut agents = Vec::new();
-        for agent in possible {
-            // One Agent whose records disagree for a moment does not take the
-            // others away; it is listed again at the next read.
-            if self.on_chat(&agent.agent_id).await.unwrap_or(false) {
-                agents.push(chat_agent(agent));
-            }
+/// Whether the Agent is on the chat runtime. One that was stopped takes no
+/// message, and one in a terminal is listed by its session.
+async fn on_chat(backend: &ServiceState, agent_id: &AgentIdV1) -> Result<bool, String> {
+    Ok(match chat_runtime(&backend.store, agent_id).await? {
+        Some(ChatRuntime::Running(_) | ChatRuntime::Changing(_)) => true,
+        Some(ChatRuntime::Stopped(_)) | None => false,
+    })
+}
+
+async fn all(backend: &ServiceState) -> ListedChats {
+    let Ok(possible) = backend.store.possible_chat_agents().await else {
+        return unread();
+    };
+    let mut listed = ListedChats::default();
+    for agent in possible {
+        match on_chat(backend, &agent.agent_id).await {
+            Ok(true) => listed.agents.push(chat_agent(agent)),
+            Ok(false) => {}
+            // The others are still listed, and the phone is told that this
+            // list may be short.
+            Err(_) => listed.unread = Some(UNREADABLE.to_string()),
         }
-        Ok(agents)
     }
+    listed
+}
 
-    async fn one(&self, agent_id: &AgentIdV1) -> Result<Option<ChatAgent>, String> {
-        if !self.on_chat(agent_id).await? {
-            return Ok(None);
-        }
-        let agent = self.store.agent(agent_id).await;
-        Ok(agent.map_err(|error| error.to_string())?.map(chat_agent))
+async fn one(backend: &ServiceState, agent_id: &AgentIdV1) -> Result<Option<ChatAgent>, String> {
+    if !on_chat(backend, agent_id).await? {
+        return Ok(None);
+    }
+    let agent = backend.store.agent(agent_id).await;
+    Ok(agent.map_err(|error| error.to_string())?.map(chat_agent))
+}
+
+fn unread() -> ListedChats {
+    ListedChats {
+        agents: Vec::new(),
+        unread: Some(UNREADABLE.to_string()),
     }
 }
 
@@ -90,18 +120,20 @@ fn chat_agent(agent: AgentRecordV1) -> ChatAgent {
 }
 
 impl ChatAgents for BackendChats {
-    fn list(&self) -> Result<Vec<ChatAgent>, String> {
-        self.runtime
-            .block_on(self.all())
-            .map_err(|_| UNREADABLE.to_string())
+    fn list(&self, _layout: &SidebarLayout, within: Duration) -> ListedChats {
+        let Ok(backend) = self.backend() else {
+            return unread();
+        };
+        self.wait(within, all(&backend)).unwrap_or_else(unread)
     }
 
-    fn find(&self, agent_id: &str) -> Result<Option<ChatAgent>, String> {
+    fn find(&self, agent_id: &str, within: Duration) -> Result<Option<ChatAgent>, String> {
         let Ok(agent_id) = AgentIdV1::new(agent_id) else {
             return Ok(None);
         };
-        self.runtime
-            .block_on(self.one(&agent_id))
+        let backend = self.backend().map_err(|failure| failure.message)?;
+        self.wait(within, one(&backend, &agent_id))
+            .unwrap_or_else(|| Err(String::new()))
             .map_err(|_| UNREADABLE.to_string())
     }
 }
@@ -112,19 +144,40 @@ impl ChatBackend for BackendChats {
         _profile_id: &str,
         operation: &str,
         body: Value,
+        within: Duration,
     ) -> Result<Value, BackendFailure> {
-        self.runtime
-            .block_on(Box::pin(self.conversations.dispatch(operation, &body)))
-            .unwrap_or(Err(
-                crate::agent_conversation_api::AgentConversationApiErrorV1::RequestInvalid,
-            ))
-            .map_err(|error| failure(agent_conversation_api_error(error)))
+        let backend = self.backend()?;
+        let permit = backend
+            .admit_request(operation, &self.slots)
+            .map_err(failure)?;
+        let policy =
+            request_execution::policy_for(operation, REQUEST_DEADLINE, WORKFLOW_REQUEST_DEADLINE)
+                .within(within);
+        let operation = operation.to_string();
+        let work = Box::pin(async move {
+            backend
+                .agent_conversations
+                .dispatch(&operation, &body)
+                .await
+                .unwrap_or(Err(AgentConversationApiErrorV1::RequestInvalid))
+                .map_err(agent_conversation_api_error)
+        });
+        let outcome = self
+            .runtime
+            .block_on(request_execution::execute(policy, permit, work));
+        execution_result(outcome).map_err(failure)
     }
 
-    fn subscribe(&self, _profile_id: &str, body: Value) -> Result<ChatChanges, BackendFailure> {
+    fn subscribe(
+        &self,
+        _profile_id: &str,
+        body: Value,
+        within: Duration,
+    ) -> Result<ChatChanges, BackendFailure> {
+        let backend = self.backend()?;
         let mut subscription = self
-            .runtime
-            .block_on(self.conversations.subscribe(&body))
+            .wait(within, backend.agent_conversations.subscribe(&body))
+            .ok_or_else(BackendFailure::deadline_exceeded)?
             .map_err(|error| failure(agent_conversation_api_error(error)))?;
         // A change carries no text, so one that waits stands for all that
         // follow it.
