@@ -65,6 +65,17 @@ impl super::roundtrip::RoundTrip for HubSessionAccountResult {
     }
 }
 
+/// The answer as it crosses the screen link, in the codec the phone reads.
+impl super::screen_link::ScreenKind for HubSessionAccountResult {
+    fn encode_answer(&self) -> Result<Vec<u8>, dure_hub_protocol::frame::FrameError> {
+        dure_hub_protocol::session_account::encode(self)
+    }
+
+    fn read_answer(reader: &mut impl std::io::Read) -> Option<Self> {
+        dure_hub_protocol::session_account::read(reader).ok()
+    }
+}
+
 /// Read the session's accounts.
 pub fn answer_read(
     sink: Option<&SessionAccountSink>,

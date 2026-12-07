@@ -310,6 +310,42 @@ impl HubServices {
         self
     }
 
+    /// Ask the screen behind `link` every kind only it answers (#1246):
+    /// source control, patches, launches, accounts, settings and staged
+    /// files. `offer` is the launch offer that screen published. A kind no
+    /// screen answers is answered by the hub itself, at once
+    /// (`screen_link::hub::ScreenSink`).
+    #[must_use]
+    pub fn asking_screen(
+        self,
+        link: &Arc<super::screen_link::hub::HubLink>,
+        offer: Arc<start_agent::LaunchOfferState>,
+    ) -> Self {
+        use super::screen_link::hub::ScreenSink;
+        let link = || Arc::clone(link);
+        self.reporting_status(Arc::new(
+            ScreenSink::<dure_hub_protocol::HubGitStatusResult>::new(link()),
+        ))
+        .launching(
+            Arc::new(ScreenSink::<
+                dure_hub_protocol::start_agent::HubStartAgentResult,
+            >::new(link())),
+            offer,
+        )
+        .reporting_diffs(Arc::new(
+            ScreenSink::<dure_hub_protocol::HubFileDiffResult>::new(link()),
+        ))
+        .receiving_files(Arc::new(ScreenSink::<
+            dure_hub_protocol::session_file::SessionFileResult,
+        >::new(link())))
+        .switching_accounts(Arc::new(ScreenSink::<
+            dure_hub_protocol::session_account::HubSessionAccountResult,
+        >::new(link())))
+        .changing_agent_settings(Arc::new(ScreenSink::<
+            dure_hub_protocol::agent_setting::HubAgentSettingResult,
+        >::new(link())))
+    }
+
     /// Attach the side that serves chat-owned agents. Without it, their
     /// requests are refused `unavailable`.
     #[must_use]

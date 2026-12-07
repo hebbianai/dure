@@ -1,0 +1,405 @@
+//! The kinds only the screen answers, from a phone through the hub and the
+//! screen link to a screen and back (#1246): every kind in its own codec, a
+//! staged file beside a change list, and a kind nobody answers.
+
+use super::ScreenKind;
+use super::hub::{HubLink, Published};
+use super::screen::{self, Answers, Attachment, Dial};
+use crate::layout::SidebarLayout;
+use crate::roundtrip::RoundTrip;
+use crate::start_agent::LaunchOfferState;
+use crate::terminal_width::{Snapshot, TerminalWidths};
+use crate::test_hub::TestHub;
+use dure_hub_protocol::agent_setting::{AgentSetting, HubAgentSettingResult};
+use dure_hub_protocol::frame;
+use dure_hub_protocol::hello::{GitStatusWant, HubRequest};
+use dure_hub_protocol::launch_offer::HubLaunchOffer;
+use dure_hub_protocol::session_account::HubSessionAccountResult;
+use dure_hub_protocol::session_file::{self, SessionFile, SessionFileResult};
+use dure_hub_protocol::start_agent::HubStartAgentResult;
+use dure_hub_protocol::{HubFileDiffResult, HubGitStatusResult};
+use serde_json::Value;
+use std::io;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// A host that keeps nothing the screen publishes: these tests ask questions.
+struct Nothing;
+
+impl Published for Nothing {
+    fn layout(&self, _: SidebarLayout) {}
+    fn launch_offer(&self, _: HubLaunchOffer) {}
+    fn screen_left(&self) {}
+}
+
+/// A hub whose home belongs to `stable`, its link behind a real socket, and
+/// a phone's way to it.
+struct Linked {
+    link: Arc<HubLink>,
+    path: PathBuf,
+    phone: TestHub,
+    _root: tempfile::TempDir,
+}
+
+impl Linked {
+    fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("screen.sock");
+        let link = HubLink::new(
+            "g-1".into(),
+            Arc::new(Nothing),
+            Arc::new(TerminalWidths::default()),
+        );
+        link.set_owner(Some("stable".into()));
+        let listener = UnixListener::bind(&path).unwrap();
+        std::thread::spawn({
+            let link = Arc::clone(&link);
+            move || {
+                for stream in listener.incoming() {
+                    let link = Arc::clone(&link);
+                    std::thread::spawn(move || link.serve(stream.unwrap()));
+                }
+            }
+        });
+        let phone = TestHub::start({
+            let link = Arc::clone(&link);
+            move |services| services.asking_screen(&link, Arc::new(LaunchOfferState::default()))
+        });
+        Self {
+            link,
+            path,
+            phone,
+            _root: root,
+        }
+    }
+
+    fn attach(&self, screen: Screen) -> Attachment {
+        screen::attach(
+            Arc::new(Path(self.path.clone())),
+            "stable",
+            "g-1",
+            Arc::new(screen),
+            |_| {},
+        )
+        .expect("the hub takes its owner's screen")
+    }
+}
+
+struct Path(PathBuf);
+
+impl Dial for Path {
+    fn dial(&self) -> io::Result<UnixStream> {
+        UnixStream::connect(&self.0)
+    }
+}
+
+/// What a screen was asked: the kind, the question as the main window gets
+/// it, and the time it had.
+type Asked = (String, Value, Duration);
+
+/// A screen that answers the kinds it serves.
+struct Screen {
+    serves: Vec<String>,
+    answer: Box<dyn Fn(&str, UnixStream) + Send + Sync>,
+}
+
+impl Answers for Screen {
+    fn serves(&self) -> Vec<String> {
+        self.serves.clone()
+    }
+
+    fn answer(&self, serves: &str, stream: UnixStream) {
+        (self.answer)(serves, stream);
+    }
+
+    fn terminal_widths(&self, _: Snapshot) {}
+}
+
+/// Answer one question of kind `T` with `answer`, telling `asked` what came.
+fn reply<T: ScreenKind>(stream: UnixStream, asked: &Sender<Asked>, answer: T) {
+    screen::answer_round_trip::<T>(stream, |question, within| {
+        let _ = asked.send((T::PREFIX.to_string(), question, within));
+        answer
+    });
+}
+
+/// What the screen answers each kind with, all of them telling apart.
+fn git_status() -> HubGitStatusResult {
+    HubGitStatusResult::refused("the change list, from the screen")
+}
+fn file_diff() -> HubFileDiffResult {
+    HubFileDiffResult::refused("src/main.rs", "the patch, from the screen")
+}
+fn start_agent() -> HubStartAgentResult {
+    HubStartAgentResult::started("agent-1", Some("session-1".into()))
+}
+fn session_account() -> HubSessionAccountResult {
+    HubSessionAccountResult::refused("the accounts, from the screen", "account_missing")
+}
+fn agent_setting() -> HubAgentSettingResult {
+    HubAgentSettingResult::applied()
+}
+fn session_file() -> SessionFileResult {
+    SessionFileResult::Saved {
+        path: "/tmp/pasted.png".into(),
+    }
+}
+
+/// A screen that serves every kind and answers each with the one above.
+fn answering_every_kind() -> (Screen, Receiver<Asked>) {
+    let (asked, told) = channel();
+    let asked = Mutex::new(asked);
+    let screen = Screen {
+        serves: [
+            HubGitStatusResult::PREFIX,
+            HubFileDiffResult::PREFIX,
+            HubStartAgentResult::PREFIX,
+            HubSessionAccountResult::PREFIX,
+            HubAgentSettingResult::PREFIX,
+            SessionFileResult::PREFIX,
+        ]
+        .map(String::from)
+        .to_vec(),
+        answer: Box::new(move |serves, stream| {
+            let asked = asked.lock().unwrap().clone();
+            match serves {
+                kind if kind == HubGitStatusResult::PREFIX => reply(stream, &asked, git_status()),
+                kind if kind == HubFileDiffResult::PREFIX => reply(stream, &asked, file_diff()),
+                kind if kind == HubStartAgentResult::PREFIX => reply(stream, &asked, start_agent()),
+                kind if kind == HubSessionAccountResult::PREFIX => {
+                    reply(stream, &asked, session_account());
+                }
+                kind if kind == HubAgentSettingResult::PREFIX => {
+                    reply(stream, &asked, agent_setting());
+                }
+                kind if kind == SessionFileResult::PREFIX => reply(stream, &asked, session_file()),
+                other => panic!("the hub asked for {other}"),
+            }
+        }),
+    };
+    (screen, told)
+}
+
+fn staged_file() -> SessionFile {
+    SessionFile {
+        file_name: "pasted.png".into(),
+        data_b64: "QUJD".into(),
+    }
+}
+
+/// Stage `file` as a phone does: the file follows the greeting.
+fn stage(phone: &TestHub, file: &SessionFile) -> SessionFileResult {
+    let mut stream = phone.ask(HubRequest::StageSessionFileV1 {
+        session_id: "session-1".into(),
+    });
+    session_file::write_file(&mut stream, file).unwrap();
+    frame::read(&mut stream, session_file::MAX_RESULT_BYTES).unwrap()
+}
+
+fn ask_git_status(phone: &TestHub) -> HubGitStatusResult {
+    dure_hub_protocol::git_status::read(&mut phone.ask(HubRequest::GitStatus {
+        session_id: "session-1".into(),
+        want: GitStatusWant::Changes,
+    }))
+    .unwrap()
+}
+
+/// The question the screen got, checked for its kind and its time: what is
+/// left of the kind's deadline once the hub had the stream.
+fn question(told: &Receiver<Asked>, kind: &str, deadline: Duration) -> Value {
+    let (asked, question, within) = told.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(asked, kind);
+    assert!(
+        within <= deadline && within + Duration::from_secs(3) > deadline,
+        "{kind} had {within:?} of {deadline:?}"
+    );
+    question
+}
+
+/// Each kind reaches the screen as the JSON its main window gets today, with
+/// the time the hub has left, and the screen's answer reaches the phone in
+/// the kind's own codec.
+#[test]
+fn every_kind_only_the_screen_answers_reaches_it_and_comes_back() {
+    let linked = Linked::new();
+    let (screen, told) = answering_every_kind();
+    let _attachment = linked.attach(screen);
+    let phone = &linked.phone;
+
+    assert_eq!(ask_git_status(phone), git_status());
+    let asked = question(
+        &told,
+        HubGitStatusResult::PREFIX,
+        HubGitStatusResult::DEADLINE,
+    );
+    assert_eq!(asked["session_id"], "session-1");
+    assert_eq!(asked["intent"], "read");
+
+    let diff = dure_hub_protocol::file_diff::read(&mut phone.ask(HubRequest::FileDiff {
+        session_id: "session-1".into(),
+        path: "src/main.rs".into(),
+        commit: None,
+    }))
+    .unwrap();
+    assert_eq!(diff, file_diff());
+    let asked = question(
+        &told,
+        HubFileDiffResult::PREFIX,
+        HubFileDiffResult::DEADLINE,
+    );
+    assert_eq!(asked["path"], "src/main.rs");
+
+    let started = dure_hub_protocol::start_agent::read(&mut phone.ask(HubRequest::StartAgent {
+        target_id: "space-1".into(),
+        kind_id: "claude".into(),
+        action_id: "press-1".into(),
+        use_worktree: true,
+        branch: None,
+    }))
+    .unwrap();
+    assert_eq!(started, start_agent());
+    let asked = question(
+        &told,
+        HubStartAgentResult::PREFIX,
+        HubStartAgentResult::DEADLINE,
+    );
+    assert_eq!(asked["action_id"], "press-1");
+
+    let accounts =
+        dure_hub_protocol::session_account::read(&mut phone.ask(HubRequest::SessionAccountsV1 {
+            session_id: "session-1".into(),
+        }))
+        .unwrap();
+    assert_eq!(accounts, session_account());
+    let asked = question(
+        &told,
+        HubSessionAccountResult::PREFIX,
+        HubSessionAccountResult::DEADLINE,
+    );
+    assert_eq!(asked["session_id"], "session-1");
+
+    let setting =
+        dure_hub_protocol::agent_setting::read(&mut phone.ask(HubRequest::SetAgentSettingV1 {
+            agent_id: "agent-1".into(),
+            setting: AgentSetting::NotificationsMuted { muted: true },
+        }))
+        .unwrap();
+    assert_eq!(setting, agent_setting());
+    let asked = question(
+        &told,
+        HubAgentSettingResult::PREFIX,
+        HubAgentSettingResult::DEADLINE,
+    );
+    assert_eq!(asked["agent_id"], "agent-1");
+
+    assert_eq!(stage(phone, &staged_file()), session_file());
+    let asked = question(
+        &told,
+        SessionFileResult::PREFIX,
+        SessionFileResult::DEADLINE,
+    );
+    assert_eq!(asked["file"]["fileName"], "pasted.png");
+}
+
+/// A 10 MiB file crosses on a stream of its own: a change list asked while
+/// the screen still holds the file is answered first.
+#[test]
+fn a_staged_file_does_not_hold_up_a_change_list_asked_meanwhile() {
+    let linked = Linked::new();
+    let (file_asked, file_came) = channel();
+    let (release, released) = channel::<()>();
+    let released = Mutex::new(released);
+    let file_asked = Mutex::new(file_asked);
+    let _attachment = linked.attach(Screen {
+        serves: vec![
+            HubGitStatusResult::PREFIX.into(),
+            SessionFileResult::PREFIX.into(),
+        ],
+        answer: Box::new(move |serves, stream| {
+            if serves == HubGitStatusResult::PREFIX {
+                screen::answer_round_trip(stream, |_, _| git_status());
+                return;
+            }
+            screen::answer_round_trip(stream, |question: Value, _| {
+                file_asked
+                    .lock()
+                    .unwrap()
+                    .send(question["file"]["dataB64"].as_str().unwrap().len())
+                    .unwrap();
+                released
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(10))
+                    .unwrap();
+                session_file()
+            });
+        }),
+    });
+    let large = SessionFile {
+        file_name: "large.bin".into(),
+        data_b64: "A".repeat(session_file::MAX_FILE_BASE64_BYTES),
+    };
+    let staging = std::thread::scope(|scope| {
+        let staging = scope.spawn(|| stage(&linked.phone, &large));
+        assert_eq!(
+            file_came.recv_timeout(Duration::from_secs(10)).unwrap(),
+            session_file::MAX_FILE_BASE64_BYTES,
+            "the screen got the whole file"
+        );
+        let started = Instant::now();
+        assert_eq!(ask_git_status(&linked.phone), git_status());
+        assert!(started.elapsed() < Duration::from_secs(5));
+        release.send(()).unwrap();
+        staging.join().unwrap()
+    });
+    assert_eq!(staging, session_file());
+}
+
+/// A kind the screen does not answer is answered by the hub, at once: the
+/// question was never handed over.
+#[test]
+fn a_kind_the_screen_does_not_answer_is_undeliverable_at_once() {
+    let linked = Linked::new();
+    let _attachment = linked.attach(Screen {
+        serves: vec![HubGitStatusResult::PREFIX.into()],
+        answer: Box::new(|_, stream| screen::answer_round_trip(stream, |_, _| git_status())),
+    });
+    let started = Instant::now();
+    let diff = dure_hub_protocol::file_diff::read(&mut linked.phone.ask(HubRequest::FileDiff {
+        session_id: "session-1".into(),
+        path: "src/main.rs".into(),
+        commit: None,
+    }))
+    .unwrap();
+    assert_eq!(diff, HubFileDiffResult::undeliverable());
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(ask_git_status(&linked.phone), git_status());
+}
+
+/// With no screen attached, every kind is answered by the hub, at once.
+#[test]
+fn with_no_screen_every_kind_is_undeliverable_at_once() {
+    let linked = Linked::new();
+    assert!(!linked.link.attached());
+    let started = Instant::now();
+    assert_eq!(
+        ask_git_status(&linked.phone),
+        HubGitStatusResult::undeliverable()
+    );
+    assert_eq!(
+        stage(&linked.phone, &staged_file()),
+        SessionFileResult::undeliverable()
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        started.elapsed()
+    );
+}

@@ -5,6 +5,11 @@
 mod autostart;
 pub mod commands;
 pub mod desktop_host;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the app attaches as the screen in #1246 S2b PR 6")
+)]
+mod linked;
 mod screen;
 #[cfg(test)]
 mod session_file_tests;
