@@ -75,7 +75,7 @@ impl ProviderRuntimeIntegrationsV1 {
         if self.schema_version != PROVIDER_RUNTIME_INTEGRATIONS_SCHEMA_VERSION_V1 {
             return Err(ProviderRuntimeIntegrationContractErrorV1::UnsupportedSchema);
         }
-        if !valid_channel(&self.channel) {
+        if !is_app_channel_name_v1(&self.channel) {
             return Err(ProviderRuntimeIntegrationContractErrorV1::InvalidChannel);
         }
         if self.integrations.len() > MAX_INTEGRATIONS {
@@ -155,7 +155,8 @@ pub fn codex_lifecycle_hook_arguments_v1(
     ])
 }
 
-fn valid_channel(value: &str) -> bool {
+/// Whether `value` names an app channel, which is also a directory name.
+pub fn is_app_channel_name_v1(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= MAX_CHANNEL_BYTES
         && value

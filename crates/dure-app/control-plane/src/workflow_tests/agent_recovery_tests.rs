@@ -755,6 +755,55 @@ async fn recovery_configuration_is_shared_and_replays_without_overwriting_newer_
     assert_eq!(runtime.opens.load(Ordering::SeqCst), 0);
 }
 
+/// An app publishes its whole selection, and `provider_recovery.get` serves
+/// each app's selected account to a client that starts a Run without it.
+#[tokio::test]
+async fn recovery_get_serves_the_account_each_app_last_selected() {
+    let (_root, state, _, _) = recovery_fixture(false).await;
+    let select = async |body: Value| {
+        request_over_test_connection(
+            Arc::clone(&state),
+            "provider_credential_profile.select",
+            "provider_credential_profile.register",
+            body,
+        )
+        .await
+    };
+    let selected = async || {
+        request_over_test_connection(
+            Arc::clone(&state),
+            "provider_recovery.get",
+            "account_recovery.v1",
+            json!({ "schemaVersion": 1, "providerId": "codex" }),
+        )
+        .await["result"]["selectedAccounts"]
+            .clone()
+    };
+    assert_eq!(selected().await, json!([]));
+
+    let published = select(json!({ "schemaVersion": 1, "appChannel": "stable",
+        "accounts": { "codex": "acc-work", "claude": "acc-personal" } }))
+    .await;
+    assert_eq!(published["result"], json!({ "schemaVersion": 1 }));
+    let stable = json!([{ "appChannel": "stable", "referenceId": "acc-work" }]);
+    assert_eq!(selected().await, stable);
+
+    for invalid in [
+        json!({ "schemaVersion": 1, "appChannel": "stable" }),
+        json!({ "schemaVersion": 1, "appChannel": "../stable", "accounts": {} }),
+        json!({ "schemaVersion": 1, "appChannel": "stable", "accounts": { "codex": "" } }),
+    ] {
+        assert_eq!(
+            select(invalid).await["error"]["code"],
+            "provider_credential_profile_request_invalid"
+        );
+    }
+    assert_eq!(selected().await, stable);
+
+    select(json!({ "schemaVersion": 1, "appChannel": "stable", "accounts": {} })).await;
+    assert_eq!(selected().await, json!([]));
+}
+
 /// `provider_recovery.get` serves what this host observes about each
 /// registered login, by the rules recovery acts on, only to a caller that
 /// asks behind its capability, and never names the profile directory.

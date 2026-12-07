@@ -77,7 +77,7 @@ export function onThisComputer(profile) {
 
 /** The backend's observation of each login by credential generation, or
  * null from a backend that served none. */
-function observedLogins(result) {
+export function observedLogins(result) {
   if (!Array.isArray(result?.logins)) return null;
   return new Map(result.logins
     .filter((login) => isDureDomainIdV1(login?.credentialGeneration))

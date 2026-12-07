@@ -100,12 +100,20 @@ pub(crate) async fn invoke(
                 .provider_recovery_agent_ran(&request.provider_id)
                 .await
                 .map_err(store_error)?;
+            // The account each app selected for new Runs, which a client uses
+            // while that app is closed.
+            let selected_accounts = state
+                .store
+                .app_selected_accounts(&request.provider_id)
+                .await
+                .map_err(store_error)?;
             let mut result = json!({
                 "schemaVersion": 1,
                 "policy": policy,
                 "profiles": profiles,
                 "signedOut": signed_out,
                 "agentRan": agent_ran,
+                "selectedAccounts": selected_accounts,
             });
             if request.observe_logins {
                 result["logins"] = json!(

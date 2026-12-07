@@ -11,6 +11,8 @@ mod build_upgrade;
 mod replacement_failure;
 #[path = "default_checkpoint/schedule_tests.rs"]
 mod schedule_tests;
+#[path = "default_checkpoint/selected_account.rs"]
+mod selected_account;
 
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};

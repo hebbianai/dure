@@ -6,6 +6,7 @@ import {
   collectAgentSpawnQuery,
   formatAgentSpawnQuery,
 } from "./agent-spawn-query.mjs";
+import { resolveAppSelectedAccount } from "./app-selected-account.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
@@ -102,35 +103,43 @@ function plannedInteractionProfile(receipt) {
   return plan?.sessionId !== undefined ? "native_cli" : null;
 }
 
-/** App failures after which the backend registry still decides an explicit account. */
-function backendRegistryDecides(error) {
-  return error?.code === "agent_launch_account_unavailable" || isAppConnectionError(error);
-}
-
 /**
  * Resolve a non-secret, generation-pinned credential before Run preview. The
  * app decides while it answers. An explicit account it does not list, or asks
  * about while it cannot be reached, resolves through the backend registry. An
- * omitted account is the app's selection, so an unreachable app stops the Run
- * instead of silently changing its account.
+ * omitted account is the app's selection: an unreachable app's is the one it
+ * last published to its own backend (`resolveAppBackend`), and the Run stops
+ * when that is unknown instead of silently changing its account.
  */
 export async function resolveAgentRunAccount({ descriptor, providerId, backendProfileId, account, backend,
-  requestBackend = performBackendProfileRequest, requestClient = requestAppControl }) {
-  if (account === "default") return { kind: "provider_default" };
+  resolveAppBackend, requestBackend = performBackendProfileRequest, requestClient = requestAppControl }) {
+  const appSelects = descriptor?.capabilities?.includes("agent.launch_account_v1") === true;
+  if (account === "default" || (account === undefined && !appSelects)) return { kind: "provider_default" };
   let appError = new AppControlClientError("client_account_unavailable",
     "Selecting an account requires a connected app with agent.launch_account_v1 support.");
-  if (descriptor?.capabilities?.includes("agent.launch_account_v1")) {
+  if (appSelects) {
     try {
       return await resolveAppRunAccount({ descriptor, providerId, backendProfileId, account, requestClient });
     } catch (error) {
-      if (account === undefined || !backendRegistryDecides(error)) throw error;
+      // An app that answers decides, except that the backend may have an
+      // explicit account the app does not list.
+      const unlisted = account !== undefined && error?.code === "agent_launch_account_unavailable";
+      if (!unlisted && !isAppConnectionError(error)) throw error;
       appError = error;
     }
-  } else if (account === undefined) return { kind: "provider_default" };
-  // runs switch-account launches any account registered on the backend, so a
-  // Run accepts the same IDs even when the app lists the account under another
-  // or cannot be reached.
+  }
   if (!backend?.profile) throw appError;
+  if (account !== undefined) return resolveRegisteredRunAccount({ providerId, account, backend, requestBackend, appError });
+  const selected = await resolveAppSelectedAccount({ providerId, appChannel: descriptor.channel, backend,
+    resolveAppBackend, requestBackend });
+  if (!selected) throw appError;
+  return selected;
+}
+
+/** runs switch-account launches any account registered on the backend, so a
+ * Run accepts the same IDs even when the app lists the account under another
+ * or cannot be reached. */
+async function resolveRegisteredRunAccount({ providerId, account, backend, requestBackend, appError }) {
   let profiles;
   try {
     profiles = await readRegisteredAccountProfiles({ providerId, backend, requestBackend });

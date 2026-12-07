@@ -1402,7 +1402,7 @@ where
     }
 }
 
-fn map_store_error(error: DomainStoreErrorV1) -> ProviderCredentialProfileErrorV1 {
+pub(crate) fn map_store_error(error: DomainStoreErrorV1) -> ProviderCredentialProfileErrorV1 {
     match error {
         DomainStoreErrorV1::InvalidRecord { .. } => {
             ProviderCredentialProfileErrorV1::RequestInvalid

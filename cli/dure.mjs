@@ -21,9 +21,10 @@ import { createInterface } from "node:readline/promises";
 import { randomUUID } from "node:crypto";
 import { parseOpts } from "./lib/cli-options.mjs";
 import { isDureSlugV1 } from "./lib/contracts/protocol-identity.mjs";
+import { RUN_ACCOUNT_HELP } from "./lib/run-account-help.mjs";
 import { CHILD_RESULT_NOTIFY_MODES } from "./lib/run-child-results.mjs";
 import { assertNoConversationProjectOptions } from "./lib/conversation-project-options.mjs";
-import { appControlDirectory, appRootDirectory, loadAppControlDescriptor } from "./lib/app-control-location.mjs";
+import { APP_BACKEND_ID, appControlDirectory, appRootDirectory, loadAppControlDescriptor } from "./lib/app-control-location.mjs";
 import { agentDisplayName, agentsInSession, ambiguousAgentsMessage, matchingAgents } from "./lib/client-registry.mjs";
 import { isSessionExited, sessionExitedError } from "./lib/send-target-exited.mjs";
 import {
@@ -1685,6 +1686,11 @@ async function backendProfileQueryContext(opts) {
   }
 }
 
+/** The backend the app on this computer publishes to. */
+function appBackendContext() {
+  return backendProfileQueryContext({ backendSpecified: true, backend: APP_BACKEND_ID });
+}
+
 async function sessionQueryContext(opts, loadSessionClientProjection) {
   const registry = loadSessionClientProjection({
     registryPath: REG,
@@ -2155,13 +2161,7 @@ dure send to it becomes a tracked message, options that only terminal input has 
 and nothing falls back to terminal input. The Run records the choice, and neither the agent nor a
 prompt can change it; the person keeps typing in the terminal. An inbox needs a terminal session,
 so it starts one (it cannot be combined with --runtime chat). summary.sendDelivery reports it.
-A connected current app supplies its selected provider account, including headless Runs. --account
-selects an exact account ID; --account default uses the provider default. It accepts app account IDs and
-the IDs registered on the backend, the same IDs runs switch-account accepts; dure recovery get PROVIDER
-lists registered IDs. --no-recovery keeps the Agent on that account: automatic account recovery never
-moves it (dure runs recovery NAME on|off changes that later). Without account-selection support, omitted
---account uses the provider default. A registered ID starts the Run even when the app cannot be reached;
-an omitted --account then fails before launch, because the app's selected account is unknown.
+${RUN_ACCOUNT_HELP}
 The Run receipt executionProfile identifies the credential reference and generation.
 With --json the receipt starts with summary: agentId, sessionId, workspaceId, panelId,
 spaceId, state (the Run receipt state), presentation (the pane outcome),
@@ -2489,7 +2489,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
   let runInterface;
   let executionProfile;
   try {
-    executionProfile = await resolveAgentRunAccount({ descriptor: loadServer(), providerId, backendProfileId: backend.profile?.id ?? "local", account: opts.account, backend });
+    executionProfile = await resolveAgentRunAccount({ descriptor: loadServer(), providerId, backendProfileId: backend.profile?.id ?? "local", account: opts.account, backend, resolveAppBackend: appBackendContext });
     runInterface = await resolveAgentRunInterface({
       // An inbox lives in a terminal Session, so a send delivery pins one.
       runtime: opts.sendDelivery === undefined ? opts.runtime : "terminal",
@@ -4711,7 +4711,7 @@ async function main() {
     const { resolveRunPresentationTarget } = await import("./lib/run-presentation.mjs");
     const loadRegistry = () => loadSessionClientProjection({ registryPath: REG, clientId: sessionQueryClientId() });
     const report = await collectRunsCommand({ opts,
-      resolveBackend: () => backendProfileQueryContext(opts), descriptor: loadServer, command: hmuxCommand(),
+      resolveBackend: () => backendProfileQueryContext(opts), resolveAppBackend: appBackendContext, descriptor: loadServer, command: hmuxCommand(),
       resolveTarget: (spaceSelector) => resolveRunPresentationTarget({ spaceSelector, registry: loadRegistry() }),
       loadRegistry,
     });
