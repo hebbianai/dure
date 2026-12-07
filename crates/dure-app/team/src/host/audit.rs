@@ -11,7 +11,6 @@
 
 use super::{Caller, Change, Command, Host, Query, Refusal};
 use crate::audit::{AuditEntry, AuditRecord, GENESIS, seal, window_start};
-use crate::id::PrincipalKind;
 use crate::names::action;
 use crate::policy::{Actor, Context, MAX_PAGE};
 use crate::resource::ResourceRef;
@@ -149,25 +148,19 @@ impl Host<'_> {
         })
     }
 
-    /// Whether `actor` is a person who may read the audit themselves: they
-    /// hold a row of their own on the organization that lets them. What a
-    /// role gives is asked of the vocabulary.
+    /// Whether `actor` may read the audit themselves: they hold a row of
+    /// their own on the organization that lets them. What a role gives is
+    /// asked of the vocabulary, and no agent holds such a row.
     fn reads_audit(&self, actor: &Actor) -> bool {
         let reads = action::of(action::AUDIT_READ);
-        let person = self
-            .facts
-            .principal(&actor.principal)
-            .is_some_and(|facts| facts.kind.is(PrincipalKind::PERSON));
-        person
-            && self
-                .facts
-                .own_rows(&actor.principal, &self.organization_ref())
-                .iter()
-                .any(|row| {
-                    self.policy
-                        .role(&row.role)
-                        .is_some_and(|role| role.actions.contains(&reads))
-                })
+        self.facts
+            .own_rows(&actor.principal, &self.organization_ref())
+            .iter()
+            .any(|row| {
+                self.policy
+                    .role(&row.role)
+                    .is_some_and(|role| role.actions.contains(&reads))
+            })
     }
 
     /// A page of the audit log after entry `after`, for whoever may read

@@ -130,6 +130,23 @@ fn what_changes_who_is_where_or_what_is_set_is_recorded_each_time_it_does() {
         to: Some(Retention::default()),
     };
     world.run("prn-mina", keep).expect("set");
+    let dm = Command::OpenDm {
+        id: conversation("dm-theo-zoe"),
+        with: principal("prn-zoe"),
+        via: conversation("general"),
+    };
+    world.run("prn-theo", dm).expect("opened");
+    world
+        .link("prn-theo")
+        .publish_chain(&agent("bot"), NOW)
+        .expect("published");
+    let helper = world.register("prn-theo", "helper", Some("bot"));
+    world.seat("prn-theo", "general", &helper).expect("seated");
+    let unseat = Command::UnseatAgent {
+        conversation: conversation("general"),
+        agent: helper.clone(),
+    };
+    world.run("prn-theo", unseat).expect("unseated");
     world.post("prn-theo", "general", None, "something rude", &[]);
     // Mina made the channel and is in it: joining it changes nothing.
     world.join("prn-mina", "general");
@@ -149,9 +166,31 @@ fn what_changes_who_is_where_or_what_is_set_is_recorded_each_time_it_does() {
             "prn-theo agent.seat.add general".to_string(),
             "prn-mina organization.manage org-harbor".to_string(),
             "prn-mina organization.manage org-harbor".to_string(),
+            "prn-theo dm.open org-harbor".to_string(),
+            "prn-theo agent.register org-harbor".to_string(),
+            "prn-theo agent.seat.add general".to_string(),
+            "prn-theo agent.seat.add general".to_string(),
             "prn-theo message.post general".to_string(),
             "prn-mina message.moderate general".to_string(),
         ]
+    );
+    // Publishing a chain that is already what the host holds changed
+    // nothing. One that differs is recorded on the agent.
+    let mut from = world.host.audit().len();
+    world
+        .host
+        .run(
+            &world.policy,
+            &caller_at("prn-theo", "home-theo"),
+            &Command::SetManagers {
+                agent: helper.clone(),
+                managers: Vec::new(),
+            },
+        )
+        .expect("set");
+    assert_eq!(
+        recorded(&world, &mut from),
+        [format!("prn-theo agent.represent {helper}")]
     );
     // The backend an agent's registration came through is part of the
     // record.
@@ -186,12 +225,71 @@ fn what_others_read_and_write_is_recorded_once_per_window_for_each_of_them() {
         on: true,
     };
     at(&mut world, "prn-zoe", NOW, react);
+    let edit = Command::Edit {
+        conversation: conversation("general"),
+        seq: 1,
+        body: "one, corrected".to_string(),
+    };
+    at(&mut world, "prn-theo", NOW, edit);
+    let upload = Command::Upload {
+        conversation: conversation("general"),
+        name: "plan.png".to_string(),
+        received: dure_team::file::Received {
+            media_type: "image/png".to_string(),
+            bytes: 1,
+            sha256: "ab".repeat(32),
+        },
+        client_id: dure_team::id::ClientId::new("u-1").expect("valid"),
+    };
+    let Ok(Reply::Uploaded { attachment }) = world.run("prn-zoe", upload) else {
+        panic!("uploaded");
+    };
+    let mut carrying = world.message("general", None, "the plan", &[]);
+    if let Command::Post { attachments, .. } = &mut carrying {
+        *attachments = vec![attachment.clone()];
+    }
+    at(&mut world, "prn-zoe", NOW, carrying);
+    let delete = Command::Delete {
+        conversation: conversation("general"),
+        seq: 2,
+    };
+    at(&mut world, "prn-theo", NOW, delete);
     assert_eq!(
         recorded(&world, &mut from),
         [
             "prn-theo message.post general",
             "prn-theo thread.reply general",
             "prn-zoe reaction.add general",
+            "prn-theo message.edit_own general",
+            "prn-zoe file.upload general",
+            "prn-zoe message.post general",
+            "prn-theo message.delete_own general",
+        ]
+    );
+    // Fetching a file and searching are reads like any other: of one
+    // conversation, or of everything the asker reads.
+    let fetch = Query::Attachment {
+        conversation: conversation("general"),
+        seq: 5,
+        attachment,
+    };
+    world.ask("prn-vera", fetch).expect("fetched");
+    let search = |id: Option<&str>| Query::Search {
+        text: "plan".to_string(),
+        conversation: id.map(conversation),
+        before: None,
+        limit: 10,
+    };
+    world
+        .ask("prn-zoe", search(Some("general")))
+        .expect("found");
+    world.ask("prn-zoe", search(None)).expect("found");
+    assert_eq!(
+        recorded(&world, &mut from),
+        [
+            "prn-vera file.read general",
+            "prn-zoe conversation.read general",
+            "prn-zoe organization.read org-harbor",
         ]
     );
     // Reading is recorded the same way: once for each reader and each
@@ -395,6 +493,8 @@ fn a_denial_is_recorded_once_per_window_whoever_was_denied() {
         place: dure_team::admission::LimitPlace::Organization,
         to: None,
     };
+    // Twice, and recorded once: a denial is, whatever was denied.
+    assert_eq!(world.run("prn-theo", limit.clone()), Err(no_grant.clone()));
     assert_eq!(world.run("prn-theo", limit), Err(no_grant.clone()));
     world.channel("prn-theo", "theirs", Visibility::Private);
     assert_eq!(
@@ -545,6 +645,11 @@ fn only_who_may_read_the_audit_reads_it_and_the_chain_holds() {
             ("prn-mina", None),
         ]
     );
+
+    // A page of exactly what is left says that nothing follows.
+    let total = world.host.audit().len() as u64;
+    let last_two = page(&world, total - 2, 2);
+    assert_eq!((last_two.entries.len(), last_two.more), (2, false));
 
     // The whole log is one chain from its first entry, and a limit of
     // none is a limit of one.
