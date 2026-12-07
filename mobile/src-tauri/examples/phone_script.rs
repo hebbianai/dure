@@ -50,6 +50,10 @@ use std::io::Read as _;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
+/// The address a pairing would name. The phone reaches the hub through the
+/// relay, so only the TLS server name comes from it.
+const ENDPOINT: &str = "localhost:1";
+
 /// How long one dial through the relay may take.
 const DIAL_BUDGET: Duration = Duration::from_secs(15);
 
@@ -197,7 +201,7 @@ fn open_terminal(
     terminal: Terminal,
 ) -> Result<String, String> {
     let relay = Some((hub.relay.as_str(), hub.server_id.as_str()));
-    let (_, catalog) = fetch_catalog("", relay, &hub.fingerprint, &hub.token)
+    let (_, catalog) = fetch_catalog(ENDPOINT, relay, &hub.fingerprint, &hub.token)
         .map_err(|error| error.to_string())?;
     let row = catalog
         .sessions
@@ -213,9 +217,15 @@ fn open_terminal(
     } else {
         TerminalSurfaceAccess::ReadOnly
     };
-    let (transport, interrupt) =
-        open_transport("", relay, &hub.fingerprint, &hub.token, writable, box_id)
-            .map_err(|error| error.to_string())?;
+    let (transport, interrupt) = open_transport(
+        ENDPOINT,
+        relay,
+        &hub.fingerprint,
+        &hub.token,
+        writable,
+        box_id,
+    )
+    .map_err(|error| error.to_string())?;
     let mut attachment = open_relayed_terminal_surface(transport, interrupt, &session, access)
         .map_err(|error| error.to_string())?;
     let surface = &mut attachment.surface;
