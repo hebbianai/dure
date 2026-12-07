@@ -74,7 +74,9 @@ pub(super) fn validate_replacement_receipt(
     let origin = managed_create_ledger::resolve_create_origin(receipt.discovery_root(), &answered)
         .map_err(|error| error.to_string())?;
     if origin != root {
-        return Err("managed replacement answered with a generation of another conversation".into());
+        return Err(
+            "managed replacement answered with a generation of another conversation".into(),
+        );
     }
     Ok(())
 }

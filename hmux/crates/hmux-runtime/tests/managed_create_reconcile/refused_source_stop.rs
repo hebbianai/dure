@@ -746,7 +746,10 @@ fn wait_for_ready(
                 return descriptor;
             }
         }
-        assert!(Instant::now() < deadline, "the released target did not become ready");
+        assert!(
+            Instant::now() < deadline,
+            "the released target did not become ready"
+        );
         thread::sleep(Duration::from_millis(10));
     }
 }

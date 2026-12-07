@@ -92,11 +92,13 @@ pub fn replay_request(
     let prepared =
         PreparedReplacement::from_payload(&checkpoint.canonical_payload, &expected.recovery_id)?;
     if !completed {
-        return Ok(Some(if names_another_conversation(&prepared.request, request) {
-            request.clone()
-        } else {
-            prepared.request
-        }));
+        return Ok(Some(
+            if names_another_conversation(&prepared.request, request) {
+                request.clone()
+            } else {
+                prepared.request
+            },
+        ));
     }
     if request.provider_id() != prepared.request.provider_id()
         || request.conversation_identity().is_some()
