@@ -73,6 +73,17 @@ pub const AGENT_POSTS: LimitSpec = LimitSpec {
     per_conversation: true,
     ..spec(limit::AGENT_POSTS, 30, Some(TEN_MINUTES_MS), Over::Digest)
 };
+/// The reactions one agent gives or takes back in one conversation. Each
+/// one is a change everyone watching is told of.
+pub const AGENT_REACTIONS: LimitSpec = LimitSpec {
+    per_conversation: true,
+    ..spec(
+        limit::AGENT_REACTIONS,
+        30,
+        Some(TEN_MINUTES_MS),
+        Over::Refuse,
+    )
+};
 /// The agents of other people that one person's messages reach.
 pub const MEMBER_MENTIONS: LimitSpec = spec(
     limit::MEMBER_MENTIONS,
@@ -100,6 +111,7 @@ pub const AGENT_RUN: LimitSpec = LimitSpec {
 /// Every limit this build asks.
 pub const LIMITS: &[LimitSpec] = &[
     AGENT_POSTS,
+    AGENT_REACTIONS,
     MEMBER_MENTIONS,
     AGENT_INCOMING,
     AGENT_QUEUED,

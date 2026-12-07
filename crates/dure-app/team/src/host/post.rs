@@ -4,6 +4,7 @@ use super::admit::Reach;
 use super::asked::Asked;
 use super::decide::Draft;
 use super::{Change, Refusal, Reply};
+use crate::admission::AGENT_POSTS;
 use crate::conversation::{
     Conversation, Delivery, DeliveryState, MAX_BODY_BYTES, MAX_MENTIONS, Message, Sender,
     check_text,
@@ -60,7 +61,7 @@ impl Draft<'_> {
 
         let mentions = self.mentions(actor, posting.mentions, &found, &place)?;
         let sender = self.sender(asked)?;
-        self.admit_post(&sender, posting.conversation)?;
+        self.admit_own(&AGENT_POSTS, &sender, posting.conversation)?;
         let reached = self.reached(actor, &found, &place, root.as_ref(), mentions.agents);
         // The message is posted whatever becomes of its deliveries: it
         // says itself which agents it did not reach.
@@ -85,6 +86,7 @@ impl Draft<'_> {
             deleted_at_ms: None,
             replies: 0,
             not_delivered: not_delivered.clone(),
+            reactions: Vec::new(),
         }));
         for agent in delivered {
             let (home, agent_ref) = self
@@ -112,7 +114,7 @@ impl Draft<'_> {
 
     /// Who the message comes from: a person as themselves, an agent for the
     /// request its turn was started by.
-    fn sender(&self, asked: &Asked) -> Result<Sender, Refusal> {
+    pub(super) fn sender(&self, asked: &Asked) -> Result<Sender, Refusal> {
         let id = asked.actor.principal.clone();
         let author = self
             .host
@@ -230,7 +232,7 @@ impl Draft<'_> {
     }
 
     /// A message that is still there to act on.
-    fn message(&self, conversation: &ResourceId, seq: u64) -> Result<Message, Refusal> {
+    pub(super) fn message(&self, conversation: &ResourceId, seq: u64) -> Result<Message, Refusal> {
         self.host
             .facts
             .message(conversation, seq)

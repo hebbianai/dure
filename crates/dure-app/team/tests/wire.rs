@@ -350,3 +350,57 @@ fn what_admission_the_log_and_read_marks_add_keeps_its_shape() {
     assert!(serde_json::from_value::<LimitKind>(json!("agent.naps")).is_ok());
     assert!(serde_json::from_value::<LimitKind>(json!("Agent Posts")).is_err());
 }
+
+#[test]
+fn what_reactions_add_keeps_its_shape() {
+    use dure_team::conversation::{Message, Reaction};
+    use dure_team::host::Happened;
+
+    let react = json!({
+        "do": "react", "conversation": "general", "seq": 4, "emoji": "👍", "on": true,
+    });
+    let decoded = Command::React {
+        conversation: conversation("general"),
+        seq: 4,
+        emoji: "👍".to_string(),
+        on: true,
+    };
+    assert_eq!(serde_json::to_value(&decoded).expect("encodes"), react);
+    assert_eq!(
+        serde_json::from_value::<Command>(react).expect("decodes"),
+        decoded
+    );
+    // Whether it is given or taken back is always said.
+    let unsaid = json!({"do": "react", "conversation": "general", "seq": 4, "emoji": "👍"});
+    assert!(serde_json::from_value::<Command>(unsaid).is_err());
+
+    // A message names its reactions only when it has some, and one written
+    // before they existed reads as one with none.
+    let earlier = json!({
+        "id": "msg-1", "conversation": "general", "seq": 1, "author": "prn-mina",
+        "body": "hello", "mentions": [], "clientId": "c-1", "createdAtMs": 1000,
+    });
+    let mut message: Message = serde_json::from_value(earlier.clone()).expect("decodes");
+    assert!(message.reactions.is_empty());
+    assert_eq!(
+        serde_json::to_value(&message).expect("encodes")["reactions"],
+        serde_json::Value::Null
+    );
+    message.reactions = vec![Reaction {
+        emoji: "👍".to_string(),
+        by: vec![principal("prn-theo"), principal("prn-mina")],
+    }];
+    assert_eq!(
+        serde_json::to_value(&message).expect("encodes")["reactions"],
+        json!([{"emoji": "👍", "by": ["prn-theo", "prn-mina"]}])
+    );
+
+    let entry = json!({"what": "reacted", "conversation": "general", "seq": 4});
+    assert_eq!(
+        serde_json::from_value::<Happened>(entry).expect("decodes"),
+        Happened::Reacted {
+            conversation: conversation("general"),
+            seq: 4,
+        }
+    );
+}

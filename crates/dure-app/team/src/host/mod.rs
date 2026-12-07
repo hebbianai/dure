@@ -18,6 +18,7 @@ mod log;
 mod membership;
 mod post;
 mod query;
+mod react;
 mod read;
 mod staged;
 mod watch;

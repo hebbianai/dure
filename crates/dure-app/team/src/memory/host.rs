@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use crate::admission::{Counter, CounterKey, Limit, LimitPlace};
-use crate::conversation::{Conversation, Delivery, DeliveryState, Message, Range};
+use crate::conversation::{Conversation, Delivery, DeliveryState, Message, Range, Reaction};
 use crate::host::{
     Answer, Caller, Change, Command, Deliver, Dispatch, Host, HostFacts, IdSource, LogEntry, Query,
     Refusal, Reply, answer, decide, dispatch,
@@ -37,6 +37,32 @@ pub struct MemoryHost {
     read: BTreeMap<(PrincipalId, ResourceId), u64>,
     ids: Ids,
     written: usize,
+}
+
+/// Adds one principal's reaction of one kind, or takes it away. A kind
+/// nobody gives any more is gone.
+fn set_reaction(reactions: &mut Vec<Reaction>, principal: PrincipalId, emoji: String, on: bool) {
+    let kind = reactions
+        .iter()
+        .position(|reaction| reaction.emoji == emoji);
+    match (kind, on) {
+        (Some(kind), true) => {
+            if !reactions[kind].by.contains(&principal) {
+                reactions[kind].by.push(principal);
+            }
+        }
+        (None, true) => reactions.push(Reaction {
+            emoji,
+            by: vec![principal],
+        }),
+        (Some(kind), false) => {
+            reactions[kind].by.retain(|by| by != &principal);
+            if reactions[kind].by.is_empty() {
+                reactions.remove(kind);
+            }
+        }
+        (None, false) => {}
+    }
 }
 
 /// Ids that count up, so the order of ids is the order of creation.
@@ -229,7 +255,19 @@ impl MemoryHost {
                 } => {
                     if let Some(message) = self.messages.get_mut(&(conversation, seq)) {
                         message.body.clear();
+                        message.reactions.clear();
                         message.deleted_at_ms = Some(deleted_at_ms);
+                    }
+                }
+                Change::SetReaction {
+                    conversation,
+                    seq,
+                    principal,
+                    emoji,
+                    on,
+                } => {
+                    if let Some(message) = self.messages.get_mut(&(conversation, seq)) {
+                        set_reaction(&mut message.reactions, principal, emoji, on);
                     }
                 }
                 Change::AddDelivery(delivery) => {

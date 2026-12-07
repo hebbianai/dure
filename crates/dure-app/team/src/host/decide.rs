@@ -139,6 +139,18 @@ impl Draft<'_> {
             Command::Moderate { conversation, seq } => {
                 self.remove(&self.actor()?, conversation, *seq, action::MESSAGE_MODERATE)
             }
+            Command::React {
+                conversation,
+                seq,
+                emoji,
+                on,
+            } => self.react(
+                &self.host.asked(self.caller)?,
+                conversation,
+                *seq,
+                emoji,
+                *on,
+            ),
             Command::MarkRead { conversation, seq } => {
                 self.mark_read(&self.actor()?, conversation, *seq)
             }

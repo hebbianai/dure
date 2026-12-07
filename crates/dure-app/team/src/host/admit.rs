@@ -3,11 +3,12 @@
 //!
 //! A message that may be posted is posted. Only an agent's own rate stops
 //! one; every other limit stops a delivery, and the message says which.
+//! An agent's reactions have a rate of their own, held the same way.
 
 use super::Refusal;
 use super::decide::Draft;
 use crate::admission::{
-    AGENT_INCOMING, AGENT_POSTS, AGENT_QUEUED, AGENT_RUN, Admission, MEMBER_MENTIONS,
+    AGENT_INCOMING, AGENT_QUEUED, AGENT_RUN, Admission, LimitSpec, MEMBER_MENTIONS,
 };
 use crate::conversation::{NotDelivered, Sender};
 use crate::id::{PrincipalId, PrincipalKind, ResourceId};
@@ -25,18 +26,21 @@ fn by_person(sender: &Sender) -> bool {
 }
 
 impl Draft<'_> {
-    /// An agent's own rate in a conversation: the one limit that stops a
-    /// post. Above it the agent is told when to come back with what it has
-    /// to say gathered into one. A person's posts are not counted.
-    pub(super) fn admit_post(
+    /// An agent's own rate in a conversation, for one thing it does there:
+    /// the one kind of limit that stops what the agent itself does. Above
+    /// it the agent is told when to come back, and for posts, to come back
+    /// with what it has to say gathered into one. What a person does is
+    /// not counted.
+    pub(super) fn admit_own(
         &mut self,
+        spec: &'static LimitSpec,
         sender: &Sender,
         conversation: &ResourceId,
     ) -> Result<(), Refusal> {
         if by_person(sender) {
             return Ok(());
         }
-        let gate = self.gate(&AGENT_POSTS, Some(&sender.author), Some(conversation));
+        let gate = self.gate(spec, Some(&sender.author), Some(conversation));
         let admission = self.admission(&gate);
         if !admission.is_accepted() {
             return Err(Refusal::Limited {

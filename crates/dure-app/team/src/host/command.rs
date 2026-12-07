@@ -126,6 +126,14 @@ pub enum Command {
         conversation: ResourceId,
         seq: u64,
     },
+    /// Gives a message one reaction of the caller's, or with `on: false`
+    /// takes it back. Doing either twice changes nothing.
+    React {
+        conversation: ResourceId,
+        seq: u64,
+        emoji: String,
+        on: bool,
+    },
     /// An agent's backend says what became of a delivery.
     Settle {
         delivery: DeliveryId,
@@ -207,6 +215,10 @@ pub enum Refusal {
     ClientIdReused,
     InvalidName(&'static str),
     InvalidBody(&'static str),
+    InvalidReaction(&'static str),
+    /// The message carries as many reactions, or as many kinds of them, as
+    /// one message may.
+    TooManyReactions,
     TooManyMentions,
     /// A mentioned principal cannot read the conversation, or is no party
     /// of a direct one.
@@ -276,11 +288,21 @@ pub enum Change {
         body: String,
         edited_at_ms: i64,
     },
-    /// Empties the body and marks the message deleted. Its place stays.
+    /// Empties the body, drops the message's reactions, and marks it
+    /// deleted. Its place stays.
     DeleteMessage {
         conversation: ResourceId,
         seq: u64,
         deleted_at_ms: i64,
+    },
+    /// Adds `principal`'s reaction to the message, or takes it away. A
+    /// kind nobody gives any more is gone from the message.
+    SetReaction {
+        conversation: ResourceId,
+        seq: u64,
+        principal: PrincipalId,
+        emoji: String,
+        on: bool,
     },
     AddDelivery(Delivery),
     SettleDelivery {

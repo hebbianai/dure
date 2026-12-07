@@ -36,6 +36,11 @@ pub enum Happened {
         conversation: ResourceId,
         seq: u64,
     },
+    /// The reactions of a message changed.
+    Reacted {
+        conversation: ResourceId,
+        seq: u64,
+    },
     /// A principal came to hold a row of its own that lets it read the
     /// conversation: it joined, was added, or was seated.
     Entered {
@@ -60,6 +65,7 @@ impl Happened {
             | Self::Posted { conversation, .. }
             | Self::Edited { conversation, .. }
             | Self::Deleted { conversation, .. }
+            | Self::Reacted { conversation, .. }
             | Self::Entered { conversation, .. }
             | Self::Left { conversation, .. } => Some(conversation),
             Self::Unknown => None,
@@ -98,6 +104,12 @@ pub(super) fn logged(policy: &Policy, change: &Change) -> Option<Happened> {
         Change::DeleteMessage {
             conversation, seq, ..
         } => Some(Happened::Deleted {
+            conversation: conversation.clone(),
+            seq: *seq,
+        }),
+        Change::SetReaction {
+            conversation, seq, ..
+        } => Some(Happened::Reacted {
             conversation: conversation.clone(),
             seq: *seq,
         }),

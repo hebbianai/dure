@@ -36,6 +36,7 @@ names!(
         DM_OPEN = "dm.open",
         MESSAGE_POST = "message.post",
         THREAD_REPLY = "thread.reply",
+        REACTION_ADD = "reaction.add",
         MENTION_PERSON = "mention.person",
         MENTION_AGENT = "mention.agent",
         MESSAGE_EDIT_OWN = "message.edit_own",
@@ -86,6 +87,7 @@ names!(
     LimitKind,
     [
         AGENT_POSTS = "agent.posts",
+        AGENT_REACTIONS = "agent.reactions",
         MEMBER_MENTIONS = "member.mentions",
         AGENT_INCOMING = "agent.incoming",
         AGENT_QUEUED = "agent.queued",
