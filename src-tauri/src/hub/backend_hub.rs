@@ -122,6 +122,8 @@ pub enum HubHome {
 #[serde(rename_all = "camelCase")]
 pub struct ScreenStatus {
     pub socket: String,
+    /// The backend generation the screen's control hello names.
+    pub generation: String,
     pub attached: bool,
 }
 
@@ -418,7 +420,7 @@ mod tests {
             json!({ "running": false, "registered": false, "endpoint": null, "server_id": null, "detail": null }),
         );
         answer["ownerChannel"] = json!("stable");
-        answer["screen"] = json!({ "socket": "/run/dure/screen.sock", "attached": false });
+        answer["screen"] = json!({ "socket": "/run/dure/screen.sock", "generation": "process-7", "attached": false });
         let script = ScriptedBackend::default().then("phone_hub.start_over", Ok(answer));
         let started = hub(&script).start_over().await.expect("a new home");
         assert_eq!(
@@ -430,6 +432,7 @@ mod tests {
             started.screen,
             Some(ScreenStatus {
                 socket: "/run/dure/screen.sock".into(),
+                generation: "process-7".into(),
                 attached: false
             })
         );
