@@ -247,6 +247,19 @@ process.once("message", async (message) => {
 process.once("disconnect", () => {
   if (!activated) process.exit(1);
 });
+const afterRelease = (holdPath, action) => {
+  if (existsSync(holdPath)) {
+    setTimeout(afterRelease, 10, holdPath, action);
+    return;
+  }
+  action();
+};
+// Prerequisites are published as candidateLaunch too, but the supervisor only
+// probes the frontend while a candidate is published to prove it for the app.
+const appCandidateInProof = () =>
+  existsSync(process.env.DURE_TEST_FRONTEND_PROOF_HOLD)
+    ? JSON.parse(readFileSync(process.env.DURE_TEST_DESCRIPTOR, "utf8")).candidateLaunch
+    : undefined;
 const server = createServer((request, response) => {
   const respond = () => {
     const wrongOnce = existsSync(process.env.DURE_TEST_WRONG_GENERATION_ONCE);
@@ -269,6 +282,7 @@ const server = createServer((request, response) => {
       nodeDependencyFingerprint,
     }));
   };
+  const candidateLaunch = appCandidateInProof();
   if (cleanupTrap) {
     cleanupHelper.send({ type: "hold_probe" }, request.socket);
     return;
@@ -276,16 +290,13 @@ const server = createServer((request, response) => {
     existsSync(process.env.DURE_TEST_APP_CLEANUP_TRAP) &&
     existsSync(process.env.DURE_TEST_FRONTEND_PROBE_FAIL)
   ) {
-    const waitForAppCleanupRelease = () => {
-      if (existsSync(process.env.DURE_TEST_APP_CLEANUP_TRAP)) {
-        setTimeout(waitForAppCleanupRelease, 10);
-        return;
-      }
-      respond();
-    };
-    waitForAppCleanupRelease();
-  } else if (existsSync(process.env.DURE_TEST_FRONTEND_PROBE_DELAY)) {
-    setTimeout(respond, 300);
+    afterRelease(process.env.DURE_TEST_APP_CLEANUP_TRAP, respond);
+  } else if (candidateLaunch) {
+    appendFileSync(
+      process.env.DURE_TEST_FRONTEND_EVENTS,
+      JSON.stringify({ type: "proof_held", candidateLaunch }) + "\\n",
+    );
+    afterRelease(process.env.DURE_TEST_FRONTEND_PROOF_HOLD, respond);
   } else if (
     existsSync(process.env.DURE_TEST_APP_CLEANUP_TRAP) ||
     existsSync(process.env.DURE_TEST_FRONTEND_PROBE_FAIL)
@@ -301,13 +312,6 @@ server.once("error", (error) => {
     JSON.stringify({ type: "failed", pid: process.pid, generation, channel, code: error.code }) + "\\n",
   );
   const reportFailure = () => {
-    if (
-      error.code === "EADDRINUSE" &&
-      existsSync(process.env.DURE_TEST_PORT_CONFLICT_HOLD)
-    ) {
-      setTimeout(reportFailure, 10);
-      return;
-    }
     if (error.code === "EADDRINUSE" && typeof process.send === "function") {
       process.send({
         schemaVersion: 1,
@@ -320,7 +324,11 @@ server.once("error", (error) => {
     }
     process.exit(8);
   };
-  reportFailure();
+  if (error.code === "EADDRINUSE") {
+    afterRelease(process.env.DURE_TEST_PORT_CONFLICT_HOLD, reportFailure);
+  } else {
+    reportFailure();
+  }
 });
 server.listen(port, host, () => {
   appendFileSync(
@@ -505,16 +513,21 @@ async function createRunningFixture(instance, { legacyFrontend = false } = {}) {
   const appCleanupTrap = join(home, "app-cleanup-trap");
   const failCandidate = join(home, "fail-candidate");
   const frontendCleanupTrap = join(home, "frontend-cleanup-trap");
-  const frontendProbeDelay = join(home, "frontend-probe-delay");
   const frontendProbeFail = join(home, "frontend-probe-fail");
+  const frontendProofHold = join(home, "frontend-proof-hold");
   const portConflictHold = join(home, "port-conflict-hold");
   const wrongGeneration = join(home, "wrong-generation");
   const wrongGenerationOnce = join(home, "wrong-generation-once");
   const port = await unusedPort();
   const identity = worktreeDevIdentity(worktreeRoot, instance);
+  const descriptorPath = join(
+    appControlDirectory(home, identity.channel),
+    DEV_LAUNCH_SUPERVISOR_DESCRIPTOR_FILE,
+  );
   const environment = {
     ...process.env,
     HOME: home,
+    DURE_TEST_DESCRIPTOR: descriptorPath,
     DURE_TEST_HEADROOM_MODE: "allow",
     DURE_TEST_LEGACY_FRONTEND: legacyFrontend ? "1" : "0",
     DURE_DEV_PORT: String(port),
@@ -525,17 +538,13 @@ async function createRunningFixture(instance, { legacyFrontend = false } = {}) {
     DURE_TEST_APP_CLEANUP_TRAP: appCleanupTrap,
     DURE_TEST_FAIL_CANDIDATE: failCandidate,
     DURE_TEST_FRONTEND_CLEANUP_TRAP: frontendCleanupTrap,
-    DURE_TEST_FRONTEND_PROBE_DELAY: frontendProbeDelay,
     DURE_TEST_FRONTEND_PROBE_FAIL: frontendProbeFail,
+    DURE_TEST_FRONTEND_PROOF_HOLD: frontendProofHold,
     DURE_TEST_PORT_CONFLICT_HOLD: portConflictHold,
     DURE_TEST_WRONG_GENERATION: wrongGeneration,
     DURE_TEST_WRONG_GENERATION_ONCE: wrongGenerationOnce,
   };
   delete environment.HEBBIAN_DEV_PORT;
-  const descriptorPath = join(
-    appControlDirectory(home, identity.channel),
-    DEV_LAUNCH_SUPERVISOR_DESCRIPTOR_FILE,
-  );
   fixtureProcesses.registerDescriptor(descriptorPath);
   const runner = spawnFixtureRunner(worktreeRoot, environment);
   let initialDescriptor;
@@ -567,8 +576,8 @@ async function createRunningFixture(instance, { legacyFrontend = false } = {}) {
     failCandidate,
     frontendCleanupTrap,
     frontendEvents,
-    frontendProbeDelay,
     frontendProbeFail,
+    frontendProofHold,
     portConflictHold,
     port,
     home,
@@ -669,26 +678,27 @@ it("preserves the incumbent app and frontend when a candidate frontend fails bef
 
 it("preserves the incumbent when a ready app candidate exits during frontend proof", async () => {
   const fixture = await createRunningFixture("app-ready-exit");
-  writeFileSync(fixture.frontendProbeDelay, "delay\n", { mode: 0o600 });
+  writeFileSync(fixture.frontendProofHold, "hold\n", { mode: 0o600 });
   const restart = requestFixtureRestart(fixture).then(
     (receipt) => ({ receipt }),
     (error) => ({ error }),
   );
-  const preparing = await waitFor(() => {
-    const descriptor = JSON.parse(
-      readFileSync(fixture.descriptorPath, "utf8"),
-    );
-    return descriptor.candidateLaunch ? descriptor : null;
-  });
-  // The candidate can exit on its own before this signal; that absence is the
-  // state awaited below. A different process at its pid still fails the case.
-  await signalExactProcess(preparing.candidateLaunch, "SIGTERM");
-  await waitFor(
-    () => processIdentity(preparing.candidateLaunch.pid) === null,
+  const { candidateLaunch } = await waitFor(() =>
+    jsonLines(fixture.frontendEvents).find(
+      (event) => event.type === "proof_held",
+    ),
   );
+  expect(await signalExactProcess(candidateLaunch, "SIGTERM")).toBe(true);
+  await waitFor(() => processIdentity(candidateLaunch.pid) === null);
+  unlinkSync(fixture.frontendProofHold);
 
   const result = await restart;
-  expect(result.error).toMatchObject({ destructiveBoundaryCrossed: false });
+  expect(result.error).toMatchObject({
+    destructiveBoundaryCrossed: false,
+    message: expect.stringContaining(
+      "restart candidate before predecessor retirement exited",
+    ),
+  });
   const restored = JSON.parse(
     readFileSync(fixture.descriptorPath, "utf8"),
   );
