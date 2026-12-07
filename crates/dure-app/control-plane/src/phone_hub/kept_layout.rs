@@ -102,10 +102,6 @@ impl KeptLayout {
     /// The screen published `layout`. One with no group and no seat is the
     /// one an app starts with before its screen published anything, and
     /// never replaces what is kept.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the screen link publishes it (#1246 S2b PR 2)")
-    )]
     pub(crate) fn publish(&self, layout: SidebarLayout) {
         if !layout.is_published() {
             return;
@@ -116,10 +112,6 @@ impl KeptLayout {
     }
 
     /// The screen is gone: only what holds without it is kept.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the screen link reports it (#1246 S2b PR 2)")
-    )]
     pub(crate) fn screen_left(&self) {
         self.layout.set(self.layout.get().kept());
     }

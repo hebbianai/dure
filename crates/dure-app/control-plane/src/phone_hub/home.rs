@@ -195,6 +195,14 @@ impl HubHome {
             Err(IdentityError::Missing(_)) => None,
             Err(error) => return Err(ControlPlaneError::Message(error.to_string())),
         };
+        // From the read of the device list to the rename of the app's copy. A
+        // revoke the app wrote in between would be renamed aside while this
+        // home kept the older list, and the revoked token would work again.
+        let _writer = app_certificate
+            .is_some()
+            .then(|| DeviceRegistry::new(app_data).writer())
+            .transpose()
+            .map_err(|error| ControlPlaneError::Message(error.to_string()))?;
         let directory = self.directory();
         if directory.exists() {
             let home_certificate = identity::load_certificate(&directory)
@@ -260,6 +268,24 @@ impl HubHome {
         let (certificate, server_id) =
             minted.map_err(|error| ControlPlaneError::Message(error.to_string()))?;
         self.install(&certificate, &server_id, None, None, owner_channel)
+    }
+
+    /// Set a broken home aside and begin a new one. What is left of the old one
+    /// stays readable beside it: nothing is deleted. Its phones have to pair
+    /// again, since nothing here can prove to them that this is the same hub.
+    pub(crate) fn start_over(
+        &self,
+        lock: &HostLock,
+        owner_channel: &str,
+    ) -> Result<(), ControlPlaneError> {
+        let aside = (1..)
+            .map(|number| self.dure_home.join(format!("{DIRECTORY}.broken-{number}")))
+            .find(|aside| fs::symlink_metadata(aside).is_err())
+            .ok_or(ControlPlaneError::Invalid(
+                "no name is left for the broken home",
+            ))?;
+        fs::rename(self.directory(), aside)?;
+        self.create(lock, owner_channel)
     }
 
     /// Write an identity into a staging directory, owner-only and durable,

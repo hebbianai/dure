@@ -114,6 +114,15 @@ pub enum AgentExecutionProfileV1 {
 }
 
 impl AgentExecutionProfileV1 {
+    /// The Dure account the profile names, whatever generation its login has.
+    /// `None` is the provider's own default login.
+    pub fn reference_id(&self) -> Option<&str> {
+        match self {
+            Self::ProviderDefault => None,
+            Self::CredentialReference { reference_id, .. } => Some(reference_id),
+        }
+    }
+
     pub fn validate(&self) -> Result<(), DomainStoreErrorV1> {
         match self {
             Self::ProviderDefault => Ok(()),
