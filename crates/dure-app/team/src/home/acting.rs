@@ -41,6 +41,46 @@ pub fn outgoing(command: &Command) -> Command {
     command
 }
 
+/// A person's command as it leaves their backend: the commands to send in
+/// its place, in order.
+///
+/// What a backend knows of its own agents is its to say, whatever the
+/// person's client put in the command:
+/// - the agents that manage an agent it registers come from the backend's
+///   own manager links, and what the command named is not read;
+/// - before one of its agents is seated, the host is told who manages that
+///   agent now, so the seat is asked of the chain as it is.
+///
+/// What only a backend says on its own, a chain by itself or what became
+/// of a delivery, is not something a person's client sends through it.
+pub fn for_person(
+    facts: &dyn HomeFacts,
+    organization: &OrgId,
+    command: &Command,
+) -> Result<Vec<Command>, HomeRefusal> {
+    match command {
+        Command::SetManagers { .. } | Command::Settle { .. } => Err(HomeRefusal::BackendOnly),
+        Command::RegisterAgent { agent, .. } => Ok(vec![Command::RegisterAgent {
+            agent: agent.clone(),
+            managers: chain(facts, agent, organization)?,
+        }]),
+        Command::SeatAgent { agent: seated, .. } => {
+            let mut commands = Vec::new();
+            // Someone else's agent is asked of the host as it is: this
+            // backend knows nothing of who manages it.
+            if let Some(agent) = facts.agent_of(organization, seated) {
+                commands.push(Command::SetManagers {
+                    agent: seated.clone(),
+                    managers: chain(facts, &agent, organization)?,
+                });
+            }
+            commands.push(command.clone());
+            Ok(commands)
+        }
+        other => Ok(vec![other.clone()]),
+    }
+}
+
 /// The agents above `agent`, nearest first, as principals of its
 /// organization: what its backend tells the host when the agent is
 /// registered and whenever a manager link changes. A link to an agent of

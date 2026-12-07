@@ -6,7 +6,9 @@
 //! function calls, and nothing else passes between the two stores.
 
 use super::{MemoryHome, MemoryHost};
-use crate::home::{HomeRefusal, InboxItem, Moved, Receipt, act, chain, outgoing, receive};
+use crate::home::{
+    HomeRefusal, InboxItem, Moved, Receipt, act, chain, for_person, outgoing, receive,
+};
 use crate::host::{Answer, Caller, Command, Query, Refusal, Reply, Settlement};
 use crate::id::{AgentRef, PrincipalId};
 use crate::policy::{Context, Policy};
@@ -54,6 +56,32 @@ impl Link<'_> {
             acting: Some(acting),
             ..self.caller(now_ms)
         })
+    }
+
+    /// Sends a person's command through their backend. `confirmed` says
+    /// whether they made or confirmed it on a device that holds the
+    /// organization's key: that is the device's to prove, and the link only
+    /// carries it. What the backend knows of its own agents is filled in
+    /// from its own records ([`for_person`]).
+    pub fn as_person(
+        &mut self,
+        command: &Command,
+        now_ms: i64,
+        confirmed: bool,
+    ) -> Result<Reply, LinkRefusal> {
+        let organization = self.host.organization().clone();
+        let commands =
+            for_person(&*self.home, &organization, command).map_err(LinkRefusal::Home)?;
+        let mut caller = self.caller(now_ms);
+        caller.context.attested = confirmed;
+        let mut reply = Reply::Done;
+        for command in &commands {
+            reply = self
+                .host
+                .run(self.policy, &caller, command)
+                .map_err(LinkRefusal::Host)?;
+        }
+        Ok(reply)
     }
 
     /// Sends a command of one of the backend's agents.

@@ -10,7 +10,9 @@ mod acting;
 mod inbox;
 mod turn;
 
-pub use acting::{act, acting_for, chain, clear_origin, outgoing, spawned, start_child};
+pub use acting::{
+    act, acting_for, chain, clear_origin, for_person, outgoing, spawned, start_child,
+};
 pub use inbox::{Produced, Receipt, receive, receive_produced};
 pub use turn::{Moved, Observed, Settled, observe};
 
@@ -219,6 +221,9 @@ pub enum HomeRefusal {
     /// A turn runs, or something waits in the inbox for an agent that is
     /// there to read it.
     TurnInProgress,
+    /// Only the backend says this, on its own: a person's client does not
+    /// send it through.
+    BackendOnly,
 }
 
 /// One thing for the home's store to write.
@@ -260,6 +265,10 @@ pub trait HomeFacts {
 
     /// The principal an agent has in its organization, once registered.
     fn principal_of(&self, agent: &AgentRef) -> Option<PrincipalId>;
+
+    /// The agent of this backend that is `principal` in `organization`,
+    /// if one is.
+    fn agent_of(&self, organization: &OrgId, principal: &PrincipalId) -> Option<AgentRef>;
 
     fn turn(&self, agent: &AgentRef) -> Turn;
 
