@@ -135,7 +135,7 @@ async fn a_chat_agent_whose_provider_ended_is_still_listed_and_keeps_the_message
     );
     assert!(provider.inputs().is_empty());
     let queued = state.store.agents_with_queued_turns().await.unwrap();
-    assert_eq!(queued, [binding.agent_id.clone()]);
+    assert_eq!(queued, std::slice::from_ref(&binding.agent_id));
     state.phone_hub.shutdown().await;
 }
 
