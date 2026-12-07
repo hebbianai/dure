@@ -13,7 +13,6 @@ use std::process::Command;
 use std::time::Duration;
 
 mod upgrade;
-mod recovery;
 mod removal;
 mod managed;
 mod aliases;

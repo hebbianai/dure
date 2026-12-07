@@ -29,18 +29,12 @@ vi.mock("@/lib/hmux/identity/exactHmuxSessionInspection", () => ({
   inspectHmuxSessionExact: async (target: {
     sessionId: string;
     workspaceId: string;
-  }) => {
-    // The IPC command refuses any other field, as the backend does.
-    const extra = Object.keys(target).filter(
-      (key) => key !== "sessionId" && key !== "workspaceId",
-    );
-    if (extra.length > 0) throw new Error(`unknown field \`${extra[0]}\``);
-    return (await mocks.listSessions()).find(
+  }) =>
+    (await mocks.listSessions()).find(
       (session: { sessionId: string; workspaceId: string }) =>
         session.sessionId === target.sessionId &&
         session.workspaceId === target.workspaceId,
-    );
-  },
+    ),
 }));
 
 vi.mock("@/lib/workspace/layout/layoutPushChannel", () => ({
@@ -352,43 +346,6 @@ describe("restored standalone pane-set recovery", () => {
     ).resolves.toMatchObject({
       consumers: [{ panelId: siblingPanelId }, { panelId: sourcePanelId }],
     });
-  });
-
-  it("acts on the replacement once Hmux has retired the recovered source", async () => {
-    const layout = standalonePaneSetLayout();
-    mount(layout);
-    useStore.setState({ layouts: { [desktopId]: layout } });
-    mocks.listSessions.mockResolvedValue([summary()]);
-    const prepared = await prepareStandaloneHmuxPaneSet(
-      await inspectStandaloneHmuxPaneSet(sourcePanelId),
-    );
-    await retargetStandaloneHmuxPaneSet(prepared, {
-      kind: "recovery",
-      operationId: `standalone_rehost_${sourceSessionId}`,
-      replacement: replacementSummary(),
-    });
-
-    // While the source is still known, the pane names it, so a retried
-    // recovery replays the same operation.
-    await expect(
-      inspectStandaloneHmuxPaneSet(sourcePanelId),
-    ).resolves.toMatchObject({ source: { sessionId: sourceSessionId } });
-
-    // Its Host then dies too: the next recovery is the replacement's own.
-    mocks.listSessions.mockResolvedValue([replacementSummary()]);
-    const next = await inspectStandaloneHmuxPaneSet(sourcePanelId);
-    expect(next.source).toMatchObject({
-      panelId: sourcePanelId,
-      sessionId: replacementSummary().sessionId,
-      workspaceId,
-    });
-    expect(next.sourceSummary?.sessionId).toBe(replacementSummary().sessionId);
-    expect(
-      next.consumers.map(({ panelId, state }) => [panelId, state]).sort(),
-    ).toEqual([
-      [siblingPanelId, "source"],
-      [sourcePanelId, "source"],
-    ]);
   });
 
   it("atomically promotes the observer and converges a one-shot live failure", async () => {

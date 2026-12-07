@@ -24,8 +24,8 @@ import { stopFenceFixture } from "@/test/agentFixtures";
 
 const mocks = vi.hoisted(() => ({
 	inspectSessionsExact: vi.fn(),
-	inspectStandaloneRecovery: vi.fn(),
-	executeStandaloneRecovery: vi.fn(),
+	restoreStandaloneShell: vi.fn(),
+	standaloneShellPane: { readParameters: () => undefined, persistParameters: () => {} },
 	upgradeManagedShell: vi.fn(),
 	promote: vi.fn(),
 	sweep: vi.fn(),
@@ -53,9 +53,9 @@ vi.mock("@/lib/workspace/desktop/desktopVisibilityLease", () => ({
 	}),
 }));
 
-vi.mock("@/lib/hmux/standalone/standaloneHmuxRecovery", () => ({
-	inspectStandaloneHmuxRecovery: mocks.inspectStandaloneRecovery,
-	executeStandaloneHmuxRecovery: mocks.executeStandaloneRecovery,
+vi.mock("@/lib/hmux/standalone/standaloneShellRestore", () => ({
+	restoreStandaloneShell: mocks.restoreStandaloneShell,
+	standaloneShellPaneById: async () => mocks.standaloneShellPane,
 }));
 
 vi.mock("@/lib/hmux/managed/managedHmuxShellUpgrade", () => ({
@@ -316,83 +316,67 @@ describe("automatic managed shell service", () => {
 			]);
 		});
 
-		it("restarts without a click", async () => {
-			const inspection = {
-				source: {
-					desktopId: "desktop-1",
-					panelId: "term:source-session",
-					sessionId: source.sessionId,
-					workspaceId: source.workspaceId,
-				},
-				plan: { action: "restore_plain_shell_with_current_build" },
-			};
-			mocks.inspectStandaloneRecovery.mockResolvedValue(inspection);
-			let replacingWhileRestarting = false;
-			mocks.executeStandaloneRecovery.mockImplementation(async () => {
-				replacingWhileRestarting = paneActionPending(
-					"term:source-session",
-					"rehost",
-				);
-				return { pane: { sessionId: "replacement-session" } };
-			});
-
+		async function runOnePass() {
 			const dispose = installAutomaticManagedShellService();
 			await vi.advanceTimersByTimeAsync(2_300);
 			dispose();
+		}
 
-			expect(mocks.inspectStandaloneRecovery).toHaveBeenCalledWith(
-				"term:source-session",
+		it("comes back without a click, as the pane's one replacement", async () => {
+			let replacingWhileRestoring = false;
+			mocks.restoreStandaloneShell.mockImplementation(async () => {
+				replacingWhileRestoring = paneActionPending(
+					"term:source-session",
+					"rehost",
+				);
+				return "restored";
+			});
+
+			await runOnePass();
+
+			expect(mocks.restoreStandaloneShell).toHaveBeenCalledExactlyOnceWith(
+				mocks.standaloneShellPane,
+				source,
 			);
-			expect(mocks.executeStandaloneRecovery).toHaveBeenCalledWith(inspection);
-			// The pane shows one replacement in progress, so its own fresh-shell
-			// recovery and its Rehost wait for this one.
-			expect(replacingWhileRestarting).toBe(true);
+			// Its own fresh-shell recovery and its Rehost wait for this one.
+			expect(replacingWhileRestoring).toBe(true);
 			expect(paneActionPending("term:source-session", "rehost")).toBe(false);
 			expect(getHmuxPaneHealth(paneHealthId)?.state).toBe("recovering");
 		});
 
+		it("stays as it is when an agent ran in it", async () => {
+			useStore.setState({ sessionAgent: { [source.sessionId]: "claude" } });
+
+			await runOnePass();
+
+			expect(mocks.restoreStandaloneShell).not.toHaveBeenCalled();
+			expect(getHmuxPaneHealth(paneHealthId)).toBeUndefined();
+		});
+
 		it("leaves the shell to a Rehost already running in its pane", async () => {
-			mocks.inspectStandaloneRecovery.mockResolvedValue({
-				source: {
-					desktopId: "desktop-1",
-					panelId: "term:source-session",
-					sessionId: source.sessionId,
-					workspaceId: source.workspaceId,
-				},
-			});
 			const finish = beginPaneActionProgress("term:source-session", "rehost");
 			try {
-				const dispose = installAutomaticManagedShellService();
-				await vi.advanceTimersByTimeAsync(2_300);
-				dispose();
+				await runOnePass();
 			} finally {
 				finish();
 			}
 
-			expect(mocks.executeStandaloneRecovery).not.toHaveBeenCalled();
+			expect(mocks.restoreStandaloneShell).not.toHaveBeenCalled();
 			expect(getHmuxPaneHealth(paneHealthId)).toBeUndefined();
 		});
 
-		it("says the connection failed, not Recovering, when Hmux refuses to restart it", async () => {
-			const shownWhileChecking: (string | undefined)[] = [];
-			mocks.inspectStandaloneRecovery.mockImplementation(async () => {
-				shownWhileChecking.push(getHmuxPaneHealth(paneHealthId)?.state);
-				return null;
-			});
-
+		it("says the connection failed and tries again later when it can't come back", async () => {
+			mocks.restoreStandaloneShell.mockRejectedValue(new Error("create failed"));
 			const dispose = installAutomaticManagedShellService();
 			await vi.advanceTimersByTimeAsync(2_300);
 			expect(getHmuxPaneHealth(paneHealthId)).toMatchObject({
 				state: "error",
-				reason: "automatic_standalone_recovery_refused",
+				reason: "automatic_standalone_recovery_failed",
 			});
-			// Later passes ask again after the cooldown, without Recovering in between.
 			await vi.advanceTimersByTimeAsync(20_000);
 			dispose();
 
-			expect(shownWhileChecking).toEqual([undefined, "error"]);
-			expect(getHmuxPaneHealth(paneHealthId)?.state).toBe("error");
-			expect(mocks.executeStandaloneRecovery).not.toHaveBeenCalled();
+			expect(mocks.restoreStandaloneShell).toHaveBeenCalledTimes(2);
 		});
 	});
 

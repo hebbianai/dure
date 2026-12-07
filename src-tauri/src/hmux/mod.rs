@@ -21,7 +21,6 @@ pub(crate) mod managed_rehost_recipe;
 mod managed_shell;
 mod observer_webview_lifecycle;
 mod plain_shell_recovery;
-mod standalone_replay;
 mod standalone_upgrade;
 mod product_catalog;
 mod recovery;
@@ -78,7 +77,7 @@ use hmux_client::{
     PROVIDER_CONVERSATION_IDENTITY_ONLY_REPORT_CAPABILITY,
     RecoveredPresentationDescriptor, ScreenSnapshotDescriptor, ScreenSnapshotProfileDescriptor,
     SessionClass, SessionDescriptor, SessionFence, SessionLifecycle, SessionProbeStatus,
-    SessionSelector, StandaloneCreateRequest,
+    SessionSelector, StandaloneCreateRequest, StandaloneResurrectionRecipe,
     MANAGED_STOP_CONVERSATION_FENCE_REQUEST_VERSION,
     TerminalEnvironment,
     WorkingDirectoryDescriptor, WorkingDirectorySource,
@@ -952,11 +951,11 @@ impl HmuxManager {
         validate_identifier("session id", &request.session_id)?;
         validate_identifier("workspace id", &request.workspace_id)?;
         let catalog = product_catalog().map_err(|error| error.to_string())?;
-        let source = match catalog.open(&SessionSelector::new(
+        let session = match catalog.find(&SessionSelector::new(
             request.session_id.clone(),
             Some(request.workspace_id.clone()),
         )) {
-            Ok(source) => source,
+            Ok(session) => session,
             Err(error) if error.is_session_absent() => {
                 return managed_recovery::plan_missing_source(
                     &request,
@@ -965,7 +964,6 @@ impl HmuxManager {
             }
             Err(error) => return Err(error.to_string()),
         };
-        let session = source.descriptor().clone();
         if let Some(expected) = &request.expected_source_fence {
             expected.validate()?;
             if session.session_class != SessionClass::Managed || !expected.matches(&session) {
@@ -979,12 +977,14 @@ impl HmuxManager {
         let policy_input = if session.session_class == SessionClass::Standalone
             && session.provider_id == "local-shell"
         {
-            let launch = standalone_replay::replay_launch(&catalog, &source)?;
+            let recipe = session
+                .session_name
+                .as_deref()
+                .and_then(|name| verified_resurrection_recipe(catalog.discovery_root(), name));
             RecoveryPolicyInput::PlainShell {
-                verified_recipe: launch.is_some(),
-                replays_explicit_command: launch
-                    .as_ref()
-                    .is_some_and(standalone_replay::replays_explicit_command),
+                verified_recipe: recipe.is_some(),
+                replays_explicit_command: recipe
+                    .is_some_and(|recipe| recipe.requires_operator_confirmation()),
                 confirmed: request.confirmed,
             }
         } else {
@@ -1839,6 +1839,51 @@ fn validate_cli_identity(name: &str, value: &str) -> Result<(), String> {
     Ok(())
 }
 
+
+fn verified_resurrection_recipe(
+    discovery_root: &std::path::Path,
+    session_name: &str,
+) -> Option<StandaloneResurrectionRecipe> {
+    const MAX_RECIPE_BYTES: u64 = 256 * 1024;
+
+    let directory = discovery_root.join(".resurrection");
+    let metadata = fs::symlink_metadata(&directory).ok()?;
+    if !private_resurrection_metadata(&metadata, true) {
+        return None;
+    }
+    let mut digest = Sha256::new();
+    digest.update(session_name.as_bytes());
+    let digest = format!("{:x}", digest.finalize());
+    let path = directory.join(format!("recipe_{}.json", &digest[..32]));
+    let metadata = fs::symlink_metadata(&path).ok()?;
+    if !private_resurrection_metadata(&metadata, false) || metadata.len() > MAX_RECIPE_BYTES {
+        return None;
+    }
+    let recipe: StandaloneResurrectionRecipe =
+        serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+    (recipe.validate().is_ok() && recipe.session_name() == session_name).then_some(recipe)
+}
+
+#[cfg(unix)]
+fn private_resurrection_metadata(metadata: &fs::Metadata, directory: bool) -> bool {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    !metadata.file_type().is_symlink()
+        && if directory {
+            metadata.is_dir()
+        } else {
+            metadata.is_file()
+        }
+        // SAFETY: geteuid takes no arguments and only reads process identity.
+        && metadata.uid() == unsafe { libc::geteuid() }
+        && metadata.permissions().mode() & 0o077 == 0
+}
+
+#[cfg(not(unix))]
+fn private_resurrection_metadata(_metadata: &fs::Metadata, _directory: bool) -> bool {
+    false
+}
+
 #[cfg(unix)]
 fn process_generation_is_live(process: &hmux_client::ProcessDescriptor) -> bool {
     match probe_local_process_generation(process) {
@@ -2488,6 +2533,74 @@ mod tests {
         .unwrap_err();
 
         assert!(error.starts_with("hmux_external_cli_invalid"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resurrection_inputs_must_be_private_real_files() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let directory = temp.path().join("recipes");
+        fs::create_dir(&directory).unwrap();
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
+        let recipe = directory.join("recipe.json");
+        fs::write(&recipe, b"{}").unwrap();
+        fs::set_permissions(&recipe, fs::Permissions::from_mode(0o600)).unwrap();
+
+        assert!(private_resurrection_metadata(
+            &fs::symlink_metadata(&directory).unwrap(),
+            true
+        ));
+        assert!(private_resurrection_metadata(
+            &fs::symlink_metadata(&recipe).unwrap(),
+            false
+        ));
+
+        fs::set_permissions(&recipe, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(!private_resurrection_metadata(
+            &fs::symlink_metadata(&recipe).unwrap(),
+            false
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exact_safe_shell_recipe_ignores_corrupt_unrelated_recipe_files() {
+        use hmux_client::StandaloneResurrectionReplayPolicy;
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let directory = temp.path().join(".resurrection");
+        fs::create_dir(&directory).unwrap();
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
+        let recipe = StandaloneResurrectionRecipe::new(
+            "safe-shell",
+            temp.path(),
+            vec!["/bin/sh".to_string()],
+            24,
+            80,
+            1,
+        )
+        .unwrap()
+        .with_resurrection_replay_policy(
+            StandaloneResurrectionReplayPolicy::SafeInteractiveShell,
+        )
+        .unwrap();
+        let mut digest = Sha256::new();
+        digest.update(recipe.session_name().as_bytes());
+        let digest = format!("{:x}", digest.finalize());
+        let recipe_path = directory.join(format!("recipe_{}.json", &digest[..32]));
+        fs::write(&recipe_path, serde_json::to_vec(&recipe).unwrap()).unwrap();
+        fs::set_permissions(&recipe_path, fs::Permissions::from_mode(0o600)).unwrap();
+        let corrupt = directory.join("corrupt-unrelated.json");
+        fs::write(&corrupt, b"{not-json").unwrap();
+        fs::set_permissions(&corrupt, fs::Permissions::from_mode(0o600)).unwrap();
+
+        let verified = verified_resurrection_recipe(temp.path(), "safe-shell").unwrap();
+
+        assert_eq!(verified.command(), ["/bin/sh"]);
+        assert!(!verified.requires_operator_confirmation());
     }
 
     #[cfg(unix)]

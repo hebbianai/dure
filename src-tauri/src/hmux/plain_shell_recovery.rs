@@ -1,7 +1,7 @@
 use super::{
     HmuxManager, RecoveryExecutionReceipt, RecoveryExecutionRequest,
     project_known_healthy_session, recovery, recovery_execution_refusal,
-    recovery_request_refusal, runtime, standalone_replay, validate_identifier,
+    recovery_request_refusal, runtime, validate_identifier, verified_resurrection_recipe,
 };
 use base64::Engine;
 use hmux_client::{
@@ -308,7 +308,7 @@ fn prepare<R: tauri::Runtime>(
             "verified_resurrection_recipe_required",
         ))));
     };
-    let Some(launch) = standalone_replay::replay_launch(catalog, &source)? else {
+    let Some(recipe) = verified_resurrection_recipe(catalog.discovery_root(), &session_name) else {
         return Ok(Preparation::Refused(Box::new(recovery_execution_refusal(
             &session,
             target_build_id,
@@ -318,7 +318,7 @@ fn prepare<R: tauri::Runtime>(
     if let RecoveryDecision::Refused { reason, .. } =
         evaluate_recovery_policy(RecoveryPolicyInput::PlainShell {
             verified_recipe: true,
-            replays_explicit_command: standalone_replay::replays_explicit_command(&launch),
+            replays_explicit_command: recipe.requires_operator_confirmation(),
             confirmed: request.confirmed,
         })
     {
@@ -359,7 +359,10 @@ fn prepare<R: tauri::Runtime>(
     )
     .and_then(|identity| identity.with_source_predecessor(predecessor))
     .map_err(|error| error.to_string())?;
-    let create_request = standalone_replay::bind_replacement(launch, recovery_identity)?;
+    let create_request = recipe
+        .to_create_request()
+        .and_then(|request| request.with_recovery_identity(recovery_identity))
+        .map_err(|error| error.to_string())?;
     let source_checkout = crate::session_checkout::checkout_for_session(
         current.runtime.clone(),
         catalog.discovery_root().to_path_buf(),

@@ -71,19 +71,8 @@ async function sourceIdentityForTarget(
   binding: HmuxStandalonePaneBindingV1;
   summary?: HmuxSessionSummary;
 }> {
-  // A retargeted pane names its handoff's source, so a retried recovery or
-  // upgrade replays the same operation. Once Hmux has retired that source the
-  // handoff is history, and the pane's own shell is what a new one acts on.
   const receiptSource = sourceStandaloneBindingFromHandoff(params);
-  if (
-    receiptSource &&
-    (await inspectHmuxSessionExact({
-      sessionId: receiptSource.sessionId,
-      workspaceId: receiptSource.workspaceId,
-    }))
-  ) {
-    return { binding: receiptSource };
-  }
+  if (receiptSource) return { binding: receiptSource };
 
   const binding = standaloneTerminalBinding(params);
   if (

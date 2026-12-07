@@ -11,7 +11,7 @@ use hmux_client::recovery_journal::standalone_upgrade::{
 use hmux_client::{
     CompletedStandaloneTarget, CreatedStandaloneSession, LocalSessionCatalog, SessionClass,
     SessionDescriptor, SessionLifecycle, SessionProbeStatus, SessionSelector,
-    probe_local_session_exact,
+    StandaloneCreateRequest, probe_local_session_exact,
 };
 use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
