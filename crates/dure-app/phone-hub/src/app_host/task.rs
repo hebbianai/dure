@@ -31,6 +31,9 @@ use tokio::time::Instant;
 const FIRST_REST: Duration = Duration::from_secs(1);
 const LONGEST_REST: Duration = Duration::from_secs(30);
 
+/// Told once, when an attachment is over.
+pub type OnEnd = Box<dyn FnOnce(Ended) + Send>;
+
 /// What the task does. The desktop app in the app, a script in the tests.
 pub trait AppEffects: Send + Sync + 'static {
     /// This app as the hub's screen. Dropping it lets go.
@@ -61,7 +64,7 @@ pub trait AppEffects: Send + Sync + 'static {
     fn attach(
         &self,
         screen: &ScreenAddress,
-        ended: Box<dyn FnOnce(Ended) + Send>,
+        ended: OnEnd,
     ) -> impl Future<Output = Result<Self::Attachment, String>> + Send;
 
     /// Do what a notice offers. `TryAgain` is the task's own.

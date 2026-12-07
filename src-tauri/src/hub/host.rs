@@ -10,9 +10,9 @@ use super::commands::HubState;
 use super::phones::DEFAULT_RELAY_ENDPOINT;
 use crate::dure_backend_coordinator::{DureBackendCoordinator, ManagedBackendCoordinatorHandle};
 use dure_phone_hub::app_host::app_data::AppData;
-use dure_phone_hub::app_host::task::{AppEffects, HandOverError, HostTask};
+use dure_phone_hub::app_host::task::{AppEffects, HandOverError, HostTask, OnEnd};
 use dure_phone_hub::app_host::{self, Action, AppFacts, HostState, ScreenAddress};
-use dure_phone_hub::screen_link::screen::{self, Address, Answers, Attachment, Ended};
+use dure_phone_hub::screen_link::screen::{self, Address, Answers, Attachment};
 use dure_phone_hub::terminal_width::{self, Snapshot};
 use std::future::Future;
 use std::os::unix::net::UnixStream;
@@ -138,7 +138,7 @@ impl AppEffects for Desktop {
     async fn attach(
         &self,
         screen: &ScreenAddress,
-        ended: Box<dyn FnOnce(Ended) + Send>,
+        ended: OnEnd,
     ) -> Result<Arc<Attachment>, String> {
         let (screen, channel) = (screen.clone(), self.channel.clone());
         self.blocking(move |app| attach(app, screen, &channel, ended))
@@ -209,7 +209,7 @@ fn attach(
     app: &AppHandle,
     address: ScreenAddress,
     channel: &str,
-    ended: Box<dyn FnOnce(Ended) + Send>,
+    ended: OnEnd,
 ) -> Result<Arc<Attachment>, String> {
     let state = app.state::<HubState>();
     let number = state.screen.attaching();

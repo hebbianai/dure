@@ -26,7 +26,7 @@ struct State {
     did: Vec<&'static str>,
     published: Vec<HostState>,
     /// The ends of the attachments, oldest first.
-    ends: Vec<Option<Box<dyn FnOnce(Ended) + Send>>>,
+    ends: Vec<Option<OnEnd>>,
     attached_to: Vec<String>,
     attachments: usize,
     asked: usize,
@@ -229,11 +229,7 @@ impl AppEffects for World {
         }
     }
 
-    async fn attach(
-        &self,
-        screen: &ScreenAddress,
-        ended: Box<dyn FnOnce(Ended) + Send>,
-    ) -> Result<Attached, String> {
+    async fn attach(&self, screen: &ScreenAddress, ended: OnEnd) -> Result<Attached, String> {
         let mut state = self.state();
         state.did.push("attach");
         state.ends.push(Some(ended));
