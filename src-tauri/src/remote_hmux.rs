@@ -832,7 +832,9 @@ pub(crate) async fn remote_hmux_catalog(
 ) -> Result<RemoteHmuxCatalogReceipt, String> {
     let target = RemoteHmuxTargetRequest::from(&request);
     let host_id = target.host_id.clone();
-    let sessions = tauri::async_runtime::spawn_blocking(move || list_remote_sessions(&target))
+    let sessions = tauri::async_runtime::spawn_blocking(move || {
+        list_remote_sessions(&target, CATALOG_TIMEOUT)
+    })
     .await
     .map_err(|error| format!("remote_hmux_catalog_task_failed: {error}"))??;
     Ok(RemoteHmuxCatalogReceipt {
@@ -874,9 +876,10 @@ pub(crate) async fn remote_hmux_provision(
 
 fn list_remote_sessions(
     target: &RemoteHmuxTargetRequest,
+    within: Duration,
 ) -> Result<Vec<RemoteCatalogSession>, String> {
     let started = Instant::now();
-    let remaining = || CATALOG_TIMEOUT.saturating_sub(started.elapsed());
+    let remaining = || within.saturating_sub(started.elapsed());
     // The compatibility config (a second key-file read) is built only for a
     // box whose gateway predates the facts protocol.
     match list_sessions_with_facts_over_ssh(build_config(target)?, remaining()) {
@@ -891,8 +894,9 @@ fn list_remote_sessions(
 
 pub(crate) fn hub_remote_catalog(
     host: &dure_phone_hub::layout::RemoteHost,
+    within: Duration,
 ) -> Result<Vec<RemoteCatalogSession>, String> {
-    list_remote_sessions(&hub_remote_target(host)?)
+    list_remote_sessions(&hub_remote_target(host)?, within)
 }
 
 /// Asks a box the hub can reach what version control says about one session.

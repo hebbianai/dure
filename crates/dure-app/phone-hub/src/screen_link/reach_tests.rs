@@ -196,7 +196,7 @@ fn a_remote_attach_carries_frames_both_ways_and_its_width_reaches_the_screen() {
 fn a_remote_attach_ends_on_both_sides_whoever_ends_it() {
     type End = fn(&Hub, Attachment, &PhoneStream) -> Option<Attachment>;
     let ends: [(&str, End); 4] = [
-        ("the phone leaves", |_, screen, phone| {
+        ("the phone's connection closes", |_, screen, phone| {
             phone.sock.shutdown(std::net::Shutdown::Both).unwrap();
             Some(screen)
         }),

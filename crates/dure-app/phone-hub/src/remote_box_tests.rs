@@ -238,11 +238,11 @@ pub(crate) fn assert_ended(stream: &mut impl Read) {
     assert!(!matches!(ended, Ok(1..)), "a byte nobody sent");
 }
 
-/// A phone that loses its network says nothing. Its attach ends all the same,
-/// with no output from the box needed to notice, so no gateway stays running
-/// there for nobody.
+/// A phone app that is killed detaches from nothing: its connection closes.
+/// The attach ends all the same, with no output from the box needed to notice,
+/// so no gateway stays running there for nobody.
 #[test]
-fn a_remote_attach_ends_when_the_phone_leaves_a_quiet_box() {
+fn a_remote_attach_ends_when_the_phones_connection_closes_on_a_quiet_box() {
     let (_hub, phone, mut box_end) = attached();
     // The attach is up, and nothing is moving in either direction.
     box_end.set_read_timeout(Some(QUIET)).unwrap();
