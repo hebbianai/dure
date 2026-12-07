@@ -690,6 +690,59 @@ async fn starting_over_sets_a_broken_home_aside() {
     service.shutdown().await;
 }
 
+/// A home can be put right while this backend runs, from a backup say. It is
+/// then used as it is, relay and all, and no request may still set it aside.
+#[tokio::test]
+async fn a_home_put_right_on_disk_is_used_again() {
+    for asks in [STATUS, START_OVER] {
+        let dure_home = tempfile::tempdir().unwrap();
+        let service = hosting(dure_home.path()).await;
+        let before = turn_on(&service, &relay()).await;
+        service.shutdown().await;
+        let key = dure_home.path().join("phone-hub/hub-certificate-key.der");
+        let saved = dure_home.path().join("saved");
+        std::fs::rename(&key, &saved).unwrap();
+        let service = hosting(dure_home.path()).await;
+        let broken = operation(&service, STATUS, json!({ "schemaVersion": 1 })).await;
+        assert_eq!(broken["home"], "broken");
+
+        std::fs::rename(&saved, &key).unwrap();
+        if asks == START_OVER {
+            let begin = json!({ "schemaVersion": 1, "ownerChannel": "stable" });
+            let refused = service.dispatch(START_OVER, &begin).await.unwrap_err();
+            assert_eq!(refused.code, "phone_hub_home_not_broken");
+        }
+        let fixed = wait_registered(&service).await;
+        assert_eq!(fixed["home"], "hosted", "{asks}");
+        assert_eq!(fixed["serverId"], before["serverId"], "{asks}");
+        assert_eq!(fixed["ownerChannel"], before["ownerChannel"], "{asks}");
+        assert!(!dure_home.path().join("phone-hub.broken-1").exists());
+        service.shutdown().await;
+    }
+}
+
+/// A home that breaks while its hub is on is still dialed for. Starting over
+/// ends that: the old identity is not this computer's any more.
+#[tokio::test]
+async fn starting_over_ends_the_link_of_the_old_identity() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let service = hosting(dure_home.path()).await;
+    let before = turn_on(&service, &relay()).await;
+    std::fs::remove_file(dure_home.path().join("phone-hub/hub-certificate-key.der")).unwrap();
+
+    let begun = operation(
+        &service,
+        START_OVER,
+        json!({ "schemaVersion": 1, "ownerChannel": "stable" }),
+    )
+    .await;
+    assert_eq!(begun["home"], "hosted");
+    assert_ne!(begun["serverId"], before["serverId"]);
+    assert_eq!(begun["relay"]["running"], false);
+    assert_eq!(begun["relay"]["server_id"], Value::Null);
+    service.shutdown().await;
+}
+
 /// A backend that cannot host at first keeps trying: the app has nothing to
 /// attach to until it does.
 #[tokio::test]

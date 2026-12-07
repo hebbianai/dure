@@ -570,6 +570,41 @@ fn a_screen_that_stops_reading_is_let_go() {
     });
 }
 
+/// The older screen may still publish before it has read that it was replaced.
+/// It is told all the same: an app that only sees its stream close would attach
+/// again and take the place back.
+#[test]
+fn a_replaced_screen_that_still_publishes_is_told_why() {
+    let hub = Hub::hosting();
+    let (mut older, _) = hub.control("stable", "g-1");
+    older.set_read_timeout(Some(SOON)).unwrap();
+    // More than the socket holds, so the reason waits behind it.
+    widths_are(&hub, 50, 1);
+    let (_newer, _) = hub.control("stable", "g-1");
+    let published = frame::encode(
+        &wire::FromScreen::Layout {
+            layout: layout("Stale"),
+        },
+        wire::MAX_CONTROL_BYTES,
+    )
+    .unwrap();
+    older.write_all(&published).unwrap();
+    // Time for the hub to see that this screen is not the current one.
+    std::thread::sleep(Duration::from_millis(200));
+
+    loop {
+        match frame::read(&mut older, wire::MAX_CONTROL_BYTES).expect("the reason") {
+            wire::ToScreen::Detached { reason } => {
+                assert_eq!(reason, Detached::Replaced);
+                break;
+            }
+            wire::ToScreen::TerminalWidths { .. } => {}
+            other => panic!("{other:?}"),
+        }
+    }
+    assert!(hub.recorded.take().is_empty(), "the stale layout was kept");
+}
+
 /// A refusal and an answer are often the last thing before the stream closes.
 #[test]
 fn what_was_said_before_the_stream_closed_is_still_read() {
