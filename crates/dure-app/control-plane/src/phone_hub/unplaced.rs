@@ -10,7 +10,7 @@ use super::chats::BackendChats;
 use crate::ServiceState;
 use crate::agent_manager::{self, RowManager};
 use crate::agent_runtime_session_lookup::session_agent;
-use dure_app::{AgentIdV1, DomainStore as _, WorkspaceIdV1};
+use dure_app::{AgentIdV1, DomainStore as _, WorkspaceIdV1, is_agent_bootstrap_project};
 use dure_phone_hub::host::UnplacedAgents;
 use dure_phone_hub::layout::ChatAgent;
 use dure_phone_hub::seats::{self, SessionKey, UnplacedAgent};
@@ -98,16 +98,25 @@ async fn describe(
     ))
 }
 
-/// The name of the project a workspace belongs to, else its folder's name.
+/// The name of the project a workspace belongs to. A bootstrap project's
+/// name is a runtime workspace id nobody chose, so its folder names it; a
+/// workspace whose project cannot be read is named by its own folder.
 async fn project_name(backend: &ServiceState, workspace_id: &WorkspaceIdV1) -> String {
     let Ok(Some(workspace)) = backend.store.workspace(workspace_id).await else {
         return String::new();
     };
     match backend.store.project(&workspace.project_id).await {
-        Ok(Some(project)) => project.display_name,
-        _ => Path::new(&workspace.root_path)
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default(),
+        Ok(Some(project)) if !is_agent_bootstrap_project(&project.project_id) => {
+            project.display_name
+        }
+        Ok(Some(project)) => folder_name(&project.root_path),
+        _ => folder_name(&workspace.root_path),
     }
+}
+
+fn folder_name(path: &str) -> String {
+    Path::new(path)
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }

@@ -145,3 +145,65 @@ async fn a_worker_started_from_a_plain_shell_is_managed_by_that_shells_row() {
         None
     );
 }
+
+/// An agent the app launched lives in a bootstrap project, whose name is the
+/// runtime workspace it was made for. Its seat is named by that project's
+/// folder instead, as the desktop names a row by its folder.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_in_a_bootstrap_project_is_listed_under_its_folder() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    let project_id = dure_app::agent_bootstrap_project_id("runtime-workspace").unwrap();
+    let workspace_id = WorkspaceIdV1::new("agent-workspace:app-agent").unwrap();
+    state
+        .store
+        .upsert_project(&ProjectRecordV1 {
+            project_id: project_id.clone(),
+            root_path: "/work/dure".into(),
+            display_name: "runtime-workspace".into(),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        })
+        .await
+        .unwrap();
+    state
+        .store
+        .upsert_workspace(&WorkspaceRecordV1 {
+            workspace_id: workspace_id.clone(),
+            project_id,
+            root_path: "/work/dure/.worktrees/fix-menu".into(),
+            base_commit_sha: None,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        })
+        .await
+        .unwrap();
+    state
+        .store
+        .upsert_agent(&AgentRecordV1 {
+            agent_id: AgentIdV1::new("app-agent").unwrap(),
+            workspace_id,
+            provider_id: ProviderIdV1::new("claude").unwrap(),
+            display_name: "Fix the menu".into(),
+            created_at_ms: 2,
+            updated_at_ms: 2,
+        })
+        .await
+        .unwrap();
+    let state = Arc::new(state);
+    let agents = crate::phone_hub::PhoneHubService::unplaced_agents(Arc::downgrade(&state));
+    let chat = dure_phone_hub::layout::ChatAgent {
+        agent_id: "app-agent".into(),
+        backend_profile_id: "local".into(),
+        provider_id: "claude".into(),
+        name: None,
+    };
+
+    let found =
+        tokio::task::spawn_blocking(move || agents.find(&[], &[chat], Duration::from_secs(5)))
+            .await
+            .unwrap();
+
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].project, "dure");
+    assert_eq!(found[0].title, "Fix the menu");
+}

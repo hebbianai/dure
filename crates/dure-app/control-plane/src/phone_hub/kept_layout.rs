@@ -54,8 +54,12 @@ struct Pending {
     /// The kept layout to write next. A newer one replaces it unwritten.
     next: Option<SidebarLayout>,
     /// The last kept layout handed to the file, so an unchanged one is not
-    /// written again: the screen publishes on every live change.
-    queued: SidebarLayout,
+    /// written again: the screen publishes on every live change. None once a
+    /// write failed, so the next publish writes again.
+    queued: Option<SidebarLayout>,
+    /// The kept layout whose write failed, if nothing newer came since. It
+    /// is tried once more before the host lock goes.
+    unwritten: Option<SidebarLayout>,
     closed: bool,
 }
 
@@ -72,7 +76,7 @@ impl KeptLayout {
         let writer = Arc::new(Writer {
             path,
             pending: Mutex::new(Pending {
-                queued: kept,
+                queued: Some(kept),
                 ..Pending::default()
             }),
             wake: Condvar::new(),
@@ -135,6 +139,11 @@ impl KeptLayout {
         if let Some(thread) = thread {
             let _ = thread.join();
         }
+        // The next host reads the file: a write that failed is tried again.
+        let unwritten = self.writer.pending().unwritten.take();
+        if let Some(kept) = unwritten {
+            self.writer.write(&kept);
+        }
     }
 }
 
@@ -153,10 +162,11 @@ impl Writer {
 
     fn queue(&self, kept: SidebarLayout) {
         let mut pending = self.pending();
-        if pending.closed || pending.queued == kept {
+        if pending.closed || pending.queued.as_ref() == Some(&kept) {
             return;
         }
-        pending.queued = kept.clone();
+        pending.queued = Some(kept.clone());
+        pending.unwritten = None;
         pending.next = Some(kept);
         self.wake.notify_one();
     }
@@ -186,10 +196,23 @@ impl Writer {
             let Some(kept) = next else {
                 return;
             };
-            if let Err(error) = write(&self.path, kept) {
-                eprintln!("[phone-hub] Could not keep the sidebar layout: {error}");
+            if !self.write(&kept) {
+                let mut pending = self.pending();
+                pending.queued = None;
+                if pending.next.is_none() {
+                    pending.unwritten = Some(kept);
+                }
             }
         }
+    }
+
+    /// Write `kept`, and say whether it was written.
+    fn write(&self, kept: &SidebarLayout) -> bool {
+        write(&self.path, kept)
+            .inspect_err(|error| {
+                eprintln!("[phone-hub] Could not keep the sidebar layout: {error}");
+            })
+            .is_ok()
     }
 }
 
@@ -211,13 +234,13 @@ fn read(path: &Path) -> Result<SidebarLayout, ControlPlaneError> {
     })
 }
 
-fn write(path: &Path, kept: SidebarLayout) -> Result<(), ControlPlaneError> {
+fn write(path: &Path, kept: &SidebarLayout) -> Result<(), ControlPlaneError> {
     private_record::write(
         path,
         &KeptFile {
             screen_layout_version: VERSION,
-            placements: kept.placements,
-            desktop_order: kept.desktop_order,
+            placements: kept.placements.clone(),
+            desktop_order: kept.desktop_order.clone(),
         },
     )
 }
@@ -357,6 +380,60 @@ mod tests {
         assert_eq!(
             MAX_FILE_BYTES,
             dure_hub_protocol::frame::MAX_CATALOG_BYTES as u64
+        );
+    }
+
+    /// Until the writer has failed to write: the home is not there.
+    fn after_a_failed_write(kept: &KeptLayout) {
+        for _ in 0..500 {
+            if kept.writer.pending().unwritten.is_some() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("the write never failed");
+    }
+
+    /// A write that failed is not taken for written: the same layout
+    /// published again is written then.
+    #[test]
+    fn a_failed_write_is_written_with_the_next_publish() {
+        let home = tempfile::tempdir().unwrap();
+        let directory = home.path().join("phone-hub");
+        let kept = KeptLayout::open(&directory);
+        kept.publish(seated("Fix the build", "working"));
+        after_a_failed_write(&kept);
+
+        crate::ensure_owner_subdirectory(home.path(), "phone-hub").unwrap();
+        kept.publish(seated("Fix the build", "idle"));
+        for _ in 0..500 {
+            if directory.join(FILE).exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        kept.close();
+        assert_eq!(
+            KeptLayout::open(&directory).layout().get(),
+            seated("Fix the build", "working").kept()
+        );
+    }
+
+    /// A write that failed is tried once more before the host lets go, so
+    /// the next host reads it.
+    #[test]
+    fn closing_tries_a_failed_write_again() {
+        let home = tempfile::tempdir().unwrap();
+        let directory = home.path().join("phone-hub");
+        let kept = KeptLayout::open(&directory);
+        kept.publish(seated("Fix the build", "working"));
+        after_a_failed_write(&kept);
+
+        crate::ensure_owner_subdirectory(home.path(), "phone-hub").unwrap();
+        kept.close();
+        assert_eq!(
+            KeptLayout::open(&directory).layout().get(),
+            seated("Fix the build", "working").kept()
         );
     }
 
