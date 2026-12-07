@@ -100,6 +100,10 @@ impl Draft<'_> {
             Command::OpenDm { id, with, via } => self.open_dm(&self.actor()?, id, with, via),
             Command::Join { conversation } => self.join(&self.actor()?, conversation),
             Command::Leave { conversation } => self.leave(&self.actor()?, conversation),
+            Command::AddMember {
+                conversation,
+                person,
+            } => self.add_member(&self.actor()?, conversation, person),
             Command::SeatAgent {
                 conversation,
                 agent,

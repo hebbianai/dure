@@ -78,6 +78,14 @@ pub enum Command {
     Leave {
         conversation: ResourceId,
     },
+    /// Puts another person of the organization in a channel the caller is
+    /// a member of: the way into a private one. They are there as what
+    /// they are in the organization, so someone who only views it only
+    /// reads.
+    AddMember {
+        conversation: ResourceId,
+        person: PrincipalId,
+    },
     /// Makes an agent of the caller's own backend known here, or names the
     /// principal it already has, and says which agents manage it, nearest
     /// first. An agent is never known without its chain, so a registration
@@ -255,8 +263,11 @@ pub enum Refusal {
     /// Only a person says this, about themselves. An agent does not: not
     /// for itself, and not for its owner.
     PersonOnly,
-    /// Only a person is muted.
+    /// Only a person is muted, or put in a conversation by someone else.
     NotAPerson,
+    /// The person has no place in the organization: removed, not yet
+    /// confirmed, or never in it.
+    NotInOrganization,
     TooManyMuted,
     IdTaken,
     NameTaken,

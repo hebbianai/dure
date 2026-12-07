@@ -146,6 +146,62 @@ impl Draft<'_> {
         Ok(Reply::Done)
     }
 
+    /// Puts `person` in a channel its actor is a member of. Whoever takes
+    /// part in the organization's conversations comes in as a member;
+    /// whoever only views the organization comes in reading only.
+    pub(super) fn add_member(
+        &mut self,
+        actor: &Actor,
+        conversation: &ResourceId,
+        person: &PrincipalId,
+    ) -> Result<Reply, Refusal> {
+        let found = self.conversation(conversation)?;
+        if found.kind != ConversationKind::Channel {
+            return Err(Refusal::NotAChannel);
+        }
+        let channel = self.host.conversation_ref(conversation);
+        self.allow(actor, action::CONVERSATION_MEMBER_ADD, &channel)?;
+        let added = self
+            .host
+            .facts
+            .principal(person)
+            .ok_or(Refusal::UnknownPrincipal)?;
+        if !added.kind.is(PrincipalKind::PERSON) {
+            return Err(Refusal::NotAPerson);
+        }
+        let organization = self.host.organization_ref();
+        let standing = self.host.standing(person);
+        if !self.allows(&standing, action::ORGANIZATION_READ, &organization) {
+            return Err(Refusal::NotInOrganization);
+        }
+        if self.takes_part(person) {
+            if !self.holds(person, role::CONVERSATION_MEMBER, &channel) {
+                self.admit_member(&standing, &channel)?;
+            }
+        } else if !self.holds(person, role::CONVERSATION_VIEWER, &channel) {
+            self.grant_to(person, role::CONVERSATION_VIEWER, &channel)?;
+        }
+        Ok(Reply::Done)
+    }
+
+    /// Whether `person` takes part in the organization's conversations,
+    /// rather than only viewing it: they hold a row of their own on the
+    /// organization that lets them create one. What a role gives is asked
+    /// of the vocabulary.
+    fn takes_part(&self, person: &PrincipalId) -> bool {
+        let creates = action::of(action::CONVERSATION_CREATE);
+        self.host
+            .facts
+            .own_rows(person, &self.host.organization_ref())
+            .iter()
+            .any(|row| {
+                self.host
+                    .policy
+                    .role(&row.role)
+                    .is_some_and(|role| role.actions.contains(&creates))
+            })
+    }
+
     pub(super) fn leave(
         &mut self,
         actor: &Actor,

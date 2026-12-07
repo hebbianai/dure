@@ -22,6 +22,7 @@
     "file.upload": {"on": "conversation", "requesterMustHold": true, "needsAttestation": true},
     "conversation.join": {"on": "conversation", "needsAttestation": true},
     "agent.seat.add": {"on": "conversation", "needsAttestation": true},
+    "conversation.member.add": {"on": "conversation", "needsAttestation": true},
     "conversation.export": {"on": "conversation", "needsAttestation": true, "teamOnly": true},
     "message.edit_own": {"on": "message", "inherits": true, "authorOnly": true, "requesterMustHold": true},
     "message.delete_own": {"on": "message", "inherits": true, "authorOnly": true, "requesterMustHold": true},
@@ -48,7 +49,7 @@
     "organization.member": {"on": "organization", "holders": ["person"], "actions": ["organization.read", "conversation.create", "dm.open", "agent.register"]},
     "organization.viewer": {"on": "organization", "holders": ["person"], "actions": ["organization.read"]},
     "invite.join": {"on": "organization", "holders": ["invite"], "actions": ["organization.join"]},
-    "conversation.member": {"on": "conversation", "holders": ["person"], "actions": ["conversation.read", "file.read", "milestone.read", "agent.presence.read", "message.post", "thread.reply", "reaction.add", "mention.person", "mention.agent", "question.ask", "conversation.leave", "file.upload", "agent.seat.add", "message.edit_own", "message.delete_own"]},
+    "conversation.member": {"on": "conversation", "holders": ["person"], "actions": ["conversation.read", "file.read", "milestone.read", "agent.presence.read", "message.post", "thread.reply", "reaction.add", "mention.person", "mention.agent", "question.ask", "conversation.leave", "file.upload", "agent.seat.add", "conversation.member.add", "message.edit_own", "message.delete_own"]},
     "conversation.viewer": {"on": "conversation", "holders": ["person"], "actions": ["conversation.read", "file.read", "milestone.read", "agent.presence.read"]},
     "conversation.moderator": {"on": "conversation", "holders": ["person"], "actions": ["message.moderate"], "requires": "conversation.member"},
     "conversation.open": {"on": "conversation", "holders": ["person"], "actions": ["conversation.read", "file.read", "milestone.read", "agent.presence.read", "conversation.join"]},
@@ -167,7 +168,7 @@
   "bundles": {
     "VIEW": ["conversation.read", "file.read", "milestone.read", "agent.presence.read"],
     "SEAT": ["conversation.read", "file.read", "milestone.read", "agent.presence.read", "message.post", "thread.reply", "reaction.add", "mention.person", "mention.agent", "question.ask"],
-    "MEMBER": ["conversation.read", "file.read", "milestone.read", "agent.presence.read", "message.post", "thread.reply", "reaction.add", "mention.person", "mention.agent", "question.ask", "conversation.leave", "file.upload", "agent.seat.add"],
+    "MEMBER": ["conversation.read", "file.read", "milestone.read", "agent.presence.read", "message.post", "thread.reply", "reaction.add", "mention.person", "mention.agent", "question.ask", "conversation.leave", "file.upload", "agent.seat.add", "conversation.member.add"],
     "OWN": ["message.edit_own", "message.delete_own"],
     "ORG_MEMBER": ["organization.read", "conversation.create", "dm.open", "agent.register"],
     "ORG_OWNER": ["organization.read", "conversation.create", "dm.open", "agent.register", "conversation.moderate", "audit.read", "organization.manage", "relation.write", "member.invite", "member.confirm", "member.revoke"]

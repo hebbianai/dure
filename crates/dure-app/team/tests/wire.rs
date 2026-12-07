@@ -667,3 +667,17 @@ fn a_search_keeps_its_shape() {
         }
     );
 }
+
+#[test]
+fn adding_a_member_keeps_its_shape() {
+    let document = json!({"do": "add_member", "conversation": "plans", "person": "prn-zoe"});
+    let add = Command::AddMember {
+        conversation: conversation("plans"),
+        person: principal("prn-zoe"),
+    };
+    assert_eq!(serde_json::to_value(&add).expect("encodes"), document);
+    assert_eq!(
+        serde_json::from_value::<Command>(document).expect("decodes"),
+        add
+    );
+}
