@@ -1189,13 +1189,14 @@ fn resolve_executable_identity(executable: &Path) -> Result<ExecutableIdentity, 
     }
     let path = fs::canonicalize(executable)?;
     let metadata = fs::metadata(&path)?;
-    if !metadata.is_file()
-        || metadata.mode() & 0o111 == 0
-        || metadata.len() == 0
-        || metadata.len() > MAX_LOCAL_EXECUTABLE_BYTES
-    {
+    if !metadata.is_file() || metadata.mode() & 0o111 == 0 || metadata.len() == 0 {
         return Err(ControlPlaneError::Invalid(
             "executable identities must reference executable regular files",
+        ));
+    }
+    if metadata.len() > MAX_LOCAL_EXECUTABLE_BYTES {
+        return Err(ControlPlaneError::Invalid(
+            "executable identities must not exceed 256 MiB",
         ));
     }
     let mut file = File::open(&path)?;

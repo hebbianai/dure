@@ -2839,6 +2839,24 @@ fn fake_stop_runtime_script(reconcile: &Path, stop_calls: &Path, stopped: &Path)
     )
 }
 
+/// An executable over the bound is refused for its size, not as one that
+/// cannot run: a debug control plane resolves its own executable (#1246).
+#[test]
+fn an_oversized_executable_is_refused_for_its_size() {
+    let directory = tempfile::tempdir().unwrap();
+    let executable = directory.path().join("oversized");
+    let file = fs::File::create(&executable).unwrap();
+    file.set_len(MAX_LOCAL_EXECUTABLE_BYTES + 1).unwrap();
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let refused = resolve_executable_identity(&executable).err().unwrap();
+
+    assert_eq!(
+        refused.to_string(),
+        "executable identities must not exceed 256 MiB"
+    );
+}
+
 #[test]
 fn the_fake_stop_runtime_reads_each_request_before_it_answers() {
     use std::io::Write as _;
