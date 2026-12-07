@@ -128,7 +128,7 @@ pub(crate) async fn drive_locked(
                     .target_authority
                     .as_ref()
                     .ok_or_else(|| "agent_runtime_transition_commit_stale".to_string())?;
-                return transition_receipt(&selection, authority, Some(&transition))
+                return transition_receipt(&selection, authority, &transition)
                     .map(Box::new)
                     .map(TransitionDriveOutcome::Committed);
             }

@@ -1,0 +1,42 @@
+import { dureCommandLine } from "./dure-command-line.mjs";
+import { BACKEND_RECOVERY, formatRecoveryOutcome, recoveryGuidance } from "./managed-rehost-preview.mjs";
+import { runCommandLine, withAgentId } from "./run-reference.mjs";
+
+/** What to run next about one recovery. A preview is applied by name, and so
+ * is a recovery that is safe to repeat. Once any other operation may have been
+ * admitted, only its exact command continues it without starting another. */
+export function runRecoverySteps(recovery, reference) {
+  const { continuation, state } = recovery;
+  if (!continuation || (recovery.ok && state !== "preview")) return [];
+  const guidance = recoveryGuidance(continuation);
+  if (continuation.finish) return [
+    guidance && continuation.retained ? guidance
+      : "Finish waits for this restart and publishes it once; it never starts another. Repeat it until it succeeds.",
+    `Finish: ${dureCommandLine(continuation.finish)}`,
+  ];
+  const kind = BACKEND_RECOVERY[continuation.kind];
+  const resume = runCommandLine(reference, "resume", "--confirm-restart");
+  if (state === "preview") return [
+    guidance ?? "This restarts the Agent's provider on the same conversation.",
+    `${kind?.label ?? "Start"}: ${resume}`,
+  ];
+  return [
+    // Only Hmux knows how far a native restart got.
+    `Status: ${kind ? runCommandLine(reference, "show") : dureCommandLine(continuation.status)}`,
+    `Retry after checking status: ${kind?.repeatable ? resume : dureCommandLine(continuation.retry)}`,
+    // A native retry leaves its binding to a publication of its own.
+    ...(continuation.publish ? [`Publish once it completed: ${dureCommandLine(continuation.publish)}`] : []),
+  ];
+}
+
+export function formatRunRecovery(recovery, reference) {
+  const execution = recovery.continuation?.kind?.startsWith("runtime_")
+    ? `backend ${recovery.backendExecution ?? "not_requested"}` : `native ${recovery.nativeExecution}`;
+  return withAgentId([
+    `${reference.name}: ${recovery.state} (${execution})`,
+    ...(recovery.publication ? [`Binding publication: ${recovery.publication}`] : []),
+    ...formatRecoveryOutcome(recovery),
+    ...(recovery.conversationId ? [`Conversation: ${recovery.conversationId}`] : []),
+    ...runRecoverySteps(recovery, reference),
+  ], reference);
+}

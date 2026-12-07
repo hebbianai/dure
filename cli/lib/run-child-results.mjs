@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { backendCapabilityUnsupported } from "./backend-request-failure.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
+import { dureCommandLine } from "./dure-command-line.mjs";
 
 /**
  * What a child Run tells the agent that started it. The backend owns both
@@ -68,15 +69,14 @@ export async function readFinalResponse({ backend, requestBackend, agentId }) {
 }
 
 export function formatChildResultPolicy(policy, name) {
-  return `${name ?? policy.agentId}: notify ${policy.notify}`;
+  return `${name}: notify ${policy.notify}`;
 }
 
-export function formatFinalResponse(answer, name) {
-  const who = name ?? answer.agentId;
+export function formatFinalResponse(answer, { name, selector } = {}) {
   if (answer.response === null) {
-    return `${who} has no finished turn to show yet. ` +
-      (answer.interface === "chat" ? `Read its conversation with dure transcript ${answer.agentId}.`
-        : `Read its terminal with dure read ${who}.`);
+    return `${name} has no finished turn to show yet. ` + (answer.interface === "chat"
+      ? `Read its conversation with ${dureCommandLine(["transcript", selector])}.`
+      : `Read its terminal with ${dureCommandLine(["read", selector])}.`);
   }
   return answer.truncated ? `${answer.response}\n\n(The response is longer; this is its first 192 KiB.)`
     : answer.response;
