@@ -153,7 +153,8 @@ try {
   const unanswered = changes(open);
   check(!unanswered.answer.read && unanswered.ms < 5_000, `unexpected answer without the app: ${JSON.stringify(unanswered)}`);
   note("screen-unreachable-at-once", { code: unanswered.answer.code, ms: unanswered.ms });
-  const closed = run("started-closed");
+  // Only the app knows which account it has selected, so this names one.
+  const closed = run("started-closed", "--account", "default");
   note("started-while-closed", await waitFor("the phone to list the agent started without the app", () => listed(closed), 30_000));
 
   // The app opens again and is the screen again.
