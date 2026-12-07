@@ -4,13 +4,14 @@ use std::collections::BTreeMap;
 
 use crate::admission::{Counter, CounterKey, Limit, LimitPlace};
 use crate::conversation::{Conversation, Delivery, DeliveryState, Message, Range, Reaction};
+use crate::file::Upload;
 use crate::host::{
     Answer, Caller, Change, Command, Deliver, Dispatch, Host, HostFacts, IdSource, LogEntry, Query,
     Refusal, Reply, answer, decide, dispatch,
 };
 use crate::id::{
-    AgentRef, ClientId, DeliveryId, DeviceId, HomeId, LimitKind, OrgId, PrincipalId, RelationId,
-    ResourceId, ResourceKind, RoleName,
+    AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, HomeId, LimitKind, OrgId, PrincipalId,
+    RelationId, ResourceId, ResourceKind, RoleName,
 };
 use crate::names::kind;
 use crate::policy::{Policy, PolicyFacts, PolicySnapshot, RelationRow};
@@ -30,6 +31,9 @@ pub struct MemoryHost {
     agents: BTreeMap<PrincipalId, (HomeId, AgentRef)>,
     managers: BTreeMap<PrincipalId, Vec<PrincipalId>>,
     deliveries: BTreeMap<DeliveryId, Delivery>,
+    /// The files received, by conversation. Their bytes are not kept here.
+    uploads: BTreeMap<(ResourceId, AttachmentId), Upload>,
+    disk_low: bool,
     limits: BTreeMap<(LimitKind, LimitPlace), Limit>,
     counters: BTreeMap<CounterKey, Counter>,
     /// The log, oldest first. An entry's sequence number is its place.
@@ -92,6 +96,10 @@ impl IdSource for Ids {
     fn delivery(&mut self) -> DeliveryId {
         DeliveryId::new(self.next("dlv")).expect("a counted id is valid")
     }
+
+    fn attachment(&mut self) -> AttachmentId {
+        AttachmentId::new(self.next("att")).expect("a counted id is valid")
+    }
 }
 
 impl MemoryHost {
@@ -107,6 +115,8 @@ impl MemoryHost {
             agents: BTreeMap::new(),
             managers: BTreeMap::new(),
             deliveries: BTreeMap::new(),
+            uploads: BTreeMap::new(),
+            disk_low: false,
             limits: BTreeMap::new(),
             counters: BTreeMap::new(),
             log: Vec::new(),
@@ -133,6 +143,12 @@ impl MemoryHost {
 
     pub fn deliveries(&self) -> impl Iterator<Item = &Delivery> {
         self.deliveries.values()
+    }
+
+    /// Says whether the disk has less free than the host keeps, as a store
+    /// on a real disk would find out.
+    pub fn set_disk_low(&mut self, low: bool) {
+        self.disk_low = low;
     }
 
     /// The whole log, oldest first, for a test to read what was written.
@@ -233,6 +249,12 @@ impl MemoryHost {
                             root.replies += 1;
                         }
                     }
+                    for file in &message.attachments {
+                        let key = (message.conversation.clone(), file.id.clone());
+                        if let Some(upload) = self.uploads.get_mut(&key) {
+                            upload.attached_to = Some(message.seq);
+                        }
+                    }
                     let place = (message.conversation.clone(), message.seq);
                     self.places.insert(message.id.clone(), place.clone());
                     self.messages.insert(place, message);
@@ -253,11 +275,18 @@ impl MemoryHost {
                     seq,
                     deleted_at_ms,
                 } => {
-                    if let Some(message) = self.messages.get_mut(&(conversation, seq)) {
+                    if let Some(message) = self.messages.get_mut(&(conversation.clone(), seq)) {
                         message.body.clear();
                         message.reactions.clear();
+                        for file in message.attachments.drain(..) {
+                            self.uploads.remove(&(conversation.clone(), file.id));
+                        }
                         message.deleted_at_ms = Some(deleted_at_ms);
                     }
+                }
+                Change::PutUpload(upload) => {
+                    let key = (upload.conversation.clone(), upload.file.id.clone());
+                    self.uploads.insert(key, upload);
                 }
                 Change::SetReaction {
                     conversation,
@@ -549,6 +578,31 @@ impl HostFacts for MemoryHost {
             })
             .take(limit)
             .count()
+    }
+
+    fn upload(&self, conversation: &ResourceId, id: &AttachmentId) -> Option<Upload> {
+        self.uploads
+            .get(&(conversation.clone(), id.clone()))
+            .cloned()
+    }
+
+    fn upload_by_client(&self, uploader: &PrincipalId, client_id: &ClientId) -> Option<Upload> {
+        self.uploads
+            .values()
+            .find(|upload| &upload.uploader == uploader && &upload.client_id == client_id)
+            .cloned()
+    }
+
+    fn stored_bytes(&self, member: &PrincipalId) -> u64 {
+        self.uploads
+            .values()
+            .filter(|upload| &upload.member == member)
+            .map(|upload| upload.file.bytes)
+            .sum()
+    }
+
+    fn disk_low(&self) -> bool {
+        self.disk_low
     }
 
     fn limit(&self, kind: &LimitKind, place: &LimitPlace) -> Option<Limit> {

@@ -29,6 +29,8 @@ names!(
     Action,
     [
         CONVERSATION_READ = "conversation.read",
+        FILE_READ = "file.read",
+        FILE_UPLOAD = "file.upload",
         CONVERSATION_CREATE = "conversation.create",
         CONVERSATION_MODERATE = "conversation.moderate",
         CONVERSATION_JOIN = "conversation.join",
@@ -91,6 +93,7 @@ names!(
         MEMBER_MENTIONS = "member.mentions",
         AGENT_INCOMING = "agent.incoming",
         AGENT_QUEUED = "agent.queued",
+        MEMBER_STORAGE = "member.storage",
         AGENT_RUN = "conversation.agent_run",
     ]
 );

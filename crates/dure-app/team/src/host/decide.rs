@@ -114,6 +114,7 @@ impl Draft<'_> {
                 thread,
                 body,
                 mentions,
+                attachments,
                 client_id,
             } => {
                 let posting = Posting {
@@ -121,6 +122,7 @@ impl Draft<'_> {
                     thread: *thread,
                     body,
                     mentions,
+                    attachments,
                     client_id,
                 };
                 self.post(&self.host.asked(self.caller)?, &posting)
@@ -139,6 +141,18 @@ impl Draft<'_> {
             Command::Moderate { conversation, seq } => {
                 self.remove(&self.actor()?, conversation, *seq, action::MESSAGE_MODERATE)
             }
+            Command::Upload {
+                conversation,
+                name,
+                received,
+                client_id,
+            } => self.upload(
+                &self.host.asked(self.caller)?,
+                conversation,
+                name,
+                received,
+                client_id,
+            ),
             Command::React {
                 conversation,
                 seq,

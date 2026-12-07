@@ -5,7 +5,7 @@ use super::decide::Draft;
 use super::{Change, Refusal, Reply};
 use crate::admission::{
     Admission, Counter, CounterKey, Limit, LimitPlace, LimitSpec, admit, check_limit, count_after,
-    spec_of,
+    kibibytes, spec_of,
 };
 use crate::id::{LimitKind, PrincipalId, ResourceId};
 use crate::names::action;
@@ -16,8 +16,8 @@ pub(super) struct Gate {
     pub(super) key: CounterKey,
     spec: &'static LimitSpec,
     limit: Limit,
-    /// How much is there now, for a limit on what exists: a queue. Nothing
-    /// is kept for it, since the queue itself is the count.
+    /// How much is there now, for a limit on what exists: a queue, what is
+    /// stored. Nothing is counted for it, since what exists is the count.
     existing: Option<u32>,
 }
 
@@ -55,6 +55,14 @@ impl Draft<'_> {
         }
     }
 
+    /// The limit on the files kept for `member`.
+    pub(super) fn storage_gate(&self, spec: &'static LimitSpec, member: &PrincipalId) -> Gate {
+        Gate {
+            existing: Some(kibibytes(self.host.facts.stored_bytes(member))),
+            ..self.gate(spec, Some(member), None)
+        }
+    }
+
     /// What is counted under `key`: by this transition so far, else as
     /// stored.
     fn counter(&self, key: &CounterKey) -> Option<Counter> {
@@ -64,8 +72,8 @@ impl Draft<'_> {
             .or_else(|| self.host.facts.counter(key))
     }
 
-    /// Whether one more may happen now.
-    pub(super) fn admission(&self, gate: &Gate) -> Admission {
+    /// Whether `adding` more may happen now.
+    pub(super) fn admission(&self, gate: &Gate, adding: u32) -> Admission {
         let counter = match gate.existing {
             Some(count) => Some(Counter {
                 window_start_ms: 0,
@@ -73,7 +81,13 @@ impl Draft<'_> {
             }),
             None => self.counter(&gate.key),
         };
-        admit(&gate.limit, gate.spec.over, counter, 1, self.context.now_ms)
+        admit(
+            &gate.limit,
+            gate.spec.over,
+            counter,
+            adding,
+            self.context.now_ms,
+        )
     }
 
     /// Counts one more that was admitted.

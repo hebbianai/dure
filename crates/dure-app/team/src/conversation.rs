@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::file::Attachment;
 use crate::id::{
     AgentRef, ClientId, DeliveryId, HomeId, LimitKind, PrincipalId, PrincipalKind, ResourceId,
 };
@@ -75,7 +76,7 @@ pub struct Message {
     /// owner, when it wrote this. Empty for a person's own message.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub on_behalf_of: Vec<PrincipalId>,
-    /// Empty once deleted.
+    /// Empty once deleted, and for a message that only carries files.
     pub body: String,
     pub mentions: Vec<PrincipalId>,
     pub client_id: ClientId,
@@ -95,6 +96,9 @@ pub struct Message {
     /// given. None once deleted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reactions: Vec<Reaction>,
+    /// The files it carries. None once deleted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<Attachment>,
 }
 
 /// One kind of reaction on a message, and who gave it, in the order they
@@ -292,13 +296,27 @@ pub(crate) fn check_reaction(emoji: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// Why a channel name is not acceptable. A name is one line.
-pub(crate) fn check_name(name: &str) -> Result<(), &'static str> {
-    check_text(name, MAX_NAME_BYTES)?;
-    if name != name.trim() || name.contains(['\n', '\t']) {
+/// Why a message body is not acceptable. A message says something or
+/// carries a file: beside files its text may be empty.
+pub(crate) fn check_body(body: &str, has_files: bool) -> Result<(), &'static str> {
+    if has_files && body.is_empty() {
+        return Ok(());
+    }
+    check_text(body, MAX_BODY_BYTES)
+}
+
+/// Why a text is not one acceptable line of at most `max_bytes`.
+pub(crate) fn check_line(line: &str, max_bytes: usize) -> Result<(), &'static str> {
+    check_text(line, max_bytes)?;
+    if line != line.trim() || line.contains(['\n', '\t']) {
         return Err("not_one_line");
     }
     Ok(())
+}
+
+/// Why a channel name is not acceptable. A name is one line.
+pub(crate) fn check_name(name: &str) -> Result<(), &'static str> {
+    check_line(name, MAX_NAME_BYTES)
 }
 
 #[cfg(test)]

@@ -100,6 +100,10 @@ pub const AGENT_INCOMING: LimitSpec = spec(
 );
 /// What waits to be delivered to one agent.
 pub const AGENT_QUEUED: LimitSpec = spec(limit::AGENT_QUEUED, 32, None, Over::Refuse);
+/// The files kept for one member, in kibibytes ([`kibibytes`]): their own
+/// and their agents'. Counted in kibibytes so that a limit of several
+/// gibibytes is still a number a limit holds.
+pub const MEMBER_STORAGE: LimitSpec = spec(limit::MEMBER_STORAGE, 1024 * 1024, None, Over::Refuse);
 /// What agents have delivered to agents in one conversation since a person
 /// last wrote there: the loop guard.
 pub const AGENT_RUN: LimitSpec = LimitSpec {
@@ -115,6 +119,7 @@ pub const LIMITS: &[LimitSpec] = &[
     MEMBER_MENTIONS,
     AGENT_INCOMING,
     AGENT_QUEUED,
+    MEMBER_STORAGE,
     AGENT_RUN,
 ];
 
@@ -267,6 +272,12 @@ pub fn count_after(limit: &Limit, counter: Option<Counter>, adding: u32, now_ms:
         count: so_far.count.saturating_add(adding),
         ..so_far
     }
+}
+
+/// What `bytes` weigh against a limit counted in kibibytes: rounded up, so
+/// no file weighs nothing.
+pub fn kibibytes(bytes: u64) -> u32 {
+    u32::try_from(bytes.div_ceil(1024)).unwrap_or(u32::MAX)
 }
 
 /// Why a limit is not one that may be stored at `place`.

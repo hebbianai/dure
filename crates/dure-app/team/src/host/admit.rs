@@ -41,7 +41,7 @@ impl Draft<'_> {
             return Ok(());
         }
         let gate = self.gate(spec, Some(&sender.author), Some(conversation));
-        let admission = self.admission(&gate);
+        let admission = self.admission(&gate, 1);
         if !admission.is_accepted() {
             return Err(Refusal::Limited {
                 limit: gate.key.limit,
@@ -109,7 +109,7 @@ impl Draft<'_> {
         }
         gates.push(self.queue_gate(&AGENT_QUEUED, agent));
         for gate in &gates {
-            let admission = self.admission(gate);
+            let admission = self.admission(gate, 1);
             if !admission.is_accepted() {
                 return Err(NotDelivered {
                     agent: agent.clone(),

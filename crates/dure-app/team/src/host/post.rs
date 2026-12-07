@@ -6,10 +6,9 @@ use super::decide::Draft;
 use super::{Change, Refusal, Reply};
 use crate::admission::AGENT_POSTS;
 use crate::conversation::{
-    Conversation, Delivery, DeliveryState, MAX_BODY_BYTES, MAX_MENTIONS, Message, Sender,
-    check_text,
+    Conversation, Delivery, DeliveryState, MAX_MENTIONS, Message, Sender, check_body,
 };
-use crate::id::{ClientId, PrincipalId, PrincipalKind, ResourceId};
+use crate::id::{AttachmentId, ClientId, PrincipalId, PrincipalKind, ResourceId};
 use crate::names::action;
 use crate::policy::Actor;
 use crate::resource::ResourceRef;
@@ -20,6 +19,7 @@ pub(super) struct Posting<'a> {
     pub(super) thread: Option<u64>,
     pub(super) body: &'a str,
     pub(super) mentions: &'a [PrincipalId],
+    pub(super) attachments: &'a [AttachmentId],
     pub(super) client_id: &'a ClientId,
 }
 
@@ -57,7 +57,8 @@ impl Draft<'_> {
                 Err(Refusal::ClientIdReused)
             };
         }
-        check_text(posting.body, MAX_BODY_BYTES).map_err(Refusal::InvalidBody)?;
+        let files = self.attached(actor, posting, &place)?;
+        check_body(posting.body, !files.is_empty()).map_err(Refusal::InvalidBody)?;
 
         let mentions = self.mentions(actor, posting.mentions, &found, &place)?;
         let sender = self.sender(asked)?;
@@ -87,6 +88,7 @@ impl Draft<'_> {
             replies: 0,
             not_delivered: not_delivered.clone(),
             reactions: Vec::new(),
+            attachments: files,
         }));
         for agent in delivered {
             let (home, agent_ref) = self
@@ -253,7 +255,7 @@ impl Draft<'_> {
             action::MESSAGE_EDIT_OWN,
             &self.host.message_ref(&message.id),
         )?;
-        check_text(body, MAX_BODY_BYTES).map_err(Refusal::InvalidBody)?;
+        check_body(body, !message.attachments.is_empty()).map_err(Refusal::InvalidBody)?;
         self.changes.push(Change::EditMessage {
             conversation: conversation.clone(),
             seq,

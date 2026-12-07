@@ -13,6 +13,7 @@ mod command;
 mod decide;
 mod deliver;
 mod facts;
+mod files;
 mod limits;
 mod log;
 mod membership;

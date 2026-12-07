@@ -17,6 +17,7 @@ fn a_command_keeps_its_shape() {
         thread: Some(4),
         body: "hello".to_string(),
         mentions: vec![principal("prn-theo")],
+        attachments: Vec::new(),
         client_id: ClientId::new("c-1").expect("valid"),
     };
     let document = json!({
@@ -94,6 +95,7 @@ fn a_field_a_newer_peer_adds_is_ignored_and_one_it_omits_takes_its_default() {
             thread: None,
             body: "hello".to_string(),
             mentions: Vec::new(),
+            attachments: Vec::new(),
             client_id: ClientId::new("c-1").expect("valid"),
         }
     );

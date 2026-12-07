@@ -3,7 +3,10 @@
 use super::log::LogEntry;
 use crate::admission::{Counter, CounterKey, Limit, LimitPlace};
 use crate::conversation::{Conversation, Delivery, Message, Range};
-use crate::id::{AgentRef, ClientId, DeliveryId, HomeId, LimitKind, PrincipalId, ResourceId};
+use crate::file::Upload;
+use crate::id::{
+    AgentRef, AttachmentId, ClientId, DeliveryId, HomeId, LimitKind, PrincipalId, ResourceId,
+};
 use crate::policy::PolicyFacts;
 
 /// One organization, as its host's store holds it. Every method is a keyed
@@ -62,6 +65,21 @@ pub trait HostFacts: PolicyFacts {
     /// How many deliveries wait to be sent to `agent`, counted up to
     /// `limit`.
     fn queued(&self, agent: &PrincipalId, limit: usize) -> usize;
+
+    /// A file received for `conversation`.
+    fn upload(&self, conversation: &ResourceId, id: &AttachmentId) -> Option<Upload>;
+
+    /// The file its uploader sent under `client_id`, if it arrived before.
+    fn upload_by_client(&self, uploader: &PrincipalId, client_id: &ClientId) -> Option<Upload>;
+
+    /// The bytes of every file kept for `member`, whether a message carries
+    /// it yet or not.
+    fn stored_bytes(&self, member: &PrincipalId) -> u64;
+
+    /// Whether the disk the store writes to has less free than the host
+    /// keeps free. The floor is the machine's, so the store says this and
+    /// no organization's limit sets it.
+    fn disk_low(&self) -> bool;
 
     /// The limit stored for `kind` at exactly `place`, if one was set.
     fn limit(&self, kind: &LimitKind, place: &LimitPlace) -> Option<Limit>;

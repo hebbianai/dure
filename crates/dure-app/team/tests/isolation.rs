@@ -194,6 +194,7 @@ fn a_personal_organization_holds_its_person_and_their_agents_and_nobody_else() {
         thread: None,
         body: "what next?".to_string(),
         mentions: vec![lead],
+        attachments: Vec::new(),
         client_id: dure_team::id::ClientId::new("c-1").expect("valid"),
     };
     assert_eq!(
@@ -217,6 +218,7 @@ fn a_personal_organization_holds_its_person_and_their_agents_and_nobody_else() {
         thread: Some(1),
         body: "the tests".to_string(),
         mentions: Vec::new(),
+        attachments: Vec::new(),
         client_id: dure_team::id::ClientId::new("c-2").expect("valid"),
     };
     assert_eq!(
