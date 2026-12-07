@@ -482,3 +482,112 @@ fn refresh_after_a_refused_source_stop_counts_an_exited_source_as_stopped() {
     assert_eq!(fixture.lifecycle(&switched), SessionLifecycle::Ready);
     fixture.release(&switched);
 }
+
+/// Refresh retires its running source before its target starts, so the
+/// conversation never has two writers, and a refused stop leaves no target.
+#[test]
+fn refresh_starts_its_target_only_after_the_source_exited() {
+    let fixture = RefreshFixture::new("refresh-order");
+    let source = fixture.continued_source();
+
+    let target = advanced(
+        fixture
+            .creator()
+            .replace_current_and_advance(fixture.refresh())
+            .expect("Refresh must replace the running source"),
+    );
+
+    let exited = LocalSessionCatalog::new(&fixture.discovery_root)
+        .find(&SessionSelector::new(
+            &source.session_id,
+            Some(source.workspace_id.clone()),
+        ))
+        .unwrap();
+    assert_eq!(exited.lifecycle, SessionLifecycle::Exited);
+    let millis = |value: &str| value.parse::<u64>().unwrap();
+    assert!(
+        millis(&target.created_unix_ms) >= millis(&exited.lifecycle_changed_unix_ms),
+        "the target started at {} while the source ran until {}",
+        target.created_unix_ms,
+        exited.lifecycle_changed_unix_ms
+    );
+    fixture.release(&target);
+}
+
+/// A fresh Refresh stops the source, then its target launch fails. Nothing is
+/// left half done: the next Refresh resumes from the durable stop receipt and
+/// starts the target, and a later one replays that same target.
+#[test]
+fn refresh_after_a_failed_target_launch_resumes_from_the_stopped_source() {
+    let fixture = RefreshFixture::new("refresh-launch-failed-fresh");
+    let source = fixture.continued_source();
+    let refresh = fixture.refresh();
+    let spawn_fault = fixture.state.path().join("target-spawn-fault");
+    fs::write(&spawn_fault, b"fail").unwrap();
+    let failed = refresh_broker(
+        &fixture,
+        &refresh,
+        &[(
+            "HMUX_RUNTIME_TEST_HOST_SPAWN_BEFORE_START_FAULT_MARKER",
+            spawn_fault.as_os_str(),
+        )],
+    );
+    assert!(
+        matches!(&failed, Some(response) if !matches!(response, ManagedCreateAdvanceBrokerResponse::Advanced(_))),
+        "the failed target launch must not report a new generation: {failed:?}"
+    );
+    assert_eq!(fs::read(&spawn_fault).unwrap(), b"observed");
+    fixture.wait_for_exited(&source);
+
+    let target = advanced(
+        fixture
+            .creator()
+            .replace_current_and_advance(refresh.clone())
+            .expect("the next Refresh must start the target of the stopped source"),
+    );
+    assert_eq!(fixture.lifecycle(&target), SessionLifecycle::Ready);
+    let replayed = advanced(
+        fixture
+            .creator()
+            .replace_current_and_advance(refresh)
+            .expect("a completed Refresh replays its target"),
+    );
+    assert_eq!(replayed.session_id, target.session_id);
+    assert_eq!(replayed.host_instance_id, target.host_instance_id);
+    fixture.release(&target);
+}
+
+/// A provider that continued into a new conversation is its writer: another
+/// create that resumes it, such as an account switch from another path, is
+/// refused while the provider runs and starts once it stopped.
+#[test]
+fn a_continued_conversation_has_one_writer() {
+    let fixture = RefreshFixture::new("continued-writer");
+    let source = fixture.continued_source();
+
+    let error = fixture
+        .creator()
+        .create(fixture.switched())
+        .expect_err("a second writer of the continued conversation must be refused");
+    assert_eq!(
+        error.code(),
+        hmux_runtime_contract::MANAGED_CONVERSATION_WRITER_CONFLICT_CODE
+    );
+    assert_eq!(fixture.lifecycle(&source), SessionLifecycle::Ready);
+
+    fixture
+        .stop(&source, "continued-writer-stop", CONTINUED)
+        .expect("the continued source stops");
+    wait_for_conversation_writer_release(
+        &fixture.discovery_root,
+        &source.workspace_id,
+        &source.session_id,
+    );
+    let switched = fixture
+        .creator()
+        .create(fixture.switched())
+        .expect("the conversation starts once its writer stopped");
+    let switched = switched.session().descriptor().clone();
+    assert_eq!(fixture.lifecycle(&switched), SessionLifecycle::Ready);
+    fixture.release(&switched);
+}

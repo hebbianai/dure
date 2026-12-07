@@ -1,0 +1,595 @@
+//! Both halves against each other, over a real socket.
+
+use super::hub::{HubLink, Published, ScreenSink};
+use super::screen::{self, Answers, AttachError, Attachment, Dial, Ended};
+use super::wire::{self, Detached, Greeting, Refusal, Stream};
+use super::*;
+use crate::layout::SidebarLayout;
+use crate::roundtrip::Deliver;
+use crate::terminal_width::{Observation, Route, Snapshot, TerminalWidths};
+use dure_hub_protocol::frame;
+use dure_hub_protocol::launch_offer::HubLaunchOffer;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::os::unix::net::UnixListener;
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+
+/// A kind of round trip that only these tests have.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Probe(String);
+
+impl RoundTrip for Probe {
+    const PREFIX: &'static str = "probe";
+    const EVENT: &'static str = "hub://probe";
+    const DEADLINE: Duration = Duration::from_millis(1_500);
+
+    fn timed_out() -> Self {
+        Self("timed out".into())
+    }
+
+    fn undeliverable() -> Self {
+        Self("undeliverable".into())
+    }
+}
+
+impl ScreenKind for Probe {
+    fn encode_answer(&self) -> Result<Vec<u8>, FrameError> {
+        frame::encode(self, wire::MAX_REQUEST_BYTES)
+    }
+
+    fn read_answer(reader: &mut impl Read) -> Option<Self> {
+        frame::read(reader, wire::MAX_REQUEST_BYTES).ok()
+    }
+}
+
+/// What the hub's host was given, in order.
+#[derive(Default)]
+struct Recorded(Mutex<Vec<String>>);
+
+impl Recorded {
+    fn add(&self, what: String) {
+        self.0.lock().unwrap().push(what);
+    }
+
+    fn take(&self) -> Vec<String> {
+        std::mem::take(&mut self.0.lock().unwrap())
+    }
+}
+
+impl Published for Recorded {
+    fn layout(&self, layout: SidebarLayout) {
+        self.add(format!("layout {}", layout.desktop_order.join(",")));
+    }
+
+    fn launch_offer(&self, offer: HubLaunchOffer) {
+        self.add(format!("offer {}", offer.published));
+    }
+
+    fn screen_left(&self) {
+        self.add("left".into());
+    }
+}
+
+struct Hub {
+    link: Arc<HubLink>,
+    recorded: Arc<Recorded>,
+    widths: Arc<TerminalWidths>,
+    path: PathBuf,
+    _root: tempfile::TempDir,
+}
+
+impl Hub {
+    /// A hub whose home belongs to `stable`, behind a real socket.
+    fn hosting() -> Self {
+        Self::hosting_with(Duration::from_secs(5))
+    }
+
+    fn hosting_with(write_limit: Duration) -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("screen.sock");
+        let recorded = Arc::new(Recorded::default());
+        let widths = Arc::new(TerminalWidths::default());
+        let link = HubLink::with_write_limit(
+            "g-1".into(),
+            recorded.clone(),
+            Arc::clone(&widths),
+            write_limit,
+        );
+        link.set_owner(Some("stable".into()));
+        let listener = UnixListener::bind(&path).unwrap();
+        std::thread::spawn({
+            let link = Arc::clone(&link);
+            move || {
+                for stream in listener.incoming() {
+                    let link = Arc::clone(&link);
+                    std::thread::spawn(move || link.serve(stream.unwrap()));
+                }
+            }
+        });
+        Self {
+            link,
+            recorded,
+            widths,
+            path,
+            _root: root,
+        }
+    }
+
+    fn attach(&self, answers: Arc<dyn Answers>) -> (Attachment, Receiver<Ended>) {
+        let (ended, end) = channel();
+        let attachment = screen::attach(
+            Arc::new(Path(self.path.clone())),
+            "stable",
+            "g-1",
+            answers,
+            move |how| ended.send(how).unwrap(),
+        )
+        .expect("the hub takes its owner's screen");
+        (attachment, end)
+    }
+
+    fn ask(&self, question: &str) -> Probe {
+        ScreenSink::<Probe>::new(Arc::clone(&self.link)).deliver(json!({ "q": question }))
+    }
+
+    /// A control stream a test speaks on itself.
+    fn control(&self, channel: &str, generation: &str) -> (UnixStream, Greeting) {
+        let mut stream = UnixStream::connect(&self.path).unwrap();
+        let hello = wire::encode_hello(Stream::Control {
+            channel: channel.into(),
+            generation: generation.into(),
+            serves: vec![Probe::PREFIX.into()],
+        })
+        .unwrap();
+        stream.write_all(&hello).unwrap();
+        let greeting = frame::read(&mut stream, wire::MAX_CONTROL_BYTES).unwrap();
+        (stream, greeting)
+    }
+}
+
+struct Path(PathBuf);
+
+impl Dial for Path {
+    fn dial(&self) -> io::Result<UnixStream> {
+        UnixStream::connect(&self.0)
+    }
+}
+
+/// A screen that answers the probe with `answer`.
+struct Answering<F> {
+    serves: Vec<String>,
+    answer: F,
+    widths: Mutex<Sender<Snapshot>>,
+}
+
+fn answering<F>(answer: F) -> (Arc<dyn Answers>, Receiver<Snapshot>)
+where
+    F: Fn(UnixStream) + Send + Sync + 'static,
+{
+    let (widths, told) = channel();
+    let screen = Answering {
+        serves: vec![Probe::PREFIX.into()],
+        answer,
+        widths: Mutex::new(widths),
+    };
+    (Arc::new(screen), told)
+}
+
+/// A screen that answers each probe with what was asked and how long it had.
+fn echoing() -> Arc<dyn Answers> {
+    answering(|stream| {
+        screen::answer_round_trip(stream, |question, within| {
+            Probe(format!(
+                "{} in {}",
+                question["q"].as_str().unwrap(),
+                within.as_millis()
+            ))
+        });
+    })
+    .0
+}
+
+impl<F: Fn(UnixStream) + Send + Sync + 'static> Answers for Answering<F> {
+    fn serves(&self) -> Vec<String> {
+        self.serves.clone()
+    }
+
+    fn answer(&self, serves: &str, stream: UnixStream) {
+        assert_eq!(serves, Probe::PREFIX);
+        (self.answer)(stream);
+    }
+
+    fn terminal_widths(&self, snapshot: Snapshot) {
+        let _ = self.widths.lock().unwrap().send(snapshot);
+    }
+}
+
+#[track_caller]
+fn until(what: &str, reached: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !reached() {
+        assert!(Instant::now() < deadline, "never: {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn layout(desktop: &str) -> SidebarLayout {
+    SidebarLayout {
+        desktop_order: vec![desktop.into()],
+        ..Default::default()
+    }
+}
+
+const SOON: Duration = Duration::from_millis(700);
+
+#[test]
+fn a_question_is_answered_by_the_screen_within_the_time_it_is_given() {
+    let hub = Hub::hosting();
+    let (_screen, _) = hub.attach(echoing());
+
+    let Probe(answer) = hub.ask("status");
+    let within: u64 = answer
+        .strip_prefix("status in ")
+        .unwrap_or_else(|| panic!("{answer}"))
+        .parse()
+        .unwrap();
+    // The kind's 1,500 ms, less what the hub keeps to pass the answer on.
+    assert!((1_000..=1_250).contains(&within), "{within}");
+}
+
+#[test]
+fn only_the_owners_screen_of_this_backend_is_taken() {
+    let hub = Hub::hosting();
+    for (channel, generation, code) in [
+        ("dev", "g-1", Refusal::NotOwner),
+        ("stable", "g-0", Refusal::GenerationMismatch),
+    ] {
+        let (_, greeting) = hub.control(channel, generation);
+        assert_eq!(greeting, Greeting::Refused { code });
+        let refused = screen::attach(
+            Arc::new(Path(hub.path.clone())),
+            channel,
+            generation,
+            echoing(),
+            |_| panic!("it never attached"),
+        )
+        .expect_err("refused");
+        assert!(matches!(refused, AttachError::Refused(given) if given == code));
+    }
+
+    let mut later = UnixStream::connect(&hub.path).unwrap();
+    let hello = json!({ "screen_link_version": 2, "stream": "control" });
+    later
+        .write_all(&frame::encode(&hello, wire::MAX_REQUEST_BYTES).unwrap())
+        .unwrap();
+    assert_eq!(
+        frame::read::<Greeting, _>(&mut later, wire::MAX_CONTROL_BYTES).unwrap(),
+        Greeting::Refused {
+            code: Refusal::VersionUnsupported
+        }
+    );
+
+    assert!(!hub.link.attached());
+    assert!(hub.recorded.take().is_empty());
+    hub.link.close();
+    let (_, greeting) = hub.control("stable", "g-1");
+    assert_eq!(
+        greeting,
+        Greeting::Refused {
+            code: Refusal::NotHosting
+        }
+    );
+}
+
+/// What another channel says after its refusal is not kept.
+#[test]
+fn another_channels_layout_is_never_kept() {
+    let hub = Hub::hosting();
+    let (mut stream, _) = hub.control("dev", "g-1");
+    let message = wire::FromScreen::Layout {
+        layout: layout("Theirs"),
+    };
+    let _ = stream.write_all(&frame::encode(&message, wire::MAX_CONTROL_BYTES).unwrap());
+    let (screen, _) = hub.attach(echoing());
+    screen.publish_layout(layout("Ours"));
+    until("the owner's layout", || {
+        !hub.recorded.0.lock().unwrap().is_empty()
+    });
+    assert_eq!(hub.recorded.take(), ["layout Ours"]);
+}
+
+/// Attaching by itself publishes nothing: a window that has published nothing
+/// yet must not empty what the hub keeps.
+#[test]
+fn a_screen_publishes_only_what_it_is_told_to() {
+    let hub = Hub::hosting();
+    let (screen, _) = hub.attach(echoing());
+    assert!(hub.ask("settled").0.starts_with("settled"));
+    assert!(hub.recorded.take().is_empty());
+
+    screen.publish_launch_offer(HubLaunchOffer::unpublished());
+    screen.publish_layout(layout("Workspace"));
+    until("both", || hub.recorded.0.lock().unwrap().len() == 2);
+    let mut both = hub.recorded.take();
+    both.sort();
+    assert_eq!(both, ["layout Workspace", "offer false"]);
+
+    drop(screen);
+    until("the screen left", || !hub.link.attached());
+    until("the host was told", || {
+        *hub.recorded.0.lock().unwrap() == ["left"]
+    });
+}
+
+/// The app after a restart. The older attachment ends as replaced and the
+/// newer one is not touched by that, nor by what the older one still says.
+#[test]
+fn a_newer_screen_replaces_the_older_one() {
+    let hub = Hub::hosting();
+    let (older, older_end) = hub.attach(echoing());
+    let (_newer, newer_end) = hub.attach(echoing());
+    assert_eq!(
+        older_end.recv_timeout(SOON),
+        Ok(Ended::Detached(Detached::Replaced))
+    );
+    older.publish_layout(layout("Stale"));
+    drop(older);
+
+    assert!(hub.ask("status").0.starts_with("status"));
+    assert!(hub.link.attached());
+    assert!(newer_end.try_recv().is_err());
+    assert!(hub.recorded.take().is_empty(), "the desktop never left");
+}
+
+#[test]
+fn without_a_screen_that_answers_the_kind_the_question_is_undeliverable_at_once() {
+    let hub = Hub::hosting();
+    let asked = Instant::now();
+    assert_eq!(hub.ask("status"), Probe::undeliverable());
+
+    let (widths, _) = channel();
+    let (_screen, _) = hub.attach(Arc::new(Answering {
+        serves: vec!["another-kind".into()],
+        answer: |_: UnixStream| panic!("it does not serve the probe"),
+        widths: Mutex::new(widths),
+    }));
+    assert_eq!(hub.ask("status"), Probe::undeliverable());
+    assert!(asked.elapsed() < SOON, "{:?}", asked.elapsed());
+}
+
+/// Nothing was handed over, so the phone may ask again.
+#[test]
+fn a_screen_that_does_not_dial_was_not_asked() {
+    let hub = Hub::hosting();
+    let (_control, greeting) = hub.control("stable", "g-1");
+    assert!(matches!(greeting, Greeting::Welcome { .. }));
+    assert_eq!(hub.ask("status"), Probe::undeliverable());
+}
+
+/// The screen took the question, so it may have acted on it.
+#[test]
+fn a_screen_that_took_the_question_and_says_nothing_times_out() {
+    let hub = Hub::hosting();
+    let (silent, held) = channel();
+    let held_open = Mutex::new(silent);
+    let (screen, _widths) = answering(move |stream| {
+        held_open.lock().unwrap().send(stream).unwrap();
+    });
+    let (_screen, _) = hub.attach(screen);
+    let asked = Instant::now();
+    assert_eq!(hub.ask("status"), Probe::timed_out());
+    assert!(asked.elapsed() >= Duration::from_millis(1_400));
+    assert!(asked.elapsed() < Duration::from_secs(3));
+    drop(held);
+}
+
+/// A screen that sends a byte now and then is as silent as one that sends
+/// none: the deadline is the question's, not each read's.
+#[test]
+fn a_screen_that_trickles_is_not_waited_for() {
+    let hub = Hub::hosting();
+    let (screen, _widths) = answering(|mut stream| {
+        for byte in [0, 0, 1, 0].into_iter().chain(std::iter::repeat(b' ')) {
+            if stream.write_all(&[byte]).is_err() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    });
+    let (_screen, _) = hub.attach(screen);
+    let asked = Instant::now();
+    assert_eq!(hub.ask("status"), Probe::timed_out());
+    assert!(asked.elapsed() < Duration::from_secs(3));
+}
+
+/// A question that waits on a screen which then goes is answered at once, not
+/// at its deadline: when the screen leaves, when the hub closes, and while the
+/// hub stops its relay link. Only the last keeps the screen.
+#[test]
+fn a_waiting_question_is_answered_at_once_when_the_wait_is_pointless() {
+    type End = fn(&Hub, Attachment) -> bool;
+    let ends: [(&str, End); 3] = [
+        ("the screen leaves", |_, screen| {
+            drop(screen);
+            false
+        }),
+        ("the hub closes", |hub, screen| {
+            hub.link.close();
+            std::mem::forget(screen);
+            false
+        }),
+        ("the relay link stops", |hub, screen| {
+            drop(hub.link.hold());
+            std::mem::forget(screen);
+            true
+        }),
+    ];
+    for (name, end, stays) in ends.map(|(name, end)| (name, end, name.contains("relay"))) {
+        let hub = Hub::hosting();
+        let (took, taken) = channel();
+        let took = Mutex::new(took);
+        let (screen, _widths) = answering(move |mut stream| {
+            let question: Value = frame::read(&mut stream, wire::MAX_REQUEST_BYTES).unwrap();
+            took.lock().unwrap().send(question).unwrap();
+            // Until the hub closes it.
+            let _ = stream.read(&mut [0]);
+        });
+        let (screen, _) = hub.attach(screen);
+        std::thread::scope(|scope| {
+            let asked = scope.spawn(|| (hub.ask("status"), Instant::now()));
+            taken.recv_timeout(SOON).expect(name);
+            let ended = Instant::now();
+            assert_eq!(end(&hub, screen), stays);
+            let (answer, at) = asked.join().unwrap();
+            assert_eq!(answer, Probe::timed_out(), "{name}");
+            assert!(at.duration_since(ended) < SOON, "{name}");
+        });
+        until(name, || hub.link.attached() == stays);
+    }
+}
+
+/// While the relay link stops, a question asked then is not left waiting
+/// either; the next one after it reaches the same screen.
+#[test]
+fn a_held_link_asks_nothing() {
+    let hub = Hub::hosting();
+    let (_screen, _) = hub.attach(echoing());
+    let held = hub.link.hold();
+    let asked = Instant::now();
+    assert_eq!(hub.ask("status"), Probe::undeliverable());
+    assert!(asked.elapsed() < SOON);
+    drop(held);
+    assert!(hub.ask("status").0.starts_with("status"));
+}
+
+/// A stream for one question holds up no other, and no more than sixteen are
+/// open at once.
+#[test]
+fn questions_do_not_wait_for_each_other() {
+    let hub = Hub::hosting();
+    let (screen, _widths) = answering(|stream| {
+        screen::answer_round_trip(stream, |question, _| {
+            let question = question["q"].as_str().unwrap().to_string();
+            if question == "slow" {
+                std::thread::sleep(Duration::from_millis(900));
+            }
+            Probe(question)
+        });
+    });
+    let (_screen, _) = hub.attach(screen);
+    std::thread::scope(|scope| {
+        let slow = scope.spawn(|| hub.ask("slow"));
+        std::thread::sleep(Duration::from_millis(50));
+        let asked = Instant::now();
+        assert_eq!(hub.ask("quick"), Probe("quick".into()));
+        assert!(asked.elapsed() < SOON);
+        assert_eq!(slow.join().unwrap(), Probe("slow".into()));
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let open: Vec<_> = (0..16)
+        .map(|_| hub.link.open(Probe::PREFIX, deadline).expect("a stream"))
+        .collect();
+    assert!(hub.link.open(Probe::PREFIX, deadline).is_none());
+    drop(open);
+    assert_eq!(hub.ask("again"), Probe("again".into()));
+}
+
+/// `count` phones' terminals, each `columns` wide. Their sessions have long
+/// names, so a few of them fill what a socket holds.
+fn widths_are(hub: &Hub, count: u64, columns: u32) {
+    let long = "s".repeat(20_000);
+    for id in 0..count {
+        let fence = serde_json::from_value(json!({
+            "workspace_id": "w", "session_id": format!("{long}-{id}"), "runner_principal": "p",
+            "runner_instance": "i", "channel_epoch": "1", "host_instance_id": "h",
+            "terminal_epoch": "t",
+        }))
+        .unwrap();
+        let observation = Observation {
+            route: Route::local(),
+            fence,
+            columns,
+        };
+        hub.widths.update(id, Some(observation));
+    }
+}
+
+#[test]
+fn the_screen_is_told_the_widths_on_attach_and_when_they_change() {
+    let hub = Hub::hosting();
+    widths_are(&hub, 1, 40);
+    let (screen, told) = answering(|_| {});
+    let (_screen, _) = hub.attach(screen);
+    let first = told.recv_timeout(SOON).expect("the widths on attach");
+    assert_eq!(first.observations[0].columns, 40);
+
+    widths_are(&hub, 1, 52);
+    let changed = told.recv_timeout(SOON).expect("the change");
+    assert_eq!(changed, hub.widths.snapshot());
+    assert_eq!(changed.observations[0].columns, 52);
+}
+
+/// Widths change with every turn of a phone. A screen that is slow to read
+/// them gets the newest, not each.
+#[test]
+fn widths_never_queue_for_a_slow_screen() {
+    let hub = Hub::hosting();
+    widths_are(&hub, 50, 1);
+    let (mut slow, _) = hub.control("stable", "g-1");
+    for columns in 2..6 {
+        widths_are(&hub, 50, columns);
+    }
+    let newest = hub.widths.snapshot();
+    let mut told = 0;
+    loop {
+        let message = frame::read(&mut slow, wire::MAX_CONTROL_BYTES).unwrap();
+        told += 1;
+        match message {
+            wire::ToScreen::TerminalWidths { snapshot } if snapshot == newest => break,
+            wire::ToScreen::TerminalWidths { .. } => {}
+            other => panic!("{other:?}"),
+        }
+    }
+    assert!(told < 10, "{told} messages for 200 changes");
+}
+
+/// A screen that stops reading is let go: nothing waits for it, and the next
+/// screen can attach.
+#[test]
+fn a_screen_that_stops_reading_is_let_go() {
+    let hub = Hub::hosting_with(Duration::from_millis(300));
+    let (_stopped, _) = hub.control("stable", "g-1");
+    assert!(hub.link.attached());
+    widths_are(&hub, 50, 1);
+    until("the silent screen is let go", || !hub.link.attached());
+    until("the host was told", || {
+        *hub.recorded.0.lock().unwrap() == ["left"]
+    });
+}
+
+/// A refusal and an answer are often the last thing before the stream closes.
+#[test]
+fn what_was_said_before_the_stream_closed_is_still_read() {
+    let (mut peer, stream) = UnixStream::pair().unwrap();
+    peer.write_all(b"the answer").unwrap();
+    drop(peer);
+    let mut stream = UntilStream::new(stream, Instant::now() + SOON);
+    let mut said = String::new();
+    stream.read_to_string(&mut said).unwrap();
+    assert_eq!(said, "the answer");
+    assert!(stream.write_all(b"too late").is_err());
+    assert!(stream.into_unbounded().is_ok());
+}
+
+#[test]
+fn a_connection_that_says_nothing_is_closed() {
+    let hub = Hub::hosting();
+    let mut mute = UnixStream::connect(&hub.path).unwrap();
+    mute.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let connected = Instant::now();
+    assert_eq!(mute.read(&mut [0]).unwrap(), 0);
+    assert!(connected.elapsed() >= Duration::from_millis(1_900));
+}

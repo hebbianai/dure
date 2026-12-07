@@ -30,6 +30,13 @@
 //! files) and remote servers are refused, as they are while the app's window
 //! is closed.
 //!
+//! # The screen
+//!
+//! The desktop app attaches as the hub's screen over a socket of its own
+//! (`screen.rs`), whose address `phone_hub.status` hands out. Only the app
+//! channel the home belongs to may. It publishes the sidebar's layout and is
+//! told the phones' terminal widths.
+//!
 //! It keeps the sidebar layout the screen last published (`kept_layout.rs`),
 //! and seats this backend's running agents that layout does not place
 //! (`unplaced.rs`), so a phone that remembers the sidebar lists an agent
@@ -39,22 +46,24 @@ mod chats;
 mod home;
 mod kept_layout;
 mod local_box;
+mod screen;
 #[cfg(test)]
 pub(crate) mod test_support;
 mod unplaced;
 
+use crate::backend_runtime_root::BackendRuntimeRoot;
 use crate::{BackendDispatchError, HmuxToolchainIdentity, ServiceState};
 use dure_agent_transcripts::TranscriptLocations;
 use dure_phone_hub::agent_chat::BackendAgentChats;
 use dure_phone_hub::conversation::LocalConversations;
 use dure_phone_hub::host::{NoRemoteBoxes, THIS_BOX_ID, this_box_label};
-use dure_phone_hub::layout::LayoutState;
 use dure_phone_hub::push::{self, PushEvent, PushService};
 use dure_phone_hub::relay_dial::{self, RelayLink, RelayStatus};
 use dure_phone_hub::roundtrip::ROUND_TRIP_DEADLINE;
 use dure_phone_hub::server::{GatewayProcess, HubServices, LocalSessions};
 use home::{Adoption, HomeState, HostLock, HostedIdentity, HubHome};
 use kept_layout::KeptLayout;
+use screen::ScreenHost;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -78,9 +87,16 @@ const PAIR: &str = "phone_hub.pair";
 const DEVICES: &str = "phone_hub.devices";
 const REVOKE: &str = "phone_hub.revoke";
 const ALERT: &str = "phone_hub.alert";
+const START_OVER: &str = "phone_hub.start_over";
 
 /// The operations this service answers.
-pub(crate) const OPERATIONS: [&str; 7] = [STATUS, ENABLE, DISABLE, PAIR, DEVICES, REVOKE, ALERT];
+pub(crate) const OPERATIONS: [&str; 8] = [
+    STATUS, ENABLE, DISABLE, PAIR, DEVICES, REVOKE, ALERT, START_OVER,
+];
+
+/// The waits between tries to host: the first, and the longest they grow to.
+const FIRST_REST: Duration = Duration::from_secs(1);
+const LONGEST_REST: Duration = Duration::from_secs(30);
 
 /// Whether this build hosts the phone hub.
 pub(crate) fn hosts() -> bool {
@@ -97,6 +113,9 @@ pub(crate) struct PhoneHubService {
     push: Arc<PushService>,
     /// How long one request of a phone to a chat agent may take.
     pub(crate) chat_deadline: Duration,
+    runtime_root: BackendRuntimeRoot,
+    /// This backend's generation, which a screen must name.
+    generation: String,
     hosting: Mutex<Option<Hosting>>,
 }
 
@@ -107,8 +126,35 @@ struct Hosting {
     link: Arc<RelayLink>,
     /// The sidebar layout this hub keeps for its phones.
     kept: Arc<KeptLayout>,
+    screen: ScreenHost,
     /// The service this hub answers for.
     backend: Weak<ServiceState>,
+}
+
+impl Hosting {
+    /// Read the home again, after something changed it.
+    fn read(&mut self, home: &HubHome) {
+        self.state = home.state(&self.lock);
+        self.screen.link.set_owner(self.owner_channel());
+    }
+
+    /// The app channel this home belongs to.
+    fn owner_channel(&self) -> Option<String> {
+        match &self.state {
+            HomeState::Hosted(identity) => identity
+                .record
+                .as_ref()
+                .map(|record| record.owner_channel.clone()),
+            HomeState::Absent | HomeState::Broken(_) => None,
+        }
+    }
+
+    /// Stop the relay link and wait for it. The threads that serve phones may
+    /// be waiting for the screen, so their questions are answered first.
+    async fn stop_link(&self) {
+        let _held = self.screen.link.hold();
+        stop_link(&self.link).await;
+    }
 }
 
 impl PhoneHubService {
@@ -117,6 +163,8 @@ impl PhoneHubService {
         hmux: HmuxToolchainIdentity,
         transcripts: TranscriptLocations,
         push: PushService,
+        runtime_root: BackendRuntimeRoot,
+        generation: &str,
     ) -> Self {
         Self {
             home: HubHome::in_dure_home(dure_home),
@@ -124,6 +172,8 @@ impl PhoneHubService {
             transcripts,
             push: Arc::new(push),
             chat_deadline: ROUND_TRIP_DEADLINE,
+            runtime_root,
+            generation: generation.to_string(),
             hosting: Mutex::new(None),
         }
     }
@@ -144,12 +194,13 @@ impl PhoneHubService {
         match operation {
             STATUS => {
                 expect_schema(body)?;
+                hosting.screen.listen();
                 Ok(status(hosting))
             }
             ENABLE => self.enable(hosting, body).await,
             DISABLE => {
                 expect_schema(body)?;
-                stop_link(&hosting.link).await;
+                hosting.stop_link().await;
                 // Without a record there is no relay to forget. A copy has
                 // none, and only turning the hub on may make it a home.
                 if let HomeState::Hosted(identity) = &hosting.state
@@ -159,7 +210,17 @@ impl PhoneHubService {
                         .remember_relay(&hosting.lock, identity, None, &record.owner_channel)
                         .map_err(storage_failure)?;
                 }
-                hosting.state = self.home.state(&hosting.lock);
+                hosting.read(&self.home);
+                Ok(status(hosting))
+            }
+            START_OVER => {
+                let request: StartOverRequest = parse(body)?;
+                if !matches!(hosting.state, HomeState::Broken(_)) {
+                    return Err(BackendDispatchError::from("phone_hub_home_not_broken"));
+                }
+                let begun = self.home.start_over(&hosting.lock, &request.owner_channel);
+                hosting.read(&self.home);
+                begun.map_err(storage_failure)?;
                 Ok(status(hosting))
             }
             PAIR => {
@@ -225,6 +286,16 @@ impl PhoneHubService {
             .map_err(|error| BackendDispatchError::from(format!("phone_hub_alert_failed: {error}")))
     }
 
+    /// Host for `backend`, trying again until it does.
+    async fn host_until_hosting(&self, backend: Weak<ServiceState>) {
+        let mut rest = FIRST_REST;
+        while let Err(error) = self.host(Weak::clone(&backend)).await {
+            eprintln!("[phone-hub] Could not host the phone hub yet: {error}");
+            tokio::time::sleep(rest).await;
+            rest = (rest * 2).min(LONGEST_REST);
+        }
+    }
+
     /// Take the host lock, waiting while another process holds it, then
     /// host for `backend`: open the home and restore what it records.
     pub(crate) async fn host(&self, backend: Weak<ServiceState>) -> Result<(), String> {
@@ -238,30 +309,33 @@ impl PhoneHubService {
     }
 
     async fn begin(&self, lock: HostLock, backend: Weak<ServiceState>) {
-        let state = self.home.state(&lock);
-        let link = Arc::new(RelayLink::default());
         let directory = self.home.directory();
         let kept = Arc::new(
             tokio::task::spawn_blocking(move || KeptLayout::open(&directory))
                 .await
                 .expect("opening the kept layout does not panic"),
         );
-        if let HomeState::Hosted(identity) = &state {
-            if let Some(endpoint) = identity
-                .record
-                .as_ref()
-                .and_then(|record| record.relay_endpoint.clone())
-            {
-                self.start_link(&link, identity, endpoint, &backend, &kept);
-            }
-        }
-        *self.hosting.lock().await = Some(Hosting {
+        let mut hosting = Hosting {
             lock,
-            state,
-            link,
+            state: HomeState::Absent,
+            link: Arc::new(RelayLink::default()),
+            screen: ScreenHost::new(
+                self.runtime_root.clone(),
+                &self.generation,
+                Arc::clone(&kept),
+            ),
             kept,
             backend,
-        });
+        };
+        hosting.read(&self.home);
+        hosting.screen.listen();
+        if let HomeState::Hosted(identity) = &hosting.state
+            && let Some(record) = &identity.record
+            && let Some(endpoint) = record.relay_endpoint.clone()
+        {
+            self.start_link(&hosting, identity, endpoint);
+        }
+        *self.hosting.lock().await = Some(hosting);
     }
 
     async fn enable(
@@ -283,7 +357,7 @@ impl PhoneHubService {
                     .create(&hosting.lock, &request.owner_channel)
                     .map_err(storage_failure)?;
             }
-            hosting.state = self.home.state(&hosting.lock);
+            hosting.read(&self.home);
         }
         let identity = hosted(hosting)?;
         self.home
@@ -294,54 +368,40 @@ impl PhoneHubService {
                 &request.owner_channel,
             )
             .map_err(storage_failure)?;
-        stop_link(&hosting.link).await;
-        self.start_link(
-            &hosting.link,
-            identity,
-            request.relay_endpoint,
-            &hosting.backend,
-            &hosting.kept,
-        );
-        hosting.state = self.home.state(&hosting.lock);
+        hosting.stop_link().await;
+        self.start_link(hosting, identity, request.relay_endpoint);
+        hosting.read(&self.home);
         Ok(status(hosting))
     }
 
-    fn start_link(
-        &self,
-        link: &Arc<RelayLink>,
-        identity: &HostedIdentity,
-        endpoint: String,
-        backend: &Weak<ServiceState>,
-        kept: &KeptLayout,
-    ) {
+    fn start_link(&self, hosting: &Hosting, identity: &HostedIdentity, endpoint: String) {
         let Ok(tls) = dure_phone_hub::listener::server_config(&identity.certificate) else {
             eprintln!("[phone-hub] Could not build the hub's TLS config");
             return;
         };
         relay_dial::start_with_gateway(
-            link,
+            &hosting.link,
             endpoint,
             identity.server_id.clone(),
             Arc::clone(&identity.certificate),
             tls,
             Arc::clone(&identity.registry),
-            self.services(backend, kept.layout()),
+            self.services(hosting),
         );
     }
 
-    /// What a phone reaches through this backend, its sessions placed by
-    /// `layout`.
-    fn services(&self, backend: &Weak<ServiceState>, layout: Arc<LayoutState>) -> HubServices {
+    /// What a phone reaches through this backend.
+    fn services(&self, hosting: &Hosting) -> HubServices {
         let local = Arc::new(local_box::BackendBox {
             hmux: self.hmux.clone(),
         });
-        let chats = Arc::new(chats::BackendChats::new(Weak::clone(backend)));
+        let chats = Arc::new(chats::BackendChats::new(Weak::clone(&hosting.backend)));
         let check_identity = self.hmux.clone();
         let services = HubServices::with_gateway(
             Arc::new(LocalSessions {
                 box_id: THIS_BOX_ID.to_string(),
                 box_label: this_box_label(),
-                layout,
+                layout: hosting.kept.layout(),
                 chats: chats.clone(),
                 local: local.clone(),
                 remotes: Arc::new(NoRemoteBoxes),
@@ -370,6 +430,7 @@ impl PhoneHubService {
             now_ms: || crate::provider_timeline_journal::now_ms().unwrap_or(0),
             deadline: self.chat_deadline,
         }))
+        .observing_terminal_widths(Arc::clone(&hosting.screen.widths))
         .registering_push_with(Arc::clone(&self.push));
         match user_home() {
             Some(home) => services.browsing_folders_in(home),
@@ -377,13 +438,15 @@ impl PhoneHubService {
         }
     }
 
-    /// Stop hosting: the relay link stops and is joined before the lock goes,
-    /// so the next host's registration is the relay's route, and the kept
+    /// Stop hosting. The screen goes first, which answers every phone that
+    /// waits for it. The relay link then stops and is joined before the lock
+    /// goes, so the next host's registration is the relay's route, and the kept
     /// layout is written, so the next host reads it.
     pub(crate) async fn shutdown(&self) {
-        let Some(hosting) = self.hosting.lock().await.take() else {
+        let Some(mut hosting) = self.hosting.lock().await.take() else {
             return;
         };
+        hosting.screen.close();
         stop_link(&hosting.link).await;
         let kept = Arc::clone(&hosting.kept);
         let _ = tokio::task::spawn_blocking(move || kept.close()).await;
@@ -416,9 +479,8 @@ pub(crate) async fn host_when_active(state: Arc<ServiceState>) {
         return;
     }
     state.wait_for_mutation_authority().await;
-    if let Err(error) = state.phone_hub.host(Arc::downgrade(&state)).await {
-        eprintln!("[phone-hub] Could not host the phone hub: {error}");
-    }
+    let backend = Arc::downgrade(&state);
+    state.phone_hub.host_until_hosting(backend).await;
 }
 
 async fn stop_link(link: &Arc<RelayLink>) {
@@ -449,6 +511,8 @@ fn status(hosting: &Hosting) -> Value {
         "detail": detail,
         "fingerprint": identity.map(|identity| identity.certificate.fingerprint()),
         "serverId": identity.map(|identity| identity.server_id.clone()),
+        "ownerChannel": hosting.owner_channel(),
+        "screen": hosting.screen.status(),
         "devices": identity.and_then(|identity| identity.registry.list().ok()).map(|devices| devices.len()),
         "relay": relay,
     })
@@ -495,6 +559,13 @@ struct EnableRequest {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct StartOverRequest {
+    schema_version: u16,
+    owner_channel: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PairRequest {
     schema_version: u16,
     label: String,
@@ -530,6 +601,7 @@ macro_rules! versioned {
 versioned!(
     SchemaOnly,
     EnableRequest,
+    StartOverRequest,
     PairRequest,
     RevokeRequest,
     AlertRequest
