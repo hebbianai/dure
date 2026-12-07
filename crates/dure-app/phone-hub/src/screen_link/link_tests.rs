@@ -588,6 +588,20 @@ fn a_screen_that_stops_reading_is_let_go() {
     });
 }
 
+/// A refusal and an answer are often the last thing before the stream closes.
+#[test]
+fn what_was_said_before_the_stream_closed_is_still_read() {
+    let (mut peer, stream) = UnixStream::pair().unwrap();
+    peer.write_all(b"the answer").unwrap();
+    drop(peer);
+    let mut stream = UntilStream::new(stream, Instant::now() + SOON);
+    let mut said = String::new();
+    stream.read_to_string(&mut said).unwrap();
+    assert_eq!(said, "the answer");
+    assert!(stream.write_all(b"too late").is_err());
+    assert!(stream.into_unbounded().is_ok());
+}
+
 #[test]
 fn a_connection_that_says_nothing_is_closed() {
     let hub = Hub::hosting();

@@ -182,9 +182,10 @@ impl ChatBackend for ScreenChats {
             .stay_open()
             .map_err(|_| BackendFailure::deadline_exceeded())?;
         Ok(ChatChanges::told(|tell| {
-            // Ends with the watch: dropping `open` closes the stream. Every
-            // frame is a change; a later screen's costs the phone one read.
-            std::thread::spawn(move || {
+            // Ends with the watch: dropping `open` closes the stream. Without a
+            // thread the watch ends at once. Every frame is a change; a later
+            // screen's costs the phone one read.
+            let _ = std::thread::Builder::new().spawn(move || {
                 while frame::read_bytes(&mut changes, wire::MAX_REQUEST_BYTES).is_ok()
                     && tell.changed()
                 {}
