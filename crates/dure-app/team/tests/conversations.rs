@@ -4,9 +4,10 @@ mod support;
 
 use dure_team::conversation::{ConversationKind, Range, Visibility};
 use dure_team::host::{Answer, Command, Query, Refusal, Reply};
-use dure_team::id::ClientId;
-use dure_team::policy::DenyReason;
-use support::world::{World, conversation, principal};
+use dure_team::id::{ClientId, RelationId, ResourceId, ResourceKind, RoleName};
+use dure_team::policy::{Condition, DenyReason, RelationRow, Subject};
+use dure_team::resource::{ResourceRef, Scope};
+use support::world::{HARBOR, World, conversation, org, principal};
 
 fn messages(world: &World, person: &str, query: Query) -> (Vec<u64>, bool) {
     match world.ask(person, query) {
@@ -153,10 +154,19 @@ fn leaving_a_channel_ends_what_membership_gave() {
     );
     assert_eq!(world.run("prn-mina", leave), Ok(Reply::Done));
     assert_eq!(readable(&world, "prn-mina"), Vec::<String>::new());
-    // Mina was its moderator as the organization's owner: that row left
-    // with her membership, since it counts only beside it.
-    let seat = conversation("plans");
-    assert!(world.host.rows().iter().all(|row| row.object.id != seat));
+    // Nobody holds a row of their own there any more. Mina moderated as
+    // the organization's owner without one: what is left is the channel's
+    // own row that says owners who are members moderate, and it counts for
+    // nobody who is not a member.
+    let left: Vec<&RelationRow> = world
+        .host
+        .rows()
+        .iter()
+        .filter(|row| row.object.id == conversation("plans"))
+        .collect();
+    assert_eq!(left.len(), 1);
+    assert!(matches!(left[0].subject, Subject::Set(_)));
+    assert_eq!(left[0].role.as_str(), "conversation.moderator");
 }
 
 #[test]
@@ -640,6 +650,101 @@ fn the_organization_s_owner_moderates_only_where_she_is_a_member() {
         ),
         Err(Refusal::Denied(DenyReason::NoGrant))
     );
+}
+
+#[test]
+fn who_moderates_is_read_from_the_organization_when_it_is_asked() {
+    let mut world = World::harbor();
+    world.channel("prn-theo", "theos", Visibility::Open);
+    world.join("prn-zoe", "theos");
+    world.join("prn-mina", "theos");
+    for body in ["one", "two", "three"] {
+        world.post("prn-zoe", "theos", None, body, &[]);
+    }
+    let moderate = |seq: u64| Command::Moderate {
+        conversation: conversation("theos"),
+        seq,
+    };
+    let denied = Err(Refusal::Denied(DenyReason::NoGrant));
+    let on_harbor = |role: &str, person: &str| RelationRow {
+        id: RelationId::new(format!("r-{person}-{role}")).expect("valid"),
+        subject: Subject::Principal {
+            id: principal(person),
+        },
+        role: RoleName::new(role).expect("valid"),
+        object: ResourceRef::new(
+            Scope::Organization(org(HARBOR)),
+            ResourceKind::new("organization").expect("valid"),
+            ResourceId::of_organization(&org(HARBOR)),
+        ),
+        condition: Condition::default(),
+    };
+
+    // Theo is a member of his own channel and owns nothing: no moderator.
+    assert_eq!(world.run("prn-theo", moderate(1)), denied);
+    // He is made an owner of Harbor. Nothing is written on the channel,
+    // and he moderates where he is a member.
+    let rows = world.host.rows().len();
+    world
+        .host
+        .policy_facts()
+        .add_row(on_harbor("organization.owner", "prn-theo"));
+    assert_eq!(world.run("prn-theo", moderate(1)), Ok(Reply::Done));
+    assert_eq!(world.host.rows().len(), rows + 1);
+    // Mina joined after the channel was made, and moderates there too. She
+    // stops when she stops owning Harbor, and nothing of the channel's
+    // changes for that either.
+    assert_eq!(world.run("prn-mina", moderate(2)), Ok(Reply::Done));
+    let hers = RelationId::new("r-prn-mina-organization.owner").expect("valid");
+    world.host.policy_facts().remove_row(&hers);
+    assert_eq!(world.run("prn-mina", moderate(3)), denied);
+    assert_eq!(world.run("prn-theo", moderate(3)), Ok(Reply::Done));
+}
+
+#[test]
+fn someone_who_only_views_the_organization_gains_nothing_by_being_written_to() {
+    let mut world = World::harbor();
+    world.channel("prn-mina", "general", Visibility::Open);
+    world.join("prn-theo", "general");
+    // Vera views Harbor and reads the open channel. Theo writes to her.
+    let open = Command::OpenDm {
+        id: conversation("dm-theo-vera"),
+        with: principal("prn-vera"),
+        via: conversation("general"),
+    };
+    assert_eq!(
+        world.run("prn-theo", open),
+        Ok(Reply::Conversation {
+            id: conversation("dm-theo-vera")
+        })
+    );
+    world.post("prn-theo", "dm-theo-vera", None, "a word?", &[]);
+    // She reads it, and is alerted by it.
+    assert_eq!(readable(&world, "prn-vera"), ["dm-theo-vera", "general"]);
+    let read = world.ask("prn-vera", timeline("dm-theo-vera", Range::Latest, 10));
+    assert!(matches!(read, Ok(Answer::Messages(_))), "{read:?}");
+    assert_eq!(world.host.alerts().len(), 1);
+    assert_eq!(world.host.alerts()[0].principal, principal("prn-vera"));
+    // And does there nothing a member does: she neither answers, reacts
+    // nor adds a file.
+    let denied = Err(Refusal::Denied(DenyReason::NoGrant));
+    let answer = world.message("dm-theo-vera", None, "yes?", &[]);
+    assert_eq!(world.run("prn-vera", answer), denied);
+    let react = Command::React {
+        conversation: conversation("dm-theo-vera"),
+        seq: 1,
+        emoji: "👍".to_string(),
+        on: true,
+    };
+    assert_eq!(world.run("prn-vera", react), denied);
+    // A member written to is a member there, as before.
+    let with_zoe = Command::OpenDm {
+        id: conversation("dm-theo-zoe"),
+        with: principal("prn-zoe"),
+        via: conversation("general"),
+    };
+    world.run("prn-theo", with_zoe).expect("opened");
+    world.post("prn-zoe", "dm-theo-zoe", None, "hello", &[]);
 }
 
 #[test]

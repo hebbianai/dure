@@ -25,8 +25,6 @@ pub enum RowError {
     /// The role counts only beside another role the subject does not hold
     /// on this object: a moderator is a member first.
     RequiresRole,
-    /// A role that requires another is given to a principal, not to a set.
-    RequiresPrincipal,
     /// The set's role is not one that can be held on the set's object.
     SetRoleNotForObject,
     TooManySetRows,
@@ -81,9 +79,9 @@ pub fn check_row(
             }
         }
         Subject::Set(set) => {
-            if role.requires.is_some() {
-                return Err(RowError::RequiresPrincipal);
-            }
+            // A role that requires another may be given to a set. Who holds
+            // the other is not known here and changes later, so it is
+            // asked of each of the set's members when the row is read.
             if set.object.scope != row.object.scope {
                 return Err(RowError::Scope);
             }
