@@ -753,16 +753,22 @@ impl TerminalReplay {
             || (!self.has_pending_controller_input()
                 && !self.interrupt_requested
                 && !self.attention_input_since_raised
-                && self.foreground_settled())
+                && self.agent_runtime_state().is_some_and(|state| {
+                    state.is_settled_turn_failure() || state.is_settled_startup_gate()
+                }))
     }
 
-    /// The provider's foreground stopped where only someone's input moves it
-    /// on: its turn settled on an error, typed or not, or it waits at a gate
-    /// such as an expired sign-in. Background work it started may still run
-    /// beside it.
-    pub(super) fn foreground_settled(&self) -> bool {
-        self.agent_runtime_state()
-            .is_some_and(|state| state.is_settled_turn_failure() || state.is_settled_startup_gate())
+    /// The provider's foreground stopped on its login: its turn settled on a
+    /// usage or rate limit, or it waits at its sign-in. Background work it
+    /// started on that login meets the same stop, so its reports never move
+    /// the foreground on. After any other failure that work can still run,
+    /// and it keeps the session busy.
+    pub(super) fn stopped_on_its_login(&self) -> bool {
+        self.agent_runtime_state().is_some_and(|state| {
+            state.is_settled_at_provider_limit()
+                || (state.is_settled_startup_gate()
+                    && state.startup_gate == Some(AgentStartupGate::Login))
+        })
     }
 
     /// The gate the running provider last reported it is stopped at, such

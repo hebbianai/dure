@@ -1571,7 +1571,7 @@ impl TerminalReplay {
     /// any observation exists, lifecycle is never changed by a report, a
     /// `none` attention preserves the current attention episode unless the
     /// turn ended after key input that may have answered it, background work
-    /// alone never ends a failed turn or a gate, and `turn_completed`
+    /// alone never ends a limit or a sign-in, and `turn_completed`
     /// bypasses no-op suppression so completion counts always reach
     /// subscribers.
     pub fn apply_agent_state_report(
@@ -1719,12 +1719,13 @@ impl TerminalReplay {
         // attention detail must not churn or duplicate attention identities.
         // A working report legitimately ends the episode because non-none
         // attention always implies waiting. Background work alone does not
-        // end a failed turn or a gate: a subagent's tool call, or a stop that
-        // leaves tasks running, goes on beside a foreground that stays
-        // stopped, so the episode stands, waiting, as an idle report keeps
-        // it. An approval or a question may be that background work's own,
-        // which its next report answers.
-        let activity = if report.reports_only_background_work() && self.foreground_settled() {
+        // end a limit or a sign-in: a subagent's tool call, or a stop that
+        // leaves tasks running, cannot get past the login that stopped the
+        // foreground, so the episode stands, waiting, as an idle report keeps
+        // it. After any other failure that work still runs and is busy work,
+        // and an approval or a question may be its own, which its next
+        // report answers.
+        let activity = if report.reports_only_background_work() && self.stopped_on_its_login() {
             AgentRuntimeActivity::Waiting
         } else {
             report.projected_activity()

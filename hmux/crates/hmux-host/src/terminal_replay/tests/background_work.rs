@@ -138,21 +138,31 @@ fn background_work_cannot_grant_readiness_after_attention_or_survive_completion(
     );
 }
 
-/// A turn that failed, or a gate such as an expired sign-in, stops the
-/// foreground until someone sends input. Background work it left running
-/// goes on beside it: a subagent's tool call, or a stop that leaves tasks
-/// running, keeps the episode with its identity, its cause and its gate, so
-/// the session still reads as stopped there and recovery can act on it. The
-/// next foreground turn ends the episode.
+/// What the provider reports when its turn ended on `failure`, after report 1.
+fn failed_turn(failure: Option<AgentTurnFailure>) -> AgentStateReportObservation {
+    let mut failed = report(2, AgentRuntimeActivity::Waiting, false);
+    failed.attention = AgentRuntimeAttention::Error;
+    failed.turn_failure = failure;
+    failed
+}
+
+/// A usage or rate limit, or an expired sign-in, stops the foreground on its
+/// login until someone acts, and work on that login cannot go on either.
+/// Background work it left running goes on reporting beside it: a
+/// subagent's tool call, or a stop that leaves tasks running, keeps the
+/// episode with its identity, its cause and its gate, so the session still
+/// reads as stopped there and recovery can act on it. The next foreground
+/// turn ends the episode.
 #[test]
-fn background_work_leaves_a_failed_turn_or_a_gate_standing() {
-    let mut limited = report(2, AgentRuntimeActivity::Waiting, false);
-    limited.attention = AgentRuntimeAttention::Error;
-    limited.turn_failure = Some(AgentTurnFailure::RateLimit);
+fn background_work_leaves_a_limit_or_a_sign_in_standing() {
     let mut signed_out = report(2, AgentRuntimeActivity::Waiting, false);
     signed_out.attention = AgentRuntimeAttention::InputRequired;
     signed_out.startup_gate = Some(AgentStartupGate::Login);
-    for mut stopped_at in [limited, signed_out] {
+    for mut stopped_at in [
+        failed_turn(Some(AgentTurnFailure::RateLimit)),
+        failed_turn(Some(AgentTurnFailure::UsageLimit)),
+        signed_out,
+    ] {
         stopped_at.working_ttl_ms = None;
         let (mut replay, _) = provider_ready_for_agent_prompt();
         let now = Instant::now();
@@ -196,5 +206,41 @@ fn background_work_leaves_a_failed_turn_or_a_gate_standing() {
         assert_eq!(resumed.turn_failure, None);
         assert_eq!(resumed.startup_gate, None);
         assert!(!replay.is_stop_boundary());
+    }
+}
+
+/// Any other failed turn, such as a server error, leaves its login usable,
+/// so the subagent it left running is real work: its tool call reads as
+/// working, and the session is no stop boundary, so a switch that would end
+/// that work is refused as busy.
+#[test]
+fn background_work_after_another_failure_keeps_the_session_busy() {
+    for failure in [Some(AgentTurnFailure::ProviderError), None] {
+        let (mut replay, _) = provider_ready_for_agent_prompt();
+        let now = Instant::now();
+        replay
+            .apply_agent_state_report_at(report(1, AgentRuntimeActivity::Working, false), now)
+            .unwrap();
+        replay
+            .apply_agent_state_report_at(failed_turn(failure), now)
+            .unwrap();
+        assert!(replay.is_stop_boundary(), "{failure:?}");
+
+        let working = applied(
+            replay
+                .apply_agent_state_report_at(report(3, AgentRuntimeActivity::Working, true), now)
+                .unwrap(),
+        );
+        assert_eq!(
+            working.activity,
+            AgentRuntimeActivity::Working,
+            "{failure:?}"
+        );
+        assert_eq!(
+            working.attention,
+            AgentRuntimeAttention::None,
+            "{failure:?}"
+        );
+        assert!(!replay.is_stop_boundary(), "{failure:?}");
     }
 }
