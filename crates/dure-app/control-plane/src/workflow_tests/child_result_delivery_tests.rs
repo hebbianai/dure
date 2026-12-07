@@ -776,12 +776,12 @@ async fn a_chat_child_reports_each_outcome_once_after_moving_from_a_terminal() {
 /// A Chat coordinator's provider, as far as starting turns goes: it records
 /// the input of each turn it is asked to start.
 #[derive(Default)]
-struct RecordingCommands {
+pub(super) struct RecordingCommands {
     inputs: StdMutex<Vec<String>>,
 }
 
 impl RecordingCommands {
-    fn inputs(&self) -> Vec<String> {
+    pub(super) fn inputs(&self) -> Vec<String> {
         self.inputs.lock().unwrap().clone()
     }
 }
@@ -816,7 +816,9 @@ impl AgentProviderCommands for RecordingCommands {
 
 /// A coordinating Agent on the chat runtime, with its conversation and a
 /// running provider that records the turns it starts.
-async fn chat_coordinator(state: &ServiceState) -> (ChatConversation, Arc<RecordingCommands>) {
+pub(super) async fn chat_coordinator(
+    state: &ServiceState,
+) -> (ChatConversation, Arc<RecordingCommands>) {
     let agent = AgentIdV1::new("chat-coordinator").unwrap();
     let provider = ProviderIdV1::new("codex").unwrap();
     state

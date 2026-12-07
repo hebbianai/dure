@@ -1,0 +1,492 @@
+//! The backend's phone hub lists and drives this backend's own chat agents,
+//! with no desktop app to name them (#1246).
+use super::child_result_delivery_tests::{chat_coordinator, spawn_linked_child};
+use super::*;
+use crate::agent_conversation::{AgentProviderCommandFuture, AgentProviderCommands};
+use crate::phone_hub::test_support::{Phone, relay, turn_on};
+use dure_app::{AgentQueuedTurnStore as _, AgentStartTurnIntentV1, AgentTimelineMessageRoleV1};
+use dure_hub_protocol::agent_chat::{
+    AgentChatActionState, AgentChatDelivery, AgentChatItem, AgentChatRefusal,
+    HubAgentChatActionResult, HubAgentChatTimelineResult, HubAgentChatWatchEvent,
+};
+use dure_hub_protocol::hello::HubRequest;
+use dure_hub_protocol::watch::WatchSignal;
+use dure_phone_hub::host::THIS_BOX_ID;
+use dure_phone_hub::test_phone;
+use tokio::time::Duration;
+
+const AGENT: &str = "chat-coordinator";
+
+/// The backend with its hub on and a phone paired, as the backend that may
+/// change agents.
+async fn hosted(mut state: ServiceState) -> (Arc<ServiceState>, Phone) {
+    make_fixture_mutation_authority(&mut state);
+    let state = Arc::new(state);
+    let backend = Arc::downgrade(&state);
+    state.phone_hub.host(backend).await.unwrap();
+    turn_on(&state.phone_hub, &relay()).await;
+    let phone = Phone::pair(&state.phone_hub).await;
+    (state, phone)
+}
+
+async fn timeline(phone: &Phone) -> HubAgentChatTimelineResult {
+    phone
+        .ask(HubRequest::AgentChatTimelineV1 {
+            box_id: THIS_BOX_ID.into(),
+            agent_id: AGENT.into(),
+            before: None,
+            limit: None,
+        })
+        .await
+}
+
+async fn send(phone: &Phone, action_id: &str, text: &str) -> HubAgentChatActionResult {
+    send_to(phone, AGENT, action_id, text).await
+}
+
+async fn send_to(
+    phone: &Phone,
+    agent_id: &str,
+    action_id: &str,
+    text: &str,
+) -> HubAgentChatActionResult {
+    phone
+        .ask(HubRequest::AgentChatSendV1 {
+            box_id: THIS_BOX_ID.into(),
+            agent_id: agent_id.into(),
+            action_id: action_id.into(),
+            text: text.into(),
+        })
+        .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_lists_reads_watches_and_messages_a_chat_agent_with_no_app() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    let (mut conversation, provider) = chat_coordinator(&state).await;
+    let (state, phone) = hosted(state).await;
+
+    // List: by the name this backend records, on this box.
+    let listed = phone.catalog().await.chat_sessions;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].agent_id, AGENT);
+    assert_eq!(listed[0].display_title.as_deref(), Some("Chat coordinator"));
+    assert_eq!(listed[0].provider_id, "codex");
+    assert_eq!(listed[0].box_id, THIS_BOX_ID);
+    assert!(listed[0].watch);
+
+    // Watch, then read: a change is told, and the read shows it.
+    let (told, signals) = std::sync::mpsc::channel();
+    std::thread::spawn({
+        let phone = phone.clone();
+        move || {
+            let mut stream = phone.connect(HubRequest::AgentChatWatchV1 {
+                box_id: THIS_BOX_ID.into(),
+                agent_id: AGENT.into(),
+            });
+            while let Ok(event) = test_phone::answer::<HubAgentChatWatchEvent>(&mut stream) {
+                if told.send(event.signal).is_err() {
+                    return;
+                }
+            }
+        }
+    });
+    let (signals, opened) = next_signal(signals).await;
+    assert_eq!(opened, WatchSignal::Watching);
+    conversation
+        .commit(
+            &state,
+            vec![conversation.message(
+                "answer-1",
+                AgentTimelineMessageRoleV1::Assistant,
+                "The menu is fixed.",
+            )],
+        )
+        .await;
+    let (_signals, changed) = next_signal(signals).await;
+    assert_eq!(changed, WatchSignal::Changed);
+    let read = timeline(&phone).await.timeline.expect("a timeline");
+    assert!(
+        read.items.iter().any(
+            |item| matches!(item, AgentChatItem::Message { text, .. } if text == "The menu is fixed.")
+        ),
+        "{read:?}"
+    );
+
+    // Send: the provider starts the turn, and the same press sends it once.
+    for _ in 0..2 {
+        let sent = send(&phone, "press-1", "Run the tests again").await;
+        assert_eq!(sent.state, AgentChatActionState::Done, "{sent:?}");
+        assert_eq!(sent.delivery, Some(AgentChatDelivery::Started));
+    }
+    assert_eq!(provider.inputs(), ["Run the tests again"]);
+
+    // An agent that was stopped is no longer offered, and takes no message.
+    conversation.stop(&state).await;
+    assert_eq!(phone.catalog().await.chat_sessions, []);
+    let refused = send(&phone, "press-2", "Are you there?").await;
+    assert_eq!(refused.code, Some(AgentChatRefusal::AgentNotFound));
+    assert_eq!(provider.inputs(), ["Run the tests again"]);
+    state.phone_hub.shutdown().await;
+}
+
+/// An agent whose provider ended keeps its place: the message waits in its
+/// conversation, which is what makes the backend start the provider again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_agent_whose_provider_ended_is_still_listed_and_keeps_the_message() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    let (conversation, provider) = chat_coordinator(&state).await;
+    let (state, phone) = hosted(state).await;
+    let binding = &conversation.binding;
+    assert!(
+        state
+            .agent_conversation_runtimes
+            .retire(&binding.interaction_session_id, &binding.runtime)
+            .unwrap()
+    );
+
+    assert_eq!(phone.catalog().await.chat_sessions.len(), 1);
+    let sent = send(&phone, "press-1", "Run the tests again").await;
+    assert_eq!(
+        sent.delivery,
+        Some(AgentChatDelivery::Relaunching),
+        "{sent:?}"
+    );
+    assert!(provider.inputs().is_empty());
+    let queued = state.store.agents_with_queued_turns().await.unwrap();
+    assert_eq!(queued, std::slice::from_ref(&binding.agent_id));
+    state.phone_hub.shutdown().await;
+}
+
+/// The list reads each Agent's runtime only for those that may be on chat, so
+/// a computer with many finished conversations answers as fast as one with
+/// none. An Agent between runtimes is still one of them.
+#[tokio::test]
+async fn only_agents_that_may_be_on_chat_are_read_for_the_list() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    let possible = async || {
+        let agents = state.store.possible_chat_agents().await.unwrap();
+        agents
+            .into_iter()
+            .map(|agent| agent.agent_id.to_string())
+            .collect::<Vec<_>>()
+    };
+    let (conversation, _) = chat_coordinator(&state).await;
+    assert_eq!(possible().await, [AGENT]);
+
+    // An Agent that moved to a terminal keeps its conversation's record.
+    let selection = state
+        .store
+        .agent_runtime_selection(&conversation.binding.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let terminal = AgentIdV1::new("in-a-terminal").unwrap();
+    state
+        .store
+        .upsert_agent(&AgentRecordV1 {
+            agent_id: terminal.clone(),
+            workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
+            provider_id: selection.provider_id.clone(),
+            display_name: "In a terminal".into(),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        })
+        .await
+        .unwrap();
+    state
+        .store
+        .create_agent_interaction(&AgentInteractionBindingV1 {
+            agent_id: terminal.clone(),
+            interaction_session_id: AgentInteractionSessionIdV1::new("left-behind").unwrap(),
+            timeline_epoch: AgentTimelineEpochV1::new("left-behind").unwrap(),
+            ..conversation.binding.clone()
+        })
+        .await
+        .unwrap();
+    state
+        .store
+        .initialize_agent_runtime_selection(&AgentRuntimeSelectionV1 {
+            agent_id: terminal,
+            interaction_profile: AgentInteractionProfileV1::NativeCli,
+            ..selection
+        })
+        .await
+        .unwrap();
+    assert_eq!(possible().await, [AGENT]);
+
+    conversation.stop(&state).await;
+    assert!(possible().await.is_empty());
+}
+
+#[tokio::test]
+async fn an_agent_whose_runtime_is_changing_may_be_on_chat() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    let (agent_id, _) = admit_structured_to_native_transition(&state).await;
+    let possible = state.store.possible_chat_agents().await.unwrap();
+    assert_eq!(possible.len(), 1);
+    assert_eq!(possible[0].agent_id, agent_id);
+}
+
+/// A terminal Agent that ran on chat once keeps that conversation's record.
+/// While it changes from one terminal to another (it hibernates, or takes
+/// another model) no chat runtime comes: a message would wait forever.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_terminal_agent_with_an_old_conversation_is_never_on_chat_while_it_changes() {
+    let (_root, state, _, _) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
+    prepare_exact_session_run(&state).await;
+    let (terminal, _repository) = spawn_linked_child(&state).await;
+    let agent_id = terminal.plan.agent_id.clone();
+    let source = state
+        .store
+        .agent_runtime_selection(&agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let authority = state
+        .store
+        .agent_checkpoint_binding_authority(&agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    state
+        .store
+        .create_agent_interaction(&AgentInteractionBindingV1 {
+            schema_version: 1,
+            interaction_session_id: AgentInteractionSessionIdV1::new("old-chat").unwrap(),
+            agent_id: agent_id.clone(),
+            provider_id: source.provider_id.clone(),
+            execution_profile: source.execution_profile.clone(),
+            provider_conversation_ref: None,
+            runtime: AgentProviderRuntimeFenceV1 {
+                runtime_generation: "old-chat-runtime".into(),
+                provider_epoch: "old-chat-provider".into(),
+            },
+            timeline_epoch: AgentTimelineEpochV1::new("old-chat").unwrap(),
+            binding_revision: 1,
+            history_complete: true,
+            created_at_ms: 10,
+            updated_at_ms: 10,
+        })
+        .await
+        .unwrap();
+    let at_ms = source.updated_at_ms + 1;
+    state
+        .store
+        .admit_agent_runtime_transition(&AgentRuntimeTransitionIntentV1 {
+            schema_version: 1,
+            operation_id: OperationIdV1::new("terminal-to-terminal").unwrap(),
+            idempotency_key: "terminal-to-terminal-key".into(),
+            source: source.clone(),
+            source_authority: AgentRuntimeBindingAuthorityV1::NativeCli { authority },
+            source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
+            provider_conversation_ref: dure_app::AgentProviderConversationPlanV1::fresh(),
+            target_interaction_profile: AgentInteractionProfileV1::NativeCli,
+            target_execution_profile: source.execution_profile.clone(),
+            target_launch_selection: Some(dure_app::AgentRuntimeLaunchSelectionV1 {
+                model: Some(dure_app::AgentSpawnModelSelectionV1::parse("another-model").unwrap()),
+                effort: None,
+                permission_mode: None,
+            }),
+            workspace_move: None,
+            requested_at_ms: at_ms,
+        })
+        .await
+        .unwrap();
+
+    assert!(state.store.possible_chat_agents().await.unwrap().is_empty());
+    assert!(
+        crate::agent_conversation_outcome::chat_runtime(&state.store, &agent_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let (state, phone) = hosted(state).await;
+    assert_eq!(phone.catalog().await.chat_sessions, []);
+    let refused = send_to(&phone, agent_id.as_str(), "press-1", "Are you there?").await;
+    assert_eq!(
+        refused.code,
+        Some(AgentChatRefusal::AgentNotFound),
+        "{refused:?}"
+    );
+    assert!(
+        state
+            .store
+            .agents_with_queued_turns()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    state.phone_hub.shutdown().await;
+}
+
+/// A provider that takes each turn and never answers for it.
+#[derive(Default)]
+struct StalledCommands {
+    started: AtomicUsize,
+}
+
+impl AgentProviderCommands for StalledCommands {
+    fn start_turn<'a>(
+        &'a self,
+        _: &'a AgentInteractionBindingV1,
+        _: &'a AgentStartTurnIntentV1,
+    ) -> AgentProviderCommandFuture<'a> {
+        self.started.fetch_add(1, Ordering::SeqCst);
+        Box::pin(std::future::pending())
+    }
+
+    fn answer_pending<'a>(
+        &'a self,
+        _: &'a AgentInteractionBindingV1,
+        _: &'a dure_app::AgentPendingAnswerIntentV1,
+        _: &'a dure_app::AgentPendingRequestV1,
+    ) -> AgentProviderCommandFuture<'a> {
+        Box::pin(std::future::pending())
+    }
+
+    fn interrupt_turn<'a>(
+        &'a self,
+        _: &'a AgentInteractionBindingV1,
+        _: &'a dure_app::AgentInterruptTurnRequestV1,
+    ) -> AgentProviderCommandFuture<'a> {
+        Box::pin(std::future::pending())
+    }
+}
+
+/// A provider that never answers holds neither the phone nor the hub: the
+/// phone is told that the message is not confirmed, a second press does not
+/// send it again, and the hub still turns off.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_provider_that_never_answers_holds_neither_the_phone_nor_the_hub() {
+    let (_root, mut state, _, _) = fixture(Vec::new()).await;
+    let (conversation, _) = chat_coordinator(&state).await;
+    let stalled = Arc::new(StalledCommands::default());
+    state
+        .agent_conversation_runtimes
+        .register(conversation.binding.clone(), stalled.clone())
+        .unwrap();
+    state.phone_hub.chat_deadline = Duration::from_secs(1);
+    let (state, phone) = hosted(state).await;
+
+    let pressed = std::time::Instant::now();
+    for _ in 0..2 {
+        let sent = send(&phone, "press-1", "Are you there?").await;
+        assert_eq!(sent.state, AgentChatActionState::Unknown, "{sent:?}");
+    }
+    assert!(pressed.elapsed() < Duration::from_secs(8));
+    assert_eq!(stalled.started.load(Ordering::SeqCst), 1);
+    tokio::time::timeout(Duration::from_secs(5), state.phone_hub.shutdown())
+        .await
+        .expect("the hub waits for the provider");
+}
+
+/// While another backend takes over, this one still answers phones, and
+/// changes no agent: the desktop's same request is refused too. The same press
+/// works once a backend may write again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backend_that_is_being_replaced_takes_no_message_from_a_phone() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    let (_conversation, provider) = chat_coordinator(&state).await;
+    let (state, phone) = hosted(state).await;
+    let mut replacement = state.descriptor.clone();
+    replacement.generation = random_generation().unwrap();
+    write_descriptor(&state.canonical_descriptor_path, &replacement).unwrap();
+    assert!(!state.is_mutation_authority());
+
+    assert!(timeline(&phone).await.timeline.is_some());
+    let refused = send(&phone, "press-1", "Run the tests").await;
+    assert_eq!(refused.state, AgentChatActionState::Refused, "{refused:?}");
+    assert_eq!(refused.code, Some(AgentChatRefusal::Unavailable));
+    assert!(provider.inputs().is_empty());
+    let queued = state.store.agents_with_queued_turns().await.unwrap();
+    assert!(queued.is_empty());
+
+    write_descriptor(&state.canonical_descriptor_path, &state.descriptor).unwrap();
+    let sent = send(&phone, "press-1", "Run the tests").await;
+    assert_eq!(sent.delivery, Some(AgentChatDelivery::Started), "{sent:?}");
+    assert_eq!(provider.inputs(), ["Run the tests"]);
+    state.phone_hub.shutdown().await;
+}
+
+/// An agent whose records do not agree is not read as one that is not there:
+/// the phone is told the list may be short, and still gets the others.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_that_cannot_be_read_is_reported_beside_the_others() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    let (conversation, _) = chat_coordinator(&state).await;
+    let selection = state
+        .store
+        .agent_runtime_selection(&conversation.binding.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let unreadable = AgentIdV1::new("unreadable").unwrap();
+    state
+        .store
+        .upsert_agent(&AgentRecordV1 {
+            agent_id: unreadable.clone(),
+            workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
+            provider_id: selection.provider_id.clone(),
+            display_name: "Unreadable".into(),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        })
+        .await
+        .unwrap();
+    state
+        .store
+        .create_agent_interaction(&AgentInteractionBindingV1 {
+            agent_id: unreadable.clone(),
+            interaction_session_id: AgentInteractionSessionIdV1::new("unreadable").unwrap(),
+            timeline_epoch: AgentTimelineEpochV1::new("unreadable").unwrap(),
+            execution_profile: AgentExecutionProfileV1::CredentialReference {
+                reference_id: "another-account".into(),
+                credential_generation: None,
+            },
+            ..conversation.binding.clone()
+        })
+        .await
+        .unwrap();
+    state
+        .store
+        .initialize_agent_runtime_selection(&AgentRuntimeSelectionV1 {
+            agent_id: unreadable.clone(),
+            ..selection
+        })
+        .await
+        .unwrap();
+    assert!(
+        crate::agent_conversation_outcome::chat_runtime(&state.store, &unreadable)
+            .await
+            .is_err()
+    );
+    let (state, phone) = hosted(state).await;
+
+    let catalog = phone.catalog().await;
+    assert_eq!(catalog.chat_sessions.len(), 1);
+    assert_eq!(catalog.chat_sessions[0].agent_id, AGENT);
+    assert!(
+        catalog
+            .unreachable
+            .iter()
+            .any(|unread| unread.detail.contains("could not read its chat agents")),
+        "{:?}",
+        catalog.unreachable
+    );
+    state.phone_hub.shutdown().await;
+}
+
+async fn next_signal(
+    signals: std::sync::mpsc::Receiver<WatchSignal>,
+) -> (std::sync::mpsc::Receiver<WatchSignal>, WatchSignal) {
+    tokio::task::spawn_blocking(move || {
+        let signal = signals
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the watch tells the phone");
+        (signals, signal)
+    })
+    .await
+    .unwrap()
+}

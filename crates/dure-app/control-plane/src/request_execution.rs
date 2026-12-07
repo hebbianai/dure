@@ -18,6 +18,14 @@ pub(super) struct RequestExecutionPolicy {
     action: ResponseDeadlineAction,
 }
 
+impl RequestExecutionPolicy {
+    /// The same policy for a client that waits no longer than `limit`.
+    pub(super) fn within(mut self, limit: Duration) -> Self {
+        self.response_deadline = self.response_deadline.min(limit);
+        self
+    }
+}
+
 #[derive(Debug)]
 pub(super) enum RequestExecutionOutcome<T> {
     Completed(T),

@@ -27,11 +27,13 @@
 //! 소유자 결정이다. 억지로 "분류 없음" 묶음을 만들면 사용자가 정리한 적 없는
 //! 것들이 화면 아래에 쌓이고, 그건 사이드바를 정리한 사람이 보려던 화면이 아니다.
 
+use super::host::{ChatAgents, ListedChats};
 use dure_hub_protocol::agent_chat::HubChatSession;
 use dure_hub_protocol::catalog::{CatalogLayout, SessionPlacement as WirePlacement};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Mutex;
+use std::time::Duration;
 
 /// 사이드바 한 줄이 속한 자리.
 ///
@@ -68,9 +70,9 @@ pub struct RemoteHost {
 
 /// A chat-owned agent the sidebar shows (#562).
 ///
-/// It is not an Hmux session, so the catalog cannot find it in a census: the
-/// screen, which holds the agent registry, names it here. Its seat in
-/// `placements` is keyed by `agent_id`.
+/// The screen names the agents its sidebar shows here; a hub hosted by the
+/// backend names them from its own records ([`super::host::ChatAgents`]). An
+/// agent's seat in `placements` is keyed by `agent_id`.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct ChatAgent {
     pub agent_id: String,
@@ -78,6 +80,10 @@ pub struct ChatAgent {
     /// names it; the hub routes the phone's requests by it.
     pub backend_profile_id: String,
     pub provider_id: String,
+    /// The name its backend records, for an agent with no seat. The screen
+    /// sends none: each agent it lists has a seat, whose title is drawn.
+    #[serde(default, skip)]
+    pub name: Option<String>,
 }
 
 /// 화면이 내려보낸 배치 전체.
@@ -103,26 +109,36 @@ impl SidebarLayout {
         }
     }
 
-    /// The chat-owned agents the phone may open, on this desktop's box. Only
-    /// placed agents are listed, like sessions: the phone draws no row the
-    /// sidebar does not show.
-    #[must_use]
-    pub fn chat_sessions(&self, box_id: &str, box_label: &str) -> Vec<HubChatSession> {
+    fn placed_chat_agents(&self) -> impl Iterator<Item = &ChatAgent> {
         self.chat_agents
             .iter()
-            .filter_map(|agent| {
-                let seat = self.placements.get(&agent.agent_id)?;
-                Some(HubChatSession {
-                    agent_id: agent.agent_id.clone(),
-                    provider_id: agent.provider_id.clone(),
-                    display_title: Some(seat.title.clone()),
-                    presentation: seat.presentation.clone(),
+            .filter(|agent| self.placements.contains_key(&agent.agent_id))
+    }
+
+    /// The chat-owned `agents` as the phone lists them on this box, each
+    /// drawn by its seat if it has one.
+    #[must_use]
+    pub fn chat_sessions(
+        &self,
+        agents: Vec<ChatAgent>,
+        box_id: &str,
+        box_label: &str,
+    ) -> Vec<HubChatSession> {
+        agents
+            .into_iter()
+            .map(|agent| {
+                let seat = self.placements.get(&agent.agent_id);
+                HubChatSession {
+                    display_title: seat.map(|seat| seat.title.clone()).or(agent.name),
+                    presentation: seat.and_then(|seat| seat.presentation.clone()),
+                    agent_id: agent.agent_id,
+                    provider_id: agent.provider_id,
                     box_id: box_id.to_string(),
                     box_label: box_label.to_string(),
                     // `server.rs` serves `AgentChatWatchV1` for every agent
                     // it lists.
                     watch: true,
-                })
+                }
             })
             .collect()
     }
@@ -151,20 +167,6 @@ impl LayoutState {
             .lock()
             .map(|layout| layout.clone())
             .unwrap_or_default()
-    }
-
-    /// The chat-owned agent the sidebar listed under this id, if any.
-    #[must_use]
-    pub fn chat_agent(&self, agent_id: &str) -> Option<ChatAgent> {
-        self.layout.lock().ok().and_then(|layout| {
-            layout
-                .chat_agents
-                .iter()
-                .find(|agent| {
-                    agent.agent_id == agent_id && layout.placements.contains_key(agent_id)
-                })
-                .cloned()
-        })
     }
 
     #[must_use]
@@ -215,6 +217,25 @@ impl LayoutState {
                 .collect(),
             desktop_order: layout.desktop_order.clone(),
         })
+    }
+}
+
+/// The chat-owned agents the sidebar shows. Only placed agents are listed,
+/// like sessions: the phone draws no row the sidebar does not show.
+impl ChatAgents for LayoutState {
+    fn list(&self, layout: &SidebarLayout, _within: Duration) -> ListedChats {
+        ListedChats {
+            agents: layout.placed_chat_agents().cloned().collect(),
+            unread: None,
+        }
+    }
+
+    fn find(&self, agent_id: &str, _within: Duration) -> Result<Option<ChatAgent>, String> {
+        Ok(self
+            .get()
+            .placed_chat_agents()
+            .find(|agent| agent.agent_id == agent_id)
+            .cloned())
     }
 }
 
@@ -280,6 +301,7 @@ mod tests {
             agent_id: agent_id.to_string(),
             backend_profile_id: "local".to_string(),
             provider_id: "claude".to_string(),
+            name: None,
         };
         state.set(SidebarLayout {
             placements: HashMap::from([("agent-1".to_string(), placement("Workspace", "dure", 0))]),
@@ -287,15 +309,20 @@ mod tests {
             chat_agents: vec![chat("agent-1"), chat("agent-unplaced")],
             ..Default::default()
         });
-        let listed = state.get().chat_sessions("this-laptop", "Laptop");
+        let layout = state.get();
+        let agents = state.list(&layout, Duration::ZERO).agents;
+        let listed = layout.chat_sessions(agents, "this-laptop", "Laptop");
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].agent_id, "agent-1");
         assert_eq!(listed[0].display_title.as_deref(), Some("mobile"));
         assert_eq!(listed[0].box_id, "this-laptop");
         assert!(listed[0].watch, "this desktop answers the chat's watch");
-        assert_eq!(state.chat_agent("agent-1"), Some(chat("agent-1")));
-        assert_eq!(state.chat_agent("agent-unplaced"), None);
-        assert_eq!(state.chat_agent("agent-unknown"), None);
+        assert_eq!(
+            state.find("agent-1", Duration::ZERO),
+            Ok(Some(chat("agent-1")))
+        );
+        assert_eq!(state.find("agent-unplaced", Duration::ZERO), Ok(None));
+        assert_eq!(state.find("agent-unknown", Duration::ZERO), Ok(None));
     }
 
     /// The screen names a row's Agent and its manager in the presentation it
