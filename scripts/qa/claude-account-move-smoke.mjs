@@ -4,9 +4,10 @@
 // Claude Code records the login a conversation began on. Resumed under another
 // login it first opens "This session belongs to another account" and waits,
 // when the login has that check on. Each step here starts Claude on such a
-// login through Dure's own launch path: a person's account switch, a wake on
-// the account it was switched to, automatic recovery from a usage limit, and
-// `dure runs resume --account`. The stand-in logins are backed by no account
+// login through Dure's own launch path: a person's account switch, a restart
+// and a wake on the account it was switched to, automatic recovery from a
+// usage limit, and `dure runs resume --account`. The stand-in logins are backed
+// by no account
 // (scripts/qa/lib/claude-login-standin.mjs).
 //
 // Run with run-hmux-tests.mjs, with `claude` on PATH, DURE_QA_HMUX_BIN,
@@ -214,10 +215,16 @@ try {
   await ask(agentId, "QA_AFTER_SWITCH", "bo");
   passed("switched by a person", { login: "bo" });
 
-  // Claude still records ada as the owner, so a later launch on bo asks again.
-  await ready(agentId, conversation, "before sleep");
-  const { revision } = await selected(agentId);
-  await dure("runtime", "hibernate", agentId, "--expected-revision", String(revision));
+  // Claude still records ada as the owner, so every later launch on bo asks
+  // again: a restart in place, and a wake of the runtime that restart left.
+  await ready(agentId, conversation, "before restart");
+  const moved = await selected(agentId);
+  await dure("runs", "resume", agentId, "--confirm-restart");
+  await ready(agentId, conversation, "restart on bo");
+  const restarted = await selected(agentId);
+  assert.notEqual(restarted.sessionId, moved.sessionId, "the restart did not replace the runtime");
+  passed("restarted on the same account", { login: "bo" });
+  await dure("runtime", "hibernate", agentId, "--expected-revision", String(restarted.revision));
   await dure("runs", "resume", agentId, "--confirm-restart");
   await ready(agentId, conversation, "wake on bo");
   passed("woke on the same account", { login: "bo" });

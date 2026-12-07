@@ -684,6 +684,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
         agent_runtime_changes: crate::agent_runtime_changes::topic(),
         agent_manager_changes: crate::agent_manager::changes_topic(),
         agent_runtime_recovery_wake: Notify::new(),
+        native_recovery_watches: Default::default(),
         stable_runtime_requests: Default::default(),
         managed_rehost_recovery_wake: Notify::new(),
         goal_wakeup: Notify::new(),

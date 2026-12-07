@@ -1866,6 +1866,14 @@ mod tests {
     }
 
     #[test]
+    fn the_conversation_account_question_needs_no_capability_of_its_own() {
+        assert_eq!(
+            operation_capability("agent_runtime.conversation_account.inspect"),
+            Some("agent_runtime.projection.inspect")
+        );
+    }
+
+    #[test]
     fn agent_runtime_lifecycle_uses_its_exact_negotiated_capabilities() {
         for operation in [
             "agent_runtime.inspect",
