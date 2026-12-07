@@ -18,18 +18,71 @@ use crate::resource::{ResourceRef, Scope};
 /// entry.
 pub const AUDIT_WINDOW_MS: i64 = 5 * 60 * 1_000;
 
-/// The most denials recorded for one asker in one window. Each one names
-/// what was asked for, so whoever is denied chooses what is written:
-/// without a bound, asking for one thing after another that does not exist
-/// would fill the log. What is denied past the bound is denied all the
-/// same, and not recorded until the next window.
+/// The most denials recorded for one caller in one window: what a person
+/// was denied, and what every agent their backend spoke for was denied,
+/// together. Each one names what was asked for, so whoever is denied
+/// chooses what is written: without a bound, asking for one thing after
+/// another that does not exist would fill the log, and with a bound for
+/// each agent, so would registering more agents. What is denied past the
+/// bound is denied all the same, and not recorded until the next window.
 pub const MAX_DENIALS_RECORDED: usize = 20;
+/// The longest name of a reason.
+const MAX_DENIAL_BYTES: usize = 64;
 
 /// What the first entry of a log names as the hash before it.
 pub const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
 /// The first line of what is hashed. A change to what is hashed changes it.
 const FORM: &str = "dure.team.audit/v1";
+
+/// Why a request was denied, by the name it was written with: a
+/// [`DenyReason`] as a document names it.
+///
+/// It is kept as the name, not as the reason this build reads it as. An
+/// entry a newer host wrote with a reason this build does not know still
+/// hashes to what it says, and its chain still verifies.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Denial(String);
+
+impl Denial {
+    pub fn of(reason: DenyReason) -> Self {
+        let name = serde_json::to_value(reason)
+            .ok()
+            .and_then(|name| name.as_str().map(str::to_string));
+        Self(name.unwrap_or_else(|| "unknown".to_string()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// The reason as this build knows it: one it does not know reads as
+    /// [`DenyReason::Unknown`].
+    pub fn reason(&self) -> DenyReason {
+        serde_json::from_value(self.0.as_str().into()).unwrap_or(DenyReason::Unknown)
+    }
+}
+
+impl TryFrom<String> for Denial {
+    type Error = &'static str;
+
+    /// A reason's name is a short run of lowercase letters, digits and
+    /// `_`: nothing that could be read as another line of what is hashed.
+    fn try_from(name: String) -> Result<Self, Self::Error> {
+        let named = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_';
+        if name.is_empty() || name.len() > MAX_DENIAL_BYTES || !name.bytes().all(named) {
+            return Err("not a reason's name");
+        }
+        Ok(Self(name))
+    }
+}
+
+impl From<Denial> for String {
+    fn from(denial: Denial) -> Self {
+        denial.0
+    }
+}
 
 /// One thing that was asked of a host, and how it was decided.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -38,6 +91,9 @@ pub struct AuditRecord {
     pub at_ms: i64,
     /// Who it was asked as: a person, or the agent a backend spoke for.
     pub principal: PrincipalId,
+    /// Whose device or backend asked, as the transport proved: the person
+    /// themselves, or for an agent, the person whose backend spoke for it.
+    pub caller: PrincipalId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device: Option<DeviceId>,
     /// The backend it came through, when the transport proved one.
@@ -50,7 +106,7 @@ pub struct AuditRecord {
     pub resource: ResourceRef,
     /// Why it was denied. Absent for what was allowed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub denied: Option<DenyReason>,
+    pub denied: Option<Denial>,
 }
 
 impl AuditRecord {
@@ -106,18 +162,14 @@ fn hash_of(seq: u64, previous_hash: &str, record: &AuditRecord) -> String {
         Scope::Home(id) => format!("home:{id}"),
     };
     let for_whom: Vec<&str> = record.for_whom.iter().map(PrincipalId::as_str).collect();
-    let denied = record.denied.map(|reason| {
-        serde_json::to_value(reason)
-            .ok()
-            .and_then(|name| name.as_str().map(str::to_string))
-            .unwrap_or_default()
-    });
+    let denied = record.denied.as_ref().map(Denial::as_str);
     let lines = [
         FORM.to_string(),
         seq.to_string(),
         previous_hash.to_string(),
         record.at_ms.to_string(),
         record.principal.to_string(),
+        record.caller.to_string(),
         record
             .device
             .as_ref()
@@ -131,7 +183,7 @@ fn hash_of(seq: u64, previous_hash: &str, record: &AuditRecord) -> String {
         for_whom.join(","),
         record.action.to_string(),
         format!("{scope}/{}/{}", record.resource.kind, record.resource.id),
-        denied.as_deref().unwrap_or(absent).to_string(),
+        denied.unwrap_or(absent).to_string(),
     ];
     Sha256::digest(lines.join("\n").as_bytes())
         .iter()
@@ -182,6 +234,7 @@ mod tests {
         AuditRecord {
             at_ms,
             principal: PrincipalId::new("prn-theo").expect("valid"),
+            caller: PrincipalId::new("prn-theo").expect("valid"),
             device: None,
             home: None,
             for_whom: Vec::new(),
@@ -267,7 +320,7 @@ mod tests {
         assert!(first.repeats(&record(2_000, "conversation.read")));
         assert!(!first.repeats(&record(1_000, "message.post")));
         let denied = AuditRecord {
-            denied: Some(DenyReason::NoGrant),
+            denied: Some(Denial::of(DenyReason::NoGrant)),
             ..first.clone()
         };
         assert!(!first.repeats(&denied));

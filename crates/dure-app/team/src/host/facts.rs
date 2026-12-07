@@ -98,7 +98,9 @@ pub trait HostFacts: PolicyFacts {
     fn upload_by_client(&self, uploader: &PrincipalId, client_id: &ClientId) -> Option<Upload>;
 
     /// The bytes of every file kept for `member`, whether a message carries
-    /// it yet or not.
+    /// it yet or not. One number a store keeps for each member as files
+    /// come and go: asked on every upload, it is not a sum over their
+    /// files.
     fn stored_bytes(&self, member: &PrincipalId) -> u64;
 
     /// Whether the disk the store writes to has less free than the host
@@ -165,9 +167,9 @@ pub trait HostFacts: PolicyFacts {
     /// ([`AuditRecord::repeats`]).
     fn audited_since(&self, record: &AuditRecord, since_ms: i64) -> bool;
 
-    /// How many denials the audit log holds for `principal` at or after
-    /// `since_ms`, counted up to `limit`.
-    fn denials_since(&self, principal: &PrincipalId, since_ms: i64, limit: usize) -> usize;
+    /// How many denials the audit log holds whose caller is `caller`, at
+    /// or after `since_ms`, counted up to `limit`.
+    fn denials_since(&self, caller: &PrincipalId, since_ms: i64, limit: usize) -> usize;
 
     /// The limit stored for `kind` at exactly `place`, if one was set.
     fn limit(&self, kind: &LimitKind, place: &LimitPlace) -> Option<Limit>;

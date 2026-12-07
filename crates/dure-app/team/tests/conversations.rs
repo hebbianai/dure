@@ -263,15 +263,37 @@ fn a_direct_conversation_opens_once_between_two_who_share_a_conversation() {
         world.ask("prn-mina", timeline("dm-1", Range::Latest, 10)),
         Err(Refusal::Denied(DenyReason::NoGrant))
     );
-    for command in [
-        Command::Join {
-            conversation: conversation("dm-1"),
-        },
-        Command::Leave {
-            conversation: conversation("dm-1"),
-        },
+    // A direct conversation is neither joined nor left. Nobody is given
+    // leave to join one, and its parties are told what it is. Mina, who is
+    // no party, is told nothing of it: not that it is there.
+    let join = Command::Join {
+        conversation: conversation("dm-1"),
+    };
+    let leave = Command::Leave {
+        conversation: conversation("dm-1"),
+    };
+    let denied = Err(Refusal::Denied(DenyReason::NoGrant));
+    assert_eq!(world.run("prn-theo", join.clone()), denied);
+    assert_eq!(
+        world.run("prn-theo", leave.clone()),
+        Err(Refusal::NotAChannel)
+    );
+    for (command, nowhere) in [
+        (
+            join,
+            Command::Join {
+                conversation: conversation("nowhere"),
+            },
+        ),
+        (
+            leave,
+            Command::Leave {
+                conversation: conversation("nowhere"),
+            },
+        ),
     ] {
-        assert_eq!(world.run("prn-theo", command), Err(Refusal::NotAChannel));
+        assert_eq!(world.run("prn-mina", command), denied);
+        assert_eq!(world.run("prn-mina", nowhere), denied);
     }
     match world.ask(
         "prn-theo",
@@ -425,11 +447,22 @@ fn nobody_is_seated_in_a_direct_conversation() {
         Err(Refusal::NotAChannel)
     );
     // Nor is its agent taken out of it: it keeps its two parties.
-    let unseat = Command::UnseatAgent {
-        conversation: conversation("dm-lead"),
-        agent: lead,
+    let unseat = |id: &str| Command::UnseatAgent {
+        conversation: conversation(id),
+        agent: lead.clone(),
     };
-    assert_eq!(world.run("prn-mina", unseat), Err(Refusal::NotAChannel));
+    assert_eq!(
+        world.run("prn-mina", unseat("dm-lead")),
+        Err(Refusal::NotAChannel)
+    );
+    // Where an agent has no seat there is nothing to take, and its owner
+    // is told nothing of the place: a direct conversation of other people
+    // and one that does not exist are answered alike.
+    let written = world.host.written();
+    for id in ["dm-people", "nowhere"] {
+        assert_eq!(world.run("prn-mina", unseat(id)), Ok(Reply::Done), "{id}");
+    }
+    assert_eq!(world.host.written(), written);
 }
 
 #[test]
@@ -633,6 +666,14 @@ fn only_its_author_edits_a_message_and_only_its_author_or_a_moderator_removes_it
 
     // Mina is a member and the organization's owner: she moderates here.
     assert_eq!(world.run("prn-mina", moderate), Ok(Reply::Done));
+    // Its author is told it is gone. So is anyone who reads here.
+    for person in ["prn-theo", "prn-zoe"] {
+        assert_eq!(
+            world.run(person, edit("again")),
+            Err(Refusal::UnknownMessage),
+            "{person}"
+        );
+    }
     // A removed message keeps its place and loses its text.
     match world.ask("prn-zoe", timeline("general", Range::Latest, 1)) {
         Ok(Answer::Messages(page)) => {
@@ -834,5 +875,70 @@ fn a_command_writes_no_row_that_could_not_exist() {
             "{}",
             row.id
         );
+    }
+}
+
+#[test]
+fn whoever_may_not_read_a_conversation_learns_nothing_of_its_messages() {
+    let mut world = World::harbor();
+    world.channel("prn-mina", "plans", Visibility::Private);
+    let kept = world.post("prn-mina", "plans", None, "the plan", &[]);
+    let gone = world.post("prn-mina", "plans", None, "a slip", &[]);
+    world
+        .run(
+            "prn-mina",
+            Command::Delete {
+                conversation: conversation("plans"),
+                seq: gone,
+            },
+        )
+        .expect("deleted");
+    let written = world.host.written();
+
+    // Theo is not in the private channel. A message that is there, one
+    // that was deleted, one that never was and a conversation that does
+    // not exist are refused him alike, whatever he asks to do with them.
+    let denied = Err(Refusal::Denied(DenyReason::NoGrant));
+    for (id, seq) in [
+        ("plans", kept),
+        ("plans", gone),
+        ("plans", 99),
+        ("nowhere", 1),
+    ] {
+        let conversation = conversation(id);
+        let commands = [
+            Command::Edit {
+                conversation: conversation.clone(),
+                seq,
+                body: "mine now".to_string(),
+            },
+            Command::Delete {
+                conversation: conversation.clone(),
+                seq,
+            },
+            Command::Moderate {
+                conversation: conversation.clone(),
+                seq,
+            },
+            world.message(id, Some(seq), "a reply", &[]),
+            world.message(id, None, "a message", &[]),
+        ];
+        for command in commands {
+            assert_eq!(
+                world.run("prn-theo", command.clone()),
+                denied,
+                "{command:?}"
+            );
+        }
+    }
+    assert_eq!(world.host.written(), written);
+    // Mina, who reads there, is told which of them are not there.
+    for seq in [gone, 99] {
+        let edit = Command::Edit {
+            conversation: conversation("plans"),
+            seq,
+            body: "again".to_string(),
+        };
+        assert_eq!(world.run("prn-mina", edit), Err(Refusal::UnknownMessage));
     }
 }

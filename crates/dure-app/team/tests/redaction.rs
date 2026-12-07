@@ -205,4 +205,82 @@ fn a_text_is_measured_as_it_is_kept() {
     );
     // A person's is kept as written, so it is measured as written.
     world.post("prn-theo", "general", None, long.trim_end(), &[]);
+
+    // And as it came, before anything reads through it: a text too long
+    // as written is refused though it would fit once its secret is out.
+    let key = format!("sk-{}", "a".repeat(400));
+    let padded = format!("{} {key}", "x".repeat(MAX_BODY_BYTES - 200));
+    assert!(padded.len() > MAX_BODY_BYTES);
+    assert!(redact(&padded).text.len() < MAX_BODY_BYTES);
+    let from_agent = world.message("general", None, &padded, &[]);
+    assert_eq!(
+        world
+            .host
+            .run(&world.policy, &bot_unredacted(&world), &from_agent),
+        Err(Refusal::InvalidBody("too_long".into()))
+    );
+}
+
+#[test]
+fn an_agent_s_reaction_or_file_name_that_holds_a_secret_is_refused() {
+    use dure_team::file::Received;
+    use dure_team::id::ClientId;
+
+    let mut world = seated();
+    world.post("prn-theo", "general", None, "hello", &[]);
+    let bot = world.theo_principal("bot");
+    world.host.policy_facts().add_row(support::world::row_on(
+        "r-bot-uploads",
+        &bot,
+        "agent.uploader",
+        "general",
+    ));
+    let token = "ghp_aaaaaaaaaaaaaaaaaaaaaaaa";
+    let react = |emoji: &str| Command::React {
+        conversation: conversation("general"),
+        seq: 1,
+        emoji: emoji.to_string(),
+        on: true,
+    };
+    let upload = |name: &str, client: &str| Command::Upload {
+        conversation: conversation("general"),
+        name: name.to_string(),
+        received: Received {
+            media_type: "text/plain".to_string(),
+            bytes: 1024,
+            sha256: "ab".repeat(32),
+        },
+        client_id: ClientId::new(client).expect("valid"),
+    };
+
+    // A reaction and a name are one token each: there is no rest to keep
+    // once a secret is out, so the agent's is refused whole.
+    let written = world.host.written();
+    assert_eq!(
+        world
+            .host
+            .run(&world.policy, &bot_unredacted(&world), &react(token)),
+        Err(Refusal::InvalidReaction("secret".into()))
+    );
+    let named = format!("{token}.txt");
+    assert_eq!(
+        world.host.run(
+            &world.policy,
+            &bot_unredacted(&world),
+            &upload(&named, "u-1")
+        ),
+        Err(Refusal::InvalidFile("secret".into()))
+    );
+    assert_eq!(world.host.written(), written);
+    // What holds none is taken from it, and a person's are their own.
+    for command in [react(":shipit:"), upload("log.txt", "u-2")] {
+        let taken = world
+            .host
+            .run(&world.policy, &bot_unredacted(&world), &command);
+        assert!(taken.is_ok(), "{command:?}: {taken:?}");
+    }
+    for command in [react(token), upload(&named, "u-3")] {
+        let taken = world.run("prn-theo", command.clone());
+        assert!(taken.is_ok(), "{command:?}: {taken:?}");
+    }
 }

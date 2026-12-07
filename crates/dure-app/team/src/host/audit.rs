@@ -8,12 +8,15 @@
 //! - What an agent reads or writes is recorded with the people it was
 //!   working for, whoever owns it.
 //! - A denial is recorded once per window, whoever was denied, and only so
-//!   many of them for one asker in one window.
+//!   many of them for one caller in one window: a person and every agent
+//!   their backend speaks for, together.
 
 use serde::{Deserialize, Serialize};
 
 use super::{Caller, Change, Command, Host, Query, Refusal};
-use crate::audit::{AuditEntry, AuditRecord, GENESIS, MAX_DENIALS_RECORDED, seal, window_start};
+use crate::audit::{
+    AuditEntry, AuditRecord, Denial, GENESIS, MAX_DENIALS_RECORDED, seal, window_start,
+};
 use crate::names::action;
 use crate::policy::{Actor, Context, MAX_PAGE};
 use crate::resource::ResourceRef;
@@ -208,7 +211,7 @@ pub fn witnessed(
     };
     let denied = match refusal {
         None => None,
-        Some(Refusal::Denied(reason)) => Some(*reason),
+        Some(Refusal::Denied(reason)) => Some(Denial::of(*reason)),
         // Refused for what it said, not for who asked: nothing to audit.
         Some(_) => return Vec::new(),
     };
@@ -225,6 +228,7 @@ pub fn witnessed(
     let record = AuditRecord {
         at_ms: caller.context.now_ms,
         principal: actor.principal,
+        caller: caller.principal.clone(),
         device: actor.device,
         home: caller.home.clone(),
         for_whom: actor.on_behalf_of,
@@ -237,10 +241,11 @@ pub fn witnessed(
         return Vec::new();
     }
     // Whoever is denied chooses what a denial names. Only so many are
-    // written for one asker in one window.
+    // written for one caller in one window, whichever of their agents
+    // asked: registering more agents records no more.
     let denials = MAX_DENIALS_RECORDED;
     if record.denied.is_some()
-        && host.facts.denials_since(&record.principal, since, denials) >= denials
+        && host.facts.denials_since(&record.caller, since, denials) >= denials
     {
         return Vec::new();
     }

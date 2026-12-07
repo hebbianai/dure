@@ -4,7 +4,9 @@
 mod support;
 
 use dure_team::admission::{AGENT_REACTIONS, Limit, LimitPlace};
-use dure_team::conversation::{MAX_REACTION_BYTES, MAX_REACTION_KINDS, MAX_REACTIONS, Visibility};
+use dure_team::conversation::{
+    MAX_REACTION_BYTES, MAX_REACTION_KINDS, MAX_REACTION_KINDS_BY_ONE, MAX_REACTIONS, Visibility,
+};
 use dure_team::host::{Change, Command, HostFacts, Refusal, Reply};
 use dure_team::id::LimitKind;
 use dure_team::memory::LinkRefusal;
@@ -122,9 +124,11 @@ fn only_who_may_react_in_a_conversation_reacts_there() {
     assert_eq!(reactions(&world, "general", 1), "");
     assert_eq!(reactions(&world, "plans", 1), "");
 
+    // A conversation that does not exist is refused as one he may not
+    // react in: nothing says which it is.
     assert_eq!(
         world.run("prn-theo", react("nowhere", 1, "👍", true)),
-        Err(Refusal::UnknownConversation)
+        denied
     );
     assert_eq!(
         world.run("prn-theo", react("general", 2, "👍", true)),
@@ -165,22 +169,64 @@ fn a_reaction_is_one_short_token() {
 }
 
 #[test]
-fn a_message_carries_only_so_many_kinds_of_reaction() {
+fn one_principal_gives_a_message_only_so_many_kinds() {
     let mut world = general();
-    for kind in 0..MAX_REACTION_KINDS {
+    for kind in 0..MAX_REACTION_KINDS_BY_ONE {
         world
             .run("prn-theo", react("general", 1, &format!("k{kind}"), true))
             .expect("one more kind");
     }
+    // One more kind of Theo's is not taken: no one principal uses up what
+    // a message carries. Mina still gives hers, a new kind or one of his.
     let written = world.host.written();
     assert_eq!(
         world.run("prn-theo", react("general", 1, "one-more", true)),
         Err(Refusal::TooManyReactions)
     );
+    assert_eq!(world.host.written(), written);
+    for emoji in ["one-more", "k0"] {
+        assert_eq!(
+            world.run("prn-mina", react("general", 1, emoji, true)),
+            Ok(Reply::Done)
+        );
+    }
+    // Taking one back makes room for another of his own.
+    world
+        .run("prn-theo", react("general", 1, "k0", false))
+        .expect("taken back");
     assert_eq!(
-        world.run("prn-mina", react("general", 1, "one-more", true)),
-        Err(Refusal::TooManyReactions)
+        world.run("prn-theo", react("general", 1, "one-more", true)),
+        Ok(Reply::Done)
     );
+}
+
+#[test]
+fn a_message_carries_only_so_many_kinds_of_reaction() {
+    let mut world = general();
+    // As many kinds as a message carries but one, each given by someone
+    // else: written straight into the store.
+    let crowd = (0..MAX_REACTION_KINDS - 1)
+        .map(|nth| Change::SetReaction {
+            conversation: conversation("general"),
+            seq: 1,
+            principal: principal(&format!("prn-crowd-{nth}")),
+            emoji: format!("k{nth}"),
+            on: true,
+        })
+        .collect();
+    world.host.apply(crowd);
+    assert_eq!(
+        world.run("prn-theo", react("general", 1, "the-last-kind", true)),
+        Ok(Reply::Done)
+    );
+    let written = world.host.written();
+    for person in ["prn-theo", "prn-mina"] {
+        assert_eq!(
+            world.run(person, react("general", 1, "one-more", true)),
+            Err(Refusal::TooManyReactions),
+            "{person}"
+        );
+    }
     assert_eq!(world.host.written(), written);
     // A kind that is there is still given by someone else, and once one
     // kind is gone another has room.
@@ -189,7 +235,7 @@ fn a_message_carries_only_so_many_kinds_of_reaction() {
         Ok(Reply::Done)
     );
     world
-        .run("prn-theo", react("general", 1, "k0", false))
+        .run("prn-theo", react("general", 1, "the-last-kind", false))
         .expect("taken back");
     assert_eq!(
         world.run("prn-mina", react("general", 1, "one-more", true)),

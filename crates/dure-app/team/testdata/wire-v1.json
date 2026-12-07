@@ -84,8 +84,8 @@
      "document": {"answer": "audit", "with": {
        "entries": [
          {"seq": 1, "previousHash": "0000000000000000000000000000000000000000000000000000000000000000",
-          "hash": "df4d5442031ff73972ad047043454c75f4191fae1641ded2137a430b1c52d1d9",
-          "atMs": 1000, "principal": "prn-mina", "action": "conversation.create",
+          "hash": "94dd2642e5387aecc6ae6922c845663f19874334c40310d2fad9be31228d35e6",
+          "atMs": 1000, "principal": "prn-mina", "caller": "prn-mina", "action": "conversation.create",
           "resource": {"scope": {"in": "organization", "id": "org-harbor"}, "kind": "organization", "id": "org-harbor"}}
        ],
        "more": true}}},

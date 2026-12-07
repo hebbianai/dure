@@ -182,9 +182,11 @@ fn only_a_person_who_is_in_the_organization_is_added() {
             "{person}"
         );
     }
+    // A conversation that does not exist is refused as one he may add
+    // nobody to: nothing says which it is.
     assert_eq!(
         world.run("prn-theo", add("nowhere", "prn-zoe")),
-        Err(Refusal::UnknownConversation)
+        Err(Refusal::Denied(DenyReason::NoGrant))
     );
     // A direct conversation has its two parties and nobody else.
     assert_eq!(world.host.written(), written);
@@ -225,4 +227,38 @@ fn someone_who_only_views_the_organization_is_added_reading_only() {
         Ok(Reply::Done)
     );
     assert_eq!(world.host.written(), written);
+
+    // Put there by someone else, she is not kept there: she leaves, and
+    // reads no more.
+    let leave = Command::Leave {
+        conversation: conversation("plans"),
+    };
+    assert_eq!(world.run("prn-vera", leave.clone()), Ok(Reply::Done));
+    assert_eq!(reads(&world, "prn-vera", "plans"), Err(denied_reading()));
+    assert_eq!(world.run("prn-vera", leave), denied);
+}
+
+fn denied_reading() -> Refusal {
+    Refusal::Denied(DenyReason::NoGrant)
+}
+
+#[test]
+fn whoever_leaves_reads_no_more_whatever_put_them_there() {
+    let mut world = private();
+    // Theo is a member of the private channel. He was a viewer of the
+    // organization once and was put here as one: that row is still his.
+    let earlier = support::world::row_on(
+        "r-plans-theo-viewer",
+        &principal("prn-theo"),
+        "conversation.viewer",
+        "plans",
+    );
+    world.host.policy_facts().add_row(earlier);
+    assert_eq!(reads(&world, "prn-theo", "plans"), Ok(1));
+    let leave = Command::Leave {
+        conversation: conversation("plans"),
+    };
+    assert_eq!(world.run("prn-theo", leave), Ok(Reply::Done));
+    // Both rows are gone: having left, he does not go on reading.
+    assert_eq!(reads(&world, "prn-theo", "plans"), Err(denied_reading()));
 }

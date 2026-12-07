@@ -33,15 +33,14 @@ struct Mentions {
 impl Draft<'_> {
     pub(super) fn post(&mut self, asked: &Asked, posting: &Posting<'_>) -> Result<Reply, Refusal> {
         let actor = &asked.actor;
-        let found = self.conversation(posting.conversation)?;
-        let place = self.host.conversation_ref(posting.conversation);
-        let root = self.thread_root(posting)?;
-        let posts = if root.is_some() {
+        let posts = if posting.thread.is_some() {
             action::THREAD_REPLY
         } else {
             action::MESSAGE_POST
         };
-        self.allow(actor, posts, &place)?;
+        let found = self.conversation_for(actor, posts, posting.conversation)?;
+        let place = self.host.conversation_ref(posting.conversation);
+        let root = self.thread_root(posting)?;
 
         // Sending the same message twice posts it once.
         let sent = self
@@ -59,8 +58,7 @@ impl Draft<'_> {
             };
         }
         let files = self.attached(actor, posting, &place)?;
-        let body = self.wording(actor, posting.body);
-        check_body(&body, !files.is_empty()).map_err(|why| Refusal::InvalidBody(why.into()))?;
+        let body = self.wording(actor, posting.body, !files.is_empty())?;
 
         let mentions = self.mentions(actor, posting.mentions, &found, &place)?;
         let sender = self.sender(asked)?;
@@ -121,16 +119,32 @@ impl Draft<'_> {
         Ok(Reply::Posted { seq, not_delivered })
     }
 
-    /// The text as it is kept. A person's own words are theirs and are not
-    /// rewritten. From anything else, what looks like a secret is taken
-    /// out: an agent's backend does that before the text leaves it, and
-    /// the host does it again.
-    fn wording(&self, actor: &Actor, text: &str) -> String {
+    /// The text as it is kept, once it is one a message may have. A
+    /// person's own words are theirs and are not rewritten. From anything
+    /// else, what looks like a secret is taken out: an agent's backend does
+    /// that before the text leaves it, and the host does it again.
+    ///
+    /// A text is measured as it came before anything reads through it, so
+    /// one that is too long costs nothing more to refuse. It is measured
+    /// again as it is kept: taking a secret out can make a text longer.
+    fn wording(&self, actor: &Actor, text: &str, has_files: bool) -> Result<String, Refusal> {
+        let acceptable = |text: &str| {
+            check_body(text, has_files).map_err(|why| Refusal::InvalidBody(why.into()))
+        };
+        acceptable(text)?;
         if self.is_person(&actor.principal) {
-            text.to_string()
-        } else {
-            redact(text).text
+            return Ok(text.to_string());
         }
+        let kept = redact(text).text;
+        acceptable(&kept)?;
+        Ok(kept)
+    }
+
+    /// Whether a short text of an agent's holds what looks like a secret.
+    /// A message's text is rewritten ([`Draft::wording`]). A reaction or a
+    /// file's name is one token with no rest to keep, and is refused.
+    pub(super) fn holds_secret(&self, actor: &Actor, text: &str) -> bool {
+        !self.is_person(&actor.principal) && !redact(text).found.is_empty()
     }
 
     /// Who the message comes from: a person as themselves, an agent for the
@@ -194,12 +208,15 @@ impl Draft<'_> {
             agents: Vec::new(),
         };
         for mention in named {
-            if !mentions.all.contains(mention) {
-                mentions.all.push(mention.clone());
+            if mentions.all.contains(mention) {
+                continue;
             }
-        }
-        if mentions.all.len() > MAX_MENTIONS {
-            return Err(Refusal::TooManyMentions);
+            // Measured as it grows, so a list of any length costs no more
+            // to refuse than one that is one too long.
+            if mentions.all.len() == MAX_MENTIONS {
+                return Err(Refusal::TooManyMentions);
+            }
+            mentions.all.push(mention.clone());
         }
         for mention in &mentions.all {
             let target = self
@@ -263,6 +280,23 @@ impl Draft<'_> {
     }
 
     /// A message that is still there to act on.
+    /// A message, for a caller who may read its conversation. Asked before
+    /// the message is looked for: whoever may not read there does not
+    /// learn which messages exist, or which are gone.
+    fn readable(
+        &self,
+        actor: &Actor,
+        conversation: &ResourceId,
+        seq: u64,
+    ) -> Result<Message, Refusal> {
+        self.allow(
+            actor,
+            action::CONVERSATION_READ,
+            &self.host.conversation_ref(conversation),
+        )?;
+        self.message(conversation, seq)
+    }
+
     pub(super) fn message(&self, conversation: &ResourceId, seq: u64) -> Result<Message, Refusal> {
         self.host
             .facts
@@ -273,20 +307,24 @@ impl Draft<'_> {
 
     pub(super) fn edit(
         &mut self,
-        actor: &Actor,
+        asked: &Asked,
         conversation: &ResourceId,
         seq: u64,
         body: &str,
     ) -> Result<Reply, Refusal> {
-        let message = self.message(conversation, seq)?;
+        let actor = &asked.actor;
+        let message = self.readable(actor, conversation, seq)?;
         self.allow(
             actor,
             action::MESSAGE_EDIT_OWN,
             &self.host.message_ref(&message.id),
         )?;
-        let body = self.wording(actor, body);
-        check_body(&body, !message.attachments.is_empty())
-            .map_err(|why| Refusal::InvalidBody(why.into()))?;
+        let body = self.wording(actor, body, !message.attachments.is_empty())?;
+        // What an agent writes into a conversation counts against its rate
+        // there, a changed message as a new one: everyone watching is told
+        // of both.
+        let sender = self.sender(asked)?;
+        self.admit_own(&AGENT_POSTS, &sender, conversation)?;
         self.changes.push(Change::EditMessage {
             conversation: conversation.clone(),
             seq,
@@ -304,7 +342,7 @@ impl Draft<'_> {
         seq: u64,
         removing: &'static str,
     ) -> Result<Reply, Refusal> {
-        let message = self.message(conversation, seq)?;
+        let message = self.readable(actor, conversation, seq)?;
         self.allow(actor, removing, &self.host.message_ref(&message.id))?;
         self.changes.push(Change::DeleteMessage {
             conversation: conversation.clone(),

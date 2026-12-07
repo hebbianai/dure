@@ -563,6 +563,70 @@ fn a_backend_names_only_a_delivery_that_went_to_its_own_person_s_agents() {
 }
 
 #[test]
+fn a_turn_starts_only_with_a_delivery_its_backend_took() {
+    let Design {
+        mut world,
+        reviewer,
+        bot,
+        ..
+    } = design();
+    // Mina names Theo's bot. The delivery is his backend's to take.
+    world.post("prn-mina", "design", None, "bot, a word", &[&bot]);
+    let asked = world.host.deliveries().next().expect("one").id.clone();
+    let post = world.message("design", None, "reviewer, Mina says...", &[&reviewer]);
+    let citing = || dure_team::host::Caller {
+        acting: Some(Acting {
+            agent: bot.clone(),
+            for_delivery: Some(asked.clone()),
+        }),
+        ..caller_at("prn-theo", "home-theo")
+    };
+    let settle = |settlement| Command::Settle {
+        delivery: asked.clone(),
+        settlement,
+    };
+    let theo_s = caller_at("prn-theo", "home-theo");
+
+    // Until his backend says it took it, no turn of the bot's started
+    // with it: nothing is posted in Mina's name, or against her reach.
+    let written = world.host.written();
+    assert_eq!(
+        world.host.run(&world.policy, &citing(), &post),
+        Err(Refusal::DeliveryNotTaken)
+    );
+    // One it refused never reached the bot at all.
+    let mut refused = world.host.clone();
+    refused
+        .run(&world.policy, &theo_s, &settle(Settlement::Refused))
+        .expect("settled");
+    let written_refused = refused.written();
+    assert_eq!(
+        refused.run(&world.policy, &citing(), &post),
+        Err(Refusal::DeliveryNotTaken)
+    );
+    assert_eq!(refused.written(), written_refused);
+    assert_eq!(world.host.written(), written);
+
+    // Taken, it is what the bot's turn started with: the bot writes for
+    // Mina, and what it sends on is her request.
+    world
+        .host
+        .run(&world.policy, &theo_s, &settle(Settlement::Taken))
+        .expect("settled");
+    let posted = world.host.run(&world.policy, &citing(), &post);
+    assert!(
+        matches!(posted, Ok(Reply::Posted { seq: 2, .. })),
+        "{posted:?}"
+    );
+    let sent = world
+        .host
+        .deliveries()
+        .find(|delivery| delivery.seq == 2)
+        .expect("made");
+    assert_eq!(sent.sender.requester, principal("prn-mina"));
+}
+
+#[test]
 fn nobody_registers_an_agent_onto_someone_else_s_backend() {
     let Design {
         mut world, lead, ..

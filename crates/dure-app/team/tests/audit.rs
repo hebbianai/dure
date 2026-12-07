@@ -29,7 +29,7 @@ struct Vectors {
 fn an_entry_s_hash_is_what_the_vectors_say() {
     let vectors: Vectors =
         serde_json::from_str(include_str!("../testdata/audit-v1.json")).expect("the vectors parse");
-    assert!(vectors.entries.len() >= 6);
+    assert!(vectors.entries.len() >= 7);
     let mut previous = GENESIS.to_string();
     for entry in &vectors.entries {
         let sealed = seal(entry.seq, &previous, entry.record.clone());
@@ -37,10 +37,23 @@ fn an_entry_s_hash_is_what_the_vectors_say() {
         previous = entry.hash.clone();
     }
     assert_eq!(verify(&vectors.entries, None), Ok(()));
-    // What an entry says cannot be changed without its hash showing it.
+    // The last was denied for a reason this build does not know. It is
+    // read as that, and its chain holds all the same: what is hashed is
+    // the name it was written with.
+    let newest = vectors.entries.last().expect("entries");
+    let denied = newest.record.denied.as_ref().expect("denied");
+    assert_eq!(
+        (denied.reason(), denied.as_str()),
+        (DenyReason::Unknown, "not_in_office_hours")
+    );
+    // What an entry says cannot be changed without its hash showing it:
+    // not why it was denied, and not whose backend asked.
     let mut changed = vectors.entries.clone();
     changed[3].record.denied = None;
     assert_eq!(verify(&changed, None), Err(Broken::Hash { seq: 4 }));
+    let mut changed = vectors.entries.clone();
+    changed[2].record.caller = changed[2].record.principal.clone();
+    assert_eq!(verify(&changed, None), Err(Broken::Hash { seq: 3 }));
 }
 
 /// The audit log from entry `from` on, each entry in a line: who, what,
@@ -59,8 +72,8 @@ fn recorded(world: &World, from: &mut usize) -> Vec<String> {
                 let for_whom: Vec<&str> = record.for_whom.iter().map(|who| who.as_str()).collect();
                 line.push_str(&format!(" for {}", for_whom.join(",")));
             }
-            if let Some(reason) = record.denied {
-                line.push_str(&format!(" denied {reason:?}"));
+            if let Some(denied) = &record.denied {
+                line.push_str(&format!(" denied {:?}", denied.reason()));
             }
             line
         })
@@ -565,9 +578,13 @@ fn a_denial_is_recorded_once_per_window_whoever_was_denied() {
 }
 
 #[test]
-fn only_so_many_denials_are_recorded_for_one_asker_in_one_window() {
-    let world = general();
-    let before = world.host.audit().len();
+fn only_so_many_denials_are_recorded_for_one_caller_in_one_window() {
+    let mut world = general();
+    // Theo's backend speaks for two agents of his.
+    for name in ["bot", "helper"] {
+        world.register("prn-theo", name, None);
+    }
+    let recorded = |world: &World| world.host.audit().len();
     // Zoe asks for one conversation after another that she may not read,
     // or that does not exist: each would be an entry of its own, with a
     // name she chose.
@@ -580,15 +597,16 @@ fn only_so_many_denials_are_recorded_for_one_asker_in_one_window() {
             Err(Refusal::Denied(DenyReason::NoGrant))
         );
     };
+    let before = recorded(&world);
     for nth in 0..MAX_DENIALS_RECORDED + 5 {
         ask(&world, "prn-zoe", nth, NOW);
     }
-    assert_eq!(world.host.audit().len(), before + MAX_DENIALS_RECORDED);
-    // The bound is each asker's own, and each window's.
+    assert_eq!(recorded(&world), before + MAX_DENIALS_RECORDED);
+    // The bound is each caller's own, and each window's.
     ask(&world, "prn-theo", 0, NOW);
-    assert_eq!(world.host.audit().len(), before + MAX_DENIALS_RECORDED + 1);
+    assert_eq!(recorded(&world), before + MAX_DENIALS_RECORDED + 1);
     ask(&world, "prn-zoe", 99, AUDIT_WINDOW_MS);
-    assert_eq!(world.host.audit().len(), before + MAX_DENIALS_RECORDED + 2);
+    assert_eq!(recorded(&world), before + MAX_DENIALS_RECORDED + 2);
     // What she is allowed is recorded as before: the bound is on denials.
     world
         .host
@@ -598,7 +616,31 @@ fn only_so_many_denials_are_recorded_for_one_asker_in_one_window() {
             &timeline("general"),
         )
         .expect("read");
-    assert_eq!(world.host.audit().len(), before + MAX_DENIALS_RECORDED + 3);
+    assert_eq!(recorded(&world), before + MAX_DENIALS_RECORDED + 3);
+
+    // A caller is a person with every agent their backend speaks for:
+    // what Theo's agents are denied counts with what he was. One agent
+    // more records no denial more.
+    let before = recorded(&world);
+    for nth in 0..MAX_DENIALS_RECORDED + 5 {
+        for name in ["bot", "helper"] {
+            let guess = timeline(&format!("guess-{name}-{nth}"));
+            let denied = world
+                .link("prn-theo")
+                .ask_as_agent(&agent(name), &guess, NOW);
+            assert_eq!(
+                denied.map(|_| ()),
+                Err(LinkRefusal::Host(Refusal::Denied(DenyReason::NoGrant)))
+            );
+        }
+    }
+    // One of his twenty was his own, above.
+    let theirs = world.host.audit()[before..].to_vec();
+    assert_eq!(theirs.len(), MAX_DENIALS_RECORDED - 1);
+    for entry in &theirs {
+        assert_eq!(entry.record.caller, principal("prn-theo"));
+        assert_ne!(entry.record.principal, entry.record.caller);
+    }
     assert_eq!(verify(&world.host.audit(), None), Ok(()));
 }
 
@@ -672,7 +714,10 @@ fn only_who_may_read_the_audit_reads_it_and_the_chain_holds() {
         .collect();
     let who: Vec<(&str, Option<DenyReason>)> = reads
         .iter()
-        .map(|entry| (entry.record.principal.as_str(), entry.record.denied))
+        .map(|entry| {
+            let denied = entry.record.denied.as_ref().map(|denied| denied.reason());
+            (entry.record.principal.as_str(), denied)
+        })
         .collect();
     assert_eq!(
         who,

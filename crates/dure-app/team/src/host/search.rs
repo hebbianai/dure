@@ -144,10 +144,12 @@ fn page(
 ) -> Hits {
     let more = found.len() > limit;
     found.truncate(limit);
+    // Before anything is said of a hit, where to search on from included.
+    found.retain(|hit| readable.contains(&hit.conversation));
     let next = found.last().filter(|_| more).map(SearchCursor::of);
     let hits = found
         .into_iter()
-        .filter(|hit| readable.contains(&hit.conversation) && hit.deleted_at_ms.is_none())
+        .filter(|hit| hit.deleted_at_ms.is_none())
         .collect();
     Hits {
         hits,
@@ -203,6 +205,24 @@ mod tests {
             .collect();
         assert_eq!(kept, [("general".to_string(), 1), ("side".to_string(), 3)]);
         assert_eq!((page.next, page.complete), (None, true));
+
+        // Nor is it where to search on from. A page that ends with a hit
+        // of a conversation that was not searched goes on from the last
+        // one that was, a deleted one included: its place is its reader's
+        // to know.
+        let answered = vec![
+            message("general", 9, false),
+            message("side", 8, true),
+            message("plans", 7, false),
+            message("general", 6, false),
+        ];
+        let ended = super::page(answered, &readable, 3, true);
+        let kept: Vec<u64> = ended.hits.iter().map(|hit| hit.seq).collect();
+        assert_eq!(kept, [9]);
+        assert_eq!(
+            ended.next,
+            Some(SearchCursor::of(&message("side", 8, true)))
+        );
     }
 
     #[test]

@@ -345,7 +345,7 @@ fn a_thread_is_followed_only_by_who_reads_it_and_alerts_only_them() {
     );
     assert_eq!(
         world.run("prn-theo", follow("nowhere", 1, true)),
-        Err(Refusal::UnknownConversation)
+        Err(Refusal::Denied(DenyReason::NoGrant))
     );
 
     world.post("prn-theo", "plans", Some(1), "count me in", &[]);
@@ -432,19 +432,30 @@ fn each_person_chooses_how_much_of_a_conversation_alerts_them() {
 #[test]
 fn a_choice_is_made_only_where_its_person_reads() {
     let mut world = general();
+    // Zoe is not in the private channel. It and a conversation that does
+    // not exist are refused her alike, and so is a thread in either.
+    world.post("prn-mina", "plans", None, "the plan", &[]);
     let written = world.host.written();
-    // Zoe is not in the private channel.
-    assert_eq!(
-        world.run("prn-zoe", notifications(Some("plans"), chose(Level::None))),
-        Err(Refusal::Denied(DenyReason::NoGrant))
-    );
-    assert_eq!(
-        world.run(
-            "prn-zoe",
-            notifications(Some("nowhere"), chose(Level::None))
-        ),
-        Err(Refusal::UnknownConversation)
-    );
+    for id in ["plans", "nowhere"] {
+        for command in [
+            notifications(Some(id), chose(Level::None)),
+            follow(id, 1, true),
+            follow(id, 99, true),
+        ] {
+            assert_eq!(
+                world.run("prn-zoe", command.clone()),
+                Err(Refusal::Denied(DenyReason::NoGrant)),
+                "{command:?}"
+            );
+        }
+    }
+    // A level a newer client names is not stored as something else.
+    for id in [None, Some("general")] {
+        assert_eq!(
+            world.run("prn-zoe", notifications(id, chose(Level::Unknown))),
+            Err(Refusal::Unsupported)
+        );
+    }
     // Someone who is nobody in Harbor chooses nothing there, mutes nobody
     // and is told nothing.
     let stranger = caller("prn-ines");

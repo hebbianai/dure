@@ -7,11 +7,18 @@ use serde_json::Value;
 /// Reads a field that a document must state, though what it states may be
 /// "none": `null`, or an empty list.
 ///
-/// A decoder reads a missing optional field as none. Where none means "the
-/// owner alone" (an agent working for nobody else, a message written for
-/// nobody else, a request that passed through nobody's agents), a document
-/// that leaves the field out would be read as claiming the most. Marked
-/// with this, such a field is one a document cannot be read without.
+/// A decoder reads a missing optional field as none. Where none means the
+/// most, a document that leaves the field out would be read as asking for
+/// the most:
+///
+/// - the owner alone, for an agent working for nobody else, a message
+///   written for nobody else, or a request that passed through nobody's
+///   agents;
+/// - everywhere, for what is set for an organization;
+/// - nothing, for what is taken away.
+///
+/// Marked with this, such a field is one a document cannot be read
+/// without.
 pub(crate) fn stated<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
     D: Deserializer<'de>,

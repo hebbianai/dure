@@ -206,9 +206,11 @@ fn only_who_may_add_files_to_a_conversation_does() {
             "{person} in {channel}"
         );
     }
+    // A conversation that does not exist is refused as one he may not add
+    // to: nothing says which it is.
     assert_eq!(
         world.run("prn-theo", upload("nowhere", "plan.png", KIB, "u-1")),
-        Err(Refusal::UnknownConversation)
+        denied
     );
     // A person adds a file on a device that holds the organization's key.
     let mut unattested = caller("prn-theo");

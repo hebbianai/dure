@@ -113,12 +113,12 @@ impl Draft<'_> {
         agent: &PrincipalId,
         with_managers: bool,
     ) -> Result<Reply, Refusal> {
+        let found = self.conversation_for(actor, action::AGENT_SEAT_ADD, conversation)?;
         // A direct conversation has its two parties and nobody else.
-        if self.conversation(conversation)?.kind != ConversationKind::Channel {
+        if found.kind != ConversationKind::Channel {
             return Err(Refusal::NotAChannel);
         }
         let seat = self.host.conversation_ref(conversation);
-        self.allow(actor, action::AGENT_SEAT_ADD, &seat)?;
         self.seat_under_managers(actor, agent, &seat, with_managers)?;
         Ok(Reply::Done)
     }
@@ -158,12 +158,17 @@ impl Draft<'_> {
         conversation: &ResourceId,
         agent: &PrincipalId,
     ) -> Result<Reply, Refusal> {
+        self.allow(actor, action::AGENT_MANAGE, &self.host.agent_ref(agent))?;
+        let seat = self.host.conversation_ref(conversation);
+        // Where the agent has no seat there is nothing to take, and nothing
+        // is said of the place: not that it exists, nor what it is.
+        if !self.holds(agent, role::AGENT_SEAT, &seat) {
+            return Ok(Reply::Done);
+        }
         // A direct conversation keeps its two parties.
         if self.conversation(conversation)?.kind != ConversationKind::Channel {
             return Err(Refusal::NotAChannel);
         }
-        self.allow(actor, action::AGENT_MANAGE, &self.host.agent_ref(agent))?;
-        let seat = self.host.conversation_ref(conversation);
         self.revoke(agent, &[role::AGENT_SEAT, role::AGENT_UPLOADER], &seat);
         Ok(Reply::Done)
     }

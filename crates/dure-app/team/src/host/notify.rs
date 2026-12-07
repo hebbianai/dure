@@ -10,7 +10,7 @@ use crate::conversation::{Conversation, Message, Sender};
 use crate::id::{PrincipalId, PrincipalKind, ResourceId};
 use crate::names::action;
 use crate::notify::{
-    Alert, AlertReason, MAX_FOLLOWERS_ALERTED, MAX_MUTED, NotificationPref, alerts,
+    Alert, AlertReason, Level, MAX_FOLLOWERS_ALERTED, MAX_MUTED, NotificationPref, alerts,
 };
 use crate::policy::{Actor, Context};
 
@@ -95,18 +95,17 @@ impl Draft<'_> {
     ) -> Result<Reply, Refusal> {
         match conversation {
             Some(id) => {
-                self.conversation(id)?;
-                self.allow(
-                    person,
-                    action::CONVERSATION_READ,
-                    &self.host.conversation_ref(id),
-                )?;
+                self.conversation_for(person, action::CONVERSATION_READ, id)?;
             }
             None => self.allow(
                 person,
                 action::ORGANIZATION_READ,
                 &self.host.organization_ref(),
             )?,
+        }
+        // A level a newer client names is not stored as something else.
+        if to.is_some_and(|pref| pref.level == Level::Unknown) {
+            return Err(Refusal::Unsupported);
         }
         let chosen = self
             .host
@@ -165,12 +164,7 @@ impl Draft<'_> {
         seq: u64,
         on: bool,
     ) -> Result<Reply, Refusal> {
-        self.conversation(conversation)?;
-        self.allow(
-            person,
-            action::CONVERSATION_READ,
-            &self.host.conversation_ref(conversation),
-        )?;
+        self.conversation_for(person, action::CONVERSATION_READ, conversation)?;
         let root = self.thread_of(conversation, seq)?;
         if self.host.following(&person.principal, &root) != on {
             self.changes.push(Change::Follow {

@@ -215,6 +215,8 @@ const ROLES: &[RoleDef<'static>] = &[
             "file.read",
             "milestone.read",
             "agent.presence.read",
+            // Put there by someone else, they are not kept there.
+            "conversation.leave",
         ],
     ),
     // An organization owner who is in the conversation: the role counts only
