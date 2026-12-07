@@ -1,22 +1,29 @@
 // Native QA for #1246 (sh scripts/qa/phone-hub-backend-smoke.sh): the phone
-// connection of an installed app moves to the backend and goes on without the
-// app. The app, its backend, Hmux and the relay protocol are real. The phone is
-// `qa-phone`, paired the way an earlier version left it in app data.
+// connection of an app moves to the backend and goes on without the app. Linux
+// quits and opens the installed app; on macOS the runner's supervisor restarts
+// it once, and the last steps end it.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
-import { createInterface } from "node:readline";
+import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { requestDevLaunchRestart } from "../lib/dev-launch-client.mjs";
+import { withoutLocalGitOverrides } from "../lib/git-environment.mjs";
+import { appWindowId, captureAppWindow } from "./lib/app-window-capture.mjs";
+import { appDataDirectory, pairedByAnEarlierVersion } from "./lib/phone-hub-phone.mjs";
 
 const required = (name) => {
   const value = process.env[name]?.trim();
   if (!value) throw new Error(`${name} is required`);
   return value;
 };
+const mac = process.platform === "darwin";
 const home = required("HOME");
 const dureHome = required("DURE_HOME");
+const stateRoot = required("DURE_QA_STATE_ROOT");
+const discoveryRoot = required("HMUX_DISCOVERY_ROOT");
+const serverPath = required("DURE_QA_SERVER_DESCRIPTOR");
 const qaPhone = required("DURE_QA_PHONE");
 const evidence = process.env.DURE_QA_EVIDENCE_DIR?.trim();
-const appData = path.join(required("XDG_DATA_HOME"), "io.hebbian.ade");
+const appData = appDataDirectory();
 const dure = path.join(home, ".local/share/hebbian-ide-cli/current/bin/dure");
 const project = path.join(home, "phone-project");
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -24,6 +31,7 @@ const steps = [];
 const note = (step, detail = {}) => {
   steps.push({ step, ...detail });
   process.stdout.write(`${JSON.stringify({ step, ...detail })}\n`);
+  if (evidence) writeFileSync(path.join(evidence, "phone-hub-backend.json"), `${JSON.stringify(steps, null, 2)}\n`);
 };
 const check = (held, message) => {
   if (!held) throw new Error(message);
@@ -35,54 +43,76 @@ async function waitFor(description, predicate, timeoutMs = 120_000) {
     try {
       const value = await predicate();
       if (value) return value;
-    } catch (error) { lastError = error; }
+    } catch (error) {
+      if (error.fatal) throw error;
+      lastError = error;
+    }
     await sleep(500);
   }
   throw new Error(`timed out waiting for ${description}${lastError ? `: ${String(lastError).slice(0, 600)}` : ""}`);
 }
-const screenshot = (name) => {
-  if (evidence) spawnSync("import", ["-window", "root", path.join(evidence, `${name}.png`)]);
-};
-const cli = (...args) => JSON.parse(execFileSync(dure, [...args, "--json"], { cwd: home, encoding: "utf8", timeout: 120_000 }));
+// The client is not a pane, so the Runs it starts are nobody's children.
+const cliEnvironment = { ...process.env };
+delete cliEnvironment.HMUX_SESSION_ID;
+delete cliEnvironment.HMUX_WORKSPACE_ID;
+const cli = (...args) => JSON.parse(execFileSync(dure, [...args, "--json"],
+  { cwd: home, env: cliEnvironment, encoding: "utf8", timeout: 240_000 }));
+// Ask again only after the answer that says nothing was done.
+const cliAgainAfter = (undone, step, ...args) => waitFor(step, () => {
+  try { return cli(...args); } catch (error) {
+    if (!`${error.stdout}${error.stderr}`.includes(undone)) throw Object.assign(error, { fatal: true });
+    note(`again: ${step}`);
+    return false;
+  }
+}, 600_000);
 
-// The app, as the runner started it: the same executable and environment,
-// without what only this client was given.
-let appPid = Number(required("DURE_QA_APP_PID"));
-const appExecutable = readlinkSync(`/proc/${appPid}/exe`);
-const appEnvironment = Object.fromEntries(Object.entries(process.env)
-  .filter(([name]) => !name.startsWith("DURE_QA_") && name !== "DURE_HMUX_RUNTIME_BIN"));
+const alive = (pid) => {
+  const state = spawnSync("ps", ["-o", "state=", "-p", String(pid)], { encoding: "utf8" }).stdout.trim();
+  return state !== "" && !state.startsWith("Z");
+};
+const serverDescriptor = () => JSON.parse(readFileSync(serverPath, "utf8"));
+// This run's backend names this run's discovery root on its command line.
+const backends = () => execFileSync("ps", ["-A", "-ww", "-o", "pid=,command="], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })
+  .split("\n").filter((line) => line.includes("dure-control-plane serve") && line.includes(discoveryRoot))
+  .map((line) => Number.parseInt(line, 10));
+
+const linuxApp = mac ? undefined : {
+  pid: Number(required("DURE_QA_APP_PID")),
+  executable: readlinkSync(`/proc/${required("DURE_QA_APP_PID")}/exe`),
+  environment: Object.fromEntries(Object.entries(process.env)
+    .filter(([name]) => !name.startsWith("DURE_QA_") && name !== "DURE_HMUX_RUNTIME_BIN")),
+};
 async function quitApp() {
-  const closed = spawnSync("wmctrl", ["-c", "Dure"], { encoding: "utf8" });
-  check(closed.status === 0, `could not close the app's window: ${closed.stderr}`);
-  await waitFor("the app to quit", () => {
-    try { return /\) Z /.test(readFileSync(`/proc/${appPid}/stat`, "utf8")); } catch { return true; }
-  });
+  let pid;
+  if (mac) {
+    // The app this run's descriptor names, in this run's home.
+    pid = serverDescriptor().processId;
+    process.kill(pid, "SIGTERM");
+  } else {
+    pid = linuxApp.pid;
+    const closed = spawnSync("wmctrl", ["-c", "Dure"], { encoding: "utf8" });
+    check(closed.status === 0, `could not close the app's window: ${closed.stderr}`);
+  }
+  await waitFor("the app to quit", () => !alive(pid));
 }
 async function startApp() {
-  const app = spawn(appExecutable, [], {
+  const app = spawn(linuxApp.executable, [], {
     detached: true,
-    env: { ...appEnvironment, WEBKIT_DISABLE_DMABUF_RENDERER: "1" },
+    env: { ...linuxApp.environment, WEBKIT_DISABLE_DMABUF_RENDERER: "1" },
     stdio: ["ignore", "ignore", "inherit"],
   });
   app.unref();
-  appPid = app.pid;
+  linuxApp.pid = app.pid;
   await waitFor("the app's window", () =>
     spawnSync("xdotool", ["search", "--onlyvisible", "--name", "^Dure$"], { encoding: "utf8" }).stdout.trim());
 }
-// This run's backend, by its executable's name and this run's home.
-const backends = () => readdirSync("/proc").filter((name) => /^\d+$/.test(name)).filter((pid) => {
-  try {
-    const command = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0");
-    return path.basename(command[0]) === "dure-control-plane" && command[1] === "serve"
-      && readFileSync(`/proc/${pid}/environ`, "utf8").split("\0").includes(`DURE_HOME=${dureHome}`);
-  } catch { return false; }
-}).map(Number);
+const screenshot = (name) => {
+  if (!evidence) return;
+  const file = path.join(evidence, `${name}.png`);
+  if (mac) captureAppWindow(appWindowId(), file);
+  else spawnSync("import", ["-window", "root", file]);
+};
 
-const relay = spawn(qaPhone, ["relay"], { stdio: ["ignore", "pipe", "inherit"] });
-const relayEndpoint = await new Promise((resolve, reject) => {
-  createInterface({ input: relay.stdout }).once("line", resolve);
-  relay.once("error", reject);
-});
 let phone;
 const ask = (request) => {
   const started = Date.now();
@@ -90,97 +120,116 @@ const ask = (request) => {
   return { answer, ms: Date.now() - started };
 };
 const catalog = () => ask({ kind: "catalog" }).answer;
-// The row of the agent the script named, with the seat the phone draws it in.
+// An agent's row, with the seat the phone draws it in.
 const listed = (session) => {
   const now = catalog();
   const row = now.sessions.find((entry) => entry.session_id === session);
   const seat = now.layout?.placements?.[session];
   return row && seat && { lifecycle: row.lifecycle, desktop: seat.desktop, project: seat.project };
 };
-const changes = (session) => ask({ kind: "git_status", session_id: session });
 // Only the app's main window knows a session's folder.
+const changes = (session) => ask({ kind: "git_status", session_id: session });
 const screenAnswers = (session) => waitFor("the app to answer the phone", () => {
   const { answer, ms } = changes(session);
   return answer.read && answer.files.some((file) => file.path === "changed.txt") && { files: answer.files.length, ms };
-});
+}, 300_000);
 const run = (name, ...options) => {
   const started = cli("run", "--project", "phone", "--name", name, "--runtime", "terminal", ...options, "ok");
   check(started.summary?.sessionId, `dure run named no session: ${JSON.stringify(started).slice(0, 800)}`);
   return started.summary.sessionId;
 };
 
-try {
-  // An earlier version hosted the hub in the app and paired this phone.
-  await quitApp();
-  mkdirSync(appData, { recursive: true });
-  check(!existsSync(path.join(dureHome, "phone-hub")), "a first start made a phone identity");
-  phone = execFileSync(qaPhone, ["pair", appData, relayEndpoint, "127.0.0.1"], { encoding: "utf8" }).trim();
-  const serverId = JSON.parse(phone).serverId;
-  note("paired-by-an-earlier-version", { appFiles: readdirSync(appData).filter((name) => name.startsWith("hub-")) });
-
-  // The update: the app hands the identity over, and the phone keeps working.
-  const updated = Date.now();
-  await startApp();
+/** The updated app handed the identity over, and the phone's pairing holds. */
+async function moved(since) {
   await waitFor("the phone's first answer after the update", () => catalog().hub_catalog_version);
-  note("phone-answered-after-the-update", { ms: Date.now() - updated });
-  const moved = readdirSync(appData).filter((name) => name.startsWith("hub-")).sort();
-  check(existsSync(path.join(appData, "hub-in-backend")), `the app did not note the move: ${moved}`);
-  check(!existsSync(path.join(appData, "hub-certificate.der")), `the app kept its identity: ${moved}`);
-  const homeFiles = readdirSync(path.join(dureHome, "phone-hub")).sort();
-  check(readFileSync(path.join(dureHome, "phone-hub/hub-server-id"), "utf8") === serverId, "the backend has another identity");
-  note("moved", { appFiles: moved, backendFiles: homeFiles });
+  note("phone-answered-after-the-update", { ms: Date.now() - since });
+  const appFiles = readdirSync(appData).filter((name) => name.startsWith("hub-")).sort();
+  check(existsSync(path.join(appData, "hub-in-backend")), `the app did not note the move: ${appFiles}`);
+  check(!existsSync(path.join(appData, "hub-certificate.der")), `the app kept its identity: ${appFiles}`);
+  const backendFiles = readdirSync(path.join(dureHome, "phone-hub")).sort();
+  check(readFileSync(path.join(dureHome, "phone-hub/hub-server-id"), "utf8") === JSON.parse(phone).serverId,
+    "the backend has another identity");
+  note("moved", { appFiles, backendFiles });
+}
 
-  // With the app open, an agent in its sidebar, and a question only the app's
-  // window can answer.
+/** An agent in the open app's sidebar, and a question only its window answers. */
+async function agentInTheOpenApp() {
   mkdirSync(project, { recursive: true, mode: 0o755 });
-  const git = (...args) => execFileSync("git", ["-c", "user.name=QA", "-c", "user.email=qa@example.invalid", ...args], { cwd: project });
+  const git = (...args) => execFileSync("git", ["-c", "user.name=QA", "-c", "user.email=qa@example.invalid", ...args],
+    { cwd: project, env: withoutLocalGitOverrides() });
   git("init", "-q", "-b", "main");
   writeFileSync(path.join(project, "changed.txt"), "before\n");
   git("add", "changed.txt");
   git("commit", "-q", "-m", "QA project");
   writeFileSync(path.join(project, "changed.txt"), "after\n");
-  writeFileSync(path.join(home, ".claude.json"), JSON.stringify({ projects: { [project]: { hasTrustDialogAccepted: true } } }), { mode: 0o600 });
-  // A busy machine can miss the CLI's 2.5 s deadline. Asking again registers
-  // the same project.
-  await waitFor("the project to be registered", () => {
-    try { return cli("projects", "register", "phone", "--path", project); } catch (error) {
-      if (!String(error.stdout).includes("backend_transport_timeout")) throw error;
-      note("registered-again-after-a-timeout");
-      return false;
-    }
-  });
-  const space = cli("client", "space", "create", "--name", "Phone QA", "--select").space.spaceId;
-  const open = run("started-open", "--space", space);
-  note("listed-with-the-app-open", await waitFor("the phone to list the agent", () => listed(open)));
-  note("screen-answered", await screenAnswers(open));
+  const trusted = { projects: { [realpathSync(project)]: { hasTrustDialogAccepted: true } } };
+  writeFileSync(path.join(home, ".claude.json"), JSON.stringify(trusted), { mode: 0o600 });
+  // A busy machine can miss the CLI's 2.5 s deadline; registering is idempotent.
+  await cliAgainAfter("backend_transport_timeout", "the project to be registered", "projects", "register", "phone", "--path", project);
+  // A first load can take minutes before the window takes requests.
+  const created = await cliAgainAfter("unclaimed", "the window to take requests", "client", "space", "create", "--name", "Phone QA", "--select");
+  const session = run("started-open", "--space", created.space.spaceId);
+  note("listed-with-the-app-open", await waitFor("the phone to list the agent", () => listed(session)));
+  note("screen-answered", await screenAnswers(session));
   screenshot("app-open");
+  return session;
+}
 
-  // The app quits. The phone goes on, and what needs the app says so at once.
-  await quitApp();
+/** With no app, the phone goes on, and what needs the app says so at once. */
+async function withoutTheApp(open) {
   note("listed-with-the-app-closed", await waitFor("the phone to list the agent without the app", () => listed(open), 20_000));
   const unanswered = changes(open);
   check(!unanswered.answer.read && unanswered.ms < 5_000, `unexpected answer without the app: ${JSON.stringify(unanswered)}`);
-  note("screen-unreachable-at-once", { code: unanswered.answer.code, ms: unanswered.ms });
+  note("screen-unreachable-at-once", { ms: unanswered.ms });
   // Only the app knows which account it has selected, so this names one.
   const closed = run("started-closed", "--account", "default");
   note("started-while-closed", await waitFor("the phone to list the agent started without the app", () => listed(closed), 30_000));
+}
 
-  // The app opens again and is the screen again.
+/** The backend goes away while the app runs. The app starts it again, the
+ * phone finds it, and the app attaches to the new one. */
+async function backendGoesAway(open) {
+  const before = backends();
+  check(before.length === 1, `expected one backend: ${before}`);
+  const since = Date.now();
+  process.kill(before[0], "SIGTERM");
+  await waitFor("another backend", () => backends().some((pid) => pid !== before[0]));
+  await waitFor("the phone to reach the new backend", () => listed(open));
+  note("backend-replaced", { phoneAnsweredMs: Date.now() - since });
+  note("screen-answered-after-the-backend-changed", await screenAnswers(open));
+}
+
+if (mac) {
+  // The home was set up before the app first started.
+  phone = readFileSync(path.join(stateRoot, "qa-phone.json"), "utf8");
+  await moved(Date.now());
+  const open = await agentInTheOpenApp();
+  await backendGoesAway(open);
+  // The supervisor ends the app and opens it again; the phone goes on meanwhile.
+  const before = serverDescriptor();
+  const restarted = requestDevLaunchRestart({ root: realpathSync(process.cwd()), home: realpathSync(home), channel: required("DURE_APP_CHANNEL") });
+  await waitFor("the app to end", () => !alive(before.processId));
+  check(listed(open), "the phone lost its agent while the app restarted");
+  note("listed-while-the-app-restarts");
+  await restarted;
+  await waitFor("the app to be back", () => serverDescriptor().generation !== before.generation, 600_000);
+  note("screen-answered-after-reopening", await screenAnswers(open));
+  screenshot("app-reopened");
+  await quitApp();
+  await withoutTheApp(open);
+} else {
+  // An earlier version hosted the hub in the app and paired this phone.
+  await quitApp();
+  check(!existsSync(path.join(dureHome, "phone-hub")), "a first start made a phone identity");
+  phone = pairedByAnEarlierVersion();
+  const since = Date.now();
+  await startApp();
+  await moved(since);
+  const open = await agentInTheOpenApp();
+  await quitApp();
+  await withoutTheApp(open);
   await startApp();
   note("screen-answered-after-reopening", await screenAnswers(open));
   screenshot("app-reopened");
-
-  // The backend goes away while the app runs. The app starts it again, the
-  // phone finds it, and the app attaches to the new one.
-  const before = backends();
-  check(before.length === 1, `expected one backend: ${before}`);
-  const replaced = Date.now();
-  process.kill(before[0], "SIGTERM");
-  await waitFor("another backend", () => backends().some((pid) => pid !== before[0]));
-  await waitFor("the phone to reach the new backend", () => listed(closed));
-  note("backend-replaced", { phoneAnsweredMs: Date.now() - replaced });
-  note("screen-answered-after-the-backend-changed", await screenAnswers(open));
-  if (evidence) writeFileSync(path.join(evidence, "phone-hub-backend.json"), `${JSON.stringify(steps, null, 2)}\n`);
-} finally {
-  relay.kill();
+  await backendGoesAway(open);
 }
