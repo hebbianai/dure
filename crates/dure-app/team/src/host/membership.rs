@@ -204,9 +204,7 @@ impl Draft<'_> {
         if !added.kind.is(PrincipalKind::PERSON) {
             return Err(Refusal::NotAPerson);
         }
-        let organization = self.host.organization_ref();
-        let standing = self.host.standing(person);
-        if !self.allows(&standing, action::ORGANIZATION_READ, &organization) {
+        if !self.may(person, action::ORGANIZATION_READ) {
             return Err(Refusal::NotInOrganization);
         }
         let place = self.place_of(person);
@@ -217,21 +215,17 @@ impl Draft<'_> {
     }
 
     /// Whether `person` takes part in the organization's conversations,
-    /// rather than only viewing it: they hold a row of their own on the
-    /// organization that lets them create one. What a role gives is asked
-    /// of the vocabulary.
+    /// rather than only viewing it: they may create one.
     fn takes_part(&self, person: &PrincipalId) -> bool {
-        let creates = action::of(action::CONVERSATION_CREATE);
+        self.may(person, action::CONVERSATION_CREATE)
+    }
+
+    /// Whether `person` may do `name` in the organization now, whoever is
+    /// asking about them ([`Host::may`]).
+    fn may(&self, person: &PrincipalId, name: &'static str) -> bool {
+        let organization = self.host.organization_ref();
         self.host
-            .facts
-            .own_rows(person, &self.host.organization_ref())
-            .iter()
-            .any(|row| {
-                self.host
-                    .policy
-                    .role(&row.role)
-                    .is_some_and(|role| role.actions.contains(&creates))
-            })
+            .may(person, action::of(name), &organization, self.context.now_ms)
     }
 
     pub(super) fn leave(
