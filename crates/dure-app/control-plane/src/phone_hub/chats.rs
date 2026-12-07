@@ -10,7 +10,7 @@
 use crate::agent_conversation_api::AgentConversationApi;
 use crate::agent_conversation_outcome::{ChatRuntime, chat_runtime};
 use crate::{BackendDispatchError, agent_conversation_api_error};
-use dure_app::{AgentIdV1, AgentTimelineStore as _, DomainStore as _};
+use dure_app::{AgentIdV1, AgentRecordV1, DomainStore as _};
 use dure_app_sqlite::SqliteDomainStore;
 use dure_phone_hub::agent_chat::{BackendFailure, ChatBackend, ChatChanges};
 use dure_phone_hub::host::ChatAgents;
@@ -23,7 +23,6 @@ use tokio::task::JoinHandle;
 
 /// The profile clients know this backend by on its own computer.
 const LOCAL_PROFILE: &str = "local";
-const PAGE: usize = 256;
 const UNREADABLE: &str = "This computer could not read its chat agents";
 
 pub(super) struct BackendChats {
@@ -46,52 +45,47 @@ impl BackendChats {
         }
     }
 
-    /// The Agent while it is on the chat runtime. One that was stopped takes
-    /// no message, and one in a terminal is listed by its session.
-    async fn listed(&self, agent_id: &AgentIdV1) -> Result<Option<ChatAgent>, String> {
-        let on_chat = match chat_runtime(&self.store, agent_id).await? {
+    /// Whether the Agent is on the chat runtime. One that was stopped takes no
+    /// message, and one in a terminal is listed by its session.
+    async fn on_chat(&self, agent_id: &AgentIdV1) -> Result<bool, String> {
+        Ok(match chat_runtime(&self.store, agent_id).await? {
             Some(ChatRuntime::Running(_) | ChatRuntime::Changing(_)) => true,
             Some(ChatRuntime::Stopped(_)) | None => false,
-        };
-        if !on_chat {
-            return Ok(None);
-        }
-        let agent = self
-            .store
-            .agent(agent_id)
-            .await
-            .map_err(|error| error.to_string())?;
-        Ok(agent.map(|agent| ChatAgent {
-            agent_id: agent.agent_id.to_string(),
-            backend_profile_id: LOCAL_PROFILE.to_string(),
-            provider_id: agent.provider_id.as_str().to_string(),
-            name: Some(agent.display_name),
-        }))
+        })
     }
 
     async fn all(&self) -> Result<Vec<ChatAgent>, String> {
+        let possible = self
+            .store
+            .possible_chat_agents()
+            .await
+            .map_err(|error| error.to_string())?;
         let mut agents = Vec::new();
-        let mut after = None;
-        loop {
-            let page = self
-                .store
-                .agent_interactions(after.as_ref(), PAGE)
-                .await
-                .map_err(|error| error.to_string())?;
-            for binding in &page {
-                // One Agent whose records disagree for a moment does not take
-                // the others away; it is listed again at the next read.
-                if let Ok(Some(agent)) = self.listed(&binding.agent_id).await {
-                    agents.push(agent);
-                }
-            }
-            match page.last() {
-                Some(last) if page.len() == PAGE => {
-                    after = Some(last.interaction_session_id.clone());
-                }
-                _ => return Ok(agents),
+        for agent in possible {
+            // One Agent whose records disagree for a moment does not take the
+            // others away; it is listed again at the next read.
+            if self.on_chat(&agent.agent_id).await.unwrap_or(false) {
+                agents.push(chat_agent(agent));
             }
         }
+        Ok(agents)
+    }
+
+    async fn one(&self, agent_id: &AgentIdV1) -> Result<Option<ChatAgent>, String> {
+        if !self.on_chat(agent_id).await? {
+            return Ok(None);
+        }
+        let agent = self.store.agent(agent_id).await;
+        Ok(agent.map_err(|error| error.to_string())?.map(chat_agent))
+    }
+}
+
+fn chat_agent(agent: AgentRecordV1) -> ChatAgent {
+    ChatAgent {
+        agent_id: agent.agent_id.to_string(),
+        backend_profile_id: LOCAL_PROFILE.to_string(),
+        provider_id: agent.provider_id.as_str().to_string(),
+        name: Some(agent.display_name),
     }
 }
 
@@ -107,7 +101,7 @@ impl ChatAgents for BackendChats {
             return Ok(None);
         };
         self.runtime
-            .block_on(self.listed(&agent_id))
+            .block_on(self.one(&agent_id))
             .map_err(|_| UNREADABLE.to_string())
     }
 }

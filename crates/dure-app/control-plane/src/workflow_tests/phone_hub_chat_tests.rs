@@ -139,6 +139,76 @@ async fn a_chat_agent_whose_provider_ended_is_still_listed_and_keeps_the_message
     state.phone_hub.shutdown().await;
 }
 
+/// The list reads each Agent's runtime only for those that may be on chat, so
+/// a computer with many finished conversations answers as fast as one with
+/// none. An Agent between runtimes is still one of them.
+#[tokio::test]
+async fn only_agents_that_may_be_on_chat_are_read_for_the_list() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    let possible = async || {
+        let agents = state.store.possible_chat_agents().await.unwrap();
+        agents
+            .into_iter()
+            .map(|agent| agent.agent_id.to_string())
+            .collect::<Vec<_>>()
+    };
+    let (conversation, _) = chat_coordinator(&state).await;
+    assert_eq!(possible().await, [AGENT]);
+
+    // An Agent that moved to a terminal keeps its conversation's record.
+    let selection = state
+        .store
+        .agent_runtime_selection(&conversation.binding.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let terminal = AgentIdV1::new("in-a-terminal").unwrap();
+    state
+        .store
+        .upsert_agent(&AgentRecordV1 {
+            agent_id: terminal.clone(),
+            workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
+            provider_id: selection.provider_id.clone(),
+            display_name: "In a terminal".into(),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        })
+        .await
+        .unwrap();
+    state
+        .store
+        .create_agent_interaction(&AgentInteractionBindingV1 {
+            agent_id: terminal.clone(),
+            interaction_session_id: AgentInteractionSessionIdV1::new("left-behind").unwrap(),
+            timeline_epoch: AgentTimelineEpochV1::new("left-behind").unwrap(),
+            ..conversation.binding.clone()
+        })
+        .await
+        .unwrap();
+    state
+        .store
+        .initialize_agent_runtime_selection(&AgentRuntimeSelectionV1 {
+            agent_id: terminal,
+            interaction_profile: AgentInteractionProfileV1::NativeCli,
+            ..selection
+        })
+        .await
+        .unwrap();
+    assert_eq!(possible().await, [AGENT]);
+
+    conversation.stop(&state).await;
+    assert!(possible().await.is_empty());
+}
+
+#[tokio::test]
+async fn an_agent_whose_runtime_is_changing_may_be_on_chat() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    let (agent_id, _) = admit_structured_to_native_transition(&state).await;
+    let possible = state.store.possible_chat_agents().await.unwrap();
+    assert_eq!(possible.len(), 1);
+    assert_eq!(possible[0].agent_id, agent_id);
+}
+
 async fn next_signal(
     signals: std::sync::mpsc::Receiver<WatchSignal>,
 ) -> (std::sync::mpsc::Receiver<WatchSignal>, WatchSignal) {
