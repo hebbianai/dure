@@ -263,6 +263,9 @@ pub enum Refusal {
     /// The delivery an agent's turn is said to have started with went to
     /// nobody of that agent's owner.
     DeliveryNotYours,
+    /// The delivery an agent's turn is said to have started with is not one
+    /// its backend took.
+    DeliveryNotTaken,
     /// The command needs the caller's own backend, and the transport proved
     /// none.
     NoHome,
