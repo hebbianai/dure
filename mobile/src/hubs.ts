@@ -64,3 +64,23 @@ export function reachOf(relayOffered: boolean): string {
     ? "밖에서도 연결됩니다"
     : "인터넷 릴레이가 없습니다 · 다시 페어링하세요";
 }
+
+/**
+ * The address a computer's line shows, if any.
+ *
+ * A phone reaches a computer that has a relay only through the relay, never
+ * at this address, and a computer whose Dure backend hosts the hub names port
+ * 0 here (#1246). So a relay computer's line says only that it is reachable.
+ * A computer without a relay keeps its address: beside "pair again" it is how
+ * the person tells which computer that is.
+ */
+export function shownEndpoint(
+  hub: Pick<HubRow, "endpoint" | "relay_offered">,
+): string | undefined {
+  return hub.relay_offered ? undefined : hub.endpoint;
+}
+
+/** The line under a computer's name: its address when it shows one, then its reach. */
+export function placeLine(endpoint: string | undefined, reach: string): string {
+  return endpoint === undefined ? reach : `${endpoint} · ${reach}`;
+}

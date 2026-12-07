@@ -29,6 +29,7 @@ import iconScan from "./assets/icon-scan.svg";
 import iconX from "./assets/icon-x.svg";
 import scanViewfinder from "./assets/scan-viewfinder.svg";
 import { element, glyph, loader } from "./dom";
+import { placeLine } from "./hubs";
 import { t } from "./i18n";
 import { dureWordmark } from "./logo";
 
@@ -388,8 +389,8 @@ export function renderCodeEntry(model: CodeModel, actions: CodeActions): HTMLEle
 
 export interface ConfirmModel {
   boxLabel: string;
-  /** `host:port`. The desktop settings screen shows the same value the same way. */
-  endpoint: string;
+  /** `host:port`, for a computer the phone would reach at it (`shownEndpoint`). */
+  endpoint?: string;
   /** Whether it is reachable from outside. Arrives already translated. */
   reach: string;
   /**
@@ -451,7 +452,7 @@ export function renderConfirm(model: ConfirmModel, actions: ConfirmActions): HTM
   card.append(top);
 
   const facts = element("div", "confirm__facts");
-  facts.append(element("div", "confirm__fact", `${model.endpoint} · ${model.reach}`));
+  facts.append(element("div", "confirm__fact", placeLine(model.endpoint, model.reach)));
   facts.append(
     element("div", "confirm__fact", t("지문 {fingerprint}", { fingerprint: model.fingerprint })),
   );
