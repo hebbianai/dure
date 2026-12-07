@@ -71,9 +71,17 @@ async function restartedShell(panelId, previous, known) {
 }
 
 const space = dure("client", "space", "create", "--name", "Host loss", "--select").space.spaceId;
-const empty = dure("client", "pane", "create", "--space-id", space, "--cwd", launchFolder).pane;
-const agent = dure("client", "pane", "split", empty.sessionId, "--reference-panel-id", empty.panelId,
-  "--direction", "right", "--cwd", launchFolder).pane;
+// `pane create` opens a standalone shell; a split opens a managed one, as the
+// app's own new terminal does.
+const reference = dure("client", "pane", "create", "--space-id", space, "--cwd", launchFolder).pane;
+const splitShell = (from, direction) => {
+  const pane = dure("client", "pane", "split", from.sessionId, "--reference-panel-id", from.panelId,
+    "--direction", direction, "--cwd", launchFolder).pane;
+  if (pane.runtime !== "hmux_managed_v1") throw new Error(`not a managed shell: ${JSON.stringify(pane)}`);
+  return pane;
+};
+const empty = splitShell(reference, "right");
+const agent = splitShell(empty, "below");
 
 await typeLine(empty.panelId, `cd '${movedFolder}'`);
 await until(() => session(empty.sessionId)?.workingDirectory?.path === movedFolder,

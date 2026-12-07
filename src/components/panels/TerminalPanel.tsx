@@ -27,13 +27,11 @@ import {
   hmux,
   homeDir,
 } from "@/lib/ipc";
-import { runningProvider } from "@/lib/sessions/runtime/runningProvider";
 import { projectManagedPaneConversationIdentity } from "@/lib/terminal/managedPaneConversationIdentity";
 import { replacePaneBinding } from "@/lib/terminal/paneBindingLineage";
 import { projectShellPaneWorkingDirectory } from "@/lib/terminal/shellPaneWorkingDirectory";
 import { hmuxStandaloneBinding } from "@/lib/terminal/terminalBinding";
 import { terminalRuntimePresentationOwnerKey } from "@/lib/terminal/terminalRuntimePresentationOwner";
-import { providerRunCmd, providerSupportsExplicitResume } from "@/lib/agents/providers";
 import { currentTerminalDefaultColors } from "@/lib/theme/themePreference";
 import {
   hmuxPaneConversationId,
@@ -355,31 +353,15 @@ export function TerminalPanel(props: IDockviewPanelProps<TerminalPanelParams>) {
             ? {
                 ownerKey: JSON.stringify([terminalRuntimePresentationOwnerKey(binding), effectiveCwd]),
                 automatic: true,
-                intent: hmuxPaneConversationId(binding)
-                  ? "resume"
-                  : "start_fresh",
+                intent: "start_fresh",
                 context: `pane=${props.api.id} session=${sessionId} cwd=${effectiveCwd}`,
-                // A dead plain shell recovers as a fresh session in the same
-                // cwd. A terminal that was RUNNING a detected provider whose
-                // exact conversation identity was observed resumes that exact
-                // conversation through the reviewed adapter — never a
-                // continue-latest guess, never an invented flag.
+                // A dead shell recovers as a fresh session in the same cwd.
                 resume: async () => {
-                  const provider = runningProvider(sessionId, useStore.getState());
-                  const conversationId =
-                    hmuxPaneConversationId(binding) ?? undefined;
-                  const commandLine =
-                    provider &&
-                    conversationId &&
-                    providerSupportsExplicitResume(provider)
-                      ? providerRunCmd(provider, { convId: conversationId })
-                      : undefined;
                   const created = await hmux.createStandalone({
                     operationId: `restore-${sessionId}`,
                     cwd: effectiveCwd || (await homeDir()),
                     columns: 120,
                     rows: 30,
-                    ...(commandLine ? { commandLine } : {}),
                     terminalDefaultColors: currentTerminalDefaultColors(),
                   });
                   useStore.getState().setHmuxSessionMetadata(created);
