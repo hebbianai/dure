@@ -100,10 +100,13 @@ impl Dial for Path {
 /// it, and the time it had.
 type Asked = (String, Value, Duration);
 
+/// How a test's screen answers one question of the kind it is named.
+type Answer = Box<dyn Fn(&str, UnixStream) + Send + Sync>;
+
 /// A screen that answers the kinds it serves.
 struct Screen {
     serves: Vec<String>,
-    answer: Box<dyn Fn(&str, UnixStream) + Send + Sync>,
+    answer: Answer,
 }
 
 impl Answers for Screen {
