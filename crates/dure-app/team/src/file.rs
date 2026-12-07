@@ -181,7 +181,7 @@ mod tests {
         }
 
         for sha256 in [
-            String::new(),
+            "".to_string(),
             "ab".repeat(31),
             "ab".repeat(33),
             "AB".repeat(32),

@@ -8,7 +8,7 @@
 use super::Refusal;
 use super::decide::Draft;
 use crate::admission::{
-    AGENT_INCOMING, AGENT_QUEUED, AGENT_RUN, Admission, LimitSpec, MEMBER_MENTIONS,
+    AGENT_INCOMING, AGENT_QUEUED, AGENT_RUN, Admission, LimitSpec, MEMBER_MENTIONS, reach_used,
 };
 use crate::conversation::{NotDelivered, Sender};
 use crate::id::{PrincipalId, PrincipalKind, ResourceId};
@@ -86,25 +86,25 @@ impl Draft<'_> {
     ///   ends: the loop guard.
     /// - What is wholly the agent's own owner's request costs nobody else,
     ///   so it is neither counted nor stopped as someone else's is.
+    /// - Anything else uses the reach of the person whose request it is,
+    ///   whoever wrote the message, and counts as incoming to the agent.
     /// - Nothing is queued for an agent past what may wait for it.
+    ///
+    /// Every limit is asked before any is counted: a delivery one of them
+    /// stops uses up nothing of the others.
     fn admit_delivery(
         &mut self,
         sender: &Sender,
         agent: &PrincipalId,
         conversation: &ResourceId,
     ) -> Result<(), NotDelivered> {
-        let own = self
-            .host
-            .owner_of(agent)
-            .is_some_and(|owner| sender.wholly(&owner));
+        let owner = self.host.owner_of(agent);
         let mut gates = Vec::new();
         if !by_person(sender) {
             gates.push(self.gate(&AGENT_RUN, None, Some(conversation)));
         }
-        if !own {
-            if by_person(sender) {
-                gates.push(self.gate(&MEMBER_MENTIONS, Some(&sender.author), None));
-            }
+        if let Some(person) = reach_used(sender, owner.as_ref()) {
+            gates.push(self.gate(&MEMBER_MENTIONS, Some(person), None));
             gates.push(self.gate(&AGENT_INCOMING, Some(agent), None));
         }
         gates.push(self.queue_gate(&AGENT_QUEUED, agent));
