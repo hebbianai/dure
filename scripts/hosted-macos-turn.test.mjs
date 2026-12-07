@@ -262,7 +262,7 @@ describe("waiting for the hosted macOS turn", () => {
     expect(clock.clock.sleeps).toEqual([]);
     expect(turnWarning(result)).toBeNull();
     expect(turnSummary(result)).toBe(
-      "### Hosted macOS turn\n\nWaited 1h 20m, queued behind other runs that were waiting for main and release work.\n",
+      "### Hosted macOS turn\n\nNo main or release run was ahead any more when this job checked, 1h 20m after the run asked for its turn.\n",
     );
   });
 
@@ -355,6 +355,9 @@ describe("waiting for the hosted macOS turn", () => {
 
     const unreadable = await wait(fakeGitHub({ remaining: null }), fakeClock());
     expect(unreadable).toMatchObject({ outcome: "error", detail: "the API budget is unreadable", heldBy: [] });
+    expect(turnSummary(unreadable)).toBe(
+      "### Hosted macOS turn\n\nWaited 10m 00s, and every check for main and release runs failed.\n\nStopped waiting early: the API budget is unreadable. This run's hosted macOS jobs start now.\n",
+    );
   });
 });
 

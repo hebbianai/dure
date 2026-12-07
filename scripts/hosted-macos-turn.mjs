@@ -219,12 +219,17 @@ export function turnWarning(result) {
 
 /** The step summary in Markdown. */
 export function turnSummary(result) {
-  const waited = `Waited ${formatDuration(result.waitedMs)}`;
+  const waited = formatDuration(result.waitedMs);
   const lines = ["### Hosted macOS turn", ""];
   if (result.heldBy.length === 0) {
-    lines.push(`${waited}, queued behind other runs that were waiting for main and release work.`, "");
+    lines.push(
+      result.outcome === "turn"
+        ? `No main or release run was ahead any more when this job checked, ${waited} after the run asked for its turn.`
+        : `Waited ${waited}, and every check for main and release runs failed.`,
+      "",
+    );
   } else {
-    lines.push(`${waited} while these runs went first:`, "");
+    lines.push(`Waited ${waited} while these runs went first:`, "");
     for (const { run, reason } of result.heldBy) {
       lines.push(`- ${run.name} run [${run.id}](${run.html_url}) (${run.event} on \`${run.head_branch}\`) ${reason}`);
     }
