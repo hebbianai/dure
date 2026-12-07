@@ -2237,14 +2237,20 @@ async fn apply_agent_spawn(
                 }
                 let provider = state
                     .agent_providers
-                    .session_launch_plan(
-                        &receipt.plan.request.provider_id,
-                        &receipt.plan.request.permission_mode,
-                        receipt.plan.request.model.as_ref(),
-                        receipt.plan.request.effort.as_ref(),
-                        receipt.plan.request.provider_conversation_ref.as_option(),
-                        hmux_client::MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
-                    )
+                    .session_launch_plan(dure_app::AgentProviderSessionLaunchRequestV1 {
+                        provider_id: &receipt.plan.request.provider_id,
+                        permission_mode: &receipt.plan.request.permission_mode,
+                        model: receipt.plan.request.model.as_ref(),
+                        effort: receipt.plan.request.effort.as_ref(),
+                        provider_conversation_ref: receipt
+                            .plan
+                            .request
+                            .provider_conversation_ref
+                            .as_option(),
+                        conversation_placeholder:
+                            hmux_client::MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
+                        account_moved: receipt.plan.request.resumes_on_chosen_account(),
+                    })
                     .map_err(|error| {
                         state.provider_preflight_failure(
                             agent_spawn_api::PROVIDER_PREFLIGHT_FAILED,
@@ -2486,14 +2492,15 @@ async fn workflow_launch_request(
         provider_defaults.resolve_permission_mode(&request.provider_id, Some(permission_override));
     let plan = state
         .agent_providers
-        .session_launch_plan(
-            &request.provider_id,
-            &permission_mode,
-            None,
-            None,
-            None,
-            hmux_client::MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
-        )
+        .session_launch_plan(dure_app::AgentProviderSessionLaunchRequestV1 {
+            provider_id: &request.provider_id,
+            permission_mode: &permission_mode,
+            model: None,
+            effort: None,
+            provider_conversation_ref: None,
+            conversation_placeholder: hmux_client::MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
+            account_moved: false,
+        })
         .map_err(|error| {
             state
                 .provider_preflight_failure(

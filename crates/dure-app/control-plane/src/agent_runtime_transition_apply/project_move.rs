@@ -336,6 +336,8 @@ pub(super) async fn preflight(
                     provider_conversation_ref: intent.provider_conversation_ref.as_option(),
                     conversation_placeholder:
                         hmux_client::MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
+                    // Only the launch itself needs the conversation's account.
+                    account_moved: false,
                 },
                 std::path::Path::new(&movement.target_workspace.root_path),
             )

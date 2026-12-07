@@ -371,6 +371,16 @@ pub struct AgentSpawnPreviewRequestV1 {
     pub send_delivery: Option<AgentSpawnSendDeliveryV1>,
 }
 
+impl AgentSpawnPreviewRequestV1 {
+    /// The Agent starts on an existing conversation, on an account somebody
+    /// chose for it. The provider's default login is nobody's choice: it is
+    /// whichever login the provider has now.
+    pub fn resumes_on_chosen_account(&self) -> bool {
+        self.provider_conversation_ref.as_option().is_some()
+            && self.execution_profile.reference_id().is_some()
+    }
+}
+
 /// Caller-owned preview intent. An omitted permission override inherits from
 /// the backend profile's revisioned provider defaults document.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -2092,6 +2102,26 @@ mod tests {
 
     mod checkout_registration_tests;
     mod destination_tests;
+
+    #[test]
+    fn only_an_account_somebody_named_moves_a_resumed_conversation() {
+        let named = AgentExecutionProfileV1::CredentialReference {
+            reference_id: "work".into(),
+            credential_generation: None,
+        };
+        let existing =
+            AgentProviderConversationPlanV1::from_option(Some("conversation-1".into())).unwrap();
+        for (conversation, profile, expected) in [
+            (existing.clone(), named.clone(), true),
+            (existing, AgentExecutionProfileV1::ProviderDefault, false),
+            (AgentProviderConversationPlanV1::fresh(), named, false),
+        ] {
+            let mut request = draft().request;
+            request.provider_conversation_ref = conversation;
+            request.execution_profile = profile;
+            assert_eq!(request.resumes_on_chosen_account(), expected, "{request:?}");
+        }
+    }
 
     fn draft() -> AgentSpawnPlanDraftV1 {
         AgentSpawnPlanDraftV1 {

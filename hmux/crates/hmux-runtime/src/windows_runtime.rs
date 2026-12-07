@@ -10,6 +10,7 @@ mod managed_create_chain_stop;
 mod managed_create_intent;
 mod managed_create_reconcile;
 mod managed_starting_generation;
+mod managed_conversation_continuation;
 mod managed_stop_fence;
 mod managed_stop_intent;
 mod windows_conpty;
@@ -749,6 +750,11 @@ enum WindowsManagedStopError {
 }
 
 impl WindowsManagedStopError {
+    /// Refused before the provider was asked to terminate.
+    fn changed_nothing(&self) -> bool {
+        matches!(self, Self::Refused(_))
+    }
+
     fn code(&self) -> &'static str {
         match self {
             Self::Refused(_) => "hmux_managed_stop_unavailable",
@@ -825,6 +831,9 @@ fn stop_managed_provider(
         &ManagedStopReconcileRequest::from_stop_request(request)
             .map_err(|error| WindowsManagedStopError::Refused(error.to_string()))?,
     ) {
+        // A refusal before termination changed nothing: admit this request
+        // again below and validate it against the current generation.
+        Ok(managed_stop_intent::ManagedStopIntent::Refused) => {}
         Ok(intent) => return continue_managed_stop_intent(&root, intent),
         Err(error) if error.not_found() => {}
         Err(error) => return Err(managed_stop_intent_error(error)),
@@ -874,9 +883,12 @@ fn continue_managed_stop_intent(
             .map_err(WindowsManagedStopError::OutcomeUnknown)?;
             Ok(receipt)
         }
+        // Nothing changed when it was refused, so no stop is pending or done:
+        // the caller sends the stop again and admission validates it anew.
         managed_stop_intent::ManagedStopIntent::Refused => {
-            Err(WindowsManagedStopError::Refused(
-                "managed stop was previously refused".to_string(),
+            Err(WindowsManagedStopError::IntentNotFound(
+                "managed stop was refused before provider termination and changed nothing"
+                    .to_string(),
             ))
         }
     }
@@ -1546,6 +1558,7 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
     let (termination_tx, termination_rx) = mpsc::sync_channel(1);
     let state = Arc::new(WindowsServerState {
         common: common.clone(),
+        discovery_root: packet.discovery_root.clone(),
         fence: fence.clone(),
         host_process,
         host: Mutex::new(session_host),
@@ -1698,6 +1711,7 @@ impl PreparedStructuredInput {
 
 struct WindowsServerState {
     common: ManifestCommon,
+    discovery_root: PathBuf,
     fence: SessionFence,
     host_process: ProcessProof,
     host: Mutex<SessionHost>,
@@ -2973,6 +2987,17 @@ fn serve_client(
                     drop(host);
                     for body in application.broadcasts {
                         state.broadcast_control(body);
+                    }
+                    if let Some(degraded) =
+                        application.continued_conversation.as_ref().and_then(|continued| {
+                            managed_conversation_continuation::record(
+                                &state.discovery_root,
+                                &state.common,
+                                continued,
+                            )
+                        })
+                    {
+                        eprintln!("hmux-runtime: {degraded}");
                     }
                     #[cfg(feature = "terminal-state-stream")]
                     state.agent_prompt_admission.notify();

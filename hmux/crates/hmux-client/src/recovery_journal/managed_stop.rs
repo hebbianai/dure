@@ -6,6 +6,11 @@ use hmux_runtime_contract::{ManagedStopReconcileRequest, ManagedStopRequest};
 #[cfg(all(test, feature = "local-runtime"))]
 mod tests;
 
+/// The completion of a stop refused before its provider was asked to terminate.
+/// It proves nothing changed, so it answers a lookup but never decides a later
+/// stop request: that request is admitted and validated against current state.
+pub const REFUSED_BEFORE_TERMINATION_OUTCOME: &str = "refused_precondition";
+
 pub fn identity(stop_id: &str, session_id: &str, workspace_id: &str) -> PreparedRecoveryIdentity {
     PreparedRecoveryIdentity {
         recovery_id: format!("managed-stop-v1:{workspace_id}:{session_id}:{stop_id}"),
@@ -41,7 +46,7 @@ pub fn read_completed(
     }
     let completion = completed_from_record(&record)?;
     validate_reconcile_request(request, &decode_completed_request(&completion)?)?;
-    if completion.outcome == "refused_precondition" {
+    if completion.outcome == REFUSED_BEFORE_TERMINATION_OUTCOME {
         return Ok(None);
     }
     let receipt = completed_receipt(&completion)?;

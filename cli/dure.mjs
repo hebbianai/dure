@@ -4147,7 +4147,7 @@ Usage:
   dure runs list|show|open|resume    Discover and recover durable Runs, including headless Runs
   dure runs move <name-or-id> --project ID
                                    Preview moving a stopped Codex conversation to another project
-  dure runs switch-account <name-or-id> --account ACCOUNT_ID|default [--confirm-restart]
+  dure runs switch-account <name-or-id> --account ACCOUNT|default [--confirm-restart]
                                       Preview or apply a same-conversation account switch (Claude and Codex)
   dure runs parent <name-or-id>... --parent AGENT | --no-parent | --run-parent
                                       Put agents under another agent of their project, or at the top level

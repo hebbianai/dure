@@ -5,6 +5,12 @@
 // invoke 래퍼는 이 디렉토리에만 둔다(architecture fitness 게이트가 강제).
 
 import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import {
+	type HubHostAction,
+	type HubHostState,
+	readHubHostState,
+} from "@/lib/hub/hostState";
 import type { HubTerminalWidthSnapshot } from "@/lib/hub/terminalWidthStore";
 import type { HubAgentSettingReply } from "@/lib/hub/agentSettingWire";
 import type { HubFileDiffReply, RemoteFileDiff } from "@/lib/hub/fileDiffBridge";
@@ -502,30 +508,17 @@ export interface HubDeviceRevokeOutcome {
 	failures: HubDeviceRevokeFailure[];
 }
 
-/** 허브를 켠다. 포트 0이면 OS가 빈 포트를 고른다. */
 /**
  * 켜 두었던 허브를 다시 켠다.
  *
- * 아무것도 새로 열지 않는다 — 사람이 이미 켰고 끄지 않은 것만 돌려놓는다.
+ * 아무것도 새로 열지 않는다 — 사람이 이미 켠 것만 돌려놓는다.
  * 기록이 없으면 아무 일도 없이 현재 상태를 돌려준다.
  */
 export const hubResume = () => invoke<HubStatus>("hub_resume");
 
-export const hubStart = (address: string, port: number) =>
-	invoke<HubStatus>("hub_start", { address, port });
-
-export const hubStop = () => invoke<void>("hub_stop");
-
-export const hubStatus = () => invoke<HubStatus>("hub_status");
-
 export const hubDevices = () => invoke<PairedDevice[]>("hub_devices");
 
-/**
- * 기기 하나를 지운다. 그 기기는 다음 연결부터 거부된다.
- *
- * 이미 붙어 있는 연결까지 끊지는 않는다 — 인증은 붙을 때 한 번 일어난다.
- * 확실히 끊으려면 허브를 껐다 켠다.
- */
+/** Remove one device. Its open connections close, and it is refused from then on. */
 export const hubDeviceRevoke = (deviceId: string, forgetUnreachable = false) =>
 	invoke<HubDeviceRevokeOutcome>("hub_device_revoke", { deviceId, forgetUnreachable });
 
@@ -550,6 +543,21 @@ export const hubPairingOffer = (
 		advertisedAddress,
 		relayEndpoint,
 	});
+
+/** Where this app's phone connection lives, as the host task last published it. */
+export const hubHostState = () => invoke<unknown>("hub_host_state").then(readHubHostState);
+
+/** Each change of where this app's phone connection lives. */
+export const onHubHostState = (
+	callback: (state: HubHostState) => void,
+): Promise<UnlistenFn> =>
+	listen<unknown>("hub://host-state", ({ payload }) => callback(readHubHostState(payload)));
+
+/**
+ * Runs a Settings notice's action. It resolves once the action has run; what
+ * follows comes as a new host state.
+ */
+export const hubHostAct = (action: HubHostAction) => invoke<void>("hub_host_act", { action });
 
 /**
  * 사이드바 묶음을 허브에게 알린다.
@@ -672,36 +680,6 @@ export const hubFileDiffResult = (requestId: string, reply: HubFileDiffReply) =>
 		requestId,
 		reply,
 	});
-
-// ── 릴레이: 같은 와이파이 밖에서 닿는 길 ────────────────────────────────
-//
-// `crates/dure-relay/src/lib.rs`. 허브 직결과 공존한다 — 폰은 직결을
-// 먼저 시도하고 실패해야 릴레이로 간다.
-
-export interface RelayStatus {
-	/** 다이얼 루프가 돌고 있는가. */
-	running: boolean;
-	/**
-	 * 릴레이가 이 기계를 아는가.
-	 *
-	 * `running`과 **다른 사실이다.** 스위치는 켜졌지만 아직(또는 영영) 등록되지
-	 * 않은 상태가 있고, 그때 폰은 밖에서 못 붙는다. 둘을 한 불로 그리면
-	 * 사용자는 왜 안 되는지 알 수 없다.
-	 */
-	registered: boolean;
-	endpoint: string | null;
-	server_id: string | null;
-	/** 마지막 실패 이유. 등록되면 지워진다. */
-	detail: string | null;
-}
-
-/** 릴레이에 등록한다. **허브가 먼저 켜져 있어야 한다.** */
-export const hubRelayStart = (endpoint: string) =>
-	invoke<RelayStatus>("hub_relay_start", { endpoint });
-
-export const hubRelayStop = () => invoke<void>("hub_relay_stop");
-
-export const hubRelayStatus = () => invoke<RelayStatus>("hub_relay_status");
 
 // ── 인증된 로컬 CLI request broker ──────────────────────────────────────
 

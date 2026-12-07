@@ -28,6 +28,43 @@ pub fn observe_session_retirement(
     })
 }
 
+/// The stop that owns this logical session's retirement once one was
+/// checkpointed, final or not. Ledger retirement is exact to one stop, so only
+/// that stop may finish it; any other stop of the same generation must defer.
+pub fn retiring_stop_receipt(
+    discovery_root: &Path,
+    workspace_id: &str,
+    session_id: &str,
+) -> Result<Option<ManagedStopReceipt>, String> {
+    let Some(record) = read_retirement_record(discovery_root, workspace_id, session_id)? else {
+        return Ok(None);
+    };
+    let serialized = match &record.state {
+        ManagedCreateLedgerRecordState::Completed {
+            retiring_stop_receipt: Some(receipt),
+            ..
+        }
+        | ManagedCreateLedgerRecordState::RetiringBeforeCreateCompletion {
+            stop_receipt: receipt,
+        }
+        | ManagedCreateLedgerRecordState::RetiredBeforeCreateCompletion {
+            stop_receipt: receipt,
+        } => receipt,
+        _ => return Ok(None),
+    };
+    let receipt = decode_persisted_stop_receipt(
+        serialized,
+        "hmux_managed_create_ledger_invalid: retiring stop receipt is malformed",
+    )?;
+    if receipt.session_id() != record.session_id || receipt.workspace_id() != record.workspace_id {
+        return Err(
+            "hmux_managed_create_ledger_invalid: retiring stop receipt changed ledger identity"
+                .into(),
+        );
+    }
+    Ok(Some(receipt))
+}
+
 /// Replays the final exact stop receipt after the bounded operation journal
 /// has compacted it. The create ledger is permanent for the logical session,
 /// so this lookup can never retarget a later generation.

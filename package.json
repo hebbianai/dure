@@ -2,7 +2,7 @@
   "name": "dure",
   "license": "Apache-2.0",
   "private": true,
-  "version": "0.2.96",
+  "version": "0.2.97",
   "packageManager": "pnpm@10.34.5",
   "engines": {
     "node": "24.15.0"
@@ -119,6 +119,7 @@
     "test:hmux-repository-quick-start": "sh scripts/qa/repository-quick-start-smoke.sh",
     "test:hmux-managed-claude-hook": "sh scripts/qa/managed-claude-hook-smoke.sh",
     "test:hmux-claude-hook-identity": "python3 scripts/qa/managed-claude-hook-identity-test.py",
+    "test:hmux-claude-account-move": "node scripts/run-hmux-tests.mjs -- node scripts/qa/claude-account-move-smoke.mjs",
     "test:hmux-claude-dialog-answer": "node scripts/run-hmux-tests.mjs -- python3 scripts/qa/claude-dialog-answer-smoke.py",
     "test:hmux-codex-interrupt": "node scripts/run-hmux-tests.mjs -- python3 scripts/qa/managed-codex-interrupt-smoke.py",
     "test:hmux-codex-native": "node scripts/run-hmux-tests.mjs -- python3 scripts/qa/managed-codex-native-smoke.py",
