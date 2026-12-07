@@ -38,6 +38,8 @@ export const common: Record<string, string> = {
 	"common.copy": "コピー",
 	"common.copyCode": "コードをコピー",
 	"common.copyToClipboardFailed": "クリップボードにコピーできませんでした",
+	"common.copyErrorDetails": "エラー詳細をコピー",
+	"common.viewErrorDetails": "エラー詳細を表示",
 	"common.default": "デフォルト",
 	"common.delegateTask": "タスクを委任",
 	"common.deleteAgent": "エージェントを削除",

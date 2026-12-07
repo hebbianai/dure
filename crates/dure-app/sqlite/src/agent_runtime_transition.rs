@@ -571,6 +571,9 @@ async fn insert_selection(
     Ok(())
 }
 
+/// Replaces the Agent's selection with `target` and settles what the change
+/// leaves behind in the Agent's conversation queue. Every commit of a new
+/// runtime selection goes through here.
 pub(crate) async fn update_selection(
     connection: &mut SqliteConnection,
     source: &AgentRuntimeSelectionV1,
@@ -615,7 +618,7 @@ pub(crate) async fn update_selection(
             "selection revision changed before commit",
         ));
     }
-    Ok(())
+    crate::agent_queue::settle_for_selection_on(connection, target).await
 }
 
 pub(crate) async fn selection_on(

@@ -219,7 +219,7 @@ test("get lists each login once with its local profile name, usage windows and r
       "full in 1d 19h) · observed 12m ago",
     "                 same login, also registered as acc-work-b",
     "  acc-unmatched  name unknown     usage unknown",
-    "Switch with: dure runs switch-account RUN --account ID. Any ID of one login selects the same credential.",
+    "Switch with: dure runs switch-account RUN --account NAME, or an account ID. Any ID of one login selects the same credential.",
     "Use the provider's default login, which needs no registration: dure runs switch-account RUN --account default --confirm-restart",
     "Add a login signed in on this backend's host: dure accounts register claude --dir NAME --backend local (see dure accounts help)",
   ].join("\n"));
@@ -502,7 +502,7 @@ test("a signed-out local login is shown with how to sign its profile directory i
     "  acc-unmatched  name unknown     usage unknown",
     "A signed-out login stops at the provider's sign-in screen. Sign it in on this computer first:",
     "  CLAUDE_CONFIG_DIR=~/.dure/accounts/claude-out claude auth login",
-    "Switch with: dure runs switch-account RUN --account ID. Any ID of one login selects the same credential.",
+    "Switch with: dure runs switch-account RUN --account NAME, or an account ID. Any ID of one login selects the same credential.",
     "Use the provider's default login, which needs no registration: dure runs switch-account RUN --account default --confirm-restart",
     "Add a login signed in on this backend's host: dure accounts register claude --dir NAME --backend local (see dure accounts help)",
   ].join("\n"));
