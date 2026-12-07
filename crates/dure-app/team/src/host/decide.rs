@@ -302,6 +302,19 @@ impl Draft<'_> {
             .is_some_and(|facts| facts.kind.is(PrincipalKind::AGENT))
     }
 
+    /// The conversation `id`, for a caller who may do `name` there. Leave
+    /// is asked before the conversation is looked for: whoever may not is
+    /// told so, whether it exists or not.
+    pub(super) fn conversation_for(
+        &self,
+        actor: &Actor,
+        name: &'static str,
+        id: &ResourceId,
+    ) -> Result<Conversation, Refusal> {
+        self.allow(actor, name, &self.host.conversation_ref(id))?;
+        self.conversation(id)
+    }
+
     pub(super) fn conversation(&self, id: &ResourceId) -> Result<Conversation, Refusal> {
         self.host
             .facts

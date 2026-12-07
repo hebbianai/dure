@@ -32,15 +32,14 @@ struct Mentions {
 impl Draft<'_> {
     pub(super) fn post(&mut self, asked: &Asked, posting: &Posting<'_>) -> Result<Reply, Refusal> {
         let actor = &asked.actor;
-        let found = self.conversation(posting.conversation)?;
-        let place = self.host.conversation_ref(posting.conversation);
-        let root = self.thread_root(posting)?;
-        let posts = if root.is_some() {
+        let posts = if posting.thread.is_some() {
             action::THREAD_REPLY
         } else {
             action::MESSAGE_POST
         };
-        self.allow(actor, posts, &place)?;
+        let found = self.conversation_for(actor, posts, posting.conversation)?;
+        let place = self.host.conversation_ref(posting.conversation);
+        let root = self.thread_root(posting)?;
 
         // Sending the same message twice posts it once.
         let sent = self
@@ -180,12 +179,15 @@ impl Draft<'_> {
             agents: Vec::new(),
         };
         for mention in named {
-            if !mentions.all.contains(mention) {
-                mentions.all.push(mention.clone());
+            if mentions.all.contains(mention) {
+                continue;
             }
-        }
-        if mentions.all.len() > MAX_MENTIONS {
-            return Err(Refusal::TooManyMentions);
+            // Measured as it grows, so a list of any length costs no more
+            // to refuse than one that is one too long.
+            if mentions.all.len() == MAX_MENTIONS {
+                return Err(Refusal::TooManyMentions);
+            }
+            mentions.all.push(mention.clone());
         }
         for mention in &mentions.all {
             let target = self
@@ -249,6 +251,23 @@ impl Draft<'_> {
     }
 
     /// A message that is still there to act on.
+    /// A message, for a caller who may read its conversation. Asked before
+    /// the message is looked for: whoever may not read there does not
+    /// learn which messages exist, or which are gone.
+    fn readable(
+        &self,
+        actor: &Actor,
+        conversation: &ResourceId,
+        seq: u64,
+    ) -> Result<Message, Refusal> {
+        self.allow(
+            actor,
+            action::CONVERSATION_READ,
+            &self.host.conversation_ref(conversation),
+        )?;
+        self.message(conversation, seq)
+    }
+
     pub(super) fn message(&self, conversation: &ResourceId, seq: u64) -> Result<Message, Refusal> {
         self.host
             .facts
@@ -264,7 +283,7 @@ impl Draft<'_> {
         seq: u64,
         body: &str,
     ) -> Result<Reply, Refusal> {
-        let message = self.message(conversation, seq)?;
+        let message = self.readable(actor, conversation, seq)?;
         self.allow(
             actor,
             action::MESSAGE_EDIT_OWN,
@@ -288,7 +307,7 @@ impl Draft<'_> {
         seq: u64,
         removing: &'static str,
     ) -> Result<Reply, Refusal> {
-        let message = self.message(conversation, seq)?;
+        let message = self.readable(actor, conversation, seq)?;
         self.allow(actor, removing, &self.host.message_ref(&message.id))?;
         self.changes.push(Change::DeleteMessage {
             conversation: conversation.clone(),

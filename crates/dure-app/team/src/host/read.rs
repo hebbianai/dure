@@ -57,12 +57,7 @@ impl Draft<'_> {
         conversation: &ResourceId,
         seq: u64,
     ) -> Result<Reply, Refusal> {
-        let found = self.conversation(conversation)?;
-        self.allow(
-            actor,
-            action::CONVERSATION_READ,
-            &self.host.conversation_ref(conversation),
-        )?;
+        let found = self.conversation_for(actor, action::CONVERSATION_READ, conversation)?;
         let seq = seq.min(found.last_seq);
         if seq > self.host.facts.last_read(&actor.principal, conversation) {
             self.changes.push(Change::MarkRead {
