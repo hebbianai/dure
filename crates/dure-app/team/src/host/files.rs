@@ -30,12 +30,7 @@ impl Draft<'_> {
         client_id: &ClientId,
     ) -> Result<Reply, Refusal> {
         let actor = &asked.actor;
-        self.conversation(conversation)?;
-        self.allow(
-            actor,
-            action::FILE_UPLOAD,
-            &self.host.conversation_ref(conversation),
-        )?;
+        self.conversation_for(actor, action::FILE_UPLOAD, conversation)?;
 
         // Sending the same file twice keeps it once. This is the uploader's
         // own file under the uploader's own name for the request: nothing
@@ -106,15 +101,18 @@ impl Draft<'_> {
     ) -> Result<Vec<Attachment>, Refusal> {
         let mut named: Vec<&AttachmentId> = Vec::new();
         for id in posting.attachments {
-            if !named.contains(&id) {
-                named.push(id);
+            if named.contains(&id) {
+                continue;
             }
+            // Measured as it grows, so a list of any length costs no more
+            // to refuse than one that is one too long.
+            if named.len() == MAX_ATTACHMENTS {
+                return Err(Refusal::TooManyAttachments);
+            }
+            named.push(id);
         }
         if named.is_empty() {
             return Ok(Vec::new());
-        }
-        if named.len() > MAX_ATTACHMENTS {
-            return Err(Refusal::TooManyAttachments);
         }
         self.allow(actor, action::FILE_UPLOAD, place)?;
         named

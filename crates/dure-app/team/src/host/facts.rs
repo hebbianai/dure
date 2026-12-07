@@ -73,7 +73,9 @@ pub trait HostFacts: PolicyFacts {
     fn upload_by_client(&self, uploader: &PrincipalId, client_id: &ClientId) -> Option<Upload>;
 
     /// The bytes of every file kept for `member`, whether a message carries
-    /// it yet or not.
+    /// it yet or not. One number a store keeps for each member as files
+    /// come and go: asked on every upload, it is not a sum over their
+    /// files.
     fn stored_bytes(&self, member: &PrincipalId) -> u64;
 
     /// Whether the disk the store writes to has less free than the host
