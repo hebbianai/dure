@@ -483,6 +483,8 @@ fn a_watcher_too_far_behind_continues_near_the_newest_and_is_told_so() {
         );
         first = first.or(page.events.first().map(|sent| sent.seq));
         entries += page.next - cursor.max(head - MAX_BEHIND);
+        // A page that says more follow goes somewhere.
+        assert!(page.next > cursor || !page.more);
         cursor = page.next;
         if !page.more {
             break;
