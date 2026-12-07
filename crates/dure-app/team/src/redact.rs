@@ -262,7 +262,7 @@ impl Find {
                 let name = run(bytes, at, |byte| {
                     byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.')
                 });
-                if name == at || name - at > MAX_NAME || !names_a_secret(&text[at..name]) {
+                if name - at > MAX_NAME || !names_a_secret(&text[at..name]) {
                     return None;
                 }
                 let blank = |byte| matches!(byte, b' ' | b'\t');

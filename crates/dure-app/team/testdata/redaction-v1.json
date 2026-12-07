@@ -19,7 +19,7 @@
     },
     {
       "name": "a prefix inside a word begins no key",
-      "text": "a mask-aaaaaaaaaaaaaaaaaaaaaaaa and a task-aaaaaaaaaaaaaaaaaaaaaaaa",
+      "text": "a mask-aaaaaaaaaaaaaaaaaaaaaaaa, a task-aaaaaaaaaaaaaaaaaaaaaaaa and my_sk-aaaaaaaaaaaaaaaaaaaaaaaa",
       "found": []
     },
     {
@@ -173,6 +173,74 @@
     {
       "name": "what was taken out before is left as it is",
       "text": "PASSWORD=[redacted] and https://u:[redacted]@h and Bearer [redacted]",
+      "found": []
+    },
+    {
+      "name": "exactly as long as a key must be",
+      "text": "sk-aaaaaaaaaaaaaaaaaaaa",
+      "redacted": "[redacted]",
+      "found": ["key"]
+    },
+    {
+      "name": "one short of a key",
+      "text": "sk-aaaaaaaaaaaaaaaaaaa",
+      "found": []
+    },
+    {
+      "name": "three dotted parts that begin as no signed token",
+      "text": "www.example.com and docs.example.org",
+      "found": []
+    },
+    {
+      "name": "a signed token's parts are joined by dots",
+      "text": "eyJhbGciOiJub25lIn0 with spaces between",
+      "found": []
+    },
+    {
+      "name": "exactly as long as a credential after Bearer must be",
+      "text": "Bearer abcdefghijkl",
+      "redacted": "Bearer [redacted]",
+      "found": ["token"]
+    },
+    {
+      "name": "one short of a credential, and no blank after Bearer",
+      "text": "Bearer abcdefghijk and BearerABCDEFGHIJKLMNOP",
+      "found": []
+    },
+    {
+      "name": "a label over two lines begins no key block",
+      "text": "-----BEGIN a line\nthen PRIVATE KEY----- is no key block",
+      "found": []
+    },
+    {
+      "name": "a port is no password",
+      "text": "https://example.com:8080/path and db.internal:5432",
+      "found": []
+    },
+    {
+      "name": "an address needs a scheme, of a usual length, and a password that is not empty",
+      "text": "a bare ://user:pass@host, averyveryverylongscheme://user:pass@host and ftp://user:@host",
+      "found": []
+    },
+    {
+      "name": "exactly as long as a secret value must be",
+      "text": "export GITHUB_TOKEN=abcd1234",
+      "redacted": "export GITHUB_TOKEN=[redacted]",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "one short of a secret value",
+      "text": "token=abcd123",
+      "found": []
+    },
+    {
+      "name": "a secret name with no sign after it",
+      "text": "the password hunter2hunter has no sign between",
+      "found": []
+    },
+    {
+      "name": "a name too long to be looked at",
+      "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx_token=abcdefgh1234",
       "found": []
     }
   ]
