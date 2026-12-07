@@ -11,6 +11,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::conversation::Sender;
 use crate::id::{LimitKind, PrincipalId, ResourceId};
 use crate::names::limit;
 
@@ -73,7 +74,9 @@ pub const AGENT_POSTS: LimitSpec = LimitSpec {
     per_conversation: true,
     ..spec(limit::AGENT_POSTS, 30, Some(TEN_MINUTES_MS), Over::Digest)
 };
-/// The agents of other people that one person's messages reach.
+/// The deliveries to other people's agents that one person's requests
+/// make: by their own messages, and by what agents write for them
+/// ([`reach_used`]).
 pub const MEMBER_MENTIONS: LimitSpec = spec(
     limit::MEMBER_MENTIONS,
     30,
@@ -255,6 +258,19 @@ pub fn count_after(limit: &Limit, counter: Option<Counter>, adding: u32, now_ms:
         count: so_far.count.saturating_add(adding),
         ..so_far
     }
+}
+
+/// The person whose reach one delivery to an agent uses
+/// ([`MEMBER_MENTIONS`]): the person whose request it is, whoever wrote the
+/// message. So a member's agents reach no further than the member does.
+/// Nobody's when the request is wholly the agent's own owner's: that costs
+/// nobody else.
+pub fn reach_used<'a>(
+    sender: &'a Sender,
+    agent_owner: Option<&PrincipalId>,
+) -> Option<&'a PrincipalId> {
+    let own = agent_owner.is_some_and(|owner| sender.wholly(owner));
+    (!own).then_some(&sender.requester)
 }
 
 /// Why a limit is not one that may be stored at `place`.

@@ -7,10 +7,10 @@
 mod support;
 
 use dure_team::admission::{
-    AGENT_POSTS, AGENT_QUEUED, Admission, Counter, CounterKey, Limit, LimitPlace, Over, admit,
-    count_after,
+    AGENT_POSTS, AGENT_QUEUED, Admission, Counter, CounterKey, Limit, LimitPlace, MEMBER_MENTIONS,
+    Over, admit, count_after, reach_used,
 };
-use dure_team::conversation::{NotDelivered, Visibility};
+use dure_team::conversation::{NotDelivered, Sender, Visibility};
 use dure_team::host::{Command, HostFacts, Refusal, Reply};
 use dure_team::id::{LimitKind, PrincipalId};
 use dure_team::memory::LinkRefusal;
@@ -23,6 +23,17 @@ const MINUTE: i64 = 60_000;
 #[derive(Deserialize)]
 struct Vectors {
     cases: Vec<Case>,
+    reach: Vec<Reach>,
+}
+
+/// Whose reach one delivery to an agent uses.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Reach {
+    name: String,
+    sender: Sender,
+    agent_owner: Option<PrincipalId>,
+    uses: Option<PrincipalId>,
 }
 
 #[derive(Deserialize)]
@@ -81,6 +92,15 @@ fn the_pure_step_answers_as_the_vectors_say() {
             let counted = count_after(&case.limit, case.counter, case.adding, case.now_ms);
             assert_eq!(counted, after, "{}", case.name);
         }
+    }
+    assert!(vectors.reach.len() >= 8);
+    for case in vectors.reach {
+        assert_eq!(
+            reach_used(&case.sender, case.agent_owner.as_ref()),
+            case.uses.as_ref(),
+            "{}",
+            case.name
+        );
     }
 }
 
@@ -400,6 +420,141 @@ fn a_person_reaches_other_people_s_agents_only_so_often() {
     assert!(posted(world.run("prn-zoe", zoe)).1.is_empty());
     let later = world.message("general", None, "a minute later", &[&lead]);
     assert!(posted(world.run_at("prn-theo", MINUTE, later)).1.is_empty());
+}
+
+/// How much of `person`'s reach to other people's agents is used.
+fn reach_used_by(world: &World, person: &str) -> u32 {
+    let key = CounterKey::of(&MEMBER_MENTIONS, Some(&principal(person)), None);
+    world.host.counter(&key).map_or(0, |counter| counter.count)
+}
+
+#[test]
+fn a_member_s_agents_reach_no_further_than_the_member() {
+    let Seated {
+        mut world,
+        lead,
+        reviewer,
+        bot,
+    } = seated();
+    world.limit(
+        "member.mentions",
+        for_principal(&principal("prn-theo")),
+        per_minute(3),
+    );
+    world.limit(
+        "member.mentions",
+        for_principal(&principal("prn-mina")),
+        per_minute(2),
+    );
+
+    // Theo's own mention and what his bot writes for him are one count:
+    // his.
+    let own = world.message("general", None, "lead?", &[&lead]);
+    assert!(posted(world.run("prn-theo", own)).1.is_empty());
+    for body in ["his bot asks too", "and again"] {
+        let message = world.message("general", None, body, &[&lead]);
+        let reply = world.as_agent("prn-theo", "bot", NOW, message);
+        assert!(agent_posted(reply).1.is_empty());
+    }
+    assert_eq!(reach_used_by(&world, "prn-theo"), 3);
+    // Neither reaches further this minute: not the bot, and not Theo.
+    let fourth = world.message("general", None, "one too many", &[&reviewer]);
+    assert_eq!(
+        agent_posted(world.as_agent("prn-theo", "bot", NOW, fourth)).1,
+        [stopped(&reviewer, "member.mentions", Some(MINUTE))]
+    );
+    let fifth = world.message("general", None, "nor Theo himself", &[&lead]);
+    assert_eq!(
+        posted(world.run("prn-theo", fifth)).1,
+        [stopped(&lead, "member.mentions", Some(MINUTE))]
+    );
+    assert_eq!(reach_used_by(&world, "prn-theo"), 3);
+
+    // What the bot writes for Mina uses Mina's reach, whoever owns the
+    // bot: Theo's is used up and her request still goes on, until hers is.
+    let asked = world.message("general", None, "bot, ask my reviewer", &[&bot]);
+    assert!(posted(world.run("prn-mina", asked)).1.is_empty());
+    assert_eq!(reach_used_by(&world, "prn-mina"), 1);
+    assert_eq!(world.link("prn-theo").deliver(NOW).len(), 1);
+    let relayed = world.message("general", None, "Mina asks through me", &[&reviewer]);
+    let (seq, not_delivered) = agent_posted(world.as_agent("prn-theo", "bot", NOW, relayed));
+    assert!(not_delivered.is_empty());
+    assert_eq!(
+        world.delivered("general", seq),
+        std::slice::from_ref(&reviewer)
+    );
+    assert_eq!(
+        (
+            reach_used_by(&world, "prn-mina"),
+            reach_used_by(&world, "prn-theo")
+        ),
+        (2, 3)
+    );
+    let once_more = world.message("general", None, "and once more", &[&reviewer]);
+    assert_eq!(
+        agent_posted(world.as_agent("prn-theo", "bot", NOW, once_more)).1,
+        [stopped(&reviewer, "member.mentions", Some(MINUTE))]
+    );
+
+    // Her own agents among themselves use nobody's reach.
+    let among = world.message("general", None, "reviewer, look", &[&reviewer]);
+    let reply = world.as_agent("prn-mina", "lead", NOW, among);
+    assert!(agent_posted(reply).1.is_empty());
+    assert_eq!(reach_used_by(&world, "prn-mina"), 2);
+}
+
+#[test]
+fn a_delivery_that_one_limit_stops_uses_up_none_of_the_others() {
+    let Seated {
+        mut world,
+        lead,
+        reviewer,
+        ..
+    } = seated();
+    world.limit(
+        "member.mentions",
+        for_principal(&principal("prn-theo")),
+        per_minute(2),
+    );
+    world.limit("agent.incoming", for_principal(&lead), per_minute(1));
+
+    let first = world.message("general", None, "lead?", &[&lead]);
+    assert!(posted(world.run("prn-theo", first)).1.is_empty());
+    assert_eq!(reach_used_by(&world, "prn-theo"), 1);
+    // The lead takes no more from others this minute. Theo's reach is
+    // asked first and has room, and the delivery is still not made: so it
+    // uses none of his reach.
+    let second = world.message("general", None, "lead??", &[&lead]);
+    assert_eq!(
+        posted(world.run("prn-theo", second)).1,
+        [stopped(&lead, "agent.incoming", Some(MINUTE))]
+    );
+    assert_eq!(reach_used_by(&world, "prn-theo"), 1);
+    // His second mention of the minute therefore still reaches someone.
+    let third = world.message("general", None, "reviewer, then", &[&reviewer]);
+    let (seq, not_delivered) = posted(world.run("prn-theo", third));
+    assert!(not_delivered.is_empty());
+    assert_eq!(
+        world.delivered("general", seq),
+        std::slice::from_ref(&reviewer)
+    );
+    assert_eq!(reach_used_by(&world, "prn-theo"), 2);
+    // The same holds inside one message. A minute later the lead has taken
+    // its one again: of the two the next message names, the lead is
+    // stopped and uses nothing, and the reviewer is reached and counted.
+    let alone = world.message("general", None, "lead, a minute later", &[&lead]);
+    assert!(posted(world.run_at("prn-theo", MINUTE, alone)).1.is_empty());
+    let both = world.message("general", None, "both of you", &[&lead, &reviewer]);
+    let (seq, not_delivered) = posted(world.run_at("prn-theo", MINUTE, both));
+    assert_eq!(
+        not_delivered,
+        [stopped(&lead, "agent.incoming", Some(2 * MINUTE))]
+    );
+    assert_eq!(
+        world.delivered("general", seq),
+        std::slice::from_ref(&reviewer)
+    );
+    assert_eq!(reach_used_by(&world, "prn-theo"), 2);
 }
 
 #[test]

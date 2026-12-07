@@ -1,5 +1,8 @@
 {
-  "about": "What admission answers for a limit, what was counted, how many more are asked for, and the time. `after` is the counter to store once they were accepted.",
+  "about": {
+    "cases": "What admission answers for a limit, what was counted, how many more are asked for, and the time. `after` is the counter to store once they were accepted.",
+    "reach": "Whose reach to other people's agents (`member.mentions`) one delivery to an agent uses, given who sent the message and who owns the agent. `uses` is null when it uses nobody's."
+  },
   "cases": [
     {
       "name": "nothing was counted yet",
@@ -134,6 +137,56 @@
       "nowMs": 10,
       "admission": { "is": "accept" },
       "after": { "windowStartMs": 0, "count": 4294967295 }
+    }
+  ],
+  "reach": [
+    {
+      "name": "a person's own message to someone else's agent uses their reach",
+      "sender": { "author": "prn-theo", "kind": "person", "requester": "prn-theo" },
+      "agentOwner": "prn-mina",
+      "uses": "prn-theo"
+    },
+    {
+      "name": "a person's message to their own agent uses nobody's",
+      "sender": { "author": "prn-mina", "kind": "person", "requester": "prn-mina" },
+      "agentOwner": "prn-mina",
+      "uses": null
+    },
+    {
+      "name": "a member's agent, working for the member, uses the member's reach",
+      "sender": { "author": "prn-bot", "kind": "agent", "requester": "prn-theo", "through": ["prn-theo"] },
+      "agentOwner": "prn-mina",
+      "uses": "prn-theo"
+    },
+    {
+      "name": "an owner's agents among themselves use nobody's",
+      "sender": { "author": "prn-lead", "kind": "agent", "requester": "prn-mina", "through": ["prn-mina"] },
+      "agentOwner": "prn-mina",
+      "uses": null
+    },
+    {
+      "name": "an agent working on someone else's request uses that person's reach, not its owner's",
+      "sender": { "author": "prn-bot", "kind": "agent", "requester": "prn-zoe", "through": ["prn-theo"] },
+      "agentOwner": "prn-mina",
+      "uses": "prn-zoe"
+    },
+    {
+      "name": "an owner's request that comes back through someone else's agent uses the owner's reach",
+      "sender": { "author": "prn-bot", "kind": "agent", "requester": "prn-mina", "through": ["prn-theo"] },
+      "agentOwner": "prn-mina",
+      "uses": "prn-mina"
+    },
+    {
+      "name": "and still does once it is back among the owner's own agents",
+      "sender": { "author": "prn-lead", "kind": "agent", "requester": "prn-mina", "through": ["prn-theo", "prn-mina"] },
+      "agentOwner": "prn-mina",
+      "uses": "prn-mina"
+    },
+    {
+      "name": "an agent nobody is known to own is nobody's own",
+      "sender": { "author": "prn-mina", "kind": "person", "requester": "prn-mina" },
+      "agentOwner": null,
+      "uses": "prn-mina"
     }
   ]
 }
