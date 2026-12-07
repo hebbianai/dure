@@ -516,13 +516,14 @@ async fn attach(
 ) -> Result<(Attachment, mpsc::Receiver<Snapshot>), AttachError> {
     let status = operation(service, STATUS, json!({ "schemaVersion": 1 })).await;
     let socket = PathBuf::from(status["screen"]["socket"].as_str().expect("a socket"));
+    let generation = status["screen"]["generation"].as_str().unwrap().to_string();
     let channel = channel.to_string();
     tokio::task::spawn_blocking(move || {
         let (told, widths) = mpsc::channel();
         screen_link::screen::attach(
             Arc::new(Socket(socket)),
             &channel,
-            GENERATION,
+            &generation,
             Arc::new(Watching(std::sync::Mutex::new(told))),
             |_| {},
         )

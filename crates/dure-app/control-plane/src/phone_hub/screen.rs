@@ -51,6 +51,8 @@ pub(super) struct ScreenHost {
     pub(super) link: Arc<HubLink>,
     pub(super) published: Arc<FromScreen>,
     pub(super) widths: Arc<TerminalWidths>,
+    /// This backend's generation, which the screen's hello names.
+    generation: String,
     runtime_root: BackendRuntimeRoot,
     /// In the runtime root itself. A dialer gets its short address.
     path: PathBuf,
@@ -73,6 +75,7 @@ impl ScreenHost {
             ),
             published,
             widths,
+            generation: generation.to_string(),
             runtime_root,
             path,
             listening: None,
@@ -108,15 +111,16 @@ impl ScreenHost {
         }
     }
 
-    /// As `phone_hub.status` tells it: where to dial, and whether a screen is
-    /// attached. Null while there is nowhere to dial.
+    /// As `phone_hub.status` tells it: where to dial, the generation to name
+    /// there, and whether a screen is attached. Null while there is nowhere to
+    /// dial.
     pub(super) fn status(&self) -> Value {
         self.listening
             .as_ref()
             .and_then(|_| self.address().ok())
             .map_or(
                 Value::Null,
-                |socket| json!({ "socket": socket, "attached": self.link.attached() }),
+                |socket| json!({ "socket": socket, "generation": self.generation, "attached": self.link.attached() }),
             )
     }
 
