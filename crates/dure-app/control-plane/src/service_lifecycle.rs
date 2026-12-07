@@ -640,6 +640,9 @@ pub async fn prepare_with_agent_conversation_runtimes(
             &options.home,
             hmux_identity.clone(),
             dure_agent_transcripts::TranscriptLocations::from_environment(),
+            dure_phone_hub::push::PushService::new(
+                std::env::var(dure_phone_hub::push::ENDPOINT_ENV).ok(),
+            ),
         ),
         descriptor,
         canonical_descriptor_path: descriptor_path,

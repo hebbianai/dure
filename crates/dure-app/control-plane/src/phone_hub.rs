@@ -24,7 +24,8 @@
 //!
 //! It reaches phones through the relay only: shipped phones never dial a
 //! listener. It serves this box's sessions and their conversations, read with
-//! the toolchain this backend validated. What the desktop's screen answers
+//! the toolchain this backend validated, and sends phone alerts
+//! ([`PhoneHubService::alert`]). What the desktop's screen answers
 //! (source control, launches, accounts, settings, files) and remote servers
 //! are refused, as they are while the app's window is closed.
 
@@ -36,6 +37,7 @@ use dure_agent_transcripts::TranscriptLocations;
 use dure_phone_hub::conversation::LocalConversations;
 use dure_phone_hub::host::{NoRemoteBoxes, THIS_BOX_ID, this_box_label};
 use dure_phone_hub::layout::LayoutState;
+use dure_phone_hub::push::{self, PushEvent, PushService};
 use dure_phone_hub::relay_dial::{self, RelayLink, RelayStatus};
 use dure_phone_hub::server::{GatewayProcess, HubServices, LocalSessions};
 use home::{Adoption, HomeState, HostLock, HostedIdentity, HubHome};
@@ -50,8 +52,8 @@ use tokio::sync::Mutex;
 pub(crate) const CAPABILITY: &str = "phone_hub.v1";
 
 /// What this hub speaks inside [`CAPABILITY`], as `phone_hub.status` lists it.
-/// `host.v1`: it hosts the hub on the relay, with pairing, devices and the
-/// operations below.
+/// `host.v1`: it hosts the hub on the relay, with pairing, devices, phone
+/// alerts and the operations below.
 pub(crate) const FEATURES: [&str; 1] = ["host.v1"];
 
 const STATUS: &str = "phone_hub.status";
@@ -60,9 +62,10 @@ const DISABLE: &str = "phone_hub.disable";
 const PAIR: &str = "phone_hub.pair";
 const DEVICES: &str = "phone_hub.devices";
 const REVOKE: &str = "phone_hub.revoke";
+const ALERT: &str = "phone_hub.alert";
 
 /// The operations this service answers.
-pub(crate) const OPERATIONS: [&str; 6] = [STATUS, ENABLE, DISABLE, PAIR, DEVICES, REVOKE];
+pub(crate) const OPERATIONS: [&str; 7] = [STATUS, ENABLE, DISABLE, PAIR, DEVICES, REVOKE, ALERT];
 
 /// Whether this build hosts the phone hub.
 pub(crate) fn hosts() -> bool {
@@ -76,6 +79,7 @@ pub(crate) struct PhoneHubService {
     hmux: HmuxToolchainIdentity,
     /// Where this user's agents keep their transcripts.
     transcripts: TranscriptLocations,
+    push: Arc<PushService>,
     hosting: Mutex<Option<Hosting>>,
 }
 
@@ -91,11 +95,13 @@ impl PhoneHubService {
         dure_home: &Path,
         hmux: HmuxToolchainIdentity,
         transcripts: TranscriptLocations,
+        push: PushService,
     ) -> Self {
         Self {
             home: HubHome::in_dure_home(dure_home),
             hmux,
             transcripts,
+            push: Arc::new(push),
             hosting: Mutex::new(None),
         }
     }
@@ -105,10 +111,14 @@ impl PhoneHubService {
         operation: &str,
         body: &Value,
     ) -> Result<Value, BackendDispatchError> {
+        if operation == ALERT {
+            let request: AlertRequest = parse(body)?;
+            self.alert(request.event, request.provider.as_deref())
+                .await?;
+            return Ok(json!({ "schemaVersion": 1 }));
+        }
         let mut hosting = self.hosting.lock().await;
-        let Some(hosting) = hosting.as_mut() else {
-            return Err(BackendDispatchError::from("phone_hub_not_hosted"));
-        };
+        let hosting = hosting.as_mut().ok_or_else(not_hosted)?;
         match operation {
             STATUS => {
                 expect_schema(body)?;
@@ -118,7 +128,12 @@ impl PhoneHubService {
             DISABLE => {
                 expect_schema(body)?;
                 stop_link(&hosting.link).await;
-                if let HomeState::Hosted(identity) = &hosting.state {
+                // A record written here makes this directory the hub's home,
+                // which only turning the hub on may do to a copy. A copy has
+                // no relay to forget: it never restores one.
+                if let HomeState::Hosted(identity) = &hosting.state
+                    && !identity.copied
+                {
                     self.home
                         .remember_relay(&hosting.lock, identity, None)
                         .map_err(storage_failure)?;
@@ -162,6 +177,31 @@ impl PhoneHubService {
             }
             _ => Err(BackendDispatchError::from("phone_hub_operation_unknown")),
         }
+    }
+
+    /// Send one agent's alert to the paired phones that accept its kind. The
+    /// one way an alert leaves this backend, whoever raises it.
+    ///
+    /// The hub answers its other operations while the push service is slow to
+    /// answer. A phone revoked meanwhile is not sent to, and a subscription
+    /// the service retires is removed under the registry's own writer lock,
+    /// so a send that outlives this host changes nothing the next one wrote.
+    pub(crate) async fn alert(
+        &self,
+        event: PushEvent,
+        provider: Option<&str>,
+    ) -> Result<(), BackendDispatchError> {
+        let registry = {
+            let hosting = self.hosting.lock().await;
+            let identity = hosted(hosting.as_ref().ok_or_else(not_hosted)?)?;
+            if identity.copied {
+                return Err(BackendDispatchError::from("phone_hub_home_copied"));
+            }
+            Arc::clone(&identity.registry)
+        };
+        push::send_agent_notification(registry, Arc::clone(&self.push), event, provider)
+            .await
+            .map_err(|error| BackendDispatchError::from(format!("phone_hub_alert_failed: {error}")))
     }
 
     /// Take the host lock, waiting while another process holds it, then
@@ -271,7 +311,8 @@ impl PhoneHubService {
         .serving_conversations(Arc::new(LocalConversations::new(
             local,
             self.transcripts.clone(),
-        )));
+        )))
+        .registering_push_with(Arc::clone(&self.push));
         match user_home() {
             Some(home) => services.browsing_folders_in(home),
             None => services,
@@ -334,6 +375,10 @@ fn status(hosting: &Hosting) -> Value {
     })
 }
 
+fn not_hosted() -> BackendDispatchError {
+    BackendDispatchError::from("phone_hub_not_hosted")
+}
+
 fn hosted(hosting: &Hosting) -> Result<&HostedIdentity, BackendDispatchError> {
     match &hosting.state {
         HomeState::Hosted(identity) => Ok(identity),
@@ -383,6 +428,17 @@ struct RevokeRequest {
     device_id: String,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AlertRequest {
+    schema_version: u16,
+    event: PushEvent,
+    /// The agent's provider: a reply is offered only where this hub serves
+    /// its prompts.
+    #[serde(default)]
+    provider: Option<String>,
+}
+
 trait Versioned {
     fn schema_version(&self) -> u16;
 }
@@ -392,7 +448,13 @@ macro_rules! versioned {
         fn schema_version(&self) -> u16 { self.schema_version }
     })*};
 }
-versioned!(SchemaOnly, EnableRequest, PairRequest, RevokeRequest);
+versioned!(
+    SchemaOnly,
+    EnableRequest,
+    PairRequest,
+    RevokeRequest,
+    AlertRequest
+);
 
 fn parse<T: serde::de::DeserializeOwned + Versioned>(
     body: &Value,

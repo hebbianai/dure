@@ -8,10 +8,10 @@ license = "Apache-2.0"
 publish = false
 description = "The hub a paired phone reaches a computer's agents through, for whichever process hosts it"
 
-# The hub links no Tauri, reads no environment and makes no HTTP client: its
-# host gives it this machine's sessions, transcript locations, remote boxes,
-# screen and push client (`host.rs`, `push.rs`). The desktop app hosts it
-# today. Unix only, like its hosts.
+# The hub links no Tauri and reads no environment: its host gives it this
+# machine's sessions, transcript locations, remote boxes, screen and push
+# service address (`host.rs`, `push.rs`). The desktop app hosts it today.
+# Unix only, like its hosts.
 [dependencies]
 base64 = "0.23"
 dure-agent-transcripts = { path = "../agent-transcripts" }
@@ -41,7 +41,12 @@ subtle = "2"
 # The device registry's atomic replacement (`devices.rs`).
 tempfile = "3"
 terminal-state-protocol = { path = "../../../hmux/crates/terminal-state-protocol" }
-tokio = { version = "1", features = ["sync"] }
+tokio = { version = "1", features = ["rt", "sync"] }
+# The push service client (`push/https.rs`), with this crate's own `ring`. Not
+# reqwest: Cargo would turn its TLS on for every client in the backend, whose
+# other clients are loopback HTTP and would panic with no process-wide TLS
+# provider installed.
+ureq = { version = "3.5", default-features = false, features = ["platform-verifier", "rustls-no-provider"] }
 url = "2"
 
 [features]

@@ -1254,10 +1254,9 @@ pub async fn hub_push_agent_notification(
     event: dure_phone_hub::push::PushEvent,
     provider: Option<String>,
 ) -> Result<(), String> {
-    let registry = state.registry(&app)?;
     dure_phone_hub::push::send_agent_notification(
-        &registry,
-        &super::desktop_host::push_service(),
+        state.registry(&app)?,
+        Arc::new(super::desktop_host::push_service()),
         event,
         provider.as_deref(),
     )
