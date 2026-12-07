@@ -406,3 +406,133 @@ fn what_reactions_add_keeps_its_shape() {
         }
     );
 }
+
+#[test]
+fn what_files_add_keeps_its_shape_and_no_document_is_an_upload() {
+    use dure_team::conversation::Message;
+    use dure_team::file::{Attachment, Received, Upload};
+    use dure_team::id::AttachmentId;
+
+    let file = AttachmentId::new("att-1").expect("valid");
+    // Only the adapter that received a file's bytes says how many there
+    // are and what their hash is: a document that claims to be an upload
+    // is a command this build does not know, and the command is never
+    // written as a document.
+    let claimed = json!({
+        "do": "upload", "conversation": "general", "name": "plan.png",
+        "received": {"mediaType": "image/png", "bytes": 1, "sha256": "ab"},
+        "clientId": "u-1",
+    });
+    assert_eq!(
+        serde_json::from_value::<Command>(claimed).expect("decodes"),
+        Command::Unsupported
+    );
+    let built = Command::Upload {
+        conversation: conversation("general"),
+        name: "plan.png".to_string(),
+        received: Received {
+            media_type: "image/png".to_string(),
+            bytes: 1,
+            sha256: "ab".repeat(32),
+        },
+        client_id: ClientId::new("u-1").expect("valid"),
+    };
+    assert!(serde_json::to_value(&built).is_err());
+
+    // A post names the files it carries, and only when it carries some.
+    let post = Command::Post {
+        conversation: conversation("general"),
+        thread: None,
+        body: "the plan".to_string(),
+        mentions: Vec::new(),
+        attachments: vec![file.clone()],
+        client_id: ClientId::new("c-1").expect("valid"),
+    };
+    let document = json!({
+        "do": "post", "conversation": "general", "body": "the plan", "mentions": [],
+        "attachments": ["att-1"], "clientId": "c-1",
+    });
+    assert_eq!(serde_json::to_value(&post).expect("encodes"), document);
+    assert_eq!(
+        serde_json::from_value::<Command>(document).expect("decodes"),
+        post
+    );
+    let earlier = json!({
+        "do": "post", "conversation": "general", "body": "hello", "clientId": "c-2",
+    });
+    let Command::Post { attachments, .. } =
+        serde_json::from_value::<Command>(earlier.clone()).expect("decodes")
+    else {
+        panic!("a post");
+    };
+    assert!(attachments.is_empty());
+
+    let fetch = json!({
+        "read": "attachment", "conversation": "general", "seq": 2, "attachment": "att-1",
+    });
+    assert_eq!(
+        serde_json::from_value::<Query>(fetch).expect("decodes"),
+        Query::Attachment {
+            conversation: conversation("general"),
+            seq: 2,
+            attachment: file.clone(),
+        }
+    );
+    assert_eq!(
+        serde_json::to_value(Reply::Uploaded {
+            attachment: file.clone()
+        })
+        .expect("encodes"),
+        json!({"reply": "uploaded", "attachment": "att-1"})
+    );
+
+    // What a message carries of a file, and what a store keeps of one.
+    let carried = Attachment {
+        id: file,
+        name: "plan.png".to_string(),
+        media_type: "image/png".to_string(),
+        bytes: 2048,
+        sha256: "ab".repeat(32),
+    };
+    let carried_document = json!({
+        "id": "att-1", "name": "plan.png", "mediaType": "image/png", "bytes": 2048,
+        "sha256": "ab".repeat(32),
+    });
+    assert_eq!(
+        serde_json::to_value(&carried).expect("encodes"),
+        carried_document
+    );
+    let plain = json!({
+        "id": "msg-1", "conversation": "general", "seq": 1, "author": "prn-mina",
+        "body": "hello", "mentions": [], "clientId": "c-1", "createdAtMs": 1000,
+    });
+    let mut message: Message = serde_json::from_value(plain).expect("decodes");
+    assert!(message.attachments.is_empty());
+    assert_eq!(
+        serde_json::to_value(&message).expect("encodes")["attachments"],
+        serde_json::Value::Null
+    );
+    message.attachments = vec![carried.clone()];
+    assert_eq!(
+        serde_json::to_value(&message).expect("encodes")["attachments"],
+        json!([carried_document.clone()])
+    );
+    let kept = Upload {
+        file: carried,
+        conversation: conversation("general"),
+        uploader: principal("prn-bot"),
+        member: principal("prn-theo"),
+        client_id: ClientId::new("u-1").expect("valid"),
+        created_at_ms: 1_000,
+        attached_to: None,
+    };
+    let kept_document = json!({
+        "file": carried_document, "conversation": "general", "uploader": "prn-bot",
+        "member": "prn-theo", "clientId": "u-1", "createdAtMs": 1000,
+    });
+    assert_eq!(serde_json::to_value(&kept).expect("encodes"), kept_document);
+    assert_eq!(
+        serde_json::from_value::<Upload>(kept_document).expect("decodes"),
+        kept
+    );
+}
