@@ -4,7 +4,7 @@ use super::super::{
 };
 use super::*;
 use hmux_client::managed_replacement_root_request as replacement_root_request;
-use hmux_host::local_discovery::{DiscoveryError, DiscoveryRoot};
+use hmux_host::local_discovery::{DiscoveryError, DiscoveryRoot, StaleDiscoveryReason};
 
 #[path = "replacement/retirement.rs"]
 mod retirement;
@@ -12,8 +12,9 @@ mod retirement;
 /// Exact Resume and Refresh replace the current generation. A running source
 /// retires before its replacement starts, so a conversation never has two
 /// writers and a stop that is refused leaves no target behind. The target
-/// identity is derived by Hmux and launched as an independent root, so an
-/// absent, retired or pre-ledger source cannot reject the attempt.
+/// identity is derived by Hmux and launched as an independent root, so a
+/// source that is definitely gone cannot reject the attempt; one Hmux cannot
+/// read yet is retried, never left running beside its replacement.
 pub(super) fn execute(source_request: ManagedCreateRequest) -> ManagedCreateAdvanceBrokerResponse {
     let replay = {
         #[cfg(unix)]
@@ -29,27 +30,33 @@ pub(super) fn execute(source_request: ManagedCreateRequest) -> ManagedCreateAdva
         Ok(request) => request,
         Err(error) => return admission_failure(error, false),
     };
-    let stop = match source_retirement(&source_request) {
-        Ok(Some(stop)) => stop,
-        Ok(None) | Err(_) => return launch_without_source(&source_request, &target_request),
-    };
-    // Retiring this source releases only its own writer claim. Another writer
-    // of the target conversation keeps both live generations.
-    match other_target_writer(&source_request, &target_request) {
-        Ok(None) => {}
-        Ok(Some(holder)) => {
-            return ManagedCreateAdvanceBrokerResponse::refused(
+    match source_retirement(&source_request) {
+        Ok(Some(stop)) => {
+            retirement::execute(source_request, stop).unwrap_or_else(retirement_failure)
+        }
+        Ok(None) => launch_without_source(&source_request, &target_request),
+        Err(error) => retirement_failure(error),
+    }
+}
+
+/// Retiring the source releases only its own writer claim. Another writer of
+/// the target conversation keeps both live generations, so nothing is stopped.
+fn refuse_another_target_writer(
+    source_request: &ManagedCreateRequest,
+    target_request: &ManagedCreateRequest,
+) -> Result<Option<ManagedCreateAdvanceBrokerResponse>, String> {
+    Ok(
+        other_target_writer(source_request, target_request)?.map(|holder| {
+            ManagedCreateAdvanceBrokerResponse::refused(
                 MANAGED_CONVERSATION_WRITER_CONFLICT_CODE,
                 format!(
                     "the target conversation is written by session {} in workspace {}",
                     holder.session_id(),
                     holder.workspace_id()
                 ),
-            );
-        }
-        Err(error) => return retirement_failure(error),
-    }
-    retirement::execute(source_request, stop).unwrap_or_else(retirement_failure)
+            )
+        }),
+    )
 }
 
 /// The independently admitted target needs no current source to stop. Close
@@ -228,6 +235,14 @@ fn source_retirement(
     #[cfg(unix)]
     let _phase = broker_timing::phase(Phase::SourceLookup);
     let catalog = LocalSessionCatalog::from_environment().map_err(|error| error.to_string())?;
+    // Without a discovery root no source was ever published here.
+    if !catalog
+        .discovery_root()
+        .try_exists()
+        .map_err(|error| error.to_string())?
+    {
+        return Ok(None);
+    }
     let discovery =
         DiscoveryRoot::open(catalog.discovery_root()).map_err(|error| error.to_string())?;
     match discovery
@@ -235,8 +250,15 @@ fn source_retirement(
     {
         // A create receipt can outlive its current manifest. Absence does not
         // authorize stopping or retiring that historical source. The caller
-        // can still return an independently admitted target that is Ready.
-        Err(DiscoveryError::SessionNotFound) => return Ok(None),
+        // can still return an independently admitted target that is Ready;
+        // the target's writer admission still decides whether it may start.
+        Err(
+            DiscoveryError::SessionNotFound
+            | DiscoveryError::StaleDiscovery {
+                reason: StaleDiscoveryReason::MissingManifest,
+                ..
+            },
+        ) => return Ok(None),
         Err(error) => return Err(error.to_string()),
         Ok(_) => {}
     }

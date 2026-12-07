@@ -1,6 +1,6 @@
 use super::*;
 use hmux_client::recovery_journal::{
-    RecoveryCompletion, RecoveryReservation, RecoveryReservationState,
+    RecoveryCompletion, RecoveryOperationPayload, RecoveryReservation, RecoveryReservationState,
     managed_replacement::{ACTION, PreparedReplacement, identity, replay_request},
     reserve_prepared_observed,
 };
@@ -34,7 +34,8 @@ pub(super) fn resume(
         )
     }?;
     match reserved {
-        RecoveryReservationState::Pending(reservation) => {
+        RecoveryReservationState::Pending(mut reservation) => {
+            replan(catalog.discovery_root(), &mut reservation, &request)?;
             continue_pending(catalog.discovery_root(), reservation).map(Some)
         }
         RecoveryReservationState::Completed(_) => {
@@ -42,6 +43,40 @@ pub(super) fn resume(
             Ok(Some(launch_target(&target, false)))
         }
     }
+}
+
+/// The replay chose another conversation than the frozen plan, whose target
+/// never started. Terminalize that unstarted target, which releases its
+/// writer claim, and keep only the source retirement under the new plan.
+fn replan(
+    root: &Path,
+    reservation: &mut RecoveryReservation,
+    request: &ManagedCreateRequest,
+) -> Result<(), String> {
+    let payload = &reservation
+        .operation_checkpoint()
+        .ok_or("managed replacement has no prepared operation")?
+        .canonical_payload;
+    let prepared = PreparedReplacement::from_payload(payload, reservation.recovery_id())?;
+    if prepared.request == *request {
+        return Ok(());
+    }
+    let frozen_target =
+        replacement_root_request(&prepared.request).map_err(|error| error.to_string())?;
+    if !matches!(
+        managed_create_reconcile::reconcile(root, &reconcile_identity(&frozen_target)?),
+        ManagedCreateReconcileBrokerResponse::NotFound
+            | ManagedCreateReconcileBrokerResponse::AbandonedBeforeCompletion
+    ) {
+        return Err("the frozen replacement target started before it could be re-planned".into());
+    }
+    let replanned = PreparedReplacement {
+        request: request.clone(),
+        stop: prepared.stop,
+    };
+    reservation.replan_operation_payload(RecoveryOperationPayload::new(
+        serde_json::to_string(&replanned).map_err(|error| error.to_string())?,
+    )?)
 }
 
 pub(super) fn execute(
@@ -155,6 +190,19 @@ fn continue_pending(
             .expect("validated complete fence"),
     )
     .map_err(|error| error.to_string())?;
+    // A checkpointed receipt proves the source already retired, so a replay
+    // never asks for a second stop.
+    let retired = reservation
+        .operation_checkpoint()
+        .is_some_and(|checkpoint| checkpoint.source_stop_receipt.is_some());
+    let target = replacement_root_request(&prepared.request).map_err(|error| error.to_string())?;
+    // Before any source effect, fresh or replayed: another writer of the
+    // target conversation keeps both live generations.
+    if !retired {
+        if let Some(refused) = super::refuse_another_target_writer(&prepared.request, &target)? {
+            return Ok(refused);
+        }
+    }
     // Persist the complete launch before closing source admission or stopping
     // its process. Reconnects consume this journal, never new client hints.
     let closed = {
@@ -166,11 +214,6 @@ fn continue_pending(
     if !closed {
         return Err("managed replacement source has a competing successor or generation".into());
     }
-    // A checkpointed receipt proves the source already retired, so a replay
-    // never asks for a second stop.
-    let retired = reservation
-        .operation_checkpoint()
-        .is_some_and(|checkpoint| checkpoint.source_stop_receipt.is_some());
     if !retired {
         let stopped = {
             #[cfg(unix)]
@@ -183,7 +226,6 @@ fn continue_pending(
             )?;
         }
     }
-    let target = replacement_root_request(&prepared.request).map_err(|error| error.to_string())?;
     let result = launch_target(&target, true);
     if let ManagedCreateAdvanceBrokerResponse::Advanced(receipt) = &result {
         #[cfg(unix)]

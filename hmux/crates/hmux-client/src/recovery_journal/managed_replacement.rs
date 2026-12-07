@@ -1,8 +1,11 @@
 use super::{
     PreparedRecoveryIdentity,
     existing_operation::{self, RecoveryOperationObservation},
+    managed_create_ledger::{self, ManagedCreateReconcileLedgerState},
     request_fingerprint,
 };
+use crate::managed_replacement_root_request;
+use hmux_runtime_contract::ManagedCreateReconcileRequest;
 use hmux_runtime_contract::{ManagedCreateRequest, ManagedStopRequest};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -58,9 +61,11 @@ impl PreparedReplacement {
     }
 }
 
-/// Pending execution retains its complete launch. A completed operation retains
-/// target identity while allowing new launch policy for ordinary replay/advance.
-/// This read neither reserves execution nor grants source-stop authority.
+/// Pending execution retains its complete launch, until a request names another
+/// conversation while the frozen target never started: that request re-plans it.
+/// A completed operation retains target identity while allowing new launch
+/// policy for ordinary replay/advance. This read neither reserves execution nor
+/// grants source-stop authority.
 pub fn replay_request(
     root: &Path,
     request: &ManagedCreateRequest,
@@ -89,7 +94,11 @@ pub fn replay_request(
     let prepared =
         PreparedReplacement::from_payload(&checkpoint.canonical_payload, &expected.recovery_id)?;
     if !completed {
-        return Ok(Some(prepared.request));
+        return Ok(Some(if replans(root, &prepared.request, request)? {
+            request.clone()
+        } else {
+            prepared.request
+        }));
     }
     if request.provider_id() != prepared.request.provider_id()
         || request.conversation_identity().is_some()
@@ -105,4 +114,34 @@ pub fn replay_request(
         None => request.clone(),
     };
     Ok(Some(request))
+}
+
+/// A pending replacement whose target never started changed nothing the
+/// person sees, so a request that names another conversation replaces its
+/// plan. A reconnect that only lost its hints still resumes the saved launch.
+fn replans(
+    root: &Path,
+    frozen: &ManagedCreateRequest,
+    incoming: &ManagedCreateRequest,
+) -> Result<bool, String> {
+    if incoming
+        .conversation_identity()
+        .is_none_or(|conversation| frozen.conversation_identity() == Some(conversation))
+    {
+        return Ok(false);
+    }
+    let target = managed_replacement_root_request(frozen).map_err(|error| error.to_string())?;
+    let target = ManagedCreateReconcileRequest::new(
+        target.idempotency_key(),
+        target.session_id(),
+        target.workspace_id(),
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(matches!(
+        managed_create_ledger::reconcile_identity(root, &target)?,
+        ManagedCreateReconcileLedgerState::NotFound
+            | ManagedCreateReconcileLedgerState::PreSpawnAbsenceUnverified(_)
+            | ManagedCreateReconcileLedgerState::PreSpawnAbsenceCheckpointed(_)
+            | ManagedCreateReconcileLedgerState::AbandonedBeforeCompletion
+    ))
 }

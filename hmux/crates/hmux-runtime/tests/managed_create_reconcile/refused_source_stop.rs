@@ -591,3 +591,130 @@ fn a_continued_conversation_has_one_writer() {
     assert_eq!(fixture.lifecycle(&switched), SessionLifecycle::Ready);
     fixture.release(&switched);
 }
+
+/// An exact Resume of another conversation stopped the source, then its
+/// target launch failed. The next Refresh asks for the source's own
+/// conversation: it re-plans the pending replacement and never launches the
+/// frozen one, whose unstarted target releases its conversation.
+#[test]
+fn a_pending_replacement_whose_target_never_started_follows_the_next_request() {
+    let fixture = RefreshFixture::new("replan-after-failed-launch");
+    let source = fixture.source();
+    let resume_other = fixture.refresh();
+    let spawn_fault = fixture.state.path().join("target-spawn-fault");
+    fs::write(&spawn_fault, b"fail").unwrap();
+    let failed = refresh_broker(
+        &fixture,
+        &resume_other,
+        &[(
+            "HMUX_RUNTIME_TEST_HOST_SPAWN_BEFORE_START_FAULT_MARKER",
+            spawn_fault.as_os_str(),
+        )],
+    );
+    assert!(
+        matches!(&failed, Some(response) if !matches!(response, ManagedCreateAdvanceBrokerResponse::Advanced(_))),
+        "the failed target launch must not report a new generation: {failed:?}"
+    );
+    fixture.wait_for_exited(&source);
+
+    let refresh = fixture.request.clone();
+    let target = advanced(
+        fixture
+            .creator()
+            .replace_current_and_advance(refresh.clone())
+            .expect("Refresh must start the conversation it asks for"),
+    );
+    let expected = hmux_client::managed_replacement_root_request(&refresh).unwrap();
+    assert_eq!(
+        target.session_id,
+        expected.session_id(),
+        "Refresh launched the frozen request of another conversation"
+    );
+    let frozen = hmux_client::managed_replacement_root_request(&resume_other).unwrap();
+    assert!(matches!(
+        reconcile_identity(
+            &fixture.discovery_root,
+            &ManagedCreateReconcileRequest::new(
+                frozen.idempotency_key(),
+                frozen.session_id(),
+                frozen.workspace_id(),
+            )
+            .unwrap(),
+        )
+        .unwrap(),
+        ManagedCreateReconcileLedgerState::AbandonedBeforeCompletion
+    ));
+    fixture.release(&target);
+}
+
+/// Refresh pressed while the source is still starting: Hmux cannot name its
+/// generation yet, so it retries instead of starting a target beside it.
+#[test]
+fn refresh_of_a_source_still_starting_launches_nothing() {
+    let mut fixture = CheckpointedRetryFixture::new("refresh-starting-source");
+    let refreshed = ManagedSessionCreator::new(env!("CARGO_BIN_EXE_hmux-runtime"))
+        .with_discovery_root(&fixture.discovery_root)
+        .replace_current_and_advance(fixture.request.clone());
+    let started = match &refreshed {
+        Ok(ManagedCreateAdvanceResolution::Advanced(target)) => Some((
+            target.session().descriptor().host_process.clone(),
+            target.session().descriptor().provider_process.clone(),
+        )),
+        _ => None,
+    };
+    let spawn_count = fs::read_to_string(&fixture.provider_pids)
+        .unwrap()
+        .lines()
+        .count();
+    terminate_exact_provider_session(
+        fixture.generation.provider_process(),
+        "checkpointed provider",
+    );
+    if let Some((host, provider)) = &started {
+        terminate_exact_provider_session(provider, "unexpected target provider");
+        terminate_exact_process(host, "unexpected target Host");
+    }
+    fixture.stop_broker();
+
+    assert!(
+        started.is_none(),
+        "Refresh started a target beside a source it could not stop: {refreshed:?}"
+    );
+    assert_eq!(spawn_count, 1, "only the starting source's provider ran");
+}
+
+/// A Refresh reserved its replacement but was cut before stopping the source.
+/// Meanwhile another generation started writing the target conversation. The
+/// replay refuses before stopping anything, as a fresh Refresh would.
+#[test]
+fn a_replayed_refresh_refuses_before_stopping_when_another_writer_took_the_target() {
+    let fixture = RefreshFixture::new("replay-writer-preflight");
+    let source = fixture.source();
+    let resume_other = fixture.refresh();
+    let cut = refresh_broker(
+        &fixture,
+        &resume_other,
+        &[("HMUX_TEST_MANAGED_STOP_FAULT", "after_reserve".as_ref())],
+    );
+    assert!(cut.is_none(), "the source stop was not cut: {cut:?}");
+    assert_eq!(fixture.lifecycle(&source), SessionLifecycle::Ready);
+    let other = fixture
+        .creator()
+        .create(fixture.switched())
+        .expect("another generation takes the target conversation");
+    let other = other.session().descriptor().clone();
+
+    let error = fixture
+        .creator()
+        .replace_current_and_advance(resume_other)
+        .expect_err("the replay must not stop the source for a conversation another writes");
+    assert_eq!(
+        error.code(),
+        hmux_runtime_contract::MANAGED_CONVERSATION_WRITER_CONFLICT_CODE
+    );
+    assert_eq!(fixture.lifecycle(&source), SessionLifecycle::Ready);
+    assert_eq!(fixture.lifecycle(&other), SessionLifecycle::Ready);
+    fs::remove_file(fixture.state.path().join("hold-open")).unwrap();
+    fixture.wait_for_exited(&other);
+    fixture.wait_for_exited(&source);
+}
