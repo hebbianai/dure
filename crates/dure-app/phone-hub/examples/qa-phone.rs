@@ -6,11 +6,13 @@
 //! - `qa-phone pair <app data> <relay> <address>`: leaves the app data
 //!   directory as an app that hosted its hub and paired one phone does, and
 //!   prints the phone.
-//! - `qa-phone ask <phone> <request>`: asks the hub as that phone, through the
-//!   relay. Both are JSON, as printed by `pair` and as in
-//!   `dure_hub_protocol::hello::HubRequest`. Prints the answer.
+//! - `qa-phone ask <phone> <request> [<file>]`: asks the hub as that phone,
+//!   through the relay. All are JSON, as printed by `pair` and as in
+//!   `dure_hub_protocol::hello::HubRequest` and
+//!   `dure_hub_protocol::session_file::SessionFile`. Prints the answer.
 
 use dure_hub_protocol::hello::HubRequest;
+use dure_hub_protocol::session_file;
 use dure_phone_hub::devices::DeviceRegistry;
 use dure_phone_hub::{identity, test_phone};
 use serde::{Deserialize, Serialize};
@@ -44,7 +46,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             println!("{}", serde_json::to_string(&phone)?);
             Ok(())
         }
-        ["ask", phone, request] => {
+        ["ask", phone, request, ref file @ ..] if file.len() <= 1 => {
             let phone: Phone = serde_json::from_str(phone)?;
             let request: HubRequest = serde_json::from_str(request)?;
             let (_, mut stream) = test_phone::ask(
@@ -54,11 +56,14 @@ fn main() -> Result<(), Box<dyn Error>> {
                 &phone.token,
                 request,
             )?;
+            if let [file] = file {
+                session_file::write_file(&mut stream, &serde_json::from_str(file)?)?;
+            }
             println!("{}", test_phone::answer::<Value>(&mut stream)?);
             Ok(())
         }
         _ => Err(
-            "usage: qa-phone relay | pair <app data> <relay> <address> | ask <phone> <request>"
+            "usage: qa-phone relay | pair <app data> <relay> <address> | ask <phone> <request> [<file>]"
                 .into(),
         ),
     }

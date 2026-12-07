@@ -116,9 +116,10 @@ const screenshot = (name) => {
 };
 
 let phone;
-const ask = (request) => {
+const ask = (request, ...file) => {
   const started = Date.now();
-  const answer = JSON.parse(execFileSync(qaPhone, ["ask", phone, JSON.stringify(request)], { encoding: "utf8", timeout: 40_000 }));
+  const answer = JSON.parse(execFileSync(qaPhone, ["ask", phone, ...[request, ...file].map((part) => JSON.stringify(part))],
+    { encoding: "utf8", timeout: 40_000 }));
   return { answer, ms: Date.now() - started };
 };
 const catalog = () => ask({ kind: "catalog" }).answer;
@@ -216,6 +217,43 @@ async function agentInTheOpenApp() {
   return session;
 }
 
+/** What else only the open app's window answers: one question of each kind. */
+async function everyQuestionToTheOpenApp(session) {
+  const answered = (kind, { answer, ms }, held) => {
+    check(held, `${kind}: ${JSON.stringify(answer).slice(0, 800)}`);
+    note(`answered: ${kind}`, { ms });
+  };
+  const patch = ask({ kind: "file_diff", session_id: session, path: "changed.txt" });
+  answered("patch", patch, patch.answer.patch?.includes("+after"));
+
+  const accounts = ask({ kind: "session_accounts_v1", session_id: session });
+  answered("accounts", accounts, accounts.answer.outcome === "listed" && accounts.answer.accounts.some((account) => account.current));
+
+  const shown = () => catalog().sessions.find((entry) => entry.session_id === session).presentation;
+  const muted = ask({ kind: "set_agent_setting_v1", agent_id: shown().agentId, setting: { kind: "notifications_muted", muted: true } });
+  answered("setting", muted, muted.answer.applied);
+  await waitFor("the phone to list the agent as muted", () => shown().notificationsMuted, 30_000);
+
+  const text = "sent from the phone\n";
+  const file = ask({ kind: "stage_session_file_v1", session_id: session },
+    { fileName: "from-the-phone.txt", dataB64: Buffer.from(text).toString("base64") });
+  answered("staged file", file, file.answer.kind === "saved" && readFileSync(file.answer.path, "utf8") === text);
+
+  const target = await waitFor("the phone to be offered the project", () =>
+    ask({ kind: "launch_offer" }).answer.targets.find((seat) =>
+      seat.startable && seat.space_label === "Phone QA" && realpathSync(seat.path_hint) === realpathSync(project)), 60_000);
+  // The same press until it is answered, as the phone asks again.
+  const launch = { kind: "start_agent", target_id: target.id, kind_id: "claude", action_id: "qa-start-1", use_worktree: false };
+  const started = await waitFor("the app to start an agent for the phone", () => {
+    const { answer, ms } = ask(launch);
+    if (!answer.started) throw new Error(JSON.stringify(answer));
+    return { answer, ms };
+  }, 60_000);
+  answered("start an agent", started, started.answer.agent_id);
+  await waitFor("the phone to list the agent it started", () =>
+    catalog().sessions.some((entry) => entry.presentation?.agentId === started.answer.agent_id && entry.lifecycle === "ready"), 60_000);
+}
+
 /** With no app, the phone goes on, and what needs the app says so at once. */
 async function withoutTheApp(open) {
   note("listed-with-the-app-closed", await waitFor("the phone to list the agent without the app", () => listed(open), 20_000));
@@ -246,6 +284,7 @@ if (mac) {
   phone = readFileSync(path.join(stateRoot, "qa-phone.json"), "utf8");
   await moved(Date.now());
   const open = await agentInTheOpenApp();
+  await everyQuestionToTheOpenApp(open);
   await backendGoesAway(open);
   // The supervisor ends the app and opens it again; the phone goes on meanwhile.
   const before = serverDescriptor();
@@ -268,6 +307,7 @@ if (mac) {
   await startApp();
   await moved(since);
   const open = await agentInTheOpenApp();
+  await everyQuestionToTheOpenApp(open);
   await quitApp();
   await withoutTheApp(open);
   await startApp();
