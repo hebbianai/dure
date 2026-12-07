@@ -86,11 +86,11 @@ impl Draft<'_> {
             // Everything else is done by an actor: the person, or the agent
             // their backend speaks for.
             Command::CreateChannel {
-                id,
                 name,
                 visibility,
-            } => self.create_channel(&self.actor()?, id, name, *visibility),
-            Command::OpenDm { id, with, via } => self.open_dm(&self.actor()?, id, with, via),
+                client_id,
+            } => self.create_channel(&self.actor()?, name, *visibility, client_id),
+            Command::OpenDm { with, via } => self.open_dm(&self.actor()?, with, via),
             Command::Join { conversation } => self.join(&self.actor()?, conversation),
             Command::Leave { conversation } => self.leave(&self.actor()?, conversation),
             Command::AddMember {

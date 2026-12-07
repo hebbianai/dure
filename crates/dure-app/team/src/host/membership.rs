@@ -3,7 +3,7 @@
 use super::decide::Draft;
 use super::{Change, Refusal, Reply};
 use crate::conversation::{Conversation, ConversationKind, Visibility, check_name, dm_parties};
-use crate::id::{PrincipalId, PrincipalKind, ResourceId, RoleName};
+use crate::id::{ClientId, PrincipalId, PrincipalKind, ResourceId, RoleName};
 use crate::names::{action, role};
 use crate::policy::{Actor, SetRef, Subject};
 
@@ -24,19 +24,38 @@ impl Draft<'_> {
     pub(super) fn create_channel(
         &mut self,
         actor: &Actor,
-        id: &ResourceId,
         name: &str,
         visibility: Visibility,
+        client_id: &ClientId,
     ) -> Result<Reply, Refusal> {
         let organization = self.host.organization_ref();
         self.allow(actor, action::CONVERSATION_CREATE, &organization)?;
-        check_name(name).map_err(Refusal::InvalidName)?;
-        if self.host.facts.conversation(id).is_some() {
-            return Err(Refusal::IdTaken);
+        // Sending the same request twice makes one channel. Under the same
+        // name for the request, anything else is a mistake.
+        let made = self
+            .host
+            .facts
+            .conversation_by_client(&actor.principal, client_id);
+        if let Some(made) = made {
+            let same = self.host.facts.conversation(&made).is_some_and(|found| {
+                found.name.as_deref() == Some(name) && found.visibility == visibility
+            });
+            return if same {
+                Ok(Reply::Conversation { id: made })
+            } else {
+                Err(Refusal::ClientIdReused)
+            };
         }
+        check_name(name).map_err(Refusal::InvalidName)?;
         if self.host.facts.channel_named(name).is_some() {
             return Err(Refusal::NameTaken);
         }
+        let id = &self.ids.conversation();
+        self.changes.push(Change::Requested {
+            by: actor.principal.clone(),
+            client_id: client_id.clone(),
+            conversation: id.clone(),
+        });
         self.changes.push(Change::PutConversation(Conversation {
             id: id.clone(),
             kind: ConversationKind::Channel,
@@ -88,7 +107,6 @@ impl Draft<'_> {
     pub(super) fn open_dm(
         &mut self,
         actor: &Actor,
-        id: &ResourceId,
         with: &PrincipalId,
         via: &ResourceId,
     ) -> Result<Reply, Refusal> {
@@ -121,9 +139,7 @@ impl Draft<'_> {
         {
             return Err(Refusal::NotShared);
         }
-        if self.host.facts.conversation(id).is_some() {
-            return Err(Refusal::IdTaken);
-        }
+        let id = &self.ids.conversation();
         self.changes.push(Change::PutConversation(Conversation {
             id: id.clone(),
             kind: ConversationKind::Dm,

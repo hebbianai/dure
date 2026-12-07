@@ -163,13 +163,8 @@ fn everything_said_to_an_agent_directly_reaches_it() {
     let Design {
         mut world, lead, ..
     } = design();
-    let open = Command::OpenDm {
-        id: conversation("dm-lead"),
-        with: lead,
-        via: conversation("design"),
-    };
     world
-        .run("prn-mina", open)
+        .open_dm("prn-mina", "dm-lead", &lead, "design")
         .expect("the owner opens a direct conversation with her agent");
 
     let seq = world.post("prn-mina", "dm-lead", None, "what are you working on?", &[]);
@@ -396,17 +391,11 @@ fn a_direct_conversation_reaches_only_the_agent_that_is_one_of_its_two_parties()
         reviewer,
         bot,
     } = design();
-    let open = |id: &str, with: &PrincipalId| Command::OpenDm {
-        id: conversation(id),
-        with: with.clone(),
-        via: conversation("design"),
+    let open = |world: &mut World, person: &str, id: &str, with: &PrincipalId| {
+        world.open_dm(person, id, with, "design")
     };
-    world
-        .run("prn-mina", open("dm-lead", &lead))
-        .expect("opened");
-    world
-        .run("prn-mina", open("dm-theo", &principal("prn-theo")))
-        .expect("opened");
+    open(&mut world, "prn-mina", "dm-lead", &lead).expect("opened");
+    open(&mut world, "prn-mina", "dm-theo", &principal("prn-theo")).expect("opened");
     // Records no command writes: a second agent holds a seat in each.
     let facts = world.host.policy_facts();
     facts.add_row(support::world::row_on(

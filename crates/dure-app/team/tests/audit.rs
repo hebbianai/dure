@@ -130,12 +130,9 @@ fn what_changes_who_is_where_or_what_is_set_is_recorded_each_time_it_does() {
         to: Some(Retention::default()),
     };
     world.run("prn-mina", keep).expect("set");
-    let dm = Command::OpenDm {
-        id: conversation("dm-theo-zoe"),
-        with: principal("prn-zoe"),
-        via: conversation("general"),
-    };
-    world.run("prn-theo", dm).expect("opened");
+    world
+        .open_dm("prn-theo", "dm-theo-zoe", &principal("prn-zoe"), "general")
+        .expect("opened");
     world
         .link("prn-theo")
         .publish_chain(&agent("bot"), NOW)

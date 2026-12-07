@@ -30,6 +30,8 @@ pub struct MemoryHost {
     /// host itself holds are answered from the records below.
     policy: PolicySnapshot,
     conversations: BTreeMap<ResourceId, Conversation>,
+    /// The conversation each creator's request made, by its client id.
+    requests: BTreeMap<(PrincipalId, ClientId), ResourceId>,
     messages: BTreeMap<(ResourceId, u64), Message>,
     /// A message's place, by its resource id.
     places: BTreeMap<ResourceId, (ResourceId, u64)>,
@@ -88,18 +90,29 @@ fn set_reaction(reactions: &mut Vec<Reaction>, principal: PrincipalId, emoji: St
 
 /// Ids that count up, so the order of ids is the order of creation.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Ids(u64);
+pub(crate) struct Ids {
+    counted: u64,
+    /// The id the next conversation gets, when whoever runs the host chose
+    /// one for it ([`MemoryHost::run_naming`]).
+    conversation: Option<ResourceId>,
+}
 
 impl Ids {
     fn next(&mut self, prefix: &str) -> String {
-        self.0 += 1;
-        format!("{prefix}-{:06}", self.0)
+        self.counted += 1;
+        format!("{prefix}-{:06}", self.counted)
     }
 }
 
 impl IdSource for Ids {
     fn relation(&mut self) -> RelationId {
         RelationId::new(self.next("rel")).expect("a counted id is valid")
+    }
+
+    fn conversation(&mut self) -> ResourceId {
+        self.conversation
+            .take()
+            .unwrap_or_else(|| ResourceId::new(self.next("cnv")).expect("a counted id is valid"))
     }
 
     fn principal(&mut self) -> PrincipalId {
@@ -127,6 +140,7 @@ impl MemoryHost {
             organization,
             policy,
             conversations: BTreeMap::new(),
+            requests: BTreeMap::new(),
             messages: BTreeMap::new(),
             places: BTreeMap::new(),
             agents: BTreeMap::new(),
@@ -206,6 +220,22 @@ impl MemoryHost {
                 Err(refusal)
             }
         }
+    }
+
+    /// Carries out one command as [`MemoryHost::run`] does, with `id` as
+    /// the id of the conversation it makes, if it makes one. A host gives
+    /// a conversation its id; this lets a test choose a readable one.
+    pub fn run_naming(
+        &mut self,
+        policy: &Policy,
+        caller: &Caller,
+        command: &Command,
+        id: &ResourceId,
+    ) -> Result<Reply, Refusal> {
+        self.ids.conversation = Some(id.clone());
+        let reply = self.run(policy, caller, command);
+        self.ids.conversation = None;
+        reply
     }
 
     /// Answers one query, and records in the audit log that it was asked,
@@ -308,6 +338,13 @@ impl MemoryHost {
                 Change::PutConversation(conversation) => {
                     self.conversations
                         .insert(conversation.id.clone(), conversation);
+                }
+                Change::Requested {
+                    by,
+                    client_id,
+                    conversation,
+                } => {
+                    self.requests.insert((by, client_id), conversation);
                 }
                 Change::AddAgent {
                     id,
@@ -646,6 +683,16 @@ impl HostFacts for MemoryHost {
             .values()
             .find(|conversation| conversation.name.as_deref() == Some(name))
             .map(|conversation| conversation.id.clone())
+    }
+
+    fn conversation_by_client(
+        &self,
+        creator: &PrincipalId,
+        client_id: &ClientId,
+    ) -> Option<ResourceId> {
+        self.requests
+            .get(&(creator.clone(), client_id.clone()))
+            .cloned()
     }
 
     fn dm_between(&self, parties: &[PrincipalId; 2]) -> Option<ResourceId> {

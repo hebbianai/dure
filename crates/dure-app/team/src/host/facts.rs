@@ -22,6 +22,14 @@ pub trait HostFacts: PolicyFacts {
 
     fn channel_named(&self, name: &str) -> Option<ResourceId>;
 
+    /// The conversation its creator's request under `client_id` made, if
+    /// that request arrived before.
+    fn conversation_by_client(
+        &self,
+        creator: &PrincipalId,
+        client_id: &ClientId,
+    ) -> Option<ResourceId>;
+
     /// The direct conversation whose two parties are exactly these, if
     /// there is one ([`dm_parties`](crate::conversation::dm_parties)).
     fn dm_between(&self, parties: &[PrincipalId; 2]) -> Option<ResourceId>;

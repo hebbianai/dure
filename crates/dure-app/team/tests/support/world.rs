@@ -249,13 +249,35 @@ impl World {
         }
     }
 
+    /// Makes a channel named `id`, and has the host give it `id` as its
+    /// id too, so a test names it by what it is called.
     pub fn channel(&mut self, creator: &str, id: &str, visibility: Visibility) {
+        self.clients += 1;
         let command = Command::CreateChannel {
-            id: conversation(id),
             name: id.to_string(),
             visibility,
+            client_id: ClientId::new(format!("c-{}", self.clients)).expect("valid"),
         };
-        self.run(creator, command).expect("the channel is created");
+        self.host
+            .run_naming(&self.policy, &caller(creator), &command, &conversation(id))
+            .expect("the channel is created");
+    }
+
+    /// Opens the direct conversation of `person` with `with`, as `id` if
+    /// it is a new one.
+    pub fn open_dm(
+        &mut self,
+        person: &str,
+        id: &str,
+        with: &PrincipalId,
+        via: &str,
+    ) -> Result<Reply, Refusal> {
+        let command = Command::OpenDm {
+            with: with.clone(),
+            via: conversation(via),
+        };
+        self.host
+            .run_naming(&self.policy, &caller(person), &command, &conversation(id))
     }
 
     pub fn join(&mut self, person: &str, id: &str) {

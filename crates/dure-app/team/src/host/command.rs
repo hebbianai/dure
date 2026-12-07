@@ -63,16 +63,17 @@ pub struct Acting {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "do", rename_all = "snake_case", rename_all_fields = "camelCase")]
 pub enum Command {
+    /// Makes a channel. The host gives it its id. Sent again under the
+    /// same client id, it names the channel it made the first time.
     CreateChannel {
-        id: ResourceId,
         name: String,
         visibility: Visibility,
+        client_id: ClientId,
     },
     /// Opens the direct conversation with `with`, or names the one that
-    /// exists. `via` is a conversation both can read: nobody is reached who
-    /// shares none.
+    /// exists: sent again, it opens nothing more. `via` is a conversation
+    /// both can read: nobody is reached who shares none.
     OpenDm {
-        id: ResourceId,
         with: PrincipalId,
         via: ResourceId,
     },
@@ -288,9 +289,9 @@ pub enum Refusal {
     /// confirmed, or never in it.
     NotInOrganization,
     TooManyMuted,
-    IdTaken,
     NameTaken,
-    /// The client id was already used for another message.
+    /// The client id was already used for something else: another message,
+    /// another file, another channel.
     ClientIdReused,
     InvalidName(&'static str),
     InvalidBody(&'static str),
@@ -354,6 +355,13 @@ impl From<DenyReason> for Refusal {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Change {
     PutConversation(Conversation),
+    /// Remembers which conversation a creator's request made, so that the
+    /// same request sent again makes nothing more.
+    Requested {
+        by: PrincipalId,
+        client_id: ClientId,
+        conversation: ResourceId,
+    },
     /// A new agent principal, with where it runs.
     AddAgent {
         id: PrincipalId,
@@ -483,6 +491,7 @@ pub struct Outcome {
 /// never invents one, so the same inputs always give the same outcome.
 pub trait IdSource {
     fn relation(&mut self) -> RelationId;
+    fn conversation(&mut self) -> ResourceId;
     fn principal(&mut self) -> PrincipalId;
     fn message(&mut self) -> ResourceId;
     fn delivery(&mut self) -> DeliveryId;

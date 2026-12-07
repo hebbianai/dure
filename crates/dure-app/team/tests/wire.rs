@@ -34,14 +34,27 @@ fn a_command_keeps_its_shape() {
         post
     );
 
-    let create =
-        json!({"do": "create_channel", "id": "plans", "name": "plans", "visibility": "private"});
+    // A channel is asked for by name, under the client's own name for the
+    // request. Its id is the host's to give: one a document names is not
+    // read.
+    let create = json!({
+        "do": "create_channel", "id": "chosen", "name": "plans", "visibility": "private",
+        "clientId": "c-9",
+    });
     assert_eq!(
         serde_json::from_value::<Command>(create).expect("decodes"),
         Command::CreateChannel {
-            id: conversation("plans"),
             name: "plans".to_string(),
             visibility: Visibility::Private,
+            client_id: ClientId::new("c-9").expect("valid"),
+        }
+    );
+    let open = json!({"do": "open_dm", "with": "prn-theo", "via": "general"});
+    assert_eq!(
+        serde_json::from_value::<Command>(open).expect("decodes"),
+        Command::OpenDm {
+            with: principal("prn-theo"),
+            via: conversation("general"),
         }
     );
     let register = Command::RegisterAgent {

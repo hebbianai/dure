@@ -130,12 +130,14 @@ fn a_message_alerts_the_people_it_names_and_nobody_for_being_there() {
 fn a_direct_message_alerts_its_other_side() {
     let mut world = general();
     let mut seen = 0;
-    let open = Command::OpenDm {
-        id: conversation("dm-mina-theo"),
-        with: principal("prn-theo"),
-        via: conversation("general"),
-    };
-    world.run("prn-mina", open).expect("opened");
+    world
+        .open_dm(
+            "prn-mina",
+            "dm-mina-theo",
+            &principal("prn-theo"),
+            "general",
+        )
+        .expect("opened");
     world.post("prn-mina", "dm-mina-theo", None, "a word?", &[]);
     assert_eq!(
         alerted(&world, &mut seen),
