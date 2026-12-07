@@ -1,6 +1,6 @@
 export const sessions: Record<string, string> = {
 	"sessions.recent.empty": "Aucune session d’agent pour le moment",
-	"sessions.duplicates.notice": "Cette conversation est aussi en cours dans {names}. Poursuivez-la là-bas ou choisissez une autre conversation pour ce panneau.",
+	"sessions.duplicates.notice": "Cette conversation est aussi en cours dans {names}.",
 	"sessions.duplicates.runningIn": "Aussi en cours dans {names}",
 	"sessions.duplicates.review": "Examiner les conversations",
 	"sessions.duplicates.repairEffect": "Choisissez une conversation précise ou démarrez-en une nouvelle dans ce panneau. Chaque action remplace sa session actuelle ; l’historique enregistré est conservé.",

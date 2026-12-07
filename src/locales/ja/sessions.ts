@@ -1,6 +1,6 @@
 export const sessions: Record<string, string> = {
 	"sessions.recent.empty": "エージェントのセッションはまだありません",
-	"sessions.duplicates.notice": "この会話は {names} でも実行中です。そちらで続けるか、このペインで使う別の会話を選んでください。",
+	"sessions.duplicates.notice": "この会話は {names} でも実行中です。",
 	"sessions.duplicates.runningIn": "{names} でも実行中",
 	"sessions.duplicates.review": "会話を確認",
 	"sessions.duplicates.repairEffect": "特定の会話を選ぶか、このペインで新しい会話を開始してください。どちらの操作も現在のセッションを置き換えます。保存済みの会話履歴は保持されます。",

@@ -1,6 +1,6 @@
 export const sessions: Record<string, string> = {
 	"sessions.recent.empty": "暂无智能体会话",
-	"sessions.duplicates.notice": "此对话也在 {names} 中运行。请在那里继续，或为此窗格选择其他对话。",
+	"sessions.duplicates.notice": "此对话也在 {names} 中运行。",
 	"sessions.duplicates.runningIn": "也在 {names} 中运行",
 	"sessions.duplicates.review": "检查对话",
 	"sessions.duplicates.repairEffect": "选择确切的对话，或在此窗格中开始新对话。两种操作都会替换此窗格的当前会话，已保存的对话历史会保留。",

@@ -255,7 +255,9 @@ export async function probeConversationRegistrationReview() {
 			"notice did not follow the newer registration",
 			() => !container.textContent?.includes(peer.name),
 		);
-		button(t("common.cancel"))?.click();
+		container
+			.querySelector<HTMLButtonElement>(`[aria-label="${t("common.cancel")}"]`)
+			?.click();
 		await waitFor(
 			"cancelled review still covers the pane",
 			() => !available && !container.querySelector("button"),

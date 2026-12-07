@@ -1,8 +1,9 @@
-import { Play, RefreshCw, SquareTerminal } from "lucide-react";
+import { Play, RefreshCw, SquareTerminal, X } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { useManagedAgentRecoveryBarState } from "@/components/sessions/useManagedAgentRecoveryBarState";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { IconButton } from "@/components/ui/icon-button";
 import { SelectField, SelectOption } from "@/components/ui/select-field";
 import { usePaneActionPending } from "@/components/workspace/useNamedPaneAction";
 import { conversationHistoryCredentialProfile } from "@/lib/agents/agentConversationHistory";
@@ -277,17 +278,30 @@ export function ManagedAgentRecoveryBar({
 						{failureNotice}
 					</div>
 				)}
+				{actionsVisible && !recoveryNeeded && (
+					// First, so a short pane shows the way out without scrolling.
+					<div className="flex items-start gap-2">
+						<p className="min-w-0 flex-1 text-xs text-muted-foreground">
+							{t("sessions.duplicates.repairEffect")}
+						</p>
+						{onDismissSelection && (
+							<IconButton
+								className="-my-1 -mr-1 shrink-0"
+								title={t("common.cancel")}
+								disabled={disabled}
+								onClick={onDismissSelection}
+							>
+								<X />
+							</IconButton>
+						)}
+					</div>
+				)}
 				{actionsVisible && conversationPeers.length > 0 && (
 					<Alert tone="warn">
 						{t("sessions.duplicates.notice", {
 							names: conversationPeers.map(agentDisplayName).join(", "),
 						})}
 					</Alert>
-				)}
-				{actionsVisible && !recoveryNeeded && (
-					<p className="text-xs text-muted-foreground">
-						{t("sessions.duplicates.repairEffect")}
-					</p>
 				)}
 				{actionsVisible && (
 					<>
@@ -349,16 +363,6 @@ export function ManagedAgentRecoveryBar({
 						{/* Exact resume keeps primary weight when it is available; otherwise
 				    fresh start becomes the primary escape route. */}
 						<div className="flex flex-wrap items-center justify-end gap-2">
-							{!recoveryNeeded && onDismissSelection && (
-								<Button
-									size="sm"
-									variant="ghost"
-									disabled={disabled}
-									onClick={onDismissSelection}
-								>
-									{t("common.cancel")}
-								</Button>
-							)}
 							{onOpenShell && (
 								<Button
 									size="sm"

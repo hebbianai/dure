@@ -1,6 +1,6 @@
 export const sessions: Record<string, string> = {
 	"sessions.recent.empty": "아직 에이전트 세션이 없습니다",
-	"sessions.duplicates.notice": "이 대화는 {names}에서도 실행 중입니다. 그쪽에서 이어가거나 이 pane에서 쓸 다른 대화를 선택하세요.",
+	"sessions.duplicates.notice": "이 대화는 {names}에서도 실행 중입니다.",
 	"sessions.duplicates.runningIn": "{names}에서도 실행 중",
 	"sessions.duplicates.review": "대화 검토",
 	"sessions.duplicates.repairEffect": "정확한 대화를 선택하거나 이 pane에서 새 대화를 시작하세요. 두 작업 모두 이 pane의 현재 세션을 교체하며, 저장된 대화 기록은 유지됩니다.",
