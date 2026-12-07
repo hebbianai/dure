@@ -1,6 +1,6 @@
 use super::super::{
     launch_managed, managed_create_failure, managed_create_intent, managed_create_reconcile,
-    stop_managed_provider,
+    reconcile_managed_stop, stop_managed_provider,
 };
 use super::*;
 use hmux_client::managed_replacement_root_request as replacement_root_request;

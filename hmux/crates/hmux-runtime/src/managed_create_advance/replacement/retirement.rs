@@ -4,7 +4,10 @@ use hmux_client::recovery_journal::{
     managed_replacement::{ACTION, PreparedReplacement, identity, replay_request},
     reserve_prepared_observed,
 };
-use hmux_runtime_contract::{ManagedCreateGenerationFence, ManagedCreateReceipt, ManagedStopReceipt};
+use hmux_runtime_contract::{
+    ManagedCreateGenerationFence, ManagedCreateReceipt, ManagedStopReceipt,
+    ManagedStopReconcileRequest,
+};
 use std::path::Path;
 
 /// Pending execution resumes its frozen launch. Completed replay uses the same
@@ -75,11 +78,18 @@ pub(super) fn execute(
     }
 }
 
-/// Stops the frozen source. A stop refused before termination changed nothing,
-/// so a replacement frozen with an older retirement fence stops the exact
-/// generation its create ledger names now, instead of replaying that refusal.
-/// `None` means the source no longer runs and nothing is left to retire.
+/// Stops the frozen source. Ledger retirement is exact to one stop, so a stop
+/// the create ledger already names (a re-planned one cut short, or another
+/// caller's) finishes it first. A frozen stop refused before termination
+/// changed nothing, so a replacement frozen with an older retirement fence
+/// stops the exact generation its create ledger names now, instead of
+/// replaying that refusal. `None` means nothing is left to retire.
 fn retire_source(prepared: &PreparedReplacement) -> Result<Option<ManagedStopReceipt>, String> {
+    if let Some(owner) = retirement_owner(&prepared.stop)? {
+        return reconcile_managed_stop(&owner)
+            .map(Some)
+            .map_err(|error| error.to_string());
+    }
     let refusal = match stop_managed_provider(&prepared.stop) {
         Ok(receipt) => return Ok(Some(receipt)),
         Err(error) if error.changed_nothing() => error.to_string(),
@@ -92,6 +102,32 @@ fn retire_source(prepared: &PreparedReplacement) -> Result<Option<ManagedStopRec
             .map_err(|error| error.to_string()),
         Some(_) => Err(refusal),
     }
+}
+
+/// Another stop that the source's create ledger names as its retirement owner.
+fn retirement_owner(stop: &ManagedStopRequest) -> Result<Option<ManagedStopReconcileRequest>, String> {
+    let catalog = LocalSessionCatalog::from_environment().map_err(|error| error.to_string())?;
+    let Some(owner) = managed_create_ledger::retiring_stop_receipt(
+        catalog.discovery_root(),
+        stop.workspace_id(),
+        stop.session_id(),
+    )?
+    .filter(|owner| owner.stop_id() != stop.stop_id()) else {
+        return Ok(None);
+    };
+    let request = ManagedStopRequest::new(owner.stop_id(), owner.session_id(), owner.workspace_id())
+        .and_then(|request| {
+            request.with_expected_fence(
+                owner.runner_principal(),
+                owner.runner_instance(),
+                owner.channel_epoch(),
+                owner.host_instance_id(),
+                owner.terminal_epoch(),
+            )
+        })
+        .and_then(|request| ManagedStopReconcileRequest::from_stop_request(&request))
+        .map_err(|error| error.to_string())?;
+    Ok(Some(request))
 }
 
 fn continue_pending(

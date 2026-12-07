@@ -238,15 +238,31 @@ fn a_stop_refused_before_termination_is_validated_again_by_the_same_request() {
     fixture.release(&source);
 }
 
-/// The state the founder's agent reached: a Refresh froze a source stop fenced
-/// on the create-time conversation, and the Host refused it before
-/// termination because its provider had continued into another conversation.
-/// That replacement stayed pending and replayed its refusal on every Refresh.
+/// The state the founder's agent reached: a Refresh started its target,
+/// froze a source stop fenced on the create-time conversation, and the Host
+/// refused that stop before termination because the provider had continued
+/// into another conversation. The replacement stayed pending and replayed its
+/// refusal on every Refresh. With `launched_target`, the target that Refresh
+/// had already started runs too; it started before the source's continuation
+/// was recorded, as on runtimes whose writer claim did not follow it.
+struct FrozenReplacement {
+    source: SessionDescriptor,
+    target: Option<SessionDescriptor>,
+    refresh: ManagedCreateRequest,
+}
+
 fn frozen_refused_replacement(
     fixture: &RefreshFixture,
-) -> (SessionDescriptor, ManagedCreateRequest) {
-    let source = fixture.continued_source();
+    launched_target: bool,
+) -> FrozenReplacement {
+    let source = fixture.source();
     let refresh = fixture.refresh();
+    let target = launched_target.then(|| {
+        let target = hmux_client::managed_replacement_root_request(&refresh).unwrap();
+        let target = fixture.creator().create(target).unwrap();
+        target.session().descriptor().clone()
+    });
+    fixture.continue_conversation(&source);
     let frozen = conversation_stop(&source, "frozen-replacement-stop", CREATED);
     assert!(
         fixture
@@ -268,7 +284,51 @@ fn frozen_refused_replacement(
         panic!("the frozen replacement must stay pending")
     };
     drop(pending);
-    (source, refresh)
+    FrozenReplacement {
+        source,
+        target,
+        refresh,
+    }
+}
+
+/// One Refresh through the broker with test-only environment; `None` when the
+/// broker was cut before it answered.
+fn refresh_broker(
+    fixture: &RefreshFixture,
+    refresh: &ManagedCreateRequest,
+    environment: &[(&str, &std::ffi::OsStr)],
+) -> Option<ManagedCreateAdvanceBrokerResponse> {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_hmux-runtime"));
+    command
+        .arg("--no-autostart")
+        .arg(MANAGED_CREATE_ADVANCE_BROKER_SUBCOMMAND)
+        .current_dir(&fixture.cwd)
+        .env(hmux_client::DISCOVERY_ROOT_ENV, &fixture.discovery_root)
+        .env_remove("HMUX_BROKER_TIMING_REQUEST")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped());
+    for (name, value) in environment {
+        command.env(name, value);
+    }
+    let mut broker = command.spawn().unwrap();
+    write_json_frame(
+        broker.stdin.as_mut().unwrap(),
+        &ManagedCreateAdvanceRequest::replace_current(refresh.clone()).unwrap(),
+    )
+    .unwrap();
+    drop(broker.stdin.take());
+    let response = read_json_frame(broker.stdout.as_mut().unwrap()).ok();
+    broker.wait().unwrap();
+    response
+}
+
+/// The replayed Refresh adopts the target the first one started, never a
+/// second one.
+fn assert_adopted(expected: Option<&SessionDescriptor>, adopted: &SessionDescriptor) {
+    if let Some(expected) = expected {
+        assert_eq!(adopted.session_id, expected.session_id);
+        assert_eq!(adopted.host_instance_id, expected.host_instance_id);
+    }
 }
 
 /// Refresh re-plans the exact-generation stop from the create ledger instead of
@@ -276,17 +336,112 @@ fn frozen_refused_replacement(
 #[test]
 fn refresh_after_a_refused_source_stop_retires_the_still_running_source() {
     let fixture = RefreshFixture::new("refresh-refused-live");
-    let (source, refresh) = frozen_refused_replacement(&fixture);
+    let frozen = frozen_refused_replacement(&fixture, true);
 
     let target = advanced(
         fixture
             .creator()
-            .replace_current_and_advance(refresh)
+            .replace_current_and_advance(frozen.refresh)
             .expect("Refresh must stop the current source, not replay the first refusal"),
     );
-    fixture.wait_for_exited(&source);
+    fixture.wait_for_exited(&frozen.source);
+    assert_adopted(frozen.target.as_ref(), &target);
     assert_eq!(fixture.lifecycle(&target), SessionLifecycle::Ready);
     fixture.release(&target);
+}
+
+/// The re-planned stop terminated the source and checkpointed its ledger
+/// retirement, then the broker died before finalizing it. Ledger retirement is
+/// exact to that stop, so the next Refresh finishes it instead of the frozen
+/// one.
+#[test]
+fn refresh_after_a_re_planned_stop_cut_between_its_ledger_writes_finishes_that_stop() {
+    let fixture = RefreshFixture::new("refresh-replanned-cut");
+    let frozen = frozen_refused_replacement(&fixture, true);
+    let cut = refresh_broker(
+        &fixture,
+        &frozen.refresh,
+        &[(
+            "HMUX_TEST_MANAGED_STOP_FAULT",
+            "after_create_ledger_retirement_checkpoint".as_ref(),
+        )],
+    );
+    assert!(cut.is_none(), "the re-planned stop was not cut: {cut:?}");
+    fixture.wait_for_exited(&frozen.source);
+
+    let target = advanced(
+        fixture
+            .creator()
+            .replace_current_and_advance(frozen.refresh)
+            .expect("Refresh must finish the stop that owns the source's retirement"),
+    );
+    assert_adopted(frozen.target.as_ref(), &target);
+    assert_eq!(fixture.lifecycle(&target), SessionLifecycle::Ready);
+    fixture.release(&target);
+}
+
+/// The target launch fails after Refresh stopped the source. The next Refresh
+/// resumes from the durable stop receipt without asking for a second stop and
+/// starts the target; a later one replays it.
+#[test]
+fn refresh_after_a_failed_target_launch_resumes_without_a_second_stop() {
+    let fixture = RefreshFixture::new("refresh-launch-failed");
+    let frozen = frozen_refused_replacement(&fixture, false);
+    let spawn_fault = fixture.state.path().join("target-spawn-fault");
+    fs::write(&spawn_fault, b"fail").unwrap();
+    let failed = refresh_broker(
+        &fixture,
+        &frozen.refresh,
+        &[(
+            "HMUX_RUNTIME_TEST_HOST_SPAWN_BEFORE_START_FAULT_MARKER",
+            spawn_fault.as_os_str(),
+        )],
+    );
+    assert!(
+        matches!(&failed, Some(response) if !matches!(response, ManagedCreateAdvanceBrokerResponse::Advanced(_))),
+        "the failed target launch must not report a new generation: {failed:?}"
+    );
+    assert_eq!(fs::read(&spawn_fault).unwrap(), b"observed");
+    fixture.wait_for_exited(&frozen.source);
+
+    let replayed = refresh_broker(
+        &fixture,
+        &frozen.refresh,
+        &[(
+            "HMUX_BROKER_TIMING_REQUEST",
+            frozen.refresh.idempotency_key().as_ref(),
+        )],
+    );
+    let Some(ManagedCreateAdvanceBrokerResponse::Advanced(target)) = replayed else {
+        panic!("the next Refresh must start the target of the stopped source: {replayed:?}");
+    };
+    let timing = fs::read_to_string(
+        fixture
+            .discovery_root
+            .join(".diagnostics/runtime-v1/broker-timing.jsonl"),
+    )
+    .unwrap();
+    let timing: serde_json::Value = serde_json::from_str(timing.trim()).unwrap();
+    assert!(
+        timing["phases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|phase| phase["phase"] != "source_stop"),
+        "a replay with a durable stop receipt asked for a second stop: {timing}"
+    );
+    let again = advanced(
+        fixture
+            .creator()
+            .replace_current_and_advance(frozen.refresh)
+            .expect("a completed Refresh replays its target"),
+    );
+    assert_eq!(again.session_id, target.session_id());
+    assert_eq!(
+        again.host_instance_id,
+        target.generation_fence().unwrap().host_instance_id()
+    );
+    fixture.release(&again);
 }
 
 /// An account switch stopped the source after the refusal. Refresh counts that
@@ -294,18 +449,19 @@ fn refresh_after_a_refused_source_stop_retires_the_still_running_source() {
 #[test]
 fn refresh_after_a_refused_source_stop_counts_an_exited_source_as_stopped() {
     let fixture = RefreshFixture::new("refresh-refused");
-    let (source, refresh) = frozen_refused_replacement(&fixture);
+    let frozen = frozen_refused_replacement(&fixture, true);
     fixture
-        .stop(&source, "account-switch-source-stop", CONTINUED)
+        .stop(&frozen.source, "account-switch-source-stop", CONTINUED)
         .expect("the account switch must stop the exact source");
-    fixture.wait_for_exited(&source);
+    fixture.wait_for_exited(&frozen.source);
 
     let target = advanced(
         fixture
             .creator()
-            .replace_current_and_advance(refresh)
+            .replace_current_and_advance(frozen.refresh)
             .expect("Refresh must validate the current source, not replay the first refusal"),
     );
+    assert_adopted(frozen.target.as_ref(), &target);
     assert_eq!(fixture.lifecycle(&target), SessionLifecycle::Ready);
 
     // The agent is not wedged: an account switch stops the new generation
