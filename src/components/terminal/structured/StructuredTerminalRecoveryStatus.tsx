@@ -85,6 +85,7 @@ export function StructuredTerminalRecoveryStatus({
 	const worktreeBranch = attachRecovery?.worktree?.branch;
 	const startsFresh = attachRecovery?.intent === "start_fresh";
 	const reconnects = attachRecovery?.intent === "reconnect";
+	const continuation = attachRecovery?.continuation;
 	const primaryActionName = attachRecovery?.intent ?? "resume";
 	const rehosting = usePaneActionPending(paneId ?? "", "rehost");
 	const replacing = rehosting || attachRecovery?.transitioning === true;
@@ -94,6 +95,7 @@ export function StructuredTerminalRecoveryStatus({
 	const automaticResumeReady = Boolean(
 		attachRecovery?.automatic &&
 			!signInRequired &&
+			!continuation &&
 			resumeState === "idle" &&
 			(worktreePath === undefined ||
 				worktreeStatus === "present" ||
@@ -184,8 +186,8 @@ export function StructuredTerminalRecoveryStatus({
 
 	// The button's exact handler doubles as the pane's named action so UI and
 	// `dure client pane act` stay one authority with honest action semantics.
-	const worktreeMissing = worktreeStatus === "missing";
-	const signInVisible = signInRequired && !worktreeMissing;
+	const worktreeMissing = worktreeStatus === "missing" && !continuation;
+	const signInVisible = signInRequired && !worktreeMissing && !continuation;
 	const signInRecovery = signInVisible ? attachRecovery?.signIn : undefined;
 	const signInAction = signInRecovery?.signIn;
 	const switchAccountAction = signInRecovery?.switchAccount;
@@ -198,7 +200,9 @@ export function StructuredTerminalRecoveryStatus({
 			...(attachRecovery?.context ? { context: attachRecovery.context } : {}),
 			actions:
 				recoveryVisible && !recovering
-					? {
+					? continuation
+						? { show_agent: async () => continuation.show() }
+						: {
 							[primaryActionName]: reconnects ? reconnectAction : resumeAction,
 							...(worktreeMissing
 								? { recreate_worktree: recreateWorktreeAction }
@@ -321,7 +325,11 @@ export function StructuredTerminalRecoveryStatus({
 					)}
 				</p>
 				<p className="text-center text-xs leading-5 text-muted-foreground">
-					{worktreeMissing
+					{continuation
+						? t("terminal.recovery.continuesBody", {
+								name: continuation.agentName,
+							})
+						: worktreeMissing
 						? t("terminal.recovery.worktreeMissingBody", {
 								branch: attachRecovery.worktree?.branch ?? "",
 							})
@@ -366,23 +374,33 @@ export function StructuredTerminalRecoveryStatus({
 							{t("agents.chat.recovery.chooseAccount")}
 						</Button>
 					)}
-					<Button
-						size="sm"
-						variant={
-							worktreeMissing || signInAction || switchAccountAction
-								? "outline"
-								: "default"
-						}
-						onClick={onRecoveryResume}
-					>
-						{t(
-							startsFresh
-								? "agents.conversation.startFresh"
-								: worktreeMissing
-									? "terminal.recovery.resumeWithoutWorktree"
-									: reconnects ? "terminal.recovery.reconnect" : "terminal.recovery.resume",
-						)}
-					</Button>
+					{continuation ? (
+						<Button size="sm" onClick={continuation.show}>
+							<span className="max-w-60 truncate">
+								{t("terminal.recovery.showAgent", {
+									name: continuation.agentName,
+								})}
+							</span>
+						</Button>
+					) : (
+						<Button
+							size="sm"
+							variant={
+								worktreeMissing || signInAction || switchAccountAction
+									? "outline"
+									: "default"
+							}
+							onClick={onRecoveryResume}
+						>
+							{t(
+								startsFresh
+									? "agents.conversation.startFresh"
+									: worktreeMissing
+										? "terminal.recovery.resumeWithoutWorktree"
+										: reconnects ? "terminal.recovery.reconnect" : "terminal.recovery.resume",
+							)}
+						</Button>
+					)}
 					<IconButton
 						title={t("terminal.recovery.copyDetails")}
 						onClick={onCopyErrorDetails}
@@ -397,7 +415,7 @@ export function StructuredTerminalRecoveryStatus({
 						<Info />
 					</IconButton>
 				</div>
-				{resumeState === "failed" && (
+				{resumeState === "failed" && !continuation && (
 					<p className="text-xs text-muted-foreground">
 						{t(terminalRecoveryFailureMessageId(actionFailure, reconnects))}
 					</p>

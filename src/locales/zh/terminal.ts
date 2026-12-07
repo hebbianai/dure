@@ -23,6 +23,8 @@ export const terminal: Record<string, string> = {
 	"terminal.recovery.reconnectFailed": "无法重新连接。请查看错误详情并重试。",
 	"terminal.recovery.title": "会话连接已断开",
 	"terminal.recovery.body": "会话进程已丢失，但对话安然无恙。恢复后会从中断处继续。",
+	"terminal.recovery.continuesBody": "此对话正在 {name} 中继续。",
+	"terminal.recovery.showAgent": "显示 {name}",
 	"terminal.recovery.signInTitle": "需要登录",
 	"terminal.recovery.signInBody": "{account} 已退出登录或登录已过期，会话停在了登录界面。请重新登录或切换账号后再恢复。",
 	"terminal.recovery.signInBodyUnnamed": "此账号已退出登录或登录已过期，会话停在了登录界面。请重新登录或切换账号后再恢复。",

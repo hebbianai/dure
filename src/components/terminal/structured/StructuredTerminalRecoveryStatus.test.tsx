@@ -182,3 +182,63 @@ it("a sign-in exit without pane recovery still skips self-healing", () => {
 		screen.queryByRole("button", { name: t("agents.chat.recovery.signIn") }),
 	).toBeNull();
 });
+
+it("offers the running Agent that holds the conversation instead of any way to resume", async () => {
+	const resume = vi.fn(async () => {});
+	const show = vi.fn();
+	const attachRecovery = {
+		intent: "resume" as const,
+		ownerKey: "fixture-runtime",
+		context: "pane=agent:continued",
+		resume,
+		automatic: true,
+		worktree: {
+			path: "/repo/.worktrees/gone",
+			branch: "agent/gone",
+			inspect: async () => "missing" as const,
+			recreate: vi.fn(),
+		},
+		signIn: { signIn: vi.fn(), switchAccount: vi.fn() },
+	};
+	const status = (continues: boolean) => (
+		<StructuredTerminalRecoveryStatus
+			paneId="agent:continued"
+			error="session_exited"
+			signInRequired
+			attachRecovery={{
+				...attachRecovery,
+				...(continues ? { continuation: { agentName: "resumed", show } } : {}),
+			}}
+		/>
+	);
+	const actions = () => [...(paneActionSnapshot("agent:continued")?.actions ?? [])];
+	const view = render(status(true));
+	await act(async () => {});
+	expect(
+		screen.getByText(t("terminal.recovery.continuesBody", { name: "resumed" })),
+	).toBeTruthy();
+	expect(screen.getAllByRole("button").map((button) => button.getAttribute("aria-label") ?? button.textContent)).toEqual([
+		t("terminal.recovery.showAgent", { name: "resumed" }),
+		t("terminal.recovery.copyDetails"),
+		t("terminal.recovery.viewDetails"),
+	]);
+	expect(actions()).toEqual(["show_agent"]);
+	await act(async () =>
+		screen
+			.getByRole("button", {
+				name: t("terminal.recovery.showAgent", { name: "resumed" }),
+			})
+			.click(),
+	);
+	expect(show).toHaveBeenCalledOnce();
+
+	// The other Agent ended, so this pane can resume again.
+	await act(async () => view.rerender(status(false)));
+	expect(
+		screen.getByRole("button", {
+			name: t("terminal.recovery.resumeWithoutWorktree"),
+		}),
+	).toBeTruthy();
+	expect(actions()).toContain("resume");
+	expect(resume).not.toHaveBeenCalled();
+});

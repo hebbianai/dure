@@ -100,9 +100,12 @@ export function ManagedAgentRecoveryBar({
 	const reconnectingNotice = !rehosting && reconnecting && !actionsVisible;
 	const visible = actionsVisible || reconnectingNotice;
 	const actionDisabled = disabled || busy;
-	const storedConversationId = forceConversationSelection
-		? ""
-		: savedConversationId;
+	// A conversation has one writer: while another Agent runs the saved one,
+	// resuming it here would be refused, so a person chooses.
+	const storedConversationId =
+		forceConversationSelection || conversationPeers.length > 0
+			? ""
+			: savedConversationId;
 	// The failed census observation that produced inputAllowed=false says
 	// nothing about the mounted input; only a confirmed-dead or refusing Host
 	// turns the pane's input into a shell escape.

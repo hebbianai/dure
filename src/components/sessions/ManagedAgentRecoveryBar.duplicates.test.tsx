@@ -108,17 +108,20 @@ describe("duplicate conversation registration review", () => {
 		});
 		render(<Harness />);
 		expect(notice()).toBeTruthy();
+		const resumeExact = () =>
+			screen.getByRole("button", {
+				name: t("sessions.recovery.resumeExactConversation"),
+			});
+		// The saved conversation would be refused, so nothing is preselected.
+		await screen.findByRole("combobox");
+		expect(resumeExact().hasAttribute("disabled")).toBe(true);
 		await act(async () =>
 			useStore.setState({
 				agentActivity: { [source.id]: "exited", [peer.id]: "exited" },
 			}),
 		);
 		expect(notice()).toBeNull();
-		expect(
-			screen.getByRole("button", {
-				name: t("sessions.recovery.resumeExactConversation"),
-			}),
-		).toBeTruthy();
+		expect(resumeExact().hasAttribute("disabled")).toBe(false);
 	});
 
 	it("gives the live pane back when a person cancels the review", async () => {

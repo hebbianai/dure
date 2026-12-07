@@ -22,9 +22,10 @@ export function useManagedAgentRecoveryBarState({
 	const paneHealth = useHmuxPaneHealthPresentation(
 		hmuxPaneHealthId(desktopId, panelId),
 	);
-	const agents = useStore((state) => state.agents);
-	const agent = agents.find((candidate) => candidate.id === agentId);
-	const conversationPeers = useRunningConversationPeers(agents, agentId);
+	const agent = useStore((state) =>
+		state.agents.find((candidate) => candidate.id === agentId),
+	);
+	const conversationPeers = useRunningConversationPeers(agentId);
 	const metadata = useStore((state) =>
 		binding
 			? state.hmuxSessionMetadata[

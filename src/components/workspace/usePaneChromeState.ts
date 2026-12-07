@@ -126,7 +126,9 @@ export function usePaneChromeState({
 	const allAgents = useStore((s) =>
 		includeSwitchCandidates ? s.agents : CLOSED_PANE_MENU_AGENTS,
 	);
-	const conversationPeers = useRunningConversationPeers(allAgents, agent?.id);
+	const conversationPeers = useRunningConversationPeers(
+		includeSwitchCandidates ? agent?.id : undefined,
+	);
 	return {
 		spaces,
 		agent,
