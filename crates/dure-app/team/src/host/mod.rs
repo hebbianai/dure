@@ -116,4 +116,23 @@ impl Host<'_> {
     ) -> bool {
         self.decision(actor, action, resource, context).is_allowed()
     }
+
+    /// Whether `principal` may do `action` on `resource` at `now_ms`,
+    /// asked about what they are and not about a request of theirs: as
+    /// themselves, and as if they had confirmed it. It is the evaluator
+    /// that answers, so a row that has run out, a standing that has ended
+    /// and what a role requires count as they do for anyone.
+    fn may(
+        &self,
+        principal: &PrincipalId,
+        action: Action,
+        resource: &ResourceRef,
+        now_ms: i64,
+    ) -> bool {
+        let confirmed = Context {
+            now_ms,
+            attested: true,
+        };
+        self.allows(&self.standing(principal), action, resource, &confirmed)
+    }
 }

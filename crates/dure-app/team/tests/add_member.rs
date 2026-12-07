@@ -241,6 +241,42 @@ fn denied_reading() -> Refusal {
 }
 
 #[test]
+fn what_someone_is_added_as_is_what_the_organization_gives_them_now() {
+    use dure_team::id::{RelationId, ResourceKind, RoleName};
+    use dure_team::policy::{Condition, RelationRow, Subject};
+    use dure_team::resource::ResourceRef;
+
+    let mut world = private();
+    // Vera views Harbor. She was a member for a while: that row has run
+    // out, and is still stored.
+    let lapsed = RelationRow {
+        id: RelationId::new("r-org-vera-member").expect("valid"),
+        subject: Subject::Principal {
+            id: principal("prn-vera"),
+        },
+        role: RoleName::new("organization.member").expect("valid"),
+        object: ResourceRef::new(
+            Scope::Organization(org(HARBOR)),
+            ResourceKind::new("organization").expect("valid"),
+            dure_team::id::ResourceId::new(HARBOR).expect("valid"),
+        ),
+        condition: Condition {
+            expires_at_ms: Some(NOW - 1),
+            ..Condition::default()
+        },
+    };
+    world.host.policy_facts().add_row(lapsed);
+    assert_eq!(
+        world.run("prn-theo", add("plans", "prn-vera")),
+        Ok(Reply::Done)
+    );
+    // She is added as what she is now: reading only.
+    assert_eq!(reads(&world, "prn-vera", "plans"), Ok(1));
+    let hello = world.message("plans", None, "hello", &[]);
+    assert_eq!(world.run("prn-vera", hello), Err(denied_reading()));
+}
+
+#[test]
 fn whoever_leaves_reads_no_more_whatever_put_them_there() {
     let mut world = private();
     // Theo is a member of the private channel. He was a viewer of the
