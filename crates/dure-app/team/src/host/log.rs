@@ -171,6 +171,7 @@ fn logged(policy: &Policy, change: &Change) -> Option<Happened> {
         | Change::SetLimit { .. }
         | Change::Count { .. }
         | Change::MarkRead { .. }
+        | Change::Audit(_)
         | Change::Log { .. } => None,
     }
 }

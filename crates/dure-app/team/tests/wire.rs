@@ -743,3 +743,45 @@ fn what_retention_adds_keeps_its_shape() {
         }
     );
 }
+
+#[test]
+fn the_audit_keeps_its_shape() {
+    use dure_team::audit::{AuditEntry, GENESIS};
+    use dure_team::policy::DenyReason;
+
+    assert_eq!(
+        serde_json::from_value::<Query>(json!({"read": "audit", "after": 40, "limit": 100}))
+            .expect("decodes"),
+        Query::Audit {
+            after: 40,
+            limit: 100
+        }
+    );
+    // An entry is one flat document: its place, the two hashes, and what
+    // it records. What does not apply is left out.
+    let document = json!({
+        "seq": 1,
+        "previousHash": GENESIS,
+        "hash": "ab".repeat(32),
+        "atMs": 1000,
+        "principal": "prn-zoe",
+        "action": "conversation.read",
+        "resource": {
+            "scope": {"in": "organization", "id": "org-harbor"},
+            "kind": "conversation",
+            "id": "plans",
+        },
+        "denied": "no_grant",
+    });
+    let entry: AuditEntry = serde_json::from_value(document.clone()).expect("decodes");
+    assert_eq!(entry.record.denied, Some(DenyReason::NoGrant));
+    assert_eq!(
+        (
+            &entry.record.device,
+            &entry.record.home,
+            entry.record.for_whom.len()
+        ),
+        (&None, &None, 0)
+    );
+    assert_eq!(serde_json::to_value(&entry).expect("encodes"), document);
+}

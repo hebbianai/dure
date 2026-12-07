@@ -1,0 +1,565 @@
+//! The audit log: what is recorded, how often, who reads it, and that the
+//! chain holds.
+//!
+//! `testdata/audit-v1.json` is the contract of what an entry's hash is.
+
+mod support;
+
+use dure_team::audit::{AUDIT_WINDOW_MS, AuditEntry, Broken, GENESIS, seal, verify};
+use dure_team::conversation::{Range, Visibility};
+use dure_team::host::{Answer, AuditPage, Command, Query, Refusal, Reply};
+use dure_team::id::{DeviceId, LimitKind};
+use dure_team::memory::LinkRefusal;
+use dure_team::policy::DenyReason;
+use dure_team::principal::{DeviceFacts, Standing};
+use dure_team::retention::Retention;
+use serde::Deserialize;
+use support::world::{
+    NOW, World, agent, caller, caller_at, caller_when, conversation, member_row, principal,
+};
+
+#[derive(Deserialize)]
+struct Vectors {
+    entries: Vec<AuditEntry>,
+}
+
+#[test]
+fn an_entry_s_hash_is_what_the_vectors_say() {
+    let vectors: Vectors =
+        serde_json::from_str(include_str!("../testdata/audit-v1.json")).expect("the vectors parse");
+    assert!(vectors.entries.len() >= 6);
+    let mut previous = GENESIS.to_string();
+    for entry in &vectors.entries {
+        let sealed = seal(entry.seq, &previous, entry.record.clone());
+        assert_eq!(&sealed, entry, "entry {}", entry.seq);
+        previous = entry.hash.clone();
+    }
+    assert_eq!(verify(&vectors.entries, None), Ok(()));
+    // What an entry says cannot be changed without its hash showing it.
+    let mut changed = vectors.entries.clone();
+    changed[3].record.denied = None;
+    assert_eq!(verify(&changed, None), Err(Broken::Hash { seq: 4 }));
+}
+
+/// The audit log from entry `from` on, each entry in a line: who, what,
+/// on what, for whom, and why it was denied.
+fn recorded(world: &World, from: &mut usize) -> Vec<String> {
+    let entries = world.host.audit();
+    let lines = entries[*from..]
+        .iter()
+        .map(|entry| {
+            let record = &entry.record;
+            let mut line = format!(
+                "{} {} {}",
+                record.principal, record.action, record.resource.id
+            );
+            if !record.for_whom.is_empty() {
+                let for_whom: Vec<&str> = record.for_whom.iter().map(|who| who.as_str()).collect();
+                line.push_str(&format!(" for {}", for_whom.join(",")));
+            }
+            if let Some(reason) = record.denied {
+                line.push_str(&format!(" denied {reason:?}"));
+            }
+            line
+        })
+        .collect();
+    *from = entries.len();
+    lines
+}
+
+fn timeline(id: &str) -> Query {
+    Query::Timeline {
+        conversation: conversation(id),
+        range: Range::Latest,
+        limit: 10,
+    }
+}
+
+/// An open channel Mina made and Theo joined, and a private one of
+/// Mina's.
+fn general() -> World {
+    let mut world = World::harbor();
+    world.channel("prn-mina", "general", Visibility::Open);
+    world.channel("prn-mina", "plans", Visibility::Private);
+    world.join("prn-theo", "general");
+    world
+}
+
+#[test]
+fn what_changes_who_is_where_or_what_is_set_is_recorded_each_time_it_does() {
+    let mut world = general();
+    let mut from = 0;
+    // Whoever does it, the organization's owner too.
+    assert_eq!(
+        recorded(&world, &mut from),
+        [
+            "prn-mina conversation.create org-harbor",
+            "prn-mina conversation.create org-harbor",
+            "prn-theo conversation.join general",
+        ]
+    );
+    // Joining again changes nothing, and nothing is recorded.
+    world.join("prn-theo", "general");
+    assert!(recorded(&world, &mut from).is_empty());
+
+    let add = Command::AddMember {
+        conversation: conversation("plans"),
+        person: principal("prn-zoe"),
+    };
+    world.run("prn-mina", add).expect("added");
+    let leave = Command::Leave {
+        conversation: conversation("general"),
+    };
+    world.run("prn-theo", leave).expect("left");
+    let bot = world.register("prn-theo", "bot", None);
+    world
+        .seat("prn-theo", "general", &bot)
+        .expect_err("no longer a member");
+    world.join("prn-theo", "general");
+    world.seat("prn-theo", "general", &bot).expect("seated");
+    world.limit(
+        "agent.posts",
+        dure_team::admission::LimitPlace::Organization,
+        Some(dure_team::admission::Limit {
+            max: 9,
+            window_ms: Some(60_000),
+        }),
+    );
+    let keep = Command::SetRetention {
+        conversation: None,
+        to: Some(Retention::default()),
+    };
+    world.run("prn-mina", keep).expect("set");
+    world.post("prn-theo", "general", None, "something rude", &[]);
+    // Mina made the channel and is in it: joining it changes nothing.
+    world.join("prn-mina", "general");
+    let moderate = Command::Moderate {
+        conversation: conversation("general"),
+        seq: 1,
+    };
+    world.run("prn-mina", moderate).expect("removed");
+    assert_eq!(
+        recorded(&world, &mut from),
+        [
+            "prn-mina conversation.member.add plans".to_string(),
+            "prn-theo conversation.leave general".to_string(),
+            "prn-theo agent.register org-harbor".to_string(),
+            "prn-theo agent.seat.add general denied NoGrant".to_string(),
+            "prn-theo conversation.join general".to_string(),
+            "prn-theo agent.seat.add general".to_string(),
+            "prn-mina organization.manage org-harbor".to_string(),
+            "prn-mina organization.manage org-harbor".to_string(),
+            "prn-theo message.post general".to_string(),
+            "prn-mina message.moderate general".to_string(),
+        ]
+    );
+    // The backend an agent's registration came through is part of the
+    // record.
+    let registered = &world.host.audit()[5];
+    assert_eq!(
+        registered.record.home.as_ref().map(|home| home.as_str()),
+        Some("home-theo")
+    );
+    assert_eq!(registered.record.at_ms, NOW);
+}
+
+#[test]
+fn what_others_read_and_write_is_recorded_once_per_window_for_each_of_them() {
+    let mut world = general();
+    world.join("prn-zoe", "general");
+    let mut from = world.host.audit().len();
+    let at = |world: &mut World, person: &str, now_ms: i64, command: Command| {
+        world.run_at(person, now_ms, command).expect("done");
+    };
+    // Three posts and a reply by Theo within one window: one entry for
+    // posting, one for replying.
+    for body in ["one", "two", "three"] {
+        let post = world.message("general", None, body, &[]);
+        at(&mut world, "prn-theo", NOW, post);
+    }
+    let reply = world.message("general", Some(1), "a reply", &[]);
+    at(&mut world, "prn-theo", NOW, reply);
+    let react = Command::React {
+        conversation: conversation("general"),
+        seq: 1,
+        emoji: "👍".to_string(),
+        on: true,
+    };
+    at(&mut world, "prn-zoe", NOW, react);
+    assert_eq!(
+        recorded(&world, &mut from),
+        [
+            "prn-theo message.post general",
+            "prn-theo thread.reply general",
+            "prn-zoe reaction.add general",
+        ]
+    );
+    // Reading is recorded the same way: once for each reader and each
+    // conversation, however often they read.
+    for _ in 0..3 {
+        world.ask("prn-theo", timeline("general")).expect("read");
+        world.ask("prn-vera", timeline("general")).expect("read");
+    }
+    let thread = Query::Thread {
+        conversation: conversation("general"),
+        root: 1,
+        range: Range::Latest,
+        limit: 10,
+    };
+    world.ask("prn-theo", thread).expect("read");
+    let watch = Query::Watch {
+        after: 0,
+        limit: 10,
+    };
+    world.ask("prn-theo", watch.clone()).expect("watched");
+    world.ask("prn-theo", watch).expect("watched");
+    assert_eq!(
+        recorded(&world, &mut from),
+        [
+            "prn-theo conversation.read general",
+            "prn-vera conversation.read general",
+            "prn-theo organization.read org-harbor",
+        ]
+    );
+    // What shows no conversation's content, and what a person says of
+    // themselves, is not recorded.
+    world
+        .ask(
+            "prn-theo",
+            Query::Conversations {
+                after: None,
+                limit: 10,
+            },
+        )
+        .expect("listed");
+    world.ask("prn-theo", Query::Notifications).expect("read");
+    let mark = Command::MarkRead {
+        conversation: conversation("general"),
+        seq: 1,
+    };
+    at(&mut world, "prn-theo", NOW, mark);
+    assert!(recorded(&world, &mut from).is_empty());
+
+    // The last moment of the window is still the window. The next moment
+    // begins a new one.
+    let last = AUDIT_WINDOW_MS - 1;
+    let post = world.message("general", None, "still this window", &[]);
+    at(&mut world, "prn-theo", last, post);
+    assert!(recorded(&world, &mut from).is_empty());
+    let post = world.message("general", None, "the next window", &[]);
+    at(&mut world, "prn-theo", AUDIT_WINDOW_MS, post);
+    world
+        .host
+        .ask(
+            &world.policy,
+            &caller_when("prn-theo", AUDIT_WINDOW_MS),
+            &timeline("general"),
+        )
+        .expect("read");
+    assert_eq!(
+        recorded(&world, &mut from),
+        [
+            "prn-theo message.post general",
+            "prn-theo conversation.read general"
+        ]
+    );
+}
+
+#[test]
+fn whoever_may_read_the_audit_is_not_recorded_reading_and_writing() {
+    let mut world = general();
+    let mut from = world.host.audit().len();
+    // Mina owns Harbor. The audit is a record of what others did.
+    world.post("prn-mina", "general", None, "hello", &[]);
+    world.ask("prn-mina", timeline("general")).expect("read");
+    world
+        .ask(
+            "prn-mina",
+            Query::Watch {
+                after: 0,
+                limit: 10,
+            },
+        )
+        .expect("watched");
+    assert!(recorded(&world, &mut from).is_empty());
+}
+
+#[test]
+fn each_device_of_a_reader_is_recorded_on_its_own() {
+    let mut world = general();
+    for device in ["mdev-theo-1", "mdev-theo-2"] {
+        world.host.policy_facts().add_device(
+            DeviceId::new(device).expect("valid"),
+            DeviceFacts {
+                principal: principal("prn-theo"),
+                standing: Standing::Active,
+                expires_at_ms: None,
+            },
+        );
+    }
+    let on = |device: &str| {
+        let mut caller = caller("prn-theo");
+        caller.device = Some(DeviceId::new(device).expect("valid"));
+        caller
+    };
+    let before = world.host.audit().len();
+    for device in ["mdev-theo-1", "mdev-theo-2", "mdev-theo-1"] {
+        world
+            .host
+            .ask(&world.policy, &on(device), &timeline("general"))
+            .expect("read");
+    }
+    let devices: Vec<Option<String>> = world.host.audit()[before..]
+        .iter()
+        .map(|entry| {
+            entry
+                .record
+                .device
+                .as_ref()
+                .map(|device| device.to_string())
+        })
+        .collect();
+    assert_eq!(
+        devices,
+        [
+            Some("mdev-theo-1".to_string()),
+            Some("mdev-theo-2".to_string())
+        ]
+    );
+}
+
+#[test]
+fn what_an_agent_does_is_recorded_with_the_people_it_was_working_for() {
+    let mut world = general();
+    let lead = world.register("prn-mina", "lead", None);
+    let bot = world.register("prn-theo", "bot", None);
+    world.seat("prn-mina", "general", &lead).expect("seated");
+    world.seat("prn-theo", "general", &bot).expect("seated");
+    let mut from = world.host.audit().len();
+
+    // Mina's own agent, working for her alone: recorded, though she may
+    // read the audit herself.
+    let read = |world: &mut World, owner: &str, name: &str| {
+        world
+            .link(owner)
+            .ask_as_agent(&agent(name), &timeline("general"), NOW)
+            .expect("read");
+    };
+    read(&mut world, "prn-mina", "lead");
+    read(&mut world, "prn-mina", "lead");
+    // Theo's bot for Theo alone, and then for what Mina asked of it: two
+    // entries in one window, since it read for someone else.
+    read(&mut world, "prn-theo", "bot");
+    world.post("prn-mina", "general", None, "bot, look", &[&bot]);
+    assert_eq!(world.link("prn-theo").deliver(NOW).len(), 1);
+    read(&mut world, "prn-theo", "bot");
+    let answer = world.message("general", None, "looked", &[]);
+    world
+        .as_agent("prn-theo", "bot", NOW, answer)
+        .expect("posted");
+    assert_eq!(
+        recorded(&world, &mut from),
+        [
+            format!("{lead} conversation.read general"),
+            format!("{bot} conversation.read general"),
+            format!("{bot} conversation.read general for prn-mina"),
+            format!("{bot} message.post general for prn-mina"),
+        ]
+    );
+    let entry = world.host.audit().pop().expect("an entry");
+    assert_eq!(
+        entry.record.home.as_ref().map(|home| home.as_str()),
+        Some("home-theo")
+    );
+}
+
+#[test]
+fn a_denial_is_recorded_once_per_window_whoever_was_denied() {
+    let mut world = general();
+    let mut from = world.host.audit().len();
+    let no_grant = Refusal::Denied(DenyReason::NoGrant);
+    // Zoe is not in the private channel. She asks three times.
+    for _ in 0..3 {
+        assert_eq!(
+            world.ask("prn-zoe", timeline("plans")),
+            Err(no_grant.clone())
+        );
+    }
+    let post = world.message("plans", None, "let me in", &[]);
+    assert_eq!(world.run("prn-zoe", post), Err(no_grant.clone()));
+    // Theo owns nothing, so he sets no limit. Mina owns Harbor and is
+    // still nobody in a private channel she left: her denial is recorded
+    // like anyone's.
+    let limit = Command::SetLimit {
+        limit: LimitKind::new("agent.posts").expect("valid"),
+        place: dure_team::admission::LimitPlace::Organization,
+        to: None,
+    };
+    assert_eq!(world.run("prn-theo", limit), Err(no_grant.clone()));
+    world.channel("prn-theo", "theirs", Visibility::Private);
+    assert_eq!(
+        world.ask("prn-mina", timeline("theirs")),
+        Err(no_grant.clone())
+    );
+    // A device that does not hold the organization's key is another
+    // reason, and so another entry.
+    let mut unattested = caller("prn-mina");
+    unattested.context.attested = false;
+    let audit = Query::Audit {
+        after: 0,
+        limit: 10,
+    };
+    assert_eq!(
+        world.host.ask(&world.policy, &unattested, &audit),
+        Err(Refusal::Denied(DenyReason::NeedsAttestation))
+    );
+    assert_eq!(
+        recorded(&world, &mut from),
+        [
+            "prn-zoe conversation.read plans denied NoGrant",
+            "prn-zoe message.post plans denied NoGrant",
+            "prn-theo organization.manage org-harbor denied NoGrant",
+            "prn-theo conversation.create org-harbor",
+            "prn-mina conversation.read theirs denied NoGrant",
+            "prn-mina audit.read org-harbor denied NeedsAttestation",
+        ]
+    );
+
+    // What is refused for what it says, and not for who asked, is no
+    // denial: a message that does not exist, a text that is no text.
+    let edit = Command::Edit {
+        conversation: conversation("general"),
+        seq: 99,
+        body: "nothing there".to_string(),
+    };
+    assert_eq!(world.run("prn-theo", edit), Err(Refusal::UnknownMessage));
+    let empty = world.message("general", None, "  ", &[]);
+    assert_eq!(
+        world.run("prn-theo", empty),
+        Err(Refusal::InvalidBody("empty"))
+    );
+    assert!(recorded(&world, &mut from).is_empty());
+
+    // Someone who is nobody in Harbor is recorded as who the transport
+    // said they were.
+    let stranger = caller("prn-ines");
+    assert_eq!(
+        world
+            .host
+            .ask(&world.policy, &stranger, &timeline("general")),
+        Err(Refusal::Denied(DenyReason::UnknownPrincipal))
+    );
+    assert_eq!(
+        recorded(&world, &mut from),
+        ["prn-ines conversation.read general denied UnknownPrincipal"]
+    );
+    // The next window records the same denial again.
+    let later = caller_when("prn-zoe", AUDIT_WINDOW_MS);
+    assert_eq!(
+        world.host.ask(&world.policy, &later, &timeline("plans")),
+        Err(no_grant)
+    );
+    assert_eq!(
+        recorded(&world, &mut from),
+        ["prn-zoe conversation.read plans denied NoGrant"]
+    );
+}
+
+#[test]
+fn an_agent_s_backend_that_is_not_its_own_is_recorded_as_the_person_it_proved() {
+    let mut world = general();
+    let lead = world.register("prn-mina", "lead", None);
+    world
+        .host
+        .policy_facts()
+        .add_row(member_row("r-theo-plans", "prn-theo", "plans"));
+    let mut from = world.host.audit().len();
+    // Theo's backend says it speaks for Mina's agent. It does not, and
+    // what the audit keeps is who really asked.
+    let forged = dure_team::host::Caller {
+        acting: Some(dure_team::host::Acting {
+            agent: lead,
+            for_delivery: None,
+        }),
+        ..caller_at("prn-theo", "home-theo")
+    };
+    assert_eq!(
+        world.host.ask(&world.policy, &forged, &timeline("plans")),
+        Err(Refusal::Denied(DenyReason::Reserved))
+    );
+    assert_eq!(
+        recorded(&world, &mut from),
+        ["prn-theo conversation.read plans denied Reserved"]
+    );
+}
+
+#[test]
+fn only_who_may_read_the_audit_reads_it_and_the_chain_holds() {
+    let mut world = general();
+    world.post("prn-theo", "general", None, "hello", &[]);
+    world.ask("prn-theo", timeline("general")).expect("read");
+    let audit = |after: u64, limit: usize| Query::Audit { after, limit };
+    assert_eq!(
+        world.ask("prn-theo", audit(0, 10)),
+        Err(Refusal::Denied(DenyReason::NoGrant))
+    );
+    // Not her agent either, though she may.
+    let lead = world.register("prn-mina", "lead", None);
+    assert_eq!(
+        world
+            .link("prn-mina")
+            .ask_as_agent(&agent("lead"), &audit(0, 10), NOW),
+        Err(LinkRefusal::Host(Refusal::Denied(DenyReason::NoGrant)))
+    );
+
+    // Mina reads it a page at a time, oldest first.
+    let page = |world: &World, after: u64, limit: usize| -> AuditPage {
+        match world.ask("prn-mina", audit(after, limit)) {
+            Ok(Answer::Audit(page)) => page,
+            other => panic!("a page of the audit: {other:?}"),
+        }
+    };
+    let first = page(&world, 0, 3);
+    let seqs: Vec<u64> = first.entries.iter().map(|entry| entry.seq).collect();
+    assert_eq!((seqs, first.more), (vec![1, 2, 3], true));
+    assert_eq!(verify(&first.entries, None), Ok(()));
+    let rest = page(&world, 3, usize::MAX);
+    assert!(!rest.more);
+    assert_eq!(verify(&rest.entries, first.entries.last()), Ok(()));
+    // Reading the audit is itself recorded, once per window, for whoever
+    // reads it.
+    let reads: Vec<&AuditEntry> = rest
+        .entries
+        .iter()
+        .filter(|entry| entry.record.action.as_str() == "audit.read")
+        .collect();
+    let who: Vec<(&str, Option<DenyReason>)> = reads
+        .iter()
+        .map(|entry| (entry.record.principal.as_str(), entry.record.denied))
+        .collect();
+    assert_eq!(
+        who,
+        [
+            ("prn-theo", Some(DenyReason::NoGrant)),
+            (lead.as_str(), Some(DenyReason::NoGrant)),
+            ("prn-mina", None),
+        ]
+    );
+
+    // The whole log is one chain from its first entry, and a limit of
+    // none is a limit of one.
+    let whole = world.host.audit();
+    assert_eq!(verify(&whole, None), Ok(()));
+    assert_eq!(whole.first().map(|entry| entry.seq), Some(1));
+    assert_eq!(page(&world, 0, 0).entries.len(), 1);
+    assert_eq!(
+        world.run(
+            "prn-mina",
+            Command::Join {
+                conversation: conversation("general")
+            }
+        ),
+        Ok(Reply::Done)
+    );
+    assert_eq!(verify(&world.host.audit(), None), Ok(()));
+}

@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::audit::AuditPage;
 use super::files::fetch;
 use super::notify::Chosen;
 use super::read::Listed;
@@ -71,6 +72,9 @@ pub enum Query {
     /// continues from the `next` it is given. Only who may read the
     /// organization watches it.
     Watch { after: u64, limit: usize },
+    /// The audit log after entry `after`, oldest first: at most `limit`
+    /// entries at a time.
+    Audit { after: u64, limit: usize },
     /// A query this build does not know.
     #[serde(other)]
     Unsupported,
@@ -89,6 +93,7 @@ pub enum Answer {
     Watched(Watched),
     Notifications(Chosen),
     Found(Hits),
+    Audit(AuditPage),
     /// The file, as the message carries it. The store hands its bytes to
     /// whoever was answered this.
     Attachment(Attachment),
@@ -228,6 +233,9 @@ pub fn answer(host: &Host<'_>, caller: &Caller, query: &Query) -> Result<Answer,
                 *limit,
             )))
         }
+        Query::Audit { after, limit } => host
+            .audit_page(&actor, &caller.context, *after, *limit)
+            .map(Answer::Audit),
         Query::Unsupported => Err(Refusal::Unsupported),
     }
 }

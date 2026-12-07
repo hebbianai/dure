@@ -1,13 +1,16 @@
 //! One organization, held in memory.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use crate::admission::{Counter, CounterKey, Limit, LimitPlace};
+use crate::audit::{AuditEntry, AuditRecord};
 use crate::conversation::{Conversation, Delivery, DeliveryState, Message, Range, Reaction};
 use crate::file::Upload;
 use crate::host::{
     Answer, Caller, Change, Command, Deliver, Dispatch, Host, HostFacts, IdSource, LogEntry,
-    Notice, Query, Refusal, Reply, SearchCursor, announce, answer, decide, dispatch, swept,
+    Notice, Query, Refusal, Reply, Request, SearchCursor, announce, answer, decide, dispatch,
+    swept, witnessed,
 };
 use crate::id::{
     AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, HomeId, LimitKind, OrgId, PrincipalId,
@@ -50,6 +53,9 @@ pub struct MemoryHost {
     /// The log, oldest first. An entry's sequence number is its place.
     log: Vec<LogEntry>,
     read: BTreeMap<(PrincipalId, ResourceId), u64>,
+    /// The audit log, oldest first. It is kept apart from the rest so that
+    /// a read can be recorded: reading changes nothing else.
+    audit: RefCell<Vec<AuditEntry>>,
     ids: Ids,
     written: usize,
 }
@@ -137,6 +143,7 @@ impl MemoryHost {
             counters: BTreeMap::new(),
             log: Vec::new(),
             read: BTreeMap::new(),
+            audit: RefCell::new(Vec::new()),
             ids: Ids::default(),
             written: 0,
         }
@@ -185,22 +192,44 @@ impl MemoryHost {
             facts: &*self,
             organization: &self.organization,
         };
-        let outcome = decide(&host, &mut ids, caller, command)?;
-        self.ids = ids;
-        self.apply(outcome.changes);
-        Ok(outcome.reply)
+        match decide(&host, &mut ids, caller, command) {
+            Ok(outcome) => {
+                self.ids = ids;
+                self.apply(outcome.changes);
+                Ok(outcome.reply)
+            }
+            Err(refusal) => {
+                // Nothing was changed. That it was refused is recorded.
+                let request = Request::Command(command);
+                let recorded = witnessed(&host, caller, request, Some(&refusal));
+                self.apply(recorded);
+                Err(refusal)
+            }
+        }
     }
 
+    /// Answers one query, and records in the audit log that it was asked,
+    /// as whatever runs a host does. Nothing else is changed by reading.
     pub fn ask(&self, policy: &Policy, caller: &Caller, query: &Query) -> Result<Answer, Refusal> {
-        answer(
-            &Host {
-                policy,
-                facts: self,
-                organization: &self.organization,
-            },
-            caller,
-            query,
-        )
+        let host = Host {
+            policy,
+            facts: self,
+            organization: &self.organization,
+        };
+        let answered = answer(&host, caller, query);
+        let request = Request::Query(query);
+        for change in witnessed(&host, caller, request, answered.as_ref().err()) {
+            if let Change::Audit(entry) = change {
+                self.audit.borrow_mut().push(entry);
+            }
+        }
+        answered
+    }
+
+    /// The whole audit log, oldest first, for a test to read what was
+    /// recorded.
+    pub fn audit(&self) -> Vec<AuditEntry> {
+        self.audit.borrow().clone()
     }
 
     /// What goes out to `home` now: each pending delivery, decided again.
@@ -262,16 +291,20 @@ impl MemoryHost {
             .collect()
     }
 
-    /// How many changes have been applied so far: a command that changes
-    /// nothing leaves it as it was.
+    /// How many changes have been applied so far, the audit log's own
+    /// entries aside: a command that changes nothing leaves it as it was,
+    /// whether or not it was recorded.
     pub fn written(&self) -> usize {
         self.written
     }
 
     pub fn apply(&mut self, changes: Vec<Change>) {
-        self.written += changes.len();
         for change in changes {
+            if !matches!(change, Change::Audit(_)) {
+                self.written += 1;
+            }
             match change {
+                Change::Audit(entry) => self.audit.borrow_mut().push(entry),
                 Change::PutConversation(conversation) => {
                     self.conversations
                         .insert(conversation.id.clone(), conversation);
@@ -836,6 +869,29 @@ impl HostFacts for MemoryHost {
             .take(limit)
             .map(|upload| upload.file.id.clone())
             .collect()
+    }
+
+    fn audit_tail(&self) -> Option<AuditEntry> {
+        self.audit.borrow().last().cloned()
+    }
+
+    fn audit_after(&self, seq: u64, limit: usize) -> Vec<AuditEntry> {
+        self.audit
+            .borrow()
+            .iter()
+            .filter(|entry| entry.seq > seq)
+            .take(limit)
+            .cloned()
+            .collect()
+    }
+
+    fn audited_since(&self, record: &AuditRecord, since_ms: i64) -> bool {
+        self.audit
+            .borrow()
+            .iter()
+            .rev()
+            .take_while(|entry| entry.record.at_ms >= since_ms)
+            .any(|entry| entry.record.repeats(record))
     }
 
     fn limit(&self, kind: &LimitKind, place: &LimitPlace) -> Option<Limit> {

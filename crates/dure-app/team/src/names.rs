@@ -51,6 +51,7 @@ names!(
         AGENT_REPRESENT = "agent.represent",
         ORGANIZATION_MANAGE = "organization.manage",
         ORGANIZATION_READ = "organization.read",
+        AUDIT_READ = "audit.read",
     ]
 );
 

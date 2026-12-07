@@ -3,6 +3,7 @@
 use super::log::LogEntry;
 use super::search::SearchCursor;
 use crate::admission::{Counter, CounterKey, Limit, LimitPlace};
+use crate::audit::{AuditEntry, AuditRecord};
 use crate::conversation::{Conversation, Delivery, Message, Range};
 use crate::file::Upload;
 use crate::id::{
@@ -143,6 +144,18 @@ pub trait HostFacts: PolicyFacts {
         at_ms: i64,
         limit: usize,
     ) -> Vec<AttachmentId>;
+
+    /// The audit log's newest entry, if it has one.
+    fn audit_tail(&self) -> Option<AuditEntry>;
+
+    /// The audit log's entries after entry `seq`, oldest first, at most
+    /// `limit`.
+    fn audit_after(&self, seq: u64, limit: usize) -> Vec<AuditEntry>;
+
+    /// Whether the audit log holds an entry at or after `since_ms` that
+    /// says what `record` says of everything but the time
+    /// ([`AuditRecord::repeats`]).
+    fn audited_since(&self, record: &AuditRecord, since_ms: i64) -> bool;
 
     /// The limit stored for `kind` at exactly `place`, if one was set.
     fn limit(&self, kind: &LimitKind, place: &LimitPlace) -> Option<Limit>;

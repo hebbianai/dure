@@ -94,6 +94,14 @@ fn a_person_of_one_organization_does_nothing_in_another() {
         world.host.ask(&world.policy, &caller("prn-ines"), &file),
         Err(Refusal::Denied(DenyReason::UnknownPrincipal))
     );
+    let audit = Query::Audit {
+        after: 0,
+        limit: 10,
+    };
+    assert_eq!(
+        world.host.ask(&world.policy, &caller("prn-ines"), &audit),
+        Err(Refusal::Denied(DenyReason::UnknownPrincipal))
+    );
     for command in outside {
         assert_eq!(
             world.host.run(&world.policy, &caller("prn-ines"), &command),

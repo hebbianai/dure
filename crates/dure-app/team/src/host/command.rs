@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use super::log::Happened;
 use crate::admission::{Counter, CounterKey, Limit, LimitPlace};
+use crate::audit::AuditEntry;
 use crate::conversation::{
     Conversation, Delivery, DeliveryState, Message, NotDelivered, Visibility,
 };
@@ -435,6 +436,10 @@ pub enum Change {
         conversation: ResourceId,
         id: AttachmentId,
     },
+    /// Appends an entry to the audit log. It names its own place and the
+    /// hash of the entry before it: a store that finds either wrong
+    /// refuses the whole change set.
+    Audit(AuditEntry),
     /// Stores the limit of `limit` at `place`, or removes it.
     SetLimit {
         limit: LimitKind,

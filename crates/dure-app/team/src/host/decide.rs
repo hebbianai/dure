@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use super::audit::{Request, witnessed};
 use super::log::with_log;
 use super::post::Posting;
 use super::staged::Staged;
@@ -30,10 +31,12 @@ pub fn decide(
         changes: Vec::new(),
     };
     let reply = draft.carry_out(command)?;
-    Ok(Outcome {
-        changes: draft.finish(),
-        reply,
-    })
+    let mut changes = draft.finish();
+    // What a command changed is recorded with the change, or not at all.
+    if !changes.is_empty() {
+        changes.extend(witnessed(host, caller, Request::Command(command), None));
+    }
+    Ok(Outcome { changes, reply })
 }
 
 /// One transition in the making: what it has decided to write so far.
