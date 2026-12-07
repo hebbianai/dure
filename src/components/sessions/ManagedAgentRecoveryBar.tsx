@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { SelectField, SelectOption } from "@/components/ui/select-field";
 import { usePaneActionPending } from "@/components/workspace/useNamedPaneAction";
 import { conversationHistoryCredentialProfile } from "@/lib/agents/agentConversationHistory";
+import { agentDisplayName } from "@/lib/agents/agentDisplayName";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import { t } from "@/lib/i18n";
 import { type Conversation, listConversations } from "@/lib/ipc";
@@ -43,6 +44,7 @@ export function ManagedAgentRecoveryBar({
 	onTransitioningChange,
 	onAvailabilityChange,
 	forceConversationSelection = false,
+	onDismissSelection,
 	fallback = null,
 }: {
 	agentId: string;
@@ -54,7 +56,11 @@ export function ManagedAgentRecoveryBar({
 	onOpenShell?: () => Promise<void>;
 	onTransitioningChange?(transitioning: boolean): void;
 	onAvailabilityChange: (available: boolean, deadInput: boolean) => void;
+	/** A person asked to choose this pane's conversation, so the actions show
+	 *  even over a healthy session. */
 	forceConversationSelection?: boolean;
+	/** Withdraws that request, the only reason the panel covers a live pane. */
+	onDismissSelection?(): void;
 	fallback?: ReactNode;
 }) {
 	const { agent, metadata, paneHealth, activity, accounts, conversationPeers } =
@@ -67,22 +73,12 @@ export function ManagedAgentRecoveryBar({
 	const [candidates, setCandidates] = useState<Conversation[] | null>(null);
 	const [selectedConversationId, setSelectedConversationId] = useState("");
 	const [failure, setFailure] = useState<RecoveryFailure | null>(null);
-	const [reviewedConversation, setReviewedConversation] = useState<string>();
 	const ownerKey =
 		agent && binding
 			? agentRuntimePresentationOwnerKey({ ...agent, runtimeBinding: binding })
 			: undefined;
 	const savedConversationId =
 		(hmuxPaneConversationId(binding) ?? agent?.conversationId)?.trim() || "";
-	const reviewKey = ownerKey
-		? JSON.stringify([ownerKey, savedConversationId])
-		: undefined;
-	const reviewingPeers =
-		!credentialSwitchTransition &&
-		conversationPeers.length > 0 &&
-		reviewKey !== undefined &&
-		reviewedConversation === reviewKey;
-	const selectingConversation = forceConversationSelection || reviewingPeers;
 	const entry = managedAgentRecoveryEntry({
 		hasAgent: Boolean(agent),
 		hasBinding: Boolean(binding),
@@ -97,16 +93,15 @@ export function ManagedAgentRecoveryBar({
 	// A census that cannot reach the Host offers no replacement: an explicit
 	// recovery request is the only way to the actions while the Host is awaited.
 	const reconnecting = entry.visible && entry.posture === "reconnecting";
-	const showRecoveryActions =
-		(entry.visible && !reconnecting) || selectingConversation;
+	const recoveryNeeded = entry.visible && !reconnecting;
 	const actionsVisible =
-		!rehosting &&
-		(showRecoveryActions ||
-			(!credentialSwitchTransition && conversationPeers.length > 0));
-	const reconnectingNotice = !rehosting && reconnecting && !showRecoveryActions;
+		!rehosting && (recoveryNeeded || forceConversationSelection);
+	const reconnectingNotice = !rehosting && reconnecting && !actionsVisible;
 	const visible = actionsVisible || reconnectingNotice;
 	const actionDisabled = disabled || busy;
-	const storedConversationId = selectingConversation ? "" : savedConversationId;
+	const storedConversationId = forceConversationSelection
+		? ""
+		: savedConversationId;
 	// The failed census observation that produced inputAllowed=false says
 	// nothing about the mounted input; only a confirmed-dead or refusing Host
 	// turns the pane's input into a shell escape.
@@ -187,7 +182,7 @@ export function ManagedAgentRecoveryBar({
 		provider,
 		panelId,
 		actionsVisible,
-		selectingConversation,
+		forceConversationSelection,
 		storedConversationId,
 		historyReferenceId,
 		historyDirectory,
@@ -282,35 +277,19 @@ export function ManagedAgentRecoveryBar({
 						{failureNotice}
 					</div>
 				)}
-				{!credentialSwitchTransition && conversationPeers.length > 0 && (
-					<Alert
-						tone="warn"
-						action={
-							!reviewingPeers ? (
-								<Button
-									size="xs"
-									variant="outline"
-									disabled={actionDisabled}
-									onClick={() => setReviewedConversation(reviewKey)}
-								>
-									{t("sessions.duplicates.review")}
-								</Button>
-							) : undefined
-						}
-					>
+				{actionsVisible && conversationPeers.length > 0 && (
+					<Alert tone="warn">
 						{t("sessions.duplicates.notice", {
-							names: conversationPeers
-								.map((peer) => peer.displayName?.trim() || peer.name)
-								.join(", "),
+							names: conversationPeers.map(agentDisplayName).join(", "),
 						})}
 					</Alert>
 				)}
-				{reviewingPeers && (
+				{actionsVisible && !recoveryNeeded && (
 					<p className="text-xs text-muted-foreground">
 						{t("sessions.duplicates.repairEffect")}
 					</p>
 				)}
-				{showRecoveryActions && (
+				{actionsVisible && (
 					<>
 						<div className="min-w-0 flex-1 space-y-1 text-xs">
 							<div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-muted-foreground">
@@ -370,6 +349,16 @@ export function ManagedAgentRecoveryBar({
 						{/* Exact resume keeps primary weight when it is available; otherwise
 				    fresh start becomes the primary escape route. */}
 						<div className="flex flex-wrap items-center justify-end gap-2">
+							{!recoveryNeeded && onDismissSelection && (
+								<Button
+									size="sm"
+									variant="ghost"
+									disabled={disabled}
+									onClick={onDismissSelection}
+								>
+									{t("common.cancel")}
+								</Button>
+							)}
 							{onOpenShell && (
 								<Button
 									size="sm"
