@@ -2190,6 +2190,8 @@ pub fn run() {
             hub::commands::hub_device_revoke,
             hub::commands::hub_push_agent_notification,
             hub::commands::hub_pairing_offer,
+            hub::host_state::hub_host_state,
+            hub::host_state::hub_host_act,
             hub::commands::hub_relay_start,
             hub::commands::hub_relay_stop,
             hub::commands::hub_relay_status,

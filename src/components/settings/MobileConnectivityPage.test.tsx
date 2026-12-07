@@ -1,9 +1,17 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-const { hubDeviceRevoke, hubDevices, hubPairingOffer, mobilePairingNetworks, mobilePairingQr } =
-	vi.hoisted(() => ({
+const {
+	hubDeviceRevoke,
+	hubDevices,
+	hubHostAct,
+	hubHostState,
+	hubPairingOffer,
+	mobilePairingNetworks,
+	mobilePairingQr,
+	onHubHostState,
+} = vi.hoisted(() => ({
 		hubDeviceRevoke: vi.fn(
 			async (): Promise<{
 				revoked: boolean;
@@ -11,6 +19,9 @@ const { hubDeviceRevoke, hubDevices, hubPairingOffer, mobilePairingNetworks, mob
 			}> => ({ revoked: true, failures: [] }),
 		),
 		hubDevices: vi.fn(async () => [] as { device_id: string; label: string }[]),
+		hubHostAct: vi.fn(async (_action: string) => {}),
+		hubHostState: vi.fn(async (): Promise<HubHostState> => ({ route: "in_app", notice: null })),
+		onHubHostState: vi.fn(async (_callback: (state: HubHostState) => void) => () => {}),
 		hubPairingOffer: vi.fn(
 			async (_label: string, _address: string, _relay: string) => ({
 				payload: "dure-hub:3?o=abc",
@@ -30,9 +41,12 @@ vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({ writeText }));
 vi.mock("@/lib/ipc", () => ({
 	hubDeviceRevoke,
 	hubDevices,
+	hubHostAct,
+	hubHostState,
 	hubPairingOffer,
 	mobilePairingNetworks,
 	mobilePairingQr,
+	onHubHostState,
 }));
 
 vi.mock("@/lib/scheduling/maintenanceLaneInterval", () => ({
@@ -42,6 +56,7 @@ vi.mock("@/lib/scheduling/maintenanceLaneInterval", () => ({
 		clearInterval(timer),
 }));
 
+import type { HubHostState } from "@/lib/hub/hostState";
 import { MobileConnectivityPage } from "./MobileConnectivityPage";
 
 afterEach(() => {
@@ -52,6 +67,9 @@ afterEach(() => {
 	mobilePairingQr.mockReset();
 	hubDevices.mockReset();
 	hubDevices.mockResolvedValue([]);
+	hubHostAct.mockReset();
+	hubHostState.mockReset();
+	hubHostState.mockResolvedValue({ route: "in_app", notice: null });
 });
 
 describe("설정 → 모바일", () => {
@@ -296,5 +314,106 @@ describe("설정 → 모바일", () => {
 
 		expect(await screen.findByText("이 컴퓨터와 페어링")).toBeTruthy();
 		await waitFor(() => expect(hubPairingOffer).toHaveBeenCalledTimes(1));
+	});
+});
+
+describe("Settings → Mobile once the backend hosts the hub", () => {
+	const backend: HubHostState = { route: "backend", notice: null };
+
+	it("shows a failed device read instead of the wizard, and reads again on retry", async () => {
+		hubHostState.mockResolvedValue(backend);
+		hubDevices.mockRejectedValueOnce(new Error("phone_hub_not_hosted"));
+		hubDevices.mockRejectedValueOnce(new Error("phone_hub_not_hosted"));
+		hubDevices.mockResolvedValue([{ device_id: "phone-1", label: "내 폰" }]);
+		render(<MobileConnectivityPage />);
+
+		expect(await screen.findByText(/phone_hub_not_hosted/)).toBeTruthy();
+		await waitFor(() => expect(hubDevices).toHaveBeenCalledTimes(2));
+		expect(screen.queryByText("앱을 받고 페어링하세요.")).toBeNull();
+		fireEvent.click(screen.getByRole("button", { name: "다시 시도" }));
+		expect(await screen.findByText("내 폰")).toBeTruthy();
+		expect(screen.queryByText(/phone_hub_not_hosted/)).toBeNull();
+	});
+
+	it("reads the device list again when the hub moves", async () => {
+		let publish: (state: HubHostState) => void = () => {};
+		onHubHostState.mockImplementationOnce(async (callback) => {
+			publish = callback;
+			return () => {};
+		});
+		render(<MobileConnectivityPage />);
+		await waitFor(() => expect(hubDevices).toHaveBeenCalledTimes(1));
+		hubDevices.mockResolvedValue([{ device_id: "phone-1", label: "내 폰" }]);
+		act(() => publish(backend));
+		expect(await screen.findByText("내 폰")).toBeTruthy();
+	});
+
+	it.each([
+		{
+			notice: { cause: "copied" },
+			sentence: "이 Dure 폴더가 복사되었거나 복원되어 폰 연결이 꺼져 있습니다.",
+			action: "여기서 켜기",
+			confirm: "폰은 한 번에 한 컴퓨터에만 연결됩니다.",
+			sent: "turn_on_here",
+		},
+		{
+			notice: { cause: "broken", reason: "기기 목록을 읽을 수 없습니다" },
+			sentence: "폰 연결이 꺼져 있습니다: 기기 목록을 읽을 수 없습니다",
+			action: "처음부터 다시",
+			confirm: "모든 폰을 다시 페어링해야 합니다.",
+			sent: "start_over",
+		},
+		{
+			notice: { cause: "backend_unsupported" },
+			sentence: "실행 중인 Dure 백엔드가 지원하지 않아 폰 연결이 꺼져 있습니다.",
+			action: "이 앱의 백엔드 사용",
+			confirm: undefined,
+			sent: "use_this_apps_backend",
+		},
+	] as const)("shows only the $notice.cause notice and runs its one action", async (row) => {
+		hubHostState.mockResolvedValue({ route: "in_app", notice: row.notice });
+		hubDevices.mockResolvedValue([{ device_id: "phone-1", label: "내 폰" }]);
+		render(<MobileConnectivityPage />);
+
+		expect(await screen.findByText(row.sentence)).toBeTruthy();
+		await waitFor(() => expect(hubDevices).toHaveBeenCalled());
+		expect(screen.queryByText("내 폰")).toBeNull();
+		expect(screen.queryByText("앱을 받고 페어링하세요.")).toBeNull();
+		expect(screen.queryByRole("button", { name: /다른 장치와 페어링/ })).toBeNull();
+
+		fireEvent.click(screen.getByRole("button", { name: row.action }));
+		if (row.confirm) {
+			expect(await screen.findByText(row.confirm, { exact: false })).toBeTruthy();
+			expect(hubHostAct).not.toHaveBeenCalled();
+			const dialog = screen.getByRole("dialog");
+			fireEvent.click(within(dialog).getByRole("button", { name: row.action }));
+		}
+		await waitFor(() => expect(hubHostAct).toHaveBeenCalledWith(row.sent));
+	});
+
+	it("keeps the page beside a failed handover and retries it", async () => {
+		hubHostState.mockResolvedValue({
+			route: "in_app",
+			notice: { cause: "handover_failed", reason: "백엔드가 답하지 않았습니다" },
+		});
+		hubDevices.mockResolvedValue([{ device_id: "phone-1", label: "내 폰" }]);
+		render(<MobileConnectivityPage />);
+
+		expect(
+			await screen.findByText("폰 연결을 Dure 백엔드로 옮기지 못했습니다: 백엔드가 답하지 않았습니다"),
+		).toBeTruthy();
+		expect(await screen.findByText("내 폰")).toBeTruthy();
+		fireEvent.click(screen.getByRole("button", { name: "다시 시도" }));
+		await waitFor(() => expect(hubHostAct).toHaveBeenCalledWith("try_again"));
+	});
+
+	it("says why an action failed and keeps its button", async () => {
+		hubHostState.mockResolvedValue({ route: "in_app", notice: { cause: "backend_unsupported" } });
+		hubHostAct.mockRejectedValueOnce(new Error("backend_reconcile_cli_unavailable"));
+		render(<MobileConnectivityPage />);
+
+		fireEvent.click(await screen.findByRole("button", { name: "이 앱의 백엔드 사용" }));
+		expect(await screen.findByText(/backend_reconcile_cli_unavailable/)).toBeTruthy();
+		expect(screen.getByRole("button", { name: "이 앱의 백엔드 사용" })).toBeTruthy();
 	});
 });
