@@ -1,4 +1,4 @@
-//! 화면이 허브를 켜고 끄고 기기를 관리하는 자리.
+//! 화면이 허브를 켜고 기기를 관리하는 자리.
 //!
 //! 여기에는 판단이 없다 — 경로를 찾고, 아래 모듈들을 부르고, 오류를 사람이 읽을
 //! 문자열로 바꾼다. 판단은 [`dure_phone_hub::identity`],
@@ -162,8 +162,7 @@ fn gateway_process(app: &tauri::AppHandle) -> Result<GatewayProcess, String> {
 ///
 /// 포트에 0 을 주면 OS 가 고르고, 고른 값이 반환값에 담긴다 — 폰이 그 포트로
 /// 오므로 화면은 요청한 값이 아니라 이 값을 보여줘야 한다.
-#[tauri::command]
-pub fn hub_start(app: tauri::AppHandle, address: String, port: u16) -> Result<HubStatus, String> {
+fn hub_start(app: tauri::AppHandle, address: String, port: u16) -> Result<HubStatus, String> {
     let state = app.state::<HubState>();
     let root = hub_root(&app)?;
     let certificate =
@@ -189,31 +188,12 @@ pub fn hub_start(app: tauri::AppHandle, address: String, port: u16) -> Result<Hu
     Ok(status)
 }
 
-#[tauri::command]
-pub fn hub_stop(app: tauri::AppHandle) {
-    // 끈 것도 선택이다. 기록을 지워야 다음 부팅이 그 선택을 지킨다.
-    if let Ok(root) = hub_root(&app) {
-        if let Err(error) = super::autostart::forget(&root) {
-            eprintln!("[hub] Could not clear the automatic resume record: {error}");
-        }
-    }
-    app.state::<HubState>().server.stop();
-    // 릴레이도 함께 멈춘다. 허브가 꺼진 채 릴레이에 등록되어 있으면, 폰은
-    // 릴레이까지 갔다가 이어진 소켓 뒤에 아무도 없는 것을 보게 된다 — 그 실패는
-    // "컴퓨터가 꺼져 있다" 보다 훨씬 늦게, 훨씬 모호하게 온다.
-    app.state::<HubState>().relay.stop();
-}
-
 /// 릴레이에 등록해 같은 와이파이 밖에서도 닿게 한다.
 ///
 /// **허브가 먼저 켜져 있어야 한다.** 릴레이는 폰을 이 프로세스로 데려올 뿐이고,
 /// 데려온 뒤에 서빙하는 것은 허브다. 순서를 강제하지 않으면 등록은 성공하고
 /// 접속만 실패하는 상태가 만들어진다.
-#[tauri::command]
-pub fn hub_relay_start(
-    app: tauri::AppHandle,
-    endpoint: String,
-) -> Result<relay_dial::RelayStatus, String> {
+fn hub_relay_start(app: tauri::AppHandle, endpoint: String) -> Result<(), String> {
     let state = app.state::<HubState>();
     if !state.server.status(0).running {
         return Err("Enable the hub first. The relay only connects the phone to it".to_string());
@@ -238,22 +218,12 @@ pub fn hub_relay_start(
     if let Err(error) = super::autostart::remember_relay(&root, &recorded_endpoint) {
         eprintln!("[hub] Could not save the relay automatic resume record: {error}");
     }
-    Ok(state.relay.status())
-}
-
-#[tauri::command]
-pub fn hub_relay_stop(app: tauri::AppHandle) {
-    if let Ok(root) = hub_root(&app) {
-        if let Err(error) = super::autostart::forget_relay(&root) {
-            eprintln!("[hub] Could not clear the relay automatic resume record: {error}");
-        }
-    }
-    app.state::<HubState>().relay.stop();
+    Ok(())
 }
 
 /// 켜 두었던 허브를 다시 켠다. 앱이 시작할 때 화면이 한 번 부른다.
 ///
-/// 아무것도 새로 열지 않는다 — 사람이 이미 켰고 끄지 않은 것만 돌려놓는다.
+/// 아무것도 새로 열지 않는다 — 사람이 이미 켠 것만 돌려놓는다.
 /// 기록이 없으면 아무 일도 하지 않고, 그것이 정상 경로다.
 ///
 /// 이미 켜져 있으면 건드리지 않는다. 창이 여럿이면 이 명령도 여러 번 오는데,
@@ -292,27 +262,6 @@ pub fn hub_resume(app: tauri::AppHandle) -> Result<HubStatus, String> {
         }
     }
     Ok(status)
-}
-
-/// 지금 릴레이 상태. 화면이 주기적으로 묻는다.
-///
-/// `hub_status` 에 합치지 않는다. 허브가 켜진 것과 릴레이에 등록된 것은 다른
-/// 사실이고, 한 문서로 묶으면 화면이 둘을 한 불로 그리게 된다 —
-/// `RelayStatus` 가 `running` 과 `registered` 를 나눠 두는 것과 같은 이유다.
-#[tauri::command]
-pub fn hub_relay_status(app: tauri::AppHandle) -> relay_dial::RelayStatus {
-    app.state::<HubState>().relay.status()
-}
-
-#[tauri::command]
-pub fn hub_status(app: tauri::AppHandle) -> Result<HubStatus, String> {
-    let state = app.state::<HubState>();
-    let count = state
-        .registry(&app)?
-        .load()
-        .map_err(|error| error.to_string())?
-        .len();
-    Ok(state.server.status(count))
 }
 
 #[tauri::command]
