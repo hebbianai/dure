@@ -696,8 +696,9 @@ async fn a_phone_reaches_what_only_the_app_reaches_while_it_is_attached() {
         let catalog = phone.catalog().await;
         let rows = catalog.sessions.into_iter().map(|row| row.session_id);
         let chats = catalog.chat_sessions.into_iter().map(|row| row.agent_id);
-        let away = catalog.unreachable.into_iter();
-        let away = away.find(|it| it.box_id == "gate").map(|it| it.detail);
+        let mut unreachable = catalog.unreachable.into_iter();
+        let away = unreachable.find(|it| it.box_id == "gate");
+        let away = away.map(|it| it.detail);
         (rows.chain(chats).collect::<Vec<_>>(), away)
     };
     until("the phone sees both", async || {
