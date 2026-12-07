@@ -1,0 +1,255 @@
+//! What the hub's host and the desktop's screen say to each other.
+//!
+//! Every message is one [`dure_hub_protocol::frame`] envelope. The screen
+//! dials and speaks first on every stream. One **control** stream carries what
+//! the screen publishes and what the hub tells it; its being open is the
+//! screen's presence. Each thing a phone asks that the screen must answer gets
+//! a **request** stream of its own, so a large file or a terminal that stays
+//! open holds up nothing else.
+//!
+//! Adding is compatible: either side ignores a control message it does not
+//! know, and the hub asks only for a kind the screen's hello says it serves. A
+//! change an older peer would misread takes another [`VERSION`] and another
+//! feature in `phone_hub.status`.
+
+use crate::layout::SidebarLayout;
+use crate::terminal_width::Snapshot;
+use dure_hub_protocol::catalog::HubCatalogEntry;
+use dure_hub_protocol::frame::{self, FrameError, MAX_CATALOG_BYTES, MAX_HELLO_BYTES};
+use dure_hub_protocol::launch_offer::HubLaunchOffer;
+use dure_hub_protocol::session_file::MAX_FILE_FRAME_BYTES;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::io::Read;
+
+pub const VERSION: u16 = 1;
+
+/// One control message, either way. A layout is the largest.
+pub const MAX_CONTROL_BYTES: usize = MAX_CATALOG_BYTES;
+/// The first frame on a request stream. What a phone asks arrived in a hello
+/// of at most `MAX_HELLO_BYTES`.
+pub const MAX_REQUEST_BYTES: usize = 64 * 1024;
+/// The same for a staged file, whose request holds the file.
+pub const MAX_FILE_REQUEST_BYTES: usize = MAX_FILE_FRAME_BYTES + MAX_REQUEST_BYTES;
+/// The answer to a [`ChatRequest`]: a page of a conversation.
+pub const MAX_CHAT_ANSWER_BYTES: usize = MAX_CATALOG_BYTES;
+
+/// The kinds that are not a round trip. A round trip is served under its
+/// [`RoundTrip::PREFIX`](crate::roundtrip::RoundTrip::PREFIX).
+pub const REMOTE_ATTACH: &str = "remote-attach";
+pub const CHAT_REQUEST: &str = "chat-request";
+pub const CHAT_WATCH: &str = "chat-watch";
+
+/// The first frame on every stream, from the screen.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StreamHello {
+    pub screen_link_version: u16,
+    #[serde(flatten)]
+    pub stream: Stream,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "stream", rename_all = "snake_case")]
+pub enum Stream {
+    Control {
+        /// The app channel, which must be the one the hub's home belongs to.
+        channel: String,
+        /// The backend generation the app read this socket's address from.
+        generation: String,
+        /// The kinds this screen answers.
+        serves: Vec<String>,
+    },
+    Request {
+        /// The attachment the stream belongs to ([`Greeting::Welcome`]).
+        attach_id: String,
+        /// The stream the hub asked for ([`ToScreen::Open`]).
+        stream_id: String,
+    },
+}
+
+/// The hub's answer to a control hello. A request stream has none: the hub
+/// writes its request, or closes a stream it did not ask for.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Greeting {
+    Welcome {
+        screen_link_version: u16,
+        attach_id: String,
+    },
+    /// The stream closes after it.
+    Refused { code: Refusal },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Refusal {
+    /// The hello names another backend generation: read the status again.
+    GenerationMismatch,
+    /// The hub's home belongs to another app channel.
+    NotOwner,
+    /// The hub is shutting down.
+    NotHosting,
+    /// The hub does not speak this version.
+    VersionUnsupported,
+    /// A refusal a later hub gives.
+    #[serde(other)]
+    Unknown,
+}
+
+/// A control message from the screen.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum FromScreen {
+    /// The sidebar as the main window published it. Replaces the hub's whole.
+    /// A screen whose window has published nothing yet sends none.
+    Layout { layout: SidebarLayout },
+    /// Where a phone may start an agent. Replaces the hub's whole.
+    LaunchOffer { offer: HubLaunchOffer },
+    /// The answer to [`ToScreen::RemoteRowsAsk`].
+    RemoteRows {
+        id: String,
+        #[serde(flatten)]
+        rows: RemoteRows,
+    },
+    /// A message a later screen sends. Ignored.
+    #[serde(other)]
+    Unknown,
+}
+
+/// One remote box's sessions, or why they could not be read.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RemoteRows {
+    Rows(Vec<HubCatalogEntry>),
+    Detail(String),
+}
+
+/// A control message from the hub.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ToScreen {
+    /// The phones' terminal widths: on attach, and on each change.
+    TerminalWidths { snapshot: Snapshot },
+    /// List one remote box for a phone's catalog.
+    RemoteRowsAsk {
+        id: String,
+        /// The box's id in the screen's layout. Its credentials stay there.
+        host_id: String,
+        within_ms: u64,
+    },
+    /// Dial a request stream for `serves` and name it `stream_id`.
+    Open { stream_id: String, serves: String },
+    /// The hub lets go of this screen. The stream closes after it.
+    Detached { reason: Detached },
+    /// A message a later hub sends. Ignored.
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Detached {
+    /// A newer screen of the same channel attached.
+    Replaced,
+    /// The hub is closing.
+    Closing,
+    #[serde(other)]
+    Unknown,
+}
+
+/// The first frame on a round trip's request stream. After it the screen
+/// writes one frame: the kind's answer, in the codec the phone reads it with.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RoundTripRequest<Q> {
+    /// How long the screen has. The hub answers the phone itself after it.
+    pub answer_within_ms: u64,
+    /// The question, as the main window gets it.
+    pub request: Q,
+}
+
+/// The first frame on a [`REMOTE_ATTACH`] stream. The screen answers with one
+/// [`RemoteAttachAnswer`]. After `opened`, both sides copy the remote
+/// gateway's Hmux frames until either closes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteAttachRequest {
+    pub host_id: String,
+    pub writable: bool,
+    pub within_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum RemoteAttachAnswer {
+    Opened,
+    Refused { detail: String },
+}
+
+/// The first frame on a [`CHAT_REQUEST`] stream: one request to a backend the
+/// screen reaches. The screen answers with one [`ChatAnswer`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ChatRequest {
+    pub profile_id: String,
+    pub operation: String,
+    pub body: Value,
+    pub within_ms: u64,
+}
+
+/// The first frame on a [`CHAT_WATCH`] stream. The screen answers with one
+/// [`ChatAnswer`], whose result is null once it is subscribed, and then with
+/// one [`ChatChanged`] per change until it closes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ChatWatchRequest {
+    pub profile_id: String,
+    pub body: Value,
+    pub within_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ChatAnswer {
+    Result { result: Value },
+    Failed { code: String, message: String },
+}
+
+/// The conversation changed: the phone reads it again. No text rides a watch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename = "changed")]
+pub struct ChatChanged {}
+
+/// Why a hello was not read.
+#[derive(Debug, PartialEq, Eq)]
+pub enum HelloError {
+    Frame(FrameError),
+    UnsupportedVersion(u16),
+}
+
+pub fn encode_hello(stream: Stream) -> Result<Vec<u8>, FrameError> {
+    let hello = StreamHello {
+        screen_link_version: VERSION,
+        stream,
+    };
+    frame::encode(&hello, MAX_HELLO_BYTES)
+}
+
+/// Read a hello. The version is read by itself first, so a version that
+/// changed the rest is still told apart from a broken frame.
+pub fn read_hello(reader: &mut impl Read) -> Result<Stream, HelloError> {
+    #[derive(Deserialize)]
+    struct Versioned {
+        screen_link_version: u16,
+    }
+    let bytes = frame::read_bytes(reader, MAX_HELLO_BYTES).map_err(HelloError::Frame)?;
+    let malformed = |_| HelloError::Frame(FrameError::Malformed("not a screen hello"));
+    let versioned: Versioned = serde_json::from_slice(&bytes).map_err(malformed)?;
+    if versioned.screen_link_version != VERSION {
+        return Err(HelloError::UnsupportedVersion(
+            versioned.screen_link_version,
+        ));
+    }
+    let hello: StreamHello = serde_json::from_slice(&bytes).map_err(malformed)?;
+    Ok(hello.stream)
+}
+
+#[cfg(test)]
+#[path = "wire_tests.rs"]
+mod tests;
