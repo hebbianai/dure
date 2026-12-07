@@ -153,6 +153,10 @@ fails before launch, because the app's selected account is unknown.
 The Run receipt's `plan.request.executionProfile` records the non-secret account
 reference and credential generation. Human output includes `account`; `dure ls`
 shows the account from a current client projection, or `unknown` when unavailable.
+Automatic account recovery moves an agent only within its account's organization,
+between personal plans, or within a recovery group (`dure recovery --help`). Add
+`--no-recovery` to keep the Run on its account even then; at its limit it waits
+instead. `dure runs recovery NAME on|off` changes that later.
 
 ## Switch an existing Agent's account
 
@@ -163,17 +167,17 @@ an open app, with local or SSH backends; keep the same `--backend ID` throughout
 ```sh
 dure accounts list                # each login once, per provider: IDs, profile name, sign-in, usage, pace
 dure recovery get codex --json    # adds policy, generations and registeredAccounts
-dure runs switch-account worker --account ACCOUNT_ID --json  # preview only
-dure runs switch-account worker --account ACCOUNT_ID --confirm-restart --json
+dure runs switch-account worker --account ACCOUNT --json  # preview only; ACCOUNT is a name or ID
+dure runs switch-account worker --account ACCOUNT --confirm-restart --json
 ```
 
 Agents launched, resumed or imported by the app have no Run record; select them
-by Agent ID, or by name or Session ID from `dure ls`. A Session ID also resolves
+by name, `project/name`, Session ID or Agent ID from `dure ls`. A Session ID also resolves
 through the backend after the app lost its Agent list: `dure ls --alive`, then
 `dure runs open <session-id> --space ID` reattaches that live Session to a pane
 without restarting it. A closed, stopped Agent
 restarts with the selected account and its retained conversation. An ambiguous
-name is refused with each candidate's exact retry command; use the Agent ID.
+name is refused with a command for each candidate; use `project/name`.
 Accounts must be
 registered for that provider on the owning backend; display names are not IDs.
 An unregistered account needs preparation through Dure's account settings first.
@@ -255,7 +259,8 @@ dure runs resume worker --json                 # preview only
 dure runs resume worker --confirm-restart --json
 ```
 
-Use the exact Agent or operation ID when names are ambiguous. `open` places the
+A name selects an Agent in the app's list before earlier Runs of that name. Use
+`project/name`, or the exact Agent or operation ID, when names are ambiguous. `open` places the
 current existing runtime without launching another provider. `resume` preserves
 the conversation: a confirmed stopped source with a waiting deferred target uses
 backend wake; an existing native source uses the local recovery broker. A Chat

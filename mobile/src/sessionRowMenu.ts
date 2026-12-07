@@ -24,6 +24,7 @@
  * key ever reaches an element nothing has focused.
  */
 
+import iconCheck from "./assets/icon-check.svg";
 import { element, glyph } from "./dom";
 import { type MenuAnchor, type MenuViewport, placeRowMenu } from "./sessionRowMenuPlacement";
 import "./sessionRowMenu.css";
@@ -35,6 +36,11 @@ export interface RowMenuItem {
   /** An imported SVG. `glyph` paints it as a mask, so it takes the item's colour. */
   readonly icon: string;
   readonly destructive?: true;
+  /**
+   * A switch's state: the item reads as a checkbox, with the menus' check at
+   * its right while on, and its press flips it. Absent for an action.
+   */
+  readonly checked?: boolean;
   /**
    * Opens the group under the hairline, the way 3356:85398 separates 세션 종료.
    * Every item from here down belongs to that group, and takes its taller row.
@@ -163,11 +169,18 @@ function menuItem(item: RowMenuItem, belowDivider: boolean): HTMLElement {
 
   const button = element("button", classes.join(" "));
   button.type = "button";
-  button.setAttribute("role", "menuitem");
+  button.setAttribute("role", item.checked === undefined ? "menuitem" : "menuitemcheckbox");
   button.append(
     glyph(item.icon, 16, "row-menu__icon"),
     element("span", "row-menu__label", item.label),
   );
+  // The home view menu's anatomy: the check at the right, room kept for it.
+  if (item.checked !== undefined) {
+    button.setAttribute("aria-checked", String(item.checked));
+    const check = element("span", "row-menu__check");
+    if (item.checked) check.append(glyph(iconCheck, 12));
+    button.append(check);
+  }
   // Runs the action and nothing else. What an action does to the menu is the
   // caller's: 이름 바꾸기 opens a sheet over it, and a menu that had already
   // torn itself down would take the row that sheet is about with it.

@@ -9,9 +9,11 @@ description = "Tauri-independent application and extension contracts for Dure"
 
 [workspace]
 members = [
+    "agent-transcripts",
     "control-plane",
     "git-checkout",
     "hub-conversation",
+    "phone-hub",
     "protocol",
     "provider-adapter",
     "provider-hooks",
@@ -33,6 +35,13 @@ resolver = "2"
 # src-tauri, whose own profile applies.
 [profile.dev]
 split-debuginfo = "unpacked"
+
+# Line tables and address ranges stay in a Linux executable even so, and more
+# than half of them are dependencies'. Dropping those took the debug control
+# plane with the phone hub from 302 MB to 245 MB. This workspace's own crates
+# keep their debug info.
+[profile.dev.package."*"]
+debug = false
 
 # Executable identity hashes must finish within normal backend startup budgets.
 # Keep SHA-256 optimized in dev/test while retaining the usual debug checks.

@@ -1,6 +1,10 @@
+import type { RecoveryHold } from "@/lib/agents/accountRecoveryContract";
 import type { PendingApproval } from "@/lib/agents/approvalRequest";
 import type { AgentHostWait } from "@/lib/agents/inputReason";
-import { HUB_AGENT_SETTING_KINDS } from "@/lib/hub/agentSettingWire";
+import {
+	HUB_AGENT_SETTING_KINDS,
+	type HubAgentSettingKind,
+} from "@/lib/hub/agentSettingWire";
 import {
 	type CatalogDisplayState,
 	catalogDisplayState,
@@ -47,9 +51,9 @@ export interface SessionPresentation
 	 * Agent. */
 	readonly agentId?: string;
 	/** The setting kinds the phone may change on that Agent
-	 * (`agentSettingWire.ts`). Words, since a phone may meet a newer
-	 * desktop's kind; absent for a row that is no Agent and from older
-	 * desktops. */
+	 * (`agentSettingWire.ts`): each one whose value this desktop knows for
+	 * it. Words, since a phone may meet a newer desktop's kind; absent for a
+	 * row that is no Agent and from older desktops. */
 	readonly agentSettings?: readonly string[];
 	/** Its display manager when that is an Agent, from the one relation owner
 	 * (`agentRelations.ts`). Absent when no fact names one: the phone then
@@ -64,6 +68,17 @@ export interface SessionPresentation
 	 * the shared needs-person and row rules, as the desktop does. Absent
 	 * while no wait is known. */
 	readonly continuesAtMs?: number;
+	/** Why recovery keeps that waiting Agent on its own account instead of
+	 * moving it, beside `continuesAtMs`. A word on the wire: a phone reads
+	 * one a newer desktop adds as a plain wait (`isRecoveryHold`). */
+	readonly heldReason?: RecoveryHold;
+	/** The name of the account the held Agent waits for; absent for the
+	 * provider's default account, which the phone names itself. */
+	readonly heldAccount?: string;
+	/** A person kept the Agent on its account, here, from the phone or with
+	 * the CLI. Known only where `agentSettings` lists `recovery_pinned`;
+	 * absent means not pinned. */
+	readonly recoveryPinned?: true;
 	/** The Agent reads connecting because its backend's recovery is moving
 	 * its expired sign-in to another account, as the desktop's attention
 	 * watcher resolved it. The phone's rows say so with the shared row rule.
@@ -88,16 +103,32 @@ export type SessionAgentRelation = Pick<
 	"managerAgentId" | "managerSessionId"
 > & { readonly agentId: string };
 
+/** What the desktop knows of a row beyond its Spaces facets. */
+type PresentationRow = SpacesFacetSource & {
+	readonly detail?: string;
+	readonly pinned?: boolean;
+	readonly approval?: PendingApproval;
+	readonly notificationsMuted?: boolean;
+	readonly continuesAtMs?: number;
+	readonly heldReason?: RecoveryHold;
+	readonly heldAccount?: string;
+	/** Undefined while the Agent's backend has not listed its pins. */
+	readonly recoveryPinned?: boolean;
+	readonly switchingAccount?: boolean;
+	readonly hostWait?: AgentHostWait;
+};
+
+/** Whether the phone may change each kind on the row's Agent: only where
+ * this desktop knows its value, since the phone's item shows that value. */
+const OFFERED_SETTINGS: {
+	readonly [Kind in HubAgentSettingKind]: (row: PresentationRow) => boolean;
+} = {
+	recovery_pinned: (row) => row.recoveryPinned !== undefined,
+	notifications_muted: () => true,
+};
+
 export function sessionPresentation(
-	row: SpacesFacetSource & {
-		readonly detail?: string;
-		readonly pinned?: boolean;
-		readonly approval?: PendingApproval;
-		readonly notificationsMuted?: boolean;
-		readonly continuesAtMs?: number;
-		readonly switchingAccount?: boolean;
-		readonly hostWait?: AgentHostWait;
-	},
+	row: PresentationRow,
 	git?: {
 		readonly ahead: number;
 		readonly behind: number;
@@ -133,13 +164,21 @@ export function sessionPresentation(
 		...(row.approval ? { approval: row.approval } : {}),
 		...(row.notificationsMuted ? { notificationsMuted: true } : {}),
 		...(relation
-			? { agentId: relation.agentId, agentSettings: HUB_AGENT_SETTING_KINDS }
+			? {
+					agentId: relation.agentId,
+					agentSettings: HUB_AGENT_SETTING_KINDS.filter((kind) =>
+						OFFERED_SETTINGS[kind](row),
+					),
+				}
 			: {}),
 		...(relation?.managerAgentId ? { managerAgentId: relation.managerAgentId } : {}),
 		...(relation?.managerSessionId
 			? { managerSessionId: relation.managerSessionId }
 			: {}),
 		...(row.continuesAtMs === undefined ? {} : { continuesAtMs: row.continuesAtMs }),
+		...(row.heldReason ? { heldReason: row.heldReason } : {}),
+		...(row.heldReason && row.heldAccount ? { heldAccount: row.heldAccount } : {}),
+		...(row.recoveryPinned ? { recoveryPinned: true as const } : {}),
 		...(row.switchingAccount ? { switchingAccount: true as const } : {}),
 		...(row.hostWait?.reason === "terminal_dialog"
 			? { terminalDialog: true as const }

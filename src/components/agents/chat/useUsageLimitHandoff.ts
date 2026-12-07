@@ -5,7 +5,10 @@ import {
 	useState,
 	useSyncExternalStore,
 } from "react";
-import type { RecoveryObservation } from "@/lib/agents/accountRecoveryContract";
+import type {
+	RecoveryHold,
+	RecoveryObservation,
+} from "@/lib/agents/accountRecoveryContract";
 import type { AgentCredentialTransitionResult } from "@/lib/agents/agentCredentialTransition";
 import type { LatestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
 import type { TurnFailureReason } from "@/lib/agents/chat/turnFailureReason";
@@ -71,10 +74,17 @@ export function useUsageLimitHandoff({
 	pool,
 	failure,
 	performAccountSwitch,
+	held,
 }: {
 	readonly agentId: string;
 	readonly provider: Provider;
 	readonly recovery?: RecoveryObservation | null;
+	/** Why the backend's recovery keeps the conversation on its own account,
+	 * and that account's name; a stop then says so instead of "no account". */
+	readonly held?: {
+		readonly reason: RecoveryHold;
+		readonly account: string;
+	};
 	/** The toolbar switcher's own disabled predicate; while true the pane
 	 * neither offers nor performs an account move. */
 	readonly accountMovesLocked: boolean;
@@ -234,11 +244,19 @@ export function useUsageLimitHandoff({
 				view: {
 					kind: "failed",
 					decision,
-					error: t(
-						recovery.stopped?.kind === "exhausted"
-							? "agents.recovery.exhausted"
-							: "agents.recovery.failed",
-					),
+					error:
+						recovery.stopped?.kind === "exhausted" && held
+							? t(
+									held.reason === "pinned"
+										? "agents.recovery.heldPinned"
+										: "agents.recovery.heldOtherOrganization",
+									{ account: held.account },
+								)
+							: t(
+									recovery.stopped?.kind === "exhausted"
+										? "agents.recovery.exhausted"
+										: "agents.recovery.failed",
+								),
 				},
 				requestHandoff,
 			};

@@ -1,6 +1,4 @@
 import { definePaneAction } from "@/lib/workspace/pane/paneAction";
-import { writeText } from "@tauri-apps/plugin-clipboard-manager";
-import { Check, Copy, Info } from "lucide-react";
 import {
 	useCallback,
 	useEffect,
@@ -9,11 +7,15 @@ import {
 	useRef,
 	useState,
 } from "react";
+import {
+	CopyFailureDetailsButton,
+	FailureDetailsPanel,
+	ViewFailureDetailsButton,
+} from "@/components/common/FailureDetails";
 import { PanelStatus } from "@/components/common/PanelStatus";
 import { Titled } from "@/components/ui/tooltip";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { IconButton } from "@/components/ui/icon-button";
 import { usePaneActionPending } from "@/components/workspace/useNamedPaneAction";
 import { usePaneActions } from "@/components/workspace/usePaneActions";
 import { t } from "@/lib/i18n";
@@ -76,7 +78,6 @@ export function StructuredTerminalRecoveryStatus({
 	>("none");
 	const [actionFailure, setActionFailure] =
 		useState<TerminalRecoveryFailure>();
-	const [copiedErrorDetails, setCopiedErrorDetails] = useState(false);
 	const [errorDetailsOpen, setErrorDetailsOpen] = useState(false);
 	const autoResumeAttemptedRef = useRef(false);
 	const worktreeRecoveryRef = useRef(attachRecovery?.worktree);
@@ -241,15 +242,6 @@ export function StructuredTerminalRecoveryStatus({
 		.filter(Boolean)
 		.join("\n");
 
-	const onCopyErrorDetails = useCallback(() => {
-		void writeText(errorDetails)
-			.then(() => {
-				setCopiedErrorDetails(true);
-				setTimeout(() => setCopiedErrorDetails(false), 1500);
-			})
-			.catch(() => {});
-	}, [errorDetails]);
-
 	if (!error || replacing) return null;
 	if (!attachRecovery) {
 		const visibleError = errorMessageId ? t(errorMessageId) : error;
@@ -262,14 +254,7 @@ export function StructuredTerminalRecoveryStatus({
 				dismiss={
 					onDismiss ? { label: t("common.close"), onClick: onDismiss } : undefined
 				}
-				action={
-					<IconButton
-						title={t("terminal.recovery.copyDetails")}
-						onClick={onCopyErrorDetails}
-					>
-						{copiedErrorDetails ? <Check /> : <Copy />}
-					</IconButton>
-				}
+				action={<CopyFailureDetailsButton details={errorDetails} />}
 			>
 				{visibleError}
 			</Alert>
@@ -383,30 +368,18 @@ export function StructuredTerminalRecoveryStatus({
 									: reconnects ? "terminal.recovery.reconnect" : "terminal.recovery.resume",
 						)}
 					</Button>
-					<IconButton
-						title={t("terminal.recovery.copyDetails")}
-						onClick={onCopyErrorDetails}
-					>
-						{copiedErrorDetails ? <Check /> : <Copy />}
-					</IconButton>
-					<IconButton
-						title={t("terminal.recovery.viewDetails")}
-						pressed={errorDetailsOpen}
-						onClick={() => setErrorDetailsOpen((open) => !open)}
-					>
-						<Info />
-					</IconButton>
+					<CopyFailureDetailsButton details={errorDetails} />
+					<ViewFailureDetailsButton
+						open={errorDetailsOpen}
+						onToggle={() => setErrorDetailsOpen((open) => !open)}
+					/>
 				</div>
 				{resumeState === "failed" && (
 					<p className="text-xs text-muted-foreground">
 						{t(terminalRecoveryFailureMessageId(actionFailure, reconnects))}
 					</p>
 				)}
-				{errorDetailsOpen && (
-					<pre className="max-h-48 w-full min-w-0 overflow-y-auto rounded-md border border-border/50 bg-muted/30 p-2.5 text-left text-[11px] leading-4 break-words whitespace-pre-wrap text-muted-foreground select-text">
-						{errorDetails}
-					</pre>
-				)}
+				{errorDetailsOpen && <FailureDetailsPanel details={errorDetails} />}
 			</PanelStatus>
 		</div>
 	);

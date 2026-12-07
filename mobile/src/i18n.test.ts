@@ -65,6 +65,36 @@ describe("mobile message resolution", () => {
 		expect(text).toContain(continuationTimeLabel(atMs, language, atMs - 60_000));
 	});
 
+	/** #1329: a held agent's row names the account it waits for and, for
+	 * another organization, why: the time first, so a narrow row cuts the
+	 * account or the reason, never the time. A pin is the row's lock. */
+	it.each([
+		[
+			"en",
+			"Waiting until {time} on Work (no other account in its organization)",
+			"Waiting until {time} on Default account",
+		],
+		[
+			"ko",
+			"{time}까지 Work에서 대기 (같은 조직 계정 없음)",
+			"{time}까지 기본 계정에서 대기",
+		],
+	] as const)("says why a waiting agent stays on its account in %s", (language, organization, pinned) => {
+		saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language });
+		const atMs = new Date(2026, 10, 27, 8, 40).getTime();
+		const time = continuationTimeLabel(atMs, language, atMs - 60_000);
+		expect(
+			recoveryText(
+				{ continuesAtMs: atMs, heldReason: "other_organization", heldAccount: "Work" },
+				atMs - 60_000,
+			),
+		).toBe(organization.replace("{time}", time));
+		// The provider's own login has no name of its own.
+		expect(recoveryText({ continuesAtMs: atMs, heldReason: "pinned" }, atMs - 60_000)).toBe(
+			pinned.replace("{time}", time),
+		);
+	});
+
 	/** A finished turn is all Dure knows, so a result never reads as "done". */
 	it.each([
 		["en", "Has a result"],

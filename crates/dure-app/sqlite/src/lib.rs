@@ -37,6 +37,7 @@ mod agent_goals;
 mod agent_manager_choices;
 mod agent_queue;
 mod agent_recovery;
+mod agent_recovery_pin;
 mod agent_runtime_checkout;
 mod agent_runtime_close;
 mod agent_runtime_dispatch;
@@ -59,6 +60,7 @@ mod provider_credential_profiles;
 mod provider_launch_defaults;
 mod provider_recovery;
 mod provider_recovery_usage;
+mod pull_request_events;
 mod records;
 mod schedule_occurrences;
 mod schedule_runs;
@@ -157,6 +159,15 @@ impl SqliteDomainStore {
             limit,
         )
         .await
+    }
+
+    /// Every Agent that may be on the chat runtime now, in Agent order. It
+    /// leaves out those it can rule out at once: Agents whose chat runtime was
+    /// stopped, and those that run in a terminal. So a list costs what is open,
+    /// not every conversation ever recorded. The runtime observation says
+    /// whether one really is on chat.
+    pub async fn possible_chat_agents(&self) -> Result<Vec<AgentRecordV1>, DomainStoreErrorV1> {
+        agent_timeline::possible_chat_agents(&self.pool).await
     }
 
     /// Every Agent this store recorded on one of these exact runtime

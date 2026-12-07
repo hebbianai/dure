@@ -8,8 +8,8 @@
  * the choice, and this replays it.
  *
  * Replaying opens nothing new. The record is written when somebody turns the
- * hub on and erased when they turn it off, so a hub that comes back is one the
- * person left on.
+ * hub on by pairing a phone, so a hub that comes back is one the person turned
+ * on.
  *
  * # Only the main window, once
  *

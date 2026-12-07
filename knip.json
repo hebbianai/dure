@@ -45,7 +45,9 @@
 				"ssh-keygen",
 				"flock",
 				"dpkg-deb",
-				"readelf"
+				"readelf",
+				"wmctrl",
+				"import"
 			]
 		},
 		"cli": {

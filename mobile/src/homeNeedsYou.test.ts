@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentApprovalChoice, PendingApproval } from "@/lib/agents/approvalRequest";
+import type { SessionPresentation } from "@/lib/hub/sessionPresentation";
 import type { HubProbe, HubProbeSession } from "./ipc";
 
 const native = vi.hoisted(() => ({
@@ -136,6 +137,34 @@ describe("needsYou", () => {
 		// The row says when it continues; a row listed for a person says why.
 		expect(row("limited")?.agent?.continuesAtMs).toBe(now + 600_000);
 		expect(row("question")?.agent?.continuesAtMs).toBeUndefined();
+	});
+
+	/** #1329: the row names the account a held agent waits for and why; a
+	 * reason this phone does not know yet reads as a plain wait. */
+	it("carries why the computer's recovery keeps a waiting agent on its account", () => {
+		const held = (heldReason: string) => ({
+			presentation: {
+				continuesAtMs: now + 600_000,
+				heldReason,
+				heldAccount: "Work",
+			} as SessionPresentation,
+		});
+		const rows = homeRows(
+			model([
+				session("pinned", "error", held("pinned")),
+				session("later", "error", held("a_later_reason")),
+			]),
+			now,
+		).rows;
+		const agentOf = (id: string) => rows.find((view) => view.row.sessionId === id)?.agent;
+		expect(agentOf("pinned")).toMatchObject({
+			continuesAtMs: now + 600_000,
+			heldReason: "pinned",
+			heldAccount: "Work",
+		});
+		expect(agentOf("later")?.continuesAtMs).toBe(now + 600_000);
+		expect(agentOf("later")).not.toHaveProperty("heldReason");
+		expect(agentOf("later")).not.toHaveProperty("heldAccount");
 	});
 
 	/** The Host's exit record, as the computer copies it to the catalog. */

@@ -69,6 +69,29 @@ export function matchingAgents(registry, query, { callerSessionId } = {}) {
   return inCallerProject(registry, matches, callerSessionId);
 }
 
+/** The shortest name that selects exactly this registered Agent: its own, or
+ * project/name when another Agent shares it. Undefined when neither does, so
+ * the caller keeps a selector that works. */
+export function agentSelector(registry, agent) {
+  return [agentDisplayName(agent), qualifiedAgentName(agent)].find((name) => {
+    const matches = matchingAgents(registry, name);
+    return matches.length === 1 && matches[0] === agent;
+  });
+}
+
+/** The ID the app's Agent list names a backend by. */
+export function backendProfileId(backend) {
+  return backend?.profile?.transport?.kind === "ssh" ? backend.profile.id : "local";
+}
+
+/** Whether the app's Agent list can mean an Agent on this backend. An Agent
+ * it places on none stays possible, since the backend confirms it. */
+export function agentMayRunOn(agent, backend) {
+  const placed = agent.interactionProfile?.kind === "structured_protocol"
+    ? agent.interactionProfile.backendProfileId : agent.runtimeBinding?.hostId;
+  return placed === undefined || placed === null || placed === backendProfileId(backend);
+}
+
 function inCallerProject(registry, matches, callerSessionId) {
   if (matches.length < 2) return matches;
   const callers = agentsInSession(registry, callerSessionId);

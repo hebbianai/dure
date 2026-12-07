@@ -1,15 +1,16 @@
 #[cfg(test)]
-use dure_provider_profile::transcript::{provider_final_response, ProviderTranscriptEntry};
-use dure_provider_profile::background_work::{read_claude_background_work, BackgroundWorkList};
+use dure_provider_profile::transcript::{
+    provider_final_response, transcript_from_file, ProviderTranscriptEntry,
+};
+use dure_agent_transcripts::TranscriptLocations;
 pub use dure_provider_profile::transcript::{
     ActivityPage, ConversationTurnRole, NewerCursor, ProviderConversationActivity,
     ProviderConversationTranscript,
 };
 use dure_provider_profile::transcript::{
     bounded_prefix, bounded_suffix, claude_turn, codex_content_text, codex_turn,
-    find_claude_conversation, find_codex_conversation, find_pi_conversation, mtime,
-    provider_context_injection, safe_id, text_content, transcript_from_file, transcript_name,
-    TranscriptWindows, MAX_TRANSCRIPT_DISCOVERY_ENTRIES,
+    find_claude_conversation, mtime, provider_context_injection, safe_id, text_content,
+    transcript_name, TranscriptWindows, MAX_TRANSCRIPT_DISCOVERY_ENTRIES,
 };
 use serde::Serialize;
 #[path = "pi_sessions.rs"]
@@ -259,24 +260,13 @@ impl DiscoveryRoots {
             .filter(|value| !value.is_empty())
             .map(PathBuf::from)
             .unwrap_or_default();
-        let claude = std::env::var_os("CLAUDE_CONFIG_DIR")
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join(".claude"));
+        // Claude's, Codex's and Pi's roots, as the transcript readers resolve
+        // them (`dure_agent_transcripts`).
+        let transcripts = TranscriptLocations::from_environment().roots;
         let gemini = std::env::var_os("GEMINI_CLI_HOME")
             .filter(|value| !value.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(".gemini"));
-        let pi_sessions = std::env::var_os("PI_CODING_AGENT_SESSION_DIR")
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                std::env::var_os("PI_CODING_AGENT_DIR")
-                    .filter(|value| !value.is_empty())
-                    .map(PathBuf::from)
-                    .unwrap_or_else(|| home.join(".pi/agent"))
-                    .join("sessions")
-            });
         let grok = std::env::var_os("GROK_HOME")
             .filter(|value| !value.is_empty())
             .map(PathBuf::from)
@@ -296,11 +286,11 @@ impl DiscoveryRoots {
                     opencode_data.join(value)
                 }
             });
-        let codex_root = std::env::var_os("CODEX_HOME")
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join(".codex"));
-        let codex_sessions = codex_root.join("sessions");
+        let codex_root = transcripts
+            .codex_sessions
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_default();
         let codex_state_database = codex_state_database_path(
             &codex_root,
             std::env::var_os("CODEX_SQLITE_HOME")
@@ -309,11 +299,11 @@ impl DiscoveryRoots {
         );
 
         Self {
-            claude_projects: claude.join("projects"),
-            codex_sessions,
+            claude_projects: transcripts.claude_projects,
+            codex_sessions: transcripts.codex_sessions,
             codex_state_database,
             gemini,
-            pi_sessions,
+            pi_sessions: transcripts.pi_sessions.unwrap_or_default(),
             grok,
             opencode_data,
             opencode_db_override,
@@ -1471,238 +1461,12 @@ pub fn transcript_global(
     )
 }
 
-/// [`transcript_any_account`] with the tool calls between the messages, for
-/// the desktop's own conversation view. The hub reads it too, for a paired
-/// phone's Chat, and serves only the messages and where the read ended
-/// (`hub::conversation`): the tool calls stay on this computer.
-///
-/// It searches the same account profiles: a managed agent writes its
-/// transcript under its account's state root, so the default root alone shows
-/// an empty conversation for every Agent launched under a Dure account.
-///
-/// What was appended since a newer cursor is read from the file a follow of
-/// the conversation already found, rather than looked for again.
-pub fn transcript_activity_any_account(
-    provider: &str,
-    conversation_id: &str,
-    page: ActivityPage,
-) -> Result<ProviderConversationActivity, String> {
-    let followed = matches!(page, ActivityPage::After(_))
-        .then(|| {
-            super::transcript_follow::followed_path(
-                super::transcript_follow::FollowedConversation {
-                    provider: provider.into(),
-                    conversation_id: conversation_id.into(),
-                },
-            )
-        })
-        .flatten();
-    if let Some(path) = followed {
-        return dure_provider_profile::transcript::activity_page_from_file(
-            &path,
-            provider,
-            conversation_id,
-            page,
-        );
-    }
-    activity_for_roots_and_profiles(
-        &DiscoveryRoots::from_environment(),
-        &home_account_profiles(provider),
-        provider,
-        conversation_id,
-        page,
-    )
-}
-
-/// The file [`transcript_activity_any_account`] reads now, for a view that
-/// follows its changes.
-pub fn transcript_file_any_account(
-    provider: &str,
-    conversation_id: &str,
-) -> Result<PathBuf, String> {
-    newest_conversation_file(
-        &DiscoveryRoots::from_environment(),
-        &home_account_profiles(provider),
-        provider,
-        conversation_id,
-    )
-}
-
-/// One page of the newest written copy of the transcript (see
-/// [`ActivityPage`]).
-fn activity_for_roots_and_profiles(
-    roots: &DiscoveryRoots,
-    profiles: &[PathBuf],
-    provider: &str,
-    conversation_id: &str,
-    page: ActivityPage,
-) -> Result<ProviderConversationActivity, String> {
-    let path = newest_conversation_file(roots, profiles, provider, conversation_id)?;
-    dure_provider_profile::transcript::activity_page_from_file(
-        &path,
-        provider,
-        conversation_id,
-        page,
-    )
-}
-
-/// The most entries of Dure's account root one read looks through, and the
-/// most profiles of one provider it searches.
-const MAX_ACCOUNT_ROOT_ENTRIES: usize = 256;
-const MAX_ACCOUNT_PROFILES: usize = 32;
-
-/// One exact provider-owned transcript, wherever the agent's account keeps it.
-///
-/// A managed agent launched under a Dure account profile has that profile as
-/// its provider state root (`CLAUDE_CONFIG_DIR` / `CODEX_HOME`), and the
-/// desktop process's own environment names only the default one. The desktop
-/// does not hold the map from a session's credential reference to a profile
-/// directory — the account registry belongs to the renderer and the control
-/// plane, and Hmux records only the reference — so this looks for the exact
-/// conversation, whose id the provider issued, in the default state root and
-/// in each of the provider's profiles under Dure's account root, and reads
-/// the most recently written match. Profiles pass the trust boundary managed
-/// launches use (`resolve_account_profile_directory`), and a shared overlay
-/// link that resolves to a directory already searched is not searched again.
-pub fn transcript_any_account(
-    provider: &str,
-    conversation_id: &str,
-) -> Result<ProviderConversationTranscript, String> {
-    transcript_for_roots_and_profiles(
-        &DiscoveryRoots::from_environment(),
-        &home_account_profiles(provider),
-        provider,
-        conversation_id,
-    )
-}
-
-/// [`account_profile_directories`] under the current user's home.
-fn home_account_profiles(provider: &str) -> Vec<PathBuf> {
-    std::env::var_os("HOME")
-        .filter(|value| !value.is_empty())
-        .map(|home| account_profile_directories(Path::new(&home), provider))
-        .unwrap_or_default()
-}
-
-/// The provider's account profile directories that managed launches would
-/// accept: `<home>/.dure/accounts/<provider>-*`, owned real directories.
-fn account_profile_directories(home: &Path, provider: &str) -> Vec<PathBuf> {
-    let Some(home_text) = home.to_str() else {
-        return Vec::new();
-    };
-    let Ok(entries) = fs::read_dir(home.join(".dure").join("accounts")) else {
-        return Vec::new();
-    };
-    let prefix = format!("{provider}-");
-    entries
-        .flatten()
-        .take(MAX_ACCOUNT_ROOT_ENTRIES)
-        .filter(|entry| entry.file_name().to_str().is_some_and(|name| name.starts_with(&prefix)))
-        .filter_map(|entry| {
-            let path = entry.path();
-            dure_provider_profile::resolve_account_profile_directory(
-                provider,
-                home_text,
-                "provider-transcript",
-                path.to_str()?,
-            )
-            .ok()
-        })
-        .take(MAX_ACCOUNT_PROFILES)
-        .collect()
-}
-
-fn transcript_for_roots_and_profiles(
-    roots: &DiscoveryRoots,
-    profiles: &[PathBuf],
-    provider: &str,
-    conversation_id: &str,
-) -> Result<ProviderConversationTranscript, String> {
-    let parse = dure_provider_profile::transcript::turn_parser(provider)
-        .ok_or_else(|| "provider transcript export is unsupported".to_string())?;
-    let path = newest_conversation_file(roots, profiles, provider, conversation_id)?;
-    transcript_from_file(&path, provider, conversation_id, parse)
-}
-
-/// The running background work recorded for one exact conversation, read
-/// from wherever the transcript would be (`transcript_any_account`). Only
-/// Claude Code records it; a conversation that cannot be found has none.
-pub fn background_work_any_account(
-    provider: &str,
-    conversation_id: &str,
-    since_unix_ms: Option<u64>,
-) -> BackgroundWorkList {
-    if provider != "claude" {
-        return BackgroundWorkList::default();
-    }
-    newest_conversation_file(
-        &DiscoveryRoots::from_environment(),
-        &home_account_profiles(provider),
-        provider,
-        conversation_id,
-    )
-    .map(|path| read_claude_background_work(&path, since_unix_ms))
-    .unwrap_or_default()
-}
-
-/// The most recently written file of an exact conversation across the
-/// default roots and the provider's account profiles.
-fn newest_conversation_file(
-    roots: &DiscoveryRoots,
-    profiles: &[PathBuf],
-    provider: &str,
-    conversation_id: &str,
-) -> Result<PathBuf, String> {
-    if !safe_id(conversation_id) {
-        return Err("provider conversation id is invalid".to_string());
-    }
-    let directories: Vec<PathBuf> = match provider {
-        "claude" => {
-            std::iter::once(roots.claude_projects.clone())
-                .chain(profiles.iter().map(|profile| profile.join("projects")))
-                .collect()
-        }
-        "codex" => {
-            let default_archive = roots
-                .codex_sessions
-                .parent()
-                .map(|root| root.join("archived_sessions"));
-            std::iter::once(roots.codex_sessions.clone())
-                .chain(default_archive)
-                .chain(profiles.iter().flat_map(|profile| {
-                    [profile.join("sessions"), profile.join("archived_sessions")]
-                }))
-                .collect()
-        }
-        // Pi has no account profiles: its sessions are where it keeps them.
-        "pi" => vec![roots.pi_sessions.clone()],
-        _ => return Err("provider transcript export is unsupported".to_string()),
-    };
-    let mut searched = HashSet::new();
-    let mut newest: Option<(u64, PathBuf)> = None;
-    for directory in directories {
-        let Ok(canonical) = fs::canonicalize(&directory) else {
-            continue;
-        };
-        if !searched.insert(canonical.clone()) {
-            continue;
-        }
-        let found = match provider {
-            "claude" => find_claude_conversation(&canonical, conversation_id)
-                .map(|(_, path)| (mtime(&path), path)),
-            "pi" => find_pi_conversation(&canonical, conversation_id)
-                .map(|path| (mtime(&path), path)),
-            _ => find_codex_conversation(&canonical, conversation_id, 0, &mut 0),
-        };
-        if let Some((modified, path)) = found {
-            if newest.as_ref().is_none_or(|(current, _)| modified > *current) {
-                newest = Some((modified, path));
-            }
-        }
-    }
-    newest
-        .map(|(_, path)| path)
-        .ok_or_else(|| "provider conversation was not found".to_string())
+/// Where the desktop reads its agents' transcripts: the providers' default
+/// roots as this process's environment names them, and the Dure account
+/// profiles under its home (`dure_agent_transcripts`). The desktop's
+/// conversation view reads through it, and the phone hub hosted here does.
+pub fn transcript_locations() -> TranscriptLocations {
+    TranscriptLocations::from_environment()
 }
 
 fn claude_details(
@@ -3295,321 +3059,6 @@ mod tests {
                 .unwrap()
                 .entries,
             transcript.entries
-        );
-    }
-
-    fn write_claude_conversation(path: &Path, prompt: &str, answer: &str) {
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let records = [
-            serde_json::json!({ "type": "user", "message": { "role": "user", "content": prompt } }),
-            serde_json::json!({ "type": "assistant", "message": { "role": "assistant", "stop_reason": "end_turn", "content": [{ "type": "text", "text": answer }] } }),
-        ];
-        fs::write(
-            path,
-            records.iter().map(Value::to_string).collect::<Vec<_>>().join("\n"),
-        )
-        .unwrap();
-    }
-
-    fn set_modified(path: &Path, seconds_ago: u64) {
-        fs::File::options()
-            .write(true)
-            .open(path)
-            .unwrap()
-            .set_modified(
-                std::time::SystemTime::now() - std::time::Duration::from_secs(seconds_ago),
-            )
-            .unwrap();
-    }
-
-    /// A pane launched under another account writes its transcript in that
-    /// account's profile, not under the desktop's own `HOME` state root. A
-    /// legacy profile keeps a profile-local `projects` directory rather than
-    /// the shared overlay link, which is the case the default roots miss.
-    #[test]
-    fn a_conversation_written_under_an_account_profile_is_found() {
-        let temporary = tempfile::tempdir().unwrap();
-        let roots = roots(&temporary);
-        fs::create_dir_all(&roots.claude_projects).unwrap();
-        let profile = temporary.path().join(".dure/accounts/claude-work");
-        let conversation_id = "conversation-in-profile";
-        write_claude_conversation(
-            &profile.join(format!("projects/-repo/{conversation_id}.jsonl")),
-            "Fix the menu",
-            "Done under the work account",
-        );
-        // Another provider's profile is not this provider's state root.
-        write_claude_conversation(
-            &temporary
-                .path()
-                .join(format!(".dure/accounts/codex-work/projects/-repo/{conversation_id}.jsonl")),
-            "Wrong provider",
-            "Wrong provider",
-        );
-
-        assert!(
-            transcript_for_roots(&roots, "claude", conversation_id).is_err(),
-            "the default state root alone misses the profile"
-        );
-        let profiles = account_profile_directories(temporary.path(), "claude");
-        assert_eq!(profiles, [profile.canonicalize().unwrap()]);
-        let transcript =
-            transcript_for_roots_and_profiles(&roots, &profiles, "claude", conversation_id)
-                .unwrap();
-        assert_eq!(
-            transcript.final_response.as_deref(),
-            Some("Done under the work account")
-        );
-        assert_eq!(transcript.entries.len(), 2);
-    }
-
-    /// The desktop's conversation view reads the activity form of the same
-    /// transcript; an Agent launched under a Dure account keeps it in that
-    /// account's profile, and the view showed an empty conversation.
-    #[test]
-    fn the_conversation_view_finds_a_transcript_under_an_account_profile() {
-        let temporary = tempfile::tempdir().unwrap();
-        let roots = roots(&temporary);
-        fs::create_dir_all(&roots.claude_projects).unwrap();
-        let profile = temporary.path().join(".dure/accounts/claude-work");
-        let conversation_id = "conversation-view-in-profile";
-        write_claude_conversation(
-            &profile.join(format!("projects/-repo/{conversation_id}.jsonl")),
-            "Earlier request",
-            "Earlier answer",
-        );
-
-        assert!(
-            activity_for_roots_and_profiles(
-                &roots,
-                &[],
-                "claude",
-                conversation_id,
-                ActivityPage::Newest
-            )
-            .is_err(),
-            "the default state root alone misses the profile"
-        );
-        let profiles = account_profile_directories(temporary.path(), "claude");
-        let activity = activity_for_roots_and_profiles(
-            &roots,
-            &profiles,
-            "claude",
-            conversation_id,
-            ActivityPage::Newest,
-        )
-        .unwrap();
-        assert_eq!(activity.transcript.entries.len(), 2);
-        assert_eq!(
-            activity.transcript.final_response.as_deref(),
-            Some("Earlier answer")
-        );
-        assert!(activity_for_roots_and_profiles(
-            &roots,
-            &profiles,
-            "claude",
-            "../escape",
-            ActivityPage::Newest
-        )
-        .is_err());
-        // An older page reads the same profile copy up to the cursor a newer
-        // read named; the whole small transcript names none.
-        assert_eq!(activity.older_cursor, None);
-        let source =
-            fs::read_to_string(profile.join(format!("projects/-repo/{conversation_id}.jsonl")))
-                .unwrap();
-        let second_record = source.find('\n').unwrap() as u64 + 1;
-        let older = activity_for_roots_and_profiles(
-            &roots,
-            &profiles,
-            "claude",
-            conversation_id,
-            ActivityPage::Before(second_record),
-        )
-        .unwrap();
-        assert_eq!(older.transcript.entries.len(), 1);
-        assert_eq!(older.transcript.entries[0].text, "Earlier request");
-        assert_eq!(older.older_cursor, None);
-        // A live view reads what was appended to the same copy since then.
-        // The fixture's last record has no line break, so only a whole read
-        // follows it until the provider writes one.
-        assert_eq!(activity.newer_cursor, None);
-        let path = profile.join(format!("projects/-repo/{conversation_id}.jsonl"));
-        fs::write(&path, format!("{source}\n")).unwrap();
-        let activity = activity_for_roots_and_profiles(
-            &roots,
-            &profiles,
-            "claude",
-            conversation_id,
-            ActivityPage::Newest,
-        )
-        .unwrap();
-        let newer = activity_for_roots_and_profiles(
-            &roots,
-            &profiles,
-            "claude",
-            conversation_id,
-            ActivityPage::After(activity.newer_cursor.clone().unwrap()),
-        )
-        .unwrap();
-        assert!(newer.transcript.entries.is_empty());
-        assert_eq!(newer.newer_cursor, activity.newer_cursor);
-    }
-
-    /// A Pi Terminal Agent's conversation view reads Pi's own session file
-    /// under its sessions directory: the conversation's branch only, not a
-    /// prompt the person left with `/tree`.
-    #[test]
-    fn the_conversation_view_reads_a_pi_session() {
-        let temporary = tempfile::tempdir().unwrap();
-        let roots = roots(&temporary);
-        let conversation_id = "01a08472-815b-781e-b56a-89b2a12f7771";
-        let path = roots
-            .pi_sessions
-            .join("--repo--")
-            .join(format!("2026-11-27T00-00-00-000Z_{conversation_id}.jsonl"));
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let message = |id: &str, parent: Option<&str>, role: &str, text: &str| {
-            serde_json::json!({
-                "type": "message", "id": id, "parentId": parent,
-                "message": {
-                    "role": role, "content": [{"type": "text", "text": text}],
-                    "stopReason": "stop", "timestamp": 1,
-                },
-            })
-        };
-        let records = [
-            serde_json::json!({"type": "session", "version": 3, "id": conversation_id, "cwd": "/repo"}),
-            message("u1", None, "user", "Earlier request"),
-            message("a1", Some("u1"), "assistant", "Earlier answer"),
-            message("u2", Some("a1"), "user", "A prompt the person left with /tree"),
-            message("u3", Some("a1"), "user", "Latest request"),
-            message("a3", Some("u3"), "assistant", "Latest answer"),
-        ];
-        fs::write(
-            &path,
-            records.iter().map(|record| format!("{record}\n")).collect::<String>(),
-        )
-        .unwrap();
-
-        let activity = activity_for_roots_and_profiles(
-            &roots,
-            &[],
-            "pi",
-            conversation_id,
-            ActivityPage::Newest,
-        )
-        .unwrap();
-        assert_eq!(
-            activity
-                .transcript
-                .entries
-                .iter()
-                .map(|entry| entry.text.as_str())
-                .collect::<Vec<_>>(),
-            ["Earlier request", "Earlier answer", "Latest request", "Latest answer"]
-        );
-        assert_eq!(activity.transcript.final_response.as_deref(), Some("Latest answer"));
-        assert_eq!(activity.older_cursor, None);
-        let transcript = transcript_for_roots(&roots, "pi", conversation_id).unwrap();
-        assert_eq!(transcript.entries, activity.transcript.entries);
-        assert!(activity_for_roots_and_profiles(
-            &roots,
-            &[],
-            "pi",
-            "missing",
-            ActivityPage::Newest
-        )
-        .is_err());
-    }
-
-    /// A conversation moved between accounts can leave an older copy behind;
-    /// the one still being written is the live one.
-    #[test]
-    fn the_most_recently_written_copy_of_a_conversation_wins() {
-        let temporary = tempfile::tempdir().unwrap();
-        let roots = roots(&temporary);
-        let conversation_id = "conversation-moved";
-        let stale = roots.claude_projects.join(format!("-repo/{conversation_id}.jsonl"));
-        write_claude_conversation(&stale, "Fix the menu", "Old account");
-        set_modified(&stale, 3_600);
-        let profile = temporary.path().join(".dure/accounts/claude-spare");
-        write_claude_conversation(
-            &profile.join(format!("projects/-repo/{conversation_id}.jsonl")),
-            "Fix the menu",
-            "Current account",
-        );
-
-        let profiles = account_profile_directories(temporary.path(), "claude");
-        let transcript =
-            transcript_for_roots_and_profiles(&roots, &profiles, "claude", conversation_id)
-                .unwrap();
-        assert_eq!(transcript.final_response.as_deref(), Some("Current account"));
-    }
-
-    /// Codex keeps its rollouts under `<CODEX_HOME>/sessions`; a profile is a
-    /// `CODEX_HOME` of its own.
-    #[test]
-    fn a_codex_rollout_under_an_account_profile_is_found() {
-        let temporary = tempfile::tempdir().unwrap();
-        let roots = roots(&temporary);
-        let conversation_id = "rollout-in-profile";
-        let directory = temporary
-            .path()
-            .join(".dure/accounts/codex-work/sessions/2026/11/02");
-        fs::create_dir_all(&directory).unwrap();
-        let records = [
-            serde_json::json!({ "type": "session_meta", "payload": { "id": conversation_id, "cwd": "/repo" } }),
-            serde_json::json!({ "type": "response_item", "payload": { "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "Run the tests" }] } }),
-            serde_json::json!({ "type": "response_item", "payload": { "type": "message", "role": "assistant", "content": [{ "type": "output_text", "text": "All green" }] } }),
-        ];
-        fs::write(
-            directory.join(format!("rollout-{conversation_id}.jsonl")),
-            records.iter().map(Value::to_string).collect::<Vec<_>>().join("\n"),
-        )
-        .unwrap();
-
-        let profiles = account_profile_directories(temporary.path(), "codex");
-        let transcript =
-            transcript_for_roots_and_profiles(&roots, &profiles, "codex", conversation_id)
-                .unwrap();
-        assert_eq!(
-            transcript.entries.last().map(|entry| entry.text.as_str()),
-            Some("All green")
-        );
-    }
-
-    /// A profile whose `projects` is the shared overlay link resolves to the
-    /// default directory; it is searched once, and the conversation is found.
-    #[cfg(unix)]
-    #[test]
-    fn a_shared_overlay_link_reads_the_default_directory() {
-        let temporary = tempfile::tempdir().unwrap();
-        let roots = roots(&temporary);
-        let conversation_id = "conversation-shared";
-        write_claude_conversation(
-            &roots.claude_projects.join(format!("-repo/{conversation_id}.jsonl")),
-            "Fix the menu",
-            "Shared",
-        );
-        let profile = temporary.path().join(".dure/accounts/claude-linked");
-        fs::create_dir_all(&profile).unwrap();
-        std::os::unix::fs::symlink(&roots.claude_projects, profile.join("projects")).unwrap();
-
-        let profiles = account_profile_directories(temporary.path(), "claude");
-        assert_eq!(profiles.len(), 1);
-        let transcript =
-            transcript_for_roots_and_profiles(&roots, &profiles, "claude", conversation_id)
-                .unwrap();
-        assert_eq!(transcript.final_response.as_deref(), Some("Shared"));
-    }
-
-    #[test]
-    fn an_unsafe_conversation_id_is_refused_before_any_search() {
-        let temporary = tempfile::tempdir().unwrap();
-        let roots = roots(&temporary);
-        assert!(
-            transcript_for_roots_and_profiles(&roots, &[], "claude", "../escape").is_err()
         );
     }
 

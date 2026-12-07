@@ -19,13 +19,13 @@
 
 import type { HubSessions } from "./allSessions";
 import { t } from "./i18n";
+import type { HubProbeSession } from "./ipc";
 import type {
-  HubProbeSession,
   SessionAccountChoice,
   SessionAccountOutcome,
   SessionAccountSeparateLimit,
   SessionAccountUsage,
-} from "./ipc";
+} from "./sessionAccountWire";
 
 /** The computer that can switch this session's account, and what it said about it. */
 export interface AccountHub {

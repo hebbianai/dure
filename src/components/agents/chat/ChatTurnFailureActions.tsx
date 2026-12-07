@@ -11,6 +11,11 @@ import {
 	type TurnFailurePresentation,
 	type TurnFailureRecovery,
 } from "@/lib/agents/chat/turnFailureReason";
+import type {
+	StructuredAgentPaneMoveSideV1,
+	StructuredAgentPaneMoveV1,
+	StructuredAgentPaneRecoveryHeld,
+} from "@/lib/agents/chat/structuredAgentPaneSurface";
 import { currentLang, t } from "@/lib/i18n";
 import { checkForAppUpdatesInSettings } from "@/lib/platform/updater";
 
@@ -37,6 +42,11 @@ export interface ChatTurnFailureRecovery {
 	/** The backend continues the failed turn on the same account at this
 	 * Unix millisecond, after the limit resets. */
 	readonly continuesAtMs?: number;
+	/** Why recovery keeps the conversation on its own account while it
+	 * waits, and that account's name. */
+	readonly held?: StructuredAgentPaneRecoveryHeld;
+	/** Every account move recovery made, by the failed item it answered. */
+	readonly moves?: ReadonlyMap<string, StructuredAgentPaneMoveV1>;
 }
 
 /** Requests to open the composer's model picker: a count that grows by one
@@ -82,6 +92,36 @@ export function ChatTurnFailureSurfaceProvider({
 			{children}
 		</ChatTurnFailureSurfaceContext.Provider>
 	);
+}
+
+/** The account move recovery made for one failed item, when it made one. */
+export function useChatRecoveryMove(
+	itemId: string | undefined,
+): StructuredAgentPaneMoveV1 | undefined {
+	const surface = useContext(ChatTurnFailureSurfaceContext);
+	return itemId === undefined
+		? undefined
+		: surface?.recovery?.moves?.get(itemId);
+}
+
+/** A move in the words of the turn it answered: both accounts, and the
+ * organization they share once, or each one's when they differ. */
+export function recoveryMoveText(move: StructuredAgentPaneMoveV1): string {
+	if (move.sharedOrganization !== null) {
+		return t("agents.chat.recovery.movedWithin", {
+			from: move.from.account,
+			to: move.to.account,
+			organization: move.sharedOrganization,
+		});
+	}
+	const side = ({ account, organization }: StructuredAgentPaneMoveSideV1) =>
+		organization === null
+			? t("agents.chat.recovery.moveSideUnknown", { account })
+			: t("agents.chat.recovery.moveSide", { account, organization });
+	return t("agents.chat.recovery.moved", {
+		from: side(move.from),
+		to: side(move.to),
+	});
 }
 
 /** The composer's model picker requests: its surface's, or its own when it
@@ -139,8 +179,12 @@ function accountActions(
  * failed turn continues by itself. Nothing when there is none of these. */
 export function ChatTurnFailureActions({
 	failure,
+	moved = false,
 }: {
 	failure: TurnFailurePresentation;
+	/** The turn already names the move that answered it, so the handoff
+	 * says nothing more. */
+	moved?: boolean;
 }) {
 	const surface = useContext(ChatTurnFailureSurfaceContext);
 	const recovery = surface?.recovery;
@@ -168,14 +212,24 @@ export function ChatTurnFailureActions({
 				const action = available[kind];
 				return action ? [{ kind, ...action }] : [];
 			});
+	const held = recovery?.held;
 	const notes = [
 		handedOff &&
+			!moved &&
 			(handedOff.fromName
 				? t("agents.chat.recovery.handedOff", {
 						from: handedOff.fromName,
 						to: handedOff.toName,
 					})
 				: t("agents.chat.recovery.handedOffTo", { to: handedOff.toName })),
+		held &&
+			recovery?.continuesAtMs !== undefined &&
+			t(
+				held.reason === "pinned"
+					? "agents.chat.recovery.heldPinned"
+					: "agents.chat.recovery.heldOtherOrganization",
+				{ account: held.account },
+			),
 		recovery?.continuesAtMs !== undefined &&
 			t("agents.chat.recovery.continuesAt", {
 				time: continuationTimeLabel(recovery.continuesAtMs, currentLang()),

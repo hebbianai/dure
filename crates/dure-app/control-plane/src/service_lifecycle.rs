@@ -318,6 +318,7 @@ impl PreparedControlPlane {
         background_tasks.spawn(crate::interaction_wake::retry_loop(Arc::clone(&state)));
         background_tasks.spawn(crate::child_result_delivery::run_loop(Arc::clone(&state)));
         background_tasks.spawn(crate::storage_warning::run_loop(Arc::clone(&state)));
+        background_tasks.spawn(crate::pull_requests::run_loop(Arc::clone(&state)));
         background_tasks.spawn(schedule_runtime::run_loop(Arc::clone(&state)));
         background_tasks.spawn(schedule_runtime::lifecycle::run_loop(Arc::clone(&state)));
         background_tasks.spawn(crate::workflow_graph::runtime::run_loop(Arc::clone(&state)));
@@ -330,6 +331,7 @@ impl PreparedControlPlane {
         background_tasks.spawn(crate::agent_conversation::continuation::run(Arc::clone(
             &state,
         )));
+        background_tasks.spawn(crate::phone_hub::host_when_active(Arc::clone(&state)));
         let mut connections = JoinSet::new();
         let mut listener_error = None;
         loop {
@@ -365,6 +367,9 @@ impl PreparedControlPlane {
         while connections.join_next().await.is_some() {}
         background_tasks.abort_all();
         while background_tasks.join_next().await.is_some() {}
+        // The relay link stops and is joined before the host lock goes, so a
+        // replacement's registration is the relay's route.
+        state.phone_hub.shutdown().await;
         let slack_retirement = state.slack.shutdown().await;
         let browser_retirement = state.browser.shutdown().await;
         state.store.close().await;
@@ -631,6 +636,14 @@ pub async fn prepare_with_agent_conversation_runtimes(
             &descriptor.generation,
             &options.home,
         ),
+        phone_hub: crate::phone_hub::PhoneHubService::new(
+            &options.home,
+            hmux_identity.clone(),
+            dure_agent_transcripts::TranscriptLocations::from_environment(),
+            dure_phone_hub::push::PushService::new(
+                std::env::var(dure_phone_hub::push::ENDPOINT_ENV).ok(),
+            ),
+        ),
         descriptor,
         canonical_descriptor_path: descriptor_path,
         agent_providers: Arc::clone(&agent_providers),
@@ -658,6 +671,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
         workspace_acquirer: Arc::new(workspace_git::GitWorkspaceAcquirer::with_creation_owners(
             store.clone(),
         )),
+        pull_requests: crate::pull_requests::PullRequestService::on_path(),
         hmux_identity,
         projects_catalog_path,
         store,

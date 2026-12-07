@@ -2123,7 +2123,7 @@ pub fn run() {
     #[cfg(target_os = "macos")]
     let builder = builder.on_web_content_process_terminate(|webview| {
         mobile_simulator::live::close_window(webview.label());
-        conv::transcript_follow::end_page(webview.label(), true);
+        dure_agent_transcripts::follow::end_page(webview.label(), true);
         let retired_plugin_subscribers = webview
             .app_handle()
             .state::<plugin_issue_tracker::DureIssueTrackerState>()
@@ -2181,18 +2181,14 @@ pub fn run() {
             mobile_pairing::mobile_pairing_stop,
             mobile_pairing::mobile_pairing_networks,
             mobile_pairing::mobile_pairing_qr,
-            hub::commands::hub_start,
             hub::commands::hub_resume,
-            hub::commands::hub_stop,
-            hub::commands::hub_status,
             hub::commands::hub_terminal_widths,
             hub::commands::hub_devices,
             hub::commands::hub_device_revoke,
             hub::commands::hub_push_agent_notification,
             hub::commands::hub_pairing_offer,
-            hub::commands::hub_relay_start,
-            hub::commands::hub_relay_stop,
-            hub::commands::hub_relay_status,
+            hub::host_state::hub_host_state,
+            hub::host_state::hub_host_act,
             hub::commands::hub_set_sidebar_layout,
             hub::commands::hub_git_status_result,
             hub::commands::hub_file_diff_result,

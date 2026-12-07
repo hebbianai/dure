@@ -72,6 +72,9 @@ pub struct AgentProviderSessionLaunchRequestV1<'a> {
     pub effort: Option<&'a AgentSpawnEffortSelectionV1>,
     pub provider_conversation_ref: Option<&'a str>,
     pub conversation_placeholder: &'a str,
+    /// Dure put this conversation on an account other than the one it began
+    /// on, because a person chose that account or recovery moved it there.
+    pub account_moved: bool,
 }
 
 /// The first production AgentProvider capability.
@@ -123,20 +126,15 @@ pub trait AgentProviderImplementation: ExtensionImplementation {
 
     fn session_launch_plan(
         &self,
-        provider_id: &ProviderIdV1,
-        permission_mode: &ProviderPermissionModeV1,
-        model: Option<&AgentSpawnModelSelectionV1>,
-        effort: Option<&AgentSpawnEffortSelectionV1>,
-        provider_conversation_ref: Option<&str>,
-        _conversation_placeholder: &str,
+        request: AgentProviderSessionLaunchRequestV1<'_>,
     ) -> Result<AgentProviderSessionLaunchPlanV1, ExtensionFailureCodeV1> {
         Ok(AgentProviderSessionLaunchPlanV1 {
             launch: self.launch_plan(
-                provider_id,
-                permission_mode,
-                model,
-                effort,
-                provider_conversation_ref,
+                request.provider_id,
+                request.permission_mode,
+                request.model,
+                request.effort,
+                request.provider_conversation_ref,
             )?,
             resume_arguments: None,
         })
@@ -351,30 +349,18 @@ impl AgentProviderRegistry {
 
     pub fn session_launch_plan(
         &self,
-        provider_id: &ProviderIdV1,
-        permission_mode: &ProviderPermissionModeV1,
-        model: Option<&AgentSpawnModelSelectionV1>,
-        effort: Option<&AgentSpawnEffortSelectionV1>,
-        provider_conversation_ref: Option<&str>,
-        conversation_placeholder: &str,
+        request: AgentProviderSessionLaunchRequestV1<'_>,
     ) -> Result<Option<AgentProviderSessionLaunchPlanV1>, AgentProviderOperationErrorV1> {
-        let Some(provider) = self.providers.get(provider_id) else {
+        let Some(provider) = self.providers.get(request.provider_id) else {
             return Ok(None);
         };
         provider
             .implementation
-            .session_launch_plan(
-                provider_id,
-                permission_mode,
-                model,
-                effort,
-                provider_conversation_ref,
-                conversation_placeholder,
-            )
+            .session_launch_plan(request)
             .map(Some)
             .map_err(|code| AgentProviderOperationErrorV1 {
                 extension_id: provider.extension_id.clone(),
-                provider_id: provider_id.clone(),
+                provider_id: request.provider_id.clone(),
                 code,
             })
     }

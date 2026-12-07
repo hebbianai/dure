@@ -2,7 +2,6 @@ mod adoption;
 mod bounded_process;
 mod census;
 mod claude_adoption;
-pub(crate) use claude_adoption::process_start_unix_ms;
 pub(crate) mod command_input;
 #[cfg(test)]
 mod command_input_smoke;
@@ -37,7 +36,6 @@ pub(crate) use standalone_creation::AppStandaloneCreateRequest;
 pub use managed_create::ManagedCreateSummary;
 pub(crate) use managed_create::ManagedCreateLaunch;
 pub use conversion::{SessionConversionReceipt, SessionConversionRequest};
-pub(crate) use conversation::ClaudeSessionStart;
 pub use conversation::{
     ExistingManagedWriterInspection, ExistingManagedWriterRequest, ManagedConversationIdentity,
 };
@@ -63,22 +61,19 @@ use hmux_client::{
     probe_local_session, probe_local_session_exact, probe_local_session_exact_until,
     AgentIdentityDescriptor, AgentIdentitySource, AgentProvider, CatalogCensusWorker,
     AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeLifecycle, AgentRuntimeStateDescriptor,
-    AgentRuntimeStateSource, AgentStateReport, AgentStateReportObservationFence,
-    AgentStateReportOutcome, ClientError,
+    AgentRuntimeStateSource, AgentStateReportOutcome,
     CreatedStandaloneSession, ExitedSessionRetirementMode, ExitedSessionRetirementReceipt,
     ExitedSessionRetirementTarget,
     ExactDiscoveryWorker, ExactSessionProbeResult, LocalSession, LocalSessionCatalog,
-    LocalSessionObserver, ManagedAgentStateReporter,
-    ManagedAttachRequest, ManagedCreateChainStopReceiptV2,
+    LocalSessionObserver, ManagedAgentStateReporter, ManagedCreateChainStopReceiptV2,
     ManagedCreateReceipt, ManagedCreateReconcileRequest, ManagedCreateRequest, ManagedRehostReceipt,
     ManagedRehostSource, ManagedSessionStopper, ManagedStopReceipt,
     ManagedStopRequest,
     ObserverAttachOptions, ExecutionLocation, ExecutionLocationDescriptor, ExecutionLocationSource,
     PermissionMode,
-    ProviderConversationIdentity, RecoveryDecision, RecoveryPolicyInput,
+    RecoveryDecision, RecoveryPolicyInput,
     ProviderConversationIdentityDescriptor, ProviderConversationIdentitySource,
     ProviderStateEnvironment,
-    AGENT_STATE_REPORT_COMPLETION_ID_CAPABILITY,
     PROVIDER_CONVERSATION_IDENTITY_ONLY_REPORT_CAPABILITY,
     RecoveredPresentationDescriptor, ScreenSnapshotDescriptor, ScreenSnapshotProfileDescriptor,
     SessionClass, SessionDescriptor, SessionFence, SessionLifecycle, SessionProbeStatus,
@@ -119,7 +114,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
 
 use observer_webview_lifecycle::ObserverWebviewLifecycle;
 pub(crate) use product_catalog::product_catalog;
@@ -519,96 +514,6 @@ pub struct StandaloneUpgradeReceipt {
     pub replacement_session: Option<SessionSummary>,
 }
 
-/// Provider-neutral request for delivering one hook observation to Hmux.
-/// The managed hook endpoint builds it from a normalized provider report.
-#[derive(Clone, Eq, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AgentStateReportRequest {
-    pub session_id: String,
-    pub workspace_id: Option<String>,
-    pub expected_session_fence: Option<ReportedSessionFence>,
-    pub activity: AgentRuntimeActivity,
-    pub attention: AgentRuntimeAttention,
-    pub turn_completed: bool,
-    pub turn_completion_id: Option<String>,
-    pub causality: Option<hmux_client::AgentStateReportCausality>,
-    pub working_ttl_ms: Option<u64>,
-    pub conversation_identity: Option<ReportedProviderConversationIdentity>,
-    pub expected_observation: Option<ReportedAgentStateObservationFence>,
-    /// Background work the provider started is in flight; older Hosts get
-    /// the plain working report.
-    #[serde(default)]
-    pub background_work: bool,
-    /// What the provider asks the person to approve; older Hosts get the
-    /// report without it.
-    #[serde(default)]
-    pub approval_request: Option<hmux_client::AgentApprovalRequest>,
-    /// Why the provider's turn ended on an API error; older Hosts get the
-    /// report without it.
-    #[serde(default)]
-    pub turn_failure: Option<hmux_client::AgentTurnFailure>,
-    /// The gate the provider is stopped at, such as an expired sign-in;
-    /// older Hosts get the report without it.
-    #[serde(default)]
-    pub startup_gate: Option<hmux_client::AgentStartupGate>,
-    /// The startup gate the provider moved past, such as a sign-in that
-    /// succeeded; older Hosts get the plain waiting report.
-    #[serde(default)]
-    pub resolved_startup_gate: Option<hmux_client::AgentStartupGate>,
-}
-
-impl fmt::Debug for AgentStateReportRequest {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("AgentStateReportRequest")
-            .field("session_id", &self.session_id)
-            .field("workspace_id", &self.workspace_id)
-            .field("has_expected_session_fence", &self.expected_session_fence.is_some())
-            .field("activity", &self.activity)
-            .field("attention", &self.attention)
-            .field("turn_completed", &self.turn_completed)
-            .field("has_turn_completion_id", &self.turn_completion_id.is_some())
-            .field("working_ttl_ms", &self.working_ttl_ms)
-            .field("has_conversation_identity", &self.conversation_identity.is_some())
-            .field("has_expected_observation", &self.expected_observation.is_some())
-            .field("background_work", &self.background_work)
-            .field("approval_request", &self.approval_request)
-            .field("turn_failure", &self.turn_failure)
-            .field("startup_gate", &self.startup_gate)
-            .field("resolved_startup_gate", &self.resolved_startup_gate)
-            .finish()
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ReportedAgentStateObservationFence {
-    pub terminal_epoch: String,
-    pub runtime_revision: String,
-    pub output_sequence: String,
-}
-
-#[derive(Clone, Eq, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ReportedProviderConversationIdentity {
-    pub provider_id: String,
-    pub conversation_id: String,
-    /// Exact predecessor verified by the provider adapter; never an arbitrary replacement.
-    pub previous_conversation_id: Option<String>,
-    pub expected_fence: Option<ReportedSessionFence>,
-}
-
-impl fmt::Debug for ReportedProviderConversationIdentity {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("ReportedProviderConversationIdentity")
-            .field("provider_id", &self.provider_id)
-            .field("conversation_id_len", &self.conversation_id.len())
-            .field("expected_fence", &self.expected_fence)
-            .finish()
-    }
-}
-
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReportedSessionFence {
@@ -619,85 +524,6 @@ pub struct ReportedSessionFence {
     pub channel_epoch: String,
     pub host_instance_id: String,
     pub terminal_epoch: String,
-}
-
-/// Host admission outcome projected without reinterpretation.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct AgentStateReportReceiptSummary {
-    pub outcome: &'static str,
-}
-
-/// Typed state-report failure, logged where the report is applied.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct AgentStateReportFailure {
-    pub code: String,
-    pub message: String,
-}
-
-fn report_client_failure(error: ClientError) -> AgentStateReportFailure {
-    AgentStateReportFailure {
-        code: error.code().to_string(),
-        message: error.to_string(),
-    }
-}
-
-fn report_request_failure(message: impl Into<String>) -> AgentStateReportFailure {
-    AgentStateReportFailure {
-        code: "hmux_invalid_request".to_string(),
-        message: message.into(),
-    }
-}
-
-fn report_outcome_label(outcome: AgentStateReportOutcome) -> &'static str {
-    match outcome {
-        AgentStateReportOutcome::Applied => "applied",
-        AgentStateReportOutcome::DroppedExited => "dropped_exited",
-        AgentStateReportOutcome::NoOp => "no_op",
-    }
-}
-
-fn completed_codex_turn_needs_conversation_observation(
-    session_class: SessionClass,
-    provider_id: &str,
-    turn_completed: bool,
-    outcome: AgentStateReportOutcome,
-) -> bool {
-    session_class == SessionClass::Managed
-        && provider_id == "codex"
-        && turn_completed
-        && outcome != AgentStateReportOutcome::DroppedExited
-}
-
-fn observe_completed_codex_conversation<R: tauri::Runtime>(
-    app: &AppHandle<R>,
-    descriptor: &SessionDescriptor,
-) {
-    let app = app.clone();
-    let session_id = descriptor.session_id.clone();
-    let workspace_id = descriptor.workspace_id.clone();
-    let provider_id = descriptor.provider_id.clone();
-    let provider_pid = descriptor.provider_process.process_id;
-    tauri::async_runtime::spawn_blocking(move || {
-        let Some(cwd) = hebbian_process_sampler::process_cwd(provider_pid) else {
-            eprintln!(
-                "completed Codex conversation observation skipped: provider cwd is unavailable"
-            );
-            return;
-        };
-        let hmux = {
-            let state = app.state::<crate::AppState>();
-            Arc::clone(&state.hmux)
-        };
-        if let Err(error) = hmux.inspect_managed_conversation_identity(
-            &app,
-            session_id,
-            workspace_id,
-            provider_id,
-            cwd.to_string_lossy().into_owned(),
-        ) {
-            eprintln!("completed Codex conversation observation failed: {error}");
-        }
-    });
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -1402,221 +1228,6 @@ impl HmuxManager {
         let _operation = self.operations.lock().expect("Hmux operations poisoned");
         let current = runtime::ensure_current_build(app)?;
         crate::session_checkout::close(current.runtime, None, root)
-    }
-
-    /// Deliver a provider-neutral hook observation through an ephemeral Host
-    /// observer attach. Standalone transport uses its same-user manifest
-    /// authority; managed transport mints a generation-scoped proof through
-    /// the private broker. The proof remains inside hmux-client.
-    ///
-    /// This path does not mutate manager state or take the operations lock, so
-    /// frequent lifecycle reports cannot delay interactive attach or stop.
-    pub fn report_agent_state<R: tauri::Runtime>(
-        &self,
-        app: &AppHandle<R>,
-        request: AgentStateReportRequest,
-    ) -> Result<AgentStateReportReceiptSummary, AgentStateReportFailure> {
-        let AgentStateReportRequest {
-            session_id,
-            workspace_id,
-            expected_session_fence,
-            activity,
-            attention,
-            turn_completed,
-            turn_completion_id,
-            causality,
-            working_ttl_ms,
-            conversation_identity,
-            expected_observation,
-            background_work,
-            approval_request,
-            turn_failure,
-            startup_gate,
-            resolved_startup_gate,
-        } = request;
-        validate_identifier("session id", &session_id)
-            .map_err(report_request_failure)?;
-        if turn_completion_id.is_some() && !turn_completed {
-            return Err(report_request_failure(
-                "turn completion identity requires a completed turn",
-            ));
-        }
-        if let Some(completion_id) = turn_completion_id.as_deref() {
-            validate_identifier("turn completion id", completion_id)
-                .map_err(report_request_failure)?;
-        }
-        if workspace_id.as_deref().is_some_and(str::is_empty) {
-            return Err(report_request_failure("workspace id must not be empty"));
-        }
-        let expected_session_fence = expected_session_fence
-            .map(ReportedSessionFence::into_session_fence)
-            .transpose()
-            .map_err(report_request_failure)?;
-        if expected_session_fence.as_ref().is_some_and(|fence| {
-            fence.session_id != session_id
-                || workspace_id
-                    .as_deref()
-                    .is_some_and(|workspace| workspace != fence.workspace_id)
-        }) {
-            return Err(report_request_failure(
-                "agent state report fence does not match the requested session",
-            ));
-        }
-        let conversation_identity = conversation_identity
-            .map(|identity| {
-                let expected_fence = identity
-                    .expected_fence
-                    .map(ReportedSessionFence::into_session_fence)
-                    .transpose()
-                    .map_err(report_request_failure)?;
-                if expected_fence.as_ref().is_some_and(|fence| {
-                    fence.session_id != session_id
-                        || workspace_id
-                            .as_deref()
-                            .is_some_and(|workspace| workspace != fence.workspace_id)
-                }) {
-                    return Err(report_request_failure(
-                        "conversation identity fence does not match the requested session",
-                    ));
-                }
-                Ok(ProviderConversationIdentity {
-                    provider_id: identity.provider_id,
-                    conversation_id: identity.conversation_id,
-                    previous_conversation_id: identity.previous_conversation_id,
-                    expected_fence,
-                })
-            })
-            .transpose()?;
-        let reported_conversation_id = conversation_identity
-            .as_ref()
-            .map(|identity| identity.conversation_id.clone());
-        let expected_observation = expected_observation
-            .map(|expected| {
-                validate_identifier("terminal epoch", &expected.terminal_epoch)
-                    .map_err(report_request_failure)?;
-                let runtime_revision = parse_report_sequence(
-                    "expected observation runtime revision",
-                    &expected.runtime_revision,
-                    false,
-                )?;
-                let output_sequence = parse_report_sequence(
-                    "expected observation output sequence",
-                    &expected.output_sequence,
-                    true,
-                )?;
-                Ok(AgentStateReportObservationFence {
-                    terminal_epoch: expected.terminal_epoch,
-                    runtime_revision,
-                    output_sequence,
-                })
-            })
-            .transpose()?;
-        let catalog = product_catalog().map_err(report_client_failure)?;
-        let session = catalog
-            .open(&SessionSelector::new(
-                &session_id,
-                workspace_id.clone(),
-            ))
-            .map_err(report_client_failure)?;
-        let descriptor = session.descriptor();
-        if expected_session_fence
-            .as_ref()
-            .is_some_and(|fence| !descriptor.matches_fence(fence))
-        {
-            return Err(report_request_failure(
-                "agent state report fence does not match the current Host generation",
-            ));
-        }
-        // Existing live Hosts predate provider event ids. Preserve their
-        // established Claude hook behavior while new Hosts make delivery
-        // retry/reload idempotent at the runtime authority.
-        let turn_completion_id = turn_completion_id.filter(|_| {
-            descriptor
-                .capabilities
-                .iter()
-                .any(|capability| capability == AGENT_STATE_REPORT_COMPLETION_ID_CAPABILITY)
-        });
-        let report = AgentStateReport {
-            progress: None,
-            identity_only: false,
-            activity,
-            attention,
-            turn_completed,
-            turn_completion_id,
-            causality,
-            working_ttl_ms,
-            conversation_identity,
-            expected_observation,
-            background_work,
-            startup_gate,
-            approval_request,
-            turn_failure,
-            resolved_startup_gate,
-        };
-        if report
-            .conversation_identity
-            .as_ref()
-            .and_then(|identity| identity.expected_fence.as_ref())
-            .is_some_and(|fence| !descriptor.matches_fence(fence))
-        {
-            return Err(report_request_failure(
-                "conversation identity fence does not match the current Host generation",
-            ));
-        }
-        let outcome = match descriptor.session_class {
-            SessionClass::Standalone => session
-                .report_agent_state(report, None)
-                .map_err(report_client_failure)?,
-            SessionClass::Managed => {
-                let current = runtime::ensure_current_build(app).map_err(|error| {
-                    AgentStateReportFailure {
-                        code: "hmux_runtime_unavailable".to_string(),
-                        message: error,
-                    }
-                })?;
-                let working_directory = current.runtime.parent().ok_or_else(|| {
-                    AgentStateReportFailure {
-                        code: "hmux_runtime_unavailable".to_string(),
-                        message: "managed Hmux runtime has no parent directory".to_string(),
-                    }
-                })?;
-                let attach_request = ManagedAttachRequest::new(
-                    &descriptor.session_id,
-                    &descriptor.workspace_id,
-                )
-                .map_err(|error| report_request_failure(error.to_string()))?;
-                let reporter = ManagedAgentStateReporter::new(&current.runtime, working_directory);
-                match expected_session_fence {
-                    Some(expected_fence) => reporter.report_agent_state_for_fence(
-                        attach_request,
-                        report,
-                        expected_fence,
-                    ),
-                    None => reporter.report_agent_state(attach_request, report),
-                }
-                .map_err(report_client_failure)?
-            }
-        };
-        if descriptor.session_class == SessionClass::Managed {
-            if let Some(conversation_id) = reported_conversation_id.as_deref() {
-                if let Err(error) = crate::session_credentials::observe_managed_conversation(
-                    descriptor,
-                    conversation_id,
-                ) {
-                    eprintln!("credential session binding report failed: {error}");
-                }
-            } else if completed_codex_turn_needs_conversation_observation(
-                descriptor.session_class,
-                &descriptor.provider_id,
-                turn_completed,
-                outcome,
-            ) {
-                observe_completed_codex_conversation(app, descriptor);
-            }
-        }
-        Ok(AgentStateReportReceiptSummary {
-            outcome: report_outcome_label(outcome),
-        })
     }
 
     fn report_managed_provider_conversation_identity<R: tauri::Runtime>(
@@ -2420,7 +2031,7 @@ fn encode_bytes(bytes: &[u8]) -> String {
 }
 
 impl ReportedSessionFence {
-    fn into_session_fence(self) -> Result<SessionFence, String> {
+    pub(crate) fn into_session_fence(self) -> Result<SessionFence, String> {
         for (name, value) in [
             ("workspace id", self.workspace_id.as_str()),
             ("session id", self.session_id.as_str()),
@@ -2447,25 +2058,6 @@ impl ReportedSessionFence {
             terminal_epoch: self.terminal_epoch,
         })
     }
-}
-
-fn parse_report_sequence(
-    name: &str,
-    value: &str,
-    allow_zero: bool,
-) -> Result<u64, AgentStateReportFailure> {
-    let parsed = value
-        .parse::<u64>()
-        .ok()
-        .filter(|parsed| allow_zero || *parsed > 0)
-        .filter(|parsed| parsed.to_string() == value)
-        .ok_or_else(|| {
-            report_request_failure(format!(
-                "{name} must be a canonical {}decimal u64",
-                if allow_zero { "" } else { "non-zero " },
-            ))
-        })?;
-    Ok(parsed)
 }
 
 pub(super) fn validate_identifier(name: &str, value: &str) -> Result<(), String> {
@@ -2621,51 +2213,6 @@ mod tests {
             error.starts_with("hmux_state_gc_invalid_mode:"),
             "unknown modes must fail closed with a typed code: {error}"
         );
-    }
-
-    #[test]
-    fn accepted_managed_codex_completion_discovers_a_missing_conversation() {
-        for outcome in [AgentStateReportOutcome::Applied, AgentStateReportOutcome::NoOp] {
-            assert!(completed_codex_turn_needs_conversation_observation(
-                SessionClass::Managed,
-                "codex",
-                true,
-                outcome,
-            ));
-        }
-        for (session_class, provider_id, completed, outcome) in [
-            (
-                SessionClass::Standalone,
-                "codex",
-                true,
-                AgentStateReportOutcome::Applied,
-            ),
-            (
-                SessionClass::Managed,
-                "claude",
-                true,
-                AgentStateReportOutcome::Applied,
-            ),
-            (
-                SessionClass::Managed,
-                "codex",
-                false,
-                AgentStateReportOutcome::Applied,
-            ),
-            (
-                SessionClass::Managed,
-                "codex",
-                true,
-                AgentStateReportOutcome::DroppedExited,
-            ),
-        ] {
-            assert!(!completed_codex_turn_needs_conversation_observation(
-                session_class,
-                provider_id,
-                completed,
-                outcome,
-            ));
-        }
     }
 
     #[test]
@@ -2863,71 +2410,6 @@ mod tests {
         assert_eq!(projected.observed_through_output_seq, "42");
         assert_eq!(projected.conversation_id, "conversation:opaque-1");
         assert_eq!(projected.source, "provider_event");
-    }
-
-    #[test]
-    fn report_outcomes_project_to_wire_labels() {
-        assert_eq!(
-            report_outcome_label(AgentStateReportOutcome::Applied),
-            "applied"
-        );
-        assert_eq!(
-            report_outcome_label(AgentStateReportOutcome::DroppedExited),
-            "dropped_exited"
-        );
-        assert_eq!(report_outcome_label(AgentStateReportOutcome::NoOp), "no_op");
-    }
-
-    #[test]
-    fn report_requests_reject_unbounded_identifiers() {
-        let failure = report_request_failure("workspace id must not be empty");
-        assert_eq!(failure.code, "hmux_invalid_request");
-    }
-
-    #[test]
-    fn report_debug_redacts_provider_conversation_identity() {
-        let request = AgentStateReportRequest {
-            session_id: "session-1".into(),
-            workspace_id: Some("workspace-1".into()),
-            expected_session_fence: None,
-            activity: AgentRuntimeActivity::Waiting,
-            attention: AgentRuntimeAttention::None,
-            turn_completed: false,
-            turn_completion_id: None,
-            causality: None,
-            working_ttl_ms: None,
-            conversation_identity: Some(ReportedProviderConversationIdentity {
-                provider_id: "codex".into(),
-                conversation_id: "conversation-secret".into(),
-                previous_conversation_id: None,
-                expected_fence: None,
-            }),
-            expected_observation: None,
-            background_work: false,
-            approval_request: None,
-            turn_failure: None,
-            startup_gate: None,
-            resolved_startup_gate: None,
-        };
-
-        let debug = format!("{request:?}");
-        assert!(!debug.contains("conversation-secret"));
-        assert!(debug.contains("has_conversation_identity"));
-    }
-
-    #[test]
-    fn report_observation_sequences_require_canonical_decimals() {
-        assert_eq!(
-            parse_report_sequence("runtime revision", "12", false).unwrap(),
-            12
-        );
-        assert_eq!(
-            parse_report_sequence("output sequence", "0", true).unwrap(),
-            0
-        );
-        assert!(parse_report_sequence("runtime revision", "0", false).is_err());
-        assert!(parse_report_sequence("runtime revision", "012", false).is_err());
-        assert!(parse_report_sequence("output sequence", "+1", true).is_err());
     }
 
     #[test]

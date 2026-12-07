@@ -121,7 +121,7 @@ describe("stopping a Run the app has not opened", () => {
     ] } });
     expect(f.operations()).toEqual(["agent_spawn.list"]);
     expect(formatAgentStopReport({ ...report, apiVersion: "dure.agent-stop/v1" }, "nightly-review"))
-      .toContain("dure 'stop' 'agent-scheduled-2' '--backend' 'local' '--yes'");
+      .toContain("dure stop agent-scheduled-2 --backend local --yes");
   });
 
   it("stops the launched Run when a same-named launch stopped before its Agent had a runtime", async () => {

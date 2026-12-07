@@ -802,7 +802,7 @@ describe("Dure Hmux IDE CLI", () => {
     expect(preview.stdout).toContain("Schedule nightly: 1 idle Run would be stopped; workspaces are kept.");
     expect(preview.stdout).toContain("nightly-stuck\tWaiting for input; awaiting report");
     expect(preview.stdout).toContain("Left alone: 1 working.");
-    expect(preview.stdout).toContain("Stop them: dure 'schedule' 'prune' 'nightly' '--backend' 'remote-a' '--yes'");
+    expect(preview.stdout).toContain("Stop them: dure schedule prune nightly --backend remote-a --yes");
     expect(appRequests).toEqual([]);
     expect(operations()).toEqual(["schedule.occurrences"]);
 

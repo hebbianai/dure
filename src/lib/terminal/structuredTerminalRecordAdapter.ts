@@ -432,6 +432,9 @@ function validateAgentIdentity(value: unknown): HmuxAgentIdentity {
 	};
 }
 
+/** What Linux appends to the folder of a process once that folder is removed. */
+const REMOVED_FOLDER_SUFFIX = / \(deleted\)$/;
+
 function validateWorkingDirectory(value: unknown): HmuxWorkingDirectory {
 	if (!isObject(value)) throw new Error("working directory is missing");
 	if (typeof value.terminalEpoch !== "string" || !value.terminalEpoch) {
@@ -453,7 +456,10 @@ function validateWorkingDirectory(value: unknown): HmuxWorkingDirectory {
 	return {
 		terminalEpoch: value.terminalEpoch,
 		observedThroughOutputSeq: value.observedThroughOutputSeq,
-		path: value.path,
+		path:
+			value.source === "process_inspection"
+				? value.path.replace(REMOVED_FOLDER_SUFFIX, "")
+				: value.path,
 		source: value.source,
 	};
 }

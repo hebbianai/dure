@@ -80,6 +80,7 @@ mod orchestration_completion_tests;
 mod orchestration_interaction_answer_tests;
 mod orchestration_interaction_open_tests;
 mod orchestration_observation_tests;
+mod phone_hub_chat_tests;
 mod prompt_recovery_tests;
 mod real_hmux;
 mod run_conversation_observation_tests;
@@ -832,6 +833,52 @@ impl WorkflowPromptActivityObserver for FakePromptActivityObserver {
     }
 }
 
+/// Writes the record a provider keeps for one login under `home`, the
+/// platform home of the fixture's host: in the registered profile directory
+/// `directory`, or the provider's default place without one. The login signs
+/// in to `organization` on `plan`, so recovery reads both as it would from
+/// the provider; Codex keeps the plan as a claim of its stored ID token.
+fn write_provider_login(
+    home: &Path,
+    provider: &str,
+    directory: Option<&str>,
+    organization: &str,
+    plan: &str,
+) {
+    use base64::Engine as _;
+    let profile = directory.map(|directory| home.join("accounts").join(directory));
+    let (path, record) = match provider {
+        "claude" => (
+            profile
+                .unwrap_or_else(|| home.to_path_buf())
+                .join(".claude.json"),
+            json!({"oauthAccount": {
+                "accountUuid": format!("account-{}", directory.unwrap_or("default")),
+                "organizationUuid": organization,
+                "organizationName": format!("Organization {organization}"),
+                "organizationType": plan,
+            }}),
+        ),
+        "codex" => {
+            let claims = json!({"https://api.openai.com/auth": {"chatgpt_plan_type": plan}});
+            let token = format!(
+                "header.{}.signature",
+                base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims.to_string())
+            );
+            (
+                profile
+                    .unwrap_or_else(|| home.join(".codex"))
+                    .join("auth.json"),
+                json!({"tokens": {"account_id": organization, "id_token": token}}),
+            )
+        }
+        other => panic!("no login record for provider {other}"),
+    };
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, record.to_string()).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+}
+
 fn request() -> DelegateOnceRequestV1 {
     DelegateOnceRequestV1 {
         schema_version: DELEGATE_ONCE_SCHEMA_VERSION_V1,
@@ -850,6 +897,18 @@ fn request() -> DelegateOnceRequestV1 {
         target_reference: "backend-profile:local".into(),
         idempotency_key: "workflow-control-plane-1".into(),
         created_at_ms: 1_000,
+    }
+}
+
+/// Transcript roots no fixture writes to.
+fn no_transcripts() -> dure_agent_transcripts::TranscriptLocations {
+    dure_agent_transcripts::TranscriptLocations {
+        roots: dure_provider_profile::transcript::ProviderStateRoots::resolve(
+            Path::new("/nonexistent-home"),
+            None,
+            None,
+        ),
+        home: None,
     }
 }
 
@@ -1272,6 +1331,12 @@ async fn fixture_with_source_launch_authority(
             &descriptor.generation,
             root.path(),
         ),
+        phone_hub: crate::phone_hub::PhoneHubService::new(
+            root.path(),
+            hmux_identity.clone(),
+            no_transcripts(),
+            dure_phone_hub::push::PushService::new(None),
+        ),
         descriptor,
         canonical_descriptor_path,
         projects_catalog_path: root.path().join("backend-projects.json"),
@@ -1288,6 +1353,7 @@ async fn fixture_with_source_launch_authority(
         workflow_prompt_deliverer: Arc::new(prompt_deliverer.clone()),
         workflow_prompt_activity_observer: Arc::new(prompt_activity_observer.clone()),
         workspace_acquirer: Arc::new(workspace_git::GitWorkspaceAcquirer::default()),
+        pull_requests: crate::pull_requests::PullRequestService::on_path(),
         hmux_identity,
         store,
         credential_profiles,
@@ -1553,6 +1619,12 @@ async fn reopen_fixture_service_state_with_prompt_observation(
             &state.descriptor.generation,
             database_path.parent().unwrap(),
         ),
+        phone_hub: crate::phone_hub::PhoneHubService::new(
+            database_path.parent().unwrap(),
+            state.hmux_identity.clone(),
+            no_transcripts(),
+            dure_phone_hub::push::PushService::new(None),
+        ),
         descriptor: state.descriptor.clone(),
         canonical_descriptor_path: state.canonical_descriptor_path.clone(),
         projects_catalog_path: state.projects_catalog_path.clone(),
@@ -1565,6 +1637,7 @@ async fn reopen_fixture_service_state_with_prompt_observation(
         workflow_prompt_deliverer: Arc::new(prompt_deliverer.clone()),
         workflow_prompt_activity_observer: Arc::new(prompt_activity_observer.clone()),
         workspace_acquirer: Arc::new(workspace_git::GitWorkspaceAcquirer::default()),
+        pull_requests: crate::pull_requests::PullRequestService::on_path(),
         hmux_identity: state.hmux_identity.clone(),
         store,
         credential_profiles,
@@ -2767,6 +2840,24 @@ fn fake_stop_runtime_script(reconcile: &Path, stop_calls: &Path, stopped: &Path)
         stop_calls.display(),
         stopped.display(),
     )
+}
+
+/// An executable over the bound is refused for its size, not as one that
+/// cannot run: a debug control plane resolves its own executable (#1246).
+#[test]
+fn an_oversized_executable_is_refused_for_its_size() {
+    let directory = tempfile::tempdir().unwrap();
+    let executable = directory.path().join("oversized");
+    let file = fs::File::create(&executable).unwrap();
+    file.set_len(MAX_LOCAL_EXECUTABLE_BYTES + 1).unwrap();
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let refused = resolve_executable_identity(&executable).err().unwrap();
+
+    assert_eq!(
+        refused.to_string(),
+        "executable identities must not exceed 256 MiB"
+    );
 }
 
 #[test]

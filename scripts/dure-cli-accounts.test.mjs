@@ -177,7 +177,7 @@ const listed = (providerId, profiles, { logins = [], policy = null } = {}) => ({
     ({ schemaVersion: 1, providerId, referenceId, credentialGeneration })), signedOut: [], logins });
 const servesListings = (listings) => ({ body }) => ({ result: listings[body.providerId] ?? listed(body.providerId, []) });
 const FOOTER = [
-  "Switch with: dure runs switch-account RUN --account ID. Any ID of one login selects the same credential.",
+  "Switch with: dure runs switch-account RUN --account NAME, or an account ID. Any ID of one login selects the same credential.",
   "Use the provider's default login, which needs no registration: dure runs switch-account RUN --account default --confirm-restart",
 ];
 
@@ -244,7 +244,7 @@ test("list --json returns each provider's summarized logins", async () => {
   assert.deepEqual(JSON.parse(f.output[0]), { schemaVersion: 1, kind: "dure.accounts.list", backend: "vm",
     providers: [{ providerId: "codex", policy: null, loginsObserved: true, registeredAccounts: [
       { referenceId: "codex-work", aliasReferenceIds: [], credentialGeneration: "credential-v2-work",
-        name: null, profileName: null, signedIn: true, usage: null, agentRan: null }] }] });
+        name: null, profileName: null, signedIn: true, usage: null, organization: null, agentRan: null }] }] });
 
   const { logins: _, ...unobserved } = listed("codex", []);
   const older = fixture(() => ({ result: unobserved }));

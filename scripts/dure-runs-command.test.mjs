@@ -180,6 +180,39 @@ describe("durable Run commands", () => {
     expect(f.requestBackend).toHaveBeenCalledOnce();
     expect(formatRunsCommand(report)).toContain("not liveness");
   });
+  it("lists each Run's observed pull request and the repositories it cannot observe", async () => {
+    const f = fixture();
+    const now = Date.UTC(2026, 11, 6, 12);
+    f.page.runs[0] = { ...f.entry, pullRequests: [
+      { number: 9, url: "https://github.com/example/app/pull/9", openedAtMs: now - 9 * 3_600_000 },
+      { number: 12, url: "https://github.com/example/app/pull/12", openedAtMs: now - 5 * 3_600_000,
+        mergedAtMs: now - 2 * 3_600_000 },
+    ] };
+    f.page.pullRequestObservation = [
+      { repository: "/work/app/.git", reason: "not_authenticated", sinceMs: now - 600_000, retryAtMs: now + 60_000 },
+      { repository: "/work/big/.git", reason: "rate_limited", sinceMs: now, retryAtMs: now + 900_000 },
+    ];
+    const report = await collectRunsCommand({ ...f, opts: { rest: ["list"] } });
+    expect(formatRunsCommand(report, now).split("\n")).toEqual([
+      "NAME\tPROVIDER\tLAUNCH STATE (not liveness)\tPULL REQUEST",
+      `${f.entry.name}\t${f.entry.providerId}\t${f.entry.launchState}\t#12 merged +1`,
+      "Pull requests in /work/app are not observed: the GitHub CLI is not signed in on the backend's host; run gh auth login there (since 10m ago).",
+      "Pull requests in /work/big are not observed: the GitHub API rate limit is spent until it resets (since just now).",
+    ]);
+    const shown = await collectRunsCommand({ ...f, opts: { rest: ["show", f.entry.name] } });
+    const lines = formatRunsCommand(shown, now).split("\n");
+    expect(lines).toContain("Pull request #9: opened 9h ago (https://github.com/example/app/pull/9)");
+    expect(lines).toContain("Pull request #12: merged 2h ago, opened 5h ago (https://github.com/example/app/pull/12)");
+  });
+  it("prints a dash for a Run with no observed pull request and ignores malformed entries", async () => {
+    const f = fixture();
+    f.page.runs[0] = { ...f.entry, pullRequests: [{ number: "12", url: 1 }] };
+    f.page.pullRequestObservation = [{ reason: "failed" }, "nonsense"];
+    const report = await collectRunsCommand({ ...f, opts: { rest: ["list"] } });
+    expect(formatRunsCommand(report).split("\n").slice(1)).toEqual([
+      `${f.entry.name}\t${f.entry.providerId}\t${f.entry.launchState}\t-`,
+    ]);
+  });
   it("shows the backend's selected source without a registry", async () => {
     const f = fixture();
     expect(await collectRunsCommand(f)).toMatchObject({ ok: true, runtime: f.runtime });
@@ -231,6 +264,11 @@ describe("durable Run commands", () => {
     expect(run.mock.calls.filter(([argv]) => !readOnlyNative(argv))).toHaveLength(1);
     expect(report.recovery.continuation.retry).toContain(report.recovery.continuation.operationId);
     expect(f.requestBackend).toHaveBeenCalledTimes(2);
+    const text = formatRunsCommand(report);
+    expect(text).toContain("Status: dure hmux rehost status ");
+    expect(text).toContain("Retry after checking status: dure hmux rehost retry ");
+    expect(text.split("\n").filter((line) => line.includes(f.entry.agentId)))
+      .toEqual([expect.stringMatching(/^Publish once it completed: dure hmux rehost publish /u)]);
   });
   it("does not report a restart as finished while Hmux still applies the confirmed rehost", async () => {
     const f = fixture();
@@ -252,10 +290,10 @@ describe("durable Run commands", () => {
     // Publication waits for completion; nothing was published yet.
     expect(f.requestBackend).toHaveBeenCalledTimes(2);
     const text = formatRunsCommand(report);
-    expect(text).toContain(`${f.entry.agentId}: running (native running)`);
-    expect(text).toContain("Hmux is still applying this rehost");
-    expect(text).toContain(`Status: ${"dure 'hmux' 'rehost' 'status'"}`);
-    expect(text).toContain("Publish: dure 'hmux' 'rehost' 'publish'");
+    expect(text).toContain(`${f.entry.name}: running (native running)`);
+    // Finish alone waits, publishes once and never starts another.
+    expect(text.split("\n").filter((line) => line.includes(f.entry.agentId)))
+      .toEqual([expect.stringMatching(/^Finish: dure hmux rehost finish /u)]);
   });
   it("reports a restart as finished once the native rehost and its binding publication complete", async () => {
     const f = fixture();
@@ -323,7 +361,7 @@ describe("durable Run commands", () => {
       expect(first.recovery.continuation.finish).toEqual(["hmux", "rehost", "finish", f.entry.agentId,
         "--from-session", f.sessionId, "--workspace", f.workspaceId, "--operation-id", operationId,
         "--confirm-restart", "--backend", "local", "--json"]);
-      expect(formatRunsCommand(first)).toContain(`Finish: dure 'hmux' 'rehost' 'finish' '${f.entry.agentId}'`);
+      expect(formatRunsCommand(first)).toContain(`Finish: dure hmux rehost finish ${f.entry.agentId}`);
       // Hmux finishes applying it after the first command stopped waiting.
       f.hmux.complete();
       const finished = await f.resume(true);
@@ -365,7 +403,7 @@ describe("durable Run commands", () => {
         "--operation-id", operationId, "--confirm-restart", "--json"]);
       const text = formatRunsCommand(preview);
       expect(text).toContain(`Hmux is still applying a restart of this Agent (operation ${operationId})`);
-      expect(text).toContain(`Finish: dure 'hmux' 'rehost' 'finish' '${f.entry.agentId}'`);
+      expect(text).toContain(`Finish: dure hmux rehost finish ${f.entry.agentId}`);
       expect(continuation.finish).toContain(operationId);
       expect(text).not.toContain("Start:");
       // The preview only read the journal.
@@ -383,6 +421,8 @@ describe("durable Run commands", () => {
       const finished = await f.resume(true);
       expect(finished).toMatchObject({ ok: true, recovery: { state: "completed", publication: "published",
         receipt: { operationId, replayed: true } } });
+      // A finished restart leaves nothing to run.
+      expect(formatRunsCommand(finished)).not.toContain("dure ");
       expect(f.native("managed-rehost-start")).toEqual([]);
       expect(f.publications().map((request) => request.body.operationId)).toEqual([operationId]);
     });
@@ -534,8 +574,8 @@ else { process.stderr.write("hmux: error: hmux_managed_rehost_unavailable: sourc
         const report = await f.resume(confirmRestart);
         expect(report).toMatchObject({ ok: false, error: { code: "rehost_source_session_missing" } });
         const { agent, project } = f.runtime.projectionContext;
-        expect(report.error.message).toContain("dure 'runs' 'resume' '--conversation' 'conversation-before-reboot' " +
-          `'--provider' '${agent.providerId}' '--project' '${project.projectId}'`);
+        expect(report.error.message).toContain("dure runs resume --conversation conversation-before-reboot " +
+          `--provider ${agent.providerId} --project ${project.projectId}`);
       }
       expect(f.started).toEqual([]);
     });
@@ -604,7 +644,7 @@ describe("Run account switching", () => {
 
   it("tells a Terminal switch to an account no agent has run on to read the new session before sending", async () => {
     const notice = (f) => "The new session may open on a one-time provider notice; " +
-      `check it with dure read ${f.entry.agentId} before sending.`;
+      `check it with dure read ${f.entry.name} before sending.`;
     const fresh = accountFixture("claude", "local", "native_cli", { agentRan: false });
     const preview = await collectRunsCommand(fresh);
     expect(preview.accountSwitch).toMatchObject({ state: "preview", accountAgentRan: false });
@@ -658,7 +698,7 @@ describe("Run account switching", () => {
       requestBackend: f.requestBackend, observation: { schemaVersion: 1, state: "transitioning", agentId: f.entry.agentId } });
     expect(unconfirmed).toMatchObject({ ok: false, error: { code: "account_switch_source_unavailable" } });
     expect(unconfirmed).not.toHaveProperty("source");
-    expect(formatRunAccountSwitch(unconfirmed)).not.toContain("Background work the session started");
+    expect(formatRunAccountSwitch(unconfirmed, { agentId: f.entry.agentId, name: "worker", selector: "worker" })).not.toContain("Background work the session started");
   });
 
   it.each(["claude", "codex"].flatMap((provider) => ["local", "ssh"].flatMap((kind) =>
@@ -695,8 +735,7 @@ describe("Run account switching", () => {
     expect(runsCommandExitCode(report)).toBe(2);
     const text = formatRunsCommand(report);
     expect(text).toContain("The provider did not start on the new account, so nothing is running now.");
-    expect(text).toContain("Resume: dure 'runs' 'resume'");
-    expect(text).toContain("Status: dure 'runtime' 'get'");
+    expect(text).toContain(`Resume: dure runs resume ${f.entry.name} --confirm-restart`);
     expect(text).not.toContain("Retry:");
     expect(text).not.toContain("After an uncertain response");
   });
@@ -796,8 +835,8 @@ describe("Run account switching", () => {
     expect(runsCommandExitCode(report)).not.toBe(0);
     const text = formatRunsCommand(report);
     expect(text).toContain("exited as it started on the new account, and nothing is running now");
-    expect(text).toContain(`Resume: dure 'runs' 'resume' '${f.entry.agentId}' '--confirm-restart' '--backend' 'local'`);
-    expect(text).not.toContain("Retry: dure 'runtime' 'switch'");
+    expect(text).toContain(`Resume: dure runs resume ${f.entry.name} --confirm-restart`);
+    expect(text).not.toContain("Retry: dure runtime switch");
   });
 
   it("does not call a restart running when the provider exits again on the new account", async () => {
@@ -809,7 +848,7 @@ describe("Run account switching", () => {
     expect(f.started).toHaveLength(1);
     const text = formatRunsCommand(report);
     expect(text).toContain("exited again as it started on the new account");
-    expect(text).toContain(`Resume: dure 'runs' 'resume' '${f.entry.agentId}' '--confirm-restart'`);
+    expect(text).toContain(`Resume: dure runs resume ${f.entry.name} --confirm-restart`);
   });
 
   it.each([
@@ -834,7 +873,7 @@ describe("Run account switching", () => {
     const f = accountFixture("codex");
     const report = await collectRunsCommand({ ...f, opts: { ...f.opts, account: "display-name" } });
     expect(report.accountSwitch.error).toMatchObject({ code: "account_switch_account_unavailable" });
-    expect(report.accountSwitch.error.message).toContain("Usable account IDs: work.");
+    expect(report.accountSwitch.error.message).toContain("Usable accounts: work.");
     expect(report.accountSwitch.error.message).toContain("dure recovery get codex --backend local");
   });
 
@@ -894,7 +933,7 @@ describe("Run account switching", () => {
     expect(text).toContain("Nothing was stopped or switched.");
     expect(text).toContain("Still running in the session (1 subagent, 3 shells):\n" +
       "  shell shell-1: Run the release checks\n  subagent a7f3\n  …and 2 more");
-    expect(text).toContain("Retry: dure 'runtime' 'switch'");
+    expect(text).toContain(`Retry once the session is idle: dure runs switch-account ${f.entry.name} --account work --confirm-restart`);
   });
 
   it("names the session cron job that keeps an idle session busy and how to clear it", async () => {
@@ -920,7 +959,7 @@ describe("Run account switching", () => {
     expect(text).toContain("Scheduled in the session (1 recurring, 1 one-time):\n" +
       "  cron e5a8992b: 41 * * * * (recurring)\n  cron d6a2387a: 7 12 26 10 * (one-time)");
     expect(text).toContain("CronDelete");
-    expect(text).toContain("Retry: dure 'runtime' 'switch'");
+    expect(text).toContain(`Retry once the session is idle: dure runs switch-account ${f.entry.name} --account work --confirm-restart`);
   });
 
   it("refuses a Chat-mode switch while background work runs, without the terminal-only hint", async () => {
@@ -947,7 +986,7 @@ describe("Run account switching", () => {
     ["claude", "agent_attention_required", "waiting for an approval or an answer", false],
     ["codex", "agent_working", "a running turn, or background shells", false],
     ["claude", undefined, "busy or has unsent input", false],
-  ])("explains a %s busy refusal (%s) as refused, with the exact retry and no uncertainty", async (provider, reasonCode, reason, claudeHint) => {
+  ])("explains a %s busy refusal (%s) as refused, with the same command to retry and no uncertainty", async (provider, reasonCode, reason, claudeHint) => {
     const f = accountFixture(provider);
     const request = f.requestBackend.getMockImplementation();
     f.requestBackend.mockImplementation(async (backend, r) => {
@@ -966,9 +1005,7 @@ describe("Run account switching", () => {
     const text = formatRunsCommand(report);
     expect(text).toContain(`(refused)`);
     expect(text).toContain(`agent_runtime_source_busy${reasonCode ? ` (${reasonCode})` : ""}: `);
-    expect(text).toContain("Retry: dure 'runtime' 'switch'");
-    expect(text).toContain(continuation.requestId);
-    expect(text).toContain("once the session is idle");
+    expect(text).toContain(`Retry once the session is idle: dure runs switch-account ${f.entry.name} --account work --confirm-restart`);
     expect(text).not.toContain("After an uncertain response");
     expect(f.requestBackend).toHaveBeenCalledTimes(4);
   });
@@ -1068,9 +1105,9 @@ describe("Agents without a Run record", () => {
     expect(report.run).toBeUndefined();
     expect(operations(f)).toEqual(["agent_spawn.list", "agent_runtime.projection.inspect"]);
     const text = formatRunsCommand(report);
-    expect(text).toContain(`worker-resumed (${f.agentId}): stable runtime selection`);
+    expect(text).toContain("worker-resumed: stable runtime selection");
     expect(text).toContain("No Run record");
-    expect(text).toContain(`dure runs switch-account ${f.agentId} --account ACCOUNT_ID`);
+    expect(text).toContain("dure runs switch-account worker-resumed --account <account>");
     expect(text).not.toContain("Operation:");
   });
 
@@ -1107,7 +1144,7 @@ describe("Agents without a Run record", () => {
     const f = appAgentFixture();
     const report = await collectRunsCommand({ ...f, opts: { rest: ["switch-account", "agent-elsewhere"], account: "work" } });
     expect(report).toMatchObject({ ok: false, error: { code: "run_not_found" } });
-    expect(report.error.message).toContain("no managed runtime on backend local");
+    expect(report.error.message).toContain("no managed runtime and no Run record on backend local");
     expect(operations(f)).toEqual(["agent_spawn.list", "agent_runtime.projection.inspect"]);
   });
 
@@ -1124,9 +1161,12 @@ describe("Agents without a Run record", () => {
     ] } });
     expect(operations(f)).not.toContain("agent_runtime.transition");
     const text = formatRunsCommand(report);
-    expect(text).toContain(f.agentId);
-    expect(text).toContain("agent-app-other");
-    expect(text).toContain(`dure 'runs' 'switch-account' '${f.agentId}' '--account' 'work' '--backend' 'local'`);
+    expect(text.split("\n").slice(1)).toEqual([
+      "  worker-resumed\tproject-a\tstable",
+      "    dure runs switch-account project-a/worker-resumed --account work --backend local",
+      "  worker-resumed\tdure\tunmanaged",
+      "    dure runs switch-account dure/worker-resumed --account work --backend local",
+    ]);
   });
 
   const openTarget = async () => ({ state: "requested", spaceId: "space-1", windowLabel: "main" });
@@ -1305,6 +1345,140 @@ describe("Agents without a Run record", () => {
   });
 });
 
+describe("Agents the app lists, selected by name", () => {
+  /** One listed Agent whose name ten earlier Runs in other projects used too,
+   * and the registered account "acc-1", named Work. */
+  function listedFixture({ listed = {}, others = [] } = {}) {
+    const f = fixture();
+    f.entry.name = "claude-1";
+    f.entry.providerId = "claude";
+    Object.assign(f.runtime.receipt, { providerId: "claude", providerConversationRef: "conversation-1" });
+    f.runtime.projectionContext.agent.providerId = "claude";
+    const earlier = Array.from({ length: 10 }, (_, i) => ({ ...f.entry, agentId: `agent-earlier-${i}`,
+      projectId: `project-${i}`, operationId: `${f.entry.operationId}${i}` }));
+    const runs = [f.entry, ...earlier];
+    const profile = { schemaVersion: 1, providerId: "claude", referenceId: "acc-1", credentialGeneration: "generation-2" };
+    f.requestBackend.mockImplementation(async (_profile, request) => {
+      const { selector } = request.body;
+      if (request.operation === "agent_spawn.list") return { result: { ...f.page, runs: runs.filter((run) =>
+        !selector || [run.name, run.agentId, run.operationId].includes(selector)) } };
+      if (request.operation === "agent_runtime.projection.inspect") return { result: request.body.agentId === f.entry.agentId
+        ? f.runtime : { schemaVersion: 1, state: "unmanaged", agentId: request.body.agentId } };
+      if (request.operation === "provider_recovery.get") return { result: { schemaVersion: 1, profiles: [profile],
+        policy: { accounts: [{ name: "Work", profile }] } } };
+      if (request.operation === "agent_runtime.transition") return { result: { schemaVersion: 1, receipt: {
+        ...f.runtime.receipt, selectionRevision: 2, executionProfile: request.body.targetExecutionProfile } } };
+      throw new Error(`Unexpected operation ${request.operation}`);
+    });
+    const registry = { state: "available", agents: [
+      { id: f.entry.agentId, name: "claude-1", project: "app", provider: "claude", sessionId: "session-1",
+        runtimeBinding: { source: "local", hostId: "local" }, ...listed }, ...others] };
+    const collect = (args) => collectRunsCommand({ ...f, opts: parseRunsOptions(args), loadRegistry: () => registry });
+    return { ...f, earlier, registry, collect };
+  }
+  const namesake = { id: "agent-namesake", name: "claude-1", project: "site", sessionId: "session-2" };
+  const rawIds = (text) => text.split("\n").filter((line) => /agent-[0-9a-z]/u.test(line));
+
+  it("switches the one listed Agent of a name that earlier Runs used, to an account by its name", async () => {
+    const f = listedFixture();
+    const preview = await f.collect(["switch-account", "claude-1", "--account", "Work"]);
+    expect(preview).toMatchObject({ ok: true, run: { agentId: f.entry.agentId, selector: "claude-1" },
+      accountSwitch: { state: "preview", account: "acc-1", accountLabel: "Work" } });
+    // JSON keeps the exact command.
+    expect(preview.accountSwitch.continuation.start.slice(0, 6)).toEqual(
+      ["runtime", "switch", f.entry.agentId, "terminal", "--account", "acc-1"]);
+    const text = formatRunsCommand(preview);
+    expect(text.split("\n")[0]).toBe("claude-1: account Work (preview)");
+    expect(text).toContain("Apply: dure runs switch-account claude-1 --account Work --confirm-restart\n");
+    expect(text).not.toContain("acc-1");
+    expect(rawIds(text)).toEqual([`ID: ${f.entry.agentId}`]);
+
+    const applied = await f.collect(["switch-account", "claude-1", "--account", "Work", "--confirm-restart"]);
+    expect(applied).toMatchObject({ accountSwitch: { state: "completed" } });
+    expect(f.requestBackend.mock.calls.at(-1)[1].body).toMatchObject({ agentId: f.entry.agentId,
+      targetExecutionProfile: { reference_id: "acc-1", credential_generation: "generation-2" } });
+  });
+
+  it("takes and prints project/name only when two listed Agents share the name", async () => {
+    const f = listedFixture({ others: [namesake] });
+    const refused = await f.collect(["show", "claude-1"]);
+    expect(refused).toMatchObject({ ok: false, error: { code: "run_selector_ambiguous",
+      candidates: [{ agentId: f.entry.agentId, selector: "app/claude-1" }, { agentId: "agent-namesake", selector: "site/claude-1" }] } });
+    expect(rawIds(formatRunsCommand(refused))).toEqual([]);
+    const shown = await f.collect(["show", "app/claude-1"]);
+    expect(shown).toMatchObject({ ok: true, run: { agentId: f.entry.agentId } });
+    const text = formatRunsCommand(shown);
+    expect(text.split("\n")[0]).toBe("app/claude-1: stable runtime selection");
+    expect(text).toContain("Recover: dure runs resume app/claude-1\n");
+    expect(rawIds(text)).toEqual([`ID: ${f.entry.agentId}`]);
+  });
+
+  it("quotes a display name that is not one plain word", async () => {
+    const f = listedFixture({ listed: { displayName: "Fix the login" } });
+    const text = formatRunsCommand(await f.collect(["show", "Fix the login"]));
+    expect(text).toContain("Recover: dure runs resume 'Fix the login'\n");
+  });
+
+  it("does not take an Agent the app lists on another backend for a Run on this one", async () => {
+    const f = listedFixture({ listed: { id: "agent-remote", runtimeBinding: { source: "ssh", hostId: "devbox" } } });
+    const report = await f.collect(["show", "claude-1"]);
+    // Only the Runs this backend recorded are left, and none is listed.
+    expect(report).toMatchObject({ ok: false, error: { code: "run_selector_ambiguous" } });
+    expect(report.error.candidates.map((candidate) => candidate.agentId)).not.toContain("agent-remote");
+  });
+
+  it("keeps the ID for an earlier Run, whose name selects another Agent now", async () => {
+    const f = listedFixture();
+    const text = formatRunsCommand(await f.collect(["show", "agent-earlier-3"]));
+    expect(text.split("\n")[0]).toBe("claude-1: unmanaged runtime selection");
+    expect(text).toContain("Recover: dure runs resume agent-earlier-3");
+  });
+
+  it("lists Runs by name, with no Agent ID", async () => {
+    const f = listedFixture({ others: [namesake] });
+    const text = formatRunsCommand(await f.collect(["list"]));
+    expect(text.split("\n")[1]).toBe("app/claude-1\tclaude\tsucceeded\t-");
+    expect(rawIds(text)).toEqual([]);
+  });
+
+  it("keeps the exact command, and no other ID, for a switch whose outcome is unknown", async () => {
+    const f = listedFixture();
+    const answer = f.requestBackend.getMockImplementation();
+    f.requestBackend.mockImplementation(async (profile, request) => {
+      if (request.operation === "agent_runtime.transition") throw new BackendTransportError("backend_transport_timeout");
+      return answer(profile, request);
+    });
+    const report = await f.collect(["switch-account", "claude-1", "--account", "Work", "--confirm-restart"]);
+    expect(report.accountSwitch.state).toBe("unconfirmed");
+    const text = formatRunsCommand(report);
+    expect(text).toContain("Status: dure runs show claude-1\n");
+    expect(rawIds(text)).toEqual([expect.stringMatching(/^Retry: dure runtime switch agent-.* --idempotency-key /u)]);
+  });
+
+  it("repeats a chosen backend in the commands it prints", async () => {
+    const f = listedFixture();
+    const text = formatRunsCommand(await f.collect(["show", "claude-1", "--backend", "local"]));
+    expect(text).toContain("Recover: dure runs resume claude-1 --backend local\n");
+  });
+
+  it("refuses an account name two registered accounts share", async () => {
+    const f = listedFixture();
+    const answer = f.requestBackend.getMockImplementation();
+    f.requestBackend.mockImplementation(async (profile, request) => {
+      const response = await answer(profile, request);
+      if (request.operation !== "provider_recovery.get") return response;
+      const second = { ...response.result.profiles[0], referenceId: "acc-2",
+        credentialGeneration: "generation-3" };
+      response.result.profiles.push(second);
+      response.result.policy.accounts.push({ name: "Work", profile: second });
+      return response;
+    });
+    const report = await f.collect(["switch-account", "claude-1", "--account", "Work"]);
+    expect(report).toMatchObject({ ok: false, error: { code: "account_switch_account_unavailable" } });
+    expect(report.error.message).toContain("Several claude accounts on backend local are named Work. Usable accounts: acc-1, acc-2.");
+  });
+});
+
 describe("Run selector ambiguity", () => {
   it("lists every matching Run with its project, launch state and exact retry command", async () => {
     const f = fixture();
@@ -1321,7 +1495,7 @@ describe("Run selector ambiguity", () => {
     // The failed launch's Agent has a runtime, so it is still a target.
     expect(f.requestBackend.mock.calls.map((c) => [c[1].operation, c[1].body.agentId])).toEqual([
       ["agent_spawn.list", undefined], ["agent_runtime.projection.inspect", "agent-other"]]);
-    expect(formatRunsCommand(report)).toContain("dure 'runs' 'resume' 'agent-other' '--backend' 'local'");
+    expect(formatRunsCommand(report)).toContain("dure runs resume agent-other --backend local");
   });
 
   /** Same-named launches that stopped in `states`; the backend holds no
@@ -1432,7 +1606,7 @@ describe("Closed Agents", () => {
     expect(c.start).toEqual(["runtime", "switch", f.entry.agentId, "terminal", "--expected-revision", "4",
       "--idempotency-key", c.requestId, "--backend", "local", "--json"]);
     expect(c.retry).toEqual(c.start);
-    expect(formatRunsCommand(preview)).toContain("Restart: dure 'runtime' 'switch'");
+    expect(formatRunsCommand(preview)).toContain(`Restart: dure runs resume ${f.entry.name} --confirm-restart`);
     expect(f.requestBackend.mock.calls.map((call) => call[1].operation)).toEqual(["agent_spawn.list", "agent_runtime.projection.inspect"]);
 
     f.requestBackend.mockClear();
@@ -1467,9 +1641,9 @@ describe("Closed Agents", () => {
     expect(resume).toMatchObject({ ok: false, error: { code: "rehost_native_source_unavailable" } });
     expect(resume.error.message).toContain("stopped and removed, for example by dure stop, so it cannot restart in place");
     expect(resume.error.message).toContain(
-      `dure 'runs' 'resume' '--conversation' 'conversation-closed' '--provider' 'claude' '--project' '${f.entry.projectId}'`);
+      `dure runs resume --conversation conversation-closed --provider claude --project ${f.entry.projectId}`);
     expect(resume.error.message).not.toContain("--worktree");
-    expect(formatRunsCommand(resume)).not.toContain("Restart: dure 'runtime' 'switch'");
+    expect(formatRunsCommand(resume)).not.toContain("Restart: dure runtime switch");
     const accountSwitch = await collectRunsCommand({ ...f, opts: { rest: ["switch-account", f.entry.name], account: "work", confirmRestart: true } });
     expect(accountSwitch).toMatchObject({ ok: false, error: { code: "account_switch_source_unavailable" } });
     expect(accountSwitch.error.message).toContain("cannot restart in place");
@@ -1488,7 +1662,7 @@ describe("Closed Agents", () => {
     Object.assign(f.closed, { closedBy: "agent_removal", providerConversationRef: "conversation-closed" });
     const resume = await collectRunsCommand({ ...f, opts: { rest: ["resume", f.entry.name] } });
     expect(resume).toMatchObject({ ok: false, error: { code: "rehost_native_source_unavailable" } });
-    expect(resume.error.message).toContain(`'--project' '${f.entry.projectId}' '--worktree' '/repo/.worktrees/it'\\''s-worker'`);
+    expect(resume.error.message).toContain(`--project ${f.entry.projectId} --worktree '/repo/.worktrees/it'\\''s-worker'`);
   });
 
   it("still restarts a close the runtime stop owns", async () => {
@@ -1565,7 +1739,7 @@ describe("Unfinished runtime changes", () => {
     const text = formatRunsCommand(report);
     expect(text).toContain("did not start its provider, so nothing is running");
     expect(text).toContain("as it was before that change, with the same account, mode, folder and conversation");
-    expect(text).toContain("Restart: dure 'runtime' 'switch'");
+    expect(text).toContain(`Restart: dure runs resume ${f.entry.name} --confirm-restart`);
     expect(f.run).not.toHaveBeenCalled();
   });
 
@@ -1657,7 +1831,7 @@ describe("Chat Agents", () => {
     expect(f.run).not.toHaveBeenCalled();
     const text = formatRunsCommand(report);
     expect(text).toContain("If its provider process ended, the backend relaunches it on the same conversation");
-    expect(text).toContain("Recover: dure 'runs' 'resume'");
+    expect(text).toContain("Recover: dure runs resume");
   });
 
   it("relaunches a Chat Agent whose provider ended through the backend's recover, fenced to the observed binding", async () => {
@@ -1703,7 +1877,7 @@ describe("Chat Agents", () => {
     const text = formatRunsCommand(report);
     expect(text).toContain("This backend cannot relaunch a Chat Agent whose provider ended. Update Dure on the backend's host");
     expect(text).not.toContain("nothing was restarted.\n");
-    expect(text).toContain("Recover: dure 'runs' 'resume'");
+    expect(text).toContain(`Retry after checking status: dure runs resume ${f.entry.name} --confirm-restart`);
   });
 
   it.each([
@@ -1718,7 +1892,7 @@ describe("Chat Agents", () => {
     const text = formatRunsCommand(report);
     expect(text).toContain(`${code}: `);
     expect(text).toContain(guidance);
-    expect(text).toContain("Status: dure 'runtime' 'get'");
+    expect(text).toContain(`Status: dure runs show ${f.entry.name}`);
   });
 
   it.each([
@@ -1789,7 +1963,7 @@ describe("Resume from a provider conversation ID", () => {
       "--provider", "claude", "--project", "dure", "--name", "claude-resume", "--account", "default",
       "--idempotency-key", "resume-key-1", "--confirm-restart", "--backend", "local", "--json"]);
     const text = formatRunsCommand(report);
-    expect(text).toContain("Apply: dure 'runs' 'resume' '--conversation'");
+    expect(text).toContain("Apply: dure runs resume --conversation");
     expect(text).toContain("never stops that session");
     expect(runsCommandExitCode(report)).toBe(0);
   });
@@ -1820,7 +1994,7 @@ describe("Resume from a provider conversation ID", () => {
     expect(f.requestBackend.mock.calls[1][1].body).toEqual({ schemaVersion: 1, operationId: f.planned.operationId,
       planToken: f.planned.plan.planToken, expectedLastSequence: f.planned.lastSequence, prompt: null });
     const text = formatRunsCommand(report);
-    expect(text).toContain(`Agent: ${f.planned.plan.agentId}`);
+    expect(text).toContain(`Agent: ${f.planned.plan.request.agentName} in project`);
     expect(text).toContain(`Open: dure runs open ${f.planned.plan.agentId} --space <space-id>`);
     expect(runsCommandExitCode(report)).toBe(0);
   });
@@ -1839,8 +2013,8 @@ describe("Resume from a provider conversation ID", () => {
       conversationResume: { state: "refused", execution: "refused" } });
     expect(report.conversationResume.error.message).toContain("left running");
     const text = formatRunsCommand(report);
-    expect(text).toContain("Retry: dure 'runs' 'resume' '--conversation'");
-    expect(text).toContain("'--idempotency-key' 'resume-key-1'");
+    expect(text).toContain("Retry: dure runs resume --conversation");
+    expect(text).toContain("--idempotency-key resume-key-1");
     expect(runsCommandExitCode(report)).toBe(2);
   });
 

@@ -12,6 +12,7 @@ pub fn is_durable_agent_observation(operation: &str) -> bool {
             | "agent_goal.get"
             | "agent_manager.changes.subscribe"
             | "agent_manager.links"
+            | "agent_recovery.pin.get"
             | "agent_recovery.read"
             | "agent_recovery.waits"
             | "agent_runtime.changes.subscribe"

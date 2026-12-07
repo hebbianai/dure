@@ -1410,21 +1410,20 @@ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
 name = "dure"
-version = "0.2.93"
+version = "0.2.97"
 dependencies = [
  "base64 0.23.1",
  "block2",
  "chrono",
  "dirs",
+ "dure-agent-transcripts",
  "dure-app",
  "dure-app-sqlite",
  "dure-git-checkout",
- "dure-hub-conversation",
  "dure-hub-protocol",
+ "dure-phone-hub",
  "dure-provider-adapter",
- "dure-provider-hooks",
  "dure-provider-profile",
- "dure-relay",
  "dure-session-runtime",
  "dure-source-control",
  "fs2",
@@ -1441,16 +1440,13 @@ dependencies = [
  "libc",
  "mac-notification-sys",
  "memchr",
- "notify",
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
  "objc2-user-notifications",
  "portable-pty",
  "qrcode",
- "rcgen",
  "reqwest",
- "ring",
  "rustls",
  "serde",
  "serde_json",
@@ -1473,6 +1469,15 @@ dependencies = [
  "tokio",
  "toml 1.2.2+spec-1.1.0",
  "windows 0.62.2",
+]
+
+[[package]]
+name = "dure-agent-transcripts"
+version = "0.1.0"
+dependencies = [
+ "dure-provider-profile",
+ "notify",
+ "serde",
 ]
 
 [[package]]
@@ -1543,6 +1548,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "dure-phone-hub"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "dure-agent-transcripts",
+ "dure-app",
+ "dure-hub-conversation",
+ "dure-hub-protocol",
+ "dure-provider-adapter",
+ "dure-provider-hooks",
+ "dure-provider-profile",
+ "fs2",
+ "getrandom 0.4.3",
+ "hmux-client",
+ "hmux-runtime-contract",
+ "hmux-session-protocol",
+ "rcgen",
+ "ring",
+ "rustls",
+ "serde",
+ "serde_json",
+ "subtle",
+ "tempfile",
+ "terminal-state-protocol",
+ "tokio",
+ "ureq",
+ "url",
+]
+
+[[package]]
 name = "dure-provider-adapter"
 version = "0.1.0"
 dependencies = [
@@ -1584,17 +1619,6 @@ dependencies = [
  "same-file",
  "serde",
  "serde_json",
-]
-
-[[package]]
-name = "dure-relay"
-version = "0.1.0"
-dependencies = [
- "dure-hub-protocol",
- "ring",
- "rustls-pki-types",
- "rustls-webpki",
- "serde",
 ]
 
 [[package]]
@@ -2571,7 +2595,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-client"
-version = "0.2.93"
+version = "0.2.97"
 dependencies = [
  "dirs",
  "fs2",
@@ -2592,7 +2616,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-host"
-version = "0.2.93"
+version = "0.2.97"
 dependencies = [
  "fs2",
  "hmux-local-platform",
@@ -2605,7 +2629,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-local-platform"
-version = "0.2.93"
+version = "0.2.97"
 dependencies = [
  "hmux-session-protocol",
  "libc",
@@ -2614,7 +2638,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-runtime-contract"
-version = "0.2.93"
+version = "0.2.97"
 dependencies = [
  "hmux-session-protocol",
  "serde",
@@ -2623,7 +2647,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-session-protocol"
-version = "0.2.93"
+version = "0.2.97"
 dependencies = [
  "base64 0.23.1",
  "hebbian-agent-provider",
@@ -2633,7 +2657,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-ssh-transport"
-version = "0.2.93"
+version = "0.2.97"
 dependencies = [
  "hmux-client",
  "hmux-runtime-contract",
@@ -5085,6 +5109,7 @@ version = "0.23.46"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "48e13bd8c0e9365c43cfa5c9e8f9ad49d3c8444926c9aac819e0e4dc503c8fdf"
 dependencies = [
+ "log",
  "once_cell",
  "ring",
  "rustls-pki-types",
@@ -5418,9 +5443,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.154"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",
@@ -6591,7 +6616,7 @@ dependencies = [
 
 [[package]]
 name = "terminal-state-protocol"
-version = "0.2.93"
+version = "0.2.97"
 dependencies = [
  "prost",
 ]
@@ -7070,6 +7095,34 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
+name = "ureq"
+version = "3.5.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3ac5cecf619ca81f66a96482db09687c9f7465af65f4300a8c30cca05bd5a59d"
+dependencies = [
+ "base64 0.23.1",
+ "log",
+ "percent-encoding",
+ "rustls",
+ "rustls-pki-types",
+ "rustls-platform-verifier",
+ "ureq-proto",
+ "utf8-zero",
+]
+
+[[package]]
+name = "ureq-proto"
+version = "0.7.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cab9375d563e483ef4fa1268fbd7c0fefc0e39598920872e1e7eff4f05210b57"
+dependencies = [
+ "base64 0.23.1",
+ "http",
+ "httparse",
+ "log",
+]
+
+[[package]]
 name = "url"
 version = "2.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7099,6 +7152,12 @@ name = "utf-8"
 version = "0.7.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "09cc8ee72d2a9becf2f2febe0205bbed8fc6615b7cb429ad062dc7b7ddd036a9"
+
+[[package]]
+name = "utf8-zero"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b8c0a043c9540bae7c578c88f91dda8bd82e59ae27c21baca69c8b191aaf5a6e"
 
 [[package]]
 name = "utf8_iter"

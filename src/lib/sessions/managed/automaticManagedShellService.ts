@@ -7,9 +7,10 @@ import {
 } from "@/lib/scheduling/maintenanceLaneInterval";
 import { hmuxManagedShellReady } from "@/lib/hmux/standalone/hmuxStandaloneRollout";
 import {
-	executeStandaloneHmuxRecovery,
-	inspectStandaloneHmuxRecovery,
-} from "@/lib/hmux/standalone/standaloneHmuxRecovery";
+	restoreStandaloneShell,
+	type StandaloneShellRestore,
+	standaloneShellPaneById,
+} from "@/lib/hmux/standalone/standaloneShellRestore";
 import { hmux } from "@/lib/ipc";
 import {
 	type AutomaticManagedShellCandidate,
@@ -21,6 +22,7 @@ import {
 	observeManagedControlPlane,
 } from "@/lib/sessions/managed/managedControlPlaneObservation";
 import {
+	type AutomaticStandaloneRebootRecoveryCandidate,
 	automaticManagedShellRebootRecoveryCandidates,
 	automaticStandaloneRebootRecoveryCandidates,
 } from "@/lib/sessions/managed/managedRebootRecovery";
@@ -31,12 +33,15 @@ import {
 	managedShellMigrationTargetBinding,
 	projectManagedShellMigrationLayout,
 } from "@/lib/sessions/managed/managedShellMigration";
+import { sessionHasAgent } from "@/lib/sessions/runtime/runningProvider";
 import { publishHmuxPaneHealthObservation } from "@/lib/terminal/hmuxPaneHealthStore";
 import { isTerminalPaneBindingV1 } from "@/lib/terminal/terminalBinding";
 import { hmuxPaneHealthId } from "@/lib/terminal/terminalHealth";
 import { mountedDockviewEntries } from "@/lib/workspace/dock/dockRegistry";
 import { panelsFromLayout } from "@/lib/workspace/layout/layoutLifecycle";
 import { publishLayoutPush } from "@/lib/workspace/layout/layoutPushChannel";
+import { paneActionPending } from "@/lib/workspace/pane/paneActionRegistry";
+import { runPaneRehost } from "@/lib/workspace/pane/paneRehost";
 import { useStore } from "@/store";
 
 const INITIAL_DELAY_MS = 2_000;
@@ -156,11 +161,7 @@ function candidates(
 			sourceConsumerCount:
 				consumerCounts.get(sourceKey(binding.workspaceId, binding.sessionId)) ??
 				0,
-			agentDetected: Boolean(
-				state.sessionAgentPin[binding.sessionId] ??
-					state.sessionAgent[binding.sessionId] ??
-					state.agents.some((agent) => agent.sessionId === binding.sessionId),
-			),
+			agentDetected: sessionHasAgent(binding.sessionId, state),
 			desktopVisible:
 				observation.visibleDesktopIds.has(desktopId) ||
 				mountedDesktopIds.has(desktopId),
@@ -229,29 +230,58 @@ async function promote(
 	await retryPendingMigration(payload);
 }
 
+function rebootStaleManagedShells(observation: Observation) {
+	const { agents, layouts, sessionAgent } = useStore.getState();
+	return automaticManagedShellRebootRecoveryCandidates({
+		agents,
+		layouts,
+		sessionAgent,
+		sessions: observation.sessions,
+		visibleDesktopIds: observation.visibleDesktopIds,
+	});
+}
+
+function rebootStaleStandaloneShells(observation: Observation) {
+	const { agents, layouts, sessionAgent } = useStore.getState();
+	return automaticStandaloneRebootRecoveryCandidates({
+		agents,
+		layouts,
+		sessionAgent,
+		sessions: observation.sessions,
+		visibleDesktopIds: observation.visibleDesktopIds,
+	});
+}
+
+/** Bring one stale standalone shell back as the pane's one runtime
+ * replacement: its own recovery and its Rehost wait for it, and one already
+ * running wins. */
+async function restoreStaleStandaloneShell(
+	candidate: AutomaticStandaloneRebootRecoveryCandidate,
+): Promise<StandaloneShellRestore> {
+	const freshObservation = await observe({ maxAgeMs: 0 });
+	const current = freshObservation
+		? rebootStaleStandaloneShells(freshObservation).find(
+				(entry) => entry.identity === candidate.identity,
+			)
+		: undefined;
+	if (!current || paneActionPending(current.panelId, "rehost")) {
+		return "settled";
+	}
+	const pane = await standaloneShellPaneById(current.panelId);
+	publishPaneRecoveryState(current, "recovering", "automatic_reboot_recovery");
+	return runPaneRehost(current.panelId, () =>
+		restoreStandaloneShell(pane, current.source),
+	);
+}
+
 async function recoverRebootStaleShells(
 	observation: Observation,
 	failedAt: Map<string, number>,
 ): Promise<boolean> {
-	const snapshot = useStore.getState();
-	const claimedSessionIds = new Set([
-		...snapshot.agents.map((agent) => agent.sessionId),
-		...Object.keys(snapshot.sessionAgent),
-		...Object.keys(snapshot.sessionAgentPin),
-	]);
-	const managedCandidates = automaticManagedShellRebootRecoveryCandidates({
-		layouts: snapshot.layouts,
-		sessions: observation.sessions,
-		visibleDesktopIds: observation.visibleDesktopIds,
-		claimedSessionIds,
-	});
-	const standaloneCandidates = automaticStandaloneRebootRecoveryCandidates({
-		layouts: snapshot.layouts,
-		sessions: observation.sessions,
-		visibleDesktopIds: observation.visibleDesktopIds,
-	});
+	const managedCandidates = rebootStaleManagedShells(observation);
+	const standaloneCandidates = rebootStaleStandaloneShells(observation);
 	const now = Date.now();
-	for (const candidate of [...managedCandidates, ...standaloneCandidates]) {
+	for (const candidate of managedCandidates) {
 		if (now - (failedAt.get(candidate.identity) ?? 0) < FAILURE_COOLDOWN_MS) {
 			continue;
 		}
@@ -280,18 +310,9 @@ async function recoverRebootStaleShells(
 				async () => {
 					const freshObservation = await observe({ maxAgeMs: 0 });
 					if (!freshObservation) return false;
-					const freshState = useStore.getState();
-					const freshClaimedSessionIds = new Set([
-						...freshState.agents.map((agent) => agent.sessionId),
-						...Object.keys(freshState.sessionAgent),
-						...Object.keys(freshState.sessionAgentPin),
-					]);
-					return automaticManagedShellRebootRecoveryCandidates({
-						layouts: freshState.layouts,
-						sessions: freshObservation.sessions,
-						visibleDesktopIds: freshObservation.visibleDesktopIds,
-						claimedSessionIds: freshClaimedSessionIds,
-					}).some((entry) => entry.identity === candidate.identity);
+					return rebootStaleManagedShells(freshObservation).some(
+						(entry) => entry.identity === candidate.identity,
+					);
 				},
 			);
 			if (!result) continue;
@@ -320,28 +341,10 @@ async function recoverRebootStaleShells(
 			continue;
 		}
 		try {
-			const freshObservation = await observe({ maxAgeMs: 0 });
-			const current = freshObservation
-				? automaticStandaloneRebootRecoveryCandidates({
-						layouts: useStore.getState().layouts,
-						sessions: freshObservation.sessions,
-						visibleDesktopIds: freshObservation.visibleDesktopIds,
-					}).find((entry) => entry.identity === candidate.identity)
-				: undefined;
-			if (!current) continue;
-			const inspection = await inspectStandaloneHmuxRecovery(current.panelId);
-			if (
-				!inspection ||
-				inspection.source.desktopId !== current.desktopId ||
-				inspection.source.panelId !== current.panelId ||
-				inspection.source.sessionId !== current.source.sessionId ||
-				inspection.source.workspaceId !== current.source.workspaceId
-			) {
-				continue;
+			if ((await restoreStaleStandaloneShell(candidate)) === "restored") {
+				failedAt.delete(candidate.identity);
+				changed = true;
 			}
-			await executeStandaloneHmuxRecovery(inspection);
-			failedAt.delete(candidate.identity);
-			changed = true;
 		} catch (error) {
 			publishPaneRecoveryState(
 				candidate,

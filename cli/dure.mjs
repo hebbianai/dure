@@ -2115,7 +2115,7 @@ const RUN_HELP = `dure run — backend-owned Run + optional connected-client pan
 Usage:
   dure run [--project ID | --path PATH] [--provider ID] [--name NAME]
            [--worktree NAME [--base-commit SHA] [--branch REF]]
-           [--setup-command COMMAND] [--account ACCOUNT_ID|default]
+           [--setup-command COMMAND] [--account ACCOUNT_ID|default] [--no-recovery]
            [--runtime chat|terminal] [--send-delivery inbox]
            [--permission-override require_approvals|auto_edit|bypass_approvals]
            [--skip-permissions]
@@ -2155,13 +2155,13 @@ dure send to it becomes a tracked message, options that only terminal input has 
 and nothing falls back to terminal input. The Run records the choice, and neither the agent nor a
 prompt can change it; the person keeps typing in the terminal. An inbox needs a terminal session,
 so it starts one (it cannot be combined with --runtime chat). summary.sendDelivery reports it.
-A connected current app supplies its selected provider account, including headless Runs.
---account selects an exact account ID; --account default uses the provider default.
-It accepts app account IDs and the IDs registered on the backend, the same IDs
-runs switch-account accepts; dure recovery get PROVIDER lists registered IDs.
-Without account-selection support, omitted --account uses the provider default.
-A registered ID starts the Run even when the app cannot be reached; an omitted
---account then fails before launch, because the app's selected account is unknown.
+A connected current app supplies its selected provider account, including headless Runs. --account
+selects an exact account ID; --account default uses the provider default. It accepts app account IDs and
+the IDs registered on the backend, the same IDs runs switch-account accepts; dure recovery get PROVIDER
+lists registered IDs. --no-recovery keeps the Agent on that account: automatic account recovery never
+moves it (dure runs recovery NAME on|off changes that later). Without account-selection support, omitted
+--account uses the provider default. A registered ID starts the Run even when the app cannot be reached;
+an omitted --account then fails before launch, because the app's selected account is unknown.
 The Run receipt executionProfile identifies the credential reference and generation.
 With --json the receipt starts with summary: agentId, sessionId, workspaceId, panelId,
 spaceId, state (the Run receipt state), presentation (the pane outcome),
@@ -2280,7 +2280,7 @@ async function cmdLegacySpawnReuse(opts, prompt, positionalPrompt, providerId) {
     opts.permissionOverride !== undefined ||
     opts.setupCommand !== undefined ||
     opts.runtime !== undefined || opts.sendDelivery !== undefined ||
-    opts.backendSpecified === true || opts.account !== undefined ||
+    opts.backendSpecified === true || opts.account !== undefined || opts.noRecovery === true ||
     opts.mergePolicy !== undefined ||
     hasRunParentOptions(opts)
   ) {
@@ -2525,7 +2525,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     ...runInterface,
     parent: runParent.parent,
     sendDelivery: opts.sendDelivery,
-    notify: opts.notify,
+    notify: opts.notify, noRecovery: opts.noRecovery === true,
     backend,
     deadlineMs,
     verbose: opts.verbose === true,
@@ -4147,7 +4147,7 @@ Usage:
   dure runs list|show|open|resume    Discover and recover durable Runs, including headless Runs
   dure runs move <name-or-id> --project ID
                                    Preview moving a stopped Codex conversation to another project
-  dure runs switch-account <name-or-id> --account ACCOUNT_ID|default [--confirm-restart]
+  dure runs switch-account <name-or-id> --account ACCOUNT|default [--confirm-restart]
                                       Preview or apply a same-conversation account switch (Claude and Codex)
   dure runs parent <name-or-id>... --parent AGENT | --no-parent | --run-parent
                                       Put agents under another agent of their project, or at the top level

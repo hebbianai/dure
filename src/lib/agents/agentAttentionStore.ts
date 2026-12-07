@@ -1,5 +1,8 @@
 import { create } from "zustand";
-import type { SignedOutSwitch } from "@/lib/agents/accountRecoveryContract";
+import type {
+  RecoveryHold,
+  SignedOutSwitch,
+} from "@/lib/agents/accountRecoveryContract";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 
 /** attention 에피소드의 알림 분류 — 표시 상태(blocked)만으로는 승인과 단순
@@ -32,6 +35,11 @@ export interface AgentRecoveryFacts {
   /** The Agents whose backend this window has not heard from yet, so what
    *  its recovery does for them is not known: not known is not "nothing". */
   readonly unknown: Record<string, true>;
+  /** agentId → why recovery keeps a waiting Agent on its own account. */
+  readonly held?: Record<string, RecoveryHold>;
+  /** agentId → whether a person kept the Agent on its account, for each
+   *  Agent whose backend lists its pins. Absent for the rest: not known. */
+  readonly pinned?: Record<string, boolean>;
 }
 
 interface AgentAttentionStore {
@@ -65,6 +73,12 @@ interface AgentAttentionStore {
   /** The Agents whose recovery facts this window does not know yet; a
    *  sign-out episode waits for them before it calls anyone. */
   recoveryUnknown: AgentRecoveryFacts["unknown"];
+  /** agentId → why its backend's recovery keeps the waiting Agent on its
+   *  own account, as that backend last reported. */
+  recoveryHeld: Record<string, RecoveryHold>;
+  /** agentId → whether a person kept the Agent on its account, as its
+   *  backend last listed; absent while that is not known. */
+  recoveryPinned: Record<string, boolean>;
   /** Recovery wait runtime only — the merged facts of every backend. Equal
    *  content keeps the previous records, so readers keyed on them hold. */
   setRecoveryFacts: (facts: AgentRecoveryFacts) => void;
@@ -130,7 +144,9 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
   recoveryWaits: {},
   signedOutSwitches: {},
   recoveryUnknown: {},
-  setRecoveryFacts: ({ waits, signedOutSwitches, unknown }) =>
+  recoveryHeld: {},
+  recoveryPinned: {},
+  setRecoveryFacts: ({ waits, signedOutSwitches, unknown, held = {}, pinned = {} }) =>
     set((s) => {
       const next: Partial<AgentAttentionStore> = {};
       if (!sameRecord(s.recoveryWaits, waits)) next.recoveryWaits = waits;
@@ -138,6 +154,8 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
         next.signedOutSwitches = signedOutSwitches;
       }
       if (!sameRecord(s.recoveryUnknown, unknown)) next.recoveryUnknown = unknown;
+      if (!sameRecord(s.recoveryHeld, held)) next.recoveryHeld = held;
+      if (!sameRecord(s.recoveryPinned, pinned)) next.recoveryPinned = pinned;
       return Object.keys(next).length === 0 ? s : next;
     }),
   applyAttentionResolution: ({
@@ -204,6 +222,8 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
         recoveryWaits: filterKeys(s.recoveryWaits, aliveAgentIds),
         signedOutSwitches: filterKeys(s.signedOutSwitches, aliveAgentIds),
         recoveryUnknown: filterKeys(s.recoveryUnknown, aliveAgentIds),
+        recoveryHeld: filterKeys(s.recoveryHeld, aliveAgentIds),
+        recoveryPinned: filterKeys(s.recoveryPinned, aliveAgentIds),
       };
       const unchanged = (Object.keys(next) as (keyof typeof next)[]).every(
         (key) => Object.keys(next[key]).length === Object.keys(s[key]).length,

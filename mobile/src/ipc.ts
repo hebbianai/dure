@@ -8,6 +8,7 @@ import type { AlertActions, PushActivation } from "./pushActivation";
 import type { ServerReport } from "./census";
 import type { ServerEntry } from "./servers";
 import type { RemoteSession } from "./sessions";
+import type { SessionAccountOutcome } from "./sessionAccountWire";
 
 export type SessionResolution =
   | { state: "resolved"; session: RemoteSession }
@@ -157,60 +158,6 @@ export interface StartAgentOutcome {
   agent_id: string | null;
   /** 띄웠어도 없을 수 있다 — 제공자에 따라 세션 id 는 나중에 생긴다. */
   session_id: string | null;
-  detail: string | null;
-  code: string | null;
-}
-
-/** The usage the paired computer's account selector shows for one account. */
-export interface SessionAccountUsage {
-  /** 0–100, rounded as the computer draws it. */
-  used_percent: number;
-  window: "five_hour" | "weekly";
-  /** The computer's compact duration, e.g. `3h 40m`. Absent when not reported. */
-  resets_in?: string | null;
-}
-
-/**
- * A limit the provider keeps beside the account's general one, such as one
- * model's own weekly window. It can be full while the general one has room.
- */
-export interface SessionAccountSeparateLimit {
-  /** The provider's name for it (a model name). Absent when it gave none. */
-  name?: string | null;
-  /** 0–100, rounded as the computer draws it. */
-  used_percent: number;
-  /** Absent when the provider does not say which period it covers. */
-  window?: "five_hour" | "weekly" | null;
-  /** The computer's compact duration, e.g. `1d 2h`. Absent when not reported. */
-  resets_in?: string | null;
-}
-
-/** One account the computer's selector offers for a session's provider. */
-export interface SessionAccountChoice {
-  /** Absent: the provider's default account. */
-  account_id?: string | null;
-  /** Absent for the default account, which the phone names itself. */
-  label?: string | null;
-  current: boolean;
-  /** A switch to this account waits for the running turn to end. */
-  pending: boolean;
-  /** Absent when nothing was observed — never drawn as 0% or 100%. */
-  usage?: SessionAccountUsage | null;
-  /** The separate limits in use. Absent from a computer that predates them. */
-  separate_limits?: SessionAccountSeparateLimit[] | null;
-}
-
-type SessionAccountOutcomeKind =
-  | "listed"
-  | "switched"
-  | "scheduled"
-  | "in_progress"
-  | "refused";
-
-/** The computer's answer to an account read or switch. A refusal is a result. */
-export interface SessionAccountOutcome {
-  outcome: SessionAccountOutcomeKind;
-  accounts: SessionAccountChoice[];
   detail: string | null;
   code: string | null;
 }

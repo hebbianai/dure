@@ -10,6 +10,10 @@ import { useApprovedPlanPermissionSelection } from "@/components/agents/chat/use
 import { useChatPaneActions } from "@/components/agents/chat/useChatPaneActions";
 import { useConversationTitle } from "@/components/agents/chat/useConversationTitle";
 import { useUsageLimitHandoff } from "@/components/agents/chat/useUsageLimitHandoff";
+import { useAgentRecoveryRead } from "@/components/agents/chat/useAgentRecoveryRead";
+import type { RecoveryObservation } from "@/lib/agents/accountRecoveryContract";
+import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
+import { structuredAgentPaneMoves } from "@/lib/agents/chat/structuredAgentPaneSurface";
 import { useAgentPaneAttentionAck } from "@/components/agents/useAgentPaneAttentionAck";
 import {
 	useRuntimeOwnedRequest,
@@ -361,10 +365,25 @@ export function StructuredAgentPanel({
 	// automatic handoff honour exactly the same lock.
 	const accountMovesLocked =
 		chatInputLocked || remoteAccountBusy || structuredActionBusy;
+	const pageRecovery = "page" in session ? session.page?.recovery : undefined;
+	// Why recovery keeps this conversation on its account and every move it
+	// made, read again whenever the conversation's recovery moves on.
+	const recoveryRead = useAgentRecoveryRead(
+		agent.id,
+		agentRuntimeTransitionBackendProfileId(agent, project),
+		recoveryReadRevision(pageRecovery),
+	);
+	const held = recoveryRead?.held
+		? {
+				reason: recoveryRead.held,
+				account: currentAccount?.name ?? t("common.default"),
+			}
+		: undefined;
 	const { view: handoffView, requestHandoff } = useUsageLimitHandoff({
 		agentId: agent.id,
 		provider: agent.provider,
-		recovery: "page" in session ? session.page?.recovery : undefined,
+		recovery: pageRecovery,
+		held,
 		accountMovesLocked,
 		currentCredentialId: currentAccount?.id,
 		pool: accountPool,
@@ -493,6 +512,8 @@ export function StructuredAgentPanel({
 								: null,
 						continuesAtMs:
 							handoffView.kind === "continues" ? handoffView.atMs : null,
+						held: handoffView.kind === "continues" && held ? held : null,
+						moves: structuredAgentPaneMoves(recoveryRead?.moves),
 					}
 				: null,
 		},
@@ -626,4 +647,20 @@ export function StructuredAgentPanel({
 /** Pane text bounded to what the presentation carries. */
 function boundedPaneText(text: string | undefined): string | null {
 	return text === undefined ? null : text.slice(0, 4_096);
+}
+
+/** What changes when a conversation's recovery moves on: a new attempt, its
+ * turn's state, a stop, a wait or a new target. */
+function recoveryReadRevision(
+	recovery: RecoveryObservation | null | undefined,
+): string {
+	return recovery
+		? [
+				recovery.attemptId,
+				recovery.turnState ?? "",
+				recovery.stopped?.kind ?? "",
+				recovery.resumeAtMs ?? "",
+				recovery.target?.profile.referenceId ?? "",
+			].join(":")
+		: "";
 }

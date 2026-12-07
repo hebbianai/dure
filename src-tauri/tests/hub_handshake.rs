@@ -8,8 +8,8 @@
 //! 그래서 여기서는 실제로 소켓을 열고, 실제 TLS 핸드셰이크를 하고, 폰이 하는
 //! 것과 같은 고정 검사를 한 뒤 인증을 통과시킨다.
 
-use agent_ide_lib::hub::identity::{self, fingerprint_of_der, mint_token};
-use agent_ide_lib::hub::listener;
+use dure_phone_hub::identity::{self, fingerprint_of_der, mint_token};
+use dure_phone_hub::listener;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::Arc;
@@ -249,9 +249,9 @@ fn a_valid_fingerprint_with_a_wrong_token_still_gets_nothing() {
 // 를 켜고, 그것이 목록을 흘리는지와 취소가 재시작 없이 먹히는지를 본다.
 // ---------------------------------------------------------------------------
 
-use agent_ide_lib::hub::catalog::{HubCatalog, HubCatalogEntry, HUB_CATALOG_VERSION};
-use agent_ide_lib::hub::devices::DeviceRegistry;
-use agent_ide_lib::hub::server::{CatalogSource, HubServer};
+use dure_phone_hub::catalog::{HubCatalog, HubCatalogEntry, HUB_CATALOG_VERSION};
+use dure_phone_hub::devices::DeviceRegistry;
+use dure_phone_hub::server::{CatalogSource, HubServer};
 
 struct OneSession;
 
@@ -535,7 +535,7 @@ fn the_real_local_catalog_reaches_a_phone() {
             std::sync::Arc::new(local_sessions(
                 // 이 시험은 배치를 보지 않는다. 화면이 아직 아무것도 내려보내지
                 // 않은 상태가 곧 기본값이고, 그때도 카탈로그는 나가야 한다.
-                std::sync::Arc::new(agent_ide_lib::hub::layout::LayoutState::default()),
+                std::sync::Arc::new(dure_phone_hub::layout::LayoutState::default()),
                 "this-laptop".into(),
                 "이 노트북".into(),
             )),
@@ -576,7 +576,7 @@ fn the_real_local_catalog_reaches_a_phone() {
 /// 넘겨받고, 폰이 아는 것은 그 문자열뿐이다. 실제 흐름과 같은 모양이다.
 #[test]
 fn a_phone_holding_only_the_qr_payload_can_reach_the_hub() {
-    use agent_ide_lib::hub::pairing;
+    use dure_phone_hub::pairing;
     use agent_ide_lib::hub::desktop_host::local_sessions;
 
     // --- 노트북 쪽 ---
@@ -594,7 +594,7 @@ fn a_phone_holding_only_the_qr_payload_can_reach_the_hub() {
             std::sync::Arc::new(local_sessions(
                 // 이 시험은 배치를 보지 않는다. 화면이 아직 아무것도 내려보내지
                 // 않은 상태가 곧 기본값이고, 그때도 카탈로그는 나가야 한다.
-                std::sync::Arc::new(agent_ide_lib::hub::layout::LayoutState::default()),
+                std::sync::Arc::new(dure_phone_hub::layout::LayoutState::default()),
                 "this-laptop".into(),
                 "내 노트북".into(),
             )),
@@ -637,7 +637,7 @@ fn a_phone_holding_only_the_qr_payload_can_reach_the_hub() {
 /// 이유가 이것이므로, 그것이 실제로 비교되는지 같은 경로에서 확인한다.
 #[test]
 fn a_payload_carrying_another_machines_fingerprint_does_not_connect() {
-    use agent_ide_lib::hub::pairing;
+    use dure_phone_hub::pairing;
 
     let hub = run_hub();
     let device = hub.registry.register("내 폰".into()).expect("등록");
