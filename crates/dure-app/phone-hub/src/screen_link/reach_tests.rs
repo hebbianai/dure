@@ -348,7 +348,7 @@ fn an_agent_on_another_backend_is_listed_only_while_a_screen_is_attached() {
     let there = ("there".to_string(), "remote".to_string());
     let found = |agent_id| chats.find(agent_id, PATIENCE).unwrap().is_some();
 
-    assert_eq!(listed(), [here.clone()]);
+    assert_eq!(listed(), std::slice::from_ref(&here));
     assert!(found("here") && !found("there"));
 
     let (desktop, _reached) = desktop();
