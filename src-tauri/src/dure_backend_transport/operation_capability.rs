@@ -124,12 +124,39 @@ pub(super) fn operation_capability(operation: &str) -> Option<&'static str> {
         "workflow.delegate_once" => Some("workflow.delegate_once"),
         "workflow.delegate_once.complete" => Some("workflow.delegate_once.complete"),
         "workflow.delegate_once.show" => Some("workflow.delegate_once.show"),
+        // The phone hub's operations share one slot; `phone_hub.status`
+        // lists what it speaks inside it (`phone_hub.rs`).
+        "phone_hub.status"
+        | "phone_hub.enable"
+        | "phone_hub.pair"
+        | "phone_hub.devices"
+        | "phone_hub.revoke"
+        | "phone_hub.alert"
+        | "phone_hub.start_over" => Some("phone_hub.v1"),
         _ => None,
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_phone_hub_operations_need_its_one_capability() {
+        for operation in [
+            "phone_hub.status",
+            "phone_hub.enable",
+            "phone_hub.pair",
+            "phone_hub.devices",
+            "phone_hub.revoke",
+            "phone_hub.alert",
+            "phone_hub.start_over",
+        ] {
+            assert_eq!(super::operation_capability(operation), Some("phone_hub.v1"));
+        }
+        // The app never turns the backend's hub off: removing a device is
+        // the only off switch it offers.
+        assert_eq!(super::operation_capability("phone_hub.disable"), None);
+    }
+
     #[test]
     fn schedule_runtime_observation_requires_explicit_compatible_read() {
         for operation in ["schedule.occurrences", "schedule.inspect"] {

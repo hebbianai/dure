@@ -314,6 +314,14 @@ impl DureBackendTransportError {
         &self.message
     }
 
+    /// The capability the selected backend does not declare, when that is
+    /// why the request was refused before it was sent.
+    pub(crate) fn missing_capability(&self) -> Option<&str> {
+        (self.code == "backend_transport_capability_missing")
+            .then(|| self.details.as_ref()?.get("capability")?.as_str())
+            .flatten()
+    }
+
     fn with_details(code: &str, message: &str, details: Option<Value>) -> Self {
         Self {
             code: code.into(),

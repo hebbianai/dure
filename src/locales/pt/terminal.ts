@@ -36,8 +36,6 @@ export const terminal: Record<string, string> = {
 	"terminal.recovery.recreatingWorktree": "Recriando o worktree…",
 	"terminal.recovery.resumeWithoutWorktree": "Retomar sem worktree",
 	"terminal.recovery.worktreeRecreateFailed": "Não foi possível recriar o worktree. Nada mais foi alterado.",
-	"terminal.recovery.copyDetails": "Copiar detalhes do erro",
-	"terminal.recovery.viewDetails": "Ver detalhes do erro",
 	"terminal.retiredPane.title": "Este pane pertence ao terminal legacy aposentado",
 	"terminal.retiredPane.body": "O runtime PTY legacy foi substituído por sessões hmux, então esta sessão não pode mais ser conectada. Feche este pane e abra um novo terminal.",
 	"terminal.commandPane.openFailed": "Não foi possível abrir o pane de comando: {detail}",

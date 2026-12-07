@@ -127,7 +127,7 @@ function PaneSamples() {
 					surface="dock"
 					className="pointer-events-auto"
 					action={
-						<IconButton title={t("terminal.recovery.copyDetails")} onClick={noop}>
+						<IconButton title={t("common.copyErrorDetails")} onClick={noop}>
 							<Copy />
 						</IconButton>
 					}
