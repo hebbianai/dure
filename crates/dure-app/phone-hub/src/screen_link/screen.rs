@@ -5,14 +5,17 @@
 //! newest of each kind only, so publishing never waits for the hub. Each
 //! question the hub asks is answered on a stream and a thread of its own.
 
-use super::wire::{self, Detached, FromScreen, Greeting, Refusal, Stream, ToScreen};
+use super::wire::{self, Detached, FromScreen, Greeting, Refusal, RemoteRows, Stream, ToScreen};
 use super::{ScreenKind, UntilStream};
 use crate::layout::SidebarLayout;
 use crate::roundtrip::ROUND_TRIP_DEADLINE;
 use crate::terminal_width::Snapshot;
+use dure_hub_protocol::catalog::HubCatalogEntry;
 use dure_hub_protocol::frame;
 use dure_hub_protocol::launch_offer::HubLaunchOffer;
+use serde::de::DeserializeOwned;
 use serde_json::Value;
+use std::collections::VecDeque;
 use std::io::{self, Write as _};
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
@@ -36,6 +39,10 @@ pub trait Answers: Send + Sync + 'static {
     /// Answer one question of the kind `serves` on a stream of its own, on a
     /// thread of its own. The stream closes when this returns and drops it.
     fn answer(&self, serves: &str, stream: UnixStream);
+
+    /// The sessions of one remote box of this screen's layout, within `within`,
+    /// or why they could not be read. On a thread of its own.
+    fn remote_rows(&self, host_id: &str, within: Duration) -> Result<Vec<HubCatalogEntry>, String>;
 
     /// The phones' terminal widths, now.
     fn terminal_widths(&self, snapshot: Snapshot);
@@ -107,7 +114,7 @@ pub fn attach(
     std::thread::spawn({
         let published = Arc::clone(&published);
         move || {
-            let how = listen(reader, &dial, &attach_id, &answers);
+            let how = listen(reader, &dial, &attach_id, &answers, &published);
             published.close();
             ended(how);
         }
@@ -141,6 +148,7 @@ fn listen(
     dial: &Arc<dyn Dial>,
     attach_id: &str,
     answers: &Arc<dyn Answers>,
+    published: &Arc<Published>,
 ) -> Ended {
     let mut how = Ended::Closed;
     while let Ok(bytes) = frame::read_bytes(&mut reader, wire::MAX_CONTROL_BYTES) {
@@ -169,14 +177,29 @@ fn listen(
                 how = Ended::Detached(reason);
                 break;
             }
-            ToScreen::RemoteRowsAsk { .. } | ToScreen::Unknown => {}
+            ToScreen::RemoteRowsAsk {
+                id,
+                host_id,
+                within_ms,
+            } => {
+                let (answers, published) = (Arc::clone(answers), Arc::clone(published));
+                std::thread::spawn(move || {
+                    let rows = answers.remote_rows(&host_id, Duration::from_millis(within_ms));
+                    let rows = rows.map_or_else(RemoteRows::Detail, RemoteRows::Rows);
+                    published.change(|waiting| {
+                        waiting.rows.push_back(FromScreen::RemoteRows { id, rows });
+                    });
+                });
+            }
+            ToScreen::Unknown => {}
         }
     }
     let _ = reader.shutdown(Shutdown::Both);
     how
 }
 
-/// What waits to be written to the hub: the newest of each.
+/// What waits to be written to the hub: the newest of what was published, and
+/// each box's rows.
 #[derive(Debug, Default)]
 struct Published {
     waiting: Mutex<Waiting>,
@@ -187,6 +210,8 @@ struct Published {
 struct Waiting {
     layout: Option<SidebarLayout>,
     offer: Option<HubLaunchOffer>,
+    /// Answers a phone waits for, so they go first.
+    rows: VecDeque<FromScreen>,
     closed: bool,
 }
 
@@ -214,6 +239,9 @@ impl Published {
             if waiting.closed {
                 return None;
             }
+            if let Some(rows) = waiting.rows.pop_front() {
+                return Some(rows);
+            }
             if let Some(layout) = waiting.layout.take() {
                 return Some(FromScreen::Layout { layout });
             }
@@ -237,6 +265,14 @@ impl Published {
             }
         }
     }
+}
+
+/// The question on a stream the hub asked for, and the stream to answer it on.
+/// None when none came in time.
+pub(super) fn read_question<Q: DeserializeOwned>(stream: UnixStream) -> Option<(Q, UntilStream)> {
+    let mut stream = UntilStream::new(stream, Instant::now() + ROUND_TRIP_DEADLINE);
+    let question = frame::read(&mut stream, wire::MAX_REQUEST_BYTES).ok()?;
+    Some((question, stream))
 }
 
 /// Answer one round trip: read its question, ask for the answer within the time

@@ -639,18 +639,29 @@ pub struct LocalSessions {
 /// How long a list waits for the chat agents' records.
 const CHAT_LIST_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// How long a list waits for one remote box, when its own time allows.
+const REMOTE_LIST_BUDGET: std::time::Duration = std::time::Duration::from_secs(15);
+
 impl CatalogSource for LocalSessions {
     fn catalog(&self) -> HubCatalog {
+        let until = std::time::Instant::now() + super::roundtrip::ROUND_TRIP_DEADLINE;
         let layout = self.layout.get();
         // Chat-owned agents live on the backend, not in Hmux: a census that
         // fails does not take their rows away.
         let chats = self.chats.list(&layout, CHAT_LIST_BUDGET);
         let chat_sessions = layout.chat_sessions(chats.agents, &self.box_id, &self.box_label);
+        let within =
+            REMOTE_LIST_BUDGET.min(until.saturating_duration_since(std::time::Instant::now()));
         std::thread::scope(|scope| {
             let remote = layout
                 .remote_hosts
                 .iter()
-                .map(|host| (host, scope.spawn(move || self.remotes.catalog(host))))
+                .map(|host| {
+                    (
+                        host,
+                        scope.spawn(move || self.remotes.catalog(host, within)),
+                    )
+                })
                 .collect::<Vec<_>>();
             let mut catalog = match self.local.census(std::time::Duration::from_millis(1_500)) {
                 Ok(sessions) => HubCatalog {
@@ -1074,7 +1085,7 @@ fn serve_one(
 mod tests {
     use super::*;
     use crate::host::ListedChats;
-    use crate::layout::{ChatAgent, LayoutState, SidebarLayout};
+    use crate::layout::{ChatAgent, LayoutState, RemoteHost, SidebarLayout};
     use std::io::Read as _;
 
     static HUB_TEST_NETWORK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -1133,6 +1144,20 @@ mod tests {
         }
     }
 
+    impl RemoteBoxes for OnlyChats {
+        fn catalog(
+            &self,
+            _: &RemoteHost,
+            _: std::time::Duration,
+        ) -> Result<Vec<HubCatalogEntry>, String> {
+            unreachable!("the layout names no remote box")
+        }
+
+        fn gateway(&self, _: &RemoteHost, _: bool) -> Result<RemoteGateway, String> {
+            unreachable!("no phone attaches")
+        }
+    }
+
     fn chat(agent_id: &str, name: Option<&str>) -> ChatAgent {
         ChatAgent {
             agent_id: agent_id.into(),
@@ -1149,7 +1174,7 @@ mod tests {
             layout,
             chats,
             local: Arc::new(OnlyChats(ListedChats::default())),
-            remotes: Arc::new(crate::host::NoRemoteBoxes),
+            remotes: Arc::new(OnlyChats(ListedChats::default())),
         }
         .catalog()
     }
