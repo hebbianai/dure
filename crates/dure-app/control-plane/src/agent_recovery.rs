@@ -9,8 +9,10 @@
 //! prompt to continue.
 
 mod native_scan;
+mod target_wait;
 
 pub(crate) use native_scan::scan_native_failures;
+use target_wait::TargetWait;
 
 use dure_app::{
     AccountRecoveryCauseV1, AgentCheckpointBindingAuthorityV1, AgentExecutionProfileV1, AgentIdV1,
@@ -218,7 +220,7 @@ const NATIVE_RESET_CONTINUATION: &str = "Your previous turn stopped at a usage l
     now reset; continue where you left off.";
 
 /// How long the resumed conversation has to become ready for its prompt
-/// after the account switch committed.
+/// after the account switch committed, unless it waits for a person.
 const NATIVE_TARGET_READY_TIMEOUT_MS: i64 = 120_000;
 
 /// What automatic recovery holds for an Agent after one step.
@@ -840,6 +842,7 @@ async fn continue_native(
     if !still_owned {
         return stop(state, &attempt, AgentRecoveryStopV1::Superseded).await;
     }
+    let wait = TargetWait::of(observed.as_ref().map(|(_, _, inspection)| inspection));
     let ready = observed.and_then(|(selection, authority, inspection)| {
         let conversation = crate::agent_runtime_transition_apply::native_source_conversation(
             &authority,
@@ -867,20 +870,16 @@ async fn continue_native(
     });
     let Some((session, provider_conversation_id)) = ready else {
         // The source answered `may_start` in this pass, so after a reset the
-        // next wake decides again; a switched runtime has a bounded start.
+        // next wake decides again.
+        let Some(committed_at_ms) = committed_at_ms else {
+            return Ok(AgentRecoveryHoldV1::Owned);
+        };
         let now = now_ms().map_err(|_| "agent_recovery_clock_unavailable")?;
-        if committed_at_ms.is_some_and(|at| now.saturating_sub(at) > NATIVE_TARGET_READY_TIMEOUT_MS)
-        {
-            return stop(
-                state,
-                &attempt,
-                AgentRecoveryStopV1::Failed {
-                    code: "agent_recovery_target_not_ready".into(),
-                },
-            )
-            .await;
-        }
-        return Ok(AgentRecoveryHoldV1::Owned);
+        let expired = now.saturating_sub(committed_at_ms) > NATIVE_TARGET_READY_TIMEOUT_MS;
+        return match wait.ends(expired) {
+            Some(reason) => stop(state, &attempt, reason).await,
+            None => Ok(AgentRecoveryHoldV1::Owned),
+        };
     };
     let delivery_idempotency_key = format!("recovery:{}", record.attempt_id);
     let claimed = state

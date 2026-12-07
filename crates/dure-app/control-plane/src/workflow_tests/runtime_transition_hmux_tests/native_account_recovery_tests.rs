@@ -248,6 +248,7 @@ async fn recovery_rows(state: &ServiceState, agent_id: &AgentIdV1) -> usize {
 async fn native_usage_limit_switches_account_and_continues_uses_real_hmux() {
     limit_failure_moves_the_conversation_and_continues_it_once().await;
     a_person_who_resumed_first_supersedes_the_attempt().await;
+    a_dialog_on_the_next_account_keeps_the_continuation_until_it_is_answered().await;
 }
 
 async fn limit_failure_moves_the_conversation_and_continues_it_once() {
@@ -644,6 +645,166 @@ async fn native_account_switch_moves_a_signed_out_agent_uses_real_hmux() {
     agent_runtime_close_apply::apply(
         &state,
         "close-manual-sign-in-fixture",
+        agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
+            schema_version: 1,
+            agent_id,
+        },
+    )
+    .await
+    .unwrap();
+}
+
+/// Moves every time the committed switch records this far into the past, as
+/// if the person had left its runtime waiting that long.
+async fn age_switch(hmux: &RealHmux, operation_id: &dure_app::OperationIdV1, by_ms: i64) {
+    fn shift(value: &mut serde_json::Value, by_ms: i64) {
+        match value {
+            serde_json::Value::Object(fields) => {
+                for (name, value) in fields {
+                    // The fixture's own source is older than any clock.
+                    match value
+                        .as_i64()
+                        .filter(|at| name.ends_with("AtMs") && *at > by_ms)
+                    {
+                        Some(at) => *value = json!(at - by_ms),
+                        None => shift(value, by_ms),
+                    }
+                }
+            }
+            serde_json::Value::Array(values) => {
+                values.iter_mut().for_each(|value| shift(value, by_ms));
+            }
+            _ => {}
+        }
+    }
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(hmux.root.join("domain.sqlite")),
+    )
+    .await
+    .unwrap();
+    let record: String = sqlx::query_scalar(
+        "SELECT record_json FROM agent_runtime_transitions WHERE operation_id = ?1",
+    )
+    .bind(operation_id.as_str())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let mut record = serde_json::from_str(&record).unwrap();
+    shift(&mut record, by_ms);
+    sqlx::query(
+        "UPDATE agent_runtime_transitions SET created_at_ms = created_at_ms - ?1, \
+         updated_at_ms = updated_at_ms - ?1, record_json = ?2 WHERE operation_id = ?3",
+    )
+    .bind(by_ms)
+    .bind(record.to_string())
+    .bind(operation_id.as_str())
+    .execute(&pool)
+    .await
+    .unwrap();
+}
+
+/// The next account's provider can stop at a dialog of its own before it takes
+/// anything, such as who continues a conversation of another account. That is
+/// a wait for a person, not a runtime that failed to start.
+async fn a_dialog_on_the_next_account_keeps_the_continuation_until_it_is_answered() {
+    let NativeRecovery {
+        hmux,
+        state,
+        agent_id,
+        source,
+        prompts,
+        ..
+    } = native_recovery("native-dialog").await;
+    state_reporter::report_turn_failure(&hmux, &source, Some(AgentTurnFailure::RateLimit));
+    assert!(
+        agent_recovery::advance(&state, &agent_id)
+            .await
+            .unwrap()
+            .owns()
+    );
+    let selection = state
+        .store
+        .agent_runtime_selection(&agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let operation_id = selection.selected_by_operation_id.clone().unwrap();
+    let switched = state
+        .store
+        .agent_runtime_transition(&operation_id)
+        .await
+        .unwrap()
+        .unwrap()
+        .intent;
+    // Every later launch of the moved conversation is one of a moved
+    // conversation; one the Agent began on the new account is not.
+    let later = |conversation: &str| dure_app::AgentRuntimeTransitionIntentV1 {
+        source: selection.clone(),
+        target_execution_profile: selection.execution_profile.clone(),
+        provider_conversation_ref: dure_app::AgentProviderConversationPlanV1::from_option(Some(
+            conversation.into(),
+        ))
+        .unwrap(),
+        ..switched.clone()
+    };
+    let unmoved = dure_app::AgentRuntimeTransitionIntentV1 {
+        target_execution_profile: switched.source.execution_profile.clone(),
+        ..switched.clone()
+    };
+    for (intent, moved) in [
+        (switched.clone(), true),
+        (later(CONVERSATION), true),
+        (later("019f0000-0000-7000-8000-0000000000ff"), false),
+        (unmoved, false),
+    ] {
+        assert_eq!(
+            agent_runtime_transition_apply::account_move::conversation_moved(&state, &intent)
+                .await
+                .unwrap(),
+            moved,
+            "{intent:?}"
+        );
+    }
+
+    let target = current_generation(&state, &agent_id).await;
+    let report = |activity, attention| {
+        state_reporter::report_conversation(
+            &hmux,
+            &target,
+            activity,
+            attention,
+            false,
+            Some(CONVERSATION),
+        );
+    };
+    report(
+        AgentRuntimeActivity::Waiting,
+        AgentRuntimeAttention::InputRequired,
+    );
+    age_switch(&hmux, &operation_id, 10 * 60 * 1000).await;
+    assert!(
+        agent_recovery::advance(&state, &agent_id)
+            .await
+            .unwrap()
+            .owns(),
+        "recovery keeps the continuation while a person has not answered"
+    );
+    assert!(prompts.requests().is_empty());
+
+    // The person's answer takes the provider past its question, to its prompt.
+    report(AgentRuntimeActivity::Working, AgentRuntimeAttention::None);
+    report(AgentRuntimeActivity::Waiting, AgentRuntimeAttention::None);
+    assert!(
+        agent_recovery::advance(&state, &agent_id)
+            .await
+            .unwrap()
+            .owns()
+    );
+    assert_eq!(prompts.requests().len(), 1);
+    assert_eq!(recovery_rows(&state, &agent_id).await, 0);
+    agent_runtime_close_apply::apply(
+        &state,
+        "close-native-dialog-fixture",
         agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
             schema_version: 1,
             agent_id,
