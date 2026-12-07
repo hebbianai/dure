@@ -141,6 +141,7 @@ import {
   beginRemoteHmuxPaneTransition,
 } from "@/lib/hmux/remote/remoteHmuxPaneTransition";
 import {
+  hmuxManagedBinding,
   hmuxStandaloneBinding,
   remoteHmuxManagedBinding,
   remoteHmuxStandaloneBinding,
@@ -571,11 +572,18 @@ describe("TerminalPanel", () => {
     ).toEqual(next.binding);
   });
 
-  it.each(["term:panel-under-test", "slot", "launcher:previous", "agent:previous"])("persists the Host working directory in terminal content at %s", (panelId) => {
-    const sessionId = "standalone-session";
-    const binding = hmuxStandaloneBinding(sessionId, "workspace-1");
+  it.each(
+    [
+      hmuxStandaloneBinding("shell-1", "workspace-1"),
+      hmuxManagedBinding("shell-1", "dure-local-shells-v1"),
+    ].flatMap((binding) =>
+      ["term:panel-under-test", "slot", "launcher:previous", "agent:previous"].map(
+        (panelId) => ({ binding, panelId }),
+      ),
+    ),
+  )("persists the Host working directory of a $binding.runtime shell at $panelId", ({ binding, panelId }) => {
     const params = {
-      sessionId,
+      sessionId: binding.sessionId,
       binding,
     } satisfies TerminalPanelParams;
     const updateParameters = vi.fn();
