@@ -67,8 +67,8 @@ export interface SessionRuntimeStoreSlice {
 	 *  (최근 프롬프트). 세션 id로 매핑, 휘발(persist 제외). */
 	sessionActivity: Record<string, { text: string; at?: number }>;
 	/** The provider the Host's conversation identity names, ahead of process
-	 *  inspection (sessionAgent): a provider started in a plain shell is pinned
-	 *  by the conversation it reports, so detectAgent cannot override it. */
+	 *  inspection (sessionAgent). A plain shell's Host takes no conversation,
+	 *  so process inspection alone names a provider started there. */
 	sessionAgentPin: Record<string, Provider>;
 
 	setAgentActivity: (agentId: string, a: AgentActivity) => void;

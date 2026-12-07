@@ -266,8 +266,7 @@ export function TerminalPanel(props: IDockviewPanelProps<TerminalPanelParams>) {
       identity: HmuxProviderConversationIdentity,
       attachedBinding: HmuxPaneBindingV1,
     ) => {
-      // The Host's conversation identity pins its provider, so a Claude
-      // started in a plain shell is the agent it reports (#1277).
+      // The Host's conversation identity names the provider that reported it.
       useStore.getState().setSessionAgentPin(identity.sessionId, identity.providerId);
       const current = paramsRef.current;
       const nextBinding = projectManagedPaneConversationIdentity(
