@@ -7,6 +7,8 @@ const mocks = vi.hoisted(() => ({
 	inspectExact: vi.fn(),
 	resolvePaneById: vi.fn(),
 	commitMutation: vi.fn(),
+	/** Folders gone from disk; every other one exists. */
+	missingFolders: new Set<string>(),
 }));
 
 vi.mock("@/lib/ipc", () => ({
@@ -16,6 +18,10 @@ vi.mock("@/lib/ipc", () => ({
 		stopManagedCreateChain: mocks.stopManagedCreateChain,
 	},
 	homeDir: vi.fn(async () => "/Users/test"),
+	inspectLocalDirectory: vi.fn(async (path: string) => {
+		if (mocks.missingFolders.has(path)) throw new Error(`${path}: not found`);
+		return path;
+	}),
 }));
 
 vi.mock("@/lib/hmux/identity/exactHmuxSessionInspection", () => ({
@@ -43,6 +49,7 @@ vi.mock("@/lib/theme/themePreference", () => ({
 
 import { tryUpgradeManagedHmuxShell } from "@/lib/hmux/managed/managedHmuxShellUpgrade";
 import { paneBindingLineage } from "@/lib/terminal/paneBindingLineage";
+import { projectShellPaneWorkingDirectory } from "@/lib/terminal/shellPaneWorkingDirectory";
 import {
 	hmuxLocalBinding,
 	hmuxManagedBinding,
@@ -121,6 +128,7 @@ function installCreatedShellReceipt() {
 describe("managed Hmux shell upgrade", () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
+		mocks.missingFolders.clear();
 		useStore.setState({
 			agents: [],
 			sessionAgent: {},
@@ -255,6 +263,65 @@ describe("managed Hmux shell upgrade", () => {
 		expect(moved.cwd).toBe("/repo/src");
 		expect(moved.idempotencyKey).not.toBe(first.idempotencyKey);
 		expect(moved.sessionId).not.toBe(first.sessionId);
+	});
+
+	it.each([
+		{
+			opens: "its nearest existing parent",
+			missing: ["/repo/.worktrees/task/src", "/repo/.worktrees/task"],
+			cwd: "/repo/.worktrees",
+		},
+		{
+			opens: "the folder the pane opened its shell in",
+			missing: [
+				"/repo/.worktrees/task/src",
+				"/repo/.worktrees/task",
+				"/repo/.worktrees",
+				"/repo",
+			],
+			cwd: "/work/launch",
+		},
+		{
+			opens: "home",
+			missing: [
+				"/repo/.worktrees/task/src",
+				"/repo/.worktrees/task",
+				"/repo/.worktrees",
+				"/repo",
+				"/work/launch",
+				"/work",
+			],
+			cwd: "/Users/test",
+		},
+	])("restarts a shell whose folder is gone in $opens", async ({ missing, cwd }) => {
+		const { panel, sourceBinding } = installShellPane();
+		mocks.inspectExact.mockResolvedValue(undefined);
+		installCreatedShellReceipt();
+		for (const folder of missing) mocks.missingFolders.add(folder);
+		panel.params = {
+			sessionId: sourceBinding.sessionId,
+			cwd: "/work/launch",
+			binding: sourceBinding,
+		};
+		Object.assign(
+			panel.params,
+			projectShellPaneWorkingDirectory(
+				panel.params,
+				sourceBinding,
+				"/repo/.worktrees/task/src",
+			),
+		);
+
+		const result = await tryUpgradeManagedHmuxShell(
+			{ targetPanelId: panel.id, confirmRestart: true, forceRestart: true },
+			async () => true,
+		);
+
+		expect(result?.upgrade.outcome).toBe("rehosted");
+		expect(mocks.createManagedShell).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({ cwd }),
+		);
+		expect(panel.params.cwd).toBe(cwd);
 	});
 
 	it("refuses a shell the Host found an agent in", async () => {

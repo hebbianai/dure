@@ -14,13 +14,15 @@ describe("the folder a shell pane saves", () => {
 		["managed", managedShell],
 		["standalone", standaloneShell],
 	])("follows a %s shell the pane shows", (_class, binding) => {
-		const current = { sessionId: "shell-1", binding, cwd: "/repo" };
+		const opened = { sessionId: "shell-1", binding, cwd: "/repo" };
 		expect(
-			projectShellPaneWorkingDirectory(current, binding, "/repo/src"),
-		).toEqual({ ...current, cwd: "/repo/src" });
-		expect(
-			projectShellPaneWorkingDirectory(current, binding, "/repo"),
+			projectShellPaneWorkingDirectory(opened, binding, "/repo"),
 		).toBeUndefined();
+		const moved = projectShellPaneWorkingDirectory(opened, binding, "/repo/src");
+		expect(moved).toEqual({ ...opened, cwd: "/repo/src", launchCwd: "/repo" });
+		expect(
+			projectShellPaneWorkingDirectory(moved ?? {}, binding, "/repo/docs"),
+		).toEqual({ ...opened, cwd: "/repo/docs", launchCwd: "/repo" });
 	});
 
 	it("ignores a shell the pane no longer shows", () => {

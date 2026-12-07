@@ -4,6 +4,7 @@ import {
 	HMUX_LOCAL_SHELL_WORKSPACE_ID,
 	isHmuxLocalShellBinding,
 } from "@/lib/hmux/identity/hmuxProviderSessionSource";
+import { nearestExistingFolder } from "@/lib/files/existingFolder";
 import { type HmuxManagedStopFenceV1, hmux, homeDir } from "@/lib/ipc";
 import { sessionHasAgent } from "@/lib/sessions/runtime/runningProvider";
 import { replacePaneBinding } from "@/lib/terminal/paneBindingLineage";
@@ -67,6 +68,20 @@ async function identityDigest(parts: readonly string[]): Promise<string> {
 		.slice(0, 16)
 		.map((value) => value.toString(16).padStart(2, "0"))
 		.join("");
+}
+
+/** Where the replacement shell opens. The folder the shell was in can be gone
+ * (a removed worktree, /tmp after a boot), and a shell can't start in one. */
+async function replacementFolder(
+	params: Record<string, unknown>,
+	liveCwd: string | undefined,
+): Promise<string> {
+	for (const folder of [params.cwd || liveCwd, params.launchCwd]) {
+		if (typeof folder !== "string" || !folder) continue;
+		const existing = await nearestExistingFolder(folder);
+		if (existing) return existing;
+	}
+	return homeDir();
 }
 
 async function clearMarker(
@@ -275,10 +290,10 @@ export async function tryUpgradeManagedHmuxShell(
 	}
 	if (!(await claimRequest())) return null;
 
-	const cwd =
-		(typeof initialParams.cwd === "string" && initialParams.cwd) ||
-		state.sessionCwd[sourceBinding.sessionId] ||
-		(await homeDir());
+	const cwd = await replacementFolder(
+		initialParams,
+		state.sessionCwd[sourceBinding.sessionId],
+	);
 	const digest = await identityDigest([
 		"managed-shell-build-upgrade-v1",
 		sourceBinding.workspaceId,

@@ -2,10 +2,11 @@
 // open and attached to two managed shells. One is empty and has moved to
 // another folder; the QA Claude stand-in runs in the other. Both Hosts are
 // killed: the empty shell restarts by itself, once, in the folder it was in,
-// and the agent's shell stays as it is. Then the replacement's Host is killed
-// while the pane's own restart is asked for too: still one new shell.
+// and the agent's shell stays as it is. Its folder is then removed under it: it
+// restarts in the nearest one left. Last, the Host is killed while the pane's
+// own restart is asked for too: still one new shell.
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -97,7 +98,7 @@ note("attached", { empty: session(empty.sessionId).agentIdentity ?? null, agent:
 screenshot("attached");
 
 const known = new Set(sessions().map((candidate) => candidate.session_id));
-killHost(agent.sessionId);
+const agentKilledAt = killHost(agent.sessionId);
 const emptyKilledAt = killHost(empty.sessionId);
 const first = await restartedShell(empty.panelId, empty.sessionId, known, emptyKilledAt);
 screenshot("restarted");
@@ -106,11 +107,22 @@ if (first.folder !== movedFolder) throw new Error(`the shell restarted in ${firs
 if (paneSession(agent.panelId) !== agent.sessionId) throw new Error("the agent's shell was replaced");
 note("agent-shell-kept");
 
-// The restarted shell is attached like any other, so it restarts again, and
-// the pane's own restart asked for at the same moment starts no second one.
-await typeLine(empty.panelId, "true");
+// The restarted shell is attached like any other, so it restarts again. Its
+// folder is gone by then; Linux reports it with " (deleted)" appended.
+await typeLine(empty.panelId, `rm -rf '${movedFolder}'`);
+await until(() => !existsSync(movedFolder), "the folder was not removed");
+await delay(3_000);
+const removed = session(first.next).workingDirectory?.path;
 known.add(first.next);
-const replacementKilledAt = killHost(first.next);
+const second = await restartedShell(empty.panelId, first.next, known, killHost(first.next));
+note("restarted-without-its-folder", { seconds: second.seconds, reported: removed?.replace(home, "~"),
+  nearestFolder: second.folder === path.dirname(movedFolder) });
+if (second.folder !== path.dirname(movedFolder)) throw new Error(`the shell restarted in ${second.folder}`);
+
+// The pane's own restart asked for at the same moment starts no second shell.
+await typeLine(empty.panelId, "true");
+known.add(second.next);
+const replacementKilledAt = killHost(second.next);
 const { port, token } = JSON.parse(readFileSync(serverPath, "utf8"));
 const response = await fetch(`http://127.0.0.1:${port}/hmux/upgrade`, {
   method: "POST",
@@ -119,8 +131,14 @@ const response = await fetch(`http://127.0.0.1:${port}/hmux/upgrade`, {
   signal: AbortSignal.timeout(120_000),
 });
 const requested = await response.json();
-const second = await restartedShell(empty.panelId, first.next, known, replacementKilledAt);
+const third = await restartedShell(empty.panelId, second.next, known, replacementKilledAt);
 note("restarted-once-with-both", { requested: requested.upgrade?.outcome ?? requested.error?.code,
-  seconds: second.seconds, sameFolder: second.folder === movedFolder });
-if (second.folder !== movedFolder) throw new Error(`the shell restarted in ${second.folder}, not ${movedFolder}`);
+  seconds: third.seconds, sameFolder: third.folder === second.folder });
+if (third.folder !== second.folder) throw new Error(`the shell restarted in ${third.folder}, not ${second.folder}`);
+
+// A minute and more after its Host died, the agent's pane says so.
+const agentPane = dure("client", "pane", "state", agent.panelId).pane;
+note("agent-pane", { secondsAfterHostDied: Math.round((Date.now() - agentKilledAt) / 1000),
+  status: agentPane.status, actions: agentPane.actions });
+screenshot("agent-pane-later");
 process.stdout.write(`${JSON.stringify({ ok: true })}\n`);

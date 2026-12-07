@@ -17,6 +17,24 @@ export function pathParentName(path: string): string {
 	return path.split("/").filter(Boolean).slice(-2, -1)[0] ?? "";
 }
 
+/** The folders above an absolute path, nearest first, without the filesystem
+ *  root. A Windows path has a drive or a share as its root; in a POSIX path a
+ *  backslash is part of a name. */
+export function foldersAbove(path: string): string[] {
+	const posix = path.startsWith("/");
+	const root = (
+		posix ? /^\/+/ : /^(?:[A-Za-z]:[\\/]+|\\\\[^\\/]+[\\/]+[^\\/]+[\\/]*)/
+	).exec(path)?.[0];
+	if (root === undefined) return [];
+	const above: string[] = [];
+	for (let end = path.length - 1; end > root.length; end -= 1) {
+		if (path[end] === "/" || (!posix && path[end] === "\\")) {
+			above.push(path.slice(0, end));
+		}
+	}
+	return above;
+}
+
 /** 백슬래시를 슬래시로 통일하고 trailing slash를 제거한다. 루트는 "/"로. */
 export function normalizeSlashPath(value: string): string {
 	const normalized = value.replace(/\\/g, "/").replace(/\/+$/, "");

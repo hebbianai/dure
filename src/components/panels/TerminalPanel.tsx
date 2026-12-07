@@ -55,7 +55,10 @@ import { useStore } from "@/store";
 
 export interface TerminalPanelParams {
   sessionId: string;
+  /** The folder the pane's shell is in (shellPaneWorkingDirectory.ts). */
   cwd?: string;
+  /** The folder the pane opened its shell in, once the shell has left it. */
+  launchCwd?: string;
   binding?: TerminalPaneBindingV1;
   remoteHmuxTransition?: RemoteHmuxPaneTransitionV1;
   remoteHmuxManagedReturn?: RemoteHmuxManagedReturnV1;

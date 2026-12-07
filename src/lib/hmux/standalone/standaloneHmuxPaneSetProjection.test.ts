@@ -13,6 +13,7 @@ describe("pointing a pane at a standalone Session", () => {
 					sessionId: source.sessionId,
 					binding: source,
 					cwd: "/source/repo",
+					launchCwd: "/source",
 				},
 				target,
 			),

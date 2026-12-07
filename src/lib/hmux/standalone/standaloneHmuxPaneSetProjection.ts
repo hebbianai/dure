@@ -128,8 +128,9 @@ function projectStandaloneHmuxParams(
     ),
     ...(cwd === undefined ? {} : { cwd }),
   };
-  if (cwd === undefined && !sameStandaloneHmuxIdentity(previous, target)) {
-    delete next.cwd;
+  if (!sameStandaloneHmuxIdentity(previous, target)) {
+    if (cwd === undefined) delete next.cwd;
+    delete next.launchCwd;
   }
   return next;
 }
