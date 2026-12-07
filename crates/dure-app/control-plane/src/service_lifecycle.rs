@@ -318,6 +318,7 @@ impl PreparedControlPlane {
         background_tasks.spawn(crate::interaction_wake::retry_loop(Arc::clone(&state)));
         background_tasks.spawn(crate::child_result_delivery::run_loop(Arc::clone(&state)));
         background_tasks.spawn(crate::storage_warning::run_loop(Arc::clone(&state)));
+        background_tasks.spawn(crate::pull_requests::run_loop(Arc::clone(&state)));
         background_tasks.spawn(schedule_runtime::run_loop(Arc::clone(&state)));
         background_tasks.spawn(schedule_runtime::lifecycle::run_loop(Arc::clone(&state)));
         background_tasks.spawn(crate::workflow_graph::runtime::run_loop(Arc::clone(&state)));
@@ -658,6 +659,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
         workspace_acquirer: Arc::new(workspace_git::GitWorkspaceAcquirer::with_creation_owners(
             store.clone(),
         )),
+        pull_requests: crate::pull_requests::PullRequestService::on_path(),
         hmux_identity,
         projects_catalog_path,
         store,
@@ -667,7 +669,8 @@ pub async fn prepare_with_agent_conversation_runtimes(
         agent_conversations,
         agent_operations: agent_operation_lock::AgentOperationLocks::default(),
         run_links: Default::default(),
-        agent_runtime_changes: Default::default(),
+        agent_runtime_changes: crate::agent_runtime_changes::topic(),
+        agent_manager_changes: crate::agent_manager::changes_topic(),
         agent_runtime_recovery_wake: Notify::new(),
         stable_runtime_requests: Default::default(),
         managed_rehost_recovery_wake: Notify::new(),
@@ -675,6 +678,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
         runtime_idle: idle::IdleRuntime::from_environment(),
         project_catalog_lock: Mutex::new(()),
         workflow_lock: Mutex::new(()),
+        agent_manager_lock: Mutex::new(()),
         request_slots: Arc::new(Semaphore::new(MAX_ACTIVE_REQUESTS)),
         subscription_slots: Arc::new(Semaphore::new(MAX_ACTIVE_SUBSCRIPTIONS)),
         connection_slots: Arc::new(Semaphore::new(MAX_ACTIVE_CONNECTIONS)),

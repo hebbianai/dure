@@ -44,7 +44,7 @@ fn every_row_of_the_fixture_may_be_written_except_those_a_personal_organization_
     let facts = fixture.snapshot();
     let outside_the_personal_organization = ["r-self-invite", "r-notes-bridge", "r-notes-foreign"];
     // An agent given an owner's role, and a bridge given a member's.
-    let wrong_holder = ["r-org-lead-owner", "r-gen-mirror", "r-des-lead-member"];
+    let wrong_holder = ["r-org-lead-owner", "r-gen-mirror", "r-des-reviewer-member"];
 
     for row in facts.rows() {
         let id = row.id.as_str();
@@ -54,6 +54,9 @@ fn every_row_of_the_fixture_may_be_written_except_those_a_personal_organization_
             Err(RowError::HolderKind)
         } else if id == "r-org-odd" {
             Err(RowError::PrincipalKind)
+        } else if id == "r-dm-mina-mod" {
+            // A moderator of a DM she is not in.
+            Err(RowError::RequiresRole)
         } else {
             Ok(())
         };
@@ -183,6 +186,46 @@ fn a_role_is_given_only_to_the_kinds_of_principal_that_may_hold_it() {
 }
 
 #[test]
+fn a_role_that_requires_another_is_given_only_beside_it() {
+    let facts = support::fixture().snapshot();
+    const DM: &str = "org-harbor/conversation/dm-theo-zoe";
+
+    // Mina is a member of the design channel and not of the DM.
+    assert_eq!(
+        check(
+            &facts,
+            &row(
+                "r-new",
+                principal("prn-mina"),
+                "conversation.moderator",
+                DESIGN
+            )
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        check(
+            &facts,
+            &row("r-new", principal("prn-mina"), "conversation.moderator", DM)
+        ),
+        Err(RowError::RequiresRole)
+    );
+    // Membership cannot be checked for a set, so a set is never a moderator.
+    assert_eq!(
+        check(
+            &facts,
+            &row(
+                "r-new",
+                set(HARBOR, "organization.owner"),
+                "conversation.moderator",
+                DESIGN
+            )
+        ),
+        Err(RowError::RequiresPrincipal)
+    );
+}
+
+#[test]
 fn a_personal_organization_takes_rows_only_for_its_person_and_their_agents() {
     let facts = support::fixture().snapshot();
 
@@ -261,7 +304,7 @@ fn a_set_names_a_role_held_on_its_own_object_in_the_same_scope() {
 fn an_object_carries_a_bounded_number_of_set_rows() {
     let mut facts = support::fixture().snapshot();
     for index in 0..MAX_SET_ROWS {
-        facts.row(row(
+        facts.add_row(row(
             &format!("r-set-{index}"),
             set(HARBOR, "organization.member"),
             "conversation.open",

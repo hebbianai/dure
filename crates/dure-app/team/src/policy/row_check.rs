@@ -22,6 +22,11 @@ pub enum RowError {
     PersonalOrganization,
     /// The role is not one a principal of this kind may hold.
     HolderKind,
+    /// The role counts only beside another role the subject does not hold
+    /// on this object: a moderator is a member first.
+    RequiresRole,
+    /// A role that requires another is given to a principal, not to a set.
+    RequiresPrincipal,
     /// The set's role is not one that can be held on the set's object.
     SetRoleNotForObject,
     TooManySetRows,
@@ -34,9 +39,7 @@ pub fn check_row(
     facts: &dyn PolicyFacts,
     row: &RelationRow,
 ) -> Result<(), RowError> {
-    if policy.role_kind(&row.role).is_none() {
-        return Err(RowError::UnknownRole);
-    }
+    let role = policy.role(&row.role).ok_or(RowError::UnknownRole)?;
     let object_kind = policy
         .kind(&row.object.kind)
         .ok_or(RowError::UnknownResourceKind)?;
@@ -67,8 +70,20 @@ pub fn check_row(
             if !policy.role_admits(&row.role, &principal.kind) {
                 return Err(RowError::HolderKind);
             }
+            if let Some(required) = &role.requires {
+                let holds = facts.own_rows(id, &row.object).iter().any(|other| {
+                    &other.role == required
+                        && matches!(&other.subject, Subject::Principal { id: holder } if holder == id)
+                });
+                if !holds {
+                    return Err(RowError::RequiresRole);
+                }
+            }
         }
         Subject::Set(set) => {
+            if role.requires.is_some() {
+                return Err(RowError::RequiresPrincipal);
+            }
             if set.object.scope != row.object.scope {
                 return Err(RowError::Scope);
             }

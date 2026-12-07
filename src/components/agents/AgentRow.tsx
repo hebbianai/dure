@@ -47,11 +47,18 @@ export function agentRecoveryText(
 	nowMs?: number,
 ): string | undefined {
 	if (note.switchingAccount) return t("agents.row.switchingAccount");
-	return note.continuesAtMs === undefined
-		? undefined
-		: t("agents.row.continuesAt", {
-				time: continuationTimeLabel(note.continuesAtMs, currentLang(), nowMs),
-			});
+	if (note.continuesAtMs === undefined) return undefined;
+	const time = continuationTimeLabel(note.continuesAtMs, currentLang(), nowMs);
+	// The time leads and the reason comes last, so a narrow row cuts the
+	// reason, never the time, whatever the account's name.
+	return note.heldReason
+		? t(
+				note.heldReason === "pinned"
+					? "agents.row.heldPinned"
+					: "agents.row.heldOtherOrganization",
+				{ account: note.heldAccount ?? t("common.default"), time },
+			)
+		: t("agents.row.continuesAt", { time });
 }
 
 /** What a program waits on in its terminal, in Dure's words, by the name
@@ -122,13 +129,21 @@ function activityText(activity: AgentRowActivity): {
 	}
 }
 
+/** How many agents a person is needed for, in the words every summary of
+ * several agents uses. */
+export function managedNeedYouText(count: number): string {
+	return count === 1
+		? t("agents.row.managedNeedYou.one")
+		: t("agents.row.managedNeedYou.other", { n: count });
+}
+
 /** What an agent manages, in one line: the same words on its row and on its
  * team line. */
 export function agentRowManagedText(managed: AgentRowManagedSummary): string {
 	return [
 		t("agents.row.manages", { n: managed.count }),
 		managed.needsPerson > 0
-			? t("agents.row.managedNeedYou", { n: managed.needsPerson })
+			? managedNeedYouText(managed.needsPerson)
 			: undefined,
 		managed.working > 0
 			? t("agents.row.managedWorking", { n: managed.working })

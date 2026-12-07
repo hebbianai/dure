@@ -11,6 +11,8 @@ export const settings: Record<string, string> = {
 	"settings.recovery.accounts": "このサーバーで自動復旧に使用するアカウントを選択してください。",
 	"settings.recovery.empty": "このサーバーにアカウントを追加すると、ここに表示されます。",
 	"agents.recovery.exhausted": "利用できる許可済みアカウントがありません。アカウントを選択して続行してください。",
+	"agents.recovery.heldOtherOrganization": "他の許可済みアカウントは別の組織に属しているため、この会話は {account} に残ります。アカウントを選択して続行してください。",
+	"agents.recovery.heldPinned": "この会話は {account} に固定されています。アカウントを選択して続行してください。",
 	"agents.recovery.failed": "自動復旧が停止しました。アカウントを確認するか、手動で続行してください。",
 
 	"settings.general.defaultAgentPane.title": "エージェントペインの既定形式",
@@ -372,6 +374,7 @@ export const settings: Record<string, string> = {
 		"フィードバックを送信すると、入力したメッセージ、そのダイアログに表示される6つの環境値、記入した場合は連絡先、送信頻度の制限に使う端末ごとのランダムなトークン、そして削除しない限り画面に映っていたままのアプリウィンドウのスクリーンショットが含まれます。送信ボタンを押すまで何も送信されません。",
 	"settings.privacy.feedback.onlyWhenSent": "送信したときだけ",
 	"settings.accounts.systemLoginLabel": "この端末のシステム {label} ログイン",
+	"settings.accounts.noAgentRanYet": "まだ Dure でこのアカウントを使って実行したエージェントはありません",
 	"settings.notifications.test.body": "この通知が表示されれば、エージェントの完了通知も同じ経路で配信されます。",
 	"settings.privacy.usageData.desc": "どの機能を使ったかを PostHog（米国）経由で Dure チームに共有します。ファイルパス、プロンプト、リポジトリ名、ターミナルの内容は決して送信しません。オンにするまで何も送信されません。",
 	"settings.privacy.usageData.notInBuild": "このビルドには含まれません",

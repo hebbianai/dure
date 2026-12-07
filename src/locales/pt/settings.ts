@@ -11,6 +11,8 @@ export const settings: Record<string, string> = {
 	"settings.recovery.accounts": "Permitir estas contas para recuperação automática neste servidor.",
 	"settings.recovery.empty": "Adicione uma conta neste servidor para disponibilizá-la aqui.",
 	"agents.recovery.exhausted": "Nenhuma conta permitida está disponível. Escolha uma conta para continuar.",
+	"agents.recovery.heldOtherOrganization": "As outras contas permitidas pertencem a outra organização, então esta conversa continua em {account}. Escolha uma conta para continuar.",
+	"agents.recovery.heldPinned": "Esta conversa está mantida em {account}. Escolha uma conta para continuar.",
 	"agents.recovery.failed": "A recuperação automática parou. Verifique a conta ou continue manualmente.",
 
 	"settings.general.defaultAgentPane.title": "Painel de agente padrão",
@@ -373,6 +375,7 @@ export const settings: Record<string, string> = {
 		"Enviar feedback inclui sua mensagem, os seis valores de ambiente mostrados naquela caixa de diálogo, um endereço de contato se você digitar um, um token aleatório por instalação para limitar a frequência e, a menos que você a remova, uma captura de tela da janela do aplicativo mostrando o que estivesse na tela. Nada é enviado até você pressionar Enviar.",
 	"settings.privacy.feedback.onlyWhenSent": "Somente quando você envia",
 	"settings.accounts.systemLoginLabel": "Login do sistema {label} deste dispositivo",
+	"settings.accounts.noAgentRanYet": "Nenhum agente foi executado nesta conta pelo Dure ainda",
 	"settings.notifications.test.body": "Se esta notificação aparecer, os alertas de conclusão do agente usarão o mesmo caminho.",
 	"settings.privacy.usageData.desc": "Compartilha quais recursos você usa com a equipe do Dure por meio do PostHog (EUA). Nunca caminhos de arquivos, prompts, nomes de repositórios ou conteúdo do terminal. Nada é enviado até você ativar.",
 	"settings.privacy.usageData.notInBuild": "Não incluído nesta versão",

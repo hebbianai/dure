@@ -38,6 +38,16 @@ export function publicAppControlIdentity(descriptor) {
   return identity;
 }
 
+/** Whether the connected app speaks `feature` inside its `capability`
+ * contract. A feature is negotiated within the contract it extends, so it
+ * takes no capability slot (#1289); the app lists them by capability in its
+ * descriptor's `capabilityFeatures`. */
+export function appCapabilityFeature(descriptor, capability, feature) {
+  const features = descriptor?.capabilityFeatures?.[capability];
+  return descriptor?.capabilities?.includes(capability) === true &&
+    Array.isArray(features) && features.includes(feature);
+}
+
 function validatedDescriptor(descriptor) {
   if (!descriptor || typeof descriptor !== "object") {
     throw new AppControlClientError(

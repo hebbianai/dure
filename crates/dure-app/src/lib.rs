@@ -8,6 +8,7 @@ mod agent_bootstrap;
 mod agent_dispatch_stop;
 mod agent_goal;
 mod agent_integration;
+mod agent_manager_choice;
 mod agent_plugin_cli;
 mod agent_plugin_cli_invocation;
 mod agent_plugin_cli_plan;
@@ -52,6 +53,7 @@ mod provider_execution;
 mod provider_launch_defaults;
 mod provider_recovery;
 mod provider_runtime_integration;
+mod pull_request;
 mod registry;
 mod runtime_adapter_registry;
 mod schedule;
@@ -72,6 +74,7 @@ pub use agent_integration::{
     AgentIntegrationUninstallActionV2, AgentIntegrationUninstallPlanV2,
     plan_agent_integration_install, plan_agent_integration_uninstall,
 };
+pub use agent_manager_choice::*;
 pub use agent_plugin_cli::{
     AgentNativePluginCliCapabilityV2, AgentNativePluginCliCommandV2, AgentNativePluginCliOutputV2,
     AgentNativePluginCliPlanRequestV2, AgentNativePluginCliPlanV2, AgentNativePluginCliProbeV2,
@@ -332,6 +335,7 @@ pub use provider_runtime_integration::{
     ProviderRuntimeIntegrationContractErrorV1, ProviderRuntimeIntegrationV1,
     ProviderRuntimeIntegrationsV1, codex_lifecycle_hook_arguments_v1,
 };
+pub use pull_request::*;
 pub use registry::{
     ExtensionImplementation, ExtensionProbeContextV1, ExtensionProbeOutcomeV1, ExtensionRegistry,
     RegistrationOutcomeV1,

@@ -1410,21 +1410,21 @@ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
 name = "dure"
-version = "0.2.92"
+version = "0.2.93"
 dependencies = [
  "base64 0.23.1",
  "block2",
  "chrono",
  "dirs",
+ "dure-agent-transcripts",
  "dure-app",
  "dure-app-sqlite",
  "dure-git-checkout",
- "dure-hub-conversation",
  "dure-hub-protocol",
+ "dure-phone-hub",
  "dure-provider-adapter",
  "dure-provider-hooks",
  "dure-provider-profile",
- "dure-relay",
  "dure-session-runtime",
  "dure-source-control",
  "fs2",
@@ -1441,14 +1441,12 @@ dependencies = [
  "libc",
  "mac-notification-sys",
  "memchr",
- "notify",
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
  "objc2-user-notifications",
  "portable-pty",
  "qrcode",
- "rcgen",
  "reqwest",
  "ring",
  "rustls",
@@ -1472,7 +1470,17 @@ dependencies = [
  "tiny_http",
  "tokio",
  "toml 1.2.2+spec-1.1.0",
+ "url",
  "windows 0.62.2",
+]
+
+[[package]]
+name = "dure-agent-transcripts"
+version = "0.1.0"
+dependencies = [
+ "dure-provider-profile",
+ "notify",
+ "serde",
 ]
 
 [[package]]
@@ -1543,6 +1551,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "dure-phone-hub"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "dure-agent-transcripts",
+ "dure-app",
+ "dure-hub-conversation",
+ "dure-hub-protocol",
+ "dure-provider-adapter",
+ "dure-provider-hooks",
+ "dure-provider-profile",
+ "getrandom 0.4.3",
+ "hmux-client",
+ "hmux-runtime-contract",
+ "hmux-session-protocol",
+ "hmux-ssh-transport",
+ "rcgen",
+ "ring",
+ "rustls",
+ "serde",
+ "serde_json",
+ "subtle",
+ "tempfile",
+ "terminal-state-protocol",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "dure-provider-adapter"
 version = "0.1.0"
 dependencies = [
@@ -1587,17 +1624,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "dure-relay"
-version = "0.1.0"
-dependencies = [
- "dure-hub-protocol",
- "ring",
- "rustls-pki-types",
- "rustls-webpki",
- "serde",
-]
-
-[[package]]
 name = "dure-session-runtime"
 version = "0.1.0"
 dependencies = [
@@ -1619,6 +1645,7 @@ version = "0.1.0"
 dependencies = [
  "hebbian-bounded-process",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -2570,7 +2597,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-client"
-version = "0.2.92"
+version = "0.2.93"
 dependencies = [
  "dirs",
  "fs2",
@@ -2591,7 +2618,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-host"
-version = "0.2.92"
+version = "0.2.93"
 dependencies = [
  "fs2",
  "hmux-local-platform",
@@ -2604,7 +2631,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-local-platform"
-version = "0.2.92"
+version = "0.2.93"
 dependencies = [
  "hmux-session-protocol",
  "libc",
@@ -2613,7 +2640,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-runtime-contract"
-version = "0.2.92"
+version = "0.2.93"
 dependencies = [
  "hmux-session-protocol",
  "serde",
@@ -2622,7 +2649,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-session-protocol"
-version = "0.2.92"
+version = "0.2.93"
 dependencies = [
  "base64 0.23.1",
  "hebbian-agent-provider",
@@ -2632,7 +2659,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-ssh-transport"
-version = "0.2.92"
+version = "0.2.93"
 dependencies = [
  "hmux-client",
  "hmux-runtime-contract",
@@ -6590,7 +6617,7 @@ dependencies = [
 
 [[package]]
 name = "terminal-state-protocol"
-version = "0.2.92"
+version = "0.2.93"
 dependencies = [
  "prost",
 ]

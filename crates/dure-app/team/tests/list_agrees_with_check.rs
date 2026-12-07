@@ -47,11 +47,7 @@ fn allows(
         policy,
         facts,
         &AccessRequest {
-            actor: Actor {
-                principal: principal.clone(),
-                device: None,
-                on_behalf_of: None,
-            },
+            actor: Actor::of(principal.clone()),
             action: action.clone(),
             resource: resource.clone(),
             context: context.clone(),
@@ -69,11 +65,7 @@ fn all_objects(
     context: &Context,
     limit: usize,
 ) -> BTreeSet<ResourceRef> {
-    let actor = Actor {
-        principal: principal.clone(),
-        device: None,
-        on_behalf_of: None,
-    };
+    let actor = Actor::of(principal.clone());
     let mut found = BTreeSet::new();
     let mut after: Option<ResourceId> = None;
     loop {
@@ -236,11 +228,7 @@ fn a_page_says_until_when_it_holds() {
     let page = authorized_objects(
         &policy,
         &facts,
-        &Actor {
-            principal: theo,
-            device: None,
-            on_behalf_of: None,
-        },
+        &Actor::of(theo),
         &read,
         &harbor,
         &context,
@@ -273,11 +261,7 @@ fn a_page_says_until_when_it_holds() {
     let page = authorized_objects(
         &policy,
         &facts,
-        &Actor {
-            principal: mina,
-            device: None,
-            on_behalf_of: None,
-        },
+        &Actor::of(mina),
         &read,
         &harbor,
         &context,

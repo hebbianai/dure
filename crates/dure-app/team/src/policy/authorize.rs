@@ -3,12 +3,18 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::id::{Action, DeviceId, PrincipalId, PrincipalKind, RelationId};
+use crate::id::{Action, DeviceId, PrincipalId, PrincipalKind, RelationId, RoleName};
 use crate::policy::facts::{MAX_SET_ROWS, PolicyFacts};
-use crate::policy::relation::{SetRef, Subject};
+use crate::policy::relation::{RelationRow, SetRef, Subject};
 use crate::policy::vocabulary::{ActionSpec, MAX_ANCESTRY, Policy};
 use crate::principal::{OrganizationKind, PrincipalFacts, Standing};
 use crate::resource::{ResourceRef, Scope};
+
+/// The most managers an agent may have above it.
+pub const MAX_MANAGERS: usize = 8;
+
+/// The most people one request may be bounded by.
+pub const MAX_REQUESTERS: usize = 8;
 
 /// Who is asking.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -16,9 +22,28 @@ pub struct Actor {
     pub principal: PrincipalId,
     /// The device the request came from, when its transport proves one.
     pub device: Option<DeviceId>,
-    /// The person an agent's current turn is for. The backend sets it from
-    /// the delivery that started the turn; an agent cannot.
-    pub on_behalf_of: Option<PrincipalId>,
+    /// The people an agent's current turn is bounded by, besides its owner:
+    /// the person who asked, and the owner of every other agent the request
+    /// passed through. The host takes them from the delivery that started
+    /// the turn; neither the agent nor its backend names them. Empty when
+    /// the agent works under its owner alone.
+    pub on_behalf_of: Vec<PrincipalId>,
+    /// The agents that manage an agent, nearest first, as its home reads
+    /// them. Each must be allowed too, so reach never widens down the tree.
+    pub managers: Vec<PrincipalId>,
+}
+
+impl Actor {
+    /// A principal asking as itself: without a device, working for nobody,
+    /// managed by nobody.
+    pub fn of(principal: PrincipalId) -> Self {
+        Self {
+            principal,
+            device: None,
+            on_behalf_of: Vec::new(),
+            managers: Vec::new(),
+        }
+    }
 }
 
 /// What the transport knows about the request besides who sent it.
@@ -77,6 +102,8 @@ pub enum DenyReason {
     /// The action is not asked on this kind of resource.
     WrongResource,
     UnknownPrincipal,
+    /// The organization has no record, or is of a kind this build does not
+    /// know.
     UnknownOrganization,
     /// The actor and the resource are in different scopes.
     Scope,
@@ -92,9 +119,16 @@ pub enum DenyReason {
     /// Only the resource's owner may do this, and no row can grant it.
     Reserved,
     NoGrant,
+    /// Only whoever made the resource may do this: a message's author.
+    NotAuthor,
+    /// The author made the resource while working for someone else than
+    /// now: what an agent wrote for its owner is not changed for a teammate.
+    MadeForAnother,
     /// The agent holds a grant its owner does not.
     OwnerCeiling,
-    /// The person the agent is working for may not do this.
+    /// The agent holds a grant one of its managers does not.
+    ManagerCeiling,
+    /// Someone the agent's turn is bounded by may not do this.
     Requester,
     /// A person must make or confirm this on a device that holds the
     /// organization's key.
@@ -162,7 +196,16 @@ fn evaluate(
         };
         let found = check.grant(&holder).ok_or(DenyReason::NoGrant)?;
         valid_until_ms = earliest(valid_until_ms, found.valid_until_ms);
-        // 5: an agent never exceeds the person who owns it.
+        if spec.author_only {
+            if facts.owner(resource).as_ref() != Some(&actor.principal) {
+                return Err(DenyReason::NotAuthor);
+            }
+            if facts.made_for(resource) != actor.on_behalf_of {
+                return Err(DenyReason::MadeForAnother);
+            }
+        }
+        // 5: an agent never exceeds the person who owns it, nor any agent
+        // that manages it.
         if admitted.principal.kind.is(PrincipalKind::AGENT) {
             let owner = admitted
                 .principal
@@ -172,17 +215,22 @@ fn evaluate(
             let owner_until = check.person_holds(owner).ok_or(DenyReason::OwnerCeiling)?;
             valid_until_ms = earliest(valid_until_ms, owner_until);
         }
+        let managers_until = check
+            .managers_hold(&actor.managers, admitted.principal.owner.as_ref())
+            .ok_or(DenyReason::ManagerCeiling)?;
+        valid_until_ms = earliest(valid_until_ms, managers_until);
         Grant::Relation(found.id)
     };
 
-    // 6: the person the agent is working for.
-    if let Some(requester) = actor
-        .on_behalf_of
-        .as_ref()
-        .filter(|_| spec.requester_must_hold)
-    {
-        let requester_until = check.person_holds(requester).ok_or(DenyReason::Requester)?;
-        valid_until_ms = earliest(valid_until_ms, requester_until);
+    // 6: everyone the agent's turn is bounded by.
+    if spec.requester_must_hold {
+        if actor.on_behalf_of.len() > MAX_REQUESTERS {
+            return Err(DenyReason::Requester);
+        }
+        for requester in &actor.on_behalf_of {
+            let requester_until = check.person_holds(requester).ok_or(DenyReason::Requester)?;
+            valid_until_ms = earliest(valid_until_ms, requester_until);
+        }
     }
 
     if spec.needs_attestation
@@ -197,7 +245,7 @@ fn evaluate(
 }
 
 /// One action on one resource at one time, asked about different principals:
-/// the actor, then its owner, then the person it works for.
+/// the actor, then its owner, its managers and the person it works for.
 struct Check<'a> {
     policy: &'a Policy,
     facts: &'a dyn PolicyFacts,
@@ -260,6 +308,9 @@ impl Check<'_> {
                     .facts
                     .organization(org)
                     .ok_or(DenyReason::UnknownOrganization)?;
+                if organization.kind == OrganizationKind::Unknown {
+                    return Err(DenyReason::UnknownOrganization);
+                }
                 if !organization.admits(id, &principal) {
                     return Err(DenyReason::PersonalOrganization);
                 }
@@ -282,7 +333,8 @@ impl Check<'_> {
     /// Whether a person, asked without a device, may do the same thing: an
     /// agent's owner, or the person an agent works for. Returns until when.
     /// Anything but a person holds nothing here, so an agent can neither own
-    /// an agent nor be the one another agent works for.
+    /// an agent nor be the one another agent works for. Authorship is the
+    /// actor's alone and is not asked of them.
     fn person_holds(&self, id: &PrincipalId) -> Option<Option<i64>> {
         let admitted = self.admit(id, None).ok()?;
         let kind = &admitted.principal.kind;
@@ -292,14 +344,46 @@ impl Check<'_> {
         let granted_until = if self.spec.reserved {
             self.owns(id, kind).then_some(None)?
         } else {
-            let holder = Holder {
+            self.grant(&Holder {
                 id,
                 kind,
                 device: None,
-            };
-            self.grant(&holder)?.valid_until_ms
+            })?
+            .valid_until_ms
         };
         Some(earliest(admitted.valid_until_ms, granted_until))
+    }
+
+    /// Whether every manager holds a grant of its own. A manager is an agent
+    /// of the same owner as the actor: anything else in the list fails the
+    /// check, as does a list longer than a tree may be deep.
+    fn managers_hold(
+        &self,
+        managers: &[PrincipalId],
+        owner: Option<&PrincipalId>,
+    ) -> Option<Option<i64>> {
+        if managers.len() > MAX_MANAGERS {
+            return None;
+        }
+        let mut valid_until_ms = None;
+        for manager in managers {
+            let admitted = self.admit(manager, None).ok()?;
+            let kind = &admitted.principal.kind;
+            if !kind.is(PrincipalKind::AGENT)
+                || owner.is_none()
+                || admitted.principal.owner.as_ref() != owner
+            {
+                return None;
+            }
+            let found = self.grant(&Holder {
+                id: manager,
+                kind,
+                device: None,
+            })?;
+            valid_until_ms = earliest(valid_until_ms, admitted.valid_until_ms);
+            valid_until_ms = earliest(valid_until_ms, found.valid_until_ms);
+        }
+        Some(valid_until_ms)
     }
 
     /// The best row that grants the action to `holder`: on the resource, or
@@ -314,45 +398,67 @@ impl Check<'_> {
             let own = self.facts.own_rows(holder.id, &object);
             let sets = self.facts.set_rows(&object).into_iter().take(MAX_SET_ROWS);
             for row in own.into_iter().chain(sets) {
-                // A row that could not have been written is not read: its
-                // role must fit the object and admit the holder's kind.
-                if row.object != object
-                    || !self.policy.role_fits(&row.role, &object.kind)
-                    || !self.policy.role_grants(&row.role, holder.kind, self.action)
-                    || !row.condition.holds(self.now_ms, holder.device)
-                {
-                    continue;
+                if let Some(valid_until_ms) = self.row_until(&row, &object, holder) {
+                    best = Some(longer(
+                        best,
+                        Found {
+                            id: row.id,
+                            valid_until_ms,
+                        },
+                    ));
                 }
-                let valid_until_ms = match &row.subject {
-                    Subject::Principal { id } if id == holder.id => row.condition.expires_at_ms,
-                    Subject::Principal { .. } => continue,
-                    Subject::Set(set) => match self.member_until(holder, set) {
-                        Some(member_until) => earliest(row.condition.expires_at_ms, member_until),
-                        None => continue,
-                    },
-                };
-                best = Some(longer(
-                    best,
-                    Found {
-                        id: row.id,
-                        valid_until_ms,
-                    },
-                ));
             }
-            // Nothing above a boundary reaches into it.
-            if self
-                .policy
-                .kind(&object.kind)
-                .is_none_or(|kind| kind.boundary)
-            {
+            // Nothing above a boundary reaches into it, and a parent of the
+            // wrong kind is no parent.
+            let Some(kind) = self.policy.kind(&object.kind).filter(|kind| !kind.boundary) else {
                 break;
-            }
+            };
             match self.facts.parent(&object) {
-                Some(parent) if parent.scope == object.scope => object = parent,
+                Some(parent)
+                    if parent.scope == object.scope
+                        && kind.parent.as_ref() == Some(&parent.kind) =>
+                {
+                    object = parent;
+                }
                 _ => break,
             }
         }
         best
+    }
+
+    /// Until when `row`, read on `object`, grants the action to `holder`. A
+    /// row that could not have been written is not read: its role must fit
+    /// the object, admit the holder's kind, and stand beside the role it
+    /// requires.
+    fn row_until(
+        &self,
+        row: &RelationRow,
+        object: &ResourceRef,
+        holder: &Holder<'_>,
+    ) -> Option<Option<i64>> {
+        if &row.object != object
+            || !self.policy.role_fits(&row.role, &object.kind)
+            || !self.policy.role_grants(&row.role, holder.kind, self.action)
+            || !row.condition.holds(self.now_ms, holder.device)
+        {
+            return None;
+        }
+        let mut valid_until_ms = match &row.subject {
+            Subject::Principal { id } if id == holder.id => row.condition.expires_at_ms,
+            Subject::Principal { .. } => return None,
+            Subject::Set(set) => {
+                earliest(row.condition.expires_at_ms, self.member_until(holder, set)?)
+            }
+        };
+        if let Some(required) = self
+            .policy
+            .role(&row.role)
+            .and_then(|role| role.requires.as_ref())
+        {
+            let required_until = self.holds_role_until(holder, object, required)?;
+            valid_until_ms = earliest(valid_until_ms, required_until);
+        }
+        Some(valid_until_ms)
     }
 
     /// Until when `holder` is a member of `set`, by a row of its own that
@@ -364,12 +470,22 @@ impl Check<'_> {
         {
             return None;
         }
+        self.holds_role_until(holder, &set.object, &set.role)
+    }
+
+    /// Until when `holder` holds `role` on `object` by a row of its own.
+    fn holds_role_until(
+        &self,
+        holder: &Holder<'_>,
+        object: &ResourceRef,
+        role: &RoleName,
+    ) -> Option<Option<i64>> {
         let mut best: Option<Option<i64>> = None;
-        for row in self.facts.own_rows(holder.id, &set.object) {
+        for row in self.facts.own_rows(holder.id, object) {
             let own = matches!(&row.subject, Subject::Principal { id } if id == holder.id);
             if !own
-                || row.object != set.object
-                || row.role != set.role
+                || &row.object != object
+                || &row.role != role
                 || !row.condition.holds(self.now_ms, holder.device)
             {
                 continue;

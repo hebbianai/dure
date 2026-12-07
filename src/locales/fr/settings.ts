@@ -11,6 +11,8 @@ export const settings: Record<string, string> = {
 	"settings.recovery.accounts": "Autoriser ces comptes pour la récupération automatique sur ce serveur.",
 	"settings.recovery.empty": "Ajoutez un compte sur ce serveur pour le rendre disponible ici.",
 	"agents.recovery.exhausted": "Aucun compte autorisé n’est disponible. Choisissez un compte pour continuer.",
+	"agents.recovery.heldOtherOrganization": "Les autres comptes autorisés appartiennent à une autre organisation : cette conversation reste sur {account}. Choisissez un compte pour continuer.",
+	"agents.recovery.heldPinned": "Cette conversation est gardée sur {account}. Choisissez un compte pour continuer.",
 	"agents.recovery.failed": "La récupération automatique s’est arrêtée. Vérifiez le compte ou poursuivez manuellement.",
 
 	"settings.general.defaultAgentPane.title": "Volet d’agent par défaut",
@@ -373,6 +375,7 @@ export const settings: Record<string, string> = {
 		"L'envoi d'un retour inclut votre message, les six valeurs d'environnement affichées dans cette boîte de dialogue, une adresse de contact si vous en saisissez une, un jeton aléatoire propre à cette installation servant à limiter la fréquence et, sauf si vous la retirez, une capture de la fenêtre de l'application montrant ce qui était à l'écran. Rien n'est envoyé avant que vous n'appuyiez sur Envoyer.",
 	"settings.privacy.feedback.onlyWhenSent": "Seulement quand vous l'envoyez",
 	"settings.accounts.systemLoginLabel": "Connexion système {label} de cet appareil",
+	"settings.accounts.noAgentRanYet": "Aucun agent n'a encore été exécuté sur ce compte via Dure",
 	"settings.notifications.test.body": "Si cette notification s’affiche, les alertes de fin de l’agent suivront le même chemin.",
 	"settings.privacy.usageData.desc": "Partage les fonctions que vous utilisez avec l'équipe Dure via PostHog (États-Unis). Jamais de chemins de fichiers, de prompts, de noms de dépôts ni de contenu du terminal. Rien n'est envoyé tant que vous n'activez pas cette option.",
 	"settings.privacy.usageData.notInBuild": "Absent de cette version",

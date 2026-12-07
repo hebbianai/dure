@@ -14,6 +14,8 @@ export const settingsEnglishTranslations = {
 	"settings.recovery.accounts": "Allow these accounts for automatic recovery on this server.",
 	"settings.recovery.empty": "Add an account on this server to make it available here.",
 	"agents.recovery.exhausted": "No allowed account is available. Choose an account to continue.",
+	"agents.recovery.heldOtherOrganization": "Other allowed accounts belong to a different organization, so this conversation stays on {account}. Choose an account to continue.",
+	"agents.recovery.heldPinned": "This conversation is kept on {account}. Choose an account to continue.",
 	"agents.recovery.failed": "Automatic recovery stopped. Check the account or continue manually.",
 
 	"settings.general.defaultAgentPane.title": "Default agent pane",
@@ -375,6 +377,7 @@ export const settingsEnglishTranslations = {
 		"Sending feedback includes your message, the six environment values shown in that dialog, a contact address if you type one, a random per-install rate-limiting token, and — unless you remove it — a screenshot of the app window showing whatever was on screen. Nothing is sent until you press Send.",
 	"settings.privacy.feedback.onlyWhenSent": "Only when you send it",
 	"settings.accounts.systemLoginLabel": "This device's system {label} login",
+	"settings.accounts.noAgentRanYet": "No agent has run on this account through Dure yet",
 	"settings.notifications.test.body": "If you can see this, agent completion alerts use the same delivery path.",
 	"settings.privacy.usageData.desc": "Share which features you use with the Dure team through PostHog (US). Never file paths, prompts, repository names or terminal contents. Nothing is sent until you turn this on.",
 	"settings.privacy.usageData.notInBuild": "Not in this build",

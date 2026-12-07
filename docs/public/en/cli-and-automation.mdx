@@ -43,9 +43,10 @@ An agent that already exists, such as one started from the app or before Dure re
 ```sh
 dure runs parent fix-12 fix-13 --parent lead   # show them under lead
 dure runs parent fix-12 --no-parent            # back to the top level
+dure runs parent fix-12 --run-parent           # back under the agent that started it
 ```
 
-This needs the running app, and changes only where the app and the phone show the agents. `dure wait --children` and child results keep following the parent each Run was started with.
+The backend that runs the agents records the choice, so it also works while the app is closed, and the app and the phone show it when they next open. `dure wait --children` and child results keep following the parent each Run was started with.
 
 The parent doesn't have to wait to hear back. Each time a child finishes a turn, needs input or approval, stops on an error, exits or is stopped, Dure sends one short message to the parent's inbox and wakes it. A parent in Chat gets it as its next input instead. The message says what happened and lists any GitHub pull request links in the child's answer. It also quotes the answer's first paragraph. To read the whole answer, run:
 
@@ -64,6 +65,10 @@ dure runs notify fix-12                 # show the current setting
 ```
 
 `all` is the default and sends every result. `attention` skips finished turns. `none` sends nothing. Only a Run that has a parent has this setting.
+
+### See each Run's pull request
+
+When a Run was given its own branch, the backend watches that branch on GitHub for 30 days, with your `gh` sign-in on the backend's host, even while the app is closed. It records when a pull request was opened and when it was merged, once each. `dure runs list` shows the newest one in its **PULL REQUEST** column, `dure runs show <agent>` lists them with their links, and `--json` carries them as `pullRequests`. If the backend can't ask GitHub about a repository, for example because `gh` is not signed in there, `dure runs list` says so in one line for that repository. Agents' sessions are never interrupted by it.
 
 ## Keep automated messages out of an agent's terminal
 

@@ -13,15 +13,18 @@ import { createHmuxStandaloneTerminalOn } from "@/lib/workspace/dock/standaloneS
 import { WORK_VIEW_DEFAULT } from "@/lib/work/workViewState";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
 import { durableAppStorage, useStore } from "@/store";
-import { agentFixture } from "@/test/agentFixtures";
+import { agentFixture, managedBindingFixture } from "@/test/agentFixtures";
 import type { AgentActivity, Project } from "@/types";
 
 /** Inside the real App in WKWebView, the founder's case: a project whose
  * working lead has a dozen agents beside it that nothing nests, resting under
  * Idle, and a second lead with its own team. The probe picks rows the way a
  * person does (Cmd-click, a plain click and a Shift-click), opens a picked
- * row's menu, and moves them all under the lead in one pick. Last, the client
- * moves some again with `dure runs parent`, through the app's control route. */
+ * row's menu, and moves them all under the lead in one pick. The agents run
+ * on the app's local backend, which records each move: the client seeds
+ * their backend records once the app is ready. Last, the client moves some
+ * again with `dure runs parent`, through that backend, and the backend's
+ * change feed brings the moves here. */
 
 const PROJECT = "catchtype";
 const LEAD = "qa-picks-lead";
@@ -164,6 +167,11 @@ function seed(home: string) {
 				worktreePath: projects[0].path,
 				branch: entry.id,
 				sessionId: sessionIdOf(entry.id),
+				runtimeBinding: managedBindingFixture({
+					sessionId: sessionIdOf(entry.id),
+					workspaceId: "qa-picks",
+					createIdempotencyKey: `qa-picks-create-${entry.id}`,
+				}),
 				...(entry.manager ? { runParent: { agentId: entry.manager } } : {}),
 			}),
 		),

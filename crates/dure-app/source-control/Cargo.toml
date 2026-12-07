@@ -5,15 +5,16 @@ edition = "2024"
 rust-version = "1.85"
 license = "Apache-2.0"
 publish = false
-description = "Git read shapes shared by the Dure desktop and hmux mobile-gateway"
+description = "Git and code-host read shapes shared by the Dure desktop and hmux mobile-gateway"
 
-# Deliberately lean: std, serde and the bounded process runner. The desktop
-# links this, and `hmux mobile-gateway` links it on every server the phone
-# reads a repository from, so anything added here ships there too.
+# Deliberately lean: std, serde, serde_json and the bounded process runner.
+# The desktop links this, and `hmux mobile-gateway` links it on every server
+# the phone reads a repository from, so anything added here ships there too.
 [dependencies]
 hebbian-bounded-process = { path = "../../hebbian-bounded-process" }
 serde = { version = "1", features = ["derive"] }
+# The code host answers in JSON (`forge`).
+serde_json = "1"
 
 [dev-dependencies]
-serde_json = "1"
 tempfile = "3"

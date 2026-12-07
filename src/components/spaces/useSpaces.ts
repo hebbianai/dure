@@ -61,6 +61,7 @@ import {
 	resolveAgentPaneTitle,
 } from "@/lib/workspace/pane/paneTitle";
 import { excludeHiddenAgentPanes } from "@/lib/workspace/pane/paneVisibility";
+import { agentAccountName } from "@/lib/agents/agentLaunchCredential";
 import { useStore } from "@/store";
 import type { Provider } from "@/types";
 
@@ -87,6 +88,7 @@ export function useSpaces() {
 	const spaces = useStore((state) => state.spaces);
 	const projects = useStore((state) => state.projects);
 	const sshHosts = useStore((state) => state.sshHosts);
+	const accounts = useStore((state) => state.accounts);
 	const {
 		hostBuildByMetadataKey,
 		sessionNameByMetadataKey,
@@ -197,8 +199,14 @@ export function useSpaces() {
 		),
 	);
 	// The watcher owns display state and unread episodes; only project its facts.
-	const { displayStates, episodes, acks, recoveryWaits, switchingAccount } =
-		useAgentAttention(
+	const {
+		displayStates,
+		episodes,
+		acks,
+		recoveryWaits,
+		recoveryHeld,
+		switchingAccount,
+	} = useAgentAttention(
 			useMemo(() => createSpacesAttentionSelector(agentIds), [agentIds]),
 		);
 	const needsPerson = useNeedsPerson();
@@ -439,6 +447,8 @@ export function useSpaces() {
 					? agentRecoveryNote(
 							{
 								continuesAtMs: recoveryWaits[agent.id],
+								heldReason: recoveryHeld[agent.id],
+								heldAccount: agentAccountName(agent, accounts),
 								switchingAccount: switchingAccount[agent.id],
 							},
 							displayState,
@@ -484,6 +494,8 @@ export function useSpaces() {
 		episodes,
 		acks,
 		recoveryWaits,
+		recoveryHeld,
+		accounts,
 		switchingAccount,
 		hostBuildByMetadataKey,
 		sessionNameByMetadataKey,

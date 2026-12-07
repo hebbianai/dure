@@ -158,3 +158,30 @@ fn explicit_program_does_not_depend_on_path() {
     assert!(output.status.success());
     assert_eq!(output.stdout, b"explicit binary");
 }
+
+/// A background command runs at nice 19, and on macOS in Darwin's
+/// background band, which `ps` shows as priority 4.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_background_command_runs_lowered() {
+    let probe = if cfg!(target_os = "macos") {
+        "ps -o pri=,nice= -p $$"
+    } else {
+        "cut -d ' ' -f 19 /proc/$$/stat"
+    };
+    let mut command = CommandSpec::new("/bin/sh");
+    command.args(["-c", probe]).background_priority(true);
+
+    let output = run(&command, Duration::from_secs(10), 256).unwrap();
+
+    assert!(output.status.success());
+    let words: Vec<String> = String::from_utf8_lossy(&output.stdout)
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect();
+    if cfg!(target_os = "macos") {
+        assert_eq!(words, ["4", "19"]);
+    } else {
+        assert_eq!(words, ["19"]);
+    }
+}

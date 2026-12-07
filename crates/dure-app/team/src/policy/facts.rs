@@ -26,8 +26,14 @@ pub trait PolicyFacts {
     /// The resource directly above `resource`, if it has one.
     fn parent(&self, resource: &ResourceRef) -> Option<ResourceRef>;
 
-    /// Who owns `resource`, for the actions reserved to an owner.
+    /// Who owns `resource`, for the actions reserved to an owner. What
+    /// someone made is theirs: a message's owner is its author.
     fn owner(&self, resource: &ResourceRef) -> Option<PrincipalId>;
+
+    /// The people whoever made `resource` was bounded by when making it
+    /// ([`Actor::on_behalf_of`](crate::policy::Actor)): empty for a person's
+    /// own work, and for an agent's under its owner alone.
+    fn made_for(&self, resource: &ResourceRef) -> Vec<PrincipalId>;
 
     /// The rows on `object` whose subject is `principal` itself.
     fn own_rows(&self, principal: &PrincipalId, object: &ResourceRef) -> Vec<RelationRow>;

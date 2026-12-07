@@ -75,6 +75,7 @@ describe("Spaces runtime record projections", () => {
 			episodes: { agent: 3 },
 			acks: { agent: 2 },
 			recoveryWaits: {},
+			recoveryHeld: {},
 			switchingAccount: {},
 		};
 		const result = select(state);
@@ -90,6 +91,7 @@ describe("Spaces runtime record projections", () => {
 			episodes: {},
 			acks: {},
 			recoveryWaits: {},
+			recoveryHeld: {},
 			switchingAccount: {},
 		};
 		expect(select(empty)).toEqual(empty);
@@ -97,6 +99,11 @@ describe("Spaces runtime record projections", () => {
 		expect(select({ ...state, recoveryWaits: { agent: 9_000 } }).recoveryWaits).toEqual({
 			agent: 9_000,
 		});
+		// So does why recovery keeps it on its own account.
+		expect(
+			select({ ...state, recoveryHeld: { agent: "other_organization" as const } })
+				.recoveryHeld,
+		).toEqual({ agent: "other_organization" });
 		// So does a sign-out the watcher reads as recovery switching account.
 		expect(
 			select({ ...state, switchingAccount: { agent: true } }).switchingAccount,

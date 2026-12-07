@@ -9,6 +9,10 @@ pub(super) fn operation_body_capability(
         )
     {
         Some("browser.profile_recovery.v1")
+    } else if operation == "provider_recovery.put" && body.get("groups").is_some() {
+        // A backend with recovery groups also has account recovery and
+        // continuing after a reset.
+        Some("account_recovery.boundary.v1")
     } else if operation == "provider_recovery.put" && body.get("continueAfterReset").is_some() {
         // A backend with this switch also has account recovery.
         Some("account_recovery.continue_after_reset.v1")
@@ -48,11 +52,15 @@ pub(super) fn operation_capability(operation: &str) -> Option<&'static str> {
         "backend.scope" => Some("backend.scope.v1"),
         "workspace_environment.invoke" => Some("workspace_environment.v1"),
         "agent_goal.get" | "agent_goal.put" => Some("agent_goal.v1"),
+        "agent_manager.links" | "agent_manager.choose" => Some("agent_manager.v1"),
         "provider_recovery.get"
         | "provider_recovery.put"
         | "provider_recovery.observe_usage"
         | "agent_recovery.read" => Some("account_recovery.v1"),
         "agent_recovery.waits" => Some("account_recovery.waits.v1"),
+        "agent_recovery.pin.get" | "agent_recovery.pin.put" => {
+            Some("account_recovery.boundary.v1")
+        }
         "browser.resource" => Some("browser.resource.v1"),
         "slack.connector" => Some("slack.connector.v1"),
         "agent_conversation.answer_pending" => Some("agent_conversation.answer_pending"),
@@ -196,6 +204,22 @@ mod tests {
             ),
             Some("account_recovery.v1")
         );
+        // Groups need the backend that keeps to the organization boundary.
+        assert_eq!(
+            operation_body_capability(
+                "provider_recovery.put",
+                &serde_json::json!({"continueAfterReset": true, "groups": []})
+            ),
+            Some("account_recovery.boundary.v1")
+        );
+        // Keeping one agent on its account is part of the same boundary.
+        for operation in ["agent_recovery.pin.get", "agent_recovery.pin.put"] {
+            assert_eq!(
+                operation_body_capability(operation, &serde_json::json!({})),
+                Some("account_recovery.boundary.v1"),
+                "{operation}"
+            );
+        }
     }
 
     #[test]

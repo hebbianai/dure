@@ -43,9 +43,10 @@ dure wait --children any --json                 # 第一个子级就绪
 ```sh
 dure runs parent fix-12 fix-13 --parent lead   # 显示在 lead 之下
 dure runs parent fix-12 --no-parent            # 移回顶层
+dure runs parent fix-12 --run-parent           # 移回启动它的智能体之下
 ```
 
-这需要应用正在运行，且只改变应用和手机显示这些智能体的位置。`dure wait --children` 和子级结果仍跟随每个 Run 启动时记录的父级。
+运行这些智能体的后端会记录这一选择，因此应用关闭时也能使用，应用和手机下次打开时会显示它。`dure wait --children` 和子级结果仍跟随每个 Run 启动时记录的父级。
 
 父级不必等待也能收到结果。子级每次完成一个回合、需要输入或批准、因错误停止、退出或被停止时，Dure 都会向父级的收件箱发送一条简短消息并唤醒它。处于聊天中的父级则会把它作为下一条输入收到。消息会说明发生了什么，并列出子级回答中的 GitHub 拉取请求链接，还会引用回答的第一段。要阅读完整回答，请运行：
 
@@ -64,6 +65,10 @@ dure runs notify fix-12                 # 查看当前设置
 ```
 
 默认值是 `all`，发送所有结果。`attention` 不发送回合完成。`none` 什么都不发送。只有带父级的 Run 才有这个设置。
+
+### 查看每个 Run 的拉取请求
+
+如果 Run 分到了自己的分支，后端会在 GitHub 上关注这个分支 30 天。它使用后端主机上 `gh` 的登录，应用关闭时也会继续。拉取请求被打开和被合并的时间各记录一次。`dure runs list` 在 **PULL REQUEST** 列显示最新的一个，`dure runs show <agent>` 连同链接一起列出，`--json` 中以 `pullRequests` 提供。如果后端无法向 GitHub 询问某个仓库，例如那台主机上的 `gh` 没有登录，`dure runs list` 会为该仓库显示一行说明。智能体的会话不会因此被打断。
 
 ## 不让自动消息进入智能体的终端
 

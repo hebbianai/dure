@@ -477,6 +477,9 @@ function chatPanePresentation(patch: Record<string, unknown> = {}) {
 			switchAccountTarget: "Work",
 			signIn: true,
 			handedOff: { fromName: "Personal", toName: "Work", resend: true },
+			continuesAtMs: null,
+			held: null,
+			moves: [],
 		},
 		...patch,
 	};

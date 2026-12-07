@@ -27,6 +27,7 @@
       "agent_checkpoint.observe",
       "agent_checkpoint.read",
       "agent_checkpoint.write",
+      "agent_manager.v1",
       "agent_runtime.changes.v1",
       "agent_runtime.hibernate",
       "agent_runtime.idle.configure",
@@ -128,7 +129,8 @@
       "account_recovery.v1",
       "account_recovery.continue_after_reset.v1",
       "account_recovery.waits.v1",
-      "account_recovery.login_observation.v1"
+      "account_recovery.login_observation.v1",
+      "account_recovery.boundary.v1"
     ]
   }
 }

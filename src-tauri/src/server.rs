@@ -98,9 +98,33 @@ const SERVER_CAPABILITIES: &[&str] = &[
     // client projection; the close refuses a pane bound to another session.
     "pane.close_expected_binding_v1",
     // `/agents/manager-choice` puts existing agents under another agent of
-    // their project, or at the top level, as the Work view's row menu does.
+    // their project, or at the top level, for a CLI older than the backend's
+    // `agent_manager.v1`, by forwarding to the backend (#1288). Remove it one
+    // release after 0.2.93.
     "agents.manager_choice_v1",
 ];
+
+/// Features negotiated inside a listed capability's own contract, so a
+/// feature takes no capability slot (#1289). A CLI uses one only when the
+/// capability is listed as well.
+const SERVER_CAPABILITY_FEATURES: CapabilityFeatures = CapabilityFeatures(&[(
+    "agent.run_background_v1",
+    // A Run pane presentation may carry `workerColumnFloor: true`: a new
+    // worker whose lead's column has no readable cell left then continues
+    // without a pane, and the answer carries the registered Agent with
+    // `reason: "worker_column_full"` (#1304).
+    &["worker_column_floor_v1"],
+)]);
+
+/// Each capability with its features, serialized as one JSON object.
+#[derive(Clone, Copy)]
+struct CapabilityFeatures(&'static [(&'static str, &'static [&'static str])]);
+
+impl Serialize for CapabilityFeatures {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_map(self.0.iter().copied())
+    }
+}
 fn claimed_request_timeout(action: &str) -> Duration {
     match action {
         "agent.present" | "browser.present" | "hmux.attach" | "pane.act" | "pane.open"
@@ -143,6 +167,7 @@ struct ServerDescriptor {
     process_id: u32,
     started_at_unix_ms: u128,
     capabilities: &'static [&'static str],
+    capability_features: CapabilityFeatures,
     /// Written only once the local API listener has given up, so a CLI that
     /// cannot reach the app can tell why.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -721,6 +746,7 @@ pub fn start(
         process_id: std::process::id(),
         started_at_unix_ms,
         capabilities: SERVER_CAPABILITIES,
+        capability_features: SERVER_CAPABILITY_FEATURES,
         local_api: None,
     };
     if let Err(error) = write_server_descriptor(&app_channel.control_dir, &descriptor) {
@@ -1193,6 +1219,7 @@ pub fn start(
                         "processId": std::process::id(),
                         "startedAtUnixMs": started_at_unix_ms,
                         "capabilities": SERVER_CAPABILITIES,
+                        "capabilityFeatures": SERVER_CAPABILITY_FEATURES,
                         "localApi": server.health(),
                     }),
                 ));
@@ -2107,6 +2134,18 @@ mod tests {
     }
 
     #[test]
+    fn capability_features_extend_listed_capabilities_only() {
+        for (capability, features) in SERVER_CAPABILITY_FEATURES.0 {
+            assert!(SERVER_CAPABILITIES.contains(capability), "{capability}");
+            assert!(!features.is_empty(), "{capability}");
+        }
+        assert_eq!(
+            serde_json::to_value(SERVER_CAPABILITY_FEATURES).unwrap(),
+            serde_json::json!({ "agent.run_background_v1": ["worker_column_floor_v1"] })
+        );
+    }
+
+    #[test]
     fn frontend_routes_share_one_explicit_window_target_contract() {
         assert_eq!(frontend_window_label(&serde_json::json!({})), Ok("main"));
         assert_eq!(
@@ -2566,6 +2605,7 @@ mod tests {
             process_id: 42,
             started_at_unix_ms: 1_722_121_600_000,
             capabilities: SERVER_CAPABILITIES,
+            capability_features: SERVER_CAPABILITY_FEATURES,
             local_api: None,
         };
         write_server_descriptor(&directory, &descriptor).unwrap();
@@ -2621,6 +2661,10 @@ mod tests {
                 "pane.close_expected_binding_v1",
                 "agents.manager_choice_v1"
             ])
+        );
+        assert_eq!(
+            contents["capabilityFeatures"],
+            serde_json::json!({ "agent.run_background_v1": ["worker_column_floor_v1"] })
         );
         std::fs::remove_dir_all(directory).unwrap();
     }

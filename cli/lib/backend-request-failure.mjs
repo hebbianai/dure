@@ -28,6 +28,17 @@ export function backendRequestFailure(error, profile) {
   return backendTransportErrorReport(error, profile).error;
 }
 
+/** Why the selected backend can't do `what`, or null when its profile
+ * declares `capability`. */
+export function backendCapabilityUnsupported(backend, capability, what) {
+  if (backend?.profile?.expected?.capabilities?.includes(capability) === true) return null;
+  return {
+    code: "backend_capability_unsupported",
+    message: `The selected backend can't ${what}. Update Dure on that host.`,
+    details: { capability },
+  };
+}
+
 /**
  * The error envelope a backend-profile command client prints. Each client
  * fixes its wire identity and limits once; `decorate` adds a client's own

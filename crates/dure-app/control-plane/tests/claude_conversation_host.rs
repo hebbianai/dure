@@ -26,6 +26,9 @@ use dure_control_plane::claude_sdk_host_client::ClaudeDch1QueryIdentity;
 use dure_control_plane::claude_sdk_host_supervisor::ClaudeSdkHostSupervisorConfiguration;
 use sqlx::{Connection, SqliteConnection};
 
+#[path = "claude_conversation_host/build_update.rs"]
+mod build_update;
+
 fn binding(index: usize) -> AgentInteractionBindingV1 {
     AgentInteractionBindingV1 {
         schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,

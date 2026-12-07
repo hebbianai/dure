@@ -1,0 +1,59 @@
+//! What the host role asks about an organization, beyond the policy facts.
+
+use crate::conversation::{Conversation, Delivery, Message, Range};
+use crate::id::{AgentRef, ClientId, DeliveryId, HomeId, PrincipalId, ResourceId};
+use crate::policy::PolicyFacts;
+
+/// One organization, as its host's store holds it. Every method is a keyed
+/// lookup or a bounded page. The policy facts it extends also answer for the
+/// organization's messages: a message's parent is its conversation and its
+/// owner is its author; an agent's owner is the person it belongs to.
+pub trait HostFacts: PolicyFacts {
+    fn conversation(&self, id: &ResourceId) -> Option<Conversation>;
+
+    fn channel_named(&self, name: &str) -> Option<ResourceId>;
+
+    /// The direct conversation whose two parties are exactly these, if
+    /// there is one ([`dm_parties`](crate::conversation::dm_parties)).
+    fn dm_between(&self, parties: &[PrincipalId; 2]) -> Option<ResourceId>;
+
+    fn message(&self, conversation: &ResourceId, seq: u64) -> Option<Message>;
+
+    /// The message its author sent under `client_id`, if it arrived before.
+    fn message_by_client(&self, author: &PrincipalId, client_id: &ClientId) -> Option<Message>;
+
+    /// A conversation's top-level messages in `range`, ascending, at most
+    /// `limit`.
+    fn timeline(&self, conversation: &ResourceId, range: Range, limit: usize) -> Vec<Message>;
+
+    /// The replies to one top-level message in `range`, ascending, at most
+    /// `limit`.
+    fn replies(
+        &self,
+        conversation: &ResourceId,
+        root: u64,
+        range: Range,
+        limit: usize,
+    ) -> Vec<Message>;
+
+    /// The principal an owner's agent already has here.
+    fn agent_principal(
+        &self,
+        owner: &PrincipalId,
+        home: &HomeId,
+        agent: &AgentRef,
+    ) -> Option<PrincipalId>;
+
+    /// Where an agent principal runs, and what that backend calls it.
+    fn agent_home(&self, principal: &PrincipalId) -> Option<(HomeId, AgentRef)>;
+
+    /// The agents that manage an agent, nearest first, as its backend last
+    /// said. Empty for an agent nobody manages, and for anyone else.
+    fn managers(&self, agent: &PrincipalId) -> Vec<PrincipalId>;
+
+    fn delivery(&self, id: &DeliveryId) -> Option<Delivery>;
+
+    /// The oldest deliveries still waiting to be sent to `home`, at most
+    /// `limit`.
+    fn pending_deliveries(&self, home: &HomeId, limit: usize) -> Vec<Delivery>;
+}

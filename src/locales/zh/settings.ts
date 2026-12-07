@@ -11,6 +11,8 @@ export const settings: Record<string, string> = {
 	"settings.recovery.accounts": "选择允许在此服务器上用于自动恢复的账户。",
 	"settings.recovery.empty": "在此服务器上添加账户后，它将显示在这里。",
 	"agents.recovery.exhausted": "没有可用的允许账户。请选择一个账户以继续。",
+	"agents.recovery.heldOtherOrganization": "其他允许的账户属于不同的组织，因此此对话保留在 {account}。请选择一个账户以继续。",
+	"agents.recovery.heldPinned": "此对话固定在 {account}。请选择一个账户以继续。",
 	"agents.recovery.failed": "自动恢复已停止。请检查账户或手动继续。",
 
 	"settings.general.defaultAgentPane.title": "默认智能体窗格",
@@ -372,6 +374,7 @@ export const settings: Record<string, string> = {
 		"发送反馈会包含你的留言、该对话框中显示的六项环境信息、你填写的联系方式（如果有）、用于限制发送频率的随机安装标识，以及——除非你移除它——显示当时屏幕内容的应用窗口截图。在你点击发送之前不会发送任何内容。",
 	"settings.privacy.feedback.onlyWhenSent": "仅在你发送时",
 	"settings.accounts.systemLoginLabel": "此设备的系统 {label} 登录",
+	"settings.accounts.noAgentRanYet": "尚无代理通过 Dure 在此账户上运行过",
 	"settings.notifications.test.body": "如果您能看到此通知，代理完成通知也会通过同一路径发送。",
 	"settings.privacy.usageData.desc": "通过 PostHog（美国）与 Dure 团队共享你使用了哪些功能。绝不发送文件路径、提示词、仓库名称或终端内容。在你开启之前不会发送任何内容。",
 	"settings.privacy.usageData.notInBuild": "此构建不包含",

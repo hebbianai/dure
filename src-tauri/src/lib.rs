@@ -994,7 +994,7 @@ fn agent_set_reviewers(
     number: u64,
     add: Vec<String>,
     remove: Vec<String>,
-) -> Result<(), forge::ForgeUnavailable> {
+) -> Result<(), dure_source_control::forge::ForgeUnavailable> {
     forge::set_reviewers(&path, number, &add, &remove)
 }
 
@@ -2123,7 +2123,7 @@ pub fn run() {
     #[cfg(target_os = "macos")]
     let builder = builder.on_web_content_process_terminate(|webview| {
         mobile_simulator::live::close_window(webview.label());
-        conv::transcript_follow::end_page(webview.label(), true);
+        dure_agent_transcripts::follow::end_page(webview.label(), true);
         let retired_plugin_subscribers = webview
             .app_handle()
             .state::<plugin_issue_tracker::DureIssueTrackerState>()

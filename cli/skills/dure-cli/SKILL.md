@@ -85,8 +85,12 @@ of creating a second agent. Exit 0 succeeded, 1 the receipt is not `succeeded`,
 same key), 3 the Run succeeded but its pane did not open. On 3 the agent is
 already working headlessly (`summary.state` is `succeeded`, `summary.presentation`
 is `failed`): never start it again; `dure runs open AGENT_ID --space ID` reopens
-a pane. Success means setup and prompt delivery finished, never that the
-provider answered.
+a pane. Exit 0 with `summary.presentation` `background` and
+`presentation.reason` `worker_column_full` means the lead's worker column had
+no readable cell left, so the worker runs without a pane: track it like any
+other, and `dure runs open AGENT_ID --space ID` gives it one when wanted.
+Success means setup and prompt delivery finished, never that the provider
+answered.
 
 With `--json` the receipt starts with `summary` — `agentId`, `sessionId`,
 `workspaceId`, `panelId`, `spaceId`, `state`, `presentation`,
@@ -149,6 +153,10 @@ fails before launch, because the app's selected account is unknown.
 The Run receipt's `plan.request.executionProfile` records the non-secret account
 reference and credential generation. Human output includes `account`; `dure ls`
 shows the account from a current client projection, or `unknown` when unavailable.
+Automatic account recovery moves an agent only within its account's organization,
+between personal plans, or within a recovery group (`dure recovery --help`). Add
+`--no-recovery` to keep the Run on its account even then; at its limit it waits
+instead. `dure runs recovery NAME on|off` changes that later.
 
 ## Switch an existing Agent's account
 

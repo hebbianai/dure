@@ -5,10 +5,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { UsageRecentReport } from "@/lib/ipc";
 
-const { addPanel, openCommandTerminalOn, useRecentUsageMock } = vi.hoisted(() => {
+const {
+	addPanel,
+	openCommandTerminalOn,
+	useRecentUsageMock,
+	useAccountsWithoutAgentRunsMock,
+} = vi.hoisted(() => {
 	const addPanel = vi.fn();
 	return {
 		addPanel,
+		useAccountsWithoutAgentRunsMock: vi.fn(
+			(): ReadonlySet<string> => new Set(),
+		),
 		useRecentUsageMock: vi.fn(() => ({
 			u5: null as UsageRecentReport | null,
 			u24: null as UsageRecentReport | null,
@@ -41,6 +49,9 @@ vi.mock("@/lib/workspace/dock/openCommandTerminal", () => ({
 }));
 vi.mock("@/components/usage/useRecentUsage", () => ({
 	useRecentUsage: useRecentUsageMock,
+}));
+vi.mock("@/components/settings/useAccountsWithoutAgentRuns", () => ({
+	useAccountsWithoutAgentRuns: useAccountsWithoutAgentRunsMock,
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ confirm: vi.fn(async () => false) }));
 vi.mock("@tauri-apps/plugin-opener", () => ({
@@ -117,6 +128,8 @@ afterEach(() => {
 	preflightAccountProfileCreationMock.mockResolvedValue();
 	createAccountDirMock.mockReset();
 	createAccountDirMock.mockResolvedValue("/tmp/claude-work");
+	useAccountsWithoutAgentRunsMock.mockReset();
+	useAccountsWithoutAgentRunsMock.mockReturnValue(new Set());
 	useRecentUsageMock.mockReset();
 	useRecentUsageMock.mockReturnValue({
 		u5: null,
@@ -246,6 +259,24 @@ describe("AccountsPage", () => {
 		expect(scope.getByText("7%")).toBeTruthy();
 		expect(scope.getByText("18%")).toBeTruthy();
 		expect(scope.getByText(/3일 후 리셋|resets in 3d/i)).toBeTruthy();
+	});
+
+	it("says which account no agent has run on through Dure yet", () => {
+		useStore.setState({
+			accounts: [
+				{ id: "acc-used", provider: "claude", name: "used", dir: "/tmp/claude-used" },
+				{ id: "acc-new", provider: "claude", name: "new", dir: "/tmp/claude-new" },
+			],
+		});
+		useAccountsWithoutAgentRunsMock.mockReturnValue(new Set(["acc-new"]));
+		render(<AccountsPage onClose={() => {}} />);
+		const notes = document.querySelectorAll('[data-slot="account-note"]');
+		expect(notes).toHaveLength(1);
+		const row = notes[0]?.closest('[role="radio"]') as HTMLElement;
+		expect(within(row).getByText("new")).toBeTruthy();
+		expect(notes[0]?.textContent).toMatch(
+			/아직 Dure에서 이 계정으로 실행한 에이전트가 없습니다|No agent has run on this account through Dure yet/,
+		);
 	});
 
 	it("shows each Claude account's own model weekly window from the account usage check", () => {
