@@ -4,8 +4,11 @@
 //! identity, so two hosts would take the phones from each other.
 //!
 //! [`decide`] is the whole rule, as a table. It reads facts and does nothing.
+//! [`task`] is the one task that acts on it.
 
-use serde::Deserialize;
+pub mod task;
+
+use serde::{Deserialize, Serialize};
 
 /// The features a backend must list before the app lets it host.
 const NEEDED: [&str; 2] = ["host.v1", "screen.v1"];
@@ -30,6 +33,18 @@ pub struct BackendStatus {
     pub detail: Option<String>,
     pub server_id: Option<String>,
     pub owner_channel: Option<String>,
+    /// Where the screen attaches. None while the backend has no socket for it.
+    pub screen: Option<ScreenAddress>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScreenAddress {
+    pub socket: std::path::PathBuf,
+    /// The backend generation to name there.
+    pub generation: String,
+    /// A screen is attached now.
+    pub attached: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -81,16 +96,66 @@ pub enum Decision {
     Off(Option<Notice>),
 }
 
-/// Why no hub can run, where the person can do something about it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// What the person is told when the phone connection is off or could not move,
+/// each with one way out ([`Notice::action`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "cause", rename_all = "snake_case")]
 pub enum Notice {
     /// Dure's folder was copied or restored.
     Copied,
     /// The backend's home cannot be read.
-    Broken(String),
+    Broken { reason: String },
     /// The running backend does not host phones, and they moved to one that
     /// does.
     BackendUnsupported,
+    /// The move failed, and the app hosts again.
+    HandoverFailed { reason: String },
+}
+
+/// The one action of a [`Notice`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Action {
+    /// A copied home: make it this computer's.
+    TurnOnHere,
+    /// A broken home: set it aside and begin a new one.
+    StartOver,
+    /// A backend without phones: activate this app's own.
+    UseThisAppsBackend,
+    /// A failed move: move again.
+    TryAgain,
+}
+
+impl Notice {
+    #[must_use]
+    pub fn action(&self) -> Action {
+        match self {
+            Self::Copied => Action::TurnOnHere,
+            Self::Broken { .. } => Action::StartOver,
+            Self::BackendUnsupported => Action::UseThisAppsBackend,
+            Self::HandoverFailed { .. } => Action::TryAgain,
+        }
+    }
+}
+
+/// Who serves the phones: where pairing, the device list, revoking and alerts
+/// go.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Route {
+    #[default]
+    InApp,
+    /// The hub is on its way to the backend. Nobody serves for a moment.
+    Moving,
+    Backend,
+}
+
+/// What the task publishes, for the Settings page and for alerts.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostState {
+    pub route: Route,
+    pub notice: Option<Notice>,
 }
 
 #[must_use]
@@ -118,9 +183,9 @@ pub fn decide(app: &AppFacts, backend: &BackendHub) -> Decision {
         Home::Absent if app.stable && app.in_app_on && !app.handed_over => Decision::HandOver,
         Home::Absent if app.stable || app.handed_over => Decision::WaitForPairing,
         Home::Copied if app.stable => Decision::Off(Some(Notice::Copied)),
-        Home::Broken if app.stable => Decision::Off(Some(Notice::Broken(
-            status.detail.clone().unwrap_or_default(),
-        ))),
+        Home::Broken if app.stable => Decision::Off(Some(Notice::Broken {
+            reason: status.detail.clone().unwrap_or_default(),
+        })),
         // Not this app's to judge: a later backend's state.
         Home::Unknown => Decision::AskAgain,
         // Another channel's home, or one only the stable app may act on.

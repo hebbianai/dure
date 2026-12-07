@@ -132,7 +132,9 @@ fn a_home_that_is_a_copy_or_broken_is_told_to_the_stable_app() {
         );
         assert_eq!(
             decide(&app, &says(status("broken", None))),
-            Decision::Off(Some(Notice::Broken("a file is missing".into())))
+            Decision::Off(Some(Notice::Broken {
+                reason: "a file is missing".into()
+            }))
         );
     }
 }
