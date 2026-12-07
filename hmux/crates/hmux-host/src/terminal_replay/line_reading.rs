@@ -13,6 +13,17 @@
 //! line it cannot read that way offers Open. A line that reads empty holds
 //! nothing: the keys put no text there.
 //!
+//! That start is lost when the screen is laid out anew, as by a resize, or
+//! when the line was begun in a picker drawn over the prompt. The Host then
+//! finds the line by the prompt itself (`PromptFrame`): the marker before it
+//! and the rule drawn below it, as they stood around a line that became a
+//! turn.
+//!
+//! Text the Host counted can leave the line without a key it can count:
+//! Ctrl+C or a second Escape clears it, or a card took the key and it was
+//! never there. It is gone once the program drew since the last key and the
+//! line reads empty for `COUNTED_TEXT_GONE`.
+//!
 //! Suggestions and placeholders are drawn faint after the cursor. They are
 //! not the person's text until a key accepts them, so a line that shows only
 //! faint text reads as empty, and faint text never counts as text after the
@@ -25,6 +36,12 @@ use super::DraftText;
 /// frame the program drew before the key can still arrive after it, and the
 /// program draws the key itself within a few frames.
 pub(super) const LINE_SETTLE: Duration = Duration::from_secs(1);
+
+/// How long the line must have read empty before text the Host counted there
+/// is gone. The Host wrote that text itself, so an empty line is first taken
+/// for a program slow to draw it: releasing text a person still sees would
+/// send it with the next message. Every look in between must read empty.
+pub(super) const COUNTED_TEXT_GONE: Duration = Duration::from_secs(5);
 
 /// One cell of a screen row, as the person sees it.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -84,6 +101,45 @@ impl LineAnchor {
             below: screen.below.clone(),
         })
     }
+}
+
+/// How a program draws the prompt its lines are typed at, on whichever row:
+/// the marker left of the line, and below it a rule, one character drawn
+/// across the whole row. A line's second row would stand where the rule
+/// does, so a row between the two is the whole line.
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct PromptFrame {
+    marker: Vec<RowCell>,
+    rule: RowCell,
+}
+
+impl PromptFrame {
+    /// The frame around a line that started at `anchor`, if a rule closed it.
+    fn around(anchor: LineAnchor) -> Option<Self> {
+        let rule = drawn_rule(anchor.below.as_deref()?)?.clone();
+        Some(Self {
+            marker: anchor.prefix,
+            rule,
+        })
+    }
+
+    /// Where the line starts on the cursor's row of `screen`, if this frame
+    /// stands around that row. `CursorRow::line_from` checks the marker.
+    fn anchor_on(&self, screen: &CursorRow) -> Option<LineAnchor> {
+        let below = screen.below.as_ref()?;
+        (drawn_rule(below)? == &self.rule).then(|| LineAnchor {
+            row: screen.row,
+            column: u16::try_from(self.marker.len()).unwrap_or(u16::MAX),
+            prefix: self.marker.clone(),
+            below: Some(below.clone()),
+        })
+    }
+}
+
+/// The character drawn in every column of `row`, if one is.
+fn drawn_rule(row: &[RowCell]) -> Option<&RowCell> {
+    let first = row.first().filter(|cell| !cell.is_blank())?;
+    row.iter().all(|cell| cell == first).then_some(first)
 }
 
 impl CursorRow {
@@ -157,27 +213,57 @@ impl CursorRow {
 
 /// What the Host sees of the person's unsent line: where it starts, when
 /// the last key reached it, and the text read there once the program had
-/// `LINE_SETTLE` to draw that key.
+/// `LINE_SETTLE` to draw that key. The prompt the lines are typed at outlives
+/// each of them.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(super) struct LineView {
+    prompt: KnownPrompt,
     anchor: Option<LineAnchor>,
     last_key: Option<Instant>,
     reading: Option<DraftText>,
+    /// The program drew something after the last key.
+    drew_since_key: bool,
+    /// Since when every look at the line after the last key read it empty.
+    empty_since: Option<Instant>,
+}
+
+/// The prompt of the running program, learned from a submitted line that
+/// became a turn: only then was the line typed at the prompt, and not in a
+/// picker or a menu that takes Enter too.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+struct KnownPrompt {
+    frame: Option<PromptFrame>,
+    /// Where the last submitted line started, until a turn follows it.
+    submitted: Option<LineAnchor>,
 }
 
 impl LineView {
     /// The line left an empty prompt at `anchor`, or where the Host cannot
     /// tell (a dialog takes the keys, or nothing marks the line's start).
     pub(super) fn start(&mut self, anchor: Option<LineAnchor>) {
-        *self = Self {
-            anchor,
-            ..Self::default()
-        };
+        self.clear();
+        self.anchor = anchor;
     }
 
     /// The line is empty again.
     pub(super) fn clear(&mut self) {
-        *self = Self::default();
+        *self = Self {
+            prompt: std::mem::take(&mut self.prompt),
+            ..Self::default()
+        };
+    }
+
+    /// An Enter submitted the line, which started at `anchor` if the same
+    /// write put all of its text there.
+    pub(super) fn submitted(&mut self, anchor: Option<LineAnchor>) {
+        self.prompt.submitted = anchor.or_else(|| self.anchor.take());
+    }
+
+    /// The provider reports a turn the last submitted line started.
+    pub(super) fn turn_started(&mut self) {
+        if let Some(frame) = self.prompt.submitted.take().and_then(PromptFrame::around) {
+            self.prompt.frame = Some(frame);
+        }
     }
 
     /// A key reached the line at `now`. The screen may not show it yet, so
@@ -185,7 +271,14 @@ impl LineView {
     /// reading.
     pub(super) fn key_reached_line(&mut self, now: Instant) -> bool {
         self.last_key = Some(now);
+        self.drew_since_key = false;
+        self.empty_since = None;
         self.forget_reading()
+    }
+
+    /// The program changed its screen.
+    pub(super) fn program_drew(&mut self) {
+        self.drew_since_key = true;
     }
 
     /// Forgets what was read. Returns whether there was a reading.
@@ -198,27 +291,49 @@ impl LineView {
         self.anchor.as_ref()
     }
 
-    /// Whether the line may be read at `now`: its start is known and the
-    /// program had `LINE_SETTLE` to draw the last key.
+    /// Whether the line may be read at `now`: the Host can tell where it
+    /// starts and the program had `LINE_SETTLE` to draw the last key.
     #[must_use]
     pub(super) fn settled(&self, now: Instant) -> bool {
-        self.anchor.is_some()
+        (self.anchor.is_some() || self.prompt.frame.is_some())
             && self
                 .last_key
                 .is_some_and(|key| now.saturating_duration_since(key) >= LINE_SETTLE)
     }
 
-    /// Reads the line from `row`. Returns whether the reading changed.
-    pub(super) fn read(&mut self, row: &CursorRow) -> bool {
-        let reading = self
+    /// The line `screen` shows: from where it started, or else at the known
+    /// prompt, wherever that stands now.
+    fn line_on(&self, screen: &CursorRow) -> Option<DraftText> {
+        let from_start = self
             .anchor
             .as_ref()
-            .and_then(|anchor| row.line_from(anchor));
+            .and_then(|anchor| screen.line_from(anchor));
+        from_start.or_else(|| {
+            let anchor = self.prompt.frame.as_ref()?.anchor_on(screen)?;
+            screen.line_from(&anchor)
+        })
+    }
+
+    /// Reads the line from `row`. Returns whether the reading changed.
+    pub(super) fn read(&mut self, row: &CursorRow) -> bool {
+        let reading = self.line_on(row);
         if reading == self.reading {
             return false;
         }
         self.reading = reading;
         true
+    }
+
+    /// Looks at the line at `now` for text the Host counted there. Returns
+    /// whether it is gone: the program drew since the last key, and each
+    /// look for `COUNTED_TEXT_GONE` read the line empty.
+    pub(super) fn counted_text_gone(&mut self, row: &CursorRow, now: Instant) -> bool {
+        if self.line_on(row).is_none_or(|text| text.chars() > 0) {
+            self.empty_since = None;
+            return false;
+        }
+        let since = *self.empty_since.get_or_insert(now);
+        self.drew_since_key && now.saturating_duration_since(since) >= COUNTED_TEXT_GONE
     }
 
     /// The text the line showed once the program had drawn the last key, if
