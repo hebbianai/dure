@@ -9,7 +9,7 @@ const stateRoot = realpathSync(process.env.DURE_QA_STATE_ROOT);
 if (realpathSync(process.env.HOME) !== path.join(stateRoot, "home")) {
   throw new Error("QA HOME escaped its isolated root");
 }
-writeFileSync(path.join(stateRoot, "qa-phone.json"), pairedByAnEarlierVersion(), { mode: 0o600 });
+writeFileSync(path.join(stateRoot, "qa-phone.json"), JSON.stringify(pairedByAnEarlierVersion()), { mode: 0o600 });
 // The backend takes PATH from the login shell: the fake provider, and the
 // installed CLI's node for the chat agent's stand-in.
 const provider = fileURLToPath(new URL("fake-provider", import.meta.url));

@@ -1,19 +1,22 @@
 #!/bin/sh
 # #1246: the phone connection of an app moves to the backend, with a phone
 # paired by an earlier version, and goes on while the app is closed. The app,
-# its backend, Hmux and the relay protocol are real; the phone is `qa-phone`,
-# the example of crates/dure-app/phone-hub:
-#   cargo build -p dure-phone-hub --example qa-phone --features test-support
+# its backend, Hmux and the relay are real; the phone is the phone app's own
+# transport with a script (scripts/qa/lib/phone-hub-harness.mjs):
+#   cargo build --manifest-path mobile/src-tauri/Cargo.toml --example phone_script
+#   cargo build --manifest-path crates/dure-relay/Cargo.toml
 # macOS builds and opens the app itself, off screen:
-#   phone-hub-backend-smoke.sh <qa-phone>
+#   phone-hub-backend-smoke.sh <phone_script> <dure-relay>
 # Linux takes the installed executable, on an X display with a window manager,
 # and the QA fake provider (scripts/qa/fake-provider/claude) as `claude` on the
 # login shell's PATH:
-#   phone-hub-backend-smoke.sh <qa-phone> <installed dure-desktop executable>
+#   phone-hub-backend-smoke.sh <phone_script> <dure-relay> <installed dure-desktop executable>
 set -eu
 repo_root=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
 cd "$repo_root"
-DURE_QA_PHONE=${1:?usage: $0 <qa-phone> [installed dure-desktop executable]}
+usage="usage: $0 <phone_script> <dure-relay> [installed dure-desktop executable]"
+DURE_QA_PHONE=${1:?$usage}
+relay=${2:?$usage}
 export DURE_QA_PHONE
 if [ "$(uname -s)" = Darwin ]; then
   provider="$repo_root/scripts/qa/fake-provider"
@@ -29,7 +32,7 @@ esac
 
 # The relay outlives every app and backend of the run.
 relay_output=$(mktemp "${TMPDIR:-/tmp}/dure-qa-relay.XXXXXX")
-"$DURE_QA_PHONE" relay >"$relay_output" &
+node "$repo_root/scripts/qa/phone-hub-harness.mjs" relay --relay-bin "$relay" >"$relay_output" &
 relay_pid=$!
 trap 'kill "$relay_pid" 2>/dev/null || true; rm -f "$relay_output"' EXIT
 trap 'exit 1' HUP INT TERM
@@ -37,12 +40,12 @@ until [ -s "$relay_output" ]; do
   kill -0 "$relay_pid" 2>/dev/null || { echo "the QA relay did not start" >&2; exit 1; }
   sleep 0.1
 done
-DURE_QA_PHONE_RELAY=$(head -n 1 "$relay_output")
+DURE_QA_PHONE_RELAY=$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).endpoint' "$relay_output")
 export DURE_QA_PHONE_RELAY
 
 if [ "$(uname -s)" = Linux ]; then
   export DURE_QA_CLIENT="$repo_root/scripts/qa/phone-hub-backend-client.mjs"
-  sh "$repo_root/scripts/qa/linux-package-smoke.sh" "$2"
+  sh "$repo_root/scripts/qa/linux-package-smoke.sh" "$3"
   exit
 fi
 export DURE_QA_CLIENT="scripts/qa/phone-hub-backend-client.mjs"

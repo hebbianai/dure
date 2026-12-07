@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { requestDevLaunchRestart } from "../lib/dev-launch-client.mjs";
 import { withoutLocalGitOverrides } from "../lib/git-environment.mjs";
 import { appWindowId, captureAppWindow } from "./lib/app-window-capture.mjs";
+import { runPhoneScript } from "./lib/phone-hub-harness.mjs";
 import { appDataDirectory, pairedByAnEarlierVersion } from "./lib/phone-hub-phone.mjs";
 
 const required = (name) => {
@@ -22,7 +23,7 @@ const dureHome = required("DURE_HOME");
 const stateRoot = required("DURE_QA_STATE_ROOT");
 const discoveryRoot = required("HMUX_DISCOVERY_ROOT");
 const serverPath = required("DURE_QA_SERVER_DESCRIPTOR");
-const qaPhone = required("DURE_QA_PHONE");
+const phoneBinary = required("DURE_QA_PHONE");
 const evidence = process.env.DURE_QA_EVIDENCE_DIR?.trim();
 const appData = appDataDirectory();
 const installed = path.join(home, ".local/share/hebbian-ide-cli/current/bin");
@@ -116,10 +117,14 @@ const screenshot = (name) => {
 };
 
 let phone;
-const ask = (request, ...file) => {
+const onPhone = (step) => {
+  const [result] = runPhoneScript({ phoneBinary, ...phone, steps: [step] });
+  if (result.error) throw new Error(result.error);
+  return result;
+};
+const ask = (request, file) => {
   const started = Date.now();
-  const answer = JSON.parse(execFileSync(qaPhone, ["ask", phone, ...[request, ...file].map((part) => JSON.stringify(part))],
-    { encoding: "utf8", timeout: 40_000 }));
+  const [answer] = onPhone({ request, file }).frames;
   return { answer, ms: Date.now() - started };
 };
 const catalog = () => ask({ kind: "catalog" }).answer;
@@ -133,6 +138,17 @@ const listed = (session) => {
   const row = now.sessions.find((entry) => entry.session_id === session);
   const seat = now.layout?.placements?.[session];
   return row && seat && { lifecycle: row.lifecycle, desktop: seat.desktop, project: seat.project };
+};
+/** The phone opens an agent's terminal, types into it and leaves. */
+const typeInTerminal = (session) => {
+  const row = catalog().sessions.find((entry) => entry.session_id === session);
+  const text = "typed on the phone";
+  const started = Date.now();
+  onPhone({
+    request: { kind: "attach", writable: true, box_id: row.box_id },
+    terminal: { session, columns: 50, input: `${text}\r`, expect: text, leave: "detach" },
+  });
+  return { ms: Date.now() - started };
 };
 // Only the app's main window knows a session's folder.
 const changes = (session) => ask({ kind: "git_status", session_id: session });
@@ -193,7 +209,7 @@ async function moved(since) {
   check(existsSync(path.join(appData, "hub-in-backend")), `the app did not note the move: ${appFiles}`);
   check(!existsSync(path.join(appData, "hub-certificate.der")), `the app kept its identity: ${appFiles}`);
   const backendFiles = readdirSync(path.join(dureHome, "phone-hub")).sort();
-  check(readFileSync(path.join(dureHome, "phone-hub/hub-server-id"), "utf8") === JSON.parse(phone).serverId,
+  check(readFileSync(path.join(dureHome, "phone-hub/hub-server-id"), "utf8") === phone.identity.serverId,
     "the backend has another identity");
   note("moved", { appFiles, backendFiles });
 }
@@ -268,6 +284,7 @@ async function withoutTheApp(open) {
   // Only the app knows which account it has selected, so this names one.
   const closed = run("started-closed", "--account", "default");
   note("started-while-closed", await waitFor("the phone to list the agent started without the app", () => listed(closed), 30_000));
+  note("phone-typed-into-a-terminal-without-the-app", typeInTerminal(closed));
   await chatWithoutTheApp();
   keepCatalog("app-closed");
 }
@@ -287,7 +304,7 @@ async function backendGoesAway(open) {
 
 if (mac) {
   // The home was set up before the app first started.
-  phone = readFileSync(path.join(stateRoot, "qa-phone.json"), "utf8");
+  phone = JSON.parse(readFileSync(path.join(stateRoot, "qa-phone.json"), "utf8"));
   await moved(Date.now());
   const open = await agentInTheOpenApp();
   await everyQuestionToTheOpenApp(open);
