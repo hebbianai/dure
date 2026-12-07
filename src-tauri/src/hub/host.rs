@@ -299,12 +299,27 @@ mod tests {
             app_host::BackendHub::Status(status) if status.home == app_host::Home::Hosted
         ));
         for (error, expected) in [
-            (BackendHubError::Unsupported, app_host::BackendHub::Undeclared),
+            (
+                BackendHubError::Unsupported,
+                app_host::BackendHub::Undeclared,
+            ),
             (BackendHubError::NotHosted, app_host::BackendHub::NotYet),
-            (failed("phone_hub_answer_invalid"), app_host::BackendHub::NotYet),
-            (failed("phone_hub_storage_failed"), app_host::BackendHub::NotYet),
-            (failed("backend_transport_unavailable"), app_host::BackendHub::NoAnswer),
-            (failed("backend_transport_timeout"), app_host::BackendHub::NoAnswer),
+            (
+                failed("phone_hub_answer_invalid"),
+                app_host::BackendHub::NotYet,
+            ),
+            (
+                failed("phone_hub_storage_failed"),
+                app_host::BackendHub::NotYet,
+            ),
+            (
+                failed("backend_transport_unavailable"),
+                app_host::BackendHub::NoAnswer,
+            ),
+            (
+                failed("backend_transport_timeout"),
+                app_host::BackendHub::NoAnswer,
+            ),
         ] {
             assert_eq!(heard(Err(error.clone())), expected, "{error:?}");
         }
