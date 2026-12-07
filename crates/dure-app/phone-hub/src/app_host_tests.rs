@@ -95,6 +95,27 @@ fn a_backend_that_does_not_answer_yet_is_asked_again() {
     }
 }
 
+/// A backend that did not start says nothing about what it can do. The app's
+/// phones are served as before, unless they live in that backend.
+#[test]
+fn a_backend_nobody_reaches_does_not_take_the_phones_away() {
+    for app in [app(), never_on(), dev()] {
+        assert_eq!(decide(&app, &BackendHub::NoAnswer), Decision::InApp);
+    }
+    assert_eq!(
+        decide(&handed_over(), &BackendHub::NoAnswer),
+        Decision::AskAgain
+    );
+}
+
+/// A status without its home is not a home that is absent: that one would be
+/// filled.
+#[test]
+fn a_status_that_leaves_out_the_home_is_not_read() {
+    let read = serde_json::from_value::<BackendStatus>(json!({ "features": ["host.v1"] }));
+    assert!(read.is_err());
+}
+
 /// Row 4. The owner attaches: the released app, also when the move was cut
 /// short before its own copies were renamed, and a channel that QA made owner.
 #[test]
@@ -180,7 +201,11 @@ fn an_identity_the_backend_hosts_is_never_hosted_in_the_app() {
 /// No answer of any backend makes an app that handed over host again.
 #[test]
 fn nothing_brings_the_in_app_hub_back_after_the_move() {
-    let mut backends = vec![BackendHub::Undeclared, BackendHub::NotYet];
+    let mut backends = vec![
+        BackendHub::Undeclared,
+        BackendHub::NotYet,
+        BackendHub::NoAnswer,
+    ];
     for home in ["absent", "hosted", "copied", "broken", "later"] {
         for owner in [None, Some("stable"), Some("dev-1")] {
             backends.push(says(status(home, owner)));

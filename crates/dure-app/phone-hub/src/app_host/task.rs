@@ -231,18 +231,35 @@ impl<E: AppEffects> Work<E> {
         if self.state.notice.as_ref().map(Notice::action) != Some(action) {
             return Ok(());
         }
-        if action == Action::TryAgain {
+        let acted = if action == Action::TryAgain {
             self.refused = None;
+            Ok(())
         } else {
-            self.effects.act(action).await?;
-        }
+            self.effects.act(action).await
+        };
+        // Also after a failure: the home may have been put right meanwhile, and
+        // then nothing is left to act on.
         self.decide().await;
-        Ok(())
+        if self.state.notice.as_ref().map(Notice::action) == Some(action) {
+            acted
+        } else {
+            Ok(())
+        }
+    }
+
+    async fn ask(&mut self) -> (Decision, BackendHub) {
+        let backend = self.effects.backend().await;
+        let decision = decide(&self.effects.facts(), &backend);
+        // The backend may have the app's hub by now. Nobody hosts it until
+        // somebody says where it is.
+        if self.state.route == Route::Moving && backend == BackendHub::NoAnswer {
+            return (Decision::AskAgain, backend);
+        }
+        (decision, backend)
     }
 
     async fn decide(&mut self) {
-        let backend = self.effects.backend().await;
-        match (decide(&self.effects.facts(), &backend), backend) {
+        match self.ask().await {
             (Decision::HandOver, BackendHub::Status(status)) => self.hand_over(&status).await,
             (decision, backend) => self.follow(decision, backend).await,
         }
@@ -255,6 +272,9 @@ impl<E: AppEffects> Work<E> {
             return;
         }
         self.ask_again = None;
+        if backend == BackendHub::NoAnswer {
+            self.later();
+        }
         match (decision, backend) {
             (Decision::Attach, BackendHub::Status(status)) => self.attach(status).await,
             (Decision::InApp | Decision::HandOver, _) => self.in_app().await,
@@ -359,8 +379,7 @@ impl<E: AppEffects> Work<E> {
         // Whatever the answer was, what the backend says now is what is. A home
         // that is still absent left the identity whole in the app, which hosts
         // it again. While the backend does not say, nobody may host it.
-        let backend = self.effects.backend().await;
-        let decision = decide(&self.effects.facts(), &backend);
+        let (decision, backend) = self.ask().await;
         self.follow(decision, backend).await;
     }
 

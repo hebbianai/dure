@@ -34,14 +34,20 @@ struct State {
 }
 
 #[derive(Clone, Copy)]
+enum Silence {
+    NotYet,
+    NoAnswer,
+}
+
+#[derive(Clone, Copy)]
 enum Move {
     Refused,
     /// The answer is lost, and the backend has the hub.
     LostAfter,
     /// The answer is lost, and the backend does not have it.
     LostBefore,
-    /// The answer is lost, and the backend says nothing for a while.
-    LostInSilence,
+    /// The answer is lost, and nothing is heard of the backend for a while.
+    LostInSilence(Silence),
 }
 
 struct Attached(World);
@@ -206,8 +212,11 @@ impl AppEffects for World {
                 Err(HandOverError::Unknown)
             }
             Move::LostBefore => Err(HandOverError::Unknown),
-            Move::LostInSilence => {
-                state.backend = BackendHub::NotYet;
+            Move::LostInSilence(silence) => {
+                state.backend = match silence {
+                    Silence::NotYet => BackendHub::NotYet,
+                    Silence::NoAnswer => BackendHub::NoAnswer,
+                };
                 Err(HandOverError::Unknown)
             }
         }
@@ -357,16 +366,34 @@ async fn a_lost_answer_is_settled_by_what_the_backend_says() {
         "nothing refused it, so it is tried again"
     );
 
-    let silent = World::new(supported(Home::Absent, "g-1"));
-    silent.state().moves = vec![Move::LostInSilence];
-    let _task = silent.start();
+    for silence in [Silence::NotYet, Silence::NoAnswer] {
+        let silent = World::new(supported(Home::Absent, "g-1"));
+        silent.state().moves = vec![Move::LostInSilence(silence)];
+        let _task = silent.start();
+        settle().await;
+        assert_eq!(silent.did(), ["hand over"]);
+        assert_eq!(silent.now().route, Route::Moving);
+        silent.state().take_the_hub();
+        tokio::time::sleep(FIRST_REST).await;
+        settle().await;
+        assert_eq!(silent.did(), ["mark", "attach"]);
+    }
+}
+
+/// A backend that did not start leaves the phones where they are, and takes
+/// them once it is there.
+#[tokio::test(start_paused = true)]
+async fn the_app_hosts_while_no_backend_answers() {
+    let world = World::new(BackendHub::NoAnswer);
+    let _task = world.start();
     settle().await;
-    assert_eq!(silent.did(), ["hand over"]);
-    assert_eq!(silent.now().route, Route::Moving);
-    silent.state().take_the_hub();
+    assert_eq!(world.did(), ["start in app"]);
+    assert_eq!(world.now(), IN_APP);
+
+    world.state().backend = supported(Home::Absent, "g-1");
     tokio::time::sleep(FIRST_REST).await;
     settle().await;
-    assert_eq!(silent.did(), ["mark", "attach"]);
+    assert_eq!(world.did(), ["stop in app", "hand over", "mark", "attach"]);
 }
 
 /// A backend that refused is not asked again on every trigger: each try takes
@@ -628,4 +655,22 @@ async fn a_notice_is_left_by_its_own_action_only() {
         task.act(action).await.unwrap();
         assert_eq!(world.did(), [""; 0], "a second press");
     }
+}
+
+/// The home was put right on disk before the press, so the backend refuses to
+/// start over. The person sees their phones back, not the refusal.
+#[tokio::test(start_paused = true)]
+async fn an_action_that_came_too_late_is_no_failure() {
+    let world = World::handed_over(supported(Home::Broken, "g-1"));
+    let task = world.start();
+    settle().await;
+    assert_eq!(
+        world.now().notice.map(|notice| notice.action()),
+        Some(Action::StartOver)
+    );
+    world.state().backend = supported(Home::Hosted, "g-1");
+    world.state().act = Err("phone_hub_home_not_broken".into());
+    assert_eq!(task.act(Action::StartOver).await, Ok(()));
+    assert_eq!(world.did(), ["start over", "attach"]);
+    assert_eq!(world.now(), IN_BACKEND);
 }

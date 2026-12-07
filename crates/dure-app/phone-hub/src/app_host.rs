@@ -4,8 +4,10 @@
 //! identity, so two hosts would take the phones from each other.
 //!
 //! [`decide`] is the whole rule, as a table. It reads facts and does nothing.
-//! [`task`] is the one task that acts on it.
+//! [`task`] is the one task that acts on it, and [`app_data`] what the app's
+//! data directory remembers of it.
 
+pub mod app_data;
 pub mod task;
 
 use serde::{Deserialize, Serialize};
@@ -18,14 +20,17 @@ const NEEDED: [&str; 2] = ["host.v1", "screen.v1"];
 pub enum BackendHub {
     /// It does not declare `phone_hub.v1`.
     Undeclared,
-    /// It declares it and did not answer, or does not host yet.
+    /// It declares it and does not host yet, or could not say.
     NotYet,
+    /// No backend answered, so nobody knows what it declares: it did not start,
+    /// or it is gone.
+    NoAnswer,
     Status(BackendStatus),
 }
 
 /// `phone_hub.status`, as far as the decision needs it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+#[serde(rename_all = "camelCase")]
 pub struct BackendStatus {
     pub features: Vec<String>,
     pub home: Home,
@@ -170,6 +175,10 @@ pub fn decide(app: &AppFacts, backend: &BackendHub) -> Decision {
     let status = match backend {
         BackendHub::Undeclared => return unsupported(),
         BackendHub::NotYet => return Decision::AskAgain,
+        // A computer whose backend does not start still serves its phones, as
+        // it did before a backend could.
+        BackendHub::NoAnswer if app.handed_over => return Decision::AskAgain,
+        BackendHub::NoAnswer => return Decision::InApp,
         BackendHub::Status(status) => status,
     };
     if !NEEDED
