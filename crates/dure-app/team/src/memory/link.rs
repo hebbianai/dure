@@ -6,7 +6,7 @@
 //! function calls, and nothing else passes between the two stores.
 
 use super::{MemoryHome, MemoryHost};
-use crate::home::{HomeRefusal, InboxItem, Receipt, act, chain, receive};
+use crate::home::{HomeRefusal, InboxItem, Receipt, act, chain, outgoing, receive};
 use crate::host::{Answer, Caller, Command, Query, Refusal, Reply, Settlement};
 use crate::id::{AgentRef, PrincipalId};
 use crate::policy::{Context, Policy};
@@ -65,7 +65,7 @@ impl Link<'_> {
     ) -> Result<Reply, LinkRefusal> {
         let caller = self.agent_caller(agent, now_ms)?;
         self.host
-            .run(self.policy, &caller, command)
+            .run(self.policy, &caller, &outgoing(command))
             .map_err(LinkRefusal::Host)
     }
 

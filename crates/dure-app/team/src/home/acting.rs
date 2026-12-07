@@ -3,9 +3,10 @@
 
 use super::inbox::known_in;
 use super::{HomeAgent, HomeChange, HomeFacts, HomeRefusal, Origin, TeamOrigin, Turn};
-use crate::host::Acting;
+use crate::host::{Acting, Command};
 use crate::id::{AgentRef, OrgId, PrincipalId};
 use crate::policy::MAX_MANAGERS;
+use crate::redact::redact;
 
 /// How an agent's command or query goes to its host: as which principal,
 /// and for the turn started by which delivery. The agent supplies neither,
@@ -27,6 +28,17 @@ pub fn act(
         agent: principal,
         for_delivery,
     })
+}
+
+/// An agent's command as it leaves its backend: what looks like a secret is
+/// taken out of what the agent wrote before it goes anywhere. The host does
+/// the same again when it arrives.
+pub fn outgoing(command: &Command) -> Command {
+    let mut command = command.clone();
+    if let Command::Post { body, .. } | Command::Edit { body, .. } = &mut command {
+        *body = redact(body).text;
+    }
+    command
 }
 
 /// The agents above `agent`, nearest first, as principals of its

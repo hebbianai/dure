@@ -299,6 +299,13 @@ impl Draft<'_> {
         }
     }
 
+    pub(super) fn is_person(&self, principal: &PrincipalId) -> bool {
+        self.host
+            .facts
+            .principal(principal)
+            .is_some_and(|facts| facts.kind.is(PrincipalKind::PERSON))
+    }
+
     pub(super) fn is_agent(&self, principal: &PrincipalId) -> bool {
         self.host
             .facts

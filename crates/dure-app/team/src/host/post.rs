@@ -11,6 +11,7 @@ use crate::conversation::{
 use crate::id::{AttachmentId, ClientId, PrincipalId, PrincipalKind, ResourceId};
 use crate::names::action;
 use crate::policy::Actor;
+use crate::redact::redact;
 use crate::resource::ResourceRef;
 
 /// A message about to be posted.
@@ -58,7 +59,8 @@ impl Draft<'_> {
             };
         }
         let files = self.attached(actor, posting, &place)?;
-        check_body(posting.body, !files.is_empty()).map_err(Refusal::InvalidBody)?;
+        let body = self.wording(actor, posting.body);
+        check_body(&body, !files.is_empty()).map_err(Refusal::InvalidBody)?;
 
         let mentions = self.mentions(actor, posting.mentions, &found, &place)?;
         let sender = self.sender(asked)?;
@@ -79,7 +81,7 @@ impl Draft<'_> {
             thread_root,
             author: actor.principal.clone(),
             on_behalf_of: actor.on_behalf_of.clone(),
-            body: posting.body.to_string(),
+            body: body.clone(),
             mentions: mentions.all,
             client_id: posting.client_id.clone(),
             created_at_ms: self.context.now_ms,
@@ -106,7 +108,7 @@ impl Draft<'_> {
                 seq,
                 thread: thread_root.unwrap_or(seq),
                 sender: sender.clone(),
-                body: posting.body.to_string(),
+                body: body.clone(),
                 state: DeliveryState::Pending,
                 created_at_ms: self.context.now_ms,
             }));
@@ -117,6 +119,18 @@ impl Draft<'_> {
         self.alert(&sender, &found, root.as_ref(), &message);
         self.keep_read(&actor.principal, &found, seq);
         Ok(Reply::Posted { seq, not_delivered })
+    }
+
+    /// The text as it is kept. A person's own words are theirs and are not
+    /// rewritten. From anything else, what looks like a secret is taken
+    /// out: an agent's backend does that before the text leaves it, and
+    /// the host does it again.
+    fn wording(&self, actor: &Actor, text: &str) -> String {
+        if self.is_person(&actor.principal) {
+            text.to_string()
+        } else {
+            redact(text).text
+        }
     }
 
     /// Who the message comes from: a person as themselves, an agent for the
@@ -270,11 +284,12 @@ impl Draft<'_> {
             action::MESSAGE_EDIT_OWN,
             &self.host.message_ref(&message.id),
         )?;
-        check_body(body, !message.attachments.is_empty()).map_err(Refusal::InvalidBody)?;
+        let body = self.wording(actor, body);
+        check_body(&body, !message.attachments.is_empty()).map_err(Refusal::InvalidBody)?;
         self.changes.push(Change::EditMessage {
             conversation: conversation.clone(),
             seq,
-            body: body.to_string(),
+            body,
             edited_at_ms: self.context.now_ms,
         });
         Ok(Reply::Done)

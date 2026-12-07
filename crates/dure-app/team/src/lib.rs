@@ -23,4 +23,5 @@ pub mod names;
 pub mod notify;
 pub mod policy;
 pub mod principal;
+pub mod redact;
 pub mod resource;
