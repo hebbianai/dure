@@ -1,0 +1,141 @@
+//! Where the desktop app's phone connection lives: in the app, as every release
+//! before the backend could host it, or in the backend, with the app attached
+//! as its screen. Never both: the relay keeps the last registration of one
+//! identity, so two hosts would take the phones from each other.
+//!
+//! [`decide`] is the whole rule, as a table. It reads facts and does nothing.
+
+use serde::Deserialize;
+
+/// The features a backend must list before the app lets it host.
+const NEEDED: [&str; 2] = ["host.v1", "screen.v1"];
+
+/// What the local backend says about its phone hub.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BackendHub {
+    /// It does not declare `phone_hub.v1`.
+    Undeclared,
+    /// It declares it and did not answer, or does not host yet.
+    NotYet,
+    Status(BackendStatus),
+}
+
+/// `phone_hub.status`, as far as the decision needs it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct BackendStatus {
+    pub features: Vec<String>,
+    pub home: Home,
+    /// Why a home is broken.
+    pub detail: Option<String>,
+    pub server_id: Option<String>,
+    pub owner_channel: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Home {
+    #[default]
+    Absent,
+    Hosted,
+    Copied,
+    Broken,
+    /// A state a later backend has.
+    #[serde(other)]
+    Unknown,
+}
+
+/// What the app knows about itself.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AppFacts {
+    pub channel: String,
+    /// This is the released app's channel, the only one that may create the
+    /// backend's home or move its identity there. A home belongs to its first
+    /// channel for good, and a development app that paired first would lock the
+    /// released app's phones out.
+    pub stable: bool,
+    /// This app's phone connection moved to the backend, now or earlier. From
+    /// then on the app hosts none and mints no identity, whatever it sees.
+    pub handed_over: bool,
+    /// The hub was turned on in the app, and its identity is still there.
+    pub in_app_on: bool,
+    /// The server id of that identity.
+    pub in_app_server_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Decision {
+    /// Host in the app, as before the backend could. What was never turned on
+    /// stays off.
+    InApp,
+    /// Keep what is, and ask the backend again soon.
+    AskAgain,
+    /// The backend hosts this app's phones: attach as its screen.
+    Attach,
+    /// Move the app's hub to the backend, then attach.
+    HandOver,
+    /// Nothing runs until the person pairs a phone, which turns the backend's
+    /// hub on.
+    WaitForPairing,
+    /// No hub can run. The person is told why, if there is something to do.
+    Off(Option<Notice>),
+}
+
+/// Why no hub can run, where the person can do something about it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Notice {
+    /// Dure's folder was copied or restored.
+    Copied,
+    /// The backend's home cannot be read.
+    Broken(String),
+    /// The running backend does not host phones, and they moved to one that
+    /// does.
+    BackendUnsupported,
+}
+
+#[must_use]
+pub fn decide(app: &AppFacts, backend: &BackendHub) -> Decision {
+    let unsupported = || {
+        if app.handed_over {
+            Decision::Off(Some(Notice::BackendUnsupported))
+        } else {
+            Decision::InApp
+        }
+    };
+    let status = match backend {
+        BackendHub::Undeclared => return unsupported(),
+        BackendHub::NotYet => return Decision::AskAgain,
+        BackendHub::Status(status) => status,
+    };
+    if !NEEDED
+        .iter()
+        .all(|needed| status.features.iter().any(|feature| feature == needed))
+    {
+        return unsupported();
+    }
+    match status.home {
+        Home::Hosted if status.owner_channel.as_deref() == Some(&app.channel) => Decision::Attach,
+        Home::Absent if app.stable && app.in_app_on && !app.handed_over => Decision::HandOver,
+        Home::Absent if app.stable || app.handed_over => Decision::WaitForPairing,
+        Home::Copied if app.stable => Decision::Off(Some(Notice::Copied)),
+        Home::Broken if app.stable => Decision::Off(Some(Notice::Broken(
+            status.detail.clone().unwrap_or_default(),
+        ))),
+        // Not this app's to judge: a later backend's state.
+        Home::Unknown => Decision::AskAgain,
+        // Another channel's home, or one only the stable app may act on.
+        Home::Absent | Home::Hosted | Home::Copied | Home::Broken => {
+            let hosted_there =
+                app.in_app_server_id.is_some() && app.in_app_server_id == status.server_id;
+            if app.handed_over || hosted_there {
+                Decision::Off(None)
+            } else {
+                Decision::InApp
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "app_host_tests.rs"]
+mod tests;

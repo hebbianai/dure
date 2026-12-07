@@ -1,0 +1,202 @@
+//! Every row of the table in the S2b design (#1246, section 4.3), and the mixes
+//! of app and backend versions in 4.7.
+
+use super::*;
+use serde_json::json;
+
+/// The stable app of a computer whose hub is on in the app.
+fn app() -> AppFacts {
+    AppFacts {
+        channel: "stable".into(),
+        stable: true,
+        handed_over: false,
+        in_app_on: true,
+        in_app_server_id: Some("server-app".into()),
+    }
+}
+
+fn never_on() -> AppFacts {
+    AppFacts {
+        in_app_on: false,
+        in_app_server_id: None,
+        ..app()
+    }
+}
+
+fn handed_over() -> AppFacts {
+    AppFacts {
+        handed_over: true,
+        ..never_on()
+    }
+}
+
+fn dev() -> AppFacts {
+    AppFacts {
+        channel: "dev-1".into(),
+        stable: false,
+        ..app()
+    }
+}
+
+/// `phone_hub.status` of a backend with both features.
+fn status(home: &str, owner: Option<&str>) -> BackendStatus {
+    serde_json::from_value(json!({
+        "schemaVersion": 1,
+        "features": ["host.v1", "screen.v1", "later.v1"],
+        "home": home,
+        "detail": (home == "broken").then_some("a file is missing"),
+        "fingerprint": null,
+        "serverId": (home == "hosted").then_some("server-home"),
+        "ownerChannel": owner,
+        "screen": null,
+        "devices": 0,
+        "relay": { "running": false },
+    }))
+    .expect("the backend's status")
+}
+
+fn says(status: BackendStatus) -> BackendHub {
+    BackendHub::Status(status)
+}
+
+/// Rows 1 and 2. A backend that cannot host, or cannot take a screen, leaves
+/// everything as it was, until the phones have moved: then no second identity
+/// may appear in the app.
+#[test]
+fn a_backend_that_cannot_do_both_changes_nothing_before_the_move() {
+    let without = |missing: &str| {
+        let mut status = status("absent", None);
+        status.features.retain(|feature| feature != missing);
+        says(status)
+    };
+    for backend in [
+        BackendHub::Undeclared,
+        without("host.v1"),
+        without("screen.v1"),
+    ] {
+        for app in [app(), never_on(), dev()] {
+            assert_eq!(decide(&app, &backend), Decision::InApp, "{backend:?}");
+        }
+        assert_eq!(
+            decide(&handed_over(), &backend),
+            Decision::Off(Some(Notice::BackendUnsupported)),
+            "{backend:?}"
+        );
+    }
+}
+
+/// Row 3. A backend that is starting or handing over decides nothing.
+#[test]
+fn a_backend_that_does_not_answer_yet_is_asked_again() {
+    let later = says(status("a-later-state", None));
+    for app in [app(), never_on(), handed_over(), dev()] {
+        assert_eq!(decide(&app, &BackendHub::NotYet), Decision::AskAgain);
+        assert_eq!(decide(&app, &later), Decision::AskAgain);
+    }
+}
+
+/// Row 4. The owner attaches: the released app, also when the move was cut
+/// short before its own copies were renamed, and a channel that QA made owner.
+#[test]
+fn the_homes_owner_attaches() {
+    let ours = says(status("hosted", Some("stable")));
+    for app in [app(), never_on(), handed_over()] {
+        assert_eq!(decide(&app, &ours), Decision::Attach);
+    }
+    let theirs = says(status("hosted", Some("dev-1")));
+    assert_eq!(decide(&dev(), &theirs), Decision::Attach);
+}
+
+/// Rows 5 and 6. Only a hub the person turned on moves, and only once. An app
+/// whose home was removed by hand starts again with the next pairing.
+#[test]
+fn an_absent_home_is_filled_by_the_stable_app_that_has_a_hub() {
+    let absent = says(status("absent", None));
+    assert_eq!(decide(&app(), &absent), Decision::HandOver);
+    assert_eq!(decide(&never_on(), &absent), Decision::WaitForPairing);
+    assert_eq!(decide(&handed_over(), &absent), Decision::WaitForPairing);
+    let moved_again = AppFacts {
+        handed_over: true,
+        ..app()
+    };
+    assert_eq!(decide(&moved_again, &absent), Decision::WaitForPairing);
+}
+
+/// Rows 7 and 8.
+#[test]
+fn a_home_that_is_a_copy_or_broken_is_told_to_the_stable_app() {
+    for app in [app(), never_on(), handed_over()] {
+        assert_eq!(
+            decide(&app, &says(status("copied", None))),
+            Decision::Off(Some(Notice::Copied))
+        );
+        assert_eq!(
+            decide(&app, &says(status("broken", None))),
+            Decision::Off(Some(Notice::Broken("a file is missing".into())))
+        );
+    }
+}
+
+/// Row 9. A channel that does not own the home hosts in the app as today and
+/// never creates, moves, repairs or takes over the home.
+#[test]
+fn another_channel_keeps_its_own_hub() {
+    for backend in [
+        status("absent", None),
+        status("hosted", Some("stable")),
+        status("copied", None),
+        status("broken", None),
+    ] {
+        assert_eq!(
+            decide(&dev(), &says(backend.clone())),
+            Decision::InApp,
+            "{backend:?}"
+        );
+    }
+    let theirs = says(status("hosted", Some("dev-1")));
+    assert_eq!(decide(&app(), &theirs), Decision::InApp);
+}
+
+/// Two dialers of one identity take the phones from each other, so the app
+/// never hosts an identity the backend already does, whoever owns it.
+#[test]
+fn an_identity_the_backend_hosts_is_never_hosted_in_the_app() {
+    let same = AppFacts {
+        in_app_server_id: Some("server-home".into()),
+        ..dev()
+    };
+    let backend = says(status("hosted", Some("stable")));
+    assert_eq!(decide(&same, &backend), Decision::Off(None));
+
+    let moved = AppFacts {
+        handed_over: true,
+        ..dev()
+    };
+    assert_eq!(decide(&moved, &backend), Decision::Off(None));
+}
+
+/// No answer of any backend makes an app that handed over host again.
+#[test]
+fn nothing_brings_the_in_app_hub_back_after_the_move() {
+    let mut backends = vec![BackendHub::Undeclared, BackendHub::NotYet];
+    for home in ["absent", "hosted", "copied", "broken", "later"] {
+        for owner in [None, Some("stable"), Some("dev-1")] {
+            backends.push(says(status(home, owner)));
+        }
+    }
+    for channel in ["stable", "dev-1", "dev-2"] {
+        let app = AppFacts {
+            channel: channel.into(),
+            stable: channel == "stable",
+            handed_over: true,
+            ..app()
+        };
+        for backend in &backends {
+            let decision = decide(&app, backend);
+            assert!(
+                !matches!(decision, Decision::InApp | Decision::HandOver),
+                "{channel} {backend:?}: {decision:?}"
+            );
+        }
+    }
+}
