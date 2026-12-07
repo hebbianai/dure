@@ -3,6 +3,10 @@ import { sameHmuxManagedGeneration } from "@/lib/hmux/identity/hmuxManagedGenera
 import { isHmuxLocalShellBinding } from "@/lib/hmux/identity/hmuxProviderSessionSource";
 import type { HmuxSessionSummary } from "@/lib/ipc";
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
+import {
+	type NamedProviders,
+	sessionHasAgent,
+} from "@/lib/sessions/runtime/runningProvider";
 import { agentPaneLocations } from "@/lib/workspace/layout/agentPaneLocations";
 import {
 	type HmuxStandalonePaneBindingV1,
@@ -215,13 +219,14 @@ export interface AutomaticManagedShellRebootRecoveryCandidate {
 	panelId: string;
 }
 
-/** Select exact visible managed local-shell panes that are not claimed by an
- * Agent. The managed-shell replacement path repeats the pane and Host fences. */
+/** Select exact visible managed local-shell panes that are no agent's. The
+ * managed-shell replacement path repeats the pane and Host fences. */
 export function automaticManagedShellRebootRecoveryCandidates(
 	snapshot: Pick<
 		AutomaticManagedRebootRecoverySnapshot,
-		"layouts" | "sessions" | "visibleDesktopIds"
-	> & { claimedSessionIds: ReadonlySet<string> },
+		"agents" | "layouts" | "sessions" | "visibleDesktopIds"
+	> &
+		NamedProviders,
 ): AutomaticManagedShellRebootRecoveryCandidate[] {
 	const candidates = new Map<
 		string,
@@ -238,7 +243,7 @@ export function automaticManagedShellRebootRecoveryCandidates(
 				binding?.runtime !== "hmux_managed_v1" ||
 				!isHmuxLocalShellBinding(binding, panel.component) ||
 				binding.sessionId !== panel.params.sessionId ||
-				snapshot.claimedSessionIds.has(binding.sessionId)
+				sessionHasAgent(binding.sessionId, snapshot)
 			) {
 				continue;
 			}

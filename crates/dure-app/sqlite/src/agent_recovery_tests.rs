@@ -890,7 +890,9 @@ mod native {
     use dure_app::{
         AGENT_CHECKPOINT_SCHEMA_VERSION_V1, AgentCheckpointBindingAuthorityV1,
         AgentNativeRecoveryContinuationV1, AgentNativeRecoveryRecordV1, AgentNativeTurnFailureV1,
-        AgentSignedOutSwitchV1, AgentTurnFailureReasonV1, WorkflowPromptDeliveryEvidenceV1,
+        AgentRuntimeCloseAdvanceRequestV1, AgentRuntimeCloseAdvanceV1, AgentRuntimeCloseIntentV1,
+        AgentRuntimeCloseRecordV1, AgentRuntimeCloseStore, AgentSignedOutSwitchV1,
+        AgentTurnFailureReasonV1, OperationIdV1, WorkflowPromptDeliveryEvidenceV1,
     };
 
     fn agent() -> AgentIdV1 {
@@ -1413,6 +1415,142 @@ mod native {
             store.agent_signed_out_switches(300).await.unwrap(),
             signed_out_switch("terminal-epoch-1", None)
         );
+    }
+
+    /// A close of the terminal Agent's runtime `source` that has not yet
+    /// stopped it.
+    async fn admit_close(
+        store: &SqliteDomainStore,
+        source: &AgentRuntimeSelectionV1,
+        name: &str,
+    ) -> AgentRuntimeCloseRecordV1 {
+        store
+            .admit_agent_runtime_close(&AgentRuntimeCloseIntentV1 {
+                schema_version: 1,
+                operation_id: OperationIdV1::new(name).unwrap(),
+                idempotency_key: name.into(),
+                source: source.clone(),
+                source_authority: AgentRuntimeBindingAuthorityV1::NativeCli {
+                    authority: authority(),
+                },
+                stopped_transition: None,
+                requested_at_ms: 300,
+            })
+            .await
+            .unwrap()
+    }
+
+    async fn settle_close(
+        store: &SqliteDomainStore,
+        close: AgentRuntimeCloseRecordV1,
+        advance: AgentRuntimeCloseAdvanceV1,
+    ) {
+        store
+            .advance_agent_runtime_close(&AgentRuntimeCloseAdvanceRequestV1 {
+                schema_version: 1,
+                operation_id: close.intent.operation_id,
+                expected_journal_revision: close.journal_revision,
+                advance,
+                advanced_at_ms: 310,
+            })
+            .await
+            .unwrap();
+    }
+
+    /// The Agents the native scan and the sign-out list visit, each with
+    /// whether it has an unfinished attempt.
+    async fn candidates(store: &SqliteDomainStore) -> Vec<(AgentIdV1, bool)> {
+        store
+            .agent_native_recovery_candidates(None, 128)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|candidate| (candidate.agent_id, candidate.unfinished_attempt))
+            .collect()
+    }
+
+    /// The store keeps closed Agents and their checkpoints, so a scan that
+    /// visited them would probe Hosts that are gone. Only the close of the
+    /// Agent's current runtime counts.
+    #[tokio::test]
+    async fn a_closed_agent_is_no_native_recovery_candidate() {
+        let root = TempDir::new().unwrap();
+        let store = native_store(
+            &root.path().join("closed.sqlite"),
+            AgentInteractionProfileV1::NativeCli,
+            policy(),
+        )
+        .await;
+        let source = selection(AgentInteractionProfileV1::NativeCli);
+        let retained = admit_close(&store, &source, "retained-close").await;
+        assert_eq!(candidates(&store).await, Vec::new());
+        // A close that could not stop the runtime leaves the Agent open.
+        settle_close(&store, retained, AgentRuntimeCloseAdvanceV1::SourceRetained).await;
+        assert_eq!(candidates(&store).await, vec![(agent(), false)]);
+
+        let stopped = admit_close(&store, &source, "stopped-close").await;
+        settle_close(&store, stopped, AgentRuntimeCloseAdvanceV1::Stopped).await;
+        assert_eq!(candidates(&store).await, Vec::new());
+        // The owner would prepare nothing for it either.
+        let rate_limit = failure(AgentTurnFailureReasonV1::RateLimit, "attention-3");
+        assert_eq!(prepare_native(&store, &rate_limit).await, None);
+
+        // Resuming the Agent publishes a runtime that close does not cover.
+        let resumed = AgentRuntimeSelectionV1 {
+            revision: 2,
+            selected_by_operation_id: Some(OperationIdV1::new("resume").unwrap()),
+            updated_at_ms: 320,
+            ..source.clone()
+        };
+        let mut connection = store.pool.acquire().await.unwrap();
+        crate::agent_runtime_transition::update_selection(&mut connection, &source, &resumed)
+            .await
+            .unwrap();
+        drop(connection);
+        assert_eq!(candidates(&store).await, vec![(agent(), false)]);
+    }
+
+    /// The owner still has to settle an attempt that its Agent's close
+    /// interrupted. After that nothing reads the Agent: here its settled
+    /// attempt is unreadable, and the sign-out list still answers.
+    #[tokio::test]
+    async fn a_closed_agent_is_visited_only_until_its_attempt_settles() {
+        let root = TempDir::new().unwrap();
+        let store = native_store(
+            &root.path().join("closed-unfinished.sqlite"),
+            AgentInteractionProfileV1::NativeCli,
+            policy(),
+        )
+        .await;
+        let sign_out = failure(
+            AgentTurnFailureReasonV1::AuthenticationFailed,
+            "attention-3",
+        );
+        let moving = prepare_native(&store, &sign_out).await.unwrap();
+        let source = selection(AgentInteractionProfileV1::NativeCli);
+        let close = admit_close(&store, &source, "close").await;
+        settle_close(&store, close, AgentRuntimeCloseAdvanceV1::Stopped).await;
+        assert_eq!(candidates(&store).await, vec![(agent(), true)]);
+        assert_eq!(
+            store.agent_signed_out_switches(300).await.unwrap(),
+            signed_out_switch("terminal-epoch-1", Some(Taken::Moving("attention-3")))
+        );
+
+        store
+            .stop_agent_recovery(&moving.attempt_id, &AgentRecoveryStopV1::Superseded)
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE agent_recoveries SET record_json = '{\"nativeFailure\":{},\"stopped\":{}}'",
+        )
+        .execute(&store.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            store.agent_signed_out_switches(300).await.unwrap(),
+            Vec::new()
+        );
+        assert_eq!(candidates(&store).await, Vec::new());
     }
 
     #[tokio::test]

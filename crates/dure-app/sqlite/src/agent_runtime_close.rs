@@ -6,7 +6,7 @@ use dure_app::{
     DomainStoreFuture, OperationIdV1, advance_agent_runtime_close_v1,
 };
 use sqlx::sqlite::SqliteRow;
-use sqlx::{Row, SqliteConnection, SqlitePool};
+use sqlx::{AssertSqlSafe, Row, SqliteConnection, SqlitePool};
 
 use crate::agent_runtime_transition::{
     active_transition_on, require_current_runtime_authority_on, selection_on,
@@ -263,24 +263,26 @@ pub(crate) async fn effective_close_for_agent(
     effective_close_for_agent_on(&mut connection, agent_id).await
 }
 
+/// The close in effect for an Agent's runtime selection, as a SQL condition on
+/// `closes` and `selections`: it did not retain its source, and it closed this
+/// exact revision. An Agent without one is open. The condition matches
+/// `agent_runtime_closes_active_idx`, so each selection costs one lookup.
+pub(crate) const EFFECTIVE_CLOSE: &str = "closes.agent_id = selections.agent_id \
+    AND closes.state != 'source_retained' \
+    AND CAST(json_extract(closes.record_json, '$.intent.source.revision') AS INTEGER) \
+    = selections.revision";
+
 pub(crate) async fn effective_close_for_agent_on(
     connection: &mut SqliteConnection,
     agent_id: &AgentIdV1,
 ) -> Result<Option<AgentRuntimeCloseRecordV1>, DomainStoreErrorV1> {
-    let row = sqlx::query(
-        r#"
-        SELECT operation_id, idempotency_key, agent_id, state,
-               journal_revision, record_json, created_at_ms, updated_at_ms
-        FROM agent_runtime_closes
-        WHERE agent_id = ?1
-          AND state != 'source_retained'
-          AND CAST(json_extract(record_json, '$.intent.source.revision') AS INTEGER) = (
-              SELECT revision
-              FROM agent_runtime_selections
-              WHERE agent_id = ?1
-          )
-        "#,
-    )
+    let row = sqlx::query(AssertSqlSafe(format!(
+        "SELECT closes.operation_id, closes.idempotency_key, closes.agent_id, closes.state, \
+         closes.journal_revision, closes.record_json, closes.created_at_ms, closes.updated_at_ms \
+         FROM agent_runtime_selections AS selections \
+         JOIN agent_runtime_closes AS closes ON {EFFECTIVE_CLOSE} \
+         WHERE selections.agent_id = ?1"
+    )))
     .bind(agent_id.as_str())
     .fetch_optional(&mut *connection)
     .await

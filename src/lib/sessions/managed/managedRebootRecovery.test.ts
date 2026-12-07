@@ -96,7 +96,8 @@ describe("managed reboot recovery classification", () => {
 					},
 				},
 				visibleDesktopIds: new Set(["desktop-1"]),
-				claimedSessionIds: new Set<string>(),
+				agents: [],
+				sessionAgent: {},
 			};
 			const select =
 				sessionClass === "managed"
@@ -241,7 +242,8 @@ describe("managed reboot recovery classification", () => {
 					}),
 				],
 				visibleDesktopIds: new Set(["desktop-1"]),
-				claimedSessionIds: new Set(),
+				agents: [],
+				sessionAgent: { "shell-1": null },
 			}),
 		).toEqual([
 			{

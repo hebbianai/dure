@@ -226,23 +226,24 @@ async function promote(
 	await retryPendingMigration(payload);
 }
 
+function rebootStaleManagedShells(observation: Observation) {
+	const { agents, layouts, sessionAgent } = useStore.getState();
+	return automaticManagedShellRebootRecoveryCandidates({
+		agents,
+		layouts,
+		sessionAgent,
+		sessions: observation.sessions,
+		visibleDesktopIds: observation.visibleDesktopIds,
+	});
+}
+
 async function recoverRebootStaleShells(
 	observation: Observation,
 	failedAt: Map<string, number>,
 ): Promise<boolean> {
-	const snapshot = useStore.getState();
-	const claimedSessionIds = new Set([
-		...snapshot.agents.map((agent) => agent.sessionId),
-		...Object.keys(snapshot.sessionAgent),
-	]);
-	const managedCandidates = automaticManagedShellRebootRecoveryCandidates({
-		layouts: snapshot.layouts,
-		sessions: observation.sessions,
-		visibleDesktopIds: observation.visibleDesktopIds,
-		claimedSessionIds,
-	});
+	const managedCandidates = rebootStaleManagedShells(observation);
 	const standaloneCandidates = automaticStandaloneRebootRecoveryCandidates({
-		layouts: snapshot.layouts,
+		layouts: useStore.getState().layouts,
 		sessions: observation.sessions,
 		visibleDesktopIds: observation.visibleDesktopIds,
 	});
@@ -276,17 +277,9 @@ async function recoverRebootStaleShells(
 				async () => {
 					const freshObservation = await observe({ maxAgeMs: 0 });
 					if (!freshObservation) return false;
-					const freshState = useStore.getState();
-					const freshClaimedSessionIds = new Set([
-						...freshState.agents.map((agent) => agent.sessionId),
-						...Object.keys(freshState.sessionAgent),
-					]);
-					return automaticManagedShellRebootRecoveryCandidates({
-						layouts: freshState.layouts,
-						sessions: freshObservation.sessions,
-						visibleDesktopIds: freshObservation.visibleDesktopIds,
-						claimedSessionIds: freshClaimedSessionIds,
-					}).some((entry) => entry.identity === candidate.identity);
+					return rebootStaleManagedShells(freshObservation).some(
+						(entry) => entry.identity === candidate.identity,
+					);
 				},
 			);
 			if (!result) continue;

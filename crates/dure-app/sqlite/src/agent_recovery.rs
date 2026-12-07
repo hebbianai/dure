@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 use sqlx::{AssertSqlSafe, SqliteConnection};
 
 use crate::SqliteDomainStore;
+use crate::agent_runtime_close::EFFECTIVE_CLOSE;
 use crate::agent_timeline::{
     active_turn_for_session, binding_for_agent_on, latest_failure_on, pending_for_runtime,
     prepare_continuation_on, prepare_continuation_with_goal_on, timeline_cursor_on,
@@ -1325,9 +1326,11 @@ pub struct NativeRecoveryCandidateV1 {
     pub unfinished_attempt: bool,
 }
 
-/// Native terminal Agents whose provider switches accounts or continues after
-/// a reset, and Agents with an unfinished native attempt, in Agent order after
-/// `after`. Selection proves nothing about a failure.
+/// Open native terminal Agents whose provider switches accounts or continues
+/// after a reset, and Agents with an unfinished native attempt, in Agent order
+/// after `after`. Recovery starts nothing for a closed Agent; its owner only
+/// settles what the close interrupted. Selection proves nothing about a
+/// failure.
 async fn native_recovery_candidates_on(
     connection: &mut SqliteConnection,
     after: Option<&AgentIdV1>,
@@ -1342,6 +1345,7 @@ async fn native_recovery_candidates_on(
          WHERE selections.interaction_profile = 'native_cli' \
          AND (json_extract(policies.record_json, '$.enabled') = 1 \
          OR json_extract(policies.record_json, '$.continueAfterReset') = 1) \
+         AND NOT EXISTS (SELECT 1 FROM agent_runtime_closes AS closes WHERE {EFFECTIVE_CLOSE}) \
          UNION ALL SELECT agent_id, 1 FROM agent_recoveries \
          WHERE json_extract(record_json, '$.nativeFailure') IS NOT NULL AND {UNFINISHED}) \
          WHERE ?1 IS NULL OR agent_id > ?1 GROUP BY agent_id ORDER BY agent_id LIMIT ?2"
@@ -1363,10 +1367,11 @@ async fn native_recovery_candidates_on(
 }
 
 impl SqliteDomainStore {
-    /// Candidate enumeration for native account recovery, in pages: native
-    /// terminal Agents whose provider switches accounts or continues after a
-    /// reset, and Agents with an unfinished native attempt. Selection proves
-    /// nothing about a failure; the Host observation and the owner decide.
+    /// Candidate enumeration for native account recovery, in pages: open
+    /// native terminal Agents whose provider switches accounts or continues
+    /// after a reset, and Agents with an unfinished native attempt. Selection
+    /// proves nothing about a failure; the Host observation and the owner
+    /// decide.
     pub async fn agent_native_recovery_candidates(
         &self,
         after: Option<&AgentIdV1>,

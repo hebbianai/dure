@@ -197,26 +197,24 @@ describe("automatic managed shell service", () => {
 		}
 	});
 
-	it("rehosts a visible reboot-stale managed shell without a click", async () => {
-		const sourceFence = stopFenceFixture({
-			terminalEpoch: "managed-shell-before-reboot",
-		});
+	describe("a visible managed shell whose Host is gone", () => {
 		const binding = {
 			...hmuxManagedBinding(
 				"managed-shell-source",
 				"dure-local-shells-v1",
 				undefined,
 				undefined,
-				sourceFence,
+				stopFenceFixture({ terminalEpoch: "managed-shell-source-epoch" }),
 			),
 			createIdempotencyKey: "shell_managed-shell-source",
 		};
-		mocks.visibleDesktopIds.add("desktop-1");
-		mocks.inspectSessionsExact.mockResolvedValue([
-			{
-				outcome: "found",
-				session: {
-					...sourceSession({
+
+		beforeEach(() => {
+			mocks.visibleDesktopIds.add("desktop-1");
+			mocks.inspectSessionsExact.mockResolvedValue([
+				{
+					outcome: "found",
+					session: sourceSession({
 						sessionId: binding.sessionId,
 						workspaceId: binding.workspaceId,
 						sessionClass: "managed",
@@ -225,49 +223,74 @@ describe("automatic managed shell service", () => {
 						hostProcessAlive: false,
 						inputAllowed: false,
 						detachOnly: true,
-						terminalEpoch: sourceFence.terminalEpoch,
-						stopFence: sourceFence,
+						terminalEpoch: binding.stopFence?.terminalEpoch,
+						stopFence: binding.stopFence,
 					}),
 				},
-			},
-		]);
-		useStore.setState({
-			layouts: {
-				"desktop-1": {
-					panels: {
-						"term:managed-shell-source": {
-							contentComponent: "terminal",
-							params: {
-								sessionId: binding.sessionId,
-								cwd: "/repo",
-								binding,
+			]);
+			useStore.setState({
+				layouts: {
+					"desktop-1": {
+						panels: {
+							"term:managed-shell-source": {
+								contentComponent: "terminal",
+								params: {
+									sessionId: binding.sessionId,
+									cwd: "/repo",
+									binding,
+								},
 							},
 						},
 					},
 				},
-			},
+			});
+			mocks.upgradeManagedShell.mockImplementation(
+				async (_params, claim: () => Promise<boolean>) =>
+					(await claim()) ? { upgrade: { outcome: "rehosted" } } : null,
+			);
 		});
-		mocks.upgradeManagedShell.mockImplementation(
-			async (_params, claim: () => Promise<boolean>) =>
-				(await claim()) ? { upgrade: { outcome: "rehosted" } } : null,
-		);
 
-		const dispose = installAutomaticManagedShellService();
-		await vi.advanceTimersByTimeAsync(2_300);
-		dispose();
+		async function runOnePass() {
+			const dispose = installAutomaticManagedShellService();
+			await vi.advanceTimersByTimeAsync(2_300);
+			dispose();
+		}
 
-		expect(mocks.upgradeManagedShell).toHaveBeenCalledWith(
-			{
-				targetPanelId: "term:managed-shell-source",
-				confirmRestart: true,
-				forceRestart: true,
-				activate: false,
-			},
-			expect.any(Function),
-		);
-		expect(
-			getHmuxPaneHealth("desktop-1:term:managed-shell-source")?.state,
-		).toBe("recovering");
+		it.each([
+			["after a reboot, before its Host reported", {}],
+			["while the app was attached to it", { [binding.sessionId]: null }],
+		])("restarts without a click %s", async (_when, sessionAgent) => {
+			useStore.setState({ sessionAgent });
+
+			await runOnePass();
+
+			expect(mocks.upgradeManagedShell).toHaveBeenCalledExactlyOnceWith(
+				{
+					targetPanelId: "term:managed-shell-source",
+					confirmRestart: true,
+					forceRestart: true,
+					activate: false,
+				},
+				expect.any(Function),
+			);
+			await expect(
+				mocks.upgradeManagedShell.mock.results[0]?.value,
+			).resolves.toEqual({ upgrade: { outcome: "rehosted" } });
+			expect(
+				getHmuxPaneHealth("desktop-1:term:managed-shell-source")?.state,
+			).toBe("recovering");
+		});
+
+		it("stays as it is when a provider ran in it", async () => {
+			useStore.setState({ sessionAgent: { [binding.sessionId]: "claude" } });
+
+			await runOnePass();
+
+			expect(mocks.upgradeManagedShell).not.toHaveBeenCalled();
+			expect(
+				getHmuxPaneHealth("desktop-1:term:managed-shell-source"),
+			).toBeUndefined();
+		});
 	});
 
 	it("recovers a visible reboot-stale standalone pane without a click", async () => {
