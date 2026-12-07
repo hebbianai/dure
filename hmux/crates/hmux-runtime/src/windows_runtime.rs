@@ -10,6 +10,7 @@ mod managed_create_chain_stop;
 mod managed_create_intent;
 mod managed_create_reconcile;
 mod managed_starting_generation;
+mod managed_conversation_continuation;
 mod managed_stop_fence;
 mod managed_stop_intent;
 mod windows_conpty;
@@ -1557,6 +1558,7 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
     let (termination_tx, termination_rx) = mpsc::sync_channel(1);
     let state = Arc::new(WindowsServerState {
         common: common.clone(),
+        discovery_root: packet.discovery_root.clone(),
         fence: fence.clone(),
         host_process,
         host: Mutex::new(session_host),
@@ -1709,6 +1711,7 @@ impl PreparedStructuredInput {
 
 struct WindowsServerState {
     common: ManifestCommon,
+    discovery_root: PathBuf,
     fence: SessionFence,
     host_process: ProcessProof,
     host: Mutex<SessionHost>,
@@ -2984,6 +2987,17 @@ fn serve_client(
                     drop(host);
                     for body in application.broadcasts {
                         state.broadcast_control(body);
+                    }
+                    if let Some(degraded) =
+                        application.continued_conversation.as_ref().and_then(|continued| {
+                            managed_conversation_continuation::record(
+                                &state.discovery_root,
+                                &state.common,
+                                continued,
+                            )
+                        })
+                    {
+                        eprintln!("hmux-runtime: {degraded}");
                     }
                     #[cfg(feature = "terminal-state-stream")]
                     state.agent_prompt_admission.notify();
