@@ -110,6 +110,13 @@ impl LaunchOfferState {
         }
     }
 
+    /// Nothing is offered any more: the screen that starts agents is gone.
+    pub fn clear(&self) {
+        if let Ok(mut current) = self.offer.lock() {
+            *current = None;
+        }
+    }
+
     #[must_use]
     pub fn get(&self) -> dure_hub_protocol::launch_offer::HubLaunchOffer {
         self.offer

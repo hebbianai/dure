@@ -100,19 +100,25 @@ pub fn attach(
     let control = reader.try_clone().map_err(|error| unreachable(&error))?;
     let writer = reader.try_clone().map_err(|error| unreachable(&error))?;
     let published = Arc::new(Published::default());
-    std::thread::spawn({
-        let published = Arc::clone(&published);
-        move || published.write(writer)
-    });
-    std::thread::spawn({
-        let published = Arc::clone(&published);
-        move || {
+    let attachment = Attachment {
+        control,
+        published: Arc::clone(&published),
+    };
+    // Dropping the attachment on the way out lets go of the hub again.
+    std::thread::Builder::new()
+        .spawn({
+            let published = Arc::clone(&published);
+            move || published.write(writer)
+        })
+        .map_err(|error| unreachable(&error))?;
+    std::thread::Builder::new()
+        .spawn(move || {
             let how = listen(reader, &dial, &attach_id, &answers);
             published.close();
             ended(how);
-        }
-    });
-    Ok(Attachment { control, published })
+        })
+        .map_err(|error| unreachable(&error))?;
+    Ok(attachment)
 }
 
 impl Attachment {
@@ -155,9 +161,9 @@ fn listen(
                     attach_id: attach_id.to_string(),
                     stream_id,
                 });
-                std::thread::spawn(move || {
-                    // A question whose stream cannot be opened is answered by
-                    // the hub, once its wait for this dial is over.
+                // A question that gets no thread or no stream is answered by the
+                // hub, once its wait for this dial is over.
+                let _ = std::thread::Builder::new().spawn(move || {
                     if let (Ok(mut stream), Ok(hello)) = (dial.dial(), hello)
                         && stream.write_all(&hello).is_ok()
                     {
