@@ -10,6 +10,7 @@ import {
 	inspectStandaloneHmuxRecovery,
 } from "@/lib/hmux/standalone/standaloneHmuxRecovery";
 import { executeManagedBindingRecovery } from "@/lib/sessions/managed/managedAgentRecoveryReceipt";
+import { sessionHasAgent } from "@/lib/sessions/runtime/runningProvider";
 import { replacePaneBinding } from "@/lib/terminal/paneBindingLineage";
 import {
 	hmuxManagedBinding,
@@ -77,13 +78,8 @@ export async function executeLocalHmuxPaneRehost({
 	) {
 		throw new Error("local Hmux pane is not rehostable");
 	}
-	const state = useStore.getState();
-	const detectedProvider =
-		state.agents.find((agent) => agent.sessionId === binding.sessionId)?.provider ??
-		state.sessionAgentPin[binding.sessionId] ??
-		state.sessionAgent[binding.sessionId];
 	if (
-		detectedProvider &&
+		sessionHasAgent(binding.sessionId, useStore.getState()) &&
 		isHmuxProviderSessionSourceBinding(binding, component)
 	) {
 		const prepared = await prepareHmuxSessionConversion({

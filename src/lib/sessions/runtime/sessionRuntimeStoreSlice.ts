@@ -59,17 +59,16 @@ export interface SessionRuntimeStoreSlice {
 	terminalRefreshRequests: Record<string, number>;
 	/** 세션별 라이브 cwd (터미널 OSC 7로 갱신) — herdr식 쉘→프로젝트 자동 인식 */
 	sessionCwd: Record<string, string>;
-	/** 세션에서 감지된 에이전트 종류 (화면 패턴) — 없으면 그냥 쉘 */
+	/** The provider the Host last named in each session, null when it found no
+	 *  agent: by process inspection, and for a managed agent also by the
+	 *  conversation it launched, which a new Host knows before its first
+	 *  inspection. Read it through runningProvider. */
 	sessionAgent: Record<string, Provider | null>;
 	/** 세션의 터미널 타이틀 (OSC 0/2) — herdr식으로 감지된 세션 이름에 사용 */
 	sessionTitle: Record<string, string>;
 	/** herdr식 활동 — 에이전트 훅(UserPromptSubmit)이 보고하는 "지금 하는 작업"
 	 *  (최근 프롬프트). 세션 id로 매핑, 휘발(persist 제외). */
 	sessionActivity: Record<string, { text: string; at?: number }>;
-	/** The provider the Host's conversation identity names, ahead of process
-	 *  inspection (sessionAgent). A plain shell's Host takes no conversation,
-	 *  so process inspection alone names a provider started there. */
-	sessionAgentPin: Record<string, Provider>;
 
 	setAgentActivity: (agentId: string, a: AgentActivity) => void;
 	beginSessionAgentRuntimeObservation: (
@@ -93,9 +92,6 @@ export interface SessionRuntimeStoreSlice {
 	setSessionTitle: (sessionId: string, title: string) => void;
 	/** Latest prompt and activity time from a native hook or structured timeline. */
 	setSessionActivity: (sessionId: string, text: string, observedAt?: number) => void;
-	/** Pin the provider (from the Host's conversation identity) ahead of
-	 *  process inspection; null releases it (the agent exited). */
-	setSessionAgentPin: (sessionId: string, provider: Provider | null) => void;
 	forgetSessionRuntime: (sessionIds: readonly string[]) => void;
 }
 
@@ -174,7 +170,6 @@ export function createSessionRuntimeStoreSlice(
 		sessionAgent: {},
 		sessionTitle: {},
 		sessionActivity: {},
-		sessionAgentPin: {},
 
 		setAgentActivity: (agentId, a) =>
 			set((s) =>
@@ -321,23 +316,6 @@ export function createSessionRuntimeStoreSlice(
 					},
 				};
 			}),
-		setSessionAgentPin: (sessionId, provider) =>
-			set((st) => {
-				if (!provider) {
-					if (!(sessionId in st.sessionAgentPin)) return st;
-					const next = { ...st.sessionAgentPin };
-					delete next[sessionId];
-					return { sessionAgentPin: next };
-				}
-				return st.sessionAgentPin[sessionId] === provider
-					? st
-					: {
-							sessionAgentPin: {
-								...st.sessionAgentPin,
-								[sessionId]: provider,
-							},
-						};
-			}),
 		forgetSessionRuntime: (sessionIds) =>
 			set((st) => {
 				const ids = new Set(sessionIds);
@@ -357,7 +335,6 @@ export function createSessionRuntimeStoreSlice(
 					sessionAgent: withoutSessions(st.sessionAgent),
 					sessionTitle: withoutSessions(st.sessionTitle),
 					sessionActivity: withoutSessions(st.sessionActivity),
-					sessionAgentPin: withoutSessions(st.sessionAgentPin),
 				};
 			}),
 	};

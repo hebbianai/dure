@@ -61,7 +61,6 @@ beforeEach(() => {
 		layouts: {},
 		hmuxSessionMetadata: {},
 		sessionAgent: {},
-		sessionAgentPin: {},
 		sessionAgentRuntimeState: {},
 	});
 	useAgentAttention.setState(useAgentAttention.getInitialState());
@@ -93,21 +92,20 @@ describe("installAgentRestWatch", () => {
 
 	it("follows each provider in a plain shell pane by its session id", () => {
 		useStore.setState({
-			layouts: shellPanes("long", "plain", "pinned"),
-			sessionAgent: { long: "claude", plain: null },
-			sessionAgentPin: { pinned: "codex" },
+			layouts: shellPanes("long", "plain", "quiet"),
+			sessionAgent: { long: "claude", plain: null, quiet: "codex" },
 			sessionAgentRuntimeState: { long: runtime("working") },
 		});
 		// One the Host reports nothing on rests from when it was found.
 		expect(useAgentRests.getState().sessions).toEqual({
-			pinned: { kind: "found", at: 1_000_000 },
+			quiet: { kind: "found", at: 1_000_000 },
 		});
 		vi.setSystemTime(2_000_000);
 		useStore.setState({
 			sessionAgentRuntimeState: { long: runtime("waiting") },
 		});
 		expect(useAgentRests.getState().sessions).toEqual({
-			pinned: { kind: "found", at: 1_000_000 },
+			quiet: { kind: "found", at: 1_000_000 },
 			long: { kind: "settled", at: 2_000_000 },
 		});
 	});

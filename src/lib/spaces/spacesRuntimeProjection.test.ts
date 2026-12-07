@@ -15,7 +15,6 @@ function records(
 		sessionCwd: {},
 		sessionTitle: {},
 		sessionAgent: {},
-		sessionAgentPin: {},
 		sessionActivity: {},
 		...overrides,
 	};

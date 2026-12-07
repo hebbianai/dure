@@ -207,7 +207,6 @@ beforeEach(() => {
     sessionCwd: {},
     hmuxSessionMetadata: {},
     sessionAgent: {},
-    sessionAgentPin: {},
     sessionAgentRuntimeState: {},
     sessionTitle: {},
   });

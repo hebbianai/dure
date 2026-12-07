@@ -11,7 +11,6 @@ export type SpacesRuntimeRecords = Pick<
 	| "sessionCwd"
 	| "sessionTitle"
 	| "sessionAgent"
-	| "sessionAgentPin"
 	| "sessionActivity"
 >;
 
@@ -70,7 +69,6 @@ export function createSpacesRuntimeSelector(
 		sessionCwd: sessionIds,
 		sessionTitle: sessionIds,
 		sessionAgent: sessionIds,
-		sessionAgentPin: sessionIds,
 		sessionActivity: sessionIds,
 	});
 }

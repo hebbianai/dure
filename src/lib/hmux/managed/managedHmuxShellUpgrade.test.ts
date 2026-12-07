@@ -124,7 +124,6 @@ describe("managed Hmux shell upgrade", () => {
 		useStore.setState({
 			agents: [],
 			sessionAgent: {},
-			sessionAgentPin: {},
 			sessionCwd: {},
 			hmuxSessionMetadata: {},
 		});

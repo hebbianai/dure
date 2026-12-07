@@ -13,7 +13,8 @@ import {
 	type RestSighting,
 } from "@/lib/agents/agentIdle";
 import { shellRelationNodeIndexOf } from "@/lib/agents/relations/shellRelationNodes";
-import { shellPaneProvider, shellPaneState } from "@/lib/spaces/shellRow";
+import { runningProvider } from "@/lib/sessions/runtime/runningProvider";
+import { shellPaneState } from "@/lib/spaces/shellRow";
 import { createSpacesSessionMetadataSelector } from "@/lib/spaces/spacesSessionMetadata";
 import { type AppState, useStore } from "@/store";
 
@@ -48,14 +49,13 @@ function sessionFacts(
 	endedSessions: Readonly<Record<string, true>>,
 ): AgentRestFacts[] {
 	const facts = {
-		sessionAgentPin: state.sessionAgentPin,
 		sessionAgent: state.sessionAgent,
 		sessionAgentRuntimeState: state.sessionAgentRuntimeState,
 		endedSessions,
 	};
 	return shellRelationNodeIndexOf(state).nodes.flatMap((node) =>
 		node.panes.flatMap((pane) =>
-			shellPaneProvider(pane.sessionId, facts) === null
+			runningProvider(pane.sessionId, facts) === null
 				? []
 				: [{ key: pane.sessionId, state: shellPaneState(pane, facts) }],
 		),
@@ -116,7 +116,6 @@ export function installAgentRestWatch(): () => void {
 			state.layouts !== previous.layouts ||
 			state.spaces !== previous.spaces ||
 			state.sessionAgent !== previous.sessionAgent ||
-			state.sessionAgentPin !== previous.sessionAgentPin ||
 			state.sessionAgentRuntimeState !== previous.sessionAgentRuntimeState
 		) {
 			ended = endedNow;
