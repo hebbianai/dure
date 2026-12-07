@@ -1908,7 +1908,7 @@ describe("dure run and spawn CLI", () => {
     expect(unknown.status).toBe(2);
     expect(JSON.parse(unknown.stderr).error).toMatchObject({
       code: "agent_launch_account_unavailable",
-      message: expect.stringContaining("Usable account IDs: work"),
+      message: expect.stringContaining("Usable accounts: work"),
     });
     expect(readFileSync(`${remote.log}.operations`, "utf8").trim().split("\n").at(-1))
       .toBe("provider_recovery.get");

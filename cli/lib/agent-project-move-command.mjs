@@ -3,6 +3,7 @@ import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { isAgentProjectMovePlan, isAgentProjectMoveReceipt } from "./contracts/agent-project-move.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { runtimeRepairCommand } from "./managed-rehost-preview.mjs";
+import { namedMessage, runCommandLine, withAgentId } from "./run-reference.mjs";
 import { refusalLabel, withSourceBusyGuidance } from "./runtime-source-busy.mjs";
 
 /** The backend previews and journals the move. This adapter carries the exact
@@ -54,17 +55,18 @@ export async function collectAgentProjectMove({ agentId, projectId, movePlan, co
   }
 }
 
-export function formatAgentProjectMove(report) {
+export function formatAgentProjectMove(report, reference) {
   const move = report.plan?.workspaceMove;
-  return [
-    `${report.agentId}: project move ${report.state}`,
+  return withAgentId([
+    `${reference.name}: project move ${report.state}`,
     ...(move ? [`From: ${move.sourceWorkspace.projectId} — ${move.sourceWorkspace.rootPath}`,
       `To: ${move.targetProject.projectId} — ${move.targetWorkspace.rootPath}`,
       `Conversation: ${report.plan.providerConversationRef}`, "Project files are preserved. This restarts an idle or stopped provider in the destination folder. Original checkout claims remain retained."] : []),
-    ...(report.error ? [`${refusalLabel(report.error)}: ${report.error.message ?? "Move refused"}`] : []),
-    ...(report.continuation ? [`Apply/retry: ${dureCommandLine(report.continuation.apply)}`,
-      `Status: ${dureCommandLine(report.continuation.status)}`,
-      `If status reports repair_required, resume in the source folder: ${dureCommandLine(report.continuation.rollback)}`,
+    ...(report.error ? [`${refusalLabel(report.error)}: ${namedMessage(report.error.message ?? "Move refused", reference)}`] : []),
+    // The exact plan names its Agent, so a command that carries it stays exact.
+    ...(report.continuation && report.state !== "completed" ? [`Apply/retry: ${dureCommandLine(report.continuation.apply)}`,
+      `Status: ${runCommandLine(reference, "show")}`,
+      `If status reports repair_required, resume in the source folder: ${runCommandLine(reference, "resume", "--confirm-restart")}`,
       "After response loss, inspect status and retain this exact plan; do not create another move."] : []),
-  ].join("\n");
+  ], reference).join("\n");
 }

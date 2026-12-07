@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { collectAgentRuntimeCommand } from "./agent-runtime-command.mjs";
-import { agentDisplayName, matchingAgents } from "./client-registry.mjs";
+import { agentDisplayName, agentMayRunOn, agentSelector, matchingAgents } from "./client-registry.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 
@@ -73,7 +73,7 @@ export async function selectRunRecord({ page, selector, retry, backend, requestB
     ? await launchedRunMatches(page.runs, { backend, requestBackend }) : page.runs;
   if (matches.length > 1 || (matches.length === 1 && page.nextCursor !== null)) {
     return { error: { code: "run_selector_ambiguous",
-      message: `${page.nextCursor === null ? matches.length : "More than " + matches.length} Runs match ${selector}. Retry with one exact Agent ID:`,
+      message: `${page.nextCursor === null ? matches.length : "More than " + matches.length} Runs match ${selector}. Retry with one of them:`,
       candidates: matches.map((entry) => ({ agentId: entry.agentId, name: entry.name, projectId: entry.projectId,
         providerId: entry.providerId, operationId: entry.operationId, launchState: entry.launchState,
         retry: retry(entry.agentId) })) } };
@@ -82,7 +82,7 @@ export async function selectRunRecord({ page, selector, retry, backend, requestB
 }
 
 /** A runtime label for choosing between candidates, not proof of liveness. */
-function runtimeStateLabel(observation) {
+export function runtimeStateLabel(observation) {
   if (!observation?.state) return "unavailable";
   return ["closed", "transitioning"].includes(observation.state) && typeof observation.stage === "string"
     ? `${observation.state}:${observation.stage}` : observation.state;
@@ -90,7 +90,7 @@ function runtimeStateLabel(observation) {
 
 /** Retry the same action with one exact Agent ID. Execution flags are left
  * out so the retry previews first and returns its own exact Apply command. */
-export function exactRunRetry({ action, agentId, opts, backendId }) {
+function exactRunRetry({ action, agentId, opts, backendId }) {
   return ["runs", action, agentId,
     ...(["notify", "recovery"].includes(action) ? opts.rest.slice(2) : []),
     ...(action === "switch-account" ? ["--account", opts.account] : []),
@@ -99,24 +99,57 @@ export function exactRunRetry({ action, agentId, opts, backendId }) {
     "--backend", backendId];
 }
 
+/** Each candidate by name, with the command that selects only it: by its
+ * `selector`, or by the Agent ID its exact `retry` carries when no name can. */
 export function formatRunCandidates(candidates = []) {
   return candidates.flatMap((candidate) => [
-    `  ${candidate.agentId}\t${candidate.name ?? "-"}\t${candidate.project ?? candidate.projectId ?? "-"}\t` +
+    `  ${candidate.name ?? "-"}\t${candidate.project ?? candidate.projectId ?? "-"}\t` +
       `${candidate.state ?? candidate.launchState ?? "-"}`,
-    `    ${dureCommandLine(candidate.retry)}`,
+    `    ${dureCommandLine(candidate.retry.map((arg) =>
+      arg === candidate.agentId ? candidate.selector ?? arg : arg))}`,
   ]);
 }
 
-/** The client projection maps a name or Session to an Agent ID; it never
- * proves that the selected backend owns a runtime for that Agent. */
-function clientAgentCandidates(registry, selector) {
+/** The Agent or Run with the name that selects it in the app's Agent list,
+ * as `selector`. One the list does not hold is returned unchanged. */
+export function withSelector(registry, entry) {
+  const listed = registry?.state === "available"
+    ? registry.agents.find((agent) => agent.id === entry.agentId) : undefined;
+  const selector = listed && agentSelector(registry, listed);
+  return selector ? { ...entry, selector } : entry;
+}
+
+/** The app's Agent list maps a name, project/name, Session or pane to an
+ * Agent ID; it never proves that the selected backend owns a runtime for that
+ * Agent. An Agent the list places on another backend is not a candidate. */
+function clientAgentCandidates(registry, selector, backend) {
   if (registry?.state !== "available") return [];
-  const matches = matchingAgents(registry, selector);
   const seen = new Set();
-  return matches.filter((agent) => isDureDomainIdV1(agent.id) && !seen.has(agent.id) && seen.add(agent.id))
-    .map((agent) => ({ agentId: agent.id, name: agentDisplayName(agent) ?? null,
+  return matchingAgents(registry, selector)
+    .filter((agent) => agentMayRunOn(agent, backend) && isDureDomainIdV1(agent.id) &&
+      !seen.has(agent.id) && seen.add(agent.id))
+    .map((agent) => withSelector(registry, { agentId: agent.id, name: agentDisplayName(agent) ?? null,
       project: typeof agent.project === "string" ? agent.project : null,
       providerId: typeof agent.provider === "string" ? agent.provider : null }));
+}
+
+/** The Agent a `dure runs` selector names on this backend: `{ run }` when it
+ * has a Run record, or `{ agent, observation }` when it has none. An Agent in
+ * the app's list comes before the Runs that used its name earlier, because
+ * every project reuses the same names. */
+export async function resolveRunAgent({ selector, action, opts, registry, backend, requestBackend }) {
+  const projected = clientAgentCandidates(registry, selector, backend);
+  // Only an ID or a Run name can select a record; a listed Agent has its ID.
+  const recordSelector = projected.length === 1 ? projected[0].agentId : selector;
+  if (projected.length < 2 && isDureDomainIdV1(recordSelector)) {
+    const listed = await listRunRecords({ backend, requestBackend, selector: recordSelector });
+    if (listed.error) return { error: listed.error };
+    const selection = await selectRunRecord({ page: listed.page, selector: recordSelector, backend, requestBackend,
+      retry: (agentId) => exactRunRetry({ action, agentId, opts, backendId: backend.profile.id }) });
+    if (selection.error) return { error: selection.error };
+    if (selection.run) return { run: withSelector(registry, selection.run) };
+  }
+  return resolveAgentWithoutRun({ selector, action, opts, registry, projected, backend, requestBackend });
 }
 
 export const NATIVE_SESSION_RESOLVE_CAPABILITY = "agent_runtime.native_session.resolve.v1";
@@ -160,16 +193,15 @@ async function sessionAgentCandidates({ selector, backend, requestBackend }) {
 
 /** Resolve an app-launched, resumed or imported Agent that has no spawn
  * receipt. The backend's runtime projection is the authority for the result. */
-export async function resolveAgentWithoutRun({ selector, action, opts, registry, backend, requestBackend }) {
+async function resolveAgentWithoutRun({ selector, action, opts, registry, projected, backend, requestBackend }) {
   const backendId = backend.profile.id;
-  const projected = clientAgentCandidates(registry, selector);
   let candidates = projected.length ? projected
     : isDureDomainIdV1(selector) ? [{ agentId: selector, name: null, project: null, providerId: null }] : [];
   if (candidates.length === 0) {
     return { error: { code: "run_not_found", message: registry?.state === "available"
-      ? `No Run record or Agent matches ${selector}. List Agents with dure ls and select an exact Agent ID.`
-      : `No Run record matches ${selector}, and the app's name projection is unavailable to resolve it. ` +
-        "Select an exact Agent ID." } };
+      ? `No Agent on backend ${backendId} matches ${selector}. List Agents with dure ls, or select the backend ` +
+        "that runs it with --backend."
+      : `The app's name projection is unavailable to resolve ${selector}. Select a Run name or an exact Agent ID.` } };
   }
   const inspect = (agentId) => inspectAgentRuntime({ backend, requestBackend }, agentId);
   let bySession = false;
@@ -199,21 +231,22 @@ export async function resolveAgentWithoutRun({ selector, action, opts, registry,
     })));
     return { error: { code: "run_selector_ambiguous", candidates: inspected,
       message: `${candidates.length} Agents ${bySession ? "are bound to Session" : "match"} ${selector}. ` +
-        "Retry with one exact Agent ID:" } };
+        "Retry with one of them:" } };
   }
-  const [candidate] = candidates;
+  const candidate = withSelector(registry, candidates[0]);
+  const named = candidate.selector ?? candidate.agentId;
   const { observation, error } = direct ?? await inspect(candidate.agentId);
   if (error) return { error };
   if (observation.state === "unmanaged") {
-    return { error: { code: "run_not_found", message: bySession
-      ? `Session ${selector} is bound to Agent ${candidate.agentId}, which has no managed runtime on backend ` +
+    return { error: { code: "run_not_found", agentId: candidate.agentId, message: bySession
+      ? `Session ${selector} is bound to Agent ${named}, which has no managed runtime on backend ` +
         `${backendId}.`
       : sessionLookup
         ? `No Run record, managed Agent ID or bound Session on backend ${backendId} matches ${selector}. ` +
           "List live Sessions with dure ls --alive, or select the backend that runs it with --backend."
         : projected.length || registry?.state === "available"
-          ? `No Run record matches ${selector}, and Agent ${candidate.agentId} has no managed runtime on backend ` +
-            `${backendId}. Select the backend that runs it with --backend.`
+          ? `Agent ${named} has no managed runtime and no Run record on backend ${backendId}. ` +
+            "Select the backend that runs it with --backend."
           : `No Run record or managed Agent ID on backend ${backendId} matches ${selector}, and the app's name ` +
             "projection is unavailable to resolve a name or Session. Select an exact Agent ID." } };
   }
@@ -222,6 +255,7 @@ export async function resolveAgentWithoutRun({ selector, action, opts, registry,
     observation,
     agent: {
       agentId: candidate.agentId, name: candidate.name,
+      ...(candidate.selector ? { selector: candidate.selector } : {}),
       providerId: context?.agent?.providerId ?? observation.receipt?.providerId ?? candidate.providerId,
       workspaceId: context?.agent?.workspaceId ?? null, projectId: context?.project?.projectId ?? null,
     },
