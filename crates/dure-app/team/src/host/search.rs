@@ -119,18 +119,24 @@ fn searched(
             &caller.context,
             PageRequest {
                 after,
-                // Never more than one search still has room for.
-                limit: MAX_PAGE.min(MAX_SEARCHED - readable.len()),
+                // One more than a search covers: it only says that there are
+                // more.
+                limit: MAX_PAGE.min(MAX_SEARCHED + 1 - readable.len()),
             },
         )
         .map_err(|_| Refusal::Denied(DenyReason::UnknownAction))?;
         readable.extend(listed.items.into_iter().map(|conversation| conversation.id));
         pages += 1;
+        // They come in the order of their ids, so the last is the one more.
+        if readable.len() > MAX_SEARCHED {
+            readable.pop_last();
+            break false;
+        }
         match listed.next {
             None => break true,
-            // As many as one search covers, or as far as one search looks
-            // for them: a page may hold nothing the actor reads.
-            Some(_) if readable.len() == MAX_SEARCHED || pages == MAX_SEARCH_PAGES => break false,
+            // As far as one search looks for them: a page may hold nothing
+            // the actor reads.
+            Some(_) if pages == MAX_SEARCH_PAGES => break false,
             next => after = next,
         }
     };

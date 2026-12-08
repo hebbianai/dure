@@ -116,10 +116,9 @@ impl Host<'_> {
     }
 
     /// Where `actor` may do `name` on `resource`: asked about someone as
-    /// they are, not as one request of theirs came in. An actor that names
-    /// a device is asked about on that device. One that names none is
-    /// asked about as themselves, and then on each device of theirs that
-    /// is in use.
+    /// they are, not as one request of theirs came in, so whatever device
+    /// the actor is on does not count. They are asked about as themselves,
+    /// and then on each device of theirs that is in use.
     ///
     /// It is the evaluator that answers each time. So a row that has run
     /// out, a standing that has ended, a device that was revoked and what
@@ -139,18 +138,12 @@ impl Host<'_> {
             };
             self.allows(&there, action::of(name), resource, context)
         };
-        if on(actor.device.clone()) {
-            return match &actor.device {
-                Some(device) => Allowed::On(vec![device.clone()]),
-                None => Allowed::Anywhere,
-            };
-        }
-        if actor.device.is_some() {
-            return Allowed::Nowhere;
+        if on(None) {
+            return Allowed::Anywhere;
         }
         let devices: Vec<DeviceId> = self
             .facts
-            .devices_of(&actor.principal, MAX_DEVICES_ASKED)
+            .devices_of(&actor.principal, context.now_ms, MAX_DEVICES_ASKED)
             .into_iter()
             .filter(|device| on(Some(device.clone())))
             .collect();
@@ -206,7 +199,7 @@ impl Host<'_> {
 /// Where someone may do something.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Allowed {
-    /// As themselves, on whatever device.
+    /// As themselves, on any device of theirs that is in use.
     Anywhere,
     /// On these devices of theirs only: a row of theirs holds on no other.
     On(Vec<DeviceId>),

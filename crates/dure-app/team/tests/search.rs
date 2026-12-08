@@ -291,6 +291,75 @@ fn an_agent_finds_only_where_it_is_seated() {
     );
 }
 
+/// An agent that works for someone finds no more than they may read.
+#[test]
+fn an_agent_finds_for_whoever_asked_it_only_what_they_read() {
+    let mut world = spoken();
+    let bot = world.register("prn-theo", "bot", None);
+    for place in ["general", "plans"] {
+        world.seat("prn-theo", place, &bot).expect("seated");
+    }
+    let asks = |world: &mut World, id: Option<&str>| {
+        let query = search("plan", id, None, 50);
+        let found = world
+            .link("prn-theo")
+            .ask_as_agent(&agent("bot"), &query, NOW);
+        match found {
+            Ok(Answer::Found(hits)) => Ok(places(&hits)),
+            Err(refusal) => Err(refusal),
+            other => panic!("found: {other:?}"),
+        }
+    };
+    let alone = asks(&mut world, None).expect("found");
+    assert!(alone.iter().any(|place| place.starts_with("plans ")));
+    // Zoe asks it, who is not in the private channel.
+    world.join("prn-zoe", "general");
+    world.post("prn-zoe", "general", None, "bot, search", &[&bot]);
+    assert_eq!(world.link("prn-theo").deliver(NOW).len(), 1);
+    let for_zoe = asks(&mut world, None).expect("found");
+    assert!(!for_zoe.is_empty());
+    assert!(for_zoe.iter().all(|place| place.starts_with("general ")));
+    assert_eq!(
+        asks(&mut world, Some("plans")),
+        Err(LinkRefusal::Host(Refusal::Denied(DenyReason::Requester)))
+    );
+}
+
+/// As many as one search covers are all of them, unless there is one more.
+#[test]
+fn a_search_is_complete_when_it_covers_all_its_asker_reads() {
+    let mut world = World::harbor();
+    // One they do not read, so the pages are not full.
+    world.channel("prn-mina", "a-private", Visibility::Private);
+    let ran_out = dure_team::policy::RelationRow {
+        condition: dure_team::policy::Condition {
+            expires_at_ms: Some(NOW),
+            ..dure_team::policy::Condition::default()
+        },
+        ..member_row("r-zoe-a", "prn-zoe", "a-private")
+    };
+    world.host.policy_facts().add_row(ran_out);
+    for nth in 1..MAX_SEARCHED {
+        world.channel("prn-mina", &format!("c{nth:04}"), Visibility::Open);
+    }
+    let last = format!("c{:04}", MAX_SEARCHED + 1);
+    for (more, complete, hits) in [
+        (format!("c{MAX_SEARCHED:04}"), true, 0),
+        (last.clone(), false, 0),
+    ] {
+        world.channel("prn-mina", &more, Visibility::Open);
+        if more == last {
+            world.post("prn-mina", &last, None, "the plan", &[]);
+        }
+        let found = found(&world, "prn-zoe", search("plan", None, None, 50));
+        assert_eq!(
+            (found.complete, found.hits.len()),
+            (complete, hits),
+            "{more}"
+        );
+    }
+}
+
 #[test]
 fn whoever_reads_more_conversations_than_one_search_covers_is_told() {
     let mut world = World::harbor();

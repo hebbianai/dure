@@ -3,7 +3,7 @@
 use super::admit::Reach;
 use super::asked::Asked;
 use super::decide::Draft;
-use super::{Change, Refusal, Reply};
+use super::{Change, Host, Refusal, Reply};
 use crate::admission::AGENT_POSTS;
 use crate::conversation::{
     Conversation, Delivery, DeliveryState, MAX_MENTIONS, Message, Sender, check_body,
@@ -27,6 +27,28 @@ pub(super) struct Posting<'a> {
 struct Mentions {
     all: Vec<PrincipalId>,
     agents: Vec<PrincipalId>,
+}
+
+impl Host<'_> {
+    /// The top-level message whose thread a message belongs to: itself, or
+    /// the one it replies to. A reply to a reply belongs to the same one:
+    /// threads are one level deep.
+    pub(super) fn thread_of(
+        &self,
+        conversation: &ResourceId,
+        seq: u64,
+    ) -> Result<Message, Refusal> {
+        let message = |seq| {
+            self.facts
+                .message(conversation, seq)
+                .ok_or(Refusal::UnknownMessage)
+        };
+        let named = message(seq)?;
+        match named.thread_root {
+            None => Ok(named),
+            Some(root) => message(root),
+        }
+    }
 }
 
 impl Draft<'_> {
@@ -138,29 +160,8 @@ impl Draft<'_> {
     fn thread_root(&self, posting: &Posting<'_>) -> Result<Option<Message>, Refusal> {
         posting
             .thread
-            .map(|seq| self.thread_of(posting.conversation, seq))
+            .map(|seq| self.host.thread_of(posting.conversation, seq))
             .transpose()
-    }
-
-    /// The top-level message whose thread a message belongs to: itself, or
-    /// the one it replies to. A reply to a reply belongs to the same one:
-    /// threads are one level deep.
-    pub(super) fn thread_of(
-        &self,
-        conversation: &ResourceId,
-        seq: u64,
-    ) -> Result<Message, Refusal> {
-        let message = |seq| {
-            self.host
-                .facts
-                .message(conversation, seq)
-                .ok_or(Refusal::UnknownMessage)
-        };
-        let named = message(seq)?;
-        match named.thread_root {
-            None => Ok(named),
-            Some(root) => message(root),
-        }
     }
 
     /// Checks what a message names: each a person or an agent the author
