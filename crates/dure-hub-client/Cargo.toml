@@ -1,0 +1,25 @@
+[package]
+name = "dure-hub-client"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "Apache-2.0"
+publish = false
+description = "Reaches a Dure hub through the relay and proves it is the pinned one"
+
+# No Hmux crate and nothing Unix-only: the desktop app links this on macOS,
+# Linux and Windows to reach a hub it shares no files or processes with.
+[dependencies]
+dure-hub-protocol = { path = "../dure-hub-protocol", default-features = false }
+# The `ring` provider, as the hub and the relay use.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+
+[dev-dependencies]
+# The tests dial a *real* relay: against a stand-in they would only check this
+# crate's own idea of one.
+dure-relay = { path = "../dure-relay" }
+rcgen = { version = "0.14", default-features = false, features = ["ring"] }
+ring = "0.17"
+# `tls12`: the test hub that speaks nothing newer.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde = "1"
