@@ -550,8 +550,22 @@ fn person_requires(command: &Command) -> Option<Vec<&'static str>> {
         Command::Edit { .. } | Command::Delete { .. } => Some(vec![POST]),
         Command::React { .. } => Some(vec!["reactions.v1"]),
         Command::MarkRead { .. } => Some(vec!["read_state.v1"]),
+        // The membership and the organization's own: signed at the
+        // system's presence prompt from the sealed record (K3's approve),
+        // never as a document a window sends.
+        Command::Seal { .. }
+        | Command::Invite { .. }
+        | Command::CancelInvite { .. }
+        | Command::AnswerJoin { .. }
+        | Command::RevealJoin { .. }
+        | Command::ConfirmMember { .. }
+        | Command::RefuseJoin { .. }
+        | Command::RemoveMember { .. }
+        | Command::LeaveOrganization { .. }
+        | Command::ExtendLog { .. }
+        | Command::KeepSuperseded { .. }
         // A person's own settings, once a host serves notifications (D0 10).
-        Command::SetNotifications { .. }
+        | Command::SetNotifications { .. }
         | Command::MutePerson { .. }
         | Command::FollowThread { .. }
         // An agent's backend's, the host's adapter's, a moderator's and an

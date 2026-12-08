@@ -1,0 +1,233 @@
+//! The membership log this device follows for each organization it belongs
+//! to (contract D0 4.1), and what that log says about its own person (11).
+//!
+//! The app reads the log from its first entry, with what it has seen in
+//! every log before, which its sealed record keeps. Every entry is checked
+//! by the identity module, and who is in comes from that log and from nothing
+//! a host lists. The certificates of members' devices come with it, for the
+//! messages they sign.
+//!
+//! A host's word that this device's person is gone is taken only when the
+//! log says so (11): a removal of its own person and key in the log it
+//! follows, or a removal that comes as the proof of a `revoked` and holds by
+//! that log. Then the app drops the organization's keys and record, before
+//! it saves what that reading has seen. Nothing else drops them: not a
+//! refusal without proof, not `frozen`, not silence.
+
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use dure_team::host::{Answer, Hello, Query, Refusal};
+use dure_team::identity::{
+    Broken, DeviceCertificate, LogEntry, Membership, MembershipLog, PersonRef, Trust,
+};
+use serde_json::Value;
+
+use super::client::{Answered, ClientError, DeviceClient, Failed};
+use super::keys::OrganizationKeys;
+use super::record::Kept;
+
+/// The most entries asked for at a time (D0 9.5 bounds the page).
+const PAGE: usize = 50;
+
+/// The log the app follows for one organization, as far as it was read.
+pub(super) struct Followed {
+    log: MembershipLog,
+    /// The certificates of members' devices that came with the log.
+    devices: Vec<DeviceCertificate>,
+}
+
+/// What a reading of the log found.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Reading {
+    /// The log as far as the host gave it, which held. `head` is its newest
+    /// entry's number.
+    Read { head: u64 },
+    /// An entry did not hold: the log ends before it, and the app keeps what
+    /// came before (4.1). The host shows something this app does not take.
+    Broken { head: u64, broken: Broken },
+    /// The log shows this device's person removed, by an owner it has not
+    /// seen go. The organization's keys and record are gone.
+    Removed,
+}
+
+impl DeviceClient {
+    /// Reads the organization's membership log on from where the app's log
+    /// ends, until the host has no more or ends it with a `revoked`, and
+    /// keeps what this reading has seen.
+    pub fn follow(&self, kept: &Kept) -> Result<Reading, Failed> {
+        let followed = self.followed(kept)?;
+        let mut followed = lock(&followed);
+        let joined = kept.joined();
+        let keys = self.organizations.keys(kept).map_err(ClientError::from)?;
+
+        let mut proof = None;
+        let mut broken = None;
+        loop {
+            let after = followed.log.head().seq;
+            let asked = Query::Members {
+                after,
+                superseded_after: 0,
+                limit: PAGE,
+            };
+            let (entries, more) = match self.query::<Answer>(kept, &["members.v1"], &asked) {
+                Ok(Answered {
+                    document: Answer::Members(page),
+                    ..
+                }) => {
+                    let entries = page
+                        .entries
+                        .into_iter()
+                        .map(|logged| {
+                            followed.devices.extend(logged.device);
+                            logged.entry
+                        })
+                        .collect::<Vec<_>>();
+                    (entries, page.more)
+                }
+                Ok(Answered { key_use, .. }) => {
+                    return Err(Failed {
+                        error: ClientError::Frame,
+                        key_use: Some(key_use),
+                    })
+                }
+                // A removed device is told the log as far as its removal,
+                // beside the proof (11).
+                Err(failed) => match revoked(&failed) {
+                    Some((removal, entries)) => {
+                        let more = entries
+                            .last()
+                            .is_some_and(|last| last.statement.seq < removal.statement.seq);
+                        proof = Some(removal);
+                        (entries, more)
+                    }
+                    None => return Err(failed),
+                },
+            };
+            if let Err(error) =
+                followed
+                    .log
+                    .extend(&joined.organization, &joined.root_key, &keys, &entries)
+            {
+                broken = Some(error);
+                break;
+            }
+            // Asked again only from further on: a host cannot keep it here.
+            if !more || followed.log.head().seq == after {
+                break;
+            }
+        }
+
+        let me = PersonRef {
+            principal: joined.principal.clone(),
+            person_key: joined.person_key,
+        };
+        let trust = Trust {
+            organization: &joined.organization,
+            root_key: &joined.root_key,
+            log: &followed.log,
+            keys: &keys,
+        };
+        let removed = trust.was_removed(&me)
+            || proof
+                .as_ref()
+                .is_some_and(|proof| trust.proves_removal(&me, proof));
+        if removed {
+            drop(followed);
+            self.drop_organization(kept, keys)?;
+            return Ok(Reading::Removed);
+        }
+
+        let seen = followed.log.seen().clone();
+        self.organizations
+            .update_progress(kept, |progress| progress.seen = seen)
+            .map_err(ClientError::from)?;
+        let head = followed.log.head().seq;
+        Ok(match broken {
+            Some(broken) => Reading::Broken { head, broken },
+            None => Reading::Read { head },
+        })
+    }
+
+    /// What the host says of the organization and of this device there: its
+    /// name, the device's standing, the newest entry of its log and what it
+    /// speaks. All of it is the host's word.
+    pub fn hello(&self, kept: &Kept) -> Result<Answered<Hello>, Failed> {
+        let answered = self.query::<Answer>(kept, &[], &Query::Hello)?;
+        match answered.document {
+            Answer::Hello(hello) => Ok(Answered {
+                document: *hello,
+                key_use: answered.key_use,
+            }),
+            _ => Err(Failed {
+                error: ClientError::Frame,
+                key_use: Some(answered.key_use),
+            }),
+        }
+    }
+
+    /// The certificates of members' devices that came with the log so far.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "messages are checked with them once they carry signatures"
+        )
+    )]
+    pub(super) fn devices(&self, kept: &Kept) -> Result<Vec<DeviceCertificate>, Failed> {
+        let followed = self.followed(kept)?;
+        let devices = lock(&followed).devices.clone();
+        Ok(devices)
+    }
+
+    /// The log this app follows for `kept`, read with what the record has
+    /// seen. Every client over one directory of records shares it.
+    fn followed(&self, kept: &Kept) -> Result<Arc<Mutex<Followed>>, Failed> {
+        let mut logs = lock(&self.home.logs);
+        if let Some(followed) = logs.get(kept.id()) {
+            return Ok(Arc::clone(followed));
+        }
+        // What the record holds now, not what an older copy of it said.
+        let current = self
+            .organizations
+            .find(&kept.joined().organization)
+            .map_err(ClientError::from)?
+            .ok_or(ClientError::Record(super::record::RecordError::Missing))?;
+        let joined = current.joined();
+        let followed = Arc::new(Mutex::new(Followed {
+            log: MembershipLog::read_by(joined.person_key, joined.progress.seen.clone()),
+            devices: Vec::new(),
+        }));
+        logs.insert(kept.id().to_owned(), Arc::clone(&followed));
+        Ok(followed)
+    }
+
+    /// The organization is gone for this device: its record first, so that
+    /// nothing uses it again, then its keys and what the app holds of it.
+    fn drop_organization(&self, kept: &Kept, keys: OrganizationKeys) -> Result<(), Failed> {
+        self.organizations.forget(kept).map_err(ClientError::from)?;
+        // A key left behind opens nothing: no record names it any more.
+        let _ = keys.forget();
+        lock(&self.home.logs).remove(kept.id());
+        Ok(())
+    }
+}
+
+/// The proof and the entries of a `revoked` refusal, when that is what
+/// `failed` is.
+fn revoked(failed: &Failed) -> Option<(LogEntry, Vec<LogEntry>)> {
+    let ClientError::Refused(document) = &failed.error else {
+        return None;
+    };
+    match serde_json::from_value::<Refusal>(Value::clone(document)).ok()? {
+        Refusal::Revoked { proof, entries } => Some((*proof, entries)),
+        _ => None,
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+#[path = "membership_tests.rs"]
+mod tests;

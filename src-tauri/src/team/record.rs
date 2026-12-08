@@ -17,7 +17,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use dure_team::id::{DeviceId, KeystoreClass, OrgId, PrincipalId};
-use dure_team::identity::{KeyUses, PublicKey};
+use dure_team::identity::{KeyUses, PublicKey, Seen};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
@@ -70,7 +70,7 @@ pub struct Host {
 }
 
 /// What moves while the device takes part.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Progress {
     /// What it knows of how often its device key proved itself.
@@ -80,6 +80,10 @@ pub struct Progress {
     pub noticed: u64,
     /// How many of those the person was told.
     pub told: u64,
+    /// What this app has seen of the organization's membership, in every
+    /// log it read (D0 4.1). It only grows, and it is read with every log
+    /// the app reads from then on.
+    pub seen: Seen,
 }
 
 impl Progress {
@@ -1048,7 +1052,7 @@ mod tests {
                 *progress = Progress {
                     noticed: 42,
                     uses,
-                    told: 0,
+                    ..Progress::default()
                 }
             })
             .unwrap();
@@ -1056,7 +1060,7 @@ mod tests {
         assert_eq!(next.joined().progress.noticed, 42);
         assert_eq!(
             Joined {
-                progress: harbor.progress,
+                progress: harbor.progress.clone(),
                 ..next.joined().clone()
             },
             harbor

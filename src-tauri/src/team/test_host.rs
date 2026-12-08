@@ -247,6 +247,14 @@ pub(super) struct Member {
 }
 
 pub(super) fn member() -> Member {
+    member_under(|keys| *keys.person())
+}
+
+/// A member of an organization whose root key `root` gives from the keys
+/// made for this device: its own person key when it founded it.
+pub(super) fn member_under(
+    root: impl FnOnce(&OrganizationKeys) -> dure_team::identity::PublicKey,
+) -> Member {
     let (home, keystore) = test_file_store();
     let organizations = Organizations::new(home.path(), keystore.clone());
     let keys = OrganizationKeys::generate(&keystore).unwrap();
@@ -259,7 +267,7 @@ pub(super) fn member() -> Member {
                 server_id: "server-1".into(),
                 fingerprint: format!("SHA256:{pin}"),
             },
-            root_key: *keys.person(),
+            root_key: root(&keys),
             principal: PrincipalId::new("prn-theo").unwrap(),
             device: DeviceId::new("mdev-theo1").unwrap(),
             person_key: *keys.person(),
