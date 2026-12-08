@@ -244,7 +244,9 @@ impl Trust<'_> {
     }
 
     /// Whether someone is in now, as this reader has it: the log has them as
-    /// in, and the reader never saw them go.
+    /// in, and the reader never saw them go. It is about whoever has this id
+    /// in the log. An app that asks about its own person first compares the
+    /// key that the log gives them.
     pub fn is_in(&self, principal: &PrincipalId) -> bool {
         self.log
             .person(principal)
