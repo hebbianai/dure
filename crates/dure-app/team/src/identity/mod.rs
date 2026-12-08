@@ -11,6 +11,7 @@ mod credential;
 pub(crate) mod hex;
 mod input;
 mod join;
+mod key;
 mod log;
 mod signature;
 mod statement;
@@ -28,6 +29,7 @@ pub use join::{
     Commitment, CommittedJoin, Introduction, JoinAnswer, JoinCode, JoinRequest, Joiner, JoinerKeys,
     Random,
 };
+pub use key::PublicKey;
 pub use log::{
     Change, Departed, Entry, EntryHash, LogEntry, LogHead, LoggedPerson, Member, Membership,
     MembershipLog,
@@ -48,14 +50,11 @@ pub enum Malformed {
     NotHex,
     /// Not an id, or not one of this kind.
     Id,
+    /// A key under which anyone can sign: one of small order, or one that is
+    /// not written in the one canonical way.
+    WeakKey,
 }
 
-hex_bytes!(
-    /// The public half of an Ed25519 key: a person's, a device's or an
-    /// invite's.
-    PublicKey,
-    32
-);
 hex_bytes!(
     /// An Ed25519 signature.
     Signature,
@@ -69,6 +68,7 @@ impl fmt::Display for Malformed {
             Self::Length => "the wrong length",
             Self::NotHex => "not lowercase hexadecimal",
             Self::Id => "not an id of this kind",
+            Self::WeakKey => "a key under which anyone can sign",
         })
     }
 }
@@ -76,6 +76,9 @@ impl fmt::Display for Malformed {
 impl std::error::Error for Malformed {}
 
 /// The keys, where they live: the one thing this crate asks of cryptography.
+///
+/// A [`PublicKey`] is never one that needs no secret, so an adapter does not
+/// check for those itself.
 ///
 /// An input is built only by this module, so an adapter is never handed
 /// bytes of somebody else's choosing to sign.
@@ -107,7 +110,7 @@ mod tests {
 
     #[test]
     fn a_key_has_one_spelling() {
-        let key = PublicKey::new([0xab; 32]);
+        let key = PublicKey::from_bytes([0xab; 32]).expect("a key like any other");
         let text = key.to_string();
         assert_eq!(text, "ab".repeat(32));
         assert_eq!(PublicKey::parse(&text), Ok(key));

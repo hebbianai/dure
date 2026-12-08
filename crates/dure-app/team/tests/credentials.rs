@@ -12,7 +12,7 @@ use dure_team::id::{
 use dure_team::identity::{
     Attestation, Change, Commitment, CommittedJoin, Content, Credential, DeviceCertificate, Entry,
     HostFingerprint, IdentityKeys, Introduction, InvalidEntry, Invitation, InviteStatement,
-    JoinAnswer, JoinCode, Joiner, JoinerKeys, KeyUnavailable, LogEntry, LogHead, Member,
+    JoinAnswer, JoinCode, Joiner, JoinerKeys, KeyUnavailable, LogEntry, LogHead, Malformed, Member,
     MemberDevice, Membership, MembershipLog, MessageName, MessageSignature, NotSigned, Opener,
     Place, PublicKey, Random, SentCommand, Session, Signature, Signed, SigningInput, Statement,
     Trust, Unverified, Version, Written,
@@ -35,6 +35,7 @@ struct Vectors {
     signed: Vec<SignedCase>,
     hashed: Vec<HashedCase>,
     refused: Refused,
+    weak_keys: WeakKeys,
     log: Vec<LogEntry>,
     entries: Vec<Offered>,
     messages: Vec<Served>,
@@ -88,6 +89,11 @@ struct Relabelled {
 struct Refused {
     keys: Vec<String>,
     tokens: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct WeakKeys {
+    refused: Vec<String>,
 }
 
 /// An entry offered to an app that holds the first `held` of the log.
@@ -290,9 +296,9 @@ fn field<T: DeserializeOwned>(fields: &Value, name: &str) -> T {
     read(&fields[name])
 }
 
-/// 32 bytes the documents never carry themselves, written as a key is.
+/// 32 bytes the documents never carry themselves, written as a hash is.
 fn bytes(fields: &Value, name: &str) -> [u8; 32] {
-    *field::<PublicKey>(fields, name).as_bytes()
+    *field::<Commitment>(fields, name).as_bytes()
 }
 
 // --- One check for each label ---------------------------------------------------
@@ -544,6 +550,25 @@ fn a_credential_s_text_reads_back_and_has_one_spelling() {
         let decoded: Result<PublicKey, _> = serde_json::from_value(key.as_str().into());
         assert!(decoded.is_err(), "{key:?}");
     }
+    // Under these anyone can sign, so no document, record or link has one.
+    assert_eq!(vectors.weak_keys.refused.len(), 16);
+    for key in &vectors.weak_keys.refused {
+        assert_eq!(PublicKey::parse(key), Err(Malformed::WeakKey), "{key}");
+        let bytes = *Commitment::parse(key).expect("well spelled").as_bytes();
+        assert_eq!(
+            PublicKey::from_bytes(bytes),
+            Err(Malformed::WeakKey),
+            "{key}"
+        );
+        let decoded: Result<PublicKey, _> = serde_json::from_value(key.as_str().into());
+        assert!(decoded.is_err(), "{key}");
+        let mut invite = serde_json::to_value(&vectors.introductions[0].invite).expect("encodes");
+        invite["key"] = key.as_str().into();
+        assert!(
+            serde_json::from_value::<InviteStatement>(invite).is_err(),
+            "{key}"
+        );
+    }
     // A malformed one is still no pairing token.
     assert!(Credential::claims("dk1.nonsense"));
     assert!(!Credential::claims("dGhpcyBpcyBhIHBhaXJpbmcgdG9rZW4"));
@@ -591,19 +616,32 @@ fn a_log_is_read_from_its_first_entry_and_each_rule_refuses_its_own() {
             &keys,
             [&case.entry],
         );
-        if extended.is_ok() {
+        let trust = vectors.trust(&before, &keys);
+        let checked = trust.next_entry(&case.entry).map(|_| ());
+        if checked == Err(InvalidEntry::Held) {
+            assert_eq!(extended, Ok(()), "{}: it is read past", case.case);
+            assert_eq!(log, before, "{}", case.case);
+        } else {
+            assert_eq!(extended, checked, "{}", case.case);
+        }
+        if checked.is_ok() {
             assert_eq!(log.head().seq, before.head().seq + 1, "{}", case.case);
         } else {
             assert_eq!(log, before, "{}: what was refused left nothing", case.case);
         }
-        if let Err(InvalidEntry::OutOfOrder { newest }) = extended {
-            assert_eq!(newest, before.head().seq, "{}", case.case);
+        match checked {
+            Err(InvalidEntry::OutOfOrder { newest }) => assert_eq!(newest, before.head().seq),
+            Err(InvalidEntry::OtherHistory { ours }) => {
+                assert_eq!(before.hash_at(ours.seq), Some(ours.hash));
+                assert_eq!(ours.seq + 1, case.entry.statement.seq);
+            }
+            _ => {}
         }
-        let result = result_name(extended);
+        let result = result_name(checked);
         assert_eq!(result, case.result, "{}", case.case);
         found.insert(result);
     }
-    assert_eq!(found.len(), 11, "every result has a case: {found:?}");
+    assert_eq!(found.len(), 12, "every result has a case: {found:?}");
 }
 
 #[test]
@@ -686,6 +724,11 @@ fn only_an_owner_who_is_in_makes_an_invite() {
     assert!(made(3, "prn-mina") && made(3, "prn-ada"));
     // Not before Ada was let in, and not after she was taken out.
     assert!(!made(1, "prn-ada") && !made(6, "prn-ada"));
+    // Nor in the name of an owner who did not sign it.
+    let mut forged = invite("prn-ada").clone();
+    forged.statement.by = principal("prn-mina");
+    let log = vectors.log(3, &keys);
+    assert!(!vectors.trust(&log, &keys).invite(&forged));
 }
 
 #[test]
@@ -711,15 +754,19 @@ fn a_document_is_written_as_the_contract_has_it() {
         file["answers"][0]["answer"]
     );
 
-    // A field a newer build added is not signed, so it says nothing. A time
-    // is never negative.
+    // A field a newer build added is not signed, so it says nothing. What
+    // cannot be read, such as a negative time, ends the log there and not the
+    // reading of the page.
     let leave = &file["log"][4];
     let mut newer = leave.clone();
     newer["note"] = "new".into();
     assert_eq!(read::<LogEntry>(&newer), vectors.log[4]);
     let mut negative = leave.clone();
     negative["atMs"] = (-5).into();
-    assert!(serde_json::from_value::<LogEntry>(negative).is_err());
+    assert_eq!(
+        read::<LogEntry>(&negative).statement.change,
+        Change::Unknown
+    );
 }
 
 // --- What a file cannot say --------------------------------------------------------
@@ -746,12 +793,30 @@ fn a_joiner_s_device_is_the_one_they_asked_with() {
     };
     assert!(certified(joiner.device(), &person_key));
     assert!(!certified(joiner.device(), &invite_key));
+    // Nobody asks without the invite's key, though the device is right.
+    let device = Signed::sign(joiner.device(), &organization(), &keys, &person_key);
+    let device = device.expect("the key is held");
+    let forged = Signed::sign(joiner.clone(), &organization(), &keys, &person_key);
+    let forged = forged.expect("the key is held");
+    assert!(!forged.holds_with(&device, &organization(), &invite_key, &keys));
     // A stronger keystore than they asked with is another device.
     let stronger = MemberDevice {
         keystore_class: read(&"os_bound".into()),
         ..joiner.device()
     };
     assert!(!certified(stronger, &person_key));
+}
+
+#[test]
+fn an_owner_s_app_gets_the_code_s_inputs_only_from_what_opens_the_commitment() {
+    let vectors = Vectors::load();
+    let join = &vectors.answers[0].join;
+    let random = field::<Random>(&vectors.hashed[0].case.fields, "random");
+    let opened = join.committed().open(random).expect("the joiner's random");
+    assert_eq!(opened.person_key, join.joiner.person_key);
+    assert_eq!(opened.commitment(), join.commitment);
+    assert_eq!(join.committed().open(Random::new([0x12; 32])), None);
+    assert!(!format!("{opened:?}").contains(&random.to_string()));
 }
 
 #[test]
@@ -939,6 +1004,27 @@ fn the_bytes_are_those_of_the_contract_s_worked_example() {
         "6b5e3787535cd4c050fd8c8334b686d53131301cd304a44e3ee68a3830308300"
     );
 
+    let second: LogEntry = Signed {
+        statement: Entry {
+            seq: 2,
+            prev: hash,
+            change: Change::Member {
+                by: principal("prn-mina"),
+                member: member("theo", joiner.person_key, "organization.member"),
+            },
+        },
+        signature: Signature::parse(
+            "45bc40b59f33f6afa2671ff3b5b82b7123d2cc50b458535b4074169448848549\
+             01c5cf635ba72cd8d125d7c26db4ad76229b8182a03352ae2f74a80067ca3500",
+        )
+        .expect("a signature"),
+    };
+    let hash = second.hash(&organization()).expect("a hash");
+    assert_eq!(
+        hash.to_string(),
+        "1b512e16e58201d7bf8841ca05e9767d4041f94a54c4347f260549dcc0a07332"
+    );
+
     let posted = message_name("prn-theo", "mdev-theo1", "c-0001");
     let root = message_name("prn-mina", "mdev-mina1", "c-0042");
     let conversation = |id: &str| ResourceId::new(id).expect("valid");
@@ -956,25 +1042,25 @@ fn the_bytes_are_those_of_the_contract_s_worked_example() {
             channel,
             None,
             &["prn-mina", "prn-ada"],
-            "aa248f316a0684824ff6f3c3911875138e3b4cb65bc8c81cba0beb77e8edde73",
+            "603e79f4a0a1fb4586e939236cedd6407ce5f422780ccdb4cf997fd93a7ad093",
         ),
         (
             channel,
             Some(&root),
             &[],
-            "7a3f674dcd0e4f26b98837cf08b88bd813f0fde3450e7aeadc2b85c4320f6563",
+            "17d6fcc235c7395ca505fabc32ffee75c13ca578c47ce7c87695f193648a886e",
         ),
         (
             channel,
             None,
             &["prn-b", "prn-ab", "prn-b"],
-            "7915e029e570edf5450e65053b98a309dd3033af0d9237501660a348a49ee2bd",
+            "d20eb9572ec45cd4b6c18e7347b0f3b39476f61eeb790ccbab076044a4faca84",
         ),
         (
             dm,
             None,
             &[],
-            "6ea8c78b0fda45a6b41d22824a3f2fdb2b322f2e98a95c23f6736faea9a1d0e1",
+            "44ef0d530bf179cb49cf227c231527a6deebd7f132834ba7d652e1296bc6009e",
         ),
     ];
     for (place, thread_root, mentions, expected) in cases {
@@ -982,7 +1068,7 @@ fn the_bytes_are_those_of_the_contract_s_worked_example() {
         let written = Written {
             name: &posted,
             place,
-            head: LogHead { seq: 1, hash },
+            head: LogHead { seq: 2, hash },
             thread_root,
             content: Some(Content {
                 sent_at_ms: 1_796_700_000_000,

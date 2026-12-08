@@ -36,6 +36,14 @@ describe("the team identity vectors", () => {
     }
   });
 
+  it("show why the weak keys are refused: anyone signs anything under them", () => {
+    const { refused, forged } = vectors.weakKeys;
+    expect(refused).toContain(forged.key);
+    for (const { input } of vectors.signed) {
+      expect(signatureHolds(forged.key, input, forged.signature)).toBe(true);
+    }
+  });
+
   // Section 13 of the contract. Its author computed these without any of
   // Dure's code. The messages of that example are in tests/credentials.rs.
   it("agree with the contract's worked example", () => {

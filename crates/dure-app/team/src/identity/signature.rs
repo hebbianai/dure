@@ -64,6 +64,15 @@ impl<'a> Place<'a> {
         }
     }
 
+    /// Whether `author` can have written there. A direct conversation is
+    /// between two people, and its author is one of them.
+    fn is_open_to(&self, author: &PrincipalId) -> bool {
+        match self {
+            Self::Channel { .. } => true,
+            Self::Dm { parties, .. } => parties[0] != parties[1] && parties.contains(author),
+        }
+    }
+
     fn sign_into(self, input: SigningInput) -> SigningInput {
         let (conversation, kind, visibility, parties): (_, _, _, &[PrincipalId]) = match self {
             Self::Channel {
@@ -153,16 +162,19 @@ impl Written<'_> {
     /// What the author signs for this version. `None` when the two
     /// contradict each other. A message as it was posted is signed by the
     /// device that posted it. An edit has its time and what the message now
-    /// says. A deletion has its time, and the message says nothing.
+    /// says. A deletion has its time, and the message says nothing. The
+    /// author of a direct message is one of its two parties.
     pub fn signing_input(&self, organization: &OrgId, version: &Version) -> Option<SigningInput> {
-        let Self { name, .. } = self;
+        let Self { name, place, .. } = self;
+        if !place.is_open_to(&name.principal) {
+            return None;
+        }
         let start = |purpose| {
             let input = SigningInput::new(purpose)
                 .text(version.by.as_str())
                 .text(organization.as_str())
                 .text(name.principal.as_str());
-            let input = self
-                .place
+            let input = place
                 .sign_into(input)
                 .tuple(|head| head.number(self.head.seq).bytes(self.head.hash.as_bytes()));
             match self.thread_root {

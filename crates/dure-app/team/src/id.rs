@@ -157,8 +157,8 @@ token!(
     check_id
 );
 token!(
-    /// What a person is called after an `@`. No two people of an
-    /// organization have the same one at once.
+    /// What a person is called after an `@`. Nobody in an organization has
+    /// one that someone else has or had there.
     Handle,
     "handle",
     check_handle

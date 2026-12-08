@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use super::hex::hex_bytes;
 use super::input::Purpose;
@@ -48,8 +48,15 @@ pub struct Entry {
     pub seq: u64,
     /// The hash of the entry before it.
     pub prev: EntryHash,
-    #[serde(flatten)]
+    /// A change that cannot be read is one this build does not know: it
+    /// ends the log there, and not the reading of what came before it.
+    #[serde(flatten, deserialize_with = "change_or_unknown")]
     pub change: Change,
+}
+
+fn change_or_unknown<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Change, D::Error> {
+    let document = serde_json::Value::deserialize(deserializer)?;
+    Ok(Change::deserialize(document).unwrap_or(Change::Unknown))
 }
 
 /// What an entry changes.
@@ -173,9 +180,14 @@ impl LoggedPerson {
 pub trait Membership {
     /// The newest entry, or [`LogHead::START`].
     fn head(&self) -> LogHead;
+    /// The hash of entry `seq`, when the log has it.
     fn hash_at(&self, seq: u64) -> Option<EntryHash>;
+    /// Anyone an entry ever let in, also when they have gone since. An id
+    /// is never given twice, and a log where one was ends there for every
+    /// app.
     fn person(&self, principal: &PrincipalId) -> Option<LoggedPerson>;
-    /// Whether any entry gave this person key to someone.
+    /// Whether any entry ever named this as someone's person key, also when
+    /// they have gone since.
     fn key_was_given(&self, key: &PublicKey) -> bool;
     /// Whether an owner is in besides `person`.
     fn has_other_owner(&self, person: &PrincipalId) -> bool;
@@ -192,8 +204,8 @@ pub struct MembershipLog {
 }
 
 impl MembershipLog {
-    /// Reads on from the newest entry. The first one that may not follow
-    /// ends the log there: what came before it is kept.
+    /// Reads on from the newest entry, past those it has. The first one that
+    /// may not follow ends the log there: what came before it is kept.
     pub fn extend<'e>(
         &mut self,
         organization: &OrgId,
@@ -208,8 +220,11 @@ impl MembershipLog {
                 log: self,
                 keys,
             };
-            let head = trust.next_entry(entry)?;
-            self.add(head, &entry.statement.change);
+            match trust.next_entry(entry) {
+                Ok(head) => self.add(head, &entry.statement.change),
+                Err(InvalidEntry::Held) => {}
+                Err(invalid) => return Err(invalid),
+            }
         }
         Ok(())
     }
