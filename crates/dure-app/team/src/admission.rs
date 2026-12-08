@@ -74,6 +74,17 @@ pub const AGENT_POSTS: LimitSpec = LimitSpec {
     per_conversation: true,
     ..spec(limit::AGENT_POSTS, 30, Some(TEN_MINUTES_MS), Over::Digest)
 };
+/// The reactions one agent gives or takes back in one conversation. Each
+/// one is a change everyone watching is told of.
+pub const AGENT_REACTIONS: LimitSpec = LimitSpec {
+    per_conversation: true,
+    ..spec(
+        limit::AGENT_REACTIONS,
+        30,
+        Some(TEN_MINUTES_MS),
+        Over::Refuse,
+    )
+};
 /// The deliveries to other people's agents that one person's requests
 /// make: by their own messages, and by what agents write for them
 /// ([`reach_used`]).
@@ -83,6 +94,10 @@ pub const MEMBER_MENTIONS: LimitSpec = spec(
     Some(TEN_MINUTES_MS),
     Over::Refuse,
 );
+/// The alerts to other people that one person's requests raise: by their
+/// own messages, and by what agents write for them.
+pub const MEMBER_ALERTS: LimitSpec =
+    spec(limit::MEMBER_ALERTS, 60, Some(TEN_MINUTES_MS), Over::Refuse);
 /// What reaches one agent that is not its owner's own request.
 pub const AGENT_INCOMING: LimitSpec = spec(
     limit::AGENT_INCOMING,
@@ -92,6 +107,10 @@ pub const AGENT_INCOMING: LimitSpec = spec(
 );
 /// What waits to be delivered to one agent.
 pub const AGENT_QUEUED: LimitSpec = spec(limit::AGENT_QUEUED, 32, None, Over::Refuse);
+/// The files kept for one member, in kibibytes ([`kibibytes`]): their own
+/// and their agents'. Counted in kibibytes so that a limit of several
+/// gibibytes is still a number a limit holds.
+pub const MEMBER_STORAGE: LimitSpec = spec(limit::MEMBER_STORAGE, 1024 * 1024, None, Over::Refuse);
 /// What agents have delivered to agents in one conversation since a person
 /// last wrote there: the loop guard.
 pub const AGENT_RUN: LimitSpec = LimitSpec {
@@ -103,9 +122,12 @@ pub const AGENT_RUN: LimitSpec = LimitSpec {
 /// Every limit this build asks.
 pub const LIMITS: &[LimitSpec] = &[
     AGENT_POSTS,
+    AGENT_REACTIONS,
     MEMBER_MENTIONS,
+    MEMBER_ALERTS,
     AGENT_INCOMING,
     AGENT_QUEUED,
+    MEMBER_STORAGE,
     AGENT_RUN,
 ];
 
@@ -260,16 +282,20 @@ pub fn count_after(limit: &Limit, counter: Option<Counter>, adding: u32, now_ms:
     }
 }
 
-/// The person whose reach one delivery to an agent uses
-/// ([`MEMBER_MENTIONS`]): the person whose request it is, whoever wrote the
-/// message. So a member's agents reach no further than the member does.
-/// Nobody's when the request is wholly the agent's own owner's: that costs
-/// nobody else.
-pub fn reach_used<'a>(
-    sender: &'a Sender,
-    agent_owner: Option<&PrincipalId>,
-) -> Option<&'a PrincipalId> {
-    let own = agent_owner.is_some_and(|owner| sender.wholly(owner));
+/// What `bytes` weigh against a limit counted in kibibytes: rounded up, so
+/// no file weighs nothing.
+pub fn kibibytes(bytes: u64) -> u32 {
+    u32::try_from(bytes.div_ceil(1024)).unwrap_or(u32::MAX)
+}
+
+/// The person whose reach is used by one delivery to an agent
+/// ([`MEMBER_MENTIONS`]) or one alert to a person ([`MEMBER_ALERTS`]): the
+/// person whose request it is, whoever wrote the message. So a member's
+/// agents reach no further than the member does. Nobody's when the request
+/// is wholly that of `whose`, the agent's own owner or the person alerted:
+/// that costs nobody else.
+pub fn reach_used<'a>(sender: &'a Sender, whose: Option<&PrincipalId>) -> Option<&'a PrincipalId> {
+    let own = whose.is_some_and(|owner| sender.wholly(owner));
     (!own).then_some(&sender.requester)
 }
 

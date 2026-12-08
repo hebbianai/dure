@@ -1,15 +1,21 @@
 //! What can be read from a host. Reading changes nothing.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use super::audit::AuditPage;
+use super::files::fetch;
+use super::notify::Chosen;
 use super::read::Listed;
+use super::search::{Hits, SearchCursor, Wanted, search};
 use super::watch::{Watched, watch};
 use super::{Caller, Host, Refusal};
 use crate::conversation::{Message, Range};
-use crate::id::{Action, ResourceId};
+use crate::file::Attachment;
+use crate::id::{Action, AttachmentId, ResourceId};
 use crate::names::action;
 use crate::policy::{Actor, DenyReason, MAX_PAGE, PageRequest, authorized_objects};
 use crate::resource::ResourceRef;
+use crate::wire::or_bare;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(
@@ -38,6 +44,27 @@ pub enum Query {
         range: Range,
         limit: usize,
     },
+    /// One file of one message, for the caller to fetch its bytes. A file
+    /// is reached only through a message that carries it.
+    Attachment {
+        conversation: ResourceId,
+        seq: u64,
+        attachment: AttachmentId,
+    },
+    /// The messages the caller may read whose text matches, newest first:
+    /// in one conversation, or in all they read. `before` is the `next` of
+    /// the page before.
+    Search {
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        conversation: Option<ResourceId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<SearchCursor>,
+        limit: usize,
+    },
+    /// What the caller chose that holds everywhere: what alerts them where
+    /// they chose nothing else, and whom they muted.
+    Notifications,
     /// What the caller may do on one resource. A client shows the controls
     /// this lists and no others.
     Granted { resource: ResourceRef },
@@ -46,30 +73,70 @@ pub enum Query {
     /// continues from the `next` it is given. Only who may read the
     /// organization watches it.
     Watch { after: u64, limit: usize },
+    /// The audit log after entry `after`, oldest first: at most `limit`
+    /// entries at a time.
+    Audit { after: u64, limit: usize },
     /// A query this build does not know.
     #[serde(other)]
     Unsupported,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(
+    remote = "Self",
+    tag = "answer",
+    content = "with",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
 pub enum Answer {
     Conversations {
         items: Vec<Listed>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         next: Option<ResourceId>,
         /// Until when the list holds if no relation or standing changes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         valid_until_ms: Option<i64>,
     },
     Messages(MessagePage),
     Granted(Vec<Action>),
     Watched(Watched),
+    Notifications(Chosen),
+    Found(Hits),
+    Audit(AuditPage),
+    /// The file, as the message carries it. The store hands its bytes to
+    /// whoever was answered this.
+    Attachment(Attachment),
+    /// An answer a newer host gave that this build does not know.
+    #[serde(other)]
+    Unknown,
+}
+
+impl Serialize for Answer {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        Answer::serialize(self, serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Answer {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        or_bare(deserializer, "answer", |document| {
+            Answer::deserialize(document)
+        })
+    }
 }
 
 /// Messages in sequence order, oldest first.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MessagePage {
     pub messages: Vec<Message>,
     /// Whether more messages lie beyond this page, in the direction asked.
     pub more: bool,
+    /// For the replies to a message: whether the caller follows that
+    /// thread. `None` for a conversation's top-level messages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub following: Option<bool>,
 }
 
 /// Answers one query, or says why not.
@@ -111,11 +178,11 @@ pub fn answer(host: &Host<'_>, caller: &Caller, query: &Query) -> Result<Answer,
         } => {
             read(host, &actor, caller, conversation)?;
             let limit = (*limit).clamp(1, MAX_PAGE);
-            Ok(page(
+            Ok(Answer::Messages(page(
                 host.facts.timeline(conversation, *range, limit + 1),
                 *range,
                 limit,
-            ))
+            )))
         }
         Query::Thread {
             conversation,
@@ -125,11 +192,46 @@ pub fn answer(host: &Host<'_>, caller: &Caller, query: &Query) -> Result<Answer,
         } => {
             read(host, &actor, caller, conversation)?;
             let limit = (*limit).clamp(1, MAX_PAGE);
-            Ok(page(
-                host.facts.replies(conversation, *root, *range, limit + 1),
-                *range,
-                limit,
-            ))
+            let following = host
+                .facts
+                .message(conversation, *root)
+                .is_some_and(|root| host.following(&actor.principal, &root));
+            Ok(Answer::Messages(MessagePage {
+                following: Some(following),
+                ..page(
+                    host.facts.replies(conversation, *root, *range, limit + 1),
+                    *range,
+                    limit,
+                )
+            }))
+        }
+        Query::Attachment {
+            conversation,
+            seq,
+            attachment,
+        } => fetch(host, &actor, caller, conversation, *seq, attachment).map(Answer::Attachment),
+        Query::Search {
+            text,
+            conversation,
+            before,
+            limit,
+        } => {
+            let wanted = Wanted {
+                text,
+                conversation: conversation.as_ref(),
+                before: before.as_ref(),
+                limit: *limit,
+            };
+            search(host, &actor, caller, &wanted).map(Answer::Found)
+        }
+        Query::Notifications => {
+            // A person's own choices, read by that person: an agent has
+            // none, and is not told its owner's.
+            if caller.acting.is_some() {
+                return Err(Refusal::PersonOnly);
+            }
+            host.chosen(&actor, &caller.context)
+                .map(Answer::Notifications)
         }
         Query::Granted { resource } => {
             let granted = host
@@ -160,6 +262,9 @@ pub fn answer(host: &Host<'_>, caller: &Caller, query: &Query) -> Result<Answer,
                 *limit,
             )))
         }
+        Query::Audit { after, limit } => host
+            .audit_page(&actor, &caller.context, *after, *limit)
+            .map(Answer::Audit),
         Query::Unsupported => Err(Refusal::Unsupported),
     }
 }
@@ -182,7 +287,7 @@ fn read(
 
 /// One page out of `limit + 1` messages read in sequence order: the extra
 /// one only says that more exist, on the side the range reads away from.
-fn page(mut messages: Vec<Message>, range: Range, limit: usize) -> Answer {
+fn page(mut messages: Vec<Message>, range: Range, limit: usize) -> MessagePage {
     let more = messages.len() > limit;
     if more {
         match range {
@@ -193,5 +298,9 @@ fn page(mut messages: Vec<Message>, range: Range, limit: usize) -> Answer {
             Range::After(_) => messages.truncate(limit),
         }
     }
-    Answer::Messages(MessagePage { messages, more })
+    MessagePage {
+        messages,
+        more,
+        following: None,
+    }
 }

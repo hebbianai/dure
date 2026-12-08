@@ -13,8 +13,9 @@ use super::{
 use crate::host::Deliver;
 use crate::id::{AgentRef, InputId, OrgId};
 
-/// What a home did with a delivery. Taken and held are both "taken" to the
-/// host: the agent has the message, or will when its turn ends.
+/// What a home did with a delivery. One that is held is settled twice with
+/// its host: as held now, and as taken or dropped when the agent's turn
+/// ends.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Receipt {
     Taken {

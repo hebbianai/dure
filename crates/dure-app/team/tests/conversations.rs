@@ -4,9 +4,10 @@ mod support;
 
 use dure_team::conversation::{ConversationKind, Range, Visibility};
 use dure_team::host::{Answer, Command, Query, Refusal, Reply};
-use dure_team::id::ClientId;
-use dure_team::policy::DenyReason;
-use support::world::{World, conversation, principal};
+use dure_team::id::{ClientId, RelationId, ResourceId, ResourceKind, RoleName};
+use dure_team::policy::{Condition, DenyReason, RelationRow, Subject};
+use dure_team::resource::{ResourceRef, Scope};
+use support::world::{HARBOR, World, conversation, org, principal};
 
 fn messages(world: &World, person: &str, query: Query) -> (Vec<u64>, bool) {
     match world.ask(person, query) {
@@ -102,40 +103,96 @@ fn an_open_channel_is_read_by_the_organization_and_a_private_one_by_its_members(
 }
 
 #[test]
-fn a_channel_needs_a_free_id_a_free_name_and_someone_who_may_create_it() {
+fn a_channel_needs_a_free_name_and_someone_who_may_create_it() {
     let mut world = World::harbor();
     world.channel("prn-mina", "general", Visibility::Open);
-    let create = |id: &str, name: &str| Command::CreateChannel {
-        id: conversation(id),
+    let create = |name: &str, client: &str| Command::CreateChannel {
         name: name.to_string(),
         visibility: Visibility::Private,
+        client_id: ClientId::new(client).expect("valid"),
     };
 
     assert_eq!(
-        world.run("prn-theo", create("general", "other")),
-        Err(Refusal::IdTaken)
-    );
-    assert_eq!(
-        world.run("prn-theo", create("other", "general")),
+        world.run("prn-theo", create("general", "c-a")),
         Err(Refusal::NameTaken)
     );
     assert_eq!(
-        world.run("prn-theo", create("blank", "  ")),
-        Err(Refusal::InvalidName("empty"))
+        world.run("prn-theo", create("  ", "c-b")),
+        Err(Refusal::InvalidName("empty".into()))
     );
     assert_eq!(
-        world.run("prn-theo", create("lines", "two\nlines")),
-        Err(Refusal::InvalidName("not_one_line"))
+        world.run("prn-theo", create("two\nlines", "c-c")),
+        Err(Refusal::InvalidName("not_one_line".into()))
     );
     assert_eq!(
-        world.run("prn-vera", create("viewers", "viewers")),
+        world.run("prn-vera", create("viewers", "c-d")),
         Err(Refusal::Denied(DenyReason::NoGrant))
     );
+    // A visibility this build does not know is not made into one it does.
+    let written = world.host.written();
+    let newer = Command::CreateChannel {
+        name: "elsewhere".to_string(),
+        visibility: Visibility::Unknown,
+        client_id: ClientId::new("c-f").expect("valid"),
+    };
+    assert_eq!(world.run("prn-theo", newer), Err(Refusal::Unsupported));
+    assert_eq!(world.host.written(), written);
+    // The host gives a channel its id: nobody chooses one, so nobody
+    // guesses one either.
+    let Ok(Reply::Conversation { id }) = world.run("prn-theo", create("mine", "c-e")) else {
+        panic!("a channel is made");
+    };
+    assert_ne!(id, conversation("mine"));
+    assert_eq!(readable(&world, "prn-theo"), [id.as_str(), "general"]);
+}
+
+#[test]
+fn asking_for_a_channel_twice_makes_it_once() {
+    let mut world = World::harbor();
+    let create = |name: &str, visibility: Visibility, client: &str| Command::CreateChannel {
+        name: name.to_string(),
+        visibility,
+        client_id: ClientId::new(client).expect("valid"),
+    };
+    let Ok(Reply::Conversation { id }) =
+        world.run("prn-theo", create("plans", Visibility::Private, "c-1"))
+    else {
+        panic!("a channel is made");
+    };
+    // The same request again names the channel it made, and writes
+    // nothing. It is not told the name is taken: it took it.
+    let written = world.host.written();
     assert_eq!(
-        world.run("prn-theo", create("mine", "mine")),
-        Ok(Reply::Conversation {
-            id: conversation("mine")
-        })
+        world.run("prn-theo", create("plans", Visibility::Private, "c-1")),
+        Ok(Reply::Conversation { id: id.clone() })
+    );
+    assert_eq!(world.host.written(), written);
+    // Under the same name for the request, anything else is a mistake.
+    for other in [
+        create("other", Visibility::Private, "c-1"),
+        create("plans", Visibility::Open, "c-1"),
+    ] {
+        assert_eq!(
+            world.run("prn-theo", other.clone()),
+            Err(Refusal::ClientIdReused),
+            "{other:?}"
+        );
+    }
+    // A client's name for its request is its own. Mina's request of the
+    // same name is another request, and finds the name taken; so does a
+    // new request of Theo's.
+    for (person, client) in [("prn-mina", "c-1"), ("prn-theo", "c-2")] {
+        assert_eq!(
+            world.run(person, create("plans", Visibility::Private, client)),
+            Err(Refusal::NameTaken),
+            "{person}"
+        );
+    }
+    assert_eq!(world.host.written(), written);
+    // Someone who may not create one learns nothing of what was made.
+    assert_eq!(
+        world.run("prn-vera", create("plans", Visibility::Private, "c-1")),
+        Err(Refusal::Denied(DenyReason::NoGrant))
     );
 }
 
@@ -153,10 +210,19 @@ fn leaving_a_channel_ends_what_membership_gave() {
     );
     assert_eq!(world.run("prn-mina", leave), Ok(Reply::Done));
     assert_eq!(readable(&world, "prn-mina"), Vec::<String>::new());
-    // Mina was its moderator as the organization's owner: that row left
-    // with her membership, since it counts only beside it.
-    let seat = conversation("plans");
-    assert!(world.host.rows().iter().all(|row| row.object.id != seat));
+    // Nobody holds a row of their own there any more. Mina moderated as
+    // the organization's owner without one: what is left is the channel's
+    // own row that says owners who are members moderate, and it counts for
+    // nobody who is not a member.
+    let left: Vec<&RelationRow> = world
+        .host
+        .rows()
+        .iter()
+        .filter(|row| row.object.id == conversation("plans"))
+        .collect();
+    assert_eq!(left.len(), 1);
+    assert!(matches!(left[0].subject, Subject::Set(_)));
+    assert_eq!(left[0].role.as_str(), "conversation.moderator");
 }
 
 #[test]
@@ -164,19 +230,17 @@ fn a_direct_conversation_opens_once_between_two_who_share_a_conversation() {
     let mut world = World::harbor();
     world.channel("prn-mina", "general", Visibility::Open);
     world.channel("prn-mina", "plans", Visibility::Private);
-    let open = |id: &str, with: &str, via: &str| Command::OpenDm {
-        id: conversation(id),
-        with: principal(with),
-        via: conversation(via),
+    let open = |world: &mut World, person: &str, id: &str, with: &str, via: &str| {
+        world.open_dm(person, id, &principal(with), via)
     };
 
     // Theo cannot read the private channel, so it is no shared place.
     assert_eq!(
-        world.run("prn-theo", open("dm-1", "prn-mina", "plans")),
+        open(&mut world, "prn-theo", "dm-1", "prn-mina", "plans"),
         Err(Refusal::NotShared)
     );
     assert_eq!(
-        world.run("prn-theo", open("dm-1", "prn-zoe", "general")),
+        open(&mut world, "prn-theo", "dm-1", "prn-zoe", "general"),
         Ok(Reply::Conversation {
             id: conversation("dm-1")
         })
@@ -184,18 +248,18 @@ fn a_direct_conversation_opens_once_between_two_who_share_a_conversation() {
     // Opening it again, from either side and under another id, names the
     // one that exists.
     assert_eq!(
-        world.run("prn-zoe", open("dm-2", "prn-theo", "general")),
+        open(&mut world, "prn-zoe", "dm-2", "prn-theo", "general"),
         Ok(Reply::Conversation {
             id: conversation("dm-1")
         })
     );
     assert_eq!(
-        world.run("prn-theo", open("dm-3", "prn-theo", "general")),
+        open(&mut world, "prn-theo", "dm-3", "prn-theo", "general"),
         Err(Refusal::NotAddressable)
     );
     // A viewer opens none.
     assert_eq!(
-        world.run("prn-vera", open("dm-4", "prn-theo", "general")),
+        open(&mut world, "prn-vera", "dm-4", "prn-theo", "general"),
         Err(Refusal::Denied(DenyReason::NoGrant))
     );
 
@@ -208,15 +272,37 @@ fn a_direct_conversation_opens_once_between_two_who_share_a_conversation() {
         world.ask("prn-mina", timeline("dm-1", Range::Latest, 10)),
         Err(Refusal::Denied(DenyReason::NoGrant))
     );
-    for command in [
-        Command::Join {
-            conversation: conversation("dm-1"),
-        },
-        Command::Leave {
-            conversation: conversation("dm-1"),
-        },
+    // A direct conversation is neither joined nor left. Nobody is given
+    // leave to join one, and its parties are told what it is. Mina, who is
+    // no party, is told nothing of it: not that it is there.
+    let join = Command::Join {
+        conversation: conversation("dm-1"),
+    };
+    let leave = Command::Leave {
+        conversation: conversation("dm-1"),
+    };
+    let denied = Err(Refusal::Denied(DenyReason::NoGrant));
+    assert_eq!(world.run("prn-theo", join.clone()), denied);
+    assert_eq!(
+        world.run("prn-theo", leave.clone()),
+        Err(Refusal::NotAChannel)
+    );
+    for (command, nowhere) in [
+        (
+            join,
+            Command::Join {
+                conversation: conversation("nowhere"),
+            },
+        ),
+        (
+            leave,
+            Command::Leave {
+                conversation: conversation("nowhere"),
+            },
+        ),
     ] {
-        assert_eq!(world.run("prn-theo", command), Err(Refusal::NotAChannel));
+        assert_eq!(world.run("prn-mina", command), denied);
+        assert_eq!(world.run("prn-mina", nowhere), denied);
     }
     match world.ask(
         "prn-theo",
@@ -238,10 +324,8 @@ fn a_direct_conversation_is_found_by_its_two_parties_and_no_other_way() {
     let mut world = World::harbor();
     world.channel("prn-mina", "general", Visibility::Open);
     world.join("prn-theo", "general");
-    let open = |id: &str, with: &str| Command::OpenDm {
-        id: conversation(id),
-        with: principal(with),
-        via: conversation("general"),
+    let open = |world: &mut World, person: &str, id: &str, with: &str| {
+        world.open_dm(person, id, &principal(with), "general")
     };
     let opened = |id: &str| {
         Ok(Reply::Conversation {
@@ -249,7 +333,7 @@ fn a_direct_conversation_is_found_by_its_two_parties_and_no_other_way() {
         })
     };
     assert_eq!(
-        world.run("prn-theo", open("dm-theo-zoe", "prn-zoe")),
+        open(&mut world, "prn-theo", "dm-theo-zoe", "prn-zoe"),
         opened("dm-theo-zoe")
     );
     // A record no command writes: Mina holds a row in their conversation.
@@ -258,16 +342,16 @@ fn a_direct_conversation_is_found_by_its_two_parties_and_no_other_way() {
 
     // It is not her conversation with either of them: each of hers is new.
     assert_eq!(
-        world.run("prn-mina", open("dm-mina-theo", "prn-theo")),
+        open(&mut world, "prn-mina", "dm-mina-theo", "prn-theo"),
         opened("dm-mina-theo")
     );
     assert_eq!(
-        world.run("prn-mina", open("dm-mina-zoe", "prn-zoe")),
+        open(&mut world, "prn-mina", "dm-mina-zoe", "prn-zoe"),
         opened("dm-mina-zoe")
     );
     // And theirs is still the one they have, from either side.
     assert_eq!(
-        world.run("prn-zoe", open("dm-again", "prn-theo")),
+        open(&mut world, "prn-zoe", "dm-again", "prn-theo"),
         opened("dm-theo-zoe")
     );
     match world.ask(
@@ -297,10 +381,8 @@ fn a_direct_conversation_with_an_agent_is_never_one_between_two_people() {
     world.join("prn-theo", "general");
     let lead = world.register("prn-mina", "lead", None);
     world.seat("prn-mina", "general", &lead).expect("seated");
-    let open = |id: &str, with: &dure_team::id::PrincipalId| Command::OpenDm {
-        id: conversation(id),
-        with: with.clone(),
-        via: conversation("general"),
+    let open = |world: &mut World, person: &str, id: &str, with: &dure_team::id::PrincipalId| {
+        world.open_dm(person, id, with, "general")
     };
     let opened = |id: &str| {
         Ok(Reply::Conversation {
@@ -308,7 +390,7 @@ fn a_direct_conversation_with_an_agent_is_never_one_between_two_people() {
         })
     };
     assert_eq!(
-        world.run("prn-mina", open("dm-people", &principal("prn-theo"))),
+        open(&mut world, "prn-mina", "dm-people", &principal("prn-theo")),
         opened("dm-people")
     );
     // A record no command writes: her lead holds a seat in it.
@@ -318,7 +400,7 @@ fn a_direct_conversation_with_an_agent_is_never_one_between_two_people() {
     // Her conversation with her lead is its own, and the lead is a party
     // of that one only.
     assert_eq!(
-        world.run("prn-mina", open("dm-lead", &lead)),
+        open(&mut world, "prn-mina", "dm-lead", &lead),
         opened("dm-lead")
     );
     let parties = |world: &World, id: &str| {
@@ -339,11 +421,11 @@ fn a_direct_conversation_with_an_agent_is_never_one_between_two_people() {
     );
     // And opening either again finds the same one.
     assert_eq!(
-        world.run("prn-mina", open("dm-again", &lead)),
+        open(&mut world, "prn-mina", "dm-again", &lead),
         opened("dm-lead")
     );
     assert_eq!(
-        world.run("prn-theo", open("dm-again", &principal("prn-mina"))),
+        open(&mut world, "prn-theo", "dm-again", &principal("prn-mina")),
         opened("dm-people")
     );
 }
@@ -357,17 +439,11 @@ fn nobody_is_seated_in_a_direct_conversation() {
     let reviewer = world.register("prn-mina", "reviewer", None);
     let bot = world.register("prn-theo", "bot", None);
     world.seat("prn-mina", "general", &lead).expect("seated");
-    let open = |id: &str, with: &dure_team::id::PrincipalId| Command::OpenDm {
-        id: conversation(id),
-        with: with.clone(),
-        via: conversation("general"),
+    let open = |world: &mut World, person: &str, id: &str, with: &dure_team::id::PrincipalId| {
+        world.open_dm(person, id, with, "general")
     };
-    world
-        .run("prn-theo", open("dm-people", &principal("prn-zoe")))
-        .expect("opened");
-    world
-        .run("prn-mina", open("dm-lead", &lead))
-        .expect("opened");
+    open(&mut world, "prn-theo", "dm-people", &principal("prn-zoe")).expect("opened");
+    open(&mut world, "prn-mina", "dm-lead", &lead).expect("opened");
 
     // Between two people: neither brings an agent in.
     assert_eq!(
@@ -380,11 +456,22 @@ fn nobody_is_seated_in_a_direct_conversation() {
         Err(Refusal::NotAChannel)
     );
     // Nor is its agent taken out of it: it keeps its two parties.
-    let unseat = Command::UnseatAgent {
-        conversation: conversation("dm-lead"),
-        agent: lead,
+    let unseat = |id: &str| Command::UnseatAgent {
+        conversation: conversation(id),
+        agent: lead.clone(),
     };
-    assert_eq!(world.run("prn-mina", unseat), Err(Refusal::NotAChannel));
+    assert_eq!(
+        world.run("prn-mina", unseat("dm-lead")),
+        Err(Refusal::NotAChannel)
+    );
+    // Where an agent has no seat there is nothing to take, and its owner
+    // is told nothing of the place: a direct conversation of other people
+    // and one that does not exist are answered alike.
+    let written = world.host.written();
+    for id in ["dm-people", "nowhere"] {
+        assert_eq!(world.run("prn-mina", unseat(id)), Ok(Reply::Done), "{id}");
+    }
+    assert_eq!(world.host.written(), written);
 }
 
 #[test]
@@ -484,6 +571,7 @@ fn sending_a_message_twice_posts_it_once() {
         thread: None,
         body: "once".to_string(),
         mentions: Vec::new(),
+        attachments: Vec::new(),
         client_id: ClientId::new(client).expect("valid"),
     };
 
@@ -536,7 +624,7 @@ fn a_message_body_is_text_of_a_bounded_size() {
         let command = world.message("general", None, &body, &[]);
         assert_eq!(
             world.run("prn-mina", command),
-            Err(Refusal::InvalidBody(reason))
+            Err(Refusal::InvalidBody(reason.into()))
         );
     }
     world.post("prn-mina", "general", None, "two\nlines\tand a tab", &[]);
@@ -587,6 +675,14 @@ fn only_its_author_edits_a_message_and_only_its_author_or_a_moderator_removes_it
 
     // Mina is a member and the organization's owner: she moderates here.
     assert_eq!(world.run("prn-mina", moderate), Ok(Reply::Done));
+    // Its author is told it is gone. So is anyone who reads here.
+    for person in ["prn-theo", "prn-zoe"] {
+        assert_eq!(
+            world.run(person, edit("again")),
+            Err(Refusal::UnknownMessage),
+            "{person}"
+        );
+    }
     // A removed message keeps its place and loses its text.
     match world.ask("prn-zoe", timeline("general", Range::Latest, 1)) {
         Ok(Answer::Messages(page)) => {
@@ -642,6 +738,98 @@ fn the_organization_s_owner_moderates_only_where_she_is_a_member() {
 }
 
 #[test]
+fn who_moderates_is_read_from_the_organization_when_it_is_asked() {
+    let mut world = World::harbor();
+    world.channel("prn-theo", "theos", Visibility::Open);
+    world.join("prn-zoe", "theos");
+    world.join("prn-mina", "theos");
+    for body in ["one", "two", "three"] {
+        world.post("prn-zoe", "theos", None, body, &[]);
+    }
+    let moderate = |seq: u64| Command::Moderate {
+        conversation: conversation("theos"),
+        seq,
+    };
+    let denied = Err(Refusal::Denied(DenyReason::NoGrant));
+    let on_harbor = |role: &str, person: &str| RelationRow {
+        id: RelationId::new(format!("r-{person}-{role}")).expect("valid"),
+        subject: Subject::Principal {
+            id: principal(person),
+        },
+        role: RoleName::new(role).expect("valid"),
+        object: ResourceRef::new(
+            Scope::Organization(org(HARBOR)),
+            ResourceKind::new("organization").expect("valid"),
+            ResourceId::of_organization(&org(HARBOR)),
+        ),
+        condition: Condition::default(),
+    };
+
+    // Theo is a member of his own channel and owns nothing: no moderator.
+    assert_eq!(world.run("prn-theo", moderate(1)), denied);
+    // He is made an owner of Harbor. Nothing is written on the channel,
+    // and he moderates where he is a member.
+    let rows = world.host.rows().len();
+    world
+        .host
+        .policy_facts()
+        .add_row(on_harbor("organization.owner", "prn-theo"));
+    assert_eq!(world.run("prn-theo", moderate(1)), Ok(Reply::Done));
+    assert_eq!(world.host.rows().len(), rows + 1);
+    // Mina joined after the channel was made, and moderates there too. She
+    // stops when she stops owning Harbor, and nothing of the channel's
+    // changes for that either.
+    assert_eq!(world.run("prn-mina", moderate(2)), Ok(Reply::Done));
+    let hers = RelationId::new("r-prn-mina-organization.owner").expect("valid");
+    world.host.policy_facts().remove_row(&hers);
+    assert_eq!(world.run("prn-mina", moderate(3)), denied);
+    assert_eq!(world.run("prn-theo", moderate(3)), Ok(Reply::Done));
+}
+
+#[test]
+fn someone_who_only_views_the_organization_gains_nothing_by_being_written_to() {
+    let mut world = World::harbor();
+    world.channel("prn-mina", "general", Visibility::Open);
+    world.join("prn-theo", "general");
+    // Vera views Harbor and reads the open channel. Theo writes to her.
+    assert_eq!(
+        world.open_dm(
+            "prn-theo",
+            "dm-theo-vera",
+            &principal("prn-vera"),
+            "general"
+        ),
+        Ok(Reply::Conversation {
+            id: conversation("dm-theo-vera")
+        })
+    );
+    world.post("prn-theo", "dm-theo-vera", None, "a word?", &[]);
+    // She reads it, and is alerted by it.
+    assert_eq!(readable(&world, "prn-vera"), ["dm-theo-vera", "general"]);
+    let read = world.ask("prn-vera", timeline("dm-theo-vera", Range::Latest, 10));
+    assert!(matches!(read, Ok(Answer::Messages(_))), "{read:?}");
+    assert_eq!(world.host.alerts().len(), 1);
+    assert_eq!(world.host.alerts()[0].principal, principal("prn-vera"));
+    // And does there nothing a member does: she neither answers, reacts
+    // nor adds a file.
+    let denied = Err(Refusal::Denied(DenyReason::NoGrant));
+    let answer = world.message("dm-theo-vera", None, "yes?", &[]);
+    assert_eq!(world.run("prn-vera", answer), denied);
+    let react = Command::React {
+        conversation: conversation("dm-theo-vera"),
+        seq: 1,
+        emoji: "👍".to_string(),
+        on: true,
+    };
+    assert_eq!(world.run("prn-vera", react), denied);
+    // A member written to is a member there, as before.
+    world
+        .open_dm("prn-theo", "dm-theo-zoe", &principal("prn-zoe"), "general")
+        .expect("opened");
+    world.post("prn-zoe", "dm-theo-zoe", None, "hello", &[]);
+}
+
+#[test]
 fn a_client_is_told_what_its_caller_may_do_on_a_resource() {
     let mut world = World::harbor();
     world.channel("prn-mina", "general", Visibility::Open);
@@ -672,31 +860,19 @@ fn a_command_writes_no_row_that_could_not_exist() {
     let lead = world.register("prn-mina", "lead", None);
     // A direct conversation with an agent seats it; with a person, makes
     // them a member. An agent is never made a member.
-    let open = Command::OpenDm {
-        id: conversation("dm-lead"),
-        with: lead.clone(),
-        via: conversation("general"),
-    };
-    assert_eq!(world.run("prn-mina", open), Err(Refusal::NotShared));
+    assert_eq!(
+        world.open_dm("prn-mina", "dm-lead", &lead, "general"),
+        Err(Refusal::NotShared)
+    );
     world.seat("prn-mina", "general", &lead).expect("seated");
-    let open = |opener: &str| {
-        let command = Command::OpenDm {
-            id: conversation("dm-lead"),
-            with: lead.clone(),
-            via: conversation("general"),
-        };
-        (opener.to_string(), command)
-    };
     // Only its owner writes to an agent directly.
     world.join("prn-theo", "general");
-    let (theo, command) = open("prn-theo");
     assert_eq!(
-        world.run(&theo, command),
+        world.open_dm("prn-theo", "dm-lead", &lead, "general"),
         Err(Refusal::Denied(DenyReason::Reserved))
     );
-    let (mina, command) = open("prn-mina");
     assert_eq!(
-        world.run(&mina, command),
+        world.open_dm("prn-mina", "dm-lead", &lead, "general"),
         Ok(Reply::Conversation {
             id: conversation("dm-lead")
         })
@@ -708,5 +884,70 @@ fn a_command_writes_no_row_that_could_not_exist() {
             "{}",
             row.id
         );
+    }
+}
+
+#[test]
+fn whoever_may_not_read_a_conversation_learns_nothing_of_its_messages() {
+    let mut world = World::harbor();
+    world.channel("prn-mina", "plans", Visibility::Private);
+    let kept = world.post("prn-mina", "plans", None, "the plan", &[]);
+    let gone = world.post("prn-mina", "plans", None, "a slip", &[]);
+    world
+        .run(
+            "prn-mina",
+            Command::Delete {
+                conversation: conversation("plans"),
+                seq: gone,
+            },
+        )
+        .expect("deleted");
+    let written = world.host.written();
+
+    // Theo is not in the private channel. A message that is there, one
+    // that was deleted, one that never was and a conversation that does
+    // not exist are refused him alike, whatever he asks to do with them.
+    let denied = Err(Refusal::Denied(DenyReason::NoGrant));
+    for (id, seq) in [
+        ("plans", kept),
+        ("plans", gone),
+        ("plans", 99),
+        ("nowhere", 1),
+    ] {
+        let conversation = conversation(id);
+        let commands = [
+            Command::Edit {
+                conversation: conversation.clone(),
+                seq,
+                body: "mine now".to_string(),
+            },
+            Command::Delete {
+                conversation: conversation.clone(),
+                seq,
+            },
+            Command::Moderate {
+                conversation: conversation.clone(),
+                seq,
+            },
+            world.message(id, Some(seq), "a reply", &[]),
+            world.message(id, None, "a message", &[]),
+        ];
+        for command in commands {
+            assert_eq!(
+                world.run("prn-theo", command.clone()),
+                denied,
+                "{command:?}"
+            );
+        }
+    }
+    assert_eq!(world.host.written(), written);
+    // Mina, who reads there, is told which of them are not there.
+    for seq in [gone, 99] {
+        let edit = Command::Edit {
+            conversation: conversation("plans"),
+            seq,
+            body: "again".to_string(),
+        };
+        assert_eq!(world.run("prn-mina", edit), Err(Refusal::UnknownMessage));
     }
 }

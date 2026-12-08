@@ -9,26 +9,38 @@
 mod admit;
 mod agents;
 mod asked;
+mod audit;
 mod command;
 mod decide;
 mod deliver;
 mod facts;
+mod files;
 mod limits;
 mod log;
 mod membership;
+mod notify;
 mod post;
 mod query;
+mod react;
 mod read;
+mod retention;
+mod search;
 mod staged;
 mod watch;
 
-pub use command::{Acting, Caller, Change, Command, IdSource, Outcome, Refusal, Reply, Settlement};
+pub use audit::{AuditPage, Request, witnessed};
+pub use command::{
+    Acting, Caller, Change, Command, IdSource, Outcome, Refusal, Reply, Settlement, Why,
+};
 pub use decide::decide;
 pub use deliver::{Deliver, Dispatch, dispatch};
 pub use facts::HostFacts;
 pub use log::{Happened, LogEntry};
+pub use notify::{Chosen, Notice, announce};
 pub use query::{Answer, MessagePage, Query, answer};
 pub use read::{Listed, MAX_MENTIONS_COUNTED};
+pub use retention::swept;
+pub use search::{Hits, MAX_SEARCH_BYTES, MAX_SEARCHED, SearchCursor};
 pub use watch::{Event, MAX_BEHIND, Sent, Watched};
 
 use crate::id::{Action, OrgId, PrincipalId, ResourceId};
@@ -107,5 +119,24 @@ impl Host<'_> {
         context: &Context,
     ) -> bool {
         self.decision(actor, action, resource, context).is_allowed()
+    }
+
+    /// Whether `principal` may do `action` on `resource` at `now_ms`,
+    /// asked about what they are and not about a request of theirs: as
+    /// themselves, and as if they had confirmed it. It is the evaluator
+    /// that answers, so a row that has run out, a standing that has ended
+    /// and what a role requires count as they do for anyone.
+    fn may(
+        &self,
+        principal: &PrincipalId,
+        action: Action,
+        resource: &ResourceRef,
+        now_ms: i64,
+    ) -> bool {
+        let confirmed = Context {
+            now_ms,
+            attested: true,
+        };
+        self.allows(&self.standing(principal), action, resource, &confirmed)
     }
 }

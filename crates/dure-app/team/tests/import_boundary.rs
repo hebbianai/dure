@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Crates the core may depend on. Anything else is an adapter's business.
-const ALLOWED_DEPENDENCIES: &[&str] = &["serde", "serde_json"];
+const ALLOWED_DEPENDENCIES: &[&str] = &["serde", "serde_json", "sha2"];
 
 const FORBIDDEN_SOURCE_REFERENCES: &[&str] = &[
     "tokio",

@@ -6,7 +6,9 @@
 //! function calls, and nothing else passes between the two stores.
 
 use super::{MemoryHome, MemoryHost};
-use crate::home::{HomeRefusal, InboxItem, Receipt, act, chain, receive};
+use crate::home::{
+    HomeRefusal, InboxItem, Moved, Receipt, act, chain, for_person, outgoing, receive,
+};
 use crate::host::{Answer, Caller, Command, Query, Refusal, Reply, Settlement};
 use crate::id::{AgentRef, PrincipalId};
 use crate::policy::{Context, Policy};
@@ -56,6 +58,32 @@ impl Link<'_> {
         })
     }
 
+    /// Sends a person's command through their backend. `confirmed` says
+    /// whether they made or confirmed it on a device that holds the
+    /// organization's key: that is the device's to prove, and the link only
+    /// carries it. What the backend knows of its own agents is filled in
+    /// from its own records ([`for_person`]).
+    pub fn as_person(
+        &mut self,
+        command: &Command,
+        now_ms: i64,
+        confirmed: bool,
+    ) -> Result<Reply, LinkRefusal> {
+        let organization = self.host.organization().clone();
+        let commands =
+            for_person(&*self.home, &organization, command).map_err(LinkRefusal::Home)?;
+        let mut caller = self.caller(now_ms);
+        caller.context.attested = confirmed;
+        let mut reply = Reply::Done;
+        for command in &commands {
+            reply = self
+                .host
+                .run(self.policy, &caller, command)
+                .map_err(LinkRefusal::Host)?;
+        }
+        Ok(reply)
+    }
+
     /// Sends a command of one of the backend's agents.
     pub fn as_agent(
         &mut self,
@@ -65,7 +93,7 @@ impl Link<'_> {
     ) -> Result<Reply, LinkRefusal> {
         let caller = self.agent_caller(agent, now_ms)?;
         self.host
-            .run(self.policy, &caller, command)
+            .run(self.policy, &caller, &outgoing(command))
             .map_err(LinkRefusal::Host)
     }
 
@@ -116,7 +144,7 @@ impl Link<'_> {
                 }
                 Receipt::Held { changes } => {
                     self.home.apply(changes);
-                    Settlement::Taken
+                    Settlement::Held
                 }
                 Receipt::Duplicate => Settlement::Taken,
                 Receipt::Refused(_) => Settlement::Refused,
@@ -130,5 +158,24 @@ impl Link<'_> {
             let _ = self.host.run(self.policy, &self.caller(now_ms), &settle);
         }
         inbox
+    }
+
+    /// Tells the host what became of its deliveries that waited at this
+    /// backend, once a turn's end or an agent's exit moved them: taken, or
+    /// dropped. A backend does this each time it brings an agent's turn
+    /// record in step.
+    pub fn report(&mut self, moved: &Moved, now_ms: i64) {
+        for settled in &moved.settled {
+            if &settled.organization != self.host.organization() {
+                continue;
+            }
+            let settle = Command::Settle {
+                delivery: settled.delivery.clone(),
+                settlement: settled.settlement,
+            };
+            // As with a first settlement: one the host refuses is not lost
+            // to it, since the host still holds the delivery as it was.
+            let _ = self.host.run(self.policy, &self.caller(now_ms), &settle);
+        }
     }
 }

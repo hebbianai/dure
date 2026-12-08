@@ -113,6 +113,19 @@ impl HomeFacts for MemoryHome {
         self.principals.get(agent).cloned()
     }
 
+    fn agent_of(&self, organization: &OrgId, principal: &PrincipalId) -> Option<AgentRef> {
+        self.principals
+            .iter()
+            .find(|(agent, known)| {
+                *known == principal
+                    && self
+                        .agents
+                        .get(*agent)
+                        .is_some_and(|facts| &facts.organization == organization)
+            })
+            .map(|(agent, _)| agent.clone())
+    }
+
     fn turn(&self, agent: &AgentRef) -> Turn {
         self.turns.get(agent).cloned().unwrap_or(Turn::Idle {
             last: Origin::Direct,

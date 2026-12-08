@@ -1,18 +1,25 @@
 //! What can be asked of a host, what it answers, and what it writes.
 
-use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
+
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::log::Happened;
 use crate::admission::{Counter, CounterKey, Limit, LimitPlace};
+use crate::audit::AuditEntry;
 use crate::conversation::{
     Conversation, Delivery, DeliveryState, Message, NotDelivered, Visibility,
 };
+use crate::file::{Received, Upload};
 use crate::id::{
-    AgentRef, ClientId, DeliveryId, DeviceId, HomeId, LimitKind, PrincipalId, RelationId,
-    ResourceId,
+    AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, HomeId, LimitKind, PrincipalId,
+    RelationId, ResourceId,
 };
+use crate::notify::{Alert, NotificationPref};
 use crate::policy::{Actor, Context, DenyReason, RelationRow, RowError};
 use crate::principal::PrincipalFacts;
+use crate::retention::Retention;
+use crate::wire::or_bare;
 
 /// Who sends a command, as the transport proved it.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -48,25 +55,28 @@ pub struct Acting {
     pub agent: PrincipalId,
     /// The delivery that started the agent's current turn, as its backend
     /// recorded it. The host reads whose request it was from its own record
-    /// of that delivery; the backend names nobody. Absent when the agent
-    /// works under its owner alone.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// of that delivery; the backend names nobody. `None` when the agent
+    /// works under its owner alone, and a backend says so: a document that
+    /// leaves this out is not read as one that claims the owner's
+    /// authority.
+    #[serde(deserialize_with = "crate::wire::stated")]
     pub for_delivery: Option<DeliveryId>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "do", rename_all = "snake_case", rename_all_fields = "camelCase")]
 pub enum Command {
+    /// Makes a channel. The host gives it its id. Sent again under the
+    /// same client id, it names the channel it made the first time.
     CreateChannel {
-        id: ResourceId,
         name: String,
         visibility: Visibility,
+        client_id: ClientId,
     },
     /// Opens the direct conversation with `with`, or names the one that
-    /// exists. `via` is a conversation both can read: nobody is reached who
-    /// shares none.
+    /// exists: sent again, it opens nothing more. `via` is a conversation
+    /// both can read: nobody is reached who shares none.
     OpenDm {
-        id: ResourceId,
         with: PrincipalId,
         via: ResourceId,
     },
@@ -75,6 +85,14 @@ pub enum Command {
     },
     Leave {
         conversation: ResourceId,
+    },
+    /// Puts another person of the organization in a channel the caller is
+    /// a member of: the way into a private one. They are there as what
+    /// they are in the organization, so someone who only views it only
+    /// reads.
+    AddMember {
+        conversation: ResourceId,
+        person: PrincipalId,
     },
     /// Makes an agent of the caller's own backend known here, or names the
     /// principal it already has, and says which agents manage it, nearest
@@ -110,6 +128,21 @@ pub enum Command {
         body: String,
         #[serde(default)]
         mentions: Vec<PrincipalId>,
+        /// Files of the author's own, received for this conversation and
+        /// carried by no message yet.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<AttachmentId>,
+        client_id: ClientId,
+    },
+    /// Records a file whose bytes the host's adapter received for a
+    /// conversation. No document is this command: only the adapter that
+    /// measured the bytes builds it, so nobody else says how large a file
+    /// is or what its hash is.
+    #[serde(skip)]
+    Upload {
+        conversation: ResourceId,
+        name: String,
+        received: Received,
         client_id: ClientId,
     },
     Edit {
@@ -126,6 +159,14 @@ pub enum Command {
         conversation: ResourceId,
         seq: u64,
     },
+    /// Gives a message one reaction of the caller's, or with `on: false`
+    /// takes it back. Doing either twice changes nothing.
+    React {
+        conversation: ResourceId,
+        seq: u64,
+        emoji: String,
+        on: bool,
+    },
     /// An agent's backend says what became of a delivery.
     Settle {
         delivery: DeliveryId,
@@ -137,14 +178,48 @@ pub enum Command {
         conversation: ResourceId,
         seq: u64,
     },
+    /// Says what of a conversation alerts the caller, or with no
+    /// conversation, what does wherever they said nothing else. Without
+    /// `to`, what was said there is forgotten.
+    SetNotifications {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        conversation: Option<ResourceId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<NotificationPref>,
+    },
+    /// Stops what a person and their agents write from alerting the
+    /// caller, or with `on: false`, lets it alert them again.
+    MutePerson {
+        person: PrincipalId,
+        on: bool,
+    },
+    /// Follows the thread a message belongs to, so that replies in it
+    /// alert the caller, or with `on: false`, stops following it.
+    FollowThread {
+        conversation: ResourceId,
+        seq: u64,
+        on: bool,
+    },
     /// Sets how much of something may happen: for the organization, one
-    /// conversation or one principal. Without `to`, the limit set there is
-    /// removed and the next wider one holds again.
+    /// conversation or one principal. With no `to`, the limit set there is
+    /// removed and the next wider one holds again. A document says which:
+    /// one that leaves `to` out is not read as taking a limit away.
     SetLimit {
         limit: LimitKind,
         place: LimitPlace,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(deserialize_with = "crate::wire::stated")]
         to: Option<Limit>,
+    },
+    /// Sets how long messages are kept: in one conversation, or with none,
+    /// in the organization. With no `to`, what was set there is removed
+    /// and the next wider one holds again. A document says both: one that
+    /// leaves the conversation out is not read as meaning every
+    /// conversation, nor one that leaves `to` out as keeping everything.
+    SetRetention {
+        #[serde(deserialize_with = "crate::wire::stated")]
+        conversation: Option<ResourceId>,
+        #[serde(deserialize_with = "crate::wire::stated")]
+        to: Option<Retention>,
     },
     /// A command this build does not know. It is refused, never guessed at.
     #[serde(other)]
@@ -154,8 +229,19 @@ pub enum Command {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Settlement {
+    /// The agent has it.
     Taken,
     Refused,
+    /// It waits at the agent's backend until the agent's turn ends. The
+    /// backend says what became of it then: taken, or dropped.
+    Held,
+    /// It waited, and was let go unread.
+    Dropped,
+    /// Something a newer backend says became of a delivery that this
+    /// build does not know. It settles nothing: the command is refused as
+    /// one this build does not know, and no other part of it is lost.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -179,10 +265,31 @@ pub enum Reply {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         not_delivered: Vec<NotDelivered>,
     },
+    /// The file is kept, under this id, for its uploader to attach.
+    Uploaded {
+        attachment: AttachmentId,
+    },
+    /// A reply a newer host gave that this build does not know. The
+    /// command was carried out; no more is known of what it answered.
+    #[serde(other)]
+    Unknown,
 }
 
-/// Why a command was not carried out. Nothing was changed.
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// A short name for why something a request said is not acceptable, such
+/// as `too_long`. The names this build gives are its own; one a newer host
+/// gives is carried as it came.
+pub type Why = Cow<'static, str>;
+
+/// Why a command was not carried out, or a query not answered. Nothing was
+/// changed.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(
+    remote = "Self",
+    tag = "refused",
+    content = "why",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
 pub enum Refusal {
     Denied(DenyReason),
     /// A relation row the command would write is not one that may exist.
@@ -194,6 +301,9 @@ pub enum Refusal {
     /// The delivery an agent's turn is said to have started with went to
     /// nobody of that agent's owner.
     DeliveryNotYours,
+    /// The delivery an agent's turn is said to have started with is not one
+    /// its backend took.
+    DeliveryNotTaken,
     /// The command needs the caller's own backend, and the transport proved
     /// none.
     NoHome,
@@ -201,12 +311,36 @@ pub enum Refusal {
     WrongHome,
     /// Only a backend says this for its person. An agent does not.
     BackendOnly,
-    IdTaken,
+    /// Only a person says this, about themselves. An agent does not: not
+    /// for itself, and not for its owner.
+    PersonOnly,
+    /// Only a person is muted, or put in a conversation by someone else.
+    NotAPerson,
+    /// The person has no place in the organization: removed, not yet
+    /// confirmed, or never in it.
+    NotInOrganization,
+    TooManyMuted,
     NameTaken,
-    /// The client id was already used for another message.
+    /// The client id was already used for something else: another message,
+    /// another file, another channel.
     ClientIdReused,
-    InvalidName(&'static str),
-    InvalidBody(&'static str),
+    InvalidName(Why),
+    InvalidBody(Why),
+    InvalidReaction(Why),
+    InvalidFile(Why),
+    InvalidSearch(Why),
+    TooManyAttachments,
+    /// No such file for the author to attach, or for the asker to fetch
+    /// through that message. Someone else's file, one of another
+    /// conversation and one a message already carries are as unknown as one
+    /// that does not exist.
+    UnknownAttachment,
+    /// The host's disk has less free than it keeps: it takes no more files
+    /// for now.
+    DiskLow,
+    /// The message carries as many reactions, or as many kinds of them, as
+    /// one message may.
+    TooManyReactions,
     TooManyMentions,
     /// A mentioned principal cannot read the conversation, or is no party
     /// of a direct one.
@@ -235,9 +369,28 @@ pub enum Refusal {
     },
     /// A limit this build does not ask.
     UnknownLimit,
-    InvalidLimit(&'static str),
+    InvalidLimit(Why),
+    InvalidRetention(Why),
     /// A command or query this build does not know.
     Unsupported,
+    /// A refusal a newer host gave that this build does not know. Nothing
+    /// was done, and no more is known of why.
+    #[serde(other)]
+    Unknown,
+}
+
+impl Serialize for Refusal {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        Refusal::serialize(self, serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Refusal {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        or_bare(deserializer, "refused", |document| {
+            Refusal::deserialize(document)
+        })
+    }
 }
 
 impl From<DenyReason> for Refusal {
@@ -251,6 +404,13 @@ impl From<DenyReason> for Refusal {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Change {
     PutConversation(Conversation),
+    /// Remembers which conversation a creator's request made, so that the
+    /// same request sent again makes nothing more.
+    Requested {
+        by: PrincipalId,
+        client_id: ClientId,
+        conversation: ResourceId,
+    },
     /// A new agent principal, with where it runs.
     AddAgent {
         id: PrincipalId,
@@ -268,7 +428,8 @@ pub enum Change {
     /// a change can say what was taken away.
     RevokeRelation(RelationRow),
     /// Appends the message, makes its sequence number the conversation's
-    /// newest, and counts it on the message it replies to.
+    /// newest, counts it on the message it replies to, and records that it
+    /// carries its files.
     AppendMessage(Message),
     EditMessage {
         conversation: ResourceId,
@@ -276,17 +437,74 @@ pub enum Change {
         body: String,
         edited_at_ms: i64,
     },
-    /// Empties the body and marks the message deleted. Its place stays.
+    /// Empties the body, drops the message's reactions and its files with
+    /// their bytes, and marks it deleted. Its place stays.
     DeleteMessage {
         conversation: ResourceId,
         seq: u64,
         deleted_at_ms: i64,
+    },
+    /// Keeps a file that was received, with its bytes.
+    PutUpload(Upload),
+    /// Adds `principal`'s reaction to the message, or takes it away. A
+    /// kind nobody gives any more is gone from the message.
+    SetReaction {
+        conversation: ResourceId,
+        seq: u64,
+        principal: PrincipalId,
+        emoji: String,
+        on: bool,
     },
     AddDelivery(Delivery),
     SettleDelivery {
         id: DeliveryId,
         state: DeliveryState,
     },
+    /// Stores what `principal` chose for one conversation, or with none,
+    /// for every conversation they chose nothing else for. Or forgets it.
+    SetNotifications {
+        principal: PrincipalId,
+        conversation: Option<ResourceId>,
+        to: Option<NotificationPref>,
+    },
+    /// Adds `person` to the people `principal` muted, or takes them out.
+    Mute {
+        principal: PrincipalId,
+        person: PrincipalId,
+        on: bool,
+    },
+    /// Records whether `principal` follows the thread of `root`, as they
+    /// said or as replying in it implies.
+    Follow {
+        principal: PrincipalId,
+        conversation: ResourceId,
+        root: u64,
+        on: bool,
+    },
+    /// Queues an alert for whatever sends alerts to a person's devices.
+    Alert(Alert),
+    /// Stores the retention of one conversation, or with none named, of
+    /// the organization. Or removes it.
+    SetRetention {
+        conversation: Option<ResourceId>,
+        to: Option<Retention>,
+    },
+    /// Removes every message of the conversation up to `through`, with
+    /// its reactions, its files and their bytes, and the deliveries made
+    /// of it, and records on the conversation that they are gone.
+    Purge {
+        conversation: ResourceId,
+        through: u64,
+    },
+    /// Removes a file no message carries, with its bytes.
+    DropUpload {
+        conversation: ResourceId,
+        id: AttachmentId,
+    },
+    /// Appends an entry to the audit log. It names its own place and the
+    /// hash of the entry before it: a store that finds either wrong
+    /// refuses the whole change set.
+    Audit(AuditEntry),
     /// Stores the limit of `limit` at `place`, or removes it.
     SetLimit {
         limit: LimitKind,
@@ -322,7 +540,9 @@ pub struct Outcome {
 /// never invents one, so the same inputs always give the same outcome.
 pub trait IdSource {
     fn relation(&mut self) -> RelationId;
+    fn conversation(&mut self) -> ResourceId;
     fn principal(&mut self) -> PrincipalId;
     fn message(&mut self) -> ResourceId;
     fn delivery(&mut self) -> DeliveryId;
+    fn attachment(&mut self) -> AttachmentId;
 }

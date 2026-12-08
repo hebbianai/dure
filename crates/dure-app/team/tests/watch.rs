@@ -43,6 +43,21 @@ fn told(event: &Event) -> String {
                 message.conversation, message.seq, message.body
             )
         }
+        Event::Reacted {
+            conversation,
+            seq,
+            reactions,
+        } => {
+            let kinds: Vec<String> = reactions
+                .iter()
+                .map(|reaction| format!("{}x{}", reaction.emoji, reaction.by.len()))
+                .collect();
+            format!("reacted {conversation} {seq} [{}]", kinds.join(" "))
+        }
+        Event::Purged {
+            conversation,
+            through,
+        } => format!("purged {conversation} through {through}"),
         Event::Entered {
             conversation,
             principal,
@@ -51,6 +66,7 @@ fn told(event: &Event) -> String {
             conversation,
             principal,
         } => format!("left {conversation} {principal}"),
+        Event::Unknown => "unknown".to_string(),
     }
 }
 
@@ -184,9 +200,10 @@ fn the_log_names_records_and_holds_no_text() {
     );
     assert_eq!(log[5].at_ms, NOW);
 
-    // Creating an open channel writes five rows: the creator's member and
-    // moderator rows, and two for the organization's members and viewers.
-    // Only the member row puts a principal in the conversation.
+    // Creating an open channel writes four rows: the creator's member row,
+    // one that lets the organization's owners moderate where they are
+    // members, and two for the organization's members and viewers. Only
+    // the member row puts a principal in the conversation.
     assert_eq!(
         log[..2],
         [
@@ -242,6 +259,86 @@ fn the_log_names_records_and_holds_no_text() {
                 conversation: conversation("plans"),
                 seq: 2,
             },
+        ]
+    );
+}
+
+#[test]
+fn a_reaction_is_told_as_the_message_s_reactions_are_when_it_is_sent() {
+    let mut world = two_channels();
+    world.post("prn-mina", "general", None, "shipped", &[]);
+    world.post("prn-mina", "plans", None, "next", &[]);
+    let cursor = watch(&world, "prn-mina", 0, 200).next;
+    let react = |id: &str, emoji: &str, on: bool| Command::React {
+        conversation: conversation(id),
+        seq: 1,
+        emoji: emoji.to_string(),
+        on,
+    };
+    world
+        .run("prn-theo", react("general", "👍", true))
+        .expect("given");
+    world
+        .run("prn-mina", react("general", "👍", true))
+        .expect("given");
+    world
+        .run("prn-mina", react("plans", "🎉", true))
+        .expect("given");
+
+    // Each entry tells of the reactions as they are now, whichever of them
+    // it was written for, and only to who reads the conversation.
+    assert_eq!(
+        all(&world, "prn-mina", cursor),
+        [
+            "reacted general 1 [👍x2]",
+            "reacted general 1 [👍x2]",
+            "reacted plans 1 [🎉x1]",
+        ]
+    );
+    assert_eq!(
+        all(&world, "prn-theo", cursor),
+        ["reacted general 1 [👍x2]", "reacted general 1 [👍x2]"]
+    );
+    // The log names the message, and neither the reaction nor who gave it.
+    let entry = world.host.log().last().expect("an entry");
+    assert_eq!(
+        entry.happened,
+        Happened::Reacted {
+            conversation: conversation("plans"),
+            seq: 1,
+        }
+    );
+    let written = serde_json::to_string(world.host.log()).expect("the log encodes");
+    assert!(
+        !written.contains('👍') && !written.contains('🎉'),
+        "{written}"
+    );
+
+    // Taking one back is told the same way, and a message deleted since
+    // has no reactions to tell of.
+    world
+        .run("prn-theo", react("general", "👍", false))
+        .expect("taken back");
+    assert_eq!(
+        all(&world, "prn-theo", cursor),
+        [
+            "reacted general 1 [👍x1]",
+            "reacted general 1 [👍x1]",
+            "reacted general 1 [👍x1]",
+        ]
+    );
+    let delete = Command::Delete {
+        conversation: conversation("general"),
+        seq: 1,
+    };
+    world.run("prn-mina", delete).expect("deleted");
+    assert_eq!(
+        all(&world, "prn-theo", cursor),
+        [
+            "reacted general 1 []",
+            "reacted general 1 []",
+            "reacted general 1 []",
+            "deleted general 1 \"\"",
         ]
     );
 }
@@ -392,6 +489,8 @@ fn a_watcher_too_far_behind_continues_near_the_newest_and_is_told_so() {
         );
         first = first.or(page.events.first().map(|sent| sent.seq));
         entries += page.next - cursor.max(head - MAX_BEHIND);
+        // A page that says more follow goes somewhere.
+        assert!(page.next > cursor || !page.more);
         cursor = page.next;
         if !page.more {
             break;

@@ -7,7 +7,8 @@
 
 use super::inbox::{inbox_item, screen};
 use super::{Held, HomeChange, HomeFacts, InboxRef, Origin, Released, Turn, TurnCause};
-use crate::id::{AgentRef, TurnId};
+use crate::host::Settlement;
+use crate::id::{AgentRef, DeliveryId, OrgId, TurnId};
 
 /// What the session host says an agent is doing right now.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -29,6 +30,17 @@ pub struct Moved {
     /// What waited and will not be delivered: its owner has since closed
     /// the agent to it, or the agent is gone.
     pub dropped: Vec<InboxRef>,
+    /// What became of each delivery that waited, for the backend to tell
+    /// the host it came from: taken, or dropped.
+    pub settled: Vec<Settled>,
+}
+
+/// What became of one delivery a home held.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Settled {
+    pub organization: OrgId,
+    pub delivery: DeliveryId,
+    pub settlement: Settlement,
 }
 
 /// Brings an agent's turn record in step with what its host reports.
@@ -124,6 +136,7 @@ fn end(facts: &dyn HomeFacts, agent: &AgentRef, turn: Turn, moved: &mut Moved) -
             agent: agent.clone(),
             held: held.id(),
         });
+        settle(&held, Settlement::Taken, moved);
         moved.inbox.push(released);
         next.get_or_insert(origin);
     }
@@ -138,5 +151,19 @@ fn drop_held(agent: &AgentRef, held: &Held, moved: &mut Moved) {
         agent: agent.clone(),
         held: held.id(),
     });
+    settle(held, Settlement::Dropped, moved);
     moved.dropped.push(held.id());
+}
+
+/// Notes what became of something that waited, when a host is owed the
+/// answer: a delivery it made. What an agent's turn produced came from no
+/// host.
+fn settle(held: &Held, settlement: Settlement, moved: &mut Moved) {
+    if let Held::Team(deliver) = held {
+        moved.settled.push(Settled {
+            organization: deliver.organization.clone(),
+            delivery: deliver.delivery.id.clone(),
+            settlement,
+        });
+    }
 }
