@@ -177,6 +177,8 @@ pub struct Team {
     pub host: MemoryHost,
     pub owner: String,
     pub people: BTreeMap<String, (PrincipalId, DeviceId)>,
+    /// The owner's app's own record of what it invited people to be.
+    invited: BTreeMap<InviteId, RoleName>,
     made: u64,
 }
 
@@ -205,6 +207,7 @@ impl Team {
             host,
             owner: owner.to_string(),
             people: BTreeMap::from([(owner.to_string(), (founded.principal, founded.device))]),
+            invited: BTreeMap::new(),
             made: 0,
         }
     }
@@ -239,13 +242,16 @@ impl Team {
         let statement = self.invitation(&invite_key, as_role, to);
         let owner = self.owner.clone();
         match self.run(&owner, &Command::Invite { statement }) {
-            Ok(Reply::Invited { invite }) => Joining {
-                name: name.to_string(),
-                newcomer: newcomer(name, name),
-                invite,
-                invite_key,
-                random: random(self.made as u8),
-            },
+            Ok(Reply::Invited { invite }) => {
+                self.invited.insert(invite.clone(), role(as_role));
+                Joining {
+                    name: name.to_string(),
+                    newcomer: newcomer(name, name),
+                    invite,
+                    invite_key,
+                    random: random(self.made as u8),
+                }
+            }
             other => panic!("{name} is invited: {other:?}"),
         }
     }
@@ -302,7 +308,9 @@ impl Team {
             .into_iter()
             .find(|join| join.request.statement.principal == id)
             .unwrap_or_else(|| panic!("{name} waits"));
-        self.signed_by_owner(pending.member())
+        // What her app wrote down of the invite says what they become.
+        let as_role = self.invited[&pending.invite].clone();
+        self.signed_by_owner(pending.member(as_role))
     }
 
     pub fn confirm(&mut self, name: &str) -> Result<Reply, Refusal> {
@@ -350,6 +358,13 @@ impl Team {
         let key = format!("{} person", self.owner);
         Command::RemoveMember {
             statement: self.departure(DepartureKind::Removal, name, &key),
+        }
+    }
+
+    /// The owner's command that turns away someone who waits.
+    pub fn refusal(&self, name: &str) -> Command {
+        Command::RefuseJoin {
+            principal: self.id(name),
         }
     }
 

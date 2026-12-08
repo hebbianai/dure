@@ -61,6 +61,15 @@ impl PrincipalFacts {
             ..self
         }
     }
+
+    /// The same one once their standing has ended. When it would have ended
+    /// by itself stays as it was.
+    pub fn removed(self) -> Self {
+        Self {
+            standing: Standing::Removed,
+            ..self
+        }
+    }
 }
 
 /// A device, as its principal's host records it.

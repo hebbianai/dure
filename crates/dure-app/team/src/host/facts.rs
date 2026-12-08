@@ -28,15 +28,15 @@ pub trait HostFacts: PolicyFacts {
     fn person(&self, id: &PrincipalId) -> Option<Person>;
 
     /// Who has `handle` now: a member, or someone who waits. Whoever is gone
-    /// has none any more.
+    /// or was turned away has none any more.
     fn person_called(&self, handle: &Handle) -> Option<PrincipalId>;
 
     /// The people who have a certificate, gone or not, in id order after
     /// `after`, at most `limit`.
     fn certified(&self, after: Option<&PrincipalId>, limit: usize) -> Vec<Person>;
 
-    /// The people who have none: who waits for one, or was turned away. In
-    /// id order after `after`, at most `limit`.
+    /// The people who have none: who waits for one, or was turned away. In id
+    /// order after `after`, at most `limit`.
     fn uncertified(&self, after: Option<&PrincipalId>, limit: usize) -> Vec<Person>;
 
     /// The whole record of a device people use here.

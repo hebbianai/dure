@@ -161,12 +161,11 @@ impl Draft<'_> {
         statement: &Departure,
     ) -> Result<Reply, Refusal> {
         self.allow(actor, action::MEMBER_REVOKE, &self.host.organization_ref())?;
-        let departed = &statement.statement;
-        let person = self
-            .host
-            .facts
-            .person(&departed.principal)
-            .ok_or(Refusal::UnknownPrincipal)?;
+        let person = self.person(&statement.statement.principal)?;
+        // Someone who only waits is turned away, with nothing signed.
+        if person.certificate.is_none() {
+            return Err(Refusal::NotInOrganization);
+        }
         self.take_out(&person, DepartureKind::Removal, "removal", statement)
     }
 
@@ -180,11 +179,7 @@ impl Draft<'_> {
             action::ORGANIZATION_LEAVE,
             &self.host.organization_ref(),
         )?;
-        let person = self
-            .host
-            .facts
-            .person(&actor.principal)
-            .ok_or(Refusal::UnknownPrincipal)?;
+        let person = self.person(&actor.principal)?;
         self.take_out(&person, DepartureKind::Leave, "leave", statement)
     }
 
@@ -222,16 +217,25 @@ impl Draft<'_> {
         for row in self.host.facts.own_rows(&person.id, &organization) {
             self.changes.push(Change::RevokeRelation(row));
         }
-        self.effects.push(Effect::CloseConnections {
-            devices: self.host.facts.devices_of(&person.id, MAX_DEVICES_ASKED),
-        });
+        self.disconnect(&person.id);
         Ok(Reply::Done)
+    }
+
+    /// Closes what `person` has open, once their standing has ended.
+    pub(super) fn disconnect(&mut self, person: &PrincipalId) {
+        self.effects.push(Effect::CloseConnections {
+            devices: self.host.facts.devices_of(person, MAX_DEVICES_ASKED),
+        });
+    }
+
+    pub(super) fn person(&self, id: &PrincipalId) -> Result<Person, Refusal> {
+        self.host.facts.person(id).ok_or(Refusal::UnknownPrincipal)
     }
 }
 
-/// Whom to forget at `now_ms`: everyone who waited to be certified until
-/// their time ran out, and those who were turned away meanwhile. They never
-/// were members and left nothing behind. Whoever runs a host asks this now
+/// Whom to forget at `now_ms`: everyone whose time ran out before they were
+/// certified, and those who were turned away meanwhile. They never were
+/// members and left nothing behind. Whoever runs a host asks this now
 /// and then, and again while it names anyone.
 pub fn forgotten(host: &Host<'_>, now_ms: i64) -> Vec<Change> {
     host.facts
@@ -303,17 +307,37 @@ impl Host<'_> {
             .is_some_and(|until| until <= now_ms)
     }
 
-    /// Tells a caller who is gone that they are, with the proof, whatever
-    /// they ask. One who was never certified is told only until the time
-    /// they had ran out: after that the host knows nothing of them.
+    /// Whether someone waits to be certified at `now_ms`: neither turned away
+    /// nor out of time.
+    pub(super) fn waits(&self, person: &PrincipalId, now_ms: i64) -> bool {
+        let pending = self
+            .facts
+            .principal(person)
+            .is_some_and(|facts| facts.standing == Standing::Pending);
+        pending && !self.ran_out(person, now_ms)
+    }
+
+    /// Tells a caller whose place here has ended that it has, whatever they
+    /// ask: a member who is gone with the proof, and someone who was turned
+    /// away without one. Of someone whose time ran out before they were a
+    /// member the host knows nothing.
     pub(super) fn still_here(&self, caller: &PrincipalId, now_ms: i64) -> Result<(), Refusal> {
-        match self.facts.departure(caller) {
-            None => Ok(()),
-            Some(_) if self.ran_out(caller, now_ms) => Err(DenyReason::UnknownPrincipal.into()),
-            Some(proof) => Err(Refusal::Revoked {
+        if let Some(proof) = self.facts.departure(caller) {
+            return Err(Refusal::Revoked {
                 proof: Box::new(proof),
-            }),
+            });
         }
+        let uncertified = self
+            .facts
+            .person(caller)
+            .is_some_and(|person| person.certificate.is_none());
+        if !uncertified || self.waits(caller, now_ms) {
+            return Ok(());
+        }
+        if self.ran_out(caller, now_ms) {
+            return Err(DenyReason::UnknownPrincipal.into());
+        }
+        Err(Refusal::JoinRefused)
     }
 
     /// A page of the members, for whoever may read the organization.

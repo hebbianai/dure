@@ -131,6 +131,7 @@ impl<'a> Draft<'a> {
             Command::ConfirmMember { certificate } => {
                 self.confirm_member(&self.actor()?, certificate)
             }
+            Command::RefuseJoin { principal } => self.refuse_join(&self.actor()?, principal),
             Command::RemoveMember { statement } => self.remove_member(&self.actor()?, statement),
             Command::LeaveOrganization { statement } => {
                 self.leave_organization(&self.themselves()?, statement)

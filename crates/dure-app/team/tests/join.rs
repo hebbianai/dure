@@ -5,15 +5,15 @@ mod support;
 
 use dure_team::conversation::Visibility;
 use dure_team::host::{
-    Answer, Command, HostFacts, HostFrame, JoinerFrame, MAX_INVITE_CONVERSATIONS, Query, Refusal,
-    Reply, Reveal,
+    Answer, Command, Effect, HostFacts, HostFrame, JoinerFrame, MAX_INVITE_CONVERSATIONS, Query,
+    Refusal, Reply, Reveal,
 };
 use dure_team::id::{DeviceKind, LimitKind};
-use dure_team::identity::{DepartureKind, HostFingerprint, JoinCode, Member, Trust};
+use dure_team::identity::{HostFingerprint, JoinCode, Member, Trust};
 use dure_team::policy::{Attested, DenyReason};
 use dure_team::principal::{OrganizationKind, Standing};
 use support::keys::TestKeys;
-use support::member::{DAY, Joining, Team, newcomer, on_device, random, role};
+use support::member::{DAY, Joining, Team, newcomer, on_device, random, role, signed};
 use support::world::{HARBOR, NOW, conversation, org, principal};
 
 const MINUTE: i64 = 60 * 1_000;
@@ -64,7 +64,9 @@ fn someone_invited_joins_waits_and_is_confirmed() {
     // Both apps come to the same six digits, each from what it knows.
     let waiting = team.waiting();
     assert_eq!(waiting.len(), 1);
-    let hers = waiting[0].code(&trust, &host()).expect("a join of hers");
+    let hers = waiting[0]
+        .code(&trust, &host(), &invite_key)
+        .expect("a join of hers");
     let his = JoinCode::of(
         &host(),
         &org(HARBOR),
@@ -321,7 +323,7 @@ fn an_invite_is_what_the_owner_signed_and_no_more_than_one_may_give() {
     let right = team.invitation("a key", "organization.member", &[]);
     let mut another_role = right.clone();
     another_role.statement.role = role("organization.viewer");
-    let by_theo = support::member::signed(&org(HARBOR), "theo person", right.statement.clone());
+    let by_theo = signed(&org(HARBOR), "theo person", right.statement.clone());
     for statement in [another_role, by_theo] {
         assert_eq!(
             team.run("mina", &Command::Invite { statement }),
@@ -498,11 +500,7 @@ fn a_confirmation_is_the_owners_word_on_exactly_who_waits() {
             team.signed_by_owner(statement)
         })
         .collect();
-    wrong.push(support::member::signed(
-        &org(HARBOR),
-        "theo person",
-        right.statement.clone(),
-    ));
+    wrong.push(signed(&org(HARBOR), "theo person", right.statement.clone()));
     for certificate in wrong {
         let certificate = Box::new(certificate);
         assert_eq!(
@@ -601,21 +599,33 @@ fn someone_turned_away_is_told_so_until_their_invite_ends() {
     let confirm = Command::ConfirmMember {
         certificate: Box::new(team.certificate("theo")),
     };
-    assert_eq!(team.run("mina", &team.removal("theo")), Ok(Reply::Done));
+    let outcome = team.decide("mina", &team.refusal("theo")).expect("refused");
+    let closes = Effect::CloseConnections {
+        devices: vec![team.device("theo")],
+    };
+    assert_eq!(outcome.effects, [closes]);
+    assert_eq!(team.run("mina", &team.refusal("theo")), Ok(Reply::Done));
     assert!(team.waiting().is_empty());
     assert_eq!(team.run("mina", &confirm), Err(Refusal::NotInOrganization));
-    let refused = team.ask("theo", &everyone()).unwrap_err();
-    let Refusal::Revoked { proof } = refused else {
-        panic!("{refused:?}");
-    };
-    assert_eq!(proof.statement.kind, DepartureKind::Removal);
-    // Their handle is free at once, and they were never a member.
-    let next = team.invite("theo two", "organization.member", &[]);
-    let mut next = next;
+
+    // They are told, and nothing anyone signed says so: that would prove
+    // something about a member.
+    assert_eq!(team.ask("theo", &everyone()), Err(Refusal::JoinRefused));
+    assert_eq!(
+        team.run("theo", &team.leaving("theo")),
+        Err(Refusal::JoinRefused)
+    );
+    assert!(team.host.departure(&team.id("theo")).is_none());
+    assert_eq!(team.members("mina").len(), 1);
+
+    // Refusing twice changes nothing, and the handle is free at once.
+    let written = team.host.written();
+    assert_eq!(team.run("mina", &team.refusal("theo")), Ok(Reply::Done));
+    assert_eq!(team.host.written(), written);
+    let mut next = team.invite("theo two", "organization.member", &[]);
     next.newcomer.display_name = "theo".to_string();
     team.join(&next);
     assert_eq!(team.handle("theo two"), "theo");
-    assert_eq!(team.members("mina").len(), 1);
 
     let mut caller = team.caller("theo", Attested::No);
     caller.context.now_ms = NOW + DAY;
@@ -626,13 +636,63 @@ fn someone_turned_away_is_told_so_until_their_invite_ends() {
 }
 
 #[test]
+fn only_an_owner_who_is_there_turns_anyone_away() {
+    let mut team = Team::founded("mina");
+    team.add("theo", "organization.member");
+    let ada = team.invite("ada", "organization.member", &[]);
+    team.join(&ada);
+    let refuse = team.refusal("ada");
+    assert_eq!(
+        team.run("theo", &refuse),
+        Err(Refusal::Denied(DenyReason::NoGrant))
+    );
+    for (attested, reason) in [
+        (Attested::No, DenyReason::NeedsAttestation),
+        (Attested::Signed, DenyReason::NeedsPresence),
+    ] {
+        assert_eq!(
+            team.run_attested("mina", attested, &refuse),
+            Err(Refusal::Denied(reason))
+        );
+    }
+    let nobody = Command::RefuseJoin {
+        principal: principal("prn-nobody"),
+    };
+    assert_eq!(team.run("mina", &nobody), Err(Refusal::UnknownPrincipal));
+    assert_eq!(team.standing("ada"), Some(Standing::Pending));
+}
+
+/// Someone who is a member is removed with a proof, and someone who only
+/// waits is refused without one. Neither is done the other's way.
+#[test]
+fn a_member_is_not_refused_and_someone_who_waits_is_not_removed() {
+    let mut team = Team::founded("mina");
+    team.add("theo", "organization.member");
+    let ada = team.invite("ada", "organization.member", &[]);
+    team.join(&ada);
+    for name in ["theo", "mina"] {
+        assert_eq!(
+            team.run("mina", &team.refusal(name)),
+            Err(Refusal::AlreadyMember),
+            "{name}"
+        );
+    }
+    assert!(team.ask("theo", &everyone()).is_ok());
+    assert_eq!(
+        team.run("mina", &team.removal("ada")),
+        Err(Refusal::NotInOrganization)
+    );
+    assert_eq!(team.standing("ada"), Some(Standing::Pending));
+}
+
+#[test]
 fn someone_nobody_confirmed_is_forgotten_with_their_invite() {
     let mut team = Team::founded("mina");
     let theo = team.invite("theo", "organization.member", &[]);
     team.join(&theo);
     let ada = team.invite("ada", "organization.member", &[]);
     team.join(&ada);
-    assert_eq!(team.run("mina", &team.removal("ada")), Ok(Reply::Done));
+    assert_eq!(team.run("mina", &team.refusal("ada")), Ok(Reply::Done));
     team.add("zoe", "organization.member");
 
     assert_eq!(team.host.forget(&team.policy, NOW + DAY - 1), 0);
@@ -641,7 +701,7 @@ fn someone_nobody_confirmed_is_forgotten_with_their_invite() {
         assert_eq!(team.standing(name), None, "{name}");
         assert!(team.host.person(&team.id(name)).is_none(), "{name}");
         assert!(team.host.devices_of(&team.id(name), 10).is_empty());
-        assert!(team.host.departure(&team.id(name)).is_none(), "{name}");
+        assert!(team.host.device_record(&team.device(name)).is_none());
     }
     // Whoever is a member stays, and so does the owner.
     assert_eq!(team.members("mina").len(), 2);
@@ -702,38 +762,28 @@ fn a_host_cannot_put_another_join_in_the_place_of_the_one_invited() {
         keys: &keys,
     };
     let honest = team.waiting().remove(0);
-    assert!(honest.code(&trust, &host()).is_some());
+    // The key of the invite, as her app wrote it down when it made it.
+    let invite_key = TestKeys::public(&theo.invite_key);
+    assert!(honest.code(&trust, &host(), &invite_key).is_some());
 
     // Keys of the host's own, with a request it signed as best it can.
     let mut replaced = honest.clone();
     replaced.request.statement.person_key = TestKeys::public("host person");
     let mut resigned = honest.clone();
-    resigned.request = support::member::signed(
+    resigned.request = signed(
         &organization,
         "host invite",
         replaced.request.statement.clone(),
     );
-    // An invite the owner never made, for a request its key did sign.
-    let mut invented = honest.clone();
-    invented.statement = support::member::signed(&organization, "host person", {
-        let mut invitation = honest.statement.statement.clone();
-        invitation.key = TestKeys::public("host invite");
-        invitation
-    });
-    invented.request = support::member::signed(
-        &organization,
-        "host invite",
-        honest.request.statement.clone(),
-    );
     // A device the joiner did not certify, and one of someone else.
     let mut device = honest.clone();
-    device.device_certificate = support::member::signed(
+    device.device_certificate = signed(
         &organization,
         "host person",
         honest.device_certificate.statement.clone(),
     );
     let mut foreign = honest.clone();
-    foreign.device_certificate = support::member::signed(&organization, "theo person", {
+    foreign.device_certificate = signed(&organization, "theo person", {
         let mut certified = honest.device_certificate.statement.clone();
         certified.device_key = TestKeys::public("host device");
         certified
@@ -741,17 +791,18 @@ fn a_host_cannot_put_another_join_in_the_place_of_the_one_invited() {
     for (what, join) in [
         ("another key", replaced),
         ("a request of the host's", resigned),
-        ("an invite of the host's", invented),
         ("a device the joiner did not certify", device),
         ("another device than the one that asked", foreign),
     ] {
-        assert_eq!(join.code(&trust, &host()), None, "{what}");
+        assert_eq!(join.code(&trust, &host(), &invite_key), None, "{what}");
     }
+    // Nor is it a join by an invite other than the one it says.
+    let another = TestKeys::public("another invite");
+    assert_eq!(honest.code(&trust, &host(), &another), None);
 
     // The joiner's app does the same with what the host answers it.
-    let invite_key = TestKeys::public(&theo.invite_key);
     assert!(challenge.holds(&trust, &invite_key));
-    assert!(!challenge.holds(&trust, &TestKeys::public("another invite")));
+    assert!(!challenge.holds(&trust, &another));
     let other_owner = Trust {
         owner_key: &TestKeys::public("host person"),
         ..trust
@@ -781,6 +832,7 @@ fn a_personal_organization_takes_nobody_in_and_lets_nobody_out() {
         Command::ConfirmMember {
             certificate: Box::new(team.certificate("theo")),
         },
+        team.refusal("theo"),
         team.removal("theo"),
         team.leaving("mina"),
         Command::Seal {

@@ -111,8 +111,12 @@ pub enum Command {
     ConfirmMember {
         certificate: Box<MemberCertificate>,
     },
-    /// Takes someone out of the organization for good, or turns away
-    /// someone who waits to be confirmed.
+    /// Turns away someone who joined and waits. Nothing is signed about
+    /// them: what an owner signs says something of a member.
+    RefuseJoin {
+        principal: PrincipalId,
+    },
+    /// Takes a member out of the organization for good, as the owner signed.
     RemoveMember {
         statement: Departure,
     },
@@ -362,6 +366,10 @@ pub enum Refusal {
     Revoked {
         proof: Box<Departure>,
     },
+    /// The owner turned the caller away before they were a member.
+    JoinRefused,
+    /// Who the command is about is a member already.
+    AlreadyMember,
     /// Whoever's organization it is stays in it: every certificate goes back
     /// to their key.
     OwnerStays,
@@ -483,8 +491,11 @@ pub enum Change {
     /// Ends the standing of whoever the statement names, and keeps it as the
     /// proof.
     Depart(Departure),
-    /// Removes someone who was never certified, with their device and
-    /// whatever says they were turned away: as if they had never come.
+    /// Ends the standing of someone who waited to be certified. It still runs
+    /// out when it would have.
+    TurnAway(PrincipalId),
+    /// Removes someone who was never certified, with their device: as if
+    /// they had never come.
     Forget(PrincipalId),
     PutConversation(Conversation),
     /// Remembers which conversation a creator's request made, so that the

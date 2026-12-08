@@ -88,7 +88,7 @@ impl Host<'_> {
                 ),
                 Command::Seal { .. } => (action::ORGANIZATION_MANAGE, organization(), Kept::Each),
                 Command::Invite { .. } => (action::MEMBER_INVITE, organization(), Kept::Each),
-                Command::ConfirmMember { .. } => {
+                Command::ConfirmMember { .. } | Command::RefuseJoin { .. } => {
                     (action::MEMBER_CONFIRM, organization(), Kept::Each)
                 }
                 Command::RemoveMember { .. } => (action::MEMBER_REVOKE, organization(), Kept::Each),
@@ -297,7 +297,9 @@ pub fn witnessed(
         Some(Refusal::Denied(reason)) => Some(Denial::of(*reason)),
         // Someone who is gone was denied like anyone without standing. They
         // are only told more of it.
-        Some(Refusal::Revoked { .. }) => Some(Denial::of(DenyReason::Standing)),
+        Some(Refusal::Revoked { .. } | Refusal::JoinRefused) => {
+            Some(Denial::of(DenyReason::Standing))
+        }
         // Refused for what it said, not for who asked: nothing to audit.
         Some(_) => return Vec::new(),
     };

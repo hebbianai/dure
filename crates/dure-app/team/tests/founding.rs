@@ -224,7 +224,7 @@ fn an_organization_that_waits_too_long_is_not_sealed() {
     caller.context.now_ms = NOW + SEAL_WITHIN_MS;
     assert_eq!(
         host.run(&policy, &caller, &seal(&founded, &mina())),
-        Err(Refusal::Denied(DenyReason::Standing))
+        Err(Refusal::Denied(DenyReason::UnknownPrincipal))
     );
     caller.context.now_ms -= 1;
     assert_eq!(

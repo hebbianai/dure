@@ -165,6 +165,7 @@ fn logged(policy: &Policy, change: &Change) -> Option<Happened> {
         | Change::AddInvite { .. }
         | Change::UseInvite { .. }
         | Change::Depart(_)
+        | Change::TurnAway(_)
         | Change::Forget(_)
         | Change::AddAgent { .. }
         | Change::Requested { .. }

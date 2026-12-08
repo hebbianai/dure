@@ -14,7 +14,7 @@ use super::directory::{Arrival, Newcomer};
 use super::{Caller, Change, Host, IdSource, Refusal, Reply};
 use crate::admission::ORGANIZATION_INVITES;
 use crate::conversation::ConversationKind;
-use crate::id::{DeviceId, Handle, InviteId, PrincipalId};
+use crate::id::{DeviceId, Handle, InviteId, PrincipalId, RoleName};
 use crate::identity::{
     Commitment, DeviceCertificate, HostFingerprint, Invitation, InviteStatement, JoinCode,
     JoinRequest, Joiner, JoinerKeys, Member, MemberCertificate, MemberDevice, PublicKey, Random,
@@ -320,23 +320,20 @@ impl Draft<'_> {
     ) -> Result<Reply, Refusal> {
         let host = self.host;
         self.allow(actor, action::MEMBER_CONFIRM, &host.organization_ref())?;
-        let person = host
-            .facts
-            .person(&certificate.statement.principal)
-            .ok_or(Refusal::UnknownPrincipal)?;
-        if host.facts.departure(&person.id).is_some() {
-            return Err(Refusal::NotInOrganization);
-        }
+        let person = self.person(&certificate.statement.principal)?;
         if let Some(already) = &person.certificate {
             // Nothing renews a certificate yet.
             return if already == certificate {
                 Ok(Reply::Done)
             } else {
-                Err(Refusal::Unsupported)
+                Err(Refusal::AlreadyMember)
             };
         }
         if host.ran_out(&person.id, self.context.now_ms) {
             return Err(Refusal::InviteExpired);
+        }
+        if !host.waits(&person.id, self.context.now_ms) {
+            return Err(Refusal::NotInOrganization);
         }
         let invitation = host
             .invitation_of(&person)
@@ -357,6 +354,27 @@ impl Draft<'_> {
             if self.allows(actor, action::CONVERSATION_MEMBER_ADD, &channel) {
                 self.grant_to(&person.id, place, &channel)?;
             }
+        }
+        Ok(Reply::Done)
+    }
+}
+
+impl Draft<'_> {
+    /// Turns away someone who waits. Their handle is free at once, and they
+    /// are told until their time would have run out.
+    pub(super) fn refuse_join(
+        &mut self,
+        actor: &Actor,
+        principal: &PrincipalId,
+    ) -> Result<Reply, Refusal> {
+        self.allow(actor, action::MEMBER_CONFIRM, &self.host.organization_ref())?;
+        let person = self.person(principal)?;
+        if person.certificate.is_some() {
+            return Err(Refusal::AlreadyMember);
+        }
+        if self.host.waits(principal, self.context.now_ms) {
+            self.changes.push(Change::TurnAway(principal.clone()));
+            self.disconnect(principal);
         }
         Ok(Reply::Done)
     }
@@ -383,23 +401,29 @@ pub struct PendingJoin {
     pub device_certificate: DeviceCertificate,
     pub joiner_random: Random,
     pub host_random: Random,
+    /// The invite they came with.
     pub invite: InviteId,
-    /// The owner's own word on that invite.
-    pub statement: InviteStatement,
 }
 
 impl PendingJoin {
-    /// The six digits to compare with the joiner, if this join came from an
-    /// invite of the owner's. `None` when the host put anything in it that
-    /// the owner, the invite's key or the joiner did not sign: then there is
-    /// nothing to compare, and only to refuse. The owner's app takes `host`
-    /// and the owner's key from what it pinned itself.
-    pub fn code(&self, trust: &Trust<'_>, host: &HostFingerprint) -> Option<JoinCode> {
+    /// The six digits to compare with the joiner, if whoever holds the key
+    /// of that invite made this join. `None` when the host put anything in it
+    /// that they did not sign: then there is nothing to compare, and only to
+    /// refuse.
+    ///
+    /// The owner's app takes nothing here from the host. It has the host's
+    /// fingerprint and the owner's key from when it pinned them, and
+    /// `invite_key` from its own record of the invites it made: of one that
+    /// has not ended, and with which nobody was confirmed or refused yet.
+    pub fn code(
+        &self,
+        trust: &Trust<'_>,
+        host: &HostFingerprint,
+        invite_key: &PublicKey,
+    ) -> Option<JoinCode> {
         let joiner = &self.request.statement;
-        let invite_key = &self.statement.statement.key;
         let (organization, keys) = (trust.organization, trust.keys);
-        let theirs = self.statement.holds(organization, trust.owner_key, keys)
-            && self.request.holds(organization, invite_key, keys)
+        let theirs = self.request.holds(organization, invite_key, keys)
             && self.device_certificate.statement == certified_device(joiner)
             && self
                 .device_certificate
@@ -421,13 +445,14 @@ impl PendingJoin {
         })
     }
 
-    /// What the owner certifies to confirm them.
-    pub fn member(&self) -> Member {
+    /// What the owner certifies to confirm them, as the `role` their own
+    /// record of the invite says. Only the handle is the host's choice.
+    pub fn member(&self, role: RoleName) -> Member {
         let joiner = &self.request.statement;
         Member {
             principal: joiner.principal.clone(),
             person_key: joiner.person_key,
-            role: self.statement.statement.role.clone(),
+            role,
             handle: self.handle.clone(),
             display_name: joiner.display_name.clone(),
             serial: 1,
@@ -473,17 +498,13 @@ impl Host<'_> {
         let next = found.last().filter(|_| more).map(|last| last.id.clone());
         let joins = found
             .into_iter()
-            .filter(|person| {
-                self.facts.departure(&person.id).is_none()
-                    && !self.ran_out(&person.id, context.now_ms)
-            })
+            .filter(|person| self.waits(&person.id, context.now_ms))
             .filter_map(|person| self.pending_join(person))
             .collect();
         Ok(PendingJoinsPage { joins, next })
     }
 
     fn pending_join(&self, person: Person) -> Option<PendingJoin> {
-        let statement = self.invitation_of(&person)?.statement;
         let device = self.devices_of(&person.id).into_iter().next()?;
         let join = person.join?;
         Some(PendingJoin {
@@ -493,7 +514,6 @@ impl Host<'_> {
             joiner_random: join.joiner_random,
             host_random: join.host_random,
             invite: join.invite,
-            statement,
         })
     }
 }

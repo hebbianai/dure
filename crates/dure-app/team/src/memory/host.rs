@@ -458,16 +458,13 @@ impl MemoryHost {
                 }
                 Change::Depart(departure) => {
                     let id = departure.statement.principal.clone();
-                    self.restand(&id, |facts| PrincipalFacts {
-                        standing: Standing::Removed,
-                        ..facts
-                    });
+                    self.restand(&id, PrincipalFacts::removed);
                     self.departures.insert(id, departure);
                 }
+                Change::TurnAway(person) => self.restand(&person, PrincipalFacts::removed),
                 Change::Forget(person) => {
                     self.policy.remove_principal(&person);
                     self.people.remove(&person);
-                    self.departures.remove(&person);
                     for device in self.devices_of(&person, usize::MAX) {
                         self.policy.remove_device(&device);
                         self.devices.remove(&device);
@@ -850,7 +847,12 @@ impl HostFacts for MemoryHost {
     fn person_called(&self, handle: &Handle) -> Option<PrincipalId> {
         self.people
             .values()
-            .find(|person| &person.handle == handle && !self.departures.contains_key(&person.id))
+            .filter(|person| &person.handle == handle)
+            .find(|person| {
+                self.policy
+                    .principal(&person.id)
+                    .is_some_and(|facts| facts.standing != Standing::Removed)
+            })
             .map(|person| person.id.clone())
     }
 
