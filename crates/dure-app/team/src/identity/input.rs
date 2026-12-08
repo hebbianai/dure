@@ -1,5 +1,7 @@
 //! The bytes a key signs or a hash covers.
 
+use std::collections::BTreeSet;
+
 use sha2::{Digest, Sha256};
 
 /// What a signature or a hash is for. Each has its own label, which is the
@@ -72,22 +74,21 @@ impl SigningInput {
         self.bytes(&[u8::from(value)])
     }
 
-    /// Two texts that name one thing, or nothing. An absent pair is an empty
-    /// part, which no present one is.
-    pub(super) fn pair(self, value: Option<(&str, &str)>) -> Self {
-        let mut part = Vec::new();
-        if let Some((first, second)) = value {
-            push_part(&mut part, first.as_bytes());
-            push_part(&mut part, second.as_bytes());
-        }
-        self.bytes(&part)
+    /// Texts that name one thing together, or nothing. An absent tuple is an
+    /// empty part, which no present one is.
+    pub(super) fn tuple<const N: usize>(self, value: Option<[&str; N]>) -> Self {
+        self.texts(value.into_iter().flatten())
     }
 
-    /// A set of texts: sorted by their bytes, each once, however they came.
+    /// A set of texts: sorted by their own bytes, each once, however they
+    /// came. They are sorted before their lengths are written, which gives
+    /// another order than sorting what was written.
     pub(super) fn set<'a>(self, values: impl Iterator<Item = &'a str>) -> Self {
-        let mut values: Vec<&str> = values.collect();
-        values.sort_unstable();
-        values.dedup();
+        self.texts(values.collect::<BTreeSet<_>>())
+    }
+
+    /// Several texts as one part.
+    fn texts<'a>(self, values: impl IntoIterator<Item = &'a str>) -> Self {
         let mut part = Vec::new();
         for value in values {
             push_part(&mut part, value.as_bytes());
@@ -151,8 +152,9 @@ mod tests {
     }
 
     #[test]
-    fn an_absent_pair_is_like_no_present_one() {
-        assert_eq!(input().pair(None).as_bytes(), b"\0\0\0\0");
-        assert_ne!(input().pair(Some(("", ""))), input().pair(None));
+    fn an_absent_tuple_is_like_no_present_one() {
+        let absent = input().tuple::<2>(None);
+        assert_eq!(absent.as_bytes(), b"\0\0\0\0");
+        assert_ne!(input().tuple(Some(["", ""])), absent);
     }
 }

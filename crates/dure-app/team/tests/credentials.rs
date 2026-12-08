@@ -9,9 +9,9 @@ use dure_team::id::{
 };
 use dure_team::identity::{
     Attestation, Author, Credential, Departed, Departure, DepartureKind, DeviceCertificate,
-    HostFingerprint, Malformed, Member, MemberCertificate, MemberDevice, MessageName,
+    HostFingerprint, KeyUses, Malformed, Member, MemberCertificate, MemberDevice, MessageName,
     MessageSignature, NotSigned, Opener, PublicKey, SentCommand, Session, Signed, Trust,
-    Unverified, UseCount, Version, Written,
+    Unverified, Version, Written,
 };
 use support::keys::TestKeys;
 
@@ -111,9 +111,9 @@ struct Parts {
 impl Parts {
     fn by(name: &str) -> Self {
         Self {
-            name: message_name(&format!("mdev-{name}"), "c-1"),
+            name: message_name(name, "c-1"),
             conversation: ResourceId::new("cnv-general").expect("valid"),
-            thread_root: Some(message_name("mdev-mina", "c-9")),
+            thread_root: Some(message_name("mina", "c-9")),
             sent_at_ms: SENT_AT_MS,
             body: "Yes.".to_string(),
             mentions: vec![PrincipalId::new("prn-mina").expect("valid")],
@@ -139,9 +139,10 @@ impl Parts {
     }
 }
 
-fn message_name(of: &str, client_id: &str) -> MessageName {
+fn message_name(by: &str, client_id: &str) -> MessageName {
     MessageName {
-        device: device(of),
+        principal: PrincipalId::new(format!("prn-{by}")).expect("valid"),
+        device: device(&format!("mdev-{by}")),
         client_id: ClientId::new(client_id).expect("valid"),
     }
 }
@@ -245,13 +246,26 @@ fn a_credential_s_text_reads_back_and_has_one_spelling() {
 }
 
 #[test]
-fn a_count_above_the_app_s_own_shows_that_its_key_was_used_elsewhere() {
-    let asked = UseCount::new(3);
-    assert!(!asked.shows_use_elsewhere(asked));
-    assert!(asked.next().shows_use_elsewhere(asked));
-    // An answer the host lost says nothing about the key.
-    assert!(!asked.shows_use_elsewhere(asked.next()));
-    assert_eq!(serde_json::to_string(&asked).expect("encodes"), "3");
+fn a_count_above_what_the_app_asked_shows_that_its_key_was_used_elsewhere() {
+    let mut uses = KeyUses::default();
+    uses.ask();
+    assert!(!uses.opened(1));
+    uses.ask();
+    assert!(uses.opened(3), "the host counted one the app never asked");
+    // Said once: it counts from there.
+    uses.ask();
+    assert!(!uses.opened(4));
+
+    // One of these never reached the host, which hides a foreign use, but
+    // only until the next answer.
+    uses.ask();
+    uses.ask();
+    assert!(!uses.opened(6));
+    uses.ask();
+    assert!(uses.opened(8));
+    // A host restored from an older copy counts fewer. That says nothing.
+    uses.ask();
+    assert!(!uses.opened(2));
 }
 
 #[test]
@@ -313,7 +327,7 @@ fn a_message_verifies_from_the_owner_s_key_down() {
         |parts| parts.mentions.clear(),
         |parts| parts.conversation = ResourceId::new("cnv-other").expect("valid"),
         |parts| parts.thread_root = None,
-        |parts| parts.thread_root = Some(message_name("mdev-mina", "c-8")),
+        |parts| parts.thread_root = Some(message_name("mina", "c-8")),
         |parts| parts.sent_at_ms += 1,
         |parts| parts.name.client_id = ClientId::new("c-2").expect("valid"),
     ];
@@ -376,7 +390,7 @@ fn each_link_of_the_chain_is_signed_by_the_key_above_it() {
     let mut hers = harbor.device_of("theo", "zoe");
     hers.statement.principal = PrincipalId::new("prn-zoe").expect("valid");
     let hers = harbor.signed(hers.statement, "zoe");
-    assert_eq!(check(&member, &[hers]), Err(Unverified::Device));
+    assert_eq!(check(&member, &[hers]), Err(Unverified::UnknownDevice));
 }
 
 #[test]
@@ -424,18 +438,49 @@ fn an_edit_is_the_author_s_own_and_counts_up_from_one() {
         assert_eq!(refused, Err(NotSigned::Version), "{version:?}");
     }
 
-    // Zoe cannot make Theo's message hers by editing it.
+    // Zoe cannot make Theo's message hers by editing it: not while it names
+    // him, and not when it names her and still his device.
     let (zoe, hers) = (harbor.member("zoe"), [harbor.device_of("zoe", "zoe")]);
-    let taken = parts.signed(&harbor, edit("mdev-zoe", 1, 2_000), "zoe-device");
     let as_zoe = Author {
         member: &zoe,
         devices: &hers,
         departure: None,
     };
-    assert_eq!(
-        trust.message(&as_zoe, &parts.written(), &taken),
-        Err(Unverified::UnknownDevice)
-    );
+    let mut renamed = parts.clone();
+    renamed.name.principal = zoe.statement.principal.clone();
+    for (parts, reason) in [
+        (parts, Unverified::OtherAuthor),
+        (renamed, Unverified::UnknownDevice),
+    ] {
+        let taken = parts.signed(&harbor, edit("mdev-zoe", 1, 2_000), "zoe-device");
+        let checked = trust.message(&as_zoe, &parts.written(), &taken);
+        assert_eq!(checked, Err(reason));
+    }
+}
+
+#[test]
+fn two_people_s_devices_may_carry_one_id() {
+    let harbor = Harbor::new();
+    // The host gave Zoe's device the id that Theo's has.
+    let mut hers = harbor.device_of("zoe", "zoe").statement;
+    hers.device = device("mdev-theo");
+    let devices = [harbor.signed(hers, "zoe"), harbor.device_of("theo", "theo")];
+    let parts = Parts::by("theo");
+    let check = |signer: &str| {
+        let posted = Version::posted(parts.name.device.clone());
+        let author = Author {
+            member: &harbor.member("theo"),
+            devices: &devices,
+            departure: None,
+        };
+        harbor.trust().message(
+            &author,
+            &parts.written(),
+            &parts.signed(&harbor, posted, signer),
+        )
+    };
+    assert_eq!(check("theo-device"), Ok(()));
+    assert_eq!(check("zoe-device"), Err(Unverified::Message));
 }
 
 #[test]

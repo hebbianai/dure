@@ -37,40 +37,53 @@ fn the_commitment_and_the_code_are_the_contract_s() {
 
 #[test]
 fn a_message_is_signed_over_the_contract_s_bytes() {
-    let name = |device: &str, client_id: &str| MessageName {
+    let person = |id: &str| PrincipalId::new(id).expect("valid");
+    let name = |principal: &str, device: &str, client_id: &str| MessageName {
+        principal: person(principal),
         device: DeviceId::new(device).expect("valid"),
         client_id: ClientId::new(client_id).expect("valid"),
     };
-    let person = |id: &str| PrincipalId::new(id).expect("valid");
-    let (posted, root) = (name("mdev-theo1", "c-0001"), name("mdev-mina1", "c-0042"));
+    let posted = name("prn-theo", "mdev-theo1", "c-0001");
+    let root = name("prn-mina", "mdev-mina1", "c-0042");
     let conversation = ResourceId::new("cnv-general").expect("valid");
-    let mentions = [person("prn-mina"), person("prn-ada")];
-    let top_level = Written {
-        name: &posted,
-        conversation: &conversation,
-        thread_root: None,
-        sent_at_ms: 1_796_700_000_000,
-        body: "Shipping at 3.\nOK?",
-        mentions: &mentions,
-    };
-    let reply = Written {
-        thread_root: Some(&root),
-        mentions: &[],
-        ..top_level
-    };
-    for (written, expected) in [
+    let cases: [(&[&str], Option<&MessageName>, usize, &str); 3] = [
         (
-            top_level,
-            "003a8f3fc2c0dc582d663004c8eab83c46581e73e0623dc842695720678ca3c6",
+            &["prn-mina", "prn-ada"],
+            None,
+            167,
+            "7f075c97b89369ddc4a8dd1b7e3d499b3afd0d15151d3b486df7378640aef219",
         ),
         (
-            reply,
-            "39a4bcc7898aae7cb33ee7b9edf4b7717bc0a90ccb0769873aacd6118eda55c8",
+            &[],
+            Some(&root),
+            180,
+            "5de49a6624664fec2aaa6f3b502a510b3b7d0178a20aa4dd69eeeb3c3558ff47",
         ),
-    ] {
+        // Sorted as written with their lengths, these two would change
+        // places.
+        (
+            &["prn-b", "prn-ab", "prn-b"],
+            None,
+            0,
+            "8f2a462a023a7446d022bfde9e54dc33c682b98ca9a8e90b26a50d035dc2ec86",
+        ),
+    ];
+    for (mentions, thread_root, length, expected) in cases {
+        let mentions: Vec<PrincipalId> = mentions.iter().copied().map(person).collect();
+        let written = Written {
+            name: &posted,
+            conversation: &conversation,
+            thread_root,
+            sent_at_ms: 1_796_700_000_000,
+            body: "Shipping at 3.\nOK?",
+            mentions: &mentions,
+        };
         let input = written
             .signing_input(&organization(), &Version::posted(posted.device.clone()))
             .expect("a message as it was posted");
+        if length > 0 {
+            assert_eq!(input.as_bytes().len(), length);
+        }
         // Printed as a key is: lowercase hexadecimal.
         assert_eq!(PublicKey::new(input.digest()).to_string(), expected);
     }

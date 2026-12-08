@@ -40,6 +40,8 @@ pub enum Unverified {
     /// The certificate gives the owner's role to another key, or the
     /// owner's key another role.
     OwnerRole,
+    /// The message names another person as its author.
+    OtherAuthor,
     /// The person did not sign the departure themselves, nor did the owner,
     /// or it is about someone else.
     Departure,
@@ -71,6 +73,9 @@ impl Trust<'_> {
     ) -> Result<(), Unverified> {
         self.member(author.member)?;
         let member = &author.member.statement;
+        if written.name.principal != member.principal {
+            return Err(Unverified::OtherAuthor);
+        }
 
         // The device that posted it is the author's too, so nobody edits a
         // message into being theirs.
@@ -145,7 +150,8 @@ impl Trust<'_> {
         Ok(())
     }
 
-    /// The key of `device`, when `member` certified it as theirs.
+    /// The key of `device`, when `member` certified it as theirs. A host may
+    /// give two people's devices one id, so a certificate is found by both.
     fn device<'d>(
         &self,
         member: &Member,
@@ -154,13 +160,14 @@ impl Trust<'_> {
     ) -> Result<&'d PublicKey, Unverified> {
         let certificate = devices
             .iter()
-            .find(|certificate| &certificate.statement.device == device)
+            .find(|certificate| {
+                let certified = &certificate.statement;
+                certified.principal == member.principal && &certified.device == device
+            })
             .ok_or(Unverified::UnknownDevice)?;
-        let certified = &certificate.statement;
-        let theirs = certified.principal == member.principal;
-        if !theirs || !certificate.holds(self.organization, &member.person_key, self.keys) {
+        if !certificate.holds(self.organization, &member.person_key, self.keys) {
             return Err(Unverified::Device);
         }
-        Ok(&certified.device_key)
+        Ok(&certificate.statement.device_key)
     }
 }

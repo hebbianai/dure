@@ -1,8 +1,8 @@
 //! What an author signs: a message, and each edit of it.
 //!
-//! A message is named by what its author signed, the device that posted it
-//! and its client id. Its sequence number is the host's, and no signature
-//! covers one.
+//! A message is named by what its author signed: who they are, the device
+//! that posted it and its client id. The host assigns device ids, so one alone
+//! names nobody. It assigns sequence numbers too, and no signature covers one.
 
 use serde::{Deserialize, Serialize};
 
@@ -14,6 +14,9 @@ use crate::id::{ClientId, DeviceId, OrgId, PrincipalId, ResourceId};
 #[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MessageName {
+    /// The author.
+    pub principal: PrincipalId,
+    /// The device that posted it.
     pub device: DeviceId,
     pub client_id: ClientId,
 }
@@ -25,7 +28,8 @@ pub struct MessageName {
 pub struct Written<'a> {
     pub name: &'a MessageName,
     pub conversation: &'a ResourceId,
-    /// The message this one replies to, as that message's author signed it.
+    /// The top-level message of the thread this one replies in, as that
+    /// message's author signed it.
     pub thread_root: Option<&'a MessageName>,
     /// The author's clock when the message was first signed.
     pub sent_at_ms: u64,
@@ -70,15 +74,19 @@ impl Written<'_> {
     /// device that posted it and has no time of an edit, and an edit has
     /// one.
     pub fn signing_input(&self, organization: &OrgId, version: &Version) -> Option<SigningInput> {
-        let root = self
-            .thread_root
-            .map(|root| (root.device.as_str(), root.client_id.as_str()));
         let start = |purpose| {
             SigningInput::new(purpose)
                 .text(version.by.as_str())
                 .text(organization.as_str())
+                .text(self.name.principal.as_str())
                 .text(self.conversation.as_str())
-                .pair(root)
+                .tuple(self.thread_root.map(|root| {
+                    [
+                        root.principal.as_str(),
+                        root.device.as_str(),
+                        root.client_id.as_str(),
+                    ]
+                }))
         };
         let client_id = self.name.client_id.as_str();
         let input = match (version.revision, version.edited_at_ms) {
