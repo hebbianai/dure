@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use super::log::{Happened, LogEntry};
 use super::{Host, HostFacts};
-use crate::conversation::{Conversation, Message};
+use crate::conversation::{Conversation, Message, Reaction};
 use crate::id::{PrincipalId, ResourceId};
 use crate::names::action;
 use crate::policy::{Actor, Context, MAX_PAGE};
@@ -27,6 +27,12 @@ pub enum Event {
     Posted(Message),
     Edited(Message),
     Deleted(Message),
+    /// A message's reactions as they are now. One deleted since has none.
+    Reacted {
+        conversation: ResourceId,
+        seq: u64,
+        reactions: Vec<Reaction>,
+    },
     Entered {
         conversation: ResourceId,
         principal: PrincipalId,
@@ -146,6 +152,14 @@ impl Watcher<'_> {
             }
             Happened::Deleted { conversation, seq } => {
                 self.message(conversation, *seq).map(Event::Deleted)
+            }
+            Happened::Reacted { conversation, seq } => {
+                self.message(conversation, *seq)
+                    .map(|message| Event::Reacted {
+                        conversation: message.conversation,
+                        seq: message.seq,
+                        reactions: message.reactions,
+                    })
             }
             Happened::Entered {
                 conversation,

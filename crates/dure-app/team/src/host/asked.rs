@@ -4,7 +4,7 @@
 //! other than a write would be carried out as.
 
 use super::{Caller, Host, Refusal};
-use crate::conversation::Sender;
+use crate::conversation::{DeliveryState, Sender};
 use crate::id::{DeliveryId, PrincipalId, PrincipalKind};
 use crate::names::action;
 use crate::policy::Actor;
@@ -66,7 +66,10 @@ impl Host<'_> {
 
     /// Who sent the delivery an agent's turn started with. The delivery
     /// must have gone to an agent of the same owner: the agent itself, or
-    /// the one whose turn it was started in.
+    /// the one whose turn it was started in. And its backend must have
+    /// taken it: one that was refused, withdrawn or never answered for
+    /// reached no agent, so no turn started with it and nothing is done in
+    /// its sender's name.
     fn started_by(&self, agent: &PrincipalId, delivery: &DeliveryId) -> Result<Sender, Refusal> {
         let found = self
             .facts
@@ -75,6 +78,9 @@ impl Host<'_> {
         let owner = self.owner_of(agent);
         if owner.is_none() || self.owner_of(&found.principal) != owner {
             return Err(Refusal::DeliveryNotYours);
+        }
+        if found.state != DeliveryState::Taken {
+            return Err(Refusal::DeliveryNotTaken);
         }
         Ok(found.sender)
     }
