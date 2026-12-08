@@ -89,7 +89,7 @@ pub(super) fn search(
 /// The conversations one search covers, and whether those are all the
 /// actor reads: the one named, if they may read it, or else the ones the
 /// rules list for them, up to [`MAX_SEARCHED`].
-fn searched(
+pub(super) fn searched(
     host: &Host<'_>,
     actor: &Actor,
     caller: &Caller,

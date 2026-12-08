@@ -326,10 +326,24 @@ fn an_agent_finds_for_whoever_asked_it_only_what_they_read() {
     );
 }
 
+/// Making this many channels in one go is more than one person changes in a
+/// while, unless the organization says otherwise.
+fn many_changes(world: &mut World) {
+    world.limit(
+        "member.changes",
+        LimitPlace::Organization,
+        Some(Limit {
+            max: 10_000,
+            window_ms: Some(60_000),
+        }),
+    );
+}
+
 /// As many as one search covers are all of them, unless there is one more.
 #[test]
 fn a_search_is_complete_when_it_covers_all_its_asker_reads() {
     let mut world = World::harbor();
+    many_changes(&mut world);
     // One they do not read, so the pages are not full.
     world.channel("prn-mina", "a-private", Visibility::Private);
     let ran_out = dure_team::policy::RelationRow {
@@ -364,16 +378,7 @@ fn a_search_is_complete_when_it_covers_all_its_asker_reads() {
 #[test]
 fn whoever_reads_more_conversations_than_one_search_covers_is_told() {
     let mut world = World::harbor();
-    // Making this many channels in one go is more than one person changes
-    // in a while, unless the organization says otherwise.
-    world.limit(
-        "member.changes",
-        LimitPlace::Organization,
-        Some(Limit {
-            max: 10_000,
-            window_ms: Some(60_000),
-        }),
-    );
+    many_changes(&mut world);
     // One more open channel than a search covers, in id order. Only the
     // last one, which the search does not reach, says the word.
     for nth in 0..=MAX_SEARCHED {
