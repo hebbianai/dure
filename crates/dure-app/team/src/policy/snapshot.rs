@@ -35,6 +35,17 @@ impl PolicySnapshot {
         self
     }
 
+    /// The devices of `principal` that are in use at `now_ms`, in the order
+    /// of their ids, at most `limit`.
+    pub fn devices_of(&self, principal: &PrincipalId, now_ms: i64, limit: usize) -> Vec<DeviceId> {
+        self.devices
+            .iter()
+            .filter(|(_, facts)| &facts.principal == principal && facts.in_use(now_ms))
+            .take(limit)
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
     pub fn add_device(&mut self, id: DeviceId, facts: DeviceFacts) -> &mut Self {
         self.devices.insert(id, facts);
         self

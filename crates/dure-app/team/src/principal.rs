@@ -60,6 +60,15 @@ pub struct DeviceFacts {
     pub expires_at_ms: Option<i64>,
 }
 
+impl DeviceFacts {
+    /// Whether it may be used at `now_ms`: it was not revoked, and its key
+    /// has not run out.
+    pub fn in_use(&self, now_ms: i64) -> bool {
+        self.standing == Standing::Active
+            && self.expires_at_ms.is_none_or(|expires| expires > now_ms)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OrganizationKind {
