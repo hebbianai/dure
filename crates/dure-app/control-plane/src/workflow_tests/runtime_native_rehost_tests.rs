@@ -845,7 +845,7 @@ async fn native_resume_reopens_a_terminally_stopped_native_runtime() {
 }
 
 #[tokio::test]
-async fn credential_transition_restarts_a_terminally_stopped_native_source() {
+async fn credential_transition_restarts_a_stopped_native_source_and_outlives_its_resumes() {
     let agent_id = AgentIdV1::new("native-transition-closed-agent").unwrap();
     let (root, state, launcher, _, _) = fixture_with_source_launch_authority(
         vec![LaunchOutcome::Succeed],
@@ -932,6 +932,70 @@ async fn credential_transition_restarts_a_terminally_stopped_native_source() {
         2,
     );
     assert_eq!(launcher.requests().len(), 1);
+    // Each resume replaces the selection without a transition, and only the
+    // last one keeps a receipt. The conversation's move outlives them.
+    for (revision, resume) in [(3, "resume-after-move-1"), (4, "resume-after-move-2")] {
+        let generation = WorkflowSessionGenerationV1 {
+            session_id: resume.into(),
+            workspace_id: "workspace-1".into(),
+            provider_id: ProviderIdV1::new("codex").unwrap(),
+            runner_principal: "resume-runner".into(),
+            runner_instance: format!("{resume}-instance"),
+            channel_epoch: revision.to_string(),
+            host_instance_id: format!("{resume}-host"),
+            terminal_epoch: format!("{resume}-terminal"),
+        };
+        write_ready_hmux_session(&state, &generation, "conversation-transition-closed");
+        let mut target = generation_json(
+            resume,
+            &generation.runner_principal,
+            &generation.runner_instance,
+            &generation.channel_epoch,
+            &generation.host_instance_id,
+            &generation.terminal_epoch,
+        );
+        target["workspaceId"] = json!(generation.workspace_id);
+        let response = dispatch(
+            &state,
+            &native_resume_request(
+                &state,
+                json!({
+                    "schemaVersion": 1,
+                    "agentId": agent_id,
+                    "operationId": resume,
+                    "providerId": "codex",
+                    "targetCredential": {
+                        "kind": "credential_reference", "referenceId": "account-b",
+                    },
+                    "providerConversationRef": "conversation-transition-closed",
+                    "permissionMode": "default",
+                    "launchIdempotencyKey": resume,
+                    "target": target,
+                }),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response["receipt"]["selectionRevision"], revision);
+    }
+    for (provider, conversation, moved) in [
+        ("codex", "conversation-transition-closed", true),
+        ("codex", "another-conversation", false),
+        ("claude", "conversation-transition-closed", false),
+    ] {
+        let mut request = native_resume_request(
+            &state,
+            json!({
+                "schemaVersion": 1, "providerId": provider, "conversationId": conversation,
+            }),
+        );
+        request.operation = "agent_runtime.conversation_account.inspect".into();
+        assert_eq!(
+            dispatch(&state, &request).await.unwrap(),
+            json!({ "schemaVersion": 1, "moved": moved }),
+            "{provider} {conversation}"
+        );
+    }
     assert!(
         state
             .store

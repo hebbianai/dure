@@ -5,6 +5,7 @@
 import { useCallback, useRef, useState } from "react";
 import { useAgentRuntimeLaunchSelectionHydration } from "@/components/panels/useAgentRuntimeLaunchSelectionHydration";
 import { useStructuredAgentRuntimeInvalidation } from "@/components/panels/useStructuredAgentRuntimeInvalidation";
+import { useRunningConversationPeers } from "@/components/sessions/useRunningConversationPeers";
 import { requestAgentCredentialTransition } from "@/lib/agents/agentCredentialTransition";
 import type { AgentRuntimeLaunchPresentation } from "@/lib/agents/agentRuntimeLaunchPresentation";
 import {
@@ -361,11 +362,13 @@ export function useNativeAgentPanelState(agent: Agent) {
 				)
 			: false,
 	);
+	const conversationPeers = useRunningConversationPeers(agentId);
 	return {
 		agentCwd,
 		terminalTitle,
 		activity,
 		exitedAtSignIn,
+		conversationPeers,
 		setAgentActivity,
 		accounts,
 		sshHosts,

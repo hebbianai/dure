@@ -1,6 +1,6 @@
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
-import { ManagedAgentRecoveryBar } from "@/components/sessions/ManagedAgentRecoveryBar";
+import { AgentExitedSessionSurface } from "@/components/agents/AgentExitedSessionSurface";
 import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
 import { t } from "@/lib/i18n";
 import { convertFileSrc } from "@/lib/ipc/core";
@@ -10,6 +10,7 @@ import {
 	publishHmuxPaneHealthObservation,
 } from "@/lib/terminal/hmuxPaneHealthStore";
 import { hmuxPaneHealthId } from "@/lib/terminal/terminalHealth";
+import { requestManagedRecovery } from "@/lib/workspace/pane/paneMenuSignals";
 import { durableAppStorage, useStore } from "@/store";
 import { hmuxSessionSummaryFixture } from "@/test/agentFixtures";
 import { managedRehostAgentFixture } from "@/test/managedRehostFixtures";
@@ -122,11 +123,15 @@ export async function probeConversationRegistrationReview() {
 		});
 		flushSync(() =>
 			root.render(
-				<ManagedAgentRecoveryBar
+				<AgentExitedSessionSurface
 					agentId={source.id}
 					panelId={`agent:${source.id}`}
 					binding={binding}
-					onAvailabilityChange={(shown, blocked) => {
+					activity="working"
+					authoritativeExit={false}
+					resuming={false}
+					structuredAttachRecoveryVisible={false}
+					onRecoveryAvailabilityChange={(shown, blocked) => {
 						available = shown;
 						deadInput = blocked;
 					}}
@@ -200,14 +205,17 @@ export async function probeConversationRegistrationReview() {
 		)
 			throw new Error("Live attachment retained automatic recovery");
 		useStore.getState().setHmuxSessionMetadata(healthy);
-		useStore.setState({ agents: [source, peer] });
+		flushSync(() => useStore.setState({ agents: [source, peer] }));
+		if (container.querySelector("button") || available || scans || creates)
+			throw new Error("A running peer covered a live pane");
+		// The pane menu's review line sends this request.
+		requestManagedRecovery(`agent:${source.id}`);
 		await waitFor(
-			"working pane notice missing",
-			() => Boolean(button(t("sessions.duplicates.review"))) && available,
+			"requested review missing",
+			() => available && container.textContent?.includes(peer.name) === true,
 		);
-		if ([scans, creates].some((count) => count !== 0) || deadInput)
-			throw new Error("Notice performed work or disabled input");
-		button(t("sessions.duplicates.review"))?.click();
+		if (creates || deadInput)
+			throw new Error("Review replaced the session or disabled input");
 		await waitFor("exact history picker missing", () =>
 			Boolean(container.querySelector("select")),
 		);
@@ -245,7 +253,14 @@ export async function probeConversationRegistrationReview() {
 		});
 		await waitFor(
 			"notice did not follow the newer registration",
-			() => !available && !container.textContent?.includes(peer.name),
+			() => !container.textContent?.includes(peer.name),
+		);
+		container
+			.querySelector<HTMLButtonElement>(`[aria-label="${t("common.cancel")}"]`)
+			?.click();
+		await waitFor(
+			"cancelled review still covers the pane",
+			() => !available && !container.querySelector("button"),
 		);
 		await durableAppStorage.flush();
 		return {

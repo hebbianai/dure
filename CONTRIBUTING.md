@@ -461,15 +461,19 @@ a virtual display. It is not part of `Public repository checks`.
 Hosted macOS runners are the account's scarcest runners, and main and release
 work gets them first: the Release workflow on `main`, and the public checks on
 `main` or a release tag. Every other job on a hosted macOS runner (the Hmux,
-desktop and shared-protocol checks of a pull request, the Windows installer's
-macOS supply, a dispatch on another branch such as the checks the Dependabot
-jobs start, and the release build rehearsal) first waits for its
-[hosted macOS turn](.github/workflows/hosted-macos-turn.yml): a Linux job that
-waits while a release is unfinished, or while a main run is queued behind
-another or still has hosted macOS jobs waiting for a runner. The wait ends after 90 minutes, on any API error, or when the
-repository's API budget runs low, so it can delay checks but never skips or
-fails them; its step summary names the runs it waited for. The Linux package
-workflow's macOS job does not wait, because releases call that workflow.
+desktop and shared-protocol checks of a pull request, the macOS supply of the
+Windows installer and of the Linux packages, a dispatch on another branch such
+as the checks the Dependabot jobs start, and the release build rehearsal) first
+waits for its [hosted macOS turn](.github/workflows/hosted-macos-turn.yml) while
+a release is unfinished, or while a main run is queued behind another or still
+has hosted macOS jobs waiting for a runner. Each of these workflows has one run
+waiting on a Linux runner at a time; the others queue behind it without a
+runner, because the account runs at most 20 jobs at once and waiting jobs would
+take the release's places. A run waits for a release for up to 5 hours and for
+main runs for up to 90 minutes, and it stops when three checks in a row fail, so
+the wait can delay checks but never skips or fails them; its step summary names
+the runs it waited for. Rerunning only failed jobs does not ask for a new turn,
+so rerun hosted macOS jobs after the release.
 
 Dependabot pull requests skip the Windows desktop installer when they open or
 update, so a batch of dependency bumps does not crowd those runners during the

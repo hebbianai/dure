@@ -84,6 +84,7 @@ export function AgentExitedSessionSurface({
 					inspectConfirmedExit={false}
 					inspectUnknownExit={!authoritativeExit}
 					forceConversationSelection={recoveryRequested}
+					onDismissSelection={() => setRecoveryRequestedFor(undefined)}
 					disabled={resuming}
 					onOpenShell={onOpenShell}
 					onTransitioningChange={onTransitioningChange}

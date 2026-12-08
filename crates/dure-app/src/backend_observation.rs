@@ -18,6 +18,7 @@ pub fn is_durable_agent_observation(operation: &str) -> bool {
             | "agent_runtime.changes.subscribe"
             | "agent_runtime.inspect"
             | "agent_runtime.projection.inspect"
+            | "agent_runtime.conversation_account.inspect"
             | "agent_runtime.native_session.resolve.v1"
             | "agent_runtime.repair_intent.inspect.v1"
             | "agent_runtime.final_response.read"
@@ -45,6 +46,7 @@ mod tests {
             "agent_runtime.changes.subscribe",
             "agent_runtime.inspect",
             "agent_runtime.projection.inspect",
+            "agent_runtime.conversation_account.inspect",
             "agent_runtime.native_session.resolve.v1",
             "agent_runtime.repair_intent.inspect.v1",
             "agent_runtime.final_response.read",
