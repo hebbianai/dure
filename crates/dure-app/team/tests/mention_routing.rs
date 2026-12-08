@@ -134,7 +134,7 @@ fn a_reply_in_a_thread_an_agent_started_reaches_that_agent_unnamed() {
     let started = world
         .link("prn-mina")
         .as_agent(&agent("lead"), &command, NOW);
-    let Ok(Reply::Posted { seq: root }) = started else {
+    let Ok(Reply::Posted { seq: root, .. }) = started else {
         panic!("the lead posts: {started:?}");
     };
     // What an agent writes is never delivered back to it.
@@ -209,7 +209,7 @@ fn an_agent_s_mention_of_another_agent_goes_back_to_the_person_it_works_for() {
         .link("prn-mina")
         .as_agent(&agent("lead"), &command, NOW)
         .expect("posted");
-    let Reply::Posted { seq } = relayed else {
+    let Reply::Posted { seq, .. } = relayed else {
         panic!("posted: {relayed:?}")
     };
     let made: Vec<_> = world
@@ -229,9 +229,10 @@ fn an_agent_s_mention_of_another_agent_goes_back_to_the_person_it_works_for() {
 
     // An agent working for nobody reaches another agent in its owner's name.
     let own = world.message("design", None, "bot, a question of my own", &[&bot]);
-    let Ok(Reply::Posted { seq }) = world
-        .link("prn-mina")
-        .as_agent(&agent("reviewer"), &own, NOW)
+    let Ok(Reply::Posted { seq, .. }) =
+        world
+            .link("prn-mina")
+            .as_agent(&agent("reviewer"), &own, NOW)
     else {
         panic!("the reviewer posts");
     };
@@ -457,7 +458,7 @@ fn a_request_relayed_through_someone_else_s_agent_is_not_its_owner_s() {
     world.turn_starts("prn-theo", "bot", TurnCause::Unattributed);
     let relay = world.message("design", Some(asked), "Mina asks: ...", &[&reviewer, &lead]);
     let relayed = world.link("prn-theo").as_agent(&agent("bot"), &relay, NOW);
-    let Ok(Reply::Posted { seq }) = relayed else {
+    let Ok(Reply::Posted { seq, .. }) = relayed else {
         panic!("the bot relays: {relayed:?}")
     };
     let sent: Vec<_> = world
@@ -559,7 +560,10 @@ fn a_backend_names_only_a_delivery_that_went_to_its_own_person_s_agents() {
     // Naming none, the bot speaks for Theo and nobody else.
     assert_eq!(
         world.host.run(&world.policy, &forged(None), &post),
-        Ok(Reply::Posted { seq: 2 })
+        Ok(Reply::Posted {
+            seq: 2,
+            not_delivered: Vec::new(),
+        })
     );
     let sent = world
         .host
@@ -653,7 +657,7 @@ fn an_agent_reads_as_itself_for_whoever_it_is_working_for() {
         {
             Ok(Answer::Conversations { items, .. }) => items
                 .iter()
-                .map(|found| found.id.to_string())
+                .map(|found| found.conversation.id.to_string())
                 .collect::<Vec<_>>(),
             other => panic!("the lead's conversations: {other:?}"),
         }
@@ -744,7 +748,7 @@ fn an_agent_changes_a_message_only_for_whom_it_wrote_it() {
 
     // Under its owner, the lead posts a status.
     let status = world.message("design", None, "status: green", &[]);
-    let Ok(Reply::Posted { seq: own }) = as_lead(&mut world, status) else {
+    let Ok(Reply::Posted { seq: own, .. }) = as_lead(&mut world, status) else {
         panic!("posted")
     };
     // Theo asks it something, and it answers him.
@@ -758,7 +762,7 @@ fn an_agent_changes_a_message_only_for_whom_it_wrote_it() {
     assert_eq!(world.link("prn-mina").deliver(NOW).len(), 1);
     world.turn_starts("prn-mina", "lead", TurnCause::Unattributed);
     let answer = world.message("design", Some(asked), "it is green", &[]);
-    let Ok(Reply::Posted { seq: for_theo }) = as_lead(&mut world, answer) else {
+    let Ok(Reply::Posted { seq: for_theo, .. }) = as_lead(&mut world, answer) else {
         panic!("posted")
     };
 
@@ -808,7 +812,7 @@ fn an_agent_s_mention_is_withdrawn_when_the_person_it_worked_for_loses_their_pla
         &[&reviewer],
     );
     let relayed = world.link("prn-mina").as_agent(&agent("lead"), &relay, NOW);
-    let Ok(Reply::Posted { seq }) = relayed else {
+    let Ok(Reply::Posted { seq, .. }) = relayed else {
         panic!("the lead relays: {relayed:?}")
     };
 
@@ -901,7 +905,7 @@ fn whoever_may_write_but_not_call_on_agents_reaches_no_agent() {
     let started = world
         .link("prn-mina")
         .as_agent(&agent("lead"), &status, NOW);
-    let Ok(Reply::Posted { seq: root }) = started else {
+    let Ok(Reply::Posted { seq: root, .. }) = started else {
         panic!("the lead posts: {started:?}")
     };
 

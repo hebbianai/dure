@@ -2,7 +2,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::id::{AgentRef, ClientId, DeliveryId, HomeId, PrincipalId, PrincipalKind, ResourceId};
+use crate::id::{
+    AgentRef, ClientId, DeliveryId, HomeId, LimitKind, PrincipalId, PrincipalKind, ResourceId,
+};
 use crate::policy::MAX_REQUESTERS;
 
 /// The longest message body, in bytes.
@@ -77,6 +79,22 @@ pub struct Message {
     /// How many replies a top-level message has.
     #[serde(default)]
     pub replies: u32,
+    /// The agents the message would have reached and did not, because a
+    /// limit stopped the delivery. The message itself was posted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_delivered: Vec<NotDelivered>,
+}
+
+/// One agent a message did not reach, and the limit that stopped it.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotDelivered {
+    pub agent: PrincipalId,
+    pub limit: LimitKind,
+    /// When that limit's window ends, when it has one. The loop guard has
+    /// none: it ends when a person writes in the conversation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until_ms: Option<i64>,
 }
 
 /// Which messages of a conversation or thread, in sequence order.

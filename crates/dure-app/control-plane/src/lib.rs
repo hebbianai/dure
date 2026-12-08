@@ -720,6 +720,8 @@ struct ServiceState {
     agent_runtime_changes: agent_change_feed::AgentChangeTopic,
     agent_manager_changes: agent_change_feed::AgentChangeTopic,
     agent_runtime_recovery_wake: Notify,
+    /// The runtimes an account switch started that recovery waits on.
+    native_recovery_watches: agent_recovery::TargetWatches,
     stable_runtime_requests: agent_runtime_recovery::StableRuntimeRequests,
     managed_rehost_recovery_wake: Notify,
     goal_wakeup: Notify,
@@ -4059,6 +4061,7 @@ async fn dispatch_authorized(
         | "agent_runtime.repair_intent.inspect.v1"
         | "agent_runtime.inspect"
         | "agent_runtime.projection.inspect"
+        | "agent_runtime.conversation_account.inspect"
         | "agent_runtime.native_session.resolve.v1"
         | "agent_runtime.native.read"
         | "agent_runtime.native.input"

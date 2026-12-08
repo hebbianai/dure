@@ -133,6 +133,17 @@ impl ManagedBackendCoordinatorHandle {
         }
     }
 
+    /// Call `ready` each time the backend can be used again: once it has
+    /// started, and after every recovery. Ends with the coordinator.
+    pub(crate) async fn each_time_ready(&self, ready: impl Fn()) {
+        let mut phases = self.0.phase.subscribe();
+        while phases.changed().await.is_ok() {
+            if matches!(*phases.borrow_and_update(), Phase::Ready(..)) {
+                ready();
+            }
+        }
+    }
+
     pub(crate) async fn wait_before_request(
         &self,
         profile: &BackendProfile,
@@ -452,5 +463,28 @@ mod tests {
         );
         assert!(handle.wait_for_startup().await.is_ok());
         assert_eq!(publications.load(Ordering::SeqCst), 1);
+    }
+
+    /// What waits for a usable backend hears of every start and recovery, and
+    /// of none that failed.
+    #[tokio::test]
+    async fn each_start_and_recovery_is_told_when_it_worked() {
+        let (handle, _requests) = coordinator_channel(Phase::Starting);
+        let (tell, mut told) = mpsc::unbounded_channel();
+        let watched = handle.clone();
+        tokio::spawn(async move {
+            watched.each_time_ready(|| tell.send(()).unwrap()).await;
+        });
+        tokio::task::yield_now().await;
+
+        handle.publish(Phase::StartupFailed("backend_reconcile_failed"));
+        let nothing = tokio::time::timeout(Duration::from_millis(50), told.recv()).await;
+        assert!(nothing.is_err(), "a failed start was told");
+        for incident in 0..2 {
+            handle.publish(Phase::Ready(None, incident));
+            tokio::time::timeout(Duration::from_secs(3), told.recv())
+                .await
+                .expect("a usable backend was not told");
+        }
     }
 }

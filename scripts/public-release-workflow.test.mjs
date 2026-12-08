@@ -554,7 +554,7 @@ test.each(["build", "draft"])(
 
 test("draft recovery knows every job a release run lists, and no other", () => {
   // A job missing here makes recovery refuse every failed draft as an unexpected job.
-  const linux = YAML.parse(fs.readFileSync(".github/workflows/linux-desktop.yml", "utf8"));
+  const linux = YAML.parse(fs.readFileSync(".github/workflows/linux-desktop-build.yml", "utf8"));
   const listed = Object.entries(workflow.jobs).flatMap(([key, job]) =>
     key === "linux-packages"
       ? Object.values(linux.jobs).map((called) => `linux-packages / ${called.name}`)
@@ -719,7 +719,7 @@ test("the release leases its signing host from pre-tag admission until a final j
 });
 
 const linuxWorkflow = YAML.parse(
-  fs.readFileSync(".github/workflows/linux-desktop.yml", "utf8"),
+  fs.readFileSync(".github/workflows/linux-desktop-build.yml", "utf8"),
 );
 const evaluateIf = (expression, needs, vars = {}) =>
   new Function(
@@ -733,7 +733,7 @@ const evaluateIf = (expression, needs, vars = {}) =>
 test("Linux packages stay off until the repository variable switches them on", () => {
   const packages = workflow.jobs["linux-packages"];
   expect(packages.needs).toBe("version");
-  expect(packages.uses).toBe("./.github/workflows/linux-desktop.yml");
+  expect(packages.uses).toBe("./.github/workflows/linux-desktop-build.yml");
   expect(packages.with).toEqual({
     ref: "${{ needs.version.outputs.release_sha }}",
     "tauri-config": "src-tauri/tauri.beta.conf.json",
@@ -755,7 +755,7 @@ test("Linux packages stay off until the repository variable switches them on", (
 
 test("Linux packages build on hosted runners that receive no credentials", () => {
   expect(linuxWorkflow.permissions).toEqual({ contents: "read" });
-  expect(Object.keys(linuxWorkflow.on).sort()).toEqual(["pull_request", "workflow_call", "workflow_dispatch"]);
+  expect(Object.keys(linuxWorkflow.on)).toEqual(["workflow_call"]);
   for (const [name, job] of Object.entries(linuxWorkflow.jobs)) {
     expect(JSON.stringify(job["runs-on"]), name).not.toContain("self-hosted");
     expect(JSON.stringify(job), name).not.toMatch(/secrets\.|TAURI_SIGNING|APPLE_/);

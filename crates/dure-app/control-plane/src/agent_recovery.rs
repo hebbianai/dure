@@ -11,8 +11,11 @@
 mod native_scan;
 mod target_wait;
 
+#[cfg(test)]
+pub(crate) use native_scan::scan;
 pub(crate) use native_scan::scan_native_failures;
-use target_wait::TargetWait;
+pub(crate) use target_wait::TargetWatches;
+use target_wait::{TargetFacts, TargetStep};
 
 use dure_app::{
     AccountRecoveryCauseV1, AgentCheckpointBindingAuthorityV1, AgentExecutionProfileV1, AgentIdV1,
@@ -476,6 +479,9 @@ pub(crate) async fn advance(
         .await
         .map_err(|_| "agent_recovery_store_failed")?;
     let result = advance_locked(state, agent_id).await;
+    if !result.is_ok_and(AgentRecoveryHoldV1::owns) {
+        state.native_recovery_watches.settle(agent_id);
+    }
     let after = state
         .store
         .latest_agent_recovery(agent_id)
@@ -845,63 +851,61 @@ async fn continue_native(
                 && Some(selection.revision) == record.source_selection_revision.checked_add(1)
         }
     };
-    // A Host that cannot answer yet is not ready; the selection still
-    // decides whether recovery owns the Agent.
-    let observed = stable_native(state, &record.agent_id).await?.and_then(
-        |(selection, authority, inspection)| Some((selection, authority, inspection.ok()?)),
-    );
-    let still_owned = match &observed {
-        Some((selection, _, _)) => owns(selection) && policy_allows(state, &attempt).await?,
-        // The Host may still be starting; the selection decides ownership.
-        None => match read_locked(state, &record.agent_id)
-            .await
-            .map_err(|_| "agent_recovery_store_failed")?
-        {
-            AgentRuntimeObservedV1::Stable { selection, .. } => owns(&selection),
-            _ => false,
-        },
+    let Some((selection, authority, inspection)) = stable_native(state, &record.agent_id)
+        .await?
+        .filter(|(selection, _, _)| owns(selection))
+    else {
+        return stop(state, &attempt, AgentRecoveryStopV1::Superseded).await;
     };
-    if !still_owned {
+    if !policy_allows(state, &attempt).await? {
         return stop(state, &attempt, AgentRecoveryStopV1::Superseded).await;
     }
-    let wait = TargetWait::of(observed.as_ref().map(|(_, _, inspection)| inspection));
-    let ready = observed.and_then(|(selection, authority, inspection)| {
-        let conversation = crate::agent_runtime_transition_apply::native_source_conversation(
-            &authority,
-            &inspection,
-        )?;
-        let takes_prompt = if after_reset {
-            inspection.attention_id() == Some(record.native_failure.attention_id.as_str())
-                && inspection.settled_turn_failure().is_some()
-        } else {
-            inspection.is_agent_quiescent()
-        };
-        takes_prompt.then_some((
-            WorkflowSessionGenerationV1 {
-                session_id: authority.binding.session_id,
-                workspace_id: authority.runtime_workspace_id,
-                provider_id: selection.provider_id,
-                runner_principal: authority.runner_principal,
-                runner_instance: authority.runner_instance,
-                channel_epoch: authority.channel_epoch,
-                host_instance_id: authority.host_instance_id,
-                terminal_epoch: authority.terminal_epoch,
-            },
-            conversation,
-        ))
+    // A Host that cannot answer says nothing; the selection above decided
+    // whether recovery still owns the Agent.
+    let inspection = inspection.ok();
+    let conversation = inspection.as_ref().and_then(|inspection| {
+        crate::agent_runtime_transition_apply::native_source_conversation(&authority, inspection)
     });
-    let Some((session, provider_conversation_id)) = ready else {
+    if let Some(committed_at_ms) = committed_at_ms {
+        let now = now_ms().map_err(|_| "agent_recovery_clock_unavailable")?;
+        let watches = &state.native_recovery_watches;
+        let epoch = authority.terminal_epoch.as_str();
+        let facts = inspection
+            .as_ref()
+            .map(|inspection| TargetFacts::of(inspection, conversation.is_some()));
+        match target_wait::next_step(
+            facts,
+            watches.asked_after_turns(&record.agent_id, epoch),
+            now.saturating_sub(committed_at_ms) > NATIVE_TARGET_READY_TIMEOUT_MS,
+        ) {
+            TargetStep::Deliver => {}
+            TargetStep::Starting => return Ok(AgentRecoveryHoldV1::Owned),
+            TargetStep::UntilChange => {
+                watches.wait(&record.agent_id, epoch, inspection.as_ref().zip(facts));
+                return Ok(AgentRecoveryHoldV1::Owned);
+            }
+            TargetStep::Stop(reason) => return stop(state, &attempt, reason).await,
+        }
+    } else if !inspection.as_ref().is_some_and(|inspection| {
+        inspection.attention_id() == Some(record.native_failure.attention_id.as_str())
+            && inspection.settled_turn_failure().is_some()
+    }) {
         // The source answered `may_start` in this pass, so after a reset the
         // next wake decides again.
-        let Some(committed_at_ms) = committed_at_ms else {
-            return Ok(AgentRecoveryHoldV1::Owned);
-        };
-        let now = now_ms().map_err(|_| "agent_recovery_clock_unavailable")?;
-        let expired = now.saturating_sub(committed_at_ms) > NATIVE_TARGET_READY_TIMEOUT_MS;
-        return match wait.ends(expired) {
-            Some(reason) => stop(state, &attempt, reason).await,
-            None => Ok(AgentRecoveryHoldV1::Owned),
-        };
+        return Ok(AgentRecoveryHoldV1::Owned);
+    }
+    let Some(provider_conversation_id) = conversation else {
+        return Ok(AgentRecoveryHoldV1::Owned);
+    };
+    let session = WorkflowSessionGenerationV1 {
+        session_id: authority.binding.session_id,
+        workspace_id: authority.runtime_workspace_id,
+        provider_id: selection.provider_id,
+        runner_principal: authority.runner_principal,
+        runner_instance: authority.runner_instance,
+        channel_epoch: authority.channel_epoch,
+        host_instance_id: authority.host_instance_id,
+        terminal_epoch: authority.terminal_epoch,
     };
     let delivery_idempotency_key = format!("recovery:{}", record.attempt_id);
     let claimed = state

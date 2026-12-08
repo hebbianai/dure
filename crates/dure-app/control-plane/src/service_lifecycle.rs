@@ -632,7 +632,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
             hmux_identity.clone(),
         ),
         browser: crate::browser_service::BrowserService::new(
-            backend_root,
+            backend_root.clone(),
             &descriptor.generation,
             &options.home,
         ),
@@ -643,6 +643,8 @@ pub async fn prepare_with_agent_conversation_runtimes(
             dure_phone_hub::push::PushService::new(
                 std::env::var(dure_phone_hub::push::ENDPOINT_ENV).ok(),
             ),
+            backend_root,
+            &descriptor.generation,
         ),
         descriptor,
         canonical_descriptor_path: descriptor_path,
@@ -684,6 +686,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
         agent_runtime_changes: crate::agent_runtime_changes::topic(),
         agent_manager_changes: crate::agent_manager::changes_topic(),
         agent_runtime_recovery_wake: Notify::new(),
+        native_recovery_watches: Default::default(),
         stable_runtime_requests: Default::default(),
         managed_rehost_recovery_wake: Notify::new(),
         goal_wakeup: Notify::new(),
