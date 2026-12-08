@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use crate::admission::{Counter, CounterKey, Limit, LimitPlace};
-use crate::audit::{AuditEntry, AuditRecord};
+use crate::audit::{AuditEntry, AuditRecord, Window};
 use crate::conversation::{Conversation, Delivery, DeliveryState, Message, Range, set_reaction};
 use crate::file::Upload;
 use crate::host::{
@@ -895,21 +895,21 @@ impl HostFacts for MemoryHost {
             .collect()
     }
 
-    fn denials_since(&self, caller: &PrincipalId, since_ms: i64, limit: usize) -> usize {
+    fn denials_in(&self, caller: &PrincipalId, window: &Window, limit: usize) -> usize {
         self.audit
             .borrow()
             .iter()
-            .filter(|entry| entry.record.at_ms >= since_ms)
+            .filter(|entry| window.contains(&entry.record.at_ms))
             .filter(|entry| &entry.record.caller == caller && entry.record.denied.is_some())
             .take(limit)
             .count()
     }
 
-    fn audited_since(&self, record: &AuditRecord, since_ms: i64) -> bool {
+    fn audited_in(&self, record: &AuditRecord, window: &Window) -> bool {
         self.audit
             .borrow()
             .iter()
-            .filter(|entry| entry.record.at_ms >= since_ms)
+            .filter(|entry| window.contains(&entry.record.at_ms))
             .any(|entry| entry.record.repeats(record))
     }
 

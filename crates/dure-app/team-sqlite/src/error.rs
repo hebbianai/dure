@@ -39,9 +39,11 @@ pub enum StoreError {
         what: &'static str,
         why: String,
     },
-    /// The store stopped before it answered: it was closed, or the request
-    /// itself failed.
-    Stopped,
+    /// The store was closed before it came to the request.
+    Closed,
+    /// The request itself failed, by a fault in the rules or this store.
+    /// Others are still served.
+    Failed,
     Sqlite(rusqlite::Error),
     Io(std::io::Error),
 }
@@ -75,7 +77,8 @@ impl fmt::Display for StoreError {
                 write!(formatter, "the change does not fit what is stored: {what}")
             }
             Self::Corrupt { what, why } => write!(formatter, "stored {what} is invalid: {why}"),
-            Self::Stopped => write!(formatter, "the store stopped before it answered"),
+            Self::Closed => write!(formatter, "the store is closed"),
+            Self::Failed => write!(formatter, "the request failed"),
             Self::Sqlite(error) => write!(formatter, "sqlite: {error}"),
             Self::Io(error) => write!(formatter, "io: {error}"),
         }

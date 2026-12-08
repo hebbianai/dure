@@ -532,9 +532,10 @@ pub enum Change {
 
 impl Change {
     /// Whether it adds to what the organization keeps. Such a change is not
-    /// taken while the disk is full ([`Disk::Full`](super::Disk)). What takes something away, settings and
-    /// what the host itself keeps count of are: they are small, bounded, or
-    /// the way out.
+    /// taken while the disk is full ([`Disk::Full`](super::Disk)). What
+    /// takes something away is, and so is what is small and goes with
+    /// reading and taking away: settings, read marks, counts, and what the
+    /// logs say of them.
     pub fn adds(&self) -> bool {
         match self {
             Self::PutConversation(_)

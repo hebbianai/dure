@@ -26,4 +26,4 @@ mod store;
 mod tests;
 
 pub use error::StoreError;
-pub use store::TeamStore;
+pub use store::{Ports, TeamStore};

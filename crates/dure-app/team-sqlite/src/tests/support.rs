@@ -22,7 +22,7 @@ use tempfile::TempDir;
 
 use crate::error::StoreError;
 use crate::row;
-use crate::store::{Organization, TeamStore};
+use crate::store::{Organization, Ports, TeamStore};
 
 pub(super) const HARBOR: &str = "org-harbor";
 pub(super) const NOW: i64 = 1_700_000_000_000;
@@ -117,8 +117,11 @@ pub(super) fn set_row(id: &str, of: &str, role: &str, object: ResourceRef) -> Re
     row(id, subject, role, object)
 }
 
-fn client(of: &str, named: &str) -> ClientId {
-    ClientId::new(format!("{of}-{}", named.replace(' ', "-"))).expect("a client id")
+/// One client id for one text, whatever is in it.
+fn client(of: &str, text: &str) -> ClientId {
+    let letters = text.chars().filter(char::is_ascii_alphanumeric);
+    let start: String = letters.take(40).collect();
+    ClientId::new(format!("{of}-{}-{start}", text.len())).expect("a client id")
 }
 
 /// Makes an open channel.
@@ -144,7 +147,7 @@ pub(super) fn post(conversation: &ResourceId, thread: Option<u64>, body: &str) -
 
 /// Ids that go on counting when the store they are for is opened again.
 #[derive(Clone, Default)]
-pub(super) struct SharedIds(Arc<Mutex<Ids>>);
+struct SharedIds(Arc<Mutex<Ids>>);
 
 impl SharedIds {
     fn ids(&self) -> MutexGuard<'_, Ids> {
@@ -178,17 +181,41 @@ impl IdSource for SharedIds {
     }
 }
 
-/// Harbor in one file, with its people.
-pub(super) async fn harbor(directory: &TempDir) -> TeamStore {
-    harbor_with(directory, SharedIds::default()).await
+/// Whoever runs Harbor, and what they were told was stored.
+#[derive(Clone, Default)]
+pub(super) struct Runner {
+    ids: SharedIds,
+    told: Arc<Mutex<Vec<Change>>>,
 }
 
-async fn harbor_with(directory: &TempDir, ids: SharedIds) -> TeamStore {
+impl Runner {
+    pub(super) fn ports(&self) -> Ports {
+        let told = self.told.clone();
+        Ports {
+            ids: Box::new(self.ids.clone()),
+            stored: Box::new(move |changes| {
+                told.lock().expect("no test fails here").extend(changes);
+            }),
+        }
+    }
+
+    /// What was stored since this was last asked.
+    pub(super) fn told(&self) -> Vec<Change> {
+        std::mem::take(&mut self.told.lock().expect("no test fails here"))
+    }
+}
+
+/// Harbor in one file, with its people.
+pub(super) async fn harbor(directory: &TempDir) -> TeamStore {
+    harbor_run_by(directory, &Runner::default()).await
+}
+
+pub(super) async fn harbor_run_by(directory: &TempDir, runner: &Runner) -> TeamStore {
     let facts = OrganizationFacts {
         kind: OrganizationKind::Team,
         person: None,
     };
-    let store = TeamStore::create(directory.path(), org(HARBOR), facts, Box::new(ids))
+    let store = TeamStore::create(directory.path(), org(HARBOR), facts, runner.ports())
         .await
         .expect("Harbor is created");
     in_a_hurry(&store).await;
@@ -242,7 +269,9 @@ pub(super) async fn stored(store: &TeamStore, changes: Vec<Change>) -> Result<()
         answer: Ok(()),
         changes,
     });
-    written.await.map(|_| ())
+    written
+        .await
+        .map(|answer| answer.expect("not asked of the rules"))
 }
 
 /// Looks at the store through the core's own lookups.
@@ -250,13 +279,11 @@ pub(super) async fn look<T: Send + 'static>(
     store: &TeamStore,
     at: impl FnOnce(&dyn HostFacts) -> T + Send + 'static,
 ) -> Result<T, StoreError> {
-    let served = store
-        .serve(move |host, _| Served {
-            answer: Ok(at(host.facts)),
-            changes: Vec::new(),
-        })
-        .await?;
-    Ok(served.answer.expect("looking is not refused"))
+    let seen = store.serve(move |host, _| Served {
+        answer: Ok(at(host.facts)),
+        changes: Vec::new(),
+    });
+    Ok(seen.await?.expect("not asked of the rules"))
 }
 
 /// Both hosts. Everything asked of one is asked of the other, and they
@@ -266,15 +293,16 @@ pub(super) struct Both {
     pub(super) memory: MemoryHost,
     pub(super) store: TeamStore,
     pub(super) directory: TempDir,
-    ids: SharedIds,
+    runner: Runner,
     alerted: usize,
 }
 
 impl Both {
     pub(super) async fn harbor() -> Self {
         let directory = tempfile::tempdir().expect("a directory");
-        let ids = SharedIds::default();
-        let store = harbor_with(&directory, ids.clone()).await;
+        let runner = Runner::default();
+        let store = harbor_run_by(&directory, &runner).await;
+        runner.told();
         let organization = OrganizationFacts {
             kind: OrganizationKind::Team,
             person: None,
@@ -305,7 +333,7 @@ impl Both {
             memory,
             store,
             directory,
-            ids,
+            runner,
             alerted: 0,
         }
     }
@@ -314,6 +342,7 @@ impl Both {
     pub(super) async fn apply(&mut self, changes: Vec<Change>) {
         self.memory.apply(changes.clone());
         stored(&self.store, changes).await.expect("stored");
+        self.runner.told();
     }
 
     pub(super) async fn run(
@@ -322,22 +351,21 @@ impl Both {
         command: &Command,
     ) -> Result<Reply, Refusal> {
         let expected = self.memory.run(&self.policy, caller, command);
-        let served = self
+        let answer = self
             .store
             .run(caller.clone(), command.clone())
             .await
             .unwrap_or_else(|error| panic!("{command:?} by {caller:?}: {error}"));
-        assert_eq!(served.answer, expected, "{command:?} by {caller:?}");
-        // The alerts a request raised come back with it.
-        let raised: Vec<_> = served
-            .changes
-            .iter()
+        assert_eq!(answer, expected, "{command:?} by {caller:?}");
+        // Whoever sends alerts is told of each.
+        let told = self.runner.told().into_iter();
+        let raised: Vec<_> = told
             .filter_map(|change| match change {
                 Change::Alert(alert) => Some(alert),
                 _ => None,
             })
             .collect();
-        let expected_alerts: Vec<_> = self.memory.alerts()[self.alerted..].iter().collect();
+        let expected_alerts = &self.memory.alerts()[self.alerted..];
         assert_eq!(raised, expected_alerts, "{command:?} by {caller:?}");
         self.alerted = self.memory.alerts().len();
         expected
@@ -345,12 +373,12 @@ impl Both {
 
     pub(super) async fn ask(&self, caller: &Caller, query: &Query) -> Result<Answer, Refusal> {
         let expected = self.memory.ask(&self.policy, caller, query);
-        let served = self
+        let answer = self
             .store
             .ask(caller.clone(), query.clone())
             .await
             .unwrap_or_else(|error| panic!("{query:?} by {caller:?}: {error}"));
-        assert_eq!(served.answer, expected, "{query:?} by {caller:?}");
+        assert_eq!(answer, expected, "{query:?} by {caller:?}");
         expected
     }
 
@@ -381,8 +409,7 @@ impl Both {
     /// Closes the file and opens it again.
     pub(super) async fn reopen(&mut self) {
         self.store.clone().close().await.expect("closed");
-        let ids = Box::new(self.ids.clone());
-        self.store = TeamStore::open(self.directory.path(), org(HARBOR), ids)
+        self.store = TeamStore::open(self.directory.path(), org(HARBOR), self.runner.ports())
             .await
             .expect("opened again");
         in_a_hurry(&self.store).await;

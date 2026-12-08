@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use dure_team::admission::{AGENT_RUN, CounterKey, LIMITS, Limit, LimitPlace, MEMBER_ALERTS};
-use dure_team::audit::{AuditRecord, window_start};
+use dure_team::audit::{AUDIT_WINDOW_MS, AuditRecord, window};
 use dure_team::conversation::{Range, Visibility, dm_parties};
 use dure_team::host::{
     Answer, Caller, Change, Command, HostFacts, MAX_BEHIND, Query, Refusal, Reply, Settlement,
@@ -847,8 +847,15 @@ fn host_lookups(
     for after in [1, 7, u64::MAX] {
         assert_eq!(store.audit_after(after, 5), memory.audit_after(after, 5));
     }
-    let window = window_start(now_ms);
-    let times = [0, window, window - 300_000, now_ms, now_ms + 1, i64::MAX];
+    let this = window(now_ms);
+    let windows = [
+        this.clone(),
+        window(now_ms - AUDIT_WINDOW_MS),
+        window(now_ms + AUDIT_WINDOW_MS),
+        0..now_ms,
+        now_ms..i64::MAX,
+        this.start..this.start,
+    ];
     for entry in entries.iter().rev().take(60) {
         let other_device = AuditRecord {
             device: DeviceId::new("dev-other").ok(),
@@ -861,23 +868,25 @@ fn host_lookups(
             },
             ..entry.record.clone()
         };
+        let at = entry.record.at_ms;
+        let around = [window(at), at..at + 1, at + 1..i64::MAX, 0..at];
         for record in [&entry.record, &other_device, &other_org] {
-            for since in times.into_iter().chain([entry.record.at_ms]) {
+            for window in windows.iter().chain(&around) {
                 assert_eq!(
-                    store.audited_since(record, since),
-                    memory.audited_since(record, since),
-                    "{record:?} since {since}"
+                    store.audited_in(record, window),
+                    memory.audited_in(record, window),
+                    "{record:?} in {window:?}"
                 );
             }
         }
     }
     for person in people() {
-        for since in times {
+        for window in &windows {
             for limit in SIZES {
                 assert_eq!(
-                    store.denials_since(&person, since, limit),
-                    memory.denials_since(&person, since, limit),
-                    "{person} since {since}"
+                    store.denials_in(&person, window, limit),
+                    memory.denials_in(&person, window, limit),
+                    "{person} in {window:?}"
                 );
             }
         }

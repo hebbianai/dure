@@ -32,8 +32,8 @@ pub fn decide(
     };
     let reply = draft.carry_out(command)?;
     let mut changes = draft.finish();
-    // A command that only takes away, or says what was read, still works
-    // on a full disk: that is how space is made and how someone is removed.
+    // A command that only takes away still works on a full disk: whoever
+    // has to be removed is, and whoever wants to leave or delete does.
     if changes.iter().any(Change::adds) && host.facts.disk() == Disk::Full {
         return Err(Refusal::DiskLow);
     }

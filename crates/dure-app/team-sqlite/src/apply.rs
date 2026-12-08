@@ -115,8 +115,8 @@ impl Writer<'_> {
             }
             Change::Log { at_ms, happened } => self.log(*at_ms, happened),
             Change::Audit(entry) => self.audit(entry),
-            // An alert is no record. It goes to whoever ran the request,
-            // with the rest of what was stored.
+            // An alert is no record. Whoever sends alerts is told of it with
+            // the rest of what was stored.
             Change::Alert(_) => Ok(()),
 
             Change::AddAgent { .. } | Change::SetManagers { .. } => {

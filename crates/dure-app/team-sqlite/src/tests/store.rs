@@ -1,27 +1,26 @@
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-
 use dure_team::audit::seal;
 use dure_team::conversation::Message;
 use dure_team::file::Received;
-use dure_team::host::{Answer, Change, Command, Disk, Query, Refusal, Reply, Served};
+use dure_team::host::{
+    Answer, Change, Command, Disk, Happened, Query, Refusal, Reply, Served, serve_command,
+};
 use dure_team::id::{AgentRef, ClientId, HomeId, OrgId, ResourceId};
 use dure_team::notify::NotificationPref;
 use dure_team::resource::{ResourceRef, Scope};
 use dure_team::retention::Retention;
 
 use super::support::{
-    Both, HARBOR, NOW, caller, channel, harbor, look, person_row, post, principal, resource,
-    set_row, stored,
+    Both, HARBOR, NOW, Runner, caller, channel, harbor, harbor_run_by, look, org, person_row, post,
+    principal, resource, set_row, stored,
 };
 use crate::disk::Floors;
 use crate::error::StoreError;
-use crate::store::{Organization, TeamStore};
+use crate::store::{Organization, Ports, TeamStore};
 
 /// Makes `general` as Mina.
 async fn general(store: &TeamStore) -> ResourceId {
-    let served = store.run(caller("prn-mina", NOW), channel("general")).await;
-    match served.expect("served").answer {
+    let made = store.run(caller("prn-mina", NOW), channel("general")).await;
+    match made.expect("served") {
         Ok(Reply::Conversation { id }) => id,
         other => panic!("general is made: {other:?}"),
     }
@@ -231,7 +230,7 @@ async fn a_row_that_cannot_be_read_answers_nothing() {
     let served = store
         .run(caller("prn-mina", NOW), post(&general, None, "hello"))
         .await;
-    assert!(served.expect("served").answer.is_ok());
+    assert!(served.expect("served").is_ok());
     let damage = |sql: &'static str| {
         store.with(move |harbor| harbor.connection.execute_batch(sql).expect("damaged"))
     };
@@ -270,7 +269,7 @@ async fn a_row_that_cannot_be_read_answers_nothing() {
         .ask(caller("prn-mina", NOW), timeline)
         .await
         .expect("served");
-    assert!(matches!(read.answer, Ok(Answer::Messages(page)) if page.messages.len() == 1));
+    assert!(matches!(read, Ok(Answer::Messages(page)) if page.messages.len() == 1));
 }
 
 #[tokio::test]
@@ -320,71 +319,151 @@ async fn a_request_that_panics_stores_nothing_and_stops_nobody_else() {
         panic!("a fault of this request's own, having read {organization:?}");
     });
     let lost = panics.await;
-    assert!(matches!(lost, Err(StoreError::Stopped)), "{lost:?}");
+    assert!(matches!(lost, Err(StoreError::Failed)), "{lost:?}");
     assert_eq!(contents(&store).await, before);
     general(&store).await;
+}
+
+/// Holds the store's thread until it is let go.
+struct Held {
+    let_go: std::sync::mpsc::Sender<()>,
+    holding: tokio::task::JoinHandle<()>,
+}
+
+impl Held {
+    async fn hold(store: &TeamStore) -> Self {
+        let (let_go, held) = std::sync::mpsc::channel();
+        let (holds, begins) = tokio::sync::oneshot::channel();
+        let store = store.clone();
+        let holding = tokio::spawn(async move {
+            let wait = move |_: &mut Organization| {
+                holds.send(()).expect("the test waits");
+                held.recv().expect("let go");
+            };
+            store.with(wait).await;
+        });
+        begins.await.expect("held");
+        Self { let_go, holding }
+    }
+
+    async fn let_go(self) {
+        self.let_go.send(()).expect("held");
+        self.holding.await.expect("finished");
+    }
+}
+
+/// Waits a moment for something that cannot happen yet, and gives it up.
+async fn gives_up<T>(waiting: impl Future<Output = T>) {
+    let moment = std::time::Duration::from_millis(50);
+    let given_up = tokio::time::timeout(moment, waiting).await;
+    assert!(given_up.is_err(), "the thread was held");
 }
 
 #[tokio::test]
 async fn a_request_nobody_waits_for_any_more_is_passed_over() {
     let directory = tempfile::tempdir().expect("a directory");
     let store = harbor(&directory).await;
-    // The thread is held while a request waits and is given up.
-    let (hold, held) = std::sync::mpsc::channel::<()>();
-    let (holds, begins_to_hold) = tokio::sync::oneshot::channel();
-    let holder = store.clone();
-    let holding = tokio::spawn(async move {
-        let wait = move |_: &mut Organization| {
-            holds.send(()).expect("the test waits");
-            held.recv()
-        };
-        holder.with(wait).await
-    });
-    begins_to_hold.await.expect("held");
-    let begun = Arc::new(AtomicBool::new(false));
-    let begins = begun.clone();
-    let waiting = store.serve(move |_, _| {
-        begins.store(true, Ordering::SeqCst);
-        Served {
-            answer: Ok(()),
-            changes: Vec::new(),
-        }
-    });
-    let given_up = tokio::time::timeout(std::time::Duration::from_millis(50), waiting).await;
-    assert!(given_up.is_err(), "the thread was held");
-    hold.send(()).expect("held");
-    holding.await.expect("finished").expect("let go");
+    let held = Held::hold(&store).await;
+    gives_up(store.run(caller("prn-mina", NOW), channel("given-up"))).await;
+    held.let_go().await;
     // Served after it, so its turn has come and gone.
     general(&store).await;
-    assert!(!begun.load(Ordering::SeqCst));
+    let found = look(&store, |facts| facts.channel_named("given-up")).await;
+    assert_eq!(found.expect("looked up"), None);
+}
+
+/// A message whose author's connection broke is a message like any other:
+/// whoever watches is woken and whoever it names is alerted.
+#[tokio::test]
+async fn what_is_stored_is_told_whether_or_not_anybody_waits_for_the_answer() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let runner = Runner::default();
+    let store = harbor_run_by(&directory, &runner).await;
+    let id = general(&store).await;
+    runner.told();
+
+    // The request has begun when it is given up.
+    let (begun, begins) = std::sync::mpsc::channel();
+    let (go_on, goes_on) = std::sync::mpsc::channel();
+    let message = post(&id, None, "hello");
+    let asks = caller("prn-mina", NOW);
+    let posting = store.serve(move |host, ids| {
+        begun.send(()).expect("the test waits");
+        goes_on.recv().expect("goes on");
+        serve_command(host, ids, &asks, &message)
+    });
+    gives_up(posting).await;
+    begins.recv().expect("begun");
+    go_on.send(()).expect("waiting");
+
+    let read = look(&store, move |facts| facts.message(&id, 1)).await;
+    assert!(read.expect("looked up").is_some(), "it is stored");
+    let told = runner.told();
+    let posted = |change: &Change| {
+        matches!(
+            change,
+            Change::Log {
+                happened: Happened::Posted { .. },
+                ..
+            }
+        )
+    };
+    assert!(told.iter().any(posted), "{told:?}");
+    // Nobody is told of what was not stored.
+    let general = look(&store, |facts| facts.channel_named("general")).await;
+    let general = general.expect("looked up").expect("general");
+    let on = resource("conversation", general.as_str());
+    let row = person_row("r-1", "prn-nobody", "conversation.member", on);
+    let refused = stored(&store, vec![Change::AddRelation(row)]).await;
+    assert!(refused.is_err());
+    assert_eq!(runner.told(), []);
+}
+
+/// Whoever is told of what was stored can fail at it. It is stored, and
+/// the request is answered.
+#[tokio::test]
+async fn a_fault_of_whoever_is_told_is_not_the_request_s() {
+    let directory = tempfile::tempdir().expect("a directory");
+    harbor(&directory).await.close().await.expect("closed");
+    let ports = Ports {
+        stored: Box::new(|changes| panic!("told of {} changes", changes.len())),
+        ..Runner::default().ports()
+    };
+    let store = TeamStore::open(directory.path(), org(HARBOR), ports).await;
+    let store = store.expect("opened");
+    let served = store.run(caller("prn-mina", NOW), channel("ops")).await;
+    assert!(served.expect("served").is_ok());
 }
 
 #[tokio::test]
 async fn closing_finishes_what_was_asked_before_and_stops_every_handle() {
     let directory = tempfile::tempdir().expect("a directory");
-    let store = harbor(&directory).await;
-    let other = store.clone();
-    let served = {
+    let runner = Runner::default();
+    let store = harbor_run_by(&directory, &runner).await;
+    let held = Held::hold(&store).await;
+    // Asked while the thread is held, in this order: a request, the close,
+    // and a request too late.
+    let run = |name: &'static str| {
         let store = store.clone();
-        tokio::spawn(async move { store.run(caller("prn-mina", NOW), channel("general")).await })
+        async move { store.run(caller("prn-mina", NOW), channel(name)).await }
     };
-    served
-        .await
-        .expect("finished")
-        .expect("served")
-        .answer
-        .expect("made");
-    store.close().await.expect("closed");
-    let late = other.run(caller("prn-mina", NOW), channel("late")).await;
-    assert!(matches!(late, Err(StoreError::Stopped)), "{late:?}");
-    assert!(matches!(other.close().await, Err(StoreError::Stopped)));
+    let (before, closed, after) = tokio::join!(run("before"), store.clone().close(), async {
+        let late = run("after");
+        let (late, ()) = tokio::join!(late, held.let_go());
+        late
+    });
+    before.expect("served").expect("made");
+    closed.expect("closed");
+    assert!(matches!(after, Err(StoreError::Closed)), "{after:?}");
+    let late = run("late").await;
+    assert!(matches!(late, Err(StoreError::Closed)), "{late:?}");
+    assert!(matches!(store.close().await, Err(StoreError::Closed)));
 
-    let ids = Box::new(dure_team::memory::Ids::default());
-    let store = TeamStore::open(directory.path(), OrgId::new(HARBOR).expect("an id"), ids)
+    let store = TeamStore::open(directory.path(), org(HARBOR), runner.ports())
         .await
         .expect("opened again");
     let found = look(&store, |facts| {
-        ["general", "late"].map(|name| facts.channel_named(name).is_some())
+        ["before", "after", "late"].map(|name| facts.channel_named(name).is_some())
     });
-    assert_eq!(found.await.expect("looked up"), [true, false]);
+    assert_eq!(found.await.expect("looked up"), [true, false, false]);
 }

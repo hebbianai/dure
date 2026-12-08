@@ -44,7 +44,10 @@ CREATE TABLE relation (
 CREATE INDEX relation_on_object ON relation (object_kind, object_id, principal);
 CREATE INDEX relation_of_principal ON relation (principal, object_kind, object_id)
     WHERE principal IS NOT NULL;
-CREATE INDEX relation_of_set ON relation (object_kind, object_id) WHERE principal IS NULL;
+-- `principal` is always null here. It is named because SQLite then prefers
+-- this index to `relation_on_object` for rows whose subject is a set.
+CREATE INDEX relation_of_set ON relation (object_kind, object_id, principal)
+    WHERE principal IS NULL;
 
 CREATE TABLE conversation (
     id TEXT NOT NULL PRIMARY KEY,

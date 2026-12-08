@@ -1,12 +1,14 @@
+use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::fs;
 use std::path::PathBuf;
 
-use dure_team::memory::Ids;
+use dure_team::host::{Command, Reply};
 use dure_team::principal::{OrganizationFacts, OrganizationKind};
 use rusqlite::Connection;
 use tempfile::TempDir;
 
-use super::support::{HARBOR, NOW, caller, channel, harbor, look, org};
+use super::support::{HARBOR, NOW, Runner, caller, channel, harbor, look, org, post};
 use crate::error::StoreError;
 use crate::store::TeamStore;
 
@@ -20,11 +22,33 @@ fn path(directory: &TempDir) -> PathBuf {
 }
 
 async fn create(directory: &TempDir, id: &str) -> Result<TeamStore, StoreError> {
-    TeamStore::create(directory.path(), org(id), TEAM, Box::new(Ids::default())).await
+    TeamStore::create(directory.path(), org(id), TEAM, Runner::default().ports()).await
 }
 
 async fn open(directory: &TempDir, id: &str) -> Result<TeamStore, StoreError> {
-    TeamStore::open(directory.path(), org(id), Box::new(Ids::default())).await
+    TeamStore::open(directory.path(), org(id), Runner::default().ports()).await
+}
+
+/// The files as they are while a host has them open: as a crash would
+/// leave them.
+fn crashed(directory: &TempDir) -> TempDir {
+    let crashed = tempfile::tempdir().expect("a directory");
+    for (name, bytes) in files(directory) {
+        fs::write(crashed.path().join(name), bytes).expect("copied");
+    }
+    crashed
+}
+
+/// Every file in the directory, with what is in it.
+fn files(directory: &TempDir) -> BTreeMap<OsString, Vec<u8>> {
+    let files = fs::read_dir(directory.path()).expect("the directory");
+    files
+        .map(|file| {
+            let file = file.expect("a file");
+            let bytes = fs::read(file.path()).expect("its bytes");
+            (file.file_name(), bytes)
+        })
+        .collect()
 }
 
 /// Changes a closed file as something other than the store.
@@ -217,14 +241,125 @@ async fn what_was_answered_survives_a_host_that_never_closed() {
         .run(caller("prn-mina", NOW), channel("general"))
         .await
         .expect("served");
-    served.answer.expect("made");
-    // The files as a crash would leave them.
-    let crashed = tempfile::tempdir().expect("a directory");
-    for file in fs::read_dir(directory.path()).expect("the directory") {
-        let file = file.expect("a file");
-        fs::copy(file.path(), crashed.path().join(file.file_name())).expect("copied");
-    }
+    served.expect("made");
+    let crashed = crashed(&directory);
     let store = open(&crashed, HARBOR).await.expect("opened");
     let found = look(&store, |facts| facts.channel_named("general")).await;
     assert!(found.expect("looked up").is_some());
+}
+
+/// A file this build refuses may have been left by a host that crashed. What
+/// that host had not yet written into it is its own to write.
+#[tokio::test]
+async fn a_refused_file_is_left_as_a_crash_left_it() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let store = harbor(&directory).await;
+    store
+        .with(|harbor| {
+            let connection = &harbor.connection;
+            connection.pragma_update(None, "user_version", 99)
+        })
+        .await
+        .expect("a newer build's file");
+    let newer = crashed(&directory);
+    let before = files(&newer);
+    assert_eq!(before.len(), 2, "the file, and what is not yet in it");
+    let refused = open(&newer, HARBOR).await;
+    assert!(
+        matches!(refused, Err(StoreError::TooNew { found: 99, .. })),
+        "{refused:?}"
+    );
+    assert_eq!(files(&newer), before);
+
+    let directory = tempfile::tempdir().expect("a directory");
+    let store = harbor(&directory).await;
+    let other = crashed(&directory);
+    let before = files(&other);
+    let refused = open(&other, "org-other").await;
+    assert!(
+        matches!(refused, Err(StoreError::WrongOrganization { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(files(&other), before);
+    drop(store);
+    open(&other, HARBOR).await.expect("its own opens");
+}
+
+#[tokio::test]
+async fn another_program_s_empty_database_is_not_taken_over() {
+    for marks in [
+        "PRAGMA application_id = 1196444487",
+        "PRAGMA user_version = 10300",
+    ] {
+        let directory = tempfile::tempdir().expect("a directory");
+        alter(&directory, marks);
+        let before = files(&directory);
+        let made = create(&directory, HARBOR).await;
+        assert!(
+            matches!(made, Err(StoreError::NotATeamStore)),
+            "{marks}: {made:?}"
+        );
+        assert_eq!(files(&directory), before, "{marks}");
+    }
+}
+
+/// A copy or a backup may have left the file open to others.
+#[cfg(unix)]
+#[tokio::test]
+async fn opening_the_files_leaves_them_to_their_owner() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let directory = tempfile::tempdir().expect("a directory");
+    let store = harbor(&directory).await;
+    let copied = crashed(&directory);
+    let open_to_all = fs::Permissions::from_mode(0o644);
+    for name in files(&copied).keys() {
+        let file = copied.path().join(name);
+        fs::set_permissions(file, open_to_all.clone()).expect("open to all");
+    }
+    let opened = open(&copied, HARBOR).await.expect("opened");
+    for name in files(&copied).keys() {
+        let file = fs::metadata(copied.path().join(name)).expect("its facts");
+        assert_eq!(file.permissions().mode() & 0o777, 0o600, "{name:?}");
+    }
+    drop((store, opened));
+}
+
+/// A message its author deleted is gone from the host's disk, and not only
+/// from what the host answers.
+#[tokio::test]
+async fn deleted_text_is_not_left_in_the_file() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let store = harbor(&directory).await;
+    let mina = || caller("prn-mina", NOW);
+    let made = store.run(mina(), channel("general")).await.expect("served");
+    let Ok(Reply::Conversation { id }) = made else {
+        panic!("general is made: {made:?}");
+    };
+    let secret = "the launch is on the ninth";
+    let long = [secret].repeat(300).join(", ");
+    for body in [secret, &long] {
+        let posted = store.run(mina(), post(&id, None, body)).await;
+        posted.expect("served").expect("posted");
+    }
+    let held = |directory: &TempDir| {
+        let bytes: Vec<u8> = files(directory).into_values().flatten().collect();
+        bytes
+            .windows(secret.len())
+            .any(|part| part == secret.as_bytes())
+    };
+    assert!(held(&directory), "the text was in the files");
+    for seq in [1, 2] {
+        let delete = Command::Delete {
+            conversation: id.clone(),
+            seq,
+        };
+        store
+            .run(mina(), delete)
+            .await
+            .expect("served")
+            .expect("deleted");
+    }
+    store.close().await.expect("closed");
+    assert!(!held(&directory), "the text is gone");
 }

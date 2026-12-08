@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::path::Path;
 
 use dure_team::admission::{Counter, CounterKey, Limit, LimitPlace};
-use dure_team::audit::{AuditEntry, AuditRecord, Denial};
+use dure_team::audit::{AuditEntry, AuditRecord, Denial, Window};
 use dure_team::conversation::{Conversation, Delivery, Message, Range};
 use dure_team::file::Upload;
 use dure_team::host::{Disk, HostFacts, LogEntry, SearchCursor};
@@ -393,7 +393,7 @@ impl HostFacts for Facts<'_> {
         self.found(sql::AUDIT_AFTER.many(self.connection, [bound(seq), bound(limit)], read))
     }
 
-    fn audited_since(&self, record: &AuditRecord, since_ms: i64) -> bool {
+    fn audited_in(&self, record: &AuditRecord, window: &Window) -> bool {
         if !self.holds(&record.resource.scope) {
             return false;
         }
@@ -402,7 +402,8 @@ impl HostFacts for Facts<'_> {
                 record.principal.as_str(),
                 record.action.as_str(),
                 record.resource.id.as_str(),
-                since_ms,
+                window.start,
+                window.end,
                 record.resource.kind.as_str(),
                 record.caller.as_str(),
                 record.device.as_ref().map(DeviceId::as_str),
@@ -410,14 +411,14 @@ impl HostFacts for Facts<'_> {
                 for_whom,
                 record.denied.as_ref().map(Denial::as_str),
             ];
-            sql::AUDITED_SINCE.one(self.connection, values, |_| Ok(()))
+            sql::AUDITED_IN.one(self.connection, values, |_| Ok(()))
         });
         self.found(recorded).is_some()
     }
 
-    fn denials_since(&self, caller: &PrincipalId, since_ms: i64, limit: usize) -> usize {
-        let values = params![caller.as_str(), since_ms, bound(limit)];
-        let denials = sql::DENIALS_SINCE.number(self.connection, values);
+    fn denials_in(&self, caller: &PrincipalId, window: &Window, limit: usize) -> usize {
+        let values = params![caller.as_str(), window.start, window.end, bound(limit)];
+        let denials = sql::DENIALS_IN.number(self.connection, values);
         // As many as asked for, at most.
         usize::try_from(self.found(denials)).unwrap_or(limit)
     }

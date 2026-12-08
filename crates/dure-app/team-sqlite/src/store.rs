@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use std::thread;
 
 use dure_team::host::{
-    Answer, Caller, Command, Host, IdSource, Query, Reply, Served, serve_command, serve_query,
+    Answer, Caller, Change, Command, Host, IdSource, Query, Refusal, Reply, Served, serve_command,
+    serve_query,
 };
 use dure_team::id::OrgId;
 use dure_team::policy::Policy;
@@ -22,6 +23,18 @@ use crate::file;
 /// How many requests wait for the thread before whoever sends another has
 /// to wait to send it.
 const WAITING: usize = 64;
+
+/// What the store needs of whoever runs the organization.
+pub struct Ports {
+    /// Where new records get their ids.
+    pub ids: Box<dyn IdSource + Send>,
+    /// Told what a request stored, once it is stored and before it is
+    /// answered: to wake whoever watches what was logged, and to send the
+    /// alerts, which are kept nowhere. It is told whether or not anybody
+    /// still waits for the answer. It is called on the store's thread, so it
+    /// passes on what it is told and waits for nothing.
+    pub stored: Box<dyn FnMut(Vec<Change>) + Send>,
+}
 
 /// One organization, open. Every clone is the same one.
 ///
@@ -42,17 +55,22 @@ enum Work {
 
 impl TeamStore {
     /// Stores a new organization in `directory`, which exists and holds
-    /// none yet. New records get their ids from `ids`.
+    /// none yet.
     pub async fn create(
         directory: &Path,
         organization: OrgId,
         facts: OrganizationFacts,
-        ids: Box<dyn IdSource + Send>,
+        ports: Ports,
     ) -> Result<Self, StoreError> {
         let directory = directory.to_path_buf();
         Self::start(move || {
             let connection = file::create(&directory, &organization, &facts)?;
-            Ok(Organization::new(connection, organization, directory, ids))
+            Ok(Organization::new(
+                connection,
+                organization,
+                directory,
+                ports,
+            ))
         })
         .await
     }
@@ -61,12 +79,17 @@ impl TeamStore {
     pub async fn open(
         directory: &Path,
         organization: OrgId,
-        ids: Box<dyn IdSource + Send>,
+        ports: Ports,
     ) -> Result<Self, StoreError> {
         let directory = directory.to_path_buf();
         Self::start(move || {
             let connection = file::open(&directory, &organization)?;
-            Ok(Organization::new(connection, organization, directory, ids))
+            Ok(Organization::new(
+                connection,
+                organization,
+                directory,
+                ports,
+            ))
         })
         .await
     }
@@ -87,27 +110,33 @@ impl TeamStore {
                     let _ = started.send(Err(error));
                 }
             })?;
-        start.await.map_err(|_| StoreError::Stopped)??;
+        start.await.map_err(|_| StoreError::Failed)??;
         Ok(Self { work })
     }
 
     /// Carries out one command, or says why not.
-    pub async fn run(&self, caller: Caller, command: Command) -> Result<Served<Reply>, StoreError> {
+    pub async fn run(
+        &self,
+        caller: Caller,
+        command: Command,
+    ) -> Result<Result<Reply, Refusal>, StoreError> {
         self.serve(move |host, ids| serve_command(host, ids, &caller, &command))
             .await
     }
 
     /// Answers one query, or says why not.
-    pub async fn ask(&self, caller: Caller, query: Query) -> Result<Served<Answer>, StoreError> {
+    pub async fn ask(
+        &self,
+        caller: Caller,
+        query: Query,
+    ) -> Result<Result<Answer, Refusal>, StoreError> {
         self.serve(move |host, _| serve_query(host, &caller, &query))
             .await
     }
 
     /// Serves anything the rules decide from one organization as it is:
-    /// reads it, stores the changes, and gives back what was decided once
-    /// that is stored. Of what was stored, whoever asked may have more to
-    /// do: wake whoever watches what was logged, send the alerts.
-    pub async fn serve<T, D>(&self, decide: D) -> Result<Served<T>, StoreError>
+    /// reads it, stores the changes, and then answers.
+    pub async fn serve<T, D>(&self, decide: D) -> Result<Result<T, Refusal>, StoreError>
     where
         T: Send + 'static,
         D: FnOnce(&Host<'_>, &mut dyn IdSource) -> Served<T> + Send + 'static,
@@ -119,7 +148,34 @@ impl TeamStore {
             }
         };
         self.send(Work::Serve(Box::new(serve))).await?;
-        answer.await.map_err(|_| StoreError::Stopped)?
+        self.receive(answer).await
+    }
+
+    /// Finishes what was asked before, and lets go of the file. Every other
+    /// handle finds the store closed.
+    pub async fn close(self) -> Result<(), StoreError> {
+        let (closed, close) = oneshot::channel();
+        self.send(Work::Close(closed)).await?;
+        self.receive(close).await
+    }
+
+    async fn send(&self, work: Work) -> Result<(), StoreError> {
+        self.work.send(work).await.map_err(|_| StoreError::Closed)
+    }
+
+    /// An answer that is lost was lost with the thread, or with the one
+    /// request it was for.
+    async fn receive<T>(
+        &self,
+        answer: oneshot::Receiver<Result<T, StoreError>>,
+    ) -> Result<T, StoreError> {
+        answer.await.unwrap_or_else(|_| {
+            Err(if self.work.is_closed() {
+                StoreError::Closed
+            } else {
+                StoreError::Failed
+            })
+        })
     }
 
     /// Does something to the organization on its own thread, past the
@@ -136,18 +192,6 @@ impl TeamStore {
         let _ = self.send(Work::Serve(Box::new(act))).await;
         outcome.await.expect("the store is open")
     }
-
-    /// Finishes what was asked before, and lets go of the file. Every other
-    /// handle finds the store stopped.
-    pub async fn close(self) -> Result<(), StoreError> {
-        let (closed, close) = oneshot::channel();
-        self.send(Work::Close(closed)).await?;
-        close.await.map_err(|_| StoreError::Stopped)?
-    }
-
-    async fn send(&self, work: Work) -> Result<(), StoreError> {
-        self.work.send(work).await.map_err(|_| StoreError::Stopped)
-    }
 }
 
 /// What the thread holds.
@@ -156,23 +200,18 @@ pub(crate) struct Organization {
     id: OrgId,
     directory: PathBuf,
     policy: Policy,
-    ids: Box<dyn IdSource + Send>,
+    ports: Ports,
     pub(crate) floors: Floors,
 }
 
 impl Organization {
-    fn new(
-        connection: Connection,
-        id: OrgId,
-        directory: PathBuf,
-        ids: Box<dyn IdSource + Send>,
-    ) -> Self {
+    fn new(connection: Connection, id: OrgId, directory: PathBuf, ports: Ports) -> Self {
         Self {
             connection,
             id,
             directory,
             policy: Policy::v1(),
-            ids,
+            ports,
             floors: Floors::default(),
         }
     }
@@ -199,7 +238,7 @@ impl Organization {
     fn serve<T>(
         &mut self,
         decide: impl FnOnce(&Host<'_>, &mut dyn IdSource) -> Served<T>,
-    ) -> Result<Served<T>, StoreError> {
+    ) -> Result<Result<T, Refusal>, StoreError> {
         let transaction = self.connection.transaction()?;
         let facts = Facts::new(&transaction, &self.id, &self.directory, self.floors);
         let host = Host {
@@ -207,10 +246,16 @@ impl Organization {
             facts: &facts,
             organization: &self.id,
         };
-        let served = decide(&host, self.ids.as_mut());
+        let Served { answer, changes } = decide(&host, self.ports.ids.as_mut());
         facts.finish()?;
-        apply(&transaction, &self.id, &served.changes)?;
+        apply(&transaction, &self.id, &changes)?;
         transaction.commit()?;
-        Ok(served)
+        if !changes.is_empty() {
+            // It is stored. A fault of whoever is told of it is not this
+            // request's.
+            let tell = || (self.ports.stored)(changes);
+            let _ = catch_unwind(AssertUnwindSafe(tell));
+        }
+        Ok(answer)
     }
 }

@@ -3,7 +3,7 @@
 use super::log::LogEntry;
 use super::search::SearchCursor;
 use crate::admission::{Counter, CounterKey, Limit, LimitPlace};
-use crate::audit::{AuditEntry, AuditRecord};
+use crate::audit::{AuditEntry, AuditRecord, Window};
 use crate::conversation::{Conversation, Delivery, Message, Range};
 use crate::file::Upload;
 use crate::id::{
@@ -175,14 +175,15 @@ pub trait HostFacts: PolicyFacts {
     /// `limit`.
     fn audit_after(&self, seq: u64, limit: usize) -> Vec<AuditEntry>;
 
-    /// Whether the audit log holds an entry at or after `since_ms` that
-    /// says what `record` says of everything but the time
-    /// ([`AuditRecord::repeats`]).
-    fn audited_since(&self, record: &AuditRecord, since_ms: i64) -> bool;
+    /// Whether the audit log holds an entry of `window` that says what
+    /// `record` says of everything but the time
+    /// ([`AuditRecord::repeats`]). Entries need not be in the order of
+    /// their times: a clock can be set.
+    fn audited_in(&self, record: &AuditRecord, window: &Window) -> bool;
 
-    /// How many denials the audit log holds whose caller is `caller`, at
-    /// or after `since_ms`, counted up to `limit`.
-    fn denials_since(&self, caller: &PrincipalId, since_ms: i64, limit: usize) -> usize;
+    /// How many denials of `window` the audit log holds whose caller is
+    /// `caller`, counted up to `limit`.
+    fn denials_in(&self, caller: &PrincipalId, window: &Window, limit: usize) -> usize;
 
     /// The limit stored for `kind` at exactly `place`, if one was set.
     fn limit(&self, kind: &LimitKind, place: &LimitPlace) -> Option<Limit>;

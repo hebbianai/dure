@@ -247,17 +247,17 @@ statements! {
 
     AUDIT_TAIL = audit_where!("seq = (SELECT MAX(seq) FROM audit)");
     AUDIT_AFTER = audit_where!("seq > ?1 ORDER BY seq LIMIT ?2");
-    /// Whether the same was recorded since, whatever the time.
-    AUDITED_SINCE =
+    /// Whether the same was recorded in a window, at whatever time of it.
+    AUDITED_IN =
         "SELECT 1 FROM audit
-         WHERE principal = ?1 AND action = ?2 AND resource_id = ?3 AND at_ms >= ?4
-           AND resource_kind = ?5 AND caller = ?6 AND device IS ?7 AND home IS ?8
-           AND for_whom = ?9 AND denied IS ?10
+         WHERE principal = ?1 AND action = ?2 AND resource_id = ?3 AND at_ms >= ?4 AND at_ms < ?5
+           AND resource_kind = ?6 AND caller = ?7 AND device IS ?8 AND home IS ?9
+           AND for_whom = ?10 AND denied IS ?11
          LIMIT 1";
-    DENIALS_SINCE =
+    DENIALS_IN =
         "SELECT COUNT(*) FROM (
              SELECT 1 FROM audit
-             WHERE caller = ?1 AND at_ms >= ?2 AND denied IS NOT NULL LIMIT ?3
+             WHERE caller = ?1 AND at_ms >= ?2 AND at_ms < ?3 AND denied IS NOT NULL LIMIT ?4
          )";
     ADD_AUDIT =
         "INSERT INTO audit (seq, previous_hash, hash, at_ms, principal, caller, device, home,
@@ -266,19 +266,32 @@ statements! {
 }
 
 #[cfg(test)]
-pub(crate) fn plans(
-    connection: &Connection,
-) -> Result<Vec<(&'static str, Vec<String>)>, StoreError> {
-    ALL.iter()
-        .map(|statement| {
-            let mut explain =
-                connection.prepare(&format!("EXPLAIN QUERY PLAN {}", statement.sql))?;
-            let mut steps = Vec::new();
-            let mut rows = explain.raw_query();
-            while let Some(row) = rows.next()? {
-                steps.push(row.get("detail")?);
-            }
-            Ok((statement.name, steps))
-        })
-        .collect()
+impl Statement {
+    /// How SQLite would run it.
+    pub(crate) fn plan(self, connection: &Connection) -> Result<Vec<String>, StoreError> {
+        let mut explain = connection.prepare(&format!("EXPLAIN QUERY PLAN {}", self.sql))?;
+        let mut steps = Vec::new();
+        let mut rows = explain.raw_query();
+        while let Some(row) = rows.next()? {
+            steps.push(row.get("detail")?);
+        }
+        Ok(steps)
+    }
+
+    /// How much work SQLite does to run it to its end.
+    pub(crate) fn work(
+        self,
+        connection: &Connection,
+        values: impl Params,
+    ) -> Result<i32, StoreError> {
+        let mut statement = connection.prepare(self.sql)?;
+        let mut rows = statement.query(values)?;
+        while rows.next()?.is_some() {}
+        drop(rows);
+        Ok(statement.get_status(rusqlite::StatementStatus::VmStep))
+    }
+
+    pub(crate) fn name(self) -> &'static str {
+        self.name
+    }
 }
