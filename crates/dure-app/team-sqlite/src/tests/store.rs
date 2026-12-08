@@ -1,0 +1,390 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use dure_team::audit::seal;
+use dure_team::conversation::Visibility;
+use dure_team::file::Received;
+use dure_team::host::{Answer, Change, Command, Disk, Query, Refusal, Reply, Served};
+use dure_team::id::{AgentRef, ClientId, HomeId, OrgId, ResourceId};
+use dure_team::notify::NotificationPref;
+use dure_team::resource::{ResourceRef, Scope};
+use dure_team::retention::Retention;
+
+use super::support::{
+    Both, HARBOR, NOW, caller, harbor, look, person_row, principal, resource, set_row, stored,
+};
+use crate::disk::Floors;
+use crate::error::StoreError;
+use crate::store::{Organization, TeamStore};
+
+fn client(id: &str) -> ClientId {
+    ClientId::new(id).expect("a client id")
+}
+
+fn channel(name: &str) -> Command {
+    Command::CreateChannel {
+        name: name.to_string(),
+        visibility: Visibility::Open,
+        client_id: client(&format!("c-{name}")),
+    }
+}
+
+fn post(conversation: &ResourceId, body: &str) -> Command {
+    Command::Post {
+        conversation: conversation.clone(),
+        thread: None,
+        body: body.to_string(),
+        mentions: Vec::new(),
+        attachments: Vec::new(),
+        client_id: client(&format!("p-{}", body.replace(' ', "-"))),
+    }
+}
+
+/// Makes `general` as Mina.
+async fn general(store: &TeamStore) -> ResourceId {
+    let served = store.run(caller("prn-mina", NOW), channel("general")).await;
+    match served.expect("served").answer {
+        Ok(Reply::Conversation { id }) => id,
+        other => panic!("general is made: {other:?}"),
+    }
+}
+
+/// Every row of every table, to see that nothing changed.
+async fn contents(store: &TeamStore) -> Vec<String> {
+    let all = store.with(|harbor| {
+        let connection = &harbor.connection;
+        let mut tables = connection
+            .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name")
+            .expect("the tables");
+        let names: Vec<String> = tables
+            .query_map([], |row| row.get(0))
+            .expect("their names")
+            .map(|name| name.expect("a name"))
+            .collect();
+        let mut rows = Vec::new();
+        for name in names {
+            let mut table = connection
+                .prepare(&format!("SELECT * FROM {name}"))
+                .expect("a table");
+            let columns = table.column_count();
+            let mut found = table.query([]).expect("its rows");
+            while let Some(row) = found.next().expect("a row") {
+                let values: Vec<rusqlite::types::Value> = (0..columns)
+                    .map(|column| row.get(column).expect("a value"))
+                    .collect();
+                rows.push(format!("{name} {values:?}"));
+            }
+        }
+        rows
+    });
+    all.await
+}
+
+/// A change list is stored whole or not at all, whatever stops it.
+#[tokio::test]
+async fn a_change_that_does_not_fit_takes_the_whole_request_with_it() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let store = harbor(&directory).await;
+    let general = general(&store).await;
+    let on = resource("conversation", general.as_str());
+    let fits = Change::AddRelation(person_row(
+        "r-fits",
+        "prn-theo",
+        "conversation.member",
+        on.clone(),
+    ));
+    let before = contents(&store).await;
+
+    let elsewhere = ResourceRef {
+        scope: Scope::Organization(OrgId::new("org-other").expect("an id")),
+        ..on.clone()
+    };
+    let mut foreign_set = set_row(
+        "r-set",
+        "organization.member",
+        "conversation.member",
+        on.clone(),
+    );
+    if let dure_team::policy::Subject::Set(set) = &mut foreign_set.subject {
+        set.object = elsewhere.clone();
+    }
+    let tail = look(&store, |facts| facts.audit_tail()).await;
+    let tail = tail
+        .expect("looked up")
+        .expect("making a channel is recorded");
+    let next = |seq, hash: &str| Change::Audit(seal(seq, hash, tail.record.clone()));
+    let mut altered = seal(tail.seq + 1, &tail.hash, tail.record.clone());
+    altered.record.at_ms += 1;
+    let no_message = |seq| Change::EditMessage {
+        conversation: general.clone(),
+        seq,
+        body: "nothing to edit".to_string(),
+        edited_at_ms: NOW,
+    };
+    let unfit = [
+        // Another organization's object, and another's set.
+        Change::AddRelation(person_row(
+            "r-1",
+            "prn-theo",
+            "conversation.member",
+            elsewhere,
+        )),
+        Change::AddRelation(foreign_set),
+        // The same row twice, and a row nobody wrote.
+        fits.clone(),
+        Change::RevokeRelation(person_row(
+            "r-none",
+            "prn-theo",
+            "conversation.member",
+            on.clone(),
+        )),
+        // Someone who is nobody here.
+        Change::AddRelation(person_row(
+            "r-2",
+            "prn-nobody",
+            "conversation.member",
+            on.clone(),
+        )),
+        no_message(1),
+        no_message(u64::MAX),
+        // An audit entry out of its place, after another entry, or changed.
+        next(tail.seq + 2, &tail.hash),
+        next(tail.seq, &tail.hash),
+        next(tail.seq + 1, &tail.previous_hash),
+        Change::Audit(altered),
+    ];
+    for change in unfit {
+        let refused = stored(&store, vec![fits.clone(), change.clone()]).await;
+        assert!(refused.is_err(), "{change:?}");
+        assert_eq!(contents(&store).await, before, "{change:?}");
+    }
+    stored(&store, vec![fits, next(tail.seq + 1, &tail.hash)])
+        .await
+        .expect("what fits is stored");
+    assert_ne!(contents(&store).await, before);
+}
+
+/// What there are no tables for is not answered as if it had been stored.
+#[tokio::test]
+async fn a_request_for_what_is_not_kept_fails_and_stores_nothing() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let store = harbor(&directory).await;
+    let general = general(&store).await;
+    let before = contents(&store).await;
+    let mut at_home = caller("prn-mina", NOW);
+    at_home.home = HomeId::new("home-mina").ok();
+    let commands = [
+        Command::RegisterAgent {
+            agent: AgentRef::new("lead").expect("an agent"),
+            managers: Vec::new(),
+        },
+        Command::Upload {
+            conversation: general.clone(),
+            name: "plan.png".to_string(),
+            received: Received {
+                media_type: "image/png".to_string(),
+                bytes: 1,
+                sha256: "0".repeat(64),
+            },
+            client_id: client("u-1"),
+        },
+        Command::SetNotifications {
+            conversation: None,
+            to: Some(NotificationPref::default()),
+        },
+        Command::MutePerson {
+            person: principal("prn-theo"),
+            on: true,
+        },
+        Command::SetRetention {
+            conversation: None,
+            to: Some(Retention::default()),
+        },
+    ];
+    for command in commands {
+        let served = store.run(at_home.clone(), command.clone()).await;
+        assert!(
+            matches!(served, Err(StoreError::NotKept(_))),
+            "{command:?}: {served:?}"
+        );
+    }
+    // Messages are here to be found, so finding none would not be true.
+    let search = Query::Search {
+        text: "plan".to_string(),
+        conversation: Some(general),
+        before: None,
+        limit: 5,
+    };
+    let served = store.ask(at_home, search).await;
+    assert!(matches!(served, Err(StoreError::NotKept(_))), "{served:?}");
+    assert_eq!(contents(&store).await, before);
+}
+
+/// A lookup that fails could read as "no such row", and some of those mean
+/// more is allowed. No answer is given and nothing is stored.
+#[tokio::test]
+async fn a_row_that_cannot_be_read_answers_nothing() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let store = harbor(&directory).await;
+    let general = general(&store).await;
+    let served = store
+        .run(caller("prn-mina", NOW), post(&general, "hello"))
+        .await;
+    assert!(served.expect("served").answer.is_ok());
+    let damage = |sql: &'static str| {
+        store.with(move |harbor| harbor.connection.execute_batch(sql).expect("damaged"))
+    };
+    let timeline = Query::Timeline {
+        conversation: general.clone(),
+        range: dure_team::conversation::Range::Latest,
+        limit: 5,
+    };
+    let edit = Command::Edit {
+        conversation: general.clone(),
+        seq: 1,
+        body: "changed".to_string(),
+    };
+    let cases = [
+        "UPDATE message SET on_behalf_of = 'nobody'",
+        "UPDATE message SET on_behalf_of = '[]', author = 'prn-mina', id = '../x'",
+    ];
+    for case in cases {
+        damage(case).await;
+        let before = contents(&store).await;
+        let read = store.ask(caller("prn-mina", NOW), timeline.clone()).await;
+        assert!(
+            matches!(read, Err(StoreError::Corrupt { .. })),
+            "{case}: {read:?}"
+        );
+        let written = store.run(caller("prn-mina", NOW), edit.clone()).await;
+        assert!(
+            matches!(written, Err(StoreError::Corrupt { .. })),
+            "{case}: {written:?}"
+        );
+        assert_eq!(contents(&store).await, before, "{case}");
+    }
+    // What does not touch the row is served as ever.
+    damage("UPDATE message SET id = 'msg-again'").await;
+    let read = store
+        .ask(caller("prn-mina", NOW), timeline)
+        .await
+        .expect("served");
+    assert!(matches!(read.answer, Ok(Answer::Messages(page)) if page.messages.len() == 1));
+}
+
+#[tokio::test]
+async fn a_full_disk_takes_nothing_that_adds_and_still_takes_things_away() {
+    let mut both = Both::harbor().await;
+    let mina = caller("prn-mina", NOW);
+    let made = both.run(&mina, &channel("general")).await;
+    let Ok(Reply::Conversation { id }) = made else {
+        panic!("general is made: {made:?}");
+    };
+    both.run(&mina, &post(&id, "before")).await.expect("posted");
+
+    let disk_with = |files, everything| {
+        move |harbor: &mut Organization| harbor.floors = Floors { files, everything }
+    };
+    both.memory.set_disk(Disk::Low);
+    both.store.with(disk_with(u64::MAX, 0)).await;
+    both.run(&mina, &post(&id, "a low disk"))
+        .await
+        .expect("a team can still talk");
+
+    both.memory.set_disk(Disk::Full);
+    both.store.with(disk_with(u64::MAX, u64::MAX)).await;
+    let more = post(&id, "a full disk");
+    assert_eq!(both.run(&mina, &more).await, Err(Refusal::DiskLow));
+    assert_eq!(
+        both.run(&mina, &channel("more")).await,
+        Err(Refusal::DiskLow)
+    );
+    let delete = Command::Delete {
+        conversation: id.clone(),
+        seq: 1,
+    };
+    both.run(&mina, &delete).await.expect("deleted");
+
+    both.memory.set_disk(Disk::Enough);
+    both.store.with(disk_with(0, 0)).await;
+    both.run(&mina, &more).await.expect("posted");
+}
+
+#[tokio::test]
+async fn a_request_that_panics_stores_nothing_and_stops_nobody_else() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let store = harbor(&directory).await;
+    let before = contents(&store).await;
+    let panics = store.serve(|host, _| -> Served<()> {
+        let organization = host.facts.organization(host.organization);
+        panic!("a fault of this request's own, having read {organization:?}");
+    });
+    let lost = panics.await;
+    assert!(matches!(lost, Err(StoreError::Stopped)), "{lost:?}");
+    assert_eq!(contents(&store).await, before);
+    general(&store).await;
+}
+
+#[tokio::test]
+async fn a_request_nobody_waits_for_any_more_is_passed_over() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let store = harbor(&directory).await;
+    // The thread is held while a request waits and is given up.
+    let (hold, held) = std::sync::mpsc::channel::<()>();
+    let (holds, begins_to_hold) = tokio::sync::oneshot::channel();
+    let holder = store.clone();
+    let holding = tokio::spawn(async move {
+        let wait = move |_: &mut Organization| {
+            holds.send(()).expect("the test waits");
+            held.recv()
+        };
+        holder.with(wait).await
+    });
+    begins_to_hold.await.expect("held");
+    let begun = Arc::new(AtomicBool::new(false));
+    let begins = begun.clone();
+    let waiting = store.serve(move |_, _| {
+        begins.store(true, Ordering::SeqCst);
+        Served {
+            answer: Ok(()),
+            changes: Vec::new(),
+        }
+    });
+    let given_up = tokio::time::timeout(std::time::Duration::from_millis(50), waiting).await;
+    assert!(given_up.is_err(), "the thread was held");
+    hold.send(()).expect("held");
+    holding.await.expect("finished").expect("let go");
+    // Served after it, so its turn has come and gone.
+    general(&store).await;
+    assert!(!begun.load(Ordering::SeqCst));
+}
+
+#[tokio::test]
+async fn closing_finishes_what_was_asked_before_and_stops_every_handle() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let store = harbor(&directory).await;
+    let other = store.clone();
+    let served = {
+        let store = store.clone();
+        tokio::spawn(async move { store.run(caller("prn-mina", NOW), channel("general")).await })
+    };
+    served
+        .await
+        .expect("finished")
+        .expect("served")
+        .answer
+        .expect("made");
+    store.close().await.expect("closed");
+    let late = other.run(caller("prn-mina", NOW), channel("late")).await;
+    assert!(matches!(late, Err(StoreError::Stopped)), "{late:?}");
+    assert!(matches!(other.close().await, Err(StoreError::Stopped)));
+
+    let ids = Box::new(dure_team::memory::Ids::default());
+    let store = TeamStore::open(directory.path(), OrgId::new(HARBOR).expect("an id"), ids)
+        .await
+        .expect("opened again");
+    let found = look(&store, |facts| {
+        ["general", "late"].map(|name| facts.channel_named(name).is_some())
+    });
+    assert_eq!(found.await.expect("looked up"), [true, false]);
+}

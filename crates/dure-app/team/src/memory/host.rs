@@ -899,8 +899,7 @@ impl HostFacts for MemoryHost {
         self.audit
             .borrow()
             .iter()
-            .rev()
-            .take_while(|entry| entry.record.at_ms >= since_ms)
+            .filter(|entry| entry.record.at_ms >= since_ms)
             .filter(|entry| &entry.record.caller == caller && entry.record.denied.is_some())
             .take(limit)
             .count()
@@ -910,8 +909,7 @@ impl HostFacts for MemoryHost {
         self.audit
             .borrow()
             .iter()
-            .rev()
-            .take_while(|entry| entry.record.at_ms >= since_ms)
+            .filter(|entry| entry.record.at_ms >= since_ms)
             .any(|entry| entry.record.repeats(record))
     }
 

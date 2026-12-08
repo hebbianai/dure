@@ -1,0 +1,469 @@
+//! The core's lookups, answered from the rows of one transaction.
+
+use std::cell::RefCell;
+use std::path::Path;
+
+use dure_team::admission::{Counter, CounterKey, Limit, LimitPlace};
+use dure_team::audit::{AuditEntry, AuditRecord, Denial};
+use dure_team::conversation::{Conversation, Delivery, Message, Range};
+use dure_team::file::Upload;
+use dure_team::host::{Disk, HostFacts, LogEntry, SearchCursor};
+use dure_team::id::{
+    AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, HomeId, LimitKind, OrgId, PrincipalId,
+    ResourceId, ResourceKind, RoleName,
+};
+use dure_team::names::kind;
+use dure_team::notify::NotificationPref;
+use dure_team::policy::{MAX_SET_ROWS, PolicyFacts, RelationRow};
+use dure_team::principal::{DeviceFacts, OrganizationFacts, PrincipalFacts};
+use dure_team::resource::{ResourceRef, Scope};
+use dure_team::retention::Retention;
+use rusqlite::{Connection, params};
+
+use crate::disk::Floors;
+use crate::error::StoreError;
+use crate::row::{self, bound};
+use crate::statement as sql;
+
+/// One organization as one transaction sees it.
+///
+/// A lookup has no way to fail: the rules are asked questions, not whether
+/// the disk works. So the first failure is kept here and the lookup answers
+/// as if there were nothing. Whoever ran the rules asks
+/// [`Facts::finish`] before anything they decided is used, and throws it
+/// all away if a lookup had failed.
+///
+/// What this store has no tables for was never stored, so a lookup for it
+/// truthfully finds nothing: agents, deliveries, files, notification
+/// choices and retention. [`apply`](crate::apply) refuses to write them.
+pub(crate) struct Facts<'a> {
+    connection: &'a Connection,
+    organization: &'a OrgId,
+    directory: &'a Path,
+    floors: Floors,
+    failed: RefCell<Option<StoreError>>,
+}
+
+impl<'a> Facts<'a> {
+    pub(crate) fn new(
+        connection: &'a Connection,
+        organization: &'a OrgId,
+        directory: &'a Path,
+        floors: Floors,
+    ) -> Self {
+        Self {
+            connection,
+            organization,
+            directory,
+            floors,
+            failed: RefCell::new(None),
+        }
+    }
+
+    /// Whether every lookup so far was answered from the rows.
+    pub(crate) fn finish(self) -> Result<(), StoreError> {
+        self.failed.into_inner().map_or(Ok(()), Err)
+    }
+
+    fn found<T: Default>(&self, looked_up: Result<T, StoreError>) -> T {
+        looked_up.unwrap_or_else(|error| {
+            self.failed.borrow_mut().get_or_insert(error);
+            T::default()
+        })
+    }
+
+    fn scope(&self) -> Scope {
+        Scope::Organization(self.organization.clone())
+    }
+
+    fn resource(&self, kind: ResourceKind, id: ResourceId) -> ResourceRef {
+        ResourceRef::new(self.scope(), kind, id)
+    }
+
+    /// Whether `scope` is the one this file holds. Nothing of another is
+    /// ever found here.
+    fn holds(&self, scope: &Scope) -> bool {
+        matches!(scope, Scope::Organization(id) if id == self.organization)
+    }
+
+    /// The message a resource is, if it is one of this organization's.
+    fn message_of(&self, resource: &ResourceRef) -> Option<Message> {
+        if !self.holds(&resource.scope) || resource.kind.as_str() != kind::MESSAGE {
+            return None;
+        }
+        self.found(sql::MESSAGE_BY_ID.one(self.connection, [resource.id.as_str()], row::message))
+    }
+
+    /// The messages under `root`, or the top-level ones, in `range`,
+    /// oldest first.
+    fn page(
+        &self,
+        conversation: &ResourceId,
+        root: Option<u64>,
+        range: Range,
+        limit: usize,
+    ) -> Vec<Message> {
+        let (statement, from, newest_first) = match range {
+            Range::After(seq) => (sql::MESSAGES_AFTER, bound(seq), false),
+            Range::Before(seq) => (sql::MESSAGES_BEFORE, bound(seq), true),
+            Range::Latest => (sql::MESSAGES_BEFORE, i64::MAX, true),
+        };
+        let values = params![conversation.as_str(), root.map(bound), from, bound(limit)];
+        let mut messages = self.found(statement.many(self.connection, values, row::message));
+        if newest_first {
+            messages.reverse();
+        }
+        messages
+    }
+}
+
+impl PolicyFacts for Facts<'_> {
+    fn principal(&self, id: &PrincipalId) -> Option<PrincipalFacts> {
+        let read = |row: &rusqlite::Row<'_>| row::principal(row, self.scope());
+        self.found(sql::PRINCIPAL.one(self.connection, [id.as_str()], read))
+    }
+
+    fn device(&self, id: &DeviceId) -> Option<DeviceFacts> {
+        self.found(sql::DEVICE.one(self.connection, [id.as_str()], row::device))
+    }
+
+    fn organization(&self, id: &OrgId) -> Option<OrganizationFacts> {
+        if id != self.organization {
+            return None;
+        }
+        self.found(sql::ORGANIZATION.one(self.connection, [], row::organization))
+    }
+
+    fn parent(&self, resource: &ResourceRef) -> Option<ResourceRef> {
+        if !self.holds(&resource.scope) {
+            return None;
+        }
+        let organization = || {
+            let id = ResourceId::of_organization(self.organization);
+            self.resource(kind::of(kind::ORGANIZATION), id)
+        };
+        match resource.kind.as_str() {
+            kind::CONVERSATION => self.conversation(&resource.id).map(|_| organization()),
+            kind::AGENT => Some(organization()),
+            kind::MESSAGE => self
+                .message_of(resource)
+                .map(|message| self.resource(kind::of(kind::CONVERSATION), message.conversation)),
+            _ => None,
+        }
+    }
+
+    fn owner(&self, resource: &ResourceRef) -> Option<PrincipalId> {
+        self.message_of(resource).map(|message| message.author)
+    }
+
+    fn made_for(&self, resource: &ResourceRef) -> Vec<PrincipalId> {
+        self.message_of(resource)
+            .map(|message| message.on_behalf_of)
+            .unwrap_or_default()
+    }
+
+    fn own_rows(&self, principal: &PrincipalId, object: &ResourceRef) -> Vec<RelationRow> {
+        if !self.holds(&object.scope) {
+            return Vec::new();
+        }
+        let values = [object.kind.as_str(), object.id.as_str(), principal.as_str()];
+        self.found(sql::OWN_ROWS.many(self.connection, values, |row| {
+            row::relation(row, &object.scope)
+        }))
+    }
+
+    fn set_rows(&self, object: &ResourceRef) -> Vec<RelationRow> {
+        if !self.holds(&object.scope) {
+            return Vec::new();
+        }
+        let values = params![
+            object.kind.as_str(),
+            object.id.as_str(),
+            bound(MAX_SET_ROWS)
+        ];
+        self.found(sql::SET_ROWS.many(self.connection, values, |row| {
+            row::relation(row, &object.scope)
+        }))
+    }
+
+    fn candidate_objects(
+        &self,
+        principal: &PrincipalId,
+        scope: &Scope,
+        kind: &ResourceKind,
+        after: Option<&ResourceId>,
+        limit: usize,
+    ) -> Vec<ResourceId> {
+        if !self.holds(scope) {
+            return Vec::new();
+        }
+        let values = params![
+            principal.as_str(),
+            kind.as_str(),
+            after.map_or("", ResourceId::as_str),
+            bound(limit)
+        ];
+        self.found(sql::CANDIDATE_OBJECTS.many(self.connection, values, row::id))
+    }
+
+    fn holders(
+        &self,
+        object: &ResourceRef,
+        role: Option<&RoleName>,
+        after: Option<&PrincipalId>,
+        limit: usize,
+    ) -> Vec<PrincipalId> {
+        if !self.holds(&object.scope) {
+            return Vec::new();
+        }
+        let values = params![
+            object.kind.as_str(),
+            object.id.as_str(),
+            after.map_or("", PrincipalId::as_str),
+            role.map(RoleName::as_str),
+            bound(limit)
+        ];
+        self.found(sql::HOLDERS.many(self.connection, values, row::id))
+    }
+}
+
+impl HostFacts for Facts<'_> {
+    fn conversation(&self, id: &ResourceId) -> Option<Conversation> {
+        self.found(sql::CONVERSATION.one(self.connection, [id.as_str()], row::conversation))
+    }
+
+    fn channel_named(&self, name: &str) -> Option<ResourceId> {
+        self.found(sql::CHANNEL_NAMED.one(self.connection, [name], row::id))
+    }
+
+    fn conversation_by_client(
+        &self,
+        creator: &PrincipalId,
+        client_id: &ClientId,
+    ) -> Option<ResourceId> {
+        let values = [creator.as_str(), client_id.as_str()];
+        self.found(sql::REQUESTED.one(self.connection, values, row::id))
+    }
+
+    fn dm_between(&self, parties: &[PrincipalId; 2]) -> Option<ResourceId> {
+        let values = parties.each_ref().map(PrincipalId::as_str);
+        self.found(sql::DM_BETWEEN.one(self.connection, values, row::id))
+    }
+
+    fn message(&self, conversation: &ResourceId, seq: u64) -> Option<Message> {
+        let values = params![conversation.as_str(), bound(seq)];
+        self.found(sql::MESSAGE.one(self.connection, values, row::message))
+    }
+
+    fn message_by_client(&self, author: &PrincipalId, client_id: &ClientId) -> Option<Message> {
+        let values = [author.as_str(), client_id.as_str()];
+        self.found(sql::MESSAGE_BY_CLIENT.one(self.connection, values, row::message))
+    }
+
+    fn timeline(&self, conversation: &ResourceId, range: Range, limit: usize) -> Vec<Message> {
+        self.page(conversation, None, range, limit)
+    }
+
+    fn replies(
+        &self,
+        conversation: &ResourceId,
+        root: u64,
+        range: Range,
+        limit: usize,
+    ) -> Vec<Message> {
+        self.page(conversation, Some(root), range, limit)
+    }
+
+    /// There is no index to search yet, and there are messages: finding
+    /// none would not be true.
+    fn search(
+        &self,
+        _text: &str,
+        _conversations: &[ResourceId],
+        _before: Option<&SearchCursor>,
+        _limit: usize,
+    ) -> Vec<Message> {
+        self.found(Err(StoreError::NotKept("search index")))
+    }
+
+    fn agent_principal(
+        &self,
+        _owner: &PrincipalId,
+        _home: &HomeId,
+        _agent: &AgentRef,
+    ) -> Option<PrincipalId> {
+        None
+    }
+
+    fn agent_home(&self, _principal: &PrincipalId) -> Option<(HomeId, AgentRef)> {
+        None
+    }
+
+    fn managers(&self, _agent: &PrincipalId) -> Vec<PrincipalId> {
+        Vec::new()
+    }
+
+    fn delivery(&self, _id: &DeliveryId) -> Option<Delivery> {
+        None
+    }
+
+    fn pending_deliveries(&self, _home: &HomeId, _limit: usize) -> Vec<Delivery> {
+        Vec::new()
+    }
+
+    fn queued(&self, _agent: &PrincipalId, _limit: usize) -> usize {
+        0
+    }
+
+    fn upload(&self, _conversation: &ResourceId, _id: &AttachmentId) -> Option<Upload> {
+        None
+    }
+
+    fn upload_by_client(&self, _uploader: &PrincipalId, _client_id: &ClientId) -> Option<Upload> {
+        None
+    }
+
+    fn stored_bytes(&self, _member: &PrincipalId) -> u64 {
+        0
+    }
+
+    fn disk(&self) -> Disk {
+        self.found(self.floors.measure(self.directory).map_err(StoreError::Io))
+    }
+
+    fn notification_pref(
+        &self,
+        _principal: &PrincipalId,
+        _conversation: Option<&ResourceId>,
+    ) -> Option<NotificationPref> {
+        None
+    }
+
+    fn muted(&self, _principal: &PrincipalId, _limit: usize) -> Vec<PrincipalId> {
+        Vec::new()
+    }
+
+    fn is_muted(&self, _principal: &PrincipalId, _person: &PrincipalId) -> bool {
+        false
+    }
+
+    fn follows(
+        &self,
+        principal: &PrincipalId,
+        conversation: &ResourceId,
+        root: u64,
+    ) -> Option<bool> {
+        let values = params![conversation.as_str(), bound(root), principal.as_str()];
+        self.found(sql::FOLLOWS.one(self.connection, values, |row| Ok(row.get(0)?)))
+    }
+
+    fn followers(&self, conversation: &ResourceId, root: u64, limit: usize) -> Vec<PrincipalId> {
+        let values = params![conversation.as_str(), bound(root), bound(limit)];
+        self.found(sql::FOLLOWERS.many(self.connection, values, row::id))
+    }
+
+    fn retention(&self, _conversation: Option<&ResourceId>) -> Option<Retention> {
+        None
+    }
+
+    /// Asked only to sweep what a retention no longer keeps, and none is
+    /// kept. There are messages, so there is no true answer to give.
+    fn seq_before(&self, _conversation: &ResourceId, _at_ms: i64) -> u64 {
+        self.found(Err(StoreError::NotKept("retention")))
+    }
+
+    fn stale_uploads(
+        &self,
+        _conversation: &ResourceId,
+        _at_ms: i64,
+        _limit: usize,
+    ) -> Vec<AttachmentId> {
+        Vec::new()
+    }
+
+    fn audit_tail(&self) -> Option<AuditEntry> {
+        let scope = self.scope();
+        let read = |row: &rusqlite::Row<'_>| row::audit_entry(row, &scope);
+        self.found(sql::AUDIT_TAIL.one(self.connection, [], read))
+    }
+
+    fn audit_after(&self, seq: u64, limit: usize) -> Vec<AuditEntry> {
+        let scope = self.scope();
+        let read = |row: &rusqlite::Row<'_>| row::audit_entry(row, &scope);
+        self.found(sql::AUDIT_AFTER.many(self.connection, [bound(seq), bound(limit)], read))
+    }
+
+    fn audited_since(&self, record: &AuditRecord, since_ms: i64) -> bool {
+        if !self.holds(&record.resource.scope) {
+            return false;
+        }
+        let recorded = row::json(&record.for_whom).and_then(|for_whom| {
+            let values = params![
+                record.principal.as_str(),
+                record.action.as_str(),
+                record.resource.id.as_str(),
+                since_ms,
+                record.resource.kind.as_str(),
+                record.caller.as_str(),
+                record.device.as_ref().map(DeviceId::as_str),
+                record.home.as_ref().map(HomeId::as_str),
+                for_whom,
+                record.denied.as_ref().map(Denial::as_str),
+            ];
+            sql::AUDITED_SINCE.one(self.connection, values, |_| Ok(()))
+        });
+        self.found(recorded).is_some()
+    }
+
+    fn denials_since(&self, caller: &PrincipalId, since_ms: i64, limit: usize) -> usize {
+        let values = params![caller.as_str(), since_ms, bound(limit)];
+        let denials = sql::DENIALS_SINCE.number(self.connection, values);
+        // As many as asked for, at most.
+        usize::try_from(self.found(denials)).unwrap_or(limit)
+    }
+
+    fn limit(&self, kind: &LimitKind, place: &LimitPlace) -> Option<Limit> {
+        let (principal, conversation) = row::limit_place(place);
+        let values = [kind.as_str(), principal, conversation];
+        self.found(sql::LIMIT.one(self.connection, values, row::limit))
+    }
+
+    fn counter(&self, key: &CounterKey) -> Option<Counter> {
+        let (principal, conversation) = row::counted_for(key);
+        let values = [key.limit.as_str(), principal, conversation];
+        self.found(sql::COUNTER.one(self.connection, values, row::counter))
+    }
+
+    fn log_head(&self) -> u64 {
+        let head = sql::LOG_HEAD.number(self.connection, []);
+        self.found(head.and_then(row::counted))
+    }
+
+    fn log_after(&self, seq: u64, limit: usize) -> Vec<LogEntry> {
+        let values = [bound(seq), bound(limit)];
+        self.found(sql::LOG_AFTER.many(self.connection, values, row::log_entry))
+    }
+
+    fn last_read(&self, principal: &PrincipalId, conversation: &ResourceId) -> u64 {
+        let values = [principal.as_str(), conversation.as_str()];
+        let read = sql::LAST_READ.number(self.connection, values);
+        self.found(read.and_then(row::counted))
+    }
+
+    fn mentions_after(
+        &self,
+        principal: &PrincipalId,
+        conversation: &ResourceId,
+        seq: u64,
+        limit: usize,
+    ) -> usize {
+        let values = params![
+            principal.as_str(),
+            conversation.as_str(),
+            bound(seq),
+            bound(limit)
+        ];
+        let mentions = sql::MENTIONS_AFTER.number(self.connection, values);
+        usize::try_from(self.found(mentions)).unwrap_or(limit)
+    }
+}

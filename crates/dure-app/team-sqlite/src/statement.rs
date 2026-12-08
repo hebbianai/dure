@@ -1,0 +1,284 @@
+//! Every statement the store runs.
+//!
+//! A [`Statement`] is made only in the table below and is the only way to
+//! reach SQLite while a request is served, so the test that asks SQLite how
+//! it would run each one leaves none out.
+
+use rusqlite::{Connection, Params, Row};
+
+use crate::error::StoreError;
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Statement {
+    name: &'static str,
+    sql: &'static str,
+}
+
+impl Statement {
+    /// Writes, and says how many rows that touched.
+    pub(crate) fn write(
+        self,
+        connection: &Connection,
+        values: impl Params,
+    ) -> Result<usize, StoreError> {
+        Ok(connection.prepare_cached(self.sql)?.execute(values)?)
+    }
+
+    /// Writes exactly one row. Anything else means the change does not fit
+    /// what is stored.
+    pub(crate) fn write_one(
+        self,
+        connection: &Connection,
+        values: impl Params,
+    ) -> Result<(), StoreError> {
+        match self.write(connection, values)? {
+            1 => Ok(()),
+            _ => Err(StoreError::Conflict(self.name)),
+        }
+    }
+
+    /// The row a key names, if there is one.
+    pub(crate) fn one<T>(
+        self,
+        connection: &Connection,
+        values: impl Params,
+        read: impl FnOnce(&Row<'_>) -> Result<T, StoreError>,
+    ) -> Result<Option<T>, StoreError> {
+        let mut statement = connection.prepare_cached(self.sql)?;
+        let mut rows = statement.query(values)?;
+        rows.next()?.map(read).transpose()
+    }
+
+    pub(crate) fn many<T>(
+        self,
+        connection: &Connection,
+        values: impl Params,
+        read: impl FnMut(&Row<'_>) -> Result<T, StoreError>,
+    ) -> Result<Vec<T>, StoreError> {
+        connection
+            .prepare_cached(self.sql)?
+            .query_and_then(values, read)?
+            .collect()
+    }
+
+    /// The one number a statement gives.
+    pub(crate) fn number(
+        self,
+        connection: &Connection,
+        values: impl Params,
+    ) -> Result<i64, StoreError> {
+        let number = self.one(connection, values, |row| Ok(row.get(0)?))?;
+        Ok(number.unwrap_or(0))
+    }
+}
+
+macro_rules! statements {
+    ($($(#[$doc:meta])* $name:ident = $sql:expr;)+) => {
+        $($(#[$doc])* pub(crate) const $name: Statement = Statement {
+            name: stringify!($name),
+            sql: $sql,
+        };)+
+
+        pub(crate) const ALL: &[Statement] = &[$($name),+];
+    };
+}
+
+macro_rules! message_where {
+    ($condition:literal) => {
+        concat!(
+            "SELECT id, conversation, seq, thread_root, author, on_behalf_of, body, mentions,
+                    client_id, created_at_ms, edited_at_ms, deleted_at_ms, replies,
+                    not_delivered, reactions
+             FROM message WHERE ",
+            $condition
+        )
+    };
+}
+
+macro_rules! relation_where {
+    ($condition:literal) => {
+        concat!(
+            "SELECT id, principal, set_kind, set_id, set_role, role, object_kind, object_id,
+                    condition
+             FROM relation WHERE ",
+            $condition
+        )
+    };
+}
+
+macro_rules! audit_where {
+    ($condition:literal) => {
+        concat!(
+            "SELECT seq, previous_hash, hash, at_ms, principal, caller, device, home, for_whom,
+                    action, resource_kind, resource_id, denied
+             FROM audit WHERE ",
+            $condition
+        )
+    };
+}
+
+statements! {
+    /// Whose file it is. Read before the tables are brought up to date, so
+    /// it names only what every version of them has.
+    PINNED = "SELECT id FROM organization WHERE one = 1";
+    ORGANIZATION = "SELECT kind, person FROM organization WHERE one = 1";
+    FOUND_ORGANIZATION = "INSERT INTO organization (one, id, kind, person) VALUES (1, ?1, ?2, ?3)";
+
+    PRINCIPAL = "SELECT kind, standing, owner, expires_at_ms FROM principal WHERE id = ?1";
+    DEVICE = "SELECT principal, standing, expires_at_ms FROM device WHERE id = ?1";
+
+    OWN_ROWS = relation_where!(
+        "object_kind = ?1 AND object_id = ?2 AND principal = ?3 ORDER BY written"
+    );
+    SET_ROWS = relation_where!(
+        "object_kind = ?1 AND object_id = ?2 AND principal IS NULL ORDER BY written LIMIT ?3"
+    );
+    /// Objects with a row for the principal, and objects with a row for any
+    /// set: each from its own index, merged in id order.
+    CANDIDATE_OBJECTS =
+        "SELECT object_id FROM relation
+         WHERE principal = ?1 AND object_kind = ?2 AND object_id > ?3
+         UNION
+         SELECT object_id FROM relation
+         WHERE principal IS NULL AND object_kind = ?2 AND object_id > ?3
+         ORDER BY object_id LIMIT ?4";
+    HOLDERS =
+        "SELECT DISTINCT principal FROM relation
+         WHERE object_kind = ?1 AND object_id = ?2 AND principal > ?3
+           AND (?4 IS NULL OR role = ?4)
+         ORDER BY principal LIMIT ?5";
+    ADD_RELATION =
+        "INSERT INTO relation (id, organization_id, principal, set_kind, set_id, set_role, role,
+                               object_kind, object_id, condition)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)";
+    REVOKE_RELATION = "DELETE FROM relation WHERE id = ?1";
+
+    CONVERSATION =
+        "SELECT id, kind, visibility, name, party, other_party, last_seq, purged_through
+         FROM conversation WHERE id = ?1";
+    CHANNEL_NAMED = "SELECT id FROM conversation WHERE name = ?1";
+    DM_BETWEEN = "SELECT id FROM conversation WHERE party = ?1 AND other_party = ?2";
+    PUT_CONVERSATION =
+        "INSERT INTO conversation (id, organization_id, kind, visibility, name, party,
+                                   other_party, last_seq, purged_through)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+         ON CONFLICT (id) DO UPDATE SET
+             kind = excluded.kind, visibility = excluded.visibility, name = excluded.name,
+             party = excluded.party, other_party = excluded.other_party,
+             last_seq = excluded.last_seq, purged_through = excluded.purged_through";
+    REQUESTED =
+        "SELECT conversation FROM conversation_request WHERE principal = ?1 AND client_id = ?2";
+    ADD_REQUEST =
+        "INSERT INTO conversation_request (principal, client_id, conversation)
+         VALUES (?1, ?2, ?3)";
+
+    MESSAGE = message_where!("conversation = ?1 AND seq = ?2");
+    MESSAGE_BY_ID = message_where!("id = ?1");
+    MESSAGE_BY_CLIENT = message_where!("author = ?1 AND client_id = ?2");
+    /// The messages under one root, or with none, the top-level ones.
+    MESSAGES_AFTER = message_where!(
+        "conversation = ?1 AND thread_root IS ?2 AND seq > ?3 ORDER BY seq LIMIT ?4"
+    );
+    MESSAGES_BEFORE = message_where!(
+        "conversation = ?1 AND thread_root IS ?2 AND seq < ?3 ORDER BY seq DESC LIMIT ?4"
+    );
+    ADD_MESSAGE =
+        "INSERT INTO message (id, conversation, seq, thread_root, author, on_behalf_of, body,
+                              mentions, client_id, created_at_ms, edited_at_ms, deleted_at_ms,
+                              replies, not_delivered, reactions)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)";
+    /// Only the message after the newest one becomes the newest.
+    MOVE_LAST_SEQ = "UPDATE conversation SET last_seq = ?2 WHERE id = ?1 AND last_seq = ?2 - 1";
+    COUNT_REPLY = "UPDATE message SET replies = replies + 1 WHERE conversation = ?1 AND seq = ?2";
+    EDIT_MESSAGE =
+        "UPDATE message SET body = ?3, edited_at_ms = ?4 WHERE conversation = ?1 AND seq = ?2";
+    DELETE_MESSAGE =
+        "UPDATE message SET body = '', reactions = '[]', deleted_at_ms = ?3
+         WHERE conversation = ?1 AND seq = ?2";
+    SET_REACTIONS = "UPDATE message SET reactions = ?3 WHERE conversation = ?1 AND seq = ?2";
+
+    MENTIONS_AFTER =
+        "SELECT COUNT(*) FROM (
+             SELECT 1 FROM mention
+             WHERE principal = ?1 AND conversation = ?2 AND seq > ?3 LIMIT ?4
+         )";
+    ADD_MENTION = "INSERT INTO mention (principal, conversation, seq) VALUES (?1, ?2, ?3)";
+    DROP_MENTION = "DELETE FROM mention WHERE principal = ?1 AND conversation = ?2 AND seq = ?3";
+
+    LAST_READ = "SELECT seq FROM read_mark WHERE principal = ?1 AND conversation = ?2";
+    MARK_READ =
+        "INSERT INTO read_mark (principal, conversation, seq) VALUES (?1, ?2, ?3)
+         ON CONFLICT (principal, conversation) DO UPDATE SET seq = excluded.seq";
+
+    FOLLOWS =
+        "SELECT following FROM followed_thread
+         WHERE conversation = ?1 AND root = ?2 AND principal = ?3";
+    FOLLOWERS =
+        "SELECT principal FROM followed_thread
+         WHERE conversation = ?1 AND root = ?2 AND following = 1 ORDER BY said LIMIT ?3";
+    /// Replaces what was said before, so it counts as said now.
+    FOLLOW =
+        "INSERT OR REPLACE INTO followed_thread (conversation, root, principal, following)
+         VALUES (?1, ?2, ?3, ?4)";
+
+    LIMIT =
+        "SELECT max, window_ms FROM set_limit
+         WHERE kind = ?1 AND principal = ?2 AND conversation = ?3";
+    SET_LIMIT =
+        "INSERT INTO set_limit (kind, principal, conversation, max, window_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT (kind, principal, conversation) DO UPDATE SET
+             max = excluded.max, window_ms = excluded.window_ms";
+    REMOVE_LIMIT =
+        "DELETE FROM set_limit WHERE kind = ?1 AND principal = ?2 AND conversation = ?3";
+    COUNTER =
+        "SELECT window_start_ms, count FROM counter
+         WHERE kind = ?1 AND principal = ?2 AND conversation = ?3";
+    COUNT =
+        "INSERT INTO counter (kind, principal, conversation, window_start_ms, count)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT (kind, principal, conversation) DO UPDATE SET
+             window_start_ms = excluded.window_start_ms, count = excluded.count";
+
+    LOG_HEAD = "SELECT COALESCE(MAX(seq), 0) FROM log";
+    LOG_AFTER = "SELECT seq, at_ms, happened FROM log WHERE seq > ?1 ORDER BY seq LIMIT ?2";
+    ADD_LOG = "INSERT INTO log (seq, at_ms, happened) VALUES (?1, ?2, ?3)";
+    TRIM_LOG = "DELETE FROM log WHERE seq <= ?1";
+
+    AUDIT_TAIL = audit_where!("seq = (SELECT MAX(seq) FROM audit)");
+    AUDIT_AFTER = audit_where!("seq > ?1 ORDER BY seq LIMIT ?2");
+    /// Whether the same was recorded since, whatever the time.
+    AUDITED_SINCE =
+        "SELECT 1 FROM audit
+         WHERE principal = ?1 AND action = ?2 AND resource_id = ?3 AND at_ms >= ?4
+           AND resource_kind = ?5 AND caller = ?6 AND device IS ?7 AND home IS ?8
+           AND for_whom = ?9 AND denied IS ?10
+         LIMIT 1";
+    DENIALS_SINCE =
+        "SELECT COUNT(*) FROM (
+             SELECT 1 FROM audit
+             WHERE caller = ?1 AND at_ms >= ?2 AND denied IS NOT NULL LIMIT ?3
+         )";
+    ADD_AUDIT =
+        "INSERT INTO audit (seq, previous_hash, hash, at_ms, principal, caller, device, home,
+                            for_whom, action, resource_kind, resource_id, denied)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)";
+}
+
+#[cfg(test)]
+pub(crate) fn plans(
+    connection: &Connection,
+) -> Result<Vec<(&'static str, Vec<String>)>, StoreError> {
+    ALL.iter()
+        .map(|statement| {
+            let mut explain =
+                connection.prepare(&format!("EXPLAIN QUERY PLAN {}", statement.sql))?;
+            let mut steps = Vec::new();
+            let mut rows = explain.raw_query();
+            while let Some(row) = rows.next()? {
+                steps.push(row.get("detail")?);
+            }
+            Ok((statement.name, steps))
+        })
+        .collect()
+}
