@@ -2,6 +2,21 @@ use hmux_client::{
     ClientError, ConnectionRecord, TerminalSurfaceAccess, TerminalSurfaceAttachment,
 };
 use serde::Deserialize;
+use std::sync::LazyLock;
+use std::time::{Duration, Instant};
+
+/// How often the WebView redraws a pane in a Space that is not on screen.
+const HIDDEN_FRAME_INTERVAL: Duration = Duration::from_secs(1);
+
+/// The clock every hidden pane shares, so they wake the WebView together once
+/// per interval instead of once each.
+static HIDDEN_FRAME_CLOCK: LazyLock<Instant> = LazyLock::new(Instant::now);
+
+/// Time left from `elapsed` on the shared clock to its next tick.
+fn until_next_hidden_frame(elapsed: Duration) -> Duration {
+    let into_tick = elapsed.as_nanos() % HIDDEN_FRAME_INTERVAL.as_nanos();
+    HIDDEN_FRAME_INTERVAL - Duration::from_nanos(into_tick as u64)
+}
 
 /// Parses the UI's requested terminal authority once at the IPC boundary.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
@@ -53,12 +68,19 @@ impl StructuredTerminalDelivery {
         }
     }
 
-    /// Blocks for the next record this delivery forwards.
+    /// Blocks for the next record this delivery forwards. While its pane is
+    /// `hidden`, frames wait for the shared tick and only the newest is
+    /// forwarded; every other record is forwarded as it arrives.
     pub(crate) fn read(
         self,
         surface: &mut TerminalSurfaceAttachment,
+        hidden: bool,
     ) -> Result<ConnectionRecord, ClientError> {
         match self {
+            Self::Viewport if hidden => {
+                let wait = until_next_hidden_frame(HIDDEN_FRAME_CLOCK.elapsed());
+                surface.read_delivery_record_held_until(Instant::now() + wait)
+            }
             Self::Viewport => surface.read_delivery_record(),
             Self::Control => surface.read_control_record().map(ConnectionRecord::Control),
         }
@@ -95,5 +117,15 @@ mod tests {
             assert_eq!(requested.delivery(), delivery, "{wire}");
         }
         assert!(parse("\"observer\"").is_err());
+    }
+
+    #[test]
+    fn hidden_panes_wait_for_the_same_tick() {
+        let ms = Duration::from_millis;
+        for elapsed in [ms(3_001), ms(3_400), ms(3_999)] {
+            assert_eq!(elapsed + until_next_hidden_frame(elapsed), ms(4_000));
+        }
+        // A read that starts on a tick waits for the next one.
+        assert_eq!(until_next_hidden_frame(ms(4_000)), HIDDEN_FRAME_INTERVAL);
     }
 }

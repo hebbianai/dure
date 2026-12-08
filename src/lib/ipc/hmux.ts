@@ -269,10 +269,13 @@ export const hmux = {
 			request.expectedFence.terminalEpoch,
 		);
 	},
-	nextStructuredTerminalRecord: (observerId: string) =>
+	/** `hidden` says nobody can see the pane: its frames then arrive about once
+	 * a second, newest only. Every other record arrives as before. */
+	nextStructuredTerminalRecord: (observerId: string, hidden: boolean) =>
 		invoke<ArrayBuffer>("hmux_structured_terminal_next", {
 			observerId,
 			webviewInstanceId: currentWebviewInstanceIdentity().instanceId,
+			hidden,
 		}),
 	detachStructuredTerminal: (observerId: string) =>
 		invoke<void>("hmux_structured_terminal_detach", { observerId }),

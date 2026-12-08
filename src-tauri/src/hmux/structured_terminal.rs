@@ -442,6 +442,7 @@ pub(crate) async fn hmux_structured_terminal_next(
     window: WebviewWindow,
     observer_id: String,
     webview_instance_id: String,
+    hidden: bool,
 ) -> Result<Response, String> {
     let state = window.state::<AppState>();
     let webview = state
@@ -449,7 +450,7 @@ pub(crate) async fn hmux_structured_terminal_next(
         .capture_existing_observer_webview(window.label(), &webview_instance_id)?;
     let hmux = Arc::clone(&state.hmux);
     let record = tauri::async_runtime::spawn_blocking(move || {
-        hmux.next_structured_terminal_record(&observer_id, &webview)
+        hmux.next_structured_terminal_record(&observer_id, &webview, hidden)
     })
     .await
     .map_err(|error| format!("read structured terminal task failed: {error}"))??;
@@ -699,6 +700,7 @@ impl StructuredTerminalPull {
 
     fn next_record(
         &self,
+        hidden: bool,
     ) -> Result<StructuredTerminalPullRecord, StructuredTerminalPullFailure> {
         let _lease = self.enter()?;
         if self.ended.load(Ordering::Acquire) {
@@ -725,7 +727,7 @@ impl StructuredTerminalPull {
                 "hmux_structured_pull_retired: terminal surface is detached".to_string(),
             )
         })?;
-        match self.delivery.read(surface) {
+        match self.delivery.read(surface, hidden) {
             Ok(ConnectionRecord::TerminalState(record)) => Ok(StructuredTerminalPullRecord {
                 encoded: record,
                 terminal: false,
@@ -1306,6 +1308,7 @@ impl HmuxManager {
         &self,
         observer_id: &str,
         webview: &ObserverWebviewBinding,
+        hidden: bool,
     ) -> Result<Vec<u8>, String> {
         validate_identifier("observer id", observer_id)?;
         let (slot, pull) = {
@@ -1329,7 +1332,7 @@ impl HmuxManager {
             )?;
             (slot.clone(), task.pull.clone())
         };
-        let record = match pull.next_record() {
+        let record = match pull.next_record(hidden) {
             Ok(record) => record,
             Err(StructuredTerminalPullFailure::Retired) => {
                 self.retire_structured_terminal_authority(&slot, observer_id, &pull)?;
@@ -2292,7 +2295,7 @@ mod tests {
 
         assert_eq!(
             manager
-                .next_structured_terminal_record(&stopped.observer_id, &stopped.webview)
+                .next_structured_terminal_record(&stopped.observer_id, &stopped.webview, false)
                 .unwrap_err(),
             "hmux_structured_pull_retired: attachment is retired"
         );
@@ -2316,7 +2319,11 @@ mod tests {
         let lease = concurrent.pull.enter().unwrap();
         assert_eq!(
             manager
-                .next_structured_terminal_record(&concurrent.observer_id, &concurrent.webview)
+                .next_structured_terminal_record(
+                    &concurrent.observer_id,
+                    &concurrent.webview,
+                    false,
+                )
                 .unwrap_err(),
             "hmux_structured_pull_concurrent: one record request is already active"
         );

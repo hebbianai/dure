@@ -85,6 +85,8 @@ export function useStructuredTerminalViewportTransport({
 }: UseStructuredTerminalViewportTransportOptions): StructuredTerminalViewportTransport {
 	const desktopId = useWorkspaceRuntimeDesktopId();
 	const workspaceActive = useWorkspaceRuntimeActive();
+	const workspaceActiveRef = useRef(workspaceActive);
+	workspaceActiveRef.current = workspaceActive;
 	const [access, setAccess] = useState<HmuxStructuredTerminalAccess>(
 		workspaceActive ? "writer" : "read_only",
 	);
@@ -648,10 +650,7 @@ export function useStructuredTerminalViewportTransport({
 				);
 			}
 			if (carrierRecord.kind === "terminal")
-				return consumeTerminalRecord(
-					carrierRecord.decoded,
-					present,
-				);
+				return consumeTerminalRecord(carrierRecord.decoded, present);
 			const { record } = carrierRecord;
 			const semantic = applySemanticProjectionRecord({
 				record,
@@ -828,7 +827,7 @@ export function useStructuredTerminalViewportTransport({
 				}
 				onAttachedRef.current(observerId);
 				await runTerminalRecordDelivery({
-					read: () => attachedSurface.readRecord(),
+					read: () => attachedSurface.readRecord(!workspaceActiveRef.current),
 					consume: consumeCarrierRecord,
 					readRole: () => presentationRoleRef.current,
 					isCurrent: () => attachmentLive && isCurrentAttachment(attachment, true),

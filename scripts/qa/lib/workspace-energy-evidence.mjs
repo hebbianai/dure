@@ -6,14 +6,19 @@ import { promisify } from "node:util";
 import { retentionAppFamily } from "./workspace-retention-evidence.mjs";
 
 const execute = promisify(execFile);
-export const observerEnergyPlan = JSON.parse(fs.readFileSync(
-  new URL("../../../src/qa/workspacePerformance/observerEnergyPlan.json", import.meta.url), "utf8"));
+const energyPlans = JSON.parse(fs.readFileSync(
+  new URL("../../../src/qa/workspacePerformance/energyPlans.json", import.meta.url), "utf8"));
 const rusageReader = fileURLToPath(new URL("./process-rusage.py", import.meta.url));
-const EDGE = /^observer_energy:(\d+):(none|read_only|semantic):(start|end)$/u;
+const EDGE = /^energy:(\d+):([a-z_]+):(start|end)$/u;
 const COUNTERS = ["cpuNs", "idleWakeups", "interruptWakeups"];
 
+export function energyPlan(phase) {
+  assert.ok(Object.hasOwn(energyPlans, phase), `no energy plan for phase ${phase}`);
+  return energyPlans[phase];
+}
+
 /** The window edge a QA phase names, or undefined for any other phase. */
-export function observerEnergyEdge(phase) {
+export function energyEdge(phase) {
   const match = typeof phase === "string" ? phase.match(EDGE) : null;
   return match ? { ordinal: Number(match[1]), mode: match[2], edge: match[3] } : undefined;
 }
@@ -24,13 +29,13 @@ const run = async (command, args) => (await execute(command, args, {
 
 /** The isolated app's process family (app, WebContent, GPU, networking), as
  * LaunchServices lists it. Looked up once, before the first window. */
-export async function discoverObserverEnergyFamily(appPid) {
+export async function discoverEnergyFamily(appPid) {
   return retentionAppFamily(await run("/usr/bin/lsappinfo", ["list"]), appPid)
     .map(({ pid, label, role }) => ({ pid, label, role }));
 }
 
 /** Cumulative counters of that family at one instant. */
-export async function captureObserverEnergyCounters(family) {
+export async function captureEnergyCounters(family) {
   const counters = JSON.parse(await run("/usr/bin/python3",
     ["-I", rusageReader, ...family.map(({ pid }) => String(pid))]));
   const atMs = Date.now();
@@ -41,7 +46,7 @@ const round = (value) => Math.round(value * 10) / 10;
 
 function windowRates(start, end) {
   const elapsedSeconds = (end.atMs - start.atMs) / 1000;
-  assert.ok(elapsedSeconds > 0, "observer energy window has no duration");
+  assert.ok(elapsedSeconds > 0, "energy window has no duration");
   return Object.fromEntries(start.members.map((first) => {
     const last = end.members.find(({ pid }) => pid === first.pid);
     assert.ok(last && last.role === first.role && last.startedAt === first.startedAt,
@@ -68,18 +73,19 @@ function meanOf(windows) {
 
 /** Rates per planned window and their mean per mode. Fails unless every
  * planned window was bracketed by a start and an end capture, in order. */
-export function summarizeObserverEnergy({ points, observers, plan = observerEnergyPlan }) {
+export function summarizeEnergy({ points, evidence, plan }) {
   const windows = plan.modes.map((mode, ordinal) => {
     const edge = (name) => points.find((point) => point.ordinal === ordinal && point.edge === name);
     const start = edge("start");
     const end = edge("end");
-    assert.ok(start && end, `observer energy window ${ordinal} (${mode}) was not bracketed`);
-    assert.equal(start.mode, mode, `observer energy window ${ordinal} ran the wrong mode`);
-    assert.equal(end.mode, mode, `observer energy window ${ordinal} ran the wrong mode`);
-    return { ordinal, mode, seconds: round((end.atMs - start.atMs) / 1000), rates: windowRates(start, end) };
+    assert.ok(start && end, `energy window ${ordinal} (${mode}) was not bracketed`);
+    assert.equal(start.mode, mode, `energy window ${ordinal} ran the wrong mode`);
+    assert.equal(end.mode, mode, `energy window ${ordinal} ran the wrong mode`);
+    return { ordinal, mode, seconds: round((end.atMs - start.atMs) / 1000), rates: windowRates(start, end),
+      facts: evidence.windows.find((window) => window.ordinal === ordinal)?.facts ?? {} };
   });
   const byMode = Object.fromEntries([...new Set(plan.modes)].map((mode) =>
     [mode, meanOf(windows.filter((window) => window.mode === mode))]));
-  return { observers, windows, byMode, counters: COUNTERS,
+  return { phase: evidence.phase, sessions: evidence.sessions, windows, byMode, counters: COUNTERS,
     caveat: "Debug app and Vite frontend under the native QA runner. Rates are process counters over each window (cpuPercent 100 = one core). Compare modes within one run, not across machines." };
 }

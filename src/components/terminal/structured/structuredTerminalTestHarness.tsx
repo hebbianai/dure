@@ -98,8 +98,10 @@ export function ipcMockFactory() {
 				adaptPulledAttach(request),
 			attachRemoteStructuredTerminal: (request: { observerId: string }) =>
 				adaptPulledAttach(request),
-			nextStructuredTerminalRecord: (observerId: string) =>
-				nextPulledRecord(observerId),
+			nextStructuredTerminalRecord: (observerId: string, hidden: boolean) => {
+				mocks.pullHidden.push(hidden);
+				return nextPulledRecord(observerId);
+			},
 			detachStructuredTerminal: async (observerId: string) => {
 				retirePulledRecords(observerId);
 				return mocks.detach(observerId);
@@ -731,6 +733,7 @@ export function resetStructuredTerminalHarness(): void {
 	nextUuid = 1;
 	window.getSelection()?.removeAllRanges();
 	mocks.attach.mockReset();
+	mocks.pullHidden.length = 0;
 	mocks.pullRecords.clear();
 	mocks.pullWaiters.clear();
 	mocks.remoteKnownHostTrust.mockReset().mockResolvedValue({

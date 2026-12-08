@@ -106,8 +106,8 @@ export async function runManagedAttachmentHealthReturn(
 				if (!accepting && retryDirective !== "manual_reconnect") throw failure;
 				return originalAttach(request);
 			};
-			hmux.nextStructuredTerminalRecord = async (observerId) => {
-				const record = await originalNext(observerId);
+			hmux.nextStructuredTerminalRecord = async (observerId, hidden) => {
+				const record = await originalNext(observerId, hidden);
 				if (!accepting && retryDirective === "manual_reconnect") {
 					const bytes = new Uint8Array(record);
 					if (bytes[0] === 0x54 && bytes[1] === 0x53) {
