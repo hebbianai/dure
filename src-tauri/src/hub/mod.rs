@@ -8,10 +8,6 @@ pub mod commands;
 pub mod desktop_host;
 pub mod host;
 pub mod host_state;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the app attaches as the screen in #1246 S2b PR 6")
-)]
 mod linked;
 mod phones;
 mod screen;

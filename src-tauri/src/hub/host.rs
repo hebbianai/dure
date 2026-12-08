@@ -7,6 +7,7 @@
 
 use super::backend_hub::{BackendHub, BackendHubError, BackendHubStatus};
 use super::commands::HubState;
+use super::linked::LinkedRoundTrips;
 use super::phones::DEFAULT_RELAY_ENDPOINT;
 use crate::dure_backend_coordinator::{DureBackendCoordinator, ManagedBackendCoordinatorHandle};
 use dure_phone_hub::app_host::app_data::AppData;
@@ -227,8 +228,14 @@ fn attach(
         channel,
         &address.generation,
         Arc::new(Screen {
-            app: app.clone(),
-            number,
+            round_trips: LinkedRoundTrips::of(app, &state),
+            widths: {
+                let app = app.clone();
+                Box::new(move |widths| {
+                    let shown = app.state::<HubState>().screen.widths_are(number, widths);
+                    show_widths(&app, shown);
+                })
+            },
         }),
         {
             let app = app.clone();
@@ -246,10 +253,11 @@ fn attach(
     Ok(attachment)
 }
 
-/// This app as the screen of one attachment.
+/// This app as the screen of one attachment: its main window answers the
+/// hub's round trips, and shows the phones' terminal widths.
 struct Screen {
-    app: AppHandle,
-    number: u64,
+    round_trips: LinkedRoundTrips,
+    widths: Box<dyn Fn(Snapshot) + Send + Sync>,
 }
 
 impl Answers for Screen {
@@ -260,12 +268,7 @@ impl Answers for Screen {
     fn answer(&self, _serves: &str, _stream: UnixStream) {}
 
     fn terminal_widths(&self, snapshot: Snapshot) {
-        let shown = self
-            .app
-            .state::<HubState>()
-            .screen
-            .widths_are(self.number, snapshot);
-        show_widths(&self.app, shown);
+        (self.widths)(snapshot);
     }
 }
 
@@ -279,7 +282,12 @@ fn show_widths(app: &AppHandle, widths: Option<Snapshot>) {
 mod tests {
     use super::super::backend_hub::script::status;
     use super::*;
+    use dure_hub_protocol::{frame, HubGitStatusResult};
+    use dure_phone_hub::roundtrip::RoundTrip as _;
+    use dure_phone_hub::screen_link::wire::{self, RoundTripRequest};
+    use dure_phone_hub::screen_link::ScreenKind as _;
     use serde_json::json;
+    use std::io::Write as _;
 
     fn failed(code: &str) -> BackendHubError {
         BackendHubError::Failed {
@@ -324,6 +332,33 @@ mod tests {
         ] {
             assert_eq!(heard(Err(error.clone())), expected, "{error:?}");
         }
+    }
+
+    /// The hub asks the main window's round trips through this screen, each by
+    /// the name it serves. With no main window one is answered at once.
+    #[test]
+    fn the_hub_asks_the_main_window_through_the_screen() {
+        let app = tauri::test::mock_app();
+        let round_trips = LinkedRoundTrips::of(app.handle(), &HubState::default());
+        let kinds: Vec<String> = round_trips.serves().map(str::to_string).collect();
+        let screen = Screen {
+            round_trips,
+            widths: Box::new(|_| {}),
+        };
+
+        assert_eq!(screen.serves(), kinds);
+        let (mut hub, stream) = UnixStream::pair().unwrap();
+        let question = RoundTripRequest {
+            answer_within_ms: 3_000,
+            request: json!({}),
+        };
+        hub.write_all(&frame::encode(&question, wire::MAX_REQUEST_BYTES).unwrap())
+            .unwrap();
+        screen.answer(HubGitStatusResult::PREFIX, stream);
+        assert_eq!(
+            HubGitStatusResult::read_answer(&mut hub),
+            Some(HubGitStatusResult::undeliverable())
+        );
     }
 
     /// Only the hub's own refusal has a reason to show the person, and waits for
