@@ -549,7 +549,13 @@ fn an_owner_s_direct_conversation_with_a_managed_agent_delivers() {
     let answered = world
         .link("prn-mina")
         .as_agent(&agent("checker"), &answer, NOW);
-    assert_eq!(answered, Ok(Reply::Posted { seq: seq + 1 }));
+    assert_eq!(
+        answered,
+        Ok(Reply::Posted {
+            seq: seq + 1,
+            not_delivered: Vec::new(),
+        })
+    );
     assert!(reached(&world, seq + 1, "dm-checker").is_empty());
 
     // A manager seated there is not reached through it: a direct
@@ -559,7 +565,10 @@ fn an_owner_s_direct_conversation_with_a_managed_agent_delivers() {
     let party = world.message("dm-checker", None, "checker, again", &[&checker]);
     assert_eq!(
         world.run("prn-mina", party),
-        Ok(Reply::Posted { seq: seq + 2 })
+        Ok(Reply::Posted {
+            seq: seq + 2,
+            not_delivered: Vec::new(),
+        })
     );
 }
 

@@ -602,9 +602,17 @@ pub(super) async fn start_target(
     )
     .await;
     let permission_mode = transition.intent.effective_permission_mode();
-    let account_moved = super::account_move::conversation_moved(state, &transition.intent)
-        .await
-        .map_err(|error| TargetStartFailure::retryable(store_error(error)))?;
+    let account_moved = match transition.intent.provider_conversation_ref.as_option() {
+        Some(conversation) => {
+            transition.intent.moves_account()
+                || state
+                    .store
+                    .conversation_moved_account(&source.provider_id, conversation)
+                    .await
+                    .map_err(|error| TargetStartFailure::retryable(store_error(error)))?
+        }
+        None => false,
+    };
     let request = dure_app::AgentProviderSessionLaunchRequestV1 {
         provider_id: &source.provider_id,
         permission_mode: &permission_mode,

@@ -263,6 +263,17 @@ pub fn publish_beside(base: &str, document: &Map<String, Value>) -> Result<Strin
     Ok(publish(&root, document)?.to_string_lossy().into_owned())
 }
 
+/// Publish the settings file at `base` with `add`'s additions, as
+/// [`publish_beside`] does.
+pub fn compose_beside(
+    base: &str,
+    add: impl FnOnce(&mut Map<String, Value>),
+) -> Result<String, String> {
+    let mut document = read(base)?;
+    add(&mut document);
+    publish_beside(base, &document)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

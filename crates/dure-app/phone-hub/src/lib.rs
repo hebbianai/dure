@@ -17,6 +17,7 @@
 
 pub mod agent_chat;
 pub mod agent_setting;
+pub mod app_host;
 mod attach;
 pub mod catalog;
 pub mod conversation;

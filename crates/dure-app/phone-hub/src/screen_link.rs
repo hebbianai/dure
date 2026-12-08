@@ -13,6 +13,7 @@
 //! does: every question has a deadline, and a screen that leaves answers every
 //! waiting question at once.
 
+pub mod desktop;
 pub mod hub;
 pub mod screen;
 pub mod wire;
