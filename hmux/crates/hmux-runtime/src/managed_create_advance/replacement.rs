@@ -126,9 +126,7 @@ fn launch_target(
     #[cfg(unix)]
     let _phase = broker_timing::phase(Phase::TargetLaunch);
     let launched = launch_managed(target_request.clone()).or_else(|error| {
-        if managed_create_failure::admission_code(error.as_ref())
-            == Some(MANAGED_CREATE_REQUEST_DIGEST_CONFLICT_CODE)
-        {
+        if managed_create_failure::canonical_source_changed(error.as_ref()) {
             if let Some(receipt) = completed_replacement_root_receipt(target_request) {
                 return managed_create_intent::replay_completed_receipt(
                     receipt.discovery_root(),
@@ -162,16 +160,13 @@ fn launch_target(
     }
     // A living successor can own the writer claim while this root is retired.
     // The existing advance authority distinguishes that replay from an unrelated writer.
-    // A root that never ran under its earlier launch policy advances to a
-    // successor under the corrected one.
+    // A root recorded under an earlier launch policy (its request digest or
+    // rehost recipe) advances to a successor under the corrected one.
     if managed_create_failure::exact_exited_generation(error.as_ref()).is_some()
+        || managed_create_failure::canonical_source_changed(error.as_ref())
         || matches!(
             managed_create_failure::admission_code(error.as_ref()),
-            Some(
-                MANAGED_CREATE_RETIRED_EXACT_CODE
-                    | MANAGED_CONVERSATION_WRITER_CONFLICT_CODE
-                    | MANAGED_CREATE_REQUEST_DIGEST_CONFLICT_CODE
-            )
+            Some(MANAGED_CREATE_RETIRED_EXACT_CODE | MANAGED_CONVERSATION_WRITER_CONFLICT_CODE)
         )
     {
         return match execute_advance(target_request.clone()) {

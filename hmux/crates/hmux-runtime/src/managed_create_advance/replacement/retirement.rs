@@ -76,10 +76,27 @@ fn replan(
     if prepared.request == *request {
         return Ok(());
     }
-    let frozen_target = chain_tip(
+    let tip = chain_tip(
         root,
         replacement_root_request(&prepared.request).map_err(|error| error.to_string())?,
     )?;
+    let frozen_target = tip.request;
+    // A target admitted but never reserved for launch (a successor edge
+    // without its create record, or a record only prepared) never ran.
+    // Reserving it under the frozen launch, as that launch would have, lets
+    // reconciliation abandon it like any target that never started.
+    let never_reserved = match managed_create_ledger::reconcile_identity(
+        root,
+        &reconcile_identity(&frozen_target)?,
+    )? {
+        managed_create_ledger::ManagedCreateReconcileLedgerState::Pending => true,
+        managed_create_ledger::ManagedCreateReconcileLedgerState::NotFound => tip.unborn,
+        _ => false,
+    };
+    if never_reserved {
+        managed_create_ledger::reserve_request(root, &frozen_target, tip.lineage)
+            .map_err(|error| error.to_string())?;
+    }
     match managed_create_reconcile::reconcile_request(root, &frozen_target) {
         ManagedCreateReconcileBrokerResponse::NotFound => {}
         // A target of the same conversation that started under the saved
@@ -105,28 +122,49 @@ fn replan(
     )?)
 }
 
-/// The request of the generation a target's successor chain ends at: the
-/// target itself, or the successor an earlier corrected launch advanced to.
-fn chain_tip(
-    root: &Path,
-    target: ManagedCreateRequest,
-) -> Result<ManagedCreateRequest, String> {
-    use managed_create_ledger::ManagedCreateSuccessorChainResolution as Chain;
-    let chain = match managed_create_ledger::resolve_successor_chain(root, &reconcile_identity(&target)?)? {
-        Chain::NotFound => return Ok(target),
+/// The generation a target's successor chain ends at: the target itself, or
+/// the newest successor a later launch advanced to.
+struct ChainTip {
+    request: ManagedCreateRequest,
+    lineage: managed_create_ledger::ManagedCreateLineageAdmission,
+    /// Its successor edge exists without its create record.
+    unborn: bool,
+}
+
+fn chain_tip(root: &Path, target: ManagedCreateRequest) -> Result<ChainTip, String> {
+    use managed_create_ledger::{
+        ManagedCreateLineageAdmission as Lineage, ManagedCreateSuccessorChainResolution as Chain,
+    };
+    let identity = reconcile_identity(&target)?;
+    let (chain, unborn) = match managed_create_ledger::resolve_successor_chain(root, &identity)? {
+        Chain::NotFound => {
+            return Ok(ChainTip {
+                request: target,
+                lineage: Lineage::Root,
+                unborn: false,
+            });
+        }
+        Chain::UnbornSuccessor { chain, .. } => (chain, true),
         Chain::Completed { chain, .. }
         | Chain::Pending { chain }
-        | Chain::UnbornSuccessor { chain, .. }
         | Chain::Retiring { chain, .. }
-        | Chain::TerminalWithoutSuccessor { chain, .. } => chain,
+        | Chain::TerminalWithoutSuccessor { chain, .. } => (chain, false),
     };
     let tip = chain.effective();
-    if tip.session_id() == target.session_id() && tip.idempotency_key() == target.idempotency_key() {
-        return Ok(target);
+    if tip == &identity {
+        return Ok(ChainTip {
+            request: target,
+            lineage: Lineage::Root,
+            unborn,
+        });
     }
-    target
-        .retarget_identity(tip.idempotency_key(), tip.session_id())
-        .map_err(|error| error.to_string())
+    Ok(ChainTip {
+        request: target
+            .retarget_identity(tip.idempotency_key(), tip.session_id())
+            .map_err(|error| error.to_string())?,
+        lineage: Lineage::Successor,
+        unborn,
+    })
 }
 
 pub(super) fn execute(

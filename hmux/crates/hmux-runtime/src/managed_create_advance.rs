@@ -10,7 +10,7 @@ use hmux_client::recovery_journal::{
 };
 use hmux_runtime_contract::{
     MANAGED_CONVERSATION_WRITER_CONFLICT_CODE, MANAGED_CREATE_RETIRED_EXACT_CODE,
-    MANAGED_CREATE_REQUEST_DIGEST_CONFLICT_CODE, MAX_MANAGED_CREATE_CHAIN_STOP_IDENTITIES,
+    MAX_MANAGED_CREATE_CHAIN_STOP_IDENTITIES,
     ManagedCreateAdvanceBrokerResponse, ManagedCreateAdvanceRequest,
     ManagedCreateReconcileBrokerResponse, ManagedCreateReconcileRequest, ManagedCreateRequest,
     ManagedRehostSourceRecipe, ManagedStopRequest, read_managed_create_advance_request,
