@@ -341,12 +341,14 @@ impl RelayLink {
     }
 
     /// A member's device was removed from `organization_id`, which this team link
-    /// serves. Whatever it has open ends within [`LAST_WORDS`]. Until then a call is
-    /// still answered, by the gate, and its watch asks the gate once more and writes the
-    /// refusal it is given ([`crate::team_gate::TeamEvents::next`]).
+    /// serves. From here on the hub hands the gate nothing more from it and writes it no
+    /// more events. A call the gate is answering still gets its answer, and its watch
+    /// the refusal the gate gives when it is asked once more
+    /// ([`crate::team_gate::TeamEvents::next`]). Whatever is left after [`LAST_WORDS`]
+    /// is cut. The same goes for a hello that was let in before and has no place yet.
     ///
     /// Remove the device first. For any thread, also from a call of the gate's: it takes
-    /// two short locks, waits for nothing and never calls the gate.
+    /// a few short locks, waits for nothing and never calls the gate.
     pub fn close_team_device(&self, organization_id: &str, device_id: &str) {
         if let Ok(connections) = self.connections.lock() {
             if let Some(connections) = connections.as_ref() {

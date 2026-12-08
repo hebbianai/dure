@@ -100,10 +100,14 @@ impl Holder {
         self.class.stands_aside()
     }
 
-    /// Whether this is the member device or invite `id` of `organization`, whichever
-    /// places it takes.
+    /// Whether this is the device `id` of `organization`, let in as a member or while
+    /// its join waited. One that was let in as removed is there to be told so.
     pub(super) fn is_of(&self, organization: &str, id: &str) -> bool {
-        matches!(self.class, Class::Team(_)) && self.organization == organization && self.id == id
+        let let_in = matches!(
+            self.class,
+            Class::Team(TeamPlace::Member | TeamPlace::Waiting)
+        );
+        let_in && self.organization == organization && self.id == id
     }
 
     /// Whether this one has a place beside `others`.

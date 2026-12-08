@@ -147,6 +147,9 @@ pub enum TeamKind {
 
 /// A caller the gate admitted, for one connection. Each method gets the
 /// client's frames as they were written and gives the frame to write back.
+///
+/// Every method judges the caller's standing as it is when it is called, and not as it
+/// was when the hello was let in: a member may be removed in between.
 pub trait TeamCaller: Send {
     /// The member's device, or the invite.
     fn id(&self) -> &str;
@@ -176,6 +179,9 @@ pub trait TeamEvents: Send {
     /// is frozen, or the member was removed. A wait that is under way then should end
     /// at once, and every later call gives the refusal again: the hub asks once more,
     /// without waiting, when it ends a watch itself.
+    ///
+    /// Never an event that was logged after the watcher's removal. So the member's
+    /// standing is read in the same snapshot as the events.
     fn next(&mut self, wait: Duration) -> Reply;
 }
 
@@ -410,24 +416,24 @@ fn exchange(
     }
     match call.kind {
         TeamKind::Query => {
-            let query = read(tls, MAX_TEAM_REQUEST_BYTES)?;
+            let query = read(tls, MAX_TEAM_REQUEST_BYTES, connection)?;
             write(tls, caller.query(&query), MAX_TEAM_PAGE_BYTES)?;
         }
         TeamKind::Command => {
-            let command = read(tls, MAX_TEAM_REQUEST_BYTES)?;
-            let attestation = read(tls, MAX_TEAM_SMALL_BYTES)?;
+            let command = read(tls, MAX_TEAM_REQUEST_BYTES, connection)?;
+            let attestation = read(tls, MAX_TEAM_SMALL_BYTES, connection)?;
             let reply = caller.command(&call.client_id, &command, &attestation);
             write(tls, reply, MAX_TEAM_REQUEST_BYTES)?;
         }
         TeamKind::Join => {
-            let commit = read(tls, MAX_TEAM_SMALL_BYTES)?;
+            let commit = read(tls, MAX_TEAM_SMALL_BYTES, connection)?;
             if write(tls, caller.commit(&commit), MAX_TEAM_REQUEST_BYTES)? {
-                let request = read(tls, MAX_TEAM_REQUEST_BYTES)?;
+                let request = read(tls, MAX_TEAM_REQUEST_BYTES, connection)?;
                 write(tls, caller.request(&request), MAX_TEAM_SMALL_BYTES)?;
             }
         }
         TeamKind::Watch => {
-            let watch = read(tls, MAX_TEAM_SMALL_BYTES)?;
+            let watch = read(tls, MAX_TEAM_SMALL_BYTES, connection)?;
             match caller.watch(&watch) {
                 Ok(mut events) => stream(tls, events.as_mut(), connection, clocks)?,
                 Err(refused) => {
@@ -448,19 +454,23 @@ fn stream(
     clocks: Clocks,
 ) -> Option<()> {
     connection.allow(clocks.ping);
-    while write(tls, events.next(clocks.quiet), MAX_WATCHED_BYTES)? {
+    loop {
+        let mut told = events.next(clocks.quiet);
+        // Asked after the wait and before anything is written: what came of the wait may
+        // be from after the member's removal. All that is still to be said is why.
+        if connection.is_ending() && matches!(told, Reply::Frame(_)) {
+            told = events.next(Duration::ZERO);
+            if matches!(told, Reply::Frame(_)) {
+                return None;
+            }
+        }
+        if !write(tls, told, MAX_WATCHED_BYTES)? {
+            return Some(());
+        }
         if heard(tls)? {
             connection.allow(clocks.ping);
         }
-        if connection.is_ending() {
-            // The member was removed, and that is still to be said.
-            return match events.next(Duration::ZERO) {
-                refused @ Reply::Refused(_) => write(tls, refused, MAX_WATCHED_BYTES).map(|_| ()),
-                Reply::Frame(_) => None,
-            };
-        }
     }
-    Some(())
 }
 
 /// Whether the client said something since the last time, without waiting for it.
@@ -486,8 +496,15 @@ fn heard(tls: &mut TlsConnection) -> Option<bool> {
     heard
 }
 
-fn read(tls: &mut TlsConnection, limit: usize) -> Option<Vec<u8>> {
-    frame::read_bytes(tls, limit).ok()
+/// The client's next frame, unless its device was removed meanwhile. Nothing more of
+/// such a device reaches the gate.
+fn read(
+    tls: &mut TlsConnection,
+    limit: usize,
+    connection: &ConnectionRegistration,
+) -> Option<Vec<u8>> {
+    let frame = frame::read_bytes(tls, limit).ok()?;
+    (!connection.is_ending()).then_some(frame)
 }
 
 /// Write the host's frame, and say whether the call goes on after it.

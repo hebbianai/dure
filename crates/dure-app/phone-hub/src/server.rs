@@ -392,6 +392,9 @@ impl StoppedEndpoint {
 pub(super) struct LiveConnections {
     /// The oldest first.
     entries: Mutex<Vec<LiveConnection>>,
+    /// Members' devices that were removed a moment ago. Locked only while `entries` is:
+    /// a connection of such a device is either there to be ended, or finds it here.
+    removed: Mutex<Vec<RemovedDevice>>,
     budget: Budget,
     /// Wakes the deadline sweeper ([`Self::enforce_deadlines`]) when a
     /// connection arrives or the registry closes.
@@ -405,6 +408,15 @@ pub(super) struct LiveConnections {
     /// 버려지므로 이 등록부에 손을 뻗을 길이 사라진다 — 다음 `start` 는 새
     /// 등록부를 만든다. 그러면 그 연결은 앱을 종료해야 끊긴다.
     closed: AtomicBool,
+}
+
+struct RemovedDevice {
+    organization: String,
+    device: String,
+    /// When whatever it has open is cut.
+    by: std::time::Instant,
+    /// No hello that was let in before the removal is without a place after this.
+    until: std::time::Instant,
 }
 
 struct LiveConnection {
@@ -527,6 +539,7 @@ impl LiveConnections {
     pub(super) fn new(budget: Budget) -> Self {
         Self {
             entries: Mutex::default(),
+            removed: Mutex::default(),
             budget,
             changed: std::sync::Condvar::new(),
             next_id: AtomicUsize::default(),
@@ -644,9 +657,19 @@ impl LiveConnections {
         let Some(entry) = entries.iter_mut().find(|entry| entry.id == id) else {
             return false;
         };
+        // Let in just before its device was removed. It is ending from the start.
+        let now = std::time::Instant::now();
+        let removed = self
+            .removed
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .iter()
+            .find(|it| it.until > now && holder.is_of(&it.organization, &it.device))
+            .map(|it| it.by);
         entry.holder = Some(holder);
         entry.watch = watch;
-        entry.deadline = budget.map(|budget| std::time::Instant::now() + budget);
+        entry.let_go = removed.is_some();
+        entry.deadline = removed.or_else(|| budget.map(|budget| now + budget));
         self.changed.notify_all();
         true
     }
@@ -724,9 +747,11 @@ impl LiveConnections {
         self.changed.notify_all();
     }
 
-    /// End what this member's device has open, within `grace`. Nothing is cut before:
-    /// a call may be the one that removed it and has yet to be answered, and a watch is
-    /// told why by its own thread ([`ConnectionRegistration::is_ending`]).
+    /// End what this member's device has open, within `grace`, and what it opens with a
+    /// hello from before. Nothing is cut sooner: a call may be the one that removed it
+    /// and has yet to be answered, and a watch is told why by its own thread. Whoever
+    /// serves them asks [`ConnectionRegistration::is_ending`], and takes nothing more
+    /// from the device.
     pub(super) fn end_team_device(
         &self,
         organization: &str,
@@ -737,7 +762,8 @@ impl LiveConnections {
             .entries
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let by = std::time::Instant::now() + grace;
+        let now = std::time::Instant::now();
+        let by = now + grace;
         for entry in entries.iter_mut() {
             let holder = entry.holder.as_ref();
             if holder.is_some_and(|holder| holder.is_of(organization, device)) {
@@ -745,6 +771,17 @@ impl LiveConnections {
                 entry.deadline = Some(entry.deadline.map_or(by, |deadline| deadline.min(by)));
             }
         }
+        let mut removed = self
+            .removed
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        removed.retain(|it| it.until > now);
+        removed.push(RemovedDevice {
+            organization: organization.to_string(),
+            device: device.to_string(),
+            by,
+            until: now + grace.max(PRE_AUTH_BUDGET),
+        });
         self.changed.notify_all();
     }
 
@@ -1933,6 +1970,39 @@ mod tests {
             assert_eq!(heard, b"!");
             assert!(removed.elapsed() >= grace);
         }
+        link.connections.close_all();
+    }
+
+    /// The gate let its hello in and the removal came before it had a place.
+    #[test]
+    fn a_hello_from_before_the_removal_gets_no_more_than_the_last_words() {
+        let link = TeamLink::new();
+        link.connections.enforce_deadlines().unwrap();
+        let mut late = [link.dial(), link.dial()];
+        let others = [link.dial(), link.dial(), link.dial()];
+        let grace = std::time::Duration::from_millis(200);
+        link.connections.end_team_device("org-1", "mdev-1", grace);
+        // Judging a hello may take longer than the last words.
+        std::thread::sleep(grace * 2);
+
+        let [(_, _, watch), (_, _, call)] = &late;
+        assert!(watch.prove_watch(member("org-1", 1), 2, MINUTE));
+        assert!(call.prove_team(member("org-1", 1), 2, MINUTE));
+        assert!(watch.is_ending() && call.is_ending());
+        for (peer, _, held) in &mut late {
+            held.allow(MINUTE);
+            assert!(matches!(peer.read(&mut [0]), Ok(0)), "it was not cut");
+        }
+
+        let removed = Holder::team(places::TeamPlace::Removed, "org-1", "mdev-1");
+        let holders = [member("org-1", 2), member("org-2", 1), removed];
+        for ((_, _, held), holder) in others.iter().zip(holders) {
+            assert!(held.prove_team(holder.clone(), 2, MINUTE));
+            assert!(!held.is_ending(), "{holder:?}");
+        }
+        // Nor does a later removal end who is there to be told of it.
+        link.connections.end_team_device("org-1", "mdev-1", grace);
+        assert!(!others[2].2.is_ending());
         link.connections.close_all();
     }
 

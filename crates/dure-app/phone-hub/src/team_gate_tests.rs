@@ -692,6 +692,48 @@ fn a_removed_devices_watch_ends_and_hears_why() {
     }
 }
 
+/// The gate was waiting when the member was removed, and comes back with an event.
+#[test]
+fn a_removed_device_is_told_nothing_that_happened_since() {
+    let (waits, waiting) = channel();
+    let (happen, happened) = channel::<()>();
+    let (waits, happened) = (Mutex::new(waits), Mutex::new(happened));
+    let hosted = Hosted::start(move |method, frames| match (method, frames) {
+        ("next", [b"0"]) => Reply::Refused(REFUSED.to_vec()),
+        ("next", _) => {
+            let _ = waits.lock().unwrap().send(());
+            let _ = happened.lock().unwrap().recv();
+            frame_of(WATCHED)
+        }
+        _ => answering(method, frames),
+    });
+    let happen = happen;
+    let mut watch = watch(&hosted, "mdev-1").expect("a watch");
+    waiting.recv_timeout(Duration::from_secs(20)).unwrap();
+    hosted.link.close_team_device(ORGANIZATION, "mdev-1");
+    happen.send(()).unwrap();
+    let refused = HubClientError::Refused(REFUSED.to_vec());
+    assert_eq!(watch.next_frame(), Err(refused));
+}
+
+/// This gate would answer them. The hub does not ask it.
+#[test]
+fn nothing_a_removed_device_still_sends_reaches_the_gate() {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&asked);
+    let hosted = Hosted::start(move |method, frames| {
+        seen.lock().unwrap().push(method.to_string());
+        answering(method, frames)
+    });
+    let query = QueryCall::open(&hosted.host, sign).expect("opened");
+    let command = CommandCall::open(&hosted.host, "client-1", sign).expect("opened");
+    hosted.link.close_team_device(ORGANIZATION, "mdev-1");
+    assert_eq!(query.ask(QUERY), Err(HubClientError::ConnectionLost));
+    let sent = command.send(br#"{"frame":"command"}"#, br#"{"frame":"attestation"}"#);
+    assert_eq!(sent, Err(HubClientError::ConnectionLost));
+    assert_eq!(*asked.lock().unwrap(), ["open", "open"]);
+}
+
 /// Leaving is a command like any other, and its own device is removed by it before the
 /// answer is written.
 #[test]
