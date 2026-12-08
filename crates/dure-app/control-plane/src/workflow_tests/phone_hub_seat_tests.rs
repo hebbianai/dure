@@ -150,7 +150,7 @@ async fn a_worker_started_from_a_plain_shell_is_managed_by_that_shells_row() {
 /// runtime workspace it was made for, and whose folder is that of the first
 /// agent made there, here a worktree. Each agent's seat is named by the folder
 /// of the repository it works in instead, as the desktop names a project by
-/// its folder.
+/// its folder, and one that works in no repository by its own folder.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agent_in_a_bootstrap_project_is_listed_under_its_repositorys_folder() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
@@ -158,7 +158,9 @@ async fn an_agent_in_a_bootstrap_project_is_listed_under_its_repositorys_folder(
     let repository = checkouts.path().join("dure");
     let worktree = repository.join(".worktrees/fix-menu");
     let linked = repository.join(".git/worktrees/fix-menu");
+    let notes = checkouts.path().join("notes");
     std::fs::create_dir_all(&linked).unwrap();
+    std::fs::create_dir_all(&notes).unwrap();
     std::fs::create_dir_all(&worktree).unwrap();
     std::fs::write(
         worktree.join(".git"),
@@ -179,7 +181,11 @@ async fn an_agent_in_a_bootstrap_project_is_listed_under_its_repositorys_folder(
         .await
         .unwrap();
     let mut chats = Vec::new();
-    for (agent, folder) in [("worktree-agent", &worktree), ("checkout-agent", &repository)] {
+    for (agent, folder) in [
+        ("worktree-agent", &worktree),
+        ("checkout-agent", &repository),
+        ("folder-agent", &notes),
+    ] {
         let workspace_id = WorkspaceIdV1::new(format!("agent-workspace:{agent}")).unwrap();
         state
             .store
@@ -226,6 +232,10 @@ async fn an_agent_in_a_bootstrap_project_is_listed_under_its_repositorys_folder(
         .collect();
     assert_eq!(
         named,
-        [("checkout-agent", "dure"), ("worktree-agent", "dure")]
+        [
+            ("checkout-agent", "dure"),
+            ("folder-agent", "notes"),
+            ("worktree-agent", "dure")
+        ]
     );
 }
