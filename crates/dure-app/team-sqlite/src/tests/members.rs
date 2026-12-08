@@ -235,9 +235,11 @@ fn transitions() -> Vec<Vec<Change>> {
     let mut greeted = invite("inv-greeted", 53, NOW + DAY);
     greeted.hellos = MAX_INVITE_HELLOS;
     // A host that went back to an older copy may have given one key to two
-    // devices: the one first by its id answers for it.
+    // devices: the one first by its id answers for it. It comes back on
+    // record with the hellos it had counted.
     let restored = Device {
         id: device_id("mdev-aaa"),
+        uses: 4,
         ..device("mdev-zoe", "prn-zoe", 103)
     };
     let removal = identity::Change::Removal {
