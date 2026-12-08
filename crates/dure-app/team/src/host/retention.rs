@@ -13,11 +13,19 @@ use crate::retention::{
 
 impl Host<'_> {
     /// The retention that holds for `conversation`: its own, else the
-    /// organization's, else none.
+    /// organization's, else none. A hold on the organization holds every
+    /// conversation, whatever each one set for itself: a hold stops all
+    /// removal.
     pub(super) fn retention(&self, conversation: &ResourceId) -> Option<Retention> {
+        let organization = self.facts.retention(None);
+        let held = organization.is_some_and(|set| set.hold);
         self.facts
             .retention(Some(conversation))
-            .or_else(|| self.facts.retention(None))
+            .or(organization)
+            .map(|set| Retention {
+                hold: set.hold || held,
+                ..set
+            })
     }
 }
 

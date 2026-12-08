@@ -414,8 +414,11 @@ impl MemoryHost {
                     self.uploads.retain(|(at, _), upload| {
                         !upload.attached_to.is_some_and(|seq| gone(at, seq))
                     });
-                    self.deliveries
-                        .retain(|_, delivery| !gone(&delivery.conversation, delivery.seq));
+                    for delivery in self.deliveries.values_mut() {
+                        if gone(&delivery.conversation, delivery.seq) {
+                            delivery.body.clear();
+                        }
+                    }
                     self.follows.retain(|(at, root), _| !gone(at, *root));
                     if let Some(found) = self.conversations.get_mut(&conversation) {
                         found.purged_through = through;

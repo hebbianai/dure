@@ -150,6 +150,10 @@ pub trait HostFacts: PolicyFacts {
     /// still there was written before `at_ms`: the one just before the
     /// oldest message that was not, or the newest when all were. Zero when
     /// none was.
+    ///
+    /// One lookup by time: a conversation's messages are written in the
+    /// order of their sequence numbers, so a store finds this in an index
+    /// of when each was written, and reads no message for it.
     fn seq_before(&self, conversation: &ResourceId, at_ms: i64) -> u64;
 
     /// The files received for `conversation` before `at_ms` that no
