@@ -6,6 +6,7 @@ use super::super::keystore::KeystoreError;
 use super::super::record::RecordError;
 use super::*;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 fn conversation() -> ResourceId {
     ResourceId::new("general").unwrap()
@@ -236,6 +237,21 @@ fn how_a_watch_ended_is_told_by_its_code() {
     );
 }
 
+fn org(id: &str) -> OrgId {
+    OrgId::new(id).unwrap()
+}
+
+/// A moment long after the floor, so that every watch here may start.
+fn now() -> Instant {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    let start = *START.get_or_init(Instant::now);
+    start
+        + RESTART_FLOOR * 1000
+        + Duration::from_millis(COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst) * 2000)
+}
+
+static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 fn channel(told: &Arc<Mutex<Vec<String>>>, open: bool) -> Channel<TeamWatchNews> {
     let told = Arc::clone(told);
     Channel::new(move |body| {
@@ -254,11 +270,13 @@ fn one_watch_per_organization_tells_every_page_that_asked() {
     let state = TeamState::default();
     let (main, clone) = (Arc::default(), Arc::default());
     let shared = state
-        .subscribe("org-harbor", "main", channel(&main, true))
+        .subscribe(&org("org-harbor"), "main", channel(&main, true), now())
+        .unwrap()
         .expect("the first asks for a new watch");
     // A second page joins it; it does not start another or end the first.
     assert!(state
-        .subscribe("org-harbor", "win-1-2", channel(&clone, true))
+        .subscribe(&org("org-harbor"), "win-1-2", channel(&clone, true), now())
+        .unwrap()
         .is_none());
     assert!(shared.tell(&TeamWatchNews::Silent));
     assert_eq!(main.lock().unwrap().len(), 1);
@@ -277,13 +295,16 @@ fn a_page_that_loads_again_or_closes_ends_only_what_it_alone_wanted() {
     let state = TeamState::default();
     let told = Arc::default();
     let harbor = state
-        .subscribe("org-harbor", "main", channel(&told, true))
+        .subscribe(&org("org-harbor"), "main", channel(&told, true), now())
+        .unwrap()
         .unwrap();
     let cove = state
-        .subscribe("org-cove", "main", channel(&told, true))
+        .subscribe(&org("org-cove"), "main", channel(&told, true), now())
+        .unwrap()
         .unwrap();
     assert!(state
-        .subscribe("org-cove", "win-1-2", channel(&told, true))
+        .subscribe(&org("org-cove"), "win-1-2", channel(&told, true), now())
+        .unwrap()
         .is_none());
 
     state.stop_page("main");
@@ -292,18 +313,21 @@ fn a_page_that_loads_again_or_closes_ends_only_what_it_alone_wanted() {
 
     // A page whose channel is gone is let go at the next news.
     let gone = state
-        .subscribe("org-bay", "win-3-4", channel(&told, false))
+        .subscribe(&org("org-bay"), "win-3-4", channel(&told, false), now())
+        .unwrap()
         .unwrap();
     assert!(!gone.tell(&TeamWatchNews::Silent));
 
     // An ended watch is let go, and a newer one in its place is not.
     state.ended("org-harbor", &harbor);
     let newer = state
-        .subscribe("org-harbor", "main", channel(&told, true))
+        .subscribe(&org("org-harbor"), "main", channel(&told, true), now())
+        .unwrap()
         .unwrap();
     state.ended("org-harbor", &harbor);
     assert!(state
-        .subscribe("org-harbor", "win-5-6", channel(&told, true))
+        .subscribe(&org("org-harbor"), "win-5-6", channel(&told, true), now())
+        .unwrap()
         .is_none());
 
     state.stop_all();
@@ -319,7 +343,122 @@ fn only_the_channels_windows_reach_the_team_commands() {
 
     let team: serde_json::Value =
         serde_json::from_str(include_str!("../../capabilities/team.json")).unwrap();
-    assert_eq!(team["windows"], json!(["main", "win-[0-9]*"]));
+    assert_eq!(team["windows"], json!(["main", "win-[0-9]*-[0-9]*"]));
     assert_eq!(team["permissions"], json!(["team:default"]));
     assert!(!include_str!("../../capabilities/default.json").contains("team:"));
+}
+
+#[test]
+fn an_organization_has_at_most_eight_calls_under_way() {
+    let state = TeamState::default();
+    let harbor = org("org-harbor");
+    let flights: Vec<_> = (0..MAX_IN_FLIGHT)
+        .map(|_| state.take_off(&harbor).unwrap())
+        .collect();
+    assert_eq!(state.take_off(&harbor).err(), Some(TeamError::code(BUSY)));
+    // Another organization is not held up by it.
+    assert!(state.take_off(&org("org-cove")).is_ok());
+    drop(flights);
+    assert!(state.take_off(&harbor).is_ok());
+}
+
+#[test]
+fn a_watch_is_not_started_anew_sooner_than_the_floor() {
+    let state = TeamState::default();
+    let told = Arc::default();
+    let at = Instant::now();
+    let first = state
+        .subscribe(&org("org-harbor"), "main", channel(&told, true), at)
+        .unwrap()
+        .unwrap();
+    state.unsubscribe("main", "org-harbor");
+    assert!(first.stop.stopped());
+    assert_eq!(
+        state
+            .subscribe(
+                &org("org-harbor"),
+                "main",
+                channel(&told, true),
+                at + RESTART_FLOOR / 2
+            )
+            .err(),
+        Some(TeamError::code(BUSY))
+    );
+    assert!(state
+        .subscribe(
+            &org("org-harbor"),
+            "main",
+            channel(&told, true),
+            at + RESTART_FLOOR
+        )
+        .unwrap()
+        .is_some());
+}
+
+#[test]
+fn a_command_says_nothing_the_signed_one_does_not() {
+    let post = json!({
+        "do": "post", "conversation": "general", "body": "hi", "mentions": [], "clientId": "c-1",
+    });
+    assert!(read_command(post.clone()).is_ok());
+
+    for (key, value) in [
+        // A misspelled field would be dropped, and another command signed.
+        ("mention", json!(["prn-theo"])),
+        ("threads", json!(4)),
+        ("signedBy", json!("someone")),
+        // One the written form leaves out says what it does not.
+        ("thread", json!(null)),
+    ] {
+        let mut changed = post.clone();
+        changed[key] = value;
+        assert_eq!(
+            read_command(changed).err(),
+            Some(TeamError::code(NOT_ALLOWED)),
+            "{key}"
+        );
+    }
+}
+
+#[test]
+fn only_the_apps_full_windows_on_its_own_page_are_callers() {
+    for label in ["main", "win-1765-2", "win-0-0"] {
+        assert!(workspace_window(label), "{label}");
+    }
+    for label in [
+        "win-1",
+        "win-1-",
+        "win--2",
+        "win-1-2-3",
+        "win-presentation",
+        "win-source-control",
+        "win-popout-x",
+        "win-session-1",
+        "desktop-hmux-qa-1-1",
+        "Main",
+    ] {
+        assert!(!workspace_window(label), "{label}");
+    }
+
+    for url in [
+        "tauri://localhost/",
+        "http://tauri.localhost/",
+        "https://tauri.localhost/x",
+    ] {
+        assert!(local_page(&url.parse().unwrap()), "{url}");
+    }
+    for url in [
+        "https://example.com/",
+        "http://localhost:8080/",
+        "tauri://elsewhere/",
+        "file:///etc/passwd",
+        "http://tauri.localhost.example.com/",
+    ] {
+        assert!(!local_page(&url.parse().unwrap()), "{url}");
+    }
+    // The development server, in a development build only.
+    assert_eq!(
+        local_page(&"http://localhost:1420/".parse().unwrap()),
+        cfg!(debug_assertions)
+    );
 }

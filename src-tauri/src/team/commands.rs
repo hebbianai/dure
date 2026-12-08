@@ -15,6 +15,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -26,7 +27,7 @@ use serde::Serialize;
 use tauri::ipc::Channel;
 use tauri::plugin::{Builder, TauriPlugin};
 use tauri::webview::PageLoadEvent;
-use tauri::{AppHandle, Manager, RunEvent, Runtime, Webview, WindowEvent};
+use tauri::{AppHandle, Manager, RunEvent, Runtime, Url, Webview, WindowEvent};
 
 use super::client::{ClientError, DeviceClient, Failed};
 use super::keystore::Keystore;
@@ -49,6 +50,18 @@ const UNREACHABLE: &str = "team_unreachable";
 const HOST_ERROR: &str = "team_host_error";
 const TOO_LARGE: &str = "team_too_large";
 const STOPPED: &str = "team_stopped";
+/// Too much is already under way for this organization.
+const BUSY: &str = "team_busy";
+
+/// The most calls one organization has under way at once, a watch's
+/// included: well under the relay's 64 places for a host, so that one page
+/// can keep neither the relay nor the app's threads from everyone else.
+const MAX_IN_FLIGHT: usize = 8;
+
+/// The least time between two watches of one organization started anew. A
+/// stopped watch's thread ends by itself within the call deadline and holds
+/// its place in flight until then.
+const RESTART_FLOOR: Duration = Duration::from_secs(1);
 
 /// One organization this device belongs to, as a window is told of it.
 #[derive(Debug, PartialEq, Serialize)]
@@ -202,9 +215,31 @@ impl From<WatchEnd> for TeamWatchNews {
 #[derive(Default)]
 pub struct TeamState {
     device: Mutex<Option<Arc<Device>>>,
-    /// One per organization, by the id the windows named: the host ends the
-    /// older of two. Its news goes to every page that asked for it.
+    /// One per organization, by its id: the host ends the older of two. Its
+    /// news goes to every page that asked for it.
     watches: Mutex<HashMap<String, Arc<Shared>>>,
+    /// The calls under way for each organization, by its id.
+    in_flight: Mutex<HashMap<String, usize>>,
+    /// When each organization's watch was last started anew.
+    started: Mutex<HashMap<String, Instant>>,
+}
+
+/// One call under way for an organization, until it is dropped.
+struct Flight<'a> {
+    state: &'a TeamState,
+    organization: String,
+}
+
+impl Drop for Flight<'_> {
+    fn drop(&mut self) {
+        let mut in_flight = lock(&self.state.in_flight);
+        if let Some(count) = in_flight.get_mut(&self.organization) {
+            *count -= 1;
+            if *count == 0 {
+                in_flight.remove(&self.organization);
+            }
+        }
+    }
 }
 
 struct Device {
@@ -256,25 +291,53 @@ impl TeamState {
         Ok(made)
     }
 
+    /// A call for `organization` begins, unless as many as it may have are
+    /// under way.
+    fn take_off(&self, organization: &OrgId) -> Result<Flight<'_>, TeamError> {
+        let mut in_flight = lock(&self.in_flight);
+        let count = in_flight
+            .entry(organization.as_str().to_owned())
+            .or_default();
+        if *count >= MAX_IN_FLIGHT {
+            return Err(TeamError::code(BUSY));
+        }
+        *count += 1;
+        Ok(Flight {
+            state: self,
+            organization: organization.as_str().to_owned(),
+        })
+    }
+
     /// `page` asks for the news of `organization`. Gives the watch to start
-    /// when there is none yet; otherwise the page joins the one there is.
+    /// when there is none yet; otherwise the page joins the one there is. A
+    /// watch is not started anew sooner than [`RESTART_FLOOR`] after the
+    /// last one.
     fn subscribe(
         &self,
-        organization: &str,
+        organization: &OrgId,
         page: &str,
         channel: Channel<TeamWatchNews>,
-    ) -> Option<Arc<Shared>> {
+        now: Instant,
+    ) -> Result<Option<Arc<Shared>>, TeamError> {
         let mut watches = lock(&self.watches);
-        if let Some(shared) = watches.get(organization) {
+        if let Some(shared) = watches.get(organization.as_str()) {
             let mut pages = lock(&shared.pages);
             pages.retain(|(held, _)| held != page);
             pages.push((page.to_owned(), channel));
-            return None;
+            return Ok(None);
         }
+        let mut started = lock(&self.started);
+        if started
+            .get(organization.as_str())
+            .is_some_and(|last| now.saturating_duration_since(*last) < RESTART_FLOOR)
+        {
+            return Err(TeamError::code(BUSY));
+        }
+        started.insert(organization.as_str().to_owned(), now);
         let shared = Arc::new(Shared::default());
         lock(&shared.pages).push((page.to_owned(), channel));
-        watches.insert(organization.to_owned(), Arc::clone(&shared));
-        Some(shared)
+        watches.insert(organization.as_str().to_owned(), Arc::clone(&shared));
+        Ok(Some(shared))
     }
 
     /// A watch ended: it is let go, unless a newer one took its place.
@@ -344,6 +407,81 @@ impl Device {
     }
 }
 
+/// The window page that calls, when it is one of the app's full workspace
+/// windows showing the app's own page. The capability grants the commands
+/// to those windows; this holds whatever else could make a window of such a
+/// name.
+fn caller<R: Runtime>(webview: &Webview<R>) -> Result<String, TeamError> {
+    let label = webview.label();
+    let url = webview.url().map_err(|_| TeamError::code(NOT_ALLOWED))?;
+    if workspace_window(label) && local_page(&url) {
+        Ok(label.to_owned())
+    } else {
+        Err(TeamError::code(NOT_ALLOWED))
+    }
+}
+
+/// `main`, or a window a desktop tab was torn out into: `win-<time>-<n>`.
+fn workspace_window(label: &str) -> bool {
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    label == "main"
+        || label
+            .strip_prefix("win-")
+            .and_then(|rest| rest.split_once('-'))
+            .is_some_and(|(time, count)| digits(time) && digits(count))
+}
+
+/// The app's own page: never a site a window was led to.
+fn local_page(url: &Url) -> bool {
+    match (url.scheme(), url.host_str()) {
+        ("tauri", Some("localhost")) => true,
+        ("http" | "https", Some("tauri.localhost")) => true,
+        // The development server of `tauri.conf.json`, in a development build.
+        ("http", Some("localhost")) => cfg!(debug_assertions) && url.port() == Some(1420),
+        _ => false,
+    }
+}
+
+/// A window's command, read as the core reads one and written out again:
+/// refused when the window said anything the written command does not, so
+/// that a misspelled field is never a different command signed.
+fn read_command(document: Value) -> Result<Command, TeamError> {
+    let not_allowed = |_| TeamError::code(NOT_ALLOWED);
+    let command: Command = serde_json::from_value(document.clone()).map_err(not_allowed)?;
+    let written = serde_json::to_value(&command).map_err(|_| TeamError::code(NOT_ALLOWED))?;
+    if says_no_more(&document, &written) {
+        Ok(command)
+    } else {
+        Err(TeamError::code(NOT_ALLOWED))
+    }
+}
+
+/// Whether every field of `given` is in `written`, all the way down.
+fn says_no_more(given: &Value, written: &Value) -> bool {
+    match (given, written) {
+        (Value::Object(given), Value::Object(written)) => given.iter().all(|(key, value)| {
+            written
+                .get(key)
+                .is_some_and(|written| says_no_more(value, written))
+        }),
+        (Value::Array(given), Value::Array(written)) => {
+            given.len() == written.len()
+                && given
+                    .iter()
+                    .zip(written)
+                    .all(|(given, written)| says_no_more(given, written))
+        }
+        (Value::Object(_) | Value::Array(_), _) => false,
+        _ => true,
+    }
+}
+
+/// The organization a window named, read as an id before anything keys on
+/// it.
+fn organization_id(organization: &str) -> Result<OrgId, TeamError> {
+    OrgId::new(organization).map_err(|_| TeamError::code(UNAVAILABLE))
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -361,7 +499,11 @@ async fn blocking<R: Runtime, T: Send + 'static>(
 /// The organizations this device belongs to. A record that fails its check
 /// is not among them.
 #[tauri::command]
-async fn workspaces<R: Runtime>(app: AppHandle<R>) -> Result<Vec<TeamWorkspace>, TeamError> {
+async fn workspaces<R: Runtime>(
+    app: AppHandle<R>,
+    webview: Webview<R>,
+) -> Result<Vec<TeamWorkspace>, TeamError> {
+    caller(&webview)?;
     blocking(app, |state| {
         let device = state.device()?;
         let listed = device
@@ -391,13 +533,18 @@ async fn workspaces<R: Runtime>(app: AppHandle<R>) -> Result<Vec<TeamWorkspace>,
 #[tauri::command]
 async fn command<R: Runtime>(
     app: AppHandle<R>,
+    webview: Webview<R>,
     organization: String,
-    command: Command,
+    command: Value,
 ) -> Result<TeamReplied, TeamError> {
+    caller(&webview)?;
+    let command = read_command(command)?;
     let requires = person_requires(&command).ok_or(TeamError::code(NOT_ALLOWED))?;
+    let organization = organization_id(&organization)?;
     blocking(app, move |state| {
+        let _flight = state.take_off(&organization)?;
         let device = state.device()?;
-        let kept = device.kept(&organization)?;
+        let kept = device.kept(organization.as_str())?;
         let client_id = match own_client_id(&command) {
             Some(client_id) => client_id.clone(),
             None => fresh_client_id()?,
@@ -419,9 +566,11 @@ async fn command<R: Runtime>(
 #[tauri::command]
 async fn told<R: Runtime>(
     app: AppHandle<R>,
+    webview: Webview<R>,
     organization: String,
     through: u64,
 ) -> Result<(), TeamError> {
+    caller(&webview)?;
     blocking(app, move |state| {
         let device = state.device()?;
         let kept = device.kept(&organization)?;
@@ -444,11 +593,14 @@ async fn watch<R: Runtime>(
     organization: String,
     on_news: Channel<TeamWatchNews>,
 ) -> Result<(), TeamError> {
+    let page = caller(&webview)?;
+    let organization_id = organization_id(&organization)?;
+    let organization = organization_id.as_str().to_owned();
     // Held before anything waits, so that a page that loads again or closes
     // meanwhile ends it.
-    let Some(shared) = app
-        .state::<TeamState>()
-        .subscribe(&organization, webview.label(), on_news)
+    let Some(shared) =
+        app.state::<TeamState>()
+            .subscribe(&organization_id, &page, on_news, Instant::now())?
     else {
         return Ok(());
     };
@@ -478,6 +630,17 @@ async fn watch<R: Runtime>(
             let (app, organization, shared) =
                 (app.clone(), organization.clone(), Arc::clone(&shared));
             move || {
+                let state = app.state::<TeamState>();
+                // The watch's thread holds a place in flight until it ends,
+                // also after it was stopped.
+                let Ok(_flight) = state.take_off(&organization_id) else {
+                    shared.tell(&TeamWatchNews::Ended {
+                        code: BUSY,
+                        refusal: None,
+                    });
+                    state.ended(&organization, &shared);
+                    return;
+                };
                 let end = device.client.watch(&kept, &shared.stop, &mut |news| {
                     // What the watcher may see reaches a window once its
                     // messages are checked against the membership log the
@@ -494,7 +657,7 @@ async fn watch<R: Runtime>(
                     }
                 });
                 shared.tell(&end.into());
-                app.state::<TeamState>().ended(&organization, &shared);
+                state.ended(&organization, &shared);
             }
         });
     if started.is_err() {
@@ -512,8 +675,11 @@ async fn watch_stop<R: Runtime>(
     webview: Webview<R>,
     organization: String,
 ) -> Result<(), TeamError> {
-    app.state::<TeamState>()
-        .unsubscribe(webview.label(), &organization);
+    let page = caller(&webview)?;
+    if let Ok(organization) = OrgId::new(organization) {
+        app.state::<TeamState>()
+            .unsubscribe(&page, organization.as_str());
+    }
     Ok(())
 }
 
