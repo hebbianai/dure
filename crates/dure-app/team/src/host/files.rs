@@ -10,7 +10,7 @@
 use super::asked::Asked;
 use super::decide::Draft;
 use super::post::Posting;
-use super::{Caller, Change, Host, Refusal, Reply};
+use super::{Caller, Change, Disk, Host, Refusal, Reply};
 use crate::admission::{MEMBER_STORAGE, kibibytes};
 use crate::file::{Attachment, MAX_ATTACHMENTS, Received, Upload, check_file};
 use crate::id::{AttachmentId, ClientId, ResourceId};
@@ -55,7 +55,7 @@ impl Draft<'_> {
         if self.holds_secret(actor, name) {
             return Err(Refusal::InvalidFile("secret".into()));
         }
-        if self.host.facts.disk_low() {
+        if self.host.facts.disk() != Disk::Enough {
             return Err(Refusal::DiskLow);
         }
 

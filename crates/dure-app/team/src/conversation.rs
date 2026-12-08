@@ -124,6 +124,37 @@ pub struct Reaction {
     pub by: Vec<PrincipalId>,
 }
 
+/// Adds one principal's reaction of one kind, or takes it away. A kind
+/// nobody gives any more is gone.
+pub fn set_reaction(
+    reactions: &mut Vec<Reaction>,
+    principal: PrincipalId,
+    emoji: String,
+    on: bool,
+) {
+    let kind = reactions
+        .iter()
+        .position(|reaction| reaction.emoji == emoji);
+    match (kind, on) {
+        (Some(kind), true) => {
+            if !reactions[kind].by.contains(&principal) {
+                reactions[kind].by.push(principal);
+            }
+        }
+        (None, true) => reactions.push(Reaction {
+            emoji,
+            by: vec![principal],
+        }),
+        (Some(kind), false) => {
+            reactions[kind].by.retain(|by| by != &principal);
+            if reactions[kind].by.is_empty() {
+                reactions.remove(kind);
+            }
+        }
+        (None, false) => {}
+    }
+}
+
 /// One agent a message did not reach, and the limit that stopped it.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]

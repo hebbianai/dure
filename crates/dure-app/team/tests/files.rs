@@ -6,7 +6,7 @@ mod support;
 use dure_team::admission::{Limit, LimitPlace, MEMBER_STORAGE};
 use dure_team::conversation::Visibility;
 use dure_team::file::{Attachment, MAX_ATTACHMENTS, Received};
-use dure_team::host::{Answer, Command, Event, HostFacts, Query, Refusal, Reply};
+use dure_team::host::{Answer, Command, Disk, Event, HostFacts, Query, Refusal, Reply};
 use dure_team::id::{AttachmentId, ClientId, LimitKind, PrincipalId};
 use dure_team::memory::LinkRefusal;
 use dure_team::policy::DenyReason;
@@ -307,12 +307,12 @@ fn sending_a_file_twice_keeps_it_once() {
     let written = world.host.written();
     // The same request again is answered with the file that is kept, even
     // when the host would take no new file now.
-    world.host.set_disk_low(true);
+    world.host.set_disk(Disk::Low);
     assert_eq!(
         uploaded(world.run("prn-theo", upload("general", "plan.png", KIB, "u-1"))),
         first
     );
-    world.host.set_disk_low(false);
+    world.host.set_disk(Disk::Enough);
     // Under the same name for the request, anything else is a mistake:
     // other bytes, or another conversation.
     let other_bytes = Command::Upload {
@@ -635,7 +635,7 @@ fn a_member_keeps_only_so_much() {
 #[test]
 fn a_host_low_on_disk_takes_no_more_files_and_still_takes_messages() {
     let mut world = general();
-    world.host.set_disk_low(true);
+    world.host.set_disk(Disk::Low);
     let written = world.host.written();
     assert_eq!(
         world.run("prn-theo", upload("general", "plan.png", KIB, "u-1")),
@@ -644,6 +644,69 @@ fn a_host_low_on_disk_takes_no_more_files_and_still_takes_messages() {
     assert_eq!(world.host.written(), written);
     // A team that could not talk could not say its disk is full.
     world.post("prn-theo", "general", None, "the disk is nearly full", &[]);
-    world.host.set_disk_low(false);
+    world.host.set_disk(Disk::Enough);
     uploaded(world.run("prn-theo", upload("general", "plan.png", KIB, "u-1")));
+}
+
+#[test]
+fn a_host_whose_disk_is_full_takes_nothing_more_and_still_takes_things_away() {
+    let mut world = general();
+    world.join("prn-zoe", "general");
+    let said = world.post("prn-theo", "general", None, "before", &[]);
+    let sent = world.message("general", None, "sent before", &[]);
+    let seq = world.run("prn-theo", sent.clone()).expect("posted");
+    let react = |on| Command::React {
+        conversation: conversation("general"),
+        seq: said,
+        emoji: "+1".to_string(),
+        on,
+    };
+    world.run("prn-zoe", react(true)).expect("reacted");
+
+    world.host.set_disk(Disk::Full);
+    let written = world.host.written();
+    let post = world.message("general", None, "one more", &[]);
+    let reply = world.message("general", Some(said), "one more", &[]);
+    let edit = Command::Edit {
+        conversation: conversation("general"),
+        seq: said,
+        body: "a longer text than before".to_string(),
+    };
+    let channel = Command::CreateChannel {
+        name: "another".to_string(),
+        visibility: Visibility::Open,
+        client_id: ClientId::new("c-another").expect("valid"),
+    };
+    let file = upload("general", "plan.png", KIB, "u-1");
+    for adds in [post.clone(), reply, edit, channel, file] {
+        assert_eq!(
+            world.run("prn-theo", adds.clone()),
+            Err(Refusal::DiskLow),
+            "{adds:?}"
+        );
+    }
+    assert_eq!(world.run("prn-mina", react(true)), Err(Refusal::DiskLow));
+    assert_eq!(world.host.written(), written);
+
+    // What was sent before is answered as it was.
+    assert_eq!(world.run("prn-theo", sent), Ok(seq));
+    // Space is made, and people leave, as ever.
+    world.run("prn-zoe", react(false)).expect("taken back");
+    let delete = Command::Delete {
+        conversation: conversation("general"),
+        seq: said,
+    };
+    world.run("prn-theo", delete).expect("deleted");
+    let read = Command::MarkRead {
+        conversation: conversation("general"),
+        seq: said,
+    };
+    world.run("prn-zoe", read).expect("marked read");
+    let leave = Command::Leave {
+        conversation: conversation("general"),
+    };
+    world.run("prn-zoe", leave).expect("left");
+
+    world.host.set_disk(Disk::Enough);
+    world.run("prn-theo", post).expect("posted");
 }

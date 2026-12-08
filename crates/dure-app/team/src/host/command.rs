@@ -336,7 +336,7 @@ pub enum Refusal {
     /// that does not exist.
     UnknownAttachment,
     /// The host's disk has less free than it keeps: it takes no more files
-    /// for now.
+    /// for now, or nothing more at all ([`Disk`](super::Disk)).
     DiskLow,
     /// The message carries as many reactions, or as many kinds of them, as
     /// one message may.
@@ -528,6 +528,42 @@ pub enum Change {
         at_ms: i64,
         happened: Happened,
     },
+}
+
+impl Change {
+    /// Whether it adds to what the organization keeps. Such a change is not
+    /// taken while the disk is full ([`Disk::Full`](super::Disk)). What takes something away, settings and
+    /// what the host itself keeps count of are: they are small, bounded, or
+    /// the way out.
+    pub fn adds(&self) -> bool {
+        match self {
+            Self::PutConversation(_)
+            | Self::Requested { .. }
+            | Self::AddAgent { .. }
+            | Self::AddRelation(_)
+            | Self::AppendMessage(_)
+            | Self::EditMessage { .. }
+            | Self::PutUpload(_)
+            | Self::AddDelivery(_) => true,
+            Self::SetReaction { on, .. } => *on,
+            Self::SetManagers { .. }
+            | Self::RevokeRelation(_)
+            | Self::DeleteMessage { .. }
+            | Self::SettleDelivery { .. }
+            | Self::SetNotifications { .. }
+            | Self::Mute { .. }
+            | Self::Follow { .. }
+            | Self::Alert(_)
+            | Self::SetRetention { .. }
+            | Self::Purge { .. }
+            | Self::DropUpload { .. }
+            | Self::Audit(_)
+            | Self::SetLimit { .. }
+            | Self::Count { .. }
+            | Self::MarkRead { .. }
+            | Self::Log { .. } => false,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
