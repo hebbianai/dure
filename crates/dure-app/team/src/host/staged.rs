@@ -68,11 +68,12 @@ impl PolicyFacts for Staged<'_> {
         principal: &PrincipalId,
         scope: &Scope,
         kind: &ResourceKind,
+        set_roles: &[RoleName],
         after: Option<&ResourceId>,
         limit: usize,
     ) -> Vec<ResourceId> {
         self.facts
-            .candidate_objects(principal, scope, kind, after, limit)
+            .candidate_objects(principal, scope, kind, set_roles, after, limit)
     }
 
     fn holders(

@@ -71,10 +71,13 @@ pub fn for_person(
             agent: agent.clone(),
             managers: chain(facts, agent, organization)?,
         }]),
-        Command::SeatAgent { agent: seated, .. } => {
+        // Seating an agent, and opening a direct conversation with one,
+        // both seat it beside whoever manages it. So the host is told who
+        // that is now, first.
+        Command::SeatAgent { agent: seated, .. } | Command::OpenDm { with: seated, .. } => {
             let mut commands = Vec::new();
-            // Someone else's agent is asked of the host as it is: this
-            // backend knows nothing of who manages it.
+            // Someone else's agent, or a person, is asked of the host as
+            // it is: this backend knows nothing of who manages it.
             if let Some(agent) = facts.agent_of(organization, seated) {
                 commands.push(Command::SetManagers {
                     agent: seated.clone(),

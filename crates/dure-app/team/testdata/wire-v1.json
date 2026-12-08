@@ -69,7 +69,7 @@
      "document": {"answer": "attachment", "with": {"id": "att-1", "name": "plan.png", "mediaType": "image/png", "bytes": 2048,
        "sha256": "abababababababababababababababababababababababababababababababab"}}},
     {"name": "what the caller chose", "kind": "answer",
-     "document": {"answer": "notifications", "with": {"default": {"level": "none"}, "muted": ["prn-zoe"]}}},
+     "document": {"answer": "notifications", "with": {"default": {"level": "none", "mutedUntilMs": null}, "muted": ["prn-zoe"]}}},
     {"name": "nothing chosen", "kind": "answer",
      "document": {"answer": "notifications", "with": {"muted": []}}},
     {"name": "what was found", "kind": "answer",

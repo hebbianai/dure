@@ -264,7 +264,7 @@ impl Play {
                     self.backend.apply(changes);
                 }
                 (Receipt::Held { changes }, "held") => self.backend.apply(changes),
-                (Receipt::Duplicate, "duplicate") => {}
+                (Receipt::Duplicate { .. }, "duplicate") => {}
                 (Receipt::Refused(reason), expected) if !["taken", "held"].contains(&expected) => {
                     assert_eq!(reason, refusal(expected), "{at}");
                 }

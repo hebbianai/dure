@@ -147,7 +147,10 @@ impl Link<'_> {
                     self.home.apply(changes);
                     Settlement::Held
                 }
-                Receipt::Duplicate => Settlement::Taken,
+                // The host sends again what it has no word of. It is told
+                // what is so now, not that it was taken.
+                Receipt::Duplicate { waiting: true } => Settlement::Held,
+                Receipt::Duplicate { waiting: false } => Settlement::Taken,
                 Receipt::Refused(_) => Settlement::Refused,
             };
             let settle = Command::Settle {
