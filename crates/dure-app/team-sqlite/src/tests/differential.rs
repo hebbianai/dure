@@ -144,6 +144,22 @@ impl Script {
         }
     }
 
+    /// A conversation `person` is in, if there is one.
+    fn entered(&mut self, person: &PrincipalId) -> ResourceId {
+        let entered = self
+            .members
+            .iter()
+            .filter(|(_, members)| members.contains(person));
+        let entered: Vec<_> = entered
+            .map(|(conversation, _)| conversation.clone())
+            .collect();
+        if entered.is_empty() {
+            self.conversation()
+        } else {
+            self.draw.of(&entered).clone()
+        }
+    }
+
     /// Mostly one of the first few, so that something goes on there.
     fn conversation(&mut self) -> ResourceId {
         let all = self.conversations.len();
@@ -193,13 +209,17 @@ impl Script {
     /// that got no answer, and a few of those say something else under the
     /// same client id.
     fn request(&mut self) -> (Caller, Command) {
-        if !self.sent.is_empty() && self.draw.one_in(12) {
+        if !self.sent.is_empty() && self.draw.one_in(10) {
             let (mut asks, mut command) = self.draw.of(&self.sent).clone();
             asks.context.now_ms = self.now_ms;
-            if self.draw.one_in(3) {
-                let elsewhere = self.conversation();
+            if self.draw.one_in(2) {
+                let elsewhere = self.entered(&asks.principal);
                 match &mut command {
-                    Command::Post { conversation, .. } => *conversation = elsewhere,
+                    Command::Post {
+                        conversation,
+                        thread,
+                        ..
+                    } => (*conversation, *thread) = (elsewhere, None),
                     Command::CreateChannel { name, .. } => name.push('2'),
                     _ => {}
                 }
