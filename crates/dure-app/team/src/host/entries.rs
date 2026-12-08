@@ -87,7 +87,8 @@ impl Host<'_> {
                 Broken::NotTheRoot | Broken::Signature => {
                     Refusal::InvalidSignature(called(&entry.statement.change).into())
                 }
-                Broken::UnknownChange => Refusal::Unsupported,
+                // A host passes over none.
+                Broken::UnknownChange | Broken::TooManyPassedOver => Refusal::Unsupported,
             },
             Err(InvalidEntry::NoAuthority(missing)) => match missing {
                 // A host goes by its log alone, and has seen no one go

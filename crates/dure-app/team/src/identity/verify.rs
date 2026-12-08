@@ -47,6 +47,10 @@ pub enum Broken {
     Signature,
     /// A change this build does not know.
     UnknownChange,
+    /// The log has more entries that change nothing than a reader passes over
+    /// ([`MAX_PASSED_OVER`](super::MAX_PASSED_OVER)). Only a reader finds this:
+    /// a host takes none of them.
+    TooManyPassedOver,
 }
 
 /// Why an entry that holds changes nothing. An honest host takes none of

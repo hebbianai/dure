@@ -5,8 +5,8 @@ mod support;
 
 use dure_team::id::{Handle, OrgId, PrincipalId, RoleName};
 use dure_team::identity::{
-    BesideRead, Change, Departed, LogEntry, LogHead, MAX_BESIDE, Member, Membership, MembershipLog,
-    PersonRef, PublicKey, Seen, Trust,
+    BesideRead, Broken, Change, Departed, LogEntry, LogHead, MAX_BESIDE, MAX_PASSED_OVER, Member,
+    Membership, MembershipLog, PersonRef, PublicKey, Seen, Trust,
 };
 use support::keys::TestKeys;
 use support::member::entry;
@@ -371,6 +371,45 @@ fn an_app_reads_only_so_much_beside_the_log() {
     let leaves: Vec<&LogEntry> = leaves.iter().collect();
     assert_eq!(beside(&mut busy, &leaves[..100]), BesideRead::All);
     assert_eq!(beside(&mut busy, &leaves), BesideRead::Bounded);
+}
+
+/// Whoever a log named can sign for it without end, also once they have gone.
+/// The log ends where an app would pass over one too many, and only there: an
+/// entry that takes effect is read however many came before it.
+#[test]
+fn an_app_passes_over_only_so_much_of_a_log() {
+    let [first, second] = two_owners();
+    let ada_went = removes(head_of(&second), "mina", "ada");
+    let mut entries = vec![first, second.clone(), ada_went.clone()];
+    let mut head = head_of(&ada_went);
+    for nth in 0..MAX_PASSED_OVER {
+        let next = admits(head, "ada", &format!("n{nth}"), "owner");
+        head = head_of(&next);
+        entries.push(next);
+    }
+    let zoe_came = admits(head, "mina", "zoe", "member");
+    entries.push(zoe_came.clone());
+    let mut log = read("zoe", Seen::default(), &entries);
+    assert!(is_in(&log, "zoe"));
+
+    let before = log.clone();
+    let one_more = admits(head_of(&zoe_came), "ada", "eve", "owner");
+    let theo_came = admits(head_of(&zoe_came), "mina", "theo", "member");
+    let keys = TestKeys::default();
+    let mut on = |entry| log.extend(&harbor(), &root(), &keys, [entry]);
+    for _ in 0..2 {
+        assert_eq!(on(&one_more), Err(Broken::TooManyPassedOver));
+    }
+    // What it has is no more to read, and what takes effect goes on.
+    assert_eq!(on(&entries[3]), Ok(()));
+    assert_eq!(on(&zoe_came), Ok(()));
+    assert_eq!(on(&theo_came), Ok(()));
+    assert!(is_in(&log, "theo") && !log.seen().named(&who("eve")));
+
+    // What is beside the log is counted by itself.
+    let mut log = before;
+    assert_eq!(beside(&mut log, &[&one_more]), BesideRead::All);
+    assert!(log.history(head_of(&one_more)).is_some());
 }
 
 /// What was read beside a log is right only with what was seen by then. Read
