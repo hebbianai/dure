@@ -208,6 +208,9 @@ impl Harbor {
     }
 }
 
+/// One frame a caller sends, as a test step.
+type Frames = dyn FnOnce(&mut dyn TeamCaller) -> Frame + Send;
+
 /// A hello the hub has read, given to the gate on a thread of the hub's.
 async fn admission(
     gate: &Arc<Gate>,
@@ -463,7 +466,7 @@ async fn a_member_asks_and_commands_through_the_gate() {
         feature: "nope.v1".to_string(),
     };
     assert_eq!(refusal(&answered), missing);
-    let not_hers: [Box<dyn FnOnce(&mut dyn TeamCaller) -> Frame + Send>; 3] = [
+    let not_hers: [Box<Frames>; 3] = [
         Box::new(|caller| caller.query(b"{")),
         Box::new(|caller| caller.commit(b"{}")),
         Box::new(|caller| caller.request(b"{}")),
