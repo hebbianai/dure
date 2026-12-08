@@ -218,6 +218,7 @@ impl Message {
             name: None,
             parties: place.parties.clone().try_into().ok(),
             last_seq: 0,
+            purged_through: 0,
         }
     }
 
@@ -962,6 +963,7 @@ fn a_conversation_that_contradicts_itself_is_no_place() {
         name: None,
         parties: parties.map(|parties| parties.map(principal)),
         last_seq: 0,
+        purged_through: 0,
     };
     use ConversationKind::{Channel, Dm, Unknown};
     use Visibility::{Open, Private};

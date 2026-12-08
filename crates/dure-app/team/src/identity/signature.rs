@@ -73,7 +73,9 @@ impl<'a> Place<'a> {
         }
     }
 
-    fn sign_into(self, input: SigningInput) -> SigningInput {
+    /// `None` for a visibility this build does not know: what it was called
+    /// is not kept, so there is nothing to sign or check.
+    fn sign_into(self, input: SigningInput) -> Option<SigningInput> {
         let (conversation, kind, visibility, parties): (_, _, _, &[PrincipalId]) = match self {
             Self::Channel {
                 conversation,
@@ -87,12 +89,15 @@ impl<'a> Place<'a> {
         let visibility = match visibility {
             Visibility::Open => "open",
             Visibility::Private => "private",
+            Visibility::Unknown => return None,
         };
-        input
-            .text(conversation.as_str())
-            .text(kind)
-            .text(visibility)
-            .set(parties.iter().map(PrincipalId::as_str))
+        Some(
+            input
+                .text(conversation.as_str())
+                .text(kind)
+                .text(visibility)
+                .set(parties.iter().map(PrincipalId::as_str)),
+        )
     }
 }
 
@@ -175,9 +180,9 @@ impl Written<'_> {
                 .text(organization.as_str())
                 .text(name.principal.as_str());
             let input = place
-                .sign_into(input)
+                .sign_into(input)?
                 .tuple(|head| head.number(self.head.seq).bytes(self.head.hash.as_bytes()));
-            match self.thread_root {
+            Some(match self.thread_root {
                 None => input.absent(),
                 Some(root) => input.tuple(|tuple| {
                     tuple
@@ -185,14 +190,15 @@ impl Written<'_> {
                         .text(root.device.as_str())
                         .text(root.client_id.as_str())
                 }),
-            }
+            })
         };
         // A change names the message it is on, and counts up.
         let change = |purpose| {
-            start(purpose)
+            let input = start(purpose)?
                 .text(name.device.as_str())
                 .text(name.client_id.as_str())
-                .number(version.revision)
+                .number(version.revision);
+            Some(input)
         };
         let says = |input: SigningInput, content: &Content<'_>| {
             input
@@ -206,19 +212,19 @@ impl Written<'_> {
             &self.content,
         ) {
             (0, None, None, Some(content)) if version.by == name.device => {
-                let input = start(Purpose::Message)
+                let input = start(Purpose::Message)?
                     .text(name.client_id.as_str())
                     .number(content.sent_at_ms);
                 Some(says(input, content))
             }
             (1.., Some(edited_at_ms), None, Some(content)) => {
-                let input = change(Purpose::Edit)
+                let input = change(Purpose::Edit)?
                     .number(content.sent_at_ms)
                     .number(edited_at_ms);
                 Some(says(input, content))
             }
             (1.., None, Some(deleted_at_ms), None) => {
-                Some(change(Purpose::Delete).number(deleted_at_ms))
+                Some(change(Purpose::Delete)?.number(deleted_at_ms))
             }
             _ => None,
         }
