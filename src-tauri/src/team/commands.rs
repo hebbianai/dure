@@ -1,0 +1,518 @@
+//! The team space's commands for the app's own windows: what the Channels
+//! view asks of the organizations this device belongs to.
+//!
+//! A window names an organization and says what the person asked for, and
+//! nothing else it sends is trusted. The record, the device and its keys
+//! come from this app's own state. A command is built and signed here from
+//! its typed fields, and what goes back is typed: never a key, a seal, an
+//! attestation, a cursor or a host's document as it came. Whether a key or
+//! a record exists is never told apart from any other trouble with them.
+//!
+//! The commands are a plugin's, `plugin:team|<command>`, so that only the
+//! windows of the `team` capability reach them. A window's watches end when
+//! its page loads again or the window closes.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use dure_team::host::{Command, Refusal, Reply};
+use dure_team::id::{ClientId, OrgId};
+use dure_team::identity::Use;
+use ring::rand::{SecureRandom, SystemRandom};
+use serde::Serialize;
+use tauri::ipc::Channel;
+use tauri::plugin::{Builder, TauriPlugin};
+use tauri::webview::PageLoadEvent;
+use tauri::{AppHandle, Manager, RunEvent, Runtime, Webview, WindowEvent};
+
+use super::client::{ClientError, DeviceClient, Failed};
+use super::keystore::Keystore;
+use super::record::{Kept, Organizations};
+use super::watch::{WatchEnd, WatchNews, WatchStop};
+
+/// The plugin's name.
+pub(crate) const NAME: &str = "team";
+
+/// This device's records or keys cannot be used, for whatever reason:
+/// whether one exists is never told apart.
+const UNAVAILABLE: &str = "team_unavailable";
+/// No organization by that id among this device's records.
+const NOT_JOINED: &str = "team_not_joined";
+/// A command the app's windows do not send.
+const NOT_ALLOWED: &str = "team_not_allowed";
+const REFUSED: &str = "team_refused";
+/// The host was not reached, or the call ended without its answer.
+const UNREACHABLE: &str = "team_unreachable";
+/// The host wrote what does not belong there.
+const HOST_ERROR: &str = "team_host_error";
+const TOO_LARGE: &str = "team_too_large";
+const STOPPED: &str = "team_stopped";
+
+/// One organization this device belongs to, as a window is told of it.
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamWorkspace {
+    pub id: String,
+    /// Who this device's person is there.
+    pub principal: String,
+    /// How often the device's key was seen used somewhere else. `told`
+    /// takes it once the person was told.
+    pub noticed: u64,
+    /// Of those, how many the person was not told of yet.
+    pub untold_uses: u64,
+}
+
+/// What the host's count said about this device's key.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyUse {
+    Own,
+    Elsewhere,
+    HostWentBack,
+}
+
+impl From<Use> for KeyUse {
+    fn from(key_use: Use) -> Self {
+        match key_use {
+            Use::Own => Self::Own,
+            Use::Elsewhere => Self::Elsewhere,
+            Use::HostWentBack => Self::HostWentBack,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamReplied {
+    pub reply: Reply,
+    pub key_use: KeyUse,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamError {
+    /// The name a window branches on.
+    pub code: &'static str,
+    /// The host's refusal, by its typed reason.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refusal: Option<Refusal>,
+    /// What the host's count said, when it was read before the call failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key_use: Option<KeyUse>,
+}
+
+impl TeamError {
+    fn code(code: &'static str) -> Self {
+        Self {
+            code,
+            refusal: None,
+            key_use: None,
+        }
+    }
+}
+
+impl From<Failed> for TeamError {
+    fn from(Failed { error, key_use }: Failed) -> Self {
+        let (code, refusal) = match error {
+            ClientError::Record(_)
+            | ClientError::Keys(_)
+            | ClientError::NotSigned
+            | ClientError::Host => (UNAVAILABLE, None),
+            ClientError::TooLarge => (TOO_LARGE, None),
+            ClientError::Frame => (HOST_ERROR, None),
+            ClientError::Hub(_) => (UNREACHABLE, None),
+            // Read as the core's refusal, which keeps only its reason. One
+            // that is not a refusal at all is the host's error.
+            ClientError::Refused(document) => match serde_json::from_value::<Refusal>(document) {
+                Ok(refusal) => (REFUSED, Some(refusal)),
+                Err(_) => (HOST_ERROR, None),
+            },
+        };
+        Self {
+            code,
+            refusal,
+            key_use: key_use.map(KeyUse::from),
+        }
+    }
+}
+
+/// What a watch tells its window.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(
+    tag = "news",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub enum TeamWatchNews {
+    /// A stream opened, and the host's count said this about the key.
+    KeyUse { key_use: KeyUse },
+    /// The host closed a stream without a word. Heard again and again, the
+    /// host may no longer serve this device; a stream that opens counts anew.
+    Silent,
+    /// The watch ended.
+    Ended {
+        code: &'static str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        refusal: Option<Refusal>,
+    },
+}
+
+impl From<WatchEnd> for TeamWatchNews {
+    fn from(end: WatchEnd) -> Self {
+        let TeamError { code, refusal, .. } = match end {
+            WatchEnd::Stopped => TeamError::code(STOPPED),
+            WatchEnd::Refused(document) => Failed::from(ClientError::Refused(document)).into(),
+            WatchEnd::Failed(error) => Failed::from(error).into(),
+        };
+        Self::Ended { code, refusal }
+    }
+}
+
+/// The team space's state in the app: this device's records, made on first
+/// use, and the watches the windows hold.
+#[derive(Default)]
+pub struct TeamState {
+    device: Mutex<Option<Arc<Device>>>,
+    /// One per organization, by its id: the host ends the older of two.
+    watches: Mutex<HashMap<String, Held>>,
+}
+
+struct Device {
+    organizations: Organizations,
+    client: DeviceClient,
+}
+
+struct Held {
+    /// The window page that holds it.
+    page: String,
+    stop: WatchStop,
+}
+
+impl TeamState {
+    /// This device's records. One that could not be made is tried again at
+    /// the next call: a keystore can be locked for a while.
+    fn device(&self) -> Result<Arc<Device>, TeamError> {
+        let mut device = lock(&self.device);
+        if let Some(device) = device.as_ref() {
+            return Ok(Arc::clone(device));
+        }
+        let unavailable = |_| TeamError::code(UNAVAILABLE);
+        let (root, _) = crate::app_home::app_root_resolution().map_err(unavailable)?;
+        let keystore = Keystore::for_app_root(&root).map_err(|_| TeamError::code(UNAVAILABLE))?;
+        let organizations = Organizations::new(&root, keystore);
+        let made = Arc::new(Device {
+            client: DeviceClient::new(organizations.clone()),
+            organizations,
+        });
+        *device = Some(Arc::clone(&made));
+        Ok(made)
+    }
+
+    /// Holds `stop` for `page`'s watch of `organization`, and ends the one
+    /// held before.
+    fn hold(&self, page: String, organization: &str, stop: WatchStop) {
+        let older = lock(&self.watches).insert(organization.to_owned(), Held { page, stop });
+        if let Some(older) = older {
+            older.stop.stop();
+        }
+    }
+
+    /// A watch ended: it is no longer held, unless a newer one took its
+    /// place.
+    fn release(&self, organization: &str, stop: &WatchStop) {
+        let mut watches = lock(&self.watches);
+        if watches
+            .get(organization)
+            .is_some_and(|held| held.stop.same(stop))
+        {
+            watches.remove(organization);
+        }
+    }
+
+    /// Ends `page`'s watch of `organization`.
+    fn stop_one(&self, page: &str, organization: &str) {
+        let mut watches = lock(&self.watches);
+        if watches
+            .get(organization)
+            .is_some_and(|held| held.page == page)
+        {
+            if let Some(held) = watches.remove(organization) {
+                held.stop.stop();
+            }
+        }
+    }
+
+    /// Ends every watch `page` holds: it loads again, or its window closed.
+    fn stop_page(&self, page: &str) {
+        let ended: Vec<Held> = {
+            let mut watches = lock(&self.watches);
+            let pages: Vec<String> = watches
+                .iter()
+                .filter(|(_, held)| held.page == page)
+                .map(|(organization, _)| organization.clone())
+                .collect();
+            pages
+                .iter()
+                .filter_map(|organization| watches.remove(organization))
+                .collect()
+        };
+        for held in ended {
+            held.stop.stop();
+        }
+    }
+
+    fn stop_all(&self) {
+        let ended: Vec<Held> = lock(&self.watches).drain().map(|(_, held)| held).collect();
+        for held in ended {
+            held.stop.stop();
+        }
+    }
+}
+
+impl Device {
+    /// The record of `organization`, by the id a window named.
+    fn kept(&self, organization: &str) -> Result<Kept, TeamError> {
+        let organization = OrgId::new(organization).map_err(|_| TeamError::code(NOT_JOINED))?;
+        match self.organizations.find(&organization) {
+            Ok(Some(kept)) => Ok(kept),
+            Ok(None) => Err(TeamError::code(NOT_JOINED)),
+            Err(_) => Err(TeamError::code(UNAVAILABLE)),
+        }
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Runs `run` off the async runtime, with the app's team state.
+async fn blocking<R: Runtime, T: Send + 'static>(
+    app: AppHandle<R>,
+    run: impl FnOnce(&TeamState) -> Result<T, TeamError> + Send + 'static,
+) -> Result<T, TeamError> {
+    tauri::async_runtime::spawn_blocking(move || run(&app.state::<TeamState>()))
+        .await
+        .map_err(|_| TeamError::code(UNAVAILABLE))?
+}
+
+/// The organizations this device belongs to. A record that fails its check
+/// is not among them.
+#[tauri::command]
+async fn workspaces<R: Runtime>(app: AppHandle<R>) -> Result<Vec<TeamWorkspace>, TeamError> {
+    blocking(app, |state| {
+        let device = state.device()?;
+        let listed = device
+            .organizations
+            .list()
+            .map_err(|_| TeamError::code(UNAVAILABLE))?;
+        Ok(listed
+            .into_iter()
+            .filter_map(Result::ok)
+            .map(|kept| {
+                let joined = kept.joined();
+                TeamWorkspace {
+                    id: joined.organization.as_str().to_owned(),
+                    principal: joined.principal.as_str().to_owned(),
+                    noticed: joined.progress.noticed,
+                    untold_uses: joined.progress.untold(),
+                }
+            })
+            .collect())
+    })
+    .await
+}
+
+/// Makes one change the person asked for. Only what a person does in the
+/// Channels view is taken, and the features it relies on are this app's to
+/// name.
+#[tauri::command]
+async fn command<R: Runtime>(
+    app: AppHandle<R>,
+    organization: String,
+    command: Command,
+) -> Result<TeamReplied, TeamError> {
+    let requires = person_requires(&command).ok_or(TeamError::code(NOT_ALLOWED))?;
+    blocking(app, move |state| {
+        let device = state.device()?;
+        let kept = device.kept(&organization)?;
+        let client_id = match own_client_id(&command) {
+            Some(client_id) => client_id.clone(),
+            None => fresh_client_id()?,
+        };
+        let replied = device
+            .client
+            .command(&kept, &requires, &command, &client_id)
+            .map_err(TeamError::from)?;
+        Ok(TeamReplied {
+            reply: replied.document,
+            key_use: replied.key_use.into(),
+        })
+    })
+    .await
+}
+
+/// The person was told of the uses of the key somewhere else, up to the
+/// `noticed` count they were shown.
+#[tauri::command]
+async fn told<R: Runtime>(
+    app: AppHandle<R>,
+    organization: String,
+    through: u64,
+) -> Result<(), TeamError> {
+    blocking(app, move |state| {
+        let device = state.device()?;
+        let kept = device.kept(&organization)?;
+        device
+            .client
+            .told(&kept, through)
+            .map_err(|_| TeamError::code(UNAVAILABLE))
+    })
+    .await
+}
+
+/// Watches an organization for the calling window until it stops the
+/// watch, loads again or closes, or the host ends it. One watch per
+/// organization: a new one ends the one before, whichever window held it.
+#[tauri::command]
+async fn watch<R: Runtime>(
+    app: AppHandle<R>,
+    webview: Webview<R>,
+    organization: String,
+    on_news: Channel<TeamWatchNews>,
+) -> Result<(), TeamError> {
+    let page = webview.label().to_owned();
+    let (device, kept) = blocking(app.clone(), move |state| {
+        let device = state.device()?;
+        let kept = device.kept(&organization)?;
+        Ok((device, kept))
+    })
+    .await?;
+    let organization = kept.joined().organization.as_str().to_owned();
+    let stop = WatchStop::default();
+    app.state::<TeamState>()
+        .hold(page, &organization, stop.clone());
+    std::thread::Builder::new()
+        .name("team-watch".into())
+        .spawn(move || {
+            let end = device.client.watch(&kept, &stop, &mut |news| {
+                // What the watcher may see reaches a window once its messages
+                // are checked against the membership log the device follows.
+                let told = match news {
+                    WatchNews::KeyUse(key_use) => TeamWatchNews::KeyUse {
+                        key_use: key_use.into(),
+                    },
+                    WatchNews::Silent => TeamWatchNews::Silent,
+                    WatchNews::Watched(_) => return,
+                };
+                if on_news.send(told).is_err() {
+                    stop.stop();
+                }
+            });
+            let _ = on_news.send(end.into());
+            app.state::<TeamState>().release(&organization, &stop);
+        })
+        .map(drop)
+        .map_err(|_| TeamError::code(UNAVAILABLE))
+}
+
+/// Ends the calling window's watch of an organization.
+#[tauri::command]
+async fn watch_stop<R: Runtime>(
+    app: AppHandle<R>,
+    webview: Webview<R>,
+    organization: String,
+) -> Result<(), TeamError> {
+    app.state::<TeamState>()
+        .stop_one(webview.label(), &organization);
+    Ok(())
+}
+
+/// The features a command relies on (D0 10), for the commands a person
+/// gives in the Channels view, and `None` for every other.
+fn person_requires(command: &Command) -> Option<Vec<&'static str>> {
+    const MANAGE: &str = "conversations.manage.v1";
+    const POST: &str = "messages.post.v1";
+    match command {
+        Command::CreateChannel { .. }
+        | Command::OpenDm { .. }
+        | Command::Join { .. }
+        | Command::Leave { .. }
+        | Command::AddMember { .. } => Some(vec![MANAGE]),
+        Command::Post {
+            thread,
+            mentions,
+            attachments,
+            ..
+        } => {
+            // A file's bytes reach the host through an adapter of their own.
+            if !attachments.is_empty() {
+                return None;
+            }
+            let mut requires = vec![POST];
+            if thread.is_some() {
+                requires.push("threads.v1");
+            }
+            if !mentions.is_empty() {
+                requires.push("mentions.people.v1");
+            }
+            Some(requires)
+        }
+        Command::Edit { .. } | Command::Delete { .. } => Some(vec![POST]),
+        Command::React { .. } => Some(vec!["reactions.v1"]),
+        Command::MarkRead { .. } => Some(vec!["read_state.v1"]),
+        _ => None,
+    }
+}
+
+/// The client id a command carries of its own, which its call must name too.
+fn own_client_id(command: &Command) -> Option<&ClientId> {
+    match command {
+        Command::CreateChannel { client_id, .. } | Command::Post { client_id, .. } => {
+            Some(client_id)
+        }
+        _ => None,
+    }
+}
+
+/// A client id for a call whose command carries none.
+fn fresh_client_id() -> Result<ClientId, TeamError> {
+    let mut bytes = [0_u8; 16];
+    SystemRandom::new()
+        .fill(&mut bytes)
+        .map_err(|_| TeamError::code(UNAVAILABLE))?;
+    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    ClientId::new(format!("dc-{hex}")).map_err(|_| TeamError::code(UNAVAILABLE))
+}
+
+/// The plugin, with its state and the end of a window's watches.
+pub(crate) fn plugin<R: Runtime>() -> TauriPlugin<R> {
+    Builder::new(NAME)
+        .invoke_handler(tauri::generate_handler![
+            workspaces, command, told, watch, watch_stop
+        ])
+        .setup(|app, _api| {
+            app.manage(TeamState::default());
+            Ok(())
+        })
+        .on_page_load(|webview, payload| {
+            if payload.event() == PageLoadEvent::Started {
+                webview.state::<TeamState>().stop_page(webview.label());
+            }
+        })
+        .on_event(|app, event| match event {
+            RunEvent::WindowEvent {
+                label,
+                event: WindowEvent::Destroyed,
+                ..
+            } => app.state::<TeamState>().stop_page(label),
+            RunEvent::ExitRequested { .. } | RunEvent::Exit => {
+                app.state::<TeamState>().stop_all();
+            }
+            _ => {}
+        })
+        .build()
+}
+
+#[cfg(test)]
+#[path = "commands_tests.rs"]
+mod tests;

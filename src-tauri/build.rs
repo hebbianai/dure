@@ -138,8 +138,15 @@ fn main() {
     let window_focus_qa = InlinedPlugin::new()
         .commands(&["window_context", "report_window", "storage_snapshot", "storage_native_peer"])
         .default_permission(DefaultPermissionRule::AllowAllCommands);
+    // The team space's commands, reached only by the windows of the `team`
+    // capability (`src/team/commands.rs` names the same list).
+    let team = InlinedPlugin::new()
+        .commands(&["workspaces", "command", "told", "watch", "watch_stop"])
+        .default_permission(DefaultPermissionRule::AllowAllCommands);
     tauri_build::try_build(
-        tauri_build::Attributes::new().plugin("window-focus-qa", window_focus_qa),
+        tauri_build::Attributes::new()
+            .plugin("window-focus-qa", window_focus_qa)
+            .plugin("team", team),
     )
     .expect("failed to run Tauri build script")
 }
