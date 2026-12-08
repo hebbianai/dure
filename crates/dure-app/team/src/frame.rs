@@ -94,16 +94,23 @@ pub enum FromHost<D, R> {
 /// object. On its own the derive also takes an array whose first element
 /// names the frame, which no peer writes.
 #[derive(Deserialize)]
-#[serde(remote = "ToHost", tag = "frame", rename_all = "snake_case")]
+#[serde(
+    remote = "ToHost",
+    tag = "frame",
+    rename_all = "snake_case",
+    bound(deserialize = "D: Deserialize<'de>")
+)]
 enum ToHostFields<D> {
     Query {
         #[serde(default)]
         requires: Vec<String>,
+        #[serde(deserialize_with = "object")]
         document: D,
     },
     Command {
         #[serde(default)]
         requires: Vec<String>,
+        #[serde(deserialize_with = "object")]
         document: D,
     },
     Attestation(Attestation),
@@ -119,22 +126,31 @@ enum ToHostFields<D> {
 }
 
 #[derive(Deserialize)]
-#[serde(remote = "FromHost", tag = "frame", rename_all = "snake_case")]
+#[serde(
+    remote = "FromHost",
+    tag = "frame",
+    rename_all = "snake_case",
+    bound(deserialize = "D: Deserialize<'de>, R: Deserialize<'de>")
+)]
 enum FromHostFields<D, R> {
     Open {
         #[serde(default)]
         uses: Option<u64>,
     },
     Refused {
+        #[serde(deserialize_with = "object")]
         document: R,
     },
     Answer {
+        #[serde(deserialize_with = "object")]
         document: D,
     },
     Reply {
+        #[serde(deserialize_with = "object")]
         document: D,
     },
     Watched {
+        #[serde(deserialize_with = "object")]
         document: D,
     },
     Quiet {
@@ -185,6 +201,54 @@ impl<'de, T: FromObject<'de>> Visitor<'de> for Object<T> {
     fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<T, M::Error> {
         T::from_object(map)
     }
+}
+
+/// Reads a frame's document from a map, and from nothing else: every
+/// document of the contract is a JSON object.
+fn object<'de, De: Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: De,
+) -> Result<T, De::Error> {
+    deserializer.deserialize_map(Document(PhantomData))
+}
+
+struct Document<T>(PhantomData<T>);
+
+impl<'de, T: Deserialize<'de>> Visitor<'de> for Document<T> {
+    type Value = T;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a document, which is a JSON object")
+    }
+
+    fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<T, M::Error> {
+        T::deserialize(MapAccessDeserializer::new(map))
+    }
+}
+
+/// Every frame has its twin. A variant added to `ToHost` or `FromHost` and
+/// not to the twin that reads it would read as `Unknown`; here it does not
+/// compile.
+#[cfg(test)]
+#[allow(dead_code)]
+fn twins<D, R>(device: ToHost<D>, host: FromHost<D, R>) -> (ToHostFields<D>, FromHostFields<D, R>) {
+    let device = match device {
+        ToHost::Query { requires, document } => ToHostFields::Query { requires, document },
+        ToHost::Command { requires, document } => ToHostFields::Command { requires, document },
+        ToHost::Attestation(attestation) => ToHostFields::Attestation(attestation),
+        ToHost::Watch { requires, cursor } => ToHostFields::Watch { requires, cursor },
+        ToHost::Ping => ToHostFields::Ping,
+        ToHost::Unknown => ToHostFields::Unknown,
+    };
+    let host = match host {
+        FromHost::Open { uses } => FromHostFields::Open { uses },
+        FromHost::Refused { document } => FromHostFields::Refused { document },
+        FromHost::Answer { document } => FromHostFields::Answer { document },
+        FromHost::Reply { document } => FromHostFields::Reply { document },
+        FromHost::Watched { document } => FromHostFields::Watched { document },
+        FromHost::Quiet { cursor } => FromHostFields::Quiet { cursor },
+        FromHost::Unknown => FromHostFields::Unknown,
+    };
+    (device, host)
 }
 
 /// Where a watch goes on from: text only the host can make or read. The
