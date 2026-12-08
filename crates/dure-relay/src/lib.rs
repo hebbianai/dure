@@ -16,21 +16,26 @@
 //! 연결 로그를 영속화하지 않는다. 라우팅에 필요한 것만 메모리에 두고, 끊기면
 //! 사라진다.
 
+mod deadline;
+mod places;
 pub mod proof;
 
+use deadline::ReadUntil;
 use dure_hub_protocol::frame::{self, FrameError};
 use dure_hub_protocol::relay::{
     MAX_RELAY_FRAME_BYTES, RELAY_PROTOCOL_VERSION, RelayAnswer, RelayChallenge, RelayControlEvent,
     RelayHello, RelayProof, RelayRejection, RelayRole, RelayUnavailable, encode_nonce,
 };
+use places::ClientPlaces;
 use ring::rand::{SecureRandom as _, SystemRandom};
 use std::collections::HashMap;
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread::{Builder, JoinHandle};
+use std::time::{Duration, Instant};
 
 /// 동시에 다루는 연결의 상한.
 ///
@@ -38,6 +43,31 @@ use std::time::Duration;
 /// 문제가 되고, 폰은 다시 붙으면 그만이다. 데스크탑 허브의 accept 루프가 같은
 /// 이유로 같은 모양을 쓴다.
 pub const MAX_CONNECTIONS: usize = 512;
+
+/// How many clients one server may have here, waiting for its hub and paired
+/// with it together.
+///
+/// Without it, anyone who knows one `server_id`, or one app that reconnects in
+/// a loop, can take all of [`MAX_CONNECTIONS`] and lock every other computer's
+/// phones out.
+///
+/// It stays above what a hub serves at once. The relay can't tell a paired
+/// device from a stranger and the hub can, so the hub has to run out of places
+/// first and choose whom it lets go.
+pub const MAX_CLIENTS_PER_SERVER: usize = 64;
+
+// One server's clients never hold more than an eighth of the relay.
+const _: () = assert!(MAX_CLIENTS_PER_SERVER * 8 <= MAX_CONNECTIONS);
+
+/// How many computers may be connected here at once.
+///
+/// Each of them holds one connection for as long as it is on. The rest of
+/// [`MAX_CONNECTIONS`] stays for the clients that want to reach them. A
+/// computer that is already connected may always register again.
+pub const MAX_LIVE_SERVERS: usize = 384;
+
+// Two crowded servers still find room next to every computer.
+const _: () = assert!(MAX_LIVE_SERVERS + 2 * MAX_CLIENTS_PER_SERVER <= MAX_CONNECTIONS);
 
 /// 등록을 마치기까지 주는 시간. 인증 전 연결이 살아 있을 수 있는 총 시간이다.
 pub const REGISTRATION_BUDGET: Duration = Duration::from_secs(15);
@@ -81,14 +111,47 @@ const CONTROL_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 /// 프록시의 유휴 타임아웃보다 넉넉히 짧아야 한다. PaaS 들이 흔히 쓰는 값이
 /// 분 단위라 60초로 잡았다 — 이 값을 늘리려면 어느 플랫폼 뒤에 두는지 알고
 /// 늘려야 하고, 모르면 줄이는 쪽이 안전하다.
-const CONTROL_PING_INTERVAL: Duration = Duration::from_secs(60);
+pub const CONTROL_PING_INTERVAL: Duration = Duration::from_secs(60);
 
 /// 이어진 뒤 한 방향이 조용할 수 있는 시간.
 ///
 /// 붙어서 보고만 있는 폰은 조용한 것이 정상이므로 넉넉하다. 그래도 상한이
 /// 있어야 반쯤 열린 소켓(iOS 는 앱을 정지시키면서 소켓을 닫지 않는다)이 이
 /// 프로세스의 스레드를 영원히 잡지 않는다.
-const PIPE_IDLE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+pub const PIPE_IDLE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+
+/// What one relay allows. The default is what the deployed relay runs with.
+///
+/// Tests change one of these and keep the rest, because reaching the real
+/// values takes ten thousand registrations or a quarter of an hour.
+#[derive(Clone, Copy, Debug)]
+pub struct RelayLimits {
+    /// See [`MAX_LIVE_SERVERS`].
+    pub live_servers: usize,
+    /// See [`MAX_PINNED_SERVERS`].
+    pub pinned_servers: usize,
+    /// See [`MAX_CLIENTS_PER_SERVER`].
+    pub clients_per_server: usize,
+    /// See [`REGISTRATION_BUDGET`].
+    pub registration: Duration,
+    /// See [`CONTROL_PING_INTERVAL`].
+    pub control_ping: Duration,
+    /// See [`PIPE_IDLE_TIMEOUT`].
+    pub pipe_idle: Duration,
+}
+
+impl Default for RelayLimits {
+    fn default() -> Self {
+        Self {
+            live_servers: MAX_LIVE_SERVERS,
+            pinned_servers: MAX_PINNED_SERVERS,
+            clients_per_server: MAX_CLIENTS_PER_SERVER,
+            registration: REGISTRATION_BUDGET,
+            control_ping: CONTROL_PING_INTERVAL,
+            pipe_idle: PIPE_IDLE_TIMEOUT,
+        }
+    }
+}
 
 /// 릴레이 하나의 상태 전부.
 pub struct Relay {
@@ -99,41 +162,77 @@ pub struct Relay {
     pins: Mutex<HashMap<String, String>>,
     /// 폰이 와서 허브의 데이터 연결을 기다리는 자리들.
     pending: Mutex<HashMap<String, Sender<TcpStream>>>,
+    places: ClientPlaces,
     connections: AtomicUsize,
     /// 등록마다 하나씩 나가는 번호. 아래 `LiveHub::generation` 참조.
     generations: AtomicUsize,
-    /// 고정할 수 있는 `server_id` 의 수. 기본은 [`MAX_PINNED_SERVERS`].
-    pin_limit: usize,
+    limits: RelayLimits,
 }
 
 impl Default for Relay {
     fn default() -> Self {
-        Self {
-            live: Mutex::default(),
-            pins: Mutex::default(),
-            pending: Mutex::default(),
-            connections: AtomicUsize::default(),
-            generations: AtomicUsize::default(),
-            pin_limit: MAX_PINNED_SERVERS,
-        }
+        Self::with_limits(RelayLimits::default())
     }
 }
 
 struct LiveHub {
-    /// control 소켓의 복제본. 다른 스레드가 `Incoming` 을 쓴다.
-    control: Arc<Mutex<TcpStream>>,
-    /// 이 등록이 몇 번째인지.
+    control: Arc<Control>,
+    /// Which registration this is, so that a thread removes only its own.
     ///
-    /// **끊김을 알아챈 스레드가 자기 것만 지우게 하는 값이다.** 노트북이
-    /// 네트워크를 바꾸면 릴레이에는 반쯤 열린 control 소켓이 남는다. 허브 쪽
-    /// 침묵 상한(180초)이 먼저 울려 노트북은 재접속하고 새 등록이 이 자리를
-    /// 대신하는데, 몇 분 뒤 TCP 가 마침내 포기하면 **옛 스레드가 깨어나** 같은
-    /// `server_id` 를 지운다. 그 시점의 등록은 멀쩡한 새 것이다.
-    ///
-    /// 그러면 허브는 등록돼 있다고 믿고(자기 control 소켓은 건강하고 ping 도
-    /// 받는다) 릴레이는 모른다고 답한다. 폰에는 "컴퓨터가 꺼져 있습니다" 만
-    /// 뜨고, 사용자가 앱을 재시작하기 전까지 아무도 회복시키지 않는다.
+    /// The thread of a replaced connection wakes up when the new registration is
+    /// already in this place. If it removed by `server_id`, the hub would go on
+    /// believing it is registered, its phones would hear that the computer is
+    /// off, and nothing would repair that until the app is restarted.
     generation: usize,
+}
+
+/// The sending side of a hub's control connection, which other threads use to
+/// call the hub.
+struct Control {
+    socket: TcpStream,
+    /// Held for one whole frame. It is beside the socket and not around it,
+    /// because [`Self::close`] can't wait for a writer that is stuck.
+    writing: Mutex<()>,
+}
+
+impl Control {
+    fn new(stream: &TcpStream) -> std::io::Result<Self> {
+        Ok(Self {
+            socket: stream.try_clone()?,
+            writing: Mutex::default(),
+        })
+    }
+
+    fn hold_writing(&self) -> MutexGuard<'_, ()> {
+        self.writing.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn send(&self, event: &RelayControlEvent) -> Result<(), FrameError> {
+        let _writing = self.hold_writing();
+        write_frame(&self.socket, event)
+    }
+
+    /// End the connection. Its own thread wakes up and cleans up after it.
+    fn close(&self) {
+        let _ = self.socket.shutdown(Shutdown::Both);
+    }
+}
+
+/// One of the [`MAX_CONNECTIONS`], given back when it is dropped.
+struct ConnectionSlot(Arc<Relay>);
+
+impl ConnectionSlot {
+    fn take(relay: &Arc<Relay>) -> Option<Self> {
+        // Made first, so a refused one gives its count back as well.
+        let slot = Self(Arc::clone(relay));
+        (relay.connections.fetch_add(1, Ordering::AcqRel) < MAX_CONNECTIONS).then_some(slot)
+    }
+}
+
+impl Drop for ConnectionSlot {
+    fn drop(&mut self) {
+        self.0.connections.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 impl Relay {
@@ -142,16 +241,17 @@ impl Relay {
         Self::default()
     }
 
-    /// 고정 표의 상한을 정해서 만든다.
-    ///
-    /// 운영에서 값을 바꿀 일은 드물다. 이것이 있는 진짜 이유는 **가득 찬 표의
-    /// 동작을 시험할 수 있게** 하는 것이다 — 기본값으로 그것을 확인하려면 만
-    /// 번의 등록이 필요하고, 그러면 아무도 그 경로를 시험하지 않게 된다.
+    /// A relay with other limits than the deployed one, for tests.
     #[must_use]
-    pub fn with_pin_limit(pin_limit: usize) -> Self {
+    pub fn with_limits(limits: RelayLimits) -> Self {
         Self {
-            pin_limit,
-            ..Self::default()
+            live: Mutex::default(),
+            pins: Mutex::default(),
+            pending: Mutex::default(),
+            places: ClientPlaces::new(limits.clients_per_server),
+            connections: AtomicUsize::default(),
+            generations: AtomicUsize::default(),
+            limits,
         }
     }
 
@@ -176,40 +276,55 @@ pub fn serve(listener: &TcpListener, relay: &Arc<Relay>) {
     for incoming in listener.incoming() {
         let Ok(stream) = incoming else { continue };
 
-        if relay.connections.fetch_add(1, Ordering::AcqRel) >= MAX_CONNECTIONS {
-            relay.connections.fetch_sub(1, Ordering::AcqRel);
+        let Some(slot) = ConnectionSlot::take(relay) else {
             // 받자마자 닫는다. 이유를 말해 주려면 프레임을 하나 써야 하고,
             // 그것은 상한에 걸린 상황에서 하려는 일이 아니다.
             let _ = stream.shutdown(Shutdown::Both);
             continue;
-        }
+        };
 
         let relay = Arc::clone(relay);
-        std::thread::spawn(move || {
+        spawn(Builder::new(), move || {
+            let _slot = slot;
             serve_one(stream, &relay);
-            relay.connections.fetch_sub(1, Ordering::AcqRel);
         });
     }
 }
 
+/// Run `work` on a thread of its own.
+///
+/// When the system has no thread to give, `work` is dropped unrun with all it
+/// holds: its sockets close and its place is free again. That costs one
+/// connection, where a panic here would cost everyone theirs.
+fn spawn(thread: Builder, work: impl FnOnce() + Send + 'static) -> Option<JoinHandle<()>> {
+    thread
+        .spawn(work)
+        .inspect_err(|error| log(&format!("Dropped a connection, no thread for it: {error}")))
+        .ok()
+}
+
+/// Unlike `eprintln!`, this doesn't panic when nobody reads the log.
+fn log(message: &str) {
+    let _ = writeln!(std::io::stderr(), "[relay] {message}");
+}
+
 /// 붙은 소켓 하나. 인사를 읽고 역할에 따라 갈린다.
-pub fn serve_one(stream: TcpStream, relay: &Arc<Relay>) {
+fn serve_one(stream: TcpStream, relay: &Arc<Relay>) {
     // BSD 계열에서 `accept` 는 리스너의 논블로킹을 물려받는다. 되돌리지 않으면
     // 첫 `read` 가 `WouldBlock` 으로 즉시 실패하고, 저쪽에서는 "붙자마자
     // 끊긴다" 로만 보인다 — 데스크탑 허브가 같은 함정을 적어 두었다.
     if stream.set_nonblocking(false).is_err() {
         return;
     }
-    let _ = stream.set_read_timeout(Some(REGISTRATION_BUDGET));
     let _ = stream.set_write_timeout(Some(CONTROL_WRITE_TIMEOUT));
+    let deadline = Instant::now() + relay.limits.registration;
 
-    let mut stream = stream;
-    let Ok(hello) = read_frame::<RelayHello>(&mut stream) else {
+    let Ok(hello) = read_frame::<RelayHello>(&stream, deadline) else {
         return;
     };
     if hello.relay_protocol_version != RELAY_PROTOCOL_VERSION {
         let _ = write_frame(
-            &mut stream,
+            &stream,
             &RelayControlEvent::Rejected {
                 reason: RelayRejection::UnsupportedVersion,
             },
@@ -218,20 +333,20 @@ pub fn serve_one(stream: TcpStream, relay: &Arc<Relay>) {
     }
 
     match hello.role {
-        RelayRole::HubControl => serve_hub_control(stream, &hello.server_id, relay),
+        RelayRole::HubControl => serve_hub_control(stream, &hello.server_id, relay, deadline),
         RelayRole::HubData => serve_hub_data(stream, &hello, relay),
         RelayRole::Client => serve_client(stream, &hello.server_id, relay),
     }
 }
 
 /// 허브의 control 연결. 등록하고, 끊길 때까지 산다.
-fn serve_hub_control(mut stream: TcpStream, server_id: &str, relay: &Arc<Relay>) {
+fn serve_hub_control(stream: TcpStream, server_id: &str, relay: &Arc<Relay>, deadline: Instant) {
     let mut nonce = [0u8; 32];
     if SystemRandom::new().fill(&mut nonce).is_err() {
         return;
     }
     if write_frame(
-        &mut stream,
+        &stream,
         &RelayChallenge {
             relay_protocol_version: RELAY_PROTOCOL_VERSION,
             nonce: encode_nonce(&nonce),
@@ -242,137 +357,114 @@ fn serve_hub_control(mut stream: TcpStream, server_id: &str, relay: &Arc<Relay>)
         return;
     }
 
-    let Ok(submitted) = read_frame::<RelayProof>(&mut stream) else {
+    let Ok(submitted) = read_frame::<RelayProof>(&stream, deadline) else {
         return;
     };
     let verified = match proof::verify(server_id, &nonce, &submitted) {
         Ok(verified) => verified,
         Err(reason) => {
-            let _ = write_frame(&mut stream, &RelayControlEvent::Rejected { reason });
+            let _ = write_frame(&stream, &RelayControlEvent::Rejected { reason });
             return;
         }
     };
 
-    // TOFU. 처음 등록한 인증서가 그 `server_id` 를 갖는다.
-    {
-        let Ok(mut pins) = relay.pins.lock() else {
-            return;
-        };
-        match pins.get(server_id) {
-            Some(pinned) if pinned != &verified.fingerprint => {
-                drop(pins);
-                let _ = write_frame(
-                    &mut stream,
-                    &RelayControlEvent::Rejected {
-                        reason: RelayRejection::FingerprintChanged,
-                    },
-                );
-                return;
-            }
-            Some(_) => {}
-            None if pins.len() >= relay.pin_limit => {
-                drop(pins);
-                // 조용히 거절하지 않는다. 이 상한에 닿는 것은 남용이거나 이
-                // 제품이 예상보다 커졌다는 뜻이고, 둘 다 사람이 봐야 한다 —
-                // 그리고 이 프로세스의 상태는 전부 휘발성이라 로그 말고는
-                // 나중에 알아낼 방법이 없다.
-                eprintln!(
-                    "[relay] 고정 표가 가득 찼습니다({}). 새 server_id 등록을 거절합니다",
-                    relay.pin_limit
-                );
-                let _ = write_frame(
-                    &mut stream,
-                    &RelayControlEvent::Rejected {
-                        reason: RelayRejection::TooManyConnections,
-                    },
-                );
-                return;
-            }
-            None => {
-                pins.insert(server_id.to_string(), verified.fingerprint.clone());
-            }
-        }
-    }
-
-    let Ok(writable) = stream.try_clone() else {
+    let Ok(control) = Control::new(&stream).map(Arc::new) else {
         return;
     };
     // 등록 이후에는 조용한 것이 정상이다. 마감은 증명 전까지만 걸린다 —
     // 데스크탑 허브가 인증 경계에서 같은 판단을 한다.
-    let _ = stream.set_read_timeout(None);
-    let control = Arc::new(Mutex::new(writable));
-    let generation = relay.generations.fetch_add(1, Ordering::Relaxed);
+    if stream
+        .set_read_timeout(Some(relay.limits.control_ping))
+        .is_err()
     {
-        let Ok(mut live) = relay.live.lock() else {
-            return;
-        };
-        live.insert(
-            server_id.to_string(),
-            LiveHub {
-                control: Arc::clone(&control),
-                generation,
-            },
-        );
-    }
-    if write_frame(&mut stream, &RelayControlEvent::Registered).is_err() {
-        remove_live(relay, server_id, generation);
         return;
     }
 
-    // 조용한 연결에 주기적으로 말을 건다. 이유는 `CONTROL_PING_INTERVAL` 과
-    // `RelayControlEvent::Ping` 에 있다.
-    let alive = Arc::new(AtomicBool::new(true));
-    spawn_pinger(&control, &alive);
+    // Held until the hub has its answer: a client that finds the registration
+    // before that waits here, and its call can't overtake the answer.
+    let writing = control.hold_writing();
+    let registered = register(relay, server_id, verified.fingerprint, &control);
+    let answer = match registered {
+        Ok(_) => RelayControlEvent::Registered,
+        Err(reason) => RelayControlEvent::Rejected { reason },
+    };
+    let answered = write_frame(&stream, &answer);
+    drop(writing);
+    let Ok(generation) = registered else {
+        return;
+    };
 
-    // 이 스레드의 남은 일은 **끊김을 알아채는 것**뿐이다.
-    //
-    // 읽기 한 번이면 된다. 마감을 벗겨 두었으므로 이 `read` 는 끊길 때까지
-    // 블록하고, 허브는 control 로 아무것도 보내지 않으므로 깨어나는 경우는
-    // 셋뿐이다: EOF, 오류, 그리고 프로토콜에 없는 바이트. 셋 다 이 연결이
-    // 끝났다는 뜻이라 루프로 감쌀 이유가 없다 — 감싸면 모든 갈래가 `break` 인
-    // 루프가 되어, 읽는 사람이 재시도가 있는 줄 알게 된다.
-    let mut scratch = [0u8; 64];
-    let _ = stream.read(&mut scratch);
-    alive.store(false, Ordering::Release);
+    // 이 스레드의 남은 일은 **끊김을 알아채는 것**과, 조용한 연결에 주기적으로 말을
+    // 거는 것이다. 이유는 `CONTROL_PING_INTERVAL` 과 `RelayControlEvent::Ping` 에 있다.
+    if answered.is_ok() {
+        while is_quiet(&stream) && control.send(&RelayControlEvent::Ping).is_ok() {}
+    }
     remove_live(relay, server_id, generation);
+    // Dropping the socket isn't enough: the clients this connection brought hold
+    // on to `control` for as long as their pairs live.
+    control.close();
 }
 
-/// 조용한 control 연결에 주기적으로 ping 을 보낸다.
+/// Wait for one ping interval. `false` when the connection is over.
 ///
-/// 짧게 자며 깃발을 본다. 한 번에 `CONTROL_PING_INTERVAL` 만큼 자면 허브가
-/// 끊긴 뒤에도 그만큼 스레드가 남고, 노트북이 잦게 붙었다 끊기는 네트워크에서는
-/// 그 스레드가 쌓인다.
-fn spawn_pinger(control: &Arc<Mutex<TcpStream>>, alive: &Arc<AtomicBool>) {
-    let control = Arc::clone(control);
-    let alive = Arc::clone(alive);
-    std::thread::spawn(move || {
-        let tick = Duration::from_secs(1);
-        let mut slept = Duration::ZERO;
-        while alive.load(Ordering::Acquire) {
-            std::thread::sleep(tick);
-            slept += tick;
-            if slept < CONTROL_PING_INTERVAL {
-                continue;
-            }
-            slept = Duration::ZERO;
-
-            let Ok(mut control) = control.lock() else {
-                return;
-            };
-            // 쓰기가 실패하면 저쪽은 이미 갔다. control 스레드가 곧 같은 것을
-            // 알아채고 등록을 지우므로 여기서는 물러나기만 한다.
-            if write_frame(&mut control, &RelayControlEvent::Ping).is_err() {
-                return;
-            }
-        }
-    });
+/// The hub never sends on control, so this wakes up for the interval, for the
+/// end of the connection, or for bytes the protocol doesn't have, which end it
+/// as well.
+fn is_quiet(mut control: &TcpStream) -> bool {
+    control
+        .read(&mut [0u8; 64])
+        .is_err_and(|error| matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut))
 }
 
-/// 이 등록을 지운다. **다른 세대가 그 자리에 있으면 손대지 않는다.**
-///
-/// 지우는 쪽이 자기 세대를 들고 오는 것이 이 함수의 전부다. `server_id` 만으로
-/// 지우면 늦게 깨어난 옛 스레드가 멀쩡한 새 등록을 지우고, 그 뒤로 아무도
-/// 회복시키지 않는다 — 자세한 것은 [`LiveHub::generation`].
+/// Make `control` the one connection of its server, and end the one it replaces.
+/// Returns the generation that [`remove_live`] asks for.
+fn register(
+    relay: &Relay,
+    server_id: &str,
+    fingerprint: String,
+    control: &Arc<Control>,
+) -> Result<usize, RelayRejection> {
+    let mut pins = relay.pins.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut live = relay.live.lock().unwrap_or_else(PoisonError::into_inner);
+
+    // TOFU. 처음 등록한 인증서가 그 `server_id` 를 갖는다.
+    let pinned = pins.get(server_id);
+    if pinned.is_some_and(|pinned| *pinned != fingerprint) {
+        return Err(RelayRejection::FingerprintChanged);
+    }
+    let has_room = (pinned.is_some() || pins.len() < relay.limits.pinned_servers)
+        && (live.contains_key(server_id) || live.len() < relay.limits.live_servers);
+    if !has_room {
+        let full = format!(
+            "Refused a new computer: {} pinned, {} connected",
+            pins.len(),
+            live.len()
+        );
+        drop((pins, live));
+        // 조용히 거절하지 않는다. 이 상한에 닿는 것은 남용이거나 이 제품이 예상보다
+        // 커졌다는 뜻이고, 둘 다 사람이 봐야 한다 — 그리고 이 프로세스의 상태는
+        // 전부 휘발성이라 로그 말고는 나중에 알아낼 방법이 없다.
+        log(&full);
+        return Err(RelayRejection::TooManyConnections);
+    }
+
+    pins.entry(server_id.to_string()).or_insert(fingerprint);
+    let generation = relay.generations.fetch_add(1, Ordering::Relaxed);
+    let replaced = live.insert(
+        server_id.to_string(),
+        LiveHub {
+            control: Arc::clone(control),
+            generation,
+        },
+    );
+    if let Some(replaced) = replaced {
+        replaced.control.close();
+    }
+    Ok(generation)
+}
+
+/// Remove this registration, unless another one has taken its place. See
+/// [`LiveHub::generation`].
 fn remove_live(relay: &Arc<Relay>, server_id: &str, generation: usize) {
     if let Ok(mut live) = relay.live.lock() {
         if live
@@ -385,7 +477,7 @@ fn remove_live(relay: &Arc<Relay>, server_id: &str, generation: usize) {
 }
 
 /// 폰. 자리를 하나 만들고 허브를 부른 뒤 기다린다.
-fn serve_client(mut stream: TcpStream, server_id: &str, relay: &Arc<Relay>) {
+fn serve_client(stream: TcpStream, server_id: &str, relay: &Arc<Relay>) {
     let control = {
         let Ok(live) = relay.live.lock() else { return };
         live.get(server_id).map(|hub| Arc::clone(&hub.control))
@@ -395,16 +487,16 @@ fn serve_client(mut stream: TcpStream, server_id: &str, relay: &Arc<Relay>) {
         // 않으면 폰이 "컴퓨터가 꺼져 있습니다" 를 말할 수 없다 — 그 문장은
         // 밖에서 폰을 꺼낸 사람이 가장 먼저 알아야 하는 것이다.
         let known = relay.pinned_fingerprint(server_id).is_some();
-        let _ = write_frame(
-            &mut stream,
-            &RelayAnswer::Unavailable {
-                reason: if known {
-                    RelayUnavailable::Offline
-                } else {
-                    RelayUnavailable::Unknown
-                },
-            },
-        );
+        let reason = if known {
+            RelayUnavailable::Offline
+        } else {
+            RelayUnavailable::Unknown
+        };
+        turn_away(&stream, reason);
+        return;
+    };
+    let Some(_place) = relay.places.take(server_id) else {
+        turn_away(&stream, RelayUnavailable::Busy);
         return;
     };
 
@@ -419,15 +511,12 @@ fn serve_client(mut stream: TcpStream, server_id: &str, relay: &Arc<Relay>) {
         pending.insert(connection_id.clone(), sender);
     }
 
-    let called = call_hub(&control, &connection_id);
+    let called = control.send(&RelayControlEvent::Incoming {
+        connection_id: connection_id.clone(),
+    });
     if called.is_err() {
         forget_pending(relay, &connection_id);
-        let _ = write_frame(
-            &mut stream,
-            &RelayAnswer::Unavailable {
-                reason: RelayUnavailable::Offline,
-            },
-        );
+        turn_away(&stream, RelayUnavailable::Offline);
         return;
     }
 
@@ -435,12 +524,7 @@ fn serve_client(mut stream: TcpStream, server_id: &str, relay: &Arc<Relay>) {
         Ok(hub_stream) => hub_stream,
         Err(_) => {
             forget_pending(relay, &connection_id);
-            let _ = write_frame(
-                &mut stream,
-                &RelayAnswer::Unavailable {
-                    reason: RelayUnavailable::Timeout,
-                },
-            );
+            turn_away(&stream, RelayUnavailable::Timeout);
             return;
         }
     };
@@ -448,18 +532,22 @@ fn serve_client(mut stream: TcpStream, server_id: &str, relay: &Arc<Relay>) {
     // 실패 경로에서 남을 수 있으므로 확실히 지운다.
     forget_pending(relay, &connection_id);
 
-    let mut hub_stream = hub_stream;
     // 양쪽에 "여기부터 바이트다" 를 알린다. 순서가 중요하다 — 허브 쪽을 먼저
     // 풀어 주면 폰이 아직 이 프레임을 읽기 전에 TLS 첫 바이트가 도착한다.
     // 그래도 깨지지 않지만(스트림이므로), 폰의 파서가 프레임 하나를 읽고
     // 넘어가는 모양이라 경계가 흐려진다.
-    if write_frame(&mut stream, &RelayAnswer::Paired).is_err()
-        || write_frame(&mut hub_stream, &RelayAnswer::Paired).is_err()
+    if write_frame(&stream, &RelayAnswer::Paired).is_err()
+        || write_frame(&hub_stream, &RelayAnswer::Paired).is_err()
     {
         return;
     }
 
-    pipe(stream, hub_stream);
+    pipe(stream, hub_stream, relay.limits.pipe_idle);
+}
+
+/// Tell a client why it isn't paired. Its connection ends with this.
+fn turn_away(client: &TcpStream, reason: RelayUnavailable) {
+    let _ = write_frame(client, &RelayAnswer::Unavailable { reason });
 }
 
 /// 허브의 데이터 연결. 자리를 찾아 자기 소켓을 넘기고 물러난다.
@@ -483,19 +571,6 @@ fn serve_hub_data(stream: TcpStream, hello: &RelayHello, relay: &Arc<Relay>) {
     let _ = sender.send(stream);
 }
 
-/// 등록된 허브에게 폰이 왔다고 알린다.
-fn call_hub(control: &Arc<Mutex<TcpStream>>, connection_id: &str) -> Result<(), FrameError> {
-    let mut control = control
-        .lock()
-        .map_err(|_| FrameError::Truncated("control 연결이 망가졌습니다"))?;
-    write_frame(
-        &mut control,
-        &RelayControlEvent::Incoming {
-            connection_id: connection_id.to_string(),
-        },
-    )
-}
-
 fn forget_pending(relay: &Arc<Relay>, connection_id: &str) {
     if let Ok(mut pending) = relay.pending.lock() {
         pending.remove(connection_id);
@@ -510,18 +585,20 @@ fn fresh_id() -> Option<String> {
 }
 
 /// 두 소켓을 잇는다. 여기서부터 이 프로세스는 내용을 보지 않는다.
-fn pipe(client: TcpStream, hub: TcpStream) {
+fn pipe(client: TcpStream, hub: TcpStream, idle: Duration) {
     let (Ok(client_read), Ok(hub_read)) = (client.try_clone(), hub.try_clone()) else {
         return;
     };
     for stream in [&client, &hub, &client_read, &hub_read] {
-        let _ = stream.set_read_timeout(Some(PIPE_IDLE_TIMEOUT));
-        let _ = stream.set_write_timeout(Some(PIPE_IDLE_TIMEOUT));
+        let _ = stream.set_read_timeout(Some(idle));
+        let _ = stream.set_write_timeout(Some(idle));
     }
 
-    let upward = std::thread::spawn(move || {
+    let Some(upward) = spawn(Builder::new(), move || {
         copy_until_done(client_read, hub);
-    });
+    }) else {
+        return;
+    };
     copy_until_done(hub_read, client);
     let _ = upward.join();
 }
@@ -546,14 +623,56 @@ fn copy_until_done(mut from: TcpStream, mut to: TcpStream) {
     let _ = to.shutdown(Shutdown::Both);
 }
 
-fn read_frame<T: serde::de::DeserializeOwned>(stream: &mut TcpStream) -> Result<T, FrameError> {
-    frame::read(stream, MAX_RELAY_FRAME_BYTES)
+fn read_frame<T: serde::de::DeserializeOwned>(
+    stream: &TcpStream,
+    deadline: Instant,
+) -> Result<T, FrameError> {
+    frame::read(&mut ReadUntil { stream, deadline }, MAX_RELAY_FRAME_BYTES)
 }
 
-fn write_frame<T: serde::Serialize>(stream: &mut TcpStream, value: &T) -> Result<(), FrameError> {
+fn write_frame<T: serde::Serialize>(mut stream: &TcpStream, value: &T) -> Result<(), FrameError> {
     let framed = frame::encode(value, MAX_RELAY_FRAME_BYTES)?;
     stream
         .write_all(&framed)
         .and_then(|()| stream.flush())
         .map_err(|_| FrameError::Truncated("프레임을 다 쓰지 못했습니다"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// No system has a stack of this size to give.
+    const NO_SUCH_STACK: usize = 1 << 50;
+
+    #[test]
+    fn work_that_gets_no_thread_lets_go_of_what_it_holds() {
+        let relay = Arc::new(Relay::new());
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("binds");
+        let mut peer = TcpStream::connect(listener.local_addr().expect("address")).expect("dials");
+        let (stream, _) = listener.accept().expect("accepts");
+        let slot = ConnectionSlot::take(&relay).expect("a free slot");
+
+        let spawned = spawn(Builder::new().stack_size(NO_SUCH_STACK), move || {
+            let _held = (slot, stream);
+        });
+
+        assert!(spawned.is_none());
+        assert_eq!(relay.connections.load(Ordering::Acquire), 0);
+        peer.set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("deadline");
+        assert_eq!(peer.read(&mut [0u8; 1]).expect("the end"), 0);
+    }
+
+    #[test]
+    fn a_connection_over_the_limit_takes_no_slot() {
+        let relay = Arc::new(Relay::new());
+        let mut held: Vec<_> = (0..MAX_CONNECTIONS)
+            .map(|_| ConnectionSlot::take(&relay).expect("a free slot"))
+            .collect();
+        assert!(ConnectionSlot::take(&relay).is_none());
+
+        held.pop();
+        assert!(ConnectionSlot::take(&relay).is_some());
+    }
 }
