@@ -1163,6 +1163,9 @@ impl TerminalReplay {
         self.pending_output_geometry = None;
         self.output_seq = output_seq;
         self.retained.push(delta.clone());
+        if presentation_changed {
+            self.line_view.program_drew();
+        }
         let line_changed = self.read_person_line(received_at);
         let agent_runtime_state = if program_status.records_changed {
             self.program_status_changed(received_at)?
@@ -1921,10 +1924,11 @@ impl TerminalReplay {
             return Ok(Some(projection));
         }
         // The person's line read once the program drew the last key, which
-        // may end a draft whose keys put nothing there. A dialog the program
-        // reports open, or prompts unsent text holds, is raised once its
-        // grace is up.
+        // may end a draft whose keys put nothing there, or whose text the
+        // program took off the line. A dialog the program reports open, or
+        // prompts unsent text holds, is raised once its grace is up.
         self.read_person_line(now);
+        self.end_counted_draft_gone_from_line(now);
         if let Some(projection) = self.republish_presentation(now)? {
             return Ok(Some(projection));
         }
