@@ -4,10 +4,11 @@
 mod support;
 
 use dure_team::admission::{Limit, LimitPlace, MEMBER_STORAGE};
-use dure_team::conversation::Visibility;
+use dure_team::conversation::{Message, Visibility};
 use dure_team::file::{Attachment, MAX_ATTACHMENTS, Received};
 use dure_team::host::{Answer, Command, Disk, Event, HostFacts, Query, Refusal, Reply};
 use dure_team::id::{AttachmentId, ClientId, LimitKind, PrincipalId};
+use dure_team::identity::{MessageName, Place};
 use dure_team::memory::LinkRefusal;
 use dure_team::policy::{Attested, DenyReason};
 use support::world::{NOW, World, agent, caller, conversation, principal, row_on};
@@ -337,6 +338,34 @@ fn sending_a_file_twice_keeps_it_once() {
     let hers = uploaded(world.run("prn-mina", upload("general", "plan.png", KIB, "u-1")));
     assert_ne!(hers, first);
     assert_eq!(world.host.stored_kibibytes(&principal("prn-mina")), 1);
+}
+
+/// No signature covers a file yet, so no app takes a message that has one for
+/// someone's word. What the signature does cover is checked like any other's:
+/// a file is no way around it.
+#[test]
+fn a_message_with_files_is_signed_as_far_as_a_signature_goes() {
+    let mut world = general();
+    let file = uploaded(world.run("prn-theo", upload("general", "plan.png", 9, "c-plan")));
+    let unsigned = carrying(&mut world, "general", "the plan", &[&file]);
+    let theo = caller("prn-theo");
+    assert_eq!(
+        world.host.run(&world.policy, &theo, &unsigned),
+        Err(Refusal::InvalidSignature("message".into()))
+    );
+    let seq = posted(world.run("prn-theo", unsigned));
+    let general = conversation("general");
+    let message = world.host.message(&general, seq).expect("the message");
+    assert!(message.signed.is_some());
+    let found = world.host.conversation(&general).expect("a channel");
+    let name = MessageName::of(&message).expect("a name");
+    let place = Place::of(&found).expect("a place");
+    assert!(message.written(&name, place, None).is_none());
+    let bare = Message {
+        attachments: Vec::new(),
+        ..message
+    };
+    assert!(bare.written(&name, place, None).is_some());
 }
 
 #[test]

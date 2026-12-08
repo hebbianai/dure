@@ -123,12 +123,25 @@ pub fn sign(
     organization: &OrgId,
     caller: &Caller,
     key: &str,
+    command: Command,
+) -> Command {
+    sign_under(host.head(), host, organization, caller, key, command)
+}
+
+/// The same, by an app that holds the membership log as far as `head`.
+pub fn sign_under(
+    head: LogHead,
+    host: &dyn HostFacts,
+    organization: &OrgId,
+    caller: &Caller,
+    key: &str,
     mut command: Command,
 ) -> Command {
     let (Some(device), None) = (caller.device.clone(), &caller.acting) else {
         return command;
     };
     let app = App {
+        head,
         host,
         organization,
         key,
@@ -165,7 +178,7 @@ pub fn sign(
                 )
                 .map(|signature| SignedPost {
                     sent_at_ms: now_ms,
-                    log: host.head(),
+                    log: head,
                     signature: signature.value,
                 });
         }
@@ -190,7 +203,7 @@ pub fn sign(
                     .map(|signature| SignedEdit {
                         revision: signature.version.revision,
                         edited_at_ms: now_ms,
-                        log: host.head(),
+                        log: head,
                         signature: signature.value,
                     })
             });
@@ -210,7 +223,7 @@ pub fn sign(
                     .map(|signature| SignedDelete {
                         revision: signature.version.revision,
                         deleted_at_ms: now_ms,
-                        log: host.head(),
+                        log: head,
                         signature: signature.value,
                     })
             });
@@ -227,6 +240,7 @@ fn after(message: &Message) -> u64 {
 }
 
 struct App<'a> {
+    head: LogHead,
     host: &'a dyn HostFacts,
     organization: &'a OrgId,
     key: &'a str,
@@ -271,7 +285,7 @@ impl App<'_> {
         let written = Written {
             name,
             place: Place::of(&found)?,
-            head: self.host.head(),
+            head: self.head,
             thread_root: root.as_ref(),
             content: says,
         };

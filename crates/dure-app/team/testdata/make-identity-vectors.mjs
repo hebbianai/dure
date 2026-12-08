@@ -37,6 +37,11 @@
 //   certificates it was given, and what it finds. `author` is whose message it
 //   is when it verifies: an id and a key, because on another log a host can
 //   give the id to someone else.
+// - `hosted`: a command that a device (`from`) sends to a host whose log is
+//   `log`, as it travels (8.2), after the host took the commands `before` it.
+//   `refused` is what the host answers, or `null` when it takes it. Then
+//   `kept` is what it serves of the signature with the message. Everyone the
+//   log has is in both conversations, and has the device of `devices`.
 // - `removals`: an entry served as the proof that `person` was removed, to the
 //   app of that person, which follows `log` and read the logs `before` it
 //   earlier. Whether the app has to drop its keys, for what it follows or for
@@ -1524,6 +1529,160 @@ const MESSAGES = [
   ),
 ];
 
+// --- What a host takes ----------------------------------------------------------------
+
+const MINAS_DEVICE = device(memberDevice("mina"), "mina");
+/** `fields` as a device sends them, signed by `by`. `at` is the message it
+ * changes or replies to, and `instead` what the command says in their place. */
+const sends = (fields, by, { at = 1, ...instead } = {}) => {
+  const { message: shown, signature } = served(fields, by);
+  const { by: device, revision, editedAtMs, deletedAtMs, value } = signature;
+  const { conversation } = shown.place;
+  const { body, mentions, clientId, sentAtMs } = shown;
+  const word = { log: shown.head, signature: value };
+  const forms = {
+    post: {
+      body,
+      mentions,
+      clientId,
+      sentAtMs,
+      ...(shown.threadRoot && { thread: at }),
+    },
+    edit: { seq: at, body, revision, editedAtMs },
+    delete: { seq: at, revision, deletedAtMs },
+  };
+  const form = deletedAtMs !== undefined ? "delete" : editedAtMs !== undefined ? "edit" : "post";
+  return {
+    from: { principal: shown.principal, device },
+    command: { do: form, conversation, ...forms[form], ...word, ...instead },
+    kept: {
+      device: shown.device,
+      ...(form === "delete" ? {} : { sentAtMs }),
+      log: shown.head,
+      signature,
+    },
+  };
+};
+const hosted = (name, refused, { kept, ...sent }, { log = held(4), before = [] } = {}) => ({
+  case: name,
+  log: headHash(log),
+  before: before.map(({ from, command }) => ({ from, command })),
+  ...sent,
+  refused,
+  ...(refused === null ? { kept } : {}),
+});
+const unsigned = (what) => ({ refused: "invalid_signature", why: what });
+const POSTED = sends(message(), "theoDevice");
+const MINA_STARTS = sends(
+  message({ ...ROOT, by: ROOT.device, body: "Ready?", mentions: [] }),
+  "minaDevice",
+);
+const reply = (overrides = {}) =>
+  message({ clientId: "c-0002", threadRoot: ROOT, mentions: [], ...overrides });
+const theoIsRemoved = branch(held(4), [[removes("ada", "theo"), "ada"]]);
+
+const HOSTED = [
+  hosted("a post", null, POSTED),
+  hosted(
+    "a post in a direct conversation",
+    null,
+    sends(message({ place: DIRECT, mentions: [] }), "theoDevice"),
+  ),
+  hosted("a reply", null, sends(reply(), "theoDevice"), {
+    before: [MINA_STARTS],
+  }),
+  hosted("an edit", null, sends(edit(), "theoDevice"), { before: [POSTED] }),
+  hosted("a deletion of what was edited", null, sends(deletion(), "theoDevice"), {
+    before: [POSTED, sends(edit(), "theoDevice")],
+  }),
+  hosted(
+    "a head from before the newest entry, when the author was in",
+    null,
+    sends(message({ head: headOf(held(3)) }), "theoDevice"),
+  ),
+  hosted("a post without a signature", unsigned("message"), {
+    ...POSTED,
+    command: Object.fromEntries(
+      Object.entries(POSTED.command).filter(([name]) => name !== "signature"),
+    ),
+  }),
+  hosted("a forged post", unsigned("message"), sends(message(), "zoeDevice")),
+  hosted("a post signed with the person key", unsigned("message"), sends(message(), "theo")),
+  hosted(
+    "another text than was signed",
+    unsigned("message"),
+    sends(message(), "theoDevice", { body: "Shipping at 4." }),
+  ),
+  hosted(
+    "a post signed for another channel",
+    unsigned("message"),
+    sends(message({ place: { ...GENERAL, conversation: "cnv-design" } }), "theoDevice", {
+      conversation: GENERAL.conversation,
+    }),
+  ),
+  hosted(
+    "a post signed for a private channel, in an open one",
+    unsigned("message"),
+    sends(message({ place: { ...GENERAL, visibility: "private" } }), "theoDevice"),
+  ),
+  hosted(
+    "a direct message, in a channel",
+    unsigned("message"),
+    sends(message({ place: DIRECT, mentions: [] }), "theoDevice", {
+      conversation: GENERAL.conversation,
+    }),
+  ),
+  hosted(
+    "a reply signed for another thread",
+    unsigned("message"),
+    sends(reply({ threadRoot: { ...ROOT, clientId: "c-0043" } }), "theoDevice"),
+    { before: [MINA_STARTS] },
+  ),
+  hosted(
+    "a stale head, from before the author came",
+    unsigned("message"),
+    sends(message({ head: headOf(held(2)) }), "theoDevice"),
+  ),
+  hosted(
+    "a head the host does not have yet",
+    { refused: "log_out_of_order", why: { seq: 3 } },
+    POSTED,
+    { log: held(3) },
+  ),
+  hosted(
+    "a head of another history",
+    { refused: "log_conflict", why: headOf(held(4)) },
+    sends(message({ head: FORKED }), "theoDevice"),
+  ),
+  hosted("a removed author", { refused: "revoked", why: { proof: theoIsRemoved[4] } }, POSTED, {
+    log: theoIsRemoved,
+  }),
+  hosted("a forged edit", unsigned("edit"), sends(edit(), "zoeDevice"), {
+    before: [POSTED],
+  }),
+  hosted(
+    "another text than was signed for the edit",
+    unsigned("edit"),
+    sends(edit(), "theoDevice", { body: "Never mind." }),
+    { before: [POSTED] },
+  ),
+  hosted(
+    "an edit that skips a version",
+    { refused: "edit_out_of_order", why: { revision: 0 } },
+    sends(edit({ revision: 2 }), "theoDevice"),
+    { before: [POSTED] },
+  ),
+  hosted("a forged deletion", unsigned("delete"), sends(deletion({ revision: 1 }), "zoeDevice"), {
+    before: [POSTED],
+  }),
+  hosted(
+    "a deletion of a version that is no longer the newest",
+    { refused: "edit_out_of_order", why: { revision: 1 } },
+    sends(deletion({ revision: 1 }), "theoDevice"),
+    { before: [POSTED, sends(edit(), "theoDevice")] },
+  ),
+];
+
 const proof = (name, log, gone, entry, result, before = []) => ({
   case: name,
   before: before.map(headHash),
@@ -1752,7 +1911,6 @@ const INTRODUCTIONS = [
   introduced("an entry that is no certificate", [LOG[0], LOG[5]], invite(), null),
 ];
 
-const MINAS_DEVICE = device(memberDevice("mina"), "mina");
 const answered = (name, result, overrides = {}) => {
   const { by, certificate, signer, join, random } = {
     by: "mina",
@@ -1863,6 +2021,8 @@ const identityVectors = () => {
     entries: ENTRIES,
     readings: READINGS,
     messages: MESSAGES,
+    devices: [MINAS_DEVICE, THEOS_DEVICE],
+    hosted: HOSTED,
     removals: REMOVALS,
     introductions: INTRODUCTIONS,
     invites: INVITES,
