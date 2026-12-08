@@ -324,7 +324,9 @@ mod file {
     fn options() -> OpenOptions {
         use std::os::unix::fs::OpenOptionsExt;
         let mut options = OpenOptions::new();
-        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        options
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
         options
     }
 
@@ -357,12 +359,20 @@ mod file {
             .map_err(refusal)
     }
 
+    /// A seed or a seal is a few dozen bytes of a regular file.
     pub(super) fn read(directory: &Path, name: &str) -> Result<Vec<u8>, KeystoreError> {
-        let mut secret = Vec::new();
-        options()
+        const MAX_SECRET_BYTES: u64 = 1024;
+        let file = options()
             .read(true)
             .open(directory.join(name))
-            .and_then(|mut file| file.read_to_end(&mut secret))
+            .map_err(refusal)?;
+        let metadata = file.metadata().map_err(refusal)?;
+        if !metadata.is_file() || metadata.len() > MAX_SECRET_BYTES {
+            return Err(KeystoreError::Unavailable);
+        }
+        let mut secret = Vec::new();
+        file.take(MAX_SECRET_BYTES)
+            .read_to_end(&mut secret)
             .map_err(refusal)?;
         Ok(secret)
     }

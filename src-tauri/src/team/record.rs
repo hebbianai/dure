@@ -405,7 +405,16 @@ impl Organizations {
     /// Marks a record whose seals may be swept once it has no file, with the
     /// generation to sweep where the store can't list them.
     fn mark(&self, files: &Files, generation: u64) -> Result<(), RecordError> {
-        std::fs::write(&files.mark, generation.to_string()).map_err(io)?;
+        // Written beside it and renamed over it, which replaces whatever is
+        // there without opening it: a pipe would wait for a reader.
+        let mut file = tempfile::Builder::new()
+            .prefix(".mark.")
+            .suffix(".tmp")
+            .tempfile_in(&self.directory)
+            .map_err(io)?;
+        file.write_all(generation.to_string().as_bytes())
+            .map_err(io)?;
+        file.persist(&files.mark).map_err(|error| io(error.error))?;
         sync_directory(&self.directory)
     }
 
@@ -679,7 +688,7 @@ impl Organizations {
     /// to write. A home with no records has nothing to read and gives no
     /// lock.
     fn lock(&self, lock: Lock) -> Result<Option<std::fs::File>, RecordError> {
-        if matches!(lock, Lock::Read) && !self.directory.exists() {
+        if matches!(lock, Lock::Read) && absent(&self.directory)? {
             return Ok(None);
         }
         let mut builder = std::fs::DirBuilder::new();
@@ -690,8 +699,18 @@ impl Organizations {
         let mut options = std::fs::OpenOptions::new();
         options.read(true).write(true).create(true).truncate(false);
         #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            // Not through a link, and not waiting on what another program
+            // put there in its place.
+            options
+                .mode(0o600)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
         let file = options.open(self.directory.join(".lock")).map_err(io)?;
+        if !file.metadata().map_err(io)?.is_file() {
+            return Err(io("the lock is not a regular file"));
+        }
         match lock {
             Lock::Read => fs2::FileExt::lock_shared(&file),
             Lock::Write => fs2::FileExt::lock_exclusive(&file),
@@ -1465,13 +1484,6 @@ mod tests {
         let path = std::ffi::CString::new(pipe.to_str().unwrap()).unwrap();
         // SAFETY: a valid C string and an ordinary mode.
         assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
-        let mark = organizations
-            .directory
-            .join(format!("{}.sweep", "b".repeat(32)));
-        std::fs::File::create(&mark)
-            .unwrap()
-            .set_len(MAX_MARK_BYTES + 1)
-            .unwrap();
         let huge = organizations
             .directory
             .join(format!("{}.json", "c".repeat(32)));
@@ -1493,6 +1505,64 @@ mod tests {
         assert!(added);
         assert!(listed.contains(&Ok(live)));
         assert_eq!(listed.iter().filter(|record| record.is_err()).count(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_bounded_read_takes_only_a_regular_file_of_its_size() {
+        let temporary = tempfile::tempdir().unwrap();
+        let at = |name: &str| temporary.path().join(name);
+        std::fs::write(at("file"), b"12345").unwrap();
+        assert_eq!(read_bounded(&at("file"), 5).unwrap(), b"12345");
+        assert!(read_bounded(&at("file"), 4).is_err());
+        std::os::unix::fs::symlink(at("file"), at("link")).unwrap();
+        assert!(read_bounded(&at("link"), 5).is_err());
+        let pipe = std::ffi::CString::new(at("pipe").to_str().unwrap()).unwrap();
+        // SAFETY: a valid C string and an ordinary mode.
+        assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+        // A pipe with no writer opens at once and reads nothing; it is
+        // still no record.
+        assert!(read_bounded(&at("pipe"), 5).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_or_a_link_in_place_of_a_mark_or_the_lock_stalls_nothing() {
+        let (temporary, organizations) = home();
+        let kept = organizations.add(joined("org-harbor")).unwrap();
+        // A forget stopped once decided: the next write marks the record
+        // before dropping it, where another program put a pipe.
+        assert!(stopping_at("placed", || {
+            let _ = organizations.forget(&kept);
+        }));
+        let fifo = |path: &Path| {
+            let path = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+            // SAFETY: a valid C string and an ordinary mode.
+            assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+        };
+        fifo(&organizations.files(kept.id()).unwrap().mark);
+
+        let (done, finished) = std::sync::mpsc::channel();
+        let worker = organizations.clone();
+        std::thread::spawn(move || {
+            let _ = done.send(worker.add(joined("org-other")).is_ok());
+        });
+        let added = finished
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .expect("nothing waits on a pipe in place of a mark");
+        assert!(added);
+        assert!(no_seals(&organizations, kept.id()));
+
+        // The lock replaced by a pipe or by a link: refused, at once.
+        let lock = organizations.directory.join(".lock");
+        std::fs::remove_file(&lock).unwrap();
+        fifo(&lock);
+        assert!(matches!(organizations.list(), Err(RecordError::Io(_))));
+        std::fs::remove_file(&lock).unwrap();
+        let elsewhere = temporary.path().join("elsewhere");
+        std::os::unix::fs::symlink(&elsewhere, &lock).unwrap();
+        assert!(matches!(organizations.list(), Err(RecordError::Io(_))));
+        assert!(!elsewhere.exists());
     }
 
     #[test]
