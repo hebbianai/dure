@@ -2150,6 +2150,7 @@ pub fn run() {
     let builder = builder.on_web_content_process_terminate(|webview| {
         mobile_simulator::live::close_window(webview.label());
         dure_agent_transcripts::follow::end_page(webview.label(), true);
+        team::commands::end_page(webview.app_handle(), webview.label());
         let retired_plugin_subscribers = webview
             .app_handle()
             .state::<plugin_issue_tracker::DureIssueTrackerState>()

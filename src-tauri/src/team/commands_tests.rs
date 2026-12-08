@@ -272,24 +272,24 @@ fn channel(told: &Arc<Mutex<Vec<String>>>, open: bool) -> Channel<TeamWatchNews>
 fn one_watch_per_organization_tells_every_page_that_asked() {
     let state = TeamState::default();
     let (main, clone) = (Arc::default(), Arc::default());
-    let shared = state
+    let (main_token, shared) = state
         .subscribe(&org("org-harbor"), "main", channel(&main, true), now())
-        .unwrap()
-        .expect("the first asks for a new watch");
+        .unwrap();
+    let shared = shared.expect("the first asks for a new watch");
     // A second page joins it; it does not start another or end the first.
-    assert!(state
+    let (clone_token, joined) = state
         .subscribe(&org("org-harbor"), "win-1-2", channel(&clone, true), now())
-        .unwrap()
-        .is_none());
+        .unwrap();
+    assert!(joined.is_none());
     assert!(shared.tell(&TeamWatchNews::Silent));
     assert_eq!(main.lock().unwrap().len(), 1);
     assert_eq!(clone.lock().unwrap().len(), 1);
 
     // One page asks no more: the other keeps it.
-    state.unsubscribe("main", "org-harbor");
+    state.unsubscribe("main", "org-harbor", main_token);
     assert!(!shared.stop.stopped());
     // The last one asks no more: it ends.
-    state.unsubscribe("win-1-2", "org-harbor");
+    state.unsubscribe("win-1-2", "org-harbor", clone_token);
     assert!(shared.stop.stopped());
 }
 
@@ -300,14 +300,17 @@ fn a_page_that_loads_again_or_closes_ends_only_what_it_alone_wanted() {
     let harbor = state
         .subscribe(&org("org-harbor"), "main", channel(&told, true), now())
         .unwrap()
+        .1
         .unwrap();
     let cove = state
         .subscribe(&org("org-cove"), "main", channel(&told, true), now())
         .unwrap()
+        .1
         .unwrap();
     assert!(state
         .subscribe(&org("org-cove"), "win-1-2", channel(&told, true), now())
         .unwrap()
+        .1
         .is_none());
 
     state.stop_page("main");
@@ -318,6 +321,7 @@ fn a_page_that_loads_again_or_closes_ends_only_what_it_alone_wanted() {
     let gone = state
         .subscribe(&org("org-bay"), "win-3-4", channel(&told, false), now())
         .unwrap()
+        .1
         .unwrap();
     assert!(!gone.tell(&TeamWatchNews::Silent));
 
@@ -326,11 +330,13 @@ fn a_page_that_loads_again_or_closes_ends_only_what_it_alone_wanted() {
     let newer = state
         .subscribe(&org("org-harbor"), "main", channel(&told, true), now())
         .unwrap()
+        .1
         .unwrap();
     state.ended("org-harbor", &harbor);
     assert!(state
         .subscribe(&org("org-harbor"), "win-5-6", channel(&told, true), now())
         .unwrap()
+        .1
         .is_none());
 
     state.stop_all();
@@ -370,11 +376,11 @@ fn a_watch_is_not_started_anew_sooner_than_the_floor() {
     let state = TeamState::default();
     let told = Arc::default();
     let at = Instant::now();
-    let first = state
+    let (token, first) = state
         .subscribe(&org("org-harbor"), "main", channel(&told, true), at)
-        .unwrap()
         .unwrap();
-    state.unsubscribe("main", "org-harbor");
+    let first = first.unwrap();
+    state.unsubscribe("main", "org-harbor", token);
     assert!(first.stop.stopped());
     assert_eq!(
         state
@@ -395,6 +401,7 @@ fn a_watch_is_not_started_anew_sooner_than_the_floor() {
             at + RESTART_FLOOR
         )
         .unwrap()
+        .1
         .is_some());
 }
 
@@ -597,4 +604,87 @@ fn a_window_is_shown_only_what_hello_says_of_this_device_in_the_contracts_words(
             Some(TeamError::code(HOST_ERROR))
         );
     }
+}
+
+#[test]
+fn a_stop_names_the_subscription_it_ends() {
+    let state = TeamState::default();
+    let told = Arc::default();
+    let (older, shared) = state
+        .subscribe(&org("org-harbor"), "main", channel(&told, true), now())
+        .unwrap();
+    let shared = shared.unwrap();
+    // The page asks again; its first stop arrives after that.
+    let (newer, _) = state
+        .subscribe(&org("org-harbor"), "main", channel(&told, true), now())
+        .unwrap();
+    assert_ne!(older, newer);
+    state.unsubscribe("main", "org-harbor", older);
+    assert!(!shared.stop.stopped(), "an older stop ends nothing");
+    state.unsubscribe("main", "org-harbor", newer);
+    assert!(shared.stop.stopped());
+}
+
+#[test]
+fn only_the_page_that_is_there_now_subscribes() {
+    let state = TeamState::default();
+    let told = Arc::default();
+    let page_now = |_: &str| Some(7);
+    // A page that has since loaded again.
+    assert_eq!(
+        state
+            .subscribe_page(
+                &org("org-harbor"),
+                "main",
+                6,
+                channel(&told, true),
+                now(),
+                page_now
+            )
+            .err(),
+        Some(TeamError::code(NOT_ALLOWED))
+    );
+    let (_, shared) = state
+        .subscribe_page(
+            &org("org-harbor"),
+            "main",
+            7,
+            channel(&told, true),
+            now(),
+            page_now,
+        )
+        .unwrap();
+    assert!(shared.is_some());
+
+    // The page loads again while it subscribes: nothing of it stays.
+    let generation = std::cell::Cell::new(3);
+    let reloading = |_: &str| {
+        let now = generation.get();
+        generation.set(now + 1);
+        Some(now)
+    };
+    assert_eq!(
+        state
+            .subscribe_page(
+                &org("org-cove"),
+                "main",
+                3,
+                channel(&told, true),
+                now(),
+                reloading
+            )
+            .err(),
+        Some(TeamError::code(NOT_ALLOWED))
+    );
+    let (_, again) = state
+        .subscribe_page(
+            &org("org-cove"),
+            "main",
+            9,
+            channel(&told, true),
+            now(),
+            |_: &str| Some(9),
+        )
+        .unwrap();
+    assert!(again.is_some(), "the reloading page left no watch behind");
 }
