@@ -7,7 +7,7 @@ use super::{Change, Host};
 use crate::conversation::{Delivery, DeliveryState};
 use crate::id::OrgId;
 use crate::names::action;
-use crate::policy::Context;
+use crate::policy::{Attested, Context};
 
 /// What a host tells an agent's home: one message for one of its agents.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -32,7 +32,7 @@ pub enum Dispatch {
 pub fn dispatch(host: &Host<'_>, delivery: &Delivery, now_ms: i64) -> Dispatch {
     let context = Context {
         now_ms,
-        attested: false,
+        attested: Attested::No,
     };
     let place = host.conversation_ref(&delivery.conversation);
     // The sender as it was when it sent, and the agent under the agents

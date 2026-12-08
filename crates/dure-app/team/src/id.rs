@@ -267,6 +267,13 @@ token!(
     check_name
 );
 
+impl PrincipalId {
+    /// An invite as the principal it is: whoever holds it may join.
+    pub fn of_invite(invite: &InviteId) -> Self {
+        Self(invite.0.clone())
+    }
+}
+
 impl ResourceId {
     /// The organization as a resource: what organization-wide actions are
     /// asked on. Both ids are opaque text of the same shape.

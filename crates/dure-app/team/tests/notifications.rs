@@ -6,7 +6,9 @@ mod support;
 use dure_team::admission::{CounterKey, Limit, LimitPlace, MEMBER_ALERTS, MEMBER_RELAY_ALERTS};
 use dure_team::conversation::{Range, Visibility};
 use dure_team::host::{Answer, Change, Chosen, Command, HostFacts, Query, Refusal, Reply};
-use dure_team::id::{DeviceId, PrincipalKind, RelationId, ResourceId, ResourceKind, RoleName};
+use dure_team::id::{
+    DeviceId, KeystoreClass, PrincipalKind, RelationId, ResourceId, ResourceKind, RoleName,
+};
 use dure_team::memory::LinkRefusal;
 use dure_team::notify::{
     Level, MAX_FOLLOWERS_ALERTED, MAX_FOLLOWERS_READ, MAX_MUTED, NotificationPref,
@@ -414,6 +416,7 @@ fn someone_whose_place_holds_only_on_their_devices_is_reached_all_the_same() {
         principal: principal("prn-zoe"),
         standing,
         expires_at_ms: None,
+        keystore: KeystoreClass::new("os_bound").expect("valid"),
     };
     let bound = RelationRow {
         condition: Condition {
@@ -490,6 +493,7 @@ fn on_her_laptop(world: &mut World, others: usize, standing: Standing, until: Op
         principal: principal("prn-zoe"),
         standing,
         expires_at_ms,
+        keystore: KeystoreClass::new("os_bound").expect("valid"),
     };
     let laptop = DeviceId::new("mdev-zoe-9").expect("valid");
     let facts = world.host.policy_facts();

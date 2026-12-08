@@ -36,7 +36,7 @@ mod v1;
 mod vocabulary;
 
 pub use authorize::{
-    AccessRequest, Actor, Allowance, Context, Decision, DenyReason, Grant, MAX_MANAGERS,
+    AccessRequest, Actor, Allowance, Attested, Context, Decision, DenyReason, Grant, MAX_MANAGERS,
     MAX_REQUESTERS, authorize,
 };
 pub use facts::{MAX_SET_ROWS, PolicyFacts};

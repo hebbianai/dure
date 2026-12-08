@@ -14,7 +14,7 @@ use dure_team::conversation::{NotDelivered, Sender, Visibility};
 use dure_team::host::{Command, HostFacts, Refusal, Reply};
 use dure_team::id::{LimitKind, PrincipalId};
 use dure_team::memory::LinkRefusal;
-use dure_team::policy::DenyReason;
+use dure_team::policy::{Attested, DenyReason};
 use serde::Deserialize;
 use support::world::{NOW, World, conversation, principal};
 
@@ -375,7 +375,7 @@ fn only_who_manages_the_organization_sets_a_limit_and_only_one_that_can_hold() {
     );
     // Mina manages Harbor, on a device that holds its key.
     let mut unattested = support::world::caller("prn-mina");
-    unattested.context.attested = false;
+    unattested.context.attested = Attested::No;
     assert_eq!(
         world
             .host
@@ -464,10 +464,9 @@ fn a_person_reaches_other_people_s_agents_only_so_often() {
     let both = world.message("general", None, "both of you", &[&lead, &reviewer]);
     let (seq, not_delivered) = posted(world.run("prn-theo", both));
     assert!(not_delivered.is_empty());
-    assert_eq!(
-        world.delivered("general", seq),
-        [lead.clone(), reviewer.clone()]
-    );
+    let delivered = world.delivered("general", seq);
+    assert_eq!(delivered.len(), 2);
+    assert!([&lead, &reviewer].iter().all(|it| delivered.contains(it)));
 
     // The next has room for one more. The message is posted all the same,
     // and says whom it did not reach, why, and until when.
