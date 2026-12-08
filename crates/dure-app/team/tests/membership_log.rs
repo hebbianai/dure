@@ -10,7 +10,8 @@ use dure_team::host::{
 };
 use dure_team::id::{DeviceId, DeviceKind, Handle, PrincipalId, ResourceId, ResourceKind};
 use dure_team::identity::{
-    Change, Departed, DeviceCertificate, LogEntry, LogHead, Member, MemberDevice, Membership, Trust,
+    Broken, Change, Departed, DeviceCertificate, InvalidEntry, LogEntry, LogHead, Member,
+    MemberDevice, Membership, MembershipLog, NoAuthority, Trust,
 };
 use dure_team::policy::{Attested, DenyReason, MAX_PAGE, PolicyFacts};
 use dure_team::principal::Standing;
@@ -419,6 +420,45 @@ fn a_change_is_judged_before_it_is_signed_as_it_is_after() {
     assert_eq!(allowed, 4);
     // Nobody can sign a change this build does not know.
     assert!(trust.may_change(&Change::Unknown).is_err());
+
+    // Before the first entry only the creator's own certificate may come.
+    let entries = served(&team, "mina");
+    let founding = &entries[0].entry.statement.change;
+    let unwritten = MembershipLog::default();
+    let start = Trust {
+        log: &unwritten,
+        ..trust
+    };
+    assert_eq!(start.may_change(founding), Ok(()));
+    for other in [
+        letting_in("mina", "new", "new person"),
+        removal("mina", "vera"),
+    ] {
+        let not_the_root = InvalidEntry::Broken(Broken::NotTheRoot);
+        assert_eq!(start.may_change(&other), Err(not_the_root));
+    }
+
+    // On a log from before Eli came, only what the app has seen says that
+    // they went.
+    let came = entries
+        .iter()
+        .position(|logged| match &logged.entry.statement.change {
+            Change::Member { member, .. } => member.principal == team.id("eli"),
+            _ => false,
+        })
+        .expect("Eli was let in");
+    let mut older = MembershipLog::read_by(root_key, log.seen().clone());
+    let before_eli = entries[..came].iter().map(|logged| &logged.entry);
+    older
+        .extend(&org(HARBOR), &root_key, &TestKeys::default(), before_eli)
+        .expect("an honest log");
+    let again = &entries[came].entry.statement.change;
+    let went_back = Trust {
+        log: &older,
+        ..trust
+    };
+    let seen_gone = InvalidEntry::NoAuthority(NoAuthority::SeenGone);
+    assert_eq!(went_back.may_change(again), Err(seen_gone));
 }
 
 /// Whoever only waits is not in the log, so nothing there says they are gone.

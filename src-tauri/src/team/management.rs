@@ -10,9 +10,9 @@ use std::fmt;
 use dure_team::host::Command;
 use dure_team::id::{ClientId, DeviceKind, Handle, PrincipalId, ResourceId, RoleName};
 use dure_team::identity::{
-    Change, Departed, Entry, InvalidEntry, Invitation, JoinCode, Joiner, KeyUnavailable, LogEntry,
-    Member, MemberDevice, Membership, MembershipLog, NoAuthority, NotSigned, PublicKey, Signed,
-    Statement, Trust,
+    Change, Commitment, CommittedJoin, Departed, Entry, HostFingerprint, InvalidEntry, Invitation,
+    JoinCode, Joiner, KeyUnavailable, LogEntry, Member, MemberDevice, Membership, MembershipLog,
+    NoAuthority, NotSigned, PublicKey, Random, Signed, Statement, Trust,
 };
 use dure_team::names::role;
 
@@ -24,7 +24,10 @@ use super::presence::{self, Action, Presence, PresenceError, Request};
 /// One organization as the app's own records have it.
 #[derive(Clone, Copy)]
 pub struct Workspace<'a> {
+    /// What the app's record calls it, never what a window passes in.
     pub name: &'a str,
+    /// The host as this app pinned it.
+    pub host: HostFingerprint,
     pub root_key: &'a PublicKey,
     /// The log as this app checked it, never as a host lists it.
     pub log: &'a MembershipLog,
@@ -52,15 +55,17 @@ pub enum Management {
     CancelInvite {
         key: PublicKey,
     },
-    /// Lets in whoever this app answered.
+    /// Lets in whoever this app answered. The code both people compare is
+    /// worked out from this and from what the app pinned, and shown nowhere
+    /// but at the prompt.
     Admit {
-        /// What they asked with, as this app recorded it when it answered.
-        joiner: Joiner,
+        join: AnsweredJoin,
         /// What this app's record of the invite gives.
         role: RoleName,
+        /// What the joiner showed once they held the answer.
+        revealed: Random,
         /// The host's choice, and all that is.
         handle: Handle,
-        code: JoinCode,
     },
     /// Turns away someone who waits.
     Refuse {
@@ -75,12 +80,25 @@ pub enum Management {
     },
 }
 
+/// A join this app answered, as its own record has it (contract D0, 4.7).
+#[derive(Clone, Debug)]
+pub struct AnsweredJoin {
+    pub invite_key: PublicKey,
+    pub commitment: Commitment,
+    /// What they asked with.
+    pub joiner: Joiner,
+    /// What this app drew for its answer.
+    pub random: Random,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NotManaged {
     /// The person did not approve it, or could not be asked.
     Presence(PresenceError),
     /// The handle the host gave is, or was, somebody else's.
     HandleTaken,
+    /// What the joiner showed is not what they committed to.
+    OtherJoin,
     /// Whoever would become an owner joined from a device that could not
     /// approve anything.
     OwnerUnbound,
@@ -94,6 +112,7 @@ impl fmt::Display for NotManaged {
         match self {
             Self::Presence(error) => error.fmt(formatter),
             Self::HandleTaken => formatter.write_str("the handle belongs to someone else"),
+            Self::OtherJoin => formatter.write_str("this is not the join that was answered"),
             Self::OwnerUnbound => {
                 formatter.write_str("this person's device cannot act as an owner's")
             }
@@ -242,11 +261,13 @@ impl Workspace<'_> {
             }),
             Management::CancelInvite { key } => Unsigned::CancelInvite(key),
             Management::Admit {
-                joiner,
+                join,
                 role,
+                revealed,
                 handle,
-                code,
             } => {
+                let code = self.code(&join, revealed)?;
+                let joiner = join.joiner;
                 // A handle has one case only, and the log has those of people
                 // who have gone too.
                 let mut people = self.log.people();
@@ -277,7 +298,7 @@ impl Workspace<'_> {
                 Unsigned::Remove(self.allowed(Change::Removal { by, departed })?, member)
             }
             Management::Leave { at_ms } => {
-                let departed = departed(&self.is_in(&by)?, at_ms);
+                let departed = departed(&self.own()?, at_ms);
                 Unsigned::Leave(self.allowed(Change::Leave { departed })?)
             }
         })
@@ -302,6 +323,7 @@ impl Workspace<'_> {
                 },
                 Unsigned::Refuse(joiner) => Action::Refuse {
                     person: &joiner.display_name,
+                    principal: &joiner.principal,
                 },
                 Unsigned::Remove(_, member) => Action::Remove {
                     person: &member.display_name,
@@ -366,14 +388,42 @@ impl Workspace<'_> {
             .ok_or(NoAuthority::NotIn)
     }
 
+    /// This device's person, while they are in. A host can give their id to
+    /// someone else on another log, so it is their key that says who it is.
+    fn own(&self) -> Result<Member, NoAuthority> {
+        let member = self.is_in(self.principal)?;
+        if &member.person_key == self.sender.keys.person() {
+            Ok(member)
+        } else {
+            Err(NoAuthority::NotIn)
+        }
+    }
+
     /// Whether this device's person is an owner now.
     fn owner(&self) -> Result<(), NoAuthority> {
-        let person = self.is_in(self.principal);
-        if person.is_ok_and(|member| member.is_owner()) {
+        if self.own().is_ok_and(|member| member.is_owner()) {
             Ok(())
         } else {
             Err(NoAuthority::NotAnOwner)
         }
+    }
+
+    /// The code of a join, when `revealed` is what its joiner committed to.
+    fn code(&self, join: &AnsweredJoin, revealed: Random) -> Result<JoinCode, NotManaged> {
+        let committed = CommittedJoin {
+            invite_key: &join.invite_key,
+            commitment: &join.commitment,
+            joiner: &join.joiner,
+        };
+        let keys = committed.open(revealed).ok_or(NotManaged::OtherJoin)?;
+        let organization = self.sender.organization;
+        Ok(JoinCode::of(
+            &self.host,
+            organization,
+            self.root_key,
+            &keys,
+            &join.random,
+        ))
     }
 
     /// Whether a device that keeps its keys under `class` can have an
@@ -419,7 +469,7 @@ mod tests {
     use std::cell::RefCell;
 
     use dure_team::id::{DeviceId, KeystoreClass, OrgId};
-    use dure_team::identity::{HostFingerprint, JoinerKeys, Random, Seen, SentCommand};
+    use dure_team::identity::{JoinerKeys, Seen, SentCommand};
 
     use super::super::keys::{test_key, OrganizationKeys};
     use super::super::keystore::{test_file_store, Build, Keystore};
@@ -459,20 +509,7 @@ mod tests {
         RoleName::new(name).unwrap()
     }
 
-    fn code() -> JoinCode {
-        JoinCode::of(
-            &HostFingerprint::new([1; 32]),
-            &OrgId::new("org-harbor").unwrap(),
-            &test_key(2),
-            &JoinerKeys {
-                invite_key: test_key(3),
-                person_key: test_key(4),
-                device_key: test_key(5),
-                random: Random::new([6; 32]),
-            },
-            &Random::new([7; 32]),
-        )
-    }
+    const HOST: HostFingerprint = HostFingerprint::new([1; 32]);
 
     fn joiner(name: &str, person_key: PublicKey) -> Joiner {
         Joiner {
@@ -486,13 +523,36 @@ mod tests {
         }
     }
 
-    fn admit(joiner: Joiner, role: &str) -> Management {
-        Management::Admit {
-            handle: Handle::new(&joiner.display_name).unwrap(),
+    /// The join of `joiner`, answered, and what they then showed.
+    fn answered(joiner: Joiner) -> (AnsweredJoin, Random) {
+        let opened = JoinerKeys {
+            invite_key: test_key(3),
+            person_key: joiner.person_key,
+            device_key: joiner.device_key,
+            random: Random::new([6; 32]),
+        };
+        let join = AnsweredJoin {
+            invite_key: opened.invite_key,
+            commitment: opened.commitment(),
             joiner,
+            random: Random::new([7; 32]),
+        };
+        (join, opened.random)
+    }
+
+    fn admit_as(joiner: Joiner, role: &str, handle: &str) -> Management {
+        let (join, revealed) = answered(joiner);
+        Management::Admit {
+            join,
             role: role_name(role),
-            code: code(),
+            revealed,
+            handle: Handle::new(handle).unwrap(),
         }
+    }
+
+    fn admit(joiner: Joiner, role: &str) -> Management {
+        let handle = joiner.display_name.clone();
+        admit_as(joiner, role, &handle)
     }
 
     fn remove(name: &str) -> Management {
@@ -506,7 +566,7 @@ mod tests {
         Management::Invite {
             key: test_key(8),
             role: role_name(role::ORGANIZATION_VIEWER),
-            conversations: Vec::new(),
+            conversations: vec![ResourceId::new("plans").unwrap()],
             expires_at_ms: 10,
         }
     }
@@ -566,9 +626,26 @@ mod tests {
             (mina, theo)
         }
 
+        /// The same keys by name, in the system's store. Nothing reads them.
+        fn with_system_keys(mut self) -> Self {
+            let build = Build {
+                debug: true,
+                system: Class::OsUnbound,
+                bound_keychain: None,
+            };
+            let root = self.root.path();
+            let account = root.join("account");
+            let system = Keystore::choose(root, None, Some(&account), build).unwrap();
+            let (person, device) = (*self.keys.person(), *self.keys.device());
+            let class = KeystoreClass::new("os_unbound").unwrap();
+            self.keys = OrganizationKeys::open(&system, &class, person, device).unwrap();
+            self
+        }
+
         fn workspace(&self) -> Workspace<'_> {
             Workspace {
                 name: "Harbor",
+                host: HOST,
                 root_key: &self.root_key,
                 log: &self.log,
                 principal: &self.principal,
@@ -653,7 +730,16 @@ mod tests {
             panic!("another command")
         };
         assert!(app.workspace().trust().invite(&statement));
-        assert_eq!(statement.statement.role.as_str(), role::ORGANIZATION_VIEWER);
+        assert_eq!(
+            statement.statement,
+            Invitation {
+                by: app.principal.clone(),
+                key: test_key(8),
+                role: role_name(role::ORGANIZATION_VIEWER),
+                conversations: vec![ResourceId::new("plans").unwrap()],
+                expires_at_ms: 10,
+            }
+        );
 
         let key = test_key(8);
         let cancelled = app.make(Management::CancelInvite { key });
@@ -675,7 +761,16 @@ mod tests {
         let principal = eve.principal;
         assert_eq!(refused, Command::RefuseJoin { principal });
 
-        let digits = code().to_string();
+        // The code of exactly this join, from what this app pinned.
+        let (join, random) = answered(theo);
+        let keys = JoinerKeys {
+            invite_key: join.invite_key,
+            person_key: join.joiner.person_key,
+            device_key: join.joiner.device_key,
+            random,
+        };
+        let code = JoinCode::of(&HOST, &app.organization, &app.root_key, &keys, &join.random);
+        let digits = code.to_string();
         let compared = format!("{}\u{00A0}{}", &digits[..3], &digits[3..]);
         assert_eq!(
             app.asked.take(),
@@ -707,8 +802,23 @@ mod tests {
     /// private keys are gone, so signing first would fail in another way.
     #[test]
     fn no_key_is_used_without_an_approval() {
-        let app = App::with_theo();
-        app.keys.clone().forget().unwrap();
+        let creating = App::of("mina");
+        let (mina, theo) = App::member(role::ORGANIZATION_MEMBER);
+        for app in [&creating, &mina, &theo] {
+            app.keys.clone().forget().unwrap();
+        }
+        let everything = || {
+            let eve = || joiner("eve", test_key(10));
+            [
+                (&creating, create()),
+                (&mina, invite()),
+                (&mina, Management::CancelInvite { key: test_key(8) }),
+                (&mina, admit(eve(), role::ORGANIZATION_MEMBER)),
+                (&mina, Management::Refuse { joiner: eve() }),
+                (&mina, remove("theo")),
+                (&theo, Management::Leave { at_ms: 20 }),
+            ]
+        };
         for error in [
             PresenceError::Cancelled,
             PresenceError::Failed,
@@ -716,21 +826,12 @@ mod tests {
             PresenceError::Busy,
             PresenceError::Unnamed,
         ] {
-            for management in [invite(), remove("theo")] {
+            for (app, management) in everything() {
                 let workspace = app.workspace();
                 let answer =
                     workspace.sign_through(management, &REQUIRES, &client(), |_| Err(error));
                 assert_eq!(why(answer), NotManaged::Presence(error));
             }
-        }
-        // Someone who may leave is asked too, where they can be.
-        let (_mina, theo) = App::member(role::ORGANIZATION_MEMBER);
-        theo.keys.clone().forget().unwrap();
-        for error in [PresenceError::Cancelled, PresenceError::Unavailable] {
-            let leave = Management::Leave { at_ms: 20 };
-            let workspace = theo.workspace();
-            let answer = workspace.sign_through(leave, &REQUIRES, &client(), |_| Err(error));
-            assert_eq!(why(answer), NotManaged::Presence(error));
         }
     }
 
@@ -768,17 +869,7 @@ mod tests {
     /// The class is that of the keys themselves. Nothing here reads them.
     #[test]
     fn the_public_way_in_asks_the_keys_for_their_class() {
-        let mut app = App::with_theo();
-        let build = Build {
-            debug: true,
-            system: Class::OsUnbound,
-            bound_keychain: None,
-        };
-        let account = app.root.path().join("account");
-        let system = Keystore::choose(app.root.path(), None, Some(&account), build).unwrap();
-        let (person, device) = (*app.keys.person(), *app.keys.device());
-        let class = KeystoreClass::new("os_unbound").unwrap();
-        app.keys = OrganizationKeys::open(&system, &class, person, device).unwrap();
+        let app = App::with_theo().with_system_keys();
         let answer = app.workspace().sign(remove("theo"), &REQUIRES, &client());
         let unbound = NotManaged::Presence(PresenceError::Unbound);
         assert_eq!(why(answer), unbound);
@@ -816,21 +907,19 @@ mod tests {
         }
         // A handle of someone who is in, and of someone who has gone.
         for taken in ["theo", "ada"] {
-            let Management::Admit {
-                joiner, role, code, ..
-            } = admit(joiner("eve", test_key(10)), role::ORGANIZATION_MEMBER)
-            else {
-                unreachable!()
-            };
-            let handle = Handle::new(taken).unwrap();
-            let admit = Management::Admit {
-                joiner,
-                role,
-                handle,
-                code,
-            };
+            let eve = joiner("eve", test_key(10));
+            let admit = admit_as(eve, role::ORGANIZATION_MEMBER, taken);
             assert_eq!(app.refused(admit), NotManaged::HandleTaken);
         }
+        // A joiner who shows something else than they committed to.
+        let (join, _) = answered(joiner("eve", test_key(10)));
+        let other = Management::Admit {
+            join,
+            role: role_name(role::ORGANIZATION_MEMBER),
+            revealed: Random::new([8; 32]),
+            handle: Handle::new("eve").unwrap(),
+        };
+        assert_eq!(app.refused(other), NotManaged::OtherJoin);
 
         // Someone who is no owner manages nothing.
         let (_mina, theo) = App::member(role::ORGANIZATION_MEMBER);
@@ -903,8 +992,55 @@ mod tests {
             let owner = admit(from(class), role::ORGANIZATION_OWNER);
             assert!(app.sign_as(Class::File, owner).is_ok());
         }
-        let workspace = app.workspace();
-        assert!(workspace.approves(Some(Class::File)));
-        assert!(!workspace.approves(Some(Class::OsUnbound)));
+        assert!(app.workspace().approves(Some(Class::File)));
+        let app = app.with_system_keys();
+        assert!(app.workspace().approves(Some(Class::OsBound)));
+        assert!(!app.workspace().approves(Some(Class::File)));
+    }
+
+    /// On another log a host can give someone's id to another person. Whoever
+    /// has the id there is not this app's person, whatever they may do.
+    #[test]
+    fn an_id_alone_does_not_make_anyone_this_apps_person() {
+        let (_mina, theo) = App::member(role::ORGANIZATION_OWNER);
+        let other = App::of("theo");
+        let workspace = Workspace {
+            sender: Sender {
+                keys: &other.keys,
+                ..theo.workspace().sender
+            },
+            ..theo.workspace()
+        };
+        for (management, error) in [
+            (invite(), NoAuthority::NotAnOwner),
+            (
+                Management::CancelInvite { key: test_key(8) },
+                NoAuthority::NotAnOwner,
+            ),
+            (remove("mina"), NoAuthority::NotAnOwner),
+            (Management::Leave { at_ms: 20 }, NoAuthority::NotIn),
+        ] {
+            let unasked = |_: &Request<'_>| panic!("nobody is asked");
+            let answer = workspace.sign_through(management, &REQUIRES, &client(), unasked);
+            assert_eq!(why(answer), NotManaged::Log(error.into()));
+        }
+    }
+
+    /// The name at the prompt is the one the app has for this workspace.
+    #[test]
+    fn each_workspace_is_asked_about_by_its_own_name() {
+        let app = App::with_theo();
+        let workspace = Workspace {
+            name: "Lighthouse",
+            ..app.workspace()
+        };
+        let mut asked = None;
+        let answer = workspace.sign_through(remove("theo"), &REQUIRES, &client(), |request| {
+            asked = request.in_english().ok();
+            Err(PresenceError::Cancelled)
+        });
+        assert!(answer.is_err());
+        let expected = "remove @theo from “Lighthouse” (“theo”)";
+        assert_eq!(asked.as_deref(), Some(expected));
     }
 }

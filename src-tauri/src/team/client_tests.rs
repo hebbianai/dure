@@ -650,10 +650,13 @@ fn an_approved_change_says_that_the_person_was_there() {
     let member = member();
     let host = TestHost::new(
         &member.organizations,
-        [opens(
-            1,
-            json!({ "frame": "reply", "document": { "reply": "done" } }),
-        )],
+        [
+            lost(),
+            opens(
+                2,
+                json!({ "frame": "reply", "document": { "reply": "done" } }),
+            ),
+        ],
     );
     let client = client(&member, &host);
     let client_id = ClientId::new("c-1").unwrap();
@@ -663,20 +666,30 @@ fn an_approved_change_says_that_the_person_was_there() {
     let cancel = Management::CancelInvite {
         key: joined.device_key,
     };
-    let replied = client
-        .manage(
-            &member.kept,
-            "Harbor",
-            &log,
-            cancel,
-            &["members.v1"],
-            &client_id,
-        )
+    let requires = ["members.v1"];
+    let approved = client
+        .approve(&member.kept, "Harbor", &log, cancel, &requires, &client_id)
         .unwrap();
+    // The first answer is lost. The same bytes go out again.
+    let lost = client.send_attested(&member.kept, &approved).unwrap_err();
+    assert!(matches!(lost.error, ClientError::Hub(_)));
+    let replied = client.send_attested(&member.kept, &approved).unwrap();
     assert_eq!(replied.document, Reply::Done);
 
-    let [seen] = host.seen().try_into().unwrap();
+    let [first, seen] = host.seen().try_into().unwrap();
+    assert_eq!(first.frames, seen.frames);
+    assert_eq!(seen.client_id.as_deref(), Some("c-1"));
     let [command, attestation] = seen.frames.try_into().unwrap();
+    let read: ToHost<Command> = serde_json::from_slice(&command).unwrap();
+    assert_eq!(
+        read,
+        ToHost::Command {
+            requires: vec!["members.v1".to_owned()],
+            document: Command::CancelInvite {
+                key: joined.device_key
+            },
+        }
+    );
     let ToHost::Attestation(attestation) =
         serde_json::from_slice::<ToHost<Value>>(&attestation).unwrap()
     else {
@@ -697,8 +710,8 @@ fn a_change_the_log_does_not_allow_opens_no_session() {
     let member = member();
     let host = TestHost::new(&member.organizations, []);
     let client_id = ClientId::new("c-1").unwrap();
-    let failed = client(&member, &host)
-        .manage(
+    let error = client(&member, &host)
+        .approve(
             &member.kept,
             "Harbor",
             &led_by(&member),
@@ -707,11 +720,10 @@ fn a_change_the_log_does_not_allow_opens_no_session() {
             &client_id,
         )
         .unwrap_err();
+    let last_owner = InvalidEntry::NoAuthority(NoAuthority::LastOwner);
     assert!(matches!(
-        failed.error,
-        ClientError::Management(NotManaged::Log(InvalidEntry::NoAuthority(
-            NoAuthority::LastOwner
-        )))
+        error,
+        ClientError::Management(NotManaged::Log(refused)) if refused == last_owner
     ));
     assert!(host.seen().is_empty());
 }

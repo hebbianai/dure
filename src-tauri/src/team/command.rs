@@ -19,9 +19,11 @@ pub struct Sender<'a> {
     pub keys: &'a OrganizationKeys,
 }
 
-/// A command frame, and the attestation that goes after it.
+/// A command frame, and the attestation that goes after it. It can be sent
+/// again as it is when the answer to it was lost (contract D0, 9.4).
 #[derive(Clone, Debug)]
 pub struct Attested {
+    pub client_id: ClientId,
     pub frame: Vec<u8>,
     pub attestation: Attestation,
 }
@@ -51,6 +53,10 @@ impl Sender<'_> {
         let (device, present) = (self.device.clone(), approved.is_some());
         let attestation = Attestation::sign(&sent, device, present, self.keys, self.keys.device())
             .map_err(|_| ClientError::NotSigned)?;
-        Ok(Attested { frame, attestation })
+        Ok(Attested {
+            client_id: client_id.clone(),
+            frame,
+            attestation,
+        })
     }
 }

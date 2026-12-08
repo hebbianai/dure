@@ -277,15 +277,16 @@ impl DeviceClient {
     ) -> Result<Answered<Reply>, Failed> {
         let keys = self.organizations.keys(kept).map_err(ClientError::from)?;
         let attested = sender(kept.joined(), &keys).attest(requires, command, client_id, None)?;
-        self.send_attested(kept, client_id, &attested)
+        self.send_attested(kept, &attested)
     }
 
-    /// Makes one change that needs this person's approval: it is checked
-    /// against `log`, the person is asked about it at the system's prompt,
-    /// and then it is signed and sent. Blocks while they are asked, so never
-    /// call it on the main thread. `name` is what the app calls the
-    /// organization, and `log` is the one this app read and checked.
-    pub fn manage(
+    /// Asks this person to approve one change at the system's prompt, and
+    /// signs it. The app's own `log` decides first whether it may be made.
+    /// `name` is what the app's own record calls the organization. Neither
+    /// comes from a window, which another program can drive.
+    ///
+    /// Blocks while they are asked, so never call it on the main thread.
+    pub fn approve(
         &self,
         kept: &Kept,
         name: &str,
@@ -293,24 +294,26 @@ impl DeviceClient {
         management: Management,
         requires: &[&str],
         client_id: &ClientId,
-    ) -> Result<Answered<Reply>, Failed> {
+    ) -> Result<Attested, ClientError> {
         let joined = kept.joined();
-        let keys = self.organizations.keys(kept).map_err(ClientError::from)?;
+        let keys = self.organizations.keys(kept)?;
         let workspace = Workspace {
             name,
+            host: host_fingerprint(&joined.host.fingerprint)?,
             root_key: &joined.root_key,
             log,
             principal: &joined.principal,
             sender: sender(joined, &keys),
         };
-        let attested = workspace.sign(management, requires, client_id)?;
-        self.send_attested(kept, client_id, &attested)
+        workspace.sign(management, requires, client_id)
     }
 
-    fn send_attested(
+    /// Sends a change this device attested. When the call ends without a
+    /// reply it may have happened: sent again, it is the same change, and
+    /// nobody is asked about it a second time.
+    pub fn send_attested(
         &self,
         kept: &Kept,
-        client_id: &ClientId,
         attested: &Attested,
     ) -> Result<Answered<Reply>, Failed> {
         let attestation = written(
@@ -320,7 +323,7 @@ impl DeviceClient {
         self.call(
             kept,
             |calls, host, sign| {
-                let client_id = client_id.as_str();
+                let client_id = attested.client_id.as_str();
                 calls.command(host, client_id, sign, &attested.frame, &attestation)
             },
             |reply| match reply {
