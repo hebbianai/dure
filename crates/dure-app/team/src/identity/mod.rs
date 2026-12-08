@@ -32,7 +32,7 @@ pub use join::{
 pub use key::PublicKey;
 pub use log::{
     Change, Departed, Entry, EntryHash, Gone, LogEntry, LogHead, LoggedPerson, Member, Membership,
-    MembershipLog, Seen,
+    MembershipLog, PersonRef, Seen,
 };
 pub use signature::{Content, MessageName, MessageSignature, Place, Version, Written};
 pub use statement::{NotSigned, Signed, Statement};

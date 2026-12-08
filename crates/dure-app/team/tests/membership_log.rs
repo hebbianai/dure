@@ -79,10 +79,10 @@ fn proof_for(team: &Team, before: &dyn Membership, name: &str, refusal: Refusal)
         log: before,
         keys: &TestKeys::default(),
     };
-    let person = team.id(name);
+    let person = team.departed(name).person();
     match &proof.statement.change {
         Change::Leave { departed } => {
-            assert_eq!(departed.principal, person);
+            assert_eq!(departed.person(), person);
             assert!(proof.holds(&org(HARBOR), &departed.person_key, &TestKeys::default()));
             assert!(!trust.proves_removal(&person, &proof));
         }

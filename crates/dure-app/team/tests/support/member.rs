@@ -273,7 +273,7 @@ impl Team {
 
     /// The log, and after it what the host keeps beside it.
     pub fn membership_read_by(&self, name: &str) -> (MembershipLog, Vec<LogEntry>) {
-        let mut log = MembershipLog::read_by(self.id(name), Seen::default());
+        let mut log = MembershipLog::read_by(self.departed(name).person(), Seen::default());
         let mut superseded = Vec::new();
         loop {
             let query = Query::Members {
