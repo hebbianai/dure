@@ -171,12 +171,16 @@ fn someone_who_waits_is_answered_hello_and_their_reveal_and_nothing_else() {
         entry: Box::new(team.certificate("mina", "eve")),
         device_certificate: None,
     };
+    let keep = Command::KeepSuperseded {
+        entry: Box::new(team.certificate("mina", "eve")),
+    };
     let unknown = Command::Unsupported;
     for command in [
         join,
         team.leaving("eve"),
         team.refusal("eve"),
         extend,
+        keep,
         unknown,
     ] {
         assert_eq!(team.run("eve", &command), Err(waits.clone()), "{command:?}");
@@ -1338,8 +1342,11 @@ fn membership_commands(team: &mut Team) -> Vec<Command> {
         team.removal("mina", "theo"),
         team.leaving("mina"),
         Command::ExtendLog {
-            entry: Box::new(first),
+            entry: Box::new(first.clone()),
             device_certificate: None,
+        },
+        Command::KeepSuperseded {
+            entry: Box::new(first),
         },
     ]
 }

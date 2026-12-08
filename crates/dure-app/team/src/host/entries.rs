@@ -178,9 +178,7 @@ impl Host<'_> {
         let mut key = None;
         let mut at = entry.statement.clone();
         loop {
-            // The first entry is every log's.
-            let before = at.seq.checked_sub(1).filter(|before| *before > 0);
-            let before = before.ok_or_else(out_of_order)?;
+            let before = at.seq.checked_sub(1).ok_or_else(out_of_order)?;
             let ours = self.facts.hash_at(before);
             if ours == Some(at.prev) {
                 // With no other in its place it is the log's next, and the
