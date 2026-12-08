@@ -238,10 +238,10 @@ impl Keystore {
         }
     }
 
-    /// The generations of `record`'s seals that this keystore holds, read
-    /// from their names only. `None` from a store that can't list them.
-    pub(super) fn seal_generations(&self, record: &str) -> Result<Option<Vec<u64>>, KeystoreError> {
-        let prefix = format!("{}.seal.{record}.", self.home);
+    /// Every seal this app home holds, as (record, generation), read from
+    /// their names only. `None` from a store that can't list them.
+    pub(super) fn seals(&self) -> Result<Option<Vec<(String, u64)>>, KeystoreError> {
+        let prefix = format!("{}.seal.", self.home);
         let names = match &self.place {
             Place::System(store) => store.names(&prefix)?,
             Place::File(directory) => Some(file::names(directory, &prefix)?),
@@ -249,7 +249,10 @@ impl Keystore {
         Ok(names.map(|names| {
             names
                 .iter()
-                .filter_map(|name| name.strip_prefix(&prefix)?.parse().ok())
+                .filter_map(|name| {
+                    let (record, generation) = name.strip_prefix(&prefix)?.rsplit_once('.')?;
+                    Some((record.to_string(), generation.parse().ok()?))
+                })
                 .collect()
         }))
     }
@@ -431,8 +434,10 @@ mod platform {
         fn keychain(&self) -> Result<SecKeychain, KeystoreError> {
             match self {
                 Self::Default => SecKeychain::default(),
-                Self::Login(Some(path)) => SecKeychain::open(path),
-                Self::Login(None) => return Err(KeystoreError::Unavailable),
+                // Opening a path that holds no keychain succeeds, and every
+                // search in it then finds nothing.
+                Self::Login(Some(path)) if path.is_file() => SecKeychain::open(path),
+                Self::Login(_) => return Err(KeystoreError::Unavailable),
             }
             .map_err(|_| KeystoreError::Unavailable)
         }
@@ -525,6 +530,22 @@ mod platform {
         fn a_test_build_is_not_bound() {
             assert!(RELEASE.parse::<SecRequirement>().is_ok());
             assert_eq!(class(), Class::OsUnbound);
+        }
+
+        #[test]
+        fn a_bound_build_without_its_login_keychain_keeps_nothing() {
+            let missing = std::env::temp_dir()
+                .join("no-such-dir")
+                .join("login.keychain-db");
+            for store in [Store::Login(None), Store::Login(Some(missing))] {
+                assert_eq!(store.read("any").err(), Some(KeystoreError::Unavailable));
+                assert_eq!(store.delete("any").err(), Some(KeystoreError::Unavailable));
+                assert_eq!(store.names("any").err(), Some(KeystoreError::Unavailable));
+                assert_eq!(
+                    store.add("any", b"x").err(),
+                    Some(KeystoreError::Unavailable)
+                );
+            }
         }
 
         /// The system's store, on a keychain that is not the person's. With

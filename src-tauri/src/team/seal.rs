@@ -19,6 +19,18 @@ use super::keystore::{Item, Keystore, KeystoreError};
 /// Names what the tag covers, and the version of that.
 const LABEL: &[u8] = b"dure-team-record-seal:2";
 
+/// What a tag covers: one generation of one record, in one state, as its
+/// bytes are kept.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Covered<'a> {
+    pub(super) record: &'a str,
+    pub(super) generation: u64,
+    /// Whether the record is kept or being forgotten: a forget is decided
+    /// under the seal like any other write.
+    pub(super) state: &'a str,
+    pub(super) body: &'a [u8],
+}
+
 /// One generation's key, as its item holds it.
 pub(super) struct Seal {
     key: Zeroizing<[u8; 32]>,
@@ -99,22 +111,22 @@ impl Seal {
         keystore.remove(Item::Seal { record, generation })
     }
 
-    /// The tag over `body` as `generation` of `record`, in lowercase hex.
-    pub(super) fn tag(&self, record: &str, generation: u64, body: &[u8]) -> String {
-        let tag = hmac::sign(&self.hmac_key(), &input(record, generation, body));
+    /// The tag over what `covered` names, in lowercase hex.
+    pub(super) fn tag(&self, covered: Covered<'_>) -> String {
+        let tag = hmac::sign(&self.hmac_key(), &input(covered));
         tag.as_ref()
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect()
     }
 
-    /// Whether `tag` is this key's over `body` as `generation` of `record`,
-    /// compared in constant time.
-    pub(super) fn holds(&self, record: &str, generation: u64, body: &[u8], tag: &str) -> bool {
+    /// Whether `tag` is this key's over what `covered` names, compared in
+    /// constant time.
+    pub(super) fn holds(&self, covered: Covered<'_>, tag: &str) -> bool {
         let Some(tag) = unhex(tag) else {
             return false;
         };
-        hmac::verify(&self.hmac_key(), &input(record, generation, body), &tag).is_ok()
+        hmac::verify(&self.hmac_key(), &input(covered), &tag).is_ok()
     }
 
     fn hmac_key(&self) -> hmac::Key {
@@ -141,9 +153,15 @@ fn unhex(text: &str) -> Option<[u8; 32]> {
 }
 
 /// The contract's framing (D0, 1.3): each field after its length.
-fn input(record: &str, generation: u64, body: &[u8]) -> Vec<u8> {
-    let mut input = Vec::with_capacity(body.len() + 128);
-    for field in [LABEL, record.as_bytes(), &generation.to_be_bytes(), body] {
+fn input(covered: Covered<'_>) -> Vec<u8> {
+    let mut input = Vec::with_capacity(covered.body.len() + 128);
+    for field in [
+        LABEL,
+        covered.record.as_bytes(),
+        &covered.generation.to_be_bytes(),
+        covered.state.as_bytes(),
+        covered.body,
+    ] {
         let length = u32::try_from(field.len()).expect("a record is far below 4 GiB");
         input.extend_from_slice(&length.to_be_bytes());
         input.extend_from_slice(field);
@@ -156,21 +174,35 @@ mod tests {
     use super::super::keystore::test_file_store;
     use super::*;
 
+    fn covered<'a>(record: &'a str, generation: u64, body: &'a [u8]) -> Covered<'a> {
+        Covered {
+            record,
+            generation,
+            state: "kept",
+            body,
+        }
+    }
+
     #[test]
     fn a_tag_holds_for_its_record_generation_and_body_only() {
         let (_temporary, keystore) = test_file_store();
         let seal = Seal::add(&keystore, "r1", 3).unwrap();
-        let tag = seal.tag("r1", 3, b"body");
+        let tag = seal.tag(covered("r1", 3, b"body"));
         let read = Seal::read(&keystore, "r1", 3).ok().unwrap();
-        assert!(read.holds("r1", 3, b"body", &tag));
-        assert!(!read.holds("r2", 3, b"body", &tag));
-        assert!(!read.holds("r1", 4, b"body", &tag));
-        assert!(!read.holds("r1", 3, b"bodx", &tag));
-        assert!(!read.holds("r1", 3, b"body", &tag[..62]));
-        assert!(!read.holds("r1", 3, b"body", &tag.to_uppercase()));
+        assert!(read.holds(covered("r1", 3, b"body"), &tag));
+        assert!(!read.holds(covered("r2", 3, b"body"), &tag));
+        assert!(!read.holds(covered("r1", 4, b"body"), &tag));
+        assert!(!read.holds(covered("r1", 3, b"bodx"), &tag));
+        let forgotten = Covered {
+            state: "forgotten",
+            ..covered("r1", 3, b"body")
+        };
+        assert!(!read.holds(forgotten, &tag));
+        assert!(!read.holds(covered("r1", 3, b"body"), &tag[..62]));
+        assert!(!read.holds(covered("r1", 3, b"body"), &tag.to_uppercase()));
         // Another generation's key is another key.
         let next = Seal::add(&keystore, "r1", 4).unwrap();
-        assert!(!next.holds("r1", 3, b"body", &tag));
+        assert!(!next.holds(covered("r1", 3, b"body"), &tag));
     }
 
     #[test]
@@ -198,21 +230,30 @@ mod tests {
     fn a_generation_left_by_a_cut_write_is_made_again() {
         let (_temporary, keystore) = test_file_store();
         let left = Seal::add(&keystore, "r1", 2).unwrap();
-        let tag = left.tag("r1", 2, b"body");
+        let tag = left.tag(covered("r1", 2, b"body"));
         let again = Seal::add(&keystore, "r1", 2).unwrap();
         let read = Seal::read(&keystore, "r1", 2).ok().unwrap();
-        assert!(!read.holds("r1", 2, b"body", &tag));
-        assert!(read.holds("r1", 2, b"body", &again.tag("r1", 2, b"body")));
+        assert!(!read.holds(covered("r1", 2, b"body"), &tag));
+        assert!(read.holds(
+            covered("r1", 2, b"body"),
+            &again.tag(covered("r1", 2, b"body"))
+        ));
     }
 
     #[test]
     fn the_framing_is_the_contract_s() {
-        let framed = input("ab", 1, b"xyz");
+        let framed = input(Covered {
+            record: "ab",
+            generation: 1,
+            state: "kept",
+            body: b"xyz",
+        });
         let mut expected = Vec::new();
         expected.extend_from_slice(&(LABEL.len() as u32).to_be_bytes());
         expected.extend_from_slice(LABEL);
         expected.extend_from_slice(&[0, 0, 0, 2, b'a', b'b']);
         expected.extend_from_slice(&[0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 1]);
+        expected.extend_from_slice(&[0, 0, 0, 4, b'k', b'e', b'p', b't']);
         expected.extend_from_slice(&[0, 0, 0, 3, b'x', b'y', b'z']);
         assert_eq!(framed, expected);
     }
