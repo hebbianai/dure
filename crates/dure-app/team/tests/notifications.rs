@@ -3,7 +3,7 @@
 
 mod support;
 
-use dure_team::admission::{CounterKey, Limit, LimitPlace, MEMBER_ALERTS};
+use dure_team::admission::{CounterKey, Limit, LimitPlace, MEMBER_ALERTS, MEMBER_RELAY_ALERTS};
 use dure_team::conversation::{Range, Visibility};
 use dure_team::host::{Answer, Change, Chosen, Command, HostFacts, Query, Refusal, Reply};
 use dure_team::id::{DeviceId, PrincipalKind, RelationId, ResourceId, ResourceKind, RoleName};
@@ -433,8 +433,38 @@ fn someone_whose_place_holds_only_on_their_devices_is_reached_all_the_same() {
         alerted(&world, &mut seen),
         [format!("prn-zoe plans {seq} mention")]
     );
+    // It goes to the device her place holds on and to no other: the
+    // message is not hers to read on her phone. Mina's, in the same
+    // channel as herself, goes to any device of hers.
+    let phone = DeviceId::new("mdev-zoe-2").expect("valid");
+    world
+        .host
+        .policy_facts()
+        .add_device(phone, device(Standing::Active));
+    let from_laptop = dure_team::host::Caller {
+        device: Some(laptop.clone()),
+        ..caller("prn-zoe")
+    };
+    let answer = world.message("plans", None, "Mina?", &[&principal("prn-mina")]);
+    world
+        .host
+        .run(&world.policy, &from_laptop, &answer)
+        .expect("she writes there from her laptop");
+    alerted(&world, &mut seen);
     let policy = dure_team::policy::Policy::v1();
-    assert_eq!(world.host.notices(&policy, NOW).len(), 1);
+    let goes_to: Vec<(String, Option<Vec<DeviceId>>)> = world
+        .host
+        .notices(&policy, NOW)
+        .into_iter()
+        .map(|notice| (notice.alert.principal.to_string(), notice.devices))
+        .collect();
+    assert_eq!(
+        goes_to,
+        [
+            ("prn-zoe".to_string(), Some(vec![laptop.clone()])),
+            ("prn-mina".to_string(), None),
+        ]
+    );
     // And a direct conversation is opened with her through that channel.
     let open = Command::OpenDm {
         id: conversation("dm-mina-zoe"),
@@ -831,9 +861,14 @@ fn one_person_s_requests_raise_only_so_many_alerts() {
     // backend sends it: her alerts are used up, and it alerts all the
     // same. Which request a message is for is the sending backend's own
     // word, so naming hers moves no cost onto her.
+    // From a budget of his own for that, so that what a teammate asks of
+    // his bot uses up none of the alerts his own messages raise.
     let theirs = |world: &World| {
-        let key = CounterKey::of(&MEMBER_ALERTS, Some(&principal("prn-theo")), None);
-        world.host.counter(&key).map_or(0, |counter| counter.count)
+        let count = |spec| {
+            let key = CounterKey::of(spec, Some(&principal("prn-theo")), None);
+            world.host.counter(&key).map_or(0, |counter| counter.count)
+        };
+        (count(&MEMBER_ALERTS), count(&MEMBER_RELAY_ALERTS))
     };
     let bot = world.register("prn-theo", "bot", None);
     world.seat("prn-theo", "general", &bot).expect("seated");
@@ -857,7 +892,7 @@ fn one_person_s_requests_raise_only_so_many_alerts() {
         alerted(&world, &mut seen),
         [format!("prn-zoe general {seq} mention")]
     );
-    assert_eq!((used(&world), theirs(&world)), (3, 2));
+    assert_eq!((used(&world), theirs(&world)), (3, (0, 2)));
     // The bot naming Theo himself on her request is no request of his
     // own: he pays for that one too.
     let to_theo = world.message("general", None, "Theo, Mina asks", &[&theo]);
@@ -865,7 +900,21 @@ fn one_person_s_requests_raise_only_so_many_alerts() {
         .as_agent("prn-theo", "bot", NOW, to_theo)
         .expect("posted");
     assert_eq!(alerted(&world, &mut seen).len(), 1);
-    assert_eq!((used(&world), theirs(&world)), (3, 3));
+    assert_eq!((used(&world), theirs(&world)), (3, (0, 3)));
+    // What Mina asks of his bot can use those up. His own still alert.
+    world.limit(
+        "member.relay_alerts",
+        LimitPlace::Principal { id: theo.clone() },
+        three_a_minute,
+    );
+    let more = world.message("general", None, "Zoe, once more", &[&zoe]);
+    world
+        .as_agent("prn-theo", "bot", NOW, more)
+        .expect("posted");
+    assert!(alerted(&world, &mut seen).is_empty());
+    world.post("prn-theo", "general", None, "Zoe, from me", &[&zoe]);
+    assert_eq!(alerted(&world, &mut seen).len(), 1);
+    assert_eq!((used(&world), theirs(&world)), (3, (1, 3)));
     // Theo has his own count, and the next minute is a new one for her.
     world.post("prn-theo", "general", None, "Zoe?", &[&zoe]);
     assert_eq!(alerted(&world, &mut seen).len(), 1);
