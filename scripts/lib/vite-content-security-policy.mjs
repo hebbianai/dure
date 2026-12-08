@@ -92,15 +92,13 @@ export function createContentSecurityPolicyPlugin({
         });
       });
       server.middlewares.use((req, res, next) => {
+        const { host } = req.headers;
         const devPolicy = {
           ...policy,
           "script-src": [...policy["script-src"], `'nonce-${nonce}'`],
-          "connect-src": [
-            ...policy["connect-src"],
-            ...(req.headers.host ? [`ws://${req.headers.host}`] : []),
-            ...connect,
-          ],
-          "report-uri": [REPORT_PATH],
+          "connect-src": [...policy["connect-src"], ...(host ? [`ws://${host}`] : []), ...connect],
+          // Absolute, so frames whose base is about:srcdoc report here too.
+          "report-uri": [host ? `http://${host}${REPORT_PATH}` : REPORT_PATH],
         };
         res.setHeader("Content-Security-Policy", serialize(devPolicy));
         next();

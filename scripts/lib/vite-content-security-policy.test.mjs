@@ -71,7 +71,7 @@ describe("dev server Content Security Policy", () => {
         `ws://${new URL(origin).host}`,
         "http://127.0.0.1:4567",
       ],
-      "report-uri": ["/__csp_report"],
+      "report-uri": [`${origin}/__csp_report`],
     });
   });
 

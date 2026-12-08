@@ -17,6 +17,7 @@ import { homeDir } from "@/lib/ipc";
 import { readFile } from "@/lib/ipc/files";
 import { qaLog } from "@/lib/qa/qaLog";
 import { openSettingsPage } from "@/lib/settings/settingsBus";
+import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { openBrowserPanelOn } from "@/lib/workspace/dock/openBrowserPanel";
 import { openGitPanel } from "@/lib/workspace/dock/openScmPanel";
 import { getDockview } from "@/lib/workspace/dock/dockRegistry";
@@ -141,6 +142,20 @@ function violateDeliberately() {
 	}
 }
 
+/** A cold dev server optimizes a dependency the first time a page meets it,
+ * then reloads the page. Meeting the walk's lazy surfaces first puts those
+ * reloads before the client's go instead of in the middle of the walk. */
+function meetLazySurfaces() {
+	return Promise.all([
+		import("@/components/files/FileViewerPanel"),
+		import("@/components/panels/MockupPanel"),
+		import("@/components/panels/GitPanel"),
+		import("@/components/panels/BrowserPanel"),
+		import("@/components/settings/SettingsDialog"),
+		import("@/components/feedback/FeedbackDialog"),
+	]);
+}
+
 async function run(report: (phase: string, facts?: object) => void) {
 	const home = await homeDir();
 	check(
@@ -163,6 +178,9 @@ async function run(report: (phase: string, facts?: object) => void) {
 	}));
 	useStore.getState().setUiPrefs({ onboardingDismissed: true });
 	await durableAppStorage.flush();
+	// A fresh window opens on Work; the panes live in the Space.
+	useWindowSidebarStore.getState().setTab("spaces");
+	await meetLazySurfaces();
 	const spaceId = useStore.getState().activeSpaceId;
 	const api = () => {
 		const mounted = getDockview(spaceId);
