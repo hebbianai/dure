@@ -4,7 +4,7 @@
   "description": "The team space's commands (plugin:team|...), for the full workspace windows that show the Channels view: main, and the windows a desktop tab was torn out into (win-<time>-<n>, isFullDesktopWindowLabel). Popouts, presentation, source control and QA windows do not get them.",
   "windows": [
     "main",
-    "win-[0-9]*"
+    "win-[0-9]*-[0-9]*"
   ],
   "permissions": [
     "team:default"
