@@ -744,3 +744,30 @@ async fn a_team_home_others_can_reach_judges_only_what_it_holds() {
     assert!(matches!(nowhere, Admission::Unknown));
     host.close().await;
 }
+
+/// An invite's hello is counted when its session opens, which the hub asks
+/// only once the caller has a place: hellos that never opened spend none of
+/// the invite's ten, and the eleventh session that opens is told it is used.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_invite_counts_only_the_sessions_that_open() {
+    use dure_team::member::MAX_INVITE_HELLOS;
+    let mut harbor = harbor().await;
+    let organization = harbor.created.organization.clone();
+    let (invite, invite_key) = harbor.invite().await;
+    let token = harbor.token(Opener::Invite(invite), &organization, &invite_key, 8);
+    for _ in 0..MAX_INVITE_HELLOS + 2 {
+        let caller = admit(&harbor.gate, &organization, TeamKind::Join, &token, 8).await;
+        assert!(caller.is_some(), "admitted, and never opened");
+    }
+    for _ in 0..MAX_INVITE_HELLOS {
+        let caller = admit(&harbor.gate, &organization, TeamKind::Join, &token, 8).await;
+        let (_, opened) = call(caller.expect("admitted"), |caller| caller.open()).await;
+        assert_eq!(uses(&opened), None);
+    }
+    let caller = admit(&harbor.gate, &organization, TeamKind::Join, &token, 8).await;
+    let (caller, spent) = call(caller.expect("admitted"), |caller| caller.open()).await;
+    assert_eq!(refusal(&spent), Refusal::InviteUsed);
+    let (_, after) = call(caller, |caller| caller.commit(b"{}")).await;
+    assert_eq!(refusal(&after), Refusal::InviteUsed);
+    harbor.host.close().await;
+}

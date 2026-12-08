@@ -404,6 +404,30 @@ impl TeamHost {
         }
     }
 
+    /// Counts a session that the holder of `invite`'s key opened, or says
+    /// why the invite takes nobody in any more (D0 3.3).
+    pub(crate) async fn open_invite(
+        &self,
+        organization: &OrgId,
+        invite: InviteId,
+    ) -> Result<Result<(), Refusal>, TeamHostError> {
+        let store = self.store(organization).await?;
+        let clock = Arc::clone(&self.clock);
+        let counted = store.serve(move |host, _| match opened(host, &invite, clock()) {
+            Ok(changes) => Served {
+                answer: Ok(()),
+                changes,
+                effects: Vec::new(),
+            },
+            Err(refusal) => Served {
+                answer: Err(refusal),
+                changes: Vec::new(),
+                effects: Vec::new(),
+            },
+        });
+        counted.await.map_err(TeamHostError::Store)
+    }
+
     /// Decides one frame of a join, for whoever holds the key of `invite`.
     pub(crate) async fn join(
         &self,
@@ -716,10 +740,7 @@ pub(crate) enum Admitted {
     },
     /// Whoever holds an invite's key, which may ask to join and nothing
     /// else. A spent or expired invite is told so: its key was proved.
-    Invite {
-        invite: InviteId,
-        refused: Option<Refusal>,
-    },
+    Invite { invite: InviteId },
 }
 
 /// What a hello proves in an organization as it is, and what proving it
@@ -771,15 +792,13 @@ fn admission(
                 .map_or_else(stand_in, |record| record.statement.statement.key);
             let proved = credential.opens(session, &key, host.keys);
             record.filter(|_| proved && sealed && joining)?;
-            let (refused, changes) = match opened(host, invite, now_ms) {
-                Ok(changes) => (None, changes),
-                Err(refusal) => (Some(refusal), Vec::new()),
-            };
+            // Its hello is counted when the session opens, which the hub
+            // asks only once the caller has a place: a join told `busy`
+            // spends none of the invite's ten (lead ruling on places).
             let admitted = Admitted::Invite {
                 invite: invite.clone(),
-                refused,
             };
-            Some((admitted, changes))
+            Some((admitted, Vec::new()))
         }
     }
 }

@@ -92,10 +92,10 @@ impl TeamGate for Gate {
                     hello.kind != TeamKind::Query || !matches!(refusal, Refusal::Revoked { .. })
                 }),
             }),
-            Admitted::Invite { invite, refused } => Box::new(Joiner {
+            Admitted::Invite { invite } => Box::new(Joiner {
                 connection,
                 invite,
-                refused,
+                refused: None,
             }),
         })
     }
@@ -207,12 +207,16 @@ impl TeamCaller for Member {
 struct Joiner {
     connection: Connection,
     invite: InviteId,
-    /// Why the invite takes nobody in any more, when it does not.
+    /// Why the invite takes nobody in any more, once the session's opening
+    /// found it so: answered to every frame after.
     refused: Option<Refusal>,
 }
 
 impl Joiner {
     fn join(&self, sent: &[u8]) -> Reply {
+        if let Some(refusal) = &self.refused {
+            return refused(refusal);
+        }
         let Ok(sent) = serde_json::from_slice::<JoinerFrame>(sent) else {
             return refused(&not_read("join"));
         };
@@ -235,10 +239,23 @@ impl TeamCaller for Joiner {
         self.invite.as_str()
     }
 
+    /// Counts the session against the invite's ten, now that it has a
+    /// place (D0 3.3).
     fn open(&mut self) -> Reply {
-        match &self.refused {
-            Some(refusal) => refused(refusal),
-            None => frame(&FromHost::<(), ()>::Open { uses: None }),
+        let connection = &self.connection;
+        let counted = connection.runtime.block_on(
+            connection
+                .host
+                .open_invite(&connection.organization, self.invite.clone()),
+        );
+        match counted {
+            Ok(Ok(())) => frame(&FromHost::<(), ()>::Open { uses: None }),
+            Ok(Err(refusal)) => {
+                let answer = refused(&refusal);
+                self.refused = Some(refusal);
+                answer
+            }
+            Err(error) => unavailable(&error),
         }
     }
 
