@@ -168,6 +168,18 @@ impl Draft<'_> {
             Command::MarkRead { conversation, seq } => {
                 self.mark_read(&self.actor()?, conversation, *seq)
             }
+            // What alerts a person is theirs alone to say.
+            Command::SetNotifications { conversation, to } => {
+                self.set_notifications(&self.themselves()?, conversation.as_ref(), to.as_ref())
+            }
+            Command::MutePerson { person, on } => {
+                self.mute_person(&self.themselves()?, person, *on)
+            }
+            Command::FollowThread {
+                conversation,
+                seq,
+                on,
+            } => self.follow_thread(&self.themselves()?, conversation, *seq, *on),
             Command::SetLimit { limit, place, to } => {
                 self.set_limit(&self.actor()?, limit, place, to.as_ref())
             }
@@ -182,6 +194,16 @@ impl Draft<'_> {
             return Err(Refusal::BackendOnly);
         }
         Ok(self)
+    }
+
+    /// The caller as themselves. What a person says about themselves is
+    /// not taken from an agent: it has no such thing of its own, and does
+    /// not speak for its owner.
+    fn themselves(&self) -> Result<Actor, Refusal> {
+        if self.caller.acting.is_some() {
+            return Err(Refusal::PersonOnly);
+        }
+        Ok(self.caller.person())
     }
 
     fn actor(&self) -> Result<Actor, Refusal> {
@@ -304,9 +326,7 @@ impl Draft<'_> {
     fn settle(&mut self, delivery: &DeliveryId, settlement: Settlement) -> Result<Reply, Refusal> {
         let found = self
             .host
-            .facts
-            .delivery(delivery)
-            .ok_or(Refusal::UnknownDelivery)?;
+            .delivery_of(Some(&self.caller.principal), delivery)?;
         self.host.represents(self.caller, &found.principal)?;
         // Settled once. Saying it again changes nothing.
         if found.state == DeliveryState::Pending {

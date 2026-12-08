@@ -3,7 +3,7 @@
 use super::admit::Reach;
 use super::asked::Asked;
 use super::decide::Draft;
-use super::{Change, Refusal, Reply};
+use super::{Change, Host, Refusal, Reply};
 use crate::admission::AGENT_POSTS;
 use crate::conversation::{
     Conversation, Delivery, DeliveryState, MAX_MENTIONS, Message, Sender, check_body,
@@ -27,6 +27,28 @@ pub(super) struct Posting<'a> {
 struct Mentions {
     all: Vec<PrincipalId>,
     agents: Vec<PrincipalId>,
+}
+
+impl Host<'_> {
+    /// The top-level message whose thread a message belongs to: itself, or
+    /// the one it replies to. A reply to a reply belongs to the same one:
+    /// threads are one level deep.
+    pub(super) fn thread_of(
+        &self,
+        conversation: &ResourceId,
+        seq: u64,
+    ) -> Result<Message, Refusal> {
+        let message = |seq| {
+            self.facts
+                .message(conversation, seq)
+                .ok_or(Refusal::UnknownMessage)
+        };
+        let named = message(seq)?;
+        match named.thread_root {
+            None => Ok(named),
+            Some(root) => message(root),
+        }
+    }
 }
 
 impl Draft<'_> {
@@ -70,8 +92,8 @@ impl Draft<'_> {
             not_delivered,
         } = self.admit_reach(&sender, reached, posting.conversation);
         let seq = found.last_seq + 1;
-        let thread_root = root.map(|root| root.seq);
-        self.changes.push(Change::AppendMessage(Message {
+        let thread_root = root.as_ref().map(|root| root.seq);
+        let message = Message {
             id: self.ids.message(),
             conversation: posting.conversation.clone(),
             seq,
@@ -88,7 +110,8 @@ impl Draft<'_> {
             not_delivered: not_delivered.clone(),
             reactions: Vec::new(),
             attachments: files,
-        }));
+        };
+        self.changes.push(Change::AppendMessage(message.clone()));
         for agent in delivered {
             let (home, agent_ref) = self
                 .host
@@ -109,6 +132,10 @@ impl Draft<'_> {
                 created_at_ms: self.context.now_ms,
             }));
         }
+        if let Some(root) = &root {
+            self.follow_reply(&sender, root);
+        }
+        self.alert(&sender, &found, root.as_ref(), &message);
         self.keep_read(&actor.principal, &found, seq);
         Ok(Reply::Posted { seq, not_delivered })
     }
@@ -129,23 +156,12 @@ impl Draft<'_> {
         Sender::agent(id, author.kind, owner, asked.started_by.as_ref()).ok_or(Refusal::TooManyHops)
     }
 
-    /// The top-level message a reply belongs to. A reply to a reply belongs
-    /// to the same one: threads are one level deep.
+    /// The top-level message a reply belongs to.
     fn thread_root(&self, posting: &Posting<'_>) -> Result<Option<Message>, Refusal> {
-        let Some(seq) = posting.thread else {
-            return Ok(None);
-        };
-        let message = |seq| {
-            self.host
-                .facts
-                .message(posting.conversation, seq)
-                .ok_or(Refusal::UnknownMessage)
-        };
-        let replied = message(seq)?;
-        match replied.thread_root {
-            None => Ok(Some(replied)),
-            Some(root) => message(root).map(Some),
-        }
+        posting
+            .thread
+            .map(|seq| self.host.thread_of(posting.conversation, seq))
+            .transpose()
     }
 
     /// Checks what a message names: each a person or an agent the author
@@ -196,11 +212,11 @@ impl Draft<'_> {
             {
                 return Err(Refusal::MentionOutside);
             }
-            if !self.allows(
-                &self.host.standing(mention),
-                action::CONVERSATION_READ,
-                place,
-            ) {
+            let now_ms = self.context.now_ms;
+            if !self
+                .host
+                .may(mention, action::CONVERSATION_READ, place, now_ms)
+            {
                 return Err(Refusal::MentionOutside);
             }
         }

@@ -1,12 +1,15 @@
 //! What the host role asks about an organization, beyond the policy facts.
 
 use super::log::LogEntry;
+use super::search::SearchCursor;
 use crate::admission::{Counter, CounterKey, Limit, LimitPlace};
 use crate::conversation::{Conversation, Delivery, Message, Range};
 use crate::file::Upload;
 use crate::id::{
-    AgentRef, AttachmentId, ClientId, DeliveryId, HomeId, LimitKind, PrincipalId, ResourceId,
+    AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, HomeId, LimitKind, PrincipalId,
+    ResourceId,
 };
+use crate::notify::NotificationPref;
 use crate::policy::PolicyFacts;
 
 /// One organization, as its host's store holds it. Every method is a keyed
@@ -15,6 +18,12 @@ use crate::policy::PolicyFacts;
 /// owner is its author; an agent's owner is the person it belongs to.
 pub trait HostFacts: PolicyFacts {
     fn conversation(&self, id: &ResourceId) -> Option<Conversation>;
+
+    /// The devices of `principal` that are in use at `now_ms`
+    /// ([`DeviceFacts::in_use`](crate::principal::DeviceFacts::in_use)), in
+    /// the order of their ids, at most `limit`. One that was revoked or ran
+    /// out is not among them: it takes no place of one that is in use.
+    fn devices_of(&self, principal: &PrincipalId, now_ms: i64, limit: usize) -> Vec<DeviceId>;
 
     fn channel_named(&self, name: &str) -> Option<ResourceId>;
 
@@ -38,6 +47,19 @@ pub trait HostFacts: PolicyFacts {
         conversation: &ResourceId,
         root: u64,
         range: Range,
+        limit: usize,
+    ) -> Vec<Message>;
+
+    /// The messages of `conversations` whose text matches `text` and that
+    /// are still there, newest first ([`SearchCursor`]), after the place
+    /// `before` in that order, at most `limit`. How a text matches is the
+    /// store's own. Which conversations to search is not: it searches
+    /// exactly the ones it is given.
+    fn search(
+        &self,
+        text: &str,
+        conversations: &[ResourceId],
+        before: Option<&SearchCursor>,
         limit: usize,
     ) -> Vec<Message>;
 
@@ -86,6 +108,40 @@ pub trait HostFacts: PolicyFacts {
     /// keeps free. The floor is the machine's, so the store says this and
     /// no organization's limit sets it.
     fn disk_low(&self) -> bool;
+
+    /// What `principal` chose for `conversation`, or with none, for every
+    /// conversation they chose nothing else for. Exactly that: one is not
+    /// answered for the other.
+    fn notification_pref(
+        &self,
+        principal: &PrincipalId,
+        conversation: Option<&ResourceId>,
+    ) -> Option<NotificationPref>;
+
+    /// The people `principal` muted, in the order they did, at most
+    /// `limit`.
+    fn muted(&self, principal: &PrincipalId, limit: usize) -> Vec<PrincipalId>;
+
+    fn is_muted(&self, principal: &PrincipalId, person: &PrincipalId) -> bool;
+
+    /// Whether `principal` follows the thread of `root`, if that was ever
+    /// recorded.
+    fn follows(
+        &self,
+        principal: &PrincipalId,
+        conversation: &ResourceId,
+        root: u64,
+    ) -> Option<bool>;
+
+    /// Those recorded as following the thread of `root`, in the order of
+    /// their ids, after `after`, at most `limit`.
+    fn followers(
+        &self,
+        conversation: &ResourceId,
+        root: u64,
+        after: Option<&PrincipalId>,
+        limit: usize,
+    ) -> Vec<PrincipalId>;
 
     /// The limit stored for `kind` at exactly `place`, if one was set.
     fn limit(&self, kind: &LimitKind, place: &LimitPlace) -> Option<Limit>;
