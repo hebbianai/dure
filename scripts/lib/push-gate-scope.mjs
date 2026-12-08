@@ -455,10 +455,11 @@ function scopesForKnownPath(path) {
   if (path.startsWith("crates/dure-hub-protocol/")) {
     return ["app-core", "desktop", "hub-client", "hub-protocol", "mobile-rust", "relay", "team-qa"];
   }
-  // No product links the hub client yet. The team scenarios do, so they run
-  // with its own suite. Each crate that links it adds its gate here.
+  // No product links the hub client yet. The team scenarios do, and the phone
+  // hub takes it as a *dev*-dependency, to test its team gate with the client a
+  // member's app uses. Each crate that links it adds its gate here.
   if (path.startsWith("crates/dure-hub-client/")) {
-    return ["hub-client", "team-qa"];
+    return ["app-core", "hub-client", "team-qa"];
   }
   // QA only: no product and no other crate links the team scenarios.
   if (path.startsWith("crates/dure-team-qa/")) {
