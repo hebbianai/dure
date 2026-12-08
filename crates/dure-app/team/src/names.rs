@@ -93,6 +93,7 @@ names!(
         MEMBER_MENTIONS = "member.mentions",
         MEMBER_RELAYS = "member.relays",
         MEMBER_ALERTS = "member.alerts",
+        MEMBER_RELAY_ALERTS = "member.relay_alerts",
         AGENT_INCOMING = "agent.incoming",
         AGENT_QUEUED = "agent.queued",
         MEMBER_STORAGE = "member.storage",

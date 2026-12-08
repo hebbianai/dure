@@ -19,8 +19,9 @@ use crate::policy::PolicyFacts;
 pub trait HostFacts: PolicyFacts {
     fn conversation(&self, id: &ResourceId) -> Option<Conversation>;
 
-    /// The devices recorded for `principal`, in the order of their ids, at
-    /// most `limit`.
+    /// The devices of `principal` that are in use, in the order of their
+    /// ids, at most `limit`. One that was revoked is not among them: it
+    /// takes no place of one that is in use.
     fn devices_of(&self, principal: &PrincipalId, limit: usize) -> Vec<DeviceId>;
 
     fn channel_named(&self, name: &str) -> Option<ResourceId>;
