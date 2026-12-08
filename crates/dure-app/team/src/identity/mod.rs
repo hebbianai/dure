@@ -1,0 +1,103 @@
+//! Who signed what: the credentials and signatures of a team organization.
+//!
+//! This module owns the exact bytes every key signs and the rules for
+//! believing a signature. It holds no key and does no cryptography: that is
+//! the adapter's, behind [`IdentityKeys`]. A host and a member's app ask the
+//! same functions here, so they cannot come to believe different things.
+
+mod credential;
+pub(crate) mod hex;
+mod input;
+
+use std::fmt;
+
+pub use credential::{DeviceCredential, DeviceHello, HostFingerprint, SessionBinding};
+pub(crate) use hex::hex_bytes;
+pub use input::SigningInput;
+
+/// Why a text is not the key, signature or credential it was offered as.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Malformed {
+    /// It does not begin as this credential does.
+    Scheme,
+    /// The wrong number of characters.
+    Length,
+    /// Something other than lowercase hexadecimal.
+    NotHex,
+    Device,
+}
+
+hex_bytes!(
+    /// The public half of an Ed25519 key: a person's, or one device's.
+    PublicKey,
+    32
+);
+hex_bytes!(
+    /// An Ed25519 signature.
+    Signature,
+    64
+);
+
+impl fmt::Display for Malformed {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Scheme => "not this kind of credential",
+            Self::Length => "the wrong length",
+            Self::NotHex => "not lowercase hexadecimal",
+            Self::Device => "not a device id",
+        })
+    }
+}
+
+impl std::error::Error for Malformed {}
+
+/// The keys, where they live: the one thing this crate asks of cryptography.
+///
+/// An input is built only by this module, so an adapter is never handed
+/// bytes of somebody else's choosing to sign.
+pub trait IdentityKeys {
+    /// Whether `signature` is what the holder of `key` signed over exactly
+    /// `input`.
+    fn verify(&self, key: &PublicKey, input: &SigningInput, signature: &Signature) -> bool;
+
+    /// Signs `input` with the private half of `key`. A host holds no
+    /// member's private key, so it answers [`KeyUnavailable`].
+    fn sign(&self, key: &PublicKey, input: &SigningInput) -> Result<Signature, KeyUnavailable>;
+}
+
+/// The private half of the key is not here, or its keystore would not use it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct KeyUnavailable;
+
+impl fmt::Display for KeyUnavailable {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("the signing key is not available")
+    }
+}
+
+impl std::error::Error for KeyUnavailable {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_key_has_one_spelling() {
+        let key = PublicKey::new([0xab; 32]);
+        let text = key.to_string();
+        assert_eq!(text, "ab".repeat(32));
+        assert_eq!(PublicKey::parse(&text), Ok(key));
+        for (wrong, reason) in [
+            ("AB".repeat(32), Malformed::NotHex),
+            ("ab".repeat(31), Malformed::Length),
+            ("ab".repeat(33), Malformed::Length),
+            (format!(" {}a", "ab".repeat(31)), Malformed::NotHex),
+            ("é".repeat(32), Malformed::NotHex),
+            (String::new(), Malformed::Length),
+        ] {
+            assert_eq!(PublicKey::parse(&wrong), Err(reason), "{wrong:?}");
+        }
+        let decoded: Result<PublicKey, _> = serde_json::from_str("\"AB\"");
+        assert!(decoded.is_err());
+    }
+}
