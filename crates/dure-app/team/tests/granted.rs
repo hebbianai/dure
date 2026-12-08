@@ -71,7 +71,8 @@ fn a_device_whose_keystore_binds_nothing_is_not_shown_what_it_would_be_refused()
 #[test]
 fn a_caller_on_no_device_is_told_what_it_may_do_now() {
     let team = Team::founded("mina");
-    let mut caller = team.caller("mina", Attested::No);
+    // That it says Mina is there changes nothing.
+    let mut caller = team.caller("mina", Attested::Present);
     caller.device = None;
     let organization = org(HARBOR);
     let on = ResourceRef::new(

@@ -16,7 +16,9 @@ use dure_team::notify::{
 use dure_team::policy::{Condition, DenyReason, RelationRow, Subject};
 use dure_team::principal::{DeviceFacts, PrincipalFacts, Standing};
 use dure_team::resource::{ResourceRef, Scope};
-use support::world::{HARBOR, NOW, World, agent, caller, conversation, member_row, org, principal};
+use support::world::{
+    HARBOR, NOW, World, agent, caller, conversation, device_of, member_row, org, principal,
+};
 
 const MINUTE: i64 = 60_000;
 
@@ -497,8 +499,10 @@ fn on_her_laptop(world: &mut World, others: usize, standing: Standing, until: Op
     };
     let laptop = DeviceId::new("mdev-zoe-9").expect("valid");
     let facts = world.host.policy_facts();
-    for nth in 0..others {
-        let id = DeviceId::new(format!("mdev-zoe-{nth}")).expect("valid");
+    // The first is the one she has in any organization made here.
+    let first = std::iter::once(device_of("prn-zoe"));
+    let more = (1..others).map(|nth| DeviceId::new(format!("mdev-zoe-{nth}")).expect("valid"));
+    for id in first.chain(more) {
         facts.add_device(id, device(standing, until));
     }
     facts.add_device(laptop.clone(), device(Standing::Active, None));

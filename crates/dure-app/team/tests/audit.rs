@@ -23,7 +23,7 @@ use dure_team::retention::Retention;
 use serde::Deserialize;
 use support::world::{
     HARBOR, NOW, World, agent, caller, caller_at, caller_when, conversation, member_row, org,
-    principal,
+    principal, put_on_device,
 };
 
 #[derive(Deserialize)]
@@ -542,6 +542,22 @@ fn each_device_of_a_reader_is_recorded_on_its_own() {
     );
 }
 
+/// What someone reads is not recorded where the audit is theirs to read.
+/// Where other programs can use their key it is not, also for an owner.
+#[test]
+fn an_owner_is_recorded_on_a_device_that_can_confirm_nothing() {
+    let mut world = general();
+    let mut from = world.host.audit().len();
+    world.ask("prn-mina", timeline("general")).expect("read");
+    assert!(recorded(&world, &mut from).is_empty());
+    put_on_device(&mut world.host, "prn-mina", KeystoreClass::OS_UNBOUND);
+    world.ask("prn-mina", timeline("general")).expect("read");
+    assert_eq!(
+        recorded(&world, &mut from),
+        ["prn-mina conversation.read general"]
+    );
+}
+
 #[test]
 fn what_an_agent_does_is_recorded_with_the_people_it_was_working_for() {
     let mut world = general();
@@ -642,16 +658,18 @@ fn a_denial_is_recorded_once_per_window_whoever_was_denied() {
         world.ask("prn-mina", timeline("theirs")),
         Err(no_grant.clone())
     );
-    // A device that does not hold the organization's key is another
-    // reason, and so another entry.
-    let mut unattested = caller("prn-mina");
-    unattested.context.attested = Attested::No;
+    // What comes from no device is another reason, and so another entry. It
+    // says that Mina is there, and that counts for nothing.
+    let deviceless = Caller {
+        device: None,
+        ..caller("prn-mina")
+    };
     let audit = Query::Audit {
         after: 0,
         limit: 10,
     };
     assert_eq!(
-        world.host.ask(&world.policy, &unattested, &audit),
+        world.host.ask(&world.policy, &deviceless, &audit),
         Err(Refusal::Denied(DenyReason::NeedsAttestation))
     );
     assert_eq!(
@@ -826,23 +844,24 @@ fn what_was_recorded_in_another_window_hides_nothing_of_this_one() {
     assert_eq!(asks(&mut world, NOW + 3 * AUDIT_WINDOW_MS), once);
     assert!(asks(&mut world, NOW + 1).is_empty());
 
-    // As many denials as one window records, in a window to come.
+    // More denials than one window records, in a window to come.
     let ahead = caller_when("prn-theo", NOW + 2 * year);
     let policy = world.policy.clone();
-    for number in 0..MAX_DENIALS_RECORDED {
+    for number in 0..=MAX_DENIALS_RECORDED {
         let nowhere = timeline(&format!("no-such-{number}"));
         world
             .host
             .ask(&policy, &ahead, &nowhere)
             .expect_err("denied");
     }
-    let before = world.host.audit().len();
+    let filled = recorded(&world, &mut from).len();
+    assert_eq!(filled, MAX_DENIALS_RECORDED + 1);
     let later = caller_when("prn-theo", NOW + year + AUDIT_WINDOW_MS);
     world
         .host
         .ask(&policy, &later, &timeline("plans"))
         .expect_err("denied");
-    assert_eq!(world.host.audit().len(), before + 1);
+    assert_eq!(recorded(&world, &mut from), once[1..]);
 }
 
 #[test]
@@ -1100,6 +1119,7 @@ fn a_search_of_everything_is_recorded_when_it_covers_anything() {
             expires_at_ms: Some(NOW + 1),
         },
     );
+    put_on_device(&mut world.host, "prn-ines", KeystoreClass::OS_BOUND);
     let searches = |world: &World, at: i64| {
         let asker = caller_when("prn-ines", at);
         let asked = world.host.ask(&world.policy, &asker, &everywhere);

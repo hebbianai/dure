@@ -59,21 +59,16 @@ impl Link<'_> {
         })
     }
 
-    /// Sends a person's command through their backend. `attested` says what
-    /// their device proved of it: that is the device's to prove, and the
-    /// link only carries it. What the backend knows of its own agents is filled in
-    /// from its own records ([`for_person`]).
-    pub fn as_person(
-        &mut self,
-        command: &Command,
-        now_ms: i64,
-        attested: Attested,
-    ) -> Result<Reply, LinkRefusal> {
+    /// Sends a person's command through their backend. A backend proves its
+    /// person and itself, and never that they confirmed something: that is
+    /// their device's to prove, on its own connection. What the backend
+    /// knows of its own agents is filled in from its own records
+    /// ([`for_person`]).
+    pub fn as_person(&mut self, command: &Command, now_ms: i64) -> Result<Reply, LinkRefusal> {
         let organization = self.host.organization().clone();
         let commands =
             for_person(&*self.home, &organization, command).map_err(LinkRefusal::Home)?;
-        let mut caller = self.caller(now_ms);
-        caller.context.attested = attested;
+        let caller = self.caller(now_ms);
         let mut reply = Reply::Done;
         for command in &commands {
             reply = self

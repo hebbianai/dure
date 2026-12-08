@@ -74,13 +74,13 @@ pub(crate) enum State {
 }
 
 /// Who sends a request, as the transport proved them: the principal and the
-/// device it signed in as, and whether the device signed this request. When
-/// it is sent is the host's to say.
+/// device it signed in as. When it is sent is the host's to say. Nothing a
+/// caller says makes its request attested: only a device's signature on
+/// the request, which the host checks against that device's row, does.
 #[derive(Clone, Debug)]
 pub(crate) struct Proven {
     pub(crate) principal: PrincipalId,
     pub(crate) device: Option<DeviceId>,
-    pub(crate) attested: Attested,
 }
 
 impl Proven {
@@ -94,7 +94,7 @@ impl Proven {
             acting: None,
             context: Context {
                 now_ms,
-                attested: self.attested,
+                attested: Attested::No,
             },
         }
     }
