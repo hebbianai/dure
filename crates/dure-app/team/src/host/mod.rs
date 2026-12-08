@@ -31,10 +31,11 @@ mod react;
 mod read;
 mod retention;
 mod search;
+mod serve;
 mod staged;
 mod watch;
 
-pub use audit::{AuditPage, Request, witnessed};
+pub use audit::AuditPage;
 pub use command::{
     Acting, Caller, Change, Command, Effect, Outcome, Refusal, Reply, Settlement, Why,
 };
@@ -42,7 +43,7 @@ pub use decide::decide;
 pub use deliver::{Deliver, Dispatch, dispatch};
 pub use directory::{Newcomer, forgotten};
 pub use entries::{Logged, MAX_REVOKED_ENTRIES, MembersPage};
-pub use facts::HostFacts;
+pub use facts::{Disk, HostFacts};
 pub use found::{Founded, Founding, SEAL_WITHIN_MS, found};
 pub use hello::{Answered, FEATURES, Greeted, Greeting, Hello, Route, You, greeted, speaks};
 pub use ids::IdSource;
@@ -56,6 +57,7 @@ pub use query::{Answer, MessagePage, Query, answer};
 pub use read::{Listed, MAX_MENTIONS_COUNTED};
 pub use retention::swept;
 pub use search::{Hits, MAX_SEARCH_BYTES, MAX_SEARCHED, SearchCursor};
+pub use serve::{Served, serve_command, serve_query};
 pub use watch::{Event, MAX_BEHIND, Sent, Watched};
 
 use crate::id::{Action, DeviceId, OrgId, PrincipalId, ResourceId};
@@ -140,6 +142,25 @@ impl Host<'_> {
         context: &Context,
     ) -> bool {
         self.decision(actor, action, resource, context).is_allowed()
+    }
+
+    /// Refuses whatever needs more room than a full disk has.
+    fn has_room(&self) -> Result<(), Refusal> {
+        match self.facts.disk() {
+            Disk::Full => Err(Refusal::DiskLow),
+            Disk::Enough | Disk::Low => Ok(()),
+        }
+    }
+
+    /// What a transition decided, if there is room for it. Every one of them
+    /// ends here, whoever asked for it. What only takes away still works on a
+    /// full disk: whoever has to be removed is, and whoever wants to leave or
+    /// delete does.
+    fn taken(&self, changes: Vec<Change>) -> Result<Vec<Change>, Refusal> {
+        if changes.iter().any(Change::adds) {
+            self.has_room()?;
+        }
+        Ok(changes)
     }
 
     /// Whether `actor` could do `name` on `resource` at `now_ms`, were they

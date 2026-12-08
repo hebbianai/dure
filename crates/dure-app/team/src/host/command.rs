@@ -16,7 +16,8 @@ use crate::id::{
     PrincipalId, ResourceId,
 };
 use crate::identity::{
-    DeviceCertificate, EntryHash, InviteStatement, JoinAnswer, LogEntry, LogHead, PublicKey, Random,
+    self, DeviceCertificate, EntryHash, InviteStatement, JoinAnswer, LogEntry, LogHead, PublicKey,
+    Random,
 };
 use crate::member::{Charter, Device, Invite, Join, Person};
 use crate::notify::{Alert, NotificationPref};
@@ -481,7 +482,7 @@ pub enum Refusal {
     /// that does not exist.
     UnknownAttachment,
     /// The host's disk has less free than it keeps: it takes no more files
-    /// for now.
+    /// for now, or nothing more at all ([`Disk`](super::Disk)).
     DiskLow,
     /// The message carries as many reactions, or as many kinds of them, as
     /// one message may.
@@ -747,6 +748,66 @@ pub enum Change {
     },
 }
 
+impl Change {
+    /// Whether it adds to what the organization keeps. Such a change is not
+    /// taken while the disk is full ([`Disk::Full`](super::Disk)). What
+    /// takes something away is, and so is what is small and goes with
+    /// reading and taking away: settings, read marks, counts, and what the
+    /// logs say of them.
+    pub fn adds(&self) -> bool {
+        match self {
+            Self::Found(_)
+            | Self::AddPerson { .. }
+            | Self::AddDevice(_)
+            | Self::CertifyDevice(_)
+            | Self::Supersede { .. }
+            | Self::AddInvite { .. }
+            // What a join brings while it waits: it goes on only once there
+            // is room for whoever it lets in.
+            | Self::SetJoin { .. }
+            | Self::PutConversation(_)
+            | Self::Requested { .. }
+            | Self::AddAgent { .. }
+            | Self::AddRelation(_)
+            | Self::AppendMessage(_)
+            | Self::EditMessage { .. }
+            | Self::PutUpload(_)
+            | Self::AddDelivery(_) => true,
+            Self::SetReaction { on, .. } => *on,
+            // An entry that lets someone in adds them, and one of a kind this
+            // build does not read takes room like any other. A removal and a
+            // leave take away, and are taken on a full disk. Every kind is
+            // named, so that a new one is decided here.
+            Self::Record { entry, .. } => match &entry.statement.change {
+                identity::Change::Member { .. } | identity::Change::Unknown => true,
+                identity::Change::Removal { .. } | identity::Change::Leave { .. } => false,
+            },
+            // A device's count of its hellos rises whatever the host answers,
+            // also on a full disk.
+            Self::UseDevice { .. }
+            | Self::PutInvite(_)
+            | Self::TurnAway(_)
+            | Self::Forget(_)
+            | Self::SetManagers { .. }
+            | Self::RevokeRelation(_)
+            | Self::DeleteMessage { .. }
+            | Self::SettleDelivery { .. }
+            | Self::SetNotifications { .. }
+            | Self::Mute { .. }
+            | Self::Follow { .. }
+            | Self::Alert(_)
+            | Self::SetRetention { .. }
+            | Self::Purge { .. }
+            | Self::DropUpload { .. }
+            | Self::Audit(_)
+            | Self::SetLimit { .. }
+            | Self::Count { .. }
+            | Self::MarkRead { .. }
+            | Self::Log { .. } => false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Outcome {
     pub changes: Vec<Change>,
@@ -762,4 +823,63 @@ pub struct Outcome {
 pub enum Effect {
     /// Closes every connection these devices have open, streams included.
     CloseConnections { devices: Vec<DeviceId> },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::id::{Handle, PrincipalId, RoleName};
+    use crate::identity::{self, Departed, Entry, EntryHash, Member, PublicKey, Signature, Signed};
+
+    fn record(change: identity::Change) -> Change {
+        Change::Record {
+            entry: Box::new(Signed {
+                statement: Entry {
+                    seq: 2,
+                    prev: EntryHash::new([1; 32]),
+                    change,
+                },
+                signature: Signature::new([0; 64]),
+            }),
+            hash: EntryHash::new([2; 32]),
+        }
+    }
+
+    /// Whoever has to be taken out is, on a full disk, and whoever would
+    /// be let in waits for room: what comes back with a removal or a leave
+    /// adds nothing, and a member's entry does.
+    #[test]
+    fn a_removal_and_a_leave_add_nothing_and_letting_someone_in_does() {
+        let principal = PrincipalId::new("prn-theo").expect("an id");
+        let key = PublicKey::from_bytes([0x21; 32]).expect("a key");
+        let departed = Departed {
+            principal: principal.clone(),
+            person_key: key,
+            at_ms: 0,
+        };
+        let member = Member {
+            principal: principal.clone(),
+            person_key: key,
+            role: RoleName::new("organization.member").expect("a role"),
+            handle: Handle::new("theo").expect("a handle"),
+            display_name: "Theo".to_string(),
+        };
+        let by = PrincipalId::new("prn-mina").expect("an id");
+        let taken_out = [
+            record(identity::Change::Removal {
+                by: by.clone(),
+                departed: departed.clone(),
+            }),
+            record(identity::Change::Leave { departed }),
+            Change::TurnAway(principal.clone()),
+            Change::Forget(principal.clone()),
+        ];
+        for change in &taken_out {
+            assert!(!change.adds(), "{change:?}");
+        }
+        let let_in = record(identity::Change::Member { by, member });
+        assert!(let_in.adds());
+        // An entry of a kind this build does not read takes room too.
+        assert!(record(identity::Change::Unknown).adds());
+    }
 }

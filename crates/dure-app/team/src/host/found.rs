@@ -98,7 +98,7 @@ pub fn found(
         principal,
         device,
         handle,
-        changes: draft.finish(),
+        changes: draft.finish()?,
     })
 }
 

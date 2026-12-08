@@ -32,7 +32,7 @@ pub fn decide(
     let reply = draft.carry_out(command)?;
     draft.admit_change(command)?;
     let effects = std::mem::take(&mut draft.effects);
-    let mut changes = draft.finish();
+    let mut changes = draft.finish()?;
     // What a command changed is recorded with the change, or not at all.
     if !changes.is_empty() {
         changes.extend(witnessed(host, caller, Request::Command(command), None));
@@ -87,15 +87,17 @@ impl<'a> Draft<'a> {
     }
 
     /// Everything to write: what was decided, each count once, and then a
-    /// log entry for each change that people may see.
-    pub(super) fn finish(mut self) -> Vec<Change> {
+    /// log entry for each change that people may see. There is room for it,
+    /// or it is refused ([`Host::taken`]).
+    pub(super) fn finish(mut self) -> Result<Vec<Change>, Refusal> {
         let counts = std::mem::take(&mut self.counts);
         self.changes.extend(
             counts
                 .into_iter()
                 .map(|(key, counter)| Change::Count { key, counter }),
         );
-        with_log(self.host.policy, self.changes, self.context.now_ms)
+        let changes = with_log(self.host.policy, self.changes, self.context.now_ms);
+        self.host.taken(changes)
     }
 
     fn carry_out(&mut self, command: &Command) -> Result<Reply, Refusal> {

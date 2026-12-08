@@ -118,7 +118,7 @@ pub fn opened(host: &Host<'_>, invite: &InviteId, now_ms: i64) -> Result<Vec<Cha
     if invite.attempt.is_some() || invite.hellos >= MAX_INVITE_HELLOS {
         return Err(Refusal::InviteUsed);
     }
-    Ok(vec![Change::PutInvite(Invite {
+    host.taken(vec![Change::PutInvite(Invite {
         hellos: invite.hellos + 1,
         ..invite
     })])
@@ -153,7 +153,7 @@ pub fn join(
         JoinerFrame::Unsupported => return Err(Refusal::Unsupported),
     };
     Ok(Joining {
-        changes: draft.finish(),
+        changes: draft.finish()?,
         frame,
     })
 }
@@ -267,6 +267,9 @@ impl Draft<'_> {
         if invite.attempt.is_some() {
             return Err(Refusal::InviteUsed);
         }
+        // This spends the invite. Where there is no room for whoever comes
+        // with it, it stays good until there is.
+        self.host.has_room()?;
         let attempt = Attempt {
             commitment: *commitment,
             principal: self.ids.principal(),
