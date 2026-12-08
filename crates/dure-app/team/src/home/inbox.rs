@@ -25,8 +25,12 @@ pub enum Receipt {
     Held {
         changes: Vec<HomeChange>,
     },
-    /// Received before: nothing to do, and still taken.
-    Duplicate,
+    /// Received before: nothing to do. `waiting` says it is still held
+    /// for its agent's turn to end, and so was not taken, whatever the
+    /// host that sends it again last heard of it.
+    Duplicate {
+        waiting: bool,
+    },
     Refused(HomeRefusal),
 }
 
@@ -49,7 +53,11 @@ pub enum Produced {
 pub fn receive(facts: &dyn HomeFacts, deliver: &Deliver) -> Receipt {
     let held = Held::Team(deliver.clone());
     if facts.seen(&held.id()) {
-        return Receipt::Duplicate;
+        let waiting = facts
+            .held(&deliver.delivery.agent)
+            .iter()
+            .any(|waits| waits.id() == held.id());
+        return Receipt::Duplicate { waiting };
     }
     let origin = match screen(facts, deliver) {
         Ok(origin) => origin,

@@ -133,14 +133,20 @@ pub fn redact(text: &str) -> Redacted {
     out.reserve(text.len());
     let mut found: Vec<&'static str> = Vec::new();
     let mut at = 0;
+    // Where what was last taken out ended. What follows it begins anew,
+    // as it will in the text that comes out: after `[redacted]`.
+    let mut fresh = 0;
     while at < bytes.len() {
         // A secret begins where a word begins: `task-force` holds no key.
-        let begins = at == 0 || !is_word(bytes[at - 1]);
+        let begins = at == fresh || begins_word(bytes, at);
         let hit = begins
             .then(|| {
-                PATTERNS
-                    .iter()
-                    .find_map(|pattern| Some((pattern.kind, pattern.find.at(text, at)?)))
+                PATTERNS.iter().find_map(|pattern| {
+                    let (from, to) = pattern.find.at(text, at, at == fresh)?;
+                    // What stands for a secret is no part of one. So what
+                    // was redacted once is taken for nothing again.
+                    (!text[from..to].contains(REDACTED)).then_some((pattern.kind, (from, to)))
+                })
             })
             .flatten();
         match hit {
@@ -159,6 +165,7 @@ pub fn redact(text: &str) -> Redacted {
                     }
                 }
                 at = to;
+                fresh = to;
             }
             None => {
                 let next = text[at..]
@@ -181,11 +188,23 @@ fn is_token(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')
 }
 
+/// Whether a written-out line break or tab ends just before `at`: the
+/// two characters `\n`, `\r` or `\t`, as text quoted in a document has
+/// them. What follows one begins a word as what follows a real one does.
+fn after_escape(bytes: &[u8], at: usize) -> bool {
+    at >= 2 && bytes[at - 2] == b'\\' && matches!(bytes[at - 1], b'n' | b'r' | b't')
+}
+
+/// Whether a word begins at `at`: no letter, digit or `_` comes before it.
+fn begins_word(bytes: &[u8], at: usize) -> bool {
+    at == 0 || !is_word(bytes[at - 1]) || after_escape(bytes, at)
+}
+
 /// Whether a token begins at `at`: no byte of a token comes before it. A
 /// key is looked for where a token begins, not at every `-` inside one, so
 /// a long run of them is read once.
 fn begins_token(bytes: &[u8], at: usize) -> bool {
-    at == 0 || !is_token(bytes[at - 1])
+    at == 0 || !is_token(bytes[at - 1]) || after_escape(bytes, at)
 }
 
 /// Whether a run reads as made by a machine rather than written by
@@ -230,15 +249,16 @@ fn run_within(bytes: &[u8], from: usize, most: usize, allowed: impl Fn(u8) -> bo
 
 impl Find {
     /// The bytes to take out, when this kind of secret begins at `at`.
-    /// Whatever of it lies before them is kept.
-    fn at(&self, text: &str, at: usize) -> Option<(usize, usize)> {
+    /// Whatever of it lies before them is kept. `fresh` says that `at` is
+    /// where the text begins, or where what was last taken out ended.
+    fn at(&self, text: &str, at: usize, fresh: bool) -> Option<(usize, usize)> {
         let bytes = text.as_bytes();
         let rest = &text[at..];
         match self {
             Self::Prefixed { prefix, min } => {
                 // Nothing is read on from a place the prefix is not at, or
                 // from inside a token.
-                if !rest.starts_with(prefix) || !begins_token(bytes, at) {
+                if !rest.starts_with(prefix) || !(fresh || begins_token(bytes, at)) {
                     return None;
                 }
                 let body = at + prefix.len();
@@ -246,7 +266,7 @@ impl Find {
                 (end - body >= *min && looks_made(&text[body..end])).then_some((at, end))
             }
             Self::SignedToken => {
-                if !rest.starts_with("eyJ") || !begins_token(bytes, at) {
+                if !rest.starts_with("eyJ") || !(fresh || begins_token(bytes, at)) {
                     return None;
                 }
                 let mut end = at;
@@ -340,6 +360,11 @@ impl Find {
                 if opening.is_some() {
                     next += 1;
                 }
+                // A private key given to a name goes whole, not as far as
+                // its first space.
+                if let Some(block) = Self::KeyBlock.at(text, next, true) {
+                    return Some(block);
+                }
                 // What stands for a secret is not one, and is not read to
                 // its end to find that out.
                 if text[next..].starts_with(REDACTED) {
@@ -385,6 +410,56 @@ mod tests {
     thread_local! {
         /// The bytes read by every run since it was last set to nothing.
         pub(super) static READ: Cell<usize> = const { Cell::new(0) };
+    }
+
+    #[test]
+    fn redacting_again_changes_nothing_whatever_stands_next_to_what() {
+        // Pieces of what the table looks for, and of what stands around
+        // them, put next to each other in every order.
+        let pieces = [
+            "sk-a1B2c3D4e5F6g7H8i9J0k1L2",
+            "ghp_x1Y2x3Y4x5Y6x7Y8x9Y0x1Y2",
+            "AKIAIOSFODNN7EXAMPLE",
+            "eyJhbGciOiJub25lIn0.eyJzdWIiOiJ0ZXN0In0.c2lnbmF0dXJl",
+            "Bearer a1b2c3d4e5f6g7h8",
+            "bearer",
+            "-----BEGIN PRIVATE KEY-----",
+            "\nMIIB\n",
+            "-----END PRIVATE KEY-----",
+            "https://",
+            "postgres://admin:hunter2@db",
+            "user:pw@host",
+            "token=",
+            "password: ",
+            "\"secret\": \"",
+            "abcdefgh1234",
+            "dure-team:1:abc",
+            "dure-team:",
+            REDACTED,
+            "x",
+            "\"",
+            "\\n",
+            "@",
+            ":",
+            "=",
+            "-",
+            " ",
+        ];
+        let mut texts = Vec::new();
+        for one in pieces {
+            for other in pieces {
+                texts.push(format!("{one}{other}"));
+                for third in pieces {
+                    texts.push(format!("{one}{other}{third}"));
+                }
+            }
+        }
+        for text in texts {
+            let once = redact(&text);
+            let again = redact(&once.text);
+            assert_eq!(again.text, once.text, "{text:?}");
+            assert!(again.found.is_empty(), "{text:?}: {:?}", again.found);
+        }
     }
 
     #[test]

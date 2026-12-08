@@ -8,7 +8,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::id::{Action, PrincipalId, ResourceId};
+use crate::id::{Action, PrincipalId, ResourceId, RoleName};
 use crate::policy::authorize::{AccessRequest, Actor, Context, Decision, authorize, earliest};
 use crate::policy::facts::{MAX_SET_ROWS, PolicyFacts};
 use crate::policy::relation::Subject;
@@ -17,6 +17,11 @@ use crate::resource::{ResourceRef, Scope};
 
 /// The most items one page holds.
 pub const MAX_PAGE: usize = 200;
+/// The most candidates one page of objects passes over to find its items.
+/// A candidate is passed over when the actor holds a row there that no
+/// longer gives the action: one that ran out, or an agent's seat where its
+/// owner lost their place.
+pub const MAX_LIST_PASSED: usize = 1_000;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PageRequest<T> {
@@ -34,8 +39,12 @@ impl<T> PageRequest<T> {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Page<T, C> {
     pub items: Vec<T>,
-    /// Where the next page starts, when more candidates may follow. A page
-    /// can hold fewer items than its limit, or none, and still have a next.
+    /// Where the next page starts, when more may follow. A page can hold
+    /// fewer items than its limit and still have a next.
+    ///
+    /// For objects it is this page's last item: something its reader may
+    /// list. It is never a candidate that was passed over, which would
+    /// tell its reader of something they may not list.
     pub next: Option<C>,
     /// The earliest expiry among the answers this page rests on. A cached
     /// page is dropped at this time as well as on a policy change.
@@ -63,32 +72,59 @@ pub fn authorized_objects(
 ) -> Result<Page<ResourceRef, ResourceId>, ListError> {
     let spec = listable(policy, action)?;
     let limit = page.limit.clamp(1, MAX_PAGE);
-    let mut candidates = facts.candidate_objects(
-        &actor.principal,
-        scope,
-        &spec.on,
-        page.after.as_ref(),
-        limit,
-    );
-    let more = candidates.len() >= limit;
-    candidates.truncate(limit);
-    let next = candidates.last().filter(|_| more).cloned();
+    // A set's row gives the action on its own only by a role that carries
+    // it and counts without another. Any other set row leaves its object
+    // to whoever holds a row of their own there.
+    let set_roles: Vec<RoleName> = policy
+        .roles()
+        .filter(|(_, role)| role.actions.contains(action) && role.requires.is_none())
+        .map(|(name, _)| name.clone())
+        .collect();
 
     let mut items = Vec::new();
     let mut valid_until_ms = None;
-    for id in candidates {
-        let resource = ResourceRef::new(scope.clone(), spec.on.clone(), id);
-        let request = AccessRequest {
-            actor: actor.clone(),
-            action: action.clone(),
-            resource,
-            context: context.clone(),
-        };
-        if let Decision::Allow(allowance) = authorize(policy, facts, &request) {
-            valid_until_ms = earliest(valid_until_ms, allowance.valid_until_ms);
-            items.push(request.resource);
+    let mut after = page.after;
+    let mut passed = 0;
+    let mut ended = false;
+    'pass: while passed < MAX_LIST_PASSED {
+        let wanted = MAX_PAGE.min(MAX_LIST_PASSED - passed);
+        let candidates = facts.candidate_objects(
+            &actor.principal,
+            scope,
+            &spec.on,
+            &set_roles,
+            after.as_ref(),
+            wanted,
+        );
+        ended = candidates.len() < wanted;
+        for id in candidates.into_iter().take(wanted) {
+            passed += 1;
+            after = Some(id.clone());
+            let request = AccessRequest {
+                actor: actor.clone(),
+                action: action.clone(),
+                resource: ResourceRef::new(scope.clone(), spec.on.clone(), id),
+                context: context.clone(),
+            };
+            if let Decision::Allow(allowance) = authorize(policy, facts, &request) {
+                valid_until_ms = earliest(valid_until_ms, allowance.valid_until_ms);
+                items.push(request.resource);
+                if items.len() == limit {
+                    ended = false;
+                    break 'pass;
+                }
+            }
+        }
+        if ended {
+            break;
         }
     }
+    // The next page starts after this page's last item. When so many
+    // candidates were passed over that none was found, the list ends:
+    // where it stopped is not something its reader may be told.
+    let next = (!ended)
+        .then(|| items.last().map(|last| last.id.clone()))
+        .flatten();
     Ok(Page {
         items,
         next,

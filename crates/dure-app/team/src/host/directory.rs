@@ -338,9 +338,8 @@ impl Host<'_> {
     /// and someone who still waits. Of someone whose time ran out before they
     /// were a member the host knows nothing.
     ///
-    /// It is asked before anything is looked at. A list shows such a caller
-    /// nothing, and where its next page begins would still tell them what
-    /// there is.
+    /// It is asked before anything is looked at, so that not even an empty
+    /// list is answered to them: it would say that they have a place.
     pub(super) fn has_place(&self, caller: &PrincipalId, now_ms: i64) -> Result<(), Refusal> {
         if let Some(proof) = self.facts.departure(caller) {
             return Err(Refusal::Revoked {

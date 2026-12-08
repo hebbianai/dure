@@ -96,8 +96,7 @@ fn someone_invited_joins_waits_and_is_confirmed() {
     assert_eq!(listed.devices[0].statement.device, team.device("Theo"));
 }
 
-/// Not how many conversations there are, nor what any of them is called
-/// inside: a page that shows nothing still says where the next one begins.
+/// Not even a list with nothing in it, whatever they ask.
 #[test]
 fn someone_who_waits_is_answered_nothing() {
     let mut team = Team::founded("mina");

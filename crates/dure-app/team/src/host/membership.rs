@@ -6,6 +6,7 @@ use crate::conversation::{Conversation, ConversationKind, Visibility, check_name
 use crate::id::{ClientId, PrincipalId, PrincipalKind, ResourceId, RoleName};
 use crate::names::{action, role};
 use crate::policy::{Actor, SetRef, Subject};
+use crate::resource::ResourceRef;
 
 /// The role of someone in a conversation, by whether they take part in the
 /// organization's conversations or only view it.
@@ -33,6 +34,24 @@ impl Draft<'_> {
         let person = PrincipalKind::known(PrincipalKind::PERSON);
         let creates = action::of(action::CONVERSATION_CREATE);
         place(self.host.policy.role_grants(role, &person, &creates))
+    }
+
+    /// Gives `person` the place in a direct conversation that the
+    /// organization gives them now, in place of the one they had when it
+    /// was opened. So someone written to while they only viewed the
+    /// organization writes there once they take part in it, and someone
+    /// who no longer does reads only.
+    fn place_again(&mut self, person: &PrincipalId, dm: &ResourceRef) -> Result<(), Refusal> {
+        let place = self.place_of(person);
+        if self.holds(person, place, dm) {
+            return Ok(());
+        }
+        self.revoke(
+            person,
+            &[role::CONVERSATION_MEMBER, role::CONVERSATION_VIEWER],
+            dm,
+        );
+        self.grant_to(person, place, dm)
     }
 
     pub(super) fn create_channel(
@@ -137,11 +156,17 @@ impl Draft<'_> {
         }
         let parties = dm_parties(&actor.principal, with);
         if let Some(existing) = self.host.facts.dm_between(&parties) {
-            // The agents above an agent may have changed since: opening its
-            // conversation again seats those that manage it now.
+            // What put its parties there may have changed since. Opening
+            // it again seats the agents that manage an agent now, and
+            // gives each person the place the organization gives them now.
+            let dm = self.host.conversation_ref(&existing);
             if self.is_agent(with) {
-                let dm = self.host.conversation_ref(&existing);
                 self.seat_under_managers(actor, with, &dm, true)?;
+            }
+            for party in &parties {
+                if self.is_person(party) {
+                    self.place_again(party, &dm)?;
+                }
             }
             return Ok(Reply::Conversation { id: existing });
         }

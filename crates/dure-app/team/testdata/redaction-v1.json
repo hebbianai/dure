@@ -281,6 +281,36 @@
       "text": "a.sk-a1B2c3D4e5F6g7H8i9J0k1L2.token=abcdefgh1234",
       "redacted": "a.[redacted].token=[redacted]",
       "found": ["key", "secret_assignment"]
+    },
+    {
+      "name": "a private key given to a name goes whole",
+      "text": "PRIVATE_KEY=-----BEGIN RSA PRIVATE KEY-----\nMIIE\nabcd\n-----END RSA PRIVATE KEY-----\nnext",
+      "redacted": "PRIVATE_KEY=[redacted]\nnext",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a key after a line break that is written out, as text quoted in a document has it",
+      "text": "{\"note\": \"the key:\\nsk-a1B2c3D4e5F6g7H8i9J0k1L2\"}",
+      "redacted": "{\"note\": \"the key:\\n[redacted]\"}",
+      "found": ["key"]
+    },
+    {
+      "name": "an invite's scheme in an address is no invite, the first time or the second",
+      "text": "https://dure-team:pw@h",
+      "redacted": "https://dure-team:[redacted]@h",
+      "found": ["credentialed_url"]
+    },
+    {
+      "name": "a key right after what was taken out is taken out too",
+      "text": "-----BEGIN PRIVATE KEY-----\nMIIB\n-----END PRIVATE KEY-----sk-a1B2c3D4e5F6g7H8i9J0k1L2",
+      "redacted": "[redacted][redacted]",
+      "found": ["private_key", "key"]
+    },
+    {
+      "name": "a value that holds what was taken out is not taken again",
+      "text": "token=token=\" aaaaaaaa\"",
+      "redacted": "token=token=\"[redacted]\"",
+      "found": ["secret_assignment"]
     }
   ]
 }

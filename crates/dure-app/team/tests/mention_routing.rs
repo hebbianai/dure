@@ -6,7 +6,9 @@ use dure_team::conversation::{DeliveryState, Visibility};
 use dure_team::home::{
     AgentSettings, HomeRefusal, MentionPolicy, Observed, TurnCause, acting_for, start_child,
 };
-use dure_team::host::{Acting, Answer, Command, HostFacts, Query, Refusal, Reply, Settlement};
+use dure_team::host::{
+    Acting, Answer, Change, Command, HostFacts, Query, Refusal, Reply, Settlement,
+};
 use dure_team::id::PrincipalId;
 use dure_team::memory::LinkRefusal;
 use dure_team::policy::DenyReason;
@@ -1016,6 +1018,21 @@ fn a_delivery_that_waits_for_a_turn_to_end_is_held_then_taken() {
     // longer counts as waiting to be sent.
     assert!(world.link("prn-mina").deliver(NOW).is_empty());
     assert_eq!(world.host.queued(&lead, 10), 0);
+    // Had the word that it is held never reached the host, the host would
+    // send it again. The backend has seen it, and says what is so now:
+    // that it still waits, not that it was taken.
+    let delivery = world
+        .host
+        .deliveries()
+        .find(|delivery| delivery.seq == seq)
+        .expect("made")
+        .clone();
+    world.host.apply(vec![Change::SettleDelivery {
+        id: delivery.id.clone(),
+        state: DeliveryState::Pending,
+    }]);
+    assert!(world.link("prn-mina").deliver(NOW).is_empty());
+    assert_eq!(state_of(&world, seq), DeliveryState::Held);
 
     // The turn ends, the agent gets it, and the host is told.
     let moved = world.turn_ends("prn-mina", "lead");

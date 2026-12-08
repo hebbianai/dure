@@ -100,10 +100,18 @@ pub const MEMBER_MENTIONS: LimitSpec = spec(
 /// themselves, and none of their own.
 pub const MEMBER_RELAYS: LimitSpec =
     spec(limit::MEMBER_RELAYS, 30, Some(TEN_MINUTES_MS), Over::Refuse);
-/// The alerts to other people that what one person sends raises: their own
-/// messages, and what their agents write, on whoever's request.
+/// The alerts to other people that one person's own requests raise: by
+/// their own messages, and by what their agents write for them alone.
 pub const MEMBER_ALERTS: LimitSpec =
     spec(limit::MEMBER_ALERTS, 60, Some(TEN_MINUTES_MS), Over::Refuse);
+/// The alerts that what one person's agents write on someone else's
+/// request raises. A budget of its own, as [`MEMBER_RELAYS`] is.
+pub const MEMBER_RELAY_ALERTS: LimitSpec = spec(
+    limit::MEMBER_RELAY_ALERTS,
+    60,
+    Some(TEN_MINUTES_MS),
+    Over::Refuse,
+);
 /// What one person changes about who is where and what is set: the
 /// conversations they make, join and leave, whom they add, the agents they
 /// register, seat and unseat and who manages those, limits and retention.
@@ -149,6 +157,7 @@ pub const LIMITS: &[LimitSpec] = &[
     MEMBER_MENTIONS,
     MEMBER_RELAYS,
     MEMBER_ALERTS,
+    MEMBER_RELAY_ALERTS,
     MEMBER_CHANGES,
     AGENT_INCOMING,
     AGENT_QUEUED,
@@ -325,16 +334,6 @@ pub enum Paid<'a> {
     /// The sending person, for what their agent sends on someone else's
     /// request: [`MEMBER_RELAYS`].
     Relayed(&'a PrincipalId),
-}
-
-impl<'a> Paid<'a> {
-    /// The person who pays, from whichever budget.
-    pub fn by(self) -> Option<&'a PrincipalId> {
-        match self {
-            Self::Nobody => None,
-            Self::Own(person) | Self::Relayed(person) => Some(person),
-        }
-    }
 }
 
 /// Who pays for one delivery to an agent or one alert to a person that a

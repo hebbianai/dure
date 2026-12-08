@@ -136,6 +136,32 @@ fn who_manages_an_agent_is_the_backend_s_to_say_not_the_request_s() {
         Ok(Reply::Done)
     );
     assert!(world.host.managers(&reviewer).is_empty());
+
+    // Writing to an agent directly seats it beside whoever manages it, so
+    // the host is told who that is now before that too. The checker is
+    // under the reviewer at the host, and under nobody at home any more:
+    // its conversation is opened with it alone.
+    at_home(&mut world, "checker", None);
+    let open = Command::OpenDm {
+        with: checker.clone(),
+        via: conversation("general"),
+    };
+    world
+        .link("prn-mina")
+        .as_person(&seat("general", &checker), NOW, Attested::Present)
+        .expect("seated");
+    at_home(&mut world, "checker", Some("reviewer"));
+    let opened = world
+        .link("prn-mina")
+        .as_person(&open, NOW, Attested::Present);
+    assert!(
+        matches!(opened, Ok(Reply::Conversation { .. })),
+        "{opened:?}"
+    );
+    assert_eq!(
+        world.host.managers(&checker),
+        std::slice::from_ref(&reviewer)
+    );
 }
 
 #[test]

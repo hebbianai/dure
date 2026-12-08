@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::id::{DeviceId, OrgId, PrincipalId, RelationId, ResourceId, ResourceKind, RoleName};
 use crate::policy::facts::{MAX_SET_ROWS, PolicyFacts};
 use crate::policy::relation::{RelationRow, Subject};
-use crate::principal::{DeviceFacts, OrganizationFacts, PrincipalFacts};
+use crate::principal::{DeviceFacts, OrganizationFacts, PrincipalFacts, Standing};
 use crate::resource::{ResourceRef, Scope};
 
 #[derive(Clone, Debug, Default)]
@@ -42,12 +42,14 @@ impl PolicySnapshot {
         self
     }
 
-    /// The devices recorded for `principal`, in the order of their ids, at
-    /// most `limit`.
+    /// The devices of `principal` that are in use, in the order of their
+    /// ids, at most `limit`.
     pub fn devices_of(&self, principal: &PrincipalId, limit: usize) -> Vec<DeviceId> {
         self.devices
             .iter()
-            .filter(|(_, facts)| &facts.principal == principal)
+            .filter(|(_, facts)| {
+                &facts.principal == principal && facts.standing == Standing::Active
+            })
             .take(limit)
             .map(|(id, _)| id.clone())
             .collect()
@@ -152,14 +154,26 @@ impl PolicyFacts for PolicySnapshot {
         principal: &PrincipalId,
         scope: &Scope,
         kind: &ResourceKind,
+        set_roles: &[RoleName],
         after: Option<&ResourceId>,
         limit: usize,
     ) -> Vec<ResourceId> {
+        let in_set = |row: &RelationRow| match &row.subject {
+            Subject::Principal { .. } => false,
+            Subject::Set(set) => {
+                set_roles.contains(&row.role)
+                    && self.rows.iter().any(|mine| {
+                        is_own(mine, principal)
+                            && mine.object == set.object
+                            && mine.role == set.role
+                    })
+            }
+        };
         let found = self
             .rows
             .iter()
             .filter(|row| &row.object.scope == scope && &row.object.kind == kind)
-            .filter(|row| is_own(row, principal) || matches!(row.subject, Subject::Set(_)))
+            .filter(|row| is_own(row, principal) || in_set(row))
             .map(|row| row.object.id.clone())
             .collect();
         page(found, after, limit)
