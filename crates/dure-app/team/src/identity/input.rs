@@ -1,24 +1,62 @@
-//! The bytes a key signs.
+//! The bytes a key signs or a hash covers.
 
-/// What one signature covers: a label that says what the signature is for,
-/// then each field in a fixed order.
+use sha2::{Digest, Sha256};
+
+/// What a signature or a hash is for. Each has its own label, which is the
+/// first thing it covers, so one made for one purpose is never one for
+/// another. A change to what a purpose covers is a new label.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Purpose {
+    DeviceHello,
+    InviteHello,
+    Member,
+    Device,
+    Invite,
+    Join,
+    Removal,
+    Leave,
+    Attestation,
+    Message,
+    Edit,
+    JoinCommitment,
+    JoinCode,
+}
+
+impl Purpose {
+    const fn label(self) -> &'static str {
+        match self {
+            Self::DeviceHello => "dure-team-dk1:1",
+            Self::InviteHello => "dure-team-inv1:1",
+            Self::Member => "dure-team-member:1",
+            Self::Device => "dure-team-device:1",
+            Self::Invite => "dure-team-invite:1",
+            Self::Join => "dure-team-join:1",
+            Self::Removal => "dure-team-removal:1",
+            Self::Leave => "dure-team-leave:1",
+            Self::Attestation => "dure-team-attest:1",
+            Self::Message => "dure-team-message:1",
+            Self::Edit => "dure-team-edit:1",
+            Self::JoinCommitment => "dure-team-join-commit:1",
+            Self::JoinCode => "dure-team-join-code:1",
+        }
+    }
+}
+
+/// What one signature or hash covers: the label of its purpose, then each
+/// field in a fixed order.
 ///
 /// Every part is written as its length, a big-endian `u32`, and its bytes.
-/// So no two lists of fields give the same bytes, and a signature made for
-/// one purpose is never one for another.
+/// So no two lists of fields give the same bytes.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SigningInput(Vec<u8>);
 
 impl SigningInput {
-    pub(super) fn new(purpose: &str) -> Self {
-        Self(Vec::new()).bytes(purpose.as_bytes())
+    pub(super) fn new(purpose: Purpose) -> Self {
+        Self(Vec::new()).text(purpose.label())
     }
 
     pub(super) fn bytes(mut self, value: &[u8]) -> Self {
-        // Not `as u32`: a length cut short would let two inputs read alike.
-        let length = u32::try_from(value.len()).expect("a signed field fits a u32");
-        self.0.extend_from_slice(&length.to_be_bytes());
-        self.0.extend_from_slice(value);
+        push_part(&mut self.0, value);
         self
     }
 
@@ -26,25 +64,95 @@ impl SigningInput {
         self.bytes(value.as_bytes())
     }
 
+    pub(super) fn number(self, value: u64) -> Self {
+        self.bytes(&value.to_be_bytes())
+    }
+
+    pub(super) fn flag(self, value: bool) -> Self {
+        self.bytes(&[u8::from(value)])
+    }
+
+    /// Two texts that name one thing, or nothing. An absent pair is an empty
+    /// part, which no present one is.
+    pub(super) fn pair(self, value: Option<(&str, &str)>) -> Self {
+        let mut part = Vec::new();
+        if let Some((first, second)) = value {
+            push_part(&mut part, first.as_bytes());
+            push_part(&mut part, second.as_bytes());
+        }
+        self.bytes(&part)
+    }
+
+    /// A set of texts: sorted by their bytes, each once, however they came.
+    pub(super) fn set<'a>(self, values: impl Iterator<Item = &'a str>) -> Self {
+        let mut values: Vec<&str> = values.collect();
+        values.sort_unstable();
+        values.dedup();
+        let mut part = Vec::new();
+        for value in values {
+            push_part(&mut part, value.as_bytes());
+        }
+        self.bytes(&part)
+    }
+
     pub fn as_bytes(&self) -> &[u8] {
         &self.0
     }
+
+    /// The SHA-256 of the whole input, for the purposes that are hashes.
+    pub(super) fn digest(&self) -> [u8; 32] {
+        sha256(&self.0)
+    }
+}
+
+pub(super) fn sha256(bytes: &[u8]) -> [u8; 32] {
+    Sha256::digest(bytes).into()
+}
+
+fn push_part(to: &mut Vec<u8>, value: &[u8]) {
+    // Not `as u32`: a length cut short would let two inputs read alike.
+    let length = u32::try_from(value.len()).expect("a signed field fits a u32");
+    to.extend_from_slice(&length.to_be_bytes());
+    to.extend_from_slice(value);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn input() -> SigningInput {
+        SigningInput(Vec::new())
+    }
+
     #[test]
     fn a_part_is_its_length_and_its_bytes() {
-        let input = SigningInput::new("ab").text("c").bytes(&[]);
-        assert_eq!(input.as_bytes(), b"\0\0\0\x02ab\0\0\0\x01c\0\0\0\0");
+        assert_eq!(
+            input().text("ab").bytes(&[]).as_bytes(),
+            b"\0\0\0\x02ab\0\0\0\0"
+        );
+        assert_eq!(
+            input().number(258).flag(true).flag(false).as_bytes(),
+            b"\0\0\0\x08\0\0\0\0\0\0\x01\x02\0\0\0\x01\x01\0\0\0\x01\0"
+        );
     }
 
     #[test]
     fn moving_a_byte_between_two_fields_changes_the_input() {
-        let one = SigningInput::new("p").text("ab").text("c");
-        let other = SigningInput::new("p").text("a").text("bc");
-        assert_ne!(one, other);
+        assert_ne!(input().text("ab").text("c"), input().text("a").text("bc"));
+    }
+
+    #[test]
+    fn a_set_reads_the_same_however_it_came() {
+        let sorted = input().set(["a", "b"].into_iter());
+        assert_eq!(input().set(["b", "a", "b"].into_iter()), sorted);
+        assert_eq!(sorted.as_bytes(), b"\0\0\0\x0a\0\0\0\x01a\0\0\0\x01b");
+        assert_ne!(input().set(["ab"].into_iter()), sorted);
+        assert_eq!(input().set([].into_iter()).as_bytes(), b"\0\0\0\0");
+    }
+
+    #[test]
+    fn an_absent_pair_is_like_no_present_one() {
+        assert_eq!(input().pair(None).as_bytes(), b"\0\0\0\0");
+        assert_ne!(input().pair(Some(("", ""))), input().pair(None));
     }
 }

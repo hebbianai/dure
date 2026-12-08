@@ -5,15 +5,30 @@
 //! the adapter's, behind [`IdentityKeys`]. A host and a member's app ask the
 //! same functions here, so they cannot come to believe different things.
 
+mod attestation;
+mod certificate;
 mod credential;
 pub(crate) mod hex;
 mod input;
+mod join;
+mod signature;
+mod verify;
+#[cfg(test)]
+mod worked_example;
 
 use std::fmt;
 
-pub use credential::{DeviceCredential, DeviceHello, HostFingerprint, SessionBinding};
+pub use attestation::{Attestation, SentCommand};
+pub use certificate::{
+    Departed, Departure, DepartureKind, DeviceCertificate, Invitation, InviteStatement,
+    JoinRequest, Joiner, Member, MemberCertificate, MemberDevice, Signed, Statement,
+};
+pub use credential::{Credential, HostFingerprint, Opener, Session, UseCount};
 pub(crate) use hex::hex_bytes;
 pub use input::SigningInput;
+pub use join::{Commitment, JoinCode, JoinerKeys, Random};
+pub use signature::{MessageName, MessageSignature, NotSigned, Version, Written};
+pub use verify::{Author, Trust, Unverified};
 
 /// Why a text is not the key, signature or credential it was offered as.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -24,7 +39,8 @@ pub enum Malformed {
     Length,
     /// Something other than lowercase hexadecimal.
     NotHex,
-    Device,
+    /// Not an id, or not one of this kind.
+    Id,
 }
 
 hex_bytes!(
@@ -44,7 +60,7 @@ impl fmt::Display for Malformed {
             Self::Scheme => "not this kind of credential",
             Self::Length => "the wrong length",
             Self::NotHex => "not lowercase hexadecimal",
-            Self::Device => "not a device id",
+            Self::Id => "not an id of this kind",
         })
     }
 }
