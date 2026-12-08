@@ -173,23 +173,80 @@ pub enum DenyReason {
 /// Decides one request. Pure: the same policy, facts and request always give
 /// the same answer.
 pub fn authorize(policy: &Policy, facts: &dyn PolicyFacts, request: &AccessRequest) -> Decision {
-    match evaluate(policy, facts, request) {
+    let asked = Asked {
+        actor: &request.actor,
+        action: &request.action,
+        resource: &request.resource,
+        now_ms: request.context.now_ms,
+        word: Word::Given(request.context.attested),
+    };
+    match evaluate(policy, facts, &asked) {
         Ok(allowance) => Decision::Allow(allowance),
         Err(reason) => Decision::Deny(reason),
+    }
+}
+
+/// Whether `actor` could do `action`, were it theirs to confirm and they
+/// did. A host asks this about someone, and never about a request that came
+/// in: nothing outside this crate can ask it.
+pub(crate) fn could(
+    policy: &Policy,
+    facts: &dyn PolicyFacts,
+    actor: &Actor,
+    action: &Action,
+    resource: &ResourceRef,
+    now_ms: i64,
+) -> bool {
+    let asked = Asked {
+        actor,
+        action,
+        resource,
+        now_ms,
+        word: Word::Assumed,
+    };
+    evaluate(policy, facts, &asked).is_ok()
+}
+
+/// What is decided: a request, or a question about someone.
+struct Asked<'a> {
+    actor: &'a Actor,
+    action: &'a Action,
+    resource: &'a ResourceRef,
+    now_ms: i64,
+    word: Word,
+}
+
+/// What stands for the actor's own word.
+enum Word {
+    /// What their request says its device proved.
+    Given(Attested),
+    /// That they would confirm it, on a device that can.
+    Assumed,
+}
+
+impl Word {
+    /// What it is worth on a device with such a keystore, or on none.
+    fn on(&self, policy: &Policy, keystore: Option<&KeystoreClass>) -> Attested {
+        match (self, keystore) {
+            (Self::Given(said), _) => policy.proved(keystore, *said),
+            (Self::Assumed, Some(_)) => policy.proved(keystore, Attested::Present),
+            (Self::Assumed, None) => Attested::Present,
+        }
     }
 }
 
 fn evaluate(
     policy: &Policy,
     facts: &dyn PolicyFacts,
-    request: &AccessRequest,
+    asked: &Asked<'_>,
 ) -> Result<Allowance, DenyReason> {
-    let AccessRequest {
+    let Asked {
         actor,
         action,
         resource,
-        context,
-    } = request;
+        now_ms,
+        word,
+    } = asked;
     let spec = policy.action(action).ok_or(DenyReason::UnknownAction)?;
     let kind = policy
         .kind(&resource.kind)
@@ -203,7 +260,7 @@ fn evaluate(
         action,
         spec,
         resource,
-        now_ms: context.now_ms,
+        now_ms: *now_ms,
     };
 
     // 1 and 2: scope and standing.
@@ -271,8 +328,8 @@ fn evaluate(
         && admitted.organization == Some(OrganizationKind::Team)
         && admitted.principal.kind.is(PrincipalKind::PERSON)
     {
-        let attested = policy.proved(admitted.keystore.as_ref(), context.attested);
-        attested.suffices(spec.needs_presence)?;
+        word.on(policy, admitted.keystore.as_ref())
+            .suffices(spec.needs_presence)?;
     }
 
     Ok(Allowance { by, valid_until_ms })

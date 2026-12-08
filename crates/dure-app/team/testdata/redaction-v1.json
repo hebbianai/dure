@@ -669,6 +669,16 @@
       "text": "private_key = \"-----BEGIN PRIVATE KEY-----\" + \"MIIEvQIBADANBg\" + \"-----END PRIVATE KEY-----\"",
       "redacted": "private_key = \"[redacted]\"",
       "found": ["secret_assignment"]
+    },
+    {
+      "name": "a text that explains key blocks",
+      "text": "The parser looks for `-----BEGIN ` first and then asks whether the label behind it says PRIVATE KEY, and reads up to the next `-----` if so.\n\nThe rest is as it was.",
+      "found": []
+    },
+    {
+      "name": "a message set under a bare name in brackets",
+      "text": "errors[password] = \"Password is too short\";",
+      "found": []
     }
   ]
 }

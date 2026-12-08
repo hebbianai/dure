@@ -8,7 +8,7 @@ use dure_team::home::{HomeAgent, HomeRefusal};
 use dure_team::host::{Change, Command, HostFacts, Refusal, Reply, Settlement};
 use dure_team::id::{DeliveryId, PrincipalId};
 use dure_team::memory::LinkRefusal;
-use dure_team::policy::{Attested, DenyReason};
+use dure_team::policy::DenyReason;
 use support::world::{HARBOR, NOW, World, agent, conversation, org, principal};
 
 /// Makes an agent known to Mina's backend, managed by `manager`.
@@ -30,9 +30,7 @@ fn register(world: &mut World, name: &str, claimed: Vec<PrincipalId>) -> Princip
         agent: agent(name),
         managers: claimed,
     };
-    let registered = world
-        .link("prn-mina")
-        .as_person(&command, NOW, Attested::Present);
+    let registered = world.confirmed("prn-mina", &command);
     let Ok(Reply::Agent { principal }) = registered else {
         panic!("{name} is registered: {registered:?}");
     };
@@ -61,22 +59,17 @@ fn a_person_s_command_through_their_backend_runs_as_that_person() {
     // organization's key. A backend proves its person and itself, and no
     // more: whether it was confirmed is the device's to say.
     assert_eq!(
-        world.link("prn-theo").as_person(&join, NOW, Attested::No),
+        world.link("prn-theo").as_person(&join, NOW),
         Err(LinkRefusal::Host(Refusal::Denied(
             DenyReason::NeedsAttestation
         )))
     );
-    assert_eq!(
-        world
-            .link("prn-theo")
-            .as_person(&join, NOW, Attested::Present),
-        Ok(Reply::Done)
-    );
+    assert_eq!(world.confirmed("prn-theo", &join), Ok(Reply::Done));
     // Writing needs no such confirmation, and what is written is Theo's
     // own, as written.
     let secret = "my key is sk-aaaaaaaaaaaaaaaaaaaaaaaa";
     let post = world.message("general", None, secret, &[]);
-    let posted = world.link("prn-theo").as_person(&post, NOW, Attested::No);
+    let posted = world.link("prn-theo").as_person(&post, NOW);
     assert!(
         matches!(posted, Ok(Reply::Posted { seq: 1, .. })),
         "{posted:?}"
@@ -121,18 +114,14 @@ fn who_manages_an_agent_is_the_backend_s_to_say_not_the_request_s() {
     // Seating the reviewer asks that the lead be seated: the chain the
     // host holds is the backend's.
     assert_eq!(
-        world
-            .link("prn-mina")
-            .as_person(&seat("general", &reviewer), NOW, Attested::Present),
+        world.confirmed("prn-mina", &seat("general", &reviewer)),
         Err(LinkRefusal::Host(Refusal::ManagerNotSeated))
     );
     // Mina takes the reviewer out from under the lead, at home. The next
     // time she seats it, the host is told first, and seats it alone.
     at_home(&mut world, "reviewer", None);
     assert_eq!(
-        world
-            .link("prn-mina")
-            .as_person(&seat("general", &reviewer), NOW, Attested::Present),
+        world.confirmed("prn-mina", &seat("general", &reviewer)),
         Ok(Reply::Done)
     );
     assert!(world.host.managers(&reviewer).is_empty());
@@ -145,13 +134,10 @@ fn who_manages_an_agent_is_the_backend_s_to_say_not_the_request_s() {
         via: conversation("general"),
     };
     world
-        .link("prn-mina")
-        .as_person(&seat("general", &checker), NOW, Attested::Present)
+        .confirmed("prn-mina", &seat("general", &checker))
         .expect("seated");
     at_home(&mut world, "checker", Some("reviewer"));
-    let opened = world
-        .link("prn-mina")
-        .as_person(&open, NOW, Attested::Present);
+    let opened = world.confirmed("prn-mina", &open);
     assert!(
         matches!(opened, Ok(Reply::Conversation { .. })),
         "{opened:?}"
@@ -178,9 +164,7 @@ fn what_only_a_backend_says_is_not_sent_for_a_person() {
     };
     for command in [chain, settle] {
         assert_eq!(
-            world
-                .link("prn-mina")
-                .as_person(&command, NOW, Attested::Present),
+            world.confirmed("prn-mina", &command),
             Err(LinkRefusal::Home(HomeRefusal::BackendOnly)),
             "{command:?}"
         );
@@ -192,9 +176,7 @@ fn what_only_a_backend_says_is_not_sent_for_a_person() {
         managers: Vec::new(),
     };
     assert_eq!(
-        world
-            .link("prn-mina")
-            .as_person(&unknown, NOW, Attested::Present),
+        world.confirmed("prn-mina", &unknown),
         Err(LinkRefusal::Home(HomeRefusal::UnknownAgent))
     );
 }
@@ -210,9 +192,7 @@ fn someone_else_s_agent_is_asked_of_the_host_as_it_is() {
     // who manages them, and the host answers her as it would anyone.
     let written = world.host.written();
     assert_eq!(
-        world
-            .link("prn-mina")
-            .as_person(&seat("general", &helper), NOW, Attested::Present),
+        world.confirmed("prn-mina", &seat("general", &helper)),
         Err(LinkRefusal::Host(Refusal::Denied(DenyReason::Reserved)))
     );
     assert_eq!(world.host.written(), written);

@@ -1,5 +1,5 @@
 {
-  "comment": "The policy contract of dure-team. kinds, actions and roles state the built-in vocabulary, and must equal Policy::v1(). Every principal, resource and action not listed under matrix is denied.",
+  "comment": "The policy contract of dure-team. kinds, actions and roles state the built-in vocabulary, and must equal Policy::v1(). Every principal, resource and action not listed under matrix is denied. The matrix, and each case that names neither a device nor what it proved, is asked on the person's own device with the person there: the first of theirs whose keystore is bound and whose key does not expire.",
   "nowMs": 1000,
   "kinds": {
     "organization": {"scope": "organization"},
@@ -95,7 +95,10 @@
     {"id": "mdev-theo-new", "principal": "prn-theo", "keystore": "a_class_of_a_newer_build"},
     {"id": "mdev-theo-file", "principal": "prn-theo", "keystore": "file"},
     {"id": "mdev-zoe-1", "principal": "prn-zoe", "keystore": "os_unbound"},
-    {"id": "mdev-mina-1", "principal": "prn-mina", "keystore": "os_bound"}
+    {"id": "mdev-mina-1", "principal": "prn-mina", "keystore": "os_bound"},
+    {"id": "mdev-theo-2", "principal": "prn-theo", "keystore": "os_bound"},
+    {"id": "mdev-zoe-2", "principal": "prn-zoe", "keystore": "os_bound"},
+    {"id": "mdev-vera-1", "principal": "prn-vera", "keystore": "os_bound"}
   ],
   "resources": [
     {"ref": "org-harbor/organization/org-harbor"},
@@ -235,6 +238,8 @@
     {"name": "a signature attests on a device whose keystore binds its key to the app", "principal": "prn-theo", "action": "conversation.create", "on": "org-harbor/organization/org-harbor", "device": "mdev-theo-1", "attested": "signed", "by": "r-org-theo", "validUntilMs": 8000, "expect": "allow"},
     {"name": "a signature alone attests nothing on a device whose keystore does not", "principal": "prn-zoe", "action": "conversation.create", "on": "org-harbor/organization/org-harbor", "device": "mdev-zoe-1", "attested": "signed", "expect": "needs_attestation"},
     {"name": "nor does the person being there, which a program that copied the key can claim", "principal": "prn-zoe", "action": "conversation.create", "on": "org-harbor/organization/org-harbor", "device": "mdev-zoe-1", "attested": "present", "expect": "needs_attestation"},
+    {"name": "a person who says they are there, from no device, proved nothing", "principal": "prn-mina", "action": "member.revoke", "on": "org-harbor/organization/org-harbor", "attested": "present", "expect": "needs_attestation"},
+    {"name": "nor is there a signature where no device signed", "principal": "prn-theo", "action": "conversation.create", "on": "org-harbor/organization/org-harbor", "attested": "signed", "expect": "needs_attestation"},
     {"name": "a device whose keystore binds nothing still posts where its person was put", "principal": "prn-zoe", "action": "message.post", "on": "org-harbor/conversation/dm-theo-zoe", "device": "mdev-zoe-1", "attested": "signed", "by": "r-dm-zoe", "expect": "allow"},
     {"name": "a keystore class this build does not know binds nothing", "principal": "prn-theo", "action": "conversation.create", "on": "org-harbor/organization/org-harbor", "device": "mdev-theo-new", "attested": "signed", "expect": "needs_attestation"},
     {"name": "keys in a plain file bind nothing", "principal": "prn-theo", "action": "conversation.create", "on": "org-harbor/organization/org-harbor", "device": "mdev-theo-file", "attested": "signed", "expect": "needs_attestation"},

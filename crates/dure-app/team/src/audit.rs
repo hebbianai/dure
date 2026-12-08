@@ -410,9 +410,10 @@ mod tests {
 
     #[test]
     fn a_window_begins_on_a_multiple_of_its_length() {
-        assert_eq!(window(0).start, 0);
-        assert_eq!(window(AUDIT_WINDOW_MS - 1).start, 0);
-        assert_eq!(window(AUDIT_WINDOW_MS).start, AUDIT_WINDOW_MS);
-        assert_eq!(window(-1).start, -AUDIT_WINDOW_MS);
+        let first = 0..AUDIT_WINDOW_MS;
+        assert_eq!(window(0), first);
+        assert_eq!(window(AUDIT_WINDOW_MS - 1), first);
+        assert_eq!(window(AUDIT_WINDOW_MS), first.end..2 * AUDIT_WINDOW_MS);
+        assert_eq!(window(-1), -AUDIT_WINDOW_MS..0);
     }
 }
