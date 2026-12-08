@@ -1,6 +1,6 @@
 import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { crc32, deflateSync } from "node:zlib";
+import { png } from "./lib/png-fixture.mjs";
 import { claudeTranscriptPath, endedAgent } from "./lib/work-fixture-agents.mjs";
 
 // The Work conversation images QA's agents and their Claude transcripts,
@@ -19,39 +19,6 @@ const required = (name) => {
 const home = realpathSync(required("HOME"));
 if (home !== realpathSync(path.join(required("DURE_QA_STATE_ROOT"), "home"))) {
   throw new Error("Work conversation images HOME escaped its isolated root");
-}
-
-/** A PNG of `width` × `height` whose pixel at (x, y) is `paint(x, y)`, an
- * RGB triple. */
-function png(width, height, paint) {
-  const rows = Buffer.alloc((width * 3 + 1) * height);
-  for (let y = 0; y < height; y += 1) {
-    const row = y * (width * 3 + 1);
-    for (let x = 0; x < width; x += 1) {
-      const [r, g, b] = paint(x, y);
-      rows[row + 1 + x * 3] = r;
-      rows[row + 2 + x * 3] = g;
-      rows[row + 3 + x * 3] = b;
-    }
-  }
-  const chunk = (type, data) => {
-    const length = Buffer.alloc(4);
-    length.writeUInt32BE(data.length);
-    const tagged = Buffer.concat([Buffer.from(type, "ascii"), data]);
-    const checksum = Buffer.alloc(4);
-    checksum.writeUInt32BE(crc32(tagged));
-    return Buffer.concat([length, tagged, checksum]);
-  };
-  const header = Buffer.alloc(13);
-  header.writeUInt32BE(width, 0);
-  header.writeUInt32BE(height, 4);
-  header.set([8, 2, 0, 0, 0], 8);
-  return Buffer.concat([
-    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-    chunk("IHDR", header),
-    chunk("IDAT", deflateSync(rows)),
-    chunk("IEND", Buffer.alloc(0)),
-  ]);
 }
 
 /** A bar chart on a pale card: what a pasted screenshot of a dashboard

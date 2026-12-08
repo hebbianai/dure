@@ -554,6 +554,48 @@ impl RecoveryReservation {
         Ok(())
     }
 
+    /// Replace the plan of a pending operation whose recorded effects stay
+    /// valid under the new one. A checkpointed source stop receipt is kept; an
+    /// operation that already recorded its result cannot be re-planned.
+    pub fn replan_operation_payload(
+        &mut self,
+        canonical_payload: RecoveryOperationPayload,
+    ) -> Result<(), String> {
+        let canonical_payload = canonical_payload.into_inner();
+        let existing = self.operation_checkpoint().cloned().ok_or_else(|| {
+            "hmux_recovery_journal_invalid: operation payload is missing".to_string()
+        })?;
+        if existing.replacement_receipt.is_some() {
+            return Err(
+                "hmux_recovery_idempotency_conflict: a recorded result cannot be re-planned"
+                    .to_string(),
+            );
+        }
+        if existing.canonical_payload == canonical_payload {
+            return Ok(());
+        }
+        let mut candidate = self.record.clone();
+        if matches!(
+            self.fingerprint_binding,
+            FingerprintBinding::CanonicalPayload
+        ) {
+            candidate.request_fingerprint = request_fingerprint(&[&canonical_payload]);
+        }
+        candidate.state = RecoveryRecordState::Reserved {
+            resume_checkpoint: self.resume_checkpoint().cloned(),
+            operation_checkpoint: Some(RecoveryOperationCheckpoint {
+                canonical_payload,
+                ..existing
+            }),
+        };
+        let admission = acquire_admission_lock(&self.directory)?;
+        #[cfg(feature = "local-runtime")]
+        standalone_upgrade::admit_prepared(&admission, &self.directory, &candidate)?;
+        write_record_admitted(&admission, &self.directory, &self.record_path, &candidate)?;
+        self.record = candidate;
+        Ok(())
+    }
+
     pub fn checkpoint_resume(
         &mut self,
         checkpoint: RecoveryResumeCheckpoint,

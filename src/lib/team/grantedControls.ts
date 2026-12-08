@@ -1,0 +1,86 @@
+// Which controls the Channels view shows: only those for actions the host
+// grants the reader in the conversation (`Query::Granted`), and among them
+// only those that fit the message. Action names are the core's
+// (`crates/dure-app/team/src/names.rs`).
+import type { PrincipalId, TeamMessage } from "@/lib/team/teamModel";
+
+const ACTION = {
+	post: "message.post",
+	reply: "thread.reply",
+	react: "reaction.add",
+	mentionPerson: "mention.person",
+	mentionAgent: "mention.agent",
+	upload: "file.upload",
+	createChannel: "conversation.create",
+	openDirectMessage: "dm.open",
+	invite: "member.invite",
+} as const;
+
+export interface MessageControls {
+	react: boolean;
+	reply: boolean;
+	edit: boolean;
+	remove: boolean;
+}
+
+export function messageControls(
+	granted: readonly string[],
+	message: TeamMessage,
+	viewer: PrincipalId,
+	/** Shown in a thread panel, where every message is already in the thread. */
+	inThread: boolean,
+): MessageControls {
+	const live = message.deletedAtMs === undefined;
+	// The core grants `message.edit_own` and `message.delete_own` on the
+	// message itself, to its author only, through the same conversation
+	// roles that carry `message.post`; a conversation's own grants never
+	// list them. So: one's own live message where one may post.
+	const own = live && message.author === viewer && granted.includes(ACTION.post);
+	return {
+		react: live && granted.includes(ACTION.react),
+		reply:
+			live &&
+			!inThread &&
+			message.threadRoot === undefined &&
+			granted.includes(ACTION.reply),
+		edit: own && !message.question,
+		remove: own,
+	};
+}
+
+export interface ComposerControls {
+	/** Whether the reader may write here at all, top level or in a thread. */
+	write: boolean;
+	mentionPeople: boolean;
+	mentionAgents: boolean;
+	upload: boolean;
+}
+
+export function composerControls(
+	granted: readonly string[],
+	inThread: boolean,
+): ComposerControls {
+	return {
+		write: granted.includes(inThread ? ACTION.reply : ACTION.post),
+		mentionPeople: granted.includes(ACTION.mentionPerson),
+		mentionAgents: granted.includes(ACTION.mentionAgent),
+		upload: granted.includes(ACTION.upload),
+	};
+}
+
+export interface OrganizationControls {
+	createChannel: boolean;
+	openDirectMessage: boolean;
+	/** Make an invite: an owner's, on a device the host lets manage. */
+	invite: boolean;
+}
+
+/** What may be started in an organization: each needs an action the host
+ * grants on the organization (a viewer is granted none of them). */
+export function organizationControls(granted: readonly string[]): OrganizationControls {
+	return {
+		createChannel: granted.includes(ACTION.createChannel),
+		openDirectMessage: granted.includes(ACTION.openDirectMessage),
+		invite: granted.includes(ACTION.invite),
+	};
+}

@@ -320,8 +320,12 @@ function installOutput({ running = `${INSTALL_ROOT}/versions/${BUILD_ID}/bin/dur
   ].join("\n");
 }
 
-function readinessOutput() {
+function readinessOutput({
+  boot = ["system=running", "Linger=yes", "UnitFileState=enabled", "ActiveState=active"],
+} = {}) {
   return [
+    `${STEP} boot`,
+    ...boot,
     `${STEP} prepare`,
     json({
       kind: "dure.backend.prepare",
@@ -505,6 +509,35 @@ describe("dure backend install", () => {
     expect(readdirSync(temporaryRoot)).toEqual([]);
   });
 
+  it("says whether the host starts its backend again, and what to run when it does not", async () => {
+    const started = machine(linuxHost());
+    const refused = machine(
+      linuxHost({
+        readiness: () =>
+          success(
+            readinessOutput({
+              boot: [
+                "system=running",
+                "Could not enable linger: Access denied\u001b[2J",
+                "Linger=no",
+                "UnitFileState=enabled",
+                "ActiveState=inactive",
+              ],
+            }),
+          ),
+      }),
+    );
+
+    const startedText = formatBackendInstallReport(await started.run());
+    const refusedText = formatBackendInstallReport(await refused.run());
+
+    const startsAgain = `${HOST.id} starts its backend again when it restarts.`;
+    expect(startedText).toContain(startsAgain);
+    expect(refusedText).not.toContain(startsAgain);
+    expect(refusedText).toMatch(/✗ start when the host boots — .*sudo loginctl enable-linger \$USER.*Access denied \[2J\)/);
+    expect(refused.profiles()).toEqual(["other", "vm-1"]);
+  });
+
   it("streams nothing to the host when the package is not signed with the release key", async () => {
     const host = linuxHost();
     const { run, profiles } = machine(host, { signer: releaseKey().signFor });
@@ -635,7 +668,7 @@ describe("dure backend install", () => {
     const report = await run();
 
     expect(report.readiness).toEqual({ checked: false, missing: [], incomplete: "timeout" });
-    expect(formatBackendInstallReport(report)).toContain("Run dure backend prepare and dure doctor there.");
+    expect(formatBackendInstallReport(report)).toContain("Run dure backend install again to finish.");
     expect(profiles()).toEqual(["other", "vm-1"]);
   });
 

@@ -18,6 +18,7 @@ pub mod file;
 pub mod home;
 pub mod host;
 pub mod id;
+pub mod identity;
 pub mod memory;
 pub mod names;
 pub mod policy;

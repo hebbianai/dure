@@ -72,6 +72,12 @@ impl std::error::Error for FrameError {}
 /// 만들어 보내게 되고, 그 실패는 받는 쪽 로그에만 남는다.
 pub fn encode<T: Serialize>(value: &T, limit: usize) -> Result<Vec<u8>, FrameError> {
     let body = serde_json::to_vec(value).map_err(|_| FrameError::Malformed("직렬화 실패"))?;
+    encode_bytes(&body, limit)
+}
+
+/// Put bytes another contract wrote into the envelope, exactly as they are.
+/// [`read_bytes`] gives the same bytes back.
+pub fn encode_bytes(body: &[u8], limit: usize) -> Result<Vec<u8>, FrameError> {
     if body.is_empty() || body.len() > limit {
         return Err(FrameError::OutOfRange {
             length: body.len(),
@@ -87,7 +93,7 @@ pub fn encode<T: Serialize>(value: &T, limit: usize) -> Result<Vec<u8>, FrameErr
     })?;
     let mut framed = Vec::with_capacity(4 + body.len());
     framed.extend_from_slice(&length.to_be_bytes());
-    framed.extend_from_slice(&body);
+    framed.extend_from_slice(body);
     Ok(framed)
 }
 
