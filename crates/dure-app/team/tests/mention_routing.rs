@@ -836,6 +836,44 @@ fn a_message_deleted_before_it_was_delivered_is_not_delivered() {
     );
 }
 
+/// Taking an agent out takes everything it has there, also a seat that ran
+/// out and what stands beside it.
+#[test]
+fn an_agent_whose_seat_ran_out_is_taken_out_whole() {
+    let Design { mut world, bot, .. } = design();
+    world.host.policy_facts().add_row(support::world::row_on(
+        "r-up",
+        &bot,
+        "agent.uploader",
+        "design",
+    ));
+    let place = world.host.rows().iter().find(|row| {
+        row.role.as_str() == "agent.seat"
+            && row.object.id == conversation("design")
+            && matches!(&row.subject, dure_team::policy::Subject::Principal { id } if id == &bot)
+    });
+    let mut seat = place.expect("a seat").clone();
+    seat.condition.expires_at_ms = Some(NOW);
+    world.host.policy_facts().remove_row(&seat.id);
+    world.host.policy_facts().add_row(seat);
+    let design = support::world::conversation("design");
+    let left = |world: &World| {
+        let on = |row: &&dure_team::policy::RelationRow| row.object.id == design;
+        let of = |row: &&dure_team::policy::RelationRow| matches!(&row.subject, dure_team::policy::Subject::Principal { id } if id == &bot);
+        world.host.rows().iter().filter(on).filter(of).count()
+    };
+    assert_eq!(left(&world), 2);
+    let unseat = Command::UnseatAgent {
+        conversation: design.clone(),
+        agent: bot.clone(),
+    };
+    for written in [2, 0] {
+        assert_eq!(left(&world), written);
+        assert_eq!(world.run("prn-theo", unseat.clone()), Ok(Reply::Done));
+    }
+    assert_eq!(left(&world), 0);
+}
+
 /// The backend took a delivery, and its word that it did was lost. Then the
 /// message was deleted, so the host withdrew the delivery instead of sending
 /// it again. The agent has it all the same, and goes on with its turn once
