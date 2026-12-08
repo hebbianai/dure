@@ -124,6 +124,7 @@ fn someone_who_is_gone_reads_the_log_as_far_as_their_own_end() {
         };
         let mut pages = Vec::new();
         while app.head().seq < end {
+            assert!(pages.len() < 10, "he never gets to his own end");
             let (proof, entries) = asked(app.head().seq, 2);
             let trust = Trust {
                 organization: &org(HARBOR),
