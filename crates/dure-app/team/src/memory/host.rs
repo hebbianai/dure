@@ -422,15 +422,17 @@ impl MemoryHost {
                     self.policy.add_device(device.id.clone(), device.facts());
                     self.devices.insert(device.id.clone(), device);
                 }
+                // A change to a row is made only by rules that read it in the
+                // same state, so one that is not there is never changed: it is
+                // refused, as the host's store refuses it.
                 Change::UseDevice { device, uses } => {
-                    if let Some(device) = self.devices.get_mut(&device) {
-                        device.uses = uses;
-                    }
+                    let device = self.devices.get_mut(&device);
+                    device.expect("a device counted is on record").uses = uses;
                 }
                 Change::CertifyDevice(certificate) => {
-                    if let Some(device) = self.devices.get_mut(&certificate.statement.device) {
-                        device.certificate = Some(certificate);
-                    }
+                    let device = self.devices.get_mut(&certificate.statement.device);
+                    device.expect("a device certified is on record").certificate =
+                        Some(certificate);
                 }
                 Change::AddInvite { facts, invite } => {
                     self.policy
@@ -438,12 +440,12 @@ impl MemoryHost {
                     self.invites.insert(invite.id.clone(), invite);
                 }
                 Change::PutInvite(invite) => {
-                    self.invites.insert(invite.id.clone(), invite);
+                    let kept = self.invites.get_mut(&invite.id);
+                    *kept.expect("an invite put back is on record") = invite;
                 }
                 Change::SetJoin { principal, join } => {
-                    if let Some(person) = self.people.get_mut(&principal) {
-                        person.join = Some(*join);
-                    }
+                    let person = self.people.get_mut(&principal);
+                    person.expect("a join is set for someone on record").join = Some(*join);
                 }
                 Change::Record { entry, hash } => self.record(*entry, hash),
                 Change::Supersede { by, entry, hash } => {

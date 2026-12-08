@@ -312,6 +312,12 @@ impl Statement {
         Ok(statement.get_status(rusqlite::StatementStatus::VmStep))
     }
 
+    /// Its text, for a test that holds it to the tables it reads.
+    #[cfg(test)]
+    pub(crate) fn sql(self) -> &'static str {
+        self.sql
+    }
+
     pub(crate) fn name(self) -> &'static str {
         self.name
     }
