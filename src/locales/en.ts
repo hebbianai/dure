@@ -30,6 +30,7 @@ import { sourceControlEnglishTranslations } from "./en/sourceControl";
 import { terminalEnglishTranslations } from "./en/terminal";
 import { workspaceEnglishTranslations } from "./en/workspace";
 import { workEnglishTranslations } from "./en/work";
+import { teamEnglishTranslations } from "./en/team";
 
 /** Canonical English catalog. Feature fragments in src/locales/en/ own their keys. */
 export const en = composeEnglishTranslations([
@@ -38,6 +39,7 @@ export const en = composeEnglishTranslations([
 	{ name: "interactions", translations: interactionsEnglishTranslations },
 	{ name: "workspace", translations: workspaceEnglishTranslations },
 	{ name: "work", translations: workEnglishTranslations },
+	{ name: "team", translations: teamEnglishTranslations },
 	{ name: "terminal", translations: terminalEnglishTranslations },
 	{ name: "settings", translations: settingsEnglishTranslations },
 	{ name: "sourceControl", translations: sourceControlEnglishTranslations },

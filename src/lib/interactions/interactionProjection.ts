@@ -62,3 +62,28 @@ export type InteractionProjection =
 			state: "open" | "answered";
 			answer?: DecisionAnswerProjection;
 	  };
+
+const encoder = new TextEncoder();
+
+/** Whether an answer is one the response accepts: a text answer within its
+ * byte bounds (UTF-8, as the service counts), or a choice of the offered
+ * options within the selection bounds. The one check for every form that
+ * answers a Decision or a team question. */
+export function answerFitsResponse(
+	answer: DecisionAnswerProjection,
+	response: DecisionResponseProjection,
+): boolean {
+	if (answer.kind === "text" && response.kind === "text") {
+		const length = encoder.encode(answer.value).length;
+		return length >= response.minBytes && length <= response.maxBytes;
+	}
+	if (answer.kind === "select" && response.kind === "select") {
+		const optionIds = new Set(response.options.map((option) => option.id));
+		return (
+			answer.optionIds.length >= response.minSelections &&
+			answer.optionIds.length <= response.maxSelections &&
+			answer.optionIds.every((optionId) => optionIds.has(optionId))
+		);
+	}
+	return false;
+}

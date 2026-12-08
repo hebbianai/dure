@@ -120,7 +120,10 @@ const viewerText = () => page.locator("main, #root").first().innerText();
 try {
   await server.listen();
   browser = await engine.launch({ ...launchOptions, headless: true });
-  page = await browser.newPage({ viewport: { width: 1361, height: 850 }, colorScheme: "dark" });
+  // The loopback stand-in is not the app's dure-media origin, so the dev
+  // server's Content Security Policy would refuse it; the policy itself is
+  // proven in the native walk-through (content-security-policy-smoke.sh).
+  page = await browser.newPage({ viewport: { width: 1361, height: 850 }, colorScheme: "dark", bypassCSP: true });
   page.on("pageerror", (error) => errors.push(String(error)));
   await page.exposeFunction("__grantPresentedMedia", (file, mime) => {
     grant = { token: randomBytes(16).toString("hex"), file, mime };

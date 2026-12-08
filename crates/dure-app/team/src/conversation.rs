@@ -309,6 +309,7 @@ pub struct Delivery {
     pub sender: Sender,
     /// The text as it was when the delivery was made. An edit or a delete
     /// of the message changes neither this nor what the agent was given.
+    /// A message deleted before its delivery was sent is not sent.
     pub body: String,
     pub state: DeliveryState,
     pub created_at_ms: i64,

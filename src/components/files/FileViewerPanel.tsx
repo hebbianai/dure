@@ -19,6 +19,7 @@ import { ImageViewerBody } from "@/components/files/ImageViewerBody";
 import { MarkdownFileImage } from "@/components/files/MarkdownFileImage";
 import { MarkdownCodeBlock } from "@/components/common/MarkdownCodeBlock";
 import { OpenExternallyButton } from "@/components/files/OpenExternallyButton";
+import { PdfFileBody } from "@/components/files/PdfFileBody";
 import { hasRenderedView, isHtmlFileName } from "@/lib/files/htmlPreview";
 import { fileMediaSource } from "@/lib/files/presentedMedia";
 import { useFileViewerPanelState } from "@/components/files/useFileViewerPanelState";
@@ -297,17 +298,7 @@ function FileBody({
     );
   }
   if (file.kind === "pdf" && mediaSource) {
-    return (
-      <object
-        data={mediaSource}
-        type="application/pdf"
-        className="h-full w-full"
-      >
-        <p className="p-4 text-sm text-muted-foreground">
-          {t("panels.fileViewer.pdfNotDisplayable")}
-        </p>
-      </object>
-    );
+    return <PdfFileBody file={file} />;
   }
   if (file.kind === "binary") {
     return (
