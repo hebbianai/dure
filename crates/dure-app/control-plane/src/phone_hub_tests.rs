@@ -183,7 +183,6 @@ async fn a_replacement_holds_the_team_organizations_the_first_let_go() {
         .join(organization.as_str());
     let try_open = || {
         let ports = Ports {
-            ids: Box::new(dure_team::memory::Ids::default()),
             stored: Box::new(|_| {}),
         };
         TeamStore::open(&directory, organization.clone(), ports)

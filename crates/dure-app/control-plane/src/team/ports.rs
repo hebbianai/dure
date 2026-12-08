@@ -1,11 +1,9 @@
-//! What a host gives the rules that only a running host has: the time, new
-//! ids, and a check of the signatures members send.
+//! What a host gives the rules that only a running host has: the time, and
+//! a check of the signatures members send. The store gives new ids itself.
 
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use dure_team::host::IdSource;
-use dure_team::id::{AttachmentId, DeliveryId, OrgId, PrincipalId, RelationId, ResourceId};
 use dure_team::identity::{IdentityKeys, KeyUnavailable, PublicKey, Signature, SigningInput};
 use ring::signature::{ED25519, UnparsedPublicKey};
 
@@ -22,63 +20,6 @@ pub(crate) fn system_clock() -> Clock {
                 i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
             })
     })
-}
-
-/// Ids from the operating system's random generator. An id says nothing of
-/// when a record was made or how many came before it, so a member who sees
-/// one learns nothing of what they may not read.
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct RandomIds;
-
-/// Bytes of randomness in an id: as many as a collision would need to be
-/// guessed.
-const ID_BYTES: usize = 16;
-
-impl RandomIds {
-    /// A new organization's id.
-    pub(crate) fn organization() -> Result<OrgId, getrandom::Error> {
-        Ok(OrgId::new(fresh("org")?).expect("a prefix and hex digits are an id"))
-    }
-
-    /// An id for a record made while a request is served. The rules take no
-    /// failure here; the generator of a working system does not fail, and
-    /// should it, the one request it was for fails whole and others go on.
-    fn next(prefix: &str) -> String {
-        fresh(prefix).expect("the operating system's random generator works")
-    }
-}
-
-fn fresh(prefix: &str) -> Result<String, getrandom::Error> {
-    let mut bytes = [0_u8; ID_BYTES];
-    getrandom::fill(&mut bytes)?;
-    let digits: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
-    Ok(format!("{prefix}-{digits}"))
-}
-
-impl IdSource for RandomIds {
-    fn relation(&mut self) -> RelationId {
-        RelationId::new(Self::next("rel")).expect("a prefix and hex digits are an id")
-    }
-
-    fn conversation(&mut self) -> ResourceId {
-        ResourceId::new(Self::next("cnv")).expect("a prefix and hex digits are an id")
-    }
-
-    fn principal(&mut self) -> PrincipalId {
-        PrincipalId::new(Self::next("prn")).expect("a prefix and hex digits are an id")
-    }
-
-    fn message(&mut self) -> ResourceId {
-        ResourceId::new(Self::next("msg")).expect("a prefix and hex digits are an id")
-    }
-
-    fn delivery(&mut self) -> DeliveryId {
-        DeliveryId::new(Self::next("dlv")).expect("a prefix and hex digits are an id")
-    }
-
-    fn attachment(&mut self) -> AttachmentId {
-        AttachmentId::new(Self::next("att")).expect("a prefix and hex digits are an id")
-    }
 }
 
 /// What checks the signatures members send: Ed25519 with `ring`, the one
@@ -278,33 +219,5 @@ mod tests {
         assert!(!credential.opens(&another, &device, &HostKeys));
         let made = Credential::sign(credential.opener.clone(), &session, &HostKeys, &device);
         assert_eq!(made.map(|_| ()), Err(KeyUnavailable));
-    }
-
-    #[test]
-    fn ids_are_well_formed_and_never_repeat() {
-        let mut ids = RandomIds;
-        let made = [
-            ids.relation().to_string(),
-            ids.conversation().to_string(),
-            ids.principal().to_string(),
-            ids.message().to_string(),
-            ids.delivery().to_string(),
-            ids.attachment().to_string(),
-            RandomIds::organization().expect("an id").to_string(),
-        ];
-        for (made, prefix) in made
-            .iter()
-            .zip(["rel", "cnv", "prn", "msg", "dlv", "att", "org"])
-        {
-            let digits = made.strip_prefix(&format!("{prefix}-")).expect(made);
-            assert_eq!(digits.len(), ID_BYTES * 2, "{made}");
-            assert!(
-                digits.bytes().all(|byte| byte.is_ascii_hexdigit()),
-                "{made}"
-            );
-        }
-        let again: std::collections::BTreeSet<_> =
-            (0..1_000).map(|_| ids.message().to_string()).collect();
-        assert_eq!(again.len(), 1_000);
     }
 }

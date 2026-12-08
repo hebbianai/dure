@@ -91,9 +91,24 @@ impl TeamHome {
         Ok(directory)
     }
 
-    /// Makes the directory of a new organization. An id that was ever made
-    /// here is never made again: the directory must not exist.
-    pub(crate) fn make(&self, organization: &OrgId) -> Result<PathBuf, ControlPlaneError> {
+    /// Makes the directory of a new organization, under an id nobody gave
+    /// before: 128 bits of the operating system's randomness, as the store
+    /// gives its own ids.
+    pub(crate) fn make_new(&self) -> Result<(OrgId, PathBuf), ControlPlaneError> {
+        let mut bytes = [0_u8; 16];
+        getrandom::fill(&mut bytes).map_err(|error| {
+            ControlPlaneError::Message(format!("random generation failed: {error}"))
+        })?;
+        let digits: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+        let organization =
+            OrgId::new(format!("org-{digits}")).expect("letters, digits and a hyphen are an id");
+        let directory = self.make(&organization)?;
+        Ok((organization, directory))
+    }
+
+    /// Makes the directory of `organization`. An id that was ever made here
+    /// is never made again: the directory must not exist.
+    pub(super) fn make(&self, organization: &OrgId) -> Result<PathBuf, ControlPlaneError> {
         let mut parent = self.dure_home.clone();
         for name in DIRECTORIES {
             parent = ensure_owner_subdirectory(&parent, name)?;

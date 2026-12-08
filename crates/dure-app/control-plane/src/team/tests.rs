@@ -94,7 +94,6 @@ fn served<T>(outcome: Result<Result<T, Refusal>, TeamHostError>, why: &str) {
 
 fn quiet_ports() -> Ports {
     Ports {
-        ids: Box::new(dure_team::memory::Ids::default()),
         stored: Box::new(|_| {}),
     }
 }

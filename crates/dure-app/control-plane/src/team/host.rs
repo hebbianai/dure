@@ -15,7 +15,7 @@ use dure_team::principal::OrganizationFacts;
 use dure_team_sqlite::{Ports, StoreError, TeamStore};
 
 use super::home::{NotKept, TeamHome};
-use super::ports::{Clock, RandomIds};
+use super::ports::Clock;
 use crate::ControlPlaneError;
 use crate::phone_hub::HostLock;
 
@@ -132,15 +132,7 @@ impl TeamHost {
         if self.stores().is_none() {
             return Err(TeamHostError::Closed);
         }
-        let organization = RandomIds::organization().map_err(|error| {
-            TeamHostError::Storage(ControlPlaneError::Message(format!(
-                "random generation failed: {error}"
-            )))
-        })?;
-        let directory = self
-            .home
-            .make(&organization)
-            .map_err(TeamHostError::Storage)?;
+        let (organization, directory) = self.home.make_new().map_err(TeamHostError::Storage)?;
         match TeamStore::create(&directory, organization.clone(), facts, ports()).await {
             Ok(store) => {
                 self.hold(&organization, store);
@@ -274,7 +266,6 @@ impl TeamHost {
 /// What each store is given. Its watchers come with the team gate.
 fn ports() -> Ports {
     Ports {
-        ids: Box::new(RandomIds),
         stored: Box::new(|_| {}),
     }
 }
