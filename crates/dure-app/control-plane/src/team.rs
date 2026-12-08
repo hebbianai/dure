@@ -12,9 +12,11 @@
 //! Members reach an organization through the phone hub's identity, which
 //! only the backend holding the hub's host lock serves with. That backend is
 //! also the only one that opens organizations: the phone hub opens every
-//! one when it starts hosting, and closes them before it lets the lock go,
-//! so the next host finds every file free. Each store also locks its own
-//! file, so another process that tries is refused, not trusted.
+//! one when it starts hosting, and closes them before it lets the lock go.
+//! Each store also locks its own file, so another process that tries is
+//! refused, not trusted. A shutdown cut short can let the lock go while a
+//! store still holds its file; the next host then opens that organization
+//! when it is next asked for.
 
 mod home;
 mod host;

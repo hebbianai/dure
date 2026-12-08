@@ -119,8 +119,8 @@ pub(crate) struct PhoneHubService {
 
 /// While this backend holds the host lock.
 struct Hosting {
-    /// Declared before the lock, so that however hosting ends, the
-    /// organizations' handles go before the lock does.
+    /// Declared before the lock, so that however hosting ends, the stores
+    /// are told to let go of their files before the lock goes.
     team: TeamHost,
     lock: HostLock,
     state: HomeState,
