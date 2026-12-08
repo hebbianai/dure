@@ -159,18 +159,34 @@ describe("push-gate-scope", () => {
     expect(classifyChangedPaths(["crates/dure-hub-protocol/src/offer.rs"])).toEqual([
       "app-core",
       "desktop",
+      "hub-client",
       "hub-protocol",
       "mobile-rust",
       "relay",
+      "team-qa",
     ]);
+  });
+
+  it("gates the hub client through its own verification and the team scenarios that link it", () => {
+    for (const path of ["crates/dure-hub-client/src/lib.rs", "crates/dure-hub-client/Cargo.lock"]) {
+      expect(classifyChangedPaths([path])).toEqual(["hub-client", "team-qa"]);
+    }
+  });
+
+  it("gates the team scenarios through their own verification only", () => {
+    for (const path of ["crates/dure-team-qa/src/fake.rs", "crates/dure-team-qa/Cargo.lock"]) {
+      expect(classifyChangedPaths([path])).toEqual(["team-qa"]);
+    }
   });
 
   // The relay links the protocol crate, not the other way round. A change to
   // the deployed service must not drag the phone and desktop gates along.
-  it("gates a relay change through the phone hub suite that tests against it", () => {
+  it("gates a relay change through the suites that dial a real relay", () => {
     expect(classifyChangedPaths(["crates/dure-relay/src/lib.rs"])).toEqual([
       "app-core",
+      "hub-client",
       "relay",
+      "team-qa",
     ]);
     // 폰은 릴레이 크레이트를 링크하지 않는다 — 릴레이로 나가 붙는 것은
     // 노트북이고, 폰은 그 결과로 이어진 소켓만 본다.

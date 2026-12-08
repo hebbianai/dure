@@ -5,9 +5,12 @@ mod support;
 use dure_team::conversation::{ConversationKind, Range, Visibility};
 use dure_team::host::{Answer, Command, Query, Refusal, Reply};
 use dure_team::id::{ClientId, RelationId, ResourceId, ResourceKind, RoleName};
-use dure_team::policy::{Condition, DenyReason, RelationRow, Subject};
+use dure_team::policy::{
+    Condition, DenyReason, MAX_LIST_PASSED, PolicyFacts, RelationRow, SetRef, Subject,
+};
+use dure_team::principal::Standing;
 use dure_team::resource::{ResourceRef, Scope};
-use support::world::{HARBOR, World, conversation, org, principal};
+use support::world::{HARBOR, NOW, World, conversation, member_row, org, principal};
 
 fn messages(world: &World, person: &str, query: Query) -> (Vec<u64>, bool) {
     match world.ask(person, query) {
@@ -947,6 +950,100 @@ fn a_list_of_conversations_names_nothing_its_reader_may_not_list() {
         ..support::world::caller_at("prn-theo", "home-theo")
     };
     assert!(paged(&world, &as_bot).is_empty());
+}
+
+/// Someone with `count` channels behind them, before the open one `z-last`:
+/// places of theirs there that ran out.
+fn behind(count: usize) -> World {
+    let mut world = World::harbor();
+    world.channel("prn-mina", "z-last", Visibility::Open);
+    world.post("prn-mina", "z-last", None, "the plan", &[]);
+    for nth in 0..count {
+        let id = format!("c{nth:04}");
+        let mut lapsed = member_row(&format!("r-{id}"), "prn-zoe", &id);
+        lapsed.condition.expires_at_ms = Some(NOW);
+        world.host.policy_facts().add_row(lapsed);
+    }
+    world
+}
+
+/// A list passes over only so many places its reader has no more. Where it
+/// stopped is nothing they may be told, so it ends there. A search goes on:
+/// what it looks at is its own.
+#[test]
+fn a_search_goes_on_where_a_list_has_to_end() {
+    let search = Query::Search {
+        text: "plan".to_string(),
+        conversation: None,
+        before: None,
+        limit: 10,
+    };
+    let found = |world: &World| match world.ask("prn-zoe", search.clone()) {
+        Ok(Answer::Found(hits)) => (hits.hits.len(), hits.complete),
+        other => panic!("found: {other:?}"),
+    };
+    for (count, listed, finds) in [
+        (MAX_LIST_PASSED - 1, true, (1, true)),
+        (MAX_LIST_PASSED, false, (1, true)),
+        // As far as one search looks, and it says that this was not all.
+        (4 * MAX_LIST_PASSED, false, (0, false)),
+    ] {
+        let world = behind(count);
+        let lists = readable(&world, "prn-zoe");
+        assert_eq!(lists == ["z-last"], listed, "{count}: {lists:?}");
+        assert!(listed || lists.is_empty());
+        assert_eq!(found(&world), finds, "{count}");
+    }
+}
+
+/// The owners of an organization may moderate in every channel they are in.
+/// That alone lists none to them, so it uses up nothing of what a list passes
+/// over.
+#[test]
+fn a_channel_is_not_looked_at_for_who_could_moderate_in_it() {
+    let mut world = World::harbor();
+    for nth in 0..MAX_LIST_PASSED {
+        let id = conversation(&format!("c{nth:04}"));
+        let mut set = member_row(&format!("r-{nth}"), "prn-mina", id.as_str());
+        set.role = RoleName::new("conversation.moderator").expect("valid");
+        set.subject = Subject::Set(SetRef {
+            object: ResourceRef::new(
+                Scope::Organization(org(HARBOR)),
+                ResourceKind::new("organization").expect("valid"),
+                ResourceId::new(HARBOR).expect("valid"),
+            ),
+            role: RoleName::new("organization.owner").expect("valid"),
+        });
+        world.host.policy_facts().add_row(set);
+    }
+    world.channel("prn-mina", "z-last", Visibility::Private);
+    assert_eq!(readable(&world, "prn-mina"), ["z-last"]);
+}
+
+/// Opening a conversation again gives nobody a place they lost with their
+/// place in the organization, and tells nobody that they came.
+#[test]
+fn opening_a_direct_conversation_again_brings_back_nobody_who_is_gone() {
+    let mut world = World::harbor();
+    world.channel("prn-mina", "general", Visibility::Open);
+    for person in ["prn-theo", "prn-zoe"] {
+        world.join(person, "general");
+    }
+    let open = Command::OpenDm {
+        with: principal("prn-zoe"),
+        via: conversation("general"),
+    };
+    let Ok(Reply::Conversation { id }) = world.run("prn-theo", open.clone()) else {
+        panic!("opened");
+    };
+    let zoe = principal("prn-zoe");
+    let mut facts = world.host.principal(&zoe).expect("a person");
+    facts.standing = Standing::Removed;
+    world.host.policy_facts().add_principal(zoe.clone(), facts);
+    let (written, rows) = (world.host.written(), world.host.rows().to_vec());
+    assert_eq!(world.run("prn-theo", open), Ok(Reply::Conversation { id }));
+    assert_eq!(world.host.written(), written);
+    assert_eq!(world.host.rows(), rows);
 }
 
 #[test]

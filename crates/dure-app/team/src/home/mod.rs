@@ -226,6 +226,9 @@ pub enum HomeRefusal {
     BackendOnly,
     /// What the agent wrote is longer than a message may be.
     TooLong,
+    /// A reason a newer backend gives that this build does not know.
+    #[serde(other)]
+    Unknown,
 }
 
 /// One thing for the home's store to write.
@@ -241,6 +244,12 @@ pub enum HomeChange {
         held: Held,
     },
     Release {
+        agent: AgentRef,
+        held: InboxRef,
+    },
+    /// Lets go of something that waited, unread, and remembers that it did:
+    /// a host that sends it again is told so.
+    Drop {
         agent: AgentRef,
         held: InboxRef,
     },
@@ -278,5 +287,9 @@ pub trait HomeFacts {
     /// [`MAX_HELD`].
     fn held(&self, agent: &AgentRef) -> Vec<Held>;
 
+    /// Whether it was received before, whatever became of it.
     fn seen(&self, item: &InboxRef) -> bool;
+
+    /// Whether it waited and was let go unread ([`HomeChange::Drop`]).
+    fn dropped(&self, item: &InboxRef) -> bool;
 }

@@ -7,12 +7,15 @@
 //!   the audit themselves: it is a record of what others did.
 //! - What an agent reads or writes is recorded with the people it was
 //!   working for, whoever owns it.
+//! - Whoever speaks for an agent that is not theirs to speak for is recorded
+//!   with that, whatever they asked for in its name.
 //! - A denial is recorded once per window, whoever was denied, and only so
 //!   many of them for one caller in one window: a person and every agent
 //!   their backend speaks for, together.
 
 use serde::{Deserialize, Serialize};
 
+use super::search::searched;
 use super::{Caller, Change, Command, Host, Query, Refusal};
 use crate::audit::{AuditEntry, AuditRecord, Denial, GENESIS, MAX_DENIALS_RECORDED, seal, window};
 use crate::names::action;
@@ -36,7 +39,7 @@ pub struct AuditPage {
 }
 
 /// How often what was asked is recorded.
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Kept {
     /// Each time it changes something. It can be done and undone for
     /// ever, so it is one of only so many changes its caller makes in a
@@ -57,9 +60,8 @@ enum Kept {
 
 impl Host<'_> {
     /// What a request attempts, on what, and how often that is recorded.
-    /// `None` for what the audit does not record: what a person says of
-    /// themselves, a backend's own housekeeping, and lists that show no
-    /// conversation's content.
+    /// `None` for what the audit does not record: a backend's own
+    /// housekeeping, and lists that show no conversation's content.
     fn attempted(&self, request: Request<'_>) -> Option<(&'static str, ResourceRef, Kept)> {
         let organization = || self.organization_ref();
         let within = |id| self.conversation_ref(id);
@@ -189,43 +191,50 @@ impl Host<'_> {
 
     /// Whether the audit is `actor`'s own to read, were they to ask for
     /// it and confirm it. Asked of the evaluator about them as they are in
-    /// this request: on the device it came from, or on any device of
-    /// theirs when it names none ([`Host::allows_anywhere`]). No agent
-    /// may.
+    /// this request: on the device it came from, and only there, or on any
+    /// device of theirs when it names none ([`Host::allows_anywhere`]). No
+    /// agent may.
     fn reads_audit(&self, actor: &Actor, now_ms: i64) -> bool {
         let confirmed = Context {
             now_ms,
             attested: true,
         };
         let organization = self.organization_ref();
-        self.allows_anywhere(actor, action::AUDIT_READ, &organization, &confirmed)
+        let reads = action::AUDIT_READ;
+        match actor.device {
+            Some(_) => self.allows(actor, action::of(reads), &organization, &confirmed),
+            None => self.allows_anywhere(actor, reads, &organization, &confirmed),
+        }
     }
 
-    /// Whether a search of everything shows `actor` nothing because they
-    /// have no place in the organization: a person it does not know, or
-    /// one it removed. It is answered with nothing, not refused, so there
-    /// is no read to record.
-    fn reads_nothing(&self, actor: &Actor, request: Request<'_>) -> bool {
-        let everywhere = matches!(
-            request,
-            Request::Query(Query::Search {
-                conversation: None,
-                ..
-            })
-        );
-        let agent = self.owner_of(&actor.principal).is_some();
-        let context = Context {
-            now_ms: 0,
-            attested: true,
+    /// Whether a request is a search of everything that covers nothing: its
+    /// asker reads no conversation. It is answered with nothing, not
+    /// refused, so there is no read to record.
+    fn reads_nothing(&self, actor: &Actor, caller: &Caller, request: Request<'_>) -> bool {
+        let Request::Query(Query::Search {
+            conversation: None, ..
+        }) = request
+        else {
+            return false;
         };
-        everywhere
-            && !agent
-            && !self.allows_anywhere(
-                actor,
-                action::ORGANIZATION_READ,
-                &self.organization_ref(),
-                &context,
-            )
+        searched(self, actor, caller, None).is_ok_and(|(covered, _)| covered.is_empty())
+    }
+
+    /// What is recorded of a caller that speaks for an agent and is not
+    /// answered as that agent: that they tried to.
+    fn misrepresented(&self, caller: &Caller) -> Option<(&'static str, ResourceRef, Denial)> {
+        let acting = caller.acting.as_ref()?;
+        let denial = match self.asked(caller).err()? {
+            Refusal::Denied(reason) => Denial::of(reason),
+            Refusal::WrongHome => Denial::wrong_home(),
+            Refusal::UnknownDelivery => Denial::unknown_delivery(),
+            _ => return None,
+        };
+        Some((
+            action::AGENT_REPRESENT,
+            self.agent_ref(&acting.agent),
+            denial,
+        ))
     }
 
     /// Whether carrying out `command` is one of the changes its caller
@@ -273,24 +282,32 @@ pub(super) fn witnessed(
     request: Request<'_>,
     refusal: Option<&Refusal>,
 ) -> Vec<Change> {
-    let Some((attempted, resource, kept)) = host.attempted(request) else {
-        return Vec::new();
-    };
-    let denied = match refusal {
-        None => None,
-        Some(Refusal::Denied(reason)) => Some(Denial::of(*reason)),
-        // Refused for what it said, not for who asked: nothing to audit.
-        Some(_) => return Vec::new(),
+    let (attempted, resource, kept, denied) = match host.misrepresented(caller) {
+        Some((attempted, resource, denial)) => (attempted, resource, Kept::Denied, Some(denial)),
+        None => {
+            let Some((attempted, resource, kept)) = host.attempted(request) else {
+                return Vec::new();
+            };
+            let denied = match refusal {
+                None => None,
+                Some(Refusal::Denied(reason)) => Some(Denial::of(*reason)),
+                // A backend that speaks of an agent that runs on another.
+                Some(Refusal::WrongHome) => Some(Denial::wrong_home()),
+                // Refused for what it said, not for who asked: nothing to
+                // audit.
+                Some(_) => return Vec::new(),
+            };
+            (attempted, resource, kept, denied)
+        }
     };
     // Whoever it was asked as. A caller that could not be resolved to one
     // is recorded as the person the transport proved.
     let actor = host
         .asked(caller)
         .map_or_else(|_| caller.person(), |asked| asked.actor);
-    let now_ms = caller.context.now_ms;
     let unrecorded = match kept {
         Kept::Denied => true,
-        Kept::OthersOnce => host.reads_audit(&actor, now_ms) || host.reads_nothing(&actor, request),
+        Kept::OthersOnce => host.reads_audit(&actor, caller.context.now_ms),
         Kept::Change | Kept::Each | Kept::Once => false,
     };
     if denied.is_none() && unrecorded {
@@ -300,17 +317,20 @@ pub(super) fn witnessed(
     let once = !matches!(kept, Kept::Change | Kept::Each) || denied.is_some();
     let record = AuditRecord {
         at_ms: caller.context.now_ms,
-        principal: actor.principal,
+        principal: actor.principal.clone(),
         caller: caller.principal.clone(),
-        device: actor.device,
+        device: caller.device.clone(),
         home: caller.home.clone(),
-        for_whom: actor.on_behalf_of,
+        for_whom: actor.on_behalf_of.clone(),
         action: action::of(attempted),
         resource,
         denied,
     };
     let window = window(caller.context.now_ms);
     if once && host.facts.audited_in(&record, &window) {
+        return Vec::new();
+    }
+    if record.denied.is_none() && host.reads_nothing(&actor, caller, request) {
         return Vec::new();
     }
     // Whoever is denied chooses what a denial names. Only so many are
@@ -334,4 +354,207 @@ pub(super) fn witnessed(
         .audit_tail()
         .map_or((0, GENESIS.to_string()), |tail| (tail.seq, tail.hash));
     vec![Change::Audit(seal(seq + 1, &previous, record))]
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::file::Received;
+    use crate::id::{ClientId, OrgId, ResourceId};
+    use crate::memory::MemoryHost;
+    use crate::policy::Policy;
+    use crate::principal::{OrganizationFacts, OrganizationKind};
+
+    /// Every request, what is recorded of it, on what and how often. Each is
+    /// written out, so that a request that stops being counted, or is recorded
+    /// as something else, is seen here.
+    #[test]
+    fn each_request_is_recorded_as_written_here() {
+        let organization = OrgId::new("org-harbor").expect("valid");
+        let facts = OrganizationFacts {
+            kind: OrganizationKind::Team,
+            person: None,
+        };
+        let (policy, store) = (Policy::v1(), MemoryHost::new(organization.clone(), facts));
+        let host = Host {
+            policy: &policy,
+            facts: &store,
+            organization: &organization,
+        };
+        let check = |request: Request<'_>, name: &Value, expected: Option<(&str, &str, Kept)>| {
+            let found = host.attempted(request);
+            let found = found
+                .as_ref()
+                .map(|(action, on, kept)| (*action, on.id.as_str(), *kept));
+            assert_eq!(found, expected, "{name}");
+        };
+        let org = "org-harbor";
+        let there = json!("plans");
+        let recorded = |action, on, kept| Some((action, on, kept));
+        let commands = [
+            (
+                json!({"do": "create_channel", "id": "x", "name": "x", "visibility": "open", "clientId": "c"}),
+                recorded("conversation.create", org, Kept::Change),
+            ),
+            (
+                json!({"do": "open_dm", "id": "x", "with": "prn-theo", "via": there}),
+                recorded("dm.open", org, Kept::Change),
+            ),
+            (
+                json!({"do": "join", "conversation": there}),
+                recorded("conversation.join", "plans", Kept::Change),
+            ),
+            (
+                json!({"do": "leave", "conversation": there}),
+                recorded("conversation.leave", "plans", Kept::Change),
+            ),
+            (
+                json!({"do": "add_member", "conversation": there, "person": "prn-theo"}),
+                recorded("conversation.member.add", "plans", Kept::Change),
+            ),
+            (
+                json!({"do": "register_agent", "agent": "bot", "managers": []}),
+                recorded("agent.register", org, Kept::Change),
+            ),
+            (
+                json!({"do": "set_managers", "agent": "prn-bot", "managers": []}),
+                recorded("agent.represent", "prn-bot", Kept::Change),
+            ),
+            (
+                json!({"do": "seat_agent", "conversation": there, "agent": "prn-bot"}),
+                recorded("agent.seat.add", "plans", Kept::Change),
+            ),
+            (
+                json!({"do": "unseat_agent", "conversation": there, "agent": "prn-bot"}),
+                recorded("agent.manage", "prn-bot", Kept::Change),
+            ),
+            (
+                json!({"do": "set_limit", "limit": "member.changes", "place": {"for": "organization"}, "to": null}),
+                recorded("organization.manage", org, Kept::Change),
+            ),
+            (
+                json!({"do": "set_retention", "conversation": null, "to": null}),
+                recorded("organization.manage", org, Kept::Change),
+            ),
+            (
+                json!({"do": "moderate", "conversation": there, "seq": 1}),
+                recorded("message.moderate", "plans", Kept::Each),
+            ),
+            (
+                json!({"do": "post", "conversation": there, "body": "x", "clientId": "c"}),
+                recorded("message.post", "plans", Kept::OthersOnce),
+            ),
+            (
+                json!({"do": "post", "conversation": there, "thread": 1, "body": "x", "clientId": "c"}),
+                recorded("thread.reply", "plans", Kept::OthersOnce),
+            ),
+            (
+                json!({"do": "edit", "conversation": there, "seq": 1, "body": "x"}),
+                recorded("message.edit_own", "plans", Kept::OthersOnce),
+            ),
+            (
+                json!({"do": "delete", "conversation": there, "seq": 1}),
+                recorded("message.delete_own", "plans", Kept::OthersOnce),
+            ),
+            (
+                json!({"do": "react", "conversation": there, "seq": 1, "emoji": "x", "on": true}),
+                recorded("reaction.add", "plans", Kept::OthersOnce),
+            ),
+            (
+                json!({"do": "mark_read", "conversation": there, "seq": 1}),
+                recorded("conversation.read", "plans", Kept::Denied),
+            ),
+            (
+                json!({"do": "follow_thread", "conversation": there, "seq": 1, "on": true}),
+                recorded("conversation.read", "plans", Kept::Denied),
+            ),
+            (
+                json!({"do": "set_notifications", "conversation": there, "to": null}),
+                recorded("conversation.read", "plans", Kept::Denied),
+            ),
+            (
+                json!({"do": "set_notifications", "conversation": null, "to": null}),
+                recorded("organization.read", org, Kept::Denied),
+            ),
+            (
+                json!({"do": "mute_person", "person": "prn-theo", "on": true}),
+                recorded("organization.read", org, Kept::Denied),
+            ),
+            (
+                json!({"do": "settle", "delivery": "dlv-1", "settlement": "taken"}),
+                None,
+            ),
+            (json!({"do": "something_newer"}), None),
+        ];
+        for (document, expected) in commands {
+            let command: Command = serde_json::from_value(document.clone())
+                .unwrap_or_else(|error| panic!("{document}: {error}"));
+            let newer = document["do"] == "something_newer";
+            assert_eq!(command == Command::Unsupported, newer, "{document}");
+            check(Request::Command(&command), &document, expected);
+        }
+        // No document says what was received.
+        let upload = Command::Upload {
+            conversation: ResourceId::new("plans").expect("valid"),
+            name: "plan.txt".to_string(),
+            received: Received {
+                bytes: 1,
+                sha256: "0".repeat(64),
+                media_type: "text/plain".to_string(),
+            },
+            client_id: ClientId::new("c").expect("valid"),
+        };
+        check(
+            Request::Command(&upload),
+            &json!("upload"),
+            recorded("file.upload", "plans", Kept::OthersOnce),
+        );
+
+        let latest = json!("latest");
+        let queries = [
+            (
+                json!({"read": "timeline", "conversation": there, "range": latest, "limit": 1}),
+                recorded("conversation.read", "plans", Kept::OthersOnce),
+            ),
+            (
+                json!({"read": "thread", "conversation": there, "root": 1, "range": latest, "limit": 1}),
+                recorded("conversation.read", "plans", Kept::OthersOnce),
+            ),
+            (
+                json!({"read": "search", "text": "x", "conversation": there, "limit": 1}),
+                recorded("conversation.read", "plans", Kept::OthersOnce),
+            ),
+            (
+                json!({"read": "search", "text": "x", "limit": 1}),
+                recorded("conversation.read", org, Kept::OthersOnce),
+            ),
+            (
+                json!({"read": "attachment", "conversation": there, "seq": 1, "attachment": "att-1"}),
+                recorded("file.read", "plans", Kept::OthersOnce),
+            ),
+            (
+                json!({"read": "watch", "after": 0, "limit": 1}),
+                recorded("organization.read", org, Kept::OthersOnce),
+            ),
+            (
+                json!({"read": "audit", "after": 0, "limit": 1}),
+                recorded("audit.read", org, Kept::Once),
+            ),
+            (
+                json!({"read": "notifications"}),
+                recorded("organization.read", org, Kept::Denied),
+            ),
+            (json!({"read": "conversations", "limit": 1}), None),
+            (json!({"read": "something_newer"}), None),
+        ];
+        for (document, expected) in queries {
+            let query: Query = serde_json::from_value(document.clone())
+                .unwrap_or_else(|error| panic!("{document}: {error}"));
+            let newer = document["read"] == "something_newer";
+            assert_eq!(query == Query::Unsupported, newer, "{document}");
+            check(Request::Query(&query), &document, expected);
+        }
+    }
 }

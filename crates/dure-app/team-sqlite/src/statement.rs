@@ -128,7 +128,8 @@ statements! {
     DEVICE = "SELECT principal, standing, expires_at_ms FROM device WHERE id = ?1";
     DEVICES_IN_USE =
         "SELECT id FROM device WHERE principal = ?1 AND standing = 'active'
-         ORDER BY id LIMIT ?2";
+           AND (expires_at_ms IS NULL OR expires_at_ms > ?2)
+         ORDER BY id LIMIT ?3";
 
     OWN_ROWS = relation_where!(
         "object_kind = ?1 AND object_id = ?2 AND principal = ?3 ORDER BY written"

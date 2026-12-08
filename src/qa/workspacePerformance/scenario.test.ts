@@ -76,6 +76,11 @@ describe("workspace performance scenarios", () => {
 		).toBe("observers");
 		expect(
 			workspacePerformanceQaPhaseFromLocation({
+				search: "?phase=hidden_spaces",
+			}),
+		).toBe("hidden_spaces");
+		expect(
+			workspacePerformanceQaPhaseFromLocation({
 				search: "?phase=native_focus",
 			}),
 		).toBe("native_focus");

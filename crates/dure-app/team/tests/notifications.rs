@@ -484,6 +484,136 @@ fn someone_whose_place_holds_only_on_their_devices_is_reached_all_the_same() {
     assert_eq!(world.run("prn-mina", again), Err(Refusal::MentionOutside));
 }
 
+/// Zoe, in the private channel on her ninth device only.
+fn on_her_laptop(world: &mut World, others: usize, standing: Standing, until: Option<i64>) {
+    let device = |standing, expires_at_ms| DeviceFacts {
+        principal: principal("prn-zoe"),
+        standing,
+        expires_at_ms,
+    };
+    let laptop = DeviceId::new("mdev-zoe-9").expect("valid");
+    let facts = world.host.policy_facts();
+    for nth in 0..others {
+        let id = DeviceId::new(format!("mdev-zoe-{nth}")).expect("valid");
+        facts.add_device(id, device(standing, until));
+    }
+    facts.add_device(laptop.clone(), device(Standing::Active, None));
+    facts.add_row(RelationRow {
+        condition: Condition {
+            devices: Some(vec![laptop]),
+            ..Condition::default()
+        },
+        ..member_row("r-zoe-plans", "prn-zoe", "plans")
+    });
+}
+
+/// Someone is asked about on only so many devices. One that was revoked, or
+/// whose key ran out, takes no place of the one they are on.
+#[test]
+fn a_device_that_is_not_in_use_takes_no_place_of_one_that_is() {
+    let zoe = principal("prn-zoe");
+    for (what, others, standing, until, reached) in [
+        ("revoked", 8, Standing::Removed, None, true),
+        ("run out", 8, Standing::Active, Some(NOW), true),
+        // As many as are asked about, and one more.
+        ("in use", 7, Standing::Active, Some(NOW + 1), true),
+        ("in use", 8, Standing::Active, None, false),
+    ] {
+        let mut world = general();
+        on_her_laptop(&mut world, others, standing, until);
+        let lead = world.register("prn-mina", "lead", None);
+        world.seat("prn-mina", "plans", &lead).expect("seated");
+        let names_her = world.message("plans", None, "Zoe?", &[&zoe]);
+        let named = world.run("prn-mina", names_her);
+        assert_eq!(named.is_ok(), reached, "{others} {what}");
+        let policy = dure_team::policy::Policy::v1();
+        let sent = world.host.notices(&policy, NOW).len();
+        assert_eq!(sent, usize::from(reached), "{others} {what}");
+        // And what she wrote from there still goes out.
+        let from_laptop = dure_team::host::Caller {
+            device: Some(DeviceId::new("mdev-zoe-9").expect("valid")),
+            ..caller("prn-zoe")
+        };
+        let asks = world.message("plans", None, "lead?", &[&lead]);
+        world
+            .host
+            .run(&world.policy, &from_laptop, &asks)
+            .expect("she writes there from her laptop");
+        let delivered = world.link("prn-mina").deliver(NOW).len();
+        assert_eq!(delivered, usize::from(reached), "{others} {what}");
+    }
+}
+
+/// The page of a thread says what its reader said of the thread, whichever
+/// of its messages they ask with. To an agent it says nothing: an agent
+/// follows none.
+#[test]
+fn a_page_of_a_thread_says_whether_its_reader_follows_it() {
+    let mut world = general();
+    let bot = world.register("prn-theo", "bot", None);
+    world.seat("prn-theo", "general", &bot).expect("seated");
+    let starts = world.message("general", None, "the bot starts", &[]);
+    world
+        .as_agent("prn-theo", "bot", NOW, starts)
+        .expect("posted");
+    let thread = |root| Query::Thread {
+        conversation: conversation("general"),
+        root,
+        range: Range::Latest,
+        limit: 5,
+    };
+    let asked = world
+        .link("prn-theo")
+        .ask_as_agent(&agent("bot"), &thread(1), NOW);
+    let Ok(Answer::Messages(page)) = asked else {
+        panic!("a page: {asked:?}");
+    };
+    assert_eq!(page.following, None);
+
+    world
+        .run("prn-zoe", follow("general", 1, false))
+        .expect("said");
+    let reply = world.post("prn-zoe", "general", Some(1), "a reply", &[]);
+    for (person, follows) in [("prn-zoe", false), ("prn-mina", false)] {
+        for root in [1, reply] {
+            let Ok(Answer::Messages(page)) = world.ask(person, thread(root)) else {
+                panic!("a page");
+            };
+            assert_eq!(page.following, Some(follows), "{person} {root}");
+        }
+    }
+    world
+        .run("prn-mina", follow("general", reply, true))
+        .expect("said");
+    for root in [1, reply] {
+        let Ok(Answer::Messages(page)) = world.ask("prn-mina", thread(root)) else {
+            panic!("a page");
+        };
+        assert_eq!(page.following, Some(true), "{root}");
+    }
+}
+
+/// Whoever they muted meanwhile is heard of no more, also through an agent
+/// that worked for them.
+#[test]
+fn an_alert_that_waits_is_not_sent_once_whoever_asked_for_it_is_muted() {
+    let mut world = general();
+    let bot = world.register("prn-theo", "bot", None);
+    world.seat("prn-theo", "general", &bot).expect("seated");
+    world.post("prn-mina", "general", None, "bot, ask Theo", &[&bot]);
+    assert_eq!(world.link("prn-theo").deliver(NOW).len(), 1);
+    let asks = world.message("general", None, "Mina asks", &[&principal("prn-theo")]);
+    world
+        .as_agent("prn-theo", "bot", NOW, asks)
+        .expect("posted");
+    let policy = dure_team::policy::Policy::v1();
+    assert_eq!(world.host.notices(&policy, NOW).len(), 1);
+    world
+        .run("prn-theo", mute("prn-mina", true))
+        .expect("muted");
+    assert!(world.host.notices(&policy, NOW).is_empty());
+}
+
 #[test]
 fn a_thread_is_followed_only_by_who_reads_it_and_alerts_only_them() {
     let mut world = general();

@@ -98,7 +98,8 @@ pub enum Unverified {
     UnknownDevice,
     /// The author did not sign the device's certificate.
     Device,
-    /// The message and its version contradict each other.
+    /// The message and its version contradict each other, or it stands in a
+    /// channel of a visibility this build does not know.
     NoForm,
     /// The device did not sign this message as it stands.
     Signature,
@@ -116,7 +117,7 @@ impl Trust<'_> {
     /// where the log then stands: it holds, and its signer has the authority.
     pub fn next_entry(&self, entry: &LogEntry) -> Result<LogHead, InvalidEntry> {
         let head = self.holds(entry)?;
-        self.authority(&head, entry)?;
+        self.authority(entry)?;
         Ok(head)
     }
 
@@ -172,28 +173,41 @@ impl Trust<'_> {
         }
     }
 
-    /// Checks that an entry that holds takes effect: its signer may do this
-    /// at this point of the log, and it does not go against what the reader
-    /// has seen. `head` is what [`Trust::holds`] said of it.
-    pub fn authority(&self, head: &LogHead, entry: &LogEntry) -> Result<(), NoAuthority> {
+    /// Checks that an entry that holds ([`Trust::holds`]) takes effect: its
+    /// signer may do this at this point of the log, and it does not go
+    /// against what the reader has seen.
+    pub fn authority(&self, entry: &LogEntry) -> Result<(), NoAuthority> {
         let change = &entry.statement.change;
         // The first entry is the root's, or it would not hold.
         if self.log.head() != LogHead::START {
             self.authority_in_the_log(change)?;
         }
-        if !self.log.saw_take_effect(&head.hash) && self.goes_against_what_was_seen(change) {
+        if !self.stands(entry) && self.goes_against_what_was_seen(change) {
             return Err(NoAuthority::SeenGone);
         }
         Ok(())
     }
 
-    /// Whether someone the reader saw go signed it, or is let in by it: they
-    /// sign nothing new, and do not come back by their id or their key.
+    /// Whether an entry counts because it already took effect for the
+    /// reader, though its signer went since. A removal of the reader does
+    /// not: an app drops its keys on one, so it must count by itself each
+    /// time.
+    fn stands(&self, entry: &LogEntry) -> bool {
+        let of_the_reader = match &entry.statement.change {
+            Change::Removal { departed, .. } => self.log.is_reader(&departed.person_key),
+            _ => false,
+        };
+        let hash = entry.hash(self.organization);
+        hash.is_some_and(|hash| self.log.saw_take_effect(&hash)) && !of_the_reader
+    }
+
+    /// Whether someone the reader saw go signed it, or is let in by it. They
+    /// sign nothing new and do not come back, under any id.
     fn goes_against_what_was_seen(&self, change: &Change) -> bool {
         let signer = change.signer().and_then(|signer| self.log.person(signer));
-        let signed = signer.is_some_and(|signer| self.log.saw_go(&signer.member.person()));
+        let signed = signer.is_some_and(|signer| self.log.saw_go(&signer.member.person_key));
         let let_in = match change {
-            Change::Member { member, .. } => self.log.saw_go(&member.person()),
+            Change::Member { member, .. } => self.log.saw_go(&member.person_key),
             _ => false,
         };
         signed || let_in
@@ -244,11 +258,13 @@ impl Trust<'_> {
     }
 
     /// Whether someone is in now, as this reader has it: the log has them as
-    /// in, and the reader never saw them go.
+    /// in, and the reader never saw them go. It is about whoever has this id
+    /// in the log. An app that asks about its own person first compares the
+    /// key that the log gives them.
     pub fn is_in(&self, principal: &PrincipalId) -> bool {
         self.log
             .person(principal)
-            .is_some_and(|person| person.is_in() && !self.log.saw_go(&person.member.person()))
+            .is_some_and(|person| person.is_in() && !self.log.saw_go(&person.member.person_key))
     }
 
     /// The person key of `principal`, while they are in as an owner.
@@ -269,6 +285,12 @@ impl Trust<'_> {
     /// of its own person, and when its own leave was taken. Nothing else a
     /// host shows makes it do that: not a leave it once signed, and not the
     /// removal of someone else whom the host gave the same id.
+    ///
+    /// It asks this only of the log it follows, never of one that was set
+    /// aside or superseded, and acts on it in the reading that shows it: if
+    /// the owner goes later, another reading passes over her removal. So it
+    /// drops its keys, or records that it has to, no later than it saves what
+    /// this reading has seen.
     pub fn was_removed(&self, person: &PersonRef) -> bool {
         self.log.person(&person.principal).is_some_and(|logged| {
             &logged.member.person() == person && matches!(logged.gone, Some(Gone::Removed { .. }))
@@ -277,7 +299,9 @@ impl Trust<'_> {
 
     /// Whether `proof`, an entry from beyond the log, is the removal of
     /// `person` by someone who is an owner for this reader. The log may lack
-    /// the person: they can have been let in again after it ends.
+    /// the person: they can have been let in again after it ends. An entry
+    /// that the app already read somewhere else belongs to a log that was set
+    /// aside or superseded, and proves nothing.
     pub fn proves_removal(&self, person: &PersonRef, proof: &LogEntry) -> bool {
         let Entry { seq, change, .. } = &proof.statement;
         let Change::Removal { by, departed } = change else {
@@ -286,13 +310,20 @@ impl Trust<'_> {
         &departed.person() == person
             && by != &person.principal
             && *seq > self.log.head().seq
+            && !proof
+                .hash(self.organization)
+                .is_some_and(|hash| self.log.saw_entry(&hash))
             && self
                 .owner_key(by)
                 .is_some_and(|key| proof.holds(self.organization, &key, self.keys))
     }
 
-    /// Checks a message as it now stands. `devices` are certificates of its
-    /// author's devices, and may be among others.
+    /// Checks a message as it now stands, and says whose it is. `devices` are
+    /// certificates of its author's devices, and may be among others.
+    ///
+    /// The author is an id and a key. On another log a host can give the id,
+    /// and with it the name of a message, to someone else. So whoever holds a
+    /// message takes an edit or a deletion of it only from the same author.
     ///
     /// It is about what the author signed, so a message from before they
     /// went stays theirs. A host that is asked to take one checks besides
@@ -302,7 +333,7 @@ impl Trust<'_> {
         devices: &[DeviceCertificate],
         written: &Written<'_>,
         signature: &MessageSignature,
-    ) -> Result<(), Unverified> {
+    ) -> Result<PersonRef, Unverified> {
         if written.head.seq > self.log.head().seq {
             return Err(Unverified::AheadOfLog);
         }
@@ -332,27 +363,30 @@ impl Trust<'_> {
         if !author.was_in_at(written.head.seq) {
             return Err(Unverified::NotInThen);
         }
-        Ok(())
+        Ok(author.member.person())
     }
 
     /// The key of `device`, when `person` certified it as theirs. A host may
-    /// give two people's devices one id, so a certificate is found by both.
+    /// give two people's devices one id, and on two logs two people one id as
+    /// well, so it is the person's signature that decides.
     fn device_key<'d>(
         &self,
         person: &LoggedPerson,
         devices: &'d [DeviceCertificate],
         device: &DeviceId,
     ) -> Result<&'d PublicKey, Unverified> {
-        let certificate = devices
+        let mut named = devices
             .iter()
-            .find(|certificate| {
+            .filter(|certificate| {
                 let certified = &certificate.statement;
                 certified.principal == person.member.principal && &certified.device == device
             })
-            .ok_or(Unverified::UnknownDevice)?;
-        if !certificate.holds(self.organization, &person.member.person_key, self.keys) {
-            return Err(Unverified::Device);
-        }
-        Ok(&certificate.statement.device_key)
+            .peekable();
+        named.peek().ok_or(Unverified::UnknownDevice)?;
+        let key = &person.member.person_key;
+        named
+            .find(|certificate| certificate.holds(self.organization, key, self.keys))
+            .map(|certificate| &certificate.statement.device_key)
+            .ok_or(Unverified::Device)
     }
 }

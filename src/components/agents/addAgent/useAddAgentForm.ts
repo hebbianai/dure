@@ -31,6 +31,7 @@ import { t } from "@/lib/i18n";
 import { initialAgentLaunchAccountId } from "@/lib/agents/agentLaunchCredential";
 import { providerSupportsAccountProfiles } from "@/lib/agents/providerCredentials";
 import { supportsStructuredChat } from "@/lib/agents/providers";
+import { useRegisteredAccountSync } from "@/lib/agents/registeredAccountSync";
 import { projectAtPath } from "@/lib/spaces/projectAdd";
 
 /** gh 인증이 준비되지 않았을 때 Github 탭에 띄울 안내. 번역은 여기서 건다 —
@@ -55,6 +56,8 @@ export function useAddAgentForm(
   const projects = useStore((state) => state.projects);
   const sshHosts = useStore((state) => state.sshHosts);
   const accounts = useStore((state) => state.accounts);
+  // The picker offers the logins registered from the CLI too.
+  useRegisteredAccountSync();
 
   const [hostId, setHostId] = useState<string | null>(initialHostId);
   const [project, setProject] = useState<Project | null>(null);

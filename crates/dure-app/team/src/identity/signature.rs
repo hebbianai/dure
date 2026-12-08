@@ -165,7 +165,8 @@ pub struct MessageSignature {
 
 impl Written<'_> {
     /// What the author signs for this version. `None` when the two
-    /// contradict each other. A message as it was posted is signed by the
+    /// contradict each other, and for a channel of a visibility this build
+    /// does not know. A message as it was posted is signed by the
     /// device that posted it. An edit has its time and what the message now
     /// says. A deletion has its time, and the message says nothing. The
     /// author of a direct message is one of its two parties.
@@ -240,5 +241,42 @@ impl Written<'_> {
     ) -> Result<MessageSignature, NotSigned> {
         let value = sign(self.signing_input(organization, &version), keys, key)?;
         Ok(MessageSignature { version, value })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What a newer client called it is not kept, so nobody could check it.
+    #[test]
+    fn a_message_in_a_channel_of_a_visibility_this_build_does_not_know_has_no_signed_form() {
+        let device = DeviceId::new("mdev-theo1").expect("valid");
+        let name = MessageName {
+            principal: PrincipalId::new("prn-theo").expect("valid"),
+            device: device.clone(),
+            client_id: ClientId::new("c-0001").expect("valid"),
+        };
+        let channel = ResourceId::new("design").expect("valid");
+        let organization = OrgId::new("org-harbor").expect("valid");
+        let signed_in = |visibility| {
+            let written = Written {
+                name: &name,
+                place: Place::Channel {
+                    conversation: &channel,
+                    visibility,
+                },
+                head: LogHead::START,
+                thread_root: None,
+                content: Some(Content {
+                    sent_at_ms: 1,
+                    body: "hello",
+                    mentions: &[],
+                }),
+            };
+            written.signing_input(&organization, &Version::posted(device.clone()))
+        };
+        assert!(signed_in(Visibility::Private).is_some());
+        assert!(signed_in(Visibility::Unknown).is_none());
     }
 }
