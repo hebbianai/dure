@@ -41,7 +41,7 @@ pub use command::{
 pub use decide::decide;
 pub use deliver::{Deliver, Dispatch, dispatch};
 pub use directory::{Newcomer, forgotten};
-pub use entries::{Logged, MembersPage};
+pub use entries::{Logged, MAX_REVOKED_ENTRIES, MembersPage};
 pub use facts::HostFacts;
 pub use found::{Founded, Founding, SEAL_WITHIN_MS, found};
 pub use hello::{Answered, FEATURES, Greeting, Hello, Route, You};
