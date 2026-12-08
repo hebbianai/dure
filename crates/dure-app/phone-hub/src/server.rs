@@ -615,32 +615,33 @@ impl LiveConnections {
         let older = |entry: &LiveConnection| {
             watch && entry.watch && !entry.let_go && entry.holder.as_ref() == Some(&holder)
         };
-        let mut leaving = 0;
-        let held: Vec<_> = entries
-            .iter()
-            .filter(|entry| entry.holder.is_some())
-            .filter(|entry| {
-                let ends = entry.let_go || older(entry);
-                leaving += usize::from(ends);
-                !ends || leaving > places::LEAVING
-            })
-            .filter_map(|entry| entry.holder.as_ref())
-            .collect();
-        if !self.budget.has_room(&holder, held.iter().copied(), hosted) {
-            return false;
-        }
+        // One that was let go meanwhile has lost its socket. It takes no place, and no
+        // watch from its device.
         if !entries.iter().any(|entry| entry.id == id && !entry.let_go) {
             return false;
         }
+        let mut leaving = 0;
+        let held: Vec<_> = entries
+            .iter()
+            .filter_map(|entry| Some((entry, entry.holder.as_ref()?)))
+            .filter(|(entry, holder)| {
+                let ends = (entry.let_go || older(entry)) && !holder.stands_aside();
+                leaving += usize::from(ends);
+                !ends || leaving > places::LEAVING
+            })
+            .map(|(_, holder)| holder)
+            .collect();
+        let has_room = self.budget.has_room(&holder, held.iter().copied(), hosted);
+        // Also without room for the new one. A device watches again when it has lost
+        // the older, and the place of that one is what it waits for.
         for entry in entries.iter_mut().filter(|entry| older(entry)) {
             entry.let_go = true;
             let _ = entry.handle.shutdown(std::net::Shutdown::Both);
         }
-        // One that was let go meanwhile has lost its socket. It takes no place.
-        let Some(entry) = entries
-            .iter_mut()
-            .find(|entry| entry.id == id && !entry.let_go)
-        else {
+        if !has_room {
+            return false;
+        }
+        let Some(entry) = entries.iter_mut().find(|entry| entry.id == id) else {
             return false;
         };
         entry.holder = Some(holder);
@@ -723,9 +724,9 @@ impl LiveConnections {
         self.changed.notify_all();
     }
 
-    /// End what this member's device has open. A call is cut: whoever asks again is
-    /// told why. Its watch is told on the spot, by its own thread, and is cut after
-    /// `grace` if that has not happened by then.
+    /// End what this member's device has open, within `grace`. Nothing is cut before:
+    /// a call may be the one that removed it and has yet to be answered, and a watch is
+    /// told why by its own thread ([`ConnectionRegistration::is_ending`]).
     pub(super) fn end_team_device(
         &self,
         organization: &str,
@@ -739,14 +740,9 @@ impl LiveConnections {
         let by = std::time::Instant::now() + grace;
         for entry in entries.iter_mut() {
             let holder = entry.holder.as_ref();
-            if !holder.is_some_and(|holder| holder.is_of(organization, device)) {
-                continue;
-            }
-            entry.let_go = true;
-            if entry.watch {
+            if holder.is_some_and(|holder| holder.is_of(organization, device)) {
+                entry.let_go = true;
                 entry.deadline = Some(entry.deadline.map_or(by, |deadline| deadline.min(by)));
-            } else {
-                let _ = entry.handle.shutdown(std::net::Shutdown::Both);
             }
         }
         self.changed.notify_all();
@@ -1911,15 +1907,15 @@ mod tests {
         Holder::team(places::TeamPlace::Member, organization, &device)
     }
 
-    /// A gate may keep a watch waiting, and a client may ping on. Neither keeps a
-    /// removed device's watch for longer than it takes to say why.
+    /// A gate may keep a watch waiting, and a client may ping on. Neither keeps what a
+    /// removed device has open for longer than it takes to say why.
     #[test]
-    fn a_removed_devices_call_is_cut_and_nothing_prolongs_its_watch() {
+    fn nothing_prolongs_what_a_removed_device_has_open() {
         let link = TeamLink::new();
         link.connections.enforce_deadlines().unwrap();
-        let (mut watching, accepted, watch) = link.dial();
+        let mut open = [link.dial(), link.dial()];
+        let [(_, _, watch), (_, _, call)] = &open;
         assert!(watch.prove_watch(member("org-1", 1), 1, MINUTE));
-        let (mut calling, _accepted, call) = link.dial();
         assert!(call.prove_team(member("org-1", 1), 1, MINUTE));
         assert!(!watch.is_ending());
 
@@ -1927,14 +1923,16 @@ mod tests {
         let removed = std::time::Instant::now();
         link.connections.end_team_device("org-1", "mdev-1", grace);
         assert!(watch.is_ending());
-        assert!(matches!(calling.read(&mut [0]), Ok(0)));
-        assert!(removed.elapsed() < grace, "the call was not cut at once");
-        watch.allow(MINUTE);
-        std::io::Write::write_all(&mut &accepted, b"!").unwrap();
-        let mut heard = Vec::new();
-        watching.read_to_end(&mut heard).unwrap();
-        assert_eq!(heard, b"!");
-        assert!(removed.elapsed() >= grace);
+        for (_, accepted, held) in &open {
+            held.allow(MINUTE);
+            std::io::Write::write_all(&mut &*accepted, b"!").unwrap();
+        }
+        for (peer, _, _) in &mut open {
+            let mut heard = Vec::new();
+            peer.read_to_end(&mut heard).unwrap();
+            assert_eq!(heard, b"!");
+            assert!(removed.elapsed() >= grace);
+        }
         link.connections.close_all();
     }
 
@@ -1956,8 +1954,9 @@ mod tests {
         }
         link.connections.end_team_device("org-1", "mdev-10", MINUTE);
         held.push(link.watch("org-1", 99).expect("the removed one's place"));
+        // With no more of them it has to wait, and what it waits for is ending.
         assert!(link.watch("org-1", 20).is_none());
-        assert!(!held[20].is_ending(), "the older one ended for nothing");
+        assert!(held[20].is_ending(), "a dead watch keeps its place");
         let threads = link.connections.entries.lock().unwrap().len();
         assert_eq!(threads, 28 + places::LEAVING);
         let elsewhere = link.watch("org-2", 1);
@@ -1969,6 +1968,29 @@ mod tests {
         // The first that ended has ended now.
         drop(held.remove(0));
         assert!(link.watch("org-1", 20).is_some());
+    }
+
+    /// The few are the members'. Whoever holds a link could use them up otherwise.
+    #[test]
+    fn whoever_stands_aside_keeps_the_place_until_the_connection_has_ended() {
+        let link = TeamLink::new();
+        let waiting = |device: usize| {
+            let (_, _, registration) = link.dial();
+            let place = places::TeamPlace::Waiting;
+            let holder = Holder::team(place, "org-1", &format!("wait-{device}"));
+            registration
+                .prove_team(holder, 2, MINUTE)
+                .then_some(registration)
+        };
+        let mut held: Vec<_> = (0..4).filter_map(waiting).collect();
+        for device in 0..4 {
+            let device = format!("wait-{device}");
+            link.connections.end_team_device("org-1", &device, MINUTE);
+        }
+        assert!(held.len() == 4 && held.iter().all(ConnectionRegistration::is_ending));
+        assert!(waiting(4).is_none());
+        drop(held.remove(0));
+        assert!(waiting(4).is_some());
     }
 
     /// A connection that made room for others while the gate judged it is gone. It

@@ -663,17 +663,13 @@ fn a_device_that_watches_again_and_again_uses_up_only_its_own_places() {
 /// This gate does not end a wait for a removal. So what the watch hears is what the
 /// hub asked for itself when it ended the watch.
 #[test]
-fn a_removed_devices_connections_end_and_its_watch_hears_why() {
+fn a_removed_devices_watch_ends_and_hears_why() {
     let mut hosted = Hosted::with_clocks(BRISK, |method, frames| match (method, frames) {
         ("next", [b"0"]) => Reply::Refused(REFUSED.to_vec()),
         _ => nothing_happens(method, frames),
     });
     hosted.host.clocks.ping = Duration::from_millis(200);
     let mut removed = watch(&hosted, "mdev-1").expect("a watch");
-    let mut call = hosted.session();
-    greet(&mut call, TeamKind::Query);
-    hello::read_ack(&mut call).expect("acknowledged");
-    frame::read_bytes(&mut call, MAX_TEAM_SMALL_BYTES).expect("opened");
     let mut other = watch(&hosted, "mdev-2").expect("another device's watch");
     // A device's id is its organization's own.
     let elsewhere = TeamHost {
@@ -688,16 +684,32 @@ fn a_removed_devices_connections_end_and_its_watch_hears_why() {
 
     let started = Instant::now();
     hosted.link.close_team_device(ORGANIZATION, "mdev-1");
-    assert_eq!(end_of(&mut call), End::Cut);
     let refused = HubClientError::Refused(REFUSED.to_vec());
     assert_eq!(last_of(&mut removed), refused);
-    assert!(
-        started.elapsed() < relay_dial::LAST_WORDS,
-        "they were waited for"
-    );
+    assert!(started.elapsed() < relay_dial::LAST_WORDS);
     for _ in 0..5 {
         assert!(other.next_frame().is_ok() && elsewhere.next_frame().is_ok());
     }
+}
+
+/// Leaving is a command like any other, and its own device is removed by it before the
+/// answer is written.
+#[test]
+fn a_member_who_leaves_gets_the_answer_to_it() {
+    let link = Arc::new(std::sync::OnceLock::<Arc<RelayLink>>::new());
+    let gates = Arc::clone(&link);
+    let hosted = Hosted::start(move |method, frames| {
+        if method == "command" {
+            let link = gates.get().expect("the link");
+            link.close_team_device(ORGANIZATION, "mdev-1");
+            return frame_of(br#"{"frame":"reply"}"#);
+        }
+        answering(method, frames)
+    });
+    assert!(link.set(Arc::clone(&hosted.link)).is_ok());
+    let call = CommandCall::open(&hosted.host, "client-1", sign).expect("opened");
+    call.send(br#"{"frame":"command"}"#, br#"{"frame":"attestation"}"#)
+        .expect("the answer");
 }
 
 /// A gate that has no refusal for it leaves a lost connection, never the close in

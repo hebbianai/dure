@@ -95,6 +95,11 @@ impl Holder {
         }
     }
 
+    /// Whether it has the places on the side.
+    pub(super) fn stands_aside(&self) -> bool {
+        self.class.stands_aside()
+    }
+
     /// Whether this is the member device or invite `id` of `organization`, whichever
     /// places it takes.
     pub(super) fn is_of(&self, organization: &str, id: &str) -> bool {
@@ -152,9 +157,10 @@ const FLOOR: usize = 4;
 /// is room for four. With more, each has at most this many, whoever comes first.
 const FLOOR_ASIDE: usize = 2;
 
-/// Connections that were let go and whose threads have not ended yet. This many have
-/// given their places up already. Any more of them keep theirs until they have ended,
-/// so that whoever comes back again and again uses up no more threads than places.
+/// Connections that were let go and whose threads have not ended yet. This many
+/// members' have given their places up already. Any more of them, and everyone else's,
+/// keep theirs until they have ended, so that whoever comes back again and again uses
+/// up no more threads than places.
 pub(super) const LEAVING: usize = 4;
 
 impl Budget {
