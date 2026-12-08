@@ -7,9 +7,10 @@ use crate::admission::{Counter, CounterKey, Limit, LimitPlace};
 use crate::conversation::{
     Conversation, Delivery, DeliveryState, Message, NotDelivered, Visibility,
 };
+use crate::file::{Received, Upload};
 use crate::id::{
-    AgentRef, ClientId, DeliveryId, DeviceId, HomeId, LimitKind, PrincipalId, RelationId,
-    ResourceId,
+    AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, HomeId, LimitKind, PrincipalId,
+    RelationId, ResourceId,
 };
 use crate::policy::{Actor, Context, DenyReason, RelationRow, RowError};
 use crate::principal::PrincipalFacts;
@@ -110,6 +111,21 @@ pub enum Command {
         body: String,
         #[serde(default)]
         mentions: Vec<PrincipalId>,
+        /// Files of the author's own, received for this conversation and
+        /// carried by no message yet.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<AttachmentId>,
+        client_id: ClientId,
+    },
+    /// Records a file whose bytes the host's adapter received for a
+    /// conversation. No document is this command: only the adapter that
+    /// measured the bytes builds it, so nobody else says how large a file
+    /// is or what its hash is.
+    #[serde(skip)]
+    Upload {
+        conversation: ResourceId,
+        name: String,
+        received: Received,
         client_id: ClientId,
     },
     Edit {
@@ -125,6 +141,14 @@ pub enum Command {
     Moderate {
         conversation: ResourceId,
         seq: u64,
+    },
+    /// Gives a message one reaction of the caller's, or with `on: false`
+    /// takes it back. Doing either twice changes nothing.
+    React {
+        conversation: ResourceId,
+        seq: u64,
+        emoji: String,
+        on: bool,
     },
     /// An agent's backend says what became of a delivery.
     Settle {
@@ -179,6 +203,10 @@ pub enum Reply {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         not_delivered: Vec<NotDelivered>,
     },
+    /// The file is kept, under this id, for its uploader to attach.
+    Uploaded {
+        attachment: AttachmentId,
+    },
 }
 
 /// Why a command was not carried out. Nothing was changed.
@@ -194,6 +222,9 @@ pub enum Refusal {
     /// The delivery an agent's turn is said to have started with went to
     /// nobody of that agent's owner.
     DeliveryNotYours,
+    /// The delivery an agent's turn is said to have started with is not one
+    /// its backend took.
+    DeliveryNotTaken,
     /// The command needs the caller's own backend, and the transport proved
     /// none.
     NoHome,
@@ -207,6 +238,20 @@ pub enum Refusal {
     ClientIdReused,
     InvalidName(&'static str),
     InvalidBody(&'static str),
+    InvalidReaction(&'static str),
+    InvalidFile(&'static str),
+    TooManyAttachments,
+    /// No such file for the author to attach, or for the asker to fetch
+    /// through that message. Someone else's file, one of another
+    /// conversation and one a message already carries are as unknown as one
+    /// that does not exist.
+    UnknownAttachment,
+    /// The host's disk has less free than it keeps: it takes no more files
+    /// for now.
+    DiskLow,
+    /// The message carries as many reactions, or as many kinds of them, as
+    /// one message may.
+    TooManyReactions,
     TooManyMentions,
     /// A mentioned principal cannot read the conversation, or is no party
     /// of a direct one.
@@ -268,7 +313,8 @@ pub enum Change {
     /// a change can say what was taken away.
     RevokeRelation(RelationRow),
     /// Appends the message, makes its sequence number the conversation's
-    /// newest, and counts it on the message it replies to.
+    /// newest, counts it on the message it replies to, and records that it
+    /// carries its files.
     AppendMessage(Message),
     EditMessage {
         conversation: ResourceId,
@@ -276,11 +322,23 @@ pub enum Change {
         body: String,
         edited_at_ms: i64,
     },
-    /// Empties the body and marks the message deleted. Its place stays.
+    /// Empties the body, drops the message's reactions and its files with
+    /// their bytes, and marks it deleted. Its place stays.
     DeleteMessage {
         conversation: ResourceId,
         seq: u64,
         deleted_at_ms: i64,
+    },
+    /// Keeps a file that was received, with its bytes.
+    PutUpload(Upload),
+    /// Adds `principal`'s reaction to the message, or takes it away. A
+    /// kind nobody gives any more is gone from the message.
+    SetReaction {
+        conversation: ResourceId,
+        seq: u64,
+        principal: PrincipalId,
+        emoji: String,
+        on: bool,
     },
     AddDelivery(Delivery),
     SettleDelivery {
@@ -325,4 +383,5 @@ pub trait IdSource {
     fn principal(&mut self) -> PrincipalId;
     fn message(&mut self) -> ResourceId;
     fn delivery(&mut self) -> DeliveryId;
+    fn attachment(&mut self) -> AttachmentId;
 }
