@@ -21,6 +21,7 @@
 //! until that count runs out: a few seconds after its last dial.
 
 mod deadline;
+mod dials;
 mod places;
 pub mod proof;
 mod rates;
@@ -30,6 +31,7 @@ pub use rates::DialRate;
 pub use sources::Sources;
 
 use deadline::ReadUntil;
+use dials::{Dials, HubAnswer};
 use dure_hub_protocol::frame::{self, FrameError};
 use dure_hub_protocol::relay::{
     MAX_RELAY_FRAME_BYTES, RELAY_PROTOCOL_VERSION, RelayAnswer, RelayChallenge, RelayControlEvent,
@@ -43,7 +45,6 @@ use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::{Builder, JoinHandle};
 use std::time::{Duration, Instant};
@@ -206,8 +207,8 @@ pub struct Relay {
     /// `server_id` 에 처음 등록한 인증서의 지문. 허브가 끊겨도 남는다 —
     /// 남지 않으면 잠깐 꺼진 사이에 다른 인증서가 그 자리를 가져간다.
     pins: Mutex<HashMap<String, String>>,
-    /// 폰이 와서 허브의 데이터 연결을 기다리는 자리들.
-    pending: Mutex<HashMap<String, Sender<TcpStream>>>,
+    /// The clients that wait for their hub's answer.
+    dials: Dials,
     places: ClientPlaces,
     dial_rates: DialRates,
     sources: Sources,
@@ -295,7 +296,7 @@ impl Relay {
         Self {
             live: Mutex::default(),
             pins: Mutex::default(),
-            pending: Mutex::default(),
+            dials: Dials::default(),
             places: ClientPlaces::new(limits.clients_per_server),
             dial_rates: DialRates::new(limits.dial_rate, MAX_DIAL_SOURCES),
             sources: Sources::default(),
@@ -412,10 +413,10 @@ fn serve_one(stream: TcpStream, relay: &Arc<Relay>) {
 
     match hello.role {
         RelayRole::HubControl => serve_hub_control(stream, &hello.server_id, relay, deadline),
-        RelayRole::HubData => serve_hub_data(stream, &hello, relay),
-        // Not answered yet: the connection closes and the waiting client runs
-        // into its timeout, as with a relay that does not know the role.
-        RelayRole::HubDecline => {}
+        // The hub's answers to a client it was told of. They hand over a socket
+        // or nothing, and say nothing back.
+        RelayRole::HubData => relay.dials.accept(&hello, stream),
+        RelayRole::HubDecline => relay.dials.decline(&hello),
         RelayRole::Client => serve_client(stream, &hello.server_id, source, relay),
     }
 }
@@ -586,37 +587,29 @@ fn serve_client(stream: TcpStream, server_id: &str, source: Source, relay: &Arc<
         return;
     };
 
-    let Some(connection_id) = fresh_id() else {
+    let Some(dial) = relay.dials.open(server_id) else {
         return;
     };
-    let (sender, receiver): (Sender<TcpStream>, Receiver<TcpStream>) = channel();
-    {
-        let Ok(mut pending) = relay.pending.lock() else {
-            return;
-        };
-        pending.insert(connection_id.clone(), sender);
-    }
 
     let called = control.send(&RelayControlEvent::Incoming {
-        connection_id: connection_id.clone(),
+        connection_id: dial.connection_id().to_string(),
     });
     if called.is_err() {
-        forget_pending(relay, &connection_id);
         turn_away(&stream, RelayUnavailable::Offline);
         return;
     }
 
-    let hub_stream = match receiver.recv_timeout(PAIR_TIMEOUT) {
-        Ok(hub_stream) => hub_stream,
-        Err(_) => {
-            forget_pending(relay, &connection_id);
+    let hub_stream = match dial.wait(PAIR_TIMEOUT) {
+        Some(HubAnswer::Accepts(hub_stream)) => hub_stream,
+        Some(HubAnswer::Declines) => {
+            turn_away(&stream, RelayUnavailable::Busy);
+            return;
+        }
+        None => {
             turn_away(&stream, RelayUnavailable::Timeout);
             return;
         }
     };
-    // 자리는 한 번만 쓰인다. 여기까지 왔으면 데이터 연결이 이미 가져갔지만,
-    // 실패 경로에서 남을 수 있으므로 확실히 지운다.
-    forget_pending(relay, &connection_id);
 
     // 양쪽에 "여기부터 바이트다" 를 알린다. 순서가 중요하다 — 허브 쪽을 먼저
     // 풀어 주면 폰이 아직 이 프레임을 읽기 전에 TLS 첫 바이트가 도착한다.
@@ -634,40 +627,6 @@ fn serve_client(stream: TcpStream, server_id: &str, source: Source, relay: &Arc<
 /// Tell a client why it isn't paired. Its connection ends with this.
 fn turn_away(client: &TcpStream, reason: RelayUnavailable) {
     let _ = write_frame(client, &RelayAnswer::Unavailable { reason });
-}
-
-/// 허브의 데이터 연결. 자리를 찾아 자기 소켓을 넘기고 물러난다.
-fn serve_hub_data(stream: TcpStream, hello: &RelayHello, relay: &Arc<Relay>) {
-    let Some(connection_id) = hello.connection_id.as_deref() else {
-        return;
-    };
-    let sender = {
-        let Ok(mut pending) = relay.pending.lock() else {
-            return;
-        };
-        pending.remove(connection_id)
-    };
-    let Some(sender) = sender else {
-        // 없는 자리다 — 만료됐거나, 이미 쓰였거나, 지어낸 값이다. 셋을
-        // 구별해 답하지 않는다: 구별해 주면 `connection_id` 를 찍어 보는 쪽이
-        // 어느 값이 살아 있었는지 알게 된다.
-        return;
-    };
-    // 이 소켓의 주인이 폰 스레드로 넘어간다. 실패하면 폰이 이미 포기한 것이다.
-    let _ = sender.send(stream);
-}
-
-fn forget_pending(relay: &Arc<Relay>, connection_id: &str) {
-    if let Ok(mut pending) = relay.pending.lock() {
-        pending.remove(connection_id);
-    }
-}
-
-/// 추측할 수 없는 값 하나. 소지가 곧 자격이므로 이것이 약하면 전부 약해진다.
-fn fresh_id() -> Option<String> {
-    let mut bytes = [0u8; 16];
-    SystemRandom::new().fill(&mut bytes).ok()?;
-    Some(encode_nonce(&bytes))
 }
 
 /// 두 소켓을 잇는다. 여기서부터 이 프로세스는 내용을 보지 않는다.

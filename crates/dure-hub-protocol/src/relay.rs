@@ -67,13 +67,14 @@ pub enum RelayRole {
     /// 라우터가 아니라 프로토콜을 아는 참여자가 된다.
     HubData,
     /// A hub that will not serve a connection the relay announced, naming it
-    /// by its `connection_id`. Holding that id is the right to decline, as it
-    /// is the right to accept.
+    /// by its `connection_id` and the `server_id` it was announced on. Holding
+    /// that id is the right to decline, as it is the right to accept.
     ///
     /// The relay then answers the waiting client
-    /// [`RelayUnavailable::Busy`] at once. A relay that does not know the role
-    /// drops this hello and the client gets [`RelayUnavailable::Timeout`], as
-    /// it does from a hub that says nothing.
+    /// [`RelayUnavailable::Busy`] at once. It says nothing back to the hub,
+    /// and nothing to a decline it doesn't take. A relay that does not know
+    /// the role drops this hello and the client gets
+    /// [`RelayUnavailable::Timeout`], as it does from a hub that says nothing.
     HubDecline,
     /// 붙으려는 폰.
     Client,
