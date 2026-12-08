@@ -24,7 +24,7 @@ use std::time::Duration;
 pub const MAX_TEAM_SMALL_BYTES: usize = 4 * 1024;
 
 /// A frame that asks, or answers with one thing: `query`, `command`, `reply`,
-/// `refused`, `challenge`, `reveal`.
+/// `refused`, `challenge`, `request`.
 pub const MAX_TEAM_REQUEST_BYTES: usize = 64 * 1024;
 
 /// A page: `answer`, `watched`.
