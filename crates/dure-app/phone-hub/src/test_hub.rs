@@ -39,7 +39,7 @@ pub struct TestHub {
     port: u16,
     token: String,
     certificate: Vec<u8>,
-    _root: tempfile::TempDir,
+    root: tempfile::TempDir,
 }
 
 impl TestHub {
@@ -69,8 +69,18 @@ impl TestHub {
             port,
             token,
             certificate: certificate.der,
-            _root: root,
+            root,
         }
+    }
+
+    /// The labels of the devices registered now.
+    pub fn devices(&self) -> Vec<String> {
+        DeviceRegistry::new(self.root.path())
+            .list()
+            .unwrap()
+            .into_iter()
+            .map(|device| device.label)
+            .collect()
     }
 
     /// Greet the hub with `request` as the paired phone; the stream is left

@@ -26,6 +26,7 @@ export const PUSH_GATE_SCOPES = Object.freeze([
   "relay",
   "sampler",
   "script-tests",
+  "team-qa",
   "terminal-state-protocol",
   "tooling",
 ]);
@@ -448,22 +449,27 @@ function scopesForKnownPath(path) {
   // The phone and the hub both link this, and it is the only definition of the
   // bytes between them — so a change here has to gate both consumers, not just
   // its own tests: the hub (crates/dure-app/phone-hub), the desktop that
-  // hosts it, and the shared hub client. It does not reach hmux: the crate
-  // deliberately depends on nothing from that workspace.
+  // hosts it, the shared hub client, and the team scenarios that speak it from
+  // both ends. It does not reach hmux: the crate deliberately depends on
+  // nothing from that workspace.
   if (path.startsWith("crates/dure-hub-protocol/")) {
-    return ["app-core", "desktop", "hub-client", "hub-protocol", "mobile-rust", "relay"];
+    return ["app-core", "desktop", "hub-client", "hub-protocol", "mobile-rust", "relay", "team-qa"];
   }
-  // No product links the hub client yet, so its own suite is the whole
-  // consumer set. Each crate that links it adds its gate here.
+  // No product links the hub client yet. The team scenarios do, so they run
+  // with its own suite. Each crate that links it adds its gate here.
   if (path.startsWith("crates/dure-hub-client/")) {
-    return ["hub-client"];
+    return ["hub-client", "team-qa"];
+  }
+  // QA only: no product and no other crate links the team scenarios.
+  if (path.startsWith("crates/dure-team-qa/")) {
+    return ["team-qa"];
   }
   // The relay is a separately deployed service and no shipped product code
-  // links it. The phone hub and the hub client do take it as a
-  // *dev*-dependency: both dial a real relay in their tests rather than a
-  // stand-in, so a change here can break either suite on its own.
+  // links it. The phone hub, the hub client and the team scenarios do take it
+  // as a *dev*-dependency: they dial a real relay in their tests rather than
+  // a stand-in, so a change here can break any of those suites on its own.
   if (path.startsWith("crates/dure-relay/")) {
-    return ["app-core", "hub-client", "relay"];
+    return ["app-core", "hub-client", "relay", "team-qa"];
   }
   // The feedback intake is a separately deployed service too, and unlike the
   // relay no crate takes it even as a dev-dependency — nothing in this

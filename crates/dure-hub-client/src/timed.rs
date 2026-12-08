@@ -1,9 +1,9 @@
-//! The one deadline over opening a connection.
+//! A socket that has to be done by a given moment.
 
 use crate::HubClientError;
 use dure_hub_protocol::hello;
 use std::io::{self, Read, Write};
-use std::net::TcpStream;
+use std::net::{Shutdown, TcpStream};
 use std::time::{Duration, Instant};
 
 /// How long opening a connection may take: the relay's introduction, TLS and
@@ -15,25 +15,40 @@ pub const OPEN_BUDGET: Duration = Duration::from_secs(30);
 /// is the protocol's.
 const IO_TIMEOUT: Duration = hello::CLIENT_READ_TIMEOUT;
 
-/// A socket that is still being opened, and the moment it has to be open by.
+/// A socket and the moment by which what it is used for has to be done: first
+/// opening the connection, then each team call or each frame of a watch.
 ///
 /// A socket's own timeout starts again at every read, so a relay that sends a
 /// byte now and then could hold a caller for hours. Here every read and write
-/// waits at most for what is left of the deadline.
-/// [`crate::handshake`] gives the ordinary socket back.
+/// waits at most for what is left until that moment.
 #[derive(Debug)]
-pub struct OpeningSocket {
+pub struct TimedSocket {
     stream: TcpStream,
     deadline: Instant,
 }
 
-impl OpeningSocket {
+impl TimedSocket {
     pub(crate) fn new(stream: TcpStream, deadline: Instant) -> Self {
         Self { stream, deadline }
     }
 
-    /// The socket once the hub has acknowledged: no deadline, and the
-    /// protocol's wait for each read and write.
+    /// What comes next has `budget`, from now.
+    pub(crate) fn allow(&mut self, budget: Duration) {
+        self.deadline = Instant::now() + budget;
+    }
+
+    /// Another handle to the same socket.
+    pub(crate) fn second_handle(&self) -> io::Result<TcpStream> {
+        self.stream.try_clone()
+    }
+
+    /// End the connection for every handle to it.
+    pub(crate) fn close(&self) {
+        let _ = self.stream.shutdown(Shutdown::Both);
+    }
+
+    /// The plain socket: no deadline, and the protocol's wait for each read and
+    /// write.
     pub(crate) fn opened(self) -> TcpStream {
         set_timeouts(&self.stream, IO_TIMEOUT);
         self.stream
@@ -51,7 +66,7 @@ pub(crate) fn time_left(deadline: Instant) -> io::Result<Duration> {
     if left.is_zero() {
         Err(io::Error::new(
             io::ErrorKind::TimedOut,
-            "the connection was not open in time",
+            "the time for this connection ran out",
         ))
     } else {
         Ok(left)
@@ -66,22 +81,38 @@ fn set_timeouts(stream: &TcpStream, wait: Duration) {
     let _ = stream.set_write_timeout(Some(wait));
 }
 
-impl Read for OpeningSocket {
+impl Read for TimedSocket {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         self.arm()?;
         self.stream.read(buffer)
     }
 }
 
-impl Write for OpeningSocket {
+impl Write for TimedSocket {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
         self.arm()?;
-        self.stream.write(buffer)
+        match self.stream.write(buffer) {
+            // The other side has gone. What it wrote before may still be here to
+            // read, and rustls would hold on to these bytes and fail every read
+            // over them. Everything written is followed by a read, which finds
+            // either that answer or the end of the connection.
+            Err(error) if has_gone(&error) => Ok(buffer.len()),
+            outcome => outcome,
+        }
     }
 
     fn flush(&mut self) -> io::Result<()> {
         self.stream.flush()
     }
+}
+
+fn has_gone(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::BrokenPipe
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::ConnectionAborted
+    )
 }
 
 pub(crate) fn unreachable(error: io::Error) -> HubClientError {
@@ -102,10 +133,33 @@ mod tests {
         let (mut peer, _) = listener.accept().expect("accepted");
         peer.write_all(b"here").expect("written");
 
-        let mut socket = OpeningSocket::new(stream, Instant::now());
+        let mut socket = TimedSocket::new(stream, Instant::now());
 
         for outcome in [socket.read(&mut [0; 4]), socket.write(b"hello")] {
             assert_eq!(outcome.expect_err("late").kind(), io::ErrorKind::TimedOut);
         }
+    }
+
+    /// The peer answers and goes without reading, so the connection is reset
+    /// and the second write fails. Windows drops what had arrived, so there the
+    /// read finds the end instead.
+    #[test]
+    fn what_a_peer_wrote_before_it_went_is_read_after_writes_to_it_failed() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+        let stream = TcpStream::connect(listener.local_addr().expect("bound")).expect("connected");
+        let (mut peer, _) = listener.accept().expect("accepted");
+        peer.write_all(b"no").expect("answered");
+        drop(peer);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut socket = TimedSocket::new(stream, deadline);
+
+        for _ in 0..3 {
+            assert_eq!(socket.write(b"hello").expect("passed over"), 5);
+            std::thread::sleep(Duration::from_millis(50));
+        }
+
+        let mut answer = [0; 2];
+        let read = socket.read(&mut answer);
+        assert!(matches!(read, Ok(2)) || cfg!(windows), "{read:?}");
     }
 }

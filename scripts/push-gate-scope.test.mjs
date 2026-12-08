@@ -163,12 +163,19 @@ describe("push-gate-scope", () => {
       "hub-protocol",
       "mobile-rust",
       "relay",
+      "team-qa",
     ]);
   });
 
-  it("gates the hub client through its own verification only", () => {
+  it("gates the hub client through its own verification and the team scenarios that link it", () => {
     for (const path of ["crates/dure-hub-client/src/lib.rs", "crates/dure-hub-client/Cargo.lock"]) {
-      expect(classifyChangedPaths([path])).toEqual(["hub-client"]);
+      expect(classifyChangedPaths([path])).toEqual(["hub-client", "team-qa"]);
+    }
+  });
+
+  it("gates the team scenarios through their own verification only", () => {
+    for (const path of ["crates/dure-team-qa/src/fake.rs", "crates/dure-team-qa/Cargo.lock"]) {
+      expect(classifyChangedPaths([path])).toEqual(["team-qa"]);
     }
   });
 
@@ -179,6 +186,7 @@ describe("push-gate-scope", () => {
       "app-core",
       "hub-client",
       "relay",
+      "team-qa",
     ]);
     // 폰은 릴레이 크레이트를 링크하지 않는다 — 릴레이로 나가 붙는 것은
     // 노트북이고, 폰은 그 결과로 이어진 소켓만 본다.
