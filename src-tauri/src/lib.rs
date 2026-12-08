@@ -2164,6 +2164,9 @@ pub fn run() {
                         server::start(app_handle, cli_request_broker, app_instance);
                     }
                 })?;
+            if let Err(error) = hub::host::start(app.handle()) {
+                eprintln!("[hub] The phone connection is off until Dure starts again: {error}");
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
