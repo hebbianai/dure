@@ -65,9 +65,10 @@ impl Link {
 /// and the refusals it may be dialling.
 const RELAY_OWN: usize = 2 + MAX_DECLINES;
 
-/// The hub's links. The desktop app hosts the phones' two; the backend the
-/// phones' relay link and the team's. Counting all three covers either, and a
-/// process that hosts them all.
+/// The hub's links. The desktop app hosts the phones' two, and the backend the
+/// phones' relay link. The team's is the backend's to host once it hosts
+/// organizations (#1433). Counting all three covers either, and a process that
+/// hosts them all.
 const LINKS: [Link; 3] = [
     // The phones' listener on the local network: its socket, and one it
     // accepted past its places and closes again at once.
@@ -94,7 +95,9 @@ const HUB_LINKS: usize = {
 const NEEDED: libc::rlim_t = (HUB_LINKS + REST_OF_PROCESS) as libc::rlim_t;
 
 // Half of the target stays free beyond what is counted, for what the counts
-// miss. A link that serves more has to count less, or raise the target.
+// miss: a link restarted while the old one's connections still end, and the
+// backend's screen link. A link that serves more has to count less, or raise
+// the target.
 const _: () = assert!(NEEDED * 2 <= TARGET);
 
 /// A process's open-file limit, before and after [`raise`].
