@@ -226,6 +226,17 @@ mod tests {
     }
 
     #[test]
+    fn a_late_answer_does_not_let_a_settled_hello_explain_a_use_again() {
+        let mut uses = KeyUses::default();
+        let (early, lost) = (uses.send(), uses.send());
+        uses.unanswered(lost);
+        // The host never saw the lost one, and this answer settles that.
+        assert_eq!(one(&mut uses, 2), Use::Own);
+        assert_eq!(uses.opened(early, 1), Use::Own);
+        assert_eq!(one(&mut uses, 4), Use::Elsewhere);
+    }
+
+    #[test]
     fn a_higher_answer_that_came_first_is_the_restored_host_s_too() {
         let mut uses = KeyUses::default();
         assert_eq!(one(&mut uses, 1), Use::Own);
