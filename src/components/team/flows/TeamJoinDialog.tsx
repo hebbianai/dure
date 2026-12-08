@@ -1,13 +1,15 @@
-import { CircleCheck, ShieldAlert } from "lucide-react";
+import { ShieldAlert } from "lucide-react";
 import { type ReactNode, useRef, useState } from "react";
 import { DialogActionFooter } from "@/components/common/DialogActionFooter";
 import { FormField } from "@/components/common/FormField";
 import { TeamInlineNotice } from "@/components/team/TeamNotice";
-import { useFlowRequest, useTeamFlows } from "@/components/team/flows/TeamFlowsContext";
+import { TeamFlowDialog } from "@/components/team/flows/TeamFlowDialog";
+import {
+	useFlowRequest,
+	useTeamFlows,
+} from "@/components/team/flows/TeamFlowsContext";
 import { ConfirmationButton } from "@/components/ui/button";
 import {
-	Dialog,
-	DialogContent,
 	DialogDescription,
 	DialogFooter,
 	DialogHeader,
@@ -68,9 +70,14 @@ function JoinFromLink() {
 		<>
 			<DialogHeader>
 				<DialogTitle>{t("team.flows.join.title")}</DialogTitle>
-				<DialogDescription>{t("team.flows.join.description")}</DialogDescription>
+				<DialogDescription>
+					{t("team.flows.join.description")}
+				</DialogDescription>
 			</DialogHeader>
-			<FormField label={t("team.flows.join.link")} error={problem && <TeamInlineNotice notice={problem} />}>
+			<FormField
+				label={t("team.flows.join.link")}
+				error={problem && <TeamInlineNotice notice={problem} />}
+			>
 				<Input
 					autoFocus
 					value={link}
@@ -100,7 +107,9 @@ function JoinFromLink() {
 					</div>
 					<FormField
 						label={t("team.flows.yourName")}
-						description={t("team.flows.join.yourNameHint", { name: preview.organizationName })}
+						description={t("team.flows.join.yourNameHint", {
+							name: preview.organizationName,
+						})}
 					>
 						<Input
 							value={displayName}
@@ -108,7 +117,8 @@ function JoinFromLink() {
 							readOnly={busy}
 							onChange={(event) => setDisplayName(event.target.value)}
 							onKeyDown={(event) => {
-								if (event.key === "Enter" && !event.nativeEvent.isComposing) join();
+								if (event.key === "Enter" && !event.nativeEvent.isComposing)
+									join();
 							}}
 						/>
 					</FormField>
@@ -132,7 +142,9 @@ function JoinFromLink() {
 function JoinCode({ code }: { code: string }) {
 	return (
 		<p
-			aria-label={t("team.flows.join.codeLabel", { code: formatJoinCode(code) })}
+			aria-label={t("team.flows.join.codeLabel", {
+				code: formatJoinCode(code),
+			})}
 			className="m-0 py-2 text-center text-3xl font-semibold tracking-[0.12em] text-foreground tabular-nums"
 		>
 			{formatJoinCode(code)}
@@ -140,16 +152,14 @@ function JoinCode({ code }: { code: string }) {
 	);
 }
 
-/** A status line under the code: what has already happened on the
- * inviter's side. */
-function Status({ children, done = false }: { children: ReactNode; done?: boolean }) {
+/** What the join waits for once the person has confirmed the match. */
+function Waiting({ children }: { children: ReactNode }) {
 	return (
-		<p role="status" className="m-0 flex items-center justify-center gap-1.5 text-xs text-muted-foreground">
-			{done ? (
-				<CircleCheck aria-hidden="true" className="size-3.5 text-foreground" />
-			) : (
-				<DureLoader decorative size={14} />
-			)}
+		<p
+			role="status"
+			className="m-0 flex items-center justify-center gap-1.5 text-xs text-muted-foreground"
+		>
+			<DureLoader decorative size={14} />
 			{children}
 		</p>
 	);
@@ -201,14 +211,22 @@ function JoinProgressView({ join }: { join: TeamJoin }) {
 			return (
 				<>
 					<DialogHeader>
-						<DialogTitle>{t("team.flows.join.codeTitle", { name: inviter })}</DialogTitle>
-						<DialogDescription>{t("team.flows.join.codeDescription", { name: inviter })}</DialogDescription>
+						<DialogTitle>
+							{t("team.flows.join.codeTitle", { name: inviter })}
+						</DialogTitle>
+						<DialogDescription>
+							{t("team.flows.join.codeDescription", { name: inviter })}
+						</DialogDescription>
 					</DialogHeader>
 					<JoinCode code={progress.code} />
-					{progress.admitted ? (
-						<Status done>{t("team.flows.join.admitted", { name: inviter })}</Status>
-					) : (
-						progress.matched && <Status>{t("team.flows.join.admitting", { name: inviter })}</Status>
+					{/* Nothing says the inviter admitted them before they confirm
+					    the match themselves: a host, or someone who changed the
+					    link, can make "admitted" true; only their own check
+					    stops it (5.5, 5.6). */}
+					{progress.matched && (
+						<Waiting>
+							{t("team.flows.join.admitting", { name: inviter })}
+						</Waiting>
 					)}
 					{notice && <TeamInlineNotice notice={notice} />}
 					{progress.matched ? (
@@ -229,8 +247,12 @@ function JoinProgressView({ join }: { join: TeamJoin }) {
 			return (
 				<>
 					<DialogHeader>
-						<DialogTitle>{t("team.flows.join.joinedTitle", { name })}</DialogTitle>
-						<DialogDescription>{t("team.flows.join.joinedDescription", { name: inviter })}</DialogDescription>
+						<DialogTitle>
+							{t("team.flows.join.joinedTitle", { name })}
+						</DialogTitle>
+						<DialogDescription>
+							{t("team.flows.join.joinedDescription", { name: inviter })}
+						</DialogDescription>
 					</DialogHeader>
 					<DialogFooter>
 						<ConfirmationButton
@@ -248,7 +270,9 @@ function JoinProgressView({ join }: { join: TeamJoin }) {
 			return (
 				<>
 					<DialogHeader>
-						<DialogTitle>{t("team.flows.join.endedTitle", { name })}</DialogTitle>
+						<DialogTitle>
+							{t("team.flows.join.endedTitle", { name })}
+						</DialogTitle>
 					</DialogHeader>
 					<TeamInlineNotice notice={{ reason: progress.reason }} />
 					<DialogFooter>
@@ -266,13 +290,13 @@ function JoinProgressView({ join }: { join: TeamJoin }) {
  * opens it again. */
 export function TeamJoinDialog({ join }: { join?: string }) {
 	const { snapshot } = useTeamFlows();
-	const close = useTeamFlowsView((view) => view.close);
-	const running = join === undefined ? undefined : snapshot.joins.find((each) => each.id === join);
+	const running =
+		join === undefined
+			? undefined
+			: snapshot.joins.find((each) => each.id === join);
 	return (
-		<Dialog open onOpenChange={(next) => !next && close()}>
-			<DialogContent className="sm:max-w-md">
-				{running ? <JoinProgressView join={running} /> : <JoinFromLink />}
-			</DialogContent>
-		</Dialog>
+		<TeamFlowDialog>
+			{running ? <JoinProgressView join={running} /> : <JoinFromLink />}
+		</TeamFlowDialog>
 	);
 }

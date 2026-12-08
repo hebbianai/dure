@@ -33,8 +33,9 @@ import type {
 
 export type TeamInviteRole = "member" | "owner" | "viewer";
 
-/** A phone paired with this computer's hub. Paired phones reach the
- * workspace this computer hosts as its owner, so creating one lists them. */
+/** A phone paired with this computer's hub, from the hub's own device list.
+ * Paired phones reach the workspace this computer hosts as its owner, so
+ * creating one lists them; removing one stays Settings → Mobile's. */
 export interface TeamPairedPhone {
 	id: string;
 	label: string;
@@ -120,7 +121,7 @@ export interface TeamFlowsSnapshot {
 	joins: readonly TeamJoin[];
 }
 
-interface TeamCreateDraft {
+export interface TeamCreateDraft {
 	name: string;
 	/** How the creator is shown to the people who join. */
 	displayName: string;
@@ -137,9 +138,9 @@ interface TeamInviteDraft {
 /** Every management request (create, invite, cancel, admit, refuse) asks
  * the OS for the person's presence first; its reason says what it is for. */
 export interface TeamFlowsActions {
-	/** Removes a phone from this computer's hub, as Settings → Mobile does. */
-	removePhone(phone: string): Promise<TeamOutcome>;
-	create(draft: TeamCreateDraft): Promise<TeamOutcome<{ organization: OrganizationId }>>;
+	create(
+		draft: TeamCreateDraft,
+	): Promise<TeamOutcome<{ organization: OrganizationId }>>;
 	/** The link is the invite: the app keeps no copy of it once shown. */
 	invite(
 		organization: OrganizationId,
@@ -153,11 +154,17 @@ export interface TeamFlowsActions {
 		organization: OrganizationId,
 		principal: PrincipalId,
 	): Promise<TeamOutcome<{ leftOut: readonly ConversationId[] }>>;
-	refuse(organization: OrganizationId, principal: PrincipalId): Promise<TeamOutcome>;
+	refuse(
+		organization: OrganizationId,
+		principal: PrincipalId,
+	): Promise<TeamOutcome>;
 	readLink(link: string): Promise<TeamOutcome<{ invite: TeamLinkPreview }>>;
 	/** Starts the one join a link allows. A failure before the host took
 	 * anything may be tried again; after that the join only ends. */
-	join(link: string, displayName: string): Promise<TeamOutcome<{ join: string }>>;
+	join(
+		link: string,
+		displayName: string,
+	): Promise<TeamOutcome<{ join: string }>>;
 	/** The person says the inviter heard the same number. Where the keys are
 	 * bound to this app, the OS asks again, quoting it. */
 	confirmMatch(join: string): Promise<TeamOutcome>;

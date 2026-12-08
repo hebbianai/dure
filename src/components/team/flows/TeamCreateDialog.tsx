@@ -1,13 +1,15 @@
 import { Laptop, Smartphone } from "lucide-react";
-import { type KeyboardEvent, type ReactNode, useState } from "react";
+import { type KeyboardEvent, type ReactNode, useRef, useState } from "react";
 import { DialogActionFooter } from "@/components/common/DialogActionFooter";
 import { DialogNotice } from "@/components/common/DialogNotice";
 import { FormField } from "@/components/common/FormField";
 import { TeamInlineNotice } from "@/components/team/TeamNotice";
-import { useFlowRequest, useTeamFlows } from "@/components/team/flows/TeamFlowsContext";
+import { TeamFlowDialog } from "@/components/team/flows/TeamFlowDialog";
 import {
-	Dialog,
-	DialogContent,
+	useFlowRequest,
+	useTeamFlows,
+} from "@/components/team/flows/TeamFlowsContext";
+import {
 	DialogDescription,
 	DialogFooter,
 	DialogHeader,
@@ -16,8 +18,13 @@ import {
 import { ConfirmationButton } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { t } from "@/lib/i18n";
-import type { TeamPairedPhone } from "@/lib/team/flows/flowsModel";
+import type {
+	TeamCreateDraft,
+	TeamPairedPhone,
+} from "@/lib/team/flows/flowsModel";
 import { useTeamFlowsView } from "@/lib/team/flows/flowsViewStore";
+import { createClientId } from "@/lib/team/flows/workspaceFlows";
+import { openSettingsPage } from "@/lib/settings/settingsBus";
 import type { OrganizationId } from "@/lib/team/teamModel";
 
 /** A fact about what creating means, beside its glyph: quiet, because it
@@ -25,41 +32,61 @@ import type { OrganizationId } from "@/lib/team/teamModel";
 function Fact({ icon, children }: { icon: ReactNode; children: ReactNode }) {
 	return (
 		<div className="flex gap-2.5 text-xs leading-[18px] text-muted-foreground">
-			<span className="flex h-[18px] shrink-0 items-center [&_svg]:size-3.5">{icon}</span>
+			<span className="flex h-[18px] shrink-0 items-center [&_svg]:size-3.5">
+				{icon}
+			</span>
 			<div className="min-w-0 flex-1">{children}</div>
 		</div>
 	);
 }
 
-/** A phone paired with this computer, with the hub's own removal. */
-function PairedPhoneRow({ phone }: { phone: TeamPairedPhone }) {
-	const { actions } = useTeamFlows();
-	const { busy, notice, run } = useFlowRequest();
+/** The phones paired with this computer, by name. Removing one is
+ * Settings → Mobile's, which knows what to do when a phone cannot be
+ * reached; this only sends the person there. */
+function PairedPhones({
+	phones,
+	onManage,
+}: {
+	phones: readonly TeamPairedPhone[];
+	onManage(): void;
+}) {
 	return (
-		<li className="flex flex-col gap-1 py-1.5">
-			<div className="flex items-center gap-2">
-				<span className="min-w-0 flex-1 truncate text-xs text-sidebar-foreground">{phone.label}</span>
-				<button
-					type="button"
-					disabled={busy}
-					className="shrink-0 text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline disabled:opacity-50"
-					onClick={() => void run(() => actions.removePhone(phone.id))}
-				>
-					{busy ? t("team.flows.create.removingPhone") : t("team.flows.create.removePhone")}
-				</button>
-			</div>
-			{notice && <TeamInlineNotice notice={notice} />}
-		</li>
+		<>
+			<ul
+				aria-label={t("team.flows.create.phonesList")}
+				className="m-0 mt-1.5 list-none p-0"
+			>
+				{phones.map((phone) => (
+					<li
+						key={phone.id}
+						className="truncate py-0.5 text-xs text-sidebar-foreground"
+					>
+						{phone.label}
+					</li>
+				))}
+			</ul>
+			<button
+				type="button"
+				className="mt-1.5 text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground"
+				onClick={onManage}
+			>
+				{t("team.flows.create.managePhones")}
+			</button>
+		</>
 	);
 }
 
-function CreateForm({ onCreated }: { onCreated(organization: OrganizationId, name: string): void }) {
+function CreateForm({
+	onCreated,
+}: {
+	onCreated(organization: OrganizationId, name: string): void;
+}) {
 	const { snapshot, actions } = useTeamFlows();
 	const close = useTeamFlowsView((view) => view.close);
 	const [name, setName] = useState("");
 	const [displayName, setDisplayName] = useState("");
-	// Kept while the form is open: sending again names the same workspace.
-	const [clientId] = useState(() => crypto.randomUUID());
+	// The last draft sent: sending it again names the same workspace.
+	const sent = useRef<TeamCreateDraft>(undefined);
 	const { busy, notice, run } = useFlowRequest();
 	const { hosting } = snapshot;
 	if (!hosting.available) {
@@ -80,7 +107,12 @@ function CreateForm({ onCreated }: { onCreated(organization: OrganizationId, nam
 	const ready = name.trim() !== "" && displayName.trim() !== "";
 	const create = () => {
 		if (!ready) return;
-		const draft = { name: name.trim(), displayName: displayName.trim(), clientId };
+		const named = { name: name.trim(), displayName: displayName.trim() };
+		const draft = {
+			...named,
+			clientId: createClientId(sent.current, named, () => crypto.randomUUID()),
+		};
+		sent.current = draft;
 		void run(
 			() => actions.create(draft),
 			({ organization }) => onCreated(organization, draft.name),
@@ -93,7 +125,9 @@ function CreateForm({ onCreated }: { onCreated(organization: OrganizationId, nam
 		<>
 			<DialogHeader>
 				<DialogTitle>{t("team.flows.create.title")}</DialogTitle>
-				<DialogDescription>{t("team.flows.create.description")}</DialogDescription>
+				<DialogDescription>
+					{t("team.flows.create.description")}
+				</DialogDescription>
 			</DialogHeader>
 			<div className="grid gap-4 py-1">
 				<FormField label={t("team.flows.create.name")}>
@@ -121,15 +155,19 @@ function CreateForm({ onCreated }: { onCreated(organization: OrganizationId, nam
 				</FormField>
 			</div>
 			<div className="grid gap-3">
-				<Fact icon={<Laptop aria-hidden="true" />}>{t("team.flows.create.hostsHere")}</Fact>
+				<Fact icon={<Laptop aria-hidden="true" />}>
+					{t("team.flows.create.hostsHere")}
+				</Fact>
 				{hosting.phones.length > 0 && (
 					<Fact icon={<Smartphone aria-hidden="true" />}>
 						{t("team.flows.create.phones")}
-						<ul aria-label={t("team.flows.create.phonesList")} className="m-0 mt-1 list-none p-0">
-							{hosting.phones.map((phone) => (
-								<PairedPhoneRow key={phone.id} phone={phone} />
-							))}
-						</ul>
+						<PairedPhones
+							phones={hosting.phones}
+							onManage={() => {
+								close();
+								openSettingsPage("mobile");
+							}}
+						/>
 					</Fact>
 				)}
 			</div>
@@ -149,13 +187,21 @@ function CreateForm({ onCreated }: { onCreated(organization: OrganizationId, nam
 /** After create: the workspace is there, and the one thing to do before
  * anything else is name a second owner, since a lost owner key cannot be
  * recovered yet (section 6, step 3). */
-function Created({ organization, name }: { organization: OrganizationId; name: string }) {
+function Created({
+	organization,
+	name,
+}: {
+	organization: OrganizationId;
+	name: string;
+}) {
 	const { open, close } = useTeamFlowsView();
 	return (
 		<>
 			<DialogHeader>
 				<DialogTitle>{t("team.flows.created.title", { name })}</DialogTitle>
-				<DialogDescription>{t("team.flows.created.description")}</DialogDescription>
+				<DialogDescription>
+					{t("team.flows.created.description")}
+				</DialogDescription>
 			</DialogHeader>
 			<DialogNotice>{t("team.flows.created.secondOwner")}</DialogNotice>
 			<DialogActionFooter
@@ -170,17 +216,19 @@ function Created({ organization, name }: { organization: OrganizationId; name: s
 
 /** Create a team workspace that this computer's backend hosts. */
 export function TeamCreateDialog() {
-	const close = useTeamFlowsView((view) => view.close);
-	const [created, setCreated] = useState<{ organization: OrganizationId; name: string }>();
+	const [created, setCreated] = useState<{
+		organization: OrganizationId;
+		name: string;
+	}>();
 	return (
-		<Dialog open onOpenChange={(next) => !next && close()}>
-			<DialogContent className="sm:max-w-md">
-				{created ? (
-					<Created organization={created.organization} name={created.name} />
-				) : (
-					<CreateForm onCreated={(organization, name) => setCreated({ organization, name })} />
-				)}
-			</DialogContent>
-		</Dialog>
+		<TeamFlowDialog>
+			{created ? (
+				<Created organization={created.organization} name={created.name} />
+			) : (
+				<CreateForm
+					onCreated={(organization, name) => setCreated({ organization, name })}
+				/>
+			)}
+		</TeamFlowDialog>
 	);
 }

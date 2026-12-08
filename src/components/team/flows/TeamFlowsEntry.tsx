@@ -13,10 +13,16 @@ import { TeamInviteDialog } from "@/components/team/flows/TeamInviteDialog";
 import { TeamJoinDialog } from "@/components/team/flows/TeamJoinDialog";
 import { TeamWaitingDialog } from "@/components/team/flows/TeamWaitingDialog";
 import { Button } from "@/components/ui/button";
-import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
+import {
+	DropdownMenuItem,
+	DropdownMenuSeparator,
+} from "@/components/ui/dropdown-menu";
 import { t } from "@/lib/i18n";
 import { useTeamFlowsView } from "@/lib/team/flows/flowsViewStore";
-import { joinNeedsPerson, joinStatusKey } from "@/lib/team/flows/workspaceFlows";
+import {
+	joinNeedsPerson,
+	joinStatusKey,
+} from "@/lib/team/flows/workspaceFlows";
 import { organizationControls } from "@/lib/team/grantedControls";
 import { cn } from "@/lib/utils";
 
@@ -29,7 +35,11 @@ export function TeamFlowsMenuItems() {
 		<>
 			<DropdownMenuSeparator />
 			{organization && may.invite && (
-				<DropdownMenuItem onSelect={() => open({ kind: "invite", organization: organization.id })}>
+				<DropdownMenuItem
+					onSelect={() =>
+						open({ kind: "invite", organization: organization.id })
+					}
+				>
 					{t("team.flows.menu.invite", { name: organization.name })}
 				</DropdownMenuItem>
 			)}
@@ -63,7 +73,9 @@ function FlowRow({
 			className="flex h-7 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-xs text-sidebar-foreground outline-none hover:bg-glass-tint-hover focus-visible:ring-2 focus-visible:ring-ring/50"
 			onClick={onOpen}
 		>
-			<span className="flex shrink-0 text-muted-foreground [&_svg]:size-3.5">{icon}</span>
+			<span className="flex shrink-0 text-muted-foreground [&_svg]:size-3.5">
+				{icon}
+			</span>
 			<span className="min-w-0 flex-1 truncate">{label}</span>
 			<span
 				className={cn(
@@ -84,7 +96,9 @@ export function TeamFlowsRows() {
 	const { snapshot } = useTeamFlows();
 	const { organization } = useChannelsSelection();
 	const open = useTeamFlowsView((view) => view.open);
-	const waiting = organization ? (snapshot.waiting.get(organization.id) ?? []) : [];
+	const waiting = organization
+		? (snapshot.waiting.get(organization.id) ?? [])
+		: [];
 	const ready = waiting.filter((each) => each.stage === "ready").length;
 	if (snapshot.joins.length === 0 && waiting.length === 0) return null;
 	return (
@@ -105,7 +119,9 @@ export function TeamFlowsRows() {
 					label={t("team.flows.waiting.row")}
 					status={String(waiting.length)}
 					attention={ready > 0}
-					onOpen={() => open({ kind: "waiting", organization: organization.id })}
+					onOpen={() =>
+						open({ kind: "waiting", organization: organization.id })
+					}
 				/>
 			)}
 		</div>
@@ -124,7 +140,12 @@ export function TeamWorkspaceMain() {
 			description={t("team.flows.start.description")}
 			action={
 				<div className="grid gap-2">
-					<Button type="button" size="sm" className="w-full" onClick={() => open({ kind: "create" })}>
+					<Button
+						type="button"
+						size="sm"
+						className="w-full"
+						onClick={() => open({ kind: "create" })}
+					>
 						{t("team.flows.start.create")}
 					</Button>
 					<Button
@@ -153,7 +174,13 @@ export function TeamFlowsDialogs() {
 			// over to the progress of another.
 			return <TeamJoinDialog key={dialog.join ?? "new"} join={dialog.join} />;
 		case "invite":
-			return <TeamInviteDialog key={dialog.organization} organization={dialog.organization} role={dialog.role} />;
+			return (
+				<TeamInviteDialog
+					key={dialog.organization}
+					organization={dialog.organization}
+					role={dialog.role}
+				/>
+			);
 		case "waiting":
 			return <TeamWaitingDialog organization={dialog.organization} />;
 		default:

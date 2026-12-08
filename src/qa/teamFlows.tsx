@@ -4,7 +4,13 @@
 // person's app. `?qaTeamFlows=owner|joiner|start|unavailable|many|test`
 // picks what the stand-in starts with; `&dialog=create|join|invite|waiting`
 // opens a flow at once. main.tsx mounts it under import.meta.env.DEV only.
-import { useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import {
+	useLayoutEffect,
+	useMemo,
+	useRef,
+	useState,
+	useSyncExternalStore,
+} from "react";
 import { TeamChannelsPane } from "@/components/team/TeamChannelsPane";
 import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
 import { TeamFlowsProvider } from "@/components/team/flows/TeamFlowsContext";
@@ -15,7 +21,10 @@ import {
 	TeamWorkspaceMain,
 } from "@/components/team/flows/TeamFlowsEntry";
 import { useChannelsView } from "@/lib/team/channelsViewStore";
-import { type TeamFlowDialog, useTeamFlowsView } from "@/lib/team/flows/flowsViewStore";
+import {
+	type TeamFlowDialog,
+	useTeamFlowsView,
+} from "@/lib/team/flows/flowsViewStore";
 import type { TeamChannelsSnapshot } from "@/lib/team/teamModel";
 import { fixtureActions } from "@/qa/teamChannels";
 import { teamChannelsFixture } from "@/qa/teamChannelsFixture";
@@ -32,11 +41,17 @@ const MEMBER_ACTIONS = ["organization.read", "conversation.create", "dm.open"];
 
 /** The fixture's person as an owner of every team organization in it. */
 function asOwner(snapshot: TeamChannelsSnapshot): TeamChannelsSnapshot {
-	const owned = new Set(snapshot.organizations.filter((each) => !each.personal).map((each) => each.id));
+	const owned = new Set(
+		snapshot.organizations
+			.filter((each) => !each.personal)
+			.map((each) => each.id),
+	);
 	return {
 		...snapshot,
 		organizations: snapshot.organizations.map((each) =>
-			owned.has(each.id) ? { ...each, granted: [...each.granted, ...OWNER_ACTIONS] } : each,
+			owned.has(each.id)
+				? { ...each, granted: [...each.granted, ...OWNER_ACTIONS] }
+				: each,
 		),
 		conversations: new Map(
 			[...snapshot.conversations].map(([organization, list]) => [
@@ -44,7 +59,10 @@ function asOwner(snapshot: TeamChannelsSnapshot): TeamChannelsSnapshot {
 				owned.has(organization)
 					? list.map((each) =>
 							each.conversation.kind === "channel"
-								? { ...each, granted: [...each.granted, "conversation.member.add"] }
+								? {
+										...each,
+										granted: [...each.granted, "conversation.member.add"],
+									}
 								: each,
 						)
 					: list,
@@ -56,16 +74,23 @@ function asOwner(snapshot: TeamChannelsSnapshot): TeamChannelsSnapshot {
 /** At the milestone the Channels view lists team workspaces only; the
  * start seed has none yet. */
 function channelsFor(seed: TeamFlowsSeed): TeamChannelsSnapshot {
-	const fixture = teamChannelsFixture(seed === "many" ? "many" : "few").snapshot;
-	if (seed === "start" || seed === "joiner") return { ...fixture, organizations: [] };
+	const fixture = teamChannelsFixture(
+		seed === "many" ? "many" : "few",
+	).snapshot;
+	if (seed === "start" || seed === "joiner")
+		return { ...fixture, organizations: [] };
 	return asOwner({
 		...fixture,
 		organizations: fixture.organizations.filter((each) => !each.personal),
 	});
 }
 
-function withWorkspace(snapshot: TeamChannelsSnapshot, workspace: FakeWorkspace): TeamChannelsSnapshot {
-	if (snapshot.organizations.some((each) => each.id === workspace.id)) return snapshot;
+function withWorkspace(
+	snapshot: TeamChannelsSnapshot,
+	workspace: FakeWorkspace,
+): TeamChannelsSnapshot {
+	if (snapshot.organizations.some((each) => each.id === workspace.id))
+		return snapshot;
 	return {
 		...snapshot,
 		organizations: [
@@ -74,27 +99,46 @@ function withWorkspace(snapshot: TeamChannelsSnapshot, workspace: FakeWorkspace)
 				id: workspace.id,
 				name: workspace.name,
 				personal: false,
-				granted: workspace.owner ? [...MEMBER_ACTIONS, ...OWNER_ACTIONS] : MEMBER_ACTIONS,
+				granted: workspace.owner
+					? [...MEMBER_ACTIONS, ...OWNER_ACTIONS]
+					: MEMBER_ACTIONS,
 			},
 		],
-		organizationMembers: new Map(snapshot.organizationMembers).set(workspace.id, [snapshot.viewer]),
+		organizationMembers: new Map(snapshot.organizationMembers).set(
+			workspace.id,
+			[snapshot.viewer],
+		),
 		conversations: new Map(snapshot.conversations).set(workspace.id, []),
 	};
 }
 
-function startDialog(value: string | null, organization: string | undefined): TeamFlowDialog | null {
+function startDialog(
+	value: string | null,
+	organization: string | undefined,
+): TeamFlowDialog | null {
 	if (value === "create") return { kind: "create" };
 	if (value === "join") return { kind: "join" };
-	if (organization && value === "invite") return { kind: "invite", organization };
-	if (organization && value === "waiting") return { kind: "waiting", organization };
+	if (organization && value === "invite")
+		return { kind: "invite", organization };
+	if (organization && value === "waiting")
+		return { kind: "waiting", organization };
 	return null;
 }
 
-export function TeamFlowsQaRoot({ seed, dialog }: { seed: TeamFlowsSeed; dialog: string | null }) {
+export function TeamFlowsQaRoot({
+	seed,
+	dialog,
+}: {
+	seed: TeamFlowsSeed;
+	dialog: string | null;
+}) {
 	const [snapshot, setSnapshot] = useState(() => channelsFor(seed));
 	const current = useRef(snapshot);
 	current.current = snapshot;
-	const actions = useMemo(() => fixtureActions(() => current.current, setSnapshot), []);
+	const actions = useMemo(
+		() => fixtureActions(() => current.current, setSnapshot),
+		[],
+	);
 	const source = useMemo(() => ({ snapshot, actions }), [snapshot, actions]);
 	const fake = useMemo(
 		() =>
@@ -105,7 +149,10 @@ export function TeamFlowsQaRoot({ seed, dialog }: { seed: TeamFlowsSeed; dialog:
 		[seed],
 	);
 	const flows = useSyncExternalStore(fake.subscribe, fake.getSnapshot);
-	const flowsSource = useMemo(() => ({ snapshot: flows, actions: fake.actions }), [flows, fake]);
+	const flowsSource = useMemo(
+		() => ({ snapshot: flows, actions: fake.actions }),
+		[flows, fake],
+	);
 	useLayoutEffect(() => {
 		const first = current.current.organizations[0]?.id;
 		if (first) useChannelsView.getState().selectOrganization(first);
@@ -115,7 +162,10 @@ export function TeamFlowsQaRoot({ seed, dialog }: { seed: TeamFlowsSeed; dialog:
 	return (
 		<TeamChannelsProvider source={source}>
 			<TeamFlowsProvider source={flowsSource}>
-				<div data-qa-team-flows={seed} className="flex h-screen min-h-0 bg-sidebar p-2 pl-0">
+				<div
+					data-qa-team-flows={seed}
+					className="flex h-screen min-h-0 bg-sidebar p-2 pl-0"
+				>
 					<TeamChannelsPane
 						className="w-64 shrink-0 pt-1"
 						menu={<TeamFlowsMenuItems />}

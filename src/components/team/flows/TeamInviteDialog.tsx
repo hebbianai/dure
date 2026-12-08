@@ -5,11 +5,13 @@ import { DialogNotice } from "@/components/common/DialogNotice";
 import { useCopyFeedback } from "@/components/common/useCopyFeedback";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { TeamInlineNotice } from "@/components/team/TeamNotice";
-import { useFlowRequest, useTeamFlows } from "@/components/team/flows/TeamFlowsContext";
+import { TeamFlowDialog } from "@/components/team/flows/TeamFlowDialog";
+import {
+	useFlowRequest,
+	useTeamFlows,
+} from "@/components/team/flows/TeamFlowsContext";
 import { Button, ConfirmationButton } from "@/components/ui/button";
 import {
-	Dialog,
-	DialogContent,
 	DialogDescription,
 	DialogFooter,
 	DialogHeader,
@@ -19,7 +21,10 @@ import { Label } from "@/components/ui/label";
 import { Segmented } from "@/components/ui/segmented";
 import { Input } from "@/components/ui/input";
 import { t } from "@/lib/i18n";
-import type { TeamInviteRole, TeamOpenInvite } from "@/lib/team/flows/flowsModel";
+import type {
+	TeamInviteRole,
+	TeamOpenInvite,
+} from "@/lib/team/flows/flowsModel";
 import { useTeamFlowsView } from "@/lib/team/flows/flowsViewStore";
 import {
 	INVITE_ROLES,
@@ -28,7 +33,11 @@ import {
 	inviteRoleLabel,
 	invitesInOrder,
 } from "@/lib/team/flows/workspaceFlows";
-import type { ConversationId, OrganizationId, TeamListedConversation } from "@/lib/team/teamModel";
+import type {
+	ConversationId,
+	OrganizationId,
+	TeamListedConversation,
+} from "@/lib/team/teamModel";
 import { momentLabel } from "@/lib/team/teamTime";
 import { cn } from "@/lib/utils";
 
@@ -57,9 +66,17 @@ function ChannelChoice({
 			)}
 			onClick={onToggle}
 		>
-			<Glyph aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
-			<span className="min-w-0 flex-1 truncate">{listed.conversation.name}</span>
-			<Check aria-hidden="true" className={cn("size-3.5 shrink-0", !chosen && "invisible")} />
+			<Glyph
+				aria-hidden="true"
+				className="size-3.5 shrink-0 text-muted-foreground"
+			/>
+			<span className="min-w-0 flex-1 truncate">
+				{listed.conversation.name}
+			</span>
+			<Check
+				aria-hidden="true"
+				className={cn("size-3.5 shrink-0", !chosen && "invisible")}
+			/>
 		</button>
 	);
 }
@@ -82,7 +99,9 @@ function OpenInviteRow({
 					{t(inviteRoleLabel(invite.role))}
 					<span className="text-muted-foreground">
 						{" · "}
-						{t("team.flows.invite.until", { time: momentLabel(invite.expiresAtMs, Date.now()) })}
+						{t("team.flows.invite.until", {
+							time: momentLabel(invite.expiresAtMs, Date.now()),
+						})}
 						{channels > 0 &&
 							` · ${channels === 1 ? t("team.flows.invite.channelCount.one") : t("team.flows.invite.channelCount", { count: channels })}`}
 					</span>
@@ -91,7 +110,9 @@ function OpenInviteRow({
 					type="button"
 					disabled={busy}
 					className="shrink-0 text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline disabled:opacity-50"
-					onClick={() => void run(() => actions.cancelInvite(organization, invite.key))}
+					onClick={() =>
+						void run(() => actions.cancelInvite(organization, invite.key))
+					}
 				>
 					{busy ? t("team.flows.confirming") : t("team.flows.invite.cancel")}
 				</button>
@@ -118,13 +139,19 @@ function InviteForm({
 	const { busy, notice, run } = useFlowRequest();
 	const channelsLabel = useId();
 	const name =
-		channelsSource.snapshot.organizations.find((each) => each.id === organization)?.name ?? "";
-	const channels = inviteChannels(channelsSource.snapshot.conversations.get(organization) ?? []);
+		channelsSource.snapshot.organizations.find(
+			(each) => each.id === organization,
+		)?.name ?? "";
+	const channels = inviteChannels(
+		channelsSource.snapshot.conversations.get(organization) ?? [],
+	);
 	const open = invitesInOrder(snapshot.invites.get(organization) ?? []);
 	const full = chosen.length >= MAX_INVITE_CONVERSATIONS;
 	const roleWords = INVITE_ROLES.find((each) => each.role === role);
 	const toggle = (id: ConversationId) =>
-		setChosen((list) => (list.includes(id) ? list.filter((each) => each !== id) : [...list, id]));
+		setChosen((list) =>
+			list.includes(id) ? list.filter((each) => each !== id) : [...list, id],
+		);
 	const make = () =>
 		void run(
 			() => actions.invite(organization, { role, conversations: chosen }),
@@ -134,7 +161,9 @@ function InviteForm({
 		<>
 			<DialogHeader>
 				<DialogTitle>{t("team.flows.invite.title", { name })}</DialogTitle>
-				<DialogDescription>{t("team.flows.invite.description")}</DialogDescription>
+				<DialogDescription>
+					{t("team.flows.invite.description")}
+				</DialogDescription>
 			</DialogHeader>
 			<div className="grid gap-2">
 				<Segmented
@@ -142,9 +171,16 @@ function InviteForm({
 					aria-label={t("team.flows.invite.role")}
 					value={role}
 					onChange={setRole}
-					options={INVITE_ROLES.map((each) => ({ value: each.role, label: t(each.label) }))}
+					options={INVITE_ROLES.map((each) => ({
+						value: each.role,
+						label: t(each.label),
+					}))}
 				/>
-				{roleWords && <p className="m-0 text-meta text-muted-foreground">{t(roleWords.description)}</p>}
+				{roleWords && (
+					<p className="m-0 text-meta text-muted-foreground">
+						{t(roleWords.description)}
+					</p>
+				)}
 			</div>
 			{channels.length > 0 && (
 				<div className="grid gap-1.5">
@@ -166,19 +202,28 @@ function InviteForm({
 					</div>
 					{full && (
 						<p className="m-0 text-meta text-muted-foreground">
-							{t("team.flows.invite.channelsFull", { count: MAX_INVITE_CONVERSATIONS })}
+							{t("team.flows.invite.channelsFull", {
+								count: MAX_INVITE_CONVERSATIONS,
+							})}
 						</p>
 					)}
 				</div>
 			)}
 			{open.length > 0 && (
-				<section aria-label={t("team.flows.invite.open")} className="grid gap-0.5">
+				<section
+					aria-label={t("team.flows.invite.open")}
+					className="grid gap-0.5"
+				>
 					<h3 className="m-0 text-meta font-medium text-muted-foreground">
 						{t("team.flows.invite.openCount", { count: open.length })}
 					</h3>
 					<ul className="m-0 max-h-40 list-none overflow-y-auto p-0">
 						{open.map((invite) => (
-							<OpenInviteRow key={invite.key} organization={organization} invite={invite} />
+							<OpenInviteRow
+								key={invite.key}
+								organization={organization}
+								invite={invite}
+							/>
 						))}
 					</ul>
 				</section>
@@ -197,7 +242,13 @@ function InviteForm({
 
 /** The link, shown once: the app keeps no copy of the invite's key, so
  * closing this is the end of it (3.3). */
-function InviteLink({ link, expiresAtMs }: { link: string; expiresAtMs: number }) {
+function InviteLink({
+	link,
+	expiresAtMs,
+}: {
+	link: string;
+	expiresAtMs: number;
+}) {
 	const close = useTeamFlowsView((view) => view.close);
 	const { status, copy } = useCopyFeedback();
 	return (
@@ -205,7 +256,9 @@ function InviteLink({ link, expiresAtMs }: { link: string; expiresAtMs: number }
 			<DialogHeader>
 				<DialogTitle>{t("team.flows.link.title")}</DialogTitle>
 				<DialogDescription>
-					{t("team.flows.link.description", { time: momentLabel(expiresAtMs, Date.now()) })}
+					{t("team.flows.link.description", {
+						time: momentLabel(expiresAtMs, Date.now()),
+					})}
 				</DialogDescription>
 			</DialogHeader>
 			<div className="grid gap-2">
@@ -218,9 +271,20 @@ function InviteLink({ link, expiresAtMs }: { link: string; expiresAtMs: number }
 					onFocus={(event) => event.currentTarget.select()}
 				/>
 				<div className="flex items-center gap-2">
-					<Button type="button" size="sm" variant="outline" onClick={() => void copy(link)}>
-						{status === "copied" ? <Check data-icon="inline-start" /> : <Copy data-icon="inline-start" />}
-						{status === "copied" ? t("team.flows.link.copied") : t("team.flows.link.copy")}
+					<Button
+						type="button"
+						size="sm"
+						variant="outline"
+						onClick={() => void copy(link)}
+					>
+						{status === "copied" ? (
+							<Check data-icon="inline-start" />
+						) : (
+							<Copy data-icon="inline-start" />
+						)}
+						{status === "copied"
+							? t("team.flows.link.copied")
+							: t("team.flows.link.copy")}
 					</Button>
 					{status === "failed" && (
 						<span role="status" className="text-meta text-status-warn">
@@ -230,9 +294,13 @@ function InviteLink({ link, expiresAtMs }: { link: string; expiresAtMs: number }
 				</div>
 			</div>
 			<DialogNotice>{t("team.flows.link.once")}</DialogNotice>
-			<p className="m-0 text-xs text-muted-foreground">{t("team.flows.link.next")}</p>
+			<p className="m-0 text-xs text-muted-foreground">
+				{t("team.flows.link.next")}
+			</p>
 			<DialogFooter>
-				<ConfirmationButton onClick={close}>{t("common.done")}</ConfirmationButton>
+				<ConfirmationButton onClick={close}>
+					{t("common.done")}
+				</ConfirmationButton>
 			</DialogFooter>
 		</>
 	);
@@ -246,26 +314,19 @@ export function TeamInviteDialog({
 	organization: OrganizationId;
 	role?: TeamInviteRole;
 }) {
-	const close = useTeamFlowsView((view) => view.close);
 	const [made, setMade] = useState<{ link: string; expiresAtMs: number }>();
 	return (
-		<Dialog open onOpenChange={(next) => !next && close()}>
-			<DialogContent
-				className="sm:max-w-md"
-				// Closing a shown link loses it, so only its own Done closes it.
-				dismiss={made ? "none" : "all"}
-				showCloseButton={!made}
-			>
-				{made ? (
-					<InviteLink link={made.link} expiresAtMs={made.expiresAtMs} />
-				) : (
-					<InviteForm
-						organization={organization}
-						initialRole={role}
-						onMade={(link, expiresAtMs) => setMade({ link, expiresAtMs })}
-					/>
-				)}
-			</DialogContent>
-		</Dialog>
+		// Closing a shown link loses it, so only its own Done closes it.
+		<TeamFlowDialog closable={!made}>
+			{made ? (
+				<InviteLink link={made.link} expiresAtMs={made.expiresAtMs} />
+			) : (
+				<InviteForm
+					organization={organization}
+					initialRole={role}
+					onMade={(link, expiresAtMs) => setMade({ link, expiresAtMs })}
+				/>
+			)}
+		</TeamFlowDialog>
 	);
 }

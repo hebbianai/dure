@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { TeamWaitingJoin } from "@/lib/team/flows/flowsModel";
 import {
+	createClientId,
 	formatJoinCode,
 	inviteChannels,
 	invitesInOrder,
@@ -26,7 +27,11 @@ function listed(
 	};
 }
 
-function waiting(principal: string, stage: TeamWaitingJoin["stage"], expiresAtMs: number): TeamWaitingJoin {
+function waiting(
+	principal: string,
+	stage: TeamWaitingJoin["stage"],
+	expiresAtMs: number,
+): TeamWaitingJoin {
 	return {
 		principal,
 		displayName: principal,
@@ -50,12 +55,40 @@ describe("formatJoinCode", () => {
 	});
 });
 
+describe("createClientId", () => {
+	const mint = () => "new";
+	it("keeps the last id for the same draft, so a retry names the same workspace", () => {
+		const last = { name: "Harbor", displayName: "Mina", clientId: "first" };
+		expect(
+			createClientId(last, { name: "Harbor", displayName: "Mina" }, mint),
+		).toBe("first");
+	});
+
+	it("makes a new id for a changed draft or a first send: that is another request", () => {
+		const last = { name: "Harbor", displayName: "Mina", clientId: "first" };
+		expect(
+			createClientId(last, { name: "Harbour", displayName: "Mina" }, mint),
+		).toBe("new");
+		expect(
+			createClientId(last, { name: "Harbor", displayName: "Mina K" }, mint),
+		).toBe("new");
+		expect(
+			createClientId(undefined, { name: "Harbor", displayName: "Mina" }, mint),
+		).toBe("new");
+	});
+});
+
 describe("inviteChannels", () => {
 	it("offers the channels the inviter can add a person to or join, by name, and never a direct conversation", () => {
 		const offered = inviteChannels([
 			listed("c-z", "channel", ["conversation.member.add"], "zeta"),
 			listed("c-a", "channel", ["conversation.join"], "alpha"),
-			listed("c-read", "channel", ["conversation.read", "message.post"], "read-only"),
+			listed(
+				"c-read",
+				"channel",
+				["conversation.read", "message.post"],
+				"read-only",
+			),
 			listed("d-1", "dm", ["conversation.member.add", "conversation.join"]),
 		]);
 		expect(offered.map((each) => each.conversation.id)).toEqual(["c-a", "c-z"]);
@@ -69,7 +102,11 @@ describe("lists", () => {
 			waiting("ready-late", "ready", 9),
 			waiting("ready-soon", "ready", 2),
 		]);
-		expect(order.map((each) => each.principal)).toEqual(["ready-soon", "ready-late", "answering-soon"]);
+		expect(order.map((each) => each.principal)).toEqual([
+			"ready-soon",
+			"ready-late",
+			"answering-soon",
+		]);
 	});
 
 	it("lists open invites by the one that ends soonest", () => {
@@ -87,9 +124,15 @@ describe("a join's line", () => {
 		expect(joinNeedsPerson({ ...code, matched: false })).toBe(true);
 		expect(joinNeedsPerson({ ...code, matched: true })).toBe(false);
 		expect(joinNeedsPerson({ stage: "waiting" })).toBe(false);
-		expect(joinStatusKey({ ...code, matched: false })).toBe("team.flows.join.status.code");
-		expect(joinStatusKey({ ...code, matched: true })).toBe("team.flows.join.status.admitting");
-		expect(joinStatusKey({ stage: "ended", reason: "join_refused" })).toBe("team.flows.join.status.ended");
+		expect(joinStatusKey({ ...code, matched: false })).toBe(
+			"team.flows.join.status.code",
+		);
+		expect(joinStatusKey({ ...code, matched: true })).toBe(
+			"team.flows.join.status.admitting",
+		);
+		expect(joinStatusKey({ stage: "ended", reason: "join_refused" })).toBe(
+			"team.flows.join.status.ended",
+		);
 	});
 });
 
@@ -124,6 +167,9 @@ describe("the flows' reasons", () => {
 			"hosting.update",
 			"hosting.platform",
 		];
-		for (const reason of reasons) expect(noticeKey(reason), reason).not.toBe(noticeKey("an.unknown.reason"));
+		for (const reason of reasons)
+			expect(noticeKey(reason), reason).not.toBe(
+				noticeKey("an.unknown.reason"),
+			);
 	});
 });

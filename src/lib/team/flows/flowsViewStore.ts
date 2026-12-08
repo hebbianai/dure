@@ -14,12 +14,21 @@ export type TeamFlowDialog =
 
 interface TeamFlowsViewState {
 	dialog: TeamFlowDialog | null;
+	/** Requests the open dialog sent that have not answered. While any
+	 * runs, the dialog stays: what it answers (an invite's one-time link, a
+	 * created workspace, a join) belongs to that dialog and nowhere else. */
+	pending: number;
 	open(dialog: TeamFlowDialog): void;
 	close(): void;
+	begin(): void;
+	end(): void;
 }
 
 export const useTeamFlowsView = create<TeamFlowsViewState>((set) => ({
 	dialog: null,
+	pending: 0,
 	open: (dialog) => set({ dialog }),
-	close: () => set({ dialog: null }),
+	close: () => set((state) => (state.pending > 0 ? state : { dialog: null })),
+	begin: () => set((state) => ({ pending: state.pending + 1 })),
+	end: () => set((state) => ({ pending: Math.max(0, state.pending - 1) })),
 }));

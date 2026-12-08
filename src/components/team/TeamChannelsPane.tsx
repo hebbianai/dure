@@ -371,9 +371,9 @@ export function TeamChannelsPane({
 									<TeamInlineNotice notice={dmNotice} />
 								</div>
 						)}
-						{rows(dms)}
-					</ConversationSection>
-				</div>
+							{rows(dms)}
+						</ConversationSection>
+					</div>
 				)}
 			</SidebarScrollArea>
 		</nav>

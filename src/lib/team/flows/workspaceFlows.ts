@@ -2,6 +2,7 @@
 // written, which channels an invite can bring someone into, and the order
 // and words of the lists the flows show.
 import type {
+	TeamCreateDraft,
 	TeamJoinProgress,
 	TeamOpenInvite,
 	TeamWaitingJoin,
@@ -17,9 +18,26 @@ export function formatJoinCode(code: string): string {
 	return /^\d{6}$/.test(code) ? `${code.slice(0, 3)} ${code.slice(3)}` : code;
 }
 
+/** The client id a create sends. Sending the same draft again is a retry
+ * and keeps the last id, so it names the same workspace (section 6); any
+ * change makes it another request, under a new id. */
+export function createClientId(
+	last: TeamCreateDraft | undefined,
+	draft: Omit<TeamCreateDraft, "clientId">,
+	mint: () => string,
+): string {
+	return last &&
+		last.name === draft.name &&
+		last.displayName === draft.displayName
+		? last.clientId
+		: mint();
+}
+
 /** What lets the inviter bring someone into a channel: adding a person to
- * it, or joining it (an open channel). The host checks again when the invite
- * is made and when the join is admitted (4.5). */
+ * it (the core grants `conversation.member.add` to a channel's members,
+ * from slice 2a-3c of the core train), or joining it (an open channel). The
+ * host checks again when the invite is made and when the join is admitted
+ * (4.5, the join's `may_bring`). */
 const BRINGS = ["conversation.member.add", "conversation.join"];
 
 /** The channels an invite can name, by name. Never a direct conversation. */
@@ -32,17 +50,25 @@ export function inviteChannels(
 				each.conversation.kind === "channel" &&
 				BRINGS.some((action) => each.granted.includes(action)),
 		)
-		.sort((a, b) => (a.conversation.name ?? "").localeCompare(b.conversation.name ?? ""));
+		.sort((a, b) =>
+			(a.conversation.name ?? "").localeCompare(b.conversation.name ?? ""),
+		);
 }
 
 /** Joins ready to admit first, then the ones still answering, each by the
  * invite that ends soonest. */
-export function waitingInOrder(waiting: readonly TeamWaitingJoin[]): TeamWaitingJoin[] {
+export function waitingInOrder(
+	waiting: readonly TeamWaitingJoin[],
+): TeamWaitingJoin[] {
 	const rank = (join: TeamWaitingJoin) => (join.stage === "ready" ? 0 : 1);
-	return [...waiting].sort((a, b) => rank(a) - rank(b) || a.expiresAtMs - b.expiresAtMs);
+	return [...waiting].sort(
+		(a, b) => rank(a) - rank(b) || a.expiresAtMs - b.expiresAtMs,
+	);
 }
 
-export function invitesInOrder(invites: readonly TeamOpenInvite[]): TeamOpenInvite[] {
+export function invitesInOrder(
+	invites: readonly TeamOpenInvite[],
+): TeamOpenInvite[] {
 	return [...invites].sort((a, b) => a.expiresAtMs - b.expiresAtMs);
 }
 
@@ -90,5 +116,8 @@ export const INVITE_ROLES = [
 ] as const;
 
 export function inviteRoleLabel(role: TeamOpenInvite["role"]): string {
-	return INVITE_ROLES.find((each) => each.role === role)?.label ?? "team.flows.role.member";
+	return (
+		INVITE_ROLES.find((each) => each.role === role)?.label ??
+		"team.flows.role.member"
+	);
 }
