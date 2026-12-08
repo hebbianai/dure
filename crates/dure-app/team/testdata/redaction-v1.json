@@ -640,6 +640,23 @@
       "text": "password=hunter2hunter2 and token=hunter3hunter3",
       "redacted": "password=[redacted] and token=[redacted]",
       "found": ["secret_assignment"]
+    },
+    {
+      "name": "a text given within a secret without a space",
+      "text": "{\"token\":{\"password\":\"correct horse battery\"},\"x\":1}",
+      "redacted": "{\"token\":[redacted]\"},\"x\":1}",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a value beside a comparison",
+      "text": "isSecret: question.isSecret === true,",
+      "redacted": "isSecret: [redacted] === true,",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a long text behind a label that never ends",
+      "text": "-----BEGIN PRIVATE KEY and then no dashes no dashes no dashes no dashes no dashes no dashes no dashes no dashes no dashes no dashes no dashes no dashes ",
+      "found": []
     }
   ]
 }
