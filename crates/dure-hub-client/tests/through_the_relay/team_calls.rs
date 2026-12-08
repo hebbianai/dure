@@ -180,40 +180,127 @@ fn a_refusal_is_told_wherever_it_comes() {
     assert_eq!(call.ask(br#"{"frame":"query"}"#), Err(refused()));
 }
 
-/// A host need not read what it refuses. The client's frames may then fail to
-/// go out, and the refusal that is already there still counts.
+/// A host need not read what it refuses. Writes to it then fail, and the
+/// refusal that was already there still counts: rustls would hold on to the
+/// failed write and never read it. The refusal is large, so that most of it is
+/// still in the socket when the second ping fails.
 #[test]
-fn a_refusal_that_came_before_the_command_was_read_is_not_lost() {
-    let (_hub, host, _) = hosting(&start_relay(), |tls| {
+fn a_refusal_that_had_arrived_is_not_lost_when_writes_fail() {
+    let proof = "p".repeat(50_000);
+    let refusal = format!(r#"{{"frame":"refused","document":"{proof}"}}"#).into_bytes();
+    let sent = refusal.clone();
+    let (_hub, mut host, _) = hosting(&start_relay(), move |tls| {
         opens(tls);
-        write(tls, REFUSED);
+        read_bytes(tls, MAX_TEAM_SMALL_BYTES).expect("the watch");
+        write(tls, br#"{"frame":"quiet"}"#);
+        write(tls, &sent);
     });
-    let call = CommandCall::open(&host, "client-1", sign).expect("opened");
-    // The host has closed by the time the command is written.
+    host.clocks.ping = Duration::from_millis(1);
+
+    let mut watch = Watch::open(&host, br#"{"frame":"watch"}"#, sign).expect("opened");
+    // Everything has arrived and the host has gone before the first ping.
     std::thread::sleep(Duration::from_millis(300));
-    let outcome = call.send(br#"{"frame":"command"}"#, br#"{"frame":"attestation"}"#);
-    // Windows may drop what had arrived when the connection is reset. The call
+    let quiet = watch.next_frame();
+    std::thread::sleep(Duration::from_millis(300));
+    let outcome = watch.next_frame();
+    // Windows may drop what had arrived when the connection is reset. The watch
     // is then lost, and the next one is told at `open`.
     if cfg!(windows) && outcome == Err(HubClientError::ConnectionLost) {
         return;
     }
-    assert_eq!(outcome, Err(HubClientError::Refused(REFUSED.to_vec())));
+    assert!(matches!(quiet, Ok(WatchFrame::Quiet(_))));
+    assert_eq!(outcome, Err(HubClientError::Refused(refusal)));
+}
+
+/// A refusal has its own bound, also where a small frame belongs.
+#[test]
+fn a_large_refusal_is_read_in_place_of_a_small_frame() {
+    let refusal = format!(
+        r#"{{"frame":"refused","document":"{}"}}"#,
+        "e".repeat(MAX_TEAM_REQUEST_BYTES - 64)
+    );
+    let refused = || HubClientError::Refused(refusal.clone().into_bytes());
+    let sent = refusal.clone();
+    let (_hub, host, _) = hosting(&start_relay(), move |tls| {
+        acknowledge(tls);
+        write(tls, sent.as_bytes());
+    });
+    assert_eq!(QueryCall::open(&host, sign).err(), Some(refused()));
+
+    let sent = refusal.clone();
+    let (_hub, host, _) = hosting(&start_relay(), move |tls| {
+        opens(tls);
+        read_bytes(tls, MAX_TEAM_SMALL_BYTES).expect("the commit");
+        write(tls, br#"{"frame":"challenge"}"#);
+        read_bytes(tls, MAX_TEAM_REQUEST_BYTES).expect("the request");
+        write(tls, sent.as_bytes());
+    });
+    let call = JoinCall::open(&host, sign).expect("opened");
+    let (_, rest) = call.commit(br#"{"frame":"commit"}"#).expect("challenged");
+    assert_eq!(rest.request(br#"{"frame":"request"}"#), Err(refused()));
+}
+
+/// Each frame keeps its own bound, though a refusal's larger one was read with.
+#[test]
+fn a_frame_over_its_own_bound_is_a_protocol_error() {
+    let over = |name: &str, bound: usize| {
+        format!(r#"{{"frame":"{name}","filler":"{}"}}"#, "f".repeat(bound)).into_bytes()
+    };
+    let broken = |outcome: Option<HubClientError>| {
+        assert!(
+            matches!(outcome, Some(HubClientError::Protocol(_))),
+            "{outcome:?}"
+        );
+    };
+
+    let open = over("open", MAX_TEAM_SMALL_BYTES);
+    let (_hub, host, _) = hosting(&start_relay(), move |tls| {
+        acknowledge(tls);
+        write(tls, &open);
+    });
+    broken(QueryCall::open(&host, sign).err());
+
+    let joined = over("joined", MAX_TEAM_SMALL_BYTES);
+    let (_hub, host, _) = hosting(&start_relay(), move |tls| {
+        opens(tls);
+        read_bytes(tls, MAX_TEAM_SMALL_BYTES).expect("the commit");
+        write(tls, br#"{"frame":"challenge"}"#);
+        read_bytes(tls, MAX_TEAM_REQUEST_BYTES).expect("the request");
+        write(tls, &joined);
+    });
+    let call = JoinCall::open(&host, sign).expect("opened");
+    let (_, rest) = call.commit(br#"{"frame":"commit"}"#).expect("challenged");
+    broken(rest.request(br#"{"frame":"request"}"#).err());
+
+    for frame in [
+        over("quiet", MAX_TEAM_SMALL_BYTES),
+        over("refused", MAX_TEAM_REQUEST_BYTES),
+    ] {
+        let (_hub, host, _) = hosting(&start_relay(), move |tls| {
+            opens(tls);
+            read_bytes(tls, MAX_TEAM_SMALL_BYTES).expect("the watch");
+            write(tls, &frame);
+        });
+        let mut watch = Watch::open(&host, br#"{"frame":"watch"}"#, sign).expect("opened");
+        broken(watch.next_frame().err());
+    }
 }
 
 #[test]
 fn a_frame_in_the_wrong_place_is_a_protocol_error() {
-    for wrong in [br#"{"frame":"reply"}"#.as_slice(), b"{}", b"not json"] {
+    let long_name = format!(r#"{{"frame":"{}"}}"#, "n".repeat(1_000_000));
+    for wrong in [r#"{"frame":"reply"}"#, "{}", "not json", &long_name] {
+        let wrong = wrong.to_string();
         let (_hub, host, _) = hosting(&start_relay(), move |tls| {
             opens(tls);
             read_bytes(tls, MAX_TEAM_REQUEST_BYTES).expect("the query");
-            write(tls, wrong);
+            write(tls, wrong.as_bytes());
         });
         let call = QueryCall::open(&host, sign).expect("opened");
-        let outcome = call.ask(br#"{"frame":"query"}"#);
-        assert!(
-            matches!(outcome, Err(HubClientError::Protocol(_))),
-            "{outcome:?}"
-        );
+        let Err(HubClientError::Protocol(text)) = call.ask(br#"{"frame":"query"}"#) else {
+            panic!("the wrong frame was taken");
+        };
+        assert!(text.len() < 200, "a log line of {} bytes", text.len());
     }
 }
 
@@ -349,7 +436,7 @@ fn a_watch_pings_and_has_no_end_of_its_own() {
     });
     host.clocks = TeamClocks {
         call: Duration::from_millis(1500),
-        ping: Duration::from_millis(400),
+        ping: Duration::from_millis(200),
     };
 
     let mut watch = Watch::open(&host, br#"{"frame":"watch"}"#, sign).expect("opened");
@@ -383,4 +470,21 @@ fn a_waiting_watch_can_be_ended_from_another_thread() {
     let outcome = waiting.join().expect("no panic");
     assert_eq!(outcome, Err(HubClientError::ConnectionLost));
     assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+/// The closer is a second handle to the socket. A watch that is dropped while
+/// someone holds one still ends for the host.
+#[test]
+fn a_dropped_watch_ends_though_its_closer_is_kept() {
+    let (ended, end) = channel();
+    let (_hub, host, _) = hosting(&start_relay(), move |tls| {
+        opens(tls);
+        read_bytes(tls, MAX_TEAM_SMALL_BYTES).expect("the watch");
+        let _ = read_bytes(tls, MAX_TEAM_SMALL_BYTES);
+        let _ = ended.send(());
+    });
+    let watch = Watch::open(&host, br#"{"frame":"watch"}"#, sign).expect("opened");
+    let _closer = watch.closer().expect("a second handle");
+    drop(watch);
+    next(&end);
 }

@@ -43,6 +43,16 @@ pub struct TeamClocks {
     pub ping: Duration,
 }
 
+impl TeamClocks {
+    fn call(&self) -> Duration {
+        self.call.min(TEAM_CALL_DEADLINE)
+    }
+
+    fn ping(&self) -> Duration {
+        self.ping.min(TEAM_PING_INTERVAL)
+    }
+}
+
 impl Default for TeamClocks {
     fn default() -> Self {
         Self {
@@ -77,29 +87,67 @@ impl Session {
             .map_err(|error| HubClientError::Protocol(error.to_string()))?;
         let token = sign(&value).map_err(HubClientError::NotSigned)?;
         greet(&mut stream, &token, request)?;
-        stream.sock.allow(host.clocks.call.min(TEAM_CALL_DEADLINE));
+        stream.sock.allow(host.clocks.call());
         let mut session = Self {
             stream,
             open: Vec::new(),
         };
-        session.open = session.read("open", MAX_TEAM_REQUEST_BYTES)?;
+        session.open = session.read("open")?;
         Ok(session)
     }
 
-    /// The next frame, which has to be the one named `expected`. A refusal may
-    /// come in place of any of them, so no `limit` is below a refusal's.
-    fn read(&mut self, expected: &str, limit: usize) -> Result<Vec<u8>, HubClientError> {
-        let answer = next_answer(&mut self.stream, limit)?;
-        match frame_name(&answer) {
-            Some(name) if name == expected => Ok(answer),
-            name => Err(HubClientError::Protocol(format!(
-                "the host sent {name:?} where {expected:?} belongs"
-            ))),
+    /// The next frame, which has to be the one named `expected`.
+    fn read(&mut self, expected: &str) -> Result<Vec<u8>, HubClientError> {
+        let (name, answer) = receive(&mut self.stream, bound_of(expected))?;
+        if name == expected {
+            Ok(answer)
+        } else {
+            // Without what it sent: that can be a page, and this is for a log.
+            Err(HubClientError::Protocol(format!(
+                "the host sent something else where its {expected:?} frame belongs"
+            )))
         }
     }
 
     fn write(&mut self, frames: &[(&[u8], usize)]) -> Result<(), HubClientError> {
         write_frames(&mut self.stream, frames)
+    }
+}
+
+/// The most a host may write in a frame of this name (9.5). One this client does
+/// not know comes only on a watch, whose frames are pages.
+fn bound_of(name: &str) -> usize {
+    match name {
+        "open" | "joined" | "quiet" => MAX_TEAM_SMALL_BYTES,
+        "refused" | "reply" | "challenge" => MAX_TEAM_REQUEST_BYTES,
+        _ => MAX_TEAM_PAGE_BYTES,
+    }
+}
+
+/// The next frame and its name, or the refusal it is.
+///
+/// A refusal may come in place of any frame, so the larger bound of the two is
+/// read with. The frame that came then has to keep its own.
+fn receive(stream: &mut TimedStream, limit: usize) -> Result<(String, Vec<u8>), HubClientError> {
+    let (frame, refused) = match next_answer(stream, limit.max(MAX_TEAM_REQUEST_BYTES)) {
+        Ok(frame) => (frame, false),
+        Err(HubClientError::Refused(frame)) => (frame, true),
+        Err(error) => return Err(error),
+    };
+    let Some(name) = frame_name(&frame) else {
+        return Err(HubClientError::Protocol(
+            "the host sent a frame without a name".into(),
+        ));
+    };
+    if frame.len() > bound_of(&name) {
+        return Err(HubClientError::Protocol(
+            "the host sent a frame over its bound".into(),
+        ));
+    }
+    if refused {
+        Err(HubClientError::Refused(frame))
+    } else {
+        Ok((name, frame))
     }
 }
 
@@ -112,9 +160,8 @@ fn write_frames(
     for (body, limit) in frames {
         framed.extend(frame::encode_bytes(body, *limit)?);
     }
-    // A host may refuse and close before it has read everything. Its refusal has
-    // arrived by then, and the read that follows every write finds it, or finds
-    // the connection lost.
+    // A host may refuse and close before it has read everything. The read that
+    // follows every write finds that refusal, or finds the connection lost.
     let _ = stream.write_all(&framed).and_then(|()| stream.flush());
     Ok(())
 }
@@ -147,7 +194,7 @@ impl QueryCall {
     /// [`HubClientError::Refused`] when the host refused the question.
     pub fn ask(mut self, query: &[u8]) -> Result<Vec<u8>, HubClientError> {
         self.0.write(&[(query, MAX_TEAM_REQUEST_BYTES)])?;
-        self.0.read("answer", MAX_TEAM_PAGE_BYTES)
+        self.0.read("answer")
     }
 }
 
@@ -186,11 +233,16 @@ impl CommandCall {
             (command, MAX_TEAM_REQUEST_BYTES),
             (attestation, MAX_TEAM_SMALL_BYTES),
         ])?;
-        self.0.read("reply", MAX_TEAM_REQUEST_BYTES)
+        self.0.read("reply")
     }
 }
 
-/// The first half of a join. An error up to here spent nothing.
+/// The first half of a join.
+///
+/// When [`Self::open`] fails, frame 1 was not written and the link may be used
+/// again. Each such try may still use one of the ten hellos the host gives an
+/// invite, also when its answer was lost on the way. So the caller has to cap how
+/// often it tries one link.
 pub struct JoinCall(Session);
 
 impl JoinCall {
@@ -215,7 +267,7 @@ impl JoinCall {
     /// [`HubClientError::Refused`] when the host refused the join.
     pub fn commit(mut self, commit: &[u8]) -> Result<(Vec<u8>, JoinRequest), HubClientError> {
         self.0.write(&[(commit, MAX_TEAM_SMALL_BYTES)])?;
-        let challenge = self.0.read("challenge", MAX_TEAM_REQUEST_BYTES)?;
+        let challenge = self.0.read("challenge")?;
         Ok((challenge, JoinRequest(self.0)))
     }
 }
@@ -231,7 +283,7 @@ impl JoinRequest {
     /// other error the host may hold it: ask as the device the challenge named.
     pub fn request(mut self, request: &[u8]) -> Result<Vec<u8>, HubClientError> {
         self.0.write(&[(request, MAX_TEAM_REQUEST_BYTES)])?;
-        self.0.read("joined", MAX_TEAM_REQUEST_BYTES)
+        self.0.read("joined")
     }
 }
 
@@ -289,18 +341,17 @@ impl Watch {
     pub fn next_frame(&mut self) -> Result<WatchFrame, HubClientError> {
         let stream = &mut self.session.stream;
         loop {
-            stream.sock.allow(self.clocks.call.min(TEAM_CALL_DEADLINE));
-            if self.pinged.elapsed() >= self.clocks.ping.min(TEAM_PING_INTERVAL) {
+            stream.sock.allow(self.clocks.call());
+            if self.pinged.elapsed() >= self.clocks.ping() {
                 write_frames(stream, &[(PING, MAX_TEAM_SMALL_BYTES)])?;
                 self.pinged = Instant::now();
             }
-            let frame = next_answer(stream, MAX_TEAM_PAGE_BYTES)?;
-            match frame_name(&frame).as_deref() {
-                Some("watched") => return Ok(WatchFrame::Watched(frame)),
-                Some("quiet") => return Ok(WatchFrame::Quiet(frame)),
+            let (name, frame) = receive(stream, MAX_TEAM_PAGE_BYTES)?;
+            match name.as_str() {
+                "watched" => return Ok(WatchFrame::Watched(frame)),
+                "quiet" => return Ok(WatchFrame::Quiet(frame)),
                 // A later host's frame, which this client has no use for.
-                Some(_) => {}
-                None => return Err(HubClientError::Protocol("a frame without a name".into())),
+                _ => {}
             }
         }
     }
@@ -311,6 +362,14 @@ impl Watch {
     /// When the system gives no second handle to the socket.
     pub fn closer(&self) -> io::Result<WatchCloser> {
         self.session.stream.sock.second_handle().map(WatchCloser)
+    }
+}
+
+/// A [`WatchCloser`] is a second handle to the socket, and would keep the host
+/// serving a watch that nobody reads.
+impl Drop for Watch {
+    fn drop(&mut self) {
+        self.session.stream.sock.close();
     }
 }
 
@@ -330,35 +389,19 @@ impl WatchCloser {
 mod tests {
     use super::*;
 
-    /// A host that closed after it wrote: what it wrote can be read, and nothing
-    /// can be written to it.
-    struct Closed<'a>(&'a [u8]);
-
-    impl io::Read for Closed<'_> {
-        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-            self.0.read(buffer)
-        }
-    }
-
-    impl io::Write for Closed<'_> {
-        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
-            Err(io::ErrorKind::BrokenPipe.into())
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
     #[test]
-    fn a_frame_that_cannot_be_written_does_not_hide_the_refusal_that_came_first() {
-        let refusal = br#"{"frame":"refused"}"#;
-        let framed = frame::encode_bytes(refusal, MAX_TEAM_REQUEST_BYTES).expect("encodes");
-        let mut host = Closed(&framed);
-
-        write_frames(&mut host, &[(PING, MAX_TEAM_SMALL_BYTES)]).expect("left to the read");
-
-        let answer = next_answer(&mut host, MAX_TEAM_REQUEST_BYTES);
-        assert_eq!(answer, Err(HubClientError::Refused(refusal.to_vec())));
+    fn a_caller_can_shorten_the_contracts_clocks_and_not_lengthen_them() {
+        let longer = TeamClocks {
+            call: TEAM_CALL_DEADLINE * 2,
+            ping: TEAM_PING_INTERVAL * 2,
+        };
+        assert_eq!(longer.call(), TEAM_CALL_DEADLINE);
+        assert_eq!(longer.ping(), TEAM_PING_INTERVAL);
+        let shorter = TeamClocks {
+            call: Duration::from_secs(3),
+            ping: Duration::from_secs(2),
+        };
+        assert_eq!(shorter.call(), Duration::from_secs(3));
+        assert_eq!(shorter.ping(), Duration::from_secs(2));
     }
 }
