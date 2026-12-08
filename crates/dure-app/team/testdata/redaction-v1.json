@@ -311,6 +311,36 @@
       "text": "token=token=\" aaaaaaaa\"",
       "redacted": "token=token=\"[redacted]\"",
       "found": ["secret_assignment"]
+    },
+    {
+      "name": "a secret before something that was taken out already goes all the same",
+      "text": "Server=db;Password=hunter2hunter2;ApiKey=[redacted]",
+      "redacted": "Server=db;Password=[redacted][redacted]",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a private key that is cut off goes, whatever was taken out after it",
+      "text": "-----BEGIN PRIVATE KEY-----\nMIIB\nabcd and later token=[redacted]",
+      "redacted": "[redacted][redacted]",
+      "found": ["private_key"]
+    },
+    {
+      "name": "what a first reading leaves reading as a credential, the next takes",
+      "text": "bearer SECRETACCESSKEY=abcdefghijkl",
+      "redacted": "bearer [redacted][redacted]",
+      "found": ["secret_assignment", "token"]
+    },
+    {
+      "name": "a key behind a tab that is written out, in the name a secret is given to",
+      "text": "\\tsk-A1B2C3D4E5F6G7H8I9J0.token=hunter2hunter2",
+      "redacted": "\\t[redacted].token=[redacted]",
+      "found": ["secret_assignment", "key"]
+    },
+    {
+      "name": "a value taken out of what only looked like an address leaves the rest as it is",
+      "text": "https://token=\"abc/defgh\":pw@host",
+      "redacted": "https://token=\"[redacted]\":pw@host",
+      "found": ["secret_assignment"]
     }
   ]
 }

@@ -125,28 +125,67 @@ const MIN_SIGNED_PART: usize = 4;
 const MAX_NAME: usize = 64;
 const MAX_SCHEME: usize = 16;
 
-/// Takes out of `text` everything the table recognizes. Doing it again
-/// changes nothing more.
+/// How many times a text is read through at most.
+pub const MAX_PASSES: usize = 4;
+
+/// Takes out of `text` everything the table recognizes.
+///
+/// What is taken out can leave what stood beside it reading as a secret:
+/// a credential that ran on into a value, a key behind a written-out tab.
+/// So the result is read through again until a reading finds nothing, at
+/// most [`MAX_PASSES`] times. Redacting what this returned then finds
+/// nothing more. A text made to need more readings than that is the one
+/// exception: redacting it again goes on from there, and only ever takes
+/// more.
 pub fn redact(text: &str) -> Redacted {
-    let bytes = text.as_bytes();
+    let mut redacted = Redacted {
+        text: text.to_string(),
+        found: Vec::new(),
+    };
+    for _ in 0..MAX_PASSES {
+        let reading = read_through(&redacted.text);
+        if reading.found.is_empty() {
+            break;
+        }
+        for kind in reading.found {
+            if !redacted.found.contains(&kind) {
+                redacted.found.push(kind);
+            }
+        }
+        redacted.text = reading.text;
+    }
+    redacted
+}
+
+/// One reading of `text`. What already stands for a secret is no part of
+/// one: nothing is read across it, and what follows it begins anew. So a
+/// secret beside one that was taken out before goes all the same, and
+/// nothing is read to its end only to find that it holds one. What
+/// follows something this reading takes out begins anew in the next.
+fn read_through(text: &str) -> Redacted {
     let mut out = "".to_string();
     out.reserve(text.len());
-    let mut found: Vec<&'static str> = Vec::new();
+    let mut found = Vec::new();
+    for (nth, part) in text.split(REDACTED).enumerate() {
+        if nth > 0 {
+            out.push_str(REDACTED);
+        }
+        read(part, &mut out, &mut found);
+    }
+    Redacted { text: out, found }
+}
+
+/// Reads `part`, which holds nothing that stands for a secret, into `out`.
+fn read(part: &str, out: &mut String, found: &mut Vec<&'static str>) {
+    let bytes = part.as_bytes();
     let mut at = 0;
-    // Where what was last taken out ended. What follows it begins anew,
-    // as it will in the text that comes out: after `[redacted]`.
-    let mut fresh = 0;
     while at < bytes.len() {
         // A secret begins where a word begins: `task-force` holds no key.
-        let begins = at == fresh || begins_word(bytes, at);
-        let hit = begins
+        let hit = begins_word(bytes, at)
             .then(|| {
-                PATTERNS.iter().find_map(|pattern| {
-                    let (from, to) = pattern.find.at(text, at, at == fresh)?;
-                    // What stands for a secret is no part of one. So what
-                    // was redacted once is taken for nothing again.
-                    (!text[from..to].contains(REDACTED)).then_some((pattern.kind, (from, to)))
-                })
+                PATTERNS
+                    .iter()
+                    .find_map(|pattern| Some((pattern.kind, pattern.find.at(part, at)?)))
             })
             .flatten();
         match hit {
@@ -156,28 +195,23 @@ pub fn redact(text: &str) -> Redacted {
                 // the name a secret is given to, goes too. It is shorter
                 // than what it is part of and cannot be taken for it
                 // again, so this ends.
-                let kept = redact(&text[at..from]);
-                out.push_str(&kept.text);
+                read(&part[at..from], out, found);
                 out.push_str(REDACTED);
-                for kind in kept.found.into_iter().chain([kind]) {
-                    if !found.contains(&kind) {
-                        found.push(kind);
-                    }
+                if !found.contains(&kind) {
+                    found.push(kind);
                 }
                 at = to;
-                fresh = to;
             }
             None => {
-                let next = text[at..]
+                let next = part[at..]
                     .chars()
                     .next()
                     .map_or(1, |character| character.len_utf8());
-                out.push_str(&text[at..at + next]);
+                out.push_str(&part[at..at + next]);
                 at += next;
             }
         }
     }
-    Redacted { text: out, found }
 }
 
 fn is_word(byte: u8) -> bool {
@@ -249,16 +283,16 @@ fn run_within(bytes: &[u8], from: usize, most: usize, allowed: impl Fn(u8) -> bo
 
 impl Find {
     /// The bytes to take out, when this kind of secret begins at `at`.
-    /// Whatever of it lies before them is kept. `fresh` says that `at` is
-    /// where the text begins, or where what was last taken out ended.
-    fn at(&self, text: &str, at: usize, fresh: bool) -> Option<(usize, usize)> {
+    /// Whatever of it lies before them is kept. `text` holds nothing that
+    /// stands for a secret ([`read`]).
+    fn at(&self, text: &str, at: usize) -> Option<(usize, usize)> {
         let bytes = text.as_bytes();
         let rest = &text[at..];
         match self {
             Self::Prefixed { prefix, min } => {
                 // Nothing is read on from a place the prefix is not at, or
                 // from inside a token.
-                if !rest.starts_with(prefix) || !(fresh || begins_token(bytes, at)) {
+                if !rest.starts_with(prefix) || !begins_token(bytes, at) {
                     return None;
                 }
                 let body = at + prefix.len();
@@ -266,7 +300,7 @@ impl Find {
                 (end - body >= *min && looks_made(&text[body..end])).then_some((at, end))
             }
             Self::SignedToken => {
-                if !rest.starts_with("eyJ") || !(fresh || begins_token(bytes, at)) {
+                if !rest.starts_with("eyJ") || !begins_token(bytes, at) {
                     return None;
                 }
                 let mut end = at;
@@ -333,7 +367,7 @@ impl Find {
                 }
                 let colon = text[user..host].find(':')?;
                 let password = user + colon + 1;
-                (password < host && &text[password..host] != REDACTED).then_some((password, host))
+                (password < host).then_some((password, host))
             }
             Self::Assigned => {
                 let name = run_within(bytes, at, MAX_NAME + 1, |byte| {
@@ -362,13 +396,8 @@ impl Find {
                 }
                 // A private key given to a name goes whole, not as far as
                 // its first space.
-                if let Some(block) = Self::KeyBlock.at(text, next, true) {
+                if let Some(block) = Self::KeyBlock.at(text, next) {
                     return Some(block);
-                }
-                // What stands for a secret is not one, and is not read to
-                // its end to find that out.
-                if text[next..].starts_with(REDACTED) {
-                    return None;
                 }
                 let end = match opening {
                     Some(opening) => run(bytes, next, |byte| byte != opening && byte != b'\n'),
@@ -463,6 +492,36 @@ mod tests {
     }
 
     #[test]
+    fn a_reading_takes_what_stands_beside_what_was_taken_out_before() {
+        // One reading, with something already taken out after a secret:
+        // the secret goes all the same.
+        for (text, kept) in [
+            (
+                "Server=db;Password=hunter2hunter2;ApiKey=[redacted]",
+                "Server=db;Password=[redacted][redacted]",
+            ),
+            (
+                "-----BEGIN PRIVATE KEY-----\nMIIB\nabcd and later token=[redacted]",
+                "[redacted][redacted]",
+            ),
+            (
+                "sk-a1B2c3D4e5F6g7H8i9J0k1L2[redacted]",
+                "[redacted][redacted]",
+            ),
+        ] {
+            assert_eq!(read_through(text).text, kept, "{text:?}");
+        }
+        // What one reading leaves reading as a secret, the next takes.
+        let text = "bearer SECRETACCESSKEY=abcdefghijkl";
+        let first = read_through(text);
+        assert_eq!(first.text, "bearer SECRETACCESSKEY=[redacted]");
+        assert!(!read_through(&first.text).found.is_empty());
+        let whole = redact(text);
+        assert_eq!(whole.text, "bearer [redacted][redacted]");
+        assert!(redact(&whole.text).found.is_empty());
+    }
+
+    #[test]
     fn a_text_is_read_through_a_few_times_however_it_is_made() {
         // Texts made to be read again from every place in them: a word
         // begins at every other byte, and each could be the start of a
@@ -487,16 +546,22 @@ mod tests {
             format!("{}:x@h ", "a://ghp_aaaaaaaaaaaaaaaaaaaaaaa1").repeat(256),
             "password=12345678901234567890 ".repeat(512),
             "-----BEGIN ".repeat(1024),
+            // Nothing is read to where something already stands for a
+            // secret from each place before it.
+            format!("{}{REDACTED}", "token=".repeat(2 * 1024)),
+            format!("{}{REDACTED}", "dure-team:".repeat(1024)),
+            format!("{}{REDACTED}", "-----BEGIN PRIVATE KEY----- ".repeat(512)),
         ];
         for text in texts {
             READ.with(|read| read.set(0));
-            let once = redact(&text);
+            let reading = read_through(&text);
             let read = READ.with(Cell::get);
             // From each place a word begins, a name and a scheme are read
             // at most as far as the longest that is looked for, and what is
             // taken out is read once: so many bytes for each byte of the
-            // text, whatever its length. Read again from every place, this
-            // text would cost thousands of times its length.
+            // text in one reading, whatever its length. Read again from
+            // every place, this text would cost thousands of times its
+            // length. And a text is read only so many times.
             let most_from_a_place = MAX_NAME + MAX_SCHEME + 2;
             assert!(
                 read <= most_from_a_place * text.len(),
@@ -505,6 +570,8 @@ mod tests {
                 text.len(),
                 &text[..12]
             );
+            let once = redact(&text);
+            assert_eq!(reading.found.is_empty(), once.found.is_empty());
             assert_eq!(redact(&once.text).text, once.text);
         }
     }
