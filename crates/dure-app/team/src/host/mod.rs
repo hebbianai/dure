@@ -14,9 +14,11 @@ mod command;
 mod decide;
 mod deliver;
 mod directory;
+mod entries;
 mod facts;
 mod files;
 mod found;
+mod hello;
 mod join;
 mod limits;
 mod log;
@@ -37,12 +39,14 @@ pub use command::{
 };
 pub use decide::decide;
 pub use deliver::{Deliver, Dispatch, dispatch};
-pub use directory::{ListedMember, MembersPage, Newcomer, forgotten};
+pub use directory::{Newcomer, forgotten};
+pub use entries::{Logged, MembersPage};
 pub use facts::HostFacts;
 pub use found::{Founded, Founding, SEAL_WITHIN_MS, found};
+pub use hello::{Answered, FEATURES, Greeting, Hello, Route, You};
 pub use join::{
     Challenge, HostFrame, INVITE_LASTS_MS, JoinerFrame, Joining, MAX_INVITE_CONVERSATIONS,
-    PendingJoin, PendingJoinsPage, Reveal, join,
+    PendingJoin, PendingJoinsPage, RequestFrame, join, opened,
 };
 pub use log::{Happened, LogEntry};
 pub use notify::{Chosen, Notice, announce};
@@ -61,13 +65,16 @@ use crate::policy::{
 use crate::resource::{ResourceRef, Scope};
 
 /// One organization on its host: the vocabulary, the facts, which
-/// organization they are about, and what checks a signature.
+/// organization they are about, what checks a signature, and where the host
+/// is.
 pub struct Host<'a> {
     pub policy: &'a Policy,
     pub facts: &'a dyn HostFacts,
     pub organization: &'a OrgId,
     /// What checks the signatures people send. A host signs nothing.
     pub keys: &'a dyn IdentityKeys,
+    /// How this host is reached.
+    pub route: &'a Route,
 }
 
 impl Host<'_> {

@@ -3,8 +3,10 @@
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::audit::AuditPage;
-use super::directory::MembersPage;
+use super::directory::Place;
+use super::entries::MembersPage;
 use super::files::fetch;
+use super::hello::Hello;
 use super::join::PendingJoinsPage;
 use super::notify::Chosen;
 use super::read::Listed;
@@ -35,14 +37,12 @@ pub enum Query {
         after: Option<ResourceId>,
         limit: usize,
     },
-    /// The members, in id order: who is in the organization, and who was,
-    /// each with what others check them by.
-    Members {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        after: Option<PrincipalId>,
-        limit: usize,
-    },
-    /// Who joined and waits to be confirmed, for whoever may confirm them.
+    /// What the host says of the organization, of itself and of the caller.
+    Hello,
+    /// The membership log after entry `after`: who is in the organization
+    /// and who was, for the caller to check.
+    Members { after: u64, limit: usize },
+    /// Who asked to join with an invite of the caller's own, and waits.
     PendingJoins {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after: Option<PrincipalId>,
@@ -115,6 +115,7 @@ pub enum Answer {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         valid_until_ms: Option<i64>,
     },
+    Hello(Box<Hello>),
     Members(MembersPage),
     PendingJoins(PendingJoinsPage),
     Messages(MessagePage),
@@ -178,7 +179,10 @@ fn confirmable(caller: &Caller) -> Caller {
 
 /// Answers one query, or says why not.
 pub fn answer(host: &Host<'_>, caller: &Caller, query: &Query) -> Result<Answer, Refusal> {
-    host.has_place(&caller.principal, caller.context.now_ms)?;
+    let place = host.place(caller)?;
+    if place == Place::Waits && query != &Query::Hello {
+        return Err(DenyReason::Standing.into());
+    }
     let caller = &confirmable(caller);
     // A read is answered as whoever a write would be carried out as: an
     // agent with its requesters, its managers and its own seats.
@@ -210,8 +214,11 @@ pub fn answer(host: &Host<'_>, caller: &Caller, query: &Query) -> Result<Answer,
                 valid_until_ms: page.valid_until_ms,
             })
         }
+        Query::Hello => host
+            .hello(place, &actor, caller)
+            .map(|hello| Answer::Hello(Box::new(hello))),
         Query::Members { after, limit } => host
-            .members_page(&actor, &caller.context, after.as_ref(), *limit)
+            .members_page(&actor, &caller.context, *after, *limit)
             .map(Answer::Members),
         Query::PendingJoins { after, limit } => host
             .pending_joins_page(&actor, &caller.context, after.as_ref(), *limit)

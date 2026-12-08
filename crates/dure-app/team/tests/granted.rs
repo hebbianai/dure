@@ -37,7 +37,7 @@ fn a_client_is_told_what_its_device_could_confirm() {
         assert!(mina.contains(&action.to_string()), "{action}: {mina:?}");
     }
     // What she is shown is what she would be answered: the audit is hers to
-    // read, and there is no leaving her own organization.
+    // read.
     assert!(mina.contains(&"audit.read".to_string()));
     let audit = Query::Audit {
         after: 0,
@@ -45,7 +45,6 @@ fn a_client_is_told_what_its_device_could_confirm() {
     };
     let read = team.ask("mina", &audit);
     assert!(matches!(read, Ok(Answer::Audit(_))), "{read:?}");
-    assert!(!mina.contains(&"organization.leave".to_string()));
 
     let theo = granted(&team, "theo");
     assert!(theo.contains(&"organization.leave".to_string()));
@@ -59,7 +58,11 @@ fn a_device_whose_keystore_binds_nothing_is_not_shown_what_it_would_be_refused()
     team.add_with_keystore("zoe", "organization.member", KeystoreClass::OS_UNBOUND);
     assert_eq!(
         granted(&team, "zoe"),
-        ["organization.leave", "organization.read"]
+        [
+            "membership.extend",
+            "organization.leave",
+            "organization.read"
+        ]
     );
 }
 
@@ -83,5 +86,13 @@ fn a_caller_on_no_device_is_told_what_it_may_do_now() {
         panic!("{answered:?}");
     };
     let names: Vec<&str> = actions.iter().map(|action| action.as_str()).collect();
-    assert_eq!(names, ["conversation.moderate", "organization.read"]);
+    assert_eq!(
+        names,
+        [
+            "conversation.moderate",
+            "membership.extend",
+            "organization.leave",
+            "organization.read"
+        ]
+    );
 }

@@ -1,30 +1,34 @@
 //! The people of a team organization and how they came to it, as its host
 //! records them.
 //!
-//! Ids are the host's and keys are the people's. What a host says of someone
-//! is believed by others only as far as a certificate says it too, so the
-//! certificates are kept beside what they certify.
+//! Ids are the host's and keys are the people's. Who is in is said by the
+//! membership log, which its owners sign and every app checks for itself.
+//! These records are what a host needs beside it: who waits to be let in, on
+//! which device each person is, and which invites there are.
 
 use crate::id::{
-    DeviceId, DeviceKind, Handle, InviteId, KeystoreClass, PrincipalId, PrincipalKind,
+    DeviceId, DeviceKind, Handle, InviteId, KeystoreClass, PrincipalId, PrincipalKind, RoleName,
 };
 use crate::identity::{
-    Commitment, DeviceCertificate, InviteStatement, JoinRequest, MemberCertificate, MemberDevice,
-    PublicKey, Random,
+    Commitment, DeviceCertificate, InviteStatement, JoinAnswer, JoinRequest, LoggedPerson, Member,
+    MemberDevice, PublicKey, Random,
 };
 use crate::principal::{
     DeviceFacts, OrganizationFacts, OrganizationKind, PrincipalFacts, Standing,
 };
 use crate::resource::Scope;
 
+/// After how many verified hellos an invite is spent, if nobody joined.
+pub const MAX_INVITE_HELLOS: u32 = 10;
+
 /// What an organization was founded as.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Charter {
     pub name: String,
     pub kind: OrganizationKind,
-    /// Whose organization it is. In a team organization their key is what
-    /// every certificate goes back to.
-    pub owner: PrincipalId,
+    /// Who created it. In a team organization the membership log begins
+    /// with their word on themselves, under the key every app pins.
+    pub root: PrincipalId,
 }
 
 impl Charter {
@@ -32,7 +36,7 @@ impl Charter {
     pub fn facts(&self) -> OrganizationFacts {
         OrganizationFacts {
             kind: self.kind,
-            person: (self.kind == OrganizationKind::Personal).then(|| self.owner.clone()),
+            person: (self.kind == OrganizationKind::Personal).then(|| self.root.clone()),
         }
     }
 }
@@ -46,22 +50,52 @@ pub struct Person {
     pub key: PublicKey,
     pub handle: Handle,
     pub display_name: String,
-    /// The owner's word that they are a member. `None` while they wait for
-    /// it. Whoever has one stays on record for good, since what they wrote
-    /// does.
-    pub certificate: Option<MemberCertificate>,
-    /// How they joined. `None` for who founded the organization.
+    /// What they are in the organization, or were invited to be.
+    pub role: RoleName,
+    /// The entry of the membership log that let them in. `None` while they
+    /// wait for it. Whoever has one stays on record for good, since what
+    /// they wrote does.
+    pub came: Option<u64>,
+    /// The entry that took them out, or with which they left.
+    pub gone: Option<u64>,
+    /// How they asked to join. `None` for who founded the organization, and
+    /// for someone a host learned of only from the log.
     pub join: Option<Join>,
 }
 
-/// What the owner needs to know of a join to tell whether it is the one they
-/// invited.
+impl Person {
+    /// What an owner certifies of them.
+    pub fn member(&self) -> Member {
+        Member {
+            principal: self.id.clone(),
+            person_key: self.key,
+            role: self.role.clone(),
+            handle: self.handle.clone(),
+            display_name: self.display_name.clone(),
+        }
+    }
+
+    /// The person as the membership log has them, once it does.
+    pub fn logged(&self) -> Option<LoggedPerson> {
+        Some(LoggedPerson {
+            member: self.member(),
+            came: self.came?,
+            gone: self.gone,
+        })
+    }
+}
+
+/// A join that waits: what the two apps have told each other through the
+/// host so far. The host carries it and decides nothing in it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Join {
     pub invite: InviteId,
+    pub commitment: Commitment,
     pub request: JoinRequest,
-    pub joiner_random: Random,
-    pub host_random: Random,
+    /// The answer of the owner who made the invite. There is only ever one.
+    pub answer: Option<JoinAnswer>,
+    /// What the joiner committed to, shown once there was an answer.
+    pub random: Option<Random>,
 }
 
 /// A device of a person.
@@ -108,16 +142,18 @@ impl Device {
 pub struct Invite {
     pub id: InviteId,
     pub statement: InviteStatement,
+    /// How often a connection was opened with its key.
+    pub hellos: u32,
+    pub cancelled: bool,
     /// The one join that was begun with it. Nobody begins another.
     pub attempt: Option<Attempt>,
 }
 
 /// A join as far as its first two frames: what the joiner fixed, and what
-/// the host answered.
+/// the host named.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Attempt {
     pub commitment: Commitment,
-    pub random: Random,
     /// The ids the joiner and their device will have.
     pub principal: PrincipalId,
     pub device: DeviceId,
@@ -127,6 +163,14 @@ impl Invite {
     /// When it ends. One whose time is too far off to count never began.
     pub fn expires_at_ms(&self) -> i64 {
         i64::try_from(self.statement.statement.expires_at_ms).unwrap_or(0)
+    }
+
+    /// Whether someone may still come with it, as far as it says itself.
+    pub fn is_open(&self, now_ms: i64) -> bool {
+        self.attempt.is_none()
+            && !self.cancelled
+            && self.hellos < MAX_INVITE_HELLOS
+            && self.expires_at_ms() > now_ms
     }
 
     /// The invite as the principal it is.

@@ -12,13 +12,16 @@ use crate::file::Upload;
 use crate::host::{
     Answer, Caller, Change, Command, Deliver, Dispatch, Founded, Founding, Host, HostFacts,
     HostFrame, IdSource, JoinerFrame, LogEntry, Notice, Outcome, Query, Refusal, Reply, Request,
-    SearchCursor, announce, answer, decide, dispatch, forgotten, found, join, swept, witnessed,
+    Route, SearchCursor, announce, answer, decide, dispatch, forgotten, found, join, opened, swept,
+    witnessed,
 };
 use crate::id::{
     AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, Handle, HomeId, InviteId, LimitKind,
     OrgId, PrincipalId, RelationId, ResourceId, ResourceKind, RoleName,
 };
-use crate::identity::{Departure, IdentityKeys, PublicKey, Random};
+use crate::identity::{
+    self, EntryHash, IdentityKeys, LogEntry, LogHead, LoggedPerson, Membership, PublicKey,
+};
 use crate::member::{Charter, Device, Invite, Person};
 use crate::names::kind;
 use crate::notify::{Alert, NotificationPref};
@@ -36,9 +39,12 @@ pub struct MemoryHost {
     people: BTreeMap<PrincipalId, Person>,
     devices: BTreeMap<DeviceId, Device>,
     charter: Option<Charter>,
-    departures: BTreeMap<PrincipalId, Departure>,
+    /// The membership log, each entry with its hash. An entry's number is
+    /// its place.
+    membership: Vec<(LogEntry, EntryHash)>,
     invites: BTreeMap<InviteId, Invite>,
     keys: Handed,
+    route: Route,
     conversations: BTreeMap<ResourceId, Conversation>,
     /// The conversation each creator's request made, by its client id.
     requests: BTreeMap<(PrincipalId, ClientId), ResourceId>,
@@ -137,14 +143,6 @@ impl IdSource for Ids {
         InviteId::new(self.next("inv")).expect("a counted id is valid")
     }
 
-    /// As foreseeable as every id here.
-    fn random(&mut self) -> Random {
-        self.counted += 1;
-        let mut bytes = [0; 32];
-        bytes[..8].copy_from_slice(&self.counted.to_be_bytes());
-        Random::new(bytes)
-    }
-
     fn message(&mut self) -> ResourceId {
         ResourceId::new(self.next("msg")).expect("a counted id is valid")
     }
@@ -175,9 +173,13 @@ impl MemoryHost {
             people: BTreeMap::new(),
             devices: BTreeMap::new(),
             charter: None,
-            departures: BTreeMap::new(),
+            membership: Vec::new(),
             invites: BTreeMap::new(),
             keys: Handed(Rc::new(NoKeys)),
+            route: Route {
+                server_id: "team-hub".to_string(),
+                relay: "relay.example:443".to_string(),
+            },
             conversations: BTreeMap::new(),
             requests: BTreeMap::new(),
             messages: BTreeMap::new(),
@@ -214,12 +216,18 @@ impl MemoryHost {
         &self.organization
     }
 
+    /// How the host says it is reached.
+    pub fn route(&self) -> &Route {
+        &self.route
+    }
+
     fn hosting<'a>(&'a self, policy: &'a Policy) -> Host<'a> {
         Host {
             policy,
             facts: self,
             organization: &self.organization,
             keys: &*self.keys.0,
+            route: &self.route,
         }
     }
 
@@ -261,6 +269,18 @@ impl MemoryHost {
         self.ids = ids;
         self.apply(founded.changes.clone());
         Ok(founded)
+    }
+
+    /// Counts a connection opened with the key of `invite`.
+    pub fn opened(
+        &mut self,
+        policy: &Policy,
+        invite: &InviteId,
+        now_ms: i64,
+    ) -> Result<(), Refusal> {
+        let changes = opened(&self.hosting(policy), invite, now_ms)?;
+        self.apply(changes);
+        Ok(())
     }
 
     /// Takes one frame of whoever holds the key of `invite`, and answers
@@ -434,13 +454,6 @@ impl MemoryHost {
                     self.policy.add_device(device.id.clone(), device.facts());
                     self.devices.insert(device.id.clone(), device);
                 }
-                Change::Certify(certificate) => {
-                    let id = certificate.statement.principal.clone();
-                    self.restand(&id, PrincipalFacts::certified);
-                    if let Some(person) = self.people.get_mut(&id) {
-                        person.certificate = Some(certificate);
-                    }
-                }
                 Change::CertifyDevice(certificate) => {
                     if let Some(device) = self.devices.get_mut(&certificate.statement.device) {
                         device.certificate = Some(certificate);
@@ -451,16 +464,15 @@ impl MemoryHost {
                         .add_principal(PrincipalId::of_invite(&invite.id), facts);
                     self.invites.insert(invite.id.clone(), invite);
                 }
-                Change::UseInvite { invite, attempt } => {
-                    if let Some(invite) = self.invites.get_mut(&invite) {
-                        invite.attempt = Some(attempt);
+                Change::PutInvite(invite) => {
+                    self.invites.insert(invite.id.clone(), invite);
+                }
+                Change::SetJoin { principal, join } => {
+                    if let Some(person) = self.people.get_mut(&principal) {
+                        person.join = Some(*join);
                     }
                 }
-                Change::Depart(departure) => {
-                    let id = departure.statement.principal.clone();
-                    self.restand(&id, PrincipalFacts::removed);
-                    self.departures.insert(id, departure);
-                }
+                Change::Record { entry, hash } => self.record(*entry, hash),
                 Change::TurnAway(person) => self.restand(&person, PrincipalFacts::removed),
                 Change::Forget(person) => {
                     self.policy.remove_principal(&person);
@@ -662,6 +674,27 @@ impl MemoryHost {
         }
     }
 
+    /// Appends an entry to the membership log and makes what it says hold.
+    fn record(&mut self, entry: LogEntry, hash: EntryHash) {
+        let seq = entry.statement.seq;
+        match &entry.statement.change {
+            identity::Change::Member { member, .. } => {
+                self.restand(&member.principal, PrincipalFacts::certified);
+                if let Some(person) = self.people.get_mut(&member.principal) {
+                    person.came = Some(seq);
+                }
+            }
+            identity::Change::Removal { departed, .. } | identity::Change::Leave { departed } => {
+                self.restand(&departed.principal, PrincipalFacts::removed);
+                if let Some(person) = self.people.get_mut(&departed.principal) {
+                    person.gone = Some(seq);
+                }
+            }
+            identity::Change::Unknown => {}
+        }
+        self.membership.push((entry, hash));
+    }
+
     /// Replaces what the policy knows of someone by what `change` makes of
     /// it.
     fn restand(&mut self, id: &PrincipalId, change: impl Fn(PrincipalFacts) -> PrincipalFacts) {
@@ -686,22 +719,6 @@ impl MemoryHost {
         self.places
             .get(&resource.id)
             .and_then(|place| self.messages.get(place))
-    }
-
-    /// The people who have a certificate, or who have none, in id order.
-    fn people_page(
-        &self,
-        after: Option<&PrincipalId>,
-        limit: usize,
-        certified: bool,
-    ) -> Vec<Person> {
-        self.people
-            .values()
-            .filter(|person| person.certificate.is_some() == certified)
-            .filter(|person| after.is_none_or(|after| &person.id > after))
-            .take(limit)
-            .cloned()
-            .collect()
     }
 
     /// The messages of `conversation` under `root` (or the top-level ones)
@@ -836,12 +853,49 @@ impl PolicyFacts for MemoryHost {
     }
 }
 
+impl Membership for MemoryHost {
+    fn head(&self) -> LogHead {
+        self.membership
+            .last()
+            .map_or(LogHead::START, |(entry, hash)| LogHead {
+                seq: entry.statement.seq,
+                hash: *hash,
+            })
+    }
+
+    fn hash_at(&self, seq: u64) -> Option<EntryHash> {
+        self.membership
+            .iter()
+            .find(|(entry, _)| entry.statement.seq == seq)
+            .map(|(_, hash)| *hash)
+    }
+
+    fn person(&self, principal: &PrincipalId) -> Option<LoggedPerson> {
+        self.people.get(principal)?.logged()
+    }
+
+    fn key_was_given(&self, key: &PublicKey) -> bool {
+        self.people
+            .values()
+            .any(|person| &person.key == key && person.came.is_some())
+    }
+
+    fn has_other_owner(&self, person: &PrincipalId) -> bool {
+        self.people
+            .values()
+            .filter_map(Person::logged)
+            .any(|other| {
+                other.is_in() && other.member.is_owner() && &other.member.principal != person
+            })
+    }
+}
+
 impl HostFacts for MemoryHost {
     fn charter(&self) -> Option<Charter> {
         self.charter.clone()
     }
 
-    fn person(&self, id: &PrincipalId) -> Option<Person> {
+    fn person_record(&self, id: &PrincipalId) -> Option<Person> {
         self.people.get(id).cloned()
     }
 
@@ -854,17 +908,29 @@ impl HostFacts for MemoryHost {
                     .policy
                     .principal(&person.id)
                     .is_none_or(|facts| facts.standing == Standing::Removed);
-                person.certificate.is_some() || !turned_away
+                person.came.is_some() || !turned_away
             })
             .map(|person| person.id.clone())
     }
 
-    fn certified(&self, after: Option<&PrincipalId>, limit: usize) -> Vec<Person> {
-        self.people_page(after, limit, true)
+    fn uncertified(&self, after: Option<&PrincipalId>, limit: usize) -> Vec<Person> {
+        self.people
+            .values()
+            .filter(|person| person.came.is_none())
+            .filter(|person| after.is_none_or(|after| &person.id > after))
+            .take(limit)
+            .cloned()
+            .collect()
     }
 
-    fn uncertified(&self, after: Option<&PrincipalId>, limit: usize) -> Vec<Person> {
-        self.people_page(after, limit, false)
+    fn membership_after(&self, seq: u64, limit: usize) -> Vec<LogEntry> {
+        self.membership
+            .iter()
+            .map(|(entry, _)| entry)
+            .filter(|entry| entry.statement.seq > seq)
+            .take(limit)
+            .cloned()
+            .collect()
     }
 
     fn devices_of(&self, principal: &PrincipalId, limit: usize) -> Vec<DeviceId> {
@@ -873,10 +939,6 @@ impl HostFacts for MemoryHost {
 
     fn device_record(&self, id: &DeviceId) -> Option<Device> {
         self.devices.get(id).cloned()
-    }
-
-    fn departure(&self, person: &PrincipalId) -> Option<Departure> {
-        self.departures.get(person).cloned()
     }
 
     fn key_used(&self, key: &PublicKey) -> bool {
@@ -899,7 +961,7 @@ impl HostFacts for MemoryHost {
     fn open_invites(&self, now_ms: i64, limit: usize) -> usize {
         self.invites
             .values()
-            .filter(|invite| invite.attempt.is_none() && invite.expires_at_ms() > now_ms)
+            .filter(|invite| invite.is_open(now_ms))
             .take(limit)
             .count()
     }

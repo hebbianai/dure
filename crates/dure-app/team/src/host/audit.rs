@@ -87,13 +87,19 @@ impl Host<'_> {
                     Kept::Change,
                 ),
                 Command::Seal { .. } => (action::ORGANIZATION_MANAGE, organization(), Kept::Each),
-                Command::Invite { .. } => (action::MEMBER_INVITE, organization(), Kept::Each),
+                Command::Invite { .. } | Command::CancelInvite { .. } => {
+                    (action::MEMBER_INVITE, organization(), Kept::Each)
+                }
+                Command::AnswerJoin { .. } => (action::MEMBER_ANSWER, organization(), Kept::Each),
                 Command::ConfirmMember { .. } | Command::RefuseJoin { .. } => {
                     (action::MEMBER_CONFIRM, organization(), Kept::Each)
                 }
                 Command::RemoveMember { .. } => (action::MEMBER_REVOKE, organization(), Kept::Each),
                 Command::LeaveOrganization { .. } => {
                     (action::ORGANIZATION_LEAVE, organization(), Kept::Each)
+                }
+                Command::ExtendLog { .. } => {
+                    (action::MEMBERSHIP_EXTEND, organization(), Kept::Each)
                 }
                 Command::RegisterAgent { .. } => {
                     (action::AGENT_REGISTER, organization(), Kept::Change)
@@ -161,7 +167,10 @@ impl Host<'_> {
                 | Command::MutePerson { .. } => {
                     (action::ORGANIZATION_READ, organization(), Kept::Denied)
                 }
-                Command::Settle { .. } | Command::Unsupported => return None,
+                // What a joiner shows the owner, and nothing of anyone here.
+                Command::RevealJoin { .. } | Command::Settle { .. } | Command::Unsupported => {
+                    return None;
+                }
             },
             Request::Query(query) => match query {
                 Query::Timeline { conversation, .. }
@@ -190,7 +199,7 @@ impl Host<'_> {
                 } => (action::CONVERSATION_READ, organization(), Kept::OthersOnce),
                 // Reading the audit is recorded for everyone who does.
                 Query::Audit { .. } => (action::AUDIT_READ, organization(), Kept::Once),
-                Query::Notifications | Query::Members { .. } => {
+                Query::Notifications | Query::Hello | Query::Members { .. } => {
                     (action::ORGANIZATION_READ, organization(), Kept::Denied)
                 }
                 Query::PendingJoins { .. } => {

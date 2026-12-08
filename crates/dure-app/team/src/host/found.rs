@@ -1,10 +1,10 @@
 //! Making a team organization, in two steps.
 //!
-//! Ids are the host's and certificates cover them, so an owner cannot
-//! certify themselves before they know theirs. First the organization is
-//! founded, and the host names its owner and their device. Then the owner
-//! seals it with what they signed about both. Until then it has nobody in
-//! it.
+//! Ids are the host's and certificates cover them, so whoever creates an
+//! organization cannot certify themselves before they know theirs. First it
+//! is founded, and the host names them and their device. Then they seal it,
+//! with the first entry of its membership log and their word on their
+//! device. Until then it has nobody in it.
 
 use serde::{Deserialize, Serialize};
 
@@ -12,8 +12,8 @@ use super::decide::Draft;
 use super::directory::{Arrival, Newcomer};
 use super::{Caller, Change, Host, IdSource, Refusal, Reply};
 use crate::conversation::check_called;
-use crate::id::{DeviceId, Handle, PrincipalId, RoleName};
-use crate::identity::{DeviceCertificate, MemberCertificate};
+use crate::id::{DeviceId, Handle, PrincipalId};
+use crate::identity::{self, DeviceCertificate, LogEntry, Member, MemberDevice};
 use crate::member::Charter;
 use crate::names::role;
 use crate::policy::{Attested, Context, DenyReason};
@@ -29,12 +29,13 @@ pub const SEAL_WITHIN_MS: i64 = 10 * 60 * 1_000;
 #[serde(rename_all = "camelCase")]
 pub struct Founding {
     pub name: String,
+    /// Whoever creates it, and is its first owner.
     #[serde(flatten)]
-    pub owner: Newcomer,
+    pub root: Newcomer,
 }
 
 /// An organization that was decided on: what to write for it, and what its
-/// owner signs to seal it.
+/// first owner signs to seal it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Founded {
     pub principal: PrincipalId,
@@ -54,8 +55,10 @@ pub fn found(
     if host.facts.organization(host.organization).is_some() {
         return Err(Refusal::AlreadyFounded);
     }
+    let root = &founding.root;
     check_called(&founding.name).map_err(|why| Refusal::InvalidName(why.into()))?;
-    founding.owner.check(host)?;
+    root.check_keys(host)?;
+    root.check_said()?;
 
     let (principal, device) = (ids.principal(), ids.device());
     let caller = Caller {
@@ -72,12 +75,24 @@ pub fn found(
     draft.changes.push(Change::Found(Charter {
         name: founding.name.clone(),
         kind: OrganizationKind::Team,
-        owner: principal.clone(),
+        root: principal.clone(),
     }));
-    let handle = draft.take_in(Arrival {
-        principal: &principal,
-        device: &device,
-        newcomer: &founding.owner,
+    let handle = draft.free_handle(&root.display_name);
+    draft.put_on_record(Arrival {
+        member: Member {
+            principal: principal.clone(),
+            person_key: root.person_key,
+            role: role::of(role::ORGANIZATION_OWNER),
+            handle: handle.clone(),
+            display_name: root.display_name.clone(),
+        },
+        device: MemberDevice {
+            principal: principal.clone(),
+            device: device.clone(),
+            device_key: root.device_key,
+            device_kind: root.device_kind.clone(),
+            keystore_class: root.keystore_class.clone(),
+        },
         waits_until_ms: now_ms.saturating_add(SEAL_WITHIN_MS),
         certificate: None,
         join: None,
@@ -91,12 +106,12 @@ pub fn found(
 }
 
 impl Draft<'_> {
-    /// Seals the organization its caller founded. Nobody is in it yet who
+    /// Seals the organization its caller founded. Nobody is in it yet whom
     /// the policy could be asked about, so what managing an organization
     /// needs of a person is asked here.
     pub(super) fn seal(
         &mut self,
-        owner_certificate: &MemberCertificate,
+        certificate: &LogEntry,
         device_certificate: &DeviceCertificate,
     ) -> Result<Reply, Refusal> {
         let host = self.host;
@@ -110,50 +125,44 @@ impl Draft<'_> {
                 return Err(DenyReason::UnknownOrganization.into());
             }
         }
-        let owner = host
-            .owner()
-            .filter(|owner| owner.id == self.caller.principal && self.caller.acting.is_none())
+        let root = host
+            .facts
+            .charter()
+            .filter(|charter| charter.root == self.caller.principal)
+            .filter(|_| self.caller.acting.is_none())
+            .and_then(|charter| host.facts.person_record(&charter.root))
             .ok_or(DenyReason::NoGrant)?;
-        let device = host
-            .devices_of(&owner.id)
-            .into_iter()
-            .find(|device| Some(&device.id) == self.caller.device.as_ref())
-            .ok_or(DenyReason::Device)?;
+        let device = host.own_device(self.caller)?;
         host.policy
             .proved(Some(&device.keystore), self.context.attested)
             .suffices(true)?;
 
         // Sealed already: the same words again change nothing, and no other
         // ones take their place.
-        if let Some(certified) = &owner.certificate {
-            return if certified == owner_certificate
-                && device.certificate.as_ref() == Some(device_certificate)
-            {
+        if root.came.is_some() {
+            let same = self.is_recorded(certificate)
+                && device.certificate.as_ref() == Some(device_certificate);
+            return if same {
                 Ok(Reply::Done)
             } else {
                 Err(Refusal::AlreadyFounded)
             };
         }
-        if host.ran_out(&owner.id, self.context.now_ms) {
-            return Err(DenyReason::UnknownPrincipal.into());
+        let theirs = match &certificate.statement.change {
+            identity::Change::Member { member, .. } => member == &root.member(),
+            _ => false,
+        };
+        if !theirs {
+            return Err(Refusal::InvalidSignature("member_certificate".into()));
         }
-
-        let as_owner: RoleName = role::of(role::ORGANIZATION_OWNER);
-        self.certify(&owner, as_owner, owner_certificate)?;
         if device_certificate.statement != device.certified()
-            || !device_certificate.holds(host.organization, &owner.key, host.keys)
+            || !device_certificate.holds(host.organization, &root.key, host.keys)
         {
             return Err(Refusal::InvalidSignature("device_certificate".into()));
         }
+        self.let_in(&root.id, &root.role, certificate)?;
         self.changes
             .push(Change::CertifyDevice(device_certificate.clone()));
-        // An owner is a member too: what an open channel gives members, and
-        // what a conversation asks of one, holds for them.
-        self.grant_to(
-            &owner.id,
-            role::ORGANIZATION_MEMBER,
-            &host.organization_ref(),
-        )?;
         Ok(Reply::Done)
     }
 }

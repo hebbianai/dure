@@ -9,14 +9,14 @@ use dure_team::host::{
     Acting, Answer, Command, Founded, Founding, HostFacts, Newcomer, Query, Refusal, Reply,
     SEAL_WITHIN_MS,
 };
-use dure_team::id::{ClientId, DeviceKind, KeystoreClass};
-use dure_team::identity::Member;
+use dure_team::id::{ClientId, DeviceKind, KeystoreClass, PrincipalId};
+use dure_team::identity::{Change, LogEntry, LogHead, Member, Membership};
 use dure_team::memory::MemoryHost;
 use dure_team::policy::{Attested, DenyReason, Policy, PolicyFacts};
 use dure_team::principal::{OrganizationKind, Standing};
 use support::keys::TestKeys;
 use support::member::{
-    Team, device_certificate, founding, newcomer, on_device, owner_certificate, role, signed,
+    Team, device_certificate, entry, first_entry, founding, newcomer, on_device, role,
 };
 use support::world::{HARBOR, NOW, org};
 
@@ -31,7 +31,7 @@ fn mina() -> Newcomer {
 /// The command that seals what was founded, signed as it should be.
 fn seal(founded: &Founded, owner: &Newcomer) -> Command {
     Command::Seal {
-        owner_certificate: Box::new(owner_certificate(founded, owner, "mina person")),
+        certificate: Box::new(first_entry(founded, owner, "mina person")),
         device_certificate: Box::new(device_certificate(
             &founded.principal,
             &founded.device,
@@ -53,7 +53,7 @@ fn unsealed(owner: &Newcomer) -> (Policy, MemoryHost, Founded) {
 
 fn everyone() -> Query {
     Query::Members {
-        after: None,
+        after: 0,
         limit: 50,
     }
 }
@@ -71,20 +71,18 @@ fn a_sealed_organization_has_its_owner_and_nobody_else() {
     let charter = host.charter().expect("it was founded");
     assert_eq!(charter.name, "Harbor");
     assert_eq!(charter.kind, OrganizationKind::Team);
-    assert_eq!(charter.owner, founded.principal);
+    assert_eq!(charter.root, founded.principal);
 
     let Ok(Answer::Members(page)) = host.ask(&policy, &caller, &everyone()) else {
-        panic!("the owner reads the members");
+        panic!("the owner reads the log");
     };
-    assert_eq!(page.next, None);
-    assert_eq!(page.members.len(), 1);
-    let owner = &page.members[0];
-    let certified = owner_certificate(&founded, &mina(), "mina person");
-    assert_eq!(owner.certificate, certified);
-    assert_eq!(owner.certificate.statement.role, role("organization.owner"));
-    assert_eq!(owner.devices.len(), 1);
-    assert_eq!(owner.devices[0].statement.device, founded.device);
-    assert_eq!(owner.departure, None);
+    assert!(!page.more);
+    assert_eq!(page.entries.len(), 1);
+    let first = &page.entries[0];
+    assert_eq!(first.entry, first_entry(&founded, &mina(), "mina person"));
+    let device = first.device.as_ref().expect("her device");
+    assert_eq!(device.statement.device, founded.device);
+    assert_eq!(host.head().seq, 1);
 
     // She uses it on the device she founded it on.
     let create = Command::CreateChannel {
@@ -181,37 +179,62 @@ fn sealing_needs_the_owner_there_on_a_keystore_that_binds_their_key() {
 #[test]
 fn an_organization_is_sealed_with_what_its_owner_signed_about_themselves() {
     let (_, _, founded) = unsealed(&mina());
-    let changed = |change: &dyn Fn(&mut Member)| {
-        let mut statement = owner_certificate(&founded, &mina(), "mina person").statement;
-        change(&mut statement);
-        signed(&org(HARBOR), "mina person", statement)
+    let says = |key: &str, head: LogHead, change: &dyn Fn(&mut PrincipalId, &mut Member)| {
+        let right = first_entry(&founded, &mina(), "mina person")
+            .statement
+            .change;
+        let Change::Member { mut by, mut member } = right else {
+            unreachable!("a certificate");
+        };
+        change(&mut by, &mut member);
+        entry(key, head, Change::Member { by, member })
     };
+    let start = LogHead::START;
+    let mut later = LogHead::START;
+    later.seq = 1;
+    let theo = || support::world::principal("prn-theo");
     let wrong = [
-        owner_certificate(&founded, &mina(), "theo person"),
-        changed(&|member| member.role = role("organization.member")),
-        changed(&|member| member.display_name = "Theo".to_string()),
-        changed(&|member| member.serial = 2),
-        changed(&|member| member.person_key = TestKeys::public("theo person")),
+        says("theo person", start, &|_, _| {}),
+        says("mina person", start, &|_, it| {
+            it.role = role("organization.member")
+        }),
+        says("mina person", start, &|_, it| {
+            it.display_name = "Theo".to_string()
+        }),
+        says("mina person", start, &|_, it| {
+            it.person_key = TestKeys::public("theo person")
+        }),
+        says("mina person", start, &|by, _| *by = theo()),
+        says("mina person", start, &|_, it| it.principal = theo()),
     ];
-    for owner_certificate in wrong {
+    let sealing = |founded: &Founded, certificate: LogEntry| Command::Seal {
+        certificate: Box::new(certificate),
+        device_certificate: Box::new(device_certificate(
+            &founded.principal,
+            &founded.device,
+            &mina(),
+            "mina person",
+        )),
+    };
+    for certificate in wrong {
         let (policy, mut host, founded) = unsealed(&mina());
-        let Command::Seal {
-            device_certificate, ..
-        } = seal(&founded, &mina())
-        else {
-            unreachable!("a seal");
-        };
-        let seal = Command::Seal {
-            owner_certificate: Box::new(owner_certificate),
-            device_certificate,
-        };
         let caller = on_device(&founded.principal, &founded.device, Attested::Present);
+        let seal = sealing(&founded, certificate);
         assert_eq!(
             host.run(&policy, &caller, &seal),
-            Err(Refusal::InvalidSignature("member_certificate".into()))
+            Err(Refusal::InvalidSignature("member_certificate".into())),
+            "{seal:?}"
         );
         assert!(host.rows().is_empty());
     }
+    // It is the first entry, and no other.
+    let (policy, mut host, founded) = unsealed(&mina());
+    let caller = on_device(&founded.principal, &founded.device, Attested::Present);
+    let seal = sealing(&founded, says("mina person", later, &|_, _| {}));
+    assert_eq!(
+        host.run(&policy, &caller, &seal),
+        Err(Refusal::LogOutOfOrder { seq: 0 })
+    );
 
     // The device's certificate is hers too, about the device she came on.
     let mut other = mina();
@@ -220,7 +243,7 @@ fn an_organization_is_sealed_with_what_its_owner_signed_about_themselves() {
         let (policy, mut host, founded) = unsealed(&mina());
         let certificate = device_certificate(&founded.principal, &founded.device, &newcomer, key);
         let seal = Command::Seal {
-            owner_certificate: Box::new(owner_certificate(&founded, &mina(), "mina person")),
+            certificate: Box::new(first_entry(&founded, &mina(), "mina person")),
             device_certificate: Box::new(certificate),
         };
         let caller = on_device(&founded.principal, &founded.device, Attested::Present);
@@ -243,7 +266,7 @@ fn sealing_again_changes_nothing() {
     let mut renamed = mina();
     renamed.display_name = "Mina".to_string();
     let other = Command::Seal {
-        owner_certificate: Box::new(owner_certificate(&founded, &renamed, "mina person")),
+        certificate: Box::new(first_entry(&founded, &renamed, "mina person")),
         device_certificate: Box::new(device_certificate(
             &founded.principal,
             &founded.device,

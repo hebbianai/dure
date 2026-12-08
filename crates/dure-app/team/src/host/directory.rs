@@ -1,21 +1,16 @@
-//! The people of an organization: taking someone in and out, and the list of
-//! its members.
+//! The people of an organization beside its membership log: putting someone
+//! on record who comes, under which handle, and who may ask anything at all.
 
 use serde::{Deserialize, Serialize};
 
 use super::decide::Draft;
-use super::{Change, Effect, Host, MAX_DEVICES_ASKED, Refusal, Reply};
+use super::{Caller, Change, Effect, Host, MAX_DEVICES_ASKED, Refusal};
 use crate::conversation::check_called;
 use crate::handle::suggested;
-use crate::id::{
-    DeviceId, DeviceKind, Handle, KeystoreClass, PrincipalId, PrincipalKind, RoleName,
-};
-use crate::identity::{
-    Departure, DepartureKind, DeviceCertificate, Member, MemberCertificate, PublicKey, Trust,
-};
+use crate::id::{DeviceKind, Handle, KeystoreClass, PrincipalId, PrincipalKind};
+use crate::identity::{DeviceCertificate, Member, MemberDevice, PublicKey, Trust};
 use crate::member::{Device, Join, Person};
-use crate::names::action;
-use crate::policy::{Actor, Context, DenyReason, MAX_PAGE, Subject};
+use crate::policy::{DenyReason, MAX_PAGE};
 use crate::principal::{PrincipalFacts, Standing};
 
 /// What someone's app says of them when it brings them in. The host gives
@@ -54,37 +49,29 @@ impl Newcomer {
         }
         Ok(())
     }
-
-    pub(super) fn check(&self, host: &Host<'_>) -> Result<(), Refusal> {
-        self.check_keys(host)?;
-        self.check_said()
-    }
 }
 
-/// Someone who comes in, under the ids they were given, and waits for a
-/// certificate.
-pub(super) struct Arrival<'a> {
-    pub(super) principal: &'a PrincipalId,
-    pub(super) device: &'a DeviceId,
-    pub(super) newcomer: &'a Newcomer,
+/// Someone who comes on a device, under the ids they were given. They wait
+/// for an entry of the log.
+pub(super) struct Arrival {
+    pub(super) member: Member,
+    pub(super) device: MemberDevice,
     pub(super) waits_until_ms: i64,
     pub(super) certificate: Option<DeviceCertificate>,
     pub(super) join: Option<Join>,
 }
 
 impl Draft<'_> {
-    /// Takes someone in who was checked, and gives them a handle nobody else
-    /// has. They hold no role, and reach nothing until they are certified.
-    pub(super) fn take_in(&mut self, arrival: Arrival<'_>) -> Handle {
+    /// Puts someone on record who was checked. They hold no role, and reach
+    /// nothing until the log has them.
+    pub(super) fn put_on_record(&mut self, arrival: Arrival) {
         let Arrival {
-            principal,
+            member,
             device,
-            newcomer,
             waits_until_ms,
             certificate,
             join,
         } = arrival;
-        let handle = self.free_handle(&newcomer.display_name);
         self.changes.push(Change::AddPerson {
             facts: PrincipalFacts {
                 scope: self.host.scope(),
@@ -94,29 +81,30 @@ impl Draft<'_> {
                 expires_at_ms: Some(waits_until_ms),
             },
             person: Box::new(Person {
-                id: principal.clone(),
-                key: newcomer.person_key,
-                handle: handle.clone(),
-                display_name: newcomer.display_name.clone(),
-                certificate: None,
+                id: member.principal,
+                key: member.person_key,
+                handle: member.handle,
+                display_name: member.display_name,
+                role: member.role,
+                came: None,
+                gone: None,
                 join,
             }),
         });
         self.changes.push(Change::AddDevice(Device {
-            id: device.clone(),
-            principal: principal.clone(),
-            key: newcomer.device_key,
-            kind: newcomer.device_kind.clone(),
-            keystore: newcomer.keystore_class.clone(),
+            id: device.device,
+            principal: device.principal,
+            key: device.device_key,
+            kind: device.device_kind,
+            keystore: device.keystore_class,
             added_at_ms: self.context.now_ms,
             certificate,
         }));
-        handle
     }
 
-    /// The first handle for this name that nobody has. Someone who waited
+    /// The first handle for this name that is nobody's. Someone who waited
     /// under one until their time ran out is forgotten for it.
-    fn free_handle(&mut self, display_name: &str) -> Handle {
+    pub(super) fn free_handle(&mut self, display_name: &str) -> Handle {
         let mut turn = 1;
         loop {
             let handle = suggested(display_name, turn);
@@ -131,95 +119,10 @@ impl Draft<'_> {
         }
     }
 
-    /// Makes someone who waits a member, as `role` and by the owner's word
-    /// on exactly who they are here.
-    pub(super) fn certify(
-        &mut self,
-        person: &Person,
-        role: RoleName,
-        certificate: &MemberCertificate,
-    ) -> Result<(), Refusal> {
-        let certifies = certificate.statement == person.member(role.clone())
-            && self
-                .host
-                .trust(&self.host.owner_key()?)
-                .member(certificate)
-                .is_ok();
-        if !certifies {
-            return Err(Refusal::InvalidSignature("member_certificate".into()));
-        }
-        self.changes.push(Change::Certify(certificate.clone()));
-        let subject = Subject::Principal {
-            id: person.id.clone(),
-        };
-        self.grant(subject, role, &self.host.organization_ref())
-    }
-
-    pub(super) fn remove_member(
-        &mut self,
-        actor: &Actor,
-        statement: &Departure,
-    ) -> Result<Reply, Refusal> {
-        self.allow(actor, action::MEMBER_REVOKE, &self.host.organization_ref())?;
-        let person = self.person(&statement.statement.principal)?;
-        // Someone who only waits is turned away, with nothing signed.
-        if person.certificate.is_none() {
-            return Err(Refusal::NotInOrganization);
-        }
-        // Every certificate goes back to the owner's key.
-        let charter = self.host.facts.charter();
-        if charter.is_some_and(|charter| charter.owner == person.id) {
-            return Err(Refusal::OwnerStays);
-        }
-        self.take_out(&person, DepartureKind::Removal, "removal", statement)
-    }
-
-    pub(super) fn leave_organization(
-        &mut self,
-        actor: &Actor,
-        statement: &Departure,
-    ) -> Result<Reply, Refusal> {
-        self.allow(
-            actor,
-            action::ORGANIZATION_LEAVE,
-            &self.host.organization_ref(),
-        )?;
-        let person = self.person(&actor.principal)?;
-        self.take_out(&person, DepartureKind::Leave, "leave", statement)
-    }
-
-    /// Ends `person`'s standing for good, on a statement of this kind that
-    /// whoever may sign it signed about them. It is kept as the proof. The
-    /// policy asks standing before any row, so every place they had is
-    /// closed at once, however many there are.
-    fn take_out(
-        &mut self,
-        person: &Person,
-        kind: DepartureKind,
-        called: &'static str,
-        statement: &Departure,
-    ) -> Result<Reply, Refusal> {
-        if self.host.facts.departure(&person.id).is_some() {
-            return Ok(Reply::Done);
-        }
-        let proves = statement.statement.kind == kind
-            && self
-                .host
-                .trust(&self.host.owner_key()?)
-                .departure(&person.id, &person.key, statement)
-                .is_ok();
-        if !proves {
-            return Err(Refusal::InvalidSignature(called.into()));
-        }
-        self.changes.push(Change::Depart(statement.clone()));
-        // The rows that say what they were here go too, so whoever holds one
-        // is someone who is here.
-        let organization = self.host.organization_ref();
-        for row in self.host.facts.own_rows(&person.id, &organization) {
-            self.changes.push(Change::RevokeRelation(row));
-        }
-        self.disconnect(&person.id);
-        Ok(Reply::Done)
+    /// Ends the waiting of someone the log does not have.
+    pub(super) fn turn_away(&mut self, person: &PrincipalId) {
+        self.changes.push(Change::TurnAway(person.clone()));
+        self.disconnect(person);
     }
 
     /// Closes what `person` has open, once their standing has ended.
@@ -228,14 +131,10 @@ impl Draft<'_> {
             devices: self.host.facts.devices_of(person, MAX_DEVICES_ASKED),
         });
     }
-
-    pub(super) fn person(&self, id: &PrincipalId) -> Result<Person, Refusal> {
-        self.host.facts.person(id).ok_or(Refusal::UnknownPrincipal)
-    }
 }
 
-/// Whom to forget at `now_ms`: everyone whose time ran out before they were
-/// certified, and those who were turned away meanwhile. They never were
+/// Whom to forget at `now_ms`: everyone whose time ran out before the log
+/// had them, and those who were turned away meanwhile. They never were
 /// members and left nothing behind. At most a page of them at once: whoever
 /// runs a host asks this now and then, and again while it names anyone.
 pub fn forgotten(host: &Host<'_>, now_ms: i64) -> Vec<Change> {
@@ -254,46 +153,29 @@ pub fn forgotten(host: &Host<'_>, now_ms: i64) -> Vec<Change> {
     .collect()
 }
 
-/// A member as others may check them: every word here is signed by the
-/// owner or by the member themselves.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ListedMember {
-    pub certificate: MemberCertificate,
-    pub devices: Vec<DeviceCertificate>,
-    /// The proof that they are gone, when they are. They stay on the list,
-    /// since what they wrote is still there.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub departure: Option<Departure>,
-}
-
-/// A page of the members, in id order.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MembersPage {
-    pub members: Vec<ListedMember>,
-    /// The `after` of the next page, when there is one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub next: Option<PrincipalId>,
+/// How far a caller has come, before the policy is asked what they may do.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Place {
+    /// They wait to be let in, and may ask almost nothing.
+    Waits,
+    /// Whatever they may do, the policy says: for a member, for an agent
+    /// their backend speaks for, and for someone nobody knows.
+    Asked,
 }
 
 impl Host<'_> {
-    /// Whose organization it is. `None` before it was founded.
-    pub(super) fn owner(&self) -> Option<Person> {
-        let charter = self.facts.charter()?;
-        self.facts.person(&charter.owner)
+    /// The key the membership log begins with, as every app pinned it.
+    pub(super) fn root_key(&self) -> Result<PublicKey, Refusal> {
+        let charter = self.facts.charter();
+        let root = charter.and_then(|charter| self.facts.person_record(&charter.root));
+        Ok(root.ok_or(DenyReason::UnknownOrganization)?.key)
     }
 
-    /// The key every certificate here goes back to.
-    pub(super) fn owner_key(&self) -> Result<PublicKey, Refusal> {
-        let owner = self.owner().ok_or(DenyReason::UnknownOrganization)?;
-        Ok(owner.key)
-    }
-
-    pub(super) fn trust<'a>(&'a self, owner_key: &'a PublicKey) -> Trust<'a> {
+    pub(super) fn trust<'a>(&'a self, root_key: &'a PublicKey) -> Trust<'a> {
         Trust {
             organization: self.organization,
-            owner_key,
+            root_key,
+            log: self.facts,
             keys: self.keys,
         }
     }
@@ -306,7 +188,15 @@ impl Host<'_> {
             .collect()
     }
 
-    /// Whether someone waited to be certified until their time ran out. A
+    /// The device the caller is on, which must be one of their own.
+    pub(super) fn own_device(&self, caller: &Caller) -> Result<Device, Refusal> {
+        self.devices_of(&caller.principal)
+            .into_iter()
+            .find(|device| Some(&device.id) == caller.device.as_ref())
+            .ok_or(DenyReason::Device.into())
+    }
+
+    /// Whether someone waited to be let in until their time ran out. A
     /// member's standing has no such time.
     pub(super) fn ran_out(&self, person: &PrincipalId, now_ms: i64) -> bool {
         self.facts
@@ -315,92 +205,39 @@ impl Host<'_> {
             .is_some_and(|until| until <= now_ms)
     }
 
-    /// Whether someone waits to be certified at `now_ms`: neither turned away
-    /// nor out of time.
-    pub(super) fn waits(&self, person: &PrincipalId, now_ms: i64) -> bool {
-        let pending = self
-            .facts
+    /// Whether someone was turned away before the log had them.
+    pub(super) fn was_turned_away(&self, person: &PrincipalId) -> bool {
+        self.facts
             .principal(person)
-            .is_some_and(|facts| facts.standing == Standing::Pending);
-        pending && !self.ran_out(person, now_ms)
+            .is_some_and(|facts| facts.standing == Standing::Removed)
     }
 
-    /// Refuses a caller who has no place here, whatever they ask: a member
-    /// who is gone, with the proof; someone who was turned away, without one;
-    /// and someone who still waits. Of someone whose time ran out before they
-    /// were a member the host knows nothing.
+    /// Where the caller stands, or that they have no place here: a member
+    /// who is gone is told with the proof, and someone who was turned away
+    /// without one. Of someone whose time ran out before the log had them the
+    /// host knows nothing.
     ///
     /// It is asked before anything is looked at, so that not even an empty
-    /// list is answered to them: it would say that they have a place.
-    pub(super) fn has_place(&self, caller: &PrincipalId, now_ms: i64) -> Result<(), Refusal> {
-        if let Some(proof) = self.facts.departure(caller) {
+    /// list is answered to someone who waits: it would say that they have a
+    /// place.
+    pub(super) fn place(&self, caller: &Caller) -> Result<Place, Refusal> {
+        let Some(person) = self.facts.person_record(&caller.principal) else {
+            return Ok(Place::Asked);
+        };
+        if let Some(proof) = self.departure_of(&person) {
             return Err(Refusal::Revoked {
                 proof: Box::new(proof),
             });
         }
-        let uncertified = self
-            .facts
-            .person(caller)
-            .is_some_and(|person| person.certificate.is_none());
-        if !uncertified {
-            return Ok(());
+        if person.came.is_some() {
+            return Ok(Place::Asked);
         }
-        if self.ran_out(caller, now_ms) {
+        if self.ran_out(&person.id, caller.context.now_ms) {
             return Err(DenyReason::UnknownPrincipal.into());
         }
-        if self.waits(caller, now_ms) {
-            return Err(DenyReason::Standing.into());
+        if self.was_turned_away(&person.id) {
+            return Err(Refusal::JoinRefused);
         }
-        Err(Refusal::JoinRefused)
-    }
-
-    /// A page of the members, for whoever may read the organization.
-    pub(super) fn members_page(
-        &self,
-        actor: &Actor,
-        context: &Context,
-        after: Option<&PrincipalId>,
-        limit: usize,
-    ) -> Result<MembersPage, Refusal> {
-        self.allow(
-            actor,
-            action::of(action::ORGANIZATION_READ),
-            &self.organization_ref(),
-            context,
-        )?;
-        let limit = limit.clamp(1, MAX_PAGE);
-        let mut found = self.facts.certified(after, limit + 1);
-        let more = found.len() > limit;
-        found.truncate(limit);
-        let next = found.last().filter(|_| more).map(|last| last.id.clone());
-        let members = found
-            .into_iter()
-            .filter_map(|person| {
-                Some(ListedMember {
-                    devices: self
-                        .devices_of(&person.id)
-                        .into_iter()
-                        .filter_map(|device| device.certificate)
-                        .collect(),
-                    departure: self.facts.departure(&person.id),
-                    certificate: person.certificate?,
-                })
-            })
-            .collect();
-        Ok(MembersPage { members, next })
-    }
-}
-
-impl Person {
-    /// What the owner certifies of them, as `role`.
-    pub(super) fn member(&self, role: RoleName) -> Member {
-        Member {
-            principal: self.id.clone(),
-            person_key: self.key,
-            role,
-            handle: self.handle.clone(),
-            display_name: self.display_name.clone(),
-            serial: 1,
-        }
+        Ok(Place::Waits)
     }
 }

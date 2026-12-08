@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use super::audit::{Request, witnessed};
+use super::directory::Place;
 use super::log::with_log;
 use super::post::Posting;
 use super::staged::Staged;
@@ -11,7 +12,7 @@ use crate::admission::{Counter, CounterKey, MEMBER_CHANGES};
 use crate::conversation::{Conversation, DeliveryState};
 use crate::id::{DeliveryId, PrincipalId, PrincipalKind, ResourceId, RoleName};
 use crate::names::{action, role};
-use crate::policy::{Actor, Condition, Context, RelationRow, Subject, check_row};
+use crate::policy::{Actor, Condition, Context, DenyReason, RelationRow, Subject, check_row};
 use crate::resource::ResourceRef;
 
 /// Decides one command: the changes to store and the reply, or why not.
@@ -21,10 +22,11 @@ pub fn decide(
     caller: &Caller,
     command: &Command,
 ) -> Result<Outcome, Refusal> {
-    // Whoever founded the organization has no place in it until they seal
-    // it: that command asks for itself who sends it.
-    if !matches!(command, Command::Seal { .. }) {
-        host.has_place(&caller.principal, caller.context.now_ms)?;
+    // Whoever waits to be let in sends two commands, which ask for themselves
+    // who sends them: sealing what they founded, and what a join still needs.
+    match (host.place(caller)?, command) {
+        (Place::Asked, _) | (_, Command::Seal { .. } | Command::RevealJoin { .. }) => {}
+        (Place::Waits, _) => return Err(DenyReason::Standing.into()),
     }
     let mut draft = Draft::new(host, ids, caller);
     let reply = draft.carry_out(command)?;
@@ -128,10 +130,18 @@ impl<'a> Draft<'a> {
                 person,
             } => self.add_member(&self.actor()?, conversation, person),
             Command::Seal {
-                owner_certificate,
+                certificate,
                 device_certificate,
-            } => self.seal(owner_certificate, device_certificate),
+            } => self.seal(certificate, device_certificate),
             Command::Invite { statement } => self.invite(&self.actor()?, statement),
+            Command::CancelInvite { key } => self.cancel_invite(&self.actor()?, key),
+            Command::AnswerJoin { principal, answer } => {
+                self.answer_join(&self.actor()?, principal, answer)
+            }
+            Command::RevealJoin { random } => {
+                self.themselves()?;
+                self.reveal_join(random)
+            }
             Command::ConfirmMember { certificate } => {
                 self.confirm_member(&self.actor()?, certificate)
             }
@@ -140,6 +150,10 @@ impl<'a> Draft<'a> {
             Command::LeaveOrganization { statement } => {
                 self.leave_organization(&self.themselves()?, statement)
             }
+            Command::ExtendLog {
+                entry,
+                device_certificate,
+            } => self.extend_log(&self.themselves()?, entry, device_certificate.as_deref()),
             Command::SeatAgent {
                 conversation,
                 agent,
@@ -446,6 +460,7 @@ mod tests {
             facts: &store,
             organization: &organization,
             keys: &crate::memory::NoKeys,
+            route: store.route(),
         };
         let caller = Caller {
             principal: owner,

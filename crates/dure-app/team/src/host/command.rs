@@ -15,8 +15,10 @@ use crate::id::{
     AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, HomeId, InviteId, LimitKind,
     PrincipalId, RelationId, ResourceId,
 };
-use crate::identity::{Departure, DeviceCertificate, InviteStatement, MemberCertificate, Random};
-use crate::member::{Attempt, Charter, Device, Invite, Person};
+use crate::identity::{
+    DeviceCertificate, EntryHash, InviteStatement, JoinAnswer, LogEntry, PublicKey, Random,
+};
+use crate::member::{Charter, Device, Invite, Join, Person};
 use crate::notify::{Alert, NotificationPref};
 use crate::policy::{Actor, Context, DenyReason, RelationRow, RowError};
 use crate::principal::PrincipalFacts;
@@ -96,33 +98,60 @@ pub enum Command {
         conversation: ResourceId,
         person: PrincipalId,
     },
-    /// Seals the organization the caller founded, with what they signed
-    /// about themselves and their device. It has nobody in it before.
+    /// Seals the organization the caller founded, with the first entry of
+    /// its membership log and their word on their device. It has nobody in
+    /// it before.
     Seal {
-        owner_certificate: Box<MemberCertificate>,
+        certificate: Box<LogEntry>,
         device_certificate: Box<DeviceCertificate>,
     },
-    /// Invites one person, as the owner signed. The host gives the invite
-    /// its id. Sent again, it names the invite it made the first time.
+    /// Invites one person, as the owner who sends it signed. The host gives
+    /// the invite its id. Sent again, it names the invite it made the first
+    /// time.
     Invite {
         statement: InviteStatement,
     },
-    /// Makes someone who joined and waits a member, as the owner signed.
-    ConfirmMember {
-        certificate: Box<MemberCertificate>,
+    /// Spends an invite of the caller's own.
+    CancelInvite {
+        key: PublicKey,
     },
-    /// Turns away someone who joined and waits. Nothing is signed about
-    /// them: what an owner signs says something of a member.
+    /// The owner who invited someone answers their join, from the device
+    /// that signed the answer.
+    AnswerJoin {
+        principal: PrincipalId,
+        answer: Box<JoinAnswer>,
+    },
+    /// Someone who waits shows what they committed to, once they hold an
+    /// answer.
+    RevealJoin {
+        random: Random,
+    },
+    /// Makes someone who waits a member, by the next entry of the log.
+    ConfirmMember {
+        certificate: Box<LogEntry>,
+    },
+    /// Turns away someone who waits. Nothing is signed about them: what an
+    /// owner signs says something of a member.
     RefuseJoin {
         principal: PrincipalId,
     },
-    /// Takes a member out of the organization for good, as the owner signed.
+    /// Takes a member out of the organization for good, by the next entry of
+    /// the log.
     RemoveMember {
-        statement: Departure,
+        statement: Box<LogEntry>,
     },
-    /// The caller leaves the organization for good.
+    /// The caller leaves the organization for good, by the next entry of the
+    /// log.
     LeaveOrganization {
-        statement: Departure,
+        statement: Box<LogEntry>,
+    },
+    /// Gives the host the next entry of a log it lost the end of, as an app
+    /// kept it. One that let someone in comes with their word on their
+    /// device.
+    ExtendLog {
+        entry: Box<LogEntry>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device_certificate: Option<Box<DeviceCertificate>>,
     },
     /// Makes an agent of the caller's own backend known here, or names the
     /// principal it already has, and says which agents manage it, nearest
@@ -290,6 +319,11 @@ pub enum Reply {
     Invited {
         invite: InviteId,
     },
+    /// They are a member now. `left_out` are the conversations of the invite
+    /// they could not be put in any more.
+    Confirmed {
+        left_out: Vec<ResourceId>,
+    },
     Agent {
         principal: PrincipalId,
     },
@@ -361,27 +395,40 @@ pub enum Refusal {
     /// The organization exists: it is founded and sealed once, and no
     /// request does it over again.
     AlreadyFounded,
-    /// The caller is no longer in the organization. What proves it is signed
-    /// by the owner, or by the caller themselves when they left.
+    /// The caller is no longer in the organization. The proof is the entry of
+    /// the log that says so: an owner signed it, or the caller themselves
+    /// when they left.
     Revoked {
-        proof: Box<Departure>,
+        proof: Box<LogEntry>,
     },
     /// The owner turned the caller away before they were a member.
     JoinRefused,
     /// Who the command is about is a member already.
     AlreadyMember,
-    /// Whoever's organization it is stays in it: every certificate goes back
-    /// to their key.
-    OwnerStays,
+    /// No invite of the caller's own has this key.
+    UnknownInvite,
+    /// The join has an answer, and there is only ever one.
+    AlreadyAnswered,
+    /// A joiner shows nothing before the owner answered them.
+    NotAnswered,
+    /// An entry of the membership log is signed, and may not follow. The name
+    /// says which rule it breaks.
+    InvalidEntry(Why),
+    /// An entry is not the next one of the host's log, whose newest has this
+    /// number: someone else was faster, or the host lost some.
+    LogOutOfOrder {
+        seq: u64,
+    },
     /// A signature does not hold, or is not on what it was sent for. The
     /// name says which one.
     InvalidSignature(Why),
     /// The invite gives more than one may, or lasts longer.
     InvalidInvite(Why),
-    /// Someone began to join with the invite. Nobody else does.
+    /// The invite is spent: someone began to join with it, its maker
+    /// cancelled it or is gone, or it was tried too often.
     InviteUsed,
     InviteExpired,
-    /// What a joiner shows is not what they fixed before.
+    /// What a joiner shows is not what they committed to.
     CommitmentMismatch,
     /// A key is someone's already, or the same one is offered twice: for a
     /// person and for their device. Each has one of its own.
@@ -467,35 +514,39 @@ impl From<DenyReason> for Refusal {
 pub enum Change {
     /// Makes the organization, as the first change of its store.
     Found(Charter),
-    /// Someone new, who waits to be certified.
+    /// Someone new, whom the membership log does not have yet.
     AddPerson {
         facts: PrincipalFacts,
         person: Box<Person>,
     },
     AddDevice(Device),
-    /// Makes whoever the certificate names a member, and keeps it: their
-    /// standing is active, and no longer ends by itself.
-    Certify(MemberCertificate),
     /// Keeps the certificate of the device it names.
     CertifyDevice(DeviceCertificate),
+    /// Appends an entry to the membership log, with its hash, and makes what
+    /// it says hold: whoever it lets in is active, and no longer until a
+    /// time; the standing of whoever it takes out has ended. On their record
+    /// its number says when.
+    Record {
+        entry: Box<LogEntry>,
+        hash: EntryHash,
+    },
     /// A new invite, which is a principal too.
     AddInvite {
         facts: PrincipalFacts,
         invite: Invite,
     },
-    /// Records the one join begun with the invite.
-    UseInvite {
-        invite: InviteId,
-        attempt: Attempt,
+    /// Replaces the invite with this id.
+    PutInvite(Invite),
+    /// Replaces how someone who waits asked to join.
+    SetJoin {
+        principal: PrincipalId,
+        join: Box<Join>,
     },
-    /// Ends the standing of whoever the statement names, and keeps it as the
-    /// proof.
-    Depart(Departure),
-    /// Ends the standing of someone who waited to be certified. It still runs
+    /// Ends the standing of someone who waited to be let in. It still runs
     /// out when it would have.
     TurnAway(PrincipalId),
-    /// Removes someone who was never certified, with their device: as if
-    /// they had never come.
+    /// Removes someone the membership log never had, with their device: as
+    /// if they had never come.
     Forget(PrincipalId),
     PutConversation(Conversation),
     /// Remembers which conversation a creator's request made, so that the
@@ -644,9 +695,8 @@ pub enum Effect {
     CloseConnections { devices: Vec<DeviceId> },
 }
 
-/// Where new ids and random values come from. The store's adapter makes
-/// them; a transition never invents one, so the same inputs always give the
-/// same outcome.
+/// Where new ids come from. The store's adapter makes them; a transition
+/// never invents one, so the same inputs always give the same outcome.
 pub trait IdSource {
     fn relation(&mut self) -> RelationId;
     fn conversation(&mut self) -> ResourceId;
@@ -655,8 +705,6 @@ pub trait IdSource {
     /// phone's.
     fn device(&mut self) -> DeviceId;
     fn invite(&mut self) -> InviteId;
-    /// A value nobody can foresee, from the operating system's generator.
-    fn random(&mut self) -> Random;
     fn message(&mut self) -> ResourceId;
     fn delivery(&mut self) -> DeliveryId;
     fn attachment(&mut self) -> AttachmentId;

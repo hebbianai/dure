@@ -1,9 +1,10 @@
-//! Joining an organization: an owner invites, three frames bring someone in,
-//! and the owner confirms them.
+//! Joining an organization: an owner invites, three frames bring someone to
+//! the host, the two apps answer each other through it, and the owner
+//! confirms them.
 //!
-//! The host carries both sides' words and is believed by neither. What it
-//! could change on the way is covered by a signature it cannot make, or by
-//! the six digits the two people compare ([`PendingJoin::code`]).
+//! The host carries both apps' words and is believed by neither: what it
+//! could change on the way is covered by a signature it cannot make, and the
+//! code both people compare has no value of the host's in it.
 
 use std::collections::BTreeSet;
 
@@ -14,13 +15,13 @@ use super::directory::{Arrival, Newcomer};
 use super::{Caller, Change, Host, IdSource, Refusal, Reply};
 use crate::admission::ORGANIZATION_INVITES;
 use crate::conversation::ConversationKind;
-use crate::id::{DeviceId, Handle, InviteId, PrincipalId, RoleName};
+use crate::id::{DeviceId, Handle, InviteId, PrincipalId, ResourceId};
 use crate::identity::{
-    Commitment, DeviceCertificate, HostFingerprint, Invitation, InviteStatement, JoinCode,
-    JoinRequest, Joiner, JoinerKeys, Member, MemberCertificate, MemberDevice, PublicKey, Random,
-    Signature, Signed, Trust,
+    self, Commitment, CommittedJoin, DeviceCertificate, Introduction, Invitation, InviteStatement,
+    JoinAnswer, JoinRequest, Joiner, JoinerKeys, LogEntry, Member, PublicKey, Random, Signature,
+    Signed,
 };
-use crate::member::{Attempt, Invite, Join, Person};
+use crate::member::{Attempt, Invite, Join, MAX_INVITE_HELLOS, Person};
 use crate::names::{action, role};
 use crate::policy::{Actor, Attested, Context, DenyReason, MAX_PAGE};
 
@@ -42,18 +43,17 @@ pub enum JoinerFrame {
     /// First: the joiner fixes their keys and a random value without
     /// showing them.
     Commit { commitment: Commitment },
-    /// Third: they show what they fixed, and who they are.
-    Reveal(Box<Reveal>),
+    /// Third: they show their keys, and who they are.
+    Request(Box<RequestFrame>),
     #[serde(other)]
     Unsupported,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Reveal {
+pub struct RequestFrame {
     #[serde(flatten)]
     pub joiner: Newcomer,
-    pub random: Random,
     /// Their person key's signature that the device is theirs.
     pub device_certificate: Signature,
     /// The invite's key's signature on who asks to join.
@@ -68,8 +68,7 @@ pub struct Reveal {
     rename_all_fields = "camelCase"
 )]
 pub enum HostFrame {
-    /// Second: the host's random value, and what the joiner's app checks and
-    /// signs.
+    /// Second: what the joiner's app checks, and the ids it signs over.
     Challenge(Box<Challenge>),
     /// Last: they wait for the owner, under this handle.
     Joined { handle: Handle },
@@ -78,26 +77,23 @@ pub enum HostFrame {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct Challenge {
-    pub random: Random,
     /// The ids the joiner and their device will have.
     pub principal: PrincipalId,
     pub device: DeviceId,
-    pub owner: MemberCertificate,
+    /// The certificates that make the inviter an owner, the root's first and
+    /// the inviter's last.
+    pub owners: Vec<LogEntry>,
     pub invite: InviteStatement,
 }
 
 impl Challenge {
-    /// Whether the owner whose key came in the link certified themselves and
-    /// made this invite, whose own key did too. A joiner's app asks this
-    /// before it shows the host anything.
-    pub fn holds(&self, trust: &Trust<'_>, invite_key: &PublicKey) -> bool {
-        trust.owner(&self.owner).is_ok()
-            && &self.invite.statement.key == invite_key
-            && self
-                .invite
-                .holds(trust.organization, trust.owner_key, trust.keys)
+    /// What the joiner's app checks before it shows the host anything.
+    pub fn introduction(&self) -> Introduction<'_> {
+        Introduction {
+            owners: &self.owners,
+            invite: &self.invite,
+        }
     }
 }
 
@@ -108,8 +104,22 @@ pub struct Joining {
     pub frame: HostFrame,
 }
 
+/// Counts a connection that was opened with the key of `invite`, as the
+/// transport proved, or says why it goes no further. An invite is spent by
+/// its tenth.
+pub fn opened(host: &Host<'_>, invite: &InviteId, now_ms: i64) -> Result<Vec<Change>, Refusal> {
+    let invite = host.good_invite(invite, now_ms)?;
+    if invite.attempt.is_some() || invite.hellos >= MAX_INVITE_HELLOS {
+        return Err(Refusal::InviteUsed);
+    }
+    Ok(vec![Change::PutInvite(Invite {
+        hellos: invite.hellos + 1,
+        ..invite
+    })])
+}
+
 /// Decides one frame of whoever holds the key of `invite`, as the transport
-/// proved. The first frame uses the invite up, whatever happens next.
+/// proved. The first frame spends the invite, whatever happens next.
 pub fn join(
     host: &Host<'_>,
     ids: &mut dyn IdSource,
@@ -127,19 +137,13 @@ pub fn join(
             attested: Attested::No,
         },
     };
-    let invite = host
-        .facts
-        .invite(invite)
-        .ok_or(DenyReason::UnknownPrincipal)?;
-    if invite.expires_at_ms() <= now_ms {
-        return Err(Refusal::InviteExpired);
-    }
+    let invite = host.good_invite(invite, now_ms)?;
     let mut draft = Draft::new(host, ids, &caller);
     let organization = host.organization_ref();
     draft.allow(&caller.person(), action::ORGANIZATION_JOIN, &organization)?;
     let frame = match frame {
         JoinerFrame::Commit { commitment } => draft.commit(invite, commitment)?,
-        JoinerFrame::Reveal(shown) => draft.reveal(invite, shown)?,
+        JoinerFrame::Request(shown) => draft.request(&invite, shown)?,
         JoinerFrame::Unsupported => return Err(Refusal::Unsupported),
     };
     Ok(Joining {
@@ -169,7 +173,10 @@ impl Draft<'_> {
         if host.facts.key_used(&invitation.key) {
             return Err(Refusal::KeyInUse);
         }
-        if !statement.holds(host.organization, &host.owner_key()?, host.keys) {
+        // What an owner signed is theirs to send.
+        let theirs =
+            invitation.by == actor.principal && host.trust(&host.root_key()?).invite(statement);
+        if !theirs {
             return Err(Refusal::InvalidSignature("invite".into()));
         }
         self.check_invitation(actor, invitation)?;
@@ -178,6 +185,8 @@ impl Draft<'_> {
         let invite = Invite {
             id: self.ids.invite(),
             statement: statement.clone(),
+            hellos: 0,
+            cancelled: false,
             attempt: None,
         };
         let id = invite.id.clone();
@@ -196,8 +205,11 @@ impl Draft<'_> {
     /// Whether an invitation gives no more than one may.
     fn check_invitation(&self, actor: &Actor, invitation: &Invitation) -> Result<(), Refusal> {
         let invalid = |why: &'static str| Err(Refusal::InvalidInvite(why.into()));
-        // There is one owner, whose key every certificate goes back to.
-        let gives = [role::ORGANIZATION_MEMBER, role::ORGANIZATION_VIEWER];
+        let gives = [
+            role::ORGANIZATION_OWNER,
+            role::ORGANIZATION_MEMBER,
+            role::ORGANIZATION_VIEWER,
+        ];
         if !gives.contains(&invitation.role.as_str()) {
             return invalid("role");
         }
@@ -207,107 +219,247 @@ impl Draft<'_> {
         if !ends.is_ok_and(|ends| ends > now_ms && ends <= latest) {
             return invalid("expiry");
         }
-        if invitation.conversations.len() > MAX_INVITE_CONVERSATIONS {
+        // One answer for every conversation that does not qualify, whether
+        // it exists or not.
+        let to = &invitation.conversations;
+        if to.len() > MAX_INVITE_CONVERSATIONS || !to.iter().all(|id| self.may_bring(actor, id)) {
             return invalid("conversations");
         }
-        for id in &invitation.conversations {
-            let found = self.conversation_for(actor, action::CONVERSATION_MEMBER_ADD, id)?;
-            if found.kind != ConversationKind::Channel {
-                return Err(Refusal::NotAChannel);
-            }
-        }
         Ok(())
+    }
+
+    /// Whether `actor` could bring someone into a conversation: an open
+    /// channel, or a private one they are in. Never a direct conversation,
+    /// whose two parties are fixed.
+    fn may_bring(&self, actor: &Actor, id: &ResourceId) -> bool {
+        let place = self.host.conversation_ref(id);
+        let adds = self.allows(actor, action::CONVERSATION_MEMBER_ADD, &place)
+            || self.allows(actor, action::CONVERSATION_JOIN, &place);
+        let found = self.host.facts.conversation(id);
+        adds && found.is_some_and(|found| found.kind == ConversationKind::Channel)
+    }
+
+    /// Spends an invite of the caller's own.
+    pub(super) fn cancel_invite(
+        &mut self,
+        actor: &Actor,
+        key: &PublicKey,
+    ) -> Result<Reply, Refusal> {
+        self.allow(actor, action::MEMBER_INVITE, &self.host.organization_ref())?;
+        let invite = self
+            .host
+            .facts
+            .invite_by_key(key)
+            .filter(|invite| invite.statement.statement.by == actor.principal)
+            .ok_or(Refusal::UnknownInvite)?;
+        if !invite.cancelled {
+            self.changes.push(Change::PutInvite(Invite {
+                cancelled: true,
+                ..invite
+            }));
+        }
+        Ok(Reply::Done)
     }
 
     fn commit(&mut self, invite: Invite, commitment: &Commitment) -> Result<HostFrame, Refusal> {
         if invite.attempt.is_some() {
             return Err(Refusal::InviteUsed);
         }
-        let owner = self
-            .host
-            .owner()
-            .and_then(|owner| owner.certificate)
-            .ok_or(DenyReason::UnknownOrganization)?;
         let attempt = Attempt {
             commitment: *commitment,
-            random: self.ids.random(),
             principal: self.ids.principal(),
             device: self.ids.device(),
         };
-        self.changes.push(Change::UseInvite {
-            invite: invite.id,
-            attempt: attempt.clone(),
-        });
-        Ok(HostFrame::Challenge(Box::new(Challenge {
-            random: attempt.random,
-            principal: attempt.principal,
-            device: attempt.device,
-            owner,
-            invite: invite.statement,
-        })))
+        let challenge = Challenge {
+            principal: attempt.principal.clone(),
+            device: attempt.device.clone(),
+            owners: self.host.introduced(&invite.statement.statement.by),
+            invite: invite.statement.clone(),
+        };
+        self.changes.push(Change::PutInvite(Invite {
+            attempt: Some(attempt),
+            ..invite
+        }));
+        Ok(HostFrame::Challenge(Box::new(challenge)))
     }
 
-    fn reveal(&mut self, invite: Invite, shown: &Reveal) -> Result<HostFrame, Refusal> {
+    fn request(&mut self, invite: &Invite, shown: &RequestFrame) -> Result<HostFrame, Refusal> {
         let host = self.host;
-        // Without a first frame there is nothing the third one could match.
+        // Nothing was committed to that this could belong to.
         let attempt = invite.attempt.as_ref().ok_or(Refusal::CommitmentMismatch)?;
-        if host.facts.person(&attempt.principal).is_some() {
+        if host.facts.person_record(&attempt.principal).is_some() {
             return Err(Refusal::InviteUsed);
         }
         let newcomer = &shown.joiner;
-        let fixed = JoinerKeys {
-            invite: invite.id.clone(),
+        newcomer.check_keys(host)?;
+        let joiner = Joiner {
+            principal: attempt.principal.clone(),
+            device: attempt.device.clone(),
             person_key: newcomer.person_key,
             device_key: newcomer.device_key,
-            random: shown.random,
+            display_name: newcomer.display_name.clone(),
+            device_kind: newcomer.device_kind.clone(),
+            keystore_class: newcomer.keystore_class.clone(),
         };
-        if fixed.commitment() != attempt.commitment {
-            return Err(Refusal::CommitmentMismatch);
-        }
-        newcomer.check_keys(host)?;
-
-        let request: JoinRequest = Signed {
-            statement: Joiner {
-                principal: attempt.principal.clone(),
-                device: attempt.device.clone(),
-                person_key: newcomer.person_key,
-                device_key: newcomer.device_key,
-                display_name: newcomer.display_name.clone(),
-                device_kind: newcomer.device_kind.clone(),
-                keystore_class: newcomer.keystore_class.clone(),
-            },
-            signature: shown.join_request,
-        };
+        let device = joiner.device();
         let certificate: DeviceCertificate = Signed {
-            statement: certified_device(&request.statement),
+            statement: device.clone(),
             signature: shown.device_certificate,
         };
         if !certificate.holds(host.organization, &newcomer.person_key, host.keys) {
             return Err(Refusal::InvalidSignature("device_certificate".into()));
         }
-        if !request.holds(
-            host.organization,
-            &invite.statement.statement.key,
-            host.keys,
-        ) {
+        let request: JoinRequest = Signed {
+            statement: joiner,
+            signature: shown.join_request,
+        };
+        let invitation = &invite.statement.statement;
+        if !request.holds(host.organization, &invitation.key, host.keys) {
             return Err(Refusal::InvalidSignature("join_request".into()));
         }
         newcomer.check_said()?;
 
-        let handle = self.take_in(Arrival {
-            principal: &attempt.principal,
-            device: &attempt.device,
-            newcomer,
+        let handle = self.free_handle(&newcomer.display_name);
+        self.put_on_record(Arrival {
+            member: Member {
+                principal: attempt.principal.clone(),
+                person_key: newcomer.person_key,
+                role: invitation.role.clone(),
+                handle: handle.clone(),
+                display_name: newcomer.display_name.clone(),
+            },
+            device,
             waits_until_ms: invite.expires_at_ms(),
             certificate: Some(certificate),
             join: Some(Join {
                 invite: invite.id.clone(),
+                commitment: attempt.commitment,
                 request,
-                joiner_random: shown.random,
-                host_random: attempt.random,
+                answer: None,
+                random: None,
             }),
         });
         Ok(HostFrame::Joined { handle })
+    }
+
+    /// Someone who asked to join with an invite of the actor's own, and the
+    /// invite. To any other owner there is no such join.
+    fn their_join(
+        &self,
+        actor: &Actor,
+        principal: &PrincipalId,
+    ) -> Result<(Person, Join, Invite), Refusal> {
+        let facts = self.host.facts;
+        let person = facts
+            .person_record(principal)
+            .ok_or(Refusal::UnknownPrincipal)?;
+        if person.came.is_some() {
+            return Err(Refusal::AlreadyMember);
+        }
+        let join = person.join.clone().ok_or(Refusal::UnknownPrincipal)?;
+        let invite = facts
+            .invite(&join.invite)
+            .filter(|invite| invite.statement.statement.by == actor.principal)
+            .ok_or(Refusal::UnknownPrincipal)?;
+        Ok((person, join, invite))
+    }
+
+    /// Whether someone who asked to join still waits for an answer.
+    fn still_waits(&self, person: &PrincipalId) -> Result<(), Refusal> {
+        if self.host.ran_out(person, self.context.now_ms) {
+            return Err(Refusal::InviteExpired);
+        }
+        if self.host.was_turned_away(person) {
+            return Err(Refusal::NotInOrganization);
+        }
+        Ok(())
+    }
+
+    /// Keeps what the owner who invited someone answers them. It admits
+    /// nobody: it has the value that settles the code, and the joiner's app
+    /// takes it only from a device of that owner.
+    pub(super) fn answer_join(
+        &mut self,
+        actor: &Actor,
+        principal: &PrincipalId,
+        answer: &JoinAnswer,
+    ) -> Result<Reply, Refusal> {
+        let host = self.host;
+        self.allow(actor, action::MEMBER_ANSWER, &host.organization_ref())?;
+        let (person, join, invite) = self.their_join(actor, principal)?;
+        self.still_waits(&person.id)?;
+        // There is one answer. A second random value would be a second try
+        // at the code.
+        match &join.answer {
+            Some(given) if given == answer => return Ok(Reply::Done),
+            Some(_) => return Err(Refusal::AlreadyAnswered),
+            None => {}
+        }
+        let device = host.own_device(self.caller)?;
+        let inviter = host
+            .facts
+            .person_record(&actor.principal)
+            .ok_or(Refusal::UnknownPrincipal)?;
+        let committed = CommittedJoin {
+            invite_key: &invite.statement.statement.key,
+            commitment: &join.commitment,
+            joiner: &join.request.statement,
+        };
+        let theirs = device.certificate.as_ref() == Some(&answer.device)
+            && answer.holds(&committed, &inviter.member(), host.organization, host.keys);
+        if !theirs {
+            return Err(Refusal::InvalidSignature("join_answer".into()));
+        }
+        self.changes.push(Change::SetJoin {
+            principal: person.id,
+            join: Box::new(Join {
+                answer: Some(answer.clone()),
+                ..join
+            }),
+        });
+        Ok(Reply::Done)
+    }
+
+    /// Keeps what a joiner committed to, for the owner's app to open. The
+    /// policy knows no one who waits, so who sends it is asked here.
+    pub(super) fn reveal_join(&mut self, random: &Random) -> Result<Reply, Refusal> {
+        let host = self.host;
+        let person = host
+            .facts
+            .person_record(&self.caller.principal)
+            .ok_or(Refusal::UnknownPrincipal)?;
+        if person.came.is_some() {
+            return Err(Refusal::AlreadyMember);
+        }
+        host.own_device(self.caller)?;
+        let join = person
+            .join
+            .filter(|join| join.answer.is_some())
+            .ok_or(Refusal::NotAnswered)?;
+        let invite = host
+            .facts
+            .invite(&join.invite)
+            .ok_or(Refusal::UnknownInvite)?;
+        let joiner = &join.request.statement;
+        let shown = JoinerKeys {
+            invite_key: invite.statement.statement.key,
+            person_key: joiner.person_key,
+            device_key: joiner.device_key,
+            random: *random,
+        };
+        if shown.commitment() != join.commitment {
+            return Err(Refusal::CommitmentMismatch);
+        }
+        if join.random.is_none() {
+            self.changes.push(Change::SetJoin {
+                principal: person.id,
+                join: Box::new(Join {
+                    random: Some(*random),
+                    ..join
+                }),
+            });
+        }
+        Ok(Reply::Done)
     }
 
     /// Makes someone who waits a member, as what they were invited to be,
@@ -315,153 +467,106 @@ impl Draft<'_> {
     pub(super) fn confirm_member(
         &mut self,
         actor: &Actor,
-        certificate: &MemberCertificate,
+        certificate: &LogEntry,
     ) -> Result<Reply, Refusal> {
         let host = self.host;
         self.allow(actor, action::MEMBER_CONFIRM, &host.organization_ref())?;
-        let person = self.person(&certificate.statement.principal)?;
-        if let Some(already) = &person.certificate {
-            // Nothing renews a certificate yet.
-            return if already == certificate {
-                Ok(Reply::Done)
-            } else {
-                Err(Refusal::AlreadyMember)
-            };
+        let unsigned = || Refusal::InvalidSignature("member_certificate".into());
+        let identity::Change::Member { by, member } = &certificate.statement.change else {
+            return Err(unsigned());
+        };
+        if self.is_recorded(certificate) {
+            return Ok(Reply::Confirmed {
+                left_out: self.not_in(&member.principal),
+            });
         }
-        if host.ran_out(&person.id, self.context.now_ms) {
-            return Err(Refusal::InviteExpired);
+        let (person, _, invite) = self.their_join(actor, &member.principal)?;
+        self.still_waits(&person.id)?;
+        if by != &actor.principal || member != &person.member() {
+            return Err(unsigned());
         }
-        if !host.waits(&person.id, self.context.now_ms) {
-            return Err(Refusal::NotInOrganization);
+        // An owner who could not pass the presence check could do nothing.
+        let manages = host.devices_of(&person.id).iter().all(|device| {
+            let there = Attested::Present;
+            host.policy.proved(Some(&device.keystore), there) == there
+        });
+        if member.is_owner() && !manages {
+            return Err(Refusal::InvalidInvite("role".into()));
         }
-        let invitation = host
-            .invitation_of(&person)
-            .ok_or(Refusal::NotInOrganization)?
-            .statement
-            .statement;
-        let place = self.place_as(&invitation.role);
-        self.certify(&person, invitation.role, certificate)?;
-        self.grant_to(
-            &person.id,
-            role::ORGANIZATION_JOINED,
-            &host.organization_ref(),
-        )?;
-        let channels: BTreeSet<_> = invitation.conversations.iter().collect();
-        for id in channels {
+        self.let_in(&person.id, &person.role, certificate)?;
+
+        let place = self.place_as(&person.role);
+        let mut left_out = Vec::new();
+        for id in channels(&invite) {
             // What was promised is given by whoever confirms, and only as
             // far as they can give it now. A channel they left meanwhile is
             // not theirs to bring anyone into.
-            let channel = host.conversation_ref(id);
-            if self.allows(actor, action::CONVERSATION_MEMBER_ADD, &channel) {
-                self.grant_to(&person.id, place, &channel)?;
+            if self.may_bring(actor, &id) {
+                self.grant_to(&person.id, place, &host.conversation_ref(&id))?;
+            } else {
+                left_out.push(id);
             }
         }
-        Ok(Reply::Done)
+        Ok(Reply::Confirmed { left_out })
     }
 
-    /// Turns away someone who waits. Their handle is free at once, and they
-    /// are told until their time would have run out.
+    /// The channels someone was invited to and is not in.
+    fn not_in(&self, person: &PrincipalId) -> Vec<ResourceId> {
+        let facts = self.host.facts;
+        let invite = facts
+            .person_record(person)
+            .and_then(|person| person.join)
+            .and_then(|join| facts.invite(&join.invite));
+        let mut to = invite.as_ref().map(channels).unwrap_or_default();
+        to.retain(|id| {
+            let channel = self.host.conversation_ref(id);
+            facts.own_rows(person, &channel).is_empty()
+        });
+        to.into_iter().collect()
+    }
+
+    /// Turns away someone who waits. Nothing is signed about them. Their
+    /// handle is free at once, and they are told until their time would have
+    /// run out.
     pub(super) fn refuse_join(
         &mut self,
         actor: &Actor,
         principal: &PrincipalId,
     ) -> Result<Reply, Refusal> {
         self.allow(actor, action::MEMBER_CONFIRM, &self.host.organization_ref())?;
-        let person = self.person(principal)?;
-        if person.certificate.is_some() {
-            return Err(Refusal::AlreadyMember);
-        }
-        if self.host.waits(principal, self.context.now_ms) {
-            self.changes.push(Change::TurnAway(principal.clone()));
-            self.disconnect(principal);
+        let (person, ..) = self.their_join(actor, principal)?;
+        if self.still_waits(&person.id).is_ok() {
+            self.turn_away(&person.id);
         }
         Ok(Reply::Done)
     }
 }
 
-/// What a joiner certifies of the device they ask with.
-fn certified_device(joiner: &Joiner) -> MemberDevice {
-    MemberDevice {
-        principal: joiner.principal.clone(),
-        device: joiner.device.clone(),
-        device_key: joiner.device_key,
-        device_kind: joiner.device_kind.clone(),
-        keystore_class: joiner.keystore_class.clone(),
-    }
+/// The conversations an invite is for, each once.
+fn channels(invite: &Invite) -> BTreeSet<ResourceId> {
+    let to = &invite.statement.statement.conversations;
+    to.iter().cloned().collect()
 }
 
-/// Someone who waits to be confirmed, as the owner's app checks them.
+/// Someone who waits to be confirmed, as the app that invited them checks
+/// them against its own record of the invite.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PendingJoin {
+    /// The invite they came with.
+    pub invite: InviteId,
     pub handle: Handle,
+    pub commitment: Commitment,
     /// Who asks, signed with the invite's key.
     pub request: JoinRequest,
     pub device_certificate: DeviceCertificate,
-    pub joiner_random: Random,
-    pub host_random: Random,
-    /// The invite they came with.
-    pub invite: InviteId,
-}
-
-impl PendingJoin {
-    /// The six digits to compare with the joiner, if whoever holds the key
-    /// of that invite made this join. `None` when the host put anything in it
-    /// that they did not sign: then there is nothing to compare, and only to
-    /// refuse.
-    ///
-    /// The owner's app takes nothing here from the host. It has the host's
-    /// fingerprint and the owner's key from when it pinned them, and
-    /// `invite_key` from its own record of the invites it made: of one that
-    /// has not ended, and with which nobody was confirmed or refused yet.
-    pub fn code(
-        &self,
-        trust: &Trust<'_>,
-        host: &HostFingerprint,
-        invite_key: &PublicKey,
-    ) -> Option<JoinCode> {
-        let joiner = &self.request.statement;
-        let (organization, keys) = (trust.organization, trust.keys);
-        let theirs = self.request.holds(organization, invite_key, keys)
-            && self.device_certificate.statement == certified_device(joiner)
-            && self
-                .device_certificate
-                .holds(organization, &joiner.person_key, keys);
-        theirs.then(|| {
-            let fixed = JoinerKeys {
-                invite: self.invite.clone(),
-                person_key: joiner.person_key,
-                device_key: joiner.device_key,
-                random: self.joiner_random,
-            };
-            JoinCode::of(
-                host,
-                organization,
-                trust.owner_key,
-                &fixed,
-                &self.host_random,
-            )
-        })
-    }
-
-    /// What the owner certifies to confirm them, as the `role` their own
-    /// record of the invite says. Only the handle is the host's choice.
-    pub fn member(&self, role: RoleName) -> Member {
-        let joiner = &self.request.statement;
-        Member {
-            principal: joiner.principal.clone(),
-            person_key: joiner.person_key,
-            role,
-            handle: self.handle.clone(),
-            display_name: joiner.display_name.clone(),
-            serial: 1,
-        }
-    }
+    /// What they committed to, once they showed it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub random: Option<Random>,
 }
 
 /// A page of who waits to be confirmed, in id order.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct PendingJoinsPage {
     pub joins: Vec<PendingJoin>,
     /// The `after` of the next page, when there is one.
@@ -470,13 +575,20 @@ pub struct PendingJoinsPage {
 }
 
 impl Host<'_> {
-    /// The invite someone came with.
-    fn invitation_of(&self, person: &Person) -> Option<Invite> {
-        let join = person.join.as_ref()?;
-        self.facts.invite(&join.invite)
+    /// An invite with which someone may still come, as far as its maker and
+    /// the time go. It goes with the owner who made it.
+    fn good_invite(&self, id: &InviteId, now_ms: i64) -> Result<Invite, Refusal> {
+        let invite = self.facts.invite(id).ok_or(DenyReason::UnknownPrincipal)?;
+        if invite.expires_at_ms() <= now_ms {
+            return Err(Refusal::InviteExpired);
+        }
+        if invite.cancelled || !self.trust(&self.root_key()?).invite(&invite.statement) {
+            return Err(Refusal::InviteUsed);
+        }
+        Ok(invite)
     }
 
-    /// A page of who waits, for whoever could confirm them.
+    /// A page of who waits under invites of the asker's own.
     pub(super) fn pending_joins_page(
         &self,
         actor: &Actor,
@@ -497,22 +609,25 @@ impl Host<'_> {
         let next = found.last().filter(|_| more).map(|last| last.id.clone());
         let joins = found
             .into_iter()
-            .filter(|person| self.waits(&person.id, context.now_ms))
-            .filter_map(|person| self.pending_join(person))
+            .filter(|person| {
+                !self.ran_out(&person.id, context.now_ms) && !self.was_turned_away(&person.id)
+            })
+            .filter_map(|person| self.pending_join(actor, person))
             .collect();
         Ok(PendingJoinsPage { joins, next })
     }
 
-    fn pending_join(&self, person: Person) -> Option<PendingJoin> {
+    fn pending_join(&self, actor: &Actor, person: Person) -> Option<PendingJoin> {
         let device = self.devices_of(&person.id).into_iter().next()?;
         let join = person.join?;
-        Some(PendingJoin {
+        let invite = self.facts.invite(&join.invite)?;
+        (invite.statement.statement.by == actor.principal).then_some(PendingJoin {
+            invite: join.invite,
             handle: person.handle,
+            commitment: join.commitment,
             request: join.request,
             device_certificate: device.certificate?,
-            joiner_random: join.joiner_random,
-            host_random: join.host_random,
-            invite: join.invite,
+            random: join.random,
         })
     }
 }

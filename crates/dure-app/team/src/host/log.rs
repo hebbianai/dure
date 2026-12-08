@@ -160,11 +160,11 @@ fn logged(policy: &Policy, change: &Change) -> Option<Happened> {
         Change::Found(_)
         | Change::AddPerson { .. }
         | Change::AddDevice(_)
-        | Change::Certify(_)
         | Change::CertifyDevice(_)
+        | Change::Record { .. }
         | Change::AddInvite { .. }
-        | Change::UseInvite { .. }
-        | Change::Depart(_)
+        | Change::PutInvite(_)
+        | Change::SetJoin { .. }
         | Change::TurnAway(_)
         | Change::Forget(_)
         | Change::AddAgent { .. }

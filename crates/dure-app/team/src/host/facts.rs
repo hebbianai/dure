@@ -10,7 +10,7 @@ use crate::id::{
     AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, Handle, HomeId, InviteId, LimitKind,
     PrincipalId, ResourceId,
 };
-use crate::identity::{Departure, PublicKey};
+use crate::identity::{LogEntry, Membership, PublicKey};
 use crate::member::{Charter, Device, Invite, Person};
 use crate::notify::NotificationPref;
 use crate::policy::PolicyFacts;
@@ -19,32 +19,30 @@ use crate::retention::Retention;
 /// One organization, as its host's store holds it. Every method is a keyed
 /// lookup or a bounded page. The policy facts it extends also answer for the
 /// organization's messages: a message's parent is its conversation and its
-/// owner is its author; an agent's owner is the person it belongs to.
-pub trait HostFacts: PolicyFacts {
+/// owner is its author; an agent's owner is the person it belongs to. What
+/// the rules of the membership log ask of it ([`Membership`]) is answered
+/// from the same records.
+pub trait HostFacts: PolicyFacts + Membership {
     /// What the organization was founded as, once it was.
     fn charter(&self) -> Option<Charter>;
 
-    /// A person on record, whatever their standing.
-    fn person(&self, id: &PrincipalId) -> Option<Person>;
+    /// A person on record: in the membership log, or waiting for it.
+    fn person_record(&self, id: &PrincipalId) -> Option<Person>;
 
     /// Whose `handle` it is: a member's, for good, or that of someone who
     /// waits. What a member wrote stays under their handle after they are
     /// gone, so nobody else gets it. Whoever was turned away has none.
     fn person_called(&self, handle: &Handle) -> Option<PrincipalId>;
 
-    /// The people who have a certificate, gone or not, in id order after
-    /// `after`, at most `limit`.
-    fn certified(&self, after: Option<&PrincipalId>, limit: usize) -> Vec<Person>;
-
-    /// The people who have none: who waits for one, or was turned away. In id
-    /// order after `after`, at most `limit`.
+    /// The people the membership log does not have: who waits for it, or was
+    /// turned away. In id order after `after`, at most `limit`.
     fn uncertified(&self, after: Option<&PrincipalId>, limit: usize) -> Vec<Person>;
+
+    /// The membership log after entry `seq`, in its order, at most `limit`.
+    fn membership_after(&self, seq: u64, limit: usize) -> Vec<LogEntry>;
 
     /// The whole record of a device people use here.
     fn device_record(&self, id: &DeviceId) -> Option<Device>;
-
-    /// The proof that `person` is gone, once they are.
-    fn departure(&self, person: &PrincipalId) -> Option<Departure>;
 
     /// Whether `key` is the key of a person, a device or an invite on
     /// record.
@@ -55,8 +53,8 @@ pub trait HostFacts: PolicyFacts {
     /// The invite whose own key is `key`.
     fn invite_by_key(&self, key: &PublicKey) -> Option<Invite>;
 
-    /// How many invites nobody used and whose time is not over at `now_ms`,
-    /// counted up to `limit`.
+    /// How many invites are open at `now_ms` ([`Invite::is_open`]), counted
+    /// up to `limit`.
     fn open_invites(&self, now_ms: i64, limit: usize) -> usize;
 
     fn conversation(&self, id: &ResourceId) -> Option<Conversation>;

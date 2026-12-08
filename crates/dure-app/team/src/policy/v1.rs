@@ -128,6 +128,11 @@ const ACTIONS: &[Row] = &[
     row("organization.join", ORGANIZATION).team_only(),
     // It only takes away, so a device that attests nothing does it too.
     row("organization.leave", ORGANIZATION).team_only(),
+    // Giving the host an entry of the membership log that it lost. The entry
+    // proves itself, so any member does it.
+    row("membership.extend", ORGANIZATION).team_only(),
+    // Answering someone who joins. It admits nobody.
+    row("member.answer", ORGANIZATION).attested().team_only(),
     // On an agent seated in the organization.
     row("question.answer", AGENT).attested(),
     row("agent.conversation.read", AGENT).requester(),
@@ -171,6 +176,7 @@ const ROLES: &[RoleDef<'static>] = &[
             "organization.manage",
             "relation.write",
             "member.invite",
+            "member.answer",
             "member.confirm",
             "member.revoke",
         ],
@@ -181,6 +187,8 @@ const ROLES: &[RoleDef<'static>] = &[
         PERSON,
         &[
             "organization.read",
+            "organization.leave",
+            "membership.extend",
             "conversation.create",
             "dm.open",
             "agent.register",
@@ -190,15 +198,11 @@ const ROLES: &[RoleDef<'static>] = &[
         "organization.viewer",
         ORGANIZATION,
         PERSON,
-        &["organization.read"],
-    ),
-    // Whoever came by joining may go again. Whoever founded the organization
-    // did not: every certificate goes back to their key.
-    role(
-        "organization.joined",
-        ORGANIZATION,
-        PERSON,
-        &["organization.leave"],
+        &[
+            "organization.read",
+            "organization.leave",
+            "membership.extend",
+        ],
     ),
     role("invite.join", ORGANIZATION, INVITE, &["organization.join"]),
     role(
