@@ -60,7 +60,7 @@ const OWNED_RESTART_BIND_INTERVAL: std::time::Duration = std::time::Duration::fr
 pub(super) const PRE_AUTH_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// 붙어 놓고 아무것도 보내지 않는 상대가 슬롯을 잡아 두지 못하게 하는 시간.
-const CONNECTION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+pub(super) const CONNECTION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// Whether the listener runs, and where.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -423,10 +423,60 @@ struct LiveConnection {
     device_id: Arc<Mutex<Option<String>>>,
 }
 
-struct ConnectionRegistration {
+/// One connection in the registry, for as long as this is held.
+///
+/// The registry has a second handle to the socket, so the other side sees the
+/// connection end only once it is forgotten. That happens when this is dropped,
+/// also when whoever served the connection panicked.
+pub(super) struct ConnectionRegistration {
+    registry: Arc<LiveConnections>,
     id: usize,
     authenticated: Arc<AtomicBool>,
     device_id: Arc<Mutex<Option<String>>>,
+}
+
+impl Drop for ConnectionRegistration {
+    fn drop(&mut self) {
+        self.registry.forget(self.id);
+    }
+}
+
+impl ConnectionRegistration {
+    /// Give the connection `budget` from now in place of the deadline it had.
+    pub(super) fn allow(&self, budget: std::time::Duration) {
+        self.registry.allow(self.id, budget);
+    }
+
+    /// Whose connection this is, so that it can be closed by that name.
+    pub(super) fn belongs_to(&self, id: &str) {
+        *self
+            .device_id
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(id.to_string());
+    }
+}
+
+/// One of a fixed number of places, given back however the connection that took
+/// it ends. One that a panic kept would be gone for good, and
+/// `relay_dial::RelayLink::join` would wait for it.
+pub(super) struct Place(Arc<AtomicUsize>);
+
+impl Place {
+    /// A place among `limit`, or `None` when all are taken.
+    pub(super) fn take(taken: &Arc<AtomicUsize>, limit: usize) -> Option<Self> {
+        // One thread takes the places of a link, so this can't go past the limit.
+        if taken.load(Ordering::Acquire) >= limit {
+            return None;
+        }
+        taken.fetch_add(1, Ordering::AcqRel);
+        Some(Self(Arc::clone(taken)))
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 impl LiveConnections {
@@ -436,8 +486,8 @@ impl LiveConnections {
     /// 끄기로도 마감으로도 닫히지 않으므로, 호출자는 서빙하지 않고 버려야 한다 —
     /// 닫을 수 없는 연결을 받아 두는 것은 상한만 먹고 아무도 못 끊는 슬롯을
     /// 만드는 일이다.
-    fn register(
-        &self,
+    pub(super) fn register(
+        self: &Arc<Self>,
         stream: &std::net::TcpStream,
         budget: std::time::Duration,
     ) -> Option<ConnectionRegistration> {
@@ -463,6 +513,7 @@ impl LiveConnections {
         });
         self.changed.notify_all();
         Some(ConnectionRegistration {
+            registry: Arc::clone(self),
             id,
             authenticated,
             device_id,
@@ -481,7 +532,19 @@ impl LiveConnections {
             .len()
     }
 
-    pub(super) fn forget(&self, id: usize) {
+    fn allow(&self, id: usize, budget: std::time::Duration) {
+        let mut entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(entry) = entries.iter_mut().find(|entry| entry.id == id) {
+            entry.deadline = std::time::Instant::now() + budget;
+        }
+        // The sweeper may sleep until a later deadline than this one.
+        self.changed.notify_all();
+    }
+
+    fn forget(&self, id: usize) {
         let mut entries = self
             .entries
             .lock()
@@ -937,23 +1000,21 @@ fn serve_loop(
             Ok((stream, _)) => {
                 // 상한을 넘으면 받자마자 닫는다. 대기열에 쌓으면 메모리로 같은
                 // 문제가 되고, 폰은 다시 붙으면 그만이다.
-                if live.load(Ordering::Acquire) >= MAX_CONNECTIONS {
+                let Some(place) = Place::take(&live, MAX_CONNECTIONS) else {
                     drop(stream);
                     continue;
-                }
+                };
                 // 닫을 손잡이를 못 얻으면 서빙하지 않는다. 그런 연결은 끄기로도
                 // 마감으로도 닫히지 않아서, 받아 두면 아무도 못 끊는 슬롯이 된다.
                 let Some(registration) = connections.register(&stream, pre_auth_budget) else {
                     drop(stream);
                     continue;
                 };
-                live.fetch_add(1, Ordering::AcqRel);
                 let config = config.clone();
                 let registry = registry.clone();
                 let services = services.clone();
-                let live = live.clone();
-                let connections = Arc::clone(&connections);
                 std::thread::spawn(move || {
+                    let _place = place;
                     serve_one(
                         stream,
                         config,
@@ -962,8 +1023,6 @@ fn serve_loop(
                         &registration.authenticated,
                         Some(registration.device_id.as_ref()),
                     );
-                    connections.forget(registration.id);
-                    live.fetch_sub(1, Ordering::AcqRel);
                 });
             }
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
@@ -976,20 +1035,15 @@ fn serve_loop(
     }
 }
 
-/// Serve one phone on a connection this hub already holds, closing it unless
-/// it authenticates within `pre_auth_budget` of now: the budget counts from
-/// here, not from the phone's first byte.
-pub(super) fn serve_tracked_paired_connection(
+/// Serve one phone on a connection the relay paired with this hub, as the
+/// listener serves one it accepted.
+pub(super) fn serve_paired_phone(
     stream: std::net::TcpStream,
+    registration: &ConnectionRegistration,
     config: Arc<rustls::ServerConfig>,
     registry: &DeviceRegistry,
     hub: ServedHub<'_>,
-    connections: &Arc<LiveConnections>,
-    pre_auth_budget: std::time::Duration,
 ) {
-    let Some(registration) = connections.register(&stream, pre_auth_budget) else {
-        return;
-    };
     serve_one(
         stream,
         config,
@@ -998,7 +1052,6 @@ pub(super) fn serve_tracked_paired_connection(
         &registration.authenticated,
         Some(registration.device_id.as_ref()),
     );
-    connections.forget(registration.id);
 }
 
 fn serve_one(
@@ -1021,7 +1074,7 @@ fn serve_one(
 
     // 연결마다 목록을 다시 읽는다. 켤 때 찍은 스냅샷을 들고 있으면 취소가 앱을
     // 다시 켤 때까지 반영되지 않는다 — `devices` 모듈 주석 참조.
-    let devices = match registry.load() {
+    let devices = match registry.snapshot() {
         Ok(devices) => devices,
         Err(error) => {
             // 목록을 읽지 못하면 아무도 통과하지 못한다. 조용히 실패하면
@@ -1040,7 +1093,10 @@ fn serve_one(
         Ok(hello) => hello,
         // 이유를 돌려주지 않는다 — 붙어 보는 것만으로 어떤 기기가 등록돼 있는지
         // 알 수 있게 되는 것을 막는다(`listener` 모듈 주석).
-        Err(_) => return,
+        Err(error) => {
+            listener::end_unaccepted(tls, &error);
+            return;
+        }
     };
     if let Some(slot) = device_id {
         *slot.lock().unwrap_or_else(|error| error.into_inner()) =
@@ -1536,7 +1592,7 @@ mod tests {
     /// 그러면 앱을 종료해야 끊긴다.
     #[test]
     fn a_connection_registered_after_shutdown_began_is_refused() {
-        let connections = LiveConnections::default();
+        let connections = Arc::new(LiveConnections::default());
         let listener = TcpListener::bind("127.0.0.1:0").expect("리스너");
         let port = listener.local_addr().unwrap().port();
         let _peer = std::net::TcpStream::connect(("127.0.0.1", port)).expect("붙는다");
@@ -1564,7 +1620,7 @@ mod tests {
     fn a_connection_that_never_authenticates_is_closed_at_the_deadline() {
         let listener = TcpListener::bind("127.0.0.1:0").expect("리스너");
         let port = listener.local_addr().unwrap().port();
-        let connections = LiveConnections::default();
+        let connections = Arc::new(LiveConnections::default());
 
         let mut peer = std::net::TcpStream::connect(("127.0.0.1", port)).expect("붙는다");
         let (accepted, _) = listener.accept().expect("받는다");
@@ -1595,7 +1651,7 @@ mod tests {
     fn an_authenticated_connection_outlives_the_deadline() {
         let listener = TcpListener::bind("127.0.0.1:0").expect("리스너");
         let port = listener.local_addr().unwrap().port();
-        let connections = LiveConnections::default();
+        let connections = Arc::new(LiveConnections::default());
 
         let mut peer = std::net::TcpStream::connect(("127.0.0.1", port)).expect("붙는다");
         let (accepted, _) = listener.accept().expect("받는다");
@@ -1667,7 +1723,7 @@ mod tests {
     fn revoking_one_device_closes_only_that_devices_connections() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let endpoint = listener.local_addr().unwrap();
-        let connections = LiveConnections::default();
+        let connections = Arc::new(LiveConnections::default());
 
         let mut peer_a = std::net::TcpStream::connect(endpoint).unwrap();
         let (accepted_a, _) = listener.accept().unwrap();
