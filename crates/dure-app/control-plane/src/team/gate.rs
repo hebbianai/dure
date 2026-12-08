@@ -224,6 +224,13 @@ impl TeamCaller for Member {
         if let Err(missing) = speaks(&requires) {
             return refused(&missing);
         }
+        // The log is watched through a watch, behind a cursor only the host
+        // can read. Asked as a question it would take and give raw log
+        // numbers, which tell how much happened where the caller cannot see
+        // (lead review of #1478, D0 9.3).
+        if matches!(document, Query::Watch { .. }) {
+            return refused(&Refusal::Unsupported);
+        }
         let who = self.proven();
         let connection = &self.connection;
         let asked = connection.runtime.block_on(connection.host.ask(
