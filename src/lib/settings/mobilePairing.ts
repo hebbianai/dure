@@ -184,6 +184,10 @@ export interface HubNoticeCopy {
 	/** Asked before an action that costs something. `destructive` when the
 	 *  cost is every phone's pairing. */
 	confirm?: { title: string; description: string; destructive?: boolean };
+	/** The action gives this computer's hub a new identity, which also cuts
+	 *  off every member of a team workspace it hosts until they are invited
+	 *  again (#1286 amendment: the Start over screen warns while one is). */
+	resetsIdentity?: true;
 	/** Whether the notice stands in for the wizard and the device list. A
 	 *  failed handover leaves the in-app hub serving, so the page stays. */
 	replacesPage: boolean;
@@ -207,6 +211,7 @@ export const HUB_NOTICES: Record<HubHostNotice["cause"], HubNoticeCopy> = {
 			description: "settings.mobile.connection.startOverDescription",
 			destructive: true,
 		},
+		resetsIdentity: true,
 		replacesPage: true,
 	},
 	backend_unsupported: {

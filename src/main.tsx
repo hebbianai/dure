@@ -405,6 +405,8 @@ if (import.meta.env.DEV && qaParams.has("qaProjectRepository")) {
 				<TeamFlowsQaRoot
 					seed={teamFlowsSeed(qaParams.get("qaTeamFlows"))}
 					dialog={qaParams.get("dialog")}
+					settings={qaParams.get("settings")}
+					notice={qaParams.get("notice")}
 				/>,
 			),
 		)

@@ -12,9 +12,11 @@
 //!    [`read_answer`] for what the hub answers, which may be a refusal.
 //!
 //! [`connect`] is the first two. One deadline covers all three
-//! ([`OpeningSocket`]): whatever the relay sends, and however slowly, a caller
+//! ([`TimedSocket`]): whatever the relay sends, and however slowly, a caller
 //! knows within [`OPEN_BUDGET`] whether it has a connection. Looking up the
 //! relay's name comes before that, and has only the system's own limit.
+//!
+//! [`team`] builds the calls of a team organization on these steps.
 //!
 //! What the credential is, what the request means and what the hub answers
 //! after the acknowledgement belong to the caller and to `dure-hub-protocol`.
@@ -24,17 +26,21 @@
 //! checked on real devices; [`HubClientError::code`] says what has to change
 //! there first.
 
+mod backoff;
 mod dial;
 mod error;
 mod hello;
-mod opening;
+pub mod invite_link;
+pub mod team;
+mod timed;
 mod tls;
 
+pub use backoff::Backoff;
 pub use dial::dial_relay;
 pub use error::HubClientError;
 pub use hello::{handshake, read_answer};
-pub use opening::{OPEN_BUDGET, OpeningSocket};
-pub use tls::{HubPin, HubStream, OpeningStream, attach_tls};
+pub use timed::{OPEN_BUDGET, TimedSocket};
+pub use tls::{HubPin, HubStream, TimedStream, attach_tls};
 
 /// Where one hub is reached, and the certificate that proves it is that hub.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,7 +57,7 @@ pub struct HubAddress {
 /// # Errors
 /// When the relay or the hub can't be reached, or what answered is not the
 /// pinned hub.
-pub fn connect(address: &HubAddress) -> Result<OpeningStream, HubClientError> {
+pub fn connect(address: &HubAddress) -> Result<TimedStream, HubClientError> {
     attach_tls(
         dial_relay(&address.relay_endpoint, &address.server_id, OPEN_BUDGET)?,
         &address.pin,

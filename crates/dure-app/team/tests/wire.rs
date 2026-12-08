@@ -536,3 +536,142 @@ fn what_files_add_keeps_its_shape_and_no_document_is_an_upload() {
         kept
     );
 }
+
+#[test]
+fn what_notifications_add_keeps_its_shape() {
+    use dure_team::notify::{Alert, AlertReason, Level, NotificationPref};
+
+    let muted = NotificationPref {
+        level: Level::Mentions,
+        muted_until_ms: Some(60_000),
+    };
+    let choose = json!({
+        "do": "set_notifications", "conversation": "general",
+        "to": {"level": "mentions", "mutedUntilMs": 60000},
+    });
+    let decoded = Command::SetNotifications {
+        conversation: Some(conversation("general")),
+        to: Some(muted),
+    };
+    assert_eq!(serde_json::to_value(&decoded).expect("encodes"), choose);
+    assert_eq!(
+        serde_json::from_value::<Command>(choose).expect("decodes"),
+        decoded
+    );
+    // With no conversation it is for every conversation, and with nothing
+    // chosen, what was chosen is forgotten.
+    assert_eq!(
+        serde_json::from_value::<Command>(json!({"do": "set_notifications"})).expect("decodes"),
+        Command::SetNotifications {
+            conversation: None,
+            to: None,
+        }
+    );
+    for (level, name) in [
+        (Level::All, "all"),
+        (Level::Mentions, "mentions"),
+        (Level::None, "none"),
+    ] {
+        let pref = NotificationPref {
+            level,
+            muted_until_ms: None,
+        };
+        assert_eq!(
+            serde_json::to_value(pref).expect("encodes"),
+            json!({"level": name})
+        );
+    }
+    // A level this build does not know reads as unknown, so one choice a
+    // newer host lists does not cost the list it came in. No host stores
+    // it: asking for it is refused.
+    assert_eq!(
+        serde_json::from_value::<NotificationPref>(json!({"level": "loud"})).expect("decodes"),
+        NotificationPref {
+            level: Level::Unknown,
+            muted_until_ms: None,
+        }
+    );
+
+    let mute = json!({"do": "mute_person", "person": "prn-theo", "on": true});
+    assert_eq!(
+        serde_json::from_value::<Command>(mute).expect("decodes"),
+        Command::MutePerson {
+            person: principal("prn-theo"),
+            on: true,
+        }
+    );
+    let follow = json!({"do": "follow_thread", "conversation": "general", "seq": 4, "on": false});
+    assert_eq!(
+        serde_json::from_value::<Command>(follow).expect("decodes"),
+        Command::FollowThread {
+            conversation: conversation("general"),
+            seq: 4,
+            on: false,
+        }
+    );
+    assert_eq!(
+        serde_json::from_value::<Query>(json!({"read": "notifications"})).expect("decodes"),
+        Query::Notifications
+    );
+
+    // An alert, as it waits to be sent. A reason a newer host gave reads
+    // as unknown.
+    let alert = Alert {
+        principal: principal("prn-theo"),
+        conversation: conversation("general"),
+        seq: 4,
+        why: AlertReason::Thread,
+        at_ms: 1_000,
+    };
+    let document = json!({
+        "principal": "prn-theo", "conversation": "general", "seq": 4, "why": "thread",
+        "atMs": 1000,
+    });
+    assert_eq!(serde_json::to_value(&alert).expect("encodes"), document);
+    assert_eq!(
+        serde_json::from_value::<Alert>(document).expect("decodes"),
+        alert
+    );
+    assert_eq!(
+        serde_json::from_value::<AlertReason>(json!("milestone")).expect("decodes"),
+        AlertReason::Unknown
+    );
+}
+
+#[test]
+fn a_search_keeps_its_shape() {
+    use dure_team::host::SearchCursor;
+
+    let cursor = SearchCursor {
+        at_ms: 1_000,
+        conversation: conversation("general"),
+        seq: 4,
+    };
+    let search = Query::Search {
+        text: "plan".to_string(),
+        conversation: Some(conversation("general")),
+        before: Some(cursor),
+        limit: 20,
+    };
+    let document = json!({
+        "read": "search", "text": "plan", "conversation": "general",
+        "before": {"atMs": 1000, "conversation": "general", "seq": 4},
+        "limit": 20,
+    });
+    assert_eq!(serde_json::to_value(&search).expect("encodes"), document);
+    assert_eq!(
+        serde_json::from_value::<Query>(document).expect("decodes"),
+        search
+    );
+    // Everywhere the asker reads, from the newest.
+    assert_eq!(
+        serde_json::from_value::<Query>(json!({"read": "search", "text": "plan", "limit": 20}))
+            .expect("decodes"),
+        Query::Search {
+            text: "plan".to_string(),
+            conversation: None,
+            before: None,
+            limit: 20,
+        }
+    );
+}
