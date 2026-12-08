@@ -23,6 +23,8 @@ use hmux_runtime_contract::{
     terminal_history_find_permitted, terminal_viewport_multipart_permitted,
     terminal_viewport_wheel_permitted,
 };
+#[cfg(feature = "terminal-state-stream")]
+use hmux_session_protocol::transport::TransportError;
 use hmux_session_protocol::transport::{FrameReader, FrameWriter, TransportInterrupt};
 #[cfg(feature = "terminal-state-stream")]
 use hmux_session_protocol::{
@@ -670,17 +672,38 @@ impl fmt::Debug for ConnectionRecord {
     }
 }
 
+/// One accepted post-attach record. A terminal record keeps the decode that
+/// admitted it, so a surface applies the frame without decoding it again.
+#[cfg(feature = "terminal-state-stream")]
+pub(crate) enum AcceptedRecord {
+    Control(Box<FrameBody>),
+    TerminalState {
+        encoded: Vec<u8>,
+        decoded: Box<DecodedRecord>,
+    },
+}
+
+#[cfg(feature = "terminal-state-stream")]
+impl From<AcceptedRecord> for ConnectionRecord {
+    fn from(record: AcceptedRecord) -> Self {
+        match record {
+            AcceptedRecord::Control(body) => Self::Control(body),
+            AcceptedRecord::TerminalState { encoded, .. } => Self::TerminalState(encoded),
+        }
+    }
+}
+
 #[cfg(feature = "terminal-state-stream")]
 pub(crate) enum BufferedRecordRead {
-    /// No complete carrier payload is buffered and nothing was consumed.
+    /// No carrier payload was available and nothing was consumed.
     NotReady,
     /// A reducer-staged semantic control was ready without another carrier
     /// payload being consumed.
-    Ready(ConnectionRecord),
+    Ready(AcceptedRecord),
     /// Exactly one complete carrier payload was consumed. It may stage a
     /// future semantic control without releasing a record yet.
     Consumed {
-        record: Option<ConnectionRecord>,
+        record: Option<AcceptedRecord>,
         payload_bytes: usize,
     },
 }
@@ -921,33 +944,34 @@ impl LocalConnection {
     /// binary terminal state with JSON lifecycle/receipt control frames.
     #[cfg(feature = "terminal-state-stream")]
     pub fn read_record(&mut self) -> Result<ConnectionRecord, ClientError> {
-        self.read_record_optional_with_deadline(None)?
-            .ok_or_else(transport_closed)
+        self.read_accepted_record(None).map(ConnectionRecord::from)
     }
 
     #[cfg(feature = "terminal-state-stream")]
     pub fn read_record_optional(&mut self) -> Result<Option<ConnectionRecord>, ClientError> {
-        self.read_record_optional_with_deadline(None)
+        self.read_accepted_record_optional(None)
+            .map(|record| record.map(ConnectionRecord::from))
     }
 
+    /// The next record together with its decode, for the terminal surface.
     #[cfg(feature = "terminal-state-stream")]
-    pub(crate) fn read_record_before(
+    pub(crate) fn read_accepted_record(
         &mut self,
-        deadline: Instant,
-    ) -> Result<ConnectionRecord, ClientError> {
-        self.read_record_optional_with_deadline(Some(deadline))?
+        deadline: Option<Instant>,
+    ) -> Result<AcceptedRecord, ClientError> {
+        self.read_accepted_record_optional(deadline)?
             .ok_or_else(transport_closed)
     }
 
     #[cfg(feature = "terminal-state-stream")]
-    fn read_record_optional_with_deadline(
+    fn read_accepted_record_optional(
         &mut self,
         deadline: Option<Instant>,
-    ) -> Result<Option<ConnectionRecord>, ClientError> {
+    ) -> Result<Option<AcceptedRecord>, ClientError> {
         let Some(terminal_protocol) = self.terminal_protocol else {
             return self
                 .read_body_optional_with_deadline(deadline)
-                .map(|body| body.map(|body| ConnectionRecord::Control(Box::new(body))));
+                .map(|body| body.map(|body| AcceptedRecord::Control(Box::new(body))));
         };
         if self.poisoned {
             return Err(ClientError::StreamDesynchronized {
@@ -957,7 +981,7 @@ impl LocalConnection {
         let codec = FrameCodec::new(FrameLimits::default());
         loop {
             if let Some(body) = self.stream.take_ready_semantic_control()? {
-                return Ok(Some(ConnectionRecord::Control(Box::new(body))));
+                return Ok(Some(AcceptedRecord::Control(Box::new(body))));
             }
             let first_byte_timeout = bounded_read_timeout(deadline, self.read_timeout)?;
             self.reader.wait_readable(first_byte_timeout)?;
@@ -974,12 +998,15 @@ impl LocalConnection {
         }
     }
 
-    /// Advances at most one reducer step without waiting for carrier bytes.
-    /// A consumed payload reports its exact length even when it only stages a
-    /// future semantic control and releases no record yet.
+    /// Advances at most one reducer step. Without `wait_until` it takes only a
+    /// payload whose bytes are all buffered; with it, it waits that long for a
+    /// payload to begin and then reads it whole. A consumed payload reports its
+    /// exact length even when it only stages a future semantic control and
+    /// releases no record yet.
     #[cfg(feature = "terminal-state-stream")]
-    pub(crate) fn read_record_if_complete_buffered(
+    pub(crate) fn read_record_step(
         &mut self,
+        wait_until: Option<Instant>,
     ) -> Result<BufferedRecordRead, ClientError> {
         let Some(terminal_protocol) = self.terminal_protocol else {
             return Ok(BufferedRecordRead::NotReady);
@@ -991,12 +1018,29 @@ impl LocalConnection {
         }
         let codec = FrameCodec::new(FrameLimits::default());
         if let Some(body) = self.stream.take_ready_semantic_control()? {
-            return Ok(BufferedRecordRead::Ready(ConnectionRecord::Control(
+            return Ok(BufferedRecordRead::Ready(AcceptedRecord::Control(
                 Box::new(body),
             )));
         }
-        let Some(payload) = self.try_read_one_complete_payload(&codec, self.completion_timeout)?
-        else {
+        let payload = match wait_until {
+            None => self.try_read_one_complete_payload(&codec, self.completion_timeout)?,
+            Some(wait_until) => {
+                let remaining = wait_until.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Ok(BufferedRecordRead::NotReady);
+                }
+                match self.reader.wait_readable(Some(remaining)) {
+                    Ok(()) => {}
+                    Err(TransportError::FirstByteTimeout) => {
+                        return Ok(BufferedRecordRead::NotReady);
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+                let payload = self.read_one_payload(&codec, self.completion_timeout)?;
+                Some(payload.ok_or_else(transport_closed)?)
+            }
+        };
+        let Some(payload) = payload else {
             return Ok(BufferedRecordRead::NotReady);
         };
         let payload_bytes = payload.len();
@@ -1013,7 +1057,7 @@ impl LocalConnection {
         payload: Vec<u8>,
         terminal_protocol: SelectedTerminalProtocol,
         codec: &FrameCodec,
-    ) -> Result<Option<ConnectionRecord>, ClientError> {
+    ) -> Result<Option<AcceptedRecord>, ClientError> {
         if payload.starts_with(&ENVELOPE_MAGIC) {
             let decoded = decode_record(&payload)?;
             if !terminal_protocol.accepts(&decoded) {
@@ -1041,7 +1085,10 @@ impl LocalConnection {
                     reason: "unsupported terminal record appeared on the viewport stream",
                 });
             }
-            return Ok(Some(ConnectionRecord::TerminalState(payload)));
+            return Ok(Some(AcceptedRecord::TerminalState {
+                encoded: payload,
+                decoded: Box::new(decoded),
+            }));
         }
 
         let frame = codec.decode_payload_for_dispatch(&payload)?.into_valid()?;
@@ -1049,7 +1096,7 @@ impl LocalConnection {
             return Err(ClientError::ProtocolVersionMismatch);
         }
         if self.stream.accept_structured_control(&frame.body)? {
-            Ok(Some(ConnectionRecord::Control(Box::new(frame.body))))
+            Ok(Some(AcceptedRecord::Control(Box::new(frame.body))))
         } else {
             Ok(None)
         }

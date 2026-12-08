@@ -41,6 +41,7 @@ import {
 	confirmSingleDesktopActivationIntent,
 	focusWorkspacePerformanceTarget,
 } from "./focusTarget";
+import { runHiddenSpaceEnergy } from "./hiddenSpaceEnergy";
 import { runNativePaneFocus } from "./nativePaneFocus";
 import { runNativeSashGeometry } from "./nativeSashGeometry";
 import { workspacePerformanceQuiescence } from "./quiescence";
@@ -71,6 +72,7 @@ const PHASE_TIMEOUT_MS = 30_000;
 const PRODUCT_OWNED_SURFACE_PHASES = new Set<WorkspacePerformanceQaPhase>([
 	"retention",
 	"observers",
+	"hidden_spaces",
 ]);
 const POLL_INTERVAL_MS = 20;
 const QUIESCENCE_WINDOW_MS = 250;
@@ -151,14 +153,17 @@ export function startWorkspacePerformanceQa(
 	setup: Awaited<ReturnType<typeof prepareWorkspacePerformanceQa>>,
 ) {
 	setQaStatus("running", "initial");
+	const phase = workspacePerformanceQaPhaseFromLocation();
 	const workload =
-		workspacePerformanceQaPhaseFromLocation() === "observers"
+		phase === "observers"
 			? runWorkspaceObserverEnergy(setup.sessions)
-			: runWorkspacePerformanceQa(
-					setup.fixture,
-					setup.workloadStartedAt,
-					setup.terminalSurfaces,
-				);
+			: phase === "hidden_spaces"
+				? runHiddenSpaceEnergy(setup.fixture)
+				: runWorkspacePerformanceQa(
+						setup.fixture,
+						setup.workloadStartedAt,
+						setup.terminalSurfaces,
+					);
 	void workload.then(
 		() => finishWorkspacePerformanceQa(setup),
 		(error) => finishWorkspacePerformanceQa(setup, error),
@@ -753,9 +758,7 @@ function setQaStatus(
 		...(sashTarget ? { sashTarget } : {}),
 		...(current?.nativeFocus ? { nativeFocus: current.nativeFocus } : {}),
 		...(current?.retention ? { retention: current.retention } : {}),
-		...(current?.observerEnergy
-			? { observerEnergy: current.observerEnergy }
-			: {}),
+		...(current?.energy ? { energy: current.energy } : {}),
 		...(activeRuntimeErrorScope
 			? { runtimeErrorScope: activeRuntimeErrorScope }
 			: {}),

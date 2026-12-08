@@ -21,7 +21,8 @@ const PROGRESS = Object.freeze({
   download: ({ name }) => `Downloading and verifying ${name}…`,
   install: () => "Installing it on the host and starting its backend…",
   connect: () => "Connecting to the new backend…",
-  check: () => "Downloading the Claude chat runtime there and checking what else it needs…",
+  check: () =>
+    "Setting its start at boot, downloading the Claude chat runtime there and checking what else it needs…",
 });
 
 /** `context`: the CLI's `fail`, script path, app descriptor and release version.

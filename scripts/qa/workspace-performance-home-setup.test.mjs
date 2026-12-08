@@ -44,14 +44,14 @@ describe("workspace performance isolated home setup", () => {
         .toEqual({ schema: 1, provider, sessionId });
     }
   });
-  test("observer energy shells keep every fake TUI redrawing its working line", () => {
+  test.each(["observers", "hidden_spaces"])("%s shells keep every fake TUI redrawing its working line", (phase) => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-perf-home-"));
     roots.push(root);
     const home = path.join(root, "home");
     fs.mkdirSync(home, { mode: 0o700 });
     const { ZDOTDIR: _bridgeZdotdir, ...environment } = process.env;
     const env = { ...environment, HOME: home, DURE_QA_STATE_ROOT: root,
-      DURE_QA_PERFORMANCE_PHASE: "observers", DURE_QA_SPIN_TICKS: "3" };
+      DURE_QA_PERFORMANCE_PHASE: phase, DURE_QA_SPIN_TICKS: "3" };
     const setup = spawnSync(process.execPath, [script], { encoding: "utf8", env });
     expect(setup.status, setup.stderr).toBe(0);
     const inputPath = path.join(root, "stdin");
