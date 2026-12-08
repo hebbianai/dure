@@ -183,6 +183,8 @@ export function workspaceControls(row: WorkspaceSettingsRow) {
 		leave: joined !== undefined && !soleOwner && !frozen,
 		/** Why Leave is not offered to this person: no other owner remains. */
 		soleOwner: soleOwner && !frozen,
+		/** The remedy beside it, where this app can sign an invite. */
+		inviteOwner: soleOwner && !frozen && manages,
 		freeze: hosted?.state === "active",
 		unfreeze: frozen && manages,
 		delete: hosted !== undefined,

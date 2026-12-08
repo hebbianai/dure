@@ -12,6 +12,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { PhoneConnectionNotice } from "@/components/settings/PhoneConnectionNotice";
 import { TeamFlowsProvider } from "@/components/team/flows/TeamFlowsContext";
 import { TeamWorkspacesSettings } from "@/components/team/flows/TeamWorkspacesSettings";
+import { useTeamFlowsView } from "@/lib/team/flows/flowsViewStore";
 import { t } from "@/lib/i18n";
 import type {
 	TeamFlowsActions,
@@ -22,9 +23,12 @@ import type {
 
 vi.mock("@/lib/ipc", () => ({ hubHostAct: vi.fn(async () => {}) }));
 
+const onClose = vi.fn();
+
 afterEach(() => {
 	cleanup();
 	vi.clearAllMocks();
+	useTeamFlowsView.setState({ dialog: null, held: null });
 });
 
 const TAKEN = { taken: true } as const;
@@ -91,7 +95,7 @@ function actions(): TeamFlowsActions {
 function show(given = snapshot(), acts = actions()) {
 	render(
 		<TeamFlowsProvider source={{ snapshot: given, actions: acts }}>
-			<TeamWorkspacesSettings />
+			<TeamWorkspacesSettings onClose={onClose} />
 		</TeamFlowsProvider>,
 	);
 	return acts;
@@ -233,13 +237,43 @@ describe("Settings → Workspaces", () => {
 			screen.queryByRole("button", { name: t("team.flows.settings.leave") }),
 		).toBeNull();
 		expect(screen.getByText(t("team.flows.settings.soleOwner"))).toBeTruthy();
+		// The remedy is beside it: an owner invite, after Settings closes.
+		fireEvent.click(
+			screen.getByRole("button", { name: t("team.flows.created.inviteOwner") }),
+		);
+		expect(onClose).toHaveBeenCalledOnce();
+		expect(useTeamFlowsView.getState().dialog).toEqual({
+			kind: "invite",
+			organization: "o-harbor",
+			role: "owner",
+		});
+	});
+
+	it("offers no owner invite where this app cannot sign it", () => {
+		show(
+			snapshot({
+				workspaces: [
+					{
+						...HARBOR,
+						manages: false,
+						members: [member("mina", "Mina", "owner", true)],
+					},
+				],
+			}),
+		);
+		expect(screen.getByText(t("team.flows.settings.soleOwner"))).toBeTruthy();
+		expect(
+			screen.queryByRole("button", {
+				name: t("team.flows.created.inviteOwner"),
+			}),
+		).toBeNull();
 	});
 
 	it("drops a question whose action is no longer offered, so it cannot be confirmed", () => {
 		const acts = actions();
 		const { rerender } = render(
 			<TeamFlowsProvider source={{ snapshot: snapshot(), actions: acts }}>
-				<TeamWorkspacesSettings />
+				<TeamWorkspacesSettings onClose={onClose} />
 			</TeamFlowsProvider>,
 		);
 		fireEvent.click(
@@ -262,7 +296,7 @@ describe("Settings → Workspaces", () => {
 					actions: acts,
 				}}
 			>
-				<TeamWorkspacesSettings />
+				<TeamWorkspacesSettings onClose={onClose} />
 			</TeamFlowsProvider>,
 		);
 		expect(screen.queryByRole("alertdialog")).toBeNull();
@@ -279,7 +313,7 @@ describe("Settings → Workspaces", () => {
 		};
 		const at = (given: TeamFlowsSnapshot) => (
 			<TeamFlowsProvider source={{ snapshot: given, actions: acts }}>
-				<TeamWorkspacesSettings />
+				<TeamWorkspacesSettings onClose={onClose} />
 			</TeamFlowsProvider>
 		);
 		const { rerender } = render(at(snapshot()));
@@ -296,7 +330,7 @@ describe("Settings → Workspaces", () => {
 		acts.leave = vi.fn(() => new Promise<never>(() => {}));
 		const at = (given: TeamFlowsSnapshot) => (
 			<TeamFlowsProvider source={{ snapshot: given, actions: acts }}>
-				<TeamWorkspacesSettings />
+				<TeamWorkspacesSettings onClose={onClose} />
 			</TeamFlowsProvider>
 		);
 		const { rerender } = render(at(snapshot()));
@@ -331,7 +365,7 @@ describe("Settings → Workspaces", () => {
 		acts.removeMember = vi.fn(() => new Promise<never>(() => {}));
 		const at = (given: TeamFlowsSnapshot) => (
 			<TeamFlowsProvider source={{ snapshot: given, actions: acts }}>
-				<TeamWorkspacesSettings />
+				<TeamWorkspacesSettings onClose={onClose} />
 			</TeamFlowsProvider>
 		);
 		const { rerender } = render(at(snapshot()));

@@ -251,7 +251,9 @@ export function SettingsDialog({
             {page === "notifications" && <NotificationsPage />}
             {macPlatform && page === "macos" && <MacosPermsPage />}
             {page === "mobile" && <MobileConnectivityPage />}
-            {page === "workspaces" && !unmounted.has(page) && <TeamWorkspacesSettings />}
+            {page === "workspaces" && !unmounted.has(page) && (
+              <TeamWorkspacesSettings onClose={onClose} />
+            )}
             {page === "privacy" && <PrivacyPage />}
             </div>
           </div>

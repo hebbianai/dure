@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { InlineConfirmRow } from "@/components/ui/inline-confirm";
 import { t } from "@/lib/i18n";
 import type { TeamMember } from "@/lib/team/flows/flowsModel";
+import { useTeamFlowsView } from "@/lib/team/flows/flowsViewStore";
 import {
 	WORKSPACE_ACTIONS,
 	type WorkspaceQuestion,
@@ -83,9 +84,11 @@ function MemberRow({
 function WorkspaceSection({
 	row,
 	first,
+	onInviteOwner,
 }: {
 	row: WorkspaceSettingsRow;
 	first: boolean;
+	onInviteOwner(): void;
 }) {
 	const { actions } = useTeamFlows();
 	const { busy, notice, run } = useFlowRequest();
@@ -209,9 +212,22 @@ function WorkspaceSection({
 						</div>
 					)}
 			{controls.soleOwner && (
-				<p className="m-0 text-xs text-muted-foreground">
-					{t("team.flows.settings.soleOwner")}
-				</p>
+				<div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+					<p className="m-0 text-xs text-muted-foreground">
+						{t("team.flows.settings.soleOwner")}
+					</p>
+					{controls.inviteOwner && (
+						<Button
+							type="button"
+							size="xs"
+							variant="outline"
+							disabled={busy || asked !== undefined}
+							onClick={onInviteOwner}
+						>
+							{t("team.flows.created.inviteOwner")}
+						</Button>
+					)}
+				</div>
 			)}
 			{notice && <TeamInlineNotice notice={notice} />}
 		</section>
@@ -221,8 +237,9 @@ function WorkspaceSection({
 /** Settings → Workspaces: every workspace this app is in and every one this
  * computer hosts, with their members, leaving, removing, and the host's
  * freeze, unfreeze and delete. */
-export function TeamWorkspacesSettings() {
+export function TeamWorkspacesSettings({ onClose }: { onClose(): void }) {
 	const { snapshot } = useTeamFlows();
+	const openFlow = useTeamFlowsView((view) => view.open);
 	const rows = workspaceSettingsRows(snapshot.workspaces, snapshot.hosted);
 	return (
 		<>
@@ -237,7 +254,20 @@ export function TeamWorkspacesSettings() {
 			) : (
 				<div className="flex w-full flex-col">
 					{rows.map((row, index) => (
-						<WorkspaceSection key={row.id} row={row} first={index === 0} />
+						<WorkspaceSection
+							key={row.id}
+							row={row}
+							first={index === 0}
+							// Settings closes first: the invite is a dialog of its own.
+							onInviteOwner={() => {
+								onClose();
+								openFlow({
+									kind: "invite",
+									organization: row.id,
+									role: "owner",
+								});
+							}}
+						/>
 					))}
 				</div>
 			)}
