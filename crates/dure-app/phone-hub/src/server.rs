@@ -386,8 +386,9 @@ impl StoppedEndpoint {
 ///    "취소했는데 왜 아직 붙어 있나" 를 겪는다.
 /// 2. **인증 전 총 시간을 묶는 것.** `set_read_timeout` 은 `SO_RCVTIMEO` 라 read
 ///    하나마다 걸린다. 19 초마다 1 바이트씩 흘려보내는 상대는 매번 새 예산을
-///    받아 슬롯을 무한히 잡는다. 상한이 8 이므로 그런 연결 여덟 개면 정작 폰이
-///    못 붙고, 화면은 "켜져 있습니다" 라고 말한다.
+///    받아 슬롯을 무한히 잡는다.
+/// 3. **Who has a place.** It knows whose each connection is, so it decides who
+///    gets one (`places`), and lets the oldest stranger go for a new one.
 pub(super) struct LiveConnections {
     /// The oldest first.
     entries: Mutex<Vec<LiveConnection>>,
@@ -491,7 +492,8 @@ impl LiveConnections {
         }
     }
 
-    /// 등록하고, 연결 스레드가 인증을 알릴 깃발과 지울 때 쓸 id 를 돌려준다.
+    /// 등록하고, 들고 있는 동안만 등록부에 남는 손잡이를 돌려준다. A full pool
+    /// lets its oldest go.
     ///
     /// `try_clone` 이 실패하면 등록하지 않고 `None` 을 돌려준다. 그 연결은
     /// 끄기로도 마감으로도 닫히지 않으므로, 호출자는 서빙하지 않고 버려야 한다 —
@@ -535,9 +537,6 @@ impl LiveConnections {
     }
 
     /// 지금 등록된 연결 수. 시험이 "받아졌다" 를 고정 시간 대신 이것으로 기다린다.
-    ///
-    /// 제품 경로에는 세는 쪽이 없다 — 상한은 `live` 카운터가 지키고, 이 등록부는
-    /// 닫기 위한 것이다. 그래서 시험 전용으로 못박는다.
     #[cfg(test)]
     fn len(&self) -> usize {
         self.entries

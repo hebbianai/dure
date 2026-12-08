@@ -10,7 +10,6 @@ use dure_hub_protocol::relay::{
 use std::io::Write as _;
 use std::net::{TcpListener, TcpStream};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::Duration;
 
 pub(crate) struct OddRelay {
     pub(crate) endpoint: String,
@@ -19,7 +18,8 @@ pub(crate) struct OddRelay {
 }
 
 impl OddRelay {
-    /// Announce `callers` in turn, named `caller-0` and on.
+    /// Announce `callers` in turn, named `caller-0` and on, each once the hub has
+    /// dialled for the one before.
     pub(crate) fn start(callers: usize, pairs: bool) -> Self {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let endpoint = listener.local_addr().unwrap().to_string();
@@ -27,23 +27,21 @@ impl OddRelay {
         std::thread::spawn(move || {
             let (mut control, _) = listener.accept().unwrap();
             register_anyone(&mut control);
-            let mut announcing = control.try_clone().unwrap();
-            std::thread::spawn(move || {
-                for caller in 0..callers {
-                    let connection_id = format!("caller-{caller}");
-                    let incoming = RelayControlEvent::Incoming { connection_id };
-                    if write(&mut announcing, &incoming).is_err() {
-                        return;
-                    }
-                    std::thread::sleep(Duration::from_millis(10));
+            for caller in 0..callers {
+                let connection_id = format!("caller-{caller}");
+                let incoming = RelayControlEvent::Incoming { connection_id };
+                if write(&mut control, &incoming).is_err() {
+                    return;
                 }
-            });
-            while let Ok((dial, _)) = listener.accept() {
+                let Ok((dial, _)) = listener.accept() else {
+                    return;
+                };
                 if answer(dial, pairs, &sender).is_none() {
                     return;
                 }
             }
-            drop(control);
+            // Registered until the hub leaves.
+            let _ = frame::read_bytes(&mut control, MAX_RELAY_FRAME_BYTES);
         });
         Self { endpoint, dials }
     }

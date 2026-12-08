@@ -767,10 +767,6 @@ mod tests {
     use dure_hub_protocol::hello;
     use std::net::TcpListener;
 
-    // The hub runs out of places before the relay does. Only the hub can tell a
-    // paired device from a stranger, so it has to be the one that turns people
-    // away. Raising what the hub serves past this takes a relay deploy first.
-
     struct EmptyCatalog;
 
     impl CatalogSource for EmptyCatalog {
@@ -1026,6 +1022,99 @@ mod tests {
         assert!(shares[0] <= 20 && shares[2] >= 50, "{shares:?}");
     }
 
+    /// A hub that answers no list until it is let.
+    struct HeldCatalog(Mutex<std::sync::mpsc::Receiver<()>>);
+
+    impl CatalogSource for HeldCatalog {
+        fn catalog(&self) -> HubCatalog {
+            let _ = self.0.lock().unwrap().recv();
+            EmptyCatalog.catalog()
+        }
+    }
+
+    /// The phones have eight places. The ninth phone is cut off, and never closed in
+    /// order: a phone takes that for "this computer removed me" and deletes its
+    /// pairing. A place that is free again is the next phone's.
+    #[test]
+    fn a_phone_beyond_the_phones_places_is_cut_off_and_not_told_it_was_removed() {
+        let root = tempfile::tempdir().unwrap();
+        let certificate = Arc::new(load_or_create_certificate(root.path()).unwrap());
+        let server_id = load_or_create_server_id(root.path()).unwrap();
+        let registry = Arc::new(DeviceRegistry::new(root.path()));
+        let token = registry.register("phone".to_string()).unwrap().token;
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let endpoint = listener.local_addr().unwrap().to_string();
+        let relay = Arc::new(dure_relay::Relay::new());
+        std::thread::spawn(move || dure_relay::serve(&listener, &relay));
+        let (answer, held) = std::sync::mpsc::channel();
+        let link = Arc::new(RelayLink::default());
+        start(
+            &link,
+            endpoint.clone(),
+            server_id.clone(),
+            Arc::clone(&certificate),
+            server_config(&certificate).unwrap(),
+            registry,
+            Arc::new(HeldCatalog(Mutex::new(held))),
+        );
+        wait_registered(&link);
+        let greet = || {
+            let stream = crate::test_phone::through_relay(&endpoint, &server_id).unwrap();
+            let mut tls = crate::test_phone::pinned(stream, &certificate.fingerprint());
+            tls.write_all(&hello::encode_hello(&token).unwrap())
+                .unwrap();
+            tls.flush().unwrap();
+            hello::read_ack(&mut tls).map(|_| tls)
+        };
+        let mut phones: Vec<_> = (0..places::PHONES.main)
+            .map(|_| greet().expect("a place"))
+            .collect();
+        for _ in 0..3 {
+            let ninth = greet().map(|_| ());
+            let cut = matches!(
+                ninth,
+                Err(hello::HelloError::Frame(FrameError::Truncated(_)))
+            );
+            assert!(cut, "{ninth:?}");
+        }
+
+        answer.send(()).unwrap();
+        phones.clear();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while greet().is_err() {
+            assert!(Instant::now() < deadline, "no place came back");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        drop(answer);
+        link.stop();
+        link.join();
+    }
+
+    /// A refusal is a dial too. While as many as may are under way, the next caller
+    /// is left to the relay's timeout.
+    #[test]
+    fn the_hub_dials_only_a_few_refusals_at_a_time() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let endpoint = listener.local_addr().unwrap().to_string();
+        let full = LinkLimits::new(places::PHONES, PRE_AUTH_BUDGET, REGISTER_TIMEOUT);
+        let service = PairedService {
+            serve: Arc::new(|_, _| panic!("there was no place")),
+            connections: Arc::default(),
+            in_flight: Arc::new(AtomicUsize::new(full.places.threads())),
+            declining: Arc::new(AtomicUsize::new(MAX_DECLINES)),
+            limits: full,
+        };
+        let dialled = || {
+            accept_phone(&endpoint, "server-1", "caller-1", &service);
+            std::thread::sleep(Duration::from_millis(500));
+            listener.accept().is_ok()
+        };
+        assert!(!dialled());
+        service.declining.fetch_sub(1, Ordering::AcqRel);
+        assert!(dialled());
+    }
+
     /// Every thread serves someone who can't be let go. The next callers are told
     /// so through the relay, by the id the relay announced them with.
     #[test]
@@ -1033,7 +1122,8 @@ mod tests {
         // Wide enough that whoever is let go is already being served.
         let places = Budget {
             unproved: 8,
-            proved: 0,
+            main: 0,
+            aside: 0,
         };
         let relay = crate::test_relay::OddRelay::start(places.threads() + 2, true);
         let home = tempfile::tempdir().unwrap();

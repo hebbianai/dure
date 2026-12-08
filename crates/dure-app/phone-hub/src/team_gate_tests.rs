@@ -8,6 +8,7 @@ use crate::test_phone;
 use crate::test_relay::OddRelay;
 use dure_hub_client::team::{CommandCall, JoinCall, QueryCall, TeamClocks, TeamHost, Watch};
 use dure_hub_client::{HubAddress, HubClientError, HubPin};
+use dure_hub_protocol::relay::RelayRole;
 use std::io::{ErrorKind, Read as _};
 use std::net::TcpListener;
 use std::sync::Mutex;
@@ -23,8 +24,9 @@ const QUERY: &[u8] = br#"{ "frame": "query" }"#;
 type Script = dyn Fn(&str, &[&[u8]]) -> Reply + Send + Sync;
 
 /// Admits whoever signed this session as [`token`] does, and answers with a
-/// script: `mdev-…` as a member, `gone-…` as a removed device and `inv-…` as an
-/// invite. For `mdev-broken` it fails, and it knows nobody else.
+/// script: `mdev-…` as a member, `wait-…` as a device whose join waits, `gone-…`
+/// as a removed one and `inv-…` as an invite. For `mdev-broken` it fails, and it
+/// knows nobody else.
 struct ScriptedGate {
     script: Arc<Script>,
     asked: Mutex<Sender<(String, TeamKind, String)>>,
@@ -52,6 +54,7 @@ impl TeamGate for ScriptedGate {
             _ if id == "mdev-broken" => return Admission::NotJudged,
             _ if id == "mdev-unknown" => return Admission::Unknown,
             Some("mdev") => TeamPlace::Member,
+            Some("wait") => TeamPlace::Waiting,
             Some("gone") => TeamPlace::Removed,
             Some("inv") => TeamPlace::Join,
             _ => return Admission::Unknown,
@@ -529,7 +532,9 @@ fn a_relay_that_stays_quiet_keeps_no_place_and_no_stop() {
     let (relay, link) = quiet(callers);
     let mut held = Vec::new();
     for _ in 0..callers {
-        held.push(relay.dials.recv_timeout(wait).expect("another dial"));
+        let (hello, dial) = relay.dials.recv_timeout(wait).expect("another dial");
+        assert_eq!(hello.role, RelayRole::HubData, "a caller was declined");
+        held.push(dial);
     }
     let stopped = Instant::now();
     link.stop();
@@ -538,16 +543,20 @@ fn a_relay_that_stays_quiet_keeps_no_place_and_no_stop() {
 }
 
 /// Whoever dials and proves nothing shares a pool, and the oldest of them goes. A
-/// member comes in past any number of them.
+/// member comes in past more of them than there are threads, without waiting for
+/// one of them to run out of time.
 #[test]
 fn strangers_who_say_nothing_keep_no_member_out() {
     let hosted = Hosted::start(answering);
-    let mut strangers: Vec<_> = (0..places::TEAM.unproved * 2)
+    let started = Instant::now();
+    let mut strangers: Vec<_> = (0..places::TEAM.threads() + 4)
         .map(|_| hosted.session())
         .collect();
     let call = QueryCall::open(&hosted.host, sign).expect("a member comes in");
     assert!(call.ask(QUERY).is_ok());
     assert_eq!(end_of(&mut strangers[0]), End::Cut);
+    let took = started.elapsed();
+    assert!(took < CONNECTION_TIMEOUT / 2, "took {took:?}");
 }
 
 /// One member's app uses up its own places, and is told when to come back.
@@ -573,10 +582,11 @@ fn a_device_whose_places_are_taken_is_told_the_host_is_busy() {
     }
 }
 
-/// One join for an invite and two for an organization, and a removed device or two.
-/// However long they stay, no member is told that the host is busy.
+/// Whoever holds a link, waits for the owner or was removed has few places, and
+/// none of a member's. However long they stay, no member is told that the host is
+/// busy.
 #[test]
-fn idle_joins_and_removed_devices_make_no_member_wait() {
+fn nobody_beside_the_members_makes_a_member_wait() {
     let hosted = Hosted::start(answering);
     let join = |invite| JoinCall::open(&hosted.host, as_caller(invite));
     let _joins = [
@@ -585,19 +595,21 @@ fn idle_joins_and_removed_devices_make_no_member_wait() {
     ];
     busy(join("inv-1").err());
     busy(join("inv-3").err());
-    let gone = |device| QueryCall::open(&hosted.host, as_caller(device));
-    let _gone = [gone("gone-1").expect("told"), gone("gone-2").expect("told")];
-    busy(gone("gone-1").err());
-    busy(gone("gone-3").err());
+    let ask = |device| QueryCall::open(&hosted.host, as_caller(device));
+    let _aside = ["wait-1", "wait-2", "wait-3", "wait-4", "gone-1", "gone-2"]
+        .map(|device| ask(device).expect("a place aside"));
+    for device in ["wait-1", "wait-5", "gone-1", "gone-3"] {
+        busy(ask(device).err());
+    }
 
-    let members: Vec<_> = (0..32)
+    let members: Vec<_> = (0..28)
         .map(|device| {
             let device = format!("mdev-{device}");
             QueryCall::open(&hosted.host, move |session| Ok(token(&device, session)))
         })
         .collect();
     assert!(members.iter().all(Result::is_ok));
-    busy(QueryCall::open(&hosted.host, as_caller("mdev-33")).err());
+    busy(ask("mdev-29").err());
 }
 
 fn answering(method: &str, _: &[&[u8]]) -> Reply {

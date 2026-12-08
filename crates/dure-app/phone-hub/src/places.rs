@@ -3,8 +3,12 @@
 //! A link serves a fixed number of connections. Whoever has proved nothing yet
 //! shares a pool of its own, in which the oldest goes when a new one comes: a
 //! stranger who dials and says nothing holds up nobody. Once a caller has proved
-//! who it is, its connection counts against what that kind of caller has, so
-//! none of them can take what belongs to another.
+//! who it is, its connection counts against what that kind of caller has.
+//!
+//! Members have places that nobody else can take. Whoever is not a member, or not
+//! any more, or not yet, stands aside: in places of their own, few of them, which
+//! the organizations of one link share. Members of several organizations share
+//! theirs too, and one organization leaves the others a few.
 
 /// Who a connection belongs to, once proved.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,8 +29,11 @@ enum Class {
 /// Which places of an organization a caller takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TeamPlace {
-    /// A member's device, also while its join waits for the owner.
+    /// A member's device.
     Member,
+    /// A device whose join waits for the owner, or was refused. Whoever holds a
+    /// link gets this far alone, so it is no member's place.
+    Waiting,
     /// A device whose person was removed or left. It is still told so, and may
     /// read the log up to then, but not from the members' places.
     Removed,
@@ -46,15 +53,26 @@ impl Class {
     fn share(self) -> Share {
         let (each, together) = match self {
             // As many as the hub has always served. One phone may use them all.
-            Self::Phone => (PHONES.proved, PHONES.proved),
-            // A watch, and the calls of an app that is being used.
-            Self::Team(TeamPlace::Member) => (8, 32),
+            Self::Phone => (PHONES.main, PHONES.main),
+            // A watch, and the calls of an app that is being used. One organization
+            // can't take all the link has for members.
+            Self::Team(TeamPlace::Member) => (8, 28),
+            // It asks one thing at a time, every few seconds.
+            Self::Team(TeamPlace::Waiting) => (1, 4),
             Self::Team(TeamPlace::Removed) => (1, 2),
             // One join for an invite and two for an organization (9.2), so whoever
             // holds a link keeps no member out.
             Self::Team(TeamPlace::Join) => (1, 2),
         };
         Share { each, together }
+    }
+
+    /// Whether it has the places on the side, and not the main ones.
+    fn stands_aside(self) -> bool {
+        match self {
+            Self::Phone | Self::Team(TeamPlace::Member) => false,
+            Self::Team(TeamPlace::Waiting | TeamPlace::Removed | TeamPlace::Join) => true,
+        }
     }
 }
 
@@ -98,20 +116,24 @@ impl Holder {
 pub(super) struct Budget {
     /// Those that have proved nothing yet. The oldest makes room for a new one.
     pub(super) unproved: usize,
-    /// Those that have, of all classes together.
-    pub(super) proved: usize,
+    /// The phones, or the members of all organizations together.
+    pub(super) main: usize,
+    /// Everyone else who proved who they are, of all organizations together.
+    pub(super) aside: usize,
 }
 
 /// The phones' listener, and their relay link.
 pub(super) const PHONES: Budget = Budget {
     unproved: 8,
-    proved: 8,
+    main: 8,
+    aside: 0,
 };
 
-/// The team link. Several organizations share what is proved.
+/// The team link. One organization's joins, waiting and removed devices fit.
 pub(super) const TEAM: Budget = Budget {
     unproved: 12,
-    proved: 40,
+    main: 32,
+    aside: 8,
 };
 
 /// Connections that were let go and whose threads have not ended yet.
@@ -122,7 +144,7 @@ impl Budget {
     /// connection that can't be let go, because the gate is still judging it,
     /// keeps its thread.
     pub(super) const fn threads(self) -> usize {
-        self.unproved + self.proved + LEAVING
+        self.unproved + self.main + self.aside + LEAVING
     }
 
     /// Whether `holder` has a place beside those who hold one.
@@ -131,7 +153,12 @@ impl Budget {
         holder: &Holder,
         held: impl Iterator<Item = &'a Holder> + Clone,
     ) -> bool {
-        held.clone().count() < self.proved && holder.fits_beside(held)
+        let aside = holder.class.stands_aside();
+        let limit = if aside { self.aside } else { self.main };
+        let beside = held
+            .clone()
+            .filter(|other| other.class.stands_aside() == aside);
+        beside.count() < limit && holder.fits_beside(held)
     }
 }
 
@@ -167,21 +194,59 @@ mod tests {
         assert!(TEAM.has_room(&elsewhere, held.iter()));
     }
 
-    /// Whoever holds a link, or was removed, can't keep a member out.
-    #[test]
-    fn joins_and_removed_devices_have_places_outside_the_members() {
-        for place in [TeamPlace::Join, TeamPlace::Removed] {
-            let caller = |id: usize| Holder::team(place, "org-1", &format!("id-{id}"));
-            let (held, _) = taken(TEAM, [caller(1), caller(1), caller(2), caller(3)]);
-            assert_eq!(held, [caller(1), caller(2)], "{place:?}");
-            let (all, refused) = taken(TEAM, held.into_iter().chain((0..32).map(member)));
-            assert_eq!((all.len(), refused), (34, 0));
+    fn aside(place: TeamPlace, organization: usize, id: usize) -> Holder {
+        let organization = format!("org-{organization}");
+        Holder::team(place, &organization, &format!("id-{id}"))
+    }
 
-            // And the other way around: members leave theirs alone.
-            let (members, _) = taken(TEAM, (0..40).map(member));
-            assert_eq!(members.len(), 32);
-            assert!(TEAM.has_room(&caller(1), members.iter()));
+    /// Each class, and what one caller of it and one organization may have.
+    const ASIDE: [(TeamPlace, usize); 3] = [
+        (TeamPlace::Join, 2),
+        (TeamPlace::Waiting, 4),
+        (TeamPlace::Removed, 2),
+    ];
+
+    #[test]
+    fn each_class_beside_the_members_has_one_place_a_caller_and_a_few_together() {
+        for (place, together) in ASIDE {
+            let same = [aside(place, 1, 1), aside(place, 1, 1)];
+            assert_eq!(taken(TEAM, same).0.len(), 1, "{place:?}");
+            let others = (0..10).map(|id| aside(place, 1, id));
+            assert_eq!(taken(TEAM, others).0.len(), together, "{place:?}");
         }
+        // One organization can fill them all, and they fit.
+        let full = ASIDE.map(|(place, together)| (0..together).map(move |id| aside(place, 1, id)));
+        let (held, refused) = taken(TEAM, full.into_iter().flatten());
+        assert_eq!((held.len(), refused), (TEAM.aside, 0));
+    }
+
+    /// Whoever holds a link, waits for an owner or was removed keeps no member out,
+    /// of their own organization or another, however many of them there are.
+    #[test]
+    fn nobody_who_stands_aside_takes_a_members_place() {
+        let crowd = (0..20).flat_map(|organization| {
+            ASIDE
+                .into_iter()
+                .flat_map(move |(place, _)| (0..10).map(move |id| aside(place, organization, id)))
+        });
+        let (held, _) = taken(TEAM, crowd);
+        assert_eq!(held.len(), TEAM.aside);
+        let (all, refused) = taken(TEAM, held.into_iter().chain((0..28).map(member)));
+        assert_eq!((all.len() - TEAM.aside, refused), (28, 0));
+
+        // And the other way around.
+        let (members, _) = taken(TEAM, (0..40).map(member));
+        assert!(TEAM.has_room(&aside(TeamPlace::Join, 1, 1), members.iter()));
+    }
+
+    #[test]
+    fn one_organization_leaves_another_places_for_its_members() {
+        let (held, refused) = taken(TEAM, (0..40).map(member));
+        assert_eq!((held.len(), refused), (28, 12));
+        let others = (0..10)
+            .map(|device| Holder::team(TeamPlace::Member, "org-2", &format!("mdev-{device}")));
+        let (all, _) = taken(TEAM, held.into_iter().chain(others));
+        assert_eq!(all.len(), TEAM.main);
     }
 
     #[test]
@@ -190,19 +255,9 @@ mod tests {
         assert_eq!((held.len(), refused), (8, 2));
     }
 
-    #[test]
-    fn organizations_together_stay_within_the_links_budget() {
-        let callers = (0..4).flat_map(|organization| {
-            (0..32).map(move |device| {
-                let organization = format!("org-{organization}");
-                Holder::team(TeamPlace::Member, &organization, &format!("mdev-{device}"))
-            })
-        });
-        assert_eq!(taken(TEAM, callers).0.len(), TEAM.proved);
-    }
-
     // The hub has to run out of places before the relay does: only the hub can
-    // tell a member from a stranger.
+    // tell a member, or a paired phone, from a stranger. Raising what the hub
+    // serves past this takes a relay deploy first.
     const _: () = assert!(PHONES.threads() < dure_relay::MAX_CLIENTS_PER_SERVER);
     const _: () = assert!(TEAM.threads() < dure_relay::MAX_CLIENTS_PER_SERVER);
 }
