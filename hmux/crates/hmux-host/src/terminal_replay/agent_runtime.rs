@@ -300,7 +300,8 @@ pub enum ControllerDraftEdit {
     /// Backspace erased up to this many characters before the cursor.
     Erased(usize),
     /// Text may have been inserted in a way the Host cannot count:
-    /// completion, history recall, a yank or an unrecognized sequence.
+    /// completion, history recall, a yank, an unrecognized sequence, or a
+    /// key a card on the screen offers as a choice (`choice_keys`).
     InsertedUncounted,
     /// The cursor moved into the line or a word was erased: an existing
     /// draft changed in a way the Host cannot count, but an empty line
@@ -510,6 +511,14 @@ impl TerminalReplay {
     }
 
     fn apply_controller_draft_edit(&mut self, edit: ControllerDraftEdit, read: ProgramStatusRead) {
+        // A key a card offers may answer the card instead of reaching the
+        // line, so the Host cannot count it (`choice_keys`).
+        let card = self.card_offering(&edit);
+        let edit = if card.is_some() {
+            ControllerDraftEdit::InsertedUncounted
+        } else {
+            edit
+        };
         // An uncounted key while a dialog holds the keys, read settled,
         // chooses in that dialog (an arrow picking an option), which begins
         // no conversation, so a fresh agent's brief keeps its one attempt.
@@ -522,6 +531,9 @@ impl TerminalReplay {
         let after = self.unsubmitted_controller_draft.clone().apply(edit);
         self.change_controller_draft(after);
         self.key_reached_line();
+        if let Some(card) = card {
+            self.line_view.offered_by(card);
+        }
     }
 
     /// Changes the draft estimate and the pending-input fact with it: input

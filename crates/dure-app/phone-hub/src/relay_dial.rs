@@ -688,6 +688,11 @@ mod tests {
     use dure_hub_protocol::hello;
     use std::net::TcpListener;
 
+    // The hub runs out of places before the relay does. Only the hub can tell a
+    // paired device from a stranger, so it has to be the one that turns people
+    // away. Raising what the hub serves past this takes a relay deploy first.
+    const _: () = assert!(MAX_RELAY_CONNECTIONS < dure_relay::MAX_CLIENTS_PER_SERVER);
+
     struct EmptyCatalog;
 
     impl CatalogSource for EmptyCatalog {

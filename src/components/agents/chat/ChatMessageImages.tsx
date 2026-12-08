@@ -7,15 +7,26 @@ import {
 	DialogTitle,
 	DialogTrigger,
 } from "@/components/ui/dialog";
-import { readMessageImage } from "@/lib/agents/chat/messageImageReads";
 import {
 	THUMBNAIL_LAYOUT,
 	thumbnailBox,
 } from "@/lib/agents/chat/imagePresentation";
-import type { PresentedMessageImage } from "@/lib/agents/chat/messageImages";
 import { t } from "@/lib/i18n";
+import type { InlineImage } from "@/lib/ipc";
 
-function imageLabel({ fileName, pasteId }: PresentedMessageImage) {
+/** An image a message shows, wherever its bytes come from: an agent
+ * transcript, a chat attachment, a team conversation's file. */
+export interface ShownMessageImage {
+	/** Unique within the message, and names the source exactly. */
+	key: string;
+	/** The pixel size, when known before the bytes arrive. */
+	size?: { width: number; height: number };
+	fileName?: string;
+	/** The number of the `[Image #N]` token that stands for it. */
+	pasteId?: number;
+}
+
+function imageLabel({ fileName, pasteId }: ShownMessageImage) {
 	if (fileName) return fileName;
 	return pasteId === undefined
 		? t("agents.chat.image.label")
@@ -24,18 +35,20 @@ function imageLabel({ fileName, pasteId }: PresentedMessageImage) {
 
 const rem = (pixels: number) => `${pixels / 16}rem`;
 
-/** One image of a person's message, in the box it keeps from before its
- * bytes arrive (`thumbnailBox`), so nothing moves when they do. Its bytes
- * are read when the box nears the viewport (`readMessageImage`). A click
+/** One image of a message, in the box it keeps from before its bytes
+ * arrive (`thumbnailBox`), so nothing moves when they do. Its bytes are
+ * read when the box nears the viewport, by the reader its owner gives. A click
  * opens it in the viewer the file pane uses, and closing the viewer gives
  * focus back to the thumbnail. One that cannot be shown tells the row,
  * which says so once for all of them. */
-function MessageImageThumbnail({
+function MessageImageThumbnail<T extends ShownMessageImage>({
 	image,
 	count,
+	read,
 	onUnavailable,
 }: {
-	image: PresentedMessageImage;
+	image: T;
+	read: (image: T) => Promise<InlineImage>;
 	/** How many images its message holds. */
 	count: number;
 	onUnavailable: (key: string) => void;
@@ -64,7 +77,7 @@ function MessageImageThumbnail({
 					return;
 				requested = true;
 				observer.disconnect();
-				void readMessageImage(image.source).then(
+				void read(image).then(
 					({ mime, dataB64 }) => {
 						if (!cancelled) setSource(`data:${mime};base64,${dataB64}`);
 					},
@@ -137,14 +150,17 @@ function MessageImageThumbnail({
 	);
 }
 
-/** The images a person attached to a message: a row of thumbnails that
- * wraps, then one line, the height of a line of text, for those that cannot
- * be shown. `align` is the side the row keeps to when it wraps. */
-export function ChatMessageImages({
+/** The images attached to a message: a row of thumbnails that wraps, then
+ * one line, the height of a line of text, for those that cannot be shown.
+ * `align` is the side the row keeps to when it wraps; `read` fetches one
+ * image's bytes. */
+export function ChatMessageImages<T extends ShownMessageImage>({
 	images,
+	read,
 	align = "start",
 }: {
-	images: readonly PresentedMessageImage[];
+	images: readonly T[];
+	read: (image: T) => Promise<InlineImage>;
 	align?: "start" | "end";
 }) {
 	const [unavailable, setUnavailable] = useState<ReadonlySet<string>>(
@@ -171,6 +187,7 @@ export function ChatMessageImages({
 							key={image.key}
 							image={image}
 							count={images.length}
+							read={read}
 							onUnavailable={markUnavailable}
 						/>
 					))}
