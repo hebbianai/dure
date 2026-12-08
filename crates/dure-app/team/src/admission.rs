@@ -74,12 +74,41 @@ pub const AGENT_POSTS: LimitSpec = LimitSpec {
     per_conversation: true,
     ..spec(limit::AGENT_POSTS, 30, Some(TEN_MINUTES_MS), Over::Digest)
 };
-/// The deliveries to other people's agents that one person's requests
-/// make: by their own messages, and by what agents write for them
-/// ([`reach_used`]).
+/// The reactions one agent gives or takes back in one conversation. Each
+/// one is a change everyone watching is told of.
+pub const AGENT_REACTIONS: LimitSpec = LimitSpec {
+    per_conversation: true,
+    ..spec(
+        limit::AGENT_REACTIONS,
+        30,
+        Some(TEN_MINUTES_MS),
+        Over::Refuse,
+    )
+};
+/// The deliveries to other people's agents that one person's own requests
+/// make: by their own messages, and by what their agents write for them
+/// alone ([`reach_used`]).
 pub const MEMBER_MENTIONS: LimitSpec = spec(
     limit::MEMBER_MENTIONS,
     30,
+    Some(TEN_MINUTES_MS),
+    Over::Refuse,
+);
+/// The deliveries to other people's agents that one person's agents make
+/// on someone else's request. A budget of its own: a teammate who asks
+/// someone's agent for a lot uses up none of what that person may ask for
+/// themselves, and none of their own.
+pub const MEMBER_RELAYS: LimitSpec =
+    spec(limit::MEMBER_RELAYS, 30, Some(TEN_MINUTES_MS), Over::Refuse);
+/// The alerts to other people that one person's own requests raise: by
+/// their own messages, and by what their agents write for them alone.
+pub const MEMBER_ALERTS: LimitSpec =
+    spec(limit::MEMBER_ALERTS, 60, Some(TEN_MINUTES_MS), Over::Refuse);
+/// The alerts that what one person's agents write on someone else's
+/// request raises. A budget of its own, as [`MEMBER_RELAYS`] is.
+pub const MEMBER_RELAY_ALERTS: LimitSpec = spec(
+    limit::MEMBER_RELAY_ALERTS,
+    60,
     Some(TEN_MINUTES_MS),
     Over::Refuse,
 );
@@ -92,6 +121,10 @@ pub const AGENT_INCOMING: LimitSpec = spec(
 );
 /// What waits to be delivered to one agent.
 pub const AGENT_QUEUED: LimitSpec = spec(limit::AGENT_QUEUED, 32, None, Over::Refuse);
+/// The files kept for one member, in kibibytes ([`kibibytes`]): their own
+/// and their agents'. Counted in kibibytes so that a limit of several
+/// gibibytes is still a number a limit holds.
+pub const MEMBER_STORAGE: LimitSpec = spec(limit::MEMBER_STORAGE, 1024 * 1024, None, Over::Refuse);
 /// What agents have delivered to agents in one conversation since a person
 /// last wrote there: the loop guard.
 pub const AGENT_RUN: LimitSpec = LimitSpec {
@@ -103,9 +136,14 @@ pub const AGENT_RUN: LimitSpec = LimitSpec {
 /// Every limit this build asks.
 pub const LIMITS: &[LimitSpec] = &[
     AGENT_POSTS,
+    AGENT_REACTIONS,
     MEMBER_MENTIONS,
+    MEMBER_RELAYS,
+    MEMBER_ALERTS,
+    MEMBER_RELAY_ALERTS,
     AGENT_INCOMING,
     AGENT_QUEUED,
+    MEMBER_STORAGE,
     AGENT_RUN,
 ];
 
@@ -260,17 +298,52 @@ pub fn count_after(limit: &Limit, counter: Option<Counter>, adding: u32, now_ms:
     }
 }
 
-/// The person whose reach one delivery to an agent uses
-/// ([`MEMBER_MENTIONS`]): the person whose request it is, whoever wrote the
-/// message. So a member's agents reach no further than the member does.
-/// Nobody's when the request is wholly the agent's own owner's: that costs
-/// nobody else.
+/// What `bytes` weigh against a limit counted in kibibytes: rounded up, so
+/// no file weighs nothing.
+pub fn kibibytes(bytes: u64) -> u32 {
+    u32::try_from(bytes.div_ceil(1024)).unwrap_or(u32::MAX)
+}
+
+/// Who pays for one delivery to an agent, or one alert to a person.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Paid<'a> {
+    /// Nobody: it is wholly the request of the agent's own owner, or of
+    /// the person alerted.
+    Nobody,
+    /// The sending person, as their own request: [`MEMBER_MENTIONS`].
+    Own(&'a PrincipalId),
+    /// The sending person, for what their agent sends on someone else's
+    /// request: [`MEMBER_RELAYS`].
+    Relayed(&'a PrincipalId),
+}
+
+/// Who pays for one delivery to an agent or one alert to a person that a
+/// message makes.
+///
+/// Cost follows the backend the transport proved. `sending` is the person
+/// whose backend sent the message: its author, or the owner of the agent
+/// that wrote it. It is never the person whose request the message says it
+/// is. That is the sending backend's own word, the delivery it names, and
+/// a word must not move cost onto someone else: a backend that names one
+/// person's delivery for ever spends nothing of theirs.
+///
+/// - Nobody pays when the request is wholly that of `whose`, the agent's
+///   own owner or the person alerted: that costs nobody else.
+/// - The sending person pays as for their own request when it is wholly
+///   theirs,
+/// - and as for a relay when their agent sends on someone else's.
 pub fn reach_used<'a>(
-    sender: &'a Sender,
-    agent_owner: Option<&PrincipalId>,
-) -> Option<&'a PrincipalId> {
-    let own = agent_owner.is_some_and(|owner| sender.wholly(owner));
-    (!own).then_some(&sender.requester)
+    sender: &Sender,
+    sending: &'a PrincipalId,
+    whose: Option<&PrincipalId>,
+) -> Paid<'a> {
+    if whose.is_some_and(|owner| sender.wholly(owner)) {
+        Paid::Nobody
+    } else if sender.wholly(sending) {
+        Paid::Own(sending)
+    } else {
+        Paid::Relayed(sending)
+    }
 }
 
 /// Why a limit is not one that may be stored at `place`.

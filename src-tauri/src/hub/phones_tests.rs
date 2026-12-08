@@ -118,7 +118,7 @@ async fn pairing_leaves_a_registered_relay_alone_and_names_the_relay_in_the_qr()
     // No listener: the computer is named by its LAN address with port 0.
     assert_eq!(qr.endpoint, "192.168.0.11:0");
     assert_eq!(qr.fingerprint, format!("SHA256:{}", "C".repeat(43)));
-    assert_eq!(qr.token, "B".repeat(43));
+    assert_eq!(qr.grant, pairing::OfferGrant::Token("B".repeat(43)));
     assert_eq!(qr.box_label, "Studio");
     assert_eq!(qr.relay_endpoint.as_deref(), Some(DEFAULT_RELAY_ENDPOINT));
     assert_eq!(qr.server_id.as_deref(), Some("server-1"));

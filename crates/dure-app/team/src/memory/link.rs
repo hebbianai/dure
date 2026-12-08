@@ -6,7 +6,7 @@
 //! function calls, and nothing else passes between the two stores.
 
 use super::{MemoryHome, MemoryHost};
-use crate::home::{HomeRefusal, InboxItem, Receipt, act, chain, receive};
+use crate::home::{HomeRefusal, InboxItem, Receipt, act, chain, outgoing, receive};
 use crate::host::{Answer, Caller, Command, Query, Refusal, Reply, Settlement};
 use crate::id::{AgentRef, PrincipalId};
 use crate::policy::{Context, Policy};
@@ -64,8 +64,9 @@ impl Link<'_> {
         now_ms: i64,
     ) -> Result<Reply, LinkRefusal> {
         let caller = self.agent_caller(agent, now_ms)?;
+        let command = outgoing(command).map_err(LinkRefusal::Home)?;
         self.host
-            .run(self.policy, &caller, command)
+            .run(self.policy, &caller, &command)
             .map_err(LinkRefusal::Host)
     }
 
@@ -125,8 +126,10 @@ impl Link<'_> {
                 delivery: deliver.delivery.id.clone(),
                 settlement,
             };
-            // A settlement the host refuses leaves the delivery pending, and
-            // it is carried again next time.
+            // A settlement the host never hears leaves the delivery pending,
+            // and it is carried again next time. One that the host withdrew
+            // meanwhile is not: whatever carries settlements says this one
+            // again until it is heard.
             let _ = self.host.run(self.policy, &self.caller(now_ms), &settle);
         }
         inbox

@@ -46,7 +46,20 @@ pub(super) fn serve(
         // shape but does not register grants yet, so it does not advertise
         // `push_registration` and answers a phone that sends it anyway as a
         // desktop that predates the request would.
-        HubRequest::Unsupported | HubRequest::UpdatePushSubscriptionV2 { .. } => {}
+        //
+        // A redemption that gets here greeted with a device token, and a token
+        // redeems nothing (#1407): no paired phone can register another device.
+        //
+        // The team kinds are never this caller's: a paired phone's token does
+        // not act in a team organization. They are answered to a member's
+        // device or an invite, which this hub does not take yet.
+        HubRequest::Unsupported
+        | HubRequest::UpdatePushSubscriptionV2 { .. }
+        | HubRequest::TeamQueryV1 { .. }
+        | HubRequest::TeamCommandV1 { .. }
+        | HubRequest::TeamWatchV1 { .. }
+        | HubRequest::TeamJoinV1 { .. }
+        | HubRequest::RedeemOfferV1 { .. } => {}
 
         HubRequest::Catalog => write_frame(
             &mut tls,

@@ -1,10 +1,17 @@
 //! What the host role asks about an organization, beyond the policy facts.
 
 use super::log::LogEntry;
+use super::search::SearchCursor;
 use crate::admission::{Counter, CounterKey, Limit, LimitPlace};
 use crate::conversation::{Conversation, Delivery, Message, Range};
-use crate::id::{AgentRef, ClientId, DeliveryId, HomeId, LimitKind, PrincipalId, ResourceId};
+use crate::file::Upload;
+use crate::id::{
+    AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, HomeId, LimitKind, PrincipalId,
+    ResourceId,
+};
+use crate::notify::NotificationPref;
 use crate::policy::PolicyFacts;
+use crate::retention::Retention;
 
 /// One organization, as its host's store holds it. Every method is a keyed
 /// lookup or a bounded page. The policy facts it extends also answer for the
@@ -12,6 +19,12 @@ use crate::policy::PolicyFacts;
 /// owner is its author; an agent's owner is the person it belongs to.
 pub trait HostFacts: PolicyFacts {
     fn conversation(&self, id: &ResourceId) -> Option<Conversation>;
+
+    /// The devices of `principal` that are in use at `now_ms`
+    /// ([`DeviceFacts::in_use`](crate::principal::DeviceFacts::in_use)), in
+    /// the order of their ids, at most `limit`. One that was revoked or ran
+    /// out is not among them: it takes no place of one that is in use.
+    fn devices_of(&self, principal: &PrincipalId, now_ms: i64, limit: usize) -> Vec<DeviceId>;
 
     fn channel_named(&self, name: &str) -> Option<ResourceId>;
 
@@ -35,6 +48,19 @@ pub trait HostFacts: PolicyFacts {
         conversation: &ResourceId,
         root: u64,
         range: Range,
+        limit: usize,
+    ) -> Vec<Message>;
+
+    /// The messages of `conversations` whose text matches `text` and that
+    /// are still there, newest first ([`SearchCursor`]), after the place
+    /// `before` in that order, at most `limit`. How a text matches is the
+    /// store's own. Which conversations to search is not: it searches
+    /// exactly the ones it is given.
+    fn search(
+        &self,
+        text: &str,
+        conversations: &[ResourceId],
+        before: Option<&SearchCursor>,
         limit: usize,
     ) -> Vec<Message>;
 
@@ -62,6 +88,84 @@ pub trait HostFacts: PolicyFacts {
     /// How many deliveries wait to be sent to `agent`, counted up to
     /// `limit`.
     fn queued(&self, agent: &PrincipalId, limit: usize) -> usize;
+
+    /// A file received for `conversation`.
+    fn upload(&self, conversation: &ResourceId, id: &AttachmentId) -> Option<Upload>;
+
+    /// The file its uploader sent under `client_id`, if it arrived before.
+    fn upload_by_client(&self, uploader: &PrincipalId, client_id: &ClientId) -> Option<Upload>;
+
+    /// What every file kept for `member` weighs, whether a message carries
+    /// it yet or not: each file's bytes rounded up to the kibibyte
+    /// ([`kibibytes`](crate::admission::kibibytes)), and those added up. A
+    /// total of bytes rounded once would let files of one byte stop
+    /// counting.
+    ///
+    /// One number a store keeps for each member as files come and go:
+    /// asked on every upload, it is not a sum over their files.
+    fn stored_kibibytes(&self, member: &PrincipalId) -> u32;
+
+    /// Whether the disk the store writes to has less free than the host
+    /// keeps free. The floor is the machine's, so the store says this and
+    /// no organization's limit sets it.
+    fn disk_low(&self) -> bool;
+
+    /// What `principal` chose for `conversation`, or with none, for every
+    /// conversation they chose nothing else for. Exactly that: one is not
+    /// answered for the other.
+    fn notification_pref(
+        &self,
+        principal: &PrincipalId,
+        conversation: Option<&ResourceId>,
+    ) -> Option<NotificationPref>;
+
+    /// The people `principal` muted, in the order they did, at most
+    /// `limit`.
+    fn muted(&self, principal: &PrincipalId, limit: usize) -> Vec<PrincipalId>;
+
+    fn is_muted(&self, principal: &PrincipalId, person: &PrincipalId) -> bool;
+
+    /// Whether `principal` follows the thread of `root`, if that was ever
+    /// recorded.
+    fn follows(
+        &self,
+        principal: &PrincipalId,
+        conversation: &ResourceId,
+        root: u64,
+    ) -> Option<bool>;
+
+    /// Those recorded as following the thread of `root`, in the order of
+    /// their ids, after `after`, at most `limit`.
+    fn followers(
+        &self,
+        conversation: &ResourceId,
+        root: u64,
+        after: Option<&PrincipalId>,
+        limit: usize,
+    ) -> Vec<PrincipalId>;
+
+    /// The retention set for `conversation`, or with none named, for the
+    /// organization. Exactly that: one is not answered for the other.
+    fn retention(&self, conversation: Option<&ResourceId>) -> Option<Retention>;
+
+    /// Up to which sequence number every message of `conversation` that is
+    /// still there was written before `at_ms`: the one just before the
+    /// oldest message that was not, or the newest when all were. Zero when
+    /// none was.
+    ///
+    /// One lookup by time: a conversation's messages are written in the
+    /// order of their sequence numbers, so a store finds this in an index
+    /// of when each was written, and reads no message for it.
+    fn seq_before(&self, conversation: &ResourceId, at_ms: i64) -> u64;
+
+    /// The files received for `conversation` before `at_ms` that no
+    /// message carries, oldest first, at most `limit`.
+    fn stale_uploads(
+        &self,
+        conversation: &ResourceId,
+        at_ms: i64,
+        limit: usize,
+    ) -> Vec<AttachmentId>;
 
     /// The limit stored for `kind` at exactly `place`, if one was set.
     fn limit(&self, kind: &LimitKind, place: &LimitPlace) -> Option<Limit>;

@@ -143,6 +143,11 @@ if (import.meta.env.DEV) {
 			probe.runProgramStatusSpacesProbe(),
 		);
 	}
+	if (qaParams.has("qaContentSecurityPolicy")) {
+		void import("./qa/contentSecurityPolicy").then((probe) =>
+			probe.runContentSecurityPolicyProbe(),
+		);
+	}
 	if (qaParams.has("qaStorageSettings")) {
 		void import("./qa/storageSettings").then((probe) =>
 			probe.runStorageSettingsProbe(),
@@ -389,6 +394,19 @@ if (import.meta.env.DEV && qaParams.has("qaProjectRepository")) {
 			root.render(
 				<TeamChannelsQaRoot
 					scenario={teamChannelsScenario(qaParams.get("qaTeamChannels"))}
+				/>,
+			),
+		)
+		.catch((error) => renderEntryFailure(error));
+} else if (import.meta.env.DEV && qaParams.has("qaTeamFlows")) {
+	Promise.all([import("./qa/teamFlows"), import("./qa/teamFlowsFixture")])
+		.then(([{ TeamFlowsQaRoot }, { teamFlowsSeed }]) =>
+			root.render(
+				<TeamFlowsQaRoot
+					seed={teamFlowsSeed(qaParams.get("qaTeamFlows"))}
+					dialog={qaParams.get("dialog")}
+					settings={qaParams.get("settings")}
+					notice={qaParams.get("notice")}
 				/>,
 			),
 		)

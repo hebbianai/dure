@@ -7,12 +7,15 @@ use crate::admission::{Counter, CounterKey, Limit, LimitPlace};
 use crate::conversation::{
     Conversation, Delivery, DeliveryState, Message, NotDelivered, Visibility,
 };
+use crate::file::{Received, Upload};
 use crate::id::{
-    AgentRef, ClientId, DeliveryId, DeviceId, HomeId, LimitKind, PrincipalId, RelationId,
-    ResourceId,
+    AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, HomeId, LimitKind, PrincipalId,
+    RelationId, ResourceId,
 };
+use crate::notify::{Alert, NotificationPref};
 use crate::policy::{Actor, Context, DenyReason, RelationRow, RowError};
 use crate::principal::PrincipalFacts;
+use crate::retention::Retention;
 
 /// Who sends a command, as the transport proved it.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -76,6 +79,14 @@ pub enum Command {
     Leave {
         conversation: ResourceId,
     },
+    /// Puts another person of the organization in a channel the caller is
+    /// a member of: the way into a private one. They are there as what
+    /// they are in the organization, so someone who only views it only
+    /// reads.
+    AddMember {
+        conversation: ResourceId,
+        person: PrincipalId,
+    },
     /// Makes an agent of the caller's own backend known here, or names the
     /// principal it already has, and says which agents manage it, nearest
     /// first. An agent is never known without its chain, so a registration
@@ -110,6 +121,21 @@ pub enum Command {
         body: String,
         #[serde(default)]
         mentions: Vec<PrincipalId>,
+        /// Files of the author's own, received for this conversation and
+        /// carried by no message yet.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<AttachmentId>,
+        client_id: ClientId,
+    },
+    /// Records a file whose bytes the host's adapter received for a
+    /// conversation. No document is this command: only the adapter that
+    /// measured the bytes builds it, so nobody else says how large a file
+    /// is or what its hash is.
+    #[serde(skip)]
+    Upload {
+        conversation: ResourceId,
+        name: String,
+        received: Received,
         client_id: ClientId,
     },
     Edit {
@@ -126,6 +152,14 @@ pub enum Command {
         conversation: ResourceId,
         seq: u64,
     },
+    /// Gives a message one reaction of the caller's, or with `on: false`
+    /// takes it back. Doing either twice changes nothing.
+    React {
+        conversation: ResourceId,
+        seq: u64,
+        emoji: String,
+        on: bool,
+    },
     /// An agent's backend says what became of a delivery.
     Settle {
         delivery: DeliveryId,
@@ -137,14 +171,50 @@ pub enum Command {
         conversation: ResourceId,
         seq: u64,
     },
+    /// Says what of a conversation alerts the caller, or with no
+    /// conversation, what does wherever they said nothing else. With no
+    /// `to`, what was said there is forgotten. A document says both: one
+    /// that leaves the conversation out is not read as meaning every
+    /// conversation, nor one that leaves `to` out as forgetting.
+    SetNotifications {
+        #[serde(deserialize_with = "crate::wire::stated")]
+        conversation: Option<ResourceId>,
+        #[serde(deserialize_with = "crate::wire::stated")]
+        to: Option<NotificationPref>,
+    },
+    /// Stops what a person and their agents write from alerting the
+    /// caller, or with `on: false`, lets it alert them again.
+    MutePerson {
+        person: PrincipalId,
+        on: bool,
+    },
+    /// Follows the thread a message belongs to, so that replies in it
+    /// alert the caller, or with `on: false`, stops following it.
+    FollowThread {
+        conversation: ResourceId,
+        seq: u64,
+        on: bool,
+    },
     /// Sets how much of something may happen: for the organization, one
-    /// conversation or one principal. Without `to`, the limit set there is
-    /// removed and the next wider one holds again.
+    /// conversation or one principal. With no `to`, the limit set there is
+    /// removed and the next wider one holds again. A document says which:
+    /// one that leaves `to` out is not read as taking a limit away.
     SetLimit {
         limit: LimitKind,
         place: LimitPlace,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(deserialize_with = "crate::wire::stated")]
         to: Option<Limit>,
+    },
+    /// Sets how long messages are kept: in one conversation, or with none,
+    /// in the organization. With no `to`, what was set there is removed
+    /// and the next wider one holds again. A document says both: one that
+    /// leaves the conversation out is not read as meaning every
+    /// conversation, nor one that leaves `to` out as keeping everything.
+    SetRetention {
+        #[serde(deserialize_with = "crate::wire::stated")]
+        conversation: Option<ResourceId>,
+        #[serde(deserialize_with = "crate::wire::stated")]
+        to: Option<Retention>,
     },
     /// A command this build does not know. It is refused, never guessed at.
     #[serde(other)]
@@ -179,6 +249,10 @@ pub enum Reply {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         not_delivered: Vec<NotDelivered>,
     },
+    /// The file is kept, under this id, for its uploader to attach.
+    Uploaded {
+        attachment: AttachmentId,
+    },
 }
 
 /// Why a command was not carried out. Nothing was changed.
@@ -190,10 +264,12 @@ pub enum Refusal {
     UnknownConversation,
     UnknownMessage,
     UnknownPrincipal,
+    /// No such delivery to an agent of the caller's. One that went to
+    /// someone else's agent is as unknown as one that does not exist.
     UnknownDelivery,
-    /// The delivery an agent's turn is said to have started with went to
-    /// nobody of that agent's owner.
-    DeliveryNotYours,
+    /// The delivery an agent's turn is said to have started with is not one
+    /// its backend took.
+    DeliveryNotTaken,
     /// The command needs the caller's own backend, and the transport proved
     /// none.
     NoHome,
@@ -201,12 +277,36 @@ pub enum Refusal {
     WrongHome,
     /// Only a backend says this for its person. An agent does not.
     BackendOnly,
+    /// Only a person says this, about themselves. An agent does not: not
+    /// for itself, and not for its owner.
+    PersonOnly,
+    /// Only a person is muted, or put in a conversation by someone else.
+    NotAPerson,
+    /// The person has no place in the organization: removed, not yet
+    /// confirmed, or never in it.
+    NotInOrganization,
+    TooManyMuted,
     IdTaken,
     NameTaken,
     /// The client id was already used for another message.
     ClientIdReused,
     InvalidName(&'static str),
     InvalidBody(&'static str),
+    InvalidReaction(&'static str),
+    InvalidFile(&'static str),
+    InvalidSearch(&'static str),
+    TooManyAttachments,
+    /// No such file for the author to attach, or for the asker to fetch
+    /// through that message. Someone else's file, one of another
+    /// conversation and one a message already carries are as unknown as one
+    /// that does not exist.
+    UnknownAttachment,
+    /// The host's disk has less free than it keeps: it takes no more files
+    /// for now.
+    DiskLow,
+    /// The message carries as many reactions, or as many kinds of them, as
+    /// one message may.
+    TooManyReactions,
     TooManyMentions,
     /// A mentioned principal cannot read the conversation, or is no party
     /// of a direct one.
@@ -236,6 +336,7 @@ pub enum Refusal {
     /// A limit this build does not ask.
     UnknownLimit,
     InvalidLimit(&'static str),
+    InvalidRetention(&'static str),
     /// A command or query this build does not know.
     Unsupported,
 }
@@ -268,7 +369,8 @@ pub enum Change {
     /// a change can say what was taken away.
     RevokeRelation(RelationRow),
     /// Appends the message, makes its sequence number the conversation's
-    /// newest, and counts it on the message it replies to.
+    /// newest, counts it on the message it replies to, and records that it
+    /// carries its files.
     AppendMessage(Message),
     EditMessage {
         conversation: ResourceId,
@@ -276,16 +378,72 @@ pub enum Change {
         body: String,
         edited_at_ms: i64,
     },
-    /// Empties the body and marks the message deleted. Its place stays.
+    /// Empties the body, drops the message's reactions and its files with
+    /// their bytes, and marks it deleted. Its place stays.
     DeleteMessage {
         conversation: ResourceId,
         seq: u64,
         deleted_at_ms: i64,
     },
+    /// Keeps a file that was received, with its bytes.
+    PutUpload(Upload),
+    /// Adds `principal`'s reaction to the message, or takes it away. A
+    /// kind nobody gives any more is gone from the message.
+    SetReaction {
+        conversation: ResourceId,
+        seq: u64,
+        principal: PrincipalId,
+        emoji: String,
+        on: bool,
+    },
     AddDelivery(Delivery),
     SettleDelivery {
         id: DeliveryId,
         state: DeliveryState,
+    },
+    /// Stores what `principal` chose for one conversation, or with none,
+    /// for every conversation they chose nothing else for. Or forgets it.
+    SetNotifications {
+        principal: PrincipalId,
+        conversation: Option<ResourceId>,
+        to: Option<NotificationPref>,
+    },
+    /// Adds `person` to the people `principal` muted, or takes them out.
+    Mute {
+        principal: PrincipalId,
+        person: PrincipalId,
+        on: bool,
+    },
+    /// Records whether `principal` follows the thread of `root`, as they
+    /// said or as replying in it implies.
+    Follow {
+        principal: PrincipalId,
+        conversation: ResourceId,
+        root: u64,
+        on: bool,
+    },
+    /// Queues an alert for whatever sends alerts to a person's devices.
+    Alert(Alert),
+    /// Stores the retention of one conversation, or with none named, of
+    /// the organization. Or removes it.
+    SetRetention {
+        conversation: Option<ResourceId>,
+        to: Option<Retention>,
+    },
+    /// Removes every message of the conversation up to `through`, with
+    /// its reactions, its files and their bytes, and who followed its
+    /// thread, and records on the conversation that they are gone. A
+    /// delivery made of one of them loses its copy of the text and stays
+    /// as a record: an agent's turn may still name it as what it started
+    /// with.
+    Purge {
+        conversation: ResourceId,
+        through: u64,
+    },
+    /// Removes a file no message carries, with its bytes.
+    DropUpload {
+        conversation: ResourceId,
+        id: AttachmentId,
     },
     /// Stores the limit of `limit` at `place`, or removes it.
     SetLimit {
@@ -325,4 +483,5 @@ pub trait IdSource {
     fn principal(&mut self) -> PrincipalId;
     fn message(&mut self) -> ResourceId;
     fn delivery(&mut self) -> DeliveryId;
+    fn attachment(&mut self) -> AttachmentId;
 }

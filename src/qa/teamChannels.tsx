@@ -106,7 +106,7 @@ const refused = (reason: string) => ({ taken: false, notice: { reason } }) as co
 /** The fixture as the host would answer: it takes what the core would take,
  * and refuses with the core's reasons what it would refuse (a body over
  * 16 KB, a channel name already used). It never touches the view's state. */
-function fixtureActions(
+export function fixtureActions(
 	latest: () => TeamChannelsSnapshot,
 	update: Dispatch<SetStateAction<TeamChannelsSnapshot>>,
 ): TeamChannelsActions {

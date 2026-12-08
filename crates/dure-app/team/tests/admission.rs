@@ -8,7 +8,7 @@ mod support;
 
 use dure_team::admission::{
     AGENT_POSTS, AGENT_QUEUED, Admission, Counter, CounterKey, Limit, LimitPlace, MEMBER_MENTIONS,
-    Over, admit, count_after, reach_used,
+    MEMBER_RELAYS, Over, Paid, admit, count_after, reach_used,
 };
 use dure_team::conversation::{NotDelivered, Sender, Visibility};
 use dure_team::host::{Command, HostFacts, Refusal, Reply};
@@ -26,14 +26,23 @@ struct Vectors {
     reach: Vec<Reach>,
 }
 
-/// Whose reach one delivery to an agent uses.
+/// Who pays, and from which budget: `mentions` or `relays`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Pays {
+    who: PrincipalId,
+    from: String,
+}
+
+/// Who pays for one delivery to an agent.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Reach {
     name: String,
     sender: Sender,
+    sending: PrincipalId,
     agent_owner: Option<PrincipalId>,
-    uses: Option<PrincipalId>,
+    pays: Option<Pays>,
 }
 
 #[derive(Deserialize)]
@@ -93,14 +102,27 @@ fn the_pure_step_answers_as_the_vectors_say() {
             assert_eq!(counted, after, "{}", case.name);
         }
     }
-    assert!(vectors.reach.len() >= 8);
+    assert!(vectors.reach.len() >= 9);
     for case in vectors.reach {
+        let expected = match &case.pays {
+            None => Paid::Nobody,
+            Some(pays) => match pays.from.as_str() {
+                "mentions" => Paid::Own(&pays.who),
+                "relays" => Paid::Relayed(&pays.who),
+                other => panic!("{}: unknown budget {other}", case.name),
+            },
+        };
         assert_eq!(
-            reach_used(&case.sender, case.agent_owner.as_ref()),
-            case.uses.as_ref(),
+            reach_used(&case.sender, &case.sending, case.agent_owner.as_ref()),
+            expected,
             "{}",
             case.name
         );
+        // Whoever pays is the person whose backend sent it, and nobody
+        // else: not the person whose request it says it is.
+        if let Some(pays) = &case.pays {
+            assert_eq!(pays.who, case.sending, "{}", case.name);
+        }
     }
 }
 
@@ -239,6 +261,56 @@ fn an_agent_that_posts_too_often_is_told_to_gather_the_rest_into_one() {
 }
 
 #[test]
+fn what_an_agent_changes_counts_as_what_it_posts() {
+    let Seated { mut world, .. } = seated();
+    world.limit("agent.posts", in_conversation("general"), per_minute(2));
+    let edit = |seq: u64, body: &str| Command::Edit {
+        conversation: conversation("general"),
+        seq,
+        body: body.to_string(),
+    };
+
+    // One message and one change to it are the two the agent may write.
+    let first = world.message("general", None, "thinking", &[]);
+    let (seq, _) = agent_posted(world.as_agent("prn-mina", "lead", NOW, first));
+    assert_eq!(
+        world.as_agent("prn-mina", "lead", NOW, edit(seq, "an answer")),
+        Ok(Reply::Done)
+    );
+    // Everyone watching is told of a change as of a message. A third
+    // write is not made, whichever it is, and writes nothing.
+    let written = world.host.written();
+    let limited = Err(LinkRefusal::Host(Refusal::Limited {
+        limit: limit_kind("agent.posts"),
+        digest: true,
+        until_ms: Some(MINUTE),
+    }));
+    assert_eq!(
+        world.as_agent("prn-mina", "lead", NOW, edit(seq, "a better answer")),
+        limited
+    );
+    let more = world.message("general", None, "and more", &[]);
+    assert_eq!(world.as_agent("prn-mina", "lead", NOW, more), limited);
+    assert_eq!(world.host.written(), written);
+    // A change that is refused for what it is counts against nothing.
+    assert_eq!(
+        world.as_agent("prn-mina", "lead", MINUTE, edit(seq, "  ")),
+        Err(LinkRefusal::Host(Refusal::InvalidBody("empty")))
+    );
+    for body in ["one", "two"] {
+        assert_eq!(
+            world.as_agent("prn-mina", "lead", MINUTE, edit(seq, body)),
+            Ok(Reply::Done)
+        );
+    }
+    // A person's changes are not counted.
+    let theirs = world.post("prn-mina", "general", None, "draft", &[]);
+    for body in ["a", "b", "c", "d"] {
+        assert_eq!(world.run("prn-mina", edit(theirs, body)), Ok(Reply::Done));
+    }
+}
+
+#[test]
 fn the_narrowest_limit_set_is_the_one_that_holds() {
     let Seated {
         mut world, lead, ..
@@ -253,6 +325,9 @@ fn the_narrowest_limit_set_is_the_one_that_holds() {
         loop {
             let message = world.message(channel, None, "again", &[]);
             match world.as_agent(owner, name, now, message) {
+                // A limit that never holds is a failure, not a test that
+                // never ends.
+                Ok(_) if count >= 10 * AGENT_POSTS.default.max => panic!("never limited"),
                 Ok(_) => count += 1,
                 Err(LinkRefusal::Host(Refusal::Limited { .. })) => return count,
                 Err(other) => panic!("a post or a limit: {other:?}"),
@@ -422,9 +497,17 @@ fn a_person_reaches_other_people_s_agents_only_so_often() {
     assert!(posted(world.run_at("prn-theo", MINUTE, later)).1.is_empty());
 }
 
-/// How much of `person`'s reach to other people's agents is used.
+/// How much of `person`'s reach to other people's agents is used by
+/// their own requests.
 fn reach_used_by(world: &World, person: &str) -> u32 {
     let key = CounterKey::of(&MEMBER_MENTIONS, Some(&principal(person)), None);
+    world.host.counter(&key).map_or(0, |counter| counter.count)
+}
+
+/// How much `person`'s agents have sent on to other people's agents on
+/// someone else's request.
+fn relays_used_by(world: &World, person: &str) -> u32 {
+    let key = CounterKey::of(&MEMBER_RELAYS, Some(&principal(person)), None);
     world.host.counter(&key).map_or(0, |counter| counter.count)
 }
 
@@ -470,8 +553,10 @@ fn a_member_s_agents_reach_no_further_than_the_member() {
     );
     assert_eq!(reach_used_by(&world, "prn-theo"), 3);
 
-    // What the bot writes for Mina uses Mina's reach, whoever owns the
-    // bot: Theo's is used up and her request still goes on, until hers is.
+    // What the bot sends on for Mina is paid for by Theo, whose backend
+    // sends it: from his relays, which are a budget of their own. His own
+    // reach is used up and her request still goes on. Her reach is used
+    // by what she asked of the bot herself, and by nothing the bot does.
     let asked = world.message("general", None, "bot, ask my reviewer", &[&bot]);
     assert!(posted(world.run("prn-mina", asked)).1.is_empty());
     assert_eq!(reach_used_by(&world, "prn-mina"), 1);
@@ -486,21 +571,118 @@ fn a_member_s_agents_reach_no_further_than_the_member() {
     assert_eq!(
         (
             reach_used_by(&world, "prn-mina"),
-            reach_used_by(&world, "prn-theo")
+            reach_used_by(&world, "prn-theo"),
+            relays_used_by(&world, "prn-theo"),
+            relays_used_by(&world, "prn-mina"),
         ),
-        (2, 3)
-    );
-    let once_more = world.message("general", None, "and once more", &[&reviewer]);
-    assert_eq!(
-        agent_posted(world.as_agent("prn-theo", "bot", NOW, once_more)).1,
-        [stopped(&reviewer, "member.mentions", Some(MINUTE))]
+        (1, 3, 1, 0)
     );
 
-    // Her own agents among themselves use nobody's reach.
+    // Her own agents among themselves cost nobody.
     let among = world.message("general", None, "reviewer, look", &[&reviewer]);
     let reply = world.as_agent("prn-mina", "lead", NOW, among);
     assert!(agent_posted(reply).1.is_empty());
+    assert_eq!(reach_used_by(&world, "prn-mina"), 1);
+}
+
+#[test]
+fn naming_someone_s_delivery_never_spends_what_is_theirs() {
+    let Seated {
+        mut world,
+        lead,
+        reviewer,
+        bot,
+    } = seated();
+    let (mina, theo) = (principal("prn-mina"), principal("prn-theo"));
+    world.limit("member.mentions", for_principal(&mina), per_minute(2));
+    world.limit("member.relays", for_principal(&theo), per_minute(3));
+    // Mina asks Theo's bot once. That is the one thing of hers that is
+    // spent: her own mention of someone else's agent.
+    let asked = world.message("general", None, "bot, a word", &[&bot]);
+    assert!(posted(world.run("prn-mina", asked)).1.is_empty());
+    assert_eq!(world.link("prn-theo").deliver(NOW).len(), 1);
+    assert_eq!(reach_used_by(&world, "prn-mina"), 1);
+
+    // Theo's backend names that delivery for every message the bot writes
+    // from then on. Which delivery a turn started with is a backend's own
+    // word, so it moves no cost onto the person it names: each message
+    // that reaches her agents is one of Theo's relays, until those are
+    // used up, and her count never moves.
+    for nth in 0..3 {
+        let relayed = world.message("general", None, &format!("for Mina, {nth}"), &[&lead]);
+        let reply = world.as_agent("prn-theo", "bot", NOW, relayed);
+        assert!(agent_posted(reply).1.is_empty(), "relay {nth}");
+    }
+    let once_more = world.message("general", None, "and once more", &[&reviewer]);
+    assert_eq!(
+        agent_posted(world.as_agent("prn-theo", "bot", NOW, once_more)).1,
+        [stopped(&reviewer, "member.relays", Some(MINUTE))]
+    );
+    assert_eq!(
+        (
+            reach_used_by(&world, "prn-mina"),
+            relays_used_by(&world, "prn-mina"),
+            relays_used_by(&world, "prn-theo"),
+        ),
+        (1, 0, 3)
+    );
+    // She still reaches whom she likes with what is hers.
+    let hers = world.message("general", None, "bot, thank you", &[&bot]);
+    assert!(posted(world.run("prn-mina", hers)).1.is_empty());
     assert_eq!(reach_used_by(&world, "prn-mina"), 2);
+}
+
+#[test]
+fn a_teammate_s_requests_use_the_owner_s_relays_and_not_the_owner_s_own_reach() {
+    let Seated {
+        mut world,
+        lead,
+        bot,
+        ..
+    } = seated();
+    let theo = principal("prn-theo");
+    world.limit("member.mentions", for_principal(&theo), per_minute(2));
+    world.limit("member.relays", for_principal(&theo), per_minute(1));
+    let asked = world.message("general", None, "bot, ask my lead", &[&bot]);
+    assert!(posted(world.run("prn-mina", asked)).1.is_empty());
+    assert_eq!(world.link("prn-theo").deliver(NOW).len(), 1);
+
+    // Mina asks Theo's bot for more than Theo lets his agents relay. The
+    // first goes on, and the second does not.
+    let first = world.message("general", None, "Mina asks", &[&lead]);
+    assert!(
+        agent_posted(world.as_agent("prn-theo", "bot", NOW, first))
+            .1
+            .is_empty()
+    );
+    let second = world.message("general", None, "Mina asks again", &[&lead]);
+    assert_eq!(
+        agent_posted(world.as_agent("prn-theo", "bot", NOW, second)).1,
+        [stopped(&lead, "member.relays", Some(MINUTE))]
+    );
+    // None of that used what Theo may ask for himself. With his relays
+    // used up by a teammate, his own two mentions still reach.
+    assert_eq!(
+        (
+            reach_used_by(&world, "prn-theo"),
+            relays_used_by(&world, "prn-theo")
+        ),
+        (0, 1)
+    );
+    for body in ["lead?", "lead??"] {
+        let own = world.message("general", None, body, &[&lead]);
+        assert!(posted(world.run("prn-theo", own)).1.is_empty(), "{body}");
+    }
+    assert_eq!(reach_used_by(&world, "prn-theo"), 2);
+    // With no limit set, the built-in one holds, and it is the same for
+    // both.
+    assert_eq!(
+        (MEMBER_RELAYS.default.max, MEMBER_RELAYS.default.window_ms),
+        (
+            MEMBER_MENTIONS.default.max,
+            MEMBER_MENTIONS.default.window_ms
+        )
+    );
 }
 
 #[test]

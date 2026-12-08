@@ -1,7 +1,0 @@
-{
-	"modes": ["none", "read_only", "semantic", "read_only", "semantic"],
-	"settleMs": 8000,
-	"windowMs": 30000,
-	"edgeHoldMs": 3000,
-	"clientTimeoutMs": 900000
-}

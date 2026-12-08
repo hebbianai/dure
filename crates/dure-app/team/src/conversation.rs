@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::file::Attachment;
 use crate::id::{
     AgentRef, ClientId, DeliveryId, HomeId, LimitKind, PrincipalId, PrincipalKind, ResourceId,
 };
@@ -13,6 +14,18 @@ pub const MAX_BODY_BYTES: usize = 16 * 1024;
 pub const MAX_NAME_BYTES: usize = 80;
 /// The most principals one message may mention.
 pub const MAX_MENTIONS: usize = 20;
+/// The longest reaction, in bytes: one emoji, or a short name for one.
+pub const MAX_REACTION_BYTES: usize = 64;
+/// The most kinds of reaction one message carries.
+pub const MAX_REACTION_KINDS: usize = 20;
+/// The most kinds of reaction one person gives one message, their agents'
+/// with their own. Fewer than a message carries, so nobody uses up every
+/// kind for the rest.
+pub const MAX_REACTION_KINDS_BY_ONE: usize = 5;
+/// The most reactions one message carries, of every kind together. With
+/// the bound on kinds it bounds what a message weighs however many people
+/// read it.
+pub const MAX_REACTIONS: usize = 200;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -47,6 +60,10 @@ pub struct Conversation {
     pub parties: Option<[PrincipalId; 2]>,
     /// The sequence number of its newest message, or zero.
     pub last_seq: u64,
+    /// Every message up to this sequence number was removed by retention.
+    /// Zero when none was.
+    #[serde(default)]
+    pub purged_through: u64,
 }
 
 /// One message. Its place is `(conversation, seq)` and never changes: an
@@ -67,7 +84,7 @@ pub struct Message {
     /// owner, when it wrote this. Empty for a person's own message.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub on_behalf_of: Vec<PrincipalId>,
-    /// Empty once deleted.
+    /// Empty once deleted, and for a message that only carries files.
     pub body: String,
     pub mentions: Vec<PrincipalId>,
     pub client_id: ClientId,
@@ -83,6 +100,22 @@ pub struct Message {
     /// limit stopped the delivery. The message itself was posted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub not_delivered: Vec<NotDelivered>,
+    /// The reactions it was given, each kind in the order it was first
+    /// given. None once deleted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reactions: Vec<Reaction>,
+    /// The files it carries. None once deleted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<Attachment>,
+}
+
+/// One kind of reaction on a message, and who gave it, in the order they
+/// did. Nobody gives the same one twice.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Reaction {
+    pub emoji: String,
+    pub by: Vec<PrincipalId>,
 }
 
 /// One agent a message did not reach, and the limit that stopped it.
@@ -231,6 +264,7 @@ pub struct Delivery {
     pub sender: Sender,
     /// The text as it was when the delivery was made. An edit or a delete
     /// of the message changes neither this nor what the agent was given.
+    /// A message deleted before its delivery was sent is not sent.
     pub body: String,
     pub state: DeliveryState,
     pub created_at_ms: i64,
@@ -253,13 +287,45 @@ pub(crate) fn check_text(text: &str, max_bytes: usize) -> Result<(), &'static st
     Ok(())
 }
 
-/// Why a channel name is not acceptable. A name is one line.
-pub(crate) fn check_name(name: &str) -> Result<(), &'static str> {
-    check_text(name, MAX_NAME_BYTES)?;
-    if name != name.trim() || name.contains(['\n', '\t']) {
+/// Why a reaction is not acceptable. It is one short token: an emoji, or
+/// a name a client shows as one. What it looks like is the client's.
+pub(crate) fn check_reaction(emoji: &str) -> Result<(), &'static str> {
+    if emoji.is_empty() {
+        return Err("empty");
+    }
+    if emoji.len() > MAX_REACTION_BYTES {
+        return Err("too_long");
+    }
+    if emoji
+        .chars()
+        .any(|character| character.is_control() || character.is_whitespace())
+    {
+        return Err("not_one_token");
+    }
+    Ok(())
+}
+
+/// Why a message body is not acceptable. A message says something or
+/// carries a file: beside files its text may be empty.
+pub(crate) fn check_body(body: &str, has_files: bool) -> Result<(), &'static str> {
+    if has_files && body.is_empty() {
+        return Ok(());
+    }
+    check_text(body, MAX_BODY_BYTES)
+}
+
+/// Why a text is not one acceptable line of at most `max_bytes`.
+pub(crate) fn check_line(line: &str, max_bytes: usize) -> Result<(), &'static str> {
+    check_text(line, max_bytes)?;
+    if line != line.trim() || line.contains(['\n', '\t']) {
         return Err("not_one_line");
     }
     Ok(())
+}
+
+/// Why a channel name is not acceptable. A name is one line.
+pub(crate) fn check_name(name: &str) -> Result<(), &'static str> {
+    check_line(name, MAX_NAME_BYTES)
 }
 
 #[cfg(test)]

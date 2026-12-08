@@ -1,7 +1,7 @@
 [package]
 name = "dure"
 license = "Apache-2.0"
-version = "0.2.99"
+version = "0.2.100"
 description = "Multi-agent AI workspace IDE"
 authors = ["kattpish"]
 edition = "2021"
@@ -32,7 +32,8 @@ tauri = { version = "2", features = ["macos-private-api"] }
 tauri-plugin-opener = "2"
 tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive", "rc"] }
-serde_json = "1"
+# `raw_value`: a team record's seal covers its bytes as stored (`src/team/record.rs`).
+serde_json = { version = "1", features = ["raw_value"] }
 # codex 오버레이 config.toml의 notify 합성 — 문자열 수술 대신 파싱해 사용자
 # 설정을 비파괴로 보존한다(오버레이 사본은 앱 소유라 재직렬화가 무해하다).
 toml = "1.1"
@@ -64,6 +65,8 @@ dure-provider-adapter = { path = "../crates/dure-app/provider-adapter" }
 dure-provider-profile = { path = "../crates/dure-app/provider-profile" }
 dure-session-runtime = { path = "../crates/dure-app/session-runtime" }
 dure-source-control = { path = "../crates/dure-app/source-control" }
+# A member device reaches its organizations' host as the phone reaches its hub.
+dure-hub-client = { path = "../crates/dure-hub-client" }
 # 폰과 이 앱이 주고받는 문서의 모양. 폰 쪽(`mobile/src-tauri`)도 같은 크레이트를
 # 링크한다 — 두 벌로 두면 필드 순서 하나가 갈려도 책상에서 폰을 들고서야 드러난다.
 dure-hub-protocol = { path = "../crates/dure-hub-protocol" }
@@ -75,6 +78,14 @@ dirs = "7"
 # The account usage response's reset times are RFC 3339.
 chrono = { version = "0.4.42", default-features = false, features = ["std"] }
 keyring = "4.1.5"
+# A team member device (`src/team`): the team space's signed bytes, pure so
+# the Windows module set compiles them too, and Ed25519 for its keys.
+dure-team = { path = "../crates/dure-app/team" }
+ring = "0.17"
+# Whether a root is the person's own is asked of the directories, not their
+# paths, which links and macOS firmlinks spell differently.
+same-file = "1"
+zeroize = "1"
 libc = "0.2"
 tokio = { version = "1", features = ["io-util", "net", "process", "sync", "time"] }
 tempfile = "3"
@@ -103,6 +114,9 @@ windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Graphics_
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
+# A team key is added to the keychain and never updated, and the build's own
+# signature decides its keystore class (`src/team/keystore.rs`).
+security-framework = "3"
 mac-notification-sys = "0.6.15"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", features = [

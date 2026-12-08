@@ -360,6 +360,7 @@ impl World {
             thread,
             body: body.to_string(),
             mentions: mentions.iter().map(|mention| (*mention).clone()).collect(),
+            attachments: Vec::new(),
             client_id: ClientId::new(format!("c-{}", self.clients)).expect("valid"),
         }
     }

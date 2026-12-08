@@ -46,6 +46,7 @@ impl Draft<'_> {
             name: Some(name.to_string()),
             parties: None,
             last_seq: 0,
+            purged_through: 0,
         }));
         let channel = self.host.conversation_ref(id);
         self.admit_member(actor, &channel)?;
@@ -93,12 +94,11 @@ impl Draft<'_> {
             .principal(with)
             .ok_or(Refusal::UnknownPrincipal)?;
         let shared = self.host.conversation_ref(via);
+        let now_ms = self.context.now_ms;
         if !self.allows(actor, action::CONVERSATION_READ, &shared)
-            || !self.allows(
-                &self.host.standing(with),
-                action::CONVERSATION_READ,
-                &shared,
-            )
+            || !self
+                .host
+                .may(with, action::CONVERSATION_READ, &shared, now_ms)
         {
             return Err(Refusal::NotShared);
         }
@@ -112,6 +112,7 @@ impl Draft<'_> {
             name: None,
             parties: Some(parties),
             last_seq: 0,
+            purged_through: 0,
         }));
         let dm = self.host.conversation_ref(id);
         self.grant_to(&actor.principal, role::CONVERSATION_MEMBER, &dm)?;
@@ -134,16 +135,64 @@ impl Draft<'_> {
         actor: &Actor,
         conversation: &ResourceId,
     ) -> Result<Reply, Refusal> {
-        let found = self.conversation(conversation)?;
+        let found = self.conversation_for(actor, action::CONVERSATION_JOIN, conversation)?;
         if found.kind != ConversationKind::Channel {
             return Err(Refusal::NotAChannel);
         }
         let channel = self.host.conversation_ref(conversation);
-        self.allow(actor, action::CONVERSATION_JOIN, &channel)?;
         if !self.holds(&actor.principal, role::CONVERSATION_MEMBER, &channel) {
             self.admit_member(actor, &channel)?;
         }
         Ok(Reply::Done)
+    }
+
+    /// Puts `person` in a channel its actor is a member of. Whoever takes
+    /// part in the organization's conversations comes in as a member;
+    /// whoever only views the organization comes in reading only.
+    pub(super) fn add_member(
+        &mut self,
+        actor: &Actor,
+        conversation: &ResourceId,
+        person: &PrincipalId,
+    ) -> Result<Reply, Refusal> {
+        let found = self.conversation_for(actor, action::CONVERSATION_MEMBER_ADD, conversation)?;
+        if found.kind != ConversationKind::Channel {
+            return Err(Refusal::NotAChannel);
+        }
+        let channel = self.host.conversation_ref(conversation);
+        let added = self
+            .host
+            .facts
+            .principal(person)
+            .ok_or(Refusal::UnknownPrincipal)?;
+        if !added.kind.is(PrincipalKind::PERSON) {
+            return Err(Refusal::NotAPerson);
+        }
+        if !self.may(person, action::ORGANIZATION_READ) {
+            return Err(Refusal::NotInOrganization);
+        }
+        if self.takes_part(person) {
+            if !self.holds(person, role::CONVERSATION_MEMBER, &channel) {
+                self.admit_member(&self.host.standing(person), &channel)?;
+            }
+        } else if !self.holds(person, role::CONVERSATION_VIEWER, &channel) {
+            self.grant_to(person, role::CONVERSATION_VIEWER, &channel)?;
+        }
+        Ok(Reply::Done)
+    }
+
+    /// Whether `person` takes part in the organization's conversations,
+    /// rather than only viewing it: they may create one.
+    fn takes_part(&self, person: &PrincipalId) -> bool {
+        self.may(person, action::CONVERSATION_CREATE)
+    }
+
+    /// Whether `person` may do `name` in the organization now, whoever is
+    /// asking about them ([`Host::may`]).
+    fn may(&self, person: &PrincipalId, name: &'static str) -> bool {
+        let organization = self.host.organization_ref();
+        self.host
+            .may(person, name, &organization, self.context.now_ms)
     }
 
     pub(super) fn leave(
@@ -151,15 +200,19 @@ impl Draft<'_> {
         actor: &Actor,
         conversation: &ResourceId,
     ) -> Result<Reply, Refusal> {
-        let found = self.conversation(conversation)?;
+        let found = self.conversation_for(actor, action::CONVERSATION_LEAVE, conversation)?;
         if found.kind != ConversationKind::Channel {
             return Err(Refusal::NotAChannel);
         }
         let channel = self.host.conversation_ref(conversation);
-        self.allow(actor, action::CONVERSATION_LEAVE, &channel)?;
+        // Every row that put them there: whoever leaves reads no more.
         self.revoke(
             &actor.principal,
-            &[role::CONVERSATION_MEMBER, role::CONVERSATION_MODERATOR],
+            &[
+                role::CONVERSATION_MEMBER,
+                role::CONVERSATION_VIEWER,
+                role::CONVERSATION_MODERATOR,
+            ],
             &channel,
         );
         Ok(Reply::Done)

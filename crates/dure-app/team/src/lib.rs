@@ -14,11 +14,18 @@
 
 pub mod admission;
 pub mod conversation;
+pub mod file;
+pub mod frame;
 pub mod home;
 pub mod host;
 pub mod id;
+pub mod identity;
 pub mod memory;
 pub mod names;
+pub mod notify;
 pub mod policy;
 pub mod principal;
+pub mod redact;
 pub mod resource;
+pub mod retention;
+mod wire;
