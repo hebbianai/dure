@@ -7,7 +7,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use crate::id::{Action, InvalidToken, PrincipalKind, ResourceKind, RoleName};
+use crate::id::{Action, InvalidToken, KeystoreClass, PrincipalKind, ResourceKind, RoleName};
+use crate::policy::authorize::Attested;
 use crate::resource::ScopeKind;
 
 /// What the evaluator needs to know about one action.
@@ -29,6 +30,9 @@ pub struct ActionSpec {
     /// Whether a person in a team organization must make or confirm the
     /// request on a device that holds that organization's key.
     pub needs_attestation: bool,
+    /// Whether that person must also be there when they do, as the device's
+    /// operating system checks.
+    pub needs_presence: bool,
     /// Whether the action exists only in a team organization.
     pub team_only: bool,
 }
@@ -43,6 +47,7 @@ impl ActionSpec {
             author_only: false,
             requester_must_hold: false,
             needs_attestation: false,
+            needs_presence: false,
             team_only: false,
         })
     }
@@ -166,6 +171,7 @@ pub struct Policy {
     kinds: BTreeMap<ResourceKind, KindSpec>,
     actions: BTreeMap<Action, ActionSpec>,
     roles: BTreeMap<RoleName, RoleSpec>,
+    bound_keystores: BTreeSet<KeystoreClass>,
 }
 
 /// How deep a resource may sit below its root kind.
@@ -198,6 +204,23 @@ impl Policy {
 
     pub fn roles(&self) -> impl Iterator<Item = (&RoleName, &RoleSpec)> {
         self.roles.iter()
+    }
+
+    /// The keystore classes that let only the app itself use a key.
+    pub fn bound_keystores(&self) -> impl Iterator<Item = &KeystoreClass> {
+        self.bound_keystores.iter()
+    }
+
+    /// What a request proved, once what guards the device's keys is taken
+    /// into account. Where another program could have used them, neither a
+    /// signature nor what it says of the person is their word. Asked about a
+    /// person and not about a request of theirs, there is no device to
+    /// doubt.
+    pub(crate) fn proved(&self, keystore: Option<&KeystoreClass>, said: Attested) -> Attested {
+        match keystore {
+            Some(class) if !self.bound_keystores.contains(class) => Attested::No,
+            _ => said,
+        }
     }
 
     /// Whether `role` may be held by a principal of kind `holder`.
@@ -258,6 +281,13 @@ impl Policy {
             }
         }
         false
+    }
+
+    /// Takes what a device of this keystore class signs as its person's
+    /// word.
+    pub fn with_bound_keystore(mut self, class: &str) -> Result<Self, PolicyError> {
+        self.bound_keystores.insert(KeystoreClass::new(class)?);
+        Ok(self)
     }
 
     /// Adds a resource kind. Its parent must already be defined, in the same

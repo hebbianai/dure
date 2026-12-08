@@ -7,8 +7,8 @@ use std::collections::BTreeSet;
 
 use dure_team::id::{Action, PrincipalId, ResourceId};
 use dure_team::policy::{
-    AccessRequest, Actor, Context, ListError, MAX_PAGE, PageRequest, Policy, PolicySnapshot,
-    authorize, authorized_objects, authorized_subjects,
+    AccessRequest, Actor, Attested, Context, ListError, MAX_PAGE, PageRequest, Policy,
+    PolicySnapshot, authorize, authorized_objects, authorized_subjects,
 };
 use dure_team::resource::{ResourceRef, Scope};
 
@@ -26,11 +26,11 @@ fn contexts(now_ms: i64) -> [Context; 2] {
     [
         Context {
             now_ms,
-            attested: true,
+            attested: Attested::Present,
         },
         Context {
             now_ms,
-            attested: false,
+            attested: Attested::No,
         },
     ]
 }
@@ -218,7 +218,7 @@ fn a_page_says_until_when_it_holds() {
     let read = Action::new("conversation.read").expect("valid");
     let context = Context {
         now_ms: fixture.now_ms,
-        attested: true,
+        attested: Attested::Present,
     };
     let harbor = support::scope("org-harbor");
 
@@ -278,7 +278,7 @@ fn a_reserved_or_unknown_action_cannot_be_listed() {
     let facts = fixture.snapshot();
     let context = Context {
         now_ms: fixture.now_ms,
-        attested: true,
+        attested: Attested::Present,
     };
     let general = support::resource("org-harbor/conversation/general");
     let list = |action: &str| {

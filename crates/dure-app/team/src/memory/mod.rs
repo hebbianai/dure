@@ -8,8 +8,10 @@
 
 mod home;
 mod host;
+mod keys;
 mod link;
 
 pub use home::MemoryHome;
 pub use host::{Ids, MemoryHost};
+pub use keys::NoKeys;
 pub use link::{Link, LinkRefusal};

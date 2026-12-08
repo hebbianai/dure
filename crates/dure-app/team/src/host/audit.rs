@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use super::{Caller, Change, Command, Host, Query, Refusal};
 use crate::audit::{AuditEntry, AuditRecord, Denial, GENESIS, MAX_DENIALS_RECORDED, seal, window};
 use crate::names::action;
-use crate::policy::{Actor, Context, MAX_PAGE};
+use crate::policy::{Actor, Attested, Context, DenyReason, MAX_PAGE};
 use crate::resource::ResourceRef;
 
 /// What was asked of a host.
@@ -84,6 +84,25 @@ impl Host<'_> {
                     within(conversation),
                     Kept::Change,
                 ),
+                Command::Seal { .. } => (action::ORGANIZATION_MANAGE, organization(), Kept::Each),
+                Command::Invite { .. } => (action::MEMBER_INVITE, organization(), Kept::Change),
+                // An invite is taken back once, and nothing may keep an owner
+                // from it.
+                Command::CancelInvite { .. } => (action::MEMBER_INVITE, organization(), Kept::Each),
+                Command::AnswerJoin { .. } => (action::MEMBER_ANSWER, organization(), Kept::Each),
+                Command::ConfirmMember { .. } | Command::RefuseJoin { .. } => {
+                    (action::MEMBER_CONFIRM, organization(), Kept::Each)
+                }
+                Command::RemoveMember { .. } => (action::MEMBER_REVOKE, organization(), Kept::Each),
+                Command::LeaveOrganization { .. } => {
+                    (action::ORGANIZATION_LEAVE, organization(), Kept::Each)
+                }
+                Command::ExtendLog { .. } => {
+                    (action::MEMBERSHIP_EXTEND, organization(), Kept::Each)
+                }
+                Command::KeepSuperseded { .. } => {
+                    (action::MEMBERSHIP_EXTEND, organization(), Kept::Change)
+                }
                 Command::RegisterAgent { .. } => {
                     (action::AGENT_REGISTER, organization(), Kept::Change)
                 }
@@ -150,7 +169,10 @@ impl Host<'_> {
                 | Command::MutePerson { .. } => {
                     (action::ORGANIZATION_READ, organization(), Kept::Denied)
                 }
-                Command::Settle { .. } | Command::Unsupported => return None,
+                // What a joiner shows the owner, and nothing of anyone here.
+                Command::RevealJoin { .. } | Command::Settle { .. } | Command::Unsupported => {
+                    return None;
+                }
             },
             Request::Query(query) => match query {
                 Query::Timeline { conversation, .. }
@@ -179,7 +201,12 @@ impl Host<'_> {
                 } => (action::CONVERSATION_READ, organization(), Kept::OthersOnce),
                 // Reading the audit is recorded for everyone who does.
                 Query::Audit { .. } => (action::AUDIT_READ, organization(), Kept::Once),
-                Query::Notifications => (action::ORGANIZATION_READ, organization(), Kept::Denied),
+                Query::Notifications | Query::Hello | Query::Members { .. } => {
+                    (action::ORGANIZATION_READ, organization(), Kept::Denied)
+                }
+                Query::PendingJoins { .. } => {
+                    (action::MEMBER_CONFIRM, organization(), Kept::Denied)
+                }
                 Query::Conversations { .. } | Query::Granted { .. } | Query::Unsupported => {
                     return None;
                 }
@@ -195,7 +222,7 @@ impl Host<'_> {
     fn reads_audit(&self, actor: &Actor, now_ms: i64) -> bool {
         let confirmed = Context {
             now_ms,
-            attested: true,
+            attested: Attested::Present,
         };
         let organization = self.organization_ref();
         self.allows_anywhere(actor, action::AUDIT_READ, &organization, &confirmed)
@@ -216,7 +243,7 @@ impl Host<'_> {
         let agent = self.owner_of(&actor.principal).is_some();
         let context = Context {
             now_ms: 0,
-            attested: true,
+            attested: Attested::Present,
         };
         everywhere
             && !agent
@@ -279,6 +306,11 @@ pub(super) fn witnessed(
     let denied = match refusal {
         None => None,
         Some(Refusal::Denied(reason)) => Some(Denial::of(*reason)),
+        // Someone who is gone was denied like anyone without standing. They
+        // are only told more of it.
+        Some(Refusal::Revoked { .. } | Refusal::JoinRefused) => {
+            Some(Denial::of(DenyReason::Standing))
+        }
         // Refused for what it said, not for who asked: nothing to audit.
         Some(_) => return Vec::new(),
     };

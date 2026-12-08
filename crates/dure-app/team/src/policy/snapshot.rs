@@ -35,6 +35,13 @@ impl PolicySnapshot {
         self
     }
 
+    /// Takes a principal out, and no row of theirs: one who holds any is not
+    /// taken out but loses their standing.
+    pub fn remove_principal(&mut self, id: &PrincipalId) -> &mut Self {
+        self.principals.remove(id);
+        self
+    }
+
     /// The devices of `principal` that are in use, in the order of their
     /// ids, at most `limit`.
     pub fn devices_of(&self, principal: &PrincipalId, limit: usize) -> Vec<DeviceId> {
@@ -50,6 +57,11 @@ impl PolicySnapshot {
 
     pub fn add_device(&mut self, id: DeviceId, facts: DeviceFacts) -> &mut Self {
         self.devices.insert(id, facts);
+        self
+    }
+
+    pub fn remove_device(&mut self, id: &DeviceId) -> &mut Self {
+        self.devices.remove(id);
         self
     }
 

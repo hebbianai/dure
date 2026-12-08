@@ -20,6 +20,7 @@ mod error;
 mod facts;
 mod file;
 mod id;
+mod member;
 mod row;
 mod statement;
 mod store;
@@ -27,4 +28,4 @@ mod store;
 mod tests;
 
 pub use error::StoreError;
-pub use store::{Ports, TeamStore};
+pub use store::{Ports, Stored, TeamStore};

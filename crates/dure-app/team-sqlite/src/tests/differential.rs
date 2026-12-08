@@ -20,7 +20,7 @@ use dure_team::id::{
     ResourceId, RoleName,
 };
 use dure_team::memory::MemoryHost;
-use dure_team::policy::{Context, MAX_SET_ROWS, Policy};
+use dure_team::policy::{Attested, Context, MAX_SET_ROWS, Policy};
 use dure_team::resource::{ResourceRef, Scope};
 
 use super::support::{
@@ -96,6 +96,18 @@ impl Script {
         self.draw.one_in(20)
     }
 
+    /// What a caller's device proved: now and then nothing, sometimes a
+    /// signature alone, mostly a signature with the person there. One draw,
+    /// as a caller that was astray or not took before, so the script stays
+    /// what it was.
+    fn attested(&mut self) -> Attested {
+        match self.draw.below(20) {
+            0 => Attested::No,
+            1..=4 => Attested::Signed,
+            _ => Attested::Present,
+        }
+    }
+
     /// Time passes, and now and then the clock is set back.
     fn tick(&mut self) {
         if self.draw.one_in(25) {
@@ -118,7 +130,7 @@ impl Script {
             acting: None,
             context: Context {
                 now_ms: self.now_ms,
-                attested: !self.astray(),
+                attested: self.attested(),
             },
         }
     }
@@ -204,12 +216,12 @@ impl Script {
 
     fn limit(&mut self) -> (LimitKind, LimitPlace, Option<Limit>) {
         // The one that stops what people do, often enough to be met.
-        let kind = if self.draw.one_in(2) {
-            MEMBER_CHANGES.kind
+        let spec = if self.draw.one_in(2) {
+            &MEMBER_CHANGES
         } else {
-            self.draw.of(LIMITS).kind
+            self.draw.of(LIMITS)
         };
-        let kind = LimitKind::new(kind).expect("a limit");
+        let kind = LimitKind::new(spec.kind).expect("a limit");
         let place = match self.draw.below(3) {
             0 => LimitPlace::Organization,
             1 => LimitPlace::Conversation {
@@ -218,8 +230,10 @@ impl Script {
             _ => LimitPlace::Principal { id: self.person() },
         };
         let windows = [None, Some(60_000), Some(600_000), Some(5)];
+        // Small, so that it is met; never below the least a limit may be set
+        // to, which each one says.
         let to = (!self.draw.one_in(3)).then(|| Limit {
-            max: self.draw.below(12) as u32,
+            max: spec.least + self.draw.below(3) as u32,
             window_ms: *self.draw.of(&windows),
         });
         (kind, place, to)

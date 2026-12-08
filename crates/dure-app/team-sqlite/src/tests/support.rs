@@ -4,13 +4,16 @@
 use std::sync::{Arc, Mutex};
 
 use dure_team::conversation::Visibility;
-use dure_team::host::{Answer, Caller, Change, Command, HostFacts, Query, Refusal, Reply, Served};
+use dure_team::host::{
+    Answer, Caller, Change, Command, HostFacts, Query, Refusal, Reply, Route, Served,
+};
+use dure_team::id::KeystoreClass;
 use dure_team::id::{
     ClientId, DeviceId, OrgId, PrincipalId, PrincipalKind, RelationId, ResourceId, ResourceKind,
     RoleName,
 };
-use dure_team::memory::{Ids, MemoryHost};
-use dure_team::policy::{Condition, Context, Policy, RelationRow, SetRef, Subject};
+use dure_team::memory::{Ids, MemoryHost, NoKeys};
+use dure_team::policy::{Attested, Condition, Context, Policy, RelationRow, SetRef, Subject};
 use dure_team::principal::{
     DeviceFacts, OrganizationFacts, OrganizationKind, PrincipalFacts, Standing,
 };
@@ -138,7 +141,7 @@ pub(super) fn caller(person: &str, now_ms: i64) -> Caller {
         acting: None,
         context: Context {
             now_ms,
-            attested: true,
+            attested: Attested::Signed,
         },
     }
 }
@@ -196,6 +199,19 @@ pub(super) fn post(conversation: &ResourceId, thread: Option<u64>, body: &str) -
     }
 }
 
+/// Ports that tell nobody, check no signature, and route as the in-memory
+/// host does, so that both answer alike.
+pub(super) fn quiet_ports() -> Ports {
+    Ports {
+        stored: Box::new(|_| {}),
+        keys: Box::new(NoKeys),
+        route: Route {
+            server_id: "team-hub".to_string(),
+            relay: "relay.example:443".to_string(),
+        },
+    }
+}
+
 /// Whoever runs Harbor, and what they were told was stored.
 #[derive(Clone, Default)]
 pub(super) struct Runner {
@@ -206,9 +222,11 @@ impl Runner {
     pub(super) fn ports(&self) -> Ports {
         let told = self.told.clone();
         Ports {
-            stored: Box::new(move |changes| {
-                told.lock().expect("no test fails here").extend(changes);
+            stored: Box::new(move |stored| {
+                let told = &mut told.lock().expect("no test fails here");
+                told.extend(stored.changes);
             }),
+            ..quiet_ports()
         }
     }
 
@@ -271,10 +289,10 @@ fn seed(connection: &rusqlite::Connection) {
         connection.execute(insert, values).expect("someone");
     }
     for (id, of, standing, until_ms) in DEVICES {
-        let insert = "INSERT INTO device (id, principal, standing, expires_at_ms)
-                      VALUES (?1, ?2, ?3, ?4)";
+        let insert = "INSERT INTO device (id, principal, standing, expires_at_ms, keystore)
+                      VALUES (?1, ?2, ?3, ?4, ?5)";
         let standing = row::name(standing).expect("a name");
-        let values = params![id, of, standing, until_ms];
+        let values = params![id, of, standing, until_ms, KeystoreClass::OS_BOUND];
         connection.execute(insert, values).expect("a device");
     }
 }
@@ -296,6 +314,7 @@ pub(super) async fn stored(store: &TeamStore, changes: Vec<Change>) -> Result<()
     let written = store.serve(move |_, _| Served {
         answer: Ok(()),
         changes,
+        effects: Vec::new(),
     });
     written
         .await
@@ -310,6 +329,7 @@ pub(super) async fn look<T: Send + 'static>(
     let seen = store.serve(move |host, _| Served {
         answer: Ok(at(host.facts)),
         changes: Vec::new(),
+        effects: Vec::new(),
     });
     Ok(seen.await?.expect("not asked of the rules"))
 }
@@ -350,6 +370,7 @@ impl Both {
                 principal: principal(of),
                 standing: *standing,
                 expires_at_ms: *until_ms,
+                keystore: KeystoreClass::new(KeystoreClass::OS_BOUND).expect("a class"),
             };
             let id = DeviceId::new(*id).expect("a device id");
             memory.policy_facts().add_device(id, facts);

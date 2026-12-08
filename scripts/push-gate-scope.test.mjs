@@ -159,17 +159,25 @@ describe("push-gate-scope", () => {
     expect(classifyChangedPaths(["crates/dure-hub-protocol/src/offer.rs"])).toEqual([
       "app-core",
       "desktop",
+      "hub-client",
       "hub-protocol",
       "mobile-rust",
       "relay",
     ]);
   });
 
+  it("gates the hub client through its own verification only", () => {
+    for (const path of ["crates/dure-hub-client/src/lib.rs", "crates/dure-hub-client/Cargo.lock"]) {
+      expect(classifyChangedPaths([path])).toEqual(["hub-client"]);
+    }
+  });
+
   // The relay links the protocol crate, not the other way round. A change to
   // the deployed service must not drag the phone and desktop gates along.
-  it("gates a relay change through the phone hub suite that tests against it", () => {
+  it("gates a relay change through the suites that dial a real relay", () => {
     expect(classifyChangedPaths(["crates/dure-relay/src/lib.rs"])).toEqual([
       "app-core",
+      "hub-client",
       "relay",
     ]);
     // 폰은 릴레이 크레이트를 링크하지 않는다 — 릴레이로 나가 붙는 것은

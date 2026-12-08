@@ -6,12 +6,13 @@ use dure_team::host::{
 };
 use dure_team::id::{AgentRef, ClientId, HomeId, OrgId, ResourceId};
 use dure_team::notify::NotificationPref;
+use dure_team::policy::Attested;
 use dure_team::resource::{ResourceRef, Scope};
 use dure_team::retention::Retention;
 
 use super::support::{
     Both, HARBOR, NOW, Runner, caller, channel, harbor, harbor_run_by, look, org, person_row, post,
-    principal, resource, set_row, stored,
+    principal, quiet_ports, resource, set_row, stored,
 };
 use crate::disk::Floors;
 use crate::error::StoreError;
@@ -173,6 +174,8 @@ async fn a_request_for_what_is_not_kept_fails_and_stores_nothing() {
     let before = contents(&store).await;
     let mut at_home = caller("prn-mina", NOW);
     at_home.home = HomeId::new("home-mina").ok();
+    // Managing the organization needs her there, and she is.
+    at_home.context.attested = Attested::Present;
     let commands = [
         Command::RegisterAgent {
             agent: AgentRef::new("lead").expect("an agent"),
@@ -449,7 +452,8 @@ async fn a_fault_of_whoever_is_told_is_not_the_request_s() {
     let directory = tempfile::tempdir().expect("a directory");
     harbor(&directory).await.close().await.expect("closed");
     let ports = Ports {
-        stored: Box::new(|changes| panic!("told of {} changes", changes.len())),
+        stored: Box::new(|stored| panic!("told of {} changes", stored.changes.len())),
+        ..quiet_ports()
     };
     let store = TeamStore::open(directory.path(), org(HARBOR), ports).await;
     let store = store.expect("opened");
