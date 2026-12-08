@@ -14,8 +14,8 @@ use dure_team::identity::{
     Entry, Gone, HostFingerprint, IdentityKeys, Introduction, InvalidEntry, Invitation,
     InviteStatement, JoinAnswer, JoinCode, Joiner, JoinerKeys, KeyUnavailable, LogEntry, LogHead,
     LoggedPerson, Malformed, Member, MemberDevice, Membership, MembershipLog, MessageName,
-    MessageSignature, NotSigned, Opener, Place, PublicKey, Random, Seen, SentCommand, Session,
-    Signature, Signed, SigningInput, Statement, Trust, Unverified, Version, Written,
+    MessageSignature, NotSigned, Opener, PersonRef, Place, PublicKey, Random, Seen, SentCommand,
+    Session, Signature, Signed, SigningInput, Statement, Trust, Unverified, Version, Written,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -113,7 +113,7 @@ struct Offered {
 #[serde(rename_all = "camelCase")]
 struct Reading {
     case: String,
-    reader: PrincipalId,
+    reader: PersonRef,
     logs: Vec<Vec<LogEntry>>,
     /// The numbers of the last log's entries that changed something.
     took_effect: BTreeSet<u64>,
@@ -137,8 +137,8 @@ struct Proof {
     case: String,
     /// What the app read earlier.
     before: Vec<LogEntry>,
-    held: usize,
-    person: PrincipalId,
+    log: Vec<LogEntry>,
+    person: PersonRef,
     proof: LogEntry,
     result: bool,
 }
@@ -743,7 +743,7 @@ fn an_app_drops_its_keys_only_when_an_owner_took_its_person_out() {
             log
         };
         let seen = read(Seen::default(), &case.before[..]).into_seen();
-        let log = read(seen, &vectors.log[..case.held]);
+        let log = read(seen, &case.log[..]);
         let trust = vectors.trust(&log, &keys);
         let removed =
             trust.was_removed(&case.person) || trust.proves_removal(&case.person, &case.proof);
