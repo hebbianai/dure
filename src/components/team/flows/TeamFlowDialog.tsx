@@ -1,10 +1,18 @@
-import type { ComponentProps, ReactNode } from "react";
+import {
+	type ComponentProps,
+	type ReactNode,
+	useEffect,
+	useState,
+} from "react";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { useTeamFlowsView } from "@/lib/team/flows/flowsViewStore";
+import { HOLD_LIMIT_MS } from "@/lib/team/flows/workspaceFlows";
 
-/** The frame every workspace flow opens in. It cannot be dismissed while a
- * request whose answer lives only here runs, nor at all where closing would
- * lose something. */
+/** The frame every workspace flow opens in. While a request whose answer
+ * lives only here runs, it cannot be dismissed, up to `HOLD_LIMIT_MS`: past
+ * that the request is overdue and the person may close it, so nothing keeps
+ * the window. Where closing would lose something it closes only by its own
+ * button. */
 export function TeamFlowDialog({
 	closable = true,
 	onOpenAutoFocus,
@@ -16,11 +24,17 @@ export function TeamFlowDialog({
 	children: ReactNode;
 }) {
 	const close = useTeamFlowsView((view) => view.close);
-	const dismissible = useTeamFlowsView(
-		(view) => closable && view.holding === 0,
-	);
+	const holding = useTeamFlowsView((view) => view.holding > 0);
+	const [overdue, setOverdue] = useState(false);
+	useEffect(() => {
+		setOverdue(false);
+		if (!holding) return;
+		const timer = window.setTimeout(() => setOverdue(true), HOLD_LIMIT_MS);
+		return () => window.clearTimeout(timer);
+	}, [holding]);
+	const dismissible = closable && (!holding || overdue);
 	return (
-		<Dialog open onOpenChange={(next) => !next && close()}>
+		<Dialog open onOpenChange={(next) => !next && dismissible && close()}>
 			<DialogContent
 				className="sm:max-w-md"
 				dismiss={dismissible ? "all" : "none"}

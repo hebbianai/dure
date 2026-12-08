@@ -94,13 +94,15 @@ function CreateForm({
 	// The client id and the next step live only here: the dialog holds.
 	const { busy, notice, run } = useFlowRequest({ holds: true });
 	const { hosting } = snapshot;
-	if (!hosting.available) {
+	// A create under way keeps its form until it answers.
+	if (!hosting.available && !busy) {
 		return (
 			<>
 				<DialogHeader>
 					<DialogTitle>{t("team.flows.create.title")}</DialogTitle>
 				</DialogHeader>
 				<TeamInlineNotice notice={{ reason: hosting.reason }} />
+				{notice && <TeamInlineNotice notice={notice} />}
 				<DialogFooter>
 					<ConfirmationButton variant="glass" onClick={close}>
 						{t("common.close")}
@@ -109,6 +111,7 @@ function CreateForm({
 			</>
 		);
 	}
+	const phones = hosting.available ? hosting.phones : [];
 	const ready = name.trim() !== "" && displayName.trim() !== "";
 	const create = () => {
 		if (!ready) return;
@@ -163,11 +166,11 @@ function CreateForm({
 				<Fact icon={<Laptop aria-hidden="true" />}>
 					{t("team.flows.create.hostsHere")}
 				</Fact>
-				{hosting.phones.length > 0 && (
+				{phones.length > 0 && (
 					<Fact icon={<Smartphone aria-hidden="true" />}>
 						{t("team.flows.create.phones")}
 						<PairedPhones
-							phones={hosting.phones}
+							phones={phones}
 							disabled={busy}
 							onManage={() => {
 								close();

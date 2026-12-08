@@ -40,7 +40,7 @@ function HostCanRead({ name }: { name: string }) {
 /** Paste a link, see whose it is, and start the one join it allows. */
 function JoinFromLink() {
 	const { actions } = useTeamFlows();
-	const { showJoin, close } = useTeamFlowsView();
+	const { dialog: shown, replace, close } = useTeamFlowsView();
 	const [link, setLink] = useState("");
 	const [preview, setPreview] = useState<TeamLinkPreview>();
 	const [problem, setProblem] = useState<TeamNotice>();
@@ -63,7 +63,9 @@ function JoinFromLink() {
 		if (!ready) return;
 		void run(
 			() => actions.join(link, displayName.trim()),
-			({ join }) => showJoin(join),
+			// The join's progress takes the place of this form, and of
+			// nothing opened since.
+			({ join }) => replace(shown, { kind: "join", join }),
 		);
 	};
 	return (

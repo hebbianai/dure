@@ -13,6 +13,12 @@ import type { TeamListedConversation } from "@/lib/team/teamModel";
  * (`MAX_INVITE_CONVERSATIONS` in the core's join). */
 export const MAX_INVITE_CONVERSATIONS = 20;
 
+/** The longest a dialog stays undismissable for a request whose answer
+ * lives only there: the host ends a call within 60 seconds of its ack
+ * (9.4), plus dialing. A request still running past it is overdue, and the
+ * person may close the dialog rather than wait on it. */
+export const HOLD_LIMIT_MS = 90_000;
+
 /** A 6-digit code as people read it out: two groups of three (5.4). */
 export function formatJoinCode(code: string): string {
 	return /^\d{6}$/.test(code) ? `${code.slice(0, 3)} ${code.slice(3)}` : code;

@@ -29,6 +29,7 @@ import type {
 	TeamWaitingJoin,
 } from "@/lib/team/flows/flowsModel";
 import { useTeamFlowsView } from "@/lib/team/flows/flowsViewStore";
+import { HOLD_LIMIT_MS } from "@/lib/team/flows/workspaceFlows";
 import type {
 	TeamChannelsActions,
 	TeamChannelsSnapshot,
@@ -209,6 +210,13 @@ function dialog() {
 	return screen.getByRole("dialog");
 }
 
+/** The dialog's own corner close, if it offers one. */
+function closeButton() {
+	return within(dialog())
+		.queryAllByRole("button", { name: t("common.close") })
+		.find((button) => button.dataset.slot === "dialog-close");
+}
+
 describe("starting out", () => {
 	it("offers to create or join a workspace before there is one", () => {
 		show({ workspace: false });
@@ -221,6 +229,46 @@ describe("starting out", () => {
 });
 
 describe("creating a workspace", () => {
+	it("keeps its form while a create runs, even if hosting stops, then says why", async () => {
+		let answer: (value: { taken: false; notice: { reason: string } }) => void =
+			() => {};
+		const create = vi.fn<TeamFlowsActions["create"]>(
+			() => new Promise((resolve) => (answer = resolve)),
+		);
+		show({ workspace: false, actions: flowActions({ create }) });
+		fireEvent.click(
+			screen.getByRole("button", { name: t("team.flows.start.create") }),
+		);
+		const [name, displayName] = within(dialog()).getAllByRole("textbox");
+		fireEvent.change(name, { target: { value: "Harbor" } });
+		fireEvent.change(displayName, { target: { value: "Mina" } });
+		fireEvent.click(
+			within(dialog()).getByRole("button", {
+				name: t("team.flows.create.confirm"),
+			}),
+		);
+		act(() =>
+			setFlows(
+				flows({ hosting: { available: false, reason: "hosting.backend" } }),
+			),
+		);
+		expect(within(dialog()).getAllByRole("textbox")).toHaveLength(2);
+		await act(async () =>
+			answer({ taken: false, notice: { reason: "unavailable" } }),
+		);
+		expect(
+			within(dialog()).getByText(t("team.notice.hostingBackend")),
+		).toBeTruthy();
+		expect(
+			within(dialog()).getByText(t("team.notice.unavailable")),
+		).toBeTruthy();
+		const footerClose = within(dialog())
+			.getAllByRole("button", { name: t("common.close") })
+			.find((button) => button.dataset.slot !== "dialog-close");
+		fireEvent.click(footerClose as HTMLElement);
+		expect(useTeamFlowsView.getState().dialog).toBeNull();
+	});
+
 	it("says why this computer cannot host one, and offers no form", () => {
 		show({
 			workspace: false,
@@ -272,7 +320,13 @@ describe("creating a workspace", () => {
 		const create = vi.fn<TeamFlowsActions["create"]>(
 			() => new Promise((resolve) => (answer = resolve)),
 		);
-		show({ workspace: false, actions: flowActions({ create }) });
+		show({
+			workspace: false,
+			actions: flowActions({ create }),
+			initial: flows({
+				hosting: { available: true, phones: [{ id: "p1", label: "iPad" }] },
+			}),
+		});
 		fireEvent.click(
 			screen.getByRole("button", { name: t("team.flows.start.create") }),
 		);
@@ -285,8 +339,16 @@ describe("creating a workspace", () => {
 			}),
 		);
 		fireEvent.keyDown(dialog(), { key: "Escape" });
-		act(() => useTeamFlowsView.getState().close());
 		expect(useTeamFlowsView.getState().dialog).toEqual({ kind: "create" });
+		expect(closeButton()).toBeUndefined();
+		// Nothing in it can send the person away meanwhile.
+		expect(
+			(
+				within(dialog()).getByRole("button", {
+					name: t("team.flows.create.managePhones"),
+				}) as HTMLButtonElement
+			).disabled,
+		).toBe(true);
 		await act(async () => answer({ taken: true, organization: "o-new" }));
 		expect(
 			within(dialog()).getByText(
@@ -343,6 +405,63 @@ describe("creating a workspace", () => {
 });
 
 describe("inviting", () => {
+	it("holds while the link is made, so closing never loses it", async () => {
+		let answer: (value: {
+			taken: true;
+			link: string;
+			expiresAtMs: number;
+		}) => void = () => {};
+		const invite = vi.fn<TeamFlowsActions["invite"]>(
+			() => new Promise((resolve) => (answer = resolve)),
+		);
+		show({ actions: flowActions({ invite }) });
+		act(() =>
+			useTeamFlowsView.getState().open({ kind: "invite", organization: "o" }),
+		);
+		fireEvent.click(
+			within(dialog()).getByRole("button", {
+				name: t("team.flows.invite.make"),
+			}),
+		);
+		fireEvent.keyDown(dialog(), { key: "Escape" });
+		expect(closeButton()).toBeUndefined();
+		await act(async () =>
+			answer({
+				taken: true,
+				link: "dure-team:1?i=late",
+				expiresAtMs: Date.now() + 1,
+			}),
+		);
+		expect(
+			(within(dialog()).getByRole("textbox") as HTMLInputElement).value,
+		).toBe("dure-team:1?i=late");
+	});
+
+	it("lets the person close a request that is overdue, rather than keep the window", async () => {
+		vi.useFakeTimers();
+		try {
+			show({
+				actions: flowActions({
+					invite: vi.fn(() => new Promise<never>(() => {})),
+				}),
+			});
+			act(() =>
+				useTeamFlowsView.getState().open({ kind: "invite", organization: "o" }),
+			);
+			fireEvent.click(
+				within(dialog()).getByRole("button", {
+					name: t("team.flows.invite.make"),
+				}),
+			);
+			expect(closeButton()).toBeUndefined();
+			act(() => vi.advanceTimersByTime(HOLD_LIMIT_MS));
+			fireEvent.click(closeButton() as HTMLElement);
+			expect(useTeamFlowsView.getState().dialog).toBeNull();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it("is offered only where the host grants an invite", () => {
 		show();
 		fireEvent.pointerDown(screen.getByRole("button", { name: /Studio/ }), {
@@ -439,6 +558,44 @@ const JOIN: TeamJoin = {
 };
 
 describe("joining", () => {
+	it("opens a join's progress only over the form that sent it", async () => {
+		const answers: ((value: { taken: true; join: string }) => void)[] = [];
+		const join = vi.fn<TeamFlowsActions["join"]>(
+			() => new Promise((resolve) => answers.push(resolve)),
+		);
+		show({ workspace: false, actions: flowActions({ join }) });
+		const send = async () => {
+			await act(async () => {
+				fireEvent.change(within(dialog()).getByRole("textbox"), {
+					target: { value: "dure-team:1?i=x" },
+				});
+			});
+			fireEvent.change(within(dialog()).getAllByRole("textbox")[1], {
+				target: { value: "Theo" },
+			});
+			fireEvent.click(
+				within(dialog()).getByRole("button", {
+					name: t("team.flows.join.confirm"),
+				}),
+			);
+		};
+		// A form closed and opened again is not the one that sent the join.
+		act(() => useTeamFlowsView.getState().open({ kind: "join" }));
+		await send();
+		act(() => useTeamFlowsView.getState().close());
+		act(() => useTeamFlowsView.getState().open({ kind: "join" }));
+		await act(async () => answers[0]({ taken: true, join: "j1" }));
+		expect(useTeamFlowsView.getState().dialog).toEqual({ kind: "join" });
+		// A form shown in place of a join that went is the one that sent it.
+		act(() => useTeamFlowsView.getState().open({ kind: "join", join: "gone" }));
+		await send();
+		await act(async () => answers[1]({ taken: true, join: "j2" }));
+		expect(useTeamFlowsView.getState().dialog).toEqual({
+			kind: "join",
+			join: "j2",
+		});
+	});
+
 	it("keeps going when its form closes, and a late answer never takes over another flow", async () => {
 		let answer: (value: { taken: true; join: string }) => void = () => {};
 		const join = vi.fn<TeamFlowsActions["join"]>(
