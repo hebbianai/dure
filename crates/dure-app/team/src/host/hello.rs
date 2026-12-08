@@ -29,6 +29,19 @@ pub const FEATURES: &[&str] = &[
     "watch.v1",
 ];
 
+/// Checks that this build does everything a request relies on. The first
+/// thing it does not do is named.
+pub fn speaks(requires: &[String]) -> Result<(), Refusal> {
+    let missing = requires
+        .iter()
+        .find(|feature| !FEATURES.contains(&feature.as_str()));
+    missing.map_or(Ok(()), |feature| {
+        Err(Refusal::FeatureMissing {
+            feature: feature.clone(),
+        })
+    })
+}
+
 /// How a host is reached, as it says itself. An app keeps this route, and
 /// not the one of the link it came with.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

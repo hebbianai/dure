@@ -44,7 +44,7 @@ pub use directory::{Newcomer, forgotten};
 pub use entries::{Logged, MAX_REVOKED_ENTRIES, MembersPage};
 pub use facts::HostFacts;
 pub use found::{Founded, Founding, SEAL_WITHIN_MS, found};
-pub use hello::{Answered, FEATURES, Greeted, Greeting, Hello, Route, You, greeted};
+pub use hello::{Answered, FEATURES, Greeted, Greeting, Hello, Route, You, greeted, speaks};
 pub use ids::IdSource;
 pub use join::{
     Challenge, HostFrame, INVITE_LASTS_MS, JoinerFrame, Joining, MAX_INVITE_CONVERSATIONS,

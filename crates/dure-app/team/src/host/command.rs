@@ -293,6 +293,20 @@ pub enum Command {
     Unsupported,
 }
 
+impl Command {
+    /// The id its sender gave it, for a command that makes something: sent
+    /// again with the same one, it makes it once. Any other command is safe to
+    /// repeat as it is, and names none.
+    pub fn client_id(&self) -> Option<&ClientId> {
+        match self {
+            Self::CreateChannel { client_id, .. }
+            | Self::Post { client_id, .. }
+            | Self::Upload { client_id, .. } => Some(client_id),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Settlement {
@@ -498,6 +512,24 @@ pub enum Refusal {
         digest: bool,
         until_ms: Option<i64>,
     },
+    /// The host has no place for the request just now, or its store cannot be
+    /// reached. The same request may be sent again after this long. Whatever
+    /// carries requests answers it, and no transition does.
+    Busy {
+        retry_after_ms: u64,
+    },
+    /// The organization was frozen by whoever runs its host.
+    Frozen,
+    /// The request relies on something this host does not do
+    /// ([`speaks`](super::speaks)).
+    FeatureMissing {
+        feature: String,
+    },
+    /// What the caller's device confirmed names another client id than the
+    /// command does ([`Command::client_id`]).
+    ClientIdMismatch,
+    /// One thing that was asked for is larger than an answer may be.
+    TooLarge,
     /// A limit this build does not ask.
     UnknownLimit,
     InvalidLimit(Why),
