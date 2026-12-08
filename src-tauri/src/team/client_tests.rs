@@ -169,7 +169,13 @@ fn a_use_somewhere_else_is_kept_until_the_person_is_told() {
         (2, 2)
     );
 
-    client.told(&member.kept).unwrap();
+    // Told of the first only: the second stays.
+    client.told(&member.kept, 1).unwrap();
+    assert_eq!(
+        (progress(&member).noticed, progress(&member).untold()),
+        (2, 1)
+    );
+    client.told(&member.kept, 2).unwrap();
     assert_eq!(
         (progress(&member).noticed, progress(&member).untold()),
         (2, 0)
@@ -239,30 +245,6 @@ fn nothing_is_counted_or_sent_when_the_key_cannot_sign() {
             .unwrap(),
         Some(member.kept.clone())
     );
-}
-
-/// The records' directory, made read-only: the next save fails before it
-/// stages anything. None where this account writes there all the same.
-#[cfg(unix)]
-fn saves_fail(member: &Member) -> Option<impl Drop + '_> {
-    use std::os::unix::fs::PermissionsExt;
-
-    struct Writable<'a>(&'a Path);
-    impl Drop for Writable<'_> {
-        fn drop(&mut self) {
-            let _ = std::fs::set_permissions(self.0, std::fs::Permissions::from_mode(0o700));
-        }
-    }
-
-    let directory = member.organizations.directory();
-    std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o500)).unwrap();
-    let writable = Writable(directory);
-    let probe = directory.join("probe");
-    if std::fs::write(&probe, b"").is_ok() {
-        let _ = std::fs::remove_file(&probe);
-        return None;
-    }
-    Some(writable)
 }
 
 #[cfg(unix)]

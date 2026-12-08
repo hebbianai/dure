@@ -496,14 +496,19 @@ impl DeviceClient {
         found
     }
 
-    /// The person was told of every use somewhere else noticed so far.
-    pub fn told(&self, kept: &Kept) -> Result<(), RecordError> {
+    /// The person was told of the uses somewhere else up to `through`, the
+    /// `noticed` count they were shown. One noticed since stays untold.
+    pub fn told(&self, kept: &Kept, through: u64) -> Result<(), RecordError> {
         let counts = self.counts();
-        let noticed = counts.0.get(kept.id()).map_or(0, |count| count.noticed);
+        let count = counts.0.get(kept.id()).copied();
         self.organizations
             .update_progress(kept, |progress| {
-                progress.noticed = progress.noticed.max(noticed);
-                progress.told = progress.noticed;
+                // What this run knows goes along, so that a finding whose own
+                // write failed is not found again after a restart.
+                if let Some(count) = count {
+                    count.save(progress);
+                }
+                progress.told = progress.told.max(through.min(progress.noticed));
             })
             .map(drop)
     }

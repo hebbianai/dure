@@ -138,16 +138,92 @@ fn a_busy_host_is_asked_again_no_sooner_than_it_said() {
             json!({ "refused": "busy", "retryAfterMs": 30_000 }),
         )),
     });
-    host.then_watch(streams(2, vec![Err(refusal(revoked()))]));
+    // Busy, with a wait that is no number of milliseconds.
+    host.then_watch(Step {
+        signs: true,
+        opened: None,
+        ended: Err(refusal(
+            json!({ "refused": "busy", "retryAfterMs": "soon" }),
+        )),
+    });
+    // Busy, without a wait.
+    host.then_watch(Step {
+        signs: true,
+        opened: None,
+        ended: Err(refusal(json!({ "refused": "busy" }))),
+    });
+    host.then_watch(streams(4, vec![Err(refusal(revoked()))]));
 
     let watched = watch(&member, &host, &WatchStop::default(), |_| true);
     assert_eq!(watched.end, WatchEnd::Refused(revoked()));
-    let [wait] = watched.waits.as_slice() else {
-        panic!("one wait");
+    let [asked, own @ ..] = watched.waits.as_slice() else {
+        panic!("waits: {:?}", watched.waits);
     };
-    assert!(*wait >= Duration::from_secs(30), "{wait:?}");
-    // The busy refusal counted the hello: the next count is the app's own.
+    assert!(*asked >= Duration::from_secs(30), "{asked:?}");
+    assert_eq!(own.len(), 2, "{own:?}");
+    assert!(
+        own.iter().all(|wait| *wait < Duration::from_secs(30)),
+        "{own:?}"
+    );
+    // The busy refusals counted their hellos: the next count is the app's own.
     assert_eq!(watched.news, [WatchNews::KeyUse(Use::Own)]);
+}
+
+#[test]
+fn a_stop_ends_a_stream_that_cannot_be_closed_at_its_next_frame() {
+    let member = member();
+    let host = TestHost::new(&member.organizations, []);
+    host.without_closers();
+    host.then_watch(streams(
+        1,
+        vec![watched("c-1"), watched("c-2"), quiet("c-3")],
+    ));
+    let stop = WatchStop::default();
+
+    let mut news = Vec::new();
+    let end = client(&member, &host).watch_waiting(
+        &member.kept,
+        &stop,
+        &mut |told| {
+            if matches!(told, WatchNews::Watched(_)) {
+                stop.stop();
+            }
+            news.push(told);
+        },
+        &mut |_| panic!("no wait after a stop"),
+    );
+    assert_eq!(end, WatchEnd::Stopped);
+    assert_eq!(news.len(), 2, "{news:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_save_that_fails_is_tried_again() {
+    let member = member();
+    let host = TestHost::new(&member.organizations, []);
+    // The first try stops before its hello, which was not counted.
+    host.then_watch(streams(1, Vec::new()));
+    host.then_watch(streams(1, vec![Err(refusal(revoked()))]));
+
+    let mut failing = saves_fail(&member);
+    if failing.is_none() {
+        eprintln!("skipped: this account writes to a read-only directory");
+        return;
+    }
+    let mut waits = 0;
+    let end = client(&member, &host).watch_waiting(
+        &member.kept,
+        &WatchStop::default(),
+        &mut |_| {},
+        &mut |_| {
+            waits += 1;
+            failing = None;
+            true
+        },
+    );
+    assert_eq!(end, WatchEnd::Refused(revoked()));
+    assert_eq!(waits, 1);
+    assert_eq!(host.seen().len(), 1);
 }
 
 #[test]

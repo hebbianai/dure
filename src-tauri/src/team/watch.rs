@@ -19,7 +19,7 @@ use dure_team::identity::Use;
 use serde_json::Value;
 
 use super::client::{written, ClientError, DeviceClient, Failed, Watching};
-use super::record::Kept;
+use super::record::{Kept, RecordError};
 
 /// What a watch tells the app, in order.
 #[derive(Debug, PartialEq)]
@@ -116,6 +116,10 @@ enum Ended {
 impl DeviceClient {
     /// Watches `kept`'s organization until `stop` or the host ends it. Each
     /// piece of news goes to `news` as it comes.
+    ///
+    /// One watch per organization: the host ends the older of two (9.3),
+    /// and two would take turns. A `stop` while a stream is being opened
+    /// takes effect once the opening ends, within the call deadline.
     pub fn watch(
         &self,
         kept: &Kept,
@@ -185,7 +189,7 @@ impl DeviceClient {
         if !stop.holding(stream.closer()) {
             return Ended::For(WatchEnd::Stopped);
         }
-        let ended = read(stream.as_mut(), cursor, backoff, news);
+        let ended = read(stream.as_mut(), stop, cursor, backoff, news);
         stop.released();
         ended
     }
@@ -194,11 +198,17 @@ impl DeviceClient {
 /// Reads one stream until it ends, keeping the newest cursor.
 fn read(
     stream: &mut dyn Watching,
+    stop: &WatchStop,
     cursor: &mut Option<Cursor>,
     backoff: &mut Backoff,
     news: &mut dyn FnMut(WatchNews),
 ) -> Ended {
     loop {
+        // Also where the stream has no closer: a quiet frame comes every
+        // few seconds.
+        if stop.stopped() {
+            return Ended::For(WatchEnd::Stopped);
+        }
         let next = match stream.next_frame() {
             Ok(WatchFrame::Watched(frame)) => watched(&frame),
             Ok(WatchFrame::Quiet(frame)) => quiet(&frame).map(|cursor| (cursor, None)),
@@ -245,18 +255,26 @@ fn ended_by(error: ClientError) -> Ended {
         // A busy host says when to come back (9.6). Any other refusal is
         // the host ending the watch: the watcher was removed, or the
         // organization frozen.
-        ClientError::Refused(document) => match retry_after(&document) {
-            Some(wait) => Ended::Again(Some(wait)),
-            None => Ended::For(WatchEnd::Refused(document)),
-        },
+        ClientError::Refused(document) if busy(&document) => Ended::Again(retry_after(&document)),
+        ClientError::Refused(document) => Ended::For(WatchEnd::Refused(document)),
         // Nothing about this device's standing: the network, the relay, a
-        // host that is away or wrote what it should not.
-        ClientError::Hub(_) | ClientError::Frame => Ended::Again(None),
+        // host that is away or wrote what it should not, or a write of this
+        // device's own that may go through next time.
+        ClientError::Hub(_)
+        | ClientError::Frame
+        | ClientError::Record(RecordError::Io(_) | RecordError::Keystore(_)) => Ended::Again(None),
         error => Ended::For(WatchEnd::Failed(error)),
     }
 }
 
-/// The wait a busy host asked for (D0 11, `busy { retryAfterMs }`).
+/// Whether a refusal is a busy host's (D0 11, `busy { retryAfterMs }`).
+/// The wait alone says so too, as a host that only asks to come back later.
+fn busy(document: &Value) -> bool {
+    document.get("refused").and_then(Value::as_str) == Some("busy")
+        || document.get("retryAfterMs").is_some()
+}
+
+/// The wait a busy host asked for, when it is a number of milliseconds.
 fn retry_after(document: &Value) -> Option<Duration> {
     document
         .get("retryAfterMs")?

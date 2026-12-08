@@ -48,6 +48,8 @@ pub(super) struct Seen {
 /// place as a protocol error, and it sends nothing when no token came.
 #[derive(Clone)]
 pub(super) struct TestHost {
+    /// Whether its watch streams can be closed from another thread.
+    closers: Arc<AtomicBool>,
     script: Arc<Mutex<VecDeque<Step>>>,
     watches: Arc<Mutex<VecDeque<Step<Stream>>>>,
     seen: Arc<Mutex<Vec<Seen>>>,
@@ -60,6 +62,7 @@ impl TestHost {
         script: impl IntoIterator<Item = Step>,
     ) -> Self {
         Self {
+            closers: Arc::new(AtomicBool::new(true)),
             script: Arc::new(Mutex::new(script.into_iter().collect())),
             watches: Arc::new(Mutex::new(VecDeque::new())),
             seen: Arc::new(Mutex::new(Vec::new())),
@@ -69,6 +72,11 @@ impl TestHost {
 
     pub(super) fn then(&self, step: Step) {
         self.script.lock().unwrap().push_back(step);
+    }
+
+    /// Its watch streams cannot be closed from another thread.
+    pub(super) fn without_closers(&self) {
+        self.closers.store(false, Ordering::SeqCst);
     }
 
     /// What the next watch gets.
@@ -154,6 +162,7 @@ impl Calls for TestHost {
                 Box::new(TestStream {
                     frames: frames.into(),
                     closed: Arc::default(),
+                    closable: self.closers.load(Ordering::SeqCst),
                 }) as Box<dyn Watching>
             }),
         }
@@ -164,6 +173,7 @@ impl Calls for TestHost {
 struct TestStream {
     frames: VecDeque<Result<WatchFrame, HubClientError>>,
     closed: Arc<AtomicBool>,
+    closable: bool,
 }
 
 impl Watching for TestStream {
@@ -177,6 +187,9 @@ impl Watching for TestStream {
     }
 
     fn closer(&self) -> Option<Box<dyn FnOnce() + Send>> {
+        if !self.closable {
+            return None;
+        }
         let closed = Arc::clone(&self.closed);
         Some(Box::new(move || closed.store(true, Ordering::SeqCst)))
     }
@@ -265,4 +278,28 @@ pub(super) fn member() -> Member {
 
 pub(super) fn client(member: &Member, host: &TestHost) -> DeviceClient {
     DeviceClient::with_calls(member.organizations.clone(), Box::new(host.clone()))
+}
+
+/// The records' directory, made read-only: the next save fails before it
+/// stages anything. None where this account writes there all the same.
+#[cfg(unix)]
+pub(super) fn saves_fail(member: &Member) -> Option<impl Drop + '_> {
+    use std::os::unix::fs::PermissionsExt;
+
+    struct Writable<'a>(&'a std::path::Path);
+    impl Drop for Writable<'_> {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(self.0, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+
+    let directory = member.organizations.directory();
+    std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let writable = Writable(directory);
+    let probe = directory.join("probe");
+    if std::fs::write(&probe, b"").is_ok() {
+        let _ = std::fs::remove_file(&probe);
+        return None;
+    }
+    Some(writable)
 }
