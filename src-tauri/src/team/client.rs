@@ -563,9 +563,16 @@ fn open_count(frame: &[u8]) -> Option<u64> {
     }
 }
 
+/// A refusal, when the frame is one: a document that names its reason in
+/// `refused`. Anything else is the host breaking the contract, which says
+/// nothing about this device and ends nothing.
 fn refusal(frame: &[u8]) -> ClientError {
     match serde_json::from_slice::<FromHost<Value, Value>>(frame) {
-        Ok(FromHost::Refused { document }) => ClientError::Refused(document),
+        Ok(FromHost::Refused { document })
+            if document.get("refused").is_some_and(Value::is_string) =>
+        {
+            ClientError::Refused(document)
+        }
         _ => ClientError::Frame,
     }
 }

@@ -6,7 +6,7 @@
 //!
 //! # 이 파일이 새 프로토콜을 만들지 않는다
 //!
-//! 릴레이가 이어 준 폰의 소켓은 [`super::server::serve_paired_phone`] 으로
+//! 릴레이가 이어 준 폰의 소켓은 [`super::server::serve_one`] 으로
 //! 그대로 들어간다 — 리스너가 `accept` 한 소켓과 **같은 길**이다. TLS, 기기 토큰,
 //! 카탈로그 허용 목록, 앞으로 붙을 attach 규칙까지 한 벌만 존재한다.
 //!
@@ -26,9 +26,10 @@ mod redial;
 
 use super::devices::DeviceRegistry;
 use super::identity::HubCertificate;
+use super::places::{self, Budget};
 use super::server::{
     CatalogSource, ConnectionRegistration, HubServices, LiveConnections, PRE_AUTH_BUDGET, Place,
-    serve_paired_phone,
+    serve_one,
 };
 use dure_hub_protocol::frame::{self, FrameError};
 use dure_hub_protocol::relay::{
@@ -55,12 +56,10 @@ pub(super) const REGISTER_TIMEOUT: Duration = Duration::from_secs(15);
 /// 생긴다. 두 번까지 봐주고 세 번째에 다시 붙는다.
 const CONTROL_SILENCE_LIMIT: Duration = Duration::from_secs(180);
 
-/// 릴레이를 통해 동시에 서빙하는 폰 수의 상한.
-///
-/// 리스너의 `MAX_CONNECTIONS` 와 같은 값이고 같은 이유다 — 이쪽은 소켓을 받는
-/// 대신 걸어 나가지만, 아직 아무것도 증명하지 않은 상대 때문에 스레드가 생긴다는
-/// 점은 같다. 폰 몇 대를 상정한 값이지 성능 손잡이가 아니다.
-const MAX_RELAY_CONNECTIONS: usize = 8;
+/// How many refusals the hub may be dialling at a time. Each is one connection to
+/// the relay, and a flood of calls must not become a flood of those. A caller it
+/// has no hand free for waits for the relay's own timeout.
+const MAX_DECLINES: usize = 4;
 
 /// 화면이 보는 릴레이 상태.
 ///
@@ -195,14 +194,15 @@ struct PairedService {
     serve: Arc<ServePaired>,
     connections: Arc<LiveConnections>,
     in_flight: Arc<AtomicUsize>,
+    declining: Arc<AtomicUsize>,
     limits: LinkLimits,
 }
 
 /// What a link allows the connections it serves.
 #[derive(Clone, Copy)]
 pub(super) struct LinkLimits {
-    /// How many at a time.
-    places: usize,
+    /// How many at a time, of whom.
+    places: Budget,
     /// How long one has to prove itself, counted from the moment the relay
     /// paired it with this hub.
     pre_auth: Duration,
@@ -213,7 +213,7 @@ pub(super) struct LinkLimits {
 }
 
 impl LinkLimits {
-    pub(super) fn new(places: usize, pre_auth: Duration, pairing: Duration) -> Self {
+    pub(super) fn new(places: Budget, pre_auth: Duration, pairing: Duration) -> Self {
         Self {
             places,
             pre_auth,
@@ -409,16 +409,16 @@ fn start_inner(
 ) {
     let limits = LinkLimits {
         redial: redial_times,
-        ..LinkLimits::new(MAX_RELAY_CONNECTIONS, pre_auth_budget, REGISTER_TIMEOUT)
+        ..LinkLimits::new(places::PHONES, pre_auth_budget, REGISTER_TIMEOUT)
     };
     let serve = move |paired, connection: ConnectionRegistration| {
         // 여기서부터는 리스너가 받은 소켓과 구별되지 않는다.
-        serve_paired_phone(
+        serve_one(
             paired,
-            &connection,
             Arc::clone(&tls),
             &registry,
             services.served(),
+            &connection,
         );
     };
     start_link(link, registration, limits, Arc::new(serve));
@@ -437,7 +437,7 @@ pub(super) fn start_link(
     if let Ok(mut slot) = link.stop.lock() {
         *slot = Some(Arc::clone(&stop));
     }
-    let connections = Arc::new(LiveConnections::default());
+    let connections = Arc::new(LiveConnections::new(limits.places));
     if let Ok(mut slot) = link.connections.lock() {
         *slot = Some(Arc::clone(&connections));
     }
@@ -466,6 +466,7 @@ pub(super) fn start_link(
         serve,
         connections,
         in_flight: Arc::clone(&in_flight),
+        declining: Arc::default(),
         limits,
     };
     let worker_link = Arc::clone(&link);
@@ -615,14 +616,10 @@ fn run_once(
 ///
 /// 연결을 여는 것까지 스레드 안이다. 느린 `connect` 도 같은 자리를 막는다.
 fn accept_phone(endpoint: &str, server_id: &str, connection_id: &str, service: &PairedService) {
-    // 상한을 넘으면 걸지 않는다. 동기 호출이던 시절에는 "한 번에 하나" 가 사실상의
-    // 상한이었고, 스레드로 옮기면서 그것이 사라진다 — 상한 없이 옮기면 릴레이가
-    // 보내는 `Incoming` 하나당 스레드 하나가 무한히 생긴다.
-    //
-    // 걸지 않은 자리는 릴레이의 페어링 대기가 10초 뒤에 정리하고, 폰은 다시
-    // 시도하면 된다.
-    let Some(place) = Place::take(&service.in_flight, service.limits.places) else {
-        return;
+    // 상한 없이 스레드로 옮기면 릴레이가 보내는 `Incoming` 하나당 스레드 하나가
+    // 무한히 생긴다. 못 받는 전화는 그렇다고 릴레이에 말한다.
+    let Some(place) = Place::take(&service.in_flight, service.limits.places.threads()) else {
+        return decline(endpoint, server_id, connection_id, service);
     };
 
     let endpoint = endpoint.to_string();
@@ -636,6 +633,32 @@ fn accept_phone(endpoint: &str, server_id: &str, connection_id: &str, service: &
         .spawn(move || {
             let _place = place;
             serve_relayed_phone(&endpoint, &server_id, &connection_id, &service);
+        });
+}
+
+/// Tell the relay that this hub will not serve a caller, so that the caller hears
+/// "busy" at once. A relay that does not know the word drops it, and the caller
+/// waits for its timeout.
+fn decline(endpoint: &str, server_id: &str, connection_id: &str, service: &PairedService) {
+    let Some(place) = Place::take(&service.declining, MAX_DECLINES) else {
+        return;
+    };
+    let hello = RelayHello {
+        relay_protocol_version: RELAY_PROTOCOL_VERSION,
+        role: RelayRole::HubDecline,
+        server_id: server_id.to_string(),
+        connection_id: Some(connection_id.to_string()),
+    };
+    let endpoint = endpoint.to_string();
+    let pairing = service.limits.pairing;
+    let _ = std::thread::Builder::new()
+        .name("hub-relay-decline".to_string())
+        .spawn(move || {
+            let _place = place;
+            if let Ok(mut relay) = connect_within(&endpoint, pairing) {
+                let _ = relay.set_write_timeout(Some(pairing));
+                let _ = write_frame(&mut relay, &hello);
+            }
         });
 }
 
@@ -743,11 +766,6 @@ mod tests {
     use crate::listener::server_config;
     use dure_hub_protocol::hello;
     use std::net::TcpListener;
-
-    // The hub runs out of places before the relay does. Only the hub can tell a
-    // paired device from a stranger, so it has to be the one that turns people
-    // away. Raising what the hub serves past this takes a relay deploy first.
-    const _: () = assert!(MAX_RELAY_CONNECTIONS < dure_relay::MAX_CLIENTS_PER_SERVER);
 
     struct EmptyCatalog;
 
@@ -988,6 +1006,149 @@ mod tests {
         assert!(shares[0] <= 20 && shares[2] >= 50, "{shares:?}");
     }
 
+    /// A hub that answers no list until it is let.
+    struct HeldCatalog(Mutex<std::sync::mpsc::Receiver<()>>);
+
+    impl CatalogSource for HeldCatalog {
+        fn catalog(&self) -> HubCatalog {
+            let _ = self.0.lock().unwrap().recv();
+            EmptyCatalog.catalog()
+        }
+    }
+
+    /// The phones have eight places. The ninth phone is cut off, and never closed in
+    /// order: a phone takes that for "this computer removed me" and deletes its
+    /// pairing. A place that is free again is the next phone's.
+    #[test]
+    fn a_phone_beyond_the_phones_places_is_cut_off_and_not_told_it_was_removed() {
+        let root = tempfile::tempdir().unwrap();
+        let certificate = Arc::new(load_or_create_certificate(root.path()).unwrap());
+        let server_id = load_or_create_server_id(root.path()).unwrap();
+        let registry = Arc::new(DeviceRegistry::new(root.path()));
+        let token = registry.register("phone".to_string()).unwrap().token;
+        let endpoint = real_relay();
+        let (answer, held) = std::sync::mpsc::channel();
+        let link = Arc::new(RelayLink::default());
+        start(
+            &link,
+            endpoint.clone(),
+            server_id.clone(),
+            Arc::clone(&certificate),
+            server_config(&certificate).unwrap(),
+            registry,
+            Arc::new(HeldCatalog(Mutex::new(held))),
+        );
+        wait_registered(&link);
+        let greet = || {
+            let stream = crate::test_phone::through_relay(&endpoint, &server_id).unwrap();
+            let mut tls = crate::test_phone::pinned(stream, &certificate.fingerprint());
+            // As a phone that asks to be told when it was removed.
+            let greeting = hello::encode_phone_hello_for(&token, hello::HubRequest::Catalog);
+            tls.write_all(&greeting.unwrap()).unwrap();
+            tls.flush().unwrap();
+            hello::read_ack(&mut tls).map(|_| tls)
+        };
+        let mut phones: Vec<_> = (0..places::PHONES.main)
+            .map(|_| greet().expect("a place"))
+            .collect();
+        for _ in 0..3 {
+            let ninth = greet().map(|_| ());
+            let cut = matches!(
+                ninth,
+                Err(hello::HelloError::Frame(FrameError::Truncated(_)))
+            );
+            assert!(cut, "{ninth:?}");
+        }
+
+        answer.send(()).unwrap();
+        phones.clear();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while greet().is_err() {
+            assert!(Instant::now() < deadline, "no place came back");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        drop(answer);
+        link.stop();
+        link.join();
+    }
+
+    /// A refusal is a dial too. While as many as may are under way, the next caller
+    /// is left to the relay's timeout.
+    #[test]
+    fn the_hub_dials_only_a_few_refusals_at_a_time() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let endpoint = listener.local_addr().unwrap().to_string();
+        let full = LinkLimits::new(places::PHONES, PRE_AUTH_BUDGET, REGISTER_TIMEOUT);
+        let service = PairedService {
+            serve: Arc::new(|_, _| panic!("there was no place")),
+            connections: Arc::default(),
+            in_flight: Arc::new(AtomicUsize::new(full.places.threads())),
+            declining: Arc::new(AtomicUsize::new(MAX_DECLINES)),
+            limits: full,
+        };
+        let dialled_within = |wait| {
+            accept_phone(&endpoint, "server-1", "caller-1", &service);
+            let deadline = Instant::now() + wait;
+            while Instant::now() < deadline {
+                if listener.accept().is_ok() {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            false
+        };
+        assert!(!dialled_within(Duration::from_millis(500)));
+        service.declining.fetch_sub(1, Ordering::AcqRel);
+        assert!(dialled_within(Duration::from_secs(20)));
+    }
+
+    /// Every thread serves someone who can't be let go. The next callers are told
+    /// so through the relay, by the id the relay announced them with.
+    #[test]
+    fn a_caller_the_hub_has_no_hand_free_for_is_declined() {
+        // Wide enough that whoever is let go is already being served.
+        let places = Budget {
+            unproved: 8,
+            main: 0,
+            aside: 0,
+        };
+        let relay = crate::test_relay::OddRelay::start(places.threads() + 2, true);
+        let home = tempfile::tempdir().unwrap();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let released = Mutex::new(released);
+        let link = Arc::new(RelayLink::default());
+        start_link(
+            &link,
+            RelayRegistration {
+                endpoint: relay.endpoint.clone(),
+                server_id: "server-1".to_string(),
+                certificate: Arc::new(load_or_create_certificate(home.path()).unwrap()),
+            },
+            LinkLimits::new(places, PRE_AUTH_BUDGET, REGISTER_TIMEOUT),
+            Arc::new(move |_, _| {
+                let _ = released.lock().unwrap().recv();
+            }),
+        );
+        let dials: Vec<_> = (0..places.threads() + 2)
+            .map(|_| relay.dials.recv_timeout(Duration::from_secs(30)).unwrap())
+            .collect();
+        let by_role = |role| {
+            let mut ids: Vec<_> = dials
+                .iter()
+                .filter(|(hello, _)| hello.role == role)
+                .map(|(hello, _)| hello.connection_id.clone().unwrap())
+                .collect();
+            ids.sort();
+            ids
+        };
+        assert_eq!(by_role(RelayRole::HubData).len(), places.threads());
+        assert_eq!(by_role(RelayRole::HubDecline), ["caller-12", "caller-13"]);
+        drop(release);
+        link.stop();
+        link.join();
+    }
+
     /// A phone removed on the computer hears it through the relay too: the
     /// hub's clean close crosses the pipe as bytes, ahead of the relay's own
     /// close of the phone's socket.
@@ -1027,6 +1188,42 @@ mod tests {
             Err(hello::HelloError::Frame(FrameError::Closed))
         );
 
+        link.stop();
+        link.join();
+    }
+
+    /// The other side of a decline. Without it the relay answers `Timeout`, ten
+    /// seconds later.
+    #[test]
+    fn a_declined_caller_hears_from_a_real_relay_that_the_computer_is_busy() {
+        let places = Budget {
+            unproved: 8,
+            main: 0,
+            aside: 0,
+        };
+        let home = tempfile::tempdir().unwrap();
+        let endpoint = real_relay();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let released = Mutex::new(released);
+        let link = Arc::new(RelayLink::default());
+        start_link(
+            &link,
+            RelayRegistration {
+                endpoint: endpoint.clone(),
+                server_id: "server-1".to_string(),
+                certificate: Arc::new(load_or_create_certificate(home.path()).unwrap()),
+            },
+            LinkLimits::new(places, PRE_AUTH_BUDGET, REGISTER_TIMEOUT),
+            Arc::new(move |_, _| {
+                let _ = released.lock().unwrap().recv();
+            }),
+        );
+        wait_registered(&link);
+        let dial = || crate::test_phone::through_relay(&endpoint, "server-1");
+        let _served: Vec<_> = (0..places.threads()).map(|_| dial().unwrap()).collect();
+        let declined = dial().unwrap_err();
+        assert!(declined.contains("Busy"), "{declined}");
+        drop(release);
         link.stop();
         link.join();
     }
