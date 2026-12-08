@@ -1178,21 +1178,33 @@ describe("script test CI coverage", () => {
     },
   );
 
-  it("bounds each deadline-sensitive test by itself, never by its setup", () => {
-    const job = workflow.jobs["scripts-deadline"];
-    const [prepare, test] = job.steps.slice(-2);
-    expect(prepare.run).toBe("sh scripts/ci-script-test-user.sh prepare");
+  it.each([
+    ["scripts-vitest", "--project scripts", 15],
+    ["scripts-deadline", "${{ matrix.file }}", 5],
+  ])("bounds the %s tests by themselves, never by their setup", (name, target, minutes) => {
+    const job = workflow.jobs[name];
+    const test = job.steps.at(-1);
     expect(test.run).toBe(
-      "sh scripts/ci-script-test-user.sh run corepack pnpm exec vitest run ${{ matrix.file }}",
+      `sh scripts/ci-script-test-user.sh run corepack pnpm exec vitest run ${target}`,
     );
-    // The test keeps its 5-minute bound. Setup has its own, and the job bound
-    // leaves room for both, so slow provisioning cannot spend the test's time.
-    expect(test["timeout-minutes"]).toBe(5);
-    expect(prepare["timeout-minutes"]).toBeGreaterThan(0);
-    expect(job["timeout-minutes"]).toBeGreaterThan(
-      prepare["timeout-minutes"] + test["timeout-minutes"],
+    // The tests keep the job's former bound. Every setup step that downloads
+    // has its own, and the job bound leaves room for all of them, so slow
+    // provisioning cannot spend the tests' time.
+    expect(test["timeout-minutes"]).toBe(minutes);
+    const downloads = job.steps.filter((step) =>
+      /apt-get|ci-script-test-user\.sh prepare/.test(step.run ?? ""),
     );
-    // Nothing in the job waits on the apt mirror.
-    expect(job.steps.map((step) => step.run ?? "").join("\n")).not.toMatch(/apt-get/);
+    expect(downloads.length).toBeGreaterThan(0);
+    for (const step of downloads) expect(step["timeout-minutes"], step.name).toBeGreaterThan(0);
+    const bounded = job.steps.reduce((total, step) => total + (step["timeout-minutes"] ?? 0), 0);
+    expect(job["timeout-minutes"]).toBeGreaterThan(bounded);
+  });
+
+  it("keeps the apt mirror out of every split script job", () => {
+    for (const name of ["scripts-node", "scripts-deadline", "scripts-process"]) {
+      expect(workflow.jobs[name].steps.map((step) => step.run ?? "").join("\n")).not.toMatch(
+        /apt-get/,
+      );
+    }
   });
 });

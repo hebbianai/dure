@@ -68,7 +68,7 @@ case $action in
   provision-as-user)
     enter_test_user provision-as-user
     "$HOME/rustup-init" -y --no-modify-path --default-toolchain none
-    rustup install
+    rustup install --no-self-update
     pin_rust_toolchain
     rustc -vV
     corepack enable
