@@ -23,7 +23,11 @@ pub(crate) struct PairingStores {
 }
 
 /// Drops what computer `hub_id` gave this phone, because that computer removed
-/// the phone. Called under the device reset guard.
+/// the phone: it refused `refused_token`. Called under the device reset guard.
+///
+/// Nothing goes when this phone no longer holds that token for that computer.
+/// It paired with the computer again, or forgot it, while the refused
+/// connection was open: the refusal is about a pairing that is already gone.
 ///
 /// - The servers only it granted go, with their keys: it has taken the phone's
 ///   key off them, and the phone cannot put it back. Servers another computer
@@ -42,8 +46,18 @@ pub(crate) struct PairingStores {
 /// cleanup that failed part-way is finished by the next refusal.
 ///
 /// [`ServerEntry::granted_by`]: server_store::ServerEntry::granted_by
-pub(crate) fn take_back_grant(stores: &PairingStores, hub_id: &str) -> Result<(), CommandError> {
+pub(crate) fn take_back_grant(
+    stores: &PairingStores,
+    hub_id: &str,
+    refused_token: &str,
+) -> Result<(), CommandError> {
     let hubs = hub_store::load(&stores.hubs)?.hubs;
+    if !hubs
+        .iter()
+        .any(|hub| hub.id == hub_id && hub.token == refused_token)
+    {
+        return Ok(());
+    }
     let last_computer = hubs.iter().all(|hub| hub.id == hub_id);
 
     let mut document = server_store::load(&stores.servers)?;
@@ -102,13 +116,16 @@ mod tests {
     use identity_store::KeyRole;
     use std::path::Path;
 
+    /// The token every computer in these tests gave this phone.
+    const TOKEN: &str = "token-1";
+
     fn paired(id: &str) -> hub_store::HubEntry {
         hub_store::HubEntry {
             id: id.to_string(),
             box_label: id.to_string(),
             endpoint: "192.168.0.12:47823".to_string(),
             fingerprint: id.to_string(),
-            token: "token-1".to_string(),
+            token: TOKEN.to_string(),
             relay_endpoint: Some("relay.example:8787".to_string()),
             server_id: Some("server-1".to_string()),
             push_registration: Some(dure_hub_protocol::push::PUSH_REGISTRATION_VERSION),
@@ -248,7 +265,7 @@ mod tests {
         ];
         let stores = phone(root.path(), &[LAPTOP, DESKTOP], &servers);
 
-        take_back_grant(&stores, LAPTOP).unwrap();
+        take_back_grant(&stores, LAPTOP, TOKEN).unwrap();
 
         assert_eq!(
             servers_left(&stores, &servers),
@@ -257,7 +274,7 @@ mod tests {
         assert_eq!(hubs_left(&stores), [DESKTOP]);
         assert!(keeps_pairing_key(&stores));
 
-        take_back_grant(&stores, DESKTOP).unwrap();
+        take_back_grant(&stores, DESKTOP, TOKEN).unwrap();
 
         assert_eq!(servers_left(&stores, &servers), ["typed"]);
         assert!(hubs_left(&stores).is_empty());
@@ -272,10 +289,10 @@ mod tests {
         let servers: [Server; 2] = [("unattributed", true, &[]), ("typed", false, &[])];
         let stores = phone(root.path(), &[LAPTOP, DESKTOP], &servers);
 
-        take_back_grant(&stores, LAPTOP).unwrap();
+        take_back_grant(&stores, LAPTOP, TOKEN).unwrap();
         assert_eq!(servers_left(&stores, &servers), ["unattributed", "typed"]);
 
-        take_back_grant(&stores, DESKTOP).unwrap();
+        take_back_grant(&stores, DESKTOP, TOKEN).unwrap();
         assert_eq!(servers_left(&stores, &servers), ["typed"]);
         assert!(!keeps_pairing_key(&stores));
     }
@@ -292,9 +309,32 @@ mod tests {
         let stores = phone(root.path(), &[LAPTOP, DESKTOP], &servers);
         assert!(unpair_hub(&stores, DESKTOP).unwrap());
 
-        take_back_grant(&stores, LAPTOP).unwrap();
+        take_back_grant(&stores, LAPTOP, TOKEN).unwrap();
 
         assert_eq!(servers_left(&stores, &servers), ["desktop-box"]);
+        assert!(keeps_pairing_key(&stores));
+    }
+
+    /// A refusal that reaches the phone after it paired with that computer
+    /// again, or forgot it, is about the earlier pairing. It takes nothing.
+    #[test]
+    fn a_refusal_of_a_pairing_that_is_gone_takes_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let servers: [Server; 2] = [
+            ("laptop-box", true, &[LAPTOP]),
+            ("desktop-box", true, &[DESKTOP]),
+        ];
+        let stores = phone(root.path(), &[LAPTOP, DESKTOP], &servers);
+
+        take_back_grant(&stores, LAPTOP, "token-0").unwrap();
+        assert!(unpair_hub(&stores, DESKTOP).unwrap());
+        take_back_grant(&stores, DESKTOP, TOKEN).unwrap();
+
+        assert_eq!(
+            servers_left(&stores, &servers),
+            ["laptop-box", "desktop-box"]
+        );
+        assert_eq!(hubs_left(&stores), [LAPTOP]);
         assert!(keeps_pairing_key(&stores));
     }
 
@@ -310,11 +350,11 @@ mod tests {
         std::fs::remove_file(&pairing_key).unwrap();
         std::fs::create_dir(&pairing_key).unwrap();
 
-        assert!(take_back_grant(&stores, LAPTOP).is_err());
+        assert!(take_back_grant(&stores, LAPTOP, TOKEN).is_err());
         assert_eq!(hubs_left(&stores), [LAPTOP]);
 
         std::fs::remove_dir(&pairing_key).unwrap();
-        take_back_grant(&stores, LAPTOP).unwrap();
+        take_back_grant(&stores, LAPTOP, TOKEN).unwrap();
         assert!(servers_left(&stores, &servers).is_empty());
         assert!(hubs_left(&stores).is_empty());
     }
