@@ -4,6 +4,7 @@ mod causal_reports;
 mod controller_input;
 mod dialog_answer;
 mod draft_resolution;
+mod emptied_line;
 mod held_prompts;
 mod input_while_working;
 mod interrupt_request;
