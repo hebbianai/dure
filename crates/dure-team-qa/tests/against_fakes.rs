@@ -27,15 +27,6 @@ fn host(fault: Fault) -> FakeHost {
     FakeHost::start(&relay(), Clocks::FAST, fault).expect("the relay takes the fake host")
 }
 
-/// The flood a member is to get through, with less patience than the fake's
-/// pre-auth deadline: a host that keeps strangers until then is caught.
-fn flood() -> flood::Flood {
-    flood::Flood {
-        patience: Clocks::FAST.frame * 3 / 4,
-        ..flood::Flood::default()
-    }
-}
-
 #[test]
 fn the_relay_cut_the_contract_clocks_name_is_the_relays() {
     assert_eq!(Clocks::CONTRACT.relay_idle, dure_relay::PIPE_IDLE_TIMEOUT);
@@ -45,7 +36,7 @@ fn the_relay_cut_the_contract_clocks_name_is_the_relays() {
 fn a_host_that_keeps_the_contract_passes_every_scenario() {
     let runs = [
         thread::spawn(|| hostile_member::run(&host(Fault::None))),
-        thread::spawn(|| flood::run(&host(Fault::None), flood())),
+        thread::spawn(|| flood::run(&host(Fault::None), flood::Flood::default())),
         thread::spawn(|| idle_watch::run(&host(Fault::None))),
         thread::spawn(|| versions::run(&host(Fault::None))),
     ];
@@ -105,7 +96,7 @@ fn the_hostile_member_scenario_sees_a_host_that_gives_a_member_too_much() {
 #[test]
 fn the_flood_scenario_sees_a_pool_that_strangers_can_fill() {
     each_fault_is_seen(
-        |host| flood::run(host, flood()),
+        |host| flood::run(host, flood::Flood::default()),
         &[
             (Fault::RefusesWhenFull, flood::MEMBERS_REACH),
             (Fault::RefusesWhenFull, flood::OWNER_REACHES),

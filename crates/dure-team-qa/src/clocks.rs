@@ -8,6 +8,10 @@ use std::time::Duration;
 /// (contract 9.3).
 pub const QUIET_AFTER: Duration = Duration::from_secs(8);
 
+/// How long a host keeps a connection that has proved nothing (the hub's
+/// `PRE_AUTH_BUDGET`, `crates/dure-app/phone-hub/src/server.rs`).
+pub const PRE_AUTH: Duration = Duration::from_secs(30);
+
 /// How long the relay lets one direction of a connection say nothing
 /// (`dure_relay::PIPE_IDLE_TIMEOUT`, held equal by a test).
 pub const RELAY_IDLE: Duration = Duration::from_secs(15 * 60);
@@ -31,6 +35,8 @@ pub struct Clocks {
     pub ping_timeout: Duration,
     /// How long the relay lets one direction say nothing before it cuts.
     pub relay_idle: Duration,
+    /// How long a host keeps a connection that has proved nothing.
+    pub pre_auth: Duration,
 }
 
 impl Clocks {
@@ -40,6 +46,7 @@ impl Clocks {
         ping: TEAM_PING_INTERVAL,
         ping_timeout: TEAM_PING_TIMEOUT,
         relay_idle: RELAY_IDLE,
+        pre_auth: PRE_AUTH,
     };
 
     /// The clocks of the fakes: a watch outlives the relay's cut in a few
@@ -50,6 +57,7 @@ impl Clocks {
         ping: Duration::from_millis(400),
         ping_timeout: Duration::from_millis(2_000),
         relay_idle: Duration::from_millis(3_000),
+        pre_auth: Duration::from_secs(20),
     };
 }
 
@@ -60,13 +68,14 @@ mod tests {
     /// The order the contract's clocks keep, which a scenario relies on: a
     /// quiet host still writes before a client gives up, a pinging client
     /// survives a late ping or two, and the host ends a silent watch before
-    /// the relay would.
+    /// the relay would; a caller has at least a frame's wait to say hello.
     #[test]
     fn the_clocks_keep_the_contracts_order() {
         for clocks in [Clocks::CONTRACT, Clocks::FAST] {
             assert!(clocks.quiet < clocks.frame, "{clocks:?}");
             assert!(clocks.ping * 3 <= clocks.ping_timeout, "{clocks:?}");
             assert!(clocks.ping_timeout < clocks.relay_idle, "{clocks:?}");
+            assert!(clocks.frame <= clocks.pre_auth, "{clocks:?}");
         }
     }
 }

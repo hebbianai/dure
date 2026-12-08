@@ -28,8 +28,6 @@ pub struct Flood {
     pub strangers: usize,
     /// How long a stranger waits to dial again once dropped.
     pub pause: Duration,
-    /// How long a member keeps trying during the flood.
-    pub patience: Duration,
 }
 
 impl Default for Flood {
@@ -37,7 +35,6 @@ impl Default for Flood {
         Self {
             strangers: 24,
             pause: Duration::from_millis(200),
-            patience: Duration::from_secs(20),
         }
     }
 }
@@ -50,7 +47,7 @@ pub fn run(host: &dyn HostUnderTest, flood: Flood) -> Report {
     let clocks = host.clocks();
     let flood_over = AtomicBool::new(false);
 
-    let (held, members_reach, owner_reaches, dials) = thread::scope(|scope| {
+    let (settled, held, members_reach, owner_reaches) = thread::scope(|scope| {
         // The watch pings all through the flood, as an app's does, and is let
         // go however this scope ends: a panic here must not leave the scope
         // waiting for it.
@@ -61,44 +58,48 @@ pub fn run(host: &dyn HostUnderTest, flood: Flood) -> Report {
         });
 
         let strangers = Strangers::start(host, flood);
-        strangers.wait_until_held(flood.strangers, clocks.frame);
-        // Everyone tries at once, so all of them try while the same
-        // strangers hold their places.
+        // Once every stranger has dialled, the pool is as full as they can
+        // make it. Everyone then tries at once, and gives up within half the
+        // host's pre-auth deadline: a host that keeps strangers until that
+        // deadline, as the hub's single count does today, turns every one of
+        // them away.
+        let settled = strangers.settle(clocks.pre_auth / 2);
+        let patience = clocks.pre_auth / 2;
         let tries: Vec<_> = members
             .iter()
-            .map(|member| scope.spawn(move || reach(host, member, flood.patience)))
+            .map(|member| scope.spawn(move || reach(host, member, patience)))
             .collect();
-        let owner_reaches = reach(host, &owner, flood.patience);
+        let owner_reaches = reach(host, &owner, patience);
         let members_reach = tries
             .into_iter()
             .try_for_each(|attempt| attempt.join().expect("a member's attempt"));
-        let dials = strangers.stop();
+        strangers.stop();
 
         drop(let_go);
         let held = held.map(|holding| holding.join().expect("the watch"));
-        (held, members_reach, owner_reaches, dials)
+        (settled, held, members_reach, owner_reaches)
     });
-    report.check(MEMBERS_REACH, members_reach);
-    report.check(OWNER_REACHES, owner_reaches);
+    // Nothing that happened is evidence if the flood never got going.
+    let flooded = |seen: Result<(), String>| settled.clone().and(seen);
+    report.check(MEMBERS_REACH, flooded(members_reach));
+    report.check(OWNER_REACHES, flooded(owner_reaches));
     report.check(
         WATCH_SURVIVES,
-        held.and_then(|held| match held.ended {
+        flooded(held.and_then(|held| match held.ended {
             Some(ending) => Err(format!("after {:?} the watch ended: {ending}", held.lasted)),
             None if held.longest_gap >= clocks.frame => {
                 Err(format!("{:?} passed without a frame", held.longest_gap))
             }
             None => Ok(()),
-        }),
+        })),
     );
     report.check(
         MEMBERS_RECOVER,
-        if dials < flood.strangers {
-            Err(format!("the flood dialled only {dials} times"))
-        } else {
+        flooded(
             members
                 .iter()
-                .try_for_each(|member| answered(&ask_hello(host, member)))
-        },
+                .try_for_each(|member| answered(&ask_hello(host, member))),
+        ),
     );
     report
 }
@@ -113,29 +114,29 @@ fn reach(host: &dyn HostUnderTest, member: &Member, patience: Duration) -> Resul
 /// the host drops it, and dials again.
 struct Strangers {
     stop: Arc<AtomicBool>,
-    /// Connections that are open now.
-    held: Arc<AtomicUsize>,
-    /// Dials made so far.
-    dials: Arc<AtomicUsize>,
+    /// Strangers whose first dial has come back, held or turned away.
+    settled: Arc<AtomicUsize>,
+    count: usize,
     threads: Vec<thread::JoinHandle<()>>,
 }
 
 impl Strangers {
     fn start(host: &dyn HostUnderTest, flood: Flood) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
-        let held = Arc::new(AtomicUsize::new(0));
-        let dials = Arc::new(AtomicUsize::new(0));
+        let settled = Arc::new(AtomicUsize::new(0));
         let wait = host.clocks().frame;
         let threads = (0..flood.strangers)
             .map(|_| {
                 let device = Device::new(host.team_address());
-                let (stop, held, dials) =
-                    (Arc::clone(&stop), Arc::clone(&held), Arc::clone(&dials));
+                let (stop, settled) = (Arc::clone(&stop), Arc::clone(&settled));
                 thread::spawn(move || {
+                    let mut first = true;
                     while !stop.load(Ordering::SeqCst) {
-                        dials.fetch_add(1, Ordering::SeqCst);
-                        if let Ok(mut session) = device.connect(wait) {
-                            held.fetch_add(1, Ordering::SeqCst);
+                        let dialled = device.connect(wait);
+                        if std::mem::take(&mut first) {
+                            settled.fetch_add(1, Ordering::SeqCst);
+                        }
+                        if let Ok(mut session) = dialled {
                             // Ends when the host drops it; a frame from the
                             // host would end it too, and none comes before a
                             // hello.
@@ -143,7 +144,6 @@ impl Strangers {
                                 && matches!(session.poll(Duration::from_millis(50)), Ok(None))
                             {
                             }
-                            held.fetch_sub(1, Ordering::SeqCst);
                         }
                         thread::sleep(flood.pause);
                     }
@@ -152,32 +152,34 @@ impl Strangers {
             .collect();
         Self {
             stop,
-            held,
-            dials,
+            settled,
+            count: flood.strangers,
             threads,
         }
     }
 
-    /// Wait until `count` connections were made at least once, at most
-    /// `within`.
-    fn wait_until_held(&self, count: usize, within: Duration) {
-        let _ = retrying(within, || {
-            if self.dials.load(Ordering::SeqCst) >= count && self.held.load(Ordering::SeqCst) > 0 {
+    /// Wait, at most `within`, until every stranger's first dial has come
+    /// back.
+    fn settle(&self, within: Duration) -> Result<(), String> {
+        retrying(within, || {
+            let settled = self.settled.load(Ordering::SeqCst);
+            if settled >= self.count {
                 Ok(())
             } else {
-                Err(String::new())
+                Err(format!(
+                    "the flood never got going: {settled} of {} strangers dialled",
+                    self.count
+                ))
             }
-        });
+        })
     }
 
-    /// Stop the flood and close its connections. Returns how many dials it
-    /// made.
-    fn stop(mut self) -> usize {
+    /// Stop the flood and close its connections.
+    fn stop(mut self) {
         self.stop.store(true, Ordering::SeqCst);
         for thread in self.threads.drain(..) {
             let _ = thread.join();
         }
-        self.dials.load(Ordering::SeqCst)
     }
 }
 

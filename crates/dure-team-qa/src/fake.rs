@@ -290,7 +290,7 @@ impl Shared {
         else {
             return;
         };
-        let _ = session.read_hello(self.clocks.frame);
+        let _ = session.read_hello(self.clocks.pre_auth);
         self.say_nothing(session);
     }
 
@@ -306,7 +306,7 @@ impl Shared {
             self.leave_pool(ticket);
             return;
         };
-        let hello = session.read_hello(self.clocks.frame);
+        let hello = session.read_hello(self.clocks.pre_auth);
         let Ok(hello) = hello else {
             if self.fault != Fault::KeepsEndedInPool {
                 self.leave_pool(ticket);
