@@ -379,6 +379,7 @@ pnpm verify:frontend
 pnpm test:scripts
 pnpm verify:push:mobile-web
 pnpm hub-protocol:verify
+pnpm hub-client:verify
 pnpm verify:push:hmux-core
 pnpm app:verify
 ```
@@ -447,8 +448,8 @@ searches the 500 first-parent commits before the run's commit. If the lookup
 fails, the run fails; if it finds no checked commit, the run starts from the
 oldest commit searched and runs the complete checks. Manual dispatches are never
 cancelled. Mobile web, app core and relay
-checks run on Linux, and the shared desktop/mobile protocol is formatted, tested
-and linted on Linux, Windows and macOS. Hmux and desktop checks run on macOS
+checks run on Linux, and the shared desktop/mobile protocol and the hub client
+that speaks it are formatted, tested and linted on Linux, Windows and macOS. Hmux and desktop checks run on macOS
 ARM64, the only host on which the pinned Ghostty build inputs can prepare the
 terminal core that Hmux and the desktop's Hmux runtime sidecar link. These jobs use hosted runners with read-only repository permissions; they do
 not use publisher credentials or maintainer machines. Platform-native

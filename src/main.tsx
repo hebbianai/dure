@@ -388,6 +388,16 @@ if (import.meta.env.DEV && qaParams.has("qaProjectRepository")) {
 	import("./qa/spacesPaneMove")
 		.then(({ SpacesPaneMoveQaRoot }) => root.render(<SpacesPaneMoveQaRoot />))
 		.catch((error) => renderEntryFailure(error));
+} else if (import.meta.env.DEV && qaParams.has("qaTeamChannels")) {
+	Promise.all([import("./qa/teamChannels"), import("./qa/teamChannelsFixture")])
+		.then(([{ TeamChannelsQaRoot }, { teamChannelsScenario }]) =>
+			root.render(
+				<TeamChannelsQaRoot
+					scenario={teamChannelsScenario(qaParams.get("qaTeamChannels"))}
+				/>,
+			),
+		)
+		.catch((error) => renderEntryFailure(error));
 } else if (import.meta.env.DEV && qaParams.has("qaRepositoryQuickStart")) {
 	import("./qa/repositoryQuickStart")
 		.then(({ RepositoryQuickStartQaRoot }) =>
