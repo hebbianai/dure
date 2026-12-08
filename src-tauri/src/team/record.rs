@@ -183,10 +183,12 @@ struct Saved {
     seal: String,
 }
 
-/// Where one record is, and where its next generation waits.
+/// Where one record is, where its next generation waits, and where it goes
+/// while it is forgotten.
 struct Files {
     current: PathBuf,
     next: PathBuf,
+    gone: PathBuf,
 }
 
 #[derive(Clone, Copy)]
@@ -201,8 +203,9 @@ enum Lock {
 /// generation; then the item of the generation before is deleted; then the
 /// staged file takes the record's place. That deletion is when the write
 /// happens. Before it the record is the older file; after it only the staged
-/// one holds, and the next read finishes the write. So no older copy holds
-/// once a write has happened, whatever stops in between.
+/// one holds, and the next read finishes the write before anything reads the
+/// record. So no older copy holds once a write has happened, whatever stops
+/// in between.
 ///
 /// One write at a time, also across processes: a lock file in the
 /// directory orders them, and reads wait for a write to end.
@@ -238,17 +241,25 @@ impl Organizations {
     /// Every record in this home, in the order of their names. One that
     /// can't be read, or fails its check, is in the list as its error.
     pub fn list(&self) -> Result<Vec<Result<Kept, RecordError>>, RecordError> {
-        let _lock = self.lock(Lock::Read)?;
+        let Some(_lock) = self.lock(Lock::Read)? else {
+            return Ok(Vec::new());
+        };
         Ok(self.ids()?.iter().map(|id| self.open(id)).collect())
     }
 
-    /// The record of `organization`, compared byte for byte. One that names
-    /// it and fails its check is that error.
+    /// The record of `organization`, compared byte for byte. A record that
+    /// fails its check is that error if one of its files names the
+    /// organization.
     pub fn find(&self, organization: &OrgId) -> Result<Option<Kept>, RecordError> {
-        let _lock = self.lock(Lock::Read)?;
+        let Some(_lock) = self.lock(Lock::Read)? else {
+            return Ok(None);
+        };
         for id in self.ids()? {
-            if self.names(&id, organization)? {
-                return self.open(&id).map(Some);
+            match self.open(&id) {
+                Ok(kept) if kept.joined.organization == *organization => return Ok(Some(kept)),
+                Ok(_) => {}
+                Err(error) if self.names(&id, organization)? => return Err(error),
+                Err(_) => {}
             }
         }
         Ok(None)
@@ -265,15 +276,19 @@ impl Organizations {
         )
     }
 
-    /// Writes how far the device has come, as the next generation of the
-    /// record as it is kept now. The pins stay as they were added.
-    pub fn record_progress(&self, kept: &Kept, progress: Progress) -> Result<Kept, RecordError> {
+    /// Changes how far the device has come, from the record as it is kept
+    /// now and under the lock, so two changes are never one lost in the
+    /// other. The pins stay as they were added. Gives the record as written
+    /// and what `change` returned.
+    pub fn update_progress<T>(
+        &self,
+        kept: &Kept,
+        change: impl FnOnce(&mut Progress) -> T,
+    ) -> Result<(Kept, T), RecordError> {
         let _lock = self.lock(Lock::Write)?;
         let current = self.open(&kept.id)?;
-        let joined = Joined {
-            progress,
-            ..current.joined
-        };
+        let mut joined = current.joined;
+        let changed = change(&mut joined.progress);
         let next = next(current.id, current.generation + 1, &joined)?;
         self.stage(&next)?;
         // The write happens here.
@@ -281,17 +296,32 @@ impl Organizations {
             self.unstage(&next);
             return Err(RecordError::Keystore(error));
         }
+        crash_point("committed");
         self.place(&next);
-        Ok(next)
+        Ok((next, changed))
     }
 
     /// Deletes the record and its seal. Only a record whose seal holds is
-    /// deleted: trusted state that fails its check drops nothing.
+    /// deleted: trusted state that fails its check drops nothing. A record
+    /// that is not there is `Missing`, and nothing is deleted for it.
     pub fn forget(&self, kept: &Kept) -> Result<(), RecordError> {
         let _lock = self.lock(Lock::Write)?;
+        let files = self.files(&kept.id)?;
         let generation = match self.open(&kept.id) {
-            Ok(current) => current.generation,
-            Err(RecordError::Missing) => kept.generation,
+            Ok(current) => {
+                // Only a staged file that does not hold can be left here.
+                remove(&files.next)?;
+                // Hidden first: from here nothing lists the record or holds
+                // its organization.
+                std::fs::rename(&files.current, &files.gone).map_err(io)?;
+                let _ = sync_directory(&self.directory);
+                crash_point("hidden");
+                current.generation
+            }
+            // A forget that stopped after hiding the record finishes.
+            Err(RecordError::Missing) => {
+                gone_generation(&files.gone).ok_or(RecordError::Missing)?
+            }
             Err(error) => return Err(error),
         };
         // The record ends here: without these items no copy of it holds. A
@@ -299,22 +329,16 @@ impl Organizations {
         for generation in [generation, generation + 1] {
             Seal::remove(&self.keystore, &kept.id, generation).map_err(RecordError::Keystore)?;
         }
-        let files = self.files(&kept.id)?;
-        for path in [&files.next, &files.current] {
-            match std::fs::remove_file(path) {
-                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                    return Err(io(error))
-                }
-                _ => {}
-            }
-        }
+        crash_point("unsealed");
+        remove(&files.gone)?;
         let _ = sync_directory(&self.directory);
         Ok(())
     }
 
     /// The record `id` as it is now. A staged generation that holds is the
-    /// newest one, and reading it finishes its write; one that does not hold
-    /// was undone, or is not this app's, and the record is its own file.
+    /// newest one: its write is finished before it is read, and until that
+    /// succeeds the record is the error. A staged file that does not hold was
+    /// undone, or is not this app's, and the record is its own file.
     fn open(&self, id: &str) -> Result<Kept, RecordError> {
         let files = self.files(id)?;
         match self.open_file(&files.next, id) {
@@ -372,8 +396,11 @@ impl Organizations {
     fn stage(&self, kept: &Kept) -> Result<(), RecordError> {
         let seal =
             Seal::add(&self.keystore, &kept.id, kept.generation).map_err(RecordError::Keystore)?;
+        crash_point("sealed");
         self.write_staged(kept, &seal)
-            .inspect_err(|_| self.unstage(kept))
+            .inspect_err(|_| self.unstage(kept))?;
+        crash_point("staged");
+        Ok(())
     }
 
     fn write_staged(&self, kept: &Kept, seal: &Seal) -> Result<(), RecordError> {
@@ -396,7 +423,8 @@ impl Organizations {
         file.write_all(&bytes)
             .and_then(|()| file.as_file().sync_all())
             .map_err(io)?;
-        // A staged file left by a write that never happened is replaced.
+        // Only a staged file that does not hold is ever here to replace: a
+        // write reads the record, which finishes one that does, first.
         file.persist(self.files(&kept.id)?.next)
             .map_err(|error| io(error.error))?;
         sync_directory(&self.directory)
@@ -416,23 +444,30 @@ impl Organizations {
     fn place(&self, kept: &Kept) {
         if let Ok(files) = self.files(&kept.id) {
             if std::fs::rename(&files.next, &files.current).is_ok() {
+                crash_point("placed");
                 let _ = sync_directory(&self.directory);
             }
         }
     }
 
     /// Finishes the write of a staged generation that holds. Until the item
-    /// before it is gone the older file holds too, so nothing reads the
-    /// record before that deletion succeeds.
+    /// before it is gone the older file holds too, and until the staged file
+    /// has taken its place a later write could not stage beside it.
     fn finish(&self, next: &Kept, files: &Files) -> Result<(), RecordError> {
         if next.generation > 1 {
             Seal::remove(&self.keystore, &next.id, next.generation - 1)
                 .map_err(RecordError::Keystore)?;
         }
-        if std::fs::rename(&files.next, &files.current).is_ok() {
-            let _ = sync_directory(&self.directory);
+        crash_point("finished");
+        match std::fs::rename(&files.next, &files.current) {
+            Ok(()) => {
+                let _ = sync_directory(&self.directory);
+                Ok(())
+            }
+            // Another reader finished it first.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(io(error)),
         }
-        Ok(())
     }
 
     fn holds(&self, organization: &OrgId) -> Result<bool, RecordError> {
@@ -466,7 +501,8 @@ impl Organizations {
         }))
     }
 
-    /// The names of the records in this home, each once, in order.
+    /// The names of the records in this home, each once, in order. A record
+    /// being forgotten is not one of them.
     fn ids(&self) -> Result<Vec<String>, RecordError> {
         let entries = match std::fs::read_dir(&self.directory) {
             Ok(entries) => entries,
@@ -492,14 +528,17 @@ impl Organizations {
         if !is_id(id) {
             return Err(RecordError::Misplaced);
         }
+        let file = |extension| self.directory.join(format!("{id}.{extension}"));
         Ok(Files {
-            current: self.directory.join(format!("{id}.json")),
-            next: self.directory.join(format!("{id}.next")),
+            current: file("json"),
+            next: file("next"),
+            gone: file("gone"),
         })
     }
 
     /// Holds the directory's lock until dropped: shared to read, exclusive
-    /// to write. Reading a home with no records needs none.
+    /// to write. A home with no records has nothing to read and gives no
+    /// lock.
     fn lock(&self, lock: Lock) -> Result<Option<std::fs::File>, RecordError> {
         if matches!(lock, Lock::Read) && !self.directory.exists() {
             return Ok(None);
@@ -533,6 +572,36 @@ fn next(id: String, generation: u64, joined: &Joined) -> Result<Kept, RecordErro
         generation,
         joined: serde_json::from_slice(&body).map_err(io)?,
     })
+}
+
+/// The generation a hidden record was at. Unchecked: it only says which of
+/// that record's own items to delete.
+fn gone_generation(path: &Path) -> Option<u64> {
+    #[derive(Deserialize)]
+    struct Generation {
+        generation: u64,
+    }
+    let bytes = std::fs::read(path).ok()?;
+    serde_json::from_slice::<Generation>(&bytes)
+        .ok()
+        .map(|saved| saved.generation)
+}
+
+/// Deletes a file. One that is already gone is deleted.
+fn remove(path: &Path) -> Result<(), RecordError> {
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(io(error)),
+        _ => Ok(()),
+    }
+}
+
+/// Where a test stops a write as a crash would: nothing after it runs, and
+/// nothing is undone. It does nothing outside tests.
+fn crash_point(point: &'static str) {
+    #[cfg(test)]
+    tests::crash_at(point);
+    #[cfg(not(test))]
+    let _ = point;
 }
 
 /// A new name for a record: 16 random bytes in lowercase hex.
@@ -622,6 +691,36 @@ mod tests {
         }
     }
 
+    /// Moves the record's cursor to `cursor`.
+    fn advance(
+        organizations: &Organizations,
+        kept: &Kept,
+        cursor: u64,
+    ) -> Result<Kept, RecordError> {
+        organizations
+            .update_progress(kept, |progress| progress.cursor = cursor)
+            .map(|(kept, ())| kept)
+    }
+
+    thread_local! {
+        static CRASH: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+    }
+
+    pub(super) fn crash_at(point: &'static str) {
+        if CRASH.get() == Some(point) {
+            panic!("the app stopped at {point}");
+        }
+    }
+
+    /// Runs `run` as if the app stopped at `point`; says whether it got
+    /// there.
+    fn stopping_at(point: &'static str, run: impl FnOnce()) -> bool {
+        CRASH.set(Some(point));
+        let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).is_err();
+        CRASH.set(None);
+        stopped
+    }
+
     /// Changes one field of the file's record, as another program could.
     fn change(path: &Path, field: &str, value: serde_json::Value) {
         let mut saved: serde_json::Value =
@@ -705,8 +804,9 @@ mod tests {
         let hello = uses.send();
         assert_eq!(uses.opened(hello, 1), Use::Own);
         let _waiting = uses.send();
-        let progress = Progress { cursor: 42, uses };
-        let next = organizations.record_progress(&kept, progress).unwrap();
+        let (next, ()) = organizations
+            .update_progress(&kept, |progress| *progress = Progress { cursor: 42, uses })
+            .unwrap();
         assert_eq!(next.generation, 2);
         assert_eq!(next.joined().progress.cursor, 42);
         assert_eq!(
@@ -732,7 +832,7 @@ mod tests {
         let kept = organizations.add(joined("org-harbor")).unwrap();
         let path = file(&organizations, &kept);
         let older = std::fs::read(&path).unwrap();
-        let next = organizations.record_progress(&kept, at(7)).unwrap();
+        let next = advance(&organizations, &kept, 7).unwrap();
         let newer = std::fs::read(&path).unwrap();
         std::fs::write(&path, &older).unwrap();
         assert_eq!(only(&organizations), Err(RecordError::Tampered));
@@ -756,13 +856,7 @@ mod tests {
         assert!(!holds(&organizations, &kept, 1));
         assert!(!staged(&organizations, &kept).exists());
         // Now the older file is an older copy.
-        assert_eq!(
-            organizations
-                .record_progress(&next, at(6))
-                .unwrap()
-                .generation,
-            3
-        );
+        assert_eq!(advance(&organizations, &next, 6).unwrap().generation, 3);
 
         // The staged file taken away before reading: the write never was.
         let (_temporary, organizations) = home();
@@ -797,7 +891,7 @@ mod tests {
         // The next generation's item is there, and no file has it.
         Seal::add(&organizations.keystore, kept.id(), 2).unwrap();
         assert_eq!(only(&organizations), Ok(kept.clone()));
-        let next = organizations.record_progress(&kept, at(3)).unwrap();
+        let next = advance(&organizations, &kept, 3).unwrap();
         assert_eq!(only(&organizations), Ok(next));
     }
 
@@ -809,9 +903,9 @@ mod tests {
             for writer in 0..2_u64 {
                 let (organizations, kept) = (organizations.clone(), kept.clone());
                 scope.spawn(move || {
-                    for step in 0..10 {
+                    for _ in 0..10 {
                         organizations
-                            .record_progress(&kept, at(writer * 100 + step))
+                            .update_progress(&kept, |progress| progress.cursor += 1 + writer)
                             .unwrap();
                         organizations.list().unwrap().remove(0).unwrap();
                     }
@@ -820,6 +914,8 @@ mod tests {
         });
         let last = only(&organizations).unwrap();
         assert_eq!(last.generation, 21);
+        // No change was lost in another.
+        assert_eq!(last.joined().progress.cursor, 10 + 20);
         for generation in 1..21 {
             assert!(!holds(&organizations, &kept, generation), "{generation}");
         }
@@ -941,22 +1037,149 @@ mod tests {
     fn a_forgotten_record_and_its_seals_are_gone() {
         let (_temporary, organizations) = home();
         let kept = organizations.add(joined("org-harbor")).unwrap();
-        let next = organizations.record_progress(&kept, at(1)).unwrap();
+        let next = advance(&organizations, &kept, 1).unwrap();
         // A write cut short left the generation after it.
         Seal::add(&organizations.keystore, kept.id(), 3).unwrap();
         // A stale `Kept` forgets the record as it is now.
         organizations.forget(&kept).unwrap();
-        organizations.forget(&kept).unwrap();
+        assert_eq!(organizations.forget(&kept), Err(RecordError::Missing));
         assert_eq!(organizations.list(), Ok(Vec::new()));
+        assert!(std::fs::read_dir(&organizations.directory)
+            .unwrap()
+            .all(|entry| entry.unwrap().file_name() == ".lock"));
         for generation in 1..=3 {
             assert!(!holds(&organizations, &kept, generation), "{generation}");
         }
-        assert_eq!(
-            organizations.record_progress(&next, at(2)),
-            Err(RecordError::Missing)
-        );
+        assert_eq!(advance(&organizations, &next, 2), Err(RecordError::Missing));
         // The organization can be added again.
         organizations.add(joined("org-harbor")).unwrap();
+    }
+
+    #[test]
+    fn a_record_that_is_not_there_is_not_forgotten() {
+        let (temporary, organizations) = home();
+        let kept = organizations.add(joined("org-harbor")).unwrap();
+        let kept = advance(&organizations, &kept, 1).unwrap();
+        let away = temporary.path().join("away.json");
+        std::fs::rename(file(&organizations, &kept), &away).unwrap();
+        assert_eq!(organizations.forget(&kept), Err(RecordError::Missing));
+        // Nothing was deleted, so the record put back still holds, and is
+        // forgotten when it is there.
+        assert!(holds(&organizations, &kept, 2));
+        std::fs::rename(&away, file(&organizations, &kept)).unwrap();
+        assert_eq!(only(&organizations), Ok(kept.clone()));
+        organizations.forget(&kept).unwrap();
+        assert_eq!(organizations.list(), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn a_write_stopped_at_any_step_never_lets_an_older_copy_hold() {
+        for point in ["sealed", "staged", "committed", "placed"] {
+            let (_temporary, organizations) = home();
+            let kept = organizations.add(joined("org-harbor")).unwrap();
+            let older = std::fs::read(file(&organizations, &kept)).unwrap();
+            assert!(stopping_at(point, || {
+                let _ = advance(&organizations, &kept, 9);
+            }));
+            let now = only(&organizations).unwrap();
+            assert!(!staged(&organizations, &kept).exists(), "{point}");
+            if now.generation == 2 {
+                // The write happened: the older copy, put back, does not.
+                assert_eq!(now.joined().progress.cursor, 9, "{point}");
+                std::fs::write(file(&organizations, &kept), &older).unwrap();
+                assert_eq!(only(&organizations), Err(RecordError::Tampered), "{point}");
+            } else {
+                // It never did: the record is as it was, and writes go on.
+                assert_eq!(now, kept, "{point}");
+                assert_eq!(advance(&organizations, &now, 9).unwrap().generation, 2);
+            }
+        }
+    }
+
+    #[test]
+    fn an_add_stopped_at_any_step_leaves_one_record_or_none() {
+        for (point, kept) in [("sealed", false), ("staged", true), ("placed", true)] {
+            let (_temporary, organizations) = home();
+            assert!(stopping_at(point, || {
+                let _ = organizations.add(joined("org-harbor"));
+            }));
+            // Joining again before anything reads it: a staged record holds
+            // its organization as one in place does.
+            let again = organizations.add(joined("org-harbor"));
+            if kept {
+                assert_eq!(again, Err(RecordError::Exists), "{point}");
+            } else {
+                assert!(again.is_ok(), "{point}");
+            }
+            assert!(only(&organizations).is_ok(), "{point}");
+        }
+    }
+
+    #[test]
+    fn a_forget_stopped_at_any_step_is_finished_by_the_next() {
+        for point in ["hidden", "unsealed"] {
+            let (_temporary, organizations) = home();
+            let kept = organizations.add(joined("org-harbor")).unwrap();
+            let kept = advance(&organizations, &kept, 1).unwrap();
+            let copy = std::fs::read(file(&organizations, &kept)).unwrap();
+            assert!(stopping_at(point, || {
+                let _ = organizations.forget(&kept);
+            }));
+            // Nothing lists it, and its organization can be joined again.
+            assert_eq!(organizations.list(), Ok(Vec::new()), "{point}");
+            assert_eq!(organizations.find(&kept.joined().organization), Ok(None));
+            if point == "unsealed" {
+                // Its seal is gone: a copy put back does not hold.
+                std::fs::write(file(&organizations, &kept), &copy).unwrap();
+                assert_eq!(only(&organizations), Err(RecordError::Tampered));
+                std::fs::remove_file(file(&organizations, &kept)).unwrap();
+            }
+            organizations.forget(&kept).unwrap();
+            assert!(!holds(&organizations, &kept, kept.generation), "{point}");
+            assert!(std::fs::read_dir(&organizations.directory)
+                .unwrap()
+                .all(|entry| entry.unwrap().file_name() == ".lock"));
+        }
+    }
+
+    #[test]
+    fn a_write_whose_finish_fails_stops_until_it_can_be_finished() {
+        let (_temporary, organizations) = home();
+        let kept = organizations.add(joined("org-harbor")).unwrap();
+        // The write happened and stopped before the staged file took the
+        // record's place, and that place can't be taken now.
+        assert!(stopping_at("committed", || {
+            let _ = advance(&organizations, &kept, 5);
+        }));
+        let place = file(&organizations, &kept);
+        std::fs::remove_file(&place).unwrap();
+        std::fs::create_dir_all(place.join("blocking")).unwrap();
+        assert!(matches!(only(&organizations), Err(RecordError::Io(_))));
+        assert!(matches!(
+            advance(&organizations, &kept, 6),
+            Err(RecordError::Io(_))
+        ));
+        // Nothing was lost: once the place is free, the write it held is the
+        // record.
+        std::fs::remove_dir_all(&place).unwrap();
+        let now = only(&organizations).unwrap();
+        assert_eq!((now.generation, now.joined().progress.cursor), (2, 5));
+    }
+
+    #[test]
+    fn a_staged_file_naming_another_organization_finds_nothing() {
+        let (_temporary, organizations) = home();
+        let kept = organizations.add(joined("org-y")).unwrap();
+        std::fs::write(
+            staged(&organizations, &kept),
+            br#"{"joined":{"organization":"org-x"}}"#,
+        )
+        .unwrap();
+        assert_eq!(organizations.find(&OrgId::new("org-x").unwrap()), Ok(None));
+        assert_eq!(
+            organizations.find(&OrgId::new("org-y").unwrap()),
+            Ok(Some(kept))
+        );
     }
 
     #[test]
