@@ -11,17 +11,20 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use dure_phone_hub::team_gate::{
-    Admission, Reply, TeamCaller, TeamGate, TeamHello, TeamKind, TeamPlace,
+    Admission, MAX_WATCHED_BYTES, Reply, TeamCaller, TeamEvents, TeamGate, TeamHello, TeamKind,
+    TeamPlace,
 };
-use dure_team::frame::{FromHost, ToHost};
-use dure_team::host::{JoinerFrame, Query, Refusal, speaks};
+use dure_team::frame::{Cursor, FromHost, ToHost};
+use dure_team::host::{JoinerFrame, Query, Refusal, Sent, speaks};
 use dure_team::id::{ClientId, DeviceId, InviteId, OrgId, PrincipalId};
 use dure_team::identity::{Credential, HostFingerprint, Session};
+use dure_team::policy::MAX_PAGE;
 use serde::Serialize;
 use tokio::runtime::Handle;
 
 use super::attested::SignedCommand;
 use super::host::{Admitted, DeviceClass, Proven, TeamHost};
+use super::watch::Wake;
 
 /// The gate of the organizations this backend hosts.
 pub(crate) struct Gate {
@@ -133,6 +136,7 @@ impl Gate {
 }
 
 /// What every caller of one connection shares.
+#[derive(Clone)]
 struct Connection {
     host: Arc<TeamHost>,
     runtime: Handle,
@@ -275,6 +279,185 @@ impl TeamCaller for Member {
     fn request(&mut self, _: &[u8]) -> Reply {
         refused(self.refused.as_ref().unwrap_or(&not_read("join")))
     }
+
+    /// Starts a watch from the cursor in `watch`, judged when it is asked
+    /// for: a device whose person is gone is told so at once.
+    fn watch(&mut self, watch: &[u8]) -> Result<Box<dyn TeamEvents>, Vec<u8>> {
+        if let Some(refusal) = &self.refused {
+            return Err(refusal_bytes(refusal));
+        }
+        if self.kind != TeamKind::Watch {
+            return Err(refusal_bytes(&not_read("watch")));
+        }
+        let Ok(ToHost::Watch { requires, cursor }) =
+            serde_json::from_slice::<ToHost<serde_json::Value>>(watch)
+        else {
+            return Err(refusal_bytes(&not_read("watch")));
+        };
+        if let Err(missing) = speaks(&requires) {
+            return Err(refusal_bytes(&missing));
+        }
+        let connection = &self.connection;
+        let (host, organization) = (&connection.host, &connection.organization);
+        let greeted = connection
+            .runtime
+            .block_on(host.greet(organization, self.proven()));
+        match greeted {
+            Ok(Ok(())) => {}
+            Ok(Err(refusal)) => {
+                let answer = refusal_bytes(&refusal);
+                self.refused = Some(refusal);
+                return Err(answer);
+            }
+            Err(error) => return Err(bytes_of(unavailable(&error))),
+        }
+        // A cursor this host gave this very device, less than ten minutes
+        // ago, goes on where it was. Any other is no cursor of the
+        // watcher's: it starts from now, and is told it missed some.
+        let now_ms = host.now_ms();
+        let kept = cursor.as_ref().and_then(|cursor| {
+            host.cursors()
+                .open(cursor, organization, &self.device, now_ms)
+        });
+        let (after, gap) = match kept {
+            Some(after) => (after, false),
+            None => match connection.runtime.block_on(host.log_head(organization)) {
+                Ok(head) => (head, cursor.is_some()),
+                Err(error) => return Err(bytes_of(unavailable(&error))),
+            },
+        };
+        Ok(Box::new(Watching {
+            connection: connection.clone(),
+            who: self.proven(),
+            device: self.device.clone(),
+            wake: host.wake(organization),
+            after,
+            gap,
+            refused: None,
+        }))
+    }
+}
+
+/// One member's watch of an organization.
+struct Watching {
+    connection: Connection,
+    who: Proven,
+    device: DeviceId,
+    wake: Arc<Wake>,
+    /// Where the next page begins in the organization's log.
+    after: u64,
+    /// Whether the next page must say that entries were passed over.
+    gap: bool,
+    /// Why the watch ended, given again every time it is asked.
+    refused: Option<Refusal>,
+}
+
+/// A page of a watch, as the member's app reads it: the core's page, with
+/// the host's sealed cursor in place of the log's number.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Page<'a> {
+    gap: bool,
+    events: &'a [Sent],
+    cursor: &'a Cursor,
+    more: bool,
+}
+
+/// How many log entries a page asks for first. One that does not fit in
+/// [`MAX_WATCHED_BYTES`] asks for half as many.
+const PAGE_ENTRIES: usize = MAX_PAGE;
+
+impl Watching {
+    fn cursor(&self, seq: u64) -> Cursor {
+        let connection = &self.connection;
+        let now_ms = connection.host.now_ms();
+        let organization = &connection.organization;
+        connection
+            .host
+            .cursors()
+            .seal(organization, &self.device, seq, now_ms)
+    }
+
+    /// Ends the watch with `refusal`, here and every time after.
+    fn end(&mut self, refusal: Refusal) -> Reply {
+        let answer = refused(&refusal);
+        self.refused = Some(refusal);
+        answer
+    }
+
+    /// The next page with something to tell, if there is one now. Its
+    /// events and where the watcher stands are read in one snapshot.
+    fn page(&mut self) -> Result<Option<Reply>, Reply> {
+        let mut entries = PAGE_ENTRIES;
+        loop {
+            let connection = &self.connection;
+            let read = connection.runtime.block_on(connection.host.watch_page(
+                &connection.organization,
+                self.who.clone(),
+                self.after,
+                entries,
+            ));
+            let watched = match read {
+                Ok(Ok(watched)) => watched,
+                Ok(Err(refusal)) => return Err(self.end(refusal)),
+                Err(error) => return Err(unavailable(&error)),
+            };
+            let gap = watched.gap || self.gap;
+            if watched.events.is_empty() && !gap {
+                // Nothing this watcher may see: it goes on past it.
+                let passed = watched.next != self.after;
+                self.after = watched.next;
+                if passed && watched.more {
+                    continue;
+                }
+                return Ok(None);
+            }
+            let cursor = self.cursor(watched.next);
+            let page = Page {
+                gap,
+                events: &watched.events,
+                cursor: &cursor,
+                more: watched.more,
+            };
+            let bytes = frame_bytes(&FromHost::<_, ()>::Watched { document: page });
+            if bytes.len() > MAX_WATCHED_BYTES {
+                if entries == 1 {
+                    // One entry alone is over the bound (D0 9.5).
+                    return Err(self.end(Refusal::TooLarge));
+                }
+                entries = (entries / 2).max(1);
+                continue;
+            }
+            self.after = watched.next;
+            self.gap = false;
+            return Ok(Some(Reply::Frame(bytes)));
+        }
+    }
+}
+
+impl TeamEvents for Watching {
+    fn next(&mut self, wait: Duration) -> Reply {
+        if let Some(refusal) = &self.refused {
+            return refused(refusal);
+        }
+        let until = Instant::now() + wait;
+        loop {
+            // Read before the page, so that what is stored while it is read
+            // wakes the wait below.
+            let seen = self.wake.count();
+            match self.page() {
+                Ok(Some(page)) => return page,
+                Ok(None) => {}
+                Err(ended) => return ended,
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                let cursor = self.cursor(self.after);
+                return frame(&FromHost::<(), ()>::Quiet { cursor });
+            }
+            self.wake.wait_past(seen, left);
+        }
+    }
 }
 
 /// Whoever holds an invite's key, for one connection: they may join and do
@@ -356,6 +539,12 @@ impl TeamCaller for Joiner {
     fn request(&mut self, request: &[u8]) -> Reply {
         self.join(request)
     }
+
+    fn watch(&mut self, _: &[u8]) -> Result<Box<dyn TeamEvents>, Vec<u8>> {
+        Err(refusal_bytes(
+            self.refused.as_ref().unwrap_or(&Refusal::KindNotAllowed),
+        ))
+    }
 }
 
 /// A frame of the host's.
@@ -385,6 +574,16 @@ fn unavailable(error: &super::host::TeamHostError) -> Reply {
     refused(&Refusal::Busy {
         retry_after_ms: RETRY_AFTER_MS,
     })
+}
+
+/// The bytes of a `refused` frame.
+fn refusal_bytes(refusal: &Refusal) -> Vec<u8> {
+    bytes_of(refused(refusal))
+}
+
+fn bytes_of(reply: Reply) -> Vec<u8> {
+    let (Reply::Frame(bytes) | Reply::Refused(bytes)) = reply;
+    bytes
 }
 
 fn frame_bytes(frame: &impl Serialize) -> Vec<u8> {

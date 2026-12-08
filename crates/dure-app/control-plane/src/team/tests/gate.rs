@@ -3,7 +3,8 @@
 //! threads of the tests' runtime stand in for them.
 
 use dure_phone_hub::team_gate::{
-    Admission, Reply as Frame, TeamCaller, TeamGate, TeamHello, TeamKind, TeamPlace,
+    Admission, MAX_WATCHED_BYTES, Reply as Frame, TeamCaller, TeamEvents, TeamGate, TeamHello,
+    TeamKind, TeamPlace,
 };
 use dure_team::frame::{FromHost, ToHost};
 use dure_team::host::{Founding, HostFrame, JoinerFrame, Reply, RequestFrame};
@@ -34,10 +35,15 @@ struct Harbor {
 }
 
 async fn harbor() -> Harbor {
+    harbor_on(fixed(NOW)).await
+}
+
+/// Harbor, on a host that reads `clock`.
+async fn harbor_on(clock: Clock) -> Harbor {
     let dure_home = tempfile::tempdir().unwrap();
     let lock = host_lock(dure_home.path());
     let home = TeamHome::in_dure_home(dure_home.path());
-    let host = Arc::new(TeamHost::open(home, &lock, fixed(NOW)));
+    let host = Arc::new(TeamHost::open(home, &lock, clock));
     host.set_route(Some(route())).await;
     let mut seeds = Seeds::default();
     let founding = signing_founding(&mut seeds);
@@ -701,6 +707,42 @@ async fn a_removed_device_is_told_with_the_log_up_to_its_removal() {
     // Calls his device made while he was a member: the hub may open them
     // only later, once they have a place, and ends them within seconds of
     // his removal. Each is judged when it is called, not when admitted.
+    // His watch: Mina's cursor is not his, so it starts from now with a
+    // gap. Another, begun from now, waits while he is removed.
+    let minas = watch_from(&harbor, &harbor.credential(32), 32, None).await;
+    let (_, told) = next(minas.expect("watching"), NO_WAIT).await;
+    let minas_cursor = quiet(&told);
+    let his = watch_from(&harbor, &theo_s_token(26), 26, Some(&minas_cursor)).await;
+    let (_, told) = next(his.expect("watching"), NO_WAIT).await;
+    assert_eq!(page(&told)["gap"], true, "another device's cursor");
+    let his = watch_from(&harbor, &theo_s_token(27), 27, None).await;
+    let waiting = tokio::spawn(next(
+        his.expect("watching"),
+        std::time::Duration::from_secs(20),
+    ));
+    // And one admitted now, whose watch frame comes after he goes.
+    let late_token = theo_s_token(28);
+    let late = admit(
+        &harbor.gate,
+        &organization,
+        TeamKind::Watch,
+        &late_token,
+        28,
+    )
+    .await;
+    let (late, opened) = call(late.expect("admitted"), |caller| caller.open()).await;
+    assert!(uses(&opened).is_some());
+    // Whose connections the host ends, once the store has the removal.
+    let closed = Arc::new(Mutex::new(Vec::new()));
+    let closing = Arc::clone(&closed);
+    harbor
+        .host
+        .set_closer(Some(Arc::new(move |organization, device| {
+            closing
+                .lock()
+                .unwrap()
+                .push((organization.clone(), device.clone()));
+        })));
     let (query_token, command_token) = (theo_s_token(23), theo_s_token(24));
     let open_query = admit(
         &harbor.gate,
@@ -735,7 +777,35 @@ async fn a_removed_device_is_told_with_the_log_up_to_its_removal() {
     let removing = Command::RemoveMember {
         statement: Box::new(third.clone()),
     };
+    let removed_at = std::time::Instant::now();
     assert_eq!(harbor.as_mina(&removing).await, Ok(Reply::Done));
+    assert_eq!(
+        *closed.lock().unwrap(),
+        vec![(organization.clone(), joiner.device.clone())],
+        "his connections are ended once the removal is stored"
+    );
+    // The waiting watch ends at once with the refusal, shows nothing
+    // logged after, and says so again however it is asked.
+    let (his, told) = waiting.await.unwrap();
+    assert!(removed_at.elapsed() < std::time::Duration::from_secs(10));
+    assert!(
+        matches!(refusal(&told), Refusal::Revoked { .. }),
+        "{told:?}"
+    );
+    harbor.post(&harbor.general().await, "after he went").await;
+    let (_, again) = next(his, NO_WAIT).await;
+    assert!(matches!(refusal(&again), Refusal::Revoked { .. }));
+    // A watch asked for once he is gone is refused, though admitted before.
+    let frame = serde_json::to_vec(&serde_json::json!({ "frame": "watch" })).unwrap();
+    let started = on_hub_thread(move || {
+        let mut late = late;
+        late.watch(&frame).map(drop)
+    });
+    let refused = started.await.expect_err("refused");
+    assert!(matches!(
+        refusal(&Frame::Refused(refused)),
+        Refusal::Revoked { .. }
+    ));
     let _ = mina_person;
     // Opened once he is gone: the command call is told so at once, and the
     // query call is let in and told so by its question.
@@ -974,5 +1044,229 @@ async fn the_hub_is_told_whose_places_a_caller_takes() {
     let busy = Frame::Refused(busy);
     let retry_after_ms = 2_500;
     assert_eq!(refusal(&busy), Refusal::Busy { retry_after_ms });
+    harbor.host.close().await;
+}
+
+/// A watch of Harbor from the device `token` names, begun at `cursor`.
+async fn watch_from(
+    harbor: &Harbor,
+    token: &str,
+    exported: u8,
+    cursor: Option<&str>,
+) -> Result<Box<dyn TeamEvents>, Refusal> {
+    let organization = &harbor.created.organization;
+    let caller = admit(&harbor.gate, organization, TeamKind::Watch, token, exported).await;
+    let (caller, opened) = call(caller.expect("admitted"), |caller| caller.open()).await;
+    if let Frame::Refused(_) = opened {
+        return Err(refusal(&opened));
+    }
+    let frame = serde_json::json!({ "frame": "watch", "cursor": cursor });
+    let frame = serde_json::to_vec(&frame).unwrap();
+    let started = on_hub_thread(move || {
+        let mut caller = caller;
+        caller.watch(&frame)
+    });
+    started
+        .await
+        .map_err(|refused| refusal(&Frame::Refused(refused)))
+}
+
+/// What a watch tells next, waiting at most `wait`, on a thread of the hub's.
+async fn next(
+    events: Box<dyn TeamEvents>,
+    wait: std::time::Duration,
+) -> (Box<dyn TeamEvents>, Frame) {
+    on_hub_thread(move || {
+        let mut events = events;
+        let told = events.next(wait);
+        (events, told)
+    })
+    .await
+}
+
+/// A watched page, as the member's app reads it.
+fn page(frame: &Frame) -> Value {
+    match (frame, read(frame)) {
+        (Frame::Frame(bytes), FromHost::Watched { document }) => {
+            assert!(
+                bytes.len() <= MAX_WATCHED_BYTES,
+                "a page of {} bytes",
+                bytes.len()
+            );
+            document
+        }
+        (_, other) => panic!("not a page: {other:?}"),
+    }
+}
+
+fn quiet(frame: &Frame) -> String {
+    match read(frame) {
+        FromHost::Quiet { cursor } => String::from(cursor),
+        other => panic!("not quiet: {other:?}"),
+    }
+}
+
+fn kinds(page: &Value) -> Vec<String> {
+    let events = page["events"].as_array().expect("events");
+    events
+        .iter()
+        .map(|sent| sent["event"]["event"].as_str().unwrap().to_string())
+        .collect()
+}
+
+const NO_WAIT: std::time::Duration = std::time::Duration::ZERO;
+
+impl Harbor {
+    /// Makes #general, as Mina.
+    async fn general(&self) -> dure_team::id::ResourceId {
+        match self.as_mina(&create_channel()).await {
+            Ok(Reply::Conversation { id }) => id,
+            other => panic!("no channel: {other:?}"),
+        }
+    }
+
+    /// Mina posts `body` in `conversation`.
+    async fn post(&self, conversation: &dure_team::id::ResourceId, body: &str) {
+        let posting = Command::Post {
+            conversation: conversation.clone(),
+            thread: None,
+            body: body.to_string(),
+            mentions: Vec::new(),
+            attachments: Vec::new(),
+            client_id: client(),
+        };
+        let posted = self.as_mina(&posting).await;
+        assert!(matches!(posted, Ok(Reply::Posted { .. })), "{posted:?}");
+    }
+}
+
+/// A member's watch begins at what happens from now, is told it as it
+/// happens, waits for it when there is nothing yet, and goes on from its
+/// cursor in a later watch without telling anything twice.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_watch_tells_what_happens_and_waits_for_it() {
+    let harbor = harbor().await;
+    let token = harbor.credential(30);
+    let watching = watch_from(&harbor, &token, 30, None)
+        .await
+        .expect("watching");
+    let (watching, told) = next(watching, NO_WAIT).await;
+    let first = quiet(&told);
+
+    let general = harbor.general().await;
+    let (watching, told) = next(watching, NO_WAIT).await;
+    let shown = page(&told);
+    assert_eq!(shown["gap"], false);
+    assert_eq!(kinds(&shown), ["conversation", "entered"]);
+    assert_ne!(shown["cursor"].as_str().unwrap(), first);
+
+    // A wait ends as soon as something is stored.
+    let waiting = tokio::spawn(next(watching, std::time::Duration::from_secs(20)));
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let asked = std::time::Instant::now();
+    harbor.post(&general, "hello").await;
+    let (_, told) = waiting.await.unwrap();
+    assert!(asked.elapsed() < std::time::Duration::from_secs(10));
+    let posted = page(&told);
+    assert_eq!(kinds(&posted), ["posted"]);
+
+    // A later watch goes on from the cursor: nothing again, then what is new.
+    let cursor = posted["cursor"].as_str().unwrap().to_string();
+    let token = harbor.credential(31);
+    let again = watch_from(&harbor, &token, 31, Some(&cursor)).await;
+    let (again, told) = next(again.expect("watching"), NO_WAIT).await;
+    quiet(&told);
+    harbor.post(&general, "again").await;
+    let (_, told) = next(again, NO_WAIT).await;
+    let shown = page(&told);
+    assert_eq!(
+        (shown["gap"].clone(), kinds(&shown)),
+        (Value::Bool(false), vec!["posted".to_string()])
+    );
+    harbor.host.close().await;
+}
+
+/// A cursor is the watcher's own, for ten minutes: one that was forged,
+/// another organization's, or older starts the watch from now, with a gap.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cursor_is_the_watchers_own_for_ten_minutes() {
+    use std::sync::atomic::{AtomicI64, Ordering};
+    let now = Arc::new(AtomicI64::new(NOW));
+    let read_now = Arc::clone(&now);
+    let harbor = harbor_on(Arc::new(move || read_now.load(Ordering::SeqCst))).await;
+    let general = harbor.general().await;
+    let token = harbor.credential(40);
+    let watching = watch_from(&harbor, &token, 40, None)
+        .await
+        .expect("watching");
+    harbor.post(&general, "hello").await;
+    let (_, told) = next(watching, NO_WAIT).await;
+    let cursor = page(&told)["cursor"].as_str().unwrap().to_string();
+
+    let gap_from = |cursor: String, exported: u8| {
+        let harbor = &harbor;
+        async move {
+            let token = harbor.credential(exported);
+            let watching = watch_from(harbor, &token, exported, Some(&cursor)).await;
+            let (_, told) = next(watching.expect("watching"), NO_WAIT).await;
+            match read(&told) {
+                FromHost::Watched { document } => document["gap"] == true,
+                FromHost::Quiet { .. } => false,
+                other => panic!("{other:?}"),
+            }
+        }
+    };
+    assert!(
+        !gap_from(cursor.clone(), 41).await,
+        "its own cursor goes on"
+    );
+    let forged = format!("01{}", "0".repeat(96));
+    assert!(gap_from(forged, 42).await, "a forged cursor");
+    assert!(gap_from("not one of ours".to_string(), 43).await);
+    // Another organization's cursor, of the same person and keys.
+    let cove = harbor.host.create(client(), harbor.founding.clone()).await;
+    let cove = cove.expect("hosted").expect("founded");
+    let sealed = harbor
+        .host
+        .cursors()
+        .seal(&cove.organization, &cove.device, 1, NOW);
+    assert!(
+        gap_from(String::from(sealed), 44).await,
+        "another organization's"
+    );
+    now.store(NOW + 10 * 60 * 1_000, Ordering::SeqCst);
+    assert!(gap_from(cursor, 45).await, "a cursor ten minutes old");
+    harbor.host.close().await;
+}
+
+/// No page is larger than the hub may send. What does not fit in one is
+/// told over several, and nothing is lost.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_is_never_over_its_bound() {
+    let harbor = harbor().await;
+    let general = harbor.general().await;
+    let token = harbor.credential(50);
+    let watching = watch_from(&harbor, &token, 50, None)
+        .await
+        .expect("watching");
+    let body = "x".repeat(dure_team::conversation::MAX_BODY_BYTES);
+    let posts = 80;
+    for _ in 0..posts {
+        harbor.post(&general, &body).await;
+    }
+    let (mut watching, mut told) = next(watching, NO_WAIT).await;
+    let mut pages = 0;
+    let mut seen = 0;
+    loop {
+        let shown = page(&told);
+        pages += 1;
+        seen += kinds(&shown).len();
+        if shown["more"] == false {
+            break;
+        }
+        (watching, told) = next(watching, NO_WAIT).await;
+    }
+    assert_eq!(seen, posts);
+    assert!(pages > 1, "over a mebibyte goes over more than one page");
     harbor.host.close().await;
 }

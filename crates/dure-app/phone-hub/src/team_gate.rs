@@ -20,10 +20,10 @@ use dure_hub_protocol::frame;
 use dure_hub_protocol::hello::{self, HubRequest};
 use dure_hub_protocol::team::{
     HELLO_EXPORTER_LABEL, MAX_TEAM_PAGE_BYTES, MAX_TEAM_REQUEST_BYTES, MAX_TEAM_SMALL_BYTES,
-    SessionValue, TEAM_CALL_DEADLINE,
+    SessionValue, TEAM_CALL_DEADLINE, TEAM_PING_TIMEOUT,
 };
 use std::collections::BTreeSet;
-use std::io::Write as _;
+use std::io::{ErrorKind, Read as _, Write as _};
 use std::net::TcpStream;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -141,10 +141,15 @@ pub enum TeamKind {
     Query,
     Command,
     Join,
+    /// The events of an organization as they happen, for as long as both ends stay.
+    Watch,
 }
 
 /// A caller the gate admitted, for one connection. Each method gets the
 /// client's frames as they were written and gives the frame to write back.
+///
+/// Every method judges the caller's standing as it is when it is called, and not as it
+/// was when the hello was let in: a member may be removed in between.
 pub trait TeamCaller: Send {
     /// The member's device, or the invite.
     fn id(&self) -> &str;
@@ -162,7 +167,29 @@ pub trait TeamCaller: Send {
     fn commit(&mut self, commit: &[u8]) -> Reply;
     /// [`TeamKind::Join`], the second.
     fn request(&mut self, request: &[u8]) -> Reply;
+    /// [`TeamKind::Watch`]: the events from the cursor in this frame on, or the
+    /// `refused` frame.
+    fn watch(&mut self, watch: &[u8]) -> Result<Box<dyn TeamEvents>, Vec<u8>>;
 }
+
+/// What one watch is told.
+pub trait TeamEvents: Send {
+    /// The next `watched` frame, of at most [`MAX_WATCHED_BYTES`], or a `quiet` frame
+    /// once `wait` has passed without one. A refusal ends the watch: the organization
+    /// is frozen, or the member was removed. A wait that is under way then should end
+    /// at once, and every later call gives the refusal again: the hub asks once more,
+    /// without waiting, when it ends a watch itself.
+    ///
+    /// Never an event that was logged after the watcher's removal. So the member's
+    /// standing is read in the same snapshot as the events.
+    fn next(&mut self, wait: Duration) -> Reply;
+}
+
+/// The largest `watched` frame a host writes. A client reads larger ones, and has a
+/// minute for each.
+pub const MAX_WATCHED_BYTES: usize = 1024 * 1024;
+
+const _: () = assert!(MAX_WATCHED_BYTES <= MAX_TEAM_PAGE_BYTES);
 
 /// One frame of the host's, ready to write.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -182,8 +209,13 @@ struct Clocks {
     hello: Duration,
     /// For the next bytes, at any point.
     wait: Duration,
-    /// From the acknowledgement to the end of the call.
+    /// From the acknowledgement to the end of the call. A watch has this long to
+    /// begin.
     call: Duration,
+    /// How long a watch says nothing.
+    quiet: Duration,
+    /// How long a watch is kept whose client says nothing.
+    ping: Duration,
 }
 
 const CLOCKS: Clocks = Clocks {
@@ -191,7 +223,16 @@ const CLOCKS: Clocks = Clocks {
     hello: PRE_AUTH_BUDGET,
     wait: CONNECTION_TIMEOUT,
     call: TEAM_CALL_DEADLINE,
+    quiet: Duration::from_secs(8),
+    ping: TEAM_PING_TIMEOUT,
 };
+
+const _: () = assert!(CLOCKS.quiet.as_secs() < relay_dial::LAST_WORDS.as_secs());
+
+const _: () = assert!(
+    CLOCKS.quiet.as_secs() * 2 <= hello::CLIENT_READ_TIMEOUT.as_secs(),
+    "a watch must survive a quiet frame that came late"
+);
 
 /// Register `server_id`, this hub's name for team traffic, with the relay, and
 /// serve the members who come until `link` is stopped.
@@ -275,7 +316,10 @@ fn serve(
     };
     // The deadline for proving oneself becomes the one for the whole call.
     let holder = Holder::team(caller.place(), &call.organization_id, caller.id());
-    let placed = connection.prove_team(holder, gate.hosted(), clocks.call);
+    let placed = match call.kind {
+        TeamKind::Watch => connection.prove_watch(holder, gate.hosted(), clocks.call),
+        _ => connection.prove_team(holder, gate.hosted(), clocks.call),
+    };
     let Ok(ack) = hello::encode_ack(caller.id(), "") else {
         return;
     };
@@ -283,7 +327,7 @@ fn serve(
         return;
     }
     let done = if placed {
-        exchange(&mut tls, caller.as_mut(), &call)
+        exchange(&mut tls, caller.as_mut(), &call, connection, clocks)
     } else {
         let busy = Reply::Refused(gate.busy(retry_after()));
         write(&mut tls, busy, MAX_TEAM_REQUEST_BYTES).map(|_| ())
@@ -325,7 +369,10 @@ impl Call {
             HubRequest::TeamJoinV1 { organization_id } => {
                 (TeamKind::Join, organization_id, String::new())
             }
-            // A phone's kinds, whoever asks, and the watch, which is to come.
+            HubRequest::TeamWatchV1 { organization_id } => {
+                (TeamKind::Watch, organization_id, String::new())
+            }
+            // A phone's kinds, whoever asks.
             _ => return None,
         };
         Some(Self {
@@ -357,34 +404,107 @@ fn admit(gate: &dyn TeamGate, tls: &TlsConnection, call: &Call, token: &str) -> 
 
 /// The frames of one call, in their order. `None` when the connection broke off
 /// or a side broke a bound.
-fn exchange(tls: &mut TlsConnection, caller: &mut dyn TeamCaller, call: &Call) -> Option<()> {
+fn exchange(
+    tls: &mut TlsConnection,
+    caller: &mut dyn TeamCaller,
+    call: &Call,
+    connection: &ConnectionRegistration,
+    clocks: Clocks,
+) -> Option<()> {
     if !write(tls, caller.open(), MAX_TEAM_SMALL_BYTES)? {
         return Some(());
     }
     match call.kind {
         TeamKind::Query => {
-            let query = read(tls, MAX_TEAM_REQUEST_BYTES)?;
+            let query = read(tls, MAX_TEAM_REQUEST_BYTES, connection)?;
             write(tls, caller.query(&query), MAX_TEAM_PAGE_BYTES)?;
         }
         TeamKind::Command => {
-            let command = read(tls, MAX_TEAM_REQUEST_BYTES)?;
-            let attestation = read(tls, MAX_TEAM_SMALL_BYTES)?;
+            let command = read(tls, MAX_TEAM_REQUEST_BYTES, connection)?;
+            let attestation = read(tls, MAX_TEAM_SMALL_BYTES, connection)?;
             let reply = caller.command(&call.client_id, &command, &attestation);
             write(tls, reply, MAX_TEAM_REQUEST_BYTES)?;
         }
         TeamKind::Join => {
-            let commit = read(tls, MAX_TEAM_SMALL_BYTES)?;
+            let commit = read(tls, MAX_TEAM_SMALL_BYTES, connection)?;
             if write(tls, caller.commit(&commit), MAX_TEAM_REQUEST_BYTES)? {
-                let request = read(tls, MAX_TEAM_REQUEST_BYTES)?;
+                let request = read(tls, MAX_TEAM_REQUEST_BYTES, connection)?;
                 write(tls, caller.request(&request), MAX_TEAM_SMALL_BYTES)?;
+            }
+        }
+        TeamKind::Watch => {
+            let watch = read(tls, MAX_TEAM_SMALL_BYTES, connection)?;
+            match caller.watch(&watch) {
+                Ok(mut events) => stream(tls, events.as_mut(), connection, clocks)?,
+                Err(refused) => {
+                    write(tls, Reply::Refused(refused), MAX_TEAM_REQUEST_BYTES)?;
+                }
             }
         }
     }
     Some(())
 }
 
-fn read(tls: &mut TlsConnection, limit: usize) -> Option<Vec<u8>> {
-    frame::read_bytes(tls, limit).ok()
+/// Write what the gate has for a watch until it refuses. The connection's deadline
+/// ends one whose client says nothing any more, whatever this waits for.
+fn stream(
+    tls: &mut TlsConnection,
+    events: &mut dyn TeamEvents,
+    connection: &ConnectionRegistration,
+    clocks: Clocks,
+) -> Option<()> {
+    connection.allow(clocks.ping);
+    loop {
+        let mut told = events.next(clocks.quiet);
+        // Asked after the wait and before anything is written: what came of the wait may
+        // be from after the member's removal. All that is still to be said is why.
+        if connection.is_ending() && matches!(told, Reply::Frame(_)) {
+            told = events.next(Duration::ZERO);
+            if matches!(told, Reply::Frame(_)) {
+                return None;
+            }
+        }
+        if !write(tls, told, MAX_WATCHED_BYTES)? {
+            return Some(());
+        }
+        if heard(tls)? {
+            connection.allow(clocks.ping);
+        }
+    }
+}
+
+/// Whether the client said something since the last time, without waiting for it.
+/// All it has to say is `ping`, so what it says is not read. `None` once it has left.
+fn heard(tls: &mut TlsConnection) -> Option<bool> {
+    tls.sock.set_nonblocking(true).ok()?;
+    let mut heard = Some(false);
+    let mut said = [0; 1024];
+    // Bounded, so that a client that never stops does not hold up its own events.
+    for _ in 0..16 {
+        match tls.read(&mut said) {
+            Ok(0) => heard = None,
+            Ok(_) => {
+                heard = Some(true);
+                continue;
+            }
+            Err(error) if error.kind() == ErrorKind::WouldBlock => {}
+            Err(_) => heard = None,
+        }
+        break;
+    }
+    tls.sock.set_nonblocking(false).ok()?;
+    heard
+}
+
+/// The client's next frame, unless its device was removed meanwhile. Nothing more of
+/// such a device reaches the gate.
+fn read(
+    tls: &mut TlsConnection,
+    limit: usize,
+    connection: &ConnectionRegistration,
+) -> Option<Vec<u8>> {
+    let frame = frame::read_bytes(tls, limit).ok()?;
+    (!connection.is_ending()).then_some(frame)
 }
 
 /// Write the host's frame, and say whether the call goes on after it.

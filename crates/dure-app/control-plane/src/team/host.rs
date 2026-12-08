@@ -6,19 +6,20 @@ use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use dure_team::host::{
-    Answer, Caller, Change, Command, Founding, Greeted, Host, HostFacts, HostFrame, IdSource,
-    JoinerFrame, Joining, Query, Refusal, Reply, Route, SEAL_WITHIN_MS, Served, found, greeted,
-    join, opened, serve_query,
+    Answer, Caller, Change, Command, Effect, Founding, Greeted, Host, HostFacts, HostFrame,
+    IdSource, JoinerFrame, Joining, Query, Refusal, Reply, Route, SEAL_WITHIN_MS, Served, Watched,
+    found, greeted, join, opened, serve_query,
 };
 use dure_team::id::{ClientId, DeviceId, Handle, InviteId, OrgId, PrincipalId};
 use dure_team::identity::{Credential, Opener, Session};
 use dure_team::policy::{Attested, Context};
 use dure_team::principal::Standing;
-use dure_team_sqlite::{Ports, StoreError, TeamStore};
+use dure_team_sqlite::{Ports, StoreError, Stored, TeamStore};
 
 use super::attested::SignedCommand;
 use super::home::{self, NotKept, TeamHome};
 use super::ports::{Clock, HostKeys, stand_in};
+use super::watch::{Closer, CursorKey, Wake};
 use crate::ControlPlaneError;
 use crate::phone_hub::HostLock;
 
@@ -42,6 +43,13 @@ pub(crate) struct TeamHost {
     /// happen one at a time, so a store is never opened twice or left open
     /// after the close.
     changing: tokio::sync::Mutex<()>,
+    /// What wakes each organization's watchers, made when first asked for.
+    wakes: Mutex<BTreeMap<OrgId, Arc<Wake>>>,
+    /// What ends a removed device's connections, while the hub's team link
+    /// runs. Each store's hook asks it after its commit.
+    closer: Arc<Mutex<Option<Closer>>>,
+    /// What seals the cursors of this hosting's watches.
+    cursors: CursorKey,
 }
 
 /// How many organizations one host keeps at most, unsealed ones included.
@@ -175,6 +183,63 @@ impl TeamHost {
             route: Mutex::new(None),
             open: Mutex::new(Some(BTreeMap::new())),
             changing: tokio::sync::Mutex::new(()),
+            wakes: Mutex::new(BTreeMap::new()),
+            closer: Arc::new(Mutex::new(None)),
+            cursors: CursorKey::new(),
+        }
+    }
+
+    /// What wakes the watchers of `organization`.
+    pub(crate) fn wake(&self, organization: &OrgId) -> Arc<Wake> {
+        let mut wakes = self.wakes.lock().unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(wakes.entry(organization.clone()).or_default())
+    }
+
+    /// Gives what ends a removed device's connections, or takes it away
+    /// when the team link stops.
+    pub(crate) fn set_closer(&self, closer: Option<Closer>) {
+        *self.closer.lock().unwrap_or_else(PoisonError::into_inner) = closer;
+    }
+
+    /// What seals this hosting's watch cursors.
+    pub(crate) fn cursors(&self) -> &CursorKey {
+        &self.cursors
+    }
+
+    /// The time, as this host reads it.
+    pub(crate) fn now_ms(&self) -> i64 {
+        (self.clock)()
+    }
+
+    /// What each store of `organization` is given: the keys members sign
+    /// with, the route, and a hook that, once a change is stored, ends the
+    /// connections of each device the rules said to close, and wakes the
+    /// organization's watchers.
+    fn ports_for(&self, organization: &OrgId, route: Route) -> Ports {
+        let wake = self.wake(organization);
+        let closer = Arc::clone(&self.closer);
+        let organization = organization.clone();
+        let stored = move |stored: Stored| {
+            for effect in &stored.effects {
+                let Effect::CloseConnections { devices } = effect;
+                let closer = closer
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone();
+                if let Some(closer) = closer {
+                    for device in devices {
+                        closer(&organization, device);
+                    }
+                }
+            }
+            if !stored.changes.is_empty() {
+                wake.rise();
+            }
+        };
+        Ports {
+            stored: Box::new(stored),
+            keys: Box::new(HostKeys),
+            route,
         }
     }
 
@@ -282,9 +347,12 @@ impl TeamHost {
             .record_created(&directory, &asked)
             .map_err(TeamHostError::Storage);
         let made = match made {
-            Ok(()) => TeamStore::found(&directory, organization.clone(), ports(route), decide)
-                .await
-                .map_err(TeamHostError::Store),
+            Ok(()) => {
+                let ports = self.ports_for(&organization, route);
+                TeamStore::found(&directory, organization.clone(), ports, decide)
+                    .await
+                    .map_err(TeamHostError::Store)
+            }
             Err(error) => Err(error),
         };
         match made {
@@ -608,6 +676,32 @@ impl TeamHost {
         Ok(greeted.map(drop))
     }
 
+    /// One page of what `who` may see of `organization` after `after`, read
+    /// in one snapshot with where it stands: a member removed by then is
+    /// refused, and never shown what was logged after.
+    pub(crate) async fn watch_page(
+        &self,
+        organization: &OrgId,
+        who: Proven,
+        after: u64,
+        limit: usize,
+    ) -> Result<Result<Watched, Refusal>, TeamHostError> {
+        let answer = self
+            .ask(organization, who, Query::Watch { after, limit })
+            .await?;
+        Ok(answer.map(|answer| match answer {
+            Answer::Watched(watched) => watched,
+            other => unreachable!("a watch is answered with what was watched: {other:?}"),
+        }))
+    }
+
+    /// The number of the newest entry of `organization`'s log: where a first
+    /// watch begins.
+    pub(crate) async fn log_head(&self, organization: &OrgId) -> Result<u64, TeamHostError> {
+        let store = self.store(organization).await?;
+        look(&store, |facts| facts.log_head()).await
+    }
+
     /// Answers one query in `organization`, or says why not.
     pub(crate) async fn ask(
         &self,
@@ -679,7 +773,8 @@ impl TeamHost {
                     NotKept::Refused(why) => TeamHostError::Unavailable(why),
                 })?;
         let route = self.route().ok_or(TeamHostError::NoRoute)?;
-        let store = TeamStore::open(&directory, organization.clone(), ports(route))
+        let ports = self.ports_for(organization, route);
+        let store = TeamStore::open(&directory, organization.clone(), ports)
             .await
             .map_err(|error| match error {
                 StoreError::Missing => TeamHostError::Unfounded,
@@ -734,15 +829,6 @@ async fn look<T: Send + 'static>(
     match seen.await.map_err(TeamHostError::Store)? {
         Ok(seen) => Ok(seen),
         Err(refusal) => Err(TeamHostError::Unavailable(format!("{refusal:?}"))),
-    }
-}
-
-/// What each store is given. Its watchers come with the team gate.
-fn ports(route: Route) -> Ports {
-    Ports {
-        stored: Box::new(|_| {}),
-        keys: Box::new(HostKeys),
-        route,
     }
 }
 
