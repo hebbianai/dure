@@ -49,7 +49,14 @@ interface Watching {
 	/** Roots whose reply count to read again, and whether the list is due. */
 	due: { roots: Map<string, { conversation: ConversationId; seq: number }>; list: boolean };
 	flushing: boolean;
+	/** A re-read after a gap is under way. */
+	rereading: boolean;
 }
+
+/** How long to wait before reading again after a host that could not be
+ * reached, doubling up to the longest. */
+const RETRY_MS = 1_000;
+const MAX_RETRY_MS = 30_000;
 
 export interface TeamClientState {
 	/** Joined workspaces in the order the device lists them. */
@@ -58,7 +65,8 @@ export interface TeamClientState {
 
 const UNREACHABLE: TeamRefused = { refused: { reason: "unavailable" } };
 
-export function createTeamClientStore(client: TeamClient) {
+export function createTeamClientStore(client: TeamClient, options: { retryMs?: number } = {}) {
+	const retryMs = options.retryMs ?? RETRY_MS;
 	let state: TeamClientState = { workspaces: new Map() };
 	const listeners = new Set<() => void>();
 	const watching = new Map<OrganizationId, Watching>();
@@ -110,8 +118,16 @@ export function createTeamClientStore(client: TeamClient) {
 		const answer = await ask(organization, query);
 		if (!("refused" in answer)) {
 			const watch = watching.get(organization);
+			// After a gap the log's numbers began again: the re-read that the
+			// gap started follows this one.
 			const since = watch && watch.epoch === epoch ? watch.recent.filter((entry) => entry.seq > at) : [];
-			update(organization, (held) => replayEvents(withAnswer(held, answer, asked), since));
+			let due: ReturnType<typeof followUps> | undefined;
+			update(organization, (held) => {
+				const answered = withAnswer(held, answer, asked);
+				due = followUps(answered, since);
+				return replayEvents(answered, since);
+			});
+			if (due) enqueue(organization, due);
 		}
 		return answer;
 	};
@@ -152,9 +168,10 @@ export function createTeamClientStore(client: TeamClient) {
 		);
 
 	/** Everything the workspace shows, read from the start: on joining it,
-	 * and after a watch gap. */
-	const readAll = async (organization: OrganizationId) => {
-		await Promise.all([
+	 * and after a watch gap. False when the host could not be reached for
+	 * some of it. */
+	const readAll = async (organization: OrganizationId): Promise<boolean> => {
+		const first = await Promise.all([
 			readConversations(organization),
 			read(organization, { read: "people" }, { read: "people" }),
 			read(
@@ -168,14 +185,56 @@ export function createTeamClientStore(client: TeamClient) {
 		]);
 		const held = state.workspaces.get(organization);
 		const view = shownIn(organization);
-		await Promise.all([
+		const second = await Promise.all([
 			...[...(held?.listed.keys() ?? [])].map((conversation) => readGrants(organization, conversation)),
+			...[...(held?.members.keys() ?? [])].map((conversation) =>
+				read(organization, { read: "members", conversation }, { read: "members", conversation }),
+			),
 			...[...view.conversations].map((conversation) => readTimeline(organization, conversation)),
 			...[...view.threads].map((key) => {
 				const [conversation, root] = key.split("\u0000");
 				return readThread(organization, conversation, Number(root));
 			}),
 		]);
+		const unreachable = (answer: unknown) =>
+			typeof answer === "object" && answer !== null && "refused" in answer &&
+			(answer as TeamRefused).refused.reason === UNREACHABLE.refused.reason;
+		return ![...first, ...second].some(unreachable);
+	};
+
+	/** Reads everything again after a gap until one whole read finishes with
+	 * the host reached and no new gap meanwhile; only then is the workspace
+	 * current again. */
+	const reread = async (organization: OrganizationId, watch: Watching, mine: number) => {
+		if (watch.rereading) return;
+		watch.rereading = true;
+		let wait = retryMs;
+		try {
+			for (;;) {
+				const epoch = watch.epoch;
+				const reached = await readAll(organization);
+				if (mine !== generation) return;
+				if (reached && epoch === watch.epoch) {
+					update(organization, (current) => ({ ...current, stale: false }));
+					return;
+				}
+				if (!reached) {
+					await new Promise((resume) => setTimeout(resume, wait));
+					wait = Math.min(wait * 2, MAX_RETRY_MS);
+				}
+			}
+		} finally {
+			watch.rereading = false;
+		}
+	};
+
+	/** Notes the reads a batch of events left due, and asks for them. */
+	const enqueue = (organization: OrganizationId, due: ReturnType<typeof followUps>) => {
+		const watch = watching.get(organization);
+		if (!watch || (!due.conversations && due.roots.length === 0)) return;
+		watch.due.list ||= due.conversations;
+		for (const root of due.roots) watch.due.roots.set(threadKey(root.conversation, root.seq), root);
+		flush(organization, watch);
 	};
 
 	/** The reads a batch of events left due, once the batch is applied. */
@@ -204,6 +263,7 @@ export function createTeamClientStore(client: TeamClient) {
 			epoch: 0,
 			due: { roots: new Map(), list: false },
 			flushing: false,
+			rereading: false,
 		};
 		watching.set(organization, watch);
 		watch.stop = client.watch(organization, 0, (document) => {
@@ -216,20 +276,12 @@ export function createTeamClientStore(client: TeamClient) {
 				watch.recent = [];
 			}
 			watch.recent = [...watch.recent, ...watched.events].slice(-RECENT);
-			const wasStale = state.workspaces.get(organization)?.stale ?? false;
+			const before = state.workspaces.get(organization);
 			update(organization, (held) => applyWatched(held, watched));
-			const held = state.workspaces.get(organization);
-			if (held) {
-				const due = followUps(held, watched.events);
-				watch.due.list ||= due.conversations;
-				for (const root of due.roots) watch.due.roots.set(threadKey(root.conversation, root.seq), root);
-				if (due.conversations || due.roots.length) flush(organization, watch);
-			}
-			if (!wasStale && held?.stale) {
-				void readAll(organization).then(() => {
-					if (mine === generation) update(organization, (current) => ({ ...current, stale: false }));
-				});
-			}
+			// What is due is judged against what was held before the batch:
+			// a conversation the list did not know yet, a root it holds.
+			if (before) enqueue(organization, followUps(before, watched.events));
+			if (watched.gap) void reread(organization, watch, mine);
 		});
 	};
 

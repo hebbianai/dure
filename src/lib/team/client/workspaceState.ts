@@ -242,10 +242,14 @@ function applyEvent(state: WorkspaceState, event: TeamEvent): WorkspaceState {
 	switch (event.event) {
 		case "conversation": {
 			const held = state.listed.get(event.conversation.id);
-			// A late copy never takes a conversation back.
+			// Its name and visibility as they are now. Its newest message is
+			// the posts' to move: a copy written when it was sent may already
+			// count a post the same batch brings, and that post's counts would
+			// be lost. One the list did not know is read again (`followUps`).
 			const conversation = {
 				...event.conversation,
-				lastSeq: Math.max(event.conversation.lastSeq, held?.conversation.lastSeq ?? 0),
+				lastSeq: held?.conversation.lastSeq ?? 0,
+				...(held?.conversation.purgedThrough ? { purgedThrough: held.conversation.purgedThrough } : {}),
 			};
 			const listed: Listed = held
 				? { ...held, conversation }
@@ -365,7 +369,8 @@ export function replayEvents(
 
 /** What a batch of events leaves for the store to read again, because no
  * event says it exactly: a root's reply count, after a reply; and the
- * conversation list, after the person entered or left a conversation. */
+ * conversation list, after the person entered or left a conversation or
+ * one it did not know appeared. `state` is what was held before them. */
 export function followUps(
 	state: WorkspaceState,
 	events: readonly { event: TeamEvent }[],
@@ -376,6 +381,7 @@ export function followUps(
 		if ((event.event === "entered" || event.event === "left") && event.principal === state.workspace.principal) {
 			conversations = true;
 		}
+		if (event.event === "conversation" && !state.listed.has(event.conversation.id)) conversations = true;
 		if (event.event === "posted" && event.message.threadRoot !== undefined) {
 			const { conversation, threadRoot } = event.message;
 			const held = state.timelines.get(conversation)?.messages.some((each) => each.seq === threadRoot);

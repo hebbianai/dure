@@ -142,6 +142,64 @@ describe("the store's reads and the watch together", () => {
 		await vi.waitFor(() => expect(held()?.listed.has("cnv-s")).toBe(true));
 	});
 
+	it("asks for a root's count again when a reply came during the first read", async () => {
+		const { host, store, held } = await started();
+		const release = host.holdQueries();
+		const showing = store.show("org-studio", "cnv-design");
+		host.act("org-studio", "prn-ray", { do: "post", conversation: "cnv-design", thread: 1, body: "late reply", mentions: [], clientId: "lr" });
+		await vi.waitFor(() => expect(held()?.cursor).toBeGreaterThan(0));
+		release();
+		await showing;
+		await vi.waitFor(() => expect(held()?.timelines.get("cnv-design")?.messages[0].replies).toBe(2));
+	});
+
+	it("reads everything again until a whole read finishes with no new gap", async () => {
+		const { host, store, held } = await started();
+		await store.show("org-studio", "cnv-design");
+		const release = host.holdQueries();
+		host.restartLog("org-studio");
+		await vi.waitFor(() => expect(held()?.stale).toBe(true));
+		host.restartLog("org-studio");
+		host.act("org-studio", "prn-ray", { do: "post", conversation: "cnv-design", body: "between gaps", mentions: [], clientId: "bg" });
+		release();
+		await vi.waitFor(() => expect(held()?.stale).toBe(false));
+		expect(held()?.timelines.get("cnv-design")?.messages.map((each) => each.body)).toContain("between gaps");
+		expect(held()?.listed.get("cnv-design")).toMatchObject({ unread: 1, conversation: { lastSeq: 3 } });
+	});
+
+	it("reads members again after a gap, since an entry it passed over may have changed them", async () => {
+		const { host, store, held } = await started();
+		await store.show("org-studio", "cnv-design");
+		const query = vi.spyOn(host.client, "query");
+		host.restartLog("org-studio");
+		await vi.waitFor(() =>
+			expect(query).toHaveBeenCalledWith("org-studio", { read: "members", conversation: "cnv-design" }),
+		);
+		await vi.waitFor(() => expect(held()?.stale).toBe(false));
+	});
+
+	it("stays stale and tries again while the host cannot be reached", async () => {
+		const host = createFakeTeamHost(seed());
+		let reachable = true;
+		const flaky: TeamClient = {
+			...host.client,
+			query: (organization, query) =>
+				reachable ? host.client.query(organization, query) : Promise.reject(new Error("offline")),
+		};
+		const store = createTeamClientStore(flaky, { retryMs: 5 });
+		await store.start();
+		const held = () => store.getState().workspaces.get("org-studio");
+		reachable = false;
+		host.act("org-studio", "prn-ray", { do: "post", conversation: "cnv-design", body: "x", mentions: [], clientId: "f" });
+		host.restartLog("org-studio");
+		await vi.waitFor(() => expect(held()?.stale).toBe(true));
+		await new Promise((resume) => setTimeout(resume, 30));
+		expect(held()?.stale).toBe(true);
+		reachable = true;
+		await vi.waitFor(() => expect(held()?.stale).toBe(false));
+		expect(held()?.listed.get("cnv-design")?.conversation.lastSeq).toBe(3);
+	});
+
 	it("leaves no watch behind when stopped before it started", async () => {
 		const host = createFakeTeamHost(seed());
 		const watch = vi.spyOn(host.client, "watch");

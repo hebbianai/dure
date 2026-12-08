@@ -159,12 +159,25 @@ describe("applyWatched", () => {
 		expect(purged.listed.get("c")).toMatchObject({ unread: 1, conversation: { purgedThrough: 3 } });
 	});
 
-	it("adds a conversation it is told of, unread up to its newest message", () => {
+	it("lists a conversation it is told of, and asks for the list for its counts", () => {
+		const told = { event: "conversation", conversation: { id: "d", kind: "dm", visibility: "private", parties: ["mina", "ray"], lastSeq: 2 } } as const;
+		const before = workspace();
+		const state = applyWatched(before, watched([[10, told]]));
+		expect(state.listed.get("d")).toMatchObject({ conversation: { kind: "dm" }, unread: 0 });
+		expect(followUps(before, [{ event: told }]).conversations).toBe(true);
+	});
+
+	it("counts the first post's mention when it comes with its conversation", () => {
+		// The core writes the conversation as it is at sending: its newest
+		// message already counts the post that follows it in the batch.
 		const state = applyWatched(
 			workspace(),
-			watched([[10, { event: "conversation", conversation: { id: "d", kind: "dm", visibility: "private", parties: ["mina", "ray"], lastSeq: 2 } }]]),
+			watched([
+				[10, { event: "conversation", conversation: { id: "e", kind: "channel", visibility: "open", name: "launch", lastSeq: 1 } }],
+				[11, { event: "posted", message: message(1, { conversation: "e", mentions: ["mina"] }) }],
+			]),
 		);
-		expect(state.listed.get("d")).toMatchObject({ unread: 2, lastReadSeq: 0 });
+		expect(state.listed.get("e")).toMatchObject({ unread: 1, mentions: 1, conversation: { lastSeq: 1 } });
 	});
 
 	it("applies nothing at or before its cursor", () => {
