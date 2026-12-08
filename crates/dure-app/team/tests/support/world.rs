@@ -51,19 +51,20 @@ pub struct World {
     turns: u64,
 }
 
-/// The device each person of an organization made here has, whose keystore
-/// lets only the app use its key.
+/// The device each person of an organization made here has. Its keystore
+/// lets only the app use its key, unless a test says otherwise
+/// ([`put_on_device`]).
 pub fn device_of(person: &str) -> DeviceId {
     DeviceId::new(format!("mdev-{person}")).expect("a device id")
 }
 
-/// Puts that device on record.
-pub fn add_device_of(host: &mut MemoryHost, person: &str) {
+/// Puts that device on record, with a keystore of this class.
+pub fn put_on_device(host: &mut MemoryHost, person: &str, class: &str) {
     let device = DeviceFacts {
         principal: principal(person),
         standing: Standing::Active,
         expires_at_ms: None,
-        keystore: KeystoreClass::new(KeystoreClass::OS_BOUND).expect("valid"),
+        keystore: KeystoreClass::new(class).expect("valid"),
     };
     host.policy_facts().add_device(device_of(person), device);
 }
@@ -125,7 +126,7 @@ pub fn organization(id: &str, kind: OrganizationKind, people: &[(&str, &[&str])]
                 expires_at_ms: None,
             },
         );
-        add_device_of(&mut host, name);
+        put_on_device(&mut host, name, KeystoreClass::OS_BOUND);
         for role in *roles {
             host.policy_facts().add_row(RelationRow {
                 id: RelationId::new(format!("r-{name}-{role}")).expect("valid"),

@@ -22,8 +22,8 @@ use dure_team::resource::{ResourceRef, Scope};
 use dure_team::retention::Retention;
 use serde::Deserialize;
 use support::world::{
-    HARBOR, NOW, World, add_device_of, agent, caller, caller_at, caller_when, conversation,
-    member_row, org, principal,
+    HARBOR, NOW, World, agent, caller, caller_at, caller_when, conversation, member_row, org,
+    principal, put_on_device,
 };
 
 #[derive(Deserialize)]
@@ -539,6 +539,22 @@ fn each_device_of_a_reader_is_recorded_on_its_own() {
             Some("mdev-theo-1".to_string()),
             Some("mdev-theo-2".to_string())
         ]
+    );
+}
+
+/// What someone reads is not recorded where the audit is theirs to read.
+/// Where other programs can use their key it is not, also for an owner.
+#[test]
+fn an_owner_is_recorded_on_a_device_that_can_confirm_nothing() {
+    let mut world = general();
+    let mut from = world.host.audit().len();
+    world.ask("prn-mina", timeline("general")).expect("read");
+    assert!(recorded(&world, &mut from).is_empty());
+    put_on_device(&mut world.host, "prn-mina", KeystoreClass::OS_UNBOUND);
+    world.ask("prn-mina", timeline("general")).expect("read");
+    assert_eq!(
+        recorded(&world, &mut from),
+        ["prn-mina conversation.read general"]
     );
 }
 
@@ -1103,7 +1119,7 @@ fn a_search_of_everything_is_recorded_when_it_covers_anything() {
             expires_at_ms: Some(NOW + 1),
         },
     );
-    add_device_of(&mut world.host, "prn-ines");
+    put_on_device(&mut world.host, "prn-ines", KeystoreClass::OS_BOUND);
     let searches = |world: &World, at: i64| {
         let asker = caller_when("prn-ines", at);
         let asked = world.host.ask(&world.policy, &asker, &everywhere);
