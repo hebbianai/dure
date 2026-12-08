@@ -150,6 +150,13 @@ pub const ORGANIZATION_INVITES: LimitSpec = LimitSpec {
     ..spec(limit::ORGANIZATION_INVITES, 20, None, Over::Refuse)
 };
 
+/// The entries kept beside the membership log. A host that was restored gets
+/// as many as it lost, and any member can sign more of them without end.
+pub const ORGANIZATION_SUPERSEDED: LimitSpec = LimitSpec {
+    per_principal: false,
+    ..spec(limit::ORGANIZATION_SUPERSEDED, 1_000, None, Over::Refuse)
+};
+
 /// Every limit this build asks.
 pub const LIMITS: &[LimitSpec] = &[
     AGENT_POSTS,
@@ -164,6 +171,7 @@ pub const LIMITS: &[LimitSpec] = &[
     MEMBER_STORAGE,
     AGENT_RUN,
     ORGANIZATION_INVITES,
+    ORGANIZATION_SUPERSEDED,
 ];
 
 /// The built-in row of a limit, if this build asks it.

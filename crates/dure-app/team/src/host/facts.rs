@@ -10,7 +10,7 @@ use crate::id::{
     AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, Handle, HomeId, InviteId, LimitKind,
     PrincipalId, ResourceId,
 };
-use crate::identity::{self, Membership, PublicKey};
+use crate::identity::{self, EntryHash, Membership, PublicKey};
 use crate::member::{Charter, Device, Invite, Person};
 use crate::notify::NotificationPref;
 use crate::policy::PolicyFacts;
@@ -40,6 +40,16 @@ pub trait HostFacts: PolicyFacts + Membership {
 
     /// The membership log after entry `seq`, in its order, at most `limit`.
     fn membership_after(&self, seq: u64, limit: usize) -> Vec<identity::LogEntry>;
+
+    /// The entry with this hash, when it is kept beside the membership log.
+    fn superseded(&self, hash: &EntryHash) -> Option<identity::LogEntry>;
+
+    /// The entries kept beside the membership log, in the order they came,
+    /// without the first `count`, at most `limit`.
+    fn superseded_after(&self, count: u64, limit: usize) -> Vec<identity::LogEntry>;
+
+    /// How many entries are kept beside the membership log.
+    fn superseded_len(&self) -> u64;
 
     /// The whole record of a device people use here.
     fn device_record(&self, id: &DeviceId) -> Option<Device>;

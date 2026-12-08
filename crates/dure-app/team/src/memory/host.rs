@@ -42,6 +42,8 @@ pub struct MemoryHost {
     /// The membership log, each entry with its hash. An entry's number is
     /// its place.
     membership: Vec<(identity::LogEntry, EntryHash)>,
+    /// What is kept beside it, in the order it came.
+    superseded: Vec<(identity::LogEntry, EntryHash)>,
     invites: BTreeMap<InviteId, Invite>,
     keys: Handed,
     route: Route,
@@ -174,6 +176,7 @@ impl MemoryHost {
             devices: BTreeMap::new(),
             charter: None,
             membership: Vec::new(),
+            superseded: Vec::new(),
             invites: BTreeMap::new(),
             keys: Handed(Rc::new(NoKeys)),
             route: Route {
@@ -473,6 +476,7 @@ impl MemoryHost {
                     }
                 }
                 Change::Record { entry, hash } => self.record(*entry, hash),
+                Change::Supersede { entry, hash } => self.superseded.push((*entry, hash)),
                 Change::TurnAway(person) => self.restand(&person, PrincipalFacts::removed),
                 Change::Forget(person) => {
                     self.policy.remove_principal(&person);
@@ -935,6 +939,26 @@ impl HostFacts for MemoryHost {
 
     fn devices_of(&self, principal: &PrincipalId, limit: usize) -> Vec<DeviceId> {
         self.policy.devices_of(principal, limit)
+    }
+
+    fn superseded(&self, hash: &EntryHash) -> Option<identity::LogEntry> {
+        self.superseded
+            .iter()
+            .find(|(_, kept)| kept == hash)
+            .map(|(entry, _)| entry.clone())
+    }
+
+    fn superseded_after(&self, count: u64, limit: usize) -> Vec<identity::LogEntry> {
+        self.superseded
+            .iter()
+            .skip(usize::try_from(count).unwrap_or(usize::MAX))
+            .take(limit)
+            .map(|(entry, _)| entry.clone())
+            .collect()
+    }
+
+    fn superseded_len(&self) -> u64 {
+        self.superseded.len() as u64
     }
 
     fn device_record(&self, id: &DeviceId) -> Option<Device> {

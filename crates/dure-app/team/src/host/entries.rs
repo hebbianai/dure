@@ -12,9 +12,11 @@ use serde::{Deserialize, Serialize};
 use super::decide::Draft;
 use super::directory::{Arrival, check_kind};
 use super::{Change, Host, Refusal, Reply};
+use crate::admission::ORGANIZATION_SUPERSEDED;
 use crate::id::{PrincipalId, RoleName};
 use crate::identity::{
     self, Departed, DeviceCertificate, InvalidEntry, LogEntry, LogHead, MEMBER_DEVICE, Member,
+    PublicKey,
 };
 use crate::member::Person;
 use crate::names::{action, role};
@@ -33,7 +35,12 @@ pub struct Logged {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct MembersPage {
     pub entries: Vec<Logged>,
-    /// Whether more entries follow the last one of this page.
+    /// Entries some app had in its log where this one has others, each after
+    /// the one it follows. They come once the log was read to its newest
+    /// entry, because a reader judges them by what it says.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub superseded: Vec<Logged>,
+    /// Whether more of either follow this page.
     pub more: bool,
 }
 
@@ -108,12 +115,14 @@ impl Host<'_> {
         certificates
     }
 
-    /// The log after entry `after`, for whoever may read the organization.
+    /// The log after entry `after`, and behind it what is kept beside it, for
+    /// whoever may read the organization.
     pub(super) fn members_page(
         &self,
         actor: &Actor,
         context: &Context,
         after: u64,
+        superseded_after: u64,
         limit: usize,
     ) -> Result<MembersPage, Refusal> {
         self.allow(
@@ -123,23 +132,72 @@ impl Host<'_> {
             context,
         )?;
         let limit = limit.clamp(1, MAX_PAGE);
+        // One more than fits says whether there is more.
         let mut entries = self.facts.membership_after(after, limit + 1);
-        let more = entries.len() > limit;
+        let room = limit + 1 - entries.len();
+        let mut superseded = self.facts.superseded_after(superseded_after, room);
+        let more = entries.len() + superseded.len() > limit;
         entries.truncate(limit);
-        let entries = entries
-            .into_iter()
-            .map(|entry| Logged {
-                device: match &entry.statement.change {
-                    identity::Change::Member { member, .. } => self
-                        .devices_of(&member.principal)
-                        .into_iter()
-                        .find_map(|device| device.certificate),
-                    _ => None,
-                },
-                entry,
-            })
-            .collect();
-        Ok(MembersPage { entries, more })
+        superseded.truncate(limit - entries.len());
+        let logged = |entries: Vec<LogEntry>| {
+            let with_device = |entry| self.with_device(entry);
+            entries.into_iter().map(with_device).collect()
+        };
+        Ok(MembersPage {
+            entries: logged(entries),
+            superseded: logged(superseded),
+            more,
+        })
+    }
+
+    fn with_device(&self, entry: LogEntry) -> Logged {
+        let device = match &entry.statement.change {
+            identity::Change::Member { member, .. } => self
+                .devices_of(&member.principal)
+                .into_iter()
+                .find_map(|device| device.certificate),
+            _ => None,
+        };
+        Logged { entry, device }
+    }
+
+    /// The key that `entry` must be signed with, at its place beside the log:
+    /// the first one its signer was given on the way there from the root.
+    /// Every step goes to an earlier number, through entries that are kept,
+    /// as far as the one in the log that they follow.
+    fn key_beside(&self, entry: &LogEntry) -> Result<Option<PublicKey>, Refusal> {
+        let signer = entry.statement.change.signer();
+        let newest = self.facts.head().seq;
+        let out_of_order = || Refusal::LogOutOfOrder { seq: newest };
+        let mut key = None;
+        let mut at = entry.statement.clone();
+        loop {
+            // The first entry is every log's.
+            let before = at.seq.checked_sub(1).filter(|before| *before > 0);
+            let before = before.ok_or_else(out_of_order)?;
+            let ours = self.facts.hash_at(before);
+            if ours == Some(at.prev) {
+                // With no other in its place it is the log's next, and the
+                // log is given it.
+                if at.seq > newest {
+                    return Err(out_of_order());
+                }
+                let known = signer.and_then(|signer| self.facts.person(signer));
+                let known = known.filter(|person| person.came <= before);
+                return Ok(known.map(|person| person.member.person_key).or(key));
+            }
+            let kept = self.facts.superseded(&at.prev);
+            let Some(kept) = kept.filter(|kept| kept.statement.seq == before) else {
+                let conflict = |hash| Refusal::LogConflict(LogHead { seq: before, hash });
+                return Err(ours.map_or_else(out_of_order, conflict));
+            };
+            at = kept.statement;
+            if let identity::Change::Member { member, .. } = &at.change
+                && Some(&member.principal) == signer
+            {
+                key = Some(member.person_key);
+            }
+        }
     }
 }
 
@@ -249,6 +307,35 @@ impl Draft<'_> {
             }
             identity::Change::Unknown => return Err(Refusal::Unsupported),
         }
+        Ok(Reply::Done)
+    }
+
+    /// Keeps an entry beside the log, from any member: their app had it in
+    /// its log, and this one went on without it. Whoever reads the log learns
+    /// from it who had gone, and checks older messages with it. Whether its
+    /// signer could do what it says is theirs to judge, not the host's.
+    pub(super) fn keep_superseded(
+        &mut self,
+        actor: &Actor,
+        entry: &LogEntry,
+    ) -> Result<Reply, Refusal> {
+        let host = self.host;
+        self.allow(actor, action::MEMBERSHIP_EXTEND, &host.organization_ref())?;
+        let hash = entry.hash(host.organization).ok_or(Refusal::Unsupported)?;
+        let in_log = host.facts.hash_at(entry.statement.seq) == Some(hash);
+        if in_log || host.facts.superseded(&hash).is_some() {
+            return Ok(Reply::Done);
+        }
+        let key = host.key_beside(entry)?;
+        if !key.is_some_and(|key| entry.holds(host.organization, &key, host.keys)) {
+            let name = called(&entry.statement.change);
+            return Err(Refusal::InvalidSignature(name.into()));
+        }
+        self.admitted(&self.superseded_gate(&ORGANIZATION_SUPERSEDED), 1)?;
+        self.changes.push(Change::Supersede {
+            entry: Box::new(entry.clone()),
+            hash,
+        });
         Ok(Reply::Done)
     }
 

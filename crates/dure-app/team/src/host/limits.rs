@@ -74,6 +74,15 @@ impl Draft<'_> {
         }
     }
 
+    /// The limit on the entries kept beside the membership log.
+    pub(super) fn superseded_gate(&self, spec: &'static LimitSpec) -> Gate {
+        let kept = self.host.facts.superseded_len();
+        Gate {
+            existing: Some(u32::try_from(kept).unwrap_or(u32::MAX)),
+            ..self.gate(spec, None, None)
+        }
+    }
+
     /// Refuses `adding` more when that is above the limit, with the time to
     /// come back when there is one.
     pub(super) fn admitted(&self, gate: &Gate, adding: u32) -> Result<(), Refusal> {

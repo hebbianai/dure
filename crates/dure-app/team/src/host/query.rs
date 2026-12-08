@@ -40,8 +40,14 @@ pub enum Query {
     /// What the host says of the organization, of itself and of the caller.
     Hello,
     /// The membership log after entry `after`: who is in the organization
-    /// and who was, for the caller to check.
-    Members { after: u64, limit: usize },
+    /// and who was, for the caller to check. Behind its newest entry come
+    /// those kept beside it, without the first `superseded_after`.
+    Members {
+        after: u64,
+        #[serde(default)]
+        superseded_after: u64,
+        limit: usize,
+    },
     /// Who asked to join with an invite of the caller's own, and waits.
     PendingJoins {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -217,8 +223,12 @@ pub fn answer(host: &Host<'_>, caller: &Caller, query: &Query) -> Result<Answer,
         Query::Hello => host
             .hello(place, &actor, caller)
             .map(|hello| Answer::Hello(Box::new(hello))),
-        Query::Members { after, limit } => host
-            .members_page(&actor, &caller.context, *after, *limit)
+        Query::Members {
+            after,
+            superseded_after,
+            limit,
+        } => host
+            .members_page(&actor, &caller.context, *after, *superseded_after, *limit)
             .map(Answer::Members),
         Query::PendingJoins { after, limit } => host
             .pending_joins_page(&actor, &caller.context, after.as_ref(), *limit)

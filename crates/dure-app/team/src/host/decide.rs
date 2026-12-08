@@ -154,6 +154,7 @@ impl<'a> Draft<'a> {
                 entry,
                 device_certificate,
             } => self.extend_log(&self.themselves()?, entry, device_certificate.as_deref()),
+            Command::KeepSuperseded { entry } => self.keep_superseded(&self.themselves()?, entry),
             Command::SeatAgent {
                 conversation,
                 agent,

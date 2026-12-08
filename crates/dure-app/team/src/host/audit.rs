@@ -102,6 +102,9 @@ impl Host<'_> {
                 Command::ExtendLog { .. } => {
                     (action::MEMBERSHIP_EXTEND, organization(), Kept::Each)
                 }
+                Command::KeepSuperseded { .. } => {
+                    (action::MEMBERSHIP_EXTEND, organization(), Kept::Change)
+                }
                 Command::RegisterAgent { .. } => {
                     (action::AGENT_REGISTER, organization(), Kept::Change)
                 }

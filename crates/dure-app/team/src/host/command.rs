@@ -153,6 +153,12 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         device_certificate: Option<Box<DeviceCertificate>>,
     },
+    /// Gives the host an entry the caller's app had in its log, where the
+    /// host's log has another one. The host keeps it beside the log for other
+    /// apps to read, and does nothing it says.
+    KeepSuperseded {
+        entry: Box<LogEntry>,
+    },
     /// Makes an agent of the caller's own backend known here, or names the
     /// principal it already has, and says which agents manage it, nearest
     /// first. An agent is never known without its chain, so a registration
@@ -530,6 +536,12 @@ pub enum Change {
     /// time; the standing of whoever it takes out has ended. On their record
     /// its number says when.
     Record {
+        entry: Box<LogEntry>,
+        hash: EntryHash,
+    },
+    /// Keeps an entry beside the membership log, after those that are there.
+    /// Nothing it says holds here.
+    Supersede {
         entry: Box<LogEntry>,
         hash: EntryHash,
     },

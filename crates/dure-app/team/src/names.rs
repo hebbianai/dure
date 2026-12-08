@@ -112,6 +112,7 @@ names!(
         MEMBER_STORAGE = "member.storage",
         AGENT_RUN = "conversation.agent_run",
         ORGANIZATION_INVITES = "organization.invites",
+        ORGANIZATION_SUPERSEDED = "organization.superseded",
     ]
 );
 
