@@ -640,8 +640,8 @@ impl PolicyFacts for MemoryHost {
 }
 
 impl HostFacts for MemoryHost {
-    fn devices_of(&self, principal: &PrincipalId, limit: usize) -> Vec<DeviceId> {
-        self.policy.devices_of(principal, limit)
+    fn devices_of(&self, principal: &PrincipalId, now_ms: i64, limit: usize) -> Vec<DeviceId> {
+        self.policy.devices_of(principal, now_ms, limit)
     }
 
     fn conversation(&self, id: &ResourceId) -> Option<Conversation> {

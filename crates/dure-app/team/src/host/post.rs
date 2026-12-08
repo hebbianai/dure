@@ -3,7 +3,7 @@
 use super::admit::Reach;
 use super::asked::Asked;
 use super::decide::Draft;
-use super::{Change, Refusal, Reply};
+use super::{Change, Host, Refusal, Reply};
 use crate::admission::AGENT_POSTS;
 use crate::conversation::{
     Conversation, Delivery, DeliveryState, MAX_MENTIONS, Message, Sender, check_body,
@@ -30,6 +30,28 @@ struct Mentions {
     agents: Vec<PrincipalId>,
 }
 
+impl Host<'_> {
+    /// The top-level message whose thread a message belongs to: itself, or
+    /// the one it replies to. A reply to a reply belongs to the same one:
+    /// threads are one level deep.
+    pub(super) fn thread_of(
+        &self,
+        conversation: &ResourceId,
+        seq: u64,
+    ) -> Result<Message, Refusal> {
+        let message = |seq| {
+            self.facts
+                .message(conversation, seq)
+                .ok_or(Refusal::UnknownMessage)
+        };
+        let named = message(seq)?;
+        match named.thread_root {
+            None => Ok(named),
+            Some(root) => message(root),
+        }
+    }
+}
+
 impl Draft<'_> {
     pub(super) fn post(&mut self, asked: &Asked, posting: &Posting<'_>) -> Result<Reply, Refusal> {
         let actor = &asked.actor;
@@ -40,9 +62,9 @@ impl Draft<'_> {
         };
         let found = self.conversation_for(actor, posts, posting.conversation)?;
         let place = self.host.conversation_ref(posting.conversation);
-        let root = self.thread_root(posting)?;
 
-        // Sending the same message twice posts it once.
+        // Sending the same message twice posts it once, also when the one it
+        // replied to was swept away since.
         let sent = self
             .host
             .facts
@@ -57,6 +79,7 @@ impl Draft<'_> {
                 Err(Refusal::ClientIdReused)
             };
         }
+        let root = self.thread_root(posting)?;
         let files = self.attached(actor, posting, &place)?;
         let body = self.wording(actor, posting.body, !files.is_empty())?;
 
@@ -165,29 +188,8 @@ impl Draft<'_> {
     fn thread_root(&self, posting: &Posting<'_>) -> Result<Option<Message>, Refusal> {
         posting
             .thread
-            .map(|seq| self.thread_of(posting.conversation, seq))
+            .map(|seq| self.host.thread_of(posting.conversation, seq))
             .transpose()
-    }
-
-    /// The top-level message whose thread a message belongs to: itself, or
-    /// the one it replies to. A reply to a reply belongs to the same one:
-    /// threads are one level deep.
-    pub(super) fn thread_of(
-        &self,
-        conversation: &ResourceId,
-        seq: u64,
-    ) -> Result<Message, Refusal> {
-        let message = |seq| {
-            self.host
-                .facts
-                .message(conversation, seq)
-                .ok_or(Refusal::UnknownMessage)
-        };
-        let named = message(seq)?;
-        match named.thread_root {
-            None => Ok(named),
-            Some(root) => message(root),
-        }
     }
 
     /// Checks what a message names: each a person or an agent the author

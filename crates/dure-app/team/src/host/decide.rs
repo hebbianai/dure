@@ -289,7 +289,8 @@ impl Draft<'_> {
         )
     }
 
-    /// Whether `principal` holds `name` on `on` by a stored row of its own.
+    /// Whether `principal` holds `name` on `on` by a row of its own that has
+    /// not run out.
     pub(super) fn holds(
         &self,
         principal: &PrincipalId,
@@ -301,7 +302,11 @@ impl Draft<'_> {
             .facts
             .own_rows(principal, on)
             .iter()
-            .any(|row| row.role == role)
+            .filter(|row| row.role == role)
+            .any(|row| {
+                let until = row.condition.expires_at_ms;
+                until.is_none_or(|until| until > self.context.now_ms)
+            })
     }
 
     /// Revokes the rows of `principal` on `on` that give one of `names`.
@@ -359,12 +364,20 @@ impl Draft<'_> {
             .host
             .delivery_of(Some(&self.caller.principal), delivery)?;
         self.host.represents(self.caller, &found.principal)?;
-        // Settled once. Saying it again changes nothing.
-        if found.state == DeliveryState::Pending {
-            let state = match settlement {
-                Settlement::Taken => DeliveryState::Taken,
-                Settlement::Refused => DeliveryState::Refused,
-            };
+        let state = match settlement {
+            Settlement::Taken => DeliveryState::Taken,
+            Settlement::Refused => DeliveryState::Refused,
+        };
+        // Settled once. Saying it again changes nothing. One that the host
+        // withdrew may have been taken before: its message was deleted while
+        // the word that it was taken was lost on the way. The agent has it,
+        // and works for who sent it.
+        let open = match found.state {
+            DeliveryState::Pending => true,
+            DeliveryState::Cancelled => state == DeliveryState::Taken,
+            _ => false,
+        };
+        if open {
             self.changes.push(Change::SettleDelivery {
                 id: delivery.clone(),
                 state,
