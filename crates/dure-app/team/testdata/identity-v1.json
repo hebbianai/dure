@@ -3550,7 +3550,7 @@
       ]
     },
     {
-      "case": "nor by the id they had",
+      "case": "someone else may get the id of someone who went",
       "reader": {
         "principal": "prn-zoe",
         "personKey": "0f66a3d9e80511d39defe473274e5580a8631fd2c0e43e0aaa73f8cb79e5e2ee"
@@ -3669,11 +3669,13 @@
       "tookEffect": [
         1,
         2,
+        3,
         4
       ],
       "in": [
         "prn-ada",
         "prn-mina",
+        "prn-theo",
         "prn-zoe"
       ],
       "owners": [
@@ -5294,6 +5296,480 @@
         "prn-ada",
         "prn-mina",
         "prn-theo"
+      ],
+      "owners": [
+        "prn-ada",
+        "prn-mina"
+      ]
+    },
+    {
+      "case": "a new owner signs though someone else who had his id went before",
+      "reader": {
+        "principal": "prn-theo",
+        "personKey": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"
+      },
+      "logs": [
+        [
+          {
+            "entry": "member",
+            "seq": 1,
+            "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+            "by": "prn-mina",
+            "principal": "prn-mina",
+            "personKey": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+            "role": "organization.owner",
+            "handle": "mina",
+            "displayName": "Mina",
+            "signature": "0705d4fe3160173e980bd2d939c505e044730634ae7ffa802ce5616319bdab7af73cddcbc8749f118ba59ae84d313a85468d0aac8024a115a6513f0e06a0070c"
+          },
+          {
+            "entry": "member",
+            "seq": 2,
+            "prev": "6b5e3787535cd4c050fd8c8334b686d53131301cd304a44e3ee68a3830308300",
+            "by": "prn-mina",
+            "principal": "prn-ada",
+            "personKey": "9f829f87a97d6bea9c3f220c052f9ac72b186f024f22e056279a26813e531200",
+            "role": "organization.owner",
+            "handle": "ada",
+            "displayName": "Ada",
+            "signature": "286e44aabbfc1f30945a0fe895a76a6c4d17972496fa6246ac0fc3cefa0278f4f4457fa759e28ea04c924b5c271e3e21f4997a2a140f406b3dd97e6eb3676504"
+          },
+          {
+            "entry": "member",
+            "seq": 3,
+            "prev": "d77494269367e54cc9ab22c337bccee9a3cc3515423a9157cf2806645d8bc389",
+            "by": "prn-ada",
+            "principal": "prn-theo",
+            "personKey": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+            "role": "organization.member",
+            "handle": "theo",
+            "displayName": "Theo 테오",
+            "signature": "fa0a24faf43056d33fcaeed5c344eef6f75209f06ecd4081ebba82c1033c83d67be7957016be90024c2d729b3e7d7769e8b3ea2378ff68dbc54168fe8339d50f"
+          },
+          {
+            "entry": "member",
+            "seq": 4,
+            "prev": "e621240578da84bd1829ec464f8828798934e8d4a78d5b85c406bd6c5e831988",
+            "by": "prn-mina",
+            "principal": "prn-eve",
+            "personKey": "e1bc55d7fa1b16f7a28e7c01627ec6becb17fd823c249eb1909fee698574ac6b",
+            "role": "organization.owner",
+            "handle": "eve",
+            "displayName": "Eve",
+            "signature": "004cc16bbb69fb4c4b2c8768447bb3375726c30beb7a33657cd37046e2f1c87d73af1d054dda5620c2dcc658847d43dbd39819d5a6cfd3b6e1bfb6c372bffa0d"
+          }
+        ],
+        [
+          {
+            "entry": "member",
+            "seq": 1,
+            "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+            "by": "prn-mina",
+            "principal": "prn-mina",
+            "personKey": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+            "role": "organization.owner",
+            "handle": "mina",
+            "displayName": "Mina",
+            "signature": "0705d4fe3160173e980bd2d939c505e044730634ae7ffa802ce5616319bdab7af73cddcbc8749f118ba59ae84d313a85468d0aac8024a115a6513f0e06a0070c"
+          },
+          {
+            "entry": "member",
+            "seq": 2,
+            "prev": "6b5e3787535cd4c050fd8c8334b686d53131301cd304a44e3ee68a3830308300",
+            "by": "prn-mina",
+            "principal": "prn-ada",
+            "personKey": "9f829f87a97d6bea9c3f220c052f9ac72b186f024f22e056279a26813e531200",
+            "role": "organization.owner",
+            "handle": "ada",
+            "displayName": "Ada",
+            "signature": "286e44aabbfc1f30945a0fe895a76a6c4d17972496fa6246ac0fc3cefa0278f4f4457fa759e28ea04c924b5c271e3e21f4997a2a140f406b3dd97e6eb3676504"
+          },
+          {
+            "entry": "member",
+            "seq": 3,
+            "prev": "d77494269367e54cc9ab22c337bccee9a3cc3515423a9157cf2806645d8bc389",
+            "by": "prn-ada",
+            "principal": "prn-theo",
+            "personKey": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+            "role": "organization.member",
+            "handle": "theo",
+            "displayName": "Theo 테오",
+            "signature": "fa0a24faf43056d33fcaeed5c344eef6f75209f06ecd4081ebba82c1033c83d67be7957016be90024c2d729b3e7d7769e8b3ea2378ff68dbc54168fe8339d50f"
+          },
+          {
+            "entry": "member",
+            "seq": 4,
+            "prev": "e621240578da84bd1829ec464f8828798934e8d4a78d5b85c406bd6c5e831988",
+            "by": "prn-mina",
+            "principal": "prn-eve",
+            "personKey": "e1bc55d7fa1b16f7a28e7c01627ec6becb17fd823c249eb1909fee698574ac6b",
+            "role": "organization.owner",
+            "handle": "eve",
+            "displayName": "Eve",
+            "signature": "004cc16bbb69fb4c4b2c8768447bb3375726c30beb7a33657cd37046e2f1c87d73af1d054dda5620c2dcc658847d43dbd39819d5a6cfd3b6e1bfb6c372bffa0d"
+          },
+          {
+            "entry": "member",
+            "seq": 5,
+            "prev": "ffad5abfeb9e67b8eef5b939120a38489ffdf08156bcc2d30f9bf2177e0a2e88",
+            "by": "prn-eve",
+            "principal": "prn-bob",
+            "personKey": "52225ed06e8cef91954ff861ba8d348c3f48173396c3792f770ddee93d84ee7b",
+            "role": "organization.member",
+            "handle": "bob",
+            "displayName": "Zed",
+            "signature": "b57d4084d9f5fac3c11ec35b3c75307cb10f07022b6bb97673060bef23cb297e37fcc98be38d06447d2e258c364df105e2fab3217bbb0c9e6733a8fbc83c1b05"
+          },
+          {
+            "entry": "leave",
+            "seq": 6,
+            "prev": "8913e24d63af7ff59d3a4db472fa69f0a1f711153ba418b3d635b2a99434b2ec",
+            "principal": "prn-bob",
+            "personKey": "52225ed06e8cef91954ff861ba8d348c3f48173396c3792f770ddee93d84ee7b",
+            "atMs": 1796700000000,
+            "signature": "113d6deae5fc55a666e07c90cfd05e8ca3e283a8ddd63e8d536c41270e8da166d12afa30a5c656d07412300a09007c3a6b40b11cad891fd4804d96ea7f5c3003"
+          }
+        ],
+        [
+          {
+            "entry": "member",
+            "seq": 1,
+            "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+            "by": "prn-mina",
+            "principal": "prn-mina",
+            "personKey": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+            "role": "organization.owner",
+            "handle": "mina",
+            "displayName": "Mina",
+            "signature": "0705d4fe3160173e980bd2d939c505e044730634ae7ffa802ce5616319bdab7af73cddcbc8749f118ba59ae84d313a85468d0aac8024a115a6513f0e06a0070c"
+          },
+          {
+            "entry": "member",
+            "seq": 2,
+            "prev": "6b5e3787535cd4c050fd8c8334b686d53131301cd304a44e3ee68a3830308300",
+            "by": "prn-mina",
+            "principal": "prn-ada",
+            "personKey": "9f829f87a97d6bea9c3f220c052f9ac72b186f024f22e056279a26813e531200",
+            "role": "organization.owner",
+            "handle": "ada",
+            "displayName": "Ada",
+            "signature": "286e44aabbfc1f30945a0fe895a76a6c4d17972496fa6246ac0fc3cefa0278f4f4457fa759e28ea04c924b5c271e3e21f4997a2a140f406b3dd97e6eb3676504"
+          },
+          {
+            "entry": "member",
+            "seq": 3,
+            "prev": "d77494269367e54cc9ab22c337bccee9a3cc3515423a9157cf2806645d8bc389",
+            "by": "prn-ada",
+            "principal": "prn-theo",
+            "personKey": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+            "role": "organization.member",
+            "handle": "theo",
+            "displayName": "Theo 테오",
+            "signature": "fa0a24faf43056d33fcaeed5c344eef6f75209f06ecd4081ebba82c1033c83d67be7957016be90024c2d729b3e7d7769e8b3ea2378ff68dbc54168fe8339d50f"
+          },
+          {
+            "entry": "member",
+            "seq": 4,
+            "prev": "e621240578da84bd1829ec464f8828798934e8d4a78d5b85c406bd6c5e831988",
+            "by": "prn-mina",
+            "principal": "prn-eve",
+            "personKey": "e1bc55d7fa1b16f7a28e7c01627ec6becb17fd823c249eb1909fee698574ac6b",
+            "role": "organization.owner",
+            "handle": "eve",
+            "displayName": "Eve",
+            "signature": "004cc16bbb69fb4c4b2c8768447bb3375726c30beb7a33657cd37046e2f1c87d73af1d054dda5620c2dcc658847d43dbd39819d5a6cfd3b6e1bfb6c372bffa0d"
+          },
+          {
+            "entry": "member",
+            "seq": 5,
+            "prev": "ffad5abfeb9e67b8eef5b939120a38489ffdf08156bcc2d30f9bf2177e0a2e88",
+            "by": "prn-mina",
+            "principal": "prn-bob",
+            "personKey": "ec172b93ad5e563bf4932c70e1245034c35467ef2efd4d64ebf819683467e2bf",
+            "role": "organization.owner",
+            "handle": "bob",
+            "displayName": "Bob",
+            "signature": "e3cc1bf6060daa79afc25e6134f3d0f376b26b06e383bba8b9ae6168f3998b697277f95a705bbacc1cd57e162452cb2d9805566f1e7c4d4a52b0857aef480302"
+          },
+          {
+            "entry": "removal",
+            "seq": 6,
+            "prev": "f432ec511887eb638660e7b1730152ae0424ff64345750eb8b2f7eadf1676335",
+            "by": "prn-bob",
+            "principal": "prn-eve",
+            "personKey": "e1bc55d7fa1b16f7a28e7c01627ec6becb17fd823c249eb1909fee698574ac6b",
+            "atMs": 1796700000000,
+            "signature": "a25413f49502a11fa07e8d1397c11e24718678dbdb587d4ad608af64d828d2e1b174d9bc3f7a3f5f948aac24c84f6092ea98b539d2cd842241c2bd9175d9ff09"
+          },
+          {
+            "entry": "removal",
+            "seq": 7,
+            "prev": "05fb5362cf9d234011d52eb0feb5acfd542f93f1524f115f83b6c14c9a76a4af",
+            "by": "prn-eve",
+            "principal": "prn-theo",
+            "personKey": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+            "atMs": 1796700000000,
+            "signature": "99947e74b9bb7218636d9917178b3bfac58b7c01a9720ea0500f52e4fa82931bceb6902b840c01e8c49488d577353564c676c6d6a124eb997519347ec911a105"
+          }
+        ]
+      ],
+      "tookEffect": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6
+      ],
+      "in": [
+        "prn-ada",
+        "prn-bob",
+        "prn-mina",
+        "prn-theo"
+      ],
+      "owners": [
+        "prn-ada",
+        "prn-bob",
+        "prn-mina"
+      ]
+    },
+    {
+      "case": "the reader is still in after their key went under another id",
+      "reader": {
+        "principal": "prn-theo",
+        "personKey": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"
+      },
+      "logs": [
+        [
+          {
+            "entry": "member",
+            "seq": 1,
+            "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+            "by": "prn-mina",
+            "principal": "prn-mina",
+            "personKey": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+            "role": "organization.owner",
+            "handle": "mina",
+            "displayName": "Mina",
+            "signature": "0705d4fe3160173e980bd2d939c505e044730634ae7ffa802ce5616319bdab7af73cddcbc8749f118ba59ae84d313a85468d0aac8024a115a6513f0e06a0070c"
+          },
+          {
+            "entry": "member",
+            "seq": 2,
+            "prev": "6b5e3787535cd4c050fd8c8334b686d53131301cd304a44e3ee68a3830308300",
+            "by": "prn-mina",
+            "principal": "prn-ada",
+            "personKey": "9f829f87a97d6bea9c3f220c052f9ac72b186f024f22e056279a26813e531200",
+            "role": "organization.owner",
+            "handle": "ada",
+            "displayName": "Ada",
+            "signature": "286e44aabbfc1f30945a0fe895a76a6c4d17972496fa6246ac0fc3cefa0278f4f4457fa759e28ea04c924b5c271e3e21f4997a2a140f406b3dd97e6eb3676504"
+          },
+          {
+            "entry": "member",
+            "seq": 3,
+            "prev": "d77494269367e54cc9ab22c337bccee9a3cc3515423a9157cf2806645d8bc389",
+            "by": "prn-mina",
+            "principal": "prn-new",
+            "personKey": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+            "role": "organization.member",
+            "handle": "new",
+            "displayName": "New",
+            "signature": "57aa0d708c1f45611f1b49d5f306c3f39d49435fd861524035eef45f481ba44bb73e9ea3cadc955d442052d1c3ff7c92128900c2457a358bc419ae66ff18480e"
+          },
+          {
+            "entry": "removal",
+            "seq": 4,
+            "prev": "13a4173946f371254193b8e0c849c408d64bb540e96298eee09353dd4c68eba9",
+            "by": "prn-mina",
+            "principal": "prn-new",
+            "personKey": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+            "atMs": 1796700000000,
+            "signature": "76b79ba0717c30c5f19136f655151f8ecc5ebc2a8f3d6cf92a4ea97968d63fae940704f068904fe0d5e9fd86287e649fedd4bc59452ba97de6497dabef17fb01"
+          }
+        ],
+        [
+          {
+            "entry": "member",
+            "seq": 1,
+            "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+            "by": "prn-mina",
+            "principal": "prn-mina",
+            "personKey": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+            "role": "organization.owner",
+            "handle": "mina",
+            "displayName": "Mina",
+            "signature": "0705d4fe3160173e980bd2d939c505e044730634ae7ffa802ce5616319bdab7af73cddcbc8749f118ba59ae84d313a85468d0aac8024a115a6513f0e06a0070c"
+          },
+          {
+            "entry": "member",
+            "seq": 2,
+            "prev": "6b5e3787535cd4c050fd8c8334b686d53131301cd304a44e3ee68a3830308300",
+            "by": "prn-mina",
+            "principal": "prn-ada",
+            "personKey": "9f829f87a97d6bea9c3f220c052f9ac72b186f024f22e056279a26813e531200",
+            "role": "organization.owner",
+            "handle": "ada",
+            "displayName": "Ada",
+            "signature": "286e44aabbfc1f30945a0fe895a76a6c4d17972496fa6246ac0fc3cefa0278f4f4457fa759e28ea04c924b5c271e3e21f4997a2a140f406b3dd97e6eb3676504"
+          },
+          {
+            "entry": "member",
+            "seq": 3,
+            "prev": "d77494269367e54cc9ab22c337bccee9a3cc3515423a9157cf2806645d8bc389",
+            "by": "prn-ada",
+            "principal": "prn-theo",
+            "personKey": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+            "role": "organization.member",
+            "handle": "theo",
+            "displayName": "Theo 테오",
+            "signature": "fa0a24faf43056d33fcaeed5c344eef6f75209f06ecd4081ebba82c1033c83d67be7957016be90024c2d729b3e7d7769e8b3ea2378ff68dbc54168fe8339d50f"
+          },
+          {
+            "entry": "member",
+            "seq": 4,
+            "prev": "e621240578da84bd1829ec464f8828798934e8d4a78d5b85c406bd6c5e831988",
+            "by": "prn-mina",
+            "principal": "prn-zoe",
+            "personKey": "0f66a3d9e80511d39defe473274e5580a8631fd2c0e43e0aaa73f8cb79e5e2ee",
+            "role": "organization.viewer",
+            "handle": "zoe",
+            "displayName": "Zoe",
+            "signature": "765703081b587ad5c60a4a9d882a45fc5f0ef38783334e8b9419e6b79cee226e7ac7207d891030cecfae6bf7a2692e7ed99eeae7aaa24d22467d15a72e49e802"
+          }
+        ]
+      ],
+      "tookEffect": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "in": [
+        "prn-ada",
+        "prn-mina",
+        "prn-theo",
+        "prn-zoe"
+      ],
+      "owners": [
+        "prn-ada",
+        "prn-mina"
+      ]
+    },
+    {
+      "case": "the reader's own leave is not remembered, under another id either",
+      "reader": {
+        "principal": "prn-theo",
+        "personKey": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"
+      },
+      "logs": [
+        [
+          {
+            "entry": "member",
+            "seq": 1,
+            "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+            "by": "prn-mina",
+            "principal": "prn-mina",
+            "personKey": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+            "role": "organization.owner",
+            "handle": "mina",
+            "displayName": "Mina",
+            "signature": "0705d4fe3160173e980bd2d939c505e044730634ae7ffa802ce5616319bdab7af73cddcbc8749f118ba59ae84d313a85468d0aac8024a115a6513f0e06a0070c"
+          },
+          {
+            "entry": "member",
+            "seq": 2,
+            "prev": "6b5e3787535cd4c050fd8c8334b686d53131301cd304a44e3ee68a3830308300",
+            "by": "prn-mina",
+            "principal": "prn-ada",
+            "personKey": "9f829f87a97d6bea9c3f220c052f9ac72b186f024f22e056279a26813e531200",
+            "role": "organization.owner",
+            "handle": "ada",
+            "displayName": "Ada",
+            "signature": "286e44aabbfc1f30945a0fe895a76a6c4d17972496fa6246ac0fc3cefa0278f4f4457fa759e28ea04c924b5c271e3e21f4997a2a140f406b3dd97e6eb3676504"
+          },
+          {
+            "entry": "member",
+            "seq": 3,
+            "prev": "d77494269367e54cc9ab22c337bccee9a3cc3515423a9157cf2806645d8bc389",
+            "by": "prn-ada",
+            "principal": "prn-theo",
+            "personKey": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+            "role": "organization.member",
+            "handle": "theo",
+            "displayName": "Theo 테오",
+            "signature": "fa0a24faf43056d33fcaeed5c344eef6f75209f06ecd4081ebba82c1033c83d67be7957016be90024c2d729b3e7d7769e8b3ea2378ff68dbc54168fe8339d50f"
+          },
+          {
+            "entry": "member",
+            "seq": 4,
+            "prev": "e621240578da84bd1829ec464f8828798934e8d4a78d5b85c406bd6c5e831988",
+            "by": "prn-mina",
+            "principal": "prn-zoe",
+            "personKey": "0f66a3d9e80511d39defe473274e5580a8631fd2c0e43e0aaa73f8cb79e5e2ee",
+            "role": "organization.viewer",
+            "handle": "zoe",
+            "displayName": "Zoe",
+            "signature": "765703081b587ad5c60a4a9d882a45fc5f0ef38783334e8b9419e6b79cee226e7ac7207d891030cecfae6bf7a2692e7ed99eeae7aaa24d22467d15a72e49e802"
+          },
+          {
+            "entry": "leave",
+            "seq": 5,
+            "prev": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07",
+            "principal": "prn-theo",
+            "personKey": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+            "atMs": 1796700000000,
+            "signature": "619193471ce914e04365c79749f0b1cef33dc79bf5a77af5bd66c00c7909328e0d74b3d9e3cc687edf1e06d332687ae4302ab386b347c6800951e7e067025d04"
+          }
+        ],
+        [
+          {
+            "entry": "member",
+            "seq": 1,
+            "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+            "by": "prn-mina",
+            "principal": "prn-mina",
+            "personKey": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+            "role": "organization.owner",
+            "handle": "mina",
+            "displayName": "Mina",
+            "signature": "0705d4fe3160173e980bd2d939c505e044730634ae7ffa802ce5616319bdab7af73cddcbc8749f118ba59ae84d313a85468d0aac8024a115a6513f0e06a0070c"
+          },
+          {
+            "entry": "member",
+            "seq": 2,
+            "prev": "6b5e3787535cd4c050fd8c8334b686d53131301cd304a44e3ee68a3830308300",
+            "by": "prn-mina",
+            "principal": "prn-ada",
+            "personKey": "9f829f87a97d6bea9c3f220c052f9ac72b186f024f22e056279a26813e531200",
+            "role": "organization.owner",
+            "handle": "ada",
+            "displayName": "Ada",
+            "signature": "286e44aabbfc1f30945a0fe895a76a6c4d17972496fa6246ac0fc3cefa0278f4f4457fa759e28ea04c924b5c271e3e21f4997a2a140f406b3dd97e6eb3676504"
+          },
+          {
+            "entry": "member",
+            "seq": 3,
+            "prev": "d77494269367e54cc9ab22c337bccee9a3cc3515423a9157cf2806645d8bc389",
+            "by": "prn-mina",
+            "principal": "prn-new",
+            "personKey": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+            "role": "organization.member",
+            "handle": "new",
+            "displayName": "New",
+            "signature": "57aa0d708c1f45611f1b49d5f306c3f39d49435fd861524035eef45f481ba44bb73e9ea3cadc955d442052d1c3ff7c92128900c2457a358bc419ae66ff18480e"
+          }
+        ]
+      ],
+      "tookEffect": [
+        1,
+        2,
+        3
+      ],
+      "in": [
+        "prn-ada",
+        "prn-mina",
+        "prn-new"
       ],
       "owners": [
         "prn-ada",
@@ -10148,6 +10624,219 @@
       "result": false
     },
     {
+      "case": "a removal by an owner whom a new owner removed, who has an id that went",
+      "before": [
+        [
+          {
+            "entry": "member",
+            "seq": 1,
+            "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+            "by": "prn-mina",
+            "principal": "prn-mina",
+            "personKey": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+            "role": "organization.owner",
+            "handle": "mina",
+            "displayName": "Mina",
+            "signature": "0705d4fe3160173e980bd2d939c505e044730634ae7ffa802ce5616319bdab7af73cddcbc8749f118ba59ae84d313a85468d0aac8024a115a6513f0e06a0070c"
+          },
+          {
+            "entry": "member",
+            "seq": 2,
+            "prev": "6b5e3787535cd4c050fd8c8334b686d53131301cd304a44e3ee68a3830308300",
+            "by": "prn-mina",
+            "principal": "prn-ada",
+            "personKey": "9f829f87a97d6bea9c3f220c052f9ac72b186f024f22e056279a26813e531200",
+            "role": "organization.owner",
+            "handle": "ada",
+            "displayName": "Ada",
+            "signature": "286e44aabbfc1f30945a0fe895a76a6c4d17972496fa6246ac0fc3cefa0278f4f4457fa759e28ea04c924b5c271e3e21f4997a2a140f406b3dd97e6eb3676504"
+          },
+          {
+            "entry": "member",
+            "seq": 3,
+            "prev": "d77494269367e54cc9ab22c337bccee9a3cc3515423a9157cf2806645d8bc389",
+            "by": "prn-ada",
+            "principal": "prn-theo",
+            "personKey": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+            "role": "organization.member",
+            "handle": "theo",
+            "displayName": "Theo 테오",
+            "signature": "fa0a24faf43056d33fcaeed5c344eef6f75209f06ecd4081ebba82c1033c83d67be7957016be90024c2d729b3e7d7769e8b3ea2378ff68dbc54168fe8339d50f"
+          },
+          {
+            "entry": "member",
+            "seq": 4,
+            "prev": "e621240578da84bd1829ec464f8828798934e8d4a78d5b85c406bd6c5e831988",
+            "by": "prn-mina",
+            "principal": "prn-eve",
+            "personKey": "e1bc55d7fa1b16f7a28e7c01627ec6becb17fd823c249eb1909fee698574ac6b",
+            "role": "organization.owner",
+            "handle": "eve",
+            "displayName": "Eve",
+            "signature": "004cc16bbb69fb4c4b2c8768447bb3375726c30beb7a33657cd37046e2f1c87d73af1d054dda5620c2dcc658847d43dbd39819d5a6cfd3b6e1bfb6c372bffa0d"
+          }
+        ],
+        [
+          {
+            "entry": "member",
+            "seq": 1,
+            "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+            "by": "prn-mina",
+            "principal": "prn-mina",
+            "personKey": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+            "role": "organization.owner",
+            "handle": "mina",
+            "displayName": "Mina",
+            "signature": "0705d4fe3160173e980bd2d939c505e044730634ae7ffa802ce5616319bdab7af73cddcbc8749f118ba59ae84d313a85468d0aac8024a115a6513f0e06a0070c"
+          },
+          {
+            "entry": "member",
+            "seq": 2,
+            "prev": "6b5e3787535cd4c050fd8c8334b686d53131301cd304a44e3ee68a3830308300",
+            "by": "prn-mina",
+            "principal": "prn-ada",
+            "personKey": "9f829f87a97d6bea9c3f220c052f9ac72b186f024f22e056279a26813e531200",
+            "role": "organization.owner",
+            "handle": "ada",
+            "displayName": "Ada",
+            "signature": "286e44aabbfc1f30945a0fe895a76a6c4d17972496fa6246ac0fc3cefa0278f4f4457fa759e28ea04c924b5c271e3e21f4997a2a140f406b3dd97e6eb3676504"
+          },
+          {
+            "entry": "member",
+            "seq": 3,
+            "prev": "d77494269367e54cc9ab22c337bccee9a3cc3515423a9157cf2806645d8bc389",
+            "by": "prn-ada",
+            "principal": "prn-theo",
+            "personKey": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+            "role": "organization.member",
+            "handle": "theo",
+            "displayName": "Theo 테오",
+            "signature": "fa0a24faf43056d33fcaeed5c344eef6f75209f06ecd4081ebba82c1033c83d67be7957016be90024c2d729b3e7d7769e8b3ea2378ff68dbc54168fe8339d50f"
+          },
+          {
+            "entry": "member",
+            "seq": 4,
+            "prev": "e621240578da84bd1829ec464f8828798934e8d4a78d5b85c406bd6c5e831988",
+            "by": "prn-mina",
+            "principal": "prn-eve",
+            "personKey": "e1bc55d7fa1b16f7a28e7c01627ec6becb17fd823c249eb1909fee698574ac6b",
+            "role": "organization.owner",
+            "handle": "eve",
+            "displayName": "Eve",
+            "signature": "004cc16bbb69fb4c4b2c8768447bb3375726c30beb7a33657cd37046e2f1c87d73af1d054dda5620c2dcc658847d43dbd39819d5a6cfd3b6e1bfb6c372bffa0d"
+          },
+          {
+            "entry": "member",
+            "seq": 5,
+            "prev": "ffad5abfeb9e67b8eef5b939120a38489ffdf08156bcc2d30f9bf2177e0a2e88",
+            "by": "prn-eve",
+            "principal": "prn-bob",
+            "personKey": "52225ed06e8cef91954ff861ba8d348c3f48173396c3792f770ddee93d84ee7b",
+            "role": "organization.member",
+            "handle": "bob",
+            "displayName": "Zed",
+            "signature": "b57d4084d9f5fac3c11ec35b3c75307cb10f07022b6bb97673060bef23cb297e37fcc98be38d06447d2e258c364df105e2fab3217bbb0c9e6733a8fbc83c1b05"
+          },
+          {
+            "entry": "leave",
+            "seq": 6,
+            "prev": "8913e24d63af7ff59d3a4db472fa69f0a1f711153ba418b3d635b2a99434b2ec",
+            "principal": "prn-bob",
+            "personKey": "52225ed06e8cef91954ff861ba8d348c3f48173396c3792f770ddee93d84ee7b",
+            "atMs": 1796700000000,
+            "signature": "113d6deae5fc55a666e07c90cfd05e8ca3e283a8ddd63e8d536c41270e8da166d12afa30a5c656d07412300a09007c3a6b40b11cad891fd4804d96ea7f5c3003"
+          }
+        ]
+      ],
+      "log": [
+        {
+          "entry": "member",
+          "seq": 1,
+          "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+          "by": "prn-mina",
+          "principal": "prn-mina",
+          "personKey": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+          "role": "organization.owner",
+          "handle": "mina",
+          "displayName": "Mina",
+          "signature": "0705d4fe3160173e980bd2d939c505e044730634ae7ffa802ce5616319bdab7af73cddcbc8749f118ba59ae84d313a85468d0aac8024a115a6513f0e06a0070c"
+        },
+        {
+          "entry": "member",
+          "seq": 2,
+          "prev": "6b5e3787535cd4c050fd8c8334b686d53131301cd304a44e3ee68a3830308300",
+          "by": "prn-mina",
+          "principal": "prn-ada",
+          "personKey": "9f829f87a97d6bea9c3f220c052f9ac72b186f024f22e056279a26813e531200",
+          "role": "organization.owner",
+          "handle": "ada",
+          "displayName": "Ada",
+          "signature": "286e44aabbfc1f30945a0fe895a76a6c4d17972496fa6246ac0fc3cefa0278f4f4457fa759e28ea04c924b5c271e3e21f4997a2a140f406b3dd97e6eb3676504"
+        },
+        {
+          "entry": "member",
+          "seq": 3,
+          "prev": "d77494269367e54cc9ab22c337bccee9a3cc3515423a9157cf2806645d8bc389",
+          "by": "prn-ada",
+          "principal": "prn-theo",
+          "personKey": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+          "role": "organization.member",
+          "handle": "theo",
+          "displayName": "Theo 테오",
+          "signature": "fa0a24faf43056d33fcaeed5c344eef6f75209f06ecd4081ebba82c1033c83d67be7957016be90024c2d729b3e7d7769e8b3ea2378ff68dbc54168fe8339d50f"
+        },
+        {
+          "entry": "member",
+          "seq": 4,
+          "prev": "e621240578da84bd1829ec464f8828798934e8d4a78d5b85c406bd6c5e831988",
+          "by": "prn-mina",
+          "principal": "prn-eve",
+          "personKey": "e1bc55d7fa1b16f7a28e7c01627ec6becb17fd823c249eb1909fee698574ac6b",
+          "role": "organization.owner",
+          "handle": "eve",
+          "displayName": "Eve",
+          "signature": "004cc16bbb69fb4c4b2c8768447bb3375726c30beb7a33657cd37046e2f1c87d73af1d054dda5620c2dcc658847d43dbd39819d5a6cfd3b6e1bfb6c372bffa0d"
+        },
+        {
+          "entry": "member",
+          "seq": 5,
+          "prev": "ffad5abfeb9e67b8eef5b939120a38489ffdf08156bcc2d30f9bf2177e0a2e88",
+          "by": "prn-mina",
+          "principal": "prn-bob",
+          "personKey": "ec172b93ad5e563bf4932c70e1245034c35467ef2efd4d64ebf819683467e2bf",
+          "role": "organization.owner",
+          "handle": "bob",
+          "displayName": "Bob",
+          "signature": "e3cc1bf6060daa79afc25e6134f3d0f376b26b06e383bba8b9ae6168f3998b697277f95a705bbacc1cd57e162452cb2d9805566f1e7c4d4a52b0857aef480302"
+        },
+        {
+          "entry": "removal",
+          "seq": 6,
+          "prev": "f432ec511887eb638660e7b1730152ae0424ff64345750eb8b2f7eadf1676335",
+          "by": "prn-bob",
+          "principal": "prn-eve",
+          "personKey": "e1bc55d7fa1b16f7a28e7c01627ec6becb17fd823c249eb1909fee698574ac6b",
+          "atMs": 1796700000000,
+          "signature": "a25413f49502a11fa07e8d1397c11e24718678dbdb587d4ad608af64d828d2e1b174d9bc3f7a3f5f948aac24c84f6092ea98b539d2cd842241c2bd9175d9ff09"
+        }
+      ],
+      "person": {
+        "principal": "prn-theo",
+        "personKey": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"
+      },
+      "proof": {
+        "entry": "removal",
+        "seq": 7,
+        "prev": "05fb5362cf9d234011d52eb0feb5acfd542f93f1524f115f83b6c14c9a76a4af",
+        "by": "prn-eve",
+        "principal": "prn-theo",
+        "personKey": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+        "atMs": 1796700000000,
+        "signature": "99947e74b9bb7218636d9917178b3bfac58b7c01a9720ea0500f52e4fa82931bceb6902b840c01e8c49488d577353564c676c6d6a124eb997519347ec911a105"
+      },
+      "result": false
+    },
+    {
       "case": "someone else's removal",
       "before": [],
       "log": [
@@ -12615,6 +13304,26 @@
       "signature": "cf476d5cb4e0fa28087f16f70c3ad8145aebe3ed6aa3e7685fe99aa7508ae24864334ff2a6b23785ae6a3f08201673855bbf1f4959c0e270cdb68d8a9d3f920c"
     },
     {
+      "by": "adaDevice",
+      "input": "00000012647572652d7465616d2d6d656d6265723a310000000a6f72672d686172626f7200000008000000000000000500000020ffad5abfeb9e67b8eef5b939120a38489ffdf08156bcc2d30f9bf2177e0a2e880000000770726e2d6576650000000770726e2d626f620000002052225ed06e8cef91954ff861ba8d348c3f48173396c3792f770ddee93d84ee7b000000136f7267616e697a6174696f6e2e6d656d62657200000003626f62000000035a6564",
+      "signature": "b57d4084d9f5fac3c11ec35b3c75307cb10f07022b6bb97673060bef23cb297e37fcc98be38d06447d2e258c364df105e2fab3217bbb0c9e6733a8fbc83c1b05"
+    },
+    {
+      "by": "zoeDevice",
+      "input": "00000011647572652d7465616d2d6c656176653a310000000a6f72672d686172626f72000000080000000000000006000000208913e24d63af7ff59d3a4db472fa69f0a1f711153ba418b3d635b2a99434b2ec0000000770726e2d626f620000002052225ed06e8cef91954ff861ba8d348c3f48173396c3792f770ddee93d84ee7b00000008000001a253aa4f00",
+      "signature": "113d6deae5fc55a666e07c90cfd05e8ca3e283a8ddd63e8d536c41270e8da166d12afa30a5c656d07412300a09007c3a6b40b11cad891fd4804d96ea7f5c3003"
+    },
+    {
+      "by": "mina",
+      "input": "00000012647572652d7465616d2d6d656d6265723a310000000a6f72672d686172626f7200000008000000000000000500000020ffad5abfeb9e67b8eef5b939120a38489ffdf08156bcc2d30f9bf2177e0a2e880000000870726e2d6d696e610000000770726e2d626f6200000020ec172b93ad5e563bf4932c70e1245034c35467ef2efd4d64ebf819683467e2bf000000126f7267616e697a6174696f6e2e6f776e657200000003626f6200000003426f62",
+      "signature": "e3cc1bf6060daa79afc25e6134f3d0f376b26b06e383bba8b9ae6168f3998b697277f95a705bbacc1cd57e162452cb2d9805566f1e7c4d4a52b0857aef480302"
+    },
+    {
+      "by": "invite",
+      "input": "00000013647572652d7465616d2d72656d6f76616c3a310000000a6f72672d686172626f7200000008000000000000000600000020f432ec511887eb638660e7b1730152ae0424ff64345750eb8b2f7eadf16763350000000770726e2d626f620000000770726e2d65766500000020e1bc55d7fa1b16f7a28e7c01627ec6becb17fd823c249eb1909fee698574ac6b00000008000001a253aa4f00",
+      "signature": "a25413f49502a11fa07e8d1397c11e24718678dbdb587d4ad608af64d828d2e1b174d9bc3f7a3f5f948aac24c84f6092ea98b539d2cd842241c2bd9175d9ff09"
+    },
+    {
       "by": "ada",
       "input": "00000012647572652d7465616d2d6d656d6265723a310000000a6f72672d686172626f72000000080000000000000005000000208f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf070000000770726e2d6164610000000770726e2d65766500000020e1bc55d7fa1b16f7a28e7c01627ec6becb17fd823c249eb1909fee698574ac6b000000136f7267616e697a6174696f6e2e6d656d6265720000000365766500000003457665",
       "signature": "8cee0816825b30195bdd9ce647e4d2026334b987bca9918e5a66d1078e32f4d4618a09bfead17e4280a343d8076c885fd977e770bd3e0aed23379fd09779f00d"
@@ -12773,6 +13482,11 @@
       "by": "adaDevice",
       "input": "00000013647572652d7465616d2d72656d6f76616c3a310000000a6f72672d686172626f7200000008000000000000000600000020f5308ac29d3fb43da8788ae5c9be00da7c6595dd31a7958583d56c5e6a88b93f0000000770726e2d6576650000000870726e2d7468656f000000203d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c00000008000001a253aa4f00",
       "signature": "8b33ce2019383d70fdf1729ca9f4acc96f64177a320b0036058805e2d6407832065fb308c5f8673fb95a5334a59732c6307b99ced6fbece45c13d5784b7b310b"
+    },
+    {
+      "by": "adaDevice",
+      "input": "00000013647572652d7465616d2d72656d6f76616c3a310000000a6f72672d686172626f720000000800000000000000070000002005fb5362cf9d234011d52eb0feb5acfd542f93f1524f115f83b6c14c9a76a4af0000000770726e2d6576650000000870726e2d7468656f000000203d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c00000008000001a253aa4f00",
+      "signature": "99947e74b9bb7218636d9917178b3bfac58b7c01a9720ea0500f52e4fa82931bceb6902b840c01e8c49488d577353564c676c6d6a124eb997519347ec911a105"
     },
     {
       "by": "theo",

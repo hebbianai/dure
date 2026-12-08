@@ -931,6 +931,16 @@ const zedWent = branch(held(1), [
 const adaRemovesEve = branch(withOwnerEve, [
   [removes("ada", "adaDevice", { principal: EVE.principal }), "ada"],
 ]);
+// Bob is a new owner, whom the host gives the id that Zed had on a side branch.
+const BOB = { principal: "prn-bob", handle: "bob", displayName: "Bob" };
+const zedWasBob = branch(withOwnerEve, [
+  [admits("eve", "zoeDevice", "member", { ...BOB, displayName: "Zed" }), "adaDevice"],
+  [leaves("zoeDevice", { principal: BOB.principal }), "zoeDevice"],
+]);
+const bobRemovesEve = branch(withOwnerEve, [
+  [admits("mina", "invite", "owner", BOB), "mina"],
+  [removes("bob", "adaDevice", { principal: EVE.principal }), "invite"],
+]);
 const eveRemovesTheo = [removes("eve", "theo"), "adaDevice"];
 const withEve = branch(held(4), [[admitsEve("ada"), "ada"]]);
 const newOwner = branch(held(1), [
@@ -1025,17 +1035,17 @@ const READINGS = [
     ["ada", "mina"],
   ),
   reading(
-    "nor by the id they had",
+    "someone else may get the id of someone who went",
     "zoe",
     [
       held(5),
       branch(held(2), [
-        [admits("mina", "theo", "member", { personKey: publicKey("theoDevice") }), "mina"],
+        [admits("mina", "theo", "member", ANOTHER_THEO), "mina"],
         [admits("mina", "zoe", "member"), "mina"],
       ]),
     ],
-    [1, 2, 4],
-    ["ada", "mina", "zoe"],
+    [1, 2, 3, 4],
+    ["ada", "mina", "theo", "zoe"],
     ["ada", "mina"],
   ),
   reading(
@@ -1173,6 +1183,36 @@ const READINGS = [
     [withOwnerEve, zedWent, branch(adaRemovesEve, [eveRemovesTheo])],
     [1, 2, 3, 4, 5],
     ["ada", "mina", "theo"],
+    ["ada", "mina"],
+  ),
+  reading(
+    "a new owner signs though someone else who had his id went before",
+    "theo",
+    [withOwnerEve, zedWasBob, branch(bobRemovesEve, [eveRemovesTheo])],
+    [1, 2, 3, 4, 5, 6],
+    ["ada", "bob", "mina", "theo"],
+    ["ada", "bob", "mina"],
+  ),
+  reading(
+    "the reader is still in after their key went under another id",
+    "theo",
+    [
+      branch(held(2), [
+        [admits("mina", "theo", "member", NEW_PERSON), "mina"],
+        [removes("mina", "theo", { principal: NEW_PERSON.principal }), "mina"],
+      ]),
+      held(4),
+    ],
+    [1, 2, 3, 4],
+    ["ada", "mina", "theo", "zoe"],
+    ["ada", "mina"],
+  ),
+  reading(
+    "the reader's own leave is not remembered, under another id either",
+    "theo",
+    [held(5), branch(held(2), [[admits("mina", "theo", "member", NEW_PERSON), "mina"]])],
+    [1, 2, 3],
+    ["ada", "mina", "new"],
     ["ada", "mina"],
   ),
   reading(
@@ -1481,6 +1521,14 @@ const REMOVALS = [
     branch(adaRemovesEve, [eveRemovesTheo])[5],
     false,
     [withOwnerEve, zedWent],
+  ),
+  proof(
+    "a removal by an owner whom a new owner removed, who has an id that went",
+    bobRemovesEve,
+    "theo",
+    branch(bobRemovesEve, [eveRemovesTheo])[6],
+    false,
+    [withOwnerEve, zedWasBob],
   ),
   proof("someone else's removal", 5, "zoe", LOG[5], false),
   proof("someone else's removal, to the owner who signed it", 5, "mina", LOG[5], false),

@@ -721,6 +721,15 @@ fn what_an_app_has_seen_stays_true_whatever_log_it_reads_later() {
     for case in &vectors.readings {
         let (last, before) = case.logs.split_last().expect("it reads something");
         let log = vectors.read_by(&case.reader, before, last, &keys);
+        // An owner's app gives nobody an id that any of them named.
+        let named = case.logs.iter().flatten();
+        for principal in named.filter_map(|entry| match &entry.statement.change {
+            Change::Member { member, .. } => Some(&member.principal),
+            _ => None,
+        }) {
+            assert!(log.seen().named(principal), "{}: {principal}", case.case);
+        }
+        assert!(!log.seen().named(&principal("prn-nobody")));
         let numbers = |person: &LoggedPerson| [person.came, person.gone.map(Gone::seq)];
         let took_effect: BTreeSet<u64> = log.people().flat_map(numbers).flatten().collect();
         assert_eq!(took_effect, case.took_effect, "{}", case.case);

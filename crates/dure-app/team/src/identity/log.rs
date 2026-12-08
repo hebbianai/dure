@@ -242,8 +242,19 @@ pub struct PersonRef {
 pub struct Seen {
     /// Every entry that took effect.
     took_effect: BTreeSet<EntryHash>,
-    /// Everyone else who went.
-    gone: BTreeSet<PersonRef>,
+    /// The key of everyone else who went. A person is their key: on two logs
+    /// a host can give one id to two people.
+    gone: BTreeSet<PublicKey>,
+    /// Every id that a certificate named, whether or not it took effect.
+    named: BTreeSet<PrincipalId>,
+}
+
+impl Seen {
+    /// Whether any log the app read named this id. An owner's app lets nobody
+    /// in with one that is already someone's.
+    pub fn named(&self, principal: &PrincipalId) -> bool {
+        self.named.contains(principal)
+    }
 }
 
 /// What the rules ask of a log. Each question is about one entry, person or
@@ -270,11 +281,6 @@ pub trait Membership {
     /// Whether the reader saw this person go, in any log. A person is their
     /// key, whatever id a host gave them. It never says so of the reader.
     fn saw_go(&self, _person: &PersonRef) -> bool {
-        false
-    }
-    /// Whether the reader saw someone go who had this person's id. They may be
-    /// someone else.
-    fn saw_id_go(&self, _person: &PersonRef) -> bool {
         false
     }
 }
@@ -336,19 +342,20 @@ impl MembershipLog {
         self.people.values()
     }
 
-    /// What the app has seen, this log included. It is kept with the log.
-    pub fn into_seen(self) -> Seen {
-        self.seen
+    /// What the app has seen, this log included.
+    pub fn seen(&self) -> &Seen {
+        &self.seen
     }
 
-    /// Whether someone who went is `like` this person, who is not the reader.
-    fn saw_another_go(&self, person: &PersonRef, like: impl Fn(&PersonRef) -> bool) -> bool {
-        self.reader.as_ref() != Some(person) && self.seen.gone.iter().any(like)
+    /// The same, to keep with the log and to read another one with.
+    pub fn into_seen(self) -> Seen {
+        self.seen
     }
 
     fn add(&mut self, LogHead { seq, hash }: LogHead, change: &Change, takes_effect: bool) {
         self.hashes.push(hash);
         if let Change::Member { member, .. } = change {
+            self.seen.named.insert(member.principal.clone());
             self.people
                 .entry(member.principal.clone())
                 .or_insert_with(|| LoggedPerson {
@@ -369,9 +376,8 @@ impl MembershipLog {
         if let Some(person) = self.people.get_mut(&departed.principal) {
             person.gone = Some(gone);
         }
-        let went = departed.person();
-        if self.reader.as_ref() != Some(&went) {
-            self.seen.gone.insert(went);
+        if self.reader.as_ref() != Some(&departed.person()) {
+            self.seen.gone.insert(departed.person_key);
         }
     }
 }
@@ -410,10 +416,6 @@ impl Membership for MembershipLog {
     }
 
     fn saw_go(&self, person: &PersonRef) -> bool {
-        self.saw_another_go(person, |gone| gone.person_key == person.person_key)
-    }
-
-    fn saw_id_go(&self, person: &PersonRef) -> bool {
-        self.saw_another_go(person, |gone| gone.principal == person.principal)
+        self.reader.as_ref() != Some(person) && self.seen.gone.contains(&person.person_key)
     }
 }

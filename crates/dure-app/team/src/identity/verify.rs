@@ -190,16 +190,12 @@ impl Trust<'_> {
     }
 
     /// Whether someone the reader saw go signed it, or is let in by it. They
-    /// sign nothing new, under any id. Nobody is let in with a key that went,
-    /// or with the id of someone who went.
+    /// sign nothing new and do not come back, under any id.
     fn goes_against_what_was_seen(&self, change: &Change) -> bool {
         let signer = change.signer().and_then(|signer| self.log.person(signer));
         let signed = signer.is_some_and(|signer| self.log.saw_go(&signer.member.person()));
         let let_in = match change {
-            Change::Member { member, .. } => {
-                let person = member.person();
-                self.log.saw_go(&person) || self.log.saw_id_go(&person)
-            }
+            Change::Member { member, .. } => self.log.saw_go(&member.person()),
             _ => false,
         };
         signed || let_in
