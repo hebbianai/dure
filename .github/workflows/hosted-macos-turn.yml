@@ -2,9 +2,9 @@ name: Hosted macOS turn
 
 # Every job on a hosted macOS runner outside the release needs a job that calls
 # this workflow. Main and release work (the release on main, and the public
-# checks on main or a release tag) ends here at once; anything else waits, on
-# a Linux runner, while main and release work still needs hosted macOS
-# runners. scripts/hosted-macos-turn.mjs decides both.
+# checks on main or a release tag) passes at once; anything else waits while that
+# work still needs hosted macOS runners. scripts/hosted-macos-turn.mjs decides
+# both.
 on:
   workflow_call:
 
@@ -12,11 +12,44 @@ permissions:
   contents: read
 
 jobs:
+  check:
+    name: Check for main and release runs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      # When the run asked for its turn; empty when its jobs may start now.
+      waiting-since: ${{ steps.turn.outputs.waiting-since }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Check whether main and release runs need hosted macOS runners
+        id: turn
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/hosted-macos-turn.mjs check
+
   wait:
     name: Wait for main and release runs
+    needs: check
+    if: needs.check.outputs.waiting-since != ''
     runs-on: ubuntu-24.04
-    # The script stops waiting after 90 minutes.
-    timeout-minutes: 100
+    # The script stops waiting after 5 hours.
+    timeout-minutes: 330
+    # The account runs at most 20 jobs at once, and a waiting job is one of them.
+    # One run of each calling workflow waits on a runner; up to 100 more queue
+    # behind it without one, so a release keeps its place (#1379).
+    concurrency:
+      group: hosted-macos-turn-${{ github.workflow }}
+      queue: max
     permissions:
       actions: read
       contents: read
@@ -32,4 +65,5 @@ jobs:
       - name: Wait while main and release runs need hosted macOS runners
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node scripts/hosted-macos-turn.mjs
+          WAITING_SINCE: ${{ needs.check.outputs.waiting-since }}
+        run: node scripts/hosted-macos-turn.mjs wait

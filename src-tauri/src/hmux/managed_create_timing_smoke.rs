@@ -8,6 +8,7 @@ use std::path::Path;
 fn launch(root: &Path, repetition: usize) -> ManagedCreateLaunch {
     ManagedCreateLaunch {
         replace_current: false,
+        account_moved: false,
         idempotency_key: format!("timing-create-{repetition}"),
         session_id: format!("timing-session-{repetition}"),
         workspace_id: "timing-workspace".into(),
@@ -61,9 +62,12 @@ fn native_timing_fixture_runs_provider_after_environment_probe() {
         let command = crate::managed_hooks::prepare_managed_exec(
             "test-provider",
             &command,
-            &Default::default(),
-            root.path(),
-            None,
+            &crate::managed_hooks::ManagedExecContext {
+                provider_state_environment: &Default::default(),
+                cwd: root.path(),
+                path_supplement: None,
+                account_moved: false,
+            },
         )
         .unwrap()
         .into_command_template(Path::new(shell));

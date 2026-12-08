@@ -432,16 +432,16 @@ impl Hubs for Recorded {
 
 #[test]
 fn each_route_picks_its_hub_and_the_move_picks_none() {
-    assert_eq!(serving(HubRoute::InApp), Ok(Serving::InApp));
-    assert_eq!(serving(HubRoute::Backend), Ok(Serving::Backend));
-    assert_eq!(serving(HubRoute::Moving), Err(MOVING));
+    assert_eq!(serving(Route::InApp), Ok(Serving::InApp));
+    assert_eq!(serving(Route::Backend), Ok(Serving::Backend));
+    assert_eq!(serving(Route::Moving), Err(MOVING));
 }
 
 #[tokio::test]
 async fn the_device_list_comes_from_the_routes_hub() {
     for (route, asked) in [
-        (HubRoute::InApp, "in_app devices"),
-        (HubRoute::Backend, "backend devices"),
+        (Route::InApp, "in_app devices"),
+        (Route::Backend, "backend devices"),
     ] {
         let hubs = Recorded::default();
         devices(&hubs, route).await.expect("a list");
@@ -453,34 +453,34 @@ async fn the_device_list_comes_from_the_routes_hub() {
 async fn nothing_reaches_either_hub_or_the_servers_while_the_identity_moves() {
     let hubs = Recorded::default();
     assert_eq!(
-        devices(&hubs, HubRoute::Moving).await.err().as_deref(),
+        devices(&hubs, Route::Moving).await.err().as_deref(),
         Some(MOVING)
     );
     assert_eq!(
-        revoke_device(&hubs, HubRoute::Moving, "phone-1", false)
+        revoke_device(&hubs, Route::Moving, "phone-1", false)
             .await
             .err()
             .as_deref(),
         Some(MOVING)
     );
     assert_eq!(
-        pairing_offer(&hubs, HubRoute::Moving, request())
+        pairing_offer(&hubs, Route::Moving, request())
             .await
             .err()
             .as_deref(),
         Some(MOVING)
     );
-    alert(&hubs, HubRoute::Moving, done_event(), None).await;
+    alert(&hubs, Route::Moving, done_event(), None).await;
     assert!(hubs.log().is_empty(), "{:?}", hubs.log());
 }
 
 #[tokio::test]
 async fn pairing_and_revoking_reach_the_routes_hub_and_the_servers() {
     let hubs = Recorded::default();
-    pairing_offer(&hubs, HubRoute::Backend, request())
+    pairing_offer(&hubs, Route::Backend, request())
         .await
         .expect("an offer");
-    revoke_device(&hubs, HubRoute::InApp, "phone-1", false)
+    revoke_device(&hubs, Route::InApp, "phone-1", false)
         .await
         .expect("removed");
     assert_eq!(
@@ -500,8 +500,8 @@ async fn pairing_and_revoking_reach_the_routes_hub_and_the_servers() {
 #[tokio::test]
 async fn a_failed_alert_is_dropped_on_either_hub() {
     for (route, asked) in [
-        (HubRoute::InApp, "in_app alert"),
-        (HubRoute::Backend, "backend alert"),
+        (Route::InApp, "in_app alert"),
+        (Route::Backend, "backend alert"),
     ] {
         let hubs = Recorded {
             failing: true,

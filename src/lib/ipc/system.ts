@@ -482,17 +482,6 @@ export const openSharingSettings = () => invoke<void>("open_sharing_settings");
 // 시스템 원격 로그인을 켤 필요가 없다. 둘은 공존한다 — 앱이 꺼져 있을 때
 // 닿아야 하는 경로는 여전히 SSH다. `src-tauri/src/hub/mod.rs` 참조.
 
-export interface HubStatus {
-	running: boolean;
-	/** 실제로 바인딩된 주소. 요청 포트가 0이면 OS가 고른 값이 온다. */
-	address: string | null;
-	port: number | null;
-	/** 폰이 고정할 인증서 지문. */
-	fingerprint: string | null;
-	/** 개수만. 이름은 기기 목록이 따로 답한다. */
-	device_count: number;
-}
-
 export interface PairedDevice {
 	device_id: string;
 	label: string;
@@ -508,13 +497,10 @@ export interface HubDeviceRevokeOutcome {
 	failures: HubDeviceRevokeFailure[];
 }
 
-/**
- * 켜 두었던 허브를 다시 켠다.
- *
- * 아무것도 새로 열지 않는다 — 사람이 이미 켠 것만 돌려놓는다.
- * 기록이 없으면 아무 일도 없이 현재 상태를 돌려준다.
- */
-export const hubResume = () => invoke<HubStatus>("hub_resume");
+/** A main window opened: look again at where this app's phone connection
+ * lives, and start what the person left on. What follows comes as a host
+ * state. */
+export const hubResume = () => invoke<void>("hub_resume");
 
 export const hubDevices = () => invoke<PairedDevice[]>("hub_devices");
 

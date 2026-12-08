@@ -7,7 +7,7 @@
 //! crosses the SSH boundary — the same shape `remote_list_command` uses for
 //! the conversation picker.
 
-use super::safe_conversation_id;
+use super::{claude_project_key, safe_conversation_id};
 use crate::shell_words;
 use serde::{Deserialize, Serialize};
 
@@ -20,6 +20,9 @@ pub(crate) const MAX_REMOTE_TARGETS: usize = 128;
 pub(crate) struct RemoteTarget {
     pub(crate) provider: String,
     pub(crate) conversation_id: String,
+    /// Where the conversation started. The host receives only the folder
+    /// Claude names after it ([`RequestTarget`]).
+    #[serde(skip)]
     pub(crate) cwd: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) profile_directory: Option<String>,
@@ -27,6 +30,15 @@ pub(crate) struct RemoteTarget {
     /// answers `unchanged` instead of re-reading a transcript that kept it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) observed: Option<String>,
+}
+
+/// A target as the host reads it.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RequestTarget<'a> {
+    #[serde(flatten)]
+    target: &'a RemoteTarget,
+    claude_project: String,
 }
 
 /// One positional observation: the local `Metadata` shape plus the token the
@@ -175,14 +187,14 @@ def stamp(path):
   return "%d:%d"%(status.st_size,status.st_mtime_ns)
 def read(target):
   if not isinstance(target,dict): return None
-  provider=target.get("provider"); cid=target.get("conversationId"); cwd=target.get("cwd"); profile=target.get("profileDirectory")
-  if provider not in ("codex","claude") or not isinstance(cid,str) or not safe_id.fullmatch(cid) or not isinstance(cwd,str): return None
+  provider=target.get("provider"); cid=target.get("conversationId"); project=target.get("claudeProject"); profile=target.get("profileDirectory")
+  if provider not in ("codex","claude") or not isinstance(cid,str) or not safe_id.fullmatch(cid) or not isinstance(project,str): return None
   root=os.path.join(home,profile) if isinstance(profile,str) and profile else os.path.join(home,"."+provider)
   if provider=="codex":
     path=codex_rollout(root,cid)
     observed=stamp(path)+"/"+stamp(os.path.join(root,"session_index.jsonl")) if path else "absent"
   else:
-    path=os.path.join(root,"projects","".join("-" if character in "/." else character for character in cwd),cid+".jsonl")
+    path=os.path.join(root,"projects",project,cid+".jsonl")
     observed=stamp(path)
   if target.get("observed")==observed: return {"unchanged":True}
   title=codex_titles(root).get(cid) if provider=="codex" else None
@@ -218,10 +230,16 @@ pub(crate) fn remote_read_request(targets: &[Option<RemoteTarget>]) -> Result<St
     let admitted = targets
         .iter()
         .map(|target| {
-            target.as_ref().filter(|target| {
-                matches!(target.provider.as_str(), "codex" | "claude")
-                    && safe_conversation_id(&target.conversation_id)
-            })
+            target
+                .as_ref()
+                .filter(|target| {
+                    matches!(target.provider.as_str(), "codex" | "claude")
+                        && safe_conversation_id(&target.conversation_id)
+                })
+                .map(|target| RequestTarget {
+                    target,
+                    claude_project: claude_project_key(&target.cwd),
+                })
         })
         .collect::<Vec<_>>();
     serde_json::to_string(&admitted)
@@ -298,8 +316,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let project = home
             .path()
-            .join(".claude/projects")
-            .join(super::super::encode_cwd("/srv/repo/.worktrees/agent-1"));
+            .join(".claude/projects/-srv-my-repo--worktrees-agent-1");
         fs::create_dir_all(&project).unwrap();
         let mut file = fs::File::create(project.join("thread.jsonl")).unwrap();
         writeln!(
@@ -332,7 +349,7 @@ mod tests {
         let profile = home
             .path()
             .join(".dure/accounts/claude-work/projects")
-            .join(super::super::encode_cwd("/srv/repo"));
+            .join(claude_project_key("/srv/repo"));
         fs::create_dir_all(&profile).unwrap();
         fs::write(
             profile.join("scoped.jsonl"),
@@ -343,7 +360,7 @@ mod tests {
         let observed = run(
             home.path(),
             &[
-                target("claude", "thread", "/srv/repo/.worktrees/agent-1", None),
+                target("claude", "thread", "/srv/my_repo/.worktrees/agent-1", None),
                 target("claude", "thread", "/srv/other", None),
                 target(
                     "claude",
@@ -374,7 +391,7 @@ mod tests {
         // Echoing the token skips the read; a changed transcript is re-read.
         let echoed = |token: Option<String>| {
             let mut echo =
-                target("claude", "thread", "/srv/repo/.worktrees/agent-1", None).unwrap();
+                target("claude", "thread", "/srv/my_repo/.worktrees/agent-1", None).unwrap();
             echo.observed = token;
             Some(echo)
         };

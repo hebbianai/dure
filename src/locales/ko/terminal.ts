@@ -25,6 +25,8 @@ export const terminal: Record<string, string> = {
 	"terminal.recovery.reconnectFailed": "다시 연결하지 못했습니다. 오류 상세를 확인하고 다시 시도해 주세요.",
 	"terminal.recovery.title": "세션 연결이 끊겼어요",
 	"terminal.recovery.body": "세션 프로세스는 사라졌지만 대화는 안전하게 남아 있어요. 이어서 재개하면 그 자리에서 계속됩니다.",
+	"terminal.recovery.continuesBody": "이 대화는 {name}에서 이어지고 있습니다.",
+	"terminal.recovery.showAgent": "{name} 보기",
 	"terminal.recovery.signInTitle": "로그인이 필요해요",
 	"terminal.recovery.signInBody": "{account} 계정이 로그아웃됐거나 로그인이 만료되어 세션이 로그인 화면에서 멈췄어요. 다시 로그인하거나 계정을 바꾼 뒤 재개하세요.",
 	"terminal.recovery.signInBodyUnnamed": "이 계정이 로그아웃됐거나 로그인이 만료되어 세션이 로그인 화면에서 멈췄어요. 다시 로그인하거나 계정을 바꾼 뒤 재개하세요.",
