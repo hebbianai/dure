@@ -50,6 +50,7 @@ use dure_agent_transcripts::TranscriptLocations;
 use dure_phone_hub::agent_chat::BackendAgentChats;
 use dure_phone_hub::conversation::LocalConversations;
 use dure_phone_hub::host::{NoRemoteBoxes, THIS_BOX_ID, this_box_label};
+use dure_phone_hub::pairing_codes::PairingCodes;
 use dure_phone_hub::push::{self, PushEvent, PushService};
 use dure_phone_hub::relay_dial::{self, RelayLink, RelayStatus};
 use dure_phone_hub::roundtrip::ROUND_TRIP_DEADLINE;
@@ -70,20 +71,25 @@ pub(crate) const CAPABILITY: &str = "phone_hub.v1";
 /// What this hub speaks inside [`CAPABILITY`], as `phone_hub.status` lists it.
 /// `host.v1`: it hosts the hub on the relay, with pairing, devices, phone
 /// alerts and the operations below.
-pub(crate) const FEATURES: [&str; 1] = ["host.v1"];
+/// `one_time_codes.v1`: it draws codes that register the phone that redeems
+/// them ([`DRAW_CODE`], #1407).
+pub(crate) const FEATURES: [&str; 2] = ["host.v1", "one_time_codes.v1"];
 
 const STATUS: &str = "phone_hub.status";
 const ENABLE: &str = "phone_hub.enable";
 const DISABLE: &str = "phone_hub.disable";
+/// Registers a phone before any has the code, for phone apps that cannot
+/// redeem one. It goes once those are gone (#1407).
 const PAIR: &str = "phone_hub.pair";
+const DRAW_CODE: &str = "phone_hub.draw_code";
 const DEVICES: &str = "phone_hub.devices";
 const REVOKE: &str = "phone_hub.revoke";
 const ALERT: &str = "phone_hub.alert";
 const START_OVER: &str = "phone_hub.start_over";
 
 /// The operations this service answers.
-pub(crate) const OPERATIONS: [&str; 8] = [
-    STATUS, ENABLE, DISABLE, PAIR, DEVICES, REVOKE, ALERT, START_OVER,
+pub(crate) const OPERATIONS: [&str; 9] = [
+    STATUS, ENABLE, DISABLE, PAIR, DRAW_CODE, DEVICES, REVOKE, ALERT, START_OVER,
 ];
 
 /// The waits between tries to host: the first, and the longest they grow to.
@@ -117,6 +123,8 @@ struct Hosting {
     state: HomeState,
     link: Arc<RelayLink>,
     screen: ScreenHost,
+    /// The one-time codes drawn while this backend hosts.
+    codes: Arc<PairingCodes>,
     /// The service this hub answers for.
     backend: Weak<ServiceState>,
 }
@@ -224,15 +232,22 @@ impl PhoneHubService {
                     .registry
                     .register(request.label)
                     .map_err(|error| BackendDispatchError::from(error.to_string()))?;
-                Ok(json!({
-                    "schemaVersion": 1,
-                    "deviceId": device.device_id,
-                    "token": device.token,
-                    "serverId": identity.server_id,
-                    "fingerprint": identity.certificate.fingerprint(),
-                    "relayEndpoint": hosting.link.status().endpoint,
-                    "boxLabel": this_box_label(),
-                }))
+                let mut answer = computer(hosting, identity);
+                answer["deviceId"] = json!(device.device_id);
+                answer["token"] = json!(device.token);
+                Ok(answer)
+            }
+            DRAW_CODE => {
+                let request: PairRequest = parse(body)?;
+                let identity = hosted(hosting)?;
+                let code = hosting
+                    .codes
+                    .draw(request.label)
+                    .map_err(|error| BackendDispatchError::from(error.to_string()))?;
+                let mut answer = computer(hosting, identity);
+                answer["deviceId"] = json!(code.device_id);
+                answer["secret"] = json!(code.secret);
+                Ok(answer)
             }
             DEVICES => {
                 expect_schema(body)?;
@@ -244,9 +259,9 @@ impl PhoneHubService {
             }
             REVOKE => {
                 let request: RevokeRequest = parse(body)?;
-                let revoked = hosted(hosting)?
-                    .registry
-                    .revoke(&request.device_id)
+                let revoked = hosting
+                    .codes
+                    .revoke(&hosted(hosting)?.registry, &request.device_id)
                     .map_err(|error| BackendDispatchError::from(error.to_string()))?;
                 hosting.link.disconnect_device(&request.device_id);
                 Ok(json!({ "schemaVersion": 1, "revoked": revoked }))
@@ -308,6 +323,7 @@ impl PhoneHubService {
             state: HomeState::Absent,
             link: Arc::new(RelayLink::default()),
             screen: ScreenHost::new(self.runtime_root.clone(), &self.generation),
+            codes: Arc::default(),
             backend,
         };
         self.open_home(&mut hosting);
@@ -421,6 +437,7 @@ impl PhoneHubService {
             deadline: self.chat_deadline,
         }))
         .observing_terminal_widths(Arc::clone(&hosting.screen.widths))
+        .redeeming(Arc::clone(&hosting.codes))
         .registering_push_with(Arc::clone(&self.push));
         match user_home() {
             Some(home) => services.browsing_folders_in(home),
@@ -484,6 +501,17 @@ fn status(hosting: &Hosting) -> Value {
         "screen": hosting.screen.status(),
         "devices": identity.and_then(|identity| identity.registry.list().ok()).map(|devices| devices.len()),
         "relay": relay,
+    })
+}
+
+/// What a pairing code says about the computer that drew it.
+fn computer(hosting: &Hosting, identity: &HostedIdentity) -> Value {
+    json!({
+        "schemaVersion": 1,
+        "serverId": identity.server_id,
+        "fingerprint": identity.certificate.fingerprint(),
+        "relayEndpoint": hosting.link.status().endpoint,
+        "boxLabel": this_box_label(),
     })
 }
 

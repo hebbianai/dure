@@ -3,7 +3,7 @@
 
 use super::PhoneHubService;
 use dure_hub_protocol::catalog::HubCatalog;
-use dure_hub_protocol::hello::HubRequest;
+use dure_hub_protocol::hello::{HubHelloAck, HubRequest};
 use dure_phone_hub::test_phone;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -59,21 +59,51 @@ impl Phone {
         Self(operation(hub, super::PAIR, body).await)
     }
 
+    /// The phone that redeems `code`, the answer of the operation that drew
+    /// it, as `name`. `None` when the hub does not take it.
+    pub(crate) async fn redeeming(code: &Value, name: &str) -> Option<Self> {
+        let (phone, name) = (Self(code.clone()), name.to_string());
+        let token = phone
+            .blocking(move |phone| {
+                let request = HubRequest::RedeemOfferV1 {
+                    redemption_id: name.clone().into(),
+                    device_label: name,
+                };
+                let (ack, mut stream) = phone.greet("secret", request).ok()?;
+                assert_eq!(ack.device_id, phone.field("deviceId"));
+                dure_hub_protocol::redemption::read(&mut stream).ok()
+            })
+            .await?;
+        let mut paired = code.clone();
+        paired["token"] = json!(token);
+        Some(Self(paired))
+    }
+
     pub(crate) fn field(&self, name: &str) -> &str {
         self.0[name].as_str().unwrap()
     }
 
     /// Send `request` and return the stream the hub answers on.
     pub(crate) fn connect(&self, request: HubRequest) -> test_phone::PhoneStream {
-        let (_, stream) = test_phone::ask(
+        let (_, stream) = self
+            .greet("token", request)
+            .expect("the hub accepts the paired phone");
+        stream
+    }
+
+    /// Greet the hub through the relay with the credential in field `with`.
+    fn greet(
+        &self,
+        with: &str,
+        request: HubRequest,
+    ) -> Result<(HubHelloAck, test_phone::PhoneStream), String> {
+        test_phone::ask(
             self.field("relayEndpoint"),
             self.field("serverId"),
             self.field("fingerprint"),
-            self.field("token"),
+            self.field(with),
             request,
         )
-        .expect("the hub accepts the paired phone");
-        stream
     }
 
     pub(crate) async fn catalog(&self) -> HubCatalog {
