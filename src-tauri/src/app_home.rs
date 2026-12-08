@@ -48,9 +48,74 @@ pub fn app_root_resolution() -> Result<(PathBuf, AppRootSource), String> {
     Ok((app_root_under(&home), AppRootSource::Renamed))
 }
 
+/// The app root this account has when nothing overrides it: under the home
+/// directory the system records for the account, not under `$HOME`. A test
+/// root sets `HOME` as well as `DURE_HOME`, so only the account's own record
+/// tells the person's real root from a disposable one.
+pub fn account_app_root() -> Option<PathBuf> {
+    account_home().map(|home| app_root_under(&home))
+}
+
+/// The home directory the system records for this account, whatever `$HOME`
+/// says.
+#[cfg(unix)]
+pub fn account_home() -> Option<PathBuf> {
+    use std::ffi::{CStr, OsStr};
+    use std::os::unix::ffi::OsStrExt;
+
+    let mut buffer = vec![0_u8; 16 * 1024];
+    // SAFETY: an all-zero `passwd` is a valid value for the call to fill.
+    let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut found = std::ptr::null_mut();
+    // SAFETY: every pointer is valid for the call, and the buffer outlives
+    // every string the entry points into.
+    let status = unsafe {
+        libc::getpwuid_r(
+            libc::geteuid(),
+            &mut entry,
+            buffer.as_mut_ptr().cast(),
+            buffer.len(),
+            &mut found,
+        )
+    };
+    if status != 0 || found.is_null() || entry.pw_dir.is_null() {
+        return None;
+    }
+    // SAFETY: the entry was found, so `pw_dir` is a string in `buffer`.
+    let directory = unsafe { CStr::from_ptr(entry.pw_dir) }.to_bytes();
+    (!directory.is_empty()).then(|| PathBuf::from(OsStr::from_bytes(directory)))
+}
+
+/// The profile folder the system keeps for the account. `dirs` asks the
+/// system for it on Windows and reads no environment variable.
+#[cfg(windows)]
+pub fn account_home() -> Option<PathBuf> {
+    dirs::home_dir()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_account_root_does_not_follow_home() {
+        let _environment = ENVIRONMENT_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // A container's uid may have no entry, and then there is no account
+        // root at all, which is as far from `HOME` as it gets.
+        let before = account_app_root();
+        let temporary = tempfile::tempdir().unwrap();
+        let home = std::env::var_os("HOME");
+        std::env::set_var("HOME", temporary.path());
+        let during = account_app_root();
+        match home {
+            Some(home) => std::env::set_var("HOME", home),
+            None => std::env::remove_var("HOME"),
+        }
+        assert_eq!(during, before);
+        assert_ne!(during, Some(app_root_under(temporary.path())));
+    }
 
     #[test]
     fn defaults_to_the_canonical_dure_directory() {

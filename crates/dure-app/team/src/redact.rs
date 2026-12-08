@@ -443,15 +443,17 @@ fn value_end(bytes: &[u8], from: usize, quote: Option<Quote>) -> (usize, bool) {
 /// - What is given to a second name does so when its value begins behind the
 ///   first: `{"token": {"password": …`. So does one whose opening quote was
 ///   taken for the end of a value that is not closed.
-/// - What is given in quotes within it does so only in a value that nothing
-///   closes. What a quote closes ends there, and what stands behind it is read
-///   on its own. Links, addresses and tokens end at a quote by themselves.
+/// - Anything else does so only in a value that nothing closes. What a quote
+///   closes ends there, and what stands behind it is read on its own.
 fn reaches(text: &str, from: usize, mut end: usize, closed: bool) -> usize {
     let bytes = text.as_bytes();
     let mut at = from;
     while at < end {
         if !text.is_char_boundary(at) || !may_begin(bytes, at) {
             at += 1;
+        } else if let Some((_, to)) = Find::KeyBlock.at(text, at) {
+            end = end.max(to);
+            at = to;
         } else if let Some(Given { value, quote, .. }) = given(text, at) {
             // A bare value within this one ends with it, or before. What is
             // given is looked through in its turn.
@@ -459,6 +461,10 @@ fn reaches(text: &str, from: usize, mut end: usize, closed: bool) -> usize {
                 end = end.max(value_end(bytes, value, quote).0);
             }
             at = value;
+        } else if closed {
+            // Nothing here is passed over whole: a token without its closing
+            // quote runs into the next name, and what that is given counts.
+            at += 1;
         } else if let Some(to) = whole(text, at) {
             end = end.max(to);
             at = to;
