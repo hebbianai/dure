@@ -220,6 +220,9 @@ pub fn serve_one(stream: TcpStream, relay: &Arc<Relay>) {
     match hello.role {
         RelayRole::HubControl => serve_hub_control(stream, &hello.server_id, relay),
         RelayRole::HubData => serve_hub_data(stream, &hello, relay),
+        // Not answered yet: the connection closes and the waiting client runs
+        // into its timeout, as with a relay that does not know the role.
+        RelayRole::HubDecline => {}
         RelayRole::Client => serve_client(stream, &hello.server_id, relay),
     }
 }

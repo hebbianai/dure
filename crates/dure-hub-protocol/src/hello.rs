@@ -493,6 +493,32 @@ pub enum HubRequest {
         agent_id: String,
         setting: crate::agent_setting::AgentSetting,
     },
+    /// Ask one question of a team organization this hub hosts (`team.rs`).
+    ///
+    /// The question is a document of the team contract, in a frame after the
+    /// acknowledgement: the greeting is too small for one. A hub that predates
+    /// the team kinds reads each of them as [`Self::Unsupported`].
+    TeamQueryV1 {
+        organization_id: String,
+    },
+    /// Change something in a team organization. A kind of its own, for the
+    /// reason `CreatePullRequest` gives: a retried read must never become a
+    /// write.
+    TeamCommandV1 {
+        organization_id: String,
+        /// This command's name, chosen by the sender. A retry after a lost
+        /// answer carries the same one and changes nothing twice.
+        client_id: String,
+    },
+    /// Be sent an organization's events. The connection stays open.
+    TeamWatchV1 {
+        organization_id: String,
+    },
+    /// Join an organization with an invite. The one team kind whose caller is
+    /// not a member yet.
+    TeamJoinV1 {
+        organization_id: String,
+    },
     /// 이 노트북이 모르는 요청.
     ///
     /// # 왜 갈래가 하나 더 있는가
