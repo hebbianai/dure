@@ -13,6 +13,7 @@ import {
   join,
   resolve,
 } from "node:path";
+import { formatAppExitLines } from "./app-exit-record.mjs";
 import { runtimeIdentityFindings } from "./app-bundle-identity.mjs";
 import { loopbackFetch } from "./loopback-fetch.mjs";
 import { formatHubRunLines } from "./hub-run-records.mjs";
@@ -700,6 +701,7 @@ export function formatDiagnosticReport(report) {
     `  worktree_overlay: ${label(compatibility.detail?.frontendWorktreeOverlay)}`,
     `  compatibility: ${compatibility.mode ?? compatibility.state}`,
     ...formatLocalApi(report.app.localApi),
+    ...formatAppExitLines(report.app.lastExit),
     "webview:",
     `  state: ${webview?.state ?? "unavailable"}`,
     `  retained_events: ${webview?.events.length ?? 0}`,
