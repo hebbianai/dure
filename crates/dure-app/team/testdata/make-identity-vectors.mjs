@@ -25,11 +25,16 @@
 // - `log`: the membership log of `organization`, whose root key is Mina's. It
 //   holds from its first entry to its last.
 // - `entries`: one entry offered to an app that holds the first `held` of
-//   `log`, and what it finds.
+//   `log`, what it finds, and what becomes of the entry: it `takes_effect`, it
+//   is `passed_over`, the log `ends` before it, or the app has it (`held`).
+// - `readings`: the app of `reader` reads one log after another, each from its
+//   first entry, and remembers what it has seen. The numbers of the last log
+//   that `tookEffect`, who is `in` for it then, and who of them is an owner.
 // - `messages`: a message served to an app that holds the first `held` of
 //   `log`, with the device certificates it was given, and what it finds.
-// - `departures`: an entry served as the proof that `person` is gone, to an
-//   app that holds the first `held` of `log`, and whether it is one.
+// - `removals`: an entry served as the proof that `person` was removed, to the
+//   app of that person, which holds the first `held` of `log` and read
+//   `before` earlier. Whether the app has to drop its keys.
 // - `introductions`: what a host shows a joiner, and the inviter it proves.
 // - `answers`: an answer to a join, and whether it is the inviter's.
 // - `signatures`: every signature those documents carry, with the key that
@@ -727,7 +732,13 @@ const offered = (name, count, change, by, result, place = {}, after = held(count
 });
 // What else Mina might have signed as entry 4.
 const FORK = [...held(3), entryAfter(held(3), removes("mina", "theo"), "mina")];
-const ENTRIES = [
+const WITHOUT_AUTHORITY = ["not_an_owner", "already_in", "not_in", "last_owner", "themselves"];
+const becomesOf = (result) => {
+  if (result === "verified") return "takes_effect";
+  if (result === "held") return "held";
+  return WITHOUT_AUTHORITY.includes(result) ? "passed_over" : "ends";
+};
+const OFFERED = [
   offered(
     "a later entry",
     4,
@@ -799,7 +810,7 @@ const ENTRIES = [
     3,
     admits("zoe", "zoe", "member"),
     "zoe",
-    "not_an_owner",
+    "signature",
   ),
   offered(
     "a certificate by an owner removed two entries earlier",
@@ -880,6 +891,158 @@ const ENTRIES = [
     entry: { ...entryAfter(held(3), removes("mina", "theo"), "mina"), entry: "promotion" },
     result: "unknown_change",
   },
+];
+
+const ENTRIES = OFFERED.map((entry) => ({ ...entry, then: becomesOf(entry.result) }));
+
+// --- What an app that has seen something does with another log -----------------------
+
+/** The log after `base` with each change, signed by whom it names second. */
+const branch = (base, changes) =>
+  changes.reduce((log, [change, by]) => [...log, entryAfter(log, change, by)], base);
+const EVE = { principal: "prn-eve", handle: "eve", displayName: "Eve" };
+const admitsEve = (by, role = "member") =>
+  admits(by, "ada", role, { ...EVE, personKey: publicKey("adaDevice") });
+const reading = (name, reader, logs, tookEffect, people, owners) => ({
+  case: name,
+  reader: person(reader),
+  logs,
+  tookEffect,
+  in: people.map(person),
+  owners: owners.map(person),
+});
+const READINGS = [
+  reading("the whole log", "mina", [LOG], [1, 2, 3, 4, 5, 6, 7], ["mina"], ["mina"]),
+  reading("the same log twice", "mina", [LOG, LOG], [1, 2, 3, 4, 5, 6, 7], ["mina"], ["mina"]),
+  reading(
+    "a log that ends earlier",
+    "mina",
+    [held(6), held(4)],
+    [1, 2, 3, 4],
+    ["mina", "zoe"],
+    ["mina"],
+  ),
+  reading(
+    "someone who never saw the owner go follows what she signs",
+    "zoe",
+    [branch(held(4), [[admitsEve("ada"), "ada"]])],
+    [1, 2, 3, 4, 5],
+    ["ada", "eve", "mina", "theo", "zoe"],
+    ["ada", "mina"],
+  ),
+  reading(
+    "someone who saw her go does not, and what she did before that stands",
+    "zoe",
+    [held(6), branch(held(4), [[admitsEve("ada"), "ada"]])],
+    [1, 2, 3, 4],
+    ["mina", "zoe"],
+    ["mina"],
+  ),
+  reading(
+    "nor what someone signs whom she then let in as an owner",
+    "zoe",
+    [
+      held(6),
+      branch(held(4), [
+        [admitsEve("ada", "owner"), "ada"],
+        [removes("eve", "mina"), "adaDevice"],
+        [removes("eve", "zoe"), "adaDevice"],
+      ]),
+    ],
+    [1, 2, 3, 4],
+    ["mina", "zoe"],
+    ["mina"],
+  ),
+  reading(
+    "she does not remove the reader",
+    "zoe",
+    [held(6), branch(held(4), [[removes("ada", "zoe"), "ada"]])],
+    [1, 2, 3, 4],
+    ["mina", "zoe"],
+    ["mina"],
+  ),
+  reading(
+    "her removal takes effect when it is signed again where it was lost",
+    "zoe",
+    [held(6), branch(held(4), [[removes("mina", "ada"), "mina"]])],
+    [1, 2, 3, 4, 5],
+    ["mina", "zoe"],
+    ["mina"],
+  ),
+  reading(
+    "she removes nobody, the reader included, at a lower number too",
+    "zoe",
+    [
+      held(6),
+      branch(held(4), [
+        [removes("ada", "zoe"), "ada"],
+        [removes("ada", "mina"), "ada"],
+      ]),
+      branch(held(2), [[removes("ada", "mina"), "ada"]]),
+    ],
+    [1, 2],
+    ["mina"],
+    ["mina"],
+  ),
+  reading(
+    "someone who went is not let in again by the key they had",
+    "zoe",
+    [
+      held(5),
+      branch(held(2), [
+        [admits("mina", "theo", "member", { principal: "prn-new", handle: "new" }), "mina"],
+        [admits("mina", "zoe", "member"), "mina"],
+      ]),
+    ],
+    [1, 2, 4],
+    ["ada", "mina", "zoe"],
+    ["ada", "mina"],
+  ),
+  reading(
+    "nor by the id they had",
+    "zoe",
+    [
+      held(5),
+      branch(held(2), [
+        [admits("mina", "theo", "member", { personKey: publicKey("theoDevice") }), "mina"],
+        [admits("mina", "zoe", "member"), "mina"],
+      ]),
+    ],
+    [1, 2, 4],
+    ["ada", "mina", "zoe"],
+    ["ada", "mina"],
+  ),
+  reading(
+    "the reader does not count as gone by what it has seen",
+    "theo",
+    [held(5), held(4)],
+    [1, 2, 3, 4],
+    ["ada", "mina", "theo", "zoe"],
+    ["ada", "mina"],
+  ),
+  reading(
+    "a removal without authority was never seen",
+    "mina",
+    [branch(held(4), [[removes("theo", "zoe"), "theo"]]), held(4)],
+    [1, 2, 3, 4],
+    ["ada", "mina", "theo", "zoe"],
+    ["ada", "mina"],
+  ),
+  reading(
+    "the id and the key of a certificate that was passed over are used",
+    "mina",
+    [
+      branch(held(3), [
+        [admits("theo", "zoe", "member"), "theo"],
+        [admits("mina", "zoe", "member"), "mina"],
+        [admits("mina", "zoe", "member", { principal: "prn-new", handle: "new" }), "mina"],
+        [admits("mina", "zoe", "member", { personKey: publicKey("zoeDevice") }), "mina"],
+      ]),
+    ],
+    [1, 2, 3],
+    ["ada", "mina", "theo"],
+    ["ada", "mina"],
+  ),
 ];
 
 const THEOS_DEVICE = device(memberDevice("theo"), "theo");
@@ -1077,18 +1240,23 @@ const MESSAGES = [
   ),
 ];
 
-const proof = (name, count, gone, entry, result) => ({
+const proof = (name, count, gone, entry, result, before = []) => ({
   case: name,
+  before,
   held: count,
   person: person(gone),
   proof: entry,
   result,
 });
-const DEPARTURES = [
+const adaRemovesZoe = entryAfter(held(4), removes("ada", "zoe"), "ada");
+const REMOVALS = [
   proof("an owner's removal, next in the log", 5, "ada", LOG[5], true),
   proof("the same, with entries between that the app was not shown", 3, "ada", LOG[5], true),
-  proof("one's own leave", 4, "theo", LOG[4], true),
   proof("a removal the log already has", 6, "ada", LOG[5], true),
+  proof("a removal by an owner", 4, "zoe", adaRemovesZoe, true),
+  proof("the same, by an owner the app has seen go", 4, "zoe", adaRemovesZoe, false, held(6)),
+  proof("one's own leave, which a host may have kept", 4, "theo", LOG[4], false),
+  proof("the same, once it is in the log", 5, "theo", LOG[4], false),
   proof("someone else's removal", 5, "zoe", LOG[5], false),
   proof("someone else's removal, to the owner who signed it", 5, "mina", LOG[5], false),
   proof(
@@ -1110,13 +1278,6 @@ const DEPARTURES = [
     4,
     "theo",
     entryAfter(held(4), removes("mina", "theo", { personKey: OTHER_KEY }), "mina"),
-    false,
-  ),
-  proof(
-    "a leave someone else signed",
-    4,
-    "theo",
-    entryAfter(held(4), leaves("theo"), "mina"),
     false,
   ),
   proof(
@@ -1301,8 +1462,9 @@ const identityVectors = () => {
     weakKeys: { refused: WEAK_KEYS, forged: FORGED },
     log: LOG,
     entries: ENTRIES,
+    readings: READINGS,
     messages: MESSAGES,
-    departures: DEPARTURES,
+    removals: REMOVALS,
     introductions: INTRODUCTIONS,
     answers: ANSWERS,
     signatures,
