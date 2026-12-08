@@ -19,6 +19,9 @@
 //! staged while the backend it replaces still serves, so it waits for
 //! authority and then for the lock, which the old backend lets go only after
 //! its relay link has stopped and been joined ([`PhoneHubService::shutdown`]).
+//! The team organizations this backend hosts ([`crate::team`]) are open
+//! exactly while it holds the lock: opened when it begins and closed before
+//! the lock goes.
 //!
 //! # What it serves
 //!
@@ -45,6 +48,7 @@ mod screen;
 pub(crate) mod test_support;
 
 use crate::backend_runtime_root::BackendRuntimeRoot;
+use crate::team::{self, TeamHome, TeamHost};
 use crate::{BackendDispatchError, HmuxToolchainIdentity, ServiceState};
 use dure_agent_transcripts::TranscriptLocations;
 use dure_phone_hub::agent_chat::BackendAgentChats;
@@ -54,7 +58,8 @@ use dure_phone_hub::push::{self, PushEvent, PushService};
 use dure_phone_hub::relay_dial::{self, RelayLink, RelayStatus};
 use dure_phone_hub::roundtrip::ROUND_TRIP_DEADLINE;
 use dure_phone_hub::server::{GatewayProcess, HubServices, LocalSessions};
-use home::{Adoption, HomeState, HostLock, HostedIdentity, HubHome};
+pub(crate) use home::HostLock;
+use home::{Adoption, HomeState, HostedIdentity, HubHome};
 use screen::ScreenHost;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -99,6 +104,7 @@ pub(crate) fn hosts() -> bool {
 
 pub(crate) struct PhoneHubService {
     home: HubHome,
+    team: TeamHome,
     hmux: HmuxToolchainIdentity,
     /// Where this user's agents keep their transcripts.
     transcripts: TranscriptLocations,
@@ -115,6 +121,7 @@ pub(crate) struct PhoneHubService {
 struct Hosting {
     lock: HostLock,
     state: HomeState,
+    team: TeamHost,
     link: Arc<RelayLink>,
     screen: ScreenHost,
     /// The service this hub answers for.
@@ -158,6 +165,7 @@ impl PhoneHubService {
     ) -> Self {
         Self {
             home: HubHome::in_dure_home(dure_home),
+            team: TeamHome::in_dure_home(dure_home),
             hmux,
             transcripts,
             push: Arc::new(push),
@@ -303,9 +311,11 @@ impl PhoneHubService {
     }
 
     async fn begin(&self, lock: HostLock, backend: Weak<ServiceState>) {
+        let team = TeamHost::open(self.team.clone(), &lock, team::system_clock()).await;
         let mut hosting = Hosting {
             lock,
             state: HomeState::Absent,
+            team,
             link: Arc::new(RelayLink::default()),
             screen: ScreenHost::new(self.runtime_root.clone(), &self.generation),
             backend,
@@ -430,13 +440,15 @@ impl PhoneHubService {
 
     /// Stop hosting. The screen goes first, which answers every phone that
     /// waits for it. The relay link then stops and is joined before the lock
-    /// goes, so the next host's registration is the relay's route.
+    /// goes, so the next host's registration is the relay's route, and the
+    /// team organizations are closed, so the next host can open them.
     pub(crate) async fn shutdown(&self) {
         let Some(mut hosting) = self.hosting.lock().await.take() else {
             return;
         };
         hosting.screen.close();
         stop_link(&hosting.link).await;
+        hosting.team.close().await;
         drop(hosting.lock);
     }
 }

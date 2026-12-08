@@ -26,6 +26,9 @@ dure-session-runtime = { path = "../session-runtime" }
 # gateway use (`pull_requests`).
 dure-source-control = { path = "../source-control" }
 dure-app-sqlite = { path = "../sqlite" }
+# The team organizations this backend hosts: the rules, and their store.
+dure-team = { path = "../team" }
+dure-team-sqlite = { path = "../team-sqlite" }
 getrandom = "0.4"
 futures-util = "0.3"
 hebbian-bounded-process = { path = "../../hebbian-bounded-process" }
@@ -36,6 +39,9 @@ hmux-runtime-contract = { path = "../../../hmux/crates/hmux-runtime-contract" }
 hmux-session-protocol = { path = "../../../hmux/crates/hmux-session-protocol" }
 image = "=0.25.10"
 libc = "0.2"
+# Checks the signatures of team members: the one Ed25519 the team contract
+# names, as the phone hub's own TLS already links it.
+ring = "0.17"
 reqwest = { version = "0.13.4", default-features = false, features = ["json", "query", "stream"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

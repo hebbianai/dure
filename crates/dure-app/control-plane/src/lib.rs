@@ -120,6 +120,7 @@ mod storage_pressure;
 mod storage_warning;
 mod structured_provider_composition;
 mod structured_provider_runtime;
+mod team;
 mod work_claim;
 mod workspace_git;
 
