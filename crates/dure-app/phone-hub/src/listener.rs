@@ -20,9 +20,10 @@
 //! 것만으로 어떤 기기 id 가 등록돼 있는지 알 수 있다. 실패는 한 가지 문장이고
 //! 연결은 그냥 닫힌다.
 //!
-//! The close names no reason either. A token that is no registered device's
-//! ends with TLS `close_notify`, which the phone reads as "removed"
-//! ([`end_unaccepted`]); every other failure ends without it.
+//! The close names no reason either. A token that is not on this hub's device
+//! list ends with TLS `close_notify`, which the phone reads as "removed"
+//! ([`end_unaccepted`]); every other failure ends without it. A hub with no
+//! list at all says nothing of the kind (`DeviceRegistry::recorded`).
 
 use super::identity::{self, DeviceToken, HubCertificate};
 use dure_hub_protocol::frame::FrameError;
@@ -382,7 +383,7 @@ mod tests {
     /// A hub whose device list is gone cannot say that a phone was removed.
     /// The list moved away (to the backend) or was lost: the phone keeps its
     /// pairing, and the session never opens, which it reports as "could not
-    /// connect" (`handshake_for` in `mobile/src-tauri/src/hub_client.rs`).
+    /// connect" (`classify_handshake` in `mobile/src-tauri/src/hub_client.rs`).
     #[test]
     fn a_hub_whose_device_list_moved_away_never_says_removed() {
         let hub = TestHub::start(|services| services);

@@ -69,8 +69,9 @@ impl DeviceRegistry {
         }
     }
 
-    /// 지금 등록된 기기 전부. 파일이 없으면 빈 목록이다 — 아직 아무도 붙지
-    /// 않았다는 뜻이고, 오류가 아니다.
+    /// Every device registered now. With no list file that is nobody, which is
+    /// right for the Settings list and for adding or removing a device; whether
+    /// a list exists at all is [`Self::recorded`]'s answer.
     pub fn load(&self) -> Result<Vec<DeviceToken>, IdentityError> {
         Ok(self.recorded()?.unwrap_or_default())
     }

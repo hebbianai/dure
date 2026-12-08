@@ -1027,7 +1027,10 @@ fn serve_one(
         // was removed (`listener::end_unaccepted`). Its list may have moved to
         // the backend. Ending before TLS, the phone hears what it hears from a
         // hub it cannot reach.
-        Ok(None) => return,
+        Ok(None) => {
+            eprintln!("[hub] Rejecting the connection because this hub has no device list");
+            return;
+        }
         Err(error) => {
             // 목록을 읽지 못하면 아무도 통과하지 못한다. 조용히 실패하면
             // "폰이 안 붙는다" 만 남고 이유가 어디에도 없다.
@@ -1415,10 +1418,6 @@ mod tests {
         );
     }
 
-    /// 조건이 참이 될 때까지 짧게 기다린다. 참이면 `true`.
-    ///
-    /// 고정 `sleep` 대신 쓰는 이유: 기다림이 짧으면 시험이 흔들리고, 길면 매번
-    /// 그만큼 느려진다. 관측할 수 있는 신호가 있으면 둘 다 피한다.
     /// A device list with one paired phone. A hub serves the TLS session only
     /// once it has a list (`serve_one`).
     fn paired_registry(root: &std::path::Path) -> Arc<DeviceRegistry> {
@@ -1427,6 +1426,10 @@ mod tests {
         registry
     }
 
+    /// 조건이 참이 될 때까지 짧게 기다린다. 참이면 `true`.
+    ///
+    /// 고정 `sleep` 대신 쓰는 이유: 기다림이 짧으면 시험이 흔들리고, 길면 매번
+    /// 그만큼 느려진다. 관측할 수 있는 신호가 있으면 둘 다 피한다.
     fn wait_until(mut condition: impl FnMut() -> bool) -> bool {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while std::time::Instant::now() < deadline {
