@@ -74,6 +74,10 @@ impl Host<'_> {
                     within(conversation),
                     Kept::Each,
                 ),
+                Command::RemoveMember { .. } => (action::MEMBER_REVOKE, organization(), Kept::Each),
+                Command::LeaveOrganization => {
+                    (action::ORGANIZATION_LEAVE, organization(), Kept::Each)
+                }
                 Command::RegisterAgent { .. } => {
                     (action::AGENT_REGISTER, organization(), Kept::Each)
                 }

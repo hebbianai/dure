@@ -160,6 +160,7 @@ fn logged(policy: &Policy, change: &Change) -> Option<Happened> {
         Change::Found { .. }
         | Change::AddPerson { .. }
         | Change::AddDevice(_)
+        | Change::Remove(_)
         | Change::AddAgent { .. }
         | Change::Requested { .. }
         | Change::PutUpload(_)

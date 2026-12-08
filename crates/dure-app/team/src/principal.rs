@@ -128,6 +128,17 @@ impl Device {
     }
 }
 
+/// That someone is no longer in the organization. It stays for good: they
+/// come back only as someone new, with new keys.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Tombstone {
+    pub person: PrincipalId,
+    /// Who removed them: an owner, or themselves when they left.
+    pub by: PrincipalId,
+    pub at_ms: i64,
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OrganizationKind {

@@ -126,6 +126,8 @@ const ACTIONS: &[Row] = &[
     row("member.confirm", ORGANIZATION).present().team_only(),
     row("member.revoke", ORGANIZATION).present().team_only(),
     row("organization.join", ORGANIZATION).team_only(),
+    // It only takes away, so a device that attests nothing does it too.
+    row("organization.leave", ORGANIZATION).team_only(),
     // On an agent seated in the organization.
     row("question.answer", AGENT).attested(),
     row("agent.conversation.read", AGENT).requester(),
@@ -179,6 +181,7 @@ const ROLES: &[RoleDef<'static>] = &[
         PERSON,
         &[
             "organization.read",
+            "organization.leave",
             "conversation.create",
             "dm.open",
             "agent.register",
@@ -188,7 +191,7 @@ const ROLES: &[RoleDef<'static>] = &[
         "organization.viewer",
         ORGANIZATION,
         PERSON,
-        &["organization.read"],
+        &["organization.read", "organization.leave"],
     ),
     role("invite.join", ORGANIZATION, INVITE, &["organization.join"]),
     role(

@@ -51,6 +51,8 @@ names!(
         AGENT_REPRESENT = "agent.represent",
         ORGANIZATION_MANAGE = "organization.manage",
         ORGANIZATION_READ = "organization.read",
+        ORGANIZATION_LEAVE = "organization.leave",
+        MEMBER_REVOKE = "member.revoke",
         AUDIT_READ = "audit.read",
     ]
 );

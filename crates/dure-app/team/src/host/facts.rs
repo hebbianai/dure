@@ -12,7 +12,7 @@ use crate::id::{
 };
 use crate::notify::NotificationPref;
 use crate::policy::PolicyFacts;
-use crate::principal::{Device, Person};
+use crate::principal::{Device, Person, Tombstone};
 use crate::retention::Retention;
 
 /// One organization, as its host's store holds it. Every method is a keyed
@@ -26,6 +26,9 @@ pub trait HostFacts: PolicyFacts {
     /// Who is called `handle` now. Someone who was removed is not: their
     /// handle is free again.
     fn person_called(&self, handle: &Handle) -> Option<PrincipalId>;
+
+    /// That `person` was removed, and by whom, once they were.
+    fn tombstone(&self, person: &PrincipalId) -> Option<Tombstone>;
 
     /// The people of the directory in id order, after `after`, at most
     /// `limit`.

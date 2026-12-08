@@ -1,10 +1,10 @@
 //! The people of an organization: founding one with its owner, taking
-//! someone in, and the directory that lists them.
+//! someone in and out, and the directory that lists them.
 
 use serde::{Deserialize, Serialize};
 
 use super::decide::Draft;
-use super::{Caller, Change, Host, IdSource, Refusal};
+use super::{Caller, Change, Effect, Host, IdSource, Refusal, Reply};
 use crate::conversation::check_called;
 use crate::id::{DeviceId, Handle, PrincipalId, PrincipalKind, RoleName};
 use crate::identity::PublicKey;
@@ -12,8 +12,12 @@ use crate::names::{action, role};
 use crate::policy::{Actor, Context, MAX_PAGE};
 use crate::principal::{
     Device, DeviceKind, Keystore, OrganizationFacts, OrganizationKind, Person, PrincipalFacts,
-    Standing,
+    Standing, Tombstone,
 };
+
+/// The most devices one person has. They have the one they came on:
+/// nothing adds another yet.
+pub const MAX_DEVICES: usize = 1;
 
 /// What someone's app says of them when it brings them in. The host gives
 /// them and their device their ids.
@@ -135,6 +139,71 @@ impl Draft<'_> {
             added_at_ms: self.context.now_ms,
         }));
         Ok(device)
+    }
+
+    pub(super) fn remove_member(
+        &mut self,
+        actor: &Actor,
+        person: &PrincipalId,
+    ) -> Result<Reply, Refusal> {
+        self.allow(actor, action::MEMBER_REVOKE, &self.host.organization_ref())?;
+        self.host
+            .facts
+            .person(person)
+            .ok_or(Refusal::UnknownPrincipal)?;
+        self.take_out(person, &actor.principal)
+    }
+
+    pub(super) fn leave_organization(&mut self, actor: &Actor) -> Result<Reply, Refusal> {
+        self.allow(
+            actor,
+            action::ORGANIZATION_LEAVE,
+            &self.host.organization_ref(),
+        )?;
+        self.take_out(&actor.principal, &actor.principal)
+    }
+
+    /// Ends `person`'s standing for good, at the word of `by`. Standing is
+    /// asked before any row, so every place they had is closed at once,
+    /// however many there are.
+    fn take_out(&mut self, person: &PrincipalId, by: &PrincipalId) -> Result<Reply, Refusal> {
+        if self.host.facts.tombstone(person).is_some() {
+            return Ok(Reply::Done);
+        }
+        let organization = self.host.organization_ref();
+        if self.holds(person, role::ORGANIZATION_OWNER, &organization)
+            && !self.another_owner_than(person)
+        {
+            return Err(Refusal::LastOwner);
+        }
+        self.changes.push(Change::Remove(Tombstone {
+            person: person.clone(),
+            by: by.clone(),
+            at_ms: self.context.now_ms,
+        }));
+        // The rows that say what they were here go too, so whoever holds one
+        // is someone who is here.
+        for row in self.host.facts.own_rows(person, &organization) {
+            self.changes.push(Change::RevokeRelation(row));
+        }
+        let devices = self.host.facts.devices_of(person, MAX_DEVICES);
+        self.effects.push(Effect::CloseConnections {
+            devices: devices.into_iter().map(|device| device.id).collect(),
+        });
+        Ok(Reply::Done)
+    }
+
+    /// Whether someone other than `person` owns the organization now.
+    fn another_owner_than(&self, person: &PrincipalId) -> bool {
+        let owners = self.host.facts.holders(
+            &self.host.organization_ref(),
+            Some(&role::of(role::ORGANIZATION_OWNER)),
+            None,
+            MAX_PAGE,
+        );
+        owners
+            .iter()
+            .any(|owner| owner != person && self.may(owner, action::MEMBER_REVOKE))
     }
 }
 

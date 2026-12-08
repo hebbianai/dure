@@ -6,7 +6,7 @@ use super::audit::{Request, witnessed};
 use super::log::with_log;
 use super::post::Posting;
 use super::staged::Staged;
-use super::{Caller, Change, Command, Host, IdSource, Outcome, Refusal, Reply, Settlement};
+use super::{Caller, Change, Command, Effect, Host, IdSource, Outcome, Refusal, Reply, Settlement};
 use crate::admission::{Counter, CounterKey};
 use crate::conversation::{Conversation, DeliveryState};
 use crate::id::{DeliveryId, PrincipalId, PrincipalKind, ResourceId, RoleName};
@@ -23,12 +23,17 @@ pub fn decide(
 ) -> Result<Outcome, Refusal> {
     let mut draft = Draft::new(host, ids, caller);
     let reply = draft.carry_out(command)?;
+    let effects = std::mem::take(&mut draft.effects);
     let mut changes = draft.finish();
     // What a command changed is recorded with the change, or not at all.
     if !changes.is_empty() {
         changes.extend(witnessed(host, caller, Request::Command(command), None));
     }
-    Ok(Outcome { changes, reply })
+    Ok(Outcome {
+        changes,
+        reply,
+        effects,
+    })
 }
 
 /// One transition in the making: what it has decided to write so far.
@@ -41,6 +46,7 @@ pub(super) struct Draft<'a> {
     /// counts: one message can count twice against one limit.
     pub(super) counts: BTreeMap<CounterKey, Counter>,
     pub(super) changes: Vec<Change>,
+    pub(super) effects: Vec<Effect>,
 }
 
 impl<'a> Draft<'a> {
@@ -52,6 +58,7 @@ impl<'a> Draft<'a> {
             context: &caller.context,
             counts: BTreeMap::new(),
             changes: Vec::new(),
+            effects: Vec::new(),
         }
     }
 
@@ -98,6 +105,8 @@ impl<'a> Draft<'a> {
                 conversation,
                 person,
             } => self.add_member(&self.actor()?, conversation, person),
+            Command::RemoveMember { person } => self.remove_member(&self.actor()?, person),
+            Command::LeaveOrganization => self.leave_organization(&self.themselves()?),
             Command::SeatAgent {
                 conversation,
                 agent,

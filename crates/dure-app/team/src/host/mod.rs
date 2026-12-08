@@ -31,7 +31,7 @@ mod watch;
 
 pub use audit::{AuditPage, Request, witnessed};
 pub use command::{
-    Acting, Caller, Change, Command, IdSource, Outcome, Refusal, Reply, Settlement, Why,
+    Acting, Caller, Change, Command, Effect, IdSource, Outcome, Refusal, Reply, Settlement, Why,
 };
 pub use decide::decide;
 pub use deliver::{Deliver, Dispatch, dispatch};

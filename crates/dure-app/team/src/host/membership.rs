@@ -225,7 +225,7 @@ impl Draft<'_> {
 
     /// Whether `person` may do `name` in the organization now, whoever is
     /// asking about them ([`Host::may`]).
-    fn may(&self, person: &PrincipalId, name: &'static str) -> bool {
+    pub(super) fn may(&self, person: &PrincipalId, name: &'static str) -> bool {
         let organization = self.host.organization_ref();
         self.host
             .may(person, action::of(name), &organization, self.context.now_ms)

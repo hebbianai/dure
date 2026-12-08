@@ -17,7 +17,7 @@ use crate::id::{
 };
 use crate::notify::{Alert, NotificationPref};
 use crate::policy::{Actor, Context, DenyReason, RelationRow, RowError};
-use crate::principal::{Device, OrganizationFacts, Person, PrincipalFacts};
+use crate::principal::{Device, OrganizationFacts, Person, PrincipalFacts, Tombstone};
 use crate::retention::Retention;
 use crate::wire::or_bare;
 
@@ -94,6 +94,13 @@ pub enum Command {
         conversation: ResourceId,
         person: PrincipalId,
     },
+    /// Takes someone out of the organization for good, or turns away
+    /// someone who waits to be confirmed.
+    RemoveMember {
+        person: PrincipalId,
+    },
+    /// The caller leaves the organization for good.
+    LeaveOrganization,
     /// Makes an agent of the caller's own backend known here, or names the
     /// principal it already has, and says which agents manage it, nearest
     /// first. An agent is never known without its chain, so a registration
@@ -327,6 +334,9 @@ pub enum Refusal {
     /// The organization exists: it is founded once, and no request founds
     /// it over again.
     AlreadyFounded,
+    /// The organization's only owner stays in it: without one, nobody could
+    /// invite, confirm or remove anyone again.
+    LastOwner,
     /// The device is not one a person founds or joins an organization on.
     InvalidDevice(Why),
     InvalidName(Why),
@@ -419,6 +429,8 @@ pub enum Change {
         person: Person,
     },
     AddDevice(Device),
+    /// Ends a person's standing, and keeps that it ended.
+    Remove(Tombstone),
     PutConversation(Conversation),
     /// Remembers which conversation a creator's request made, so that the
     /// same request sent again makes nothing more.
@@ -550,6 +562,17 @@ pub enum Change {
 pub struct Outcome {
     pub changes: Vec<Change>,
     pub reply: Reply,
+    /// What to do once the changes are stored.
+    pub effects: Vec<Effect>,
+}
+
+/// Something for whatever runs a host to do after it stored a transition's
+/// changes. None is kept: a host that stops before it did one has no
+/// connection left to close.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Effect {
+    /// Closes every connection these devices have open, streams included.
+    CloseConnections { devices: Vec<DeviceId> },
 }
 
 /// Where new ids come from. The store's adapter makes them; a transition

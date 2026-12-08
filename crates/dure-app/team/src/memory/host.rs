@@ -9,8 +9,8 @@ use crate::conversation::{Conversation, Delivery, DeliveryState, Message, Range,
 use crate::file::Upload;
 use crate::host::{
     Answer, Caller, Change, Command, Deliver, Dispatch, Founded, Founding, Host, HostFacts,
-    IdSource, LogEntry, Notice, Query, Refusal, Reply, Request, SearchCursor, announce, answer,
-    decide, dispatch, found, swept, witnessed,
+    IdSource, LogEntry, Notice, Outcome, Query, Refusal, Reply, Request, SearchCursor, announce,
+    answer, decide, dispatch, found, swept, witnessed,
 };
 use crate::id::{
     AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, Handle, HomeId, LimitKind, OrgId,
@@ -19,7 +19,9 @@ use crate::id::{
 use crate::names::kind;
 use crate::notify::{Alert, NotificationPref};
 use crate::policy::{Context, Policy, PolicyFacts, PolicySnapshot, RelationRow};
-use crate::principal::{Device, DeviceFacts, OrganizationFacts, Person, PrincipalFacts, Standing};
+use crate::principal::{
+    Device, DeviceFacts, OrganizationFacts, Person, PrincipalFacts, Standing, Tombstone,
+};
 use crate::resource::{ResourceRef, Scope};
 use crate::retention::Retention;
 
@@ -31,6 +33,7 @@ pub struct MemoryHost {
     policy: PolicySnapshot,
     people: BTreeMap<PrincipalId, Person>,
     devices: BTreeMap<DeviceId, Device>,
+    tombstones: BTreeMap<PrincipalId, Tombstone>,
     conversations: BTreeMap<ResourceId, Conversation>,
     /// The conversation each creator's request made, by its client id.
     requests: BTreeMap<(PrincipalId, ClientId), ResourceId>,
@@ -154,6 +157,7 @@ impl MemoryHost {
             policy: PolicySnapshot::new(),
             people: BTreeMap::new(),
             devices: BTreeMap::new(),
+            tombstones: BTreeMap::new(),
             conversations: BTreeMap::new(),
             requests: BTreeMap::new(),
             messages: BTreeMap::new(),
@@ -225,6 +229,22 @@ impl MemoryHost {
         self.ids = ids;
         self.apply(founded.changes.clone());
         Ok(founded)
+    }
+
+    /// What one command would do: everything [`MemoryHost::run`] does with
+    /// it, done by nobody.
+    pub fn decide(
+        &self,
+        policy: &Policy,
+        caller: &Caller,
+        command: &Command,
+    ) -> Result<Outcome, Refusal> {
+        let host = Host {
+            policy,
+            facts: self,
+            organization: &self.organization,
+        };
+        decide(&host, &mut self.ids.clone(), caller, command)
     }
 
     /// Carries out one command: decides it, and applies what it decided.
@@ -380,6 +400,16 @@ impl MemoryHost {
                 Change::AddDevice(device) => {
                     self.policy.add_device(device.id.clone(), device.facts());
                     self.devices.insert(device.id.clone(), device);
+                }
+                Change::Remove(tombstone) => {
+                    if let Some(facts) = self.policy.principal(&tombstone.person) {
+                        let removed = PrincipalFacts {
+                            standing: Standing::Removed,
+                            ..facts
+                        };
+                        self.policy.add_principal(tombstone.person.clone(), removed);
+                    }
+                    self.tombstones.insert(tombstone.person.clone(), tombstone);
                 }
                 Change::PutConversation(conversation) => {
                     self.conversations
@@ -734,6 +764,10 @@ impl HostFacts for MemoryHost {
                     .is_some_and(|facts| facts.standing != Standing::Removed)
             })
             .map(|person| person.id.clone())
+    }
+
+    fn tombstone(&self, person: &PrincipalId) -> Option<Tombstone> {
+        self.tombstones.get(person).cloned()
     }
 
     fn people(&self, after: Option<&PrincipalId>, limit: usize) -> Vec<Person> {
