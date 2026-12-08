@@ -17,6 +17,10 @@ mod conversation_announcement;
 mod background_work;
 
 #[cfg(feature = "terminal-state-stream")]
+#[path = "managed_smoke/choice_card.rs"]
+mod choice_card;
+
+#[cfg(feature = "terminal-state-stream")]
 #[path = "managed_smoke/interrupt_request.rs"]
 mod interrupt_request;
 
@@ -5067,6 +5071,30 @@ impl UnixAgentPromptFixture {
         .unwrap()
     }
 
+    /// A writer surface, as a person's terminal or `hmux command-input`
+    /// attaches one.
+    fn writer(&self) -> TerminalSurfaceAttachment {
+        TerminalSurfaceAttachment::from_connection(
+            self.created
+                .session()
+                .connect_with_options(TerminalSurfaceAttachment::connection_options(
+                    TerminalSurfaceAccess::Writer,
+                    None,
+                ))
+                .unwrap(),
+        )
+        .unwrap()
+    }
+
+    /// The path beside the received prompts that a provider script and its
+    /// test signal each other with, named by `extension`.
+    fn marker(&self, extension: &str) -> std::path::PathBuf {
+        let mut path = self.received_prompt.clone().into_os_string();
+        path.push(".");
+        path.push(extension);
+        path.into()
+    }
+
     fn report_waiting(&self, conversation_id: &str) {
         self.report_waiting_with_identity(Some(conversation_id));
     }
@@ -5520,15 +5548,7 @@ fn existing_conversation_agent_prompt_names_an_unsubmitted_person_draft() {
     let fixture = UnixAgentPromptFixture::new("existing-draft");
     let conversation_id = "conversation-draft";
     fixture.report_waiting(conversation_id);
-    let connection = fixture
-        .created
-        .session()
-        .connect_with_options(TerminalSurfaceAttachment::connection_options(
-            TerminalSurfaceAccess::Writer,
-            None,
-        ))
-        .unwrap();
-    let mut person = TerminalSurfaceAttachment::from_connection(connection).unwrap();
+    let mut person = fixture.writer();
     person
         .send_text_confirmed("half a thought".into(), Duration::from_secs(3))
         .unwrap();
@@ -5613,15 +5633,7 @@ fn draft_guarded_command_input_waits_for_an_open_provider_prompt() {
         .unwrap();
     assert_eq!(opened, AgentStateReportOutcome::Applied);
 
-    let connection = fixture
-        .created
-        .session()
-        .connect_with_options(TerminalSurfaceAttachment::connection_options(
-            TerminalSurfaceAccess::Writer,
-            None,
-        ))
-        .unwrap();
-    let mut agent = TerminalSurfaceAttachment::from_connection(connection).unwrap();
+    let mut agent = fixture.writer();
     let refused = agent
         .send_draft_guarded_command_input_confirmed(
             "lane report".into(),
