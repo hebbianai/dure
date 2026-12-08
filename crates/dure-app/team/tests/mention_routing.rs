@@ -788,6 +788,46 @@ fn an_agent_reads_as_itself_for_whoever_it_is_working_for() {
 }
 
 #[test]
+fn a_message_deleted_before_it_was_delivered_is_not_delivered() {
+    let Design {
+        mut world, lead, ..
+    } = design();
+    // Theo writes to the lead while its backend is away, thinks better of
+    // one message and changes another.
+    let gone = world.post("prn-theo", "design", None, "lead, the key is…", &[&lead]);
+    let changed = world.post("prn-theo", "design", None, "lead, look at ths", &[&lead]);
+    let delete = Command::Delete {
+        conversation: conversation("design"),
+        seq: gone,
+    };
+    world.run("prn-theo", delete).expect("deleted");
+    let edit = Command::Edit {
+        conversation: conversation("design"),
+        seq: changed,
+        body: "lead, look at this".to_string(),
+    };
+    world.run("prn-theo", edit).expect("changed");
+    // What was deleted is no longer anyone's to read, the agent included:
+    // its delivery is closed and nothing of it is sent. What was changed
+    // goes as it was made: a delivery is the record of what was sent on.
+    let inbox = world.link("prn-mina").deliver(NOW);
+    let texts: Vec<&str> = inbox.iter().map(|item| item.body.as_str()).collect();
+    assert_eq!(texts, ["lead, look at ths"]);
+    let states: Vec<(u64, DeliveryState)> = world
+        .host
+        .deliveries()
+        .map(|delivery| (delivery.seq, delivery.state))
+        .collect();
+    assert_eq!(
+        states,
+        [
+            (gone, DeliveryState::Cancelled),
+            (changed, DeliveryState::Taken)
+        ]
+    );
+}
+
+#[test]
 fn an_agent_changes_a_message_only_for_whom_it_wrote_it() {
     let Design {
         mut world, lead, ..

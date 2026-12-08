@@ -3,6 +3,7 @@ mod agent_progress;
 mod agent_runtime;
 mod canonical_snapshot;
 mod causal_reports;
+mod choice_keys;
 #[cfg(feature = "ghostty-core")]
 mod cold_history;
 #[cfg(feature = "ghostty-core")]
