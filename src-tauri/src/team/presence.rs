@@ -295,8 +295,8 @@ fn shown(name: &str, stand_in: &str) -> String {
 /// digits or more are blotted out (contract D0, 4.7 rule 1, for names that
 /// rule does not reach).
 fn without_a_number(words: &str) -> String {
-    let digit =
-        |character: &char| character.is_numeric() || "〇零一二三四五六七八九".contains(*character);
+    // Numerals that are spelled out stay: many are ordinary parts of a name.
+    let digit = |character: &char| character.is_numeric();
     if words.chars().filter(digit).count() < 4 {
         return words.to_owned();
     }
@@ -630,9 +630,11 @@ mod tests {
             admitted("Harbor 195 113", "Theo １９５１", "195113"),
             format!("{said}“Harbor ••• •••” as a member. They join as “Theo ••••” (@••••••)")
         );
+        // Fewer digits are no code, and a numeral that is spelled out is as
+        // often part of a name.
         assert_eq!(
-            admitted("港一九五一一三", "Theo", "theo-2"),
-            format!("{said}“港••••••” as a member. They join as “Theo” (@theo-2)")
+            admitted("Harbor 12", "이일이 一九五一", "theo-2"),
+            format!("{said}“Harbor 12” as a member. They join as “이일이 一九五一” (@theo-2)")
         );
         // Nowhere else is a number taken from a name.
         let left = asked_in("Harbor 2026", Action::Leave);

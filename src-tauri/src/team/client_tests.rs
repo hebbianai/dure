@@ -3,7 +3,9 @@ use std::collections::VecDeque;
 use base64::Engine as _;
 use dure_team::conversation::Range;
 use dure_team::id::{DeviceId, Handle, OrgId, PrincipalId, ResourceId, RoleName};
-use dure_team::identity::{Change, Entry, InvalidEntry, LogHead, NoAuthority, SentCommand, Signed};
+use dure_team::identity::{
+    Change, Entry, InvalidEntry, LogHead, MembershipLog, NoAuthority, SentCommand, Signed,
+};
 use dure_team::names::role;
 use serde_json::json;
 
@@ -668,7 +670,7 @@ fn an_approved_change_says_that_the_person_was_there() {
     };
     let requires = ["members.v1"];
     let approved = client
-        .approve(&member.kept, "Harbor", &log, cancel, &requires, &client_id)
+        .approve(&member.kept, sealed(&log), cancel, &requires, &client_id)
         .unwrap();
     // The first answer is lost. The same bytes go out again.
     let lost = client.send_attested(&member.kept, &approved).unwrap_err();
@@ -713,8 +715,7 @@ fn a_change_the_log_does_not_allow_opens_no_session() {
     let error = client(&member, &host)
         .approve(
             &member.kept,
-            "Harbor",
-            &led_by(&member),
+            sealed(&led_by(&member)),
             Management::Leave { at_ms: 1 },
             &["members.v1"],
             &client_id,
@@ -726,6 +727,14 @@ fn a_change_the_log_does_not_allow_opens_no_session() {
         ClientError::Management(NotManaged::Log(refused)) if refused == last_owner
     ));
     assert!(host.seen().is_empty());
+}
+
+/// What the app's sealed record would say.
+fn sealed(log: &MembershipLog) -> SealedState<'_> {
+    SealedState {
+        name: "Harbor",
+        log,
+    }
 }
 
 /// A log whose one entry says that `member` created the organization.

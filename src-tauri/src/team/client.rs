@@ -20,15 +20,13 @@ use dure_hub_protocol::team::{SessionValue, MAX_TEAM_REQUEST_BYTES, MAX_TEAM_SMA
 use dure_team::frame::{FromHost, ToHost};
 use dure_team::host::{Command, Query, Reply};
 use dure_team::id::ClientId;
-use dure_team::identity::{
-    Credential, HostFingerprint, KeyUses, MembershipLog, Opener, SentHello, Session, Use,
-};
+use dure_team::identity::{Credential, HostFingerprint, KeyUses, Opener, SentHello, Session, Use};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use super::command::{Attested, Sender};
 use super::keys::{KeysError, OrganizationKeys};
-use super::management::{Management, NotManaged, Workspace};
+use super::management::{Management, NotManaged, SealedState, Workspace};
 use super::record::{Joined, Kept, Organizations, RecordError};
 
 /// Signs the hello of one call over the session's exported value. The hub
@@ -281,16 +279,21 @@ impl DeviceClient {
     }
 
     /// Asks this person to approve one change at the system's prompt, and
-    /// signs it. The app's own `log` decides first whether it may be made.
-    /// `name` is what the app's own record calls the organization. Neither
-    /// comes from a window, which another program can drive.
+    /// signs it. The app's own log decides first whether it may be made.
+    ///
+    /// Nothing calls this before the record of contract D0, 4.7 exists: it is
+    /// what makes `state` and the join an admission is about. The app's
+    /// windows never supply either, since another program can drive them.
     ///
     /// Blocks while they are asked, so never call it on the main thread.
-    pub fn approve(
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "its caller comes with the record of 4.7 (#1422)")
+    )]
+    pub(crate) fn approve(
         &self,
         kept: &Kept,
-        name: &str,
-        log: &MembershipLog,
+        state: SealedState<'_>,
         management: Management,
         requires: &[&str],
         client_id: &ClientId,
@@ -298,10 +301,9 @@ impl DeviceClient {
         let joined = kept.joined();
         let keys = self.organizations.keys(kept)?;
         let workspace = Workspace {
-            name,
+            state,
             host: host_fingerprint(&joined.host.fingerprint)?,
             root_key: &joined.root_key,
-            log,
             principal: &joined.principal,
             sender: sender(joined, &keys),
         };

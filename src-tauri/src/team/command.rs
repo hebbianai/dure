@@ -13,7 +13,7 @@ use super::presence::Presence;
 
 /// This device in one organization.
 #[derive(Clone, Copy)]
-pub struct Sender<'a> {
+pub(super) struct Sender<'a> {
     pub organization: &'a OrgId,
     pub device: &'a DeviceId,
     pub keys: &'a OrganizationKeys,

@@ -21,16 +21,24 @@ use super::command::{Attested, Sender};
 use super::keystore::Class;
 use super::presence::{self, Action, Presence, PresenceError, Request};
 
+/// What the app's sealed record of an organization says beside its pins: what
+/// it is called, and the membership log with everything the app has seen.
+///
+/// The prompt and every rule go by this, so only the record makes one. Its
+/// fields are closed to the rest of the app for that reason.
+#[derive(Clone, Copy)]
+pub struct SealedState<'a> {
+    pub(super) name: &'a str,
+    pub(super) log: &'a MembershipLog,
+}
+
 /// One organization as the app's own records have it.
 #[derive(Clone, Copy)]
-pub struct Workspace<'a> {
-    /// What the app's record calls it, never what a window passes in.
-    pub name: &'a str,
+pub(super) struct Workspace<'a> {
+    pub state: SealedState<'a>,
     /// The host as this app pinned it.
     pub host: HostFingerprint,
     pub root_key: &'a PublicKey,
-    /// The log as this app checked it, never as a host lists it.
-    pub log: &'a MembershipLog,
     /// Who this device's person is.
     pub principal: &'a PrincipalId,
     pub sender: Sender<'a>,
@@ -60,8 +68,6 @@ pub enum Management {
     /// but at the prompt.
     Admit {
         join: AnsweredJoin,
-        /// What this app's record of the invite gives.
-        role: RoleName,
         /// What the joiner showed once they held the answer.
         revealed: Random,
         /// The host's choice, and all that is.
@@ -80,15 +86,22 @@ pub enum Management {
     },
 }
 
-/// A join this app answered, as its own record has it (contract D0, 4.7).
+/// A join this app answered, as its sealed record has it (contract D0, 4.7).
+///
+/// Whoever chose `random` after the joiner showed theirs could search for one
+/// that gives the six digits the joiner reads out, and let other keys in. So
+/// only the record makes this, from what it saved before the answer went out.
+/// Its fields are closed to the rest of the app for that reason.
 #[derive(Clone, Debug)]
 pub struct AnsweredJoin {
-    pub invite_key: PublicKey,
-    pub commitment: Commitment,
+    pub(super) invite_key: PublicKey,
+    /// What the invite gives.
+    pub(super) role: RoleName,
+    pub(super) commitment: Commitment,
     /// What they asked with.
-    pub joiner: Joiner,
+    pub(super) joiner: Joiner,
     /// What this app drew for its answer.
-    pub random: Random,
+    pub(super) random: Random,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -185,7 +198,7 @@ impl Workspace<'_> {
     /// Blocks while they are asked, so never call it on the main thread. The
     /// log and the invite can change in that time: the host then refuses the
     /// command, and it is asked about and signed again.
-    pub fn sign(
+    pub(super) fn sign(
         &self,
         management: Management,
         requires: &[&str],
@@ -262,15 +275,14 @@ impl Workspace<'_> {
             Management::CancelInvite { key } => Unsigned::CancelInvite(key),
             Management::Admit {
                 join,
-                role,
                 revealed,
                 handle,
             } => {
                 let code = self.code(&join, revealed)?;
-                let joiner = join.joiner;
+                let AnsweredJoin { joiner, role, .. } = join;
                 // A handle has one case only, and the log has those of people
                 // who have gone too.
-                let mut people = self.log.people();
+                let mut people = self.state.log.people();
                 if people.any(|person| person.member.handle == handle) {
                     return Err(NotManaged::HandleTaken);
                 }
@@ -286,7 +298,7 @@ impl Workspace<'_> {
                     display_name: joiner.display_name,
                 };
                 // Not even when the log that named them was set aside since.
-                if self.log.seen().named(&member.person()) {
+                if self.state.log.seen().named(&member.person()) {
                     return Err(NoAuthority::AlreadyIn.into());
                 }
                 Unsigned::Confirm(member, code)
@@ -308,7 +320,7 @@ impl Workspace<'_> {
     fn request<'r>(&'r self, unsigned: &'r Unsigned) -> Request<'r> {
         Request {
             organization: self.sender.organization,
-            workspace: self.name,
+            workspace: self.state.name,
             action: match unsigned {
                 Unsigned::Seal(..) => Action::Create,
                 Unsigned::Invite(invitation) => Action::Invite {
@@ -367,7 +379,7 @@ impl Workspace<'_> {
         Trust {
             organization: self.sender.organization,
             root_key: self.root_key,
-            log: self.log,
+            log: self.state.log,
             keys: self.sender.keys,
         }
     }
@@ -381,7 +393,7 @@ impl Workspace<'_> {
     /// Someone who is in, as this app has it: the log says so, and the app
     /// never saw them go.
     fn is_in(&self, principal: &PrincipalId) -> Result<Member, NoAuthority> {
-        let person = self.log.person(principal);
+        let person = self.state.log.person(principal);
         person
             .filter(|_| self.trust().is_in(principal))
             .map(|person| person.member)
@@ -445,7 +457,7 @@ impl Workspace<'_> {
 
     /// `change` as the next entry of the log, as every app will read it.
     fn entry(&self, change: Change) -> Result<Box<LogEntry>, NotManaged> {
-        let newest = self.log.head();
+        let newest = self.state.log.head();
         let entry = self.state(Entry {
             seq: newest.seq + 1,
             prev: newest.hash,
@@ -524,7 +536,7 @@ mod tests {
     }
 
     /// The join of `joiner`, answered, and what they then showed.
-    fn answered(joiner: Joiner) -> (AnsweredJoin, Random) {
+    fn answered(joiner: Joiner, role: &str) -> (AnsweredJoin, Random) {
         let opened = JoinerKeys {
             invite_key: test_key(3),
             person_key: joiner.person_key,
@@ -533,6 +545,7 @@ mod tests {
         };
         let join = AnsweredJoin {
             invite_key: opened.invite_key,
+            role: role_name(role),
             commitment: opened.commitment(),
             joiner,
             random: Random::new([7; 32]),
@@ -541,10 +554,9 @@ mod tests {
     }
 
     fn admit_as(joiner: Joiner, role: &str, handle: &str) -> Management {
-        let (join, revealed) = answered(joiner);
+        let (join, revealed) = answered(joiner, role);
         Management::Admit {
             join,
-            role: role_name(role),
             revealed,
             handle: Handle::new(handle).unwrap(),
         }
@@ -644,10 +656,12 @@ mod tests {
 
         fn workspace(&self) -> Workspace<'_> {
             Workspace {
-                name: "Harbor",
+                state: SealedState {
+                    name: "Harbor",
+                    log: &self.log,
+                },
                 host: HOST,
                 root_key: &self.root_key,
-                log: &self.log,
                 principal: &self.principal,
                 sender: Sender {
                     organization: &self.organization,
@@ -762,7 +776,7 @@ mod tests {
         assert_eq!(refused, Command::RefuseJoin { principal });
 
         // The code of exactly this join, from what this app pinned.
-        let (join, random) = answered(theo);
+        let (join, random) = answered(theo, role::ORGANIZATION_MEMBER);
         let keys = JoinerKeys {
             invite_key: join.invite_key,
             person_key: join.joiner.person_key,
@@ -912,10 +926,10 @@ mod tests {
             assert_eq!(app.refused(admit), NotManaged::HandleTaken);
         }
         // A joiner who shows something else than they committed to.
-        let (join, _) = answered(joiner("eve", test_key(10)));
+        let eve = joiner("eve", test_key(10));
+        let (join, _) = answered(eve, role::ORGANIZATION_MEMBER);
         let other = Management::Admit {
             join,
-            role: role_name(role::ORGANIZATION_MEMBER),
             revealed: Random::new([8; 32]),
             handle: Handle::new("eve").unwrap(),
         };
@@ -963,10 +977,8 @@ mod tests {
                     &app.entries[..kept],
                 )
                 .unwrap();
-            let workspace = Workspace {
-                log: &older,
-                ..app.workspace()
-            };
+            let mut workspace = app.workspace();
+            workspace.state.log = &older;
             let unasked = |_: &Request<'_>| panic!("nobody is asked");
             let answer = workspace.sign_through(management, &REQUIRES, &client(), unasked);
             assert_eq!(why(answer), NotManaged::Log(error.into()));
@@ -1030,10 +1042,8 @@ mod tests {
     #[test]
     fn each_workspace_is_asked_about_by_its_own_name() {
         let app = App::with_theo();
-        let workspace = Workspace {
-            name: "Lighthouse",
-            ..app.workspace()
-        };
+        let mut workspace = app.workspace();
+        workspace.state.name = "Lighthouse";
         let mut asked = None;
         let answer = workspace.sign_through(remove("theo"), &REQUIRES, &client(), |request| {
             asked = request.in_english().ok();

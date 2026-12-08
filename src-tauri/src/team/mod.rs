@@ -17,9 +17,9 @@ mod record;
 mod seal;
 
 pub use client::{Answered, ClientError, DeviceClient};
-pub use command::{Attested, Sender};
+pub use command::Attested;
 pub use keys::{KeysError, OrganizationKeys};
 pub use keystore::{Class, Keystore, KeystoreError};
-pub use management::{AnsweredJoin, Management, NotManaged, Workspace};
+pub use management::{AnsweredJoin, Management, NotManaged, SealedState};
 pub use presence::PresenceError;
 pub use record::{Host, Joined, Kept, Organizations, Progress, RecordError};
