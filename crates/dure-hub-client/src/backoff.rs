@@ -31,7 +31,7 @@ impl Backoff {
     /// How long to wait now. `asked_for` is the least a busy host asked for. Up
     /// to half as much again is added to it, so that everyone it turned away does
     /// not come back together. No such wait is longer than 15 minutes: a host that
-    /// asked for more than 11 is asked again between then and 15 minutes.
+    /// asked for more than 11:15 is asked again between 11:15 and 15:00.
     #[must_use]
     pub fn next_wait(&mut self, asked_for: Option<Duration>) -> Duration {
         let wait = between(self.wait / 2, self.wait * 3 / 2);
@@ -116,10 +116,10 @@ mod tests {
             // Nor does everyone come back at the same moment.
             assert!(*last - *first > minutes(1), "{first:?} {last:?}");
         }
-        // Up to there it is never asked sooner than it said.
+        // Up to eleven minutes it is never asked sooner than it said.
         for _ in 0..200 {
-            let wait = Backoff::default().next_wait(Some(LATE));
-            assert!(wait >= LATE && wait <= LONGEST_ASKED_FOR, "{wait:?}");
+            let wait = Backoff::default().next_wait(Some(minutes(11)));
+            assert!(wait >= minutes(11) && wait <= minutes(15), "{wait:?}");
         }
     }
 }

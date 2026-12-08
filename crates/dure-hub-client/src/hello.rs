@@ -74,7 +74,7 @@ pub(crate) fn next_answer(stream: &mut impl Read, limit: usize) -> Result<Vec<u8
 }
 
 /// What a frame of the team contract says it is. A frame is an object: serde would
-/// also take an array's first element for the name.
+/// also read the name from an array that holds one string.
 pub(crate) fn frame_name(frame: &[u8]) -> Option<String> {
     #[derive(Deserialize)]
     struct Named {
