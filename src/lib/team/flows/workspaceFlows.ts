@@ -1,0 +1,94 @@
+// The workspace flows' decisions that need no screen: how a code is
+// written, which channels an invite can bring someone into, and the order
+// and words of the lists the flows show.
+import type {
+	TeamJoinProgress,
+	TeamOpenInvite,
+	TeamWaitingJoin,
+} from "@/lib/team/flows/flowsModel";
+import type { TeamListedConversation } from "@/lib/team/teamModel";
+
+/** The most conversations one invite brings someone into
+ * (`MAX_INVITE_CONVERSATIONS` in the core's join). */
+export const MAX_INVITE_CONVERSATIONS = 20;
+
+/** A 6-digit code as people read it out: two groups of three (5.4). */
+export function formatJoinCode(code: string): string {
+	return /^\d{6}$/.test(code) ? `${code.slice(0, 3)} ${code.slice(3)}` : code;
+}
+
+/** What lets the inviter bring someone into a channel: adding a person to
+ * it, or joining it (an open channel). The host checks again when the invite
+ * is made and when the join is admitted (4.5). */
+const BRINGS = ["conversation.member.add", "conversation.join"];
+
+/** The channels an invite can name, by name. Never a direct conversation. */
+export function inviteChannels(
+	listed: readonly TeamListedConversation[],
+): TeamListedConversation[] {
+	return listed
+		.filter(
+			(each) =>
+				each.conversation.kind === "channel" &&
+				BRINGS.some((action) => each.granted.includes(action)),
+		)
+		.sort((a, b) => (a.conversation.name ?? "").localeCompare(b.conversation.name ?? ""));
+}
+
+/** Joins ready to admit first, then the ones still answering, each by the
+ * invite that ends soonest. */
+export function waitingInOrder(waiting: readonly TeamWaitingJoin[]): TeamWaitingJoin[] {
+	const rank = (join: TeamWaitingJoin) => (join.stage === "ready" ? 0 : 1);
+	return [...waiting].sort((a, b) => rank(a) - rank(b) || a.expiresAtMs - b.expiresAtMs);
+}
+
+export function invitesInOrder(invites: readonly TeamOpenInvite[]): TeamOpenInvite[] {
+	return [...invites].sort((a, b) => a.expiresAtMs - b.expiresAtMs);
+}
+
+/** One line for a join this app runs, where it is listed beside the
+ * workspaces: what it waits for, or how it ended. */
+export function joinStatusKey(progress: TeamJoinProgress): string {
+	switch (progress.stage) {
+		case "joining":
+			return "team.flows.join.status.joining";
+		case "waiting":
+			return "team.flows.join.status.waiting";
+		case "code":
+			return progress.matched
+				? "team.flows.join.status.admitting"
+				: "team.flows.join.status.code";
+		case "joined":
+			return "team.flows.join.status.joined";
+		case "ended":
+			return "team.flows.join.status.ended";
+	}
+}
+
+/** Whether a join needs the person: a code to read out and confirm. */
+export function joinNeedsPerson(progress: TeamJoinProgress): boolean {
+	return progress.stage === "code" && !progress.matched;
+}
+
+/** Words for each invite role: its name and what it lets someone do. */
+export const INVITE_ROLES = [
+	{
+		role: "member",
+		label: "team.flows.role.member",
+		description: "team.flows.role.memberDescription",
+	},
+	{
+		role: "owner",
+		label: "team.flows.role.owner",
+		description: "team.flows.role.ownerDescription",
+	},
+	{
+		role: "viewer",
+		label: "team.flows.role.viewer",
+		description: "team.flows.role.viewerDescription",
+	},
+] as const;
+
+export function inviteRoleLabel(role: TeamOpenInvite["role"]): string {
+	return INVITE_ROLES.find((each) => each.role === role)?.label ?? "team.flows.role.member";
+}

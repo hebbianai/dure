@@ -1,0 +1,412 @@
+// @vitest-environment jsdom
+
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { useState } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { TeamChannelsPane } from "@/components/team/TeamChannelsPane";
+import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
+import { TeamFlowsProvider } from "@/components/team/flows/TeamFlowsContext";
+import {
+	TeamFlowsDialogs,
+	TeamFlowsMenuItems,
+	TeamFlowsRows,
+	TeamWorkspaceMain,
+} from "@/components/team/flows/TeamFlowsEntry";
+import { t } from "@/lib/i18n";
+import { useChannelsView } from "@/lib/team/channelsViewStore";
+import type {
+	TeamFlowsActions,
+	TeamFlowsSnapshot,
+	TeamJoin,
+	TeamWaitingJoin,
+} from "@/lib/team/flows/flowsModel";
+import { useTeamFlowsView } from "@/lib/team/flows/flowsViewStore";
+import type {
+	TeamChannelsActions,
+	TeamChannelsSnapshot,
+	TeamListedConversation,
+} from "@/lib/team/teamModel";
+
+const writeText = vi.fn(async (_text: string) => {});
+vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({ writeText: (text: string) => writeText(text) }));
+
+afterEach(() => {
+	cleanup();
+	vi.clearAllMocks();
+	useTeamFlowsView.setState({ dialog: null });
+	useChannelsView.setState({ organization: null, conversations: new Map(), panel: null, creatingChannel: false });
+});
+
+const TAKEN = { taken: true } as const;
+
+function channel(id: string, name: string, granted: readonly string[]): TeamListedConversation {
+	return {
+		conversation: { id, kind: "channel", visibility: "open", name, lastSeq: 0 },
+		lastReadSeq: 0,
+		unread: 0,
+		mentions: 0,
+		granted,
+	};
+}
+
+function channels(withWorkspace = true): TeamChannelsSnapshot {
+	return {
+		viewer: "mina",
+		organizations: withWorkspace
+			? [
+					{
+						id: "o",
+						name: "Studio",
+						personal: false,
+						granted: ["organization.read", "member.invite"],
+					},
+				]
+			: [],
+		organizationMembers: new Map([["o", ["mina"]]]),
+		directory: new Map([["mina", { kind: "person", id: "mina", name: "Mina", handle: "mina" }]]),
+		conversations: new Map([
+			[
+				"o",
+				[
+					channel("c-design", "design", ["conversation.member.add"]),
+					channel("c-read", "read-only", ["conversation.read"]),
+				],
+			],
+		]),
+		members: new Map(),
+		messages: new Map(),
+		milestones: new Map(),
+	};
+}
+
+function channelActions(): TeamChannelsActions {
+	return {
+		post: vi.fn(async () => TAKEN),
+		edit: vi.fn(async () => TAKEN),
+		remove: vi.fn(async () => TAKEN),
+		react: vi.fn(async () => TAKEN),
+		answer: vi.fn(async () => TAKEN),
+		markRead: vi.fn(async () => TAKEN),
+		readAttachment: vi.fn(async () => ({ mime: "image/png", dataB64: "" })),
+		openAttachment: vi.fn(),
+		createChannel: vi.fn(async () => ({ taken: true as const, conversation: "c-new" })),
+		openDirectMessage: vi.fn(async () => ({ taken: true as const, conversation: "d" })),
+	};
+}
+
+function flows(extra: Partial<TeamFlowsSnapshot> = {}): TeamFlowsSnapshot {
+	return {
+		hosting: { available: true, phones: [] },
+		invites: new Map(),
+		waiting: new Map(),
+		joins: [],
+		...extra,
+	};
+}
+
+function flowActions(extra: Partial<TeamFlowsActions> = {}): TeamFlowsActions {
+	return {
+		removePhone: vi.fn(async () => TAKEN),
+		create: vi.fn(async () => ({ taken: true as const, organization: "o-new" })),
+		invite: vi.fn(async () => ({
+			taken: true as const,
+			link: "dure-team:1?i=abc",
+			expiresAtMs: Date.now() + 86_400_000,
+		})),
+		cancelInvite: vi.fn(async () => TAKEN),
+		admit: vi.fn(async () => ({ taken: true as const, leftOut: [] })),
+		refuse: vi.fn(async () => TAKEN),
+		readLink: vi.fn(async () => ({
+			taken: true as const,
+			invite: { organizationName: "Harbor", inviterName: "Mina", expiresAtMs: Date.now() + 3_600_000 },
+		})),
+		join: vi.fn(async () => ({ taken: true as const, join: "j1" })),
+		confirmMatch: vi.fn(async () => TAKEN),
+		cancelJoin: vi.fn(async () => TAKEN),
+		dismissJoin: vi.fn(),
+		...extra,
+	};
+}
+
+/** The Channels view composed with the flows, as the app composes them.
+ * `setFlows` stands in for the Rust side reporting progress. */
+let setFlows: (next: TeamFlowsSnapshot) => void = () => {};
+
+function Harness({
+	initial,
+	actions,
+	workspace,
+}: {
+	initial: TeamFlowsSnapshot;
+	actions: TeamFlowsActions;
+	workspace: boolean;
+}) {
+	const [snapshot, set] = useState(initial);
+	setFlows = set;
+	return (
+		<TeamChannelsProvider source={{ snapshot: channels(workspace), actions: channelActions() }}>
+			<TeamFlowsProvider source={{ snapshot, actions }}>
+				<TeamChannelsPane menu={<TeamFlowsMenuItems />} rows={<TeamFlowsRows />} />
+				<TeamWorkspaceMain />
+				<TeamFlowsDialogs />
+			</TeamFlowsProvider>
+		</TeamChannelsProvider>
+	);
+}
+
+function show({
+	initial = flows(),
+	actions = flowActions(),
+	workspace = true,
+}: { initial?: TeamFlowsSnapshot; actions?: TeamFlowsActions; workspace?: boolean } = {}) {
+	render(<Harness initial={initial} actions={actions} workspace={workspace} />);
+	return actions;
+}
+
+function dialog() {
+	return screen.getByRole("dialog");
+}
+
+describe("starting out", () => {
+	it("offers to create or join a workspace before there is one", () => {
+		show({ workspace: false });
+		expect(screen.getByText(t("team.flows.start.title"))).toBeTruthy();
+		fireEvent.click(screen.getByRole("button", { name: t("team.flows.start.join") }));
+		expect(within(dialog()).getByText(t("team.flows.join.title"))).toBeTruthy();
+	});
+});
+
+describe("creating a workspace", () => {
+	it("says why this computer cannot host one, and offers no form", () => {
+		show({
+			workspace: false,
+			initial: flows({ hosting: { available: false, reason: "hosting.update" } }),
+		});
+		fireEvent.click(screen.getByRole("button", { name: t("team.flows.start.create") }));
+		expect(within(dialog()).getByText(t("team.notice.hostingUpdate"))).toBeTruthy();
+		expect(within(dialog()).queryByRole("textbox")).toBeNull();
+	});
+
+	it("lists the phones that would reach it as the owner, each with its removal", async () => {
+		const actions = show({
+			workspace: false,
+			initial: flows({ hosting: { available: true, phones: [{ id: "p1", label: "Old iPhone" }] } }),
+		});
+		fireEvent.click(screen.getByRole("button", { name: t("team.flows.start.create") }));
+		const phones = within(dialog()).getByRole("list", { name: t("team.flows.create.phonesList") });
+		expect(within(phones).getByText("Old iPhone")).toBeTruthy();
+		await act(async () => {
+			fireEvent.click(within(phones).getByRole("button", { name: t("team.flows.create.removePhone") }));
+		});
+		expect(actions.removePhone).toHaveBeenCalledWith("p1");
+	});
+
+	it("sends a retry under the same client id, then offers a second owner", async () => {
+		const create = vi
+			.fn<TeamFlowsActions["create"]>()
+			.mockResolvedValueOnce({ taken: false, notice: { reason: "presence.cancelled" } })
+			.mockResolvedValueOnce({ taken: true, organization: "o-new" });
+		show({ workspace: false, actions: flowActions({ create }) });
+		fireEvent.click(screen.getByRole("button", { name: t("team.flows.start.create") }));
+		const [name, displayName] = within(dialog()).getAllByRole("textbox");
+		const confirm = within(dialog()).getByRole("button", { name: t("team.flows.create.confirm") });
+		expect((confirm as HTMLButtonElement).disabled).toBe(true);
+		fireEvent.change(name, { target: { value: " Harbor " } });
+		fireEvent.change(displayName, { target: { value: "Mina" } });
+		await act(async () => fireEvent.click(confirm));
+		expect(within(dialog()).getByText(t("team.notice.presenceCancelled"))).toBeTruthy();
+		await act(async () => fireEvent.click(confirm));
+		const [first, second] = create.mock.calls.map(([draft]) => draft);
+		expect(first).toMatchObject({ name: "Harbor", displayName: "Mina" });
+		expect(second.clientId).toBe(first.clientId);
+		expect(within(dialog()).getByText(t("team.flows.created.title", { name: "Harbor" }))).toBeTruthy();
+		fireEvent.click(within(dialog()).getByRole("button", { name: t("team.flows.created.inviteOwner") }));
+		expect(useTeamFlowsView.getState().dialog).toEqual({ kind: "invite", organization: "o-new", role: "owner" });
+	});
+});
+
+describe("inviting", () => {
+	it("is offered only where the host grants an invite", () => {
+		show();
+		fireEvent.pointerDown(screen.getByRole("button", { name: /Studio/ }), { button: 0, ctrlKey: false });
+		expect(screen.getByRole("menuitem", { name: t("team.flows.menu.invite", { name: "Studio" }) })).toBeTruthy();
+	});
+
+	it("brings someone only into channels the inviter can add them to, and shows the link once", async () => {
+		const actions = show();
+		act(() => useTeamFlowsView.getState().open({ kind: "invite", organization: "o" }));
+		const choices = within(dialog()).getAllByRole("checkbox");
+		expect(choices.map((each) => each.textContent)).toEqual(["design"]);
+		fireEvent.click(within(dialog()).getByRole("radio", { name: t("team.flows.role.viewer") }));
+		fireEvent.click(choices[0]);
+		await act(async () => {
+			fireEvent.click(within(dialog()).getByRole("button", { name: t("team.flows.invite.make") }));
+		});
+		expect(actions.invite).toHaveBeenCalledWith("o", { role: "viewer", conversations: ["c-design"] });
+		expect((within(dialog()).getByRole("textbox") as HTMLTextAreaElement).value).toBe("dure-team:1?i=abc");
+		expect(within(dialog()).getByText(t("team.flows.link.once"))).toBeTruthy();
+		// Closing would lose the link, so only Done closes it.
+		expect(within(dialog()).queryByRole("button", { name: t("common.close") })).toBeNull();
+		await act(async () => {
+			fireEvent.click(within(dialog()).getByRole("button", { name: t("team.flows.link.copy") }));
+		});
+		expect(writeText).toHaveBeenCalledWith("dure-team:1?i=abc");
+	});
+
+	it("cancels an open invite by its key", async () => {
+		const actions = show({
+			initial: flows({
+				invites: new Map([["o", [{ key: "k1", role: "member", conversations: [], expiresAtMs: Date.now() + 1 }]]]),
+			}),
+		});
+		act(() => useTeamFlowsView.getState().open({ kind: "invite", organization: "o" }));
+		await act(async () => {
+			fireEvent.click(within(dialog()).getByRole("button", { name: t("team.flows.invite.cancel") }));
+		});
+		expect(actions.cancelInvite).toHaveBeenCalledWith("o", "k1");
+	});
+});
+
+const JOIN: TeamJoin = {
+	id: "j1",
+	organizationName: "Harbor",
+	inviterName: "Mina",
+	displayName: "Theo",
+	progress: { stage: "waiting" },
+};
+
+describe("joining", () => {
+	it("says what is wrong with a link before anything is made", async () => {
+		show({
+			workspace: false,
+			actions: flowActions({
+				readLink: vi.fn(async () => ({ taken: false as const, notice: { reason: "link.held" } })),
+			}),
+		});
+		act(() => useTeamFlowsView.getState().open({ kind: "join" }));
+		await act(async () => {
+			fireEvent.change(within(dialog()).getByRole("textbox"), { target: { value: "dure-team:1?i=x" } });
+		});
+		expect(within(dialog()).getByText(t("team.notice.linkHeld"))).toBeTruthy();
+		expect(
+			(within(dialog()).getByRole("button", { name: t("team.flows.join.confirm") }) as HTMLButtonElement).disabled,
+		).toBe(true);
+	});
+
+	it("tells the joiner what the host can do before they join, then follows the join to the code", async () => {
+		const actions = show({ workspace: false });
+		act(() => useTeamFlowsView.getState().open({ kind: "join" }));
+		await act(async () => {
+			fireEvent.change(within(dialog()).getByRole("textbox"), { target: { value: " dure-team:1?i=x " } });
+		});
+		expect(within(dialog()).getByText(t("team.flows.join.hostCanRead", { name: "Harbor" }))).toBeTruthy();
+		fireEvent.change(within(dialog()).getAllByRole("textbox")[1], { target: { value: " Theo " } });
+		await act(async () => {
+			fireEvent.click(within(dialog()).getByRole("button", { name: t("team.flows.join.confirm") }));
+		});
+		expect(actions.join).toHaveBeenCalledWith("dure-team:1?i=x", "Theo");
+		act(() => setFlows(flows({ joins: [JOIN] })));
+		expect(within(dialog()).getByText(t("team.flows.join.waitingTitle", { name: "Mina" }))).toBeTruthy();
+		act(() =>
+			setFlows(
+				flows({
+					joins: [{ ...JOIN, progress: { stage: "code", code: "195113", admitted: false, matched: false } }],
+				}),
+			),
+		);
+		expect(within(dialog()).getByText("195 113")).toBeTruthy();
+		await act(async () => {
+			fireEvent.click(within(dialog()).getByRole("button", { name: t("team.flows.join.matched", { name: "Mina" }) }));
+		});
+		expect(actions.confirmMatch).toHaveBeenCalledWith("j1");
+	});
+
+	it("gives up a join when the numbers did not match", async () => {
+		const actions = show({
+			workspace: false,
+			initial: flows({
+				joins: [{ ...JOIN, progress: { stage: "code", code: "195113", admitted: true, matched: false } }],
+			}),
+		});
+		act(() => useTeamFlowsView.getState().open({ kind: "join", join: "j1" }));
+		expect(within(dialog()).getByText(t("team.flows.join.admitted", { name: "Mina" }))).toBeTruthy();
+		await act(async () => {
+			fireEvent.click(within(dialog()).getByRole("button", { name: t("team.flows.join.noMatch") }));
+		});
+		expect(actions.cancelJoin).toHaveBeenCalledWith("j1");
+		expect(actions.confirmMatch).not.toHaveBeenCalled();
+	});
+
+	it("lists a join under way beside the workspaces, asking for the person while there is a number to read", () => {
+		show({
+			workspace: false,
+			initial: flows({
+				joins: [{ ...JOIN, progress: { stage: "code", code: "195113", admitted: false, matched: false } }],
+			}),
+		});
+		const row = screen.getByRole("button", { name: /Harbor/ });
+		expect(within(row).getByText(t("team.flows.join.status.code")).className).toContain("text-status-warn");
+		fireEvent.click(row);
+		expect(useTeamFlowsView.getState().dialog).toEqual({ kind: "join", join: "j1" });
+	});
+
+	it("says why a join ended, and takes it off the list when closed", () => {
+		const actions = show({
+			workspace: false,
+			initial: flows({ joins: [{ ...JOIN, progress: { stage: "ended", reason: "join_refused" } }] }),
+		});
+		act(() => useTeamFlowsView.getState().open({ kind: "join", join: "j1" }));
+		expect(within(dialog()).getByText(t("team.notice.joinRefused"))).toBeTruthy();
+		const footerClose = within(dialog())
+			.getAllByRole("button", { name: t("common.close") })
+			.find((button) => button.dataset.slot !== "dialog-close");
+		fireEvent.click(footerClose as HTMLElement);
+		expect(actions.dismissJoin).toHaveBeenCalledWith("j1");
+	});
+});
+
+const READY: TeamWaitingJoin = {
+	principal: "p-theo",
+	displayName: "Theo",
+	handle: "theo-2",
+	role: "member",
+	stage: "ready",
+	looksLike: [{ name: "Theo", handle: "theo" }],
+	expiresAtMs: Date.now() + 3_600_000,
+};
+
+describe("admitting", () => {
+	it("never shows the owner's code in the window, and marks a name that reads like someone already in", () => {
+		show({ initial: flows({ waiting: new Map([["o", [READY]]]) }) });
+		act(() => useTeamFlowsView.getState().open({ kind: "waiting", organization: "o" }));
+		expect(within(dialog()).queryByText(/195/)).toBeNull();
+		expect(
+			within(dialog()).getByText(t("team.flows.waiting.looksLike", { name: "Theo", handle: "theo" })),
+		).toBeTruthy();
+	});
+
+	it("shows the code only where a test device has no OS prompt to show it", () => {
+		show({ initial: flows({ waiting: new Map([["o", [{ ...READY, testCode: "195113" }]]]) }) });
+		act(() => useTeamFlowsView.getState().open({ kind: "waiting", organization: "o" }));
+		expect(within(dialog()).getByText(t("team.flows.waiting.testCode", { code: "195 113" }))).toBeTruthy();
+	});
+
+	it("admits only a join whose code exists, and names the channels the host left out", async () => {
+		const actions = show({
+			initial: flows({
+				waiting: new Map([["o", [READY, { ...READY, principal: "p-ray", displayName: "Ray", handle: "ray", stage: "answered", looksLike: [] }]]]),
+			}),
+			actions: flowActions({ admit: vi.fn(async () => ({ taken: true as const, leftOut: ["c-design"] })) }),
+		});
+		fireEvent.click(screen.getByRole("button", { name: new RegExp(t("team.flows.waiting.row")) }));
+		const [ready, answering] = within(dialog()).getAllByRole("listitem");
+		expect(
+			(within(answering).getByRole("button", { name: t("team.flows.waiting.admit") }) as HTMLButtonElement).disabled,
+		).toBe(true);
+		await act(async () => {
+			fireEvent.click(within(ready).getByRole("button", { name: t("team.flows.waiting.admit") }));
+		});
+		expect(actions.admit).toHaveBeenCalledWith("o", "p-theo");
+		expect(within(dialog()).getByText(t("team.flows.waiting.leftOut", { channels: "#design" }))).toBeTruthy();
+	});
+});
