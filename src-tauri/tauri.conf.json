@@ -21,7 +21,26 @@
       }
     ],
     "security": {
-      "csp": null
+      "csp": {
+        "default-src": ["'self'"],
+        "script-src": ["'self'"],
+        "style-src": ["'self'", "'unsafe-inline'"],
+        "img-src": ["'self'", "data:"],
+        "font-src": ["'self'"],
+        "connect-src": [
+          "'self'",
+          "ipc:",
+          "http://ipc.localhost",
+          "https://dure-feedback.fly.dev",
+          "https://registry.npmjs.org"
+        ],
+        "media-src": ["data:", "dure-media:", "http://dure-media.localhost"],
+        "object-src": ["blob:", "dure-media:", "http://dure-media.localhost"],
+        "frame-src": ["'none'"],
+        "worker-src": ["'none'"],
+        "form-action": ["'none'"]
+      },
+      "dangerousDisableAssetCspModification": true
     },
     "macOSPrivateApi": true
   },
