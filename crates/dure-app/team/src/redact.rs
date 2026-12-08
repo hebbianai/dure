@@ -262,14 +262,17 @@ fn begins_token(bytes: &[u8], at: usize) -> bool {
 /// `ASIA_PACIFIC_REGION` and `authentication.` do none of these.
 fn looks_made(bytes: &[u8]) -> bool {
     let any = |test: fn(&u8) -> bool| bytes.iter().any(test);
-    let digit = any(u8::is_ascii_digit);
-    let camel = bytes
-        .windows(2)
-        .any(|pair| pair[0].is_ascii_lowercase() && pair[1].is_ascii_uppercase());
     let capitals = any(u8::is_ascii_uppercase)
         && !any(u8::is_ascii_lowercase)
         && !any(|byte| matches!(byte, b'_' | b'-'));
-    digit || camel || capitals
+    capitals || is_mixed(bytes)
+}
+
+/// Whether a run has a digit, or a capital behind a small letter. What its
+/// beginning has of it, the whole has.
+fn is_mixed(bytes: &[u8]) -> bool {
+    let camel = |pair: &[u8]| pair[0].is_ascii_lowercase() && pair[1].is_ascii_uppercase();
+    bytes.iter().any(u8::is_ascii_digit) || bytes.windows(2).any(camel)
 }
 
 /// Where the run of bytes `allowed` lets through ends, from `from`.
@@ -319,7 +322,7 @@ struct Given {
     quote: Option<Quote>,
     /// Whether it may as well be prose about the name, as behind a bold name
     /// or one in a code span. Then a bare value counts only when it reads as
-    /// made ([`looks_made`]).
+    /// made ([`looks_made`]), a long one by its beginning ([`is_mixed`]).
     prose: bool,
 }
 
@@ -591,13 +594,15 @@ impl Find {
                     quote,
                     prose,
                 } = given(text, at)?;
-                // Behind a name in prose most words are no secret. One is told
-                // by its beginning, so that a long run of names is not read
-                // to its end from each of them.
+                // Behind a name in prose most words are no secret. A long one is
+                // told by its beginning, so that a run of names is not read to
+                // its end from each of them. That it has nothing but capitals
+                // is known only of one that was seen whole.
                 if prose && quote.is_none() {
-                    let near =
-                        run_within(bytes, value, MAX_LOOK, |byte| !byte.is_ascii_whitespace());
-                    if !looks_made(&bytes[value..near]) {
+                    let word = |byte: u8| !byte.is_ascii_whitespace();
+                    let seen = &bytes[value..run_within(bytes, value, MAX_LOOK + 1, word)];
+                    let whole = seen.len() <= MAX_LOOK;
+                    if !(is_mixed(seen) || whole && looks_made(seen)) {
                         return None;
                     }
                 }
@@ -747,7 +752,7 @@ mod tests {
             format!("{}:x@h ", "a://ghp_aaaaaaaaaaaaaaaaaaaaaaa1").repeat(256),
             "password=12345678901234567890 ".repeat(512),
             "token*=".repeat(2 * 1024),
-            "**token:** a*".repeat(1024),
+            "**token:**".repeat(1638),
             "-----BEGIN ".repeat(1024),
             "-----BEGIN PRIVATE KEY----".repeat(512),
             format!("-----BEGIN {}", "x".repeat(16 * 1024)),
