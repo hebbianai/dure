@@ -261,6 +261,11 @@ jobs:
           package-manager-cache: false
       - name: Enable the pinned package manager
         run: corepack enable
+      # EXPERIMENT (#1448, reverted before merge): setup slower than the old
+      # 5-minute job bound, where the apt mirror used to stall.
+      - name: Simulate a slow apt mirror
+        if: matrix.file == 'scripts/dure-cli-wait.test.mjs'
+        run: sleep 330
       - name: Prepare isolated script test user
         timeout-minutes: 10
         run: sh scripts/ci-script-test-user.sh prepare

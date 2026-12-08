@@ -1297,6 +1297,8 @@ async function findAgentSessionSuccessor(agent) {
 }
 
 async function cmdRead(query, opts) {
+  // EXPERIMENT (#1448, reverted before merge): slow every read past its deadline.
+  await new Promise((resolve) => setTimeout(resolve, 2_000));
   if (opts.json && opts.follow) fail("--json cannot be combined with --follow. Request a one-shot JSON snapshot instead.");
   const backendRequested =
     opts.backendSpecified || Boolean(process.env.DURE_BACKEND_PROFILE?.trim());
