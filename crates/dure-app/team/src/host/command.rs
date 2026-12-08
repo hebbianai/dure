@@ -16,7 +16,8 @@ use crate::id::{
     PrincipalId, ResourceId,
 };
 use crate::identity::{
-    DeviceCertificate, EntryHash, InviteStatement, JoinAnswer, LogEntry, LogHead, PublicKey, Random,
+    self, DeviceCertificate, EntryHash, InviteStatement, JoinAnswer, LogEntry, LogHead, PublicKey,
+    Random,
 };
 use crate::member::{Charter, Device, Invite, Join, Person};
 use crate::notify::{Alert, NotificationPref};
@@ -778,10 +779,8 @@ impl Change {
             // leave take away, and are taken on a full disk. Every kind is
             // named, so that a new one is decided here.
             Self::Record { entry, .. } => match &entry.statement.change {
-                crate::identity::Change::Member { .. } | crate::identity::Change::Unknown => true,
-                crate::identity::Change::Removal { .. } | crate::identity::Change::Leave { .. } => {
-                    false
-                }
+                identity::Change::Member { .. } | identity::Change::Unknown => true,
+                identity::Change::Removal { .. } | identity::Change::Leave { .. } => false,
             },
             // A device's count of its hellos rises whatever the host answers,
             // also on a full disk.

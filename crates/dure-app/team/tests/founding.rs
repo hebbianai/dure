@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use dure_team::conversation::Visibility;
 use dure_team::host::{
-    Acting, Answer, Command, Founded, Founding, HostFacts, Newcomer, Query, Refusal, Reply,
+    Acting, Answer, Command, Disk, Founded, Founding, HostFacts, Newcomer, Query, Refusal, Reply,
     SEAL_WITHIN_MS,
 };
 use dure_team::id::{ClientId, DeviceKind, KeystoreClass, PrincipalId};
@@ -49,6 +49,19 @@ fn unsealed(owner: &Newcomer) -> (Policy, MemoryHost, Founded) {
         .found(&policy, NOW, &founding("Harbor", owner.clone()))
         .expect("founded");
     (policy, host, founded)
+}
+
+/// Nothing is founded where nothing can be kept.
+#[test]
+fn an_organization_is_not_founded_on_a_full_disk() {
+    let mut host = empty();
+    let harbor = founding("Harbor", newcomer("mina", "Mina"));
+    host.set_disk(Disk::Full);
+    let refused = host.found(&Policy::v1(), NOW, &harbor);
+    assert_eq!(refused, Err(Refusal::DiskLow));
+    assert_eq!(host.written(), 0);
+    host.set_disk(Disk::Enough);
+    assert!(host.found(&Policy::v1(), NOW, &harbor).is_ok());
 }
 
 fn everyone() -> Query {
