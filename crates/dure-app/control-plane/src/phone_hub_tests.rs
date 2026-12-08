@@ -162,7 +162,8 @@ async fn a_replacement_takes_the_relay_route_when_the_first_lets_go() {
 }
 
 /// A backend that restarts while the app is closed still sends the sidebar
-/// its screen last published, without what that screen observed live.
+/// its screen last published, without what that screen observed live. A
+/// remote server in it is named, with the reason the phone cannot reach it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_restarted_backend_still_sends_the_kept_sidebar() {
     let dure_home = tempfile::tempdir().unwrap();
@@ -175,6 +176,10 @@ async fn a_restarted_backend_still_sends_the_kept_sidebar() {
             "presentation": { "displayState": "working", "agentId": "agent-1" },
         } },
         "desktop_order": ["Workspace"],
+        "remote_hosts": [{
+            "id": "gate", "name": "Gate", "host": "gate.invalid", "port": 22, "user": "dev",
+            "auth": "key", "secret_id": null, "key_path": "/keys/gate",
+        }],
     }))
     .unwrap();
     first
@@ -186,7 +191,15 @@ async fn a_restarted_backend_still_sends_the_kept_sidebar() {
 
     let next = hosting(dure_home.path()).await;
     wait_registered(&next).await;
-    assert_eq!(phone.catalog().await.layout, published.to_catalog_layout());
+    let catalog = phone.catalog().await;
+    assert_eq!(catalog.layout, published.to_catalog_layout());
+    let away = catalog
+        .unreachable
+        .iter()
+        .find(|it| it.box_id == "gate")
+        .expect("the remote server is named");
+    assert_eq!(away.box_label, "Gate");
+    assert!(away.detail.contains("only while Dure is open"), "{away:?}");
     assert_eq!(
         next.kept_layout().await.unwrap().layout().get(),
         published.kept()

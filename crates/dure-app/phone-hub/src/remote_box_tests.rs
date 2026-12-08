@@ -92,12 +92,7 @@ fn remote_host(id: &str, name: &str) -> RemoteHost {
     RemoteHost {
         id: id.into(),
         name: name.into(),
-        host: "box.invalid".into(),
-        port: 22,
-        user: "dev".into(),
-        auth: "agent".into(),
-        secret_id: None,
-        key_path: None,
+        ssh: None,
     }
 }
 
