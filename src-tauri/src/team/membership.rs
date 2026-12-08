@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use dure_team::host::{Answer, Hello, Query, Refusal};
 use dure_team::identity::{
-    Broken, DeviceCertificate, LogEntry, Membership, MembershipLog, PersonRef, Trust,
+    Broken, DeviceCertificate, LogEntry, Membership, MembershipLog, PersonRef, Seen, Trust,
 };
 use serde_json::Value;
 
@@ -38,6 +38,21 @@ pub(super) struct Followed {
     log: MembershipLog,
     /// The certificates of members' devices that came with the log.
     devices: Vec<DeviceCertificate>,
+    /// The entries of the log, from its first: read again with what another
+    /// program saved.
+    entries: Vec<LogEntry>,
+    /// What the record had seen when this log last read or saved it.
+    began_with: Seen,
+}
+
+/// What one reading of pages found besides the log.
+#[derive(Default)]
+struct Pages {
+    /// The proof of a `revoked` that answered it.
+    proof: Option<LogEntry>,
+    broken: Option<Broken>,
+    /// Entries of a `revoked` did not continue the log.
+    revoked_broke: bool,
 }
 
 /// What a reading of the log found.
@@ -64,10 +79,100 @@ impl DeviceClient {
         let joined = kept.joined();
         let keys = self.organizations.keys(kept).map_err(ClientError::from)?;
 
-        let mut proof = None;
-        let mut broken = None;
+        let Followed {
+            log,
+            devices,
+            entries,
+            ..
+        } = &mut *followed;
+        let read = self.read_on(kept, &keys, log, Some((devices, entries)))?;
+        let me = PersonRef {
+            principal: joined.principal.clone(),
+            person_key: joined.person_key,
+        };
+        let trust = Trust {
+            organization: &joined.organization,
+            root_key: &joined.root_key,
+            log: &followed.log,
+            keys: &keys,
+        };
+        let mut removed = trust.was_removed(&me);
+        if let Some(proof) = read.proof.as_ref().filter(|_| !removed) {
+            let in_log = proof
+                .hash(&joined.organization)
+                .is_some_and(|hash| followed.log.hash_at(proof.statement.seq) == Some(hash));
+            if follows(&followed.log, proof) {
+                removed = trust.proves_removal(&me, proof);
+            } else if !in_log && !read.revoked_broke {
+                // Any other proof is none (11 rule 3): the host's log is
+                // another one, after it went back. Read that one from its
+                // first entry, with what this app has seen, and ask there (4.1
+                // rule 4). One that does not hold from the root key removes
+                // nobody.
+                let mut theirs =
+                    MembershipLog::read_by(joined.person_key, followed.log.seen().clone());
+                self.read_on(kept, &keys, &mut theirs, None)?;
+                removed = Trust {
+                    log: &theirs,
+                    ..trust
+                }
+                .was_removed(&me);
+            }
+        }
+        if removed {
+            drop(followed);
+            self.drop_organization(kept, keys)?;
+            return Ok(Reading::Removed);
+        }
+
+        // What this reading saw is saved over what it began with. If another
+        // program saved something else meanwhile, the log is read again with
+        // that, and what comes of it is saved: never two of them joined, so
+        // that nothing one of them saw makes what the other did not count.
+        let began_with = followed.began_with.clone();
+        let mut again = None;
+        self.organizations
+            .update_progress(kept, |progress| {
+                if progress.seen != began_with {
+                    let mut log = MembershipLog::read_by(joined.person_key, progress.seen.clone());
+                    let _ = log.extend(
+                        &joined.organization,
+                        &joined.root_key,
+                        &keys,
+                        &followed.entries,
+                    );
+                    progress.seen = log.seen().clone();
+                    again = Some(log);
+                } else {
+                    progress.seen = followed.log.seen().clone();
+                }
+            })
+            .map_err(ClientError::from)?;
+        if let Some(log) = again {
+            followed.log = log;
+        }
+        followed.began_with = followed.log.seen().clone();
+        let head = followed.log.head().seq;
+        Ok(match read.broken {
+            Some(broken) => Reading::Broken { head, broken },
+            None => Reading::Read { head },
+        })
+    }
+
+    /// Reads `log` on through `members` until the host has no more or ends it
+    /// with a `revoked`. Keeps, when asked, the entries that held and the
+    /// certificates that came with them.
+    fn read_on(
+        &self,
+        kept: &Kept,
+        keys: &OrganizationKeys,
+        log: &mut MembershipLog,
+        mut kept_with: Option<(&mut Vec<DeviceCertificate>, &mut Vec<LogEntry>)>,
+    ) -> Result<Pages, Failed> {
+        let joined = kept.joined();
+        let mut pages = Pages::default();
         for _ in 0..MAX_PAGES {
-            let after = followed.log.head().seq;
+            let after = log.head().seq;
             let asked = Query::Members {
                 after,
                 superseded_after: 0,
@@ -99,32 +204,36 @@ impl DeviceClient {
                         let more = entries
                             .last()
                             .is_some_and(|last| last.statement.seq < removal.statement.seq);
-                        proof = Some(removal);
+                        pages.proof = Some(removal);
                         let entries = entries.into_iter().map(|entry| (entry, None)).collect();
                         (entries, more, true)
                     }
                     None => return Err(failed),
                 },
             };
-            let read = followed.log.extend(
+            let read = log.extend(
                 &joined.organization,
                 &joined.root_key,
-                &keys,
+                keys,
                 entries.iter().map(|(entry, _)| entry),
             );
-            // Only the certificates of members whose entries held.
-            let head = followed.log.head().seq;
-            for (entry, device) in entries {
-                if entry.statement.seq <= head {
-                    followed.devices.extend(device);
+            // Only the entries that held, and their members' certificates.
+            let head = log.head().seq;
+            if let Some((devices, held)) = kept_with.as_mut() {
+                for (entry, device) in entries {
+                    if entry.statement.seq <= head {
+                        devices.extend(device);
+                        held.push(entry);
+                    }
                 }
             }
             if let Err(error) = read {
-                broken = Some(error);
+                pages.broken = Some(error);
                 // Entries that do not continue the log decide nothing, and
                 // the proof that came with them neither (11).
                 if revoked {
-                    proof = None;
+                    pages.proof = None;
+                    pages.revoked_broke = true;
                 }
                 break;
             }
@@ -133,39 +242,7 @@ impl DeviceClient {
                 break;
             }
         }
-        // A proof right after the log names the log's newest entry before it:
-        // one that names another belongs to another history.
-        let proof = proof.filter(|proof| continues(&followed.log, proof));
-
-        let me = PersonRef {
-            principal: joined.principal.clone(),
-            person_key: joined.person_key,
-        };
-        let trust = Trust {
-            organization: &joined.organization,
-            root_key: &joined.root_key,
-            log: &followed.log,
-            keys: &keys,
-        };
-        let removed = trust.was_removed(&me)
-            || proof
-                .as_ref()
-                .is_some_and(|proof| trust.proves_removal(&me, proof));
-        if removed {
-            drop(followed);
-            self.drop_organization(kept, keys)?;
-            return Ok(Reading::Removed);
-        }
-
-        let seen = followed.log.seen().clone();
-        self.organizations
-            .update_progress(kept, |progress| progress.seen = seen)
-            .map_err(ClientError::from)?;
-        let head = followed.log.head().seq;
-        Ok(match broken {
-            Some(broken) => Reading::Broken { head, broken },
-            None => Reading::Read { head },
-        })
+        Ok(pages)
     }
 
     /// What the host says of the organization and of this device there: its
@@ -216,6 +293,8 @@ impl DeviceClient {
         let followed = Arc::new(Mutex::new(Followed {
             log: MembershipLog::read_by(joined.person_key, joined.progress.seen.clone()),
             devices: Vec::new(),
+            entries: Vec::new(),
+            began_with: joined.progress.seen.clone(),
         }));
         logs.insert(kept.id().to_owned(), Arc::clone(&followed));
         Ok(followed)
@@ -232,11 +311,11 @@ impl DeviceClient {
     }
 }
 
-/// Whether `proof` can follow the log: an entry beyond it, or the next one,
-/// naming the log's newest entry before it.
-fn continues(log: &MembershipLog, proof: &LogEntry) -> bool {
+/// Whether `proof` follows the log: its next entry, naming the log's newest
+/// one before it. Only such a proof is one (D0 11 rule 3); a gap is none.
+fn follows(log: &MembershipLog, proof: &LogEntry) -> bool {
     let head = log.head();
-    proof.statement.seq != head.seq + 1 || proof.statement.prev == head.hash
+    proof.statement.seq == head.seq + 1 && proof.statement.prev == head.hash
 }
 
 /// The proof and the entries of a `revoked` refusal, when that is what
