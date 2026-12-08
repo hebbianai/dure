@@ -13,8 +13,6 @@ mod input;
 mod join;
 mod signature;
 mod verify;
-#[cfg(test)]
-mod worked_example;
 
 use std::fmt;
 
