@@ -19,6 +19,14 @@
 
 use std::time::Duration;
 
+/// The label both ends give the TLS exporter for a team hello, with no context.
+pub const HELLO_EXPORTER_LABEL: &[u8] = b"EXPORTER-dure-team-hello-v1";
+
+/// What the exporter gives for it: the same at both ends of one TLS 1.3 session
+/// and at no other. A team token is signed over it, so a captured hello is worth
+/// nothing on another connection.
+pub type SessionValue = [u8; 32];
+
 /// A frame with no document in it: `open`, `attestation`, `watch`, `ping`,
 /// `quiet`, `commit`, `joined`.
 pub const MAX_TEAM_SMALL_BYTES: usize = 4 * 1024;

@@ -1,7 +1,7 @@
 //! The socket: TCP to the relay, and the relay's introduction to the hub.
 
 use crate::HubClientError;
-use crate::opening::{OpeningSocket, time_left, unreachable};
+use crate::timed::{TimedSocket, time_left, unreachable};
 use dure_hub_protocol::relay::{
     MAX_RELAY_FRAME_BYTES, RELAY_PROTOCOL_VERSION, RelayAnswer, RelayHello, RelayRole,
 };
@@ -33,7 +33,7 @@ pub fn dial_relay(
     relay_endpoint: &str,
     server_id: &str,
     budget: Duration,
-) -> Result<OpeningSocket, HubClientError> {
+) -> Result<TimedSocket, HubClientError> {
     let mut stream = dial(relay_endpoint, budget)?;
     let greeting = frame::encode(
         &RelayHello {
@@ -52,7 +52,7 @@ pub fn dial_relay(
 }
 
 /// A TCP connection to `endpoint` that has `budget` to be opened in.
-fn dial(endpoint: &str, budget: Duration) -> Result<OpeningSocket, HubClientError> {
+fn dial(endpoint: &str, budget: Duration) -> Result<TimedSocket, HubClientError> {
     // The rule the pairing offer is read with, so an endpoint that was accepted
     // is one that can be dialled.
     let (host, port) = offer::split_endpoint(endpoint)
@@ -69,7 +69,7 @@ fn dial(endpoint: &str, budget: Duration) -> Result<OpeningSocket, HubClientErro
         match connect_before(connected_by, |remaining| {
             TcpStream::connect_timeout(&address, remaining)
         }) {
-            Ok(stream) => return Ok(OpeningSocket::new(stream, started + budget)),
+            Ok(stream) => return Ok(TimedSocket::new(stream, started + budget)),
             // The next address may be the one this network reaches.
             Err(error) => last = error,
         }
