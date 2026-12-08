@@ -431,6 +431,7 @@ fn a_message_says_something_or_carries_a_file() {
         conversation: conversation("general"),
         seq,
         body: body.to_string(),
+        signed: None,
     };
     assert_eq!(
         world.run("prn-theo", edit(seq, "the plan")),
@@ -538,6 +539,7 @@ fn deleting_a_message_drops_its_files_and_frees_what_they_took() {
     let delete = Command::Delete {
         conversation: conversation("general"),
         seq,
+        signed: None,
     };
     world.run("prn-theo", delete).expect("deleted");
     assert!(attachments(&world, "general", seq).is_empty());
@@ -634,6 +636,7 @@ fn a_member_keeps_only_so_much() {
     let delete = Command::Delete {
         conversation: conversation("general"),
         seq,
+        signed: None,
     };
     world.run("prn-theo", delete).expect("deleted");
     uploaded(add(&mut world, 4 * KIB));
@@ -695,6 +698,7 @@ fn a_host_whose_disk_is_full_takes_nothing_more_and_still_takes_things_away() {
         conversation: conversation("general"),
         seq: said,
         body: "a longer text than before".to_string(),
+        signed: None,
     };
     let channel = Command::CreateChannel {
         name: "another".to_string(),
@@ -719,6 +723,7 @@ fn a_host_whose_disk_is_full_takes_nothing_more_and_still_takes_things_away() {
     let delete = Command::Delete {
         conversation: conversation("general"),
         seq: said,
+        signed: None,
     };
     world.run("prn-theo", delete).expect("deleted");
     let read = Command::MarkRead {

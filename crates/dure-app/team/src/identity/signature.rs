@@ -10,7 +10,7 @@ use super::input::{Purpose, sha256};
 use super::log::LogHead;
 use super::statement::{NotSigned, sign};
 use super::{IdentityKeys, PublicKey, Signature, SigningInput};
-use crate::conversation::{Conversation, ConversationKind, Visibility};
+use crate::conversation::{Conversation, ConversationKind, Message, Visibility};
 use crate::id::{ClientId, DeviceId, OrgId, PrincipalId, ResourceId};
 
 /// A message, by the part of it that its author signed.
@@ -22,6 +22,17 @@ pub struct MessageName {
     /// The device that posted it.
     pub device: DeviceId,
     pub client_id: ClientId,
+}
+
+impl MessageName {
+    /// The name of a message. `None` for one that nobody signs.
+    pub fn of(message: &Message) -> Option<Self> {
+        Some(Self {
+            principal: message.author.clone(),
+            device: message.device.clone()?,
+            client_id: message.client_id.clone(),
+        })
+    }
 }
 
 /// Where a message was written, as the author's app showed it. A

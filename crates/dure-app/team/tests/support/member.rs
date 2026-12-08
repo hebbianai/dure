@@ -24,6 +24,7 @@ use dure_team::memory::MemoryHost;
 use dure_team::policy::{Attested, Context, Policy, PolicyFacts};
 use dure_team::principal::Standing;
 
+use super::app::sign;
 use super::keys::TestKeys;
 use super::world::{HARBOR, NOW, conversation, org};
 
@@ -665,13 +666,25 @@ impl Team {
         command: &Command,
     ) -> Result<Reply, Refusal> {
         let caller = self.caller(name, attested);
-        self.host.run(&self.policy, &caller, command)
+        let command = self.sign(name, &caller, command);
+        self.host.run(&self.policy, &caller, &command)
+    }
+
+    /// `command` as the app of `name` sends it, with what they write signed.
+    fn sign(&self, name: &str, caller: &Caller, command: &Command) -> Command {
+        sign(
+            &self.host,
+            caller,
+            &format!("{name} device"),
+            command.clone(),
+        )
     }
 
     pub fn run_at(&mut self, name: &str, now_ms: i64, command: &Command) -> Result<Reply, Refusal> {
         let mut caller = self.caller(name, Attested::Present);
         caller.context.now_ms = now_ms;
-        self.host.run(&self.policy, &caller, command)
+        let command = self.sign(name, &caller, command);
+        self.host.run(&self.policy, &caller, &command)
     }
 
     /// What a command would do, without doing it.
@@ -722,6 +735,7 @@ impl Team {
             mentions: Vec::new(),
             attachments: Vec::new(),
             client_id: self.client_id(),
+            signed: None,
         };
         self.run(author, &command)
     }

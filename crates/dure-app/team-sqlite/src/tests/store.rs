@@ -276,7 +276,7 @@ async fn a_row_that_cannot_be_read_answers_nothing() {
     let edit = Command::Edit {
         conversation: general.clone(),
         seq: 1,
-        body: "changed".to_string(),
+        body: "changed".to_string(), signed: None,
     };
     let cases = [
         "UPDATE message SET on_behalf_of = 'nobody'",
@@ -334,7 +334,7 @@ async fn a_full_disk_takes_nothing_that_adds_and_still_takes_things_away() {
     );
     let delete = Command::Delete {
         conversation: id.clone(),
-        seq: 1,
+        seq: 1, signed: None,
     };
     both.run(&mina, &delete).await.expect("deleted");
 

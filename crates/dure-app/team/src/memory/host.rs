@@ -516,16 +516,19 @@ impl MemoryHost {
                     seq,
                     body,
                     edited_at_ms,
+                    signed,
                 } => {
                     if let Some(message) = self.messages.get_mut(&(conversation, seq)) {
                         message.body = body;
                         message.edited_at_ms = Some(edited_at_ms);
+                        message.signed = signed;
                     }
                 }
                 Change::DeleteMessage {
                     conversation,
                     seq,
                     deleted_at_ms,
+                    signed,
                 } => {
                     if let Some(message) = self.messages.get_mut(&(conversation.clone(), seq)) {
                         message.body.clear();
@@ -534,6 +537,8 @@ impl MemoryHost {
                             self.uploads.remove(&(conversation.clone(), file.id));
                         }
                         message.deleted_at_ms = Some(deleted_at_ms);
+                        message.sent_at_ms = None;
+                        message.signed = signed;
                     }
                 }
                 Change::PutUpload(upload) => {

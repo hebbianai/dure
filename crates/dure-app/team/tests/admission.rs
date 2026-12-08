@@ -268,6 +268,7 @@ fn what_an_agent_changes_counts_as_what_it_posts() {
         conversation: conversation("general"),
         seq,
         body: body.to_string(),
+        signed: None,
     };
 
     // One message and one change to it are the two the agent may write.

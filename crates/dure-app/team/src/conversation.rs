@@ -6,8 +6,10 @@ use serde_json::Value;
 
 use crate::file::Attachment;
 use crate::id::{
-    AgentRef, ClientId, DeliveryId, HomeId, LimitKind, PrincipalId, PrincipalKind, ResourceId,
+    AgentRef, ClientId, DeliveryId, DeviceId, HomeId, LimitKind, PrincipalId, PrincipalKind,
+    ResourceId,
 };
+use crate::identity::{Content, LogHead, MessageName, MessageSignature, Place, Written};
 use crate::policy::MAX_REQUESTERS;
 
 /// The longest message body, in bytes.
@@ -116,6 +118,80 @@ pub struct Message {
     /// The files it carries. None once deleted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<Attachment>,
+    /// The device its author posted it with. Beside the author and the
+    /// client id it is what names the message in what people sign
+    /// ([`MessageName`]), so it stays once the message is deleted. `None`
+    /// where nobody signs: in a personal organization, and for an agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<DeviceId>,
+    /// The author's clock when they sent it, as they signed it: for showing.
+    /// `None` once deleted, and where nobody signs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_at_ms: Option<u64>,
+    /// Its author's signature on it as it now stands. `None` where nobody
+    /// signs, once a moderator removed it, and for a signature of a form
+    /// this build does not know: such a message is nobody's word, and costs
+    /// nobody the page it came in.
+    #[serde(flatten)]
+    pub signed: Option<SignedAs>,
+}
+
+/// An author's signature on a message as it now stands.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct SignedAs {
+    /// The newest entry of the membership log that the author's app held
+    /// when it signed.
+    pub log: LogHead,
+    pub signature: MessageSignature,
+}
+
+impl Message {
+    /// What its author signed of it and the signature, for
+    /// [`Trust::message`](crate::identity::Trust::message). `name` is its own
+    /// ([`MessageName::of`]), and `thread_root` that of the message it
+    /// replies to. `None` when there is no signature that could cover it
+    /// whole: without one, with files, written for someone else, and as a
+    /// reply to a message that is not given or has no name.
+    pub fn written<'a>(
+        &'a self,
+        name: &'a MessageName,
+        place: Place<'a>,
+        thread_root: Option<&'a MessageName>,
+    ) -> Option<(Written<'a>, &'a MessageSignature)> {
+        let whole = self.attachments.is_empty()
+            && self.on_behalf_of.is_empty()
+            && self.thread_root.is_some() == thread_root.is_some();
+        if !whole {
+            return None;
+        }
+        self.covered(name, place, thread_root)
+    }
+
+    /// The part of it that a signature covers, whatever else it has.
+    pub(crate) fn covered<'a>(
+        &'a self,
+        name: &'a MessageName,
+        place: Place<'a>,
+        thread_root: Option<&'a MessageName>,
+    ) -> Option<(Written<'a>, &'a MessageSignature)> {
+        let SignedAs { log, signature } = self.signed.as_ref()?;
+        let content = match self.deleted_at_ms {
+            Some(_) => None,
+            None => Some(Content {
+                sent_at_ms: self.sent_at_ms?,
+                body: &self.body,
+                mentions: &self.mentions,
+            }),
+        };
+        let written = Written {
+            name,
+            place,
+            head: *log,
+            thread_root,
+            content,
+        };
+        Some((written, signature))
+    }
 }
 
 /// One kind of reaction on a message, and who gave it, in the order they

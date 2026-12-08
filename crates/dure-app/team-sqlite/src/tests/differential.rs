@@ -344,15 +344,15 @@ impl Script {
                     body: body.to_string(),
                     mentions,
                     attachments: Vec::new(),
-                    client_id: self.client(),
+                    client_id: self.client(), signed: None,
                 }
             }
             41..45 => Command::Edit {
                 conversation,
                 seq,
-                body: "said better".to_string(),
+                body: "said better".to_string(), signed: None,
             },
-            45..51 => Command::Delete { conversation, seq },
+            45..51 => Command::Delete { conversation, seq, signed: None },
             51..59 => Command::Moderate { conversation, seq },
             59..66 => Command::React {
                 conversation,
@@ -387,7 +387,7 @@ impl Script {
                     body: "see the file".to_string(),
                     mentions: Vec::new(),
                     attachments: vec![AttachmentId::new("att-none").expect("an id")],
-                    client_id: self.client(),
+                    client_id: self.client(), signed: None,
                 },
                 _ => Command::Unsupported,
             },

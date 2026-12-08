@@ -355,12 +355,12 @@ async fn text_that_is_taken_away_is_in_no_file() {
     assert!(held(), "the text was in the files");
     let delete = Command::Delete {
         conversation: id.clone(),
-        seq: 1,
+        seq: 1, signed: None,
     };
     let edit = Command::Edit {
         conversation: id.clone(),
         seq: 2,
-        body: "soon".to_string(),
+        body: "soon".to_string(), signed: None,
     };
     for command in [delete, edit] {
         let served = store.run(mina(), command).await;

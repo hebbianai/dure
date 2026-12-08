@@ -3,10 +3,11 @@
 use super::admit::Reach;
 use super::asked::Asked;
 use super::decide::Draft;
+use super::signed::{SignedDelete, SignedEdit, SignedPost, has_already};
 use super::{Change, Host, Refusal, Reply};
 use crate::admission::AGENT_POSTS;
 use crate::conversation::{
-    Conversation, Delivery, DeliveryState, MAX_MENTIONS, Message, Sender, check_body,
+    Conversation, Delivery, DeliveryState, MAX_MENTIONS, Message, Sender, SignedAs, check_body,
 };
 use crate::id::{AttachmentId, ClientId, PrincipalId, PrincipalKind, ResourceId};
 use crate::names::action;
@@ -22,6 +23,7 @@ pub(super) struct Posting<'a> {
     pub(super) mentions: &'a [PrincipalId],
     pub(super) attachments: &'a [AttachmentId],
     pub(super) client_id: &'a ClientId,
+    pub(super) signed: Option<&'a SignedPost>,
 }
 
 /// The principals a message names, each once, and which of them are agents.
@@ -84,6 +86,7 @@ impl Draft<'_> {
         let body = self.wording(actor, posting.body, !files.is_empty())?;
 
         let mentions = self.mentions(actor, posting.mentions, &found, &place)?;
+        let signed = self.brought(&actor.principal, posting.signed)?;
         let sender = self.sender(asked)?;
         self.admit_own(&AGENT_POSTS, &sender, posting.conversation)?;
         let reached = self.reached(actor, &found, &place, root.as_ref(), mentions.agents);
@@ -112,7 +115,13 @@ impl Draft<'_> {
             not_delivered: not_delivered.clone(),
             reactions: Vec::new(),
             attachments: files,
+            device: signed.as_ref().and(self.caller.device.clone()),
+            sent_at_ms: signed.as_ref().and(posting.signed).map(|it| it.sent_at_ms),
+            signed,
         };
+        if message.signed.is_some() {
+            self.check_signed::<SignedPost>(&found, &message)?;
+        }
         self.changes.push(Change::AppendMessage(message.clone()));
         for agent in delivered {
             let (home, agent_ref) = self
@@ -281,24 +290,22 @@ impl Draft<'_> {
         agents
     }
 
-    /// A message that is still there to act on.
-    /// A message, for a caller who may read its conversation. Asked before
-    /// the message is looked for: whoever may not read there does not
-    /// learn which messages exist, or which are gone.
+    /// A message and where it stands, for a caller who may read there, also
+    /// one that was deleted. Asked before the message is looked for: whoever
+    /// may not read there does not learn which messages exist, or which are
+    /// gone.
     fn readable(
         &self,
         actor: &Actor,
         conversation: &ResourceId,
         seq: u64,
-    ) -> Result<Message, Refusal> {
-        self.allow(
-            actor,
-            action::CONVERSATION_READ,
-            &self.host.conversation_ref(conversation),
-        )?;
-        self.message(conversation, seq)
+    ) -> Result<(Conversation, Message), Refusal> {
+        let found = self.conversation_for(actor, action::CONVERSATION_READ, conversation)?;
+        let message = self.host.facts.message(conversation, seq);
+        Ok((found, message.ok_or(Refusal::UnknownMessage)?))
     }
 
+    /// A message that is still there to act on.
     pub(super) fn message(&self, conversation: &ResourceId, seq: u64) -> Result<Message, Refusal> {
         self.host
             .facts
@@ -313,15 +320,30 @@ impl Draft<'_> {
         conversation: &ResourceId,
         seq: u64,
         body: &str,
+        signed: Option<&SignedEdit>,
     ) -> Result<Reply, Refusal> {
         let actor = &asked.actor;
-        let message = self.readable(actor, conversation, seq)?;
+        let (found, mut message) = self.readable(actor, conversation, seq)?;
+        if message.deleted_at_ms.is_some() {
+            return Err(Refusal::UnknownMessage);
+        }
         self.allow(
             actor,
             action::MESSAGE_EDIT_OWN,
             &self.host.message_ref(&message.id),
         )?;
+        let signed = self.brought(&actor.principal, signed)?;
+        if let Some(signed) = &signed
+            && has_already(&message, signed)?
+        {
+            return Ok(Reply::Done);
+        }
         let body = self.wording(actor, body, !message.attachments.is_empty())?;
+        if signed.is_some() {
+            message.body.clone_from(&body);
+            message.signed.clone_from(&signed);
+            self.check_signed::<SignedEdit>(&found, &message)?;
+        }
         // What an agent writes into a conversation counts against its rate
         // there, a changed message as a new one: everyone watching is told
         // of both.
@@ -332,25 +354,64 @@ impl Draft<'_> {
             seq,
             body,
             edited_at_ms: self.context.now_ms,
+            signed,
         });
         Ok(Reply::Done)
     }
 
-    /// Deletes a message: its author's own, or anyone's as a moderator.
-    pub(super) fn remove(
+    /// Deletes a message of the actor's own, with their signature on it.
+    pub(super) fn delete(
         &mut self,
         actor: &Actor,
         conversation: &ResourceId,
         seq: u64,
-        removing: &'static str,
+        signed: Option<&SignedDelete>,
     ) -> Result<Reply, Refusal> {
-        let message = self.readable(actor, conversation, seq)?;
-        self.allow(actor, removing, &self.host.message_ref(&message.id))?;
+        let (found, mut message) = self.readable(actor, conversation, seq)?;
+        let own = self.host.message_ref(&message.id);
+        self.allow(actor, action::MESSAGE_DELETE_OWN, &own)?;
+        let signed = self.brought(&actor.principal, signed)?;
+        // A deletion is a message's last version, and sent again it is done.
+        if message.deleted_at_ms.is_some() {
+            return match &signed {
+                Some(_) if message.signed == signed => Ok(Reply::Done),
+                _ => Err(Refusal::UnknownMessage),
+            };
+        }
+        if let Some(next) = &signed {
+            has_already(&message, next)?;
+            message.deleted_at_ms = Some(self.context.now_ms);
+            message.signed.clone_from(&signed);
+            self.check_signed::<SignedDelete>(&found, &message)?;
+        }
+        self.take_away(conversation, seq, signed);
+        Ok(Reply::Done)
+    }
+
+    /// Removes someone's message, as a moderator. What its author signed goes
+    /// with it.
+    pub(super) fn moderate(
+        &mut self,
+        actor: &Actor,
+        conversation: &ResourceId,
+        seq: u64,
+    ) -> Result<Reply, Refusal> {
+        let (_, message) = self.readable(actor, conversation, seq)?;
+        if message.deleted_at_ms.is_some() {
+            return Err(Refusal::UnknownMessage);
+        }
+        let theirs = self.host.message_ref(&message.id);
+        self.allow(actor, action::MESSAGE_MODERATE, &theirs)?;
+        self.take_away(conversation, seq, None);
+        Ok(Reply::Done)
+    }
+
+    fn take_away(&mut self, conversation: &ResourceId, seq: u64, signed: Option<SignedAs>) {
         self.changes.push(Change::DeleteMessage {
             conversation: conversation.clone(),
             seq,
             deleted_at_ms: self.context.now_ms,
+            signed,
         });
-        Ok(Reply::Done)
     }
 }

@@ -4,20 +4,26 @@
 //! Harbor has Mina (owner), Theo and Zoe (members) and Vera (viewer). Mina's
 //! backend runs `lead`, which manages `reviewer`; Theo's runs `bot`.
 
+use std::sync::Arc;
+
 use dure_team::admission::{Limit, LimitPlace};
 use dure_team::conversation::Visibility;
 use dure_team::home::{HomeAgent, Moved, Observed, TurnCause, chain, for_person, observe};
-use dure_team::host::{Answer, Caller, Command, Listed, Query, Refusal, Reply};
+use dure_team::host::{Answer, Caller, Change, Command, Listed, Query, Refusal, Reply};
 use dure_team::id::{
-    AgentRef, ClientId, DeviceId, HomeId, KeystoreClass, LimitKind, OrgId, PrincipalId,
-    PrincipalKind, RelationId, ResourceId, RoleName, TurnId,
+    AgentRef, ClientId, DeviceId, DeviceKind, Handle, HomeId, KeystoreClass, LimitKind, OrgId,
+    PrincipalId, PrincipalKind, RelationId, ResourceId, RoleName, TurnId,
 };
+use dure_team::identity::{self, Entry, Member, MemberDevice, Membership};
+use dure_team::member::{Charter, Device, Person};
 use dure_team::memory::{Link, LinkRefusal, MemoryHome, MemoryHost};
 use dure_team::policy::{Attested, Condition, Context, Policy, RelationRow, Subject};
-use dure_team::principal::{
-    DeviceFacts, OrganizationFacts, OrganizationKind, PrincipalFacts, Standing,
-};
+use dure_team::principal::{OrganizationKind, PrincipalFacts, Standing};
 use dure_team::resource::{ResourceRef, Scope};
+
+use super::app::sign;
+use super::keys::TestKeys;
+use super::member::signed;
 
 pub const NOW: i64 = 1_000;
 pub const HARBOR: &str = "org-harbor";
@@ -60,13 +66,84 @@ pub fn device_of(person: &str) -> DeviceId {
 
 /// Puts that device on record, with a keystore of this class.
 pub fn put_on_device(host: &mut MemoryHost, person: &str, class: &str) {
-    let device = DeviceFacts {
+    certify(host, person, &device_of(person), class);
+}
+
+/// Puts a device of someone's on record, with their word that it is theirs.
+/// All of them hold the same key.
+pub fn certify(host: &mut MemoryHost, person: &str, device: &DeviceId, class: &str) {
+    let theirs = MemberDevice {
         principal: principal(person),
-        standing: Standing::Active,
-        expires_at_ms: None,
-        keystore: KeystoreClass::new(class).expect("valid"),
+        device: device.clone(),
+        device_key: TestKeys::public(&device_key(person)),
+        device_kind: DeviceKind::new(DeviceKind::DESKTOP).expect("valid"),
+        keystore_class: KeystoreClass::new(class).expect("valid"),
     };
-    host.policy_facts().add_device(device_of(person), device);
+    let certificate = signed(host.organization(), &person_key(person), theirs.clone());
+    host.apply(vec![Change::AddDevice(Device {
+        id: theirs.device,
+        principal: theirs.principal,
+        key: theirs.device_key,
+        kind: theirs.device_kind,
+        keystore: theirs.keystore_class,
+        added_at_ms: 0,
+        uses: 0,
+        certificate: Some(certificate),
+    })]);
+}
+
+/// The name of someone's own key, and of their device's.
+fn person_key(person: &str) -> String {
+    format!("{person} person")
+}
+
+pub fn device_key(person: &str) -> String {
+    format!("{person} device")
+}
+
+/// Lets someone into a team organization by the next entry of its log, as
+/// `by` signed it. Someone who lets themselves in begins it.
+pub fn let_in(host: &mut MemoryHost, by: &str, person: &str, role: &str) {
+    let member = Member {
+        principal: principal(person),
+        person_key: TestKeys::public(&person_key(person)),
+        role: RoleName::new(role).expect("valid"),
+        handle: Handle::new(person.trim_start_matches("prn-")).expect("valid"),
+        display_name: person.to_string(),
+    };
+    let on_record = Change::AddPerson {
+        facts: PrincipalFacts {
+            scope: Scope::Organization(host.organization().clone()),
+            kind: PrincipalKind::new("person").expect("valid"),
+            standing: Standing::Active,
+            owner: None,
+            expires_at_ms: None,
+        },
+        person: Box::new(Person {
+            id: member.principal.clone(),
+            key: member.person_key,
+            handle: member.handle.clone(),
+            display_name: member.display_name.clone(),
+            role: member.role.clone(),
+            came: None,
+            gone: None,
+            join: None,
+        }),
+    };
+    let head = host.head();
+    let statement = Entry {
+        seq: head.seq + 1,
+        prev: head.hash,
+        change: identity::Change::Member {
+            by: principal(by),
+            member,
+        },
+    };
+    let entry = signed(host.organization(), &person_key(by), statement);
+    let hash = entry.hash(host.organization()).expect("a known change");
+    let entry = Box::new(entry);
+    host.apply(vec![on_record, Change::Record { entry, hash }]);
+    put_on_device(host, person, KeystoreClass::OS_BOUND);
 }
 
 /// A person's caller on their device, which says that they are there.
@@ -103,12 +180,17 @@ pub fn caller_at(person: &str, backend: &str) -> Caller {
     }
 }
 
-/// An organization with its people and their roles in it. What no command
-/// creates yet is written straight into the facts.
+/// An organization with its people and their roles in it, whom the first of
+/// them let into a team. Their rows are written straight into the facts.
 pub fn organization(id: &str, kind: OrganizationKind, people: &[(&str, &[&str])]) -> MemoryHost {
     let organization = org(id);
-    let person = (kind == OrganizationKind::Personal).then(|| principal(people[0].0));
-    let mut host = MemoryHost::new(organization.clone(), OrganizationFacts { kind, person });
+    let mut host = MemoryHost::empty(organization.clone()).with_keys(Arc::new(TestKeys::default()));
+    let root = people[0].0;
+    host.apply(vec![Change::Found(Charter {
+        name: id.to_string(),
+        kind,
+        root: principal(root),
+    })]);
     let scope = Scope::Organization(organization.clone());
     let on = ResourceRef::new(
         scope.clone(),
@@ -116,17 +198,20 @@ pub fn organization(id: &str, kind: OrganizationKind, people: &[(&str, &[&str])]
         ResourceId::of_organization(&organization),
     );
     for (name, roles) in people {
-        host.policy_facts().add_principal(
-            principal(name),
-            PrincipalFacts {
+        if kind == OrganizationKind::Personal {
+            let facts = PrincipalFacts {
                 scope: scope.clone(),
                 kind: PrincipalKind::new("person").expect("valid"),
                 standing: Standing::Active,
                 owner: None,
                 expires_at_ms: None,
-            },
-        );
-        put_on_device(&mut host, name, KeystoreClass::OS_BOUND);
+            };
+            host.policy_facts().add_principal(principal(name), facts);
+            put_on_device(&mut host, name, KeystoreClass::OS_BOUND);
+        } else {
+            let role = roles.first().unwrap_or(&"organization.member");
+            let_in(&mut host, root, name, role);
+        }
         for role in *roles {
             host.policy_facts().add_row(RelationRow {
                 id: RelationId::new(format!("r-{name}-{role}")).expect("valid"),
@@ -209,7 +294,19 @@ impl World {
     }
 
     pub fn run(&mut self, person: &str, command: Command) -> Result<Reply, Refusal> {
-        self.host.run(&self.policy, &caller(person), &command)
+        self.run_as(&caller(person), command)
+    }
+
+    /// Runs a command as the app of its caller sends it, with what they write
+    /// signed.
+    pub fn run_as(&mut self, caller: &Caller, command: Command) -> Result<Reply, Refusal> {
+        let command = self.sign(caller, command);
+        self.host.run(&self.policy, caller, &command)
+    }
+
+    pub fn sign(&self, caller: &Caller, command: Command) -> Command {
+        let key = device_key(caller.principal.as_str());
+        sign(&self.host, caller, &key, command)
     }
 
     pub fn ask(&self, person: &str, query: Query) -> Result<Answer, Refusal> {
@@ -222,8 +319,7 @@ impl World {
         now_ms: i64,
         command: Command,
     ) -> Result<Reply, Refusal> {
-        self.host
-            .run(&self.policy, &caller_when(person, now_ms), &command)
+        self.run_as(&caller_when(person, now_ms), command)
     }
 
     /// Sets, or with `None` removes, a limit as Mina, who manages Harbor.
@@ -244,7 +340,7 @@ impl World {
         let commands = for_person(&*backend, &org(HARBOR), command).map_err(LinkRefusal::Home)?;
         let mut reply = Reply::Done;
         for command in &commands {
-            let ran = self.host.run(&self.policy, &at, command);
+            let ran = self.run_as(&at, command.clone());
             reply = ran.map_err(LinkRefusal::Host)?;
         }
         Ok(reply)
@@ -421,6 +517,7 @@ impl World {
             mentions: mentions.iter().map(|mention| (*mention).clone()).collect(),
             attachments: Vec::new(),
             client_id: ClientId::new(format!("c-{}", self.clients)).expect("valid"),
+            signed: None,
         }
     }
 

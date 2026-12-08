@@ -210,7 +210,7 @@ pub(super) fn post(conversation: &ResourceId, thread: Option<u64>, body: &str) -
         body: body.to_string(),
         mentions: Vec::new(),
         attachments: Vec::new(),
-        client_id: client("post", body),
+        client_id: client("post", body), signed: None,
     }
 }
 

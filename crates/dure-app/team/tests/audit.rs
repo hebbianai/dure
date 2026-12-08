@@ -248,6 +248,7 @@ fn what_others_read_and_write_is_recorded_once_per_window_for_each_of_them() {
         conversation: conversation("general"),
         seq: 1,
         body: "one, corrected".to_string(),
+        signed: None,
     };
     at(&mut world, "prn-theo", NOW, edit);
     let upload = Command::Upload {
@@ -271,6 +272,7 @@ fn what_others_read_and_write_is_recorded_once_per_window_for_each_of_them() {
     let delete = Command::Delete {
         conversation: conversation("general"),
         seq: 2,
+        signed: None,
     };
     at(&mut world, "prn-theo", NOW, delete);
     assert_eq!(
@@ -690,6 +692,7 @@ fn a_denial_is_recorded_once_per_window_whoever_was_denied() {
         conversation: conversation("general"),
         seq: 99,
         body: "nothing there".to_string(),
+        signed: None,
     };
     assert_eq!(world.run("prn-theo", edit), Err(Refusal::UnknownMessage));
     let empty = world.message("general", None, "  ", &[]);
