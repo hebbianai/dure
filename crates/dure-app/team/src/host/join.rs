@@ -342,11 +342,8 @@ impl Draft<'_> {
             .statement;
         let place = self.place_as(&invitation.role);
         self.certify(&person, invitation.role, certificate)?;
-        for id in &invitation
-            .conversations
-            .into_iter()
-            .collect::<BTreeSet<_>>()
-        {
+        let channels: BTreeSet<_> = invitation.conversations.iter().collect();
+        for id in channels {
             // What was promised is given by whoever confirms, and only as
             // far as they can give it now. A channel they left meanwhile is
             // not theirs to bring anyone into.

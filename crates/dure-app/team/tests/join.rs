@@ -8,13 +8,15 @@ use dure_team::host::{
     Answer, Command, Effect, HostFacts, HostFrame, JoinerFrame, MAX_INVITE_CONVERSATIONS, Query,
     Refusal, Reply, Reveal,
 };
-use dure_team::id::{DeviceKind, LimitKind};
+use dure_team::id::{DeviceKind, LimitKind, ResourceKind};
 use dure_team::identity::{HostFingerprint, JoinCode, Member, Trust};
-use dure_team::policy::{Attested, DenyReason};
+use dure_team::memory::LinkRefusal;
+use dure_team::policy::{Attested, DenyReason, MAX_PAGE, PolicyFacts};
 use dure_team::principal::{OrganizationKind, Standing};
+use dure_team::resource::{ResourceRef, Scope};
 use support::keys::TestKeys;
 use support::member::{DAY, Joining, Team, newcomer, on_device, random, role, signed};
-use support::world::{HARBOR, NOW, conversation, org, principal};
+use support::world::{HARBOR, NOW, World, conversation, org, principal};
 
 const MINUTE: i64 = 60 * 1_000;
 
@@ -581,7 +583,8 @@ fn a_confirmed_member_enters_only_where_the_owner_still_adds_people() {
         };
         assert_eq!(team.run("mina", &add), Ok(Reply::Done));
     }
-    let ada = team.invite("ada", "organization.member", &["design", "plans"]);
+    // One named twice is entered once.
+    let ada = team.invite("ada", "organization.member", &["design", "plans", "design"]);
     team.join(&ada);
     let leave = Command::Leave {
         conversation: conversation("plans"),
@@ -589,6 +592,12 @@ fn a_confirmed_member_enters_only_where_the_owner_still_adds_people() {
     assert_eq!(team.run("mina", &leave), Ok(Reply::Done));
     assert_eq!(team.confirm("ada"), Ok(Reply::Done));
     assert_eq!(team.conversations("ada"), [conversation("design")]);
+    let design = ResourceRef::new(
+        Scope::Organization(org(HARBOR)),
+        ResourceKind::new("conversation").expect("valid"),
+        conversation("design"),
+    );
+    assert_eq!(team.host.own_rows(&team.id("ada"), &design).len(), 1);
 }
 
 #[test]
@@ -706,6 +715,47 @@ fn someone_nobody_confirmed_is_forgotten_with_their_invite() {
     // Whoever is a member stays, and so does the owner.
     assert_eq!(team.members("mina").len(), 2);
     assert_eq!(team.host.forget(&team.policy, NOW + 100 * DAY), 0);
+}
+
+/// However many still wait before them in the list.
+#[test]
+fn someone_out_of_time_is_forgotten_behind_everyone_who_is_not() {
+    let mut team = Team::founded("mina");
+    let many = MAX_PAGE + 1;
+    for index in 0..many {
+        let joining = team.invite(&format!("p{index}"), "organization.member", &[]);
+        team.join(&joining);
+    }
+    // The last to come has the least time.
+    let mut invitation = team.invitation("a short key", "organization.member", &[]);
+    invitation.statement.expires_at_ms = (NOW + MINUTE) as u64;
+    let statement = team.signed_by_owner(invitation.statement);
+    let Ok(Reply::Invited { invite }) = team.run("mina", &Command::Invite { statement }) else {
+        panic!("invited");
+    };
+    let last = Joining {
+        name: "last".to_string(),
+        newcomer: newcomer("last", "last"),
+        invite,
+        invite_key: "a short key".to_string(),
+        random: random(7),
+    };
+    team.join(&last);
+    assert!(team.id("last") > team.id(&format!("p{}", many - 1)));
+    assert_eq!(team.host.forget(&team.policy, NOW + MINUTE), 1);
+    assert!(team.host.person(&team.id("last")).is_none());
+
+    // Everyone else goes with their own time, a bounded number at once.
+    let mut gone = 0;
+    loop {
+        let now = team.host.forget(&team.policy, NOW + DAY);
+        assert!(now <= MAX_PAGE);
+        if now == 0 {
+            break;
+        }
+        gone += now;
+    }
+    assert_eq!(gone, many);
 }
 
 /// Someone who comes before that was done is not kept from the name.
@@ -859,6 +909,49 @@ fn a_personal_organization_takes_nobody_in_and_lets_nobody_out() {
         personal.join(&policy, &theo.invite, NOW, &theo.commit()),
         Err(Refusal::Denied(DenyReason::UnknownPrincipal))
     );
+}
+
+/// Who is in an organization is for people to say. An agent says none of
+/// it, not even for the owner it belongs to.
+#[test]
+fn no_agent_changes_who_is_in_an_organization() {
+    let mut world = World::harbor();
+    world.register("prn-mina", "lead", None);
+    let mut team = Team::founded("mina");
+    let theo = team.invite("theo", "organization.member", &[]);
+    team.join(&theo);
+    let mina = team.members("mina").remove(0);
+    let denied = Refusal::Denied(DenyReason::NoGrant);
+    for (command, refusal) in [
+        (
+            Command::Seal {
+                owner_certificate: Box::new(mina.certificate),
+                device_certificate: Box::new(mina.devices[0].clone()),
+            },
+            denied.clone(),
+        ),
+        (
+            Command::Invite {
+                statement: team.invitation("a key", "organization.member", &[]),
+            },
+            denied.clone(),
+        ),
+        (
+            Command::ConfirmMember {
+                certificate: Box::new(team.certificate("theo")),
+            },
+            denied.clone(),
+        ),
+        (team.refusal("theo"), denied.clone()),
+        (team.removal("theo"), denied),
+        (team.leaving("mina"), Refusal::PersonOnly),
+    ] {
+        assert_eq!(
+            world.as_agent("prn-mina", "lead", NOW, command.clone()),
+            Err(LinkRefusal::Host(refusal)),
+            "{command:?}"
+        );
+    }
 }
 
 #[test]

@@ -235,15 +235,30 @@ impl Draft<'_> {
 
 /// Whom to forget at `now_ms`: everyone whose time ran out before they were
 /// certified, and those who were turned away meanwhile. They never were
-/// members and left nothing behind. Whoever runs a host asks this now
-/// and then, and again while it names anyone.
+/// members and left nothing behind. At most a page of them at once: whoever
+/// runs a host asks this now and then, and again while it names anyone.
 pub fn forgotten(host: &Host<'_>, now_ms: i64) -> Vec<Change> {
-    host.facts
-        .uncertified(None, MAX_PAGE)
-        .into_iter()
-        .filter(|person| host.ran_out(&person.id, now_ms))
-        .map(|person| Change::Forget(person.id))
-        .collect()
+    let mut found = Vec::new();
+    let mut after = None;
+    // Those who still wait may fill any number of pages before one who does
+    // not. Each has a day at most, so there are never many.
+    loop {
+        let page = host.facts.uncertified(after.as_ref(), MAX_PAGE);
+        let Some(last) = page.last() else {
+            break;
+        };
+        after = Some(last.id.clone());
+        found.extend(
+            page.into_iter()
+                .map(|person| person.id)
+                .filter(|person| host.ran_out(person, now_ms)),
+        );
+        if found.len() >= MAX_PAGE {
+            break;
+        }
+    }
+    found.truncate(MAX_PAGE);
+    found.into_iter().map(Change::Forget).collect()
 }
 
 /// A member as others may check them: every word here is signed by the
