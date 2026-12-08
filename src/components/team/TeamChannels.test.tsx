@@ -1,0 +1,357 @@
+// @vitest-environment jsdom
+
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
+import { TeamChannelsMain } from "@/components/team/TeamChannelsMain";
+import { TeamChannelsPane } from "@/components/team/TeamChannelsPane";
+import { TeamComposer } from "@/components/team/TeamComposer";
+import { TeamMessageContent } from "@/components/team/TeamMessageContent";
+import { TeamMessageRow } from "@/components/team/TeamMessageRow";
+import { t } from "@/lib/i18n";
+import { openExternalUrl } from "@/lib/platform/externalOpen";
+import { useChannelsView } from "@/lib/team/channelsViewStore";
+import type {
+	TeamChannelsActions,
+	TeamChannelsSnapshot,
+	TeamMessage,
+	TeamOutcome,
+	TeamPrincipal,
+} from "@/lib/team/teamModel";
+
+vi.mock("@/lib/platform/externalOpen", () => ({ openExternalUrl: vi.fn() }));
+// jsdom has no layout to window rows by, so the timeline lists every row.
+vi.mock("@/components/agents/chat/AgentChatVirtualTimeline", () => ({
+	AgentChatVirtualTimeline: ({ items }: { items: { key: string; content: ReactNode }[] }) =>
+		items.map((item) => <div key={item.key}>{item.content}</div>),
+}));
+
+afterEach(() => {
+	cleanup();
+	vi.clearAllMocks();
+});
+
+const MINA: TeamPrincipal = { kind: "person", id: "mina", name: "Mina", handle: "mina" };
+const RAY: TeamPrincipal = { kind: "person", id: "ray", name: "Ray", handle: "ray" };
+const THEO: TeamPrincipal = {
+	kind: "agent",
+	id: "theo",
+	name: "Theo",
+	handle: "theo",
+	owner: "ray",
+	mentionableBy: "owner",
+};
+
+const ALL = [
+	"message.post",
+	"thread.reply",
+	"message.edit_own",
+	"message.delete_own",
+	"reaction.add",
+	"mention.person",
+	"mention.agent",
+];
+
+function snapshot(): TeamChannelsSnapshot {
+	return {
+		viewer: "mina",
+		organizations: [
+			{ id: "o", name: "Studio", personal: false, granted: ["conversation.create", "dm.open"] },
+		],
+		organizationMembers: new Map([["o", ["mina", "ray", "theo"]]]),
+		directory: new Map([
+			["mina", MINA],
+			["ray", RAY],
+			["theo", THEO],
+		]),
+		conversations: new Map([
+			[
+				"o",
+				[
+					{
+						conversation: { id: "c", kind: "channel", visibility: "open", name: "design", lastSeq: 2 },
+						lastReadSeq: 2,
+						unread: 0,
+						mentions: 0,
+						granted: ALL,
+					},
+				],
+			],
+		]),
+		members: new Map([["c", ["mina", "ray", "theo"]]]),
+		messages: new Map([
+			[
+				"c",
+				[
+					message({ replies: 1 }),
+					message({ id: "c:2", seq: 2, threadRoot: 1, author: "ray", body: "a reply" }),
+				],
+			],
+		]),
+		milestones: new Map(),
+	};
+}
+
+const TAKEN = { taken: true } as const;
+
+function actions(): TeamChannelsActions {
+	return {
+		post: vi.fn(async () => TAKEN),
+		edit: vi.fn(async () => TAKEN),
+		remove: vi.fn(async () => TAKEN),
+		react: vi.fn(async () => TAKEN),
+		answer: vi.fn(async () => TAKEN),
+		markRead: vi.fn(async () => TAKEN),
+		readAttachment: vi.fn(async () => ({ mime: "image/png", dataB64: "" })),
+		openAttachment: vi.fn(),
+		createChannel: vi.fn(async () => ({ taken: true as const, conversation: "c-new" })),
+		openDirectMessage: vi.fn(async () => ({ taken: true as const, conversation: "d" })),
+	};
+}
+
+function withSource(children: ReactNode, given = actions()) {
+	render(
+		<TeamChannelsProvider source={{ snapshot: snapshot(), actions: given }}>
+			{children}
+		</TeamChannelsProvider>,
+	);
+	return given;
+}
+
+function message(extra: Partial<TeamMessage> = {}): TeamMessage {
+	return {
+	id: "c:1",
+	conversation: "c",
+	seq: 1,
+	author: "mina",
+	body: "hello",
+	mentions: [],
+	clientId: "x",
+	createdAtMs: 0,
+	replies: 0,
+	...extra,
+	};
+}
+
+describe("TeamMessageContent", () => {
+	it("never interprets a teammate's markup as HTML", () => {
+		const { container } = render(
+			<TeamMessageContent
+				body={'<script>alert(1)</script> <img src=x onerror=alert(1)> [click](javascript:alert(1))'}
+				mentions={[]}
+				viewer="mina"
+			/>,
+		);
+		expect(container.querySelector("script, img, a")).toBeNull();
+		expect(container.textContent).toContain("<script>alert(1)</script>");
+		expect(container.textContent).toContain("[click](javascript:alert(1))");
+	});
+
+	it("opens a link in the system browser and gives the WebView no href to follow", () => {
+		const { container } = render(
+			<TeamMessageContent
+				body="[spec](https://example.com/spec) and https://example.com/bare"
+				mentions={[]}
+				viewer="mina"
+			/>,
+		);
+		expect(container.querySelector("[href], a")).toBeNull();
+		fireEvent.click(screen.getByRole("button", { name: "spec" }));
+		expect(openExternalUrl).toHaveBeenCalledWith("https://example.com/spec");
+	});
+
+	it("marks a mention only for a principal the message names", () => {
+		const { container } = render(
+			<TeamMessageContent body="@theo and @ray" mentions={[THEO]} viewer="mina" />,
+		);
+		const marked = [...container.querySelectorAll("[data-mention]")].map((each) => each.textContent);
+		expect(marked).toEqual(["@theo"]);
+		expect(container.textContent).toBe("@theo and @ray");
+	});
+});
+
+describe("TeamComposer", () => {
+	it("posts the mention picked from the list, by id, and warns what it will not reach", async () => {
+		const given = withSource(
+			<TeamComposer conversation="c" granted={ALL} placeholder="Message #design" />,
+		);
+		const input = screen.getByRole("textbox", { name: "Message #design" }) as HTMLTextAreaElement;
+		fireEvent.change(input, { target: { value: "ask @th" } });
+		input.setSelectionRange(7, 7);
+		fireEvent.select(input);
+		expect(screen.getByRole("option", { name: /Theo/ })).toBeTruthy();
+		fireEvent.keyDown(input, { key: "Enter" });
+		expect(input.value).toBe("ask @theo ");
+		expect(
+			screen.getByText(t("team.composer.warning.ownerOnly", { agent: "Theo" })),
+		).toBeTruthy();
+		fireEvent.change(input, { target: { value: "ask @theo now" } });
+		await act(async () => {
+			fireEvent.keyDown(input, { key: "Enter" });
+		});
+		expect(given.post).toHaveBeenCalledWith(
+			"c",
+			{ body: "ask @theo now", mentions: ["theo"], files: [] },
+			undefined,
+		);
+		expect(input.value).toBe("");
+	});
+
+	it("keeps a refused draft and says why", async () => {
+		const given = actions();
+		given.post = vi.fn(async () => ({ taken: false as const, notice: { reason: "invalid_body.too_long" } }));
+		withSource(<TeamComposer conversation="c" granted={ALL} placeholder="Message #design" />, given);
+		const input = screen.getByRole("textbox", { name: "Message #design" }) as HTMLTextAreaElement;
+		fireEvent.change(input, { target: { value: "too much" } });
+		await act(async () => {
+			fireEvent.keyDown(input, { key: "Enter" });
+		});
+		expect(input.value).toBe("too much");
+		expect(screen.getByRole("status").textContent).toContain(t("team.notice.tooLong"));
+	});
+
+	it("says the conversation is read-only when writing is not granted", () => {
+		withSource(<TeamComposer conversation="c" granted={[]} placeholder="Message #design" />);
+		expect(screen.getByText(t("team.composer.readOnly"))).toBeTruthy();
+		expect(screen.queryByRole("textbox")).toBeNull();
+	});
+});
+
+describe("TeamMessageRow", () => {
+	const row = (value: TeamMessage, granted = ALL) => (
+		<TeamMessageRow
+			message={value}
+			grouped={false}
+			granted={granted}
+			inThread={false}
+			onOpenThread={vi.fn()}
+		/>
+	);
+
+	it("keeps a refused edit's text, says why, and returns focus to Edit when done", async () => {
+		const given = actions();
+		given.edit = vi.fn(async () => ({ taken: false as const, notice: { reason: "denied" } }));
+		withSource(row(message()), given);
+		fireEvent.click(screen.getByRole("button", { name: t("team.message.edit") }));
+		const field = screen.getByRole("textbox", { name: t("team.message.editLabel") }) as HTMLTextAreaElement;
+		fireEvent.change(field, { target: { value: "hello, edited" } });
+		await act(async () => {
+			fireEvent.keyDown(field, { key: "Enter" });
+		});
+		expect(given.edit).toHaveBeenCalledWith("c", 1, "hello, edited");
+		expect(field.value).toBe("hello, edited");
+		expect(screen.getByRole("status").textContent).toContain(t("team.notice.denied"));
+		fireEvent.keyDown(field, { key: "Escape" });
+		expect(document.activeElement).toBe(screen.getByRole("button", { name: t("team.message.edit") }));
+	});
+
+	it("moves no focus when an edit the person already left is taken later", async () => {
+		let answer: (outcome: TeamOutcome) => void = () => {};
+		const given = actions();
+		given.edit = vi.fn(() => new Promise<TeamOutcome>((resolve) => (answer = resolve)));
+		const view = (value: TeamMessage) => (
+			<TeamChannelsProvider source={{ snapshot: snapshot(), actions: given }}>
+				{row(value)}
+				<input aria-label="elsewhere" />
+			</TeamChannelsProvider>
+		);
+		const { rerender } = render(view(message()));
+		fireEvent.click(screen.getByRole("button", { name: t("team.message.edit") }));
+		const field = screen.getByRole("textbox", { name: t("team.message.editLabel") });
+		fireEvent.change(field, { target: { value: "hello again" } });
+		fireEvent.keyDown(field, { key: "Enter" });
+		fireEvent.keyDown(field, { key: "Escape" });
+		await act(async () => answer({ taken: true }));
+		const elsewhere = screen.getByRole("textbox", { name: "elsewhere" });
+		elsewhere.focus();
+		rerender(view(message({ body: "", deletedAtMs: 5 })));
+		expect(document.activeElement).toBe(elsewhere);
+	});
+
+	it("confirms a delete of one's own message in the row", async () => {
+		const given = withSource(row(message()));
+		fireEvent.click(screen.getByRole("button", { name: t("team.message.delete") }));
+		expect(screen.getByText(t("team.message.deleteQuestion"))).toBeTruthy();
+		expect(given.remove).not.toHaveBeenCalled();
+		await act(async () => {
+			const deletes = screen.getAllByRole("button", { name: t("team.message.delete") });
+			fireEvent.click(deletes[deletes.length - 1] as HTMLElement);
+		});
+		expect(given.remove).toHaveBeenCalledWith("c", 1);
+	});
+
+	it("offers no edit or delete on someone else's message, and nothing ungranted", () => {
+		withSource(row(message({ author: "ray" })));
+		expect(screen.queryByRole("button", { name: t("team.message.edit") })).toBeNull();
+		expect(screen.queryByRole("button", { name: t("team.message.delete") })).toBeNull();
+		cleanup();
+		withSource(row(message(), []));
+		expect(screen.queryByRole("button", { name: t("team.message.reply") })).toBeNull();
+		expect(screen.queryByRole("button", { name: t("team.message.edit") })).toBeNull();
+	});
+
+	it("keeps a deleted message's place as one line", () => {
+		withSource(row(message({ body: "", deletedAtMs: 1 })));
+		expect(screen.getByText(t("team.message.deleted"))).toBeTruthy();
+	});
+});
+
+describe("the Channels view", () => {
+	beforeEach(() => {
+		useChannelsView.setState({
+			organization: null,
+			conversations: new Map(),
+			panel: null,
+			creatingChannel: false,
+		});
+	});
+
+	it("moves focus into a thread when it opens and back to its opener when it closes", () => {
+		withSource(<TeamChannelsMain />);
+		const opener = screen.getByRole("button", { name: new RegExp(t("team.thread.replies.one")) });
+		fireEvent.click(opener);
+		expect(document.activeElement).toBe(screen.getByRole("heading", { name: t("team.thread.title") }));
+		fireEvent.click(screen.getByRole("button", { name: t("common.close") }));
+		expect(document.activeElement).toBe(opener);
+	});
+
+	it("creates a channel as the core's command, with a name, a visibility and a client id", async () => {
+		const given = withSource(<TeamChannelsPane />);
+		fireEvent.click(screen.getByRole("button", { name: t("team.sidebar.createChannel") }));
+		const name = screen.getByRole("textbox", { name: t("team.sidebar.channelName") });
+		fireEvent.change(name, { target: { value: "launch" } });
+		const lock = screen.getByRole("button", { name: t("team.sidebar.privateChannel") });
+		expect(lock.getAttribute("aria-pressed")).toBe("false");
+		fireEvent.click(lock);
+		expect(lock.getAttribute("aria-pressed")).toBe("true");
+		await act(async () => {
+			fireEvent.submit(name);
+		});
+		expect(given.createChannel).toHaveBeenCalledWith("o", {
+			name: "launch",
+			visibility: "private",
+			clientId: expect.any(String),
+		});
+		expect(useChannelsView.getState().conversations.get("o")).toBe("c-new");
+	});
+
+	it("offers to start a channel or a direct message only where the organization grants it", () => {
+		const viewer = snapshot();
+		render(
+			<TeamChannelsProvider
+				source={{
+					snapshot: {
+						...viewer,
+						organizations: [{ ...viewer.organizations[0], granted: ["organization.read"] }],
+					},
+					actions: actions(),
+				}}
+			>
+				<TeamChannelsPane />
+			</TeamChannelsProvider>,
+		);
+		expect(screen.queryByRole("button", { name: t("team.sidebar.createChannel") })).toBeNull();
+		expect(screen.queryByRole("button", { name: t("team.sidebar.startDirectMessage") })).toBeNull();
+	});
+});

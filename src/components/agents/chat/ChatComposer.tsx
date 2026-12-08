@@ -10,13 +10,11 @@ import {
 	ChatComposerShell,
 } from "@/components/agents/chat/ChatComposerShell";
 import { Titled } from "@/components/ui/tooltip";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { AgentLaunchSelectionControls } from "@/components/agents/AgentLaunchSelectionControls";
 import { AgentSlackShare } from "@/components/agents/chat/AgentSlackShare";
-import {
-	ChatSlashCommandPalette,
-	chatSlashCommandOptionId,
-} from "@/components/agents/chat/ChatSlashCommandPalette";
+import { ChatComposerPalette } from "@/components/agents/chat/ChatComposerPalette";
+import { useComposerPalette } from "@/components/agents/chat/useComposerPalette";
 import { usePromptAttachments } from "@/components/agents/usePromptAttachments";
 import { useChatInputLatency } from "@/components/agents/chat/useChatInputLatency";
 import { useAgentLaunchControlsPresentation } from "@/components/agents/useAgentToolbarControls";
@@ -167,11 +165,6 @@ export function ChatComposer({
 	);
 	const modelPicker = useChatModelPicker();
 	const [commandNotice, setCommandNotice] = useState<string | null>(null);
-	const [paletteDismissedFor, setPaletteDismissedFor] = useState<string | null>(
-		null,
-	);
-	const [activeCommandIndex, setActiveCommandIndex] = useState(0);
-	const paletteId = useId();
 	// The switch replaces the provider runtime; until the chat session has
 	// reconnected to the replacement, the whole composer treats it as one
 	// in-flight operation.
@@ -422,11 +415,11 @@ export function ChatComposer({
 	const commandQuery = inputDisabled ? null : slashCommandQuery(draft);
 	const paletteCommands =
 		commandQuery === null ? [] : matchSlashCommands(slashCommands, commandQuery);
-	const paletteOpen =
-		paletteCommands.length > 0 && paletteDismissedFor !== draft;
-	const activeCommand = paletteOpen
-		? Math.min(activeCommandIndex, paletteCommands.length - 1)
-		: -1;
+	const palette = useComposerPalette({
+		items: paletteCommands,
+		draft,
+		onChoose: (command, key) => chooseCommand(command, key === "Tab"),
+	});
 	const chooseCommand = (command: ChatSlashCommand, complete: boolean) => {
 		if (!mayEditDraft()) return;
 		// A command that takes arguments completes into the draft first unless
@@ -621,13 +614,29 @@ export function ChatComposer({
 				</>
 			}
 			popover={
-				paletteOpen && (
-					<ChatSlashCommandPalette
-						id={paletteId}
-						commands={paletteCommands}
-						activeIndex={activeCommand}
-						onActiveIndexChange={setActiveCommandIndex}
+				palette.open && (
+					<ChatComposerPalette
+						{...palette.list}
+						label={t("agents.chat.commandsLabel")}
+						itemKey={(command) => `${command.kind}:${command.name}`}
 						onChoose={(command) => chooseCommand(command, false)}
+						renderItem={(command) => (
+							<>
+								<span className="shrink-0 font-mono text-foreground">
+									/{command.name}
+								</span>
+								{command.argumentHint && (
+									<span className="shrink-0 font-mono text-muted-foreground">
+										{command.argumentHint}
+									</span>
+								)}
+								{command.description && (
+									<span className="min-w-0 truncate text-muted-foreground">
+										{command.description}
+									</span>
+								)}
+							</>
+						)}
 					/>
 				)
 			}
@@ -637,39 +646,11 @@ export function ChatComposer({
 				onValueChange: (value) => {
 					beginInputLatencySample();
 					setDraft(value);
-					setActiveCommandIndex(0);
+					palette.restart();
 					if (commandNotice) setCommandNotice(null);
 				},
-				onKeyDown: (event) => {
-					if (!paletteOpen || event.nativeEvent.isComposing) return;
-					const command = paletteCommands[activeCommand];
-					const count = paletteCommands.length;
-					if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-						event.preventDefault();
-						const step = event.key === "ArrowDown" ? 1 : -1;
-						setActiveCommandIndex((activeCommand + step + count) % count);
-					} else if (event.key === "Escape") {
-						event.preventDefault();
-						event.stopPropagation();
-						setPaletteDismissedFor(draft);
-					} else if (
-						command &&
-						!event.shiftKey &&
-						(event.key === "Tab" || event.key === "Enter")
-					) {
-						event.preventDefault();
-						chooseCommand(command, event.key === "Tab");
-					}
-				},
-				...(paletteOpen
-					? {
-							"aria-controls": paletteId,
-							"aria-activedescendant": chatSlashCommandOptionId(
-								paletteId,
-								activeCommand,
-							),
-						}
-					: {}),
+				onKeyDown: palette.onKeyDown,
+				...palette.inputAria,
 				...attachmentInput,
 				disabled: inputDisabled,
 			}}
