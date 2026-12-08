@@ -220,7 +220,7 @@ fn a_text_is_measured_as_it_is_kept() {
         world
             .host
             .run(&world.policy, &bot_unredacted(&world), &from_agent),
-        Err(Refusal::InvalidBody("too_long"))
+        Err(Refusal::InvalidBody("too_long".into()))
     );
     // A person's is kept as written, so it is measured as written.
     world.post("prn-theo", "general", None, long.trim_end(), &[]);
