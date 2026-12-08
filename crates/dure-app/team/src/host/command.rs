@@ -773,12 +773,16 @@ impl Change {
             | Self::PutUpload(_)
             | Self::AddDelivery(_) => true,
             Self::SetReaction { on, .. } => *on,
-            // An entry that lets someone in adds them. A removal and a leave
-            // take away, and are taken on a full disk.
-            Self::Record { entry, .. } => !matches!(
-                entry.statement.change,
-                crate::identity::Change::Removal { .. } | crate::identity::Change::Leave { .. }
-            ),
+            // An entry that lets someone in adds them, and one of a kind this
+            // build does not read takes room like any other. A removal and a
+            // leave take away, and are taken on a full disk. Every kind is
+            // named, so that a new one is decided here.
+            Self::Record { entry, .. } => match &entry.statement.change {
+                crate::identity::Change::Member { .. } | crate::identity::Change::Unknown => true,
+                crate::identity::Change::Removal { .. } | crate::identity::Change::Leave { .. } => {
+                    false
+                }
+            },
             // A device's count of its hellos rises whatever the host answers,
             // also on a full disk.
             Self::UseDevice { .. }
@@ -876,5 +880,7 @@ mod tests {
         }
         let let_in = record(identity::Change::Member { by, member });
         assert!(let_in.adds());
+        // An entry of a kind this build does not read takes room too.
+        assert!(record(identity::Change::Unknown).adds());
     }
 }

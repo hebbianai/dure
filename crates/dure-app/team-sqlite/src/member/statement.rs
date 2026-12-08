@@ -104,9 +104,9 @@ statements! {
     OPEN_INVITES = "SELECT COUNT(*) FROM (
                         SELECT 1 FROM invite JOIN person ON person.id = invite.maker
                         WHERE invite.attempt_commitment IS NULL AND invite.cancelled = 0
-                          AND invite.expires_at_ms > ?1 AND invite.hellos < ?2
+                          AND invite.hellos < 10 AND invite.expires_at_ms > ?1
                           AND person.gone IS NULL
-                        LIMIT ?3)";
+                        LIMIT ?2)";
     ADD_INVITE = "INSERT INTO invite (id, key, maker, expires_at_ms, statement, hellos, cancelled,
                                       attempt_commitment, attempt_principal, attempt_device)
                   VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)";
