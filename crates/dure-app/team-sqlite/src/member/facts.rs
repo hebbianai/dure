@@ -3,7 +3,7 @@
 
 use dure_team::id::{DeviceId, Handle, InviteId, PrincipalId};
 use dure_team::identity::{EntryHash, LogEntry, LogHead, LoggedPerson, PublicKey};
-use dure_team::member::{Charter, Device, Invite, MAX_INVITE_HELLOS, Person};
+use dure_team::member::{Charter, Device, Invite, Person};
 use dure_team::names::role;
 use dure_team::principal::Standing;
 use rusqlite::{Connection, params};
@@ -88,7 +88,7 @@ pub(crate) fn invite_by_key(connection: &Connection, key: &PublicKey) -> Found<O
 }
 
 pub(crate) fn open_invites(connection: &Connection, now_ms: i64, limit: usize) -> Found<usize> {
-    let values = params![now_ms, MAX_INVITE_HELLOS, bound(limit)];
+    let values = params![now_ms, bound(limit)];
     let open = sql::OPEN_INVITES.number(connection, values)?;
     usize::try_from(open).map_err(|why| StoreError::corrupt("count", why))
 }
