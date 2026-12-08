@@ -4,6 +4,7 @@
 use super::catalog::{HUB_CATALOG_VERSION, HubCatalog};
 use super::devices::DeviceRegistry;
 use super::identity;
+use super::pairing_codes::PairingCodes;
 use super::server::{CatalogSource, GatewayProcess, HubServer, HubServices};
 use dure_hub_protocol::hello::{self, HubRequest};
 use std::io::Write;
@@ -39,6 +40,8 @@ pub struct TestHub {
     port: u16,
     token: String,
     certificate: Vec<u8>,
+    /// The codes this hub redeems.
+    pub codes: Arc<PairingCodes>,
     root: tempfile::TempDir,
 }
 
@@ -50,14 +53,18 @@ impl TestHub {
         let certificate = identity::load_or_create_certificate(root.path()).unwrap();
         let registry = Arc::new(DeviceRegistry::new(root.path()));
         let token = registry.register("test phone".into()).unwrap().token;
-        let services = serve(HubServices::with_gateway(
-            Arc::new(NoSessions),
-            GatewayProcess::new(
-                BOX_ID.to_string(),
-                std::path::PathBuf::new(),
-                root.path().to_path_buf(),
-            ),
-        ));
+        let codes = Arc::new(PairingCodes::default());
+        let services = serve(
+            HubServices::with_gateway(
+                Arc::new(NoSessions),
+                GatewayProcess::new(
+                    BOX_ID.to_string(),
+                    std::path::PathBuf::new(),
+                    root.path().to_path_buf(),
+                ),
+            )
+            .redeeming(Arc::clone(&codes)),
+        );
         let server = HubServer::default();
         let port = server
             .start_with_gateway("127.0.0.1", 0, &certificate, registry, services)
@@ -69,13 +76,24 @@ impl TestHub {
             port,
             token,
             certificate: certificate.der,
+            codes,
             root,
         }
     }
 
+    /// The hub's device list, as another writer of it sees it.
+    pub fn registry(&self) -> DeviceRegistry {
+        DeviceRegistry::new(self.root.path())
+    }
+
+    /// The paired phone's token.
+    pub fn token(&self) -> &str {
+        &self.token
+    }
+
     /// The labels of the devices registered now.
     pub fn devices(&self) -> Vec<String> {
-        DeviceRegistry::new(self.root.path())
+        self.registry()
             .list()
             .unwrap()
             .into_iter()
@@ -86,6 +104,13 @@ impl TestHub {
     /// Greet the hub with `request` as the paired phone; the stream is left
     /// just past the acknowledgement.
     pub fn ask(&self, request: HubRequest) -> PhoneStream {
+        let mut tls = self.send(&hello::encode_hello_for(&self.token, request).unwrap());
+        hello::read_ack(&mut tls).unwrap();
+        tls
+    }
+
+    /// Send `greeting` over TLS, whatever it holds. The hub's answer is unread.
+    pub fn send(&self, greeting: &[u8]) -> PhoneStream {
         let mut roots = rustls::RootCertStore::empty();
         roots
             .add(rustls::pki_types::CertificateDer::from(
@@ -107,10 +132,8 @@ impl TestHub {
             .unwrap(),
             socket,
         );
-        tls.write_all(&hello::encode_hello_for(&self.token, request).unwrap())
-            .unwrap();
+        tls.write_all(greeting).unwrap();
         tls.flush().unwrap();
-        hello::read_ack(&mut tls).unwrap();
         tls
     }
 }

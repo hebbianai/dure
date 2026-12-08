@@ -25,11 +25,13 @@ use super::devices::DeviceRegistry;
 use super::file_diff;
 use super::git_status;
 use super::host::{ChatAgents, LocalBox, RemoteBoxes, RemoteGateway};
-use super::identity::HubCertificate;
+use super::identity::{DeviceToken, HubCertificate};
 use super::listener;
+use super::pairing_codes::{self, PairingCodes};
 use super::session_account;
 use super::start_agent;
 use super::terminal_width::TerminalWidths;
+use dure_hub_protocol::hello::HubRequest;
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -139,6 +141,8 @@ pub(super) struct ServedHub<'a> {
     /// Where a phone's push subscription is registered. None: this computer
     /// has no push service.
     pub push: Option<&'a super::push::PushService>,
+    /// The one-time codes this hub drew. None: it draws none.
+    pub codes: Option<&'a PairingCodes>,
 }
 
 impl ServedHub<'_> {
@@ -181,6 +185,8 @@ pub struct HubServices {
     pub(crate) home: Option<PathBuf>,
     /// Where a phone's push subscription is registered.
     pub(crate) push: Option<Arc<super::push::PushService>>,
+    /// The one-time codes this hub drew.
+    pub(crate) codes: Option<Arc<PairingCodes>>,
 }
 
 impl HubServices {
@@ -210,6 +216,7 @@ impl HubServices {
             terminal_widths: None,
             home: None,
             push: None,
+            codes: None,
         }
     }
 
@@ -237,7 +244,15 @@ impl HubServices {
             terminal_widths: self.terminal_widths.as_ref(),
             home: self.home.as_deref(),
             push: self.push.as_deref(),
+            codes: self.codes.as_deref(),
         }
+    }
+
+    /// Let phones redeem the one-time codes the host draws in `codes`.
+    #[must_use]
+    pub fn redeeming(mut self, codes: Arc<PairingCodes>) -> Self {
+        self.codes = Some(codes);
+        self
     }
 
     /// Register phones' push subscriptions with `push`.
@@ -1019,6 +1034,44 @@ fn serve_one(
     let _ = stream.set_read_timeout(Some(CONNECTION_TIMEOUT));
     let _ = stream.set_write_timeout(Some(CONNECTION_TIMEOUT));
 
+    let Ok(mut tls) = listener::accept_tls(stream, config) else {
+        return;
+    };
+    // 이유를 돌려주지 않는다 — 붙어 보는 것만으로 어떤 기기가 등록돼 있는지
+    // 알 수 있게 되는 것을 막는다(`listener` 모듈 주석).
+    let Ok(hello) = listener::read_hello(&mut tls) else {
+        return;
+    };
+    let admitted = |device: &DeviceToken| {
+        if let Some(slot) = device_id {
+            *slot.lock().unwrap_or_else(|error| error.into_inner()) =
+                Some(device.device_id.clone());
+        }
+        // 마감에서 벗어나는 지점. 여기까지 왔다는 것은 등록된 기기가 토큰을
+        // 증명했다는 뜻이고, 그 뒤로 조용한 것은 정상이다 — 터미널은 사용자가
+        // 타이핑할 때만 말한다.
+        authenticated.store(true, Ordering::Release);
+    };
+    // What is asked decides which credential the greeting holds, so it is
+    // looked at before any credential is. A code's secret is never compared
+    // with device tokens, nor a device token with anything but them.
+    if let HubRequest::RedeemOfferV1 {
+        redemption_id,
+        device_label,
+    } = &hello.request
+    {
+        pairing_codes::serve(
+            tls,
+            registry,
+            hub.codes,
+            &hello.token,
+            redemption_id,
+            device_label,
+            admitted,
+        );
+        return;
+    }
+
     // 연결마다 목록을 다시 읽는다. 켤 때 찍은 스냅샷을 들고 있으면 취소가 앱을
     // 다시 켤 때까지 반영되지 않는다 — `devices` 모듈 주석 참조.
     let devices = match registry.load() {
@@ -1033,23 +1086,21 @@ fn serve_one(
         }
     };
 
-    let Ok(mut tls) = listener::accept_tls(stream, config) else {
+    let Ok(hello) = listener::authenticate(hello, &devices) else {
         return;
     };
-    let hello = match listener::read_hello(&mut tls, &devices) {
-        Ok(hello) => hello,
-        // 이유를 돌려주지 않는다 — 붙어 보는 것만으로 어떤 기기가 등록돼 있는지
-        // 알 수 있게 되는 것을 막는다(`listener` 모듈 주석).
-        Err(_) => return,
-    };
-    if let Some(slot) = device_id {
-        *slot.lock().unwrap_or_else(|error| error.into_inner()) =
-            Some(hello.device.device_id.clone());
+    admitted(hello.device);
+    if hello
+        .device
+        .redeemed
+        .is_some_and(|redeemed| !redeemed.connected)
+    {
+        // Once per pairing. A failure keeps no phone out: its next connection
+        // records it.
+        if let Err(error) = registry.record_connection(&hello.device.device_id) {
+            eprintln!("[hub] Could not record a phone's first connection: {error}");
+        }
     }
-    // 마감에서 벗어나는 지점. 여기까지 왔다는 것은 등록된 기기가 토큰을
-    // 증명했다는 뜻이고, 그 뒤로 조용한 것은 정상이다 — 터미널은 사용자가
-    // 타이핑할 때만 말한다.
-    authenticated.store(true, Ordering::Release);
     if listener::write_ack(&mut tls, hello.device).is_err() {
         return;
     }

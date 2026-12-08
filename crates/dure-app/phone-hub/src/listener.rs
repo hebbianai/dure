@@ -87,22 +87,29 @@ impl From<HelloError> for HandshakeError {
     }
 }
 
-/// 인증 프레임을 읽고 기기를 알아낸다.
-///
-/// 스트림을 제네릭으로 받는 이유: TLS 소켓 위에서 도는 것이 본래 쓰임이지만,
-/// 그 판단 — 길이 상한, 판 확인, 상수 시간 비교 — 은 TLS 없이 시험할 수 있어야
-/// 한다. 핸드셰이크를 세우지 않으면 시험할 수 없는 코드는 시험되지 않는다.
+/// A greeting whose token is a registered device's.
 #[derive(Debug)]
 pub struct AuthenticatedHello<'a> {
     pub device: &'a DeviceToken,
     pub request: HubRequest,
 }
 
-pub fn read_hello<'a, S: Read + Write>(
-    stream: &mut S,
-    devices: &'a [DeviceToken],
-) -> Result<AuthenticatedHello<'a>, HandshakeError> {
-    let hello = hello::read_hello(stream)?;
+/// Read the greeting, before anything is known about who sent it. What its
+/// token has to be depends on what it asks for, so the caller looks at the
+/// request first.
+///
+/// 스트림을 제네릭으로 받는 이유: TLS 소켓 위에서 도는 것이 본래 쓰임이지만,
+/// 그 판단 — 길이 상한, 판 확인, 상수 시간 비교 — 은 TLS 없이 시험할 수 있어야
+/// 한다. 핸드셰이크를 세우지 않으면 시험할 수 없는 코드는 시험되지 않는다.
+pub fn read_hello<S: Read>(stream: &mut S) -> Result<HubHello, HandshakeError> {
+    Ok(hello::read_hello(stream)?)
+}
+
+/// 인증 프레임의 토큰이 어느 기기의 것인지 알아낸다.
+pub fn authenticate(
+    hello: HubHello,
+    devices: &[DeviceToken],
+) -> Result<AuthenticatedHello<'_>, HandshakeError> {
     let device = identity::authenticate(&hello.token, devices).ok_or(HandshakeError::Rejected)?;
     Ok(AuthenticatedHello {
         device,
@@ -190,6 +197,14 @@ mod tests {
         fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
             self.input.read(buffer)
         }
+    }
+
+    /// What the hub makes of a phone's greeting.
+    fn read_hello<'a>(
+        stream: &mut Pipe,
+        devices: &'a [DeviceToken],
+    ) -> Result<AuthenticatedHello<'a>, HandshakeError> {
+        authenticate(super::read_hello(stream)?, devices)
     }
 
     impl Write for Pipe {

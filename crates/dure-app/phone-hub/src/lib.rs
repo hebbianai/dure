@@ -32,6 +32,7 @@ pub mod identity;
 pub mod layout;
 pub mod listener;
 pub mod pairing;
+pub mod pairing_codes;
 pub mod push;
 mod record_images;
 pub mod relay_dial;
