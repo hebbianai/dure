@@ -54,6 +54,7 @@ fn unsealed(owner: &Newcomer) -> (Policy, MemoryHost, Founded) {
 fn everyone() -> Query {
     Query::Members {
         after: 0,
+        superseded_after: 0,
         limit: 50,
     }
 }

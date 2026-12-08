@@ -18,7 +18,7 @@ use dure_team::id::{
 use dure_team::identity::{
     Change, CommittedJoin, Departed, DeviceCertificate, Entry, HostFingerprint, Invitation,
     InviteStatement, JoinAnswer, JoinCode, JoinRequest, Joiner, JoinerKeys, LogEntry, LogHead,
-    Member, MemberDevice, Membership, MembershipLog, PublicKey, Random, Signed, Statement,
+    Member, MemberDevice, Membership, MembershipLog, PublicKey, Random, Seen, Signed, Statement,
 };
 use dure_team::memory::MemoryHost;
 use dure_team::policy::{Attested, Context, Policy, PolicyFacts};
@@ -268,10 +268,17 @@ impl Team {
     /// The membership log as the app of `name` reads and checks it, from its
     /// first entry.
     pub fn log_read_by(&self, name: &str) -> MembershipLog {
-        let mut log = MembershipLog::default();
+        self.membership_read_by(name).0
+    }
+
+    /// The log, and after it what the host keeps beside it.
+    pub fn membership_read_by(&self, name: &str) -> (MembershipLog, Vec<LogEntry>) {
+        let mut log = MembershipLog::read_by(self.id(name), Seen::default());
+        let mut superseded = Vec::new();
         loop {
             let query = Query::Members {
                 after: log.head().seq,
+                superseded_after: superseded.len() as u64,
                 limit: 2,
             };
             let page = match self.ask(name, &query) {
@@ -286,8 +293,9 @@ impl Team {
                 entries,
             )
             .expect("the host's log holds");
+            superseded.extend(page.superseded.into_iter().map(|logged| logged.entry));
             if !page.more {
-                return log;
+                return (log, superseded);
             }
         }
     }

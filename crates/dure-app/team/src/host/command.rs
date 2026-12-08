@@ -439,6 +439,10 @@ pub enum Refusal {
     InviteExpired,
     /// What a joiner shows is not what they committed to.
     CommitmentMismatch,
+    /// A document has a key under which anyone can sign. No such key is ever
+    /// decoded ([`PublicKey::from_bytes`]), so whoever reads a caller's
+    /// document answers this, and no transition does.
+    InvalidKey,
     /// A key is someone's already, or the same one is offered twice: for a
     /// person and for their device. Each has one of its own.
     KeyInUse,

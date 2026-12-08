@@ -285,6 +285,23 @@
       }
     },
     {
+      "name": "a removal an app set aside, for the host to keep beside its log",
+      "kind": "command",
+      "document": {
+        "do": "keep_superseded",
+        "entry": {
+          "entry": "removal",
+          "seq": 3,
+          "prev": "3333333333333333333333333333333333333333333333333333333333333333",
+          "by": "prn-mina",
+          "principal": "prn-theo",
+          "personKey": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+          "atMs": 1796900000000,
+          "signature": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+        }
+      }
+    },
+    {
       "name": "a greeting",
       "kind": "query",
       "document": {
@@ -405,6 +422,7 @@
       "document": {
         "read": "members",
         "after": 1,
+        "supersededAfter": 0,
         "limit": 50
       }
     },
@@ -477,6 +495,31 @@
       }
     },
     {
+      "name": "the log's last page, with what is kept beside it",
+      "kind": "answer",
+      "document": {
+        "answer": "members",
+        "with": {
+          "entries": [],
+          "superseded": [
+            {
+              "entry": {
+                "entry": "removal",
+                "seq": 3,
+                "prev": "3333333333333333333333333333333333333333333333333333333333333333",
+                "by": "prn-mina",
+                "principal": "prn-theo",
+                "personKey": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+                "atMs": 1796900000000,
+                "signature": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+              }
+            }
+          ],
+          "more": false
+        }
+      }
+    },
+    {
       "name": "told that they are gone, with the entry that says so",
       "kind": "refusal",
       "document": {
@@ -529,6 +572,17 @@
       }
     },
     {
+      "name": "an entry of another history",
+      "kind": "refusal",
+      "document": {
+        "refused": "log_conflict",
+        "why": {
+          "seq": 2,
+          "hash": "1b512e16e58201d7bf8841ca05e9767d4041f94a54c4347f260549dcc0a07332"
+        }
+      }
+    },
+    {
       "name": "an invite that gives more than one may",
       "kind": "refusal",
       "document": {
@@ -567,6 +621,13 @@
       "kind": "refusal",
       "document": {
         "refused": "commitment_mismatch"
+      }
+    },
+    {
+      "name": "a key under which anyone can sign",
+      "kind": "refusal",
+      "document": {
+        "refused": "invalid_key"
       }
     },
     {

@@ -20,7 +20,7 @@ use crate::id::{
     OrgId, PrincipalId, RelationId, ResourceId, ResourceKind, RoleName,
 };
 use crate::identity::{
-    self, EntryHash, IdentityKeys, LogHead, LoggedPerson, Membership, PublicKey,
+    self, EntryHash, Gone, IdentityKeys, LogHead, LoggedPerson, Membership, PublicKey,
 };
 use crate::member::{Charter, Device, Invite, Person};
 use crate::names::kind;
@@ -688,15 +688,22 @@ impl MemoryHost {
                     person.came = Some(seq);
                 }
             }
-            identity::Change::Removal { departed, .. } | identity::Change::Leave { departed } => {
-                self.restand(&departed.principal, PrincipalFacts::removed);
-                if let Some(person) = self.people.get_mut(&departed.principal) {
-                    person.gone = Some(seq);
-                }
+            identity::Change::Removal { departed, .. } => {
+                self.take_out(&departed.principal, Gone::Removed { seq });
+            }
+            identity::Change::Leave { departed } => {
+                self.take_out(&departed.principal, Gone::Left { seq });
             }
             identity::Change::Unknown => {}
         }
         self.membership.push((entry, hash));
+    }
+
+    fn take_out(&mut self, id: &PrincipalId, gone: Gone) {
+        self.restand(id, PrincipalFacts::removed);
+        if let Some(person) = self.people.get_mut(id) {
+            person.gone = Some(gone);
+        }
     }
 
     /// Replaces what the policy knows of someone by what `change` makes of

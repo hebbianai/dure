@@ -15,8 +15,8 @@ use super::{Change, Host, Refusal, Reply};
 use crate::admission::ORGANIZATION_SUPERSEDED;
 use crate::id::{PrincipalId, RoleName};
 use crate::identity::{
-    self, Departed, DeviceCertificate, InvalidEntry, LogEntry, LogHead, MEMBER_DEVICE, Member,
-    PublicKey,
+    self, Broken, Departed, DeviceCertificate, InvalidEntry, LogEntry, LogHead, MEMBER_DEVICE,
+    Member, NoAuthority, PublicKey,
 };
 use crate::member::Person;
 use crate::names::{action, role};
@@ -61,18 +61,24 @@ impl Host<'_> {
         let rule = |name: &'static str| Refusal::InvalidEntry(name.into());
         Err(match self.trust(&root_key).next_entry(entry) {
             Ok(head) => return Ok(Some(head)),
-            Err(InvalidEntry::Held) => return Ok(None),
-            Err(InvalidEntry::OutOfOrder { newest }) => Refusal::LogOutOfOrder { seq: newest },
-            Err(InvalidEntry::OtherHistory { ours }) => Refusal::LogConflict(ours),
-            Err(InvalidEntry::NotTheRoot | InvalidEntry::Signature) => {
-                Refusal::InvalidSignature(called(&entry.statement.change).into())
-            }
-            Err(InvalidEntry::NotAnOwner) => rule("not_an_owner"),
-            Err(InvalidEntry::AlreadyIn) => rule("already_in"),
-            Err(InvalidEntry::NotIn) => rule("not_in"),
-            Err(InvalidEntry::LastOwner) => rule("last_owner"),
-            Err(InvalidEntry::Themselves) => rule("self"),
-            Err(InvalidEntry::UnknownChange) => Refusal::Unsupported,
+            Err(InvalidEntry::Broken(broken)) => match broken {
+                Broken::Held => return Ok(None),
+                Broken::OutOfOrder { newest } => Refusal::LogOutOfOrder { seq: newest },
+                Broken::OtherHistory { ours } => Refusal::LogConflict(ours),
+                Broken::NotTheRoot | Broken::Signature => {
+                    Refusal::InvalidSignature(called(&entry.statement.change).into())
+                }
+                Broken::UnknownChange => Refusal::Unsupported,
+            },
+            Err(InvalidEntry::NoAuthority(missing)) => match missing {
+                // A host goes by its log alone, and has seen no one go
+                // besides.
+                NoAuthority::NotAnOwner | NoAuthority::SeenGone => rule("not_an_owner"),
+                NoAuthority::AlreadyIn => rule("already_in"),
+                NoAuthority::NotIn => rule("not_in"),
+                NoAuthority::LastOwner => rule("last_owner"),
+                NoAuthority::Themselves => rule("self"),
+            },
         })
     }
 
@@ -92,7 +98,7 @@ impl Host<'_> {
 
     /// The entry with which `person` is gone.
     pub(super) fn departure_of(&self, person: &Person) -> Option<LogEntry> {
-        self.entry(person.gone?)
+        self.entry(person.gone?.seq())
     }
 
     /// The certificates that make `owner` one, from the root's to theirs:
@@ -183,7 +189,7 @@ impl Host<'_> {
                     return Err(out_of_order());
                 }
                 let known = signer.and_then(|signer| self.facts.person(signer));
-                let known = known.filter(|person| person.came <= before);
+                let known = known.filter(|person| person.came.is_some_and(|came| came <= before));
                 return Ok(known.map(|person| person.member.person_key).or(key));
             }
             let kept = self.facts.superseded(&at.prev);

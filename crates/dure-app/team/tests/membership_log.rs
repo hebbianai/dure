@@ -7,9 +7,9 @@ use dure_team::conversation::{Range, Visibility};
 use dure_team::host::{
     Answer, Command, Effect, HostFacts, JoinerFrame, Logged, Query, Refusal, Reply,
 };
-use dure_team::id::{DeviceId, DeviceKind, ResourceId, ResourceKind};
+use dure_team::id::{DeviceId, DeviceKind, PrincipalId, ResourceId, ResourceKind};
 use dure_team::identity::{
-    Change, DeviceCertificate, LogEntry, LogHead, MemberDevice, Membership, Trust,
+    Change, Departed, DeviceCertificate, LogEntry, LogHead, Member, MemberDevice, Membership, Trust,
 };
 use dure_team::policy::{Attested, DenyReason, MAX_PAGE, PolicyFacts};
 use dure_team::principal::Standing;
@@ -36,13 +36,17 @@ fn timeline() -> Query {
 
 /// The whole log as the host serves it to `name`.
 fn served(team: &Team, name: &str) -> Vec<Logged> {
-    let query = Query::Members {
-        after: 0,
-        limit: usize::MAX,
-    };
-    match team.ask(name, &query) {
+    match team.ask(name, &log_after(0, 0, usize::MAX)) {
         Ok(Answer::Members(page)) => page.entries,
         other => panic!("{name} reads the log: {other:?}"),
+    }
+}
+
+fn log_after(after: u64, superseded_after: u64, limit: usize) -> Query {
+    Query::Members {
+        after,
+        superseded_after,
+        limit,
     }
 }
 
@@ -62,8 +66,9 @@ fn team() -> Team {
     team
 }
 
-/// The entry someone is told they are gone with. Their own app believes it
-/// by the log it had before, and nothing else.
+/// The entry someone is told they are gone with. Of a removal their own app
+/// makes sure by the log it had before, and by nothing else. A leave is their
+/// own word, and makes no app drop anything.
 fn proof_for(team: &Team, before: &dyn Membership, name: &str, refusal: Refusal) -> LogEntry {
     let Refusal::Revoked { proof } = refusal else {
         panic!("{name} is told they are gone: {refusal:?}");
@@ -74,7 +79,15 @@ fn proof_for(team: &Team, before: &dyn Membership, name: &str, refusal: Refusal)
         log: before,
         keys: &TestKeys::default(),
     };
-    assert!(trust.is_gone(&team.id(name), &proof));
+    let person = team.id(name);
+    match &proof.statement.change {
+        Change::Leave { departed } => {
+            assert_eq!(departed.principal, person);
+            assert!(proof.holds(&org(HARBOR), &departed.person_key, &TestKeys::default()));
+            assert!(!trust.proves_removal(&person, &proof));
+        }
+        _ => assert!(trust.proves_removal(&person, &proof)),
+    }
     *proof
 }
 
@@ -449,7 +462,7 @@ fn the_log_is_read_from_any_entry_with_each_members_device() {
         (4, 10, 0, false),
         (u64::MAX, 10, 0, false),
     ] {
-        let Ok(Answer::Members(page)) = team.ask("vera", &Query::Members { after, limit }) else {
+        let Ok(Answer::Members(page)) = team.ask("vera", &log_after(after, 0, limit)) else {
             panic!("a page");
         };
         assert_eq!((page.entries.len(), page.more), (shown, more), "{after}");
@@ -723,6 +736,264 @@ fn whoever_only_waits_gives_way_to_a_member_the_log_brings_back() {
     }
 }
 
+fn keep(entry: &LogEntry) -> Command {
+    Command::KeepSuperseded {
+        entry: boxed(entry),
+    }
+}
+
+/// A restored host whose owner let Zoe in before anyone gave it back what it
+/// had lost: Theo's entry, and Vera's removal by Ada.
+fn raced() -> (Team, Vec<LogEntry>) {
+    let (mut host, _, entries) = restored();
+    host.add("zoe", "organization.member");
+    let lost = entries[3..].iter().map(|logged| logged.entry.clone());
+    (host, lost.collect())
+}
+
+/// Someone who never saw the lost entries signed another in their place. The
+/// host goes on with that one, and keeps the others for whoever reads its
+/// log: they say that Vera had gone.
+#[test]
+fn what_an_app_set_aside_is_kept_beside_the_log() {
+    let (mut team, lost) = raced();
+    let head = team.host.head();
+    // Ada's app learns what happened: its entry came too late here, and the
+    // next belongs to another history.
+    let back = |entry: &LogEntry| Command::ExtendLog {
+        entry: boxed(entry),
+        device_certificate: None,
+    };
+    assert_eq!(
+        team.run("ada", &back(&lost[0])),
+        Err(Refusal::LogOutOfOrder { seq: head.seq })
+    );
+    assert_eq!(
+        team.run("ada", &back(&lost[1])),
+        Err(Refusal::LogConflict(head))
+    );
+    // In their order: one without the entry before it has no place.
+    assert_eq!(
+        team.run("ada", &keep(&lost[1])),
+        Err(Refusal::LogConflict(head))
+    );
+    let people = served(&team, "mina");
+    for entry in &lost {
+        assert_eq!(team.run("ada", &keep(entry)), Ok(Reply::Done));
+    }
+    // The same again, and one the log has, change nothing.
+    let written = team.host.written();
+    for entry in lost.iter().chain(people.iter().map(|logged| &logged.entry)) {
+        assert_eq!(team.run("mina", &keep(entry)), Ok(Reply::Done));
+    }
+    assert_eq!(team.host.written(), written);
+
+    // Nothing they say holds here, until an owner signs it again.
+    assert_eq!(team.host.head(), head);
+    assert_eq!(served(&team, "mina"), people);
+    assert!(team.hello("vera").is_ok());
+    assert!(team.host.person_called(&lost_handle(&lost[0])).is_none());
+    for reader in ["mina", "zoe"] {
+        let (log, superseded) = team.membership_read_by(reader);
+        assert_eq!(log.head(), head);
+        assert_eq!(superseded, lost);
+    }
+    team.remove("ada", "vera");
+    assert!(matches!(team.hello("vera"), Err(Refusal::Revoked { .. })));
+}
+
+fn lost_handle(entry: &LogEntry) -> dure_team::id::Handle {
+    match &entry.statement.change {
+        Change::Member { member, .. } => member.handle.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// An entry is kept where its number, the entry before it and its signature
+/// hold. Its signer's key is the one they were given on the way there, not
+/// what the log gave someone else since.
+#[test]
+fn only_what_holds_is_kept_beside_the_log() {
+    let (mut team, lost) = raced();
+    let head = team.host.head();
+    let at = |seq| LogHead {
+        seq,
+        hash: team.host.hash_at(seq).expect("an entry"),
+    };
+    let after = |entry: &LogEntry| LogHead {
+        seq: entry.statement.seq,
+        hash: entry.hash(&org(HARBOR)).expect("an entry this build knows"),
+    };
+    let goes = |name: &str| Change::Leave {
+        departed: team.departed(name),
+    };
+    // Ids are counted here, so the host has given Zoe the one Theo had.
+    let Change::Member { member: theo, .. } = &lost[0].statement.change else {
+        panic!("Theo came");
+    };
+    assert_eq!(theo.principal, team.id("zoe"));
+    let theo_goes = Change::Leave {
+        departed: Departed {
+            principal: theo.principal.clone(),
+            person_key: theo.person_key,
+            at_ms: 1,
+        },
+    };
+    let unsigned = || Refusal::InvalidSignature("leave".into());
+    let out_of_order = Refusal::LogOutOfOrder { seq: head.seq };
+    let skips = LogHead {
+        seq: 5,
+        ..after(&lost[0])
+    };
+    let mut newer = entry("ada person", at(3), goes("ada"));
+    newer.statement.change = Change::Unknown;
+    let cases = [
+        (
+            "the log's next entry",
+            entry("ada person", head, goes("ada")),
+            out_of_order.clone(),
+        ),
+        (
+            "another first entry",
+            entry("mina person", LogHead::START, goes("mina")),
+            out_of_order.clone(),
+        ),
+        (
+            "a number is left out",
+            entry("ada person", skips, goes("ada")),
+            out_of_order,
+        ),
+        (
+            "nobody signed it",
+            entry("mina person", at(3), goes("ada")),
+            unsigned(),
+        ),
+        (
+            "its signer came later",
+            entry("zoe person", at(3), goes("zoe")),
+            unsigned(),
+        ),
+        (
+            "its signer is someone else there",
+            entry("zoe person", after(&lost[0]), goes("zoe")),
+            unsigned(),
+        ),
+        ("a change of a newer build", newer, Refusal::Unsupported),
+    ];
+    let kept = [
+        lost[0].clone(),
+        // Whoever an entry beside the log let in signs there with their key.
+        entry("theo person", after(&lost[0]), theo_goes.clone()),
+        // It leaves the log where it likes, also more than once.
+        lost[1].clone(),
+        entry("ada person", at(2), goes("ada")),
+        // Whether its signer may is for its readers.
+        entry(
+            "vera person",
+            at(3),
+            Change::Removal {
+                by: team.id("vera"),
+                departed: team.departed("mina"),
+            },
+        ),
+    ];
+    assert_eq!(team.run("vera", &keep(&kept[0])), Ok(Reply::Done));
+    for (what, entry, refusal) in &cases {
+        let refused = team.run("vera", &keep(entry));
+        assert_eq!(refused.as_ref(), Err(refusal), "{what}");
+    }
+    for entry in &kept {
+        assert_eq!(team.run("vera", &keep(entry)), Ok(Reply::Done));
+    }
+    assert_eq!(team.membership_read_by("mina").1, kept);
+    assert!(team.hello("mina").is_ok() && team.hello("ada").is_ok());
+
+    // An id that is given a second time keeps its first key.
+    let again = Member {
+        person_key: TestKeys::public("eve person"),
+        ..theo.clone()
+    };
+    let again = entry(
+        "ada person",
+        after(&lost[0]),
+        Change::Member {
+            by: team.id("ada"),
+            member: again,
+        },
+    );
+    let goes = |key: &str| keep(&entry(key, after(&again), theo_goes.clone()));
+    let (by_eve, by_theo) = (goes("eve person"), goes("theo person"));
+    assert_eq!(team.run("vera", &keep(&again)), Ok(Reply::Done));
+    assert_eq!(team.run("vera", &by_eve), Err(unsigned()));
+    assert_eq!(team.run("vera", &by_theo), Ok(Reply::Done));
+}
+
+/// They come behind the log, which says how to read them.
+#[test]
+fn what_is_kept_beside_the_log_is_read_after_it() {
+    let (mut team, lost) = raced();
+    for entry in &lost {
+        assert_eq!(team.run("ada", &keep(entry)), Ok(Reply::Done));
+    }
+    for (after, have, limit, entries, superseded, more) in [
+        (0, 0, 3, 3, 0, true),
+        // The log fills the page, and something is left behind it.
+        (0, 0, 4, 4, 0, true),
+        (0, 0, 5, 4, 1, true),
+        (0, 0, 6, 4, 2, false),
+        (3, 1, 2, 1, 1, false),
+        (4, 0, 1, 0, 1, true),
+        (4, 2, 10, 0, 0, false),
+        (4, u64::MAX, 10, 0, 0, false),
+    ] {
+        let case = (after, have, limit);
+        let Ok(Answer::Members(page)) = team.ask("zoe", &log_after(after, have, limit)) else {
+            panic!("a page");
+        };
+        let found = (page.entries.len(), page.superseded.len(), page.more);
+        assert_eq!(found, (entries, superseded, more), "{case:?}");
+        let from = (have as usize).min(lost.len());
+        let beside: Vec<_> = page.superseded.into_iter().map(|it| it.entry).collect();
+        assert_eq!(beside, lost[from..from + superseded], "{case:?}");
+    }
+}
+
+/// Anyone can sign such entries without end.
+#[test]
+fn only_so_many_entries_are_kept_beside_the_log() {
+    let (mut team, _) = raced();
+    team.without_hurry();
+    let at = LogHead {
+        seq: 3,
+        hash: team.host.hash_at(3).expect("an entry"),
+    };
+    let departed = team.departed("vera");
+    let leaves = |at_ms: u64| {
+        let departed = Departed {
+            at_ms,
+            ..departed.clone()
+        };
+        keep(&entry("vera person", at, Change::Leave { departed }))
+    };
+    let most = u64::from(dure_team::admission::ORGANIZATION_SUPERSEDED.default.max);
+    for at_ms in 0..most {
+        assert_eq!(team.run("vera", &leaves(at_ms)), Ok(Reply::Done));
+    }
+    assert!(matches!(
+        team.run("vera", &leaves(most)),
+        Err(Refusal::Limited { limit, until_ms: None, .. })
+            if limit.as_str() == "organization.superseded"
+    ));
+    // Nor as fast as they like.
+    let (mut team, _) = raced();
+    let limited = (0..most).find_map(|at_ms| team.run("vera", &leaves(at_ms)).err());
+    assert!(matches!(
+        limited,
+        Some(Refusal::Limited { limit, until_ms: Some(_), .. })
+            if limit.as_str() == "member.changes"
+    ));
+}
+
 /// Nothing of a member's is given to another, whatever an owner signs.
 #[test]
 fn no_member_gives_way_to_another() {
@@ -748,6 +1019,30 @@ fn no_member_gives_way_to_another() {
     ] {
         assert_eq!(before.run("mina", &back), Err(Refusal::KeyInUse), "{what}");
     }
+
+    // Nor an id that is no person's: an open invite is a principal too.
+    let open = before.invite("zoe", "organization.member", &[]);
+    let invite = PrincipalId::of_invite(&open.invite);
+    let Change::Member { by, member } = &entries[3].entry.statement.change else {
+        panic!("Theo came");
+    };
+    let mut device = entries[3].device.clone().expect("his device").statement;
+    device.principal = invite.clone();
+    let as_the_invite = Command::ExtendLog {
+        entry: Box::new(before.next_entry(
+            "mina",
+            Change::Member {
+                by: by.clone(),
+                member: Member {
+                    principal: invite,
+                    ..member.clone()
+                },
+            },
+        )),
+        device_certificate: Some(Box::new(signed(&org(HARBOR), "theo person", device))),
+    };
+    assert_eq!(by, &before.id("mina"));
+    assert_eq!(before.run("ada", &as_the_invite), Err(Refusal::KeyInUse));
 
     // Someone who was turned away under a handle that is a member's since.
     let mut team = Team::founded("mina");

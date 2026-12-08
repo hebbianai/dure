@@ -22,8 +22,7 @@ use std::fmt;
 
 pub use attestation::{Attestation, SentCommand};
 pub use certificate::{DeviceCertificate, Invitation, InviteStatement, MemberDevice};
-pub(crate) use credential::MEMBER_DEVICE;
-pub use credential::{Credential, HostFingerprint, Opener, Session};
+pub use credential::{Credential, HostFingerprint, MEMBER_DEVICE, Opener, Session};
 pub(crate) use hex::hex_bytes;
 pub use input::SigningInput;
 pub use join::{
@@ -32,13 +31,13 @@ pub use join::{
 };
 pub use key::PublicKey;
 pub use log::{
-    Change, Departed, Entry, EntryHash, LogEntry, LogHead, LoggedPerson, Member, Membership,
-    MembershipLog,
+    Change, Departed, Entry, EntryHash, Gone, LogEntry, LogHead, LoggedPerson, Member, Membership,
+    MembershipLog, Seen,
 };
 pub use signature::{Content, MessageName, MessageSignature, Place, Version, Written};
 pub use statement::{NotSigned, Signed, Statement};
 pub use uses::{KeyUses, SentHello, Use};
-pub use verify::{InvalidEntry, Trust, Unverified};
+pub use verify::{Broken, InvalidEntry, NoAuthority, Trust, Unverified};
 
 /// Why a text is not the key, signature or credential it was offered as.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

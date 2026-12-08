@@ -11,8 +11,8 @@ use crate::id::{
     RoleName,
 };
 use crate::identity::{
-    Commitment, DeviceCertificate, InviteStatement, JoinAnswer, JoinRequest, LoggedPerson, Member,
-    MemberDevice, PublicKey, Random,
+    Commitment, DeviceCertificate, Gone, InviteStatement, JoinAnswer, JoinRequest, LoggedPerson,
+    Member, MemberDevice, PublicKey, Random,
 };
 use crate::principal::{
     DeviceFacts, OrganizationFacts, OrganizationKind, PrincipalFacts, Standing,
@@ -57,8 +57,7 @@ pub struct Person {
     /// wait for it. Whoever has one stays on record for good, since what
     /// they wrote does.
     pub came: Option<u64>,
-    /// The entry that took them out, or with which they left.
-    pub gone: Option<u64>,
+    pub gone: Option<Gone>,
     /// How they asked to join. `None` for who founded the organization, and
     /// for someone a host learned of only from the log.
     pub join: Option<Join>,
@@ -80,7 +79,7 @@ impl Person {
     pub fn logged(&self) -> Option<LoggedPerson> {
         Some(LoggedPerson {
             member: self.member(),
-            came: self.came?,
+            came: Some(self.came?),
             gone: self.gone,
         })
     }
