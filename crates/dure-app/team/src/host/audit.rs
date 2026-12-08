@@ -19,7 +19,7 @@ use super::search::searched;
 use super::{Caller, Change, Command, Host, Query, Refusal};
 use crate::audit::{AuditEntry, AuditRecord, Denial, GENESIS, MAX_DENIALS_RECORDED, seal, window};
 use crate::names::action;
-use crate::policy::{Actor, Attested, Context, DenyReason, MAX_PAGE};
+use crate::policy::{Actor, Context, DenyReason, MAX_PAGE};
 use crate::resource::ResourceRef;
 
 /// What was asked of a host.
@@ -222,15 +222,11 @@ impl Host<'_> {
     /// device of theirs when it names none ([`Host::allows_anywhere`]). No
     /// agent may.
     fn reads_audit(&self, actor: &Actor, now_ms: i64) -> bool {
-        let confirmed = Context {
-            now_ms,
-            attested: Attested::Present,
-        };
         let organization = self.organization_ref();
         let reads = action::AUDIT_READ;
         match actor.device {
-            Some(_) => self.allows(actor, action::of(reads), &organization, &confirmed),
-            None => self.allows_anywhere(actor, reads, &organization, &confirmed),
+            Some(_) => self.could(actor, reads, &organization, now_ms),
+            None => self.allows_anywhere(actor, reads, &organization, now_ms),
         }
     }
 

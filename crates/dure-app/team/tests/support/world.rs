@@ -6,15 +6,17 @@
 
 use dure_team::admission::{Limit, LimitPlace};
 use dure_team::conversation::Visibility;
-use dure_team::home::{HomeAgent, Moved, Observed, TurnCause, chain, observe};
+use dure_team::home::{HomeAgent, Moved, Observed, TurnCause, chain, for_person, observe};
 use dure_team::host::{Answer, Caller, Command, Listed, Query, Refusal, Reply};
 use dure_team::id::{
-    AgentRef, ClientId, HomeId, LimitKind, OrgId, PrincipalId, PrincipalKind, RelationId,
-    ResourceId, RoleName, TurnId,
+    AgentRef, ClientId, DeviceId, HomeId, KeystoreClass, LimitKind, OrgId, PrincipalId,
+    PrincipalKind, RelationId, ResourceId, RoleName, TurnId,
 };
 use dure_team::memory::{Link, LinkRefusal, MemoryHome, MemoryHost};
 use dure_team::policy::{Attested, Condition, Context, Policy, RelationRow, Subject};
-use dure_team::principal::{OrganizationFacts, OrganizationKind, PrincipalFacts, Standing};
+use dure_team::principal::{
+    DeviceFacts, OrganizationFacts, OrganizationKind, PrincipalFacts, Standing,
+};
 use dure_team::resource::{ResourceRef, Scope};
 
 pub const NOW: i64 = 1_000;
@@ -49,11 +51,28 @@ pub struct World {
     turns: u64,
 }
 
-/// A person's caller on a device that holds the organization's key.
+/// The device each person of an organization made here has, whose keystore
+/// lets only the app use its key.
+pub fn device_of(person: &str) -> DeviceId {
+    DeviceId::new(format!("mdev-{person}")).expect("a device id")
+}
+
+/// Puts that device on record.
+pub fn add_device_of(host: &mut MemoryHost, person: &str) {
+    let device = DeviceFacts {
+        principal: principal(person),
+        standing: Standing::Active,
+        expires_at_ms: None,
+        keystore: KeystoreClass::new(KeystoreClass::OS_BOUND).expect("valid"),
+    };
+    host.policy_facts().add_device(device_of(person), device);
+}
+
+/// A person's caller on their device, which says that they are there.
 pub fn caller(person: &str) -> Caller {
     Caller {
         principal: principal(person),
-        device: None,
+        device: Some(device_of(person)),
         home: None,
         acting: None,
         context: Context {
@@ -106,6 +125,7 @@ pub fn organization(id: &str, kind: OrganizationKind, people: &[(&str, &[&str])]
                 expires_at_ms: None,
             },
         );
+        add_device_of(&mut host, name);
         for role in *roles {
             host.policy_facts().add_row(RelationRow {
                 id: RelationId::new(format!("r-{name}-{role}")).expect("valid"),
@@ -213,6 +233,20 @@ impl World {
             to,
         };
         self.run("prn-mina", command).expect("the limit is set");
+    }
+
+    /// Sends a command that `person` confirmed on their device, through
+    /// their backend, which says what it knows of its own agents.
+    pub fn confirmed(&mut self, person: &str, command: &Command) -> Result<Reply, LinkRefusal> {
+        let backend = self.home_of(person);
+        let at = caller_at(person, backend.id().as_str());
+        let commands = for_person(&*backend, &org(HARBOR), command).map_err(LinkRefusal::Home)?;
+        let mut reply = Reply::Done;
+        for command in &commands {
+            let ran = self.host.run(&self.policy, &at, command);
+            reply = ran.map_err(LinkRefusal::Host)?;
+        }
+        Ok(reply)
     }
 
     /// Sends a command as one of `owner`'s agents, through the owner's

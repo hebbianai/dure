@@ -22,8 +22,8 @@ use dure_team::resource::{ResourceRef, Scope};
 use dure_team::retention::Retention;
 use serde::Deserialize;
 use support::world::{
-    HARBOR, NOW, World, agent, caller, caller_at, caller_when, conversation, member_row, org,
-    principal,
+    HARBOR, NOW, World, add_device_of, agent, caller, caller_at, caller_when, conversation,
+    member_row, org, principal,
 };
 
 #[derive(Deserialize)]
@@ -642,16 +642,18 @@ fn a_denial_is_recorded_once_per_window_whoever_was_denied() {
         world.ask("prn-mina", timeline("theirs")),
         Err(no_grant.clone())
     );
-    // A device that does not hold the organization's key is another
-    // reason, and so another entry.
-    let mut unattested = caller("prn-mina");
-    unattested.context.attested = Attested::No;
+    // What comes from no device is another reason, and so another entry. It
+    // says that Mina is there, and that counts for nothing.
+    let deviceless = Caller {
+        device: None,
+        ..caller("prn-mina")
+    };
     let audit = Query::Audit {
         after: 0,
         limit: 10,
     };
     assert_eq!(
-        world.host.ask(&world.policy, &unattested, &audit),
+        world.host.ask(&world.policy, &deviceless, &audit),
         Err(Refusal::Denied(DenyReason::NeedsAttestation))
     );
     assert_eq!(
@@ -1101,6 +1103,7 @@ fn a_search_of_everything_is_recorded_when_it_covers_anything() {
             expires_at_ms: Some(NOW + 1),
         },
     );
+    add_device_of(&mut world.host, "prn-ines");
     let searches = |world: &World, at: i64| {
         let asker = caller_when("prn-ines", at);
         let asked = world.host.ask(&world.policy, &asker, &everywhere);
