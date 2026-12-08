@@ -43,6 +43,8 @@ const PEOPLE: &[(&str, Standing, &[&str])] = &[
 const DEVICES: &[(&str, &str, Standing)] = &[
     ("dev-mina", "prn-mina", Standing::Active),
     ("dev-theo", "prn-theo", Standing::Active),
+    ("dev-theo-2", "prn-theo", Standing::Active),
+    ("dev-theo-1", "prn-theo", Standing::Pending),
     ("dev-zoe-old", "prn-zoe", Standing::Removed),
 ];
 

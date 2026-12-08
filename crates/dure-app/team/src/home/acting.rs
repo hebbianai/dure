@@ -3,6 +3,7 @@
 
 use super::inbox::known_in;
 use super::{HomeAgent, HomeChange, HomeFacts, HomeRefusal, Origin, TeamOrigin, Turn};
+use crate::conversation::MAX_BODY_BYTES;
 use crate::host::{Acting, Command};
 use crate::id::{AgentRef, OrgId, PrincipalId};
 use crate::policy::MAX_MANAGERS;
@@ -33,12 +34,18 @@ pub fn act(
 /// An agent's command as it leaves its backend: what looks like a secret is
 /// taken out of what the agent wrote before it goes anywhere. The host does
 /// the same again when it arrives.
-pub fn outgoing(command: &Command) -> Command {
+///
+/// A text longer than a message may be is not sent, and nothing reads
+/// through it: the host would refuse it for its length whatever it held.
+pub fn outgoing(command: &Command) -> Result<Command, HomeRefusal> {
     let mut command = command.clone();
     if let Command::Post { body, .. } | Command::Edit { body, .. } = &mut command {
+        if body.len() > MAX_BODY_BYTES {
+            return Err(HomeRefusal::TooLong);
+        }
         *body = redact(body).text;
     }
-    command
+    Ok(command)
 }
 
 /// A person's command as it leaves their backend: the commands to send in
@@ -64,10 +71,13 @@ pub fn for_person(
             agent: agent.clone(),
             managers: chain(facts, agent, organization)?,
         }]),
-        Command::SeatAgent { agent: seated, .. } => {
+        // Seating an agent, and opening a direct conversation with one,
+        // both seat it beside whoever manages it. So the host is told who
+        // that is now, first.
+        Command::SeatAgent { agent: seated, .. } | Command::OpenDm { with: seated, .. } => {
             let mut commands = Vec::new();
-            // Someone else's agent is asked of the host as it is: this
-            // backend knows nothing of who manages it.
+            // Someone else's agent, or a person, is asked of the host as
+            // it is: this backend knows nothing of who manages it.
             if let Some(agent) = facts.agent_of(organization, seated) {
                 commands.push(Command::SetManagers {
                     agent: seated.clone(),

@@ -827,6 +827,126 @@ fn someone_who_only_views_the_organization_gains_nothing_by_being_written_to() {
         .open_dm("prn-theo", "dm-theo-zoe", &principal("prn-zoe"), "general")
         .expect("opened");
     world.post("prn-zoe", "dm-theo-zoe", None, "hello", &[]);
+
+    // Vera is made a member of Harbor. Her place in what was opened while
+    // she only viewed it is the organization's to give: opened again, by
+    // either of them, it is hers as a member's.
+    let member = RelationRow {
+        id: RelationId::new("r-org-vera-member").expect("valid"),
+        subject: Subject::Principal {
+            id: principal("prn-vera"),
+        },
+        role: RoleName::new("organization.member").expect("valid"),
+        object: ResourceRef::new(
+            Scope::Organization(org(HARBOR)),
+            ResourceKind::new("organization").expect("valid"),
+            ResourceId::new(HARBOR).expect("valid"),
+        ),
+        condition: Condition::default(),
+    };
+    world.host.policy_facts().add_row(member);
+    let answer = world.message("dm-theo-vera", None, "yes?", &[]);
+    assert_eq!(world.run("prn-vera", answer.clone()), denied);
+    let again = world.open_dm("prn-vera", "unused", &principal("prn-theo"), "general");
+    assert_eq!(
+        again,
+        Ok(Reply::Conversation {
+            id: conversation("dm-theo-vera")
+        })
+    );
+    assert!(matches!(
+        world.run("prn-vera", answer),
+        Ok(Reply::Posted { .. })
+    ));
+    // Opening it once more writes nothing: she has the place she should.
+    let written = world.host.written();
+    world
+        .open_dm("prn-theo", "unused", &principal("prn-vera"), "general")
+        .expect("opened");
+    assert_eq!(world.host.written(), written);
+    // And when she no longer takes part, she reads only again.
+    world
+        .host
+        .policy_facts()
+        .remove_row(&RelationId::new("r-org-vera-member").expect("valid"));
+    world
+        .open_dm("prn-theo", "unused", &principal("prn-vera"), "general")
+        .expect("opened");
+    let more = world.message("dm-theo-vera", None, "and now?", &[]);
+    assert_eq!(world.run("prn-vera", more), denied);
+    let read = world.ask("prn-vera", timeline("dm-theo-vera", Range::Latest, 10));
+    assert!(matches!(read, Ok(Answer::Messages(_))), "{read:?}");
+}
+
+#[test]
+fn a_list_of_conversations_names_nothing_its_reader_may_not_list() {
+    let mut world = World::harbor();
+    // In the order of their ids: a private channel, an open one, a private
+    // one, an open one.
+    world.channel("prn-mina", "a-private", Visibility::Private);
+    world.channel("prn-mina", "b-open", Visibility::Open);
+    world.channel("prn-mina", "c-private", Visibility::Private);
+    world.channel("prn-mina", "d-open", Visibility::Open);
+    world.join("prn-zoe", "b-open");
+    // Zoe was in one of the private ones for a while: that row has run
+    // out, and is still stored.
+    let lapsed = RelationRow {
+        condition: Condition {
+            expires_at_ms: Some(support::world::NOW - 1),
+            ..Condition::default()
+        },
+        ..support::world::member_row("r-c-zoe", "prn-zoe", "c-private")
+    };
+    world.host.policy_facts().add_row(lapsed);
+    let bot = world.register("prn-theo", "bot", None);
+    let _ = bot;
+
+    // Read a page at a time, each page says where the next begins. That
+    // is always a conversation its reader was just listed: never one that
+    // was passed over, which would tell them it is there.
+    let paged = |world: &World, caller: &dure_team::host::Caller| {
+        let mut listed = Vec::new();
+        let mut after = None;
+        for _ in 0..10 {
+            let query = Query::Conversations { after, limit: 1 };
+            let Ok(Answer::Conversations { items, next, .. }) =
+                world.host.ask(&world.policy, caller, &query)
+            else {
+                panic!("a page of conversations");
+            };
+            listed.extend(items.iter().map(|item| item.conversation.id.to_string()));
+            if let Some(next) = &next {
+                assert!(
+                    listed.contains(&next.to_string()),
+                    "the next page starts at {next}, which was not listed"
+                );
+            }
+            after = next;
+            if after.is_none() {
+                return listed;
+            }
+        }
+        panic!("a list that never ends");
+    };
+    assert_eq!(
+        paged(&world, &support::world::caller("prn-zoe")),
+        ["b-open", "d-open"]
+    );
+    assert_eq!(
+        paged(&world, &support::world::caller("prn-mina")),
+        ["a-private", "b-open", "c-private", "d-open"]
+    );
+    // Someone who is nobody in Harbor, and an agent seated nowhere, are
+    // listed nothing and told of nothing.
+    assert!(paged(&world, &support::world::caller("prn-ines")).is_empty());
+    let as_bot = dure_team::host::Caller {
+        acting: Some(dure_team::host::Acting {
+            agent: world.theo_principal("bot"),
+            for_delivery: None,
+        }),
+        ..support::world::caller_at("prn-theo", "home-theo")
+    };
+    assert!(paged(&world, &as_bot).is_empty());
 }
 
 #[test]
@@ -950,4 +1070,43 @@ fn whoever_may_not_read_a_conversation_learns_nothing_of_its_messages() {
         };
         assert_eq!(world.run("prn-mina", edit), Err(Refusal::UnknownMessage));
     }
+}
+
+#[test]
+fn seating_and_unseating_ask_before_they_look() {
+    let mut world = World::harbor();
+    world.channel("prn-mina", "general", Visibility::Open);
+    world.channel("prn-mina", "plans", Visibility::Private);
+    world.join("prn-theo", "general");
+    world.join("prn-zoe", "general");
+    world
+        .open_dm("prn-mina", "dm-mina-zoe", &principal("prn-zoe"), "general")
+        .expect("opened");
+    let bot = world.register("prn-theo", "bot", None);
+    let lead = world.register("prn-mina", "lead", None);
+    let written = world.host.written();
+
+    // Theo seats his bot where he has no leave to: a private channel he
+    // is not in, a direct conversation of two other people, and a
+    // conversation that does not exist. Each is refused him alike. Told
+    // apart, they would say what is there and what kind of thing it is.
+    let denied = Err(Refusal::Denied(DenyReason::NoGrant));
+    for id in ["plans", "dm-mina-zoe", "nowhere"] {
+        assert_eq!(world.seat("prn-theo", id, &bot), denied, "{id}");
+    }
+    // Taking an agent out asks whose agent it is before the seat is
+    // looked for. Mina's lead has no seat anywhere, and Theo is told he
+    // may not, not that there was nothing to do.
+    for id in ["general", "plans", "dm-mina-zoe", "nowhere"] {
+        let unseat = Command::UnseatAgent {
+            conversation: conversation(id),
+            agent: lead.clone(),
+        };
+        assert_eq!(
+            world.run("prn-theo", unseat),
+            Err(Refusal::Denied(DenyReason::Reserved)),
+            "{id}"
+        );
+    }
+    assert_eq!(world.host.written(), written);
 }

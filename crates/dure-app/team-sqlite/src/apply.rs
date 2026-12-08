@@ -265,6 +265,7 @@ impl Writer<'_> {
             .map_err(|_| StoreError::Conflict("audit entry"))?;
         let values = params![
             bound(entry.seq),
+            entry.form,
             entry.previous_hash,
             entry.hash,
             record.at_ms,

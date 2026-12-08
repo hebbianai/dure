@@ -8,7 +8,7 @@
     },
     {
       "name": "a key by its prefix",
-      "text": "use sk-aaaaaaaaaaaaaaaaaaaaaaaa for now",
+      "text": "use sk-a1B2c3D4e5F6g7H8i9J0k1L2 for now",
       "redacted": "use [redacted] for now",
       "found": ["key"]
     },
@@ -19,7 +19,7 @@
     },
     {
       "name": "a prefix inside a word begins no key",
-      "text": "a mask-aaaaaaaaaaaaaaaaaaaaaaaa, a task-aaaaaaaaaaaaaaaaaaaaaaaa and my_sk-aaaaaaaaaaaaaaaaaaaaaaaa",
+      "text": "a mask-a1B2c3D4e5F6g7H8i9J0k1L2, a task-a1B2c3D4e5F6g7H8i9J0k1L2 and my_sk-a1B2c3D4e5F6g7H8i9J0k1L2",
       "found": []
     },
     {
@@ -30,7 +30,7 @@
     },
     {
       "name": "a source host's token",
-      "text": "push with ghp_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "text": "push with ghp_x1Y2x3Y4x5Y6x7Y8x9Y0x1Y2x3Y4x5Y6x7Y8",
       "redacted": "push with [redacted]",
       "found": ["token"]
     },
@@ -53,7 +53,7 @@
     },
     {
       "name": "a credential after Bearer",
-      "text": "Authorization: Bearer abcdefghijklmnop",
+      "text": "Authorization: Bearer a1b2c3d4e5f6g7h8",
       "redacted": "Authorization: Bearer [redacted]",
       "found": ["token"]
     },
@@ -137,7 +137,7 @@
     },
     {
       "name": "a secret name whose value is a key",
-      "text": "SERVICE_API_KEY=sk-aaaaaaaaaaaaaaaaaaaaaaaa",
+      "text": "SERVICE_API_KEY=sk-a1B2c3D4e5F6g7H8i9J0k1L2",
       "redacted": "SERVICE_API_KEY=[redacted]",
       "found": ["secret_assignment"]
     },
@@ -160,7 +160,7 @@
     },
     {
       "name": "several in one text, each kind named once",
-      "text": "key sk-aaaaaaaaaaaaaaaaaaaaaaaa, again sk-aaaaaaaaaaaaaaaaaaaaaaaa, postgres://u:p@h and dure-team:1:x",
+      "text": "key sk-a1B2c3D4e5F6g7H8i9J0k1L2, again sk-a1B2c3D4e5F6g7H8i9J0k1L2, postgres://u:p@h and dure-team:1:x",
       "redacted": "key [redacted], again [redacted], postgres://u:[redacted]@h and [redacted]",
       "found": ["key", "credentialed_url", "invite"]
     },
@@ -177,13 +177,13 @@
     },
     {
       "name": "exactly as long as a key must be",
-      "text": "sk-aaaaaaaaaaaaaaaaaaaa",
+      "text": "sk-a1b2c3d4e5f6g7h8i9j0",
       "redacted": "[redacted]",
       "found": ["key"]
     },
     {
       "name": "one short of a key",
-      "text": "sk-aaaaaaaaaaaaaaaaaaa",
+      "text": "sk-a1b2c3d4e5f6g7h8i9j",
       "found": []
     },
     {
@@ -198,13 +198,13 @@
     },
     {
       "name": "exactly as long as a credential after Bearer must be",
-      "text": "Bearer abcdefghijkl",
+      "text": "Bearer a1b2c3d4e5f6",
       "redacted": "Bearer [redacted]",
       "found": ["token"]
     },
     {
       "name": "one short of a credential, and no blank after Bearer",
-      "text": "Bearer abcdefghijk and BearerABCDEFGHIJKLMNOP",
+      "text": "Bearer a1b2c3d4e5f and BearerA1B2C3D4E5F6G7H8",
       "found": []
     },
     {
@@ -242,6 +242,75 @@
       "name": "a name too long to be looked at",
       "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx_token=abcdefgh1234",
       "found": []
+    },
+    {
+      "name": "a name that begins as a key does is no key: nothing in it is made by a machine",
+      "text": "npm_config_strict_peer_dependencies=false, sk-learn-is-a-python-library-for-you and ASIA_PACIFIC_REGION_NAME",
+      "found": []
+    },
+    {
+      "name": "the word Bearer before a word is no credential",
+      "text": "The API uses Bearer authentication. Send a Bearer Authentication header.",
+      "found": []
+    },
+    {
+      "name": "a key of capitals alone",
+      "text": "AKIAIOSFODNNEXAMPLEX",
+      "redacted": "[redacted]",
+      "found": ["key"]
+    },
+    {
+      "name": "a key begins where a token begins, not after a hyphen inside one",
+      "text": "x-sk-a1B2c3D4e5F6g7H8i9J0k1L2",
+      "found": []
+    },
+    {
+      "name": "a PGP private key block",
+      "text": "-----BEGIN PGP PRIVATE KEY BLOCK-----\nlQOYBF\n-----END PGP PRIVATE KEY BLOCK-----\nend",
+      "redacted": "[redacted]\nend",
+      "found": ["private_key"]
+    },
+    {
+      "name": "a token where an address has its name, before a password",
+      "text": "https://ghp_x1Y2x3Y4x5Y6x7Y8x9Y0x1Y2x3Y4x5Y6x7Y8:x-oauth-basic@github.com/o/r.git",
+      "redacted": "https://[redacted]:[redacted]@github.com/o/r.git",
+      "found": ["token", "credentialed_url"]
+    },
+    {
+      "name": "a key in the name a secret is given to",
+      "text": "a.sk-a1B2c3D4e5F6g7H8i9J0k1L2.token=abcdefgh1234",
+      "redacted": "a.[redacted].token=[redacted]",
+      "found": ["key", "secret_assignment"]
+    },
+    {
+      "name": "a private key given to a name goes whole",
+      "text": "PRIVATE_KEY=-----BEGIN RSA PRIVATE KEY-----\nMIIE\nabcd\n-----END RSA PRIVATE KEY-----\nnext",
+      "redacted": "PRIVATE_KEY=[redacted]\nnext",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a key after a line break that is written out, as text quoted in a document has it",
+      "text": "{\"note\": \"the key:\\nsk-a1B2c3D4e5F6g7H8i9J0k1L2\"}",
+      "redacted": "{\"note\": \"the key:\\n[redacted]\"}",
+      "found": ["key"]
+    },
+    {
+      "name": "an invite's scheme in an address is no invite, the first time or the second",
+      "text": "https://dure-team:pw@h",
+      "redacted": "https://dure-team:[redacted]@h",
+      "found": ["credentialed_url"]
+    },
+    {
+      "name": "a key right after what was taken out is taken out too",
+      "text": "-----BEGIN PRIVATE KEY-----\nMIIB\n-----END PRIVATE KEY-----sk-a1B2c3D4e5F6g7H8i9J0k1L2",
+      "redacted": "[redacted][redacted]",
+      "found": ["private_key", "key"]
+    },
+    {
+      "name": "a value that holds what was taken out is not taken again",
+      "text": "token=token=\" aaaaaaaa\"",
+      "redacted": "token=token=\"[redacted]\"",
+      "found": ["secret_assignment"]
     }
   ]
 }

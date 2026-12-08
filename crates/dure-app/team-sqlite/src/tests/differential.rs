@@ -16,7 +16,7 @@ use dure_team::id::{
     ResourceId, RoleName,
 };
 use dure_team::memory::MemoryHost;
-use dure_team::policy::Context;
+use dure_team::policy::{Context, Policy};
 use dure_team::resource::{ResourceRef, Scope};
 
 use super::support::{
@@ -573,13 +573,13 @@ fn odd_rows() -> Vec<Change> {
     let mut rows: Vec<_> = conditions
         .iter()
         .map(|(id, condition)| {
-            let on = resource("conversation", "cnv-odd");
+            let on = resource("conversation", "abc-odd");
             let mut row = person_row(id, "prn-theo", "conversation.member", on);
             row.condition = serde_json::from_str(condition).expect("a condition");
             row
         })
         .collect();
-    let on = resource("conversation", "cnv-odd");
+    let on = resource("conversation", "abc-odd");
     rows.push(set_row(
         "odd-set",
         "organization.owner",
@@ -597,7 +597,7 @@ async fn compare(both: &Both, script: &Script) {
         .conversations
         .iter()
         .cloned()
-        .chain(["cnv-odd", "no-such"].map(|id| ResourceId::new(id).expect("an id")))
+        .chain(["abc-odd", "no-such"].map(|id| ResourceId::new(id).expect("an id")))
         .collect();
     let clients: Vec<ClientId> = (1..=script.clients + 1)
         .map(|client| ClientId::new(format!("c-{client}")).expect("an id"))
@@ -616,6 +616,12 @@ const SIZES: [usize; 5] = [0, 1, 3, 50, usize::MAX];
 fn policy_lookups(memory: &dyn HostFacts, store: &dyn HostFacts, conversations: &[ResourceId]) {
     for person in people() {
         assert_eq!(store.principal(&person), memory.principal(&person));
+        for limit in SIZES {
+            assert_eq!(
+                store.devices_of(&person, limit),
+                memory.devices_of(&person, limit)
+            );
+        }
     }
     for device in devices() {
         assert_eq!(store.device(&device), memory.device(&device));
@@ -695,17 +701,25 @@ fn policy_lookups(memory: &dyn HostFacts, store: &dyn HostFacts, conversations: 
         }
     }
     let scopes = [org(HARBOR), org("org-other")].map(Scope::Organization);
+    let policy = Policy::v1();
+    let every: Vec<RoleName> = policy.roles().map(|(name, _)| name.clone()).collect();
+    let member = RoleName::new("conversation.member").expect("a role");
+    let set_roles = [&[], std::slice::from_ref(&member), every.as_slice()];
+    let last = conversations.last();
     for person in people() {
-        for scope in &scopes {
+        for (scope, set_roles) in scopes
+            .iter()
+            .flat_map(|scope| set_roles.map(|roles| (scope, roles)))
+        {
             for kind in ["organization", "conversation", "message"] {
                 let kind = resource(kind, "any").kind;
-                let last = conversations.last();
                 for after in [None, conversations.first(), last] {
-                    for limit in [1, 4, usize::MAX] {
+                    for limit in [0, 1, 2, 4, usize::MAX] {
                         assert_eq!(
-                            store.candidate_objects(&person, scope, &kind, after, limit),
-                            memory.candidate_objects(&person, scope, &kind, after, limit),
-                            "{person} {kind} after {after:?}"
+                            store.candidate_objects(&person, scope, &kind, set_roles, after, limit),
+                            memory
+                                .candidate_objects(&person, scope, &kind, set_roles, after, limit),
+                            "{person} {kind} {set_roles:?} after {after:?}"
                         );
                     }
                 }
@@ -769,11 +783,17 @@ fn conversation_lookups(
                     memory.replies(conversation, seq, *range, 3)
                 );
             }
-            for limit in SIZES {
-                assert_eq!(
-                    store.followers(conversation, seq, limit),
-                    memory.followers(conversation, seq, limit)
-                );
+            for after in [
+                None,
+                Some(principal("prn-mina")),
+                Some(principal("prn-theo")),
+            ] {
+                for limit in SIZES {
+                    assert_eq!(
+                        store.followers(conversation, seq, after.as_ref(), limit),
+                        memory.followers(conversation, seq, after.as_ref(), limit)
+                    );
+                }
             }
             for person in people() {
                 assert_eq!(
@@ -933,38 +953,4 @@ async fn a_watcher_behind_what_is_kept_of_the_log_gets_the_same() {
         )
         .await;
     assert!(matches!(denied, Err(Refusal::Denied(_))), "{denied:?}");
-}
-
-/// Whoever says again that they follow a thread is the last who did, and
-/// whoever stops is not counted.
-#[tokio::test]
-async fn followers_come_in_the_order_they_last_said_so() {
-    let mut both = Both::harbor().await;
-    let general = both.general().await;
-    for person in ["prn-theo", "prn-zoe"] {
-        let join = Command::Join {
-            conversation: general.clone(),
-        };
-        both.run(&caller(person, NOW), &join).await.expect("joined");
-    }
-    both.post("prn-mina", &general, None, "a thread").await;
-    let said = [
-        ("prn-theo", true),
-        ("prn-zoe", true),
-        ("prn-theo", false),
-        ("prn-theo", true),
-        ("prn-mina", false),
-    ];
-    for (person, on) in said {
-        let follow = Command::FollowThread {
-            conversation: general.clone(),
-            seq: 1,
-            on,
-        };
-        both.run(&caller(person, NOW), &follow).await.expect("said");
-    }
-    let memory = both.memory.followers(&general, 1, 9);
-    let store = look(&both.store, move |facts| facts.followers(&general, 1, 9)).await;
-    assert_eq!(store.expect("looked up"), memory);
-    assert_eq!(memory, ["prn-zoe", "prn-theo"].map(principal));
 }

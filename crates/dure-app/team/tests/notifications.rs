@@ -3,14 +3,16 @@
 
 mod support;
 
-use dure_team::admission::{CounterKey, Limit, LimitPlace, MEMBER_ALERTS};
+use dure_team::admission::{CounterKey, Limit, LimitPlace, MEMBER_ALERTS, MEMBER_RELAY_ALERTS};
 use dure_team::conversation::{Range, Visibility};
 use dure_team::host::{Answer, Change, Chosen, Command, HostFacts, Query, Refusal, Reply};
-use dure_team::id::{PrincipalKind, RelationId, ResourceId, ResourceKind, RoleName};
+use dure_team::id::{DeviceId, PrincipalKind, RelationId, ResourceId, ResourceKind, RoleName};
 use dure_team::memory::LinkRefusal;
-use dure_team::notify::{Level, MAX_FOLLOWERS_ALERTED, MAX_MUTED, NotificationPref};
+use dure_team::notify::{
+    Level, MAX_FOLLOWERS_ALERTED, MAX_FOLLOWERS_READ, MAX_MUTED, NotificationPref,
+};
 use dure_team::policy::{Condition, DenyReason, RelationRow, Subject};
-use dure_team::principal::{PrincipalFacts, Standing};
+use dure_team::principal::{DeviceFacts, PrincipalFacts, Standing};
 use dure_team::resource::{ResourceRef, Scope};
 use support::world::{HARBOR, NOW, World, agent, caller, conversation, member_row, org, principal};
 
@@ -230,7 +232,7 @@ fn a_reply_alerts_whoever_follows_its_thread() {
     world.post("prn-theo", "general", Some(1), "one more thing", &[]);
     assert_eq!(
         alerted(&world, &mut seen),
-        ["prn-zoe general 5 thread", "prn-vera general 5 thread"]
+        ["prn-vera general 5 thread", "prn-zoe general 5 thread"]
     );
     assert_eq!(following(&world, "prn-theo", 1), Some(false));
     // And follows again by saying so.
@@ -264,19 +266,19 @@ fn a_reply_alerts_whoever_follows_its_thread() {
 }
 
 #[test]
-fn a_reply_alerts_only_so_many_followers() {
+fn a_reply_alerts_only_so_many_followers_and_reads_only_so_many_to_find_them() {
     let mut world = general();
     world.post("prn-mina", "general", None, "a popular plan", &[]);
-    // One more person than one reply alerts follows the thread: each a
+    // One more person follows the thread than one reply reads: each a
     // member of Harbor, who reads the open channel.
     let organization = ResourceRef::new(
         Scope::Organization(org(HARBOR)),
         ResourceKind::new("organization").expect("valid"),
         ResourceId::of_organization(&org(HARBOR)),
     );
+    let crowd = |nth: usize| principal(&format!("prn-crowd-{nth:03}"));
     let mut follows = Vec::new();
-    for nth in 0..=MAX_FOLLOWERS_ALERTED {
-        let person = principal(&format!("prn-crowd-{nth:02}"));
+    for nth in 0..=MAX_FOLLOWERS_READ {
         let facts = PrincipalFacts {
             scope: Scope::Organization(org(HARBOR)),
             kind: PrincipalKind::new("person").expect("valid"),
@@ -287,16 +289,16 @@ fn a_reply_alerts_only_so_many_followers() {
         world
             .host
             .policy_facts()
-            .add_principal(person.clone(), facts)
+            .add_principal(crowd(nth), facts)
             .add_row(RelationRow {
-                id: RelationId::new(format!("r-crowd-{nth:02}")).expect("valid"),
-                subject: Subject::Principal { id: person.clone() },
+                id: RelationId::new(format!("r-crowd-{nth:03}")).expect("valid"),
+                subject: Subject::Principal { id: crowd(nth) },
                 role: RoleName::new("organization.member").expect("valid"),
                 object: organization.clone(),
                 condition: Condition::default(),
             });
         follows.push(Change::Follow {
-            principal: person,
+            principal: crowd(nth),
             conversation: conversation("general"),
             root: 1,
             on: true,
@@ -313,17 +315,173 @@ fn a_reply_alerts_only_so_many_followers() {
     );
 
     let mut seen = 0;
-    world.post("prn-theo", "general", Some(1), "me too", &[]);
+    let seq = world.post("prn-theo", "general", Some(1), "me too", &[]);
     let alerts = alerted(&world, &mut seen);
-    // Its starter, and the first so many of those who follow it.
-    assert_eq!(alerts.len(), 1 + MAX_FOLLOWERS_ALERTED);
-    assert_eq!(alerts[0], "prn-mina general 2 thread");
-    assert_eq!(alerts[1], "prn-crowd-00 general 2 thread");
+    // As many as one reply alerts: its starter, and the first of those
+    // who follow it, in the order of their ids.
+    assert_eq!(alerts.len(), MAX_FOLLOWERS_ALERTED);
+    assert_eq!(alerts[0], format!("prn-mina general {seq} thread"));
+    assert_eq!(alerts[1], format!("prn-crowd-000 general {seq} thread"));
     let last = format!(
-        "prn-crowd-{:02} general 2 thread",
-        MAX_FOLLOWERS_ALERTED - 1
+        "prn-crowd-{:03} general {seq} thread",
+        MAX_FOLLOWERS_ALERTED - 2
     );
     assert_eq!(alerts.last(), Some(&last));
+
+    // Followers who are not alerted do not use up the places of those who
+    // are. All but the last that one reply reads choose to hear nothing:
+    // the last of them is alerted, though two hundred come before it.
+    let chooses = |nth: usize, to: Option<NotificationPref>| Change::SetNotifications {
+        principal: crowd(nth),
+        conversation: None,
+        to,
+    };
+    let silent = (0..MAX_FOLLOWERS_READ - 1)
+        .map(|nth| chooses(nth, chose(Level::None)))
+        .collect();
+    world.host.apply(silent);
+    let seq = world.post("prn-theo", "general", Some(1), "and again", &[]);
+    assert_eq!(
+        alerted(&world, &mut seen),
+        [
+            format!("prn-mina general {seq} thread"),
+            format!(
+                "prn-crowd-{:03} general {seq} thread",
+                MAX_FOLLOWERS_READ - 1
+            ),
+        ]
+    );
+    // How many are read to find them is bounded all the same. With that
+    // one silent too, the one after it is not reached.
+    world
+        .host
+        .apply(vec![chooses(MAX_FOLLOWERS_READ - 1, chose(Level::None))]);
+    let seq = world.post("prn-theo", "general", Some(1), "once more", &[]);
+    assert_eq!(
+        alerted(&world, &mut seen),
+        [format!("prn-mina general {seq} thread")]
+    );
+}
+
+#[test]
+fn saying_no_to_a_thread_holds_though_it_was_said_before_following() {
+    let mut world = general();
+    let mut seen = 0;
+    let following = |world: &World, person: &str, root: u64| {
+        world
+            .host
+            .follows(&principal(person), &conversation("general"), root)
+    };
+    world.post("prn-mina", "general", None, "a plan", &[]);
+    // Zoe has not replied, and says she does not want the thread.
+    world
+        .run("prn-zoe", follow("general", 1, false))
+        .expect("said");
+    assert_eq!(following(&world, "prn-zoe", 1), Some(false));
+    // Saying it again writes nothing.
+    let written = world.host.written();
+    world
+        .run("prn-zoe", follow("general", 1, false))
+        .expect("said");
+    assert_eq!(world.host.written(), written);
+    // Replying later does not make her a follower.
+    world.post("prn-zoe", "general", Some(1), "one remark", &[]);
+    assert_eq!(following(&world, "prn-zoe", 1), Some(false));
+    alerted(&world, &mut seen);
+    let seq = world.post("prn-theo", "general", Some(1), "and another", &[]);
+    assert_eq!(
+        alerted(&world, &mut seen),
+        [format!("prn-mina general {seq} thread")]
+    );
+    // Whoever started the thread follows it without a row, and saying so
+    // writes none.
+    let written = world.host.written();
+    world
+        .run("prn-mina", follow("general", 1, true))
+        .expect("said");
+    assert_eq!(world.host.written(), written);
+    assert_eq!(following(&world, "prn-mina", 1), None);
+}
+
+#[test]
+fn someone_whose_place_holds_only_on_their_devices_is_reached_all_the_same() {
+    let mut world = general();
+    let mut seen = 0;
+    let zoe = principal("prn-zoe");
+    // Zoe is in the private channel on her laptop only.
+    let laptop = DeviceId::new("mdev-zoe-1").expect("valid");
+    let device = |standing| DeviceFacts {
+        principal: principal("prn-zoe"),
+        standing,
+        expires_at_ms: None,
+    };
+    let bound = RelationRow {
+        condition: Condition {
+            devices: Some(vec![laptop.clone()]),
+            ..Condition::default()
+        },
+        ..member_row("r-zoe-plans", "prn-zoe", "plans")
+    };
+    world
+        .host
+        .policy_facts()
+        .add_device(laptop.clone(), device(Standing::Active))
+        .add_row(bound);
+    // Who a message may name, and whom it alerts, is asked about a person
+    // as they are, on whichever device of theirs: no request of hers is
+    // being answered. She is named there, alerted, and the alert is sent.
+    let seq = world.post("prn-mina", "plans", None, "Zoe?", &[&zoe]);
+    assert_eq!(
+        alerted(&world, &mut seen),
+        [format!("prn-zoe plans {seq} mention")]
+    );
+    // It goes to the device her place holds on and to no other: the
+    // message is not hers to read on her phone. Mina's, in the same
+    // channel as herself, goes to any device of hers.
+    let phone = DeviceId::new("mdev-zoe-2").expect("valid");
+    world
+        .host
+        .policy_facts()
+        .add_device(phone, device(Standing::Active));
+    let from_laptop = dure_team::host::Caller {
+        device: Some(laptop.clone()),
+        ..caller("prn-zoe")
+    };
+    let answer = world.message("plans", None, "Mina?", &[&principal("prn-mina")]);
+    world
+        .host
+        .run(&world.policy, &from_laptop, &answer)
+        .expect("she writes there from her laptop");
+    alerted(&world, &mut seen);
+    let policy = dure_team::policy::Policy::v1();
+    let goes_to: Vec<(String, Option<Vec<DeviceId>>)> = world
+        .host
+        .notices(&policy, NOW)
+        .into_iter()
+        .map(|notice| (notice.alert.principal.to_string(), notice.devices))
+        .collect();
+    assert_eq!(
+        goes_to,
+        [
+            ("prn-zoe".to_string(), Some(vec![laptop.clone()])),
+            ("prn-mina".to_string(), None),
+        ]
+    );
+    // And a direct conversation is opened with her through that channel.
+    assert!(
+        world
+            .open_dm("prn-mina", "dm-mina-zoe", &zoe, "plans")
+            .is_ok()
+    );
+
+    // It is the evaluator that says so, each time. Once that device is
+    // revoked she has no place there, and is not named there.
+    world
+        .host
+        .policy_facts()
+        .add_device(laptop, device(Standing::Removed));
+    let again = world.message("plans", None, "Zoe??", &[&zoe]);
+    assert_eq!(world.run("prn-mina", again), Err(Refusal::MentionOutside));
 }
 
 #[test]
@@ -551,9 +709,11 @@ fn muting_a_person_silences_them_their_agents_and_whoever_works_for_them() {
 fn only_a_person_of_the_organization_is_muted_and_only_so_many() {
     let mut world = general();
     let bot = world.register("prn-theo", "bot", None);
+    // Nobody at all is refused as an agent is: which ids there are is not
+    // told to whoever tries to mute them.
     assert_eq!(
         world.run("prn-mina", mute("prn-nobody", true)),
-        Err(Refusal::UnknownPrincipal)
+        Err(Refusal::NotAPerson)
     );
     let agent = Command::MutePerson {
         person: bot,
@@ -698,6 +858,64 @@ fn one_person_s_requests_raise_only_so_many_alerts() {
         [format!("prn-mina general {seq} mention")]
     );
     assert_eq!(used(&world), 3);
+    // What Theo's bot writes on her request is paid for by Theo, whose
+    // backend sends it: her alerts are used up, and it alerts all the
+    // same. Which request a message is for is the sending backend's own
+    // word, so naming hers moves no cost onto her.
+    // From a budget of his own for that, so that what a teammate asks of
+    // his bot uses up none of the alerts his own messages raise.
+    let theirs = |world: &World| {
+        let count = |spec| {
+            let key = CounterKey::of(spec, Some(&principal("prn-theo")), None);
+            world.host.counter(&key).map_or(0, |counter| counter.count)
+        };
+        (count(&MEMBER_ALERTS), count(&MEMBER_RELAY_ALERTS))
+    };
+    let bot = world.register("prn-theo", "bot", None);
+    world.seat("prn-theo", "general", &bot).expect("seated");
+    world.post("prn-mina", "general", None, "bot, a word", &[&bot]);
+    assert_eq!(world.link("prn-theo").deliver(NOW).len(), 1);
+    let answer = world.message("general", None, "Mina, here it is", &[&mina]);
+    let seq = match world.as_agent("prn-theo", "bot", NOW, answer) {
+        Ok(Reply::Posted { seq, .. }) => seq,
+        other => panic!("posted: {other:?}"),
+    };
+    assert_eq!(
+        alerted(&world, &mut seen),
+        [format!("prn-mina general {seq} mention")]
+    );
+    let onward = world.message("general", None, "Zoe, Mina asks", &[&zoe]);
+    let seq = match world.as_agent("prn-theo", "bot", NOW, onward) {
+        Ok(Reply::Posted { seq, .. }) => seq,
+        other => panic!("posted: {other:?}"),
+    };
+    assert_eq!(
+        alerted(&world, &mut seen),
+        [format!("prn-zoe general {seq} mention")]
+    );
+    assert_eq!((used(&world), theirs(&world)), (3, (0, 2)));
+    // The bot naming Theo himself on her request is no request of his
+    // own: he pays for that one too.
+    let to_theo = world.message("general", None, "Theo, Mina asks", &[&theo]);
+    world
+        .as_agent("prn-theo", "bot", NOW, to_theo)
+        .expect("posted");
+    assert_eq!(alerted(&world, &mut seen).len(), 1);
+    assert_eq!((used(&world), theirs(&world)), (3, (0, 3)));
+    // What Mina asks of his bot can use those up. His own still alert.
+    world.limit(
+        "member.relay_alerts",
+        LimitPlace::Principal { id: theo.clone() },
+        three_a_minute,
+    );
+    let more = world.message("general", None, "Zoe, once more", &[&zoe]);
+    world
+        .as_agent("prn-theo", "bot", NOW, more)
+        .expect("posted");
+    assert!(alerted(&world, &mut seen).is_empty());
+    world.post("prn-theo", "general", None, "Zoe, from me", &[&zoe]);
+    assert_eq!(alerted(&world, &mut seen).len(), 1);
+    assert_eq!((used(&world), theirs(&world)), (3, (1, 3)));
     // Theo has his own count, and the next minute is a new one for her.
     world.post("prn-theo", "general", None, "Zoe?", &[&zoe]);
     assert_eq!(alerted(&world, &mut seen).len(), 1);
@@ -758,6 +976,17 @@ fn an_alert_is_decided_again_when_it_is_sent() {
     };
     world.run("prn-mina", delete).expect("deleted");
     assert!(send(&mut world, NOW).is_empty());
+
+    // Nor a reply in a thread its follower has since stopped following.
+    let root = world.post("prn-mina", "general", None, "a thread", &[]);
+    world
+        .run("prn-zoe", follow("general", root, true))
+        .expect("followed");
+    world.post("prn-theo", "general", Some(root), "a reply", &[]);
+    world
+        .run("prn-zoe", follow("general", root, false))
+        .expect("stopped");
+    assert_eq!(send(&mut world, NOW), ["prn-mina \"a reply\""]);
 
     // Neither does one whose reader lost their place since.
     world.post("prn-mina", "plans", None, "for the two of us", &[&theo]);

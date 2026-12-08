@@ -92,8 +92,9 @@ impl Link<'_> {
         now_ms: i64,
     ) -> Result<Reply, LinkRefusal> {
         let caller = self.agent_caller(agent, now_ms)?;
+        let command = outgoing(command).map_err(LinkRefusal::Home)?;
         self.host
-            .run(self.policy, &caller, &outgoing(command))
+            .run(self.policy, &caller, &command)
             .map_err(LinkRefusal::Host)
     }
 
@@ -146,7 +147,10 @@ impl Link<'_> {
                     self.home.apply(changes);
                     Settlement::Held
                 }
-                Receipt::Duplicate => Settlement::Taken,
+                // The host sends again what it has no word of. It is told
+                // what is so now, not that it was taken.
+                Receipt::Duplicate { waiting: true } => Settlement::Held,
+                Receipt::Duplicate { waiting: false } => Settlement::Taken,
                 Receipt::Refused(_) => Settlement::Refused,
             };
             let settle = Command::Settle {

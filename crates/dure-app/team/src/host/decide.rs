@@ -7,7 +7,7 @@ use super::log::with_log;
 use super::post::Posting;
 use super::staged::Staged;
 use super::{Caller, Change, Command, Disk, Host, IdSource, Outcome, Refusal, Reply, Settlement};
-use crate::admission::{Counter, CounterKey};
+use crate::admission::{Counter, CounterKey, MEMBER_CHANGES};
 use crate::conversation::{Conversation, DeliveryState};
 use crate::id::{DeliveryId, PrincipalId, PrincipalKind, ResourceId, RoleName};
 use crate::names::{action, role};
@@ -31,6 +31,7 @@ pub fn decide(
         changes: Vec::new(),
     };
     let reply = draft.carry_out(command)?;
+    draft.admit_change(command)?;
     let mut changes = draft.finish();
     // A command that only takes away still works on a full disk: whoever
     // has to be removed is, and whoever wants to leave or delete does.
@@ -59,6 +60,29 @@ pub(super) struct Draft<'a> {
 }
 
 impl Draft<'_> {
+    /// Holds a change that can be done and undone for ever to only so many
+    /// in a while for the person whose device or backend asked
+    /// ([`MEMBER_CHANGES`]). Each is recorded in the audit when it
+    /// happens, so without this one person writes there as much as they
+    /// like. A command that changed nothing is not counted, and one that
+    /// is over the limit changes nothing.
+    fn admit_change(&mut self, command: &Command) -> Result<(), Refusal> {
+        if self.changes.is_empty() || !self.host.counts_as_change(command) {
+            return Ok(());
+        }
+        let gate = self.gate(&MEMBER_CHANGES, Some(&self.caller.principal), None);
+        let admission = self.admission(&gate, 1);
+        if !admission.is_accepted() {
+            return Err(Refusal::Limited {
+                limit: gate.key.limit,
+                digest: false,
+                until_ms: admission.until_ms(),
+            });
+        }
+        self.count(&gate);
+        Ok(())
+    }
+
     /// Everything to write: what was decided, each count once, and then a
     /// log entry for each change that people may see.
     fn finish(mut self) -> Vec<Change> {
@@ -338,9 +362,7 @@ impl Draft<'_> {
     fn settle(&mut self, delivery: &DeliveryId, settlement: Settlement) -> Result<Reply, Refusal> {
         let found = self
             .host
-            .facts
-            .delivery(delivery)
-            .ok_or(Refusal::UnknownDelivery)?;
+            .delivery_of(Some(&self.caller.principal), delivery)?;
         self.host.represents(self.caller, &found.principal)?;
         if settlement == Settlement::Unknown {
             return Err(Refusal::Unsupported);

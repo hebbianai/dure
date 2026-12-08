@@ -109,7 +109,7 @@ macro_rules! relation_where {
 macro_rules! audit_where {
     ($condition:literal) => {
         concat!(
-            "SELECT seq, previous_hash, hash, at_ms, principal, caller, device, home, for_whom,
+            "SELECT seq, form, previous_hash, hash, at_ms, principal, caller, device, home, for_whom,
                     action, resource_kind, resource_id, denied
              FROM audit WHERE ",
             $condition
@@ -126,6 +126,9 @@ statements! {
 
     PRINCIPAL = "SELECT kind, standing, owner, expires_at_ms FROM principal WHERE id = ?1";
     DEVICE = "SELECT principal, standing, expires_at_ms FROM device WHERE id = ?1";
+    DEVICES_IN_USE =
+        "SELECT id FROM device WHERE principal = ?1 AND standing = 'active'
+         ORDER BY id LIMIT ?2";
 
     OWN_ROWS = relation_where!(
         "object_kind = ?1 AND object_id = ?2 AND principal = ?3 ORDER BY written"
@@ -133,15 +136,26 @@ statements! {
     SET_ROWS = relation_where!(
         "object_kind = ?1 AND object_id = ?2 AND principal IS NULL ORDER BY written LIMIT ?3"
     );
-    /// Objects with a row for the principal, and objects with a row for any
-    /// set: each from its own index, merged in id order.
-    CANDIDATE_OBJECTS =
-        "SELECT object_id FROM relation
+    /// The objects of one kind someone has a row of their own on.
+    OWN_OBJECTS =
+        "SELECT DISTINCT object_id FROM relation
          WHERE principal = ?1 AND object_kind = ?2 AND object_id > ?3
-         UNION
-         SELECT object_id FROM relation
-         WHERE principal IS NULL AND object_kind = ?2 AND object_id > ?3
          ORDER BY object_id LIMIT ?4";
+    /// The sets someone is in, by a row of their own, that have a row on
+    /// any object of one kind.
+    SETS_OF =
+        "SELECT object_kind, object_id, role FROM relation AS own
+         WHERE principal = ?1 AND EXISTS (
+             SELECT 1 FROM relation
+             WHERE set_kind = own.object_kind AND set_id = own.object_id
+               AND set_role = own.role AND object_kind = ?2
+         )";
+    /// The objects of one kind on which one set has one role.
+    SET_OBJECTS =
+        "SELECT DISTINCT object_id FROM relation
+         WHERE set_kind = ?1 AND set_id = ?2 AND set_role = ?3
+           AND object_kind = ?4 AND role = ?5 AND object_id > ?6
+         ORDER BY object_id LIMIT ?7";
     HOLDERS =
         "SELECT DISTINCT principal FROM relation
          WHERE object_kind = ?1 AND object_id = ?2 AND principal > ?3
@@ -215,11 +229,13 @@ statements! {
          WHERE conversation = ?1 AND root = ?2 AND principal = ?3";
     FOLLOWERS =
         "SELECT principal FROM followed_thread
-         WHERE conversation = ?1 AND root = ?2 AND following = 1 ORDER BY said LIMIT ?3";
-    /// Replaces what was said before, so it counts as said now.
+         WHERE conversation = ?1 AND root = ?2 AND principal > ?3 AND following = 1
+         ORDER BY principal LIMIT ?4";
     FOLLOW =
-        "INSERT OR REPLACE INTO followed_thread (conversation, root, principal, following)
-         VALUES (?1, ?2, ?3, ?4)";
+        "INSERT INTO followed_thread (conversation, root, principal, following)
+         VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT (conversation, root, principal) DO UPDATE SET
+             following = excluded.following";
 
     LIMIT =
         "SELECT max, window_ms FROM set_limit
@@ -260,9 +276,9 @@ statements! {
              WHERE caller = ?1 AND at_ms >= ?2 AND at_ms < ?3 AND denied IS NOT NULL LIMIT ?4
          )";
     ADD_AUDIT =
-        "INSERT INTO audit (seq, previous_hash, hash, at_ms, principal, caller, device, home,
-                            for_whom, action, resource_kind, resource_id, denied)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)";
+        "INSERT INTO audit (seq, form, previous_hash, hash, at_ms, principal, caller, device,
+                            home, for_whom, action, resource_kind, resource_id, denied)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)";
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 use dure_team::host::Change;
 
-use super::support::{harbor, person_row, principal, resource, stored};
+use super::support::{HARBOR, harbor, person_row, resource, set_row, stored};
 use crate::statement::{self as sql, ALL};
 
 /// Every statement finds its rows by an index and gets them in order from
@@ -48,33 +48,49 @@ async fn no_statement_reads_a_whole_table_or_sorts_and_no_index_is_idle() {
 }
 
 /// Listing someone's conversations costs what is theirs and what is open to
-/// all, however many conversations others have. A plan does not show this:
-/// a search of an index can still pass over all of it.
+/// a set they are in, however many conversations others have. A plan does
+/// not show this: a search of an index can still pass over all of it.
 #[tokio::test]
 async fn listing_conversations_costs_the_same_however_many_others_have() {
     let directory = tempfile::tempdir().expect("a directory");
     let store = harbor(&directory).await;
-    let theirs = |from: usize, to: usize| {
+    // Each has two members, and lets the organization's owner moderate.
+    let of_others = |from: usize, to: usize| {
         (from..to)
-            .flat_map(|number| ["prn-mina", "prn-zoe"].map(|person| (number, person)))
-            .map(|(number, person)| {
+            .flat_map(|number| {
                 let on = resource("conversation", &format!("cnv-{number:06}"));
-                let id = format!("r-{number}-{person}");
-                Change::AddRelation(person_row(&id, person, "conversation.member", on))
+                let [mina, zoe] = ["prn-mina", "prn-zoe"].map(|person| {
+                    let id = format!("r-{number}-{person}");
+                    person_row(&id, person, "conversation.member", on.clone())
+                });
+                let owner = format!("r-{number}-owner");
+                let owner = set_row(&owner, "organization.owner", "conversation.member", on);
+                [mina, zoe, owner]
             })
+            .map(Change::AddRelation)
             .collect()
     };
     let work = || {
         store.with(|harbor| {
-            let theo = principal("prn-theo");
-            let values = rusqlite::params![theo.as_str(), "conversation", "", 50];
-            let work = sql::CANDIDATE_OBJECTS.work(&harbor.connection, values);
-            work.expect("listed")
+            let connection = &harbor.connection;
+            let (theo, kind) = ("prn-theo", "conversation");
+            let sets = sql::SETS_OF.work(connection, [theo, kind]);
+            let own = sql::OWN_OBJECTS.work(connection, rusqlite::params![theo, kind, "", 50]);
+            let open = rusqlite::params![
+                "organization",
+                HARBOR,
+                "organization.member",
+                kind,
+                "conversation.member",
+                "",
+                50
+            ];
+            let open = sql::SET_OBJECTS.work(connection, open);
+            [sets, own, open].map(|work| work.expect("listed"))
         })
     };
-    stored(&store, theirs(0, 10)).await.expect("stored");
+    stored(&store, of_others(0, 10)).await.expect("stored");
     let few = work().await;
-    stored(&store, theirs(10, 2_000)).await.expect("stored");
+    stored(&store, of_others(10, 2_000)).await.expect("stored");
     assert_eq!(work().await, few);
-    assert!(few > 0);
 }

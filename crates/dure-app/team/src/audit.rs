@@ -18,9 +18,10 @@ use crate::resource::{ResourceRef, Scope};
 /// entry.
 pub const AUDIT_WINDOW_MS: i64 = 5 * 60 * 1_000;
 
-/// The most denials recorded for one caller in one window: what a person
-/// was denied, and what every agent their backend spoke for was denied,
-/// together. Each one names what was asked for, so whoever is denied
+/// The most denials recorded one by one for one caller in one window: what
+/// a person was denied, and what every agent their backend spoke for was
+/// denied, together. One more entry then says that more were denied
+/// ([`Denial::more_not_recorded`]). Each one names what was asked for, so whoever is denied
 /// chooses what is written: without a bound, asking for one thing after
 /// another that does not exist would fill the log, and with a bound for
 /// each agent, so would registering more agents. What is denied past the
@@ -28,12 +29,23 @@ pub const AUDIT_WINDOW_MS: i64 = 5 * 60 * 1_000;
 pub const MAX_DENIALS_RECORDED: usize = 20;
 /// The longest name of a reason.
 const MAX_DENIAL_BYTES: usize = 64;
+/// What the last denial recorded for a caller in a window says in place of
+/// its reason: more were denied them after it, and are not recorded.
+const MORE_NOT_RECORDED: &str = "more_not_recorded";
 
 /// What the first entry of a log names as the hash before it.
 pub const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
 /// The first line of what is hashed. A change to what is hashed changes it.
-const FORM: &str = "dure.team.audit/v1";
+pub const FORM: &str = "dure.team.audit/v1";
+
+fn first_form() -> String {
+    FORM.to_string()
+}
+
+fn is_first_form(form: &str) -> bool {
+    form == FORM
+}
 
 /// Why a request was denied, by the name it was written with: a
 /// [`DenyReason`] as a document names it.
@@ -51,6 +63,13 @@ impl Denial {
             .ok()
             .and_then(|name| name.as_str().map(str::to_string));
         Self(name.unwrap_or_else(|| "unknown".to_string()))
+    }
+
+    /// What the entry that reaches the bound says: this was denied, and
+    /// so was more after it that is not recorded. So a caller who uses up
+    /// the bound to act unseen is seen doing that.
+    pub fn more_not_recorded() -> Self {
+        Self(MORE_NOT_RECORDED.to_string())
     }
 
     pub fn as_str(&self) -> &str {
@@ -99,7 +118,10 @@ pub struct AuditRecord {
     /// The backend it came through, when the transport proved one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home: Option<HomeId>,
-    /// The people an agent was working for, besides its owner.
+    /// The people an agent was working for, besides its owner, as its
+    /// backend said by the delivery it named. That is the backend's word:
+    /// it narrows what the agent may do, and proves nothing about what
+    /// those people asked.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub for_whom: Vec<PrincipalId>,
     pub action: Action,
@@ -125,6 +147,11 @@ impl AuditRecord {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AuditEntry {
+    /// The form its hash was made in. Left out for the first form, which
+    /// is [`FORM`]. A later form names itself, so a build that does not
+    /// know it says so instead of calling the entry changed.
+    #[serde(default = "first_form", skip_serializing_if = "is_first_form")]
+    pub form: String,
     /// Its place: one more than the entry before it, from one.
     pub seq: u64,
     /// The hash of the entry before it, or [`GENESIS`] for the first.
@@ -150,6 +177,7 @@ pub fn window(now_ms: i64) -> Window {
 /// `previous_hash`.
 pub fn seal(seq: u64, previous_hash: &str, record: AuditRecord) -> AuditEntry {
     AuditEntry {
+        form: first_form(),
         seq,
         previous_hash: previous_hash.to_string(),
         hash: hash_of(seq, previous_hash, &record),
@@ -206,6 +234,10 @@ pub enum Broken {
     Chain { seq: u64 },
     /// The entry's hash is not the hash of what it says.
     Hash { seq: u64 },
+    /// The entry is in a form this build does not know. It cannot be
+    /// checked here, which is not to say it was changed: a newer build
+    /// checks it.
+    Form { seq: u64 },
 }
 
 /// Checks that `entries` are one unbroken run of the chain, each as it was
@@ -215,11 +247,14 @@ pub fn verify(entries: &[AuditEntry], after: Option<&AuditEntry>) -> Result<(), 
     let mut seq = after.map_or(0, |entry| entry.seq);
     let mut previous = after.map_or(GENESIS, |entry| entry.hash.as_str());
     for entry in entries {
-        if entry.seq != seq + 1 {
+        if seq.checked_add(1) != Some(entry.seq) {
             return Err(Broken::Sequence { seq: entry.seq });
         }
         if entry.previous_hash != previous {
             return Err(Broken::Chain { seq: entry.seq });
+        }
+        if entry.form != FORM {
+            return Err(Broken::Form { seq: entry.seq });
         }
         if entry.hash != hash_of(entry.seq, &entry.previous_hash, &entry.record) {
             return Err(Broken::Hash { seq: entry.seq });
@@ -266,6 +301,31 @@ mod tests {
             ));
         }
         entries
+    }
+
+    #[test]
+    fn an_entry_in_a_form_this_build_does_not_know_is_said_to_be_that() {
+        let mut entries = chain(3);
+        assert_eq!(verify(&entries, None), Ok(()));
+        // A later form names itself. It is not checked here, and it is not
+        // called changed either.
+        entries[1].form = "dure.team.audit/v2".to_string();
+        assert_eq!(verify(&entries, None), Err(Broken::Form { seq: 2 }));
+        // The first form is left out of a document, and read back as it.
+        let document = serde_json::to_value(&chain(1)[0]).expect("encodes");
+        assert_eq!(document.get("form"), None);
+        let read: AuditEntry = serde_json::from_value(document).expect("decodes");
+        assert_eq!(read.form, FORM);
+    }
+
+    #[test]
+    fn no_entry_follows_the_last_place_there_is() {
+        let last = seal(u64::MAX, GENESIS, record(1_000, "conversation.read"));
+        let after = seal(0, &last.hash, record(2_000, "conversation.read"));
+        assert_eq!(
+            verify(std::slice::from_ref(&after), Some(&last)),
+            Err(Broken::Sequence { seq: 0 })
+        );
     }
 
     #[test]

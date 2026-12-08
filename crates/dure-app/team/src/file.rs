@@ -66,8 +66,13 @@ pub struct Upload {
 /// the rest is the adapter's, and is held to its shape all the same.
 pub(crate) fn check_file(name: &str, received: &Received) -> Result<(), &'static str> {
     check_line(name, MAX_FILE_NAME_BYTES)?;
-    if name.contains(['/', '\\']) || matches!(name, "." | "..") {
+    // No path in it: no folder, and no drive or stream either.
+    if name.contains(['/', '\\', ':']) || matches!(name, "." | "..") {
         return Err("path");
+    }
+    // Nothing in it that is not shown: a name reads as what it is.
+    if name.chars().any(is_format) {
+        return Err("hidden_character");
     }
     if received.bytes == 0 {
         return Err("no_bytes");
@@ -83,6 +88,37 @@ pub(crate) fn check_file(name: &str, received: &Received) -> Result<(), &'static
         return Err("sha256");
     }
     Ok(())
+}
+
+/// Whether `character` is one that formats text without being shown
+/// (Unicode's general category Cf): the marks and overrides that reorder
+/// what follows them, the joiners and spaces of no width, the tags. With
+/// one in it `gpj.exe` can read as `exe.jpg`.
+fn is_format(character: char) -> bool {
+    matches!(
+        u32::from(character),
+        0x00AD
+            | 0x0600..=0x0605
+            | 0x061C
+            | 0x06DD
+            | 0x070F
+            | 0x0890..=0x0891
+            | 0x08E2
+            | 0x180E
+            | 0x200B..=0x200F
+            | 0x202A..=0x202E
+            | 0x2060..=0x2064
+            | 0x2066..=0x206F
+            | 0xFEFF
+            | 0xFFF9..=0xFFFB
+            | 0x110BD
+            | 0x110CD
+            | 0x13430..=0x1343F
+            | 0x1BCA0..=0x1BCA3
+            | 0x1D173..=0x1D17A
+            | 0xE0001
+            | 0xE0020..=0xE007F
+    )
 }
 
 /// Whether `value` is a media type with no parameters: `type/subtype`, in
@@ -138,6 +174,17 @@ mod tests {
             ("a\\b", "path"),
             (".", "path"),
             ("..", "path"),
+            // A drive, and a stream of another file.
+            ("C:plan.png", "path"),
+            ("plan.png:hidden", "path"),
+            // A name that reads as another: an override that turns what
+            // follows around, a mark of direction, an isolate, and a space
+            // of no width. A control is refused as in any line.
+            ("plan\u{202E}gpj.exe", "hidden_character"),
+            ("plan\u{200E}.png", "hidden_character"),
+            ("plan\u{2066}.png", "hidden_character"),
+            ("pl\u{200B}an.png", "hidden_character"),
+            ("plan\u{0007}.png", "control_character"),
         ] {
             assert_eq!(check_file(name, &received()), Err(why), "{name:?}");
         }

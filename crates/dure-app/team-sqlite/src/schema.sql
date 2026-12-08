@@ -23,6 +23,8 @@ CREATE TABLE device (
     expires_at_ms INTEGER
 ) STRICT, WITHOUT ROWID;
 
+CREATE INDEX device_in_use ON device (principal) WHERE standing = 'active';
+
 -- A row's subject is one principal, or everyone who holds `set_role` on the
 -- object (`set_kind`, `set_id`). `written` keeps the order rows were added.
 CREATE TABLE relation (
@@ -41,13 +43,14 @@ CREATE TABLE relation (
     CHECK ((set_kind IS NULL) = (set_id IS NULL) AND (set_kind IS NULL) = (set_role IS NULL))
 ) STRICT;
 
+-- By what a row is on, by who has it, and by the set it is for: what each
+-- gives someone is found without passing over what it gives others.
 CREATE INDEX relation_on_object ON relation (object_kind, object_id, principal);
-CREATE INDEX relation_of_principal ON relation (principal, object_kind, object_id)
+CREATE INDEX relation_of_principal ON relation (principal, object_kind, object_id, role)
     WHERE principal IS NOT NULL;
--- `principal` is always null here. It is named because SQLite then prefers
--- this index to `relation_on_object` for rows whose subject is a set.
-CREATE INDEX relation_of_set ON relation (object_kind, object_id, principal)
-    WHERE principal IS NULL;
+CREATE INDEX relation_of_set
+    ON relation (set_kind, set_id, set_role, object_kind, role, object_id)
+    WHERE set_kind IS NOT NULL;
 
 CREATE TABLE conversation (
     id TEXT NOT NULL PRIMARY KEY,
@@ -113,18 +116,14 @@ CREATE TABLE read_mark (
     PRIMARY KEY (principal, conversation)
 ) STRICT, WITHOUT ROWID;
 
--- Whether a principal follows a thread, once that was said. `said` keeps the
--- order it was: saying it again moves it to the end.
+-- Whether a principal follows a thread, once that was said.
 CREATE TABLE followed_thread (
-    said INTEGER PRIMARY KEY,
     conversation TEXT NOT NULL,
     root INTEGER NOT NULL,
     principal TEXT NOT NULL,
     following INTEGER NOT NULL CHECK (following IN (0, 1)),
-    UNIQUE (conversation, root, principal)
-) STRICT;
-
-CREATE INDEX follower ON followed_thread (conversation, root, said) WHERE following = 1;
+    PRIMARY KEY (conversation, root, principal)
+) STRICT, WITHOUT ROWID;
 
 -- A limit is set for one principal, one conversation, or with neither, for
 -- the organization. A counter counts for either or both. An id is never
@@ -156,6 +155,7 @@ CREATE TABLE log (
 
 CREATE TABLE audit (
     seq INTEGER PRIMARY KEY,
+    form TEXT NOT NULL,
     previous_hash TEXT NOT NULL,
     hash TEXT NOT NULL,
     at_ms INTEGER NOT NULL,

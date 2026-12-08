@@ -5,8 +5,9 @@
 
 mod support;
 
+use dure_team::admission::{Limit, LimitPlace, MEMBER_CHANGES};
 use dure_team::audit::{
-    AUDIT_WINDOW_MS, AuditEntry, Broken, GENESIS, MAX_DENIALS_RECORDED, seal, verify,
+    AUDIT_WINDOW_MS, AuditEntry, Broken, Denial, GENESIS, MAX_DENIALS_RECORDED, seal, verify,
 };
 use dure_team::conversation::{Range, Visibility};
 use dure_team::host::{Answer, AuditPage, Caller, Command, Query, Refusal, Reply};
@@ -183,7 +184,8 @@ fn what_changes_who_is_where_or_what_is_set_is_recorded_each_time_it_does() {
             "prn-theo dm.open org-harbor".to_string(),
             "prn-theo agent.register org-harbor".to_string(),
             "prn-theo agent.seat.add general".to_string(),
-            "prn-theo agent.seat.add general".to_string(),
+            // Taking an agent out asks whose agent it is.
+            format!("prn-theo agent.manage {helper}"),
             "prn-theo message.post general".to_string(),
             "prn-mina message.moderate general".to_string(),
         ]
@@ -303,7 +305,9 @@ fn what_others_read_and_write_is_recorded_once_per_window_for_each_of_them() {
         [
             "prn-vera file.read general",
             "prn-zoe conversation.read general",
-            "prn-zoe organization.read org-harbor",
+            // A search of everything: the conversations of Harbor that
+            // she reads.
+            "prn-zoe conversation.read org-harbor",
         ]
     );
     // Reading is recorded the same way: once for each reader and each
@@ -433,6 +437,59 @@ fn whoever_may_read_the_audit_is_not_recorded_reading_and_writing() {
     assert_eq!(
         recorded(&world, &mut from),
         ["prn-theo conversation.read general"]
+    );
+
+    // Zoe owns Harbor on her laptop only: that row holds on no other
+    // device. What she reads from the laptop is an owner's reading. What
+    // she reads from her phone is not, and is recorded.
+    world.join("prn-zoe", "general");
+    let (laptop, phone) = (
+        DeviceId::new("mdev-zoe-1").expect("valid"),
+        DeviceId::new("mdev-zoe-2").expect("valid"),
+    );
+    for device in [&laptop, &phone] {
+        world.host.policy_facts().add_device(
+            device.clone(),
+            DeviceFacts {
+                principal: principal("prn-zoe"),
+                standing: Standing::Active,
+                expires_at_ms: None,
+            },
+        );
+    }
+    let bound = RelationRow {
+        id: RelationId::new("r-org-zoe-owner").expect("valid"),
+        subject: Subject::Principal {
+            id: principal("prn-zoe"),
+        },
+        role: RoleName::new("organization.owner").expect("valid"),
+        object: ResourceRef::new(
+            Scope::Organization(org(HARBOR)),
+            ResourceKind::new("organization").expect("valid"),
+            ResourceId::new(HARBOR).expect("valid"),
+        ),
+        condition: Condition {
+            devices: Some(vec![laptop.clone()]),
+            ..Condition::default()
+        },
+    };
+    world.host.policy_facts().add_row(bound);
+    let mut from = world.host.audit().len();
+    let on = |device: &DeviceId| Caller {
+        device: Some(device.clone()),
+        ..caller("prn-zoe")
+    };
+    for device in [&laptop, &phone] {
+        world
+            .host
+            .ask(&world.policy, &on(device), &timeline("general"))
+            .expect("read");
+    }
+    let lines = recorded(&world, &mut from);
+    assert_eq!(lines, ["prn-zoe conversation.read general"]);
+    assert_eq!(
+        world.host.audit().last().expect("recorded").record.device,
+        Some(phone)
     );
 }
 
@@ -643,12 +700,26 @@ fn only_so_many_denials_are_recorded_for_one_caller_in_one_window() {
     for nth in 0..MAX_DENIALS_RECORDED + 5 {
         ask(&world, "prn-zoe", nth, NOW);
     }
-    assert_eq!(recorded(&world), before + MAX_DENIALS_RECORDED);
+    // Twenty one by one, and one more that says more were denied her and
+    // are not recorded. So using the bound up to be denied unseen is seen.
+    let hers = world.host.audit()[before..].to_vec();
+    assert_eq!(hers.len(), MAX_DENIALS_RECORDED + 1);
+    let reason = |entry: &AuditEntry| entry.record.denied.clone().expect("a denial");
+    for entry in &hers[..MAX_DENIALS_RECORDED] {
+        assert_eq!(reason(entry).reason(), DenyReason::NoGrant);
+    }
+    let last = hers.last().expect("entries");
+    assert_eq!(reason(last), Denial::more_not_recorded());
+    assert_eq!(reason(last).as_str(), "more_not_recorded");
+    assert_eq!(
+        last.record.resource.id.as_str(),
+        format!("guess-{MAX_DENIALS_RECORDED}")
+    );
     // The bound is each caller's own, and each window's.
     ask(&world, "prn-theo", 0, NOW);
-    assert_eq!(recorded(&world), before + MAX_DENIALS_RECORDED + 1);
-    ask(&world, "prn-zoe", 99, AUDIT_WINDOW_MS);
     assert_eq!(recorded(&world), before + MAX_DENIALS_RECORDED + 2);
+    ask(&world, "prn-zoe", 99, AUDIT_WINDOW_MS);
+    assert_eq!(recorded(&world), before + MAX_DENIALS_RECORDED + 3);
     // What she is allowed is recorded as before: the bound is on denials.
     world
         .host
@@ -658,7 +729,7 @@ fn only_so_many_denials_are_recorded_for_one_caller_in_one_window() {
             &timeline("general"),
         )
         .expect("read");
-    assert_eq!(recorded(&world), before + MAX_DENIALS_RECORDED + 3);
+    assert_eq!(recorded(&world), before + MAX_DENIALS_RECORDED + 4);
 
     // A caller is a person with every agent their backend speaks for:
     // what Theo's agents are denied counts with what he was. One agent
@@ -676,13 +747,18 @@ fn only_so_many_denials_are_recorded_for_one_caller_in_one_window() {
             );
         }
     }
-    // One of his twenty was his own, above.
+    // One of his twenty was his own, above: nineteen of his agents', and
+    // the one that says more follow.
     let theirs = world.host.audit()[before..].to_vec();
-    assert_eq!(theirs.len(), MAX_DENIALS_RECORDED - 1);
+    assert_eq!(theirs.len(), MAX_DENIALS_RECORDED);
     for entry in &theirs {
         assert_eq!(entry.record.caller, principal("prn-theo"));
         assert_ne!(entry.record.principal, entry.record.caller);
     }
+    assert_eq!(
+        reason(theirs.last().expect("entries")),
+        Denial::more_not_recorded()
+    );
     assert_eq!(verify(&world.host.audit(), None), Ok(()));
 }
 
@@ -737,6 +813,139 @@ fn what_was_recorded_in_another_window_hides_nothing_of_this_one() {
         .ask(&policy, &later, &timeline("plans"))
         .expect_err("denied");
     assert_eq!(world.host.audit().len(), before + 1);
+}
+
+#[test]
+fn what_a_person_says_of_themselves_is_recorded_only_when_it_is_denied() {
+    let mut world = general();
+    world.post("prn-mina", "plans", None, "the plan", &[]);
+    let mut from = world.host.audit().len();
+    let mark = |id: &str| Command::MarkRead {
+        conversation: conversation(id),
+        seq: 1,
+    };
+    let follow = |id: &str| Command::FollowThread {
+        conversation: conversation(id),
+        seq: 1,
+        on: true,
+    };
+    let choose = |id: Option<&str>| Command::SetNotifications {
+        conversation: id.map(conversation),
+        to: None,
+    };
+    let mute = Command::MutePerson {
+        person: principal("prn-mina"),
+        on: true,
+    };
+    // Theo reads the open channel. What he says there of himself is his.
+    world.post("prn-mina", "general", None, "hello", &[]);
+    for command in [
+        mark("general"),
+        follow("general"),
+        choose(None),
+        mute.clone(),
+    ] {
+        world.run("prn-theo", command).expect("done");
+    }
+    world
+        .ask("prn-theo", Query::Notifications)
+        .expect("answered");
+    assert!(recorded(&world, &mut from).is_empty());
+
+    // Zoe is not in the private channel. Asking after it this way is
+    // asking after a place that is not hers, and is recorded as any
+    // denial is: once, whichever way she asks.
+    for command in [mark("plans"), follow("plans"), choose(Some("plans"))] {
+        assert_eq!(
+            world.run("prn-zoe", command),
+            Err(Refusal::Denied(DenyReason::NoGrant))
+        );
+    }
+    assert_eq!(
+        recorded(&world, &mut from),
+        ["prn-zoe conversation.read plans denied NoGrant"]
+    );
+    // Someone who is nobody in Harbor chooses nothing there.
+    let stranger = caller("prn-ines");
+    for command in [choose(None), mute] {
+        assert_eq!(
+            world.host.run(&world.policy, &stranger, &command),
+            Err(Refusal::Denied(DenyReason::UnknownPrincipal))
+        );
+    }
+    assert_eq!(
+        recorded(&world, &mut from),
+        ["prn-ines organization.read org-harbor denied UnknownPrincipal"]
+    );
+    // And when she searches everything she is answered with nothing, not
+    // refused: there is no read to record.
+    let everywhere = Query::Search {
+        text: "plan".to_string(),
+        conversation: None,
+        before: None,
+        limit: 10,
+    };
+    assert!(
+        world
+            .host
+            .ask(&world.policy, &stranger, &everywhere)
+            .is_ok()
+    );
+    assert!(recorded(&world, &mut from).is_empty());
+}
+
+#[test]
+fn one_person_changes_who_is_where_only_so_often() {
+    let mut world = general();
+    let theo = LimitPlace::Principal {
+        id: principal("prn-theo"),
+    };
+    // He joined the channel once already, in this same minute: that was
+    // the first of five.
+    let five_a_minute = Some(Limit {
+        max: 5,
+        window_ms: Some(60_000),
+    });
+    world.limit("member.changes", theo, five_a_minute);
+    let join = Command::Join {
+        conversation: conversation("general"),
+    };
+    let leave = Command::Leave {
+        conversation: conversation("general"),
+    };
+    // Leaving and joining can be done for ever, and each is recorded. So
+    // one person does only so much of it in a while.
+    let before = world.host.audit().len();
+    for command in [&leave, &join, &leave, &join] {
+        assert_eq!(world.run("prn-theo", command.clone()), Ok(Reply::Done));
+    }
+    let written = world.host.written();
+    assert_eq!(
+        world.run("prn-theo", leave.clone()),
+        Err(Refusal::Limited {
+            limit: LimitKind::new("member.changes").expect("a limit name"),
+            digest: false,
+            until_ms: Some(60_000),
+        })
+    );
+    // Over the limit it changes nothing: he is still in, and nothing more
+    // is recorded.
+    assert_eq!(world.host.written(), written);
+    assert_eq!(world.host.audit().len(), before + 4);
+    world.post("prn-theo", "general", None, "still here", &[]);
+    // What changes nothing is not counted, nor refused: joining where he
+    // is already in.
+    let written = world.host.written();
+    assert_eq!(world.run("prn-theo", join.clone()), Ok(Reply::Done));
+    assert_eq!(world.host.written(), written);
+    // Someone else has their own count, and so does the next minute.
+    world.join("prn-zoe", "general");
+    assert_eq!(world.run_at("prn-theo", 60_000, leave), Ok(Reply::Done));
+    // With none set, the built-in one holds.
+    assert_eq!(
+        (MEMBER_CHANGES.default.max, MEMBER_CHANGES.default.window_ms),
+        (60, Some(600_000))
+    );
 }
 
 #[test]

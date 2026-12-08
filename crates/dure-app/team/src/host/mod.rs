@@ -45,8 +45,8 @@ pub use search::{Hits, MAX_SEARCH_BYTES, MAX_SEARCHED, SearchCursor};
 pub use serve::{Served, serve_command, serve_query};
 pub use watch::{Event, MAX_BEHIND, Sent, Watched};
 
-use crate::id::{Action, OrgId, PrincipalId, ResourceId};
-use crate::names::kind;
+use crate::id::{Action, DeviceId, OrgId, PrincipalId, ResourceId};
+use crate::names::{action, kind};
 use crate::policy::{AccessRequest, Actor, Allowance, Context, Decision, Policy, authorize};
 use crate::resource::{ResourceRef, Scope};
 
@@ -123,22 +123,103 @@ impl Host<'_> {
         self.decision(actor, action, resource, context).is_allowed()
     }
 
-    /// Whether `principal` may do `action` on `resource` at `now_ms`,
-    /// asked about what they are and not about a request of theirs: as
-    /// themselves, and as if they had confirmed it. It is the evaluator
-    /// that answers, so a row that has run out, a standing that has ended
-    /// and what a role requires count as they do for anyone.
-    fn may(
+    /// Where `actor` may do `name` on `resource`: asked about someone as
+    /// they are, not as one request of theirs came in. An actor that names
+    /// a device is asked about on that device. One that names none is
+    /// asked about as themselves, and then on each device of theirs that
+    /// is in use.
+    ///
+    /// It is the evaluator that answers each time. So a row that has run
+    /// out, a standing that has ended, a device that was revoked and what
+    /// a role requires count as they do for anyone, and a row bound to
+    /// some of their devices is theirs all the same, on those devices.
+    fn allowed_on(
+        &self,
+        actor: &Actor,
+        name: &'static str,
+        resource: &ResourceRef,
+        context: &Context,
+    ) -> Allowed {
+        let on = |device: Option<DeviceId>| {
+            let there = Actor {
+                device,
+                ..actor.clone()
+            };
+            self.allows(&there, action::of(name), resource, context)
+        };
+        if on(actor.device.clone()) {
+            return match &actor.device {
+                Some(device) => Allowed::On(vec![device.clone()]),
+                None => Allowed::Anywhere,
+            };
+        }
+        if actor.device.is_some() {
+            return Allowed::Nowhere;
+        }
+        let devices: Vec<DeviceId> = self
+            .facts
+            .devices_of(&actor.principal, MAX_DEVICES_ASKED)
+            .into_iter()
+            .filter(|device| on(Some(device.clone())))
+            .collect();
+        if devices.is_empty() {
+            Allowed::Nowhere
+        } else {
+            Allowed::On(devices)
+        }
+    }
+
+    /// Whether `actor` may do `name` on `resource` on any device of theirs
+    /// ([`Host::allowed_on`]).
+    fn allows_anywhere(
+        &self,
+        actor: &Actor,
+        name: &'static str,
+        resource: &ResourceRef,
+        context: &Context,
+    ) -> bool {
+        self.allowed_on(actor, name, resource, context) != Allowed::Nowhere
+    }
+
+    /// Where `principal` may do `name` on `resource` at `now_ms`, asked
+    /// about what they are and not about a request of theirs: as
+    /// themselves and as if they had confirmed it ([`Host::allowed_on`]).
+    fn may_on(
         &self,
         principal: &PrincipalId,
-        action: Action,
+        name: &'static str,
         resource: &ResourceRef,
         now_ms: i64,
-    ) -> bool {
+    ) -> Allowed {
         let confirmed = Context {
             now_ms,
             attested: true,
         };
-        self.allows(&self.standing(principal), action, resource, &confirmed)
+        self.allowed_on(&self.standing(principal), name, resource, &confirmed)
+    }
+
+    /// Whether `principal` may do `name` on `resource` at `now_ms`, on any
+    /// device of theirs ([`Host::may_on`]).
+    fn may(
+        &self,
+        principal: &PrincipalId,
+        name: &'static str,
+        resource: &ResourceRef,
+        now_ms: i64,
+    ) -> bool {
+        self.may_on(principal, name, resource, now_ms) != Allowed::Nowhere
     }
 }
+
+/// Where someone may do something.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Allowed {
+    /// As themselves, on whatever device.
+    Anywhere,
+    /// On these devices of theirs only: a row of theirs holds on no other.
+    On(Vec<DeviceId>),
+    Nowhere,
+}
+
+/// The most devices of one person that a question about them is asked on.
+const MAX_DEVICES_ASKED: usize = 8;

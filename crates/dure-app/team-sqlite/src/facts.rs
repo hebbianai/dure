@@ -1,6 +1,7 @@
 //! The core's lookups, answered from the rows of one transaction.
 
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use dure_team::admission::{Counter, CounterKey, Limit, LimitPlace};
@@ -92,6 +93,34 @@ impl<'a> Facts<'a> {
             return None;
         }
         self.found(sql::MESSAGE_BY_ID.one(self.connection, [resource.id.as_str()], row::message))
+    }
+
+    /// The first objects after `after` that someone's own rows are on, and
+    /// the rows of each set they are in. Each is read in order and no
+    /// further than the page goes, so a page costs what is theirs and not
+    /// what others have.
+    fn candidates(
+        &self,
+        principal: &PrincipalId,
+        kind: &ResourceKind,
+        set_roles: &[RoleName],
+        after: Option<&ResourceId>,
+        limit: usize,
+    ) -> Result<Vec<ResourceId>, StoreError> {
+        let (principal, kind) = (principal.as_str(), kind.as_str());
+        let after = after.map_or("", ResourceId::as_str);
+        let limited = bound(limit);
+        let own = params![principal, kind, after, limited];
+        let own = sql::OWN_OBJECTS.many(self.connection, own, row::id)?;
+        let mut found: BTreeSet<ResourceId> = own.into_iter().collect();
+        let sets = sql::SETS_OF.many(self.connection, [principal, kind], row::set_of)?;
+        for [of, id, held] in &sets {
+            for role in set_roles {
+                let values = params![of, id, held, kind, role.as_str(), after, limited];
+                found.extend(sql::SET_OBJECTS.many(self.connection, values, row::id)?);
+            }
+        }
+        Ok(found.into_iter().take(limit).collect())
     }
 
     /// The messages under `root`, or the top-level ones, in `range`,
@@ -191,19 +220,14 @@ impl PolicyFacts for Facts<'_> {
         principal: &PrincipalId,
         scope: &Scope,
         kind: &ResourceKind,
+        set_roles: &[RoleName],
         after: Option<&ResourceId>,
         limit: usize,
     ) -> Vec<ResourceId> {
         if !self.holds(scope) {
             return Vec::new();
         }
-        let values = params![
-            principal.as_str(),
-            kind.as_str(),
-            after.map_or("", ResourceId::as_str),
-            bound(limit)
-        ];
-        self.found(sql::CANDIDATE_OBJECTS.many(self.connection, values, row::id))
+        self.found(self.candidates(principal, kind, set_roles, after, limit))
     }
 
     fn holders(
@@ -228,6 +252,11 @@ impl PolicyFacts for Facts<'_> {
 }
 
 impl HostFacts for Facts<'_> {
+    fn devices_of(&self, principal: &PrincipalId, limit: usize) -> Vec<DeviceId> {
+        let values = params![principal.as_str(), bound(limit)];
+        self.found(sql::DEVICES_IN_USE.many(self.connection, values, row::id))
+    }
+
     fn conversation(&self, id: &ResourceId) -> Option<Conversation> {
         self.found(sql::CONVERSATION.one(self.connection, [id.as_str()], row::conversation))
     }
@@ -323,7 +352,7 @@ impl HostFacts for Facts<'_> {
         None
     }
 
-    fn stored_bytes(&self, _member: &PrincipalId) -> u64 {
+    fn stored_kibibytes(&self, _member: &PrincipalId) -> u32 {
         0
     }
 
@@ -357,8 +386,19 @@ impl HostFacts for Facts<'_> {
         self.found(sql::FOLLOWS.one(self.connection, values, |row| Ok(row.get(0)?)))
     }
 
-    fn followers(&self, conversation: &ResourceId, root: u64, limit: usize) -> Vec<PrincipalId> {
-        let values = params![conversation.as_str(), bound(root), bound(limit)];
+    fn followers(
+        &self,
+        conversation: &ResourceId,
+        root: u64,
+        after: Option<&PrincipalId>,
+        limit: usize,
+    ) -> Vec<PrincipalId> {
+        let values = params![
+            conversation.as_str(),
+            bound(root),
+            after.map_or("", PrincipalId::as_str),
+            bound(limit)
+        ];
         self.found(sql::FOLLOWERS.many(self.connection, values, row::id))
     }
 

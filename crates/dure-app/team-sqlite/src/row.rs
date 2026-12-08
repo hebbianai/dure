@@ -157,6 +157,15 @@ pub(crate) fn relation(row: &Row<'_>, scope: &Scope) -> Result<RelationRow, Stor
     })
 }
 
+/// The set made by a row: everyone who holds its role on its object.
+pub(crate) fn set_of(row: &Row<'_>) -> Result<[String; 3], StoreError> {
+    Ok([
+        row.get("object_kind")?,
+        row.get("object_id")?,
+        row.get("role")?,
+    ])
+}
+
 pub(crate) fn conversation(row: &Row<'_>) -> Result<Conversation, StoreError> {
     let parties = maybe_token(row, "party")?.zip(maybe_token(row, "other_party")?);
     Ok(Conversation {
@@ -218,6 +227,7 @@ pub(crate) fn log_entry(row: &Row<'_>) -> Result<LogEntry, StoreError> {
 pub(crate) fn audit_entry(row: &Row<'_>, scope: &Scope) -> Result<AuditEntry, StoreError> {
     let denied: Option<String> = row.get("denied")?;
     Ok(AuditEntry {
+        form: row.get("form")?,
         seq: number(row, "seq")?,
         previous_hash: row.get("previous_hash")?,
         hash: row.get("hash")?,
