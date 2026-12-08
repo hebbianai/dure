@@ -833,7 +833,8 @@ fn someone_out_of_time_is_forgotten_behind_everyone_who_is_not() {
     assert_eq!(team.host.forget(&team.policy, NOW + MINUTE), 1);
     assert!(team.host.person(&team.id("last")).is_none());
 
-    // Everyone else goes with their own time, a bounded number at once.
+    // Everyone else goes with their own time, a bounded number at once
+    // however the pages they are read in fall.
     let mut gone = 0;
     loop {
         let now = team.host.forget(&team.policy, NOW + DAY);
@@ -1112,6 +1113,15 @@ fn the_members_are_read_a_page_at_a_time_by_whoever_is_in_the_organization() {
     }
     let waiting = team.invite("ada", "organization.member", &[]);
     team.join(&waiting);
+
+    // No page is empty for being asked to be, nor longer than any may be.
+    for (limit, shown) in [(0, 1), (usize::MAX, 4)] {
+        let query = Query::Members { after: None, limit };
+        let Ok(Answer::Members(page)) = team.ask("vera", &query) else {
+            panic!("a page of {limit}");
+        };
+        assert_eq!(page.members.len(), shown);
+    }
 
     let mut seen = Vec::new();
     let mut after = None;

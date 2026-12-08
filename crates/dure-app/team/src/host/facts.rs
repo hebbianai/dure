@@ -27,8 +27,9 @@ pub trait HostFacts: PolicyFacts {
     /// A person on record, whatever their standing.
     fn person(&self, id: &PrincipalId) -> Option<Person>;
 
-    /// Who has `handle` now: a member, or someone who waits. Whoever is gone
-    /// or was turned away has none any more.
+    /// Whose `handle` it is: a member's, for good, or that of someone who
+    /// waits. What a member wrote stays under their handle after they are
+    /// gone, so nobody else gets it. Whoever was turned away has none.
     fn person_called(&self, handle: &Handle) -> Option<PrincipalId>;
 
     /// The people who have a certificate, gone or not, in id order after

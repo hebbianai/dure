@@ -97,6 +97,19 @@ fn a_sealed_organization_has_its_owner_and_nobody_else() {
     assert!(matches!(made, Ok(Reply::Conversation { .. })), "{made:?}");
 }
 
+/// An owner is a member too: an open channel someone else made is open to
+/// them as to anyone.
+#[test]
+fn the_owner_reads_open_channels_they_did_not_make() {
+    let mut team = Team::founded("mina");
+    team.add("theo", "organization.member");
+    team.channel("theo", "general", Visibility::Open);
+    assert_eq!(
+        team.conversations("mina"),
+        [support::world::conversation("general")]
+    );
+}
+
 #[test]
 fn an_organization_that_is_not_sealed_answers_nobody() {
     let (policy, mut host, founded) = unsealed(&mina());

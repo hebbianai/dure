@@ -850,9 +850,11 @@ impl HostFacts for MemoryHost {
             .values()
             .filter(|person| &person.handle == handle)
             .find(|person| {
-                self.policy
+                let turned_away = self
+                    .policy
                     .principal(&person.id)
-                    .is_some_and(|facts| facts.standing != Standing::Removed)
+                    .is_none_or(|facts| facts.standing == Standing::Removed);
+                person.certificate.is_some() || !turned_away
             })
             .map(|person| person.id.clone())
     }

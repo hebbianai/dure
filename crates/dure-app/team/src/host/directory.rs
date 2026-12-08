@@ -239,27 +239,19 @@ impl Draft<'_> {
 /// members and left nothing behind. At most a page of them at once: whoever
 /// runs a host asks this now and then, and again while it names anyone.
 pub fn forgotten(host: &Host<'_>, now_ms: i64) -> Vec<Change> {
-    let mut found = Vec::new();
-    let mut after = None;
     // Those who still wait may fill any number of pages before one who does
     // not. Each has a day at most, so there are never many.
-    loop {
-        let page = host.facts.uncertified(after.as_ref(), MAX_PAGE);
-        let Some(last) = page.last() else {
-            break;
-        };
-        after = Some(last.id.clone());
-        found.extend(
-            page.into_iter()
-                .map(|person| person.id)
-                .filter(|person| host.ran_out(person, now_ms)),
-        );
-        if found.len() >= MAX_PAGE {
-            break;
-        }
-    }
-    found.truncate(MAX_PAGE);
-    found.into_iter().map(Change::Forget).collect()
+    let first = host.facts.uncertified(None, MAX_PAGE);
+    std::iter::successors(Some(first), |page| {
+        let last = page.last()?;
+        Some(host.facts.uncertified(Some(&last.id), MAX_PAGE))
+    })
+    .flatten()
+    .map(|person| person.id)
+    .filter(|person| host.ran_out(person, now_ms))
+    .take(MAX_PAGE)
+    .map(Change::Forget)
+    .collect()
 }
 
 /// A member as others may check them: every word here is signed by the

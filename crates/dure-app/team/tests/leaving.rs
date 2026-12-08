@@ -226,12 +226,12 @@ fn the_owner_neither_leaves_nor_is_removed() {
 }
 
 #[test]
-fn a_removed_members_handle_is_free_and_their_place_is_not_taken_up_again() {
+fn someone_who_comes_back_is_someone_new_and_nobody_takes_their_old_handle() {
     let mut team = team();
     let first = team.id("theo");
     assert_eq!(team.run("mina", &team.removal("theo")), Ok(Reply::Done));
 
-    // Invited again with new keys, they are someone new by the same name.
+    // Invited again with new keys, they are someone new.
     let mut again = team.invite("theo", "organization.member", &[]);
     again.newcomer.person_key = TestKeys::public("theo again person");
     again.newcomer.device_key = TestKeys::public("theo again device");
@@ -239,7 +239,9 @@ fn a_removed_members_handle_is_free_and_their_place_is_not_taken_up_again() {
     team.join(&again);
     assert_eq!(team.confirm("theo again"), Ok(Reply::Done));
     assert_ne!(team.id("theo again"), first);
-    assert_eq!(team.handle("theo again"), "theo");
+    // What the first one wrote is still there, under their handle.
+    assert_eq!(team.handle("theo again"), "theo-2");
+    assert_eq!(team.handle("theo"), "theo");
     assert_eq!(
         team.ask("theo again", &timeline()),
         Err(Refusal::Denied(DenyReason::NoGrant))
