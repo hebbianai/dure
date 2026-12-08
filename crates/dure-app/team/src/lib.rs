@@ -16,6 +16,7 @@ pub mod admission;
 pub mod audit;
 pub mod conversation;
 pub mod file;
+pub mod frame;
 mod handle;
 pub mod home;
 pub mod host;
