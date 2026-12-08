@@ -416,6 +416,46 @@ fn an_unknown_server_and_an_offline_server_are_told_apart() {
     );
 }
 
+/// A hub answers an announced client with a role this relay does not serve:
+/// declining, which it does not answer yet, or one from a later build. The
+/// client must not be told it is joined to a hub, and gets the timeout it gets
+/// from a hub that says nothing.
+#[test]
+fn a_role_this_relay_does_not_serve_leaves_the_client_to_its_timeout() {
+    let cases = ["hub_decline", "a_role_from_a_later_build"].map(|role| {
+        thread::spawn(move || {
+            let relay = start_relay();
+            let mut control = register_control(&relay, "server-role", &hub_identity());
+            let endpoint = relay.clone();
+            let hub = thread::spawn(move || {
+                let event: RelayControlEvent = read_frame(&mut control).expect("an announcement");
+                let RelayControlEvent::Incoming { connection_id } = event else {
+                    panic!("{event:?}");
+                };
+                let mut answer = TcpStream::connect(&endpoint).expect("the relay");
+                write_frame(
+                    &mut answer,
+                    &serde_json::json!({
+                        "relay_protocol_version": RELAY_PROTOCOL_VERSION,
+                        "role": role,
+                        "server_id": "server-role",
+                        "connection_id": connection_id,
+                    }),
+                );
+                // Registered until the client has its answer.
+                (control, answer)
+            });
+            let (_client, answer) = phone_hello(&relay, "server-role");
+            hub.join().expect("the hub answered");
+            let reason = RelayUnavailable::Timeout;
+            assert_eq!(answer, RelayAnswer::Unavailable { reason }, "{role}");
+        })
+    });
+    for case in cases {
+        case.join().expect("the client was told");
+    }
+}
+
 /// 인증서만 베낀 쪽은 그 `server_id` 를 차지하지 못한다.
 ///
 /// 차지하면 주인의 폰이 자기 노트북에 못 붙는다 — 사칭은 아니지만(폰이 지문을
