@@ -45,7 +45,7 @@ pub const CODE_LIFETIME: Duration = Duration::from_secs(300);
 
 /// How long the phone that redeemed a code may repeat it, counted from the
 /// redemption: an answer can be lost in the last second of the code.
-pub const REPEAT_WINDOW: Duration = Duration::from_secs(300);
+const REPEAT_WINDOW: Duration = Duration::from_secs(300);
 
 /// How many codes are kept. A screen shows one at a time, so the oldest goes.
 const MOST_CODES: usize = 16;
