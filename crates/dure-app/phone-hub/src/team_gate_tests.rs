@@ -519,9 +519,9 @@ fn a_relay_that_stays_quiet_keeps_no_place_and_no_stop() {
 
     let (relay, link) = quiet(1);
     let (_, mut dial) = relay.dials.recv_timeout(wait).expect("a dial");
-    let started = Instant::now();
-    assert!(matches!(dial.read(&mut [0]), Ok(0)));
-    assert!(started.elapsed() < pairing * 4, "{:?}", started.elapsed());
+    dial.set_read_timeout(Some(pairing * 4)).unwrap();
+    let end = dial.read(&mut [0]);
+    assert!(matches!(end, Ok(0)), "the hub still waits: {end:?}");
     link.stop();
     link.join();
 
