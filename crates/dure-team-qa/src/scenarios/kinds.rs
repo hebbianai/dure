@@ -1,4 +1,4 @@
-//! One request of every kind the hub served before team organizations.
+//! One request of every kind the hub serves outside team organizations.
 
 use dure_hub_protocol::agent_chat::AgentChatAnswer;
 use dure_hub_protocol::agent_setting::AgentSetting;
@@ -6,7 +6,7 @@ use dure_hub_protocol::hello::{GitStatusWant, HubRequest, SourceControlAction};
 
 /// How many kinds [`existing_kinds`] covers: every kind but the team's four,
 /// and the one no build knows.
-pub const EXISTING_KINDS: usize = 31;
+pub const EXISTING_KINDS: usize = 32;
 
 /// One request of every kind that is not a team kind, with ids nothing has.
 #[must_use]
@@ -154,6 +154,10 @@ pub fn existing_kinds() -> Vec<HubRequest> {
             agent_id: id(),
             setting: AgentSetting::NotificationsMuted { muted: true },
         },
+        HubRequest::RedeemOfferV1 {
+            redemption_id: id().into(),
+            device_label: id(),
+        },
         HubRequest::Unsupported,
     ]
 }
@@ -200,7 +204,8 @@ mod tests {
             HubRequest::AgentChatWatchV1 { .. } => 27,
             HubRequest::AgentApprovalAnswerV1 { .. } => 28,
             HubRequest::SetAgentSettingV1 { .. } => 29,
-            HubRequest::Unsupported => 30,
+            HubRequest::RedeemOfferV1 { .. } => 30,
+            HubRequest::Unsupported => 31,
             HubRequest::TeamQueryV1 { .. }
             | HubRequest::TeamCommandV1 { .. }
             | HubRequest::TeamWatchV1 { .. }
