@@ -82,6 +82,11 @@ pub(crate) fn minted(organization: &OrgId) -> bool {
     })
 }
 
+/// What a deleted organization's directory is named while it is removed.
+/// No id begins so, so a delete that stops half way leaves nothing anyone
+/// can open as an organization, and the next host takes it away.
+const TOMBSTONE: &str = ".deleted-";
+
 impl TeamHome {
     pub(crate) fn in_dure_home(dure_home: &Path) -> Self {
         Self {
@@ -209,6 +214,11 @@ impl TeamHome {
 
     /// Removes an organization's directory, store and all. A directory that
     /// is refused (a link, or open to others) is left as it is.
+    ///
+    /// It is first renamed to a tombstone, in one step, and that is made to
+    /// last before anything in it goes: removing files one by one could stop
+    /// with the store still there and its request record gone, and the
+    /// organization would open again.
     pub(crate) fn remove(&self, organization: &OrgId) -> Result<(), ControlPlaneError> {
         let directory = self.directory_of(organization).map_err(|not_kept| {
             ControlPlaneError::Message(match not_kept {
@@ -216,8 +226,61 @@ impl TeamHome {
                 NotKept::Refused(why) => why,
             })
         })?;
-        fs::remove_dir_all(directory)?;
+        let tombstone = self.retire(&directory, organization)?;
+        fs::remove_dir_all(tombstone)?;
         Ok(())
+    }
+
+    /// Renames an organization's directory to a tombstone, and syncs the
+    /// directory that holds it so the rename outlasts a crash.
+    pub(super) fn retire(
+        &self,
+        directory: &Path,
+        organization: &OrgId,
+    ) -> Result<PathBuf, ControlPlaneError> {
+        let parent = directory
+            .parent()
+            .ok_or_else(|| ControlPlaneError::Message("an organization has a parent".into()))?;
+        let mut bytes = [0_u8; 8];
+        getrandom::fill(&mut bytes).map_err(|error| {
+            ControlPlaneError::Message(format!("random generation failed: {error}"))
+        })?;
+        let digits: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+        let tombstone = parent.join(format!("{TOMBSTONE}{organization}-{digits}"));
+        fs::rename(directory, &tombstone)?;
+        fs::File::open(parent)?.sync_all()?;
+        Ok(tombstone)
+    }
+
+    /// Takes away what deletes that stopped half way left: every tombstone,
+    /// never following a link. What cannot be removed now is tried again
+    /// next time.
+    pub(crate) fn sweep_tombstones(&self) {
+        let Ok(Some(parent)) = self.parent() else {
+            return;
+        };
+        let Ok(entries) = fs::read_dir(&parent) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let named = entry.file_name();
+            if !named
+                .to_str()
+                .is_some_and(|name| name.starts_with(TOMBSTONE))
+            {
+                continue;
+            }
+            let path = entry.path();
+            let directory = fs::symlink_metadata(&path).is_ok_and(|kind| kind.is_dir());
+            let removed = if directory {
+                fs::remove_dir_all(&path)
+            } else {
+                fs::remove_file(&path)
+            };
+            if let Err(error) = removed {
+                eprintln!("[team-host] Could not remove {}: {error}", path.display());
+            }
+        }
     }
 
     /// Adds a row to the home audit. Each row is written whole and synced

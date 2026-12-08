@@ -520,6 +520,55 @@ fn only_an_id_this_host_makes_is_looked_for() {
     assert_eq!(home.kept().unwrap(), vec![made]);
 }
 
+/// What a deleted organization's directory leaves while it is removed.
+fn tombstones(dure_home: &Path) -> Vec<String> {
+    fs::read_dir(hosted(dure_home))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.starts_with(".deleted-"))
+        .collect()
+}
+
+/// A delete that stopped right after its rename leaves the store in a
+/// tombstone: no host opens, lists or serves it as an organization, and
+/// the next host takes it away when hosting opens and when it lists.
+#[tokio::test]
+async fn a_delete_that_stopped_half_way_leaves_nothing_to_open() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let first = host(dure_home.path(), fixed(NOW)).await;
+    let organization = organization(&first).await;
+    first.close().await;
+    drop(first);
+    let home = TeamHome::in_dure_home(dure_home.path());
+    let directory = home.directory_of(&organization).unwrap();
+    let tombstone = home.retire(&directory, &organization).unwrap();
+    assert!(
+        tombstone.join("team.sqlite3").exists(),
+        "the store is in it"
+    );
+
+    let next = host(dure_home.path(), fixed(NOW)).await;
+    assert!(
+        tombstones(dure_home.path()).is_empty(),
+        "opening took it away"
+    );
+    assert!(next.list().await.unwrap().is_empty());
+    assert!(matches!(
+        next.ask(&organization, proven(), conversations()).await,
+        Err(TeamHostError::Unknown)
+    ));
+    // One left while this host runs goes when it next lists.
+    let later = hosted(dure_home.path()).join(".deleted-org-later-00");
+    fs::DirBuilder::new().mode(0o700).create(&later).unwrap();
+    fs::write(later.join("team.sqlite3"), b"kept").unwrap();
+    assert!(next.list().await.unwrap().is_empty());
+    assert!(
+        tombstones(dure_home.path()).is_empty(),
+        "listing took it away"
+    );
+    next.close().await;
+}
+
 /// Keys that sign with Ed25519, as a member's app does. The host checks
 /// them with `ring`, as it checks every member's.
 #[derive(Default)]
@@ -832,6 +881,10 @@ async fn delete_takes_an_organization_away() {
         !hosted(dure_home.path())
             .join(organization.as_str())
             .exists()
+    );
+    assert!(
+        tombstones(dure_home.path()).is_empty(),
+        "the tombstone went too"
     );
     assert!(matches!(
         host.ask(&organization, proven(), conversations()).await,
