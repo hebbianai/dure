@@ -15,10 +15,19 @@
 //!
 //! 연결 로그를 영속화하지 않는다. 라우팅에 필요한 것만 메모리에 두고, 끊기면
 //! 사라진다.
+//!
+//! To count how often one source dials one computer ([`DIAL_RATE`]), it also
+//! keeps a client's address, or its IPv6 `/56`, with the `server_id` it dialled
+//! until that count runs out: seconds after its last dial.
 
 mod deadline;
 mod places;
 pub mod proof;
+mod rates;
+mod sources;
+
+pub use rates::DialRate;
+pub use sources::Sources;
 
 use deadline::ReadUntil;
 use dure_hub_protocol::frame::{self, FrameError};
@@ -27,7 +36,9 @@ use dure_hub_protocol::relay::{
     RelayHello, RelayProof, RelayRejection, RelayRole, RelayUnavailable, encode_nonce,
 };
 use places::ClientPlaces;
+use rates::DialRates;
 use ring::rand::{SecureRandom as _, SystemRandom};
+use sources::Source;
 use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
@@ -68,6 +79,35 @@ pub const MAX_LIVE_SERVERS: usize = 384;
 
 // Two crowded servers still find room next to every computer.
 const _: () = assert!(MAX_LIVE_SERVERS + 2 * MAX_CLIENTS_PER_SERVER <= MAX_CONNECTIONS);
+
+/// How often one source may dial one server here: thirty dials at once, then
+/// five a second.
+///
+/// A source is one address, or one IPv6 `/56`. Every dial is a caller the hub
+/// has to take in before it knows who it is, and the relay can see where a dial
+/// comes from where the hub can't. So the relay keeps any one source from
+/// dialling a hub without end, and a member who dials from another source is
+/// still put through. A dial over the rate hears that the server is busy, and
+/// its hub never hears of it.
+///
+/// It stays above what one home or office behind one address asks of one
+/// computer. Every team call opens a connection of its own: opening the app
+/// makes a few at once, and each desktop in a busy channel reads each new
+/// message.
+pub const DIAL_RATE: DialRate = DialRate {
+    burst: 30,
+    every: Duration::from_millis(200),
+};
+
+/// How many sources and servers the dial rate keeps count of at once.
+///
+/// A source is forgotten once it may make its whole burst again. When every one
+/// still counts, the one that gets its burst back first goes: a source that
+/// keeps dialling is the last one forgotten.
+pub const MAX_DIAL_SOURCES: usize = 2048;
+
+// At most 16 MiB, even if every server id is as long as a frame allows.
+const _: () = assert!(MAX_DIAL_SOURCES * MAX_RELAY_FRAME_BYTES <= 16 * 1024 * 1024);
 
 /// 등록을 마치기까지 주는 시간. 인증 전 연결이 살아 있을 수 있는 총 시간이다.
 pub const REGISTRATION_BUDGET: Duration = Duration::from_secs(15);
@@ -132,6 +172,8 @@ pub struct RelayLimits {
     pub pinned_servers: usize,
     /// See [`MAX_CLIENTS_PER_SERVER`].
     pub clients_per_server: usize,
+    /// See [`DIAL_RATE`].
+    pub dial_rate: DialRate,
     /// See [`REGISTRATION_BUDGET`].
     pub registration: Duration,
     /// See [`CONTROL_PING_INTERVAL`].
@@ -146,6 +188,7 @@ impl Default for RelayLimits {
             live_servers: MAX_LIVE_SERVERS,
             pinned_servers: MAX_PINNED_SERVERS,
             clients_per_server: MAX_CLIENTS_PER_SERVER,
+            dial_rate: DIAL_RATE,
             registration: REGISTRATION_BUDGET,
             control_ping: CONTROL_PING_INTERVAL,
             pipe_idle: PIPE_IDLE_TIMEOUT,
@@ -163,6 +206,8 @@ pub struct Relay {
     /// 폰이 와서 허브의 데이터 연결을 기다리는 자리들.
     pending: Mutex<HashMap<String, Sender<TcpStream>>>,
     places: ClientPlaces,
+    dial_rates: DialRates,
+    sources: Sources,
     connections: AtomicUsize,
     /// 등록마다 하나씩 나가는 번호. 아래 `LiveHub::generation` 참조.
     generations: AtomicUsize,
@@ -249,10 +294,19 @@ impl Relay {
             pins: Mutex::default(),
             pending: Mutex::default(),
             places: ClientPlaces::new(limits.clients_per_server),
+            dial_rates: DialRates::new(limits.dial_rate, MAX_DIAL_SOURCES),
+            sources: Sources::default(),
             connections: AtomicUsize::default(),
             generations: AtomicUsize::default(),
             limits,
         }
+    }
+
+    /// This relay, with `sources` saying where its connections come from.
+    #[must_use]
+    pub fn with_sources(mut self, sources: Sources) -> Self {
+        self.sources = sources;
+        self
     }
 
     /// 지금 등록되어 있는 기계 수. 운영 확인용.
@@ -319,6 +373,9 @@ fn serve_one(stream: TcpStream, relay: &Arc<Relay>) {
     let _ = stream.set_write_timeout(Some(CONTROL_WRITE_TIMEOUT));
     let deadline = Instant::now() + relay.limits.registration;
 
+    let Ok(source) = relay.sources.read(&stream, deadline) else {
+        return;
+    };
     let Ok(hello) = read_frame::<RelayHello>(&stream, deadline) else {
         return;
     };
@@ -338,7 +395,7 @@ fn serve_one(stream: TcpStream, relay: &Arc<Relay>) {
         // Not answered yet: the connection closes and the waiting client runs
         // into its timeout, as with a relay that does not know the role.
         RelayRole::HubDecline => {}
-        RelayRole::Client => serve_client(stream, &hello.server_id, relay),
+        RelayRole::Client => serve_client(stream, &hello.server_id, source, relay),
     }
 }
 
@@ -480,7 +537,7 @@ fn remove_live(relay: &Arc<Relay>, server_id: &str, generation: usize) {
 }
 
 /// 폰. 자리를 하나 만들고 허브를 부른 뒤 기다린다.
-fn serve_client(stream: TcpStream, server_id: &str, relay: &Arc<Relay>) {
+fn serve_client(stream: TcpStream, server_id: &str, source: Source, relay: &Arc<Relay>) {
     let control = {
         let Ok(live) = relay.live.lock() else { return };
         live.get(server_id).map(|hub| Arc::clone(&hub.control))
@@ -498,6 +555,11 @@ fn serve_client(stream: TcpStream, server_id: &str, relay: &Arc<Relay>) {
         turn_away(&stream, reason);
         return;
     };
+    // Before the dial takes a place, and before the hub hears of it.
+    if !relay.dial_rates.admit(source, server_id, Instant::now()) {
+        turn_away(&stream, RelayUnavailable::Busy);
+        return;
+    }
     let Some(_place) = relay.places.take(server_id) else {
         turn_away(&stream, RelayUnavailable::Busy);
         return;
