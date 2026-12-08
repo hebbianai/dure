@@ -95,9 +95,14 @@ impl TeamFaults {
     /// owner's alert away, nor may a hello that proves nobody. Only a change is
     /// logged, so that whoever keeps calling does not fill the log.
     fn note(&self, organization_id: &str, admission: &Admission) {
+        // Asked without the lock: the gate may read these very faults to answer.
+        let by_member = matches!(
+            admission,
+            Admission::Admitted(caller) if caller.place() == TeamPlace::Member
+        );
         let mut faulty = self.held();
         match admission {
-            Admission::Admitted(caller) if caller.place() == TeamPlace::Member => {
+            Admission::Admitted(_) if by_member => {
                 if faulty.remove(organization_id) {
                     eprintln!("[hub] The team store of {organization_id} works again");
                 }

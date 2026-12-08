@@ -36,6 +36,8 @@ struct ScriptedCaller {
     id: String,
     place: TeamPlace,
     script: Arc<Script>,
+    /// Read by its `place`, as a host may.
+    faults: Arc<TeamFaults>,
 }
 
 impl TeamGate for ScriptedGate {
@@ -63,6 +65,7 @@ impl TeamGate for ScriptedGate {
             id: id.to_string(),
             place,
             script: Arc::clone(&self.script),
+            faults: Arc::default(),
         }))
     }
 
@@ -82,6 +85,7 @@ impl TeamCaller for ScriptedCaller {
         &self.id
     }
     fn place(&self) -> TeamPlace {
+        let _ = self.faults.organizations();
         self.place
     }
     fn open(&mut self) -> Reply {
@@ -442,6 +446,27 @@ fn a_gate_that_cannot_tell_is_a_lost_connection_and_is_kept_for_the_owner() {
 }
 
 #[test]
+fn a_gate_may_read_the_faults_while_it_says_whose_place_a_caller_takes() {
+    let faults = Arc::new(TeamFaults::default());
+    faults.note(ORGANIZATION, &Admission::NotJudged);
+    let admission = Admission::Admitted(Box::new(ScriptedCaller {
+        id: "mdev-1".to_string(),
+        place: TeamPlace::Member,
+        script: Arc::new(answering),
+        faults: Arc::clone(&faults),
+    }));
+    let (done, noted) = channel();
+    let noting = Arc::clone(&faults);
+    std::thread::spawn(move || {
+        noting.note(ORGANIZATION, &admission);
+        let _ = done.send(());
+    });
+    let noted = noted.recv_timeout(Duration::from_secs(20));
+    noted.expect("the gate was asked under the lock");
+    assert_eq!(faults.organizations(), [""; 0]);
+}
+
+#[test]
 fn the_list_of_faults_is_bounded() {
     let faults = TeamFaults::default();
     for organization in 0..MAX_FAULTS * 2 {
@@ -624,13 +649,19 @@ fn nobody_beside_the_members_makes_a_member_wait() {
     busy(join("inv-1").err());
     busy(join("inv-3").err());
     let ask = |device| QueryCall::open(&hosted.host, as_caller(device));
-    let _aside = ["wait-1", "wait-2", "wait-3", "wait-4", "gone-1", "gone-2"]
-        .map(|device| ask(device).expect("a place aside"));
-    for device in ["wait-1", "wait-5", "gone-1", "gone-3"] {
+    let _aside = ["wait-1", "gone-1"].map(|device| ask(device).expect("a place aside"));
+    for device in ["wait-1", "wait-2", "gone-1", "gone-2"] {
         busy(ask(device).err());
     }
+    // Two places each stay free for the two other organizations of this host.
+    let other = TeamHost {
+        organization_id: "org-2".to_string(),
+        ..hosted.host.clone()
+    };
+    let _others =
+        ["inv-4", "inv-5"].map(|invite| JoinCall::open(&other, as_caller(invite)).expect("a join"));
 
-    // Four places each stay free for the two other organizations of this host.
+    // So do four members' places each.
     let members: Vec<_> = (0..24)
         .map(|device| {
             let device = format!("mdev-{device}");

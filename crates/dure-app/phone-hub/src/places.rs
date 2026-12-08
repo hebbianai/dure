@@ -6,9 +6,9 @@
 //! who it is, its connection counts against what that kind of caller has.
 //!
 //! Members have places that nobody else can take. Whoever is not a member, or not
-//! any more, or not yet, stands aside: in places of their own, few of them, which
-//! the organizations of one link share. Members of several organizations share
-//! theirs too, and each organization has [`FLOOR`] of them that no other can take.
+//! any more, or not yet, stands aside: in places of their own, and few of them. The
+//! organizations of one link share both kinds, and each has some of either that no
+//! other can take ([`FLOOR`], [`FLOOR_ASIDE`]).
 
 use std::collections::BTreeMap;
 
@@ -145,6 +145,11 @@ pub(super) const TEAM: Budget = Budget {
 /// places come as theirs are given back.
 const FLOOR: usize = 4;
 
+/// The same of the places aside, so that whoever holds one organization's link can't
+/// keep everyone from joining another. An organization alone has them all, and there
+/// is room for four. With more, each has at most this many, whoever comes first.
+const FLOOR_ASIDE: usize = 2;
+
 /// Connections that were let go and whose threads have not ended yet.
 const LEAVING: usize = 4;
 
@@ -170,34 +175,39 @@ impl Budget {
             .clone()
             .filter(|other| other.class.stands_aside() == aside);
         let kept = match holder.class {
-            Class::Team(TeamPlace::Member) => kept_from(holder, beside.clone(), hosted),
-            _ => 0,
+            Class::Phone => 0,
+            Class::Team(TeamPlace::Member) => {
+                kept_from(holder, beside.clone(), hosted.max(2), FLOOR)
+            }
+            Class::Team(_) => kept_from(holder, beside.clone(), hosted, FLOOR_ASIDE),
         };
         beside.count() + kept < limit && holder.fits_beside(held)
     }
 }
 
-/// How many free members' places `member` can't have, because they are another
-/// organization's own.
+/// How many free places `holder` can't have, because they are another organization's
+/// own: `floor` for each of `organizations`, less what it uses. `others` hold places of
+/// the same kind.
 fn kept_from<'a>(
-    member: &Holder,
-    members: impl Iterator<Item = &'a Holder>,
-    hosted: usize,
+    holder: &Holder,
+    others: impl Iterator<Item = &'a Holder>,
+    organizations: usize,
+    floor: usize,
 ) -> usize {
-    let mut used = BTreeMap::from([(member.organization.as_str(), 0)]);
-    for other in members {
+    let mut used = BTreeMap::from([(holder.organization.as_str(), 0)]);
+    for other in others {
         *used.entry(other.organization.as_str()).or_default() += 1;
     }
     // Nothing is kept from an organization that takes what is its own.
-    if used[member.organization.as_str()] < FLOOR {
+    if used[holder.organization.as_str()] < floor {
         return 0;
     }
-    let absent = hosted.max(2).saturating_sub(used.len());
+    let absent = organizations.saturating_sub(used.len());
     let unused = used
         .iter()
-        .filter(|(organization, _)| **organization != member.organization)
-        .map(|(_, used)| FLOOR.saturating_sub(*used));
-    absent * FLOOR + unused.sum::<usize>()
+        .filter(|(organization, _)| **organization != holder.organization)
+        .map(|(_, used)| floor.saturating_sub(*used));
+    absent * floor + unused.sum::<usize>()
 }
 
 #[cfg(test)]
@@ -266,16 +276,40 @@ mod tests {
         assert_eq!((held.len(), refused), (TEAM.aside, 0));
     }
 
+    /// More of each class than there are places for.
+    fn everyone_aside(organization: usize) -> impl Iterator<Item = Holder> {
+        ASIDE
+            .into_iter()
+            .flat_map(move |(place, _)| (0..10).map(move |id| aside(place, organization, id)))
+    }
+
+    /// Being told to come back costs nothing, so whoever holds one organization's link
+    /// can dial again and again. The others' joins still get in.
+    #[test]
+    fn nobody_keeps_everyone_from_joining_another_organization() {
+        let (held, _) = hosting(2, TEAM, everyone_aside(0));
+        assert_eq!(held.len(), TEAM.aside - 2);
+        let joins = (0..2).map(|invite| aside(TeamPlace::Join, 1, invite));
+        let (held, refused) = hosting(2, TEAM, held.into_iter().chain(joins));
+        assert_eq!((held.len(), refused), (TEAM.aside, 0));
+
+        for (hosted, most) in [(1, 8), (2, 6), (3, 4), (4, 2), (8, 2)] {
+            let (held, _) = hosting(hosted, TEAM, everyone_aside(0));
+            assert_eq!(held.len(), most, "{hosted} hosted");
+        }
+        for hosted in 2..=4 {
+            let (held, _) = hosting(hosted, TEAM, (1..hosted).flat_map(everyone_aside));
+            assert_eq!(held.len(), TEAM.aside - 2, "{hosted} hosted");
+            let (all, _) = hosting(hosted, TEAM, held.into_iter().chain(everyone_aside(0)));
+            assert_eq!(all.len(), TEAM.aside, "{hosted} hosted");
+        }
+    }
+
     /// Whoever holds a link, waits for an owner or was removed keeps no member out,
     /// of their own organization or another, however many of them there are.
     #[test]
     fn nobody_who_stands_aside_takes_a_members_place() {
-        let crowd = (0..20).flat_map(|organization| {
-            ASIDE
-                .into_iter()
-                .flat_map(move |(place, _)| (0..10).map(move |id| aside(place, organization, id)))
-        });
-        let (held, _) = taken(TEAM, crowd);
+        let (held, _) = taken(TEAM, (0..20).flat_map(everyone_aside));
         assert_eq!(held.len(), TEAM.aside);
         let (all, refused) = taken(TEAM, held.into_iter().chain((0..28).map(member)));
         assert_eq!((all.len() - TEAM.aside, refused), (28, 0));
