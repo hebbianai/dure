@@ -25,8 +25,10 @@ const REVIEWED_SOURCES = {
   ],
   // The presentation window streams video and PDF through dure-media.
   "media-src": ["data:", "dure-media:", "http://dure-media.localhost"],
+  // A PDF in <object> loads from a blob URL or the stream. Chromium (Windows)
+  // also checks frame-src for it, since its viewer is a child frame.
   "object-src": ["blob:", "dure-media:", "http://dure-media.localhost"],
-  "frame-src": ["'none'"],
+  "frame-src": ["blob:", "dure-media:", "http://dure-media.localhost"],
   "worker-src": ["'none'"],
   "form-action": ["'none'"],
 };

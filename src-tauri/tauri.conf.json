@@ -36,7 +36,7 @@
         ],
         "media-src": ["data:", "dure-media:", "http://dure-media.localhost"],
         "object-src": ["blob:", "dure-media:", "http://dure-media.localhost"],
-        "frame-src": ["'none'"],
+        "frame-src": ["blob:", "dure-media:", "http://dure-media.localhost"],
         "worker-src": ["'none'"],
         "form-action": ["'none'"]
       },
