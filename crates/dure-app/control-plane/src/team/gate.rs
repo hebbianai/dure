@@ -8,6 +8,7 @@
 //! runtime's worker, so the gate waits for the host there.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use dure_phone_hub::team_gate::{Admission, Reply, TeamCaller, TeamGate, TeamHello, TeamKind};
 use dure_team::frame::{FromHost, ToHost};
@@ -39,8 +40,26 @@ impl Gate {
     }
 }
 
+/// The least time a hello that proves nobody is answered in, counted from
+/// when it was read. Whether an organization is hosted here, and whether a
+/// device is on record, take different work; the host's silence must not
+/// tell them apart (lead review of #1465).
+pub(crate) const SILENCE_AFTER: Duration = Duration::from_millis(25);
+
 impl TeamGate for Gate {
     fn admit(&self, hello: &TeamHello<'_>) -> Admission {
+        let read = Instant::now();
+        let admission = self.judge(hello);
+        if matches!(admission, Admission::Unknown) {
+            std::thread::sleep(SILENCE_AFTER.saturating_sub(read.elapsed()));
+        }
+        admission
+    }
+}
+
+impl Gate {
+    /// Who a hello proves, as quickly as that can be told.
+    fn judge(&self, hello: &TeamHello<'_>) -> Admission {
         let Ok(organization) = OrgId::new(hello.organization_id) else {
             return Admission::Unknown;
         };
@@ -91,9 +110,10 @@ impl TeamGate for Gate {
                     hello.kind != TeamKind::Query || !matches!(refusal, Refusal::Revoked { .. })
                 }),
             }),
-            Admitted::Invite { invite } => Box::new(Joiner {
+            Admitted::Invite { invite, joining } => Box::new(Joiner {
                 connection,
                 invite,
+                joining,
                 refused: None,
             }),
         })
@@ -192,11 +212,11 @@ impl TeamCaller for Member {
     }
 
     fn commit(&mut self, _: &[u8]) -> Reply {
-        refused(&not_read("join"))
+        refused(self.refused.as_ref().unwrap_or(&not_read("join")))
     }
 
     fn request(&mut self, _: &[u8]) -> Reply {
-        refused(&not_read("join"))
+        refused(self.refused.as_ref().unwrap_or(&not_read("join")))
     }
 }
 
@@ -205,8 +225,10 @@ impl TeamCaller for Member {
 struct Joiner {
     connection: Connection,
     invite: InviteId,
-    /// Why the invite takes nobody in any more, once the session's opening
-    /// found it so: answered to every frame after.
+    /// Whether the session asks to join, the one kind an invite opens.
+    joining: bool,
+    /// Why the session goes no further, once its opening found it so:
+    /// answered to every frame after.
     refused: Option<Refusal>,
 }
 
@@ -246,23 +268,24 @@ impl TeamCaller for Joiner {
                 .host
                 .open_invite(&connection.organization, self.invite.clone()),
         );
-        match counted {
-            Ok(Ok(())) => frame(&FromHost::<(), ()>::Open { uses: None }),
-            Ok(Err(refusal)) => {
-                let answer = refused(&refusal);
-                self.refused = Some(refusal);
-                answer
-            }
-            Err(error) => unavailable(&error),
-        }
+        let refusal = match counted {
+            // Counted, and on a kind it may not ask for: told so.
+            Ok(_) if !self.joining => Refusal::KindNotAllowed,
+            Ok(Ok(())) => return frame(&FromHost::<(), ()>::Open { uses: None }),
+            Ok(Err(refusal)) => refusal,
+            Err(error) => return unavailable(&error),
+        };
+        let answer = refused(&refusal);
+        self.refused = Some(refusal);
+        answer
     }
 
     fn query(&mut self, _: &[u8]) -> Reply {
-        refused(&not_read("query"))
+        refused(self.refused.as_ref().unwrap_or(&not_read("query")))
     }
 
     fn command(&mut self, _: &str, _: &[u8], _: &[u8]) -> Reply {
-        refused(&not_read("command"))
+        refused(self.refused.as_ref().unwrap_or(&not_read("command")))
     }
 
     fn commit(&mut self, commit: &[u8]) -> Reply {

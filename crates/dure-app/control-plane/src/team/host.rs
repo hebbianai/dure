@@ -742,7 +742,11 @@ pub(crate) enum Admitted {
     },
     /// Whoever holds an invite's key, which may ask to join and nothing
     /// else. A spent or expired invite is told so: its key was proved.
-    Invite { invite: InviteId },
+    Invite {
+        invite: InviteId,
+        /// Whether the session asks to join, the one kind an invite opens.
+        joining: bool,
+    },
 }
 
 /// What a hello proves in an organization as it is, and what proving it
@@ -761,9 +765,21 @@ fn admission(
             let record = host.facts.device_record(device);
             let key = record.as_ref().map_or_else(stand_in, |record| record.key);
             let proved = credential.opens(session, &key, host.keys);
-            let record = record.filter(|_| proved && sealed && !joining)?;
+            let record = record.filter(|_| proved && sealed)?;
             // The key was used, whatever the host says next (D0 3.2).
             let Greeted { mut changes, uses } = greeted(host, device).ok()?;
+            // A device's key opens no join. Its use is counted, and it is
+            // told so: silence would count toward the app's offer to remove
+            // the workspace (lead ruling, D0 3.4).
+            if joining {
+                let admitted = Admitted::Device {
+                    principal: record.principal,
+                    device: record.id,
+                    uses,
+                    refused: Some(Refusal::KindNotAllowed),
+                };
+                return Some((admitted, changes));
+            }
             // Then the host greets the device as the core greets it: a
             // member who is gone is told so with the proof, and someone the
             // owner turned away is told that.
@@ -793,12 +809,14 @@ fn admission(
                 .as_ref()
                 .map_or_else(stand_in, |record| record.statement.statement.key);
             let proved = credential.opens(session, &key, host.keys);
-            record.filter(|_| proved && sealed && joining)?;
+            record.filter(|_| proved && sealed)?;
             // Its hello is counted when the session opens, which the hub
             // asks only once the caller has a place: a join told `busy`
-            // spends none of the invite's ten (lead ruling on places).
+            // spends none of the invite's ten (lead ruling on places). One
+            // that asks for anything but a join is counted too, and refused.
             let admitted = Admitted::Invite {
                 invite: invite.clone(),
+                joining,
             };
             Some((admitted, Vec::new()))
         }

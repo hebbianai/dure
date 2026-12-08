@@ -311,8 +311,8 @@ async fn a_device_that_signed_for_this_session_is_let_in_and_counted() {
 
 /// To a hello it cannot prove, the host says nothing, and counts nothing:
 /// a credential signed over another session, an id that is not on record,
-/// a device's key where a join is asked, an organization nobody sealed or
-/// one not hosted here, and a token that is not one.
+/// an organization nobody sealed or one not hosted here, and a token that
+/// is not one.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_host_says_nothing_to_a_hello_it_cannot_prove() {
     let harbor = harbor().await;
@@ -336,7 +336,6 @@ async fn the_host_says_nothing_to_a_hello_it_cannot_prove() {
     let unproved = [
         (organization, TeamKind::Query, token.as_str(), 8),
         (organization, TeamKind::Query, elsewhere.as_str(), 7),
-        (organization, TeamKind::Join, token.as_str(), 7),
         (
             &unsealed.organization,
             TeamKind::Query,
@@ -489,7 +488,8 @@ async fn an_invite_opens_a_join_and_nothing_else() {
     let token = harbor.token(opener, &organization, &invite_key, 8);
     for kind in [TeamKind::Query, TeamKind::Command] {
         let caller = admit(&harbor.gate, &organization, kind, &token, 8).await;
-        assert!(caller.is_none(), "an invite opens a join only");
+        let (_, opened) = call(caller.expect("admitted"), |caller| caller.open()).await;
+        assert_eq!(refusal(&opened), Refusal::KindNotAllowed);
     }
     let caller = admit(&harbor.gate, &organization, TeamKind::Join, &token, 8).await;
     let mut caller = caller.expect("admitted to join");
@@ -769,5 +769,78 @@ async fn an_invite_counts_only_the_sessions_that_open() {
     assert_eq!(refusal(&spent), Refusal::InviteUsed);
     let (_, after) = call(caller, |caller| caller.commit(b"{}")).await;
     assert_eq!(refusal(&after), Refusal::InviteUsed);
+    harbor.host.close().await;
+}
+
+/// A credential that holds, on a kind it may not ask for, is counted and
+/// told so, not met with silence: a member's app would count silence toward
+/// its offer to remove the workspace. A device's key asking to join counts
+/// a use; an invite's key asking anything but a join counts a hello.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_credential_on_a_kind_it_may_not_ask_for_is_counted_and_refused() {
+    use dure_team::member::MAX_INVITE_HELLOS;
+    let mut harbor = harbor().await;
+    let organization = harbor.created.organization.clone();
+    let token = harbor.credential(7);
+    let joining = admit(&harbor.gate, &organization, TeamKind::Join, &token, 7).await;
+    let (joining, refused) = call(joining.expect("admitted"), |caller| caller.open()).await;
+    assert_eq!(refusal(&refused), Refusal::KindNotAllowed);
+    let (_, again) = call(joining, |caller| caller.commit(b"{}")).await;
+    assert_eq!(refusal(&again), Refusal::KindNotAllowed);
+    let asking = admit(&harbor.gate, &organization, TeamKind::Query, &token, 7).await;
+    let (_, opened) = call(asking.expect("admitted"), |caller| caller.open()).await;
+    assert_eq!(uses(&opened), Some(2), "the join's hello was counted");
+
+    let (invite, invite_key) = harbor.invite().await;
+    let opener = Opener::Invite(invite);
+    let token = harbor.token(opener, &organization, &invite_key, 8);
+    for (sent, kind) in
+        (0..MAX_INVITE_HELLOS).zip([TeamKind::Query, TeamKind::Command].iter().cycle())
+    {
+        let caller = admit(&harbor.gate, &organization, *kind, &token, 8).await;
+        let (caller, opened) = call(caller.expect("admitted"), |caller| caller.open()).await;
+        assert_eq!(refusal(&opened), Refusal::KindNotAllowed, "hello {sent}");
+        let (_, after) = call(caller, |caller| caller.query(b"{}")).await;
+        assert_eq!(refusal(&after), Refusal::KindNotAllowed);
+    }
+    let joining = admit(&harbor.gate, &organization, TeamKind::Join, &token, 8).await;
+    let (_, spent) = call(joining.expect("admitted"), |caller| caller.open()).await;
+    assert_eq!(
+        refusal(&spent),
+        Refusal::InviteUsed,
+        "each of the ten was counted"
+    );
+    harbor.host.close().await;
+}
+
+/// Every answer of silence takes at least the same least time, however
+/// quickly it was found: for an organization not hosted here, for a device
+/// not on record in one that is, and for a token that is not one.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_silence_takes_the_same_least_time() {
+    use crate::team::gate::SILENCE_AFTER;
+    let harbor = harbor().await;
+    let organization = &harbor.created.organization;
+    let gone = harbor.host.create(client(), harbor.founding.clone()).await;
+    let gone = gone.expect("hosted").expect("founded");
+    let in_gone = harbor.credential_in(&gone, 7);
+    harbor.host.delete(&gone.organization).await.unwrap();
+    let nobody = {
+        let opener = Opener::Device(DeviceId::new("mdev-nobody").unwrap());
+        let key = harbor.founding.root.device_key;
+        harbor.token(opener, organization, &key, 7)
+    };
+    let silent = [
+        (&gone.organization, in_gone.as_str()),
+        (organization, nobody.as_str()),
+        (organization, "dk1.mdev-1.00"),
+    ];
+    for (to, token) in silent {
+        let asked = std::time::Instant::now();
+        let judged = admission(&harbor.gate, to, TeamKind::Query, token, 7).await;
+        let took = asked.elapsed();
+        assert!(matches!(judged, Admission::Unknown), "{to} {token}");
+        assert!(took >= SILENCE_AFTER, "{to} {token} answered in {took:?}");
+    }
     harbor.host.close().await;
 }
