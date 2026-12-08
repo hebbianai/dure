@@ -460,6 +460,186 @@
       "text": "STRIPE_SECRET_KEY=abcdefgh1234",
       "redacted": "STRIPE_SECRET_KEY=[redacted]",
       "found": ["secret_assignment"]
+    },
+    {
+      "name": "a key beside an invite that is given to a secret's name",
+      "text": "{\"inviteToken\":\"dure-team:1:abc\",\"privateKey\":\"-----BEGIN PRIVATE KEY-----\\nMIIESECRET\\n-----END PRIVATE KEY-----\\n\"}",
+      "redacted": "{\"inviteToken\":\"[redacted]\",\"privateKey\":\"[redacted]\"}",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a password beside an invite that is given to a secret's name",
+      "text": "{\"inviteToken\":\"dure-team:1:abc\",\"password\":\"correct horse battery\"}",
+      "redacted": "{\"inviteToken\":\"[redacted]\",\"password\":\"[redacted]\"}",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a password beside an address that is given to a secret's name",
+      "text": "{\"api_key\":\"http://localhost:8080\",\"password\":\"P@ssw0rd123\"}",
+      "redacted": "{\"api_key\":\"[redacted]\",\"password\":\"[redacted]\"}",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "an address beside one that is given to a secret's name",
+      "text": "{\"secret\":\"http://localhost:8080\",\"email\":\"joe@example.com\"}",
+      "redacted": "{\"secret\":\"[redacted]\",\"email\":\"joe@example.com\"}",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a key beside an invite",
+      "text": "{\"invite\":\"dure-team:1:abc\",\"private_key\":\"-----BEGIN PRIVATE KEY-----\\nMIIESECRET\\n-----END PRIVATE KEY-----\\n\"}",
+      "redacted": "{\"invite\":\"[redacted]\",\"private_key\":\"[redacted]\"}",
+      "found": ["invite", "secret_assignment"]
+    },
+    {
+      "name": "a password beside an address without one",
+      "text": "{\"url\":\"http://localhost:8080\",\"password\":\"P@ssw0rd123\"}",
+      "redacted": "{\"url\":\"http://localhost:8080\",\"password\":\"[redacted]\"}",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a password behind an address in a list",
+      "text": "URL=http://localhost:8080;PASSWORD=P@ssw0rd123",
+      "redacted": "URL=http://localhost:8080;PASSWORD=[redacted]",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "an invite in a sentence",
+      "text": "Join with <dure-team:1?i=abc_DEF>, then say hello.",
+      "redacted": "Join with <[redacted]>, then say hello.",
+      "found": ["invite"]
+    },
+    {
+      "name": "a key block in quotes on every line",
+      "text": "private_key = \"-----BEGIN PRIVATE KEY-----\\n\"\n    \"MIIESECRET\\n\"\n    \"-----END PRIVATE KEY-----\\n\"",
+      "redacted": "private_key = \"[redacted]\\n\"",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a password in two backquotes",
+      "text": "password: ``s3cr3t-Passw0rd`` there",
+      "redacted": "password: ``[redacted]`` there",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a password in three quotes",
+      "text": "password = \"\"\"s3cr3t-Passw0rd\"\"\"",
+      "redacted": "password = \"\"\"[redacted]\"\"\"",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "an empty password",
+      "text": "password = \"\" and then some more words \"here\"",
+      "found": []
+    },
+    {
+      "name": "a value right behind an arrow",
+      "text": "password=>hunter2hunter2",
+      "redacted": "password=>[redacted]",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a call right behind an arrow",
+      "text": "'password'=>env('DB_PASSWORD','hunter2hunter2')",
+      "redacted": "'password'=>[redacted]",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a symbol in a table",
+      "text": ":password => \"hunter2hunter2\"",
+      "redacted": ":password => \"[redacted]\"",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "an arm that gives a text",
+      "text": "Self::BadPassword => \"the password was wrong\"",
+      "found": []
+    },
+    {
+      "name": "an arrow to a text with a name in it",
+      "text": "token => `- ${token.name} is here`",
+      "found": []
+    },
+    {
+      "name": "a call behind a declaration",
+      "text": "token := strings.TrimSpace(line)",
+      "found": []
+    },
+    {
+      "name": "a name with its sign in a code span",
+      "text": "Set `OPENAI_API_KEY=` to your own key, and then run `codex login`.",
+      "found": []
+    },
+    {
+      "name": "two names in code spans",
+      "text": "The `token:` field is read from the config, and `name:` is not.",
+      "found": []
+    },
+    {
+      "name": "a list of what is configured",
+      "text": "- `apiKey`: Required. The key of the service.\n- **Token**: Authentication header.",
+      "found": []
+    },
+    {
+      "name": "a name in brackets",
+      "text": "config[\"password\"] = \"hunter2hunter2\"",
+      "redacted": "config[\"password\"] = \"[redacted]\"",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a label with a hyphen",
+      "text": "-----BEGIN ML-DSA-65 PRIVATE KEY-----\nMIIE\n-----END ML-DSA-65 PRIVATE KEY-----",
+      "redacted": "[redacted]",
+      "found": ["private_key"]
+    },
+    {
+      "name": "a state and how it is set",
+      "text": "const [password, setPassword] = useState(\"\");",
+      "found": []
+    },
+    {
+      "name": "a comparison",
+      "text": "hasSecret === question.other, token == otherThing, body[\"emptyPassword\"]==true",
+      "found": []
+    },
+    {
+      "name": "a call behind a name in brackets",
+      "text": "request[\"appToken\"] = json!(\"report-failure\");",
+      "found": []
+    },
+    {
+      "name": "a masked key in an address",
+      "text": "/v1/messages?api_key=***&beta=true",
+      "redacted": "/v1/messages?api_key=[redacted]",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "the longest name",
+      "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaapassword=hunter2hunter2",
+      "redacted": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaapassword=[redacted]",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a name longer than any",
+      "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaapassword=hunter2hunter2",
+      "found": []
+    },
+    {
+      "name": "the longest scheme",
+      "text": "abcdefghijklmnop://a:hunter2@db",
+      "redacted": "abcdefghijklmnop://a:[redacted]@db",
+      "found": ["credentialed_url"]
+    },
+    {
+      "name": "a scheme longer than any",
+      "text": "abcdefghijklmnopq://a:hunter2@db",
+      "found": []
+    },
+    {
+      "name": "two secrets of one kind",
+      "text": "password=hunter2hunter2 and token=hunter3hunter3",
+      "redacted": "password=[redacted] and token=[redacted]",
+      "found": ["secret_assignment"]
     }
   ]
 }
