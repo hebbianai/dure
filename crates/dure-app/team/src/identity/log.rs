@@ -326,6 +326,8 @@ pub struct MembershipLog {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 struct Beside {
     entries: BTreeMap<EntryHash, Other>,
+    /// How many signatures were checked for them, also of one that did not hold.
+    checked: usize,
     /// How much reading them has taken: an entry, or a person or an entry of a
     /// state that was made again for one, counts as one.
     work: usize,
@@ -339,7 +341,25 @@ struct Other {
     took_effect: bool,
 }
 
-/// How many entries beside a log are read. A host keeps at most 500 for each
+/// What came of reading entries beside a log.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[must_use]
+pub enum BesideRead {
+    /// Each of them was read.
+    All,
+    /// Some were left out, and the others read: they are of a change this build
+    /// does not know, or follow an entry it has not read. Someone may have gone
+    /// there without the app knowing, and it says so to its person.
+    Partly,
+    /// There are more than an app reads, and it reads no more. It says so to its
+    /// person as well.
+    Bounded,
+    /// This one does not hold, and none after it was read. A host checks each
+    /// before it keeps it, so one that shows this misbehaves.
+    DoesNotHold(LogHead),
+}
+
+/// How many entries beside a log are checked. A host keeps at most 500 for each
 /// member who sent some, so ten members can fill it.
 pub const MAX_BESIDE: usize = 5_000;
 
@@ -406,60 +426,64 @@ impl MembershipLog {
     ///
     /// They are read by the rules of any log, from where they leave this one,
     /// and with everything the app has seen. Whoever goes there has gone for
-    /// this app from now on. Who is in, by this log, stays as it is. An entry
-    /// that follows none of those read, or does not hold, is left out with
-    /// what follows it.
-    ///
-    /// Says whether all of them were looked at. When there are more than an app
-    /// reads, someone may have gone there without the app knowing, and it says
-    /// so to its person.
-    #[must_use]
+    /// this app from now on. Who is in, by this log, stays as it is.
     pub fn read_beside<'e>(
         &mut self,
         organization: &OrgId,
         root_key: &PublicKey,
         keys: &dyn IdentityKeys,
         superseded: impl IntoIterator<Item = &'e LogEntry>,
-    ) -> bool {
+    ) -> BesideRead {
+        let mut all = BesideRead::All;
         // The history that was read last. What comes next mostly goes on there.
         let mut last = Self::default();
         for entry in superseded {
             let Entry { seq, prev, change } = &entry.statement;
-            let (Some(before), Some(hash)) = (seq.checked_sub(1), entry.hash(organization)) else {
-                continue;
-            };
-            if self.beside.entries.contains_key(&hash) || self.hash_at(*seq) == Some(hash) {
+            let hash = entry.hash(organization);
+            let held =
+                |hash| self.beside.entries.contains_key(&hash) || self.hash_at(*seq) == Some(hash);
+            if hash.is_some_and(held) {
                 continue;
             }
-            let Beside { entries, work } = &self.beside;
-            if entries.len() >= MAX_BESIDE || *work >= MAX_BESIDE_WORK {
-                return false;
+            if self.beside.checked >= MAX_BESIDE || self.beside.work >= MAX_BESIDE_WORK {
+                return BesideRead::Bounded;
             }
             self.beside.work += 1;
+            let Some(hash) = hash else {
+                all = BesideRead::Partly;
+                continue;
+            };
+            let head = LogHead { seq: *seq, hash };
+            let Some(before) = seq.checked_sub(1) else {
+                return BesideRead::DoesNotHold(head);
+            };
             let follows = LogHead {
                 seq: before,
                 hash: *prev,
             };
             if last.hashes.is_empty() || last.head() != follows {
                 let Some(history) = self.replay(follows) else {
+                    all = BesideRead::Partly;
                     continue;
                 };
                 self.beside.work += history.hashes.len() + self.people.len();
                 last = history;
             }
+            self.beside.checked += 1;
             std::mem::swap(&mut last.seen, &mut self.seen);
             let read = last.read_next(organization, root_key, keys, entry);
             std::mem::swap(&mut last.seen, &mut self.seen);
-            if let Ok(took_effect) = read {
-                let other = Other {
-                    follows,
-                    change: change.clone(),
-                    took_effect,
-                };
-                self.beside.entries.insert(hash, other);
-            }
+            let Ok(took_effect) = read else {
+                return BesideRead::DoesNotHold(head);
+            };
+            let other = Other {
+                follows,
+                change: change.clone(),
+                took_effect,
+            };
+            self.beside.entries.insert(hash, other);
         }
-        true
+        all
     }
 
     /// The log as it stood when `head` was its newest entry, in this history or

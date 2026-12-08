@@ -5,8 +5,8 @@ mod support;
 
 use dure_team::id::{Handle, OrgId, PrincipalId, RoleName};
 use dure_team::identity::{
-    Change, Departed, LogEntry, LogHead, MAX_BESIDE, Member, Membership, MembershipLog, PersonRef,
-    PublicKey, Seen, Trust,
+    BesideRead, Change, Departed, LogEntry, LogHead, MAX_BESIDE, Member, Membership, MembershipLog,
+    PersonRef, PublicKey, Seen, Trust,
 };
 use support::keys::TestKeys;
 use support::member::entry;
@@ -85,8 +85,8 @@ fn read(reader: &str, seen: Seen, entries: &[LogEntry]) -> MembershipLog {
     log
 }
 
-/// Reads what is beside `log`, and says whether that was all of it.
-fn beside(log: &mut MembershipLog, superseded: &[&LogEntry]) -> bool {
+/// Reads what is beside `log`.
+fn beside(log: &mut MembershipLog, superseded: &[&LogEntry]) -> BesideRead {
     let others = superseded.iter().copied();
     log.read_beside(&harbor(), &root(), &TestKeys::default(), others)
 }
@@ -115,7 +115,10 @@ fn what_happened_beside_the_log_is_seen_and_changes_nobody_s_place() {
     let mut log = read("zoe", Seen::default(), &entries);
     let before = log.clone();
 
-    assert!(beside(&mut log, &[&theo_came, &kim_came, &ada_went]));
+    assert_eq!(
+        beside(&mut log, &[&theo_came, &kim_came, &ada_went]),
+        BesideRead::All
+    );
     // By the log, all is as it was: Ada is in it, and Theo was never there.
     assert_eq!(log.head(), before.head());
     assert!(log.people().eq(before.people()));
@@ -178,7 +181,7 @@ fn whoever_went_signs_nothing_beside_the_log_either() {
     let eve_came = admits(head_of(&second), "ada", "eve", "owner");
     let mina_went = removes(head_of(&eve_came), "eve", "mina");
     let mut log = read("zoe", Seen::default(), &entries);
-    assert!(beside(&mut log, &[&eve_came, &mina_went]));
+    assert_eq!(beside(&mut log, &[&eve_came, &mina_went]), BesideRead::All);
     assert!(!log.saw_go(&who("mina").person_key));
     let there = log.history(head_of(&mina_went)).expect("it holds");
     assert!(!is_in(&there, "eve") && is_in(&there, "mina"));
@@ -187,7 +190,7 @@ fn whoever_went_signs_nothing_beside_the_log_either() {
     let held = [entries[0].clone(), second, before_she_went.clone()];
     let seen = read("zoe", Seen::default(), &held).seen().clone();
     let mut log = read("zoe", seen, &entries);
-    assert!(beside(&mut log, &[&before_she_went]));
+    assert_eq!(beside(&mut log, &[&before_she_went]), BesideRead::All);
     let there = log.history(head_of(&before_she_went));
     assert!(is_in(&there.expect("it holds"), "theo"));
 }
@@ -203,7 +206,7 @@ fn nobody_goes_for_themselves_beside_the_log() {
     let entries = [first.clone(), second.clone(), theo_came];
     for (reader, gone) in [("mina", false), ("theo", true)] {
         let mut log = read(reader, Seen::default(), &entries);
-        assert!(beside(&mut log, &[&mina_went]));
+        assert_eq!(beside(&mut log, &[&mina_went]), BesideRead::All);
         assert_eq!(log.saw_go(&who("mina").person_key), gone, "{reader}");
     }
     // She had read it as it happened. Then Ada went, and it is read again.
@@ -211,7 +214,7 @@ fn nobody_goes_for_themselves_beside_the_log() {
     let seen = read("mina", Seen::default(), &held).seen().clone();
     let ada_went = removes(head_of(&second), "mina", "ada");
     let mut log = read("mina", seen, &[first, second, ada_went]);
-    assert!(beside(&mut log, &[&mina_went]));
+    assert_eq!(beside(&mut log, &[&mina_went]), BesideRead::All);
     let there = log.history(head_of(&mina_went)).expect("it holds");
     assert!(is_in(&there, "mina"));
 }
@@ -229,15 +232,10 @@ fn each_history_is_read_from_where_it_leaves() {
     let b = admits(head_of(&a), "ada", "kim", "member");
     let c = admits(head_of(&a), "mina", "lee", "member");
     let d = admits(head_of(&b), "mina", "joe", "member");
-    let forged = LogEntry {
-        signature: own.signature,
-        ..admits(head_of(&second), "ada", "eve", "owner")
-    };
-    let after_forged = admits(head_of(&forged), "eve", "max", "member");
-    let served = [&own, &from_one, &a, &forged, &after_forged, &b, &c, &a, &d];
+    let served = [&own, &from_one, &a, &b, &c, &a, &d];
 
     let mut log = read("zoe", Seen::default(), &entries);
-    assert!(beside(&mut log, &served));
+    assert_eq!(beside(&mut log, &served), BesideRead::All);
     let find = |entry: &LogEntry| log.history(head_of(entry));
     let who_is_in = |entry: &LogEntry| -> Vec<String> {
         let history = find(entry).expect("a history");
@@ -249,19 +247,81 @@ fn each_history_is_read_from_where_it_leaves() {
     assert_eq!(who_is_in(&c), ["ada", "lee", "mina", "theo"]);
     assert_eq!(who_is_in(&d), ["ada", "joe", "kim", "mina", "theo"]);
     assert_eq!(who_is_in(&own), ["ada", "mina", "zoe"]);
-    assert_eq!((find(&forged), find(&after_forged)), (None, None));
-    assert!(!log.seen().named(&who("eve")) && !log.seen().named(&who("max")));
 
     // Page by page it comes to the same, and read again it changes nothing.
     let mut again = read("zoe", Seen::default(), &entries);
     for page in served.chunks(2).chain([served.as_slice()]) {
-        assert!(beside(&mut again, page));
+        assert_eq!(beside(&mut again, page), BesideRead::All);
     }
     assert_eq!(again.seen(), log.seen());
     for entry in served {
         let found = again.history(head_of(entry));
         assert_eq!(found, find(entry));
     }
+}
+
+/// `entry` with the signature of another.
+fn forged(entry: LogEntry) -> LogEntry {
+    let signature = two_owners()[0].signature;
+    LogEntry { signature, ..entry }
+}
+
+/// A host checks what it keeps. One that shows an entry nobody signed wants to
+/// hide something behind it or to keep the app busy, and is found out.
+#[test]
+fn an_entry_that_does_not_hold_ends_the_reading() {
+    let [first, second] = two_owners();
+    let log = read("zoe", Seen::default(), &[first, second.clone()]);
+    let theo_came = admits(head_of(&second), "ada", "theo", "member");
+    let ada_went = removes(head_of(&theo_came), "mina", "ada");
+    let no_owner = admits(LogHead::START, "eve", "eve", "owner");
+    let mut nowhere = theo_came.clone();
+    nowhere.statement.seq = 0;
+    for wrong in [
+        forged(admits(head_of(&second), "ada", "eve", "owner")),
+        forged(removes(head_of(&theo_came), "mina", "ada")),
+        // Nobody this history knows, and another first entry than the root's.
+        admits(head_of(&second), "eve", "max", "member"),
+        no_owner,
+        nowhere,
+    ] {
+        let mut log = log.clone();
+        let found = BesideRead::DoesNotHold(head_of(&wrong));
+        assert_eq!(beside(&mut log, &[&theo_came, &wrong, &ada_went]), found);
+        // What came before it counts, and nothing of it or after it.
+        assert!(log.history(head_of(&theo_came)).is_some());
+        assert_eq!(log.history(head_of(&wrong)), None);
+        assert!(!log.saw_go(&who("ada").person_key));
+        assert!(!log.seen().named(&who("eve")) && !log.seen().named(&who("max")));
+        // It is found again each time, and not taken for one that was read.
+        assert_eq!(beside(&mut log, &[&wrong]), found);
+    }
+}
+
+/// An honest host can have what an app cannot judge: a change of a newer build
+/// and what follows it. The app reads the others, and knows that it was not all.
+#[test]
+fn an_app_knows_that_it_left_some_out() {
+    let [first, second] = two_owners();
+    let log = read("zoe", Seen::default(), &[first, second.clone()]);
+    let ada_went = removes(head_of(&second), "mina", "ada");
+    let mut newer = ada_went.clone();
+    newer.statement.change = Change::Unknown;
+    let unread = admits(head_of(&second), "mina", "theo", "member");
+    let after_unread = admits(head_of(&unread), "mina", "kim", "member");
+    for left_out in [newer, after_unread.clone()] {
+        let mut log = log.clone();
+        let read = beside(&mut log, &[&left_out, &ada_went]);
+        assert_eq!(read, BesideRead::Partly);
+        assert!(log.saw_go(&who("ada").person_key));
+        assert!(!log.seen().named(&who("kim")));
+    }
+    // Once it has the entry before, it reads that one too.
+    let mut log = log;
+    assert_eq!(beside(&mut log, &[&after_unread]), BesideRead::Partly);
+    let read = beside(&mut log, &[&unread, &after_unread]);
+    assert_eq!(read, BesideRead::All);
+    assert!(log.seen().named(&who("kim")));
 }
 
 /// A host decides what it shows, and not how much an app keeps or does. An app
@@ -280,29 +340,37 @@ fn an_app_reads_only_so_much_beside_the_log() {
     }
     let all: Vec<&LogEntry> = chain.iter().collect();
     let mut whole = log.clone();
-    assert!(beside(&mut whole, &all[..MAX_BESIDE]));
-    assert!(!beside(&mut whole, &all));
+    assert_eq!(beside(&mut whole, &all[..MAX_BESIDE]), BesideRead::All);
+    assert_eq!(beside(&mut whole, &all), BesideRead::Bounded);
     let found = |at: usize| whole.history(head_of(&chain[at])).is_some();
     assert!(found(MAX_BESIDE - 1) && !found(MAX_BESIDE));
+    // What it has is no more to read.
+    assert_eq!(beside(&mut whole, &all[..MAX_BESIDE]), BesideRead::All);
 
-    // Entries nobody signed, at two places far along in turn: each makes the
-    // app look at all that came before.
+    // One that does not hold took a check as well, each time it was shown.
+    let mut tried = log.clone();
+    let wrong = forged(removes(head_of(&second), "mina", "ada"));
+    for _ in 0..MAX_BESIDE {
+        let read = beside(&mut tried, &[&wrong]);
+        assert_eq!(read, BesideRead::DoesNotHold(head_of(&wrong)));
+    }
+    assert_eq!(beside(&mut tried, &[&wrong]), BesideRead::Bounded);
+    assert_eq!(beside(&mut tried, &all[..1]), BesideRead::Bounded);
+
+    // Entries that hold, at two places far along in turn: each makes the app
+    // look at all that came before. It stops long before it has checked as many
+    // as it would.
     let mut busy = log;
-    assert!(beside(&mut busy, &all[..4_000]));
-    let forged: Vec<LogEntry> = (0..4_000)
-        .map(|nth| LogEntry {
-            signature: chain[0].signature,
-            ..admits(
-                head_of(&chain[3_998 + nth % 2]),
-                "mina",
-                &format!("n{nth}"),
-                "member",
-            )
+    assert_eq!(beside(&mut busy, &all[..4_000]), BesideRead::All);
+    let leaves: Vec<LogEntry> = (0..900)
+        .map(|nth| {
+            let head = head_of(&chain[3_997 + nth % 2]);
+            admits(head, "mina", &format!("n{nth}"), "member")
         })
         .collect();
-    let forged: Vec<&LogEntry> = forged.iter().collect();
-    assert!(beside(&mut busy, &forged[..100]));
-    assert!(!beside(&mut busy, &forged));
+    let leaves: Vec<&LogEntry> = leaves.iter().collect();
+    assert_eq!(beside(&mut busy, &leaves[..100]), BesideRead::All);
+    assert_eq!(beside(&mut busy, &leaves), BesideRead::Bounded);
 }
 
 /// What was read beside a log is right only with what was seen by then. Read
@@ -315,20 +383,23 @@ fn what_is_beside_a_log_is_read_again_with_it() {
     let entries = [first, second.clone(), zoe_came];
     let ada_went = removes(head_of(&second), "mina", "ada");
     let mut log = read("zoe", Seen::default(), &entries);
-    assert!(beside(&mut log, &[&ada_went]));
+    assert_eq!(beside(&mut log, &[&ada_went]), BesideRead::All);
     assert!(log.saw_go(&who("ada").person_key));
     let mut again = read("zoe", Seen::default(), &entries);
     assert_eq!(again.history(head_of(&ada_went)), None);
-    assert!(beside(&mut again, &[&ada_went]));
+    assert_eq!(beside(&mut again, &[&ada_went]), BesideRead::All);
     assert!(again.saw_go(&who("ada").person_key));
 
     // The other window knew that Ada went before she signed this.
     let eve_came = admits(head_of(&second), "ada", "eve", "owner");
     let mina_went = removes(head_of(&eve_came), "eve", "mina");
     let mut misled = read("zoe", Seen::default(), &entries);
-    assert!(beside(&mut misled, &[&eve_came]));
+    assert_eq!(beside(&mut misled, &[&eve_came]), BesideRead::All);
     let mut again = read("zoe", log.seen().clone(), &entries);
-    assert!(beside(&mut again, &[&eve_came, &mina_went]));
+    assert_eq!(
+        beside(&mut again, &[&eve_came, &mina_went]),
+        BesideRead::All
+    );
     assert!(!again.saw_go(&who("mina").person_key));
 }
 
@@ -350,7 +421,7 @@ fn a_removal_beside_the_log_proves_nothing() {
         trust.proves_removal(&who("zoe"), &zoe_went)
     };
     assert!(proves(&log));
-    assert!(beside(&mut log, &[&zoe_went]));
+    assert_eq!(beside(&mut log, &[&zoe_went]), BesideRead::All);
     assert!(!proves(&log));
     // Once the log has it, the log says so.
     log.extend(&harbor(), &root(), &TestKeys::default(), [&zoe_went])
