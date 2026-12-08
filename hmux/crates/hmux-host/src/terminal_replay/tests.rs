@@ -1,13 +1,16 @@
 mod approval_request;
 mod background_work;
 mod causal_reports;
+mod choice_keys;
 mod controller_input;
 mod dialog_answer;
 mod draft_resolution;
+mod emptied_line;
 mod held_prompts;
 mod input_while_working;
 mod interrupt_request;
 mod line_reading;
+mod line_steps;
 mod startup_gate;
 mod turn_failure;
 

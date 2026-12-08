@@ -1,6 +1,10 @@
 /** 서버 목록의 순수 로직. Tauri/DOM 없이 테스트된다. */
 
-/** Rust `server_store::ServerEntry`와 같은 모양. */
+/**
+ * Rust `server_store::ServerEntry`와 같은 모양. `granted_by` is left out: who
+ * granted a paired server is the native store's to keep, and an edit here does
+ * not change it.
+ */
 export interface ServerEntry {
   id: string;
   label: string;

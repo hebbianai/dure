@@ -18,7 +18,9 @@ use std::time::Instant;
 use super::agent_runtime::{ControllerDraft, ControllerDraftEdit, ProgramStatusRead};
 use super::line_reading::{CursorRow, LineAnchor};
 use super::{DraftText, TerminalReplay, TerminalReplayError};
-use crate::local_protocol::{AgentRuntimeStateProjection, HeldDraftProjection};
+use crate::local_protocol::{
+    AgentRuntimeLifecycle, AgentRuntimeStateProjection, HeldDraftProjection,
+};
 
 /// The longest draft a decision may resolve. Clear writes one Backspace per
 /// character; past this the person's paste is better erased by them in the
@@ -94,7 +96,7 @@ impl TerminalReplay {
 
     /// Whether keys written now reach the line editor: no dialog, question
     /// or approval takes them instead.
-    fn keys_reach_line_editor(&self) -> bool {
+    pub(super) fn keys_reach_line_editor(&self) -> bool {
         !self.terminal_dialog_open() && !self.has_open_provider_prompt()
     }
 
@@ -127,8 +129,10 @@ impl TerminalReplay {
     /// cannot count stand there and the program had `LINE_SETTLE` to draw
     /// the last of them. A line that reads empty holds nothing: the keys put
     /// no text there, such as Right over a placeholder, so the draft ends
-    /// and the prompts it held are released. Returns whether the draft a
-    /// person may decide about, or whether there is one, changed.
+    /// and the prompts it held are released. After a key a card offered,
+    /// the card must show it took the key (`choice_keys`). Returns whether
+    /// the draft a person may decide about, or whether there is one,
+    /// changed.
     pub(super) fn read_person_line(&mut self, now: Instant) -> bool {
         if !matches!(
             self.unsubmitted_controller_draft,
@@ -138,23 +142,48 @@ impl TerminalReplay {
             return false;
         }
         // A row the core cannot project reads as no line at all.
-        let changed = match self.cursor_row() {
-            Ok(row) => self.line_view.read(&row),
+        let row = self.cursor_row();
+        let changed = match &row {
+            Ok(row) => self.line_view.read(row),
             Err(_) => self.line_view.forget_reading(),
         };
-        if self
-            .line_view
-            .reading()
-            .is_some_and(|text| text.chars() == 0)
-        {
-            self.change_controller_draft(ControllerDraft::Empty);
-            self.held_agent_prompts.release();
+        if row.is_ok_and(|row| self.line_shows_key_put_nothing(&row, now)) {
+            self.end_draft_the_screen_shows_gone();
             return true;
         }
         if changed {
             self.draft_revision = next_draft_revision();
         }
         changed
+    }
+
+    /// Ends a draft the Host counted once the screen shows its text gone
+    /// (`LineView::counted_text_gone`), looking once per periodic tick, so a
+    /// frame the program is still drawing is not taken for its line. Only
+    /// beside a running agent, whose prompt shows what is typed there: a
+    /// password prompt reads empty with the text on it.
+    pub(super) fn end_counted_draft_gone_from_line(&mut self, now: Instant) {
+        if self.unsubmitted_controller_draft.counted().is_none()
+            || !self
+                .agent_runtime_state
+                .as_ref()
+                .is_some_and(|state| state.lifecycle == AgentRuntimeLifecycle::Running)
+        {
+            return;
+        }
+        if self
+            .cursor_row()
+            .is_ok_and(|row| self.line_view.counted_text_gone(&row, now))
+        {
+            self.end_draft_the_screen_shows_gone();
+        }
+    }
+
+    /// The line is empty, so the draft ends and the prompts it held are
+    /// released to their senders' retries.
+    fn end_draft_the_screen_shows_gone(&mut self) {
+        self.change_controller_draft(ControllerDraft::Empty);
+        self.held_agent_prompts.release();
     }
 
     /// Right reached the line. Where the line editor draws faint text after

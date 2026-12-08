@@ -9,7 +9,8 @@ use hmux_host::terminal_replay::ControllerDraftEdit;
 pub(crate) enum ControllerInputEffect {
     /// May put text into a line editor. The written bytes decide what the
     /// Host records: characters it can count, a submit, or input it cannot
-    /// follow, which holds the draft until the next accepted submit.
+    /// follow, which holds the draft until the next accepted submit or until
+    /// the screen shows the line empty.
     DraftCapable,
     /// Backspace: erases the character before the cursor and cannot insert
     /// text. The Host counts it against the characters it wrote.

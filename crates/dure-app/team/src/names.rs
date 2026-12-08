@@ -59,6 +59,7 @@ names!(
     role,
     RoleName,
     [
+        ORGANIZATION_OWNER = "organization.owner",
         ORGANIZATION_MEMBER = "organization.member",
         ORGANIZATION_VIEWER = "organization.viewer",
         CONVERSATION_MEMBER = "conversation.member",
