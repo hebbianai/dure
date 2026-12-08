@@ -6,7 +6,7 @@ use crate::device::Ending;
 use crate::line::End;
 use crate::report::Report;
 use crate::under_test::HostUnderTest;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 pub const SCENARIO: &str = "a watch idle past the relay's cut";
 
@@ -21,23 +21,32 @@ pub fn run(host: &dyn HostUnderTest) -> Report {
     let member = host.admit();
     let clocks = host.clocks();
 
-    let (outlived, longest_gap) = match Watcher::open(host, &member) {
-        Ok(watcher) => pinging(
-            watcher,
-            clocks.relay_idle + clocks.relay_idle / 4,
-            clocks.ping,
-        ),
-        Err(seen) => (Err(seen), None),
-    };
-    report.check(OUTLIVES_RELAY_CUT, outlived);
+    // Past the relay's cut by a quarter of it.
+    let idle = clocks.relay_idle + clocks.relay_idle / 4;
+    let held = Watcher::open(host, &member).map(|mut watcher| {
+        let until = Instant::now() + idle;
+        watcher.hold(clocks.ping, || Instant::now() < until)
+    });
+    report.check(
+        OUTLIVES_RELAY_CUT,
+        held.as_ref()
+            .map_err(Clone::clone)
+            .and_then(|held| match &held.ended {
+                Some(ending) => Err(format!("after {:?}: {ending}", held.lasted)),
+                None if held.last_frame < clocks.relay_idle => {
+                    Err(format!("no frame came after {:?}", held.last_frame))
+                }
+                None => Ok(()),
+            }),
+    );
     report.check(
         QUIET_IN_TIME,
-        match longest_gap {
+        match &held {
             // `quiet` comes once the host has written nothing for that long.
             // Halfway from there to when a client gives up is late.
-            Some(gap) if gap < (clocks.quiet + clocks.frame) / 2 => Ok(()),
-            Some(gap) => Err(format!("{gap:?} passed without a frame")),
-            None => Err("the watch did not run".to_string()),
+            Ok(held) if held.longest_gap < (clocks.quiet + clocks.frame) / 2 => Ok(()),
+            Ok(held) => Err(format!("{:?} passed without a frame", held.longest_gap)),
+            Err(seen) => Err(seen.clone()),
         },
     );
 
@@ -54,52 +63,4 @@ pub fn run(host: &dyn HostUnderTest) -> Report {
         })
     });
     report
-}
-
-/// Keep `watcher` open for `idle`, writing nothing but `ping` every `every`.
-/// Returns whether it lasted, with a frame after the relay's cut would have
-/// come, and the longest wait between two frames.
-fn pinging(
-    mut watcher: Watcher,
-    idle: Duration,
-    every: Duration,
-) -> (Result<(), String>, Option<Duration>) {
-    let started = Instant::now();
-    let mut last_frame = Instant::now();
-    let mut longest = Duration::ZERO;
-    while started.elapsed() < idle {
-        if let Err(ending) = watcher.ping() {
-            return (
-                Err(format!("after {:?}: {ending:?}", started.elapsed())),
-                Some(longest),
-            );
-        }
-        let next_ping = Instant::now() + every;
-        while let Some(left) = next_ping.checked_duration_since(Instant::now()) {
-            match watcher.poll(left) {
-                Ok(Some(_)) => {
-                    longest = longest.max(last_frame.elapsed());
-                    last_frame = Instant::now();
-                }
-                Ok(None) => break,
-                Err(ending) => {
-                    return (
-                        Err(format!("after {:?}: {ending:?}", started.elapsed())),
-                        Some(longest.max(last_frame.elapsed())),
-                    );
-                }
-            }
-        }
-    }
-    let longest = longest.max(last_frame.elapsed());
-    if last_frame.duration_since(started) < idle * 4 / 5 {
-        return (
-            Err(format!(
-                "no frame came after {:?}",
-                last_frame.duration_since(started)
-            )),
-            Some(longest),
-        );
-    }
-    (Ok(()), Some(longest))
 }

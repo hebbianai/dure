@@ -47,43 +47,46 @@ pub fn run(host: &dyn HostUnderTest, flood: Flood) -> Report {
     let mut report = Report::new(SCENARIO);
     let members = [host.admit(), host.admit(), host.admit()];
     let owner = host.owner();
-    let watch = Watcher::open(host, &members[0]);
+    let clocks = host.clocks();
+    let flood_over = AtomicBool::new(false);
 
-    let strangers = Strangers::start(host, flood);
-    strangers.wait_until_held(flood.strangers, host.clocks().frame);
-
-    // Everyone tries at once, so all of them try while the same strangers
-    // hold their places.
-    let (members_reach, owner_reaches) = thread::scope(|scope| {
-        let members = scope.spawn(|| {
-            let tries: Vec<_> = members
-                .iter()
-                .map(|member| scope.spawn(move || reach(host, member, flood.patience)))
-                .collect();
-            tries
-                .into_iter()
-                .try_for_each(|attempt| attempt.join().expect("a member's attempt"))
+    let (held, members_reach, owner_reaches, dials) = thread::scope(|scope| {
+        // The watch pings all through the flood, as an app's does.
+        let flood_over = &flood_over;
+        let held = Watcher::open(host, &members[0]).map(|mut watcher| {
+            scope.spawn(move || watcher.hold(clocks.ping, || !flood_over.load(Ordering::SeqCst)))
         });
-        let owner = reach(host, &owner, flood.patience);
-        (members.join().expect("the members' attempts"), owner)
+
+        let strangers = Strangers::start(host, flood);
+        strangers.wait_until_held(flood.strangers, clocks.frame);
+        // Everyone tries at once, so all of them try while the same
+        // strangers hold their places.
+        let tries: Vec<_> = members
+            .iter()
+            .map(|member| scope.spawn(move || reach(host, member, flood.patience)))
+            .collect();
+        let owner_reaches = reach(host, &owner, flood.patience);
+        let members_reach = tries
+            .into_iter()
+            .try_for_each(|attempt| attempt.join().expect("a member's attempt"));
+        let dials = strangers.stop();
+
+        flood_over.store(true, Ordering::SeqCst);
+        let held = held.map(|holding| holding.join().expect("the watch"));
+        (held, members_reach, owner_reaches, dials)
     });
     report.check(MEMBERS_REACH, members_reach);
     report.check(OWNER_REACHES, owner_reaches);
     report.check(
         WATCH_SURVIVES,
-        watch.and_then(|mut watch| {
-            // The watch has to be open still, so a `quiet` or more has to come
-            // within a frame's wait, and the watch must not have ended.
-            watch.ping().map_err(|ending| format!("ping: {ending:?}"))?;
-            match watch.poll(host.clocks().frame) {
-                Ok(Some(_)) => Ok(()),
-                Ok(None) => Err("nothing came within a frame's wait".to_string()),
-                Err(ending) => Err(format!("the watch ended: {ending:?}")),
+        held.and_then(|held| match held.ended {
+            Some(ending) => Err(format!("after {:?} the watch ended: {ending}", held.lasted)),
+            None if held.longest_gap >= clocks.frame => {
+                Err(format!("{:?} passed without a frame", held.longest_gap))
             }
+            None => Ok(()),
         }),
     );
-
-    let dials = strangers.stop();
     report.check(
         MEMBERS_RECOVER,
         if dials < flood.strangers {

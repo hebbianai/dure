@@ -18,7 +18,7 @@ pub const SCENARIO: &str = "a hostile member";
 
 pub const TEAM_KINDS_SERVED: &str = "a member's team query is answered";
 pub const EXISTING_KINDS_REFUSED: &str =
-    "no kind but the team's is served to a member's credential";
+    "a member's credential on any kind but the team's gets the host's silence";
 pub const STRANGERS_SILENCED: &str =
     "a token that proves no member gets the host's silence, ended with close_notify";
 pub const OLD_TLS_SILENCED: &str = "a member's hello over TLS 1.2 gets the host's silence";
@@ -46,6 +46,8 @@ pub fn run(host: &dyn HostUnderTest) -> Report {
 
     report.check(
         EXISTING_KINDS_REFUSED,
+        // The credential is signed over the organization a team kind names,
+        // and another kind names none: nothing verifies (contract 3.2, 3.4).
         existing_kinds().iter().try_for_each(|request| {
             let transcript = team.call(
                 member.credential.as_ref(),
@@ -54,10 +56,7 @@ pub fn run(host: &dyn HostUnderTest) -> Report {
                 &[],
                 wait,
             );
-            match transcript.served().next() {
-                None => Ok(()),
-                Some(_) => Err(format!("{request:?}: {}", transcript.summary())),
-            }
+            silent(&transcript).map_err(|seen| format!("{request:?}: {seen}"))
         }),
     );
 

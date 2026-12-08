@@ -64,6 +64,19 @@ fn retrying(
     }
 }
 
+/// How a watch went while it was held.
+#[derive(Debug)]
+pub struct Held {
+    /// How long it was held.
+    pub lasted: Duration,
+    /// How it ended, when it ended before it was let go.
+    pub ended: Option<String>,
+    /// The longest time without a frame, until it was let go or ended.
+    pub longest_gap: Duration,
+    /// When the last frame came, from the start.
+    pub last_frame: Duration,
+}
+
 /// A member's open watch.
 pub struct Watcher {
     session: Connected,
@@ -90,7 +103,7 @@ impl Watcher {
         watcher
             .session
             .line()
-            .write(&frames::watch(None).bytes, MAX_TEAM_SMALL_BYTES)
+            .write(&frames::watch().bytes, MAX_TEAM_SMALL_BYTES)
             .map_err(|end| format!("watch: {end:?}"))?;
         watcher.expect("watched")?;
         Ok(watcher)
@@ -104,23 +117,45 @@ impl Watcher {
         }
     }
 
-    /// Write `ping`.
-    ///
-    /// # Errors
-    /// When the watch has ended.
-    pub fn ping(&mut self) -> Result<(), Ending> {
-        self.session
-            .line()
-            .write(&frames::ping().bytes, MAX_TEAM_SMALL_BYTES)
-            .map_err(Ending::After)
-    }
-
-    /// The next frame if one comes within `wait`.
-    ///
-    /// # Errors
-    /// How the watch ended.
-    pub fn poll(&mut self, wait: Duration) -> Result<Option<Frame>, Ending> {
-        self.session.poll(wait)
+    /// Keep the watch as an app does, writing `ping` every `every` and
+    /// reading what comes, for as long as `go_on` says. A `refused` frame
+    /// ends it, as the host's last word.
+    pub fn hold(&mut self, every: Duration, mut go_on: impl FnMut() -> bool) -> Held {
+        let started = Instant::now();
+        let mut last_frame = started;
+        let mut longest_gap = Duration::ZERO;
+        let ended = 'held: loop {
+            if !go_on() {
+                break None;
+            }
+            let ping = self
+                .session
+                .line()
+                .write(&frames::ping().bytes, MAX_TEAM_SMALL_BYTES);
+            if let Err(end) = ping {
+                break Some(format!("{:?}", Ending::After(end)));
+            }
+            let next_ping = Instant::now() + every;
+            while let Some(left) = next_ping.checked_duration_since(Instant::now()) {
+                match self.session.poll(left) {
+                    Ok(Some(frame)) => {
+                        longest_gap = longest_gap.max(last_frame.elapsed());
+                        last_frame = Instant::now();
+                        if let Some(code) = frame.refusal() {
+                            break 'held Some(format!("refused {code}"));
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(ending) => break 'held Some(format!("{ending:?}")),
+                }
+            }
+        };
+        Held {
+            lasted: started.elapsed(),
+            ended,
+            longest_gap: longest_gap.max(last_frame.elapsed()),
+            last_frame: last_frame.duration_since(started),
+        }
     }
 
     /// Read until the watch ends, at most `within`: every frame, and how it

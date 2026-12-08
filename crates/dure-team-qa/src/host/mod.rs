@@ -3,8 +3,8 @@
 //!
 //! It registers with the relay and takes each connection the relay announces,
 //! as the hub does, and hands it to the script before TLS. The script decides
-//! everything after that: whether to decline the dial, which TLS versions to
-//! serve, what to answer and how to end.
+//! everything after that: which TLS versions to serve, what to answer and how
+//! to end.
 
 mod identity;
 pub mod relay;
@@ -37,11 +37,6 @@ impl Incoming {
     /// When the relay can't be reached, or the client left first.
     pub fn pair(self) -> io::Result<Paired> {
         relay::accept(&self.relay_endpoint, &self.server_id, &self.connection_id).map(Paired)
-    }
-
-    /// Turn the dial away before TLS: the relay tells the client `busy`.
-    pub fn decline(self) {
-        let _ = relay::decline(&self.relay_endpoint, &self.server_id, &self.connection_id);
     }
 }
 

@@ -48,15 +48,6 @@ where
         &self.tls.conn
     }
 
-    /// A handle that ends this session from another thread, as the network
-    /// would: no `close_notify`.
-    ///
-    /// # Errors
-    /// When the socket can't be duplicated.
-    pub fn cutter(&self) -> io::Result<Cutter> {
-        Ok(Cutter::new(self.tls.sock.try_clone()?))
-    }
-
     /// Write one frame of at most `limit` bytes, exactly as given.
     ///
     /// # Errors

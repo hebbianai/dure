@@ -208,11 +208,6 @@ impl Transcript {
         self.frames.iter().find_map(Frame::refusal)
     }
 
-    /// Frames other than a refusal: what the host served.
-    pub fn served(&self) -> impl Iterator<Item = &Frame> {
-        self.frames.iter().filter(|frame| frame.refusal().is_none())
-    }
-
     /// The frames' names in order, for a report.
     #[must_use]
     pub fn summary(&self) -> String {

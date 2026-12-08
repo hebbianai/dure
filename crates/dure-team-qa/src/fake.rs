@@ -340,8 +340,11 @@ impl Shared {
         }
         match hello.request {
             HubRequest::TeamQueryV1 { .. } => self.answer_query(session, &device_id),
-            HubRequest::TeamCommandV1 { .. } => self.answer_command(session),
             HubRequest::TeamWatchV1 { .. } => self.watch(session, &device_id),
+            // No scenario here sends a command, and the fake carries none.
+            HubRequest::TeamCommandV1 { .. } => {
+                self.finish(session, &frames::refused("unsupported", None));
+            }
             // Served only under `Fault::ServesExistingKinds`: `verify` says
             // nothing to any other kind.
             _ => self.finish(
@@ -423,22 +426,6 @@ impl Shared {
             session,
             &Frame::of(json!({ "frame": "answer", "document": answer })),
         );
-    }
-
-    fn answer_command(&self, mut session: Session) {
-        let wait = self.clocks.frame;
-        let Ok(bytes) = session.line().read(MAX_TEAM_REQUEST_BYTES, wait) else {
-            return;
-        };
-        let command = Frame::read(bytes);
-        if session.line().read(MAX_TEAM_SMALL_BYTES, wait).is_err() {
-            return;
-        }
-        if let Some(missing) = self.missing(&command) {
-            return self.finish(session, &missing);
-        }
-        let reply = json!({ "frame": "reply", "document": { "reply": "done" } });
-        self.finish(session, &Frame::of(reply));
     }
 
     /// The watch of 9.3: a first frame with a gap, `quiet` when nothing was

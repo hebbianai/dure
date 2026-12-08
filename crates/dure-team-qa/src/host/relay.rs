@@ -1,5 +1,5 @@
-//! The host's half of the relay: register a server id, take each connection
-//! the relay announces, or decline it.
+//! The host's half of the relay: register a server id, and take each
+//! connection the relay announces.
 //!
 //! The steps are `crates/dure-app/phone-hub/src/relay_dial.rs`'s, which this
 //! does not link: that crate is the hub of a machine's agents, and a script
@@ -71,21 +71,6 @@ pub fn accept(relay_endpoint: &str, server_id: &str, connection_id: &str) -> io:
             "the relay could not pair {connection_id}: {reason:?}"
         ))),
     }
-}
-
-/// Decline the announced connection before TLS: the relay answers the
-/// waiting client `busy` (contract 9.6).
-///
-/// # Errors
-/// When the relay can't be reached.
-pub fn decline(relay_endpoint: &str, server_id: &str, connection_id: &str) -> io::Result<()> {
-    greet(
-        relay_endpoint,
-        RelayRole::HubDecline,
-        server_id,
-        Some(connection_id),
-    )
-    .map(drop)
 }
 
 fn greet(

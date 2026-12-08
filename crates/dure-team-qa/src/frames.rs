@@ -83,14 +83,10 @@ pub fn query(requires: &[&str], document: Value) -> Frame {
     Frame::of(json!({ "frame": "query", "requires": requires, "document": document }))
 }
 
-/// The first frame of a watch: from `cursor`, or from nowhere the first time.
+/// The first frame of a first watch: no cursor yet.
 #[must_use]
-pub fn watch(cursor: Option<&str>) -> Frame {
-    let mut frame = json!({ "frame": "watch", "requires": ["watch.v1"] });
-    if let Some(cursor) = cursor {
-        frame["cursor"] = json!(cursor);
-    }
-    Frame::of(frame)
+pub fn watch() -> Frame {
+    Frame::of(json!({ "frame": "watch", "requires": ["watch.v1"] }))
 }
 
 #[must_use]

@@ -7,7 +7,7 @@
 //! than the app is the app's to read (unknown features and frames passed
 //! over), and is checked with the app under test.
 
-use super::{ask_hello, query_kind};
+use super::{ask_hello, query_kind, retrying};
 use crate::device::{Device, Ending};
 use crate::frames::{self, Frame};
 use crate::report::Report;
@@ -107,14 +107,18 @@ pub fn run(host: &dyn HostUnderTest) -> Report {
     );
 
     host.downgrade();
+    // The relay learns that the host left when it notices the control
+    // connection end. A dial before that waits for a host that is gone.
     report.check(
         DOWNGRADED_HOST_OFFLINE,
-        relay_says(
-            host.team_address(),
-            host,
-            &member,
-            RelayUnavailable::Offline,
-        ),
+        retrying(wait * 3, || {
+            relay_says(
+                host.team_address(),
+                host,
+                &member,
+                RelayUnavailable::Offline,
+            )
+        }),
     );
     report
 }
