@@ -173,7 +173,8 @@ impl DeviceRegistry {
         Ok(())
     }
 
-    /// The writer lock, held until the returned file is dropped.
+    /// The writer lock, held until the returned file is dropped. A host that
+    /// moves the whole list takes it too.
     ///
     /// Two writes overlapping must not leave one undone, least of all a
     /// revoke: a writer that loaded the list before the revoke and saved after
@@ -182,7 +183,7 @@ impl DeviceRegistry {
     /// hosted by the backend, or a host and the one it hands over to. Readers
     /// take no lock: each reads the one file whole, and a write replaces it
     /// atomically (`save`).
-    fn writer(&self) -> Result<std::fs::File, IdentityError> {
+    pub fn writer(&self) -> Result<std::fs::File, IdentityError> {
         std::fs::create_dir_all(self.root())?;
         let lock = std::fs::OpenOptions::new()
             .read(true)
