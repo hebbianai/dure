@@ -1426,6 +1426,7 @@ dependencies = [
  "dure-provider-profile",
  "dure-session-runtime",
  "dure-source-control",
+ "dure-team",
  "fs2",
  "getrandom 0.4.3",
  "hebbian-bounded-process",
@@ -1447,7 +1448,9 @@ dependencies = [
  "portable-pty",
  "qrcode",
  "reqwest",
+ "ring",
  "rustls",
+ "security-framework",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -1469,6 +1472,7 @@ dependencies = [
  "tokio",
  "toml 1.2.2+spec-1.1.0",
  "windows 0.62.2",
+ "zeroize",
 ]
 
 [[package]]
@@ -1644,6 +1648,15 @@ dependencies = [
  "hebbian-bounded-process",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "dure-team"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]
