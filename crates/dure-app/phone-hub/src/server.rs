@@ -60,7 +60,7 @@ const OWNED_RESTART_BIND_INTERVAL: std::time::Duration = std::time::Duration::fr
 pub(super) const PRE_AUTH_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// 붙어 놓고 아무것도 보내지 않는 상대가 슬롯을 잡아 두지 못하게 하는 시간.
-const CONNECTION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+pub(super) const CONNECTION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// Whether the listener runs, and where.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -423,10 +423,20 @@ struct LiveConnection {
     device_id: Arc<Mutex<Option<String>>>,
 }
 
-struct ConnectionRegistration {
-    id: usize,
+pub(super) struct ConnectionRegistration {
+    pub(super) id: usize,
     authenticated: Arc<AtomicBool>,
     device_id: Arc<Mutex<Option<String>>>,
+}
+
+impl ConnectionRegistration {
+    /// Whose connection this is, so that it can be closed by that name.
+    pub(super) fn belongs_to(&self, id: &str) {
+        *self
+            .device_id
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(id.to_string());
+    }
 }
 
 impl LiveConnections {
@@ -436,7 +446,7 @@ impl LiveConnections {
     /// 끄기로도 마감으로도 닫히지 않으므로, 호출자는 서빙하지 않고 버려야 한다 —
     /// 닫을 수 없는 연결을 받아 두는 것은 상한만 먹고 아무도 못 끊는 슬롯을
     /// 만드는 일이다.
-    fn register(
+    pub(super) fn register(
         &self,
         stream: &std::net::TcpStream,
         budget: std::time::Duration,
@@ -479,6 +489,19 @@ impl LiveConnections {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .len()
+    }
+
+    /// Give a connection `budget` from now in place of the deadline it had.
+    pub(super) fn allow(&self, id: usize, budget: std::time::Duration) {
+        let mut entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(entry) = entries.iter_mut().find(|entry| entry.id == id) {
+            entry.deadline = std::time::Instant::now() + budget;
+        }
+        // The sweeper may sleep until a later deadline than this one.
+        self.changed.notify_all();
     }
 
     pub(super) fn forget(&self, id: usize) {

@@ -203,22 +203,22 @@ struct Worker {
     in_flight: Arc<AtomicUsize>,
 }
 
+/// Serves one connection the relay paired with this hub, until it ends.
+pub(super) type ServePaired = dyn Fn(TcpStream) + Send + Sync;
+
+/// What one link does with the connections the relay announces on it.
 #[derive(Clone)]
-struct PhoneService {
-    tls: Arc<rustls::ServerConfig>,
-    registry: Arc<DeviceRegistry>,
-    hub: HubServices,
-    connections: Arc<LiveConnections>,
+struct PairedService {
+    serve: Arc<ServePaired>,
     in_flight: Arc<AtomicUsize>,
-    /// How long a phone has to authenticate once the relay paired it with
-    /// this hub: the listener's budget (`PRE_AUTH_BUDGET`) outside tests.
-    pre_auth_budget: Duration,
+    /// How many it serves at a time.
+    places: usize,
 }
 
-struct RelayRegistration {
-    endpoint: String,
-    server_id: String,
-    certificate: Arc<HubCertificate>,
+pub(super) struct RelayRegistration {
+    pub(super) endpoint: String,
+    pub(super) server_id: String,
+    pub(super) certificate: Arc<HubCertificate>,
 }
 
 impl RelayLink {
@@ -386,6 +386,9 @@ pub fn start_with_gateway(
     );
 }
 
+/// `pre_auth_budget` is how long a phone has to authenticate once the relay
+/// paired it with this hub: the listener's budget ([`PRE_AUTH_BUDGET`]) outside
+/// tests.
 fn start_inner(
     link: &Arc<RelayLink>,
     registration: RelayRegistration,
@@ -393,6 +396,29 @@ fn start_inner(
     registry: Arc<DeviceRegistry>,
     services: HubServices,
     pre_auth_budget: Duration,
+) {
+    start_link(link, registration, MAX_RELAY_CONNECTIONS, |connections| {
+        // 여기서부터는 리스너가 받은 소켓과 구별되지 않는다.
+        Arc::new(move |paired| {
+            serve_tracked_paired_connection(
+                paired,
+                Arc::clone(&tls),
+                &registry,
+                services.served(),
+                &connections,
+                pre_auth_budget,
+            );
+        })
+    });
+}
+
+/// Register with the relay and serve what it announces, `places` at a time,
+/// with what `service` gives for this link's connections.
+pub(super) fn start_link(
+    link: &Arc<RelayLink>,
+    registration: RelayRegistration,
+    places: usize,
+    service: impl FnOnce(Arc<LiveConnections>) -> Arc<ServePaired>,
 ) {
     link.stop();
     let generation = link.open_generation();
@@ -423,13 +449,10 @@ fn start_inner(
     // 않은 상대가 이 프로세스의 스레드를 원하는 만큼 쓰게 만들 수 있다는 점은
     // 똑같다.
     let in_flight = Arc::new(AtomicUsize::new(0));
-    let phone_service = PhoneService {
-        tls,
-        registry,
-        hub: services,
-        connections,
+    let service = PairedService {
+        serve: service(connections),
         in_flight: Arc::clone(&in_flight),
-        pre_auth_budget,
+        places,
     };
     // 이번 바퀴에서 등록까지 갔는가.
     //
@@ -449,7 +472,7 @@ fn start_inner(
                 &link,
                 generation,
                 &registration,
-                &phone_service,
+                &service,
                 &registered_once,
             );
             if let Err(error) = outcome {
@@ -478,7 +501,7 @@ fn run_once(
     link: &Arc<RelayLink>,
     generation: usize,
     registration: &RelayRegistration,
-    phones: &PhoneService,
+    service: &PairedService,
     registered_once: &Arc<AtomicBool>,
 ) -> Result<(), RelayLinkError> {
     let mut control = connect_within(&registration.endpoint, REGISTER_TIMEOUT)
@@ -552,7 +575,7 @@ fn run_once(
             &registration.endpoint,
             &registration.server_id,
             &connection_id,
-            phones,
+            service,
         );
     }
     Ok(())
@@ -567,35 +590,46 @@ fn run_once(
 /// 세션을 오래 보고 있는 폰이 있으면 그동안 아무도 붙지 못한다.
 ///
 /// 연결을 여는 것까지 스레드 안이다. 느린 `connect` 도 같은 자리를 막는다.
-fn accept_phone(endpoint: &str, server_id: &str, connection_id: &str, service: &PhoneService) {
+fn accept_phone(endpoint: &str, server_id: &str, connection_id: &str, service: &PairedService) {
     // 상한을 넘으면 걸지 않는다. 동기 호출이던 시절에는 "한 번에 하나" 가 사실상의
     // 상한이었고, 스레드로 옮기면서 그것이 사라진다 — 상한 없이 옮기면 릴레이가
     // 보내는 `Incoming` 하나당 스레드 하나가 무한히 생긴다.
     //
     // 걸지 않은 자리는 릴레이의 페어링 대기가 10초 뒤에 정리하고, 폰은 다시
     // 시도하면 된다.
-    if service.in_flight.load(Ordering::Acquire) >= MAX_RELAY_CONNECTIONS {
+    if service.in_flight.load(Ordering::Acquire) >= service.places {
         return;
     }
-    service.in_flight.fetch_add(1, Ordering::AcqRel);
+    let place = Place::take(&service.in_flight);
 
     let endpoint = endpoint.to_string();
     let server_id = server_id.to_string();
     let connection_id = connection_id.to_string();
     let service = service.clone();
-    let owned_in_flight = Arc::clone(&service.in_flight);
-    let failed_in_flight = Arc::clone(&service.in_flight);
 
-    let spawned = std::thread::Builder::new()
+    // 스레드를 못 만들면 클로저가 버려지면서 자리도 돌아온다.
+    let _ = std::thread::Builder::new()
         .name("hub-relay-phone".to_string())
         .spawn(move || {
+            let _place = place;
             serve_relayed_phone(&endpoint, &server_id, &connection_id, &service);
-            owned_in_flight.fetch_sub(1, Ordering::AcqRel);
         });
-    if spawned.is_err() {
-        // 스레드를 못 만들었으면 자리도 잡고 있으면 안 된다. 안 돌려주면 상한이
-        // 한 칸씩 영구히 줄어든다.
-        failed_in_flight.fetch_sub(1, Ordering::AcqRel);
+}
+
+/// One of a link's places, given back however the connection ends. A place that
+/// a panic kept would be gone for good, and [`RelayLink::join`] would wait for it.
+struct Place(Arc<AtomicUsize>);
+
+impl Place {
+    fn take(in_flight: &Arc<AtomicUsize>) -> Self {
+        in_flight.fetch_add(1, Ordering::AcqRel);
+        Self(Arc::clone(in_flight))
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -604,7 +638,7 @@ fn serve_relayed_phone(
     endpoint: &str,
     server_id: &str,
     connection_id: &str,
-    service: &PhoneService,
+    service: &PairedService,
 ) {
     let Ok(mut data) = TcpStream::connect(endpoint) else {
         return;
@@ -623,15 +657,7 @@ fn serve_relayed_phone(
         _ => return,
     }
 
-    // 여기서부터는 리스너가 받은 소켓과 구별되지 않는다.
-    serve_tracked_paired_connection(
-        data,
-        Arc::clone(&service.tls),
-        &service.registry,
-        service.hub.served(),
-        &service.connections,
-        service.pre_auth_budget,
-    );
+    (service.serve)(data);
 }
 
 /// Connect to `endpoint`, trying each address it names within `budget`.
