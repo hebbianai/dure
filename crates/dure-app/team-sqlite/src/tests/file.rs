@@ -4,6 +4,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use dure_team::host::{Command, Reply};
+use dure_team::id::PrincipalId;
 use dure_team::principal::{OrganizationFacts, OrganizationKind};
 use rusqlite::Connection;
 use tempfile::TempDir;
@@ -325,10 +326,11 @@ async fn opening_the_files_leaves_them_to_their_owner() {
     drop((store, opened));
 }
 
-/// A message its author deleted is gone from the host's disk, and not only
-/// from what the host answers.
+/// A message its author deleted, or what it said before it was changed, is
+/// gone from the host's disk when that is answered: also from a host that
+/// runs for weeks, and also when the message was in the file for long.
 #[tokio::test]
-async fn deleted_text_is_not_left_in_the_file() {
+async fn text_that_is_taken_away_is_in_no_file() {
     let directory = tempfile::tempdir().expect("a directory");
     let store = harbor(&directory).await;
     let mina = || caller("prn-mina", NOW);
@@ -338,28 +340,82 @@ async fn deleted_text_is_not_left_in_the_file() {
     };
     let secret = "the launch is on the ninth";
     let long = [secret].repeat(300).join(", ");
-    for body in [secret, &long] {
-        let posted = store.run(mina(), post(&id, None, body)).await;
-        posted.expect("served").expect("posted");
-    }
-    let held = |directory: &TempDir| {
-        let bytes: Vec<u8> = files(directory).into_values().flatten().collect();
+    let held = || {
+        let bytes: Vec<u8> = files(&directory).into_values().flatten().collect();
         bytes
             .windows(secret.len())
             .any(|part| part == secret.as_bytes())
     };
-    assert!(held(&directory), "the text was in the files");
-    for seq in [1, 2] {
-        let delete = Command::Delete {
-            conversation: id.clone(),
-            seq,
-        };
-        store
-            .run(mina(), delete)
-            .await
-            .expect("served")
-            .expect("deleted");
+    for body in [secret, &long] {
+        let posted = store.run(mina(), post(&id, None, body)).await;
+        posted.expect("served").expect("posted");
     }
     store.close().await.expect("closed");
-    assert!(!held(&directory), "the text is gone");
+    let store = open(&directory, HARBOR).await.expect("opened again");
+    assert!(held(), "the text was in the files");
+    let delete = Command::Delete {
+        conversation: id.clone(),
+        seq: 1,
+    };
+    let edit = Command::Edit {
+        conversation: id.clone(),
+        seq: 2,
+        body: "soon".to_string(),
+    };
+    for command in [delete, edit] {
+        let served = store.run(mina(), command).await;
+        served.expect("served").expect("taken away");
+    }
+    assert!(!held(), "the text is gone");
+}
+
+/// A host whose disk has nothing free can still be opened, to remove
+/// someone or to leave.
+#[tokio::test]
+async fn opening_a_file_that_is_up_to_date_writes_nothing() {
+    let directory = tempfile::tempdir().expect("a directory");
+    harbor(&directory).await.close().await.expect("closed");
+    let before = files(&directory);
+    let store = open(&directory, HARBOR).await.expect("opened");
+    let now = files(&directory);
+    let file = OsString::from("team.sqlite3");
+    assert_eq!(now.get(&file), before.get(&file));
+    let beside = now.iter().filter(|(name, _)| **name != file);
+    for (name, bytes) in beside {
+        assert_eq!(bytes.len(), 0, "{name:?}");
+    }
+    drop(store);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_file_that_cannot_be_written_to_is_said_to_be_that() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let directory = tempfile::tempdir().expect("a directory");
+    harbor(&directory).await.close().await.expect("closed");
+    let readable = fs::Permissions::from_mode(0o400);
+    fs::set_permissions(path(&directory), readable).expect("read-only");
+    let refused = open(&directory, HARBOR).await;
+    let denied = std::io::ErrorKind::PermissionDenied;
+    assert!(
+        matches!(&refused, Err(StoreError::Io(why)) if why.kind() == denied),
+        "{refused:?}"
+    );
+}
+
+/// A personal organization is one person's, and says whose.
+#[tokio::test]
+async fn whose_an_organization_is_is_kept() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let personal = OrganizationFacts {
+        kind: OrganizationKind::Personal,
+        person: PrincipalId::new("prn-mina").ok(),
+    };
+    let ports = Runner::default().ports();
+    let made = TeamStore::create(directory.path(), org("org-mina"), personal.clone(), ports).await;
+    made.expect("created").close().await.expect("closed");
+    let store = open(&directory, "org-mina").await.expect("opened");
+    let found = look(&store, |facts| facts.organization(&org("org-mina"))).await;
+    assert_eq!(found.expect("looked up"), Some(personal));
 }

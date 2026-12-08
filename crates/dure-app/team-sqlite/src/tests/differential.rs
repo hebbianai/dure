@@ -5,18 +5,22 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use dure_team::admission::{AGENT_RUN, CounterKey, LIMITS, Limit, LimitPlace, MEMBER_ALERTS};
-use dure_team::audit::{AUDIT_WINDOW_MS, AuditRecord, window};
-use dure_team::conversation::{Range, Visibility, dm_parties};
+use dure_team::admission::{
+    AGENT_RUN, Counter, CounterKey, LIMITS, Limit, LimitPlace, MEMBER_ALERTS, MEMBER_CHANGES,
+};
+use dure_team::audit::{AUDIT_WINDOW_MS, AuditRecord, GENESIS, seal, window};
+use dure_team::conversation::{
+    Conversation, ConversationKind, Message, NotDelivered, Range, Visibility, dm_parties,
+};
 use dure_team::host::{
     Answer, Caller, Change, Command, HostFacts, MAX_BEHIND, Query, Refusal, Reply, Settlement,
 };
 use dure_team::id::{
-    AttachmentId, ClientId, DeliveryId, DeviceId, HomeId, LimitKind, OrgId, PrincipalId,
+    Action, AttachmentId, ClientId, DeliveryId, DeviceId, HomeId, LimitKind, OrgId, PrincipalId,
     ResourceId, RoleName,
 };
 use dure_team::memory::MemoryHost;
-use dure_team::policy::{Context, Policy};
+use dure_team::policy::{Context, MAX_SET_ROWS, Policy};
 use dure_team::resource::{ResourceRef, Scope};
 
 use super::support::{
@@ -75,13 +79,14 @@ const SAID: &[&str] = &["hello", "Привет, 世界", "a\nb", "' OR 1=1; --",
 
 impl Script {
     fn new(seed: u64) -> Self {
+        let bots = ResourceId::new(BOTS).expect("an id");
         Self {
             draw: Draw(seed),
             now_ms: NOW,
             clients: 0,
-            conversations: Vec::new(),
-            members: BTreeMap::new(),
-            authors: BTreeMap::new(),
+            conversations: vec![bots.clone()],
+            members: BTreeMap::from([(bots.clone(), BTreeSet::from([principal("prn-mina")]))]),
+            authors: BTreeMap::from([(bots, vec![principal("prn-bot")])]),
             sent: Vec::new(),
         }
     }
@@ -120,12 +125,21 @@ impl Script {
 
     /// Someone who takes part in Harbor, or now and then anyone at all.
     fn person(&mut self) -> PrincipalId {
-        let taking_part = ["prn-mina", "prn-theo", "prn-zoe"].map(principal);
+        let taking_part = ["prn-mina", "prn-theo", "prn-zoe", "prn-eve"].map(principal);
         if self.draw.one_in(6) {
             self.draw.of(&people()).clone()
         } else {
             self.draw.of(&taking_part).clone()
         }
+    }
+
+    /// Someone who could still join the conversation.
+    fn outsider(&self, conversation: &ResourceId) -> Option<PrincipalId> {
+        let members = self.members.get(conversation);
+        let could = ["prn-theo", "prn-zoe", "prn-mina"].map(principal);
+        could
+            .into_iter()
+            .find(|person| !members.is_some_and(|members| members.contains(person)))
     }
 
     /// Someone in the conversation, if anyone is.
@@ -189,7 +203,13 @@ impl Script {
     }
 
     fn limit(&mut self) -> (LimitKind, LimitPlace, Option<Limit>) {
-        let kind = LimitKind::new(self.draw.of(LIMITS).kind).expect("a limit");
+        // The one that stops what people do, often enough to be met.
+        let kind = if self.draw.one_in(2) {
+            MEMBER_CHANGES.kind
+        } else {
+            self.draw.of(LIMITS).kind
+        };
+        let kind = LimitKind::new(kind).expect("a limit");
         let place = match self.draw.below(3) {
             0 => LimitPlace::Organization,
             1 => LimitPlace::Conversation {
@@ -199,7 +219,7 @@ impl Script {
         };
         let windows = [None, Some(60_000), Some(600_000), Some(5)];
         let to = (!self.draw.one_in(3)).then(|| Limit {
-            max: self.draw.below(4) as u32,
+            max: self.draw.below(12) as u32,
             window_ms: *self.draw.of(&windows),
         });
         (kind, place, to)
@@ -233,6 +253,7 @@ impl Script {
             }
             | Command::Delete { conversation, seq } => self.author(conversation, *seq),
             Command::Moderate { .. } | Command::SetLimit { .. } => Some(principal("prn-mina")),
+            Command::Join { conversation } => self.outsider(conversation),
             Command::Post { conversation, .. }
             | Command::Leave { conversation }
             | Command::AddMember { conversation, .. }
@@ -260,7 +281,7 @@ impl Script {
 
     fn command(&mut self) -> Command {
         let (conversation, seq) = self.message();
-        match self.draw.below(64) {
+        match self.draw.below(78) {
             0..4 => Command::CreateChannel {
                 name: self.draw.of(NAMES).to_string(),
                 visibility: *self.draw.of(&[
@@ -271,17 +292,17 @@ impl Script {
                 ]),
                 client_id: self.client(),
             },
-            4..7 => Command::OpenDm {
+            4..9 => Command::OpenDm {
                 with: self.person(),
                 via: conversation,
             },
-            7..12 => Command::Join { conversation },
-            12..14 => Command::Leave { conversation },
-            14..17 => Command::AddMember {
+            9..14 => Command::Join { conversation },
+            14..16 => Command::Leave { conversation },
+            16..23 => Command::AddMember {
                 conversation,
                 person: self.person(),
             },
-            17..35 => {
+            23..41 => {
                 let thread = self.draw.one_in(2).then_some(seq);
                 let named = self.draw.below(3);
                 let mentions = (0..named).map(|_| {
@@ -306,26 +327,26 @@ impl Script {
                     client_id: self.client(),
                 }
             }
-            35..39 => Command::Edit {
+            41..45 => Command::Edit {
                 conversation,
                 seq,
                 body: "said better".to_string(),
             },
-            39..41 => Command::Delete { conversation, seq },
-            41..47 => Command::Moderate { conversation, seq },
-            47..54 => Command::React {
+            45..51 => Command::Delete { conversation, seq },
+            51..59 => Command::Moderate { conversation, seq },
+            59..66 => Command::React {
                 conversation,
                 seq,
                 emoji: self.draw.of(EMOJI).to_string(),
                 on: !self.draw.one_in(3),
             },
-            54..57 => Command::MarkRead { conversation, seq },
-            57..60 => Command::FollowThread {
+            66..69 => Command::MarkRead { conversation, seq },
+            69..73 => Command::FollowThread {
                 conversation,
                 seq,
                 on: self.draw.one_in(2),
             },
-            60..63 => {
+            73..77 => {
                 let (limit, place, to) = self.limit();
                 Command::SetLimit { limit, place, to }
             }
@@ -464,8 +485,8 @@ impl Script {
     }
 }
 
-/// How many commands each script sends. Each is followed by three queries.
-const STEPS: usize = 400;
+/// How many commands each script sends. Each is followed by two queries.
+const STEPS: usize = 500;
 
 /// The name of a command, a query or a refusal: its first word as printed.
 fn name_of(value: &impl std::fmt::Debug) -> String {
@@ -494,21 +515,25 @@ async fn the_same_requests_get_the_same_answers() {
     let mut refused = BTreeSet::new();
     for seed in [7, 1_404, 90_210] {
         let mut both = Both::harbor().await;
-        both.apply(odd_rows()).await;
+        both.apply(odd_records()).await;
         let mut script = Script::new(seed);
         for step in 0..STEPS {
             script.tick();
             let (asks, command) = script.request();
+            let written = both.memory.written();
             match both.run(&asks, &command).await {
                 Ok(reply) => {
-                    *carried_out.entry(done(&command)).or_default() += 1;
+                    // What was so already, or was sent before, is not
+                    // counted.
+                    let changed = both.memory.written() > written;
+                    *carried_out.entry(done(&command)).or_default() += usize::from(changed);
                     script.learn(&asks, &command, &reply);
                 }
                 Err(refusal) => {
                     refused.insert(name_of(&refusal));
                 }
             }
-            for _ in 0..3 {
+            for _ in 0..2 {
                 let (asks, query) = script.question(&both.memory);
                 if both.ask(&asks, &query).await.is_ok() {
                     *answered.entry(name_of(&query)).or_default() += 1;
@@ -541,7 +566,7 @@ async fn the_same_requests_get_the_same_answers() {
         "SetLimit",
     ] {
         let times = carried_out.get(command).copied().unwrap_or(0);
-        assert!(times >= 10, "{command}: {times} in {carried_out:?}");
+        assert!(times >= 5, "{command}: {times} in {carried_out:?}");
     }
     for query in [
         "Conversations",
@@ -554,14 +579,25 @@ async fn the_same_requests_get_the_same_answers() {
         let times = answered.get(query).copied().unwrap_or(0);
         assert!(times >= 10, "{query}: {times} in {answered:?}");
     }
-    for refusal in ["Denied", "NameTaken", "ClientIdReused", "UnknownMessage"] {
+    for refusal in [
+        "Denied",
+        "NameTaken",
+        "ClientIdReused",
+        "UnknownMessage",
+        "Limited",
+    ] {
         assert!(refused.contains(refusal), "{refusal} in {refused:?}");
     }
 }
 
-/// Rows no command of people writes: one that ran out, one for a device,
-/// one with a condition this build does not know, one for a set.
-fn odd_rows() -> Vec<Change> {
+/// A channel an agent wrote in.
+const BOTS: &str = "abc-bots";
+
+/// Records no command of people writes. Rows that ran out, are for one
+/// device or have a condition this build does not know; more rows for sets
+/// than one object may carry; and what an agent wrote for two people, with
+/// what was counted and recorded of it.
+fn odd_records() -> Vec<Change> {
     let conditions = [
         ("odd-expired", r#"{"expiresAtMs": 1000}"#),
         ("odd-device", r#"{"devices": ["dev-theo"]}"#),
@@ -570,23 +606,81 @@ fn odd_rows() -> Vec<Change> {
             r#"{"onlyOnWeekdays": true, "expiresAtMs": 5}"#,
         ),
     ];
-    let mut rows: Vec<_> = conditions
-        .iter()
-        .map(|(id, condition)| {
-            let on = resource("conversation", "abc-odd");
-            let mut row = person_row(id, "prn-theo", "conversation.member", on);
-            row.condition = serde_json::from_str(condition).expect("a condition");
-            row
-        })
-        .collect();
-    let on = resource("conversation", "abc-odd");
-    rows.push(set_row(
-        "odd-set",
-        "organization.owner",
-        "conversation.member",
-        on,
-    ));
-    rows.into_iter().map(Change::AddRelation).collect()
+    let odd = conditions.iter().map(|(id, condition)| {
+        let on = resource("conversation", "abc-odd");
+        let mut row = person_row(id, "prn-theo", "conversation.member", on);
+        row.condition = serde_json::from_str(condition).expect("a condition");
+        row
+    });
+    let crowd = (0..=MAX_SET_ROWS).map(|number| {
+        let on = resource("conversation", "abc-odd");
+        let id = format!("odd-set-{number:02}");
+        set_row(&id, "organization.owner", "conversation.member", on)
+    });
+    let bots = resource("conversation", BOTS);
+    let seats = [
+        person_row("odd-mina", "prn-mina", "conversation.member", bots.clone()),
+        person_row("odd-bot", "prn-bot", "agent.seat", bots.clone()),
+    ];
+    let rows = odd.chain(crowd).chain(seats).map(Change::AddRelation);
+
+    let asked_by = ["prn-zoe", "prn-mina"].map(principal).to_vec();
+    let channel = Conversation {
+        id: bots.id.clone(),
+        kind: ConversationKind::Channel,
+        visibility: Visibility::Private,
+        name: Some("bots".to_string()),
+        parties: None,
+        last_seq: 0,
+        purged_through: 0,
+    };
+    let message = Message {
+        id: ResourceId::new("msg-odd").expect("an id"),
+        conversation: bots.id.clone(),
+        seq: 1,
+        thread_root: None,
+        author: principal("prn-bot"),
+        on_behalf_of: asked_by.clone(),
+        body: "done".to_string(),
+        mentions: vec![principal("prn-mina")],
+        client_id: ClientId::new("odd-1").expect("an id"),
+        created_at_ms: NOW,
+        edited_at_ms: None,
+        deleted_at_ms: None,
+        replies: 0,
+        not_delivered: vec![NotDelivered {
+            agent: principal("prn-bot"),
+            limit: LimitKind::new(AGENT_RUN.kind).expect("a limit"),
+            until_ms: Some(NOW + 5),
+        }],
+        reactions: Vec::new(),
+        attachments: Vec::new(),
+    };
+    let record = AuditRecord {
+        at_ms: NOW,
+        principal: principal("prn-bot"),
+        caller: principal("prn-theo"),
+        device: None,
+        home: HomeId::new("home-theo").ok(),
+        for_whom: asked_by,
+        action: Action::new("message.post").expect("an action"),
+        resource: bots.clone(),
+        denied: None,
+    };
+    let counted = Change::Count {
+        key: CounterKey::of(&AGENT_RUN, None, Some(&bots.id)),
+        counter: Counter {
+            window_start_ms: 0,
+            count: 3,
+        },
+    };
+    let written = [
+        Change::PutConversation(channel),
+        Change::AppendMessage(message),
+        counted,
+        Change::Audit(seal(1, GENESIS, record)),
+    ];
+    rows.chain(written).collect()
 }
 
 /// Asks both every lookup there is, about everything the script made and
@@ -876,7 +970,11 @@ fn host_lookups(
         now_ms..i64::MAX,
         this.start..this.start,
     ];
-    for entry in entries.iter().rev().take(60) {
+    for entry in entries.iter().take(1).chain(entries.iter().rev().take(60)) {
+        let for_others = AuditRecord {
+            for_whom: vec![principal("prn-zoe")],
+            ..entry.record.clone()
+        };
         let other_device = AuditRecord {
             device: DeviceId::new("dev-other").ok(),
             ..entry.record.clone()
@@ -890,7 +988,7 @@ fn host_lookups(
         };
         let at = entry.record.at_ms;
         let around = [window(at), at..at + 1, at + 1..i64::MAX, 0..at];
-        for record in [&entry.record, &other_device, &other_org] {
+        for record in [&entry.record, &for_others, &other_device, &other_org] {
             for window in windows.iter().chain(&around) {
                 assert_eq!(
                     store.audited_in(record, window),

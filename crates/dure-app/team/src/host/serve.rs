@@ -2,9 +2,9 @@
 //! records of each. Whatever runs a host calls these and stores the changes
 //! they return, so every store records the same things.
 
+use super::audit::{Request, witnessed};
 use super::{
-    Answer, Caller, Change, Command, Host, IdSource, Query, Refusal, Reply, Request, answer,
-    decide, witnessed,
+    Answer, Caller, Change, Command, Host, IdSource, Query, Refusal, Reply, answer, decide,
 };
 
 /// What one request comes to: the answer, and the changes to store with it.

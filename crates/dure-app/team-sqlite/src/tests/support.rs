@@ -27,25 +27,76 @@ use crate::store::{Organization, Ports, TeamStore};
 pub(super) const HARBOR: &str = "org-harbor";
 pub(super) const NOW: i64 = 1_700_000_000_000;
 
-/// Who is in Harbor, in what standing, and as what.
-const PEOPLE: &[(&str, Standing, &[&str])] = &[
-    (
+/// When the one who is here for a while, and one of the devices, stop
+/// counting.
+const EVE_UNTIL: i64 = NOW + 3_000_000;
+const DEVICE_UNTIL: i64 = NOW + 2_000_000;
+
+/// Someone in Harbor: in what standing and until when, whose, and as what.
+struct Someone {
+    id: &'static str,
+    standing: Standing,
+    until_ms: Option<i64>,
+    /// The person an agent belongs to.
+    owner: Option<&'static str>,
+    roles: &'static [&'static str],
+}
+
+const fn person(id: &'static str, standing: Standing, roles: &'static [&'static str]) -> Someone {
+    Someone {
+        id,
+        standing,
+        until_ms: None,
+        owner: None,
+        roles,
+    }
+}
+
+const EVERYONE: &[Someone] = &[
+    person(
         "prn-mina",
         Standing::Active,
         &["organization.owner", "organization.member"],
     ),
-    ("prn-theo", Standing::Active, &["organization.member"]),
-    ("prn-zoe", Standing::Active, &["organization.member"]),
-    ("prn-vera", Standing::Active, &["organization.viewer"]),
-    ("prn-pat", Standing::Pending, &["organization.member"]),
-    ("prn-rex", Standing::Removed, &["organization.member"]),
+    person("prn-theo", Standing::Active, &["organization.member"]),
+    person("prn-zoe", Standing::Active, &["organization.member"]),
+    person("prn-vera", Standing::Active, &["organization.viewer"]),
+    person("prn-pat", Standing::Pending, &["organization.member"]),
+    person("prn-rex", Standing::Removed, &["organization.member"]),
+    Someone {
+        until_ms: Some(EVE_UNTIL),
+        ..person("prn-eve", Standing::Active, &["organization.member"])
+    },
+    Someone {
+        owner: Some("prn-theo"),
+        ..person("prn-bot", Standing::Active, &[])
+    },
 ];
-const DEVICES: &[(&str, &str, Standing)] = &[
-    ("dev-mina", "prn-mina", Standing::Active),
-    ("dev-theo", "prn-theo", Standing::Active),
-    ("dev-theo-2", "prn-theo", Standing::Active),
-    ("dev-theo-1", "prn-theo", Standing::Pending),
-    ("dev-zoe-old", "prn-zoe", Standing::Removed),
+
+impl Someone {
+    fn facts(&self) -> PrincipalFacts {
+        let kind = match self.owner {
+            Some(_) => PrincipalKind::AGENT,
+            None => PrincipalKind::PERSON,
+        };
+        PrincipalFacts {
+            scope: Scope::Organization(org(HARBOR)),
+            kind: PrincipalKind::new(kind).expect("a kind"),
+            standing: self.standing,
+            owner: self.owner.map(principal),
+            expires_at_ms: self.until_ms,
+        }
+    }
+}
+
+/// The devices of people in Harbor, in what standing, and until when.
+const DEVICES: &[(&str, &str, Standing, Option<i64>)] = &[
+    ("dev-mina", "prn-mina", Standing::Active, None),
+    ("dev-theo", "prn-theo", Standing::Active, None),
+    ("dev-theo-2", "prn-theo", Standing::Active, None),
+    ("dev-theo-1", "prn-theo", Standing::Pending, None),
+    ("dev-zoe", "prn-zoe", Standing::Active, Some(DEVICE_UNTIL)),
+    ("dev-zoe-old", "prn-zoe", Standing::Removed, None),
 ];
 
 pub(super) fn org(id: &str) -> OrgId {
@@ -66,9 +117,9 @@ pub(super) fn resource(kind: &str, id: &str) -> ResourceRef {
 
 /// Everyone in Harbor, and one who is not.
 pub(super) fn people() -> Vec<PrincipalId> {
-    PEOPLE
+    EVERYONE
         .iter()
-        .map(|(id, ..)| principal(id))
+        .map(|someone| principal(someone.id))
         .chain([principal("prn-nobody")])
         .collect()
 }
@@ -237,27 +288,35 @@ async fn in_a_hurry(store: &TeamStore) {
 
 /// The people and devices no change writes yet, straight into the tables.
 fn seed(connection: &rusqlite::Connection) {
-    for (id, standing, _) in PEOPLE {
-        let insert = "INSERT INTO principal (id, kind, standing) VALUES (?1, 'person', ?2)";
-        let standing = row::name(standing).expect("a name");
-        connection
-            .execute(insert, params![id, standing])
-            .expect("a person");
+    for someone in EVERYONE {
+        let insert = "INSERT INTO principal (id, kind, standing, owner, expires_at_ms)
+                      VALUES (?1, ?2, ?3, ?4, ?5)";
+        let facts = someone.facts();
+        let standing = row::name(&facts.standing).expect("a name");
+        let owner = facts.owner.as_ref().map(PrincipalId::as_str);
+        let values = params![
+            someone.id,
+            facts.kind.as_str(),
+            standing,
+            owner,
+            facts.expires_at_ms
+        ];
+        connection.execute(insert, values).expect("someone");
     }
-    for (id, of, standing) in DEVICES {
-        let insert = "INSERT INTO device (id, principal, standing) VALUES (?1, ?2, ?3)";
+    for (id, of, standing, until_ms) in DEVICES {
+        let insert = "INSERT INTO device (id, principal, standing, expires_at_ms)
+                      VALUES (?1, ?2, ?3, ?4)";
         let standing = row::name(standing).expect("a name");
-        connection
-            .execute(insert, params![id, of, standing])
-            .expect("a device");
+        let values = params![id, of, standing, until_ms];
+        connection.execute(insert, values).expect("a device");
     }
 }
 
 /// What each person is in the organization.
 fn founding() -> Vec<Change> {
-    PEOPLE
+    EVERYONE
         .iter()
-        .flat_map(|(person, _, roles)| roles.iter().map(move |role| (person, role)))
+        .flat_map(|someone| someone.roles.iter().map(move |role| (someone.id, role)))
         .map(|(person, role)| {
             let on = resource("organization", HARBOR);
             Change::AddRelation(person_row(&format!("r-{person}-{role}"), person, role, on))
@@ -310,21 +369,15 @@ impl Both {
             person: None,
         };
         let mut memory = MemoryHost::new(org(HARBOR), organization);
-        for (id, standing, _) in PEOPLE {
-            let facts = PrincipalFacts {
-                scope: Scope::Organization(org(HARBOR)),
-                kind: PrincipalKind::new("person").expect("a kind"),
-                standing: *standing,
-                owner: None,
-                expires_at_ms: None,
-            };
-            memory.policy_facts().add_principal(principal(id), facts);
+        for someone in EVERYONE {
+            let policy = memory.policy_facts();
+            policy.add_principal(principal(someone.id), someone.facts());
         }
-        for (id, of, standing) in DEVICES {
+        for (id, of, standing, until_ms) in DEVICES {
             let facts = DeviceFacts {
                 principal: principal(of),
                 standing: *standing,
-                expires_at_ms: None,
+                expires_at_ms: *until_ms,
             };
             let id = DeviceId::new(*id).expect("a device id");
             memory.policy_facts().add_device(id, facts);

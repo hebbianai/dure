@@ -250,6 +250,12 @@ impl Organization {
         facts.finish()?;
         apply(&transaction, &self.id, &changes)?;
         transaction.commit()?;
+        if changes.iter().any(takes_text_away) {
+            // It is deleted whether or not this works. If it does not, the
+            // text goes with the next request that takes some away, or when
+            // SQLite next does the same by itself.
+            let _ = file::forget(&self.connection);
+        }
         if !changes.is_empty() {
             // It is stored. A fault of whoever is told of it is not this
             // request's.
@@ -258,4 +264,12 @@ impl Organization {
         }
         Ok(answer)
     }
+}
+
+/// Whether it leaves text behind that nobody is to read any more.
+fn takes_text_away(change: &Change) -> bool {
+    matches!(
+        change,
+        Change::DeleteMessage { .. } | Change::EditMessage { .. }
+    )
 }

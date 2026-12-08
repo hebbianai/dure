@@ -29,7 +29,7 @@ mod serve;
 mod staged;
 mod watch;
 
-pub use audit::{AuditPage, Request, witnessed};
+pub use audit::AuditPage;
 pub use command::{
     Acting, Caller, Change, Command, IdSource, Outcome, Refusal, Reply, Settlement, Why,
 };

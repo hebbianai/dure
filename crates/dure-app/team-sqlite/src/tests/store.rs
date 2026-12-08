@@ -383,7 +383,7 @@ async fn what_is_stored_is_told_whether_or_not_anybody_waits_for_the_answer() {
     runner.told();
 
     // The request has begun when it is given up.
-    let (begun, begins) = std::sync::mpsc::channel();
+    let (begun, begins) = tokio::sync::oneshot::channel();
     let (go_on, goes_on) = std::sync::mpsc::channel();
     let message = post(&id, None, "hello");
     let asks = caller("prn-mina", NOW);
@@ -392,8 +392,10 @@ async fn what_is_stored_is_told_whether_or_not_anybody_waits_for_the_answer() {
         goes_on.recv().expect("goes on");
         serve_command(host, ids, &asks, &message)
     });
-    gives_up(posting).await;
-    begins.recv().expect("begun");
+    tokio::select! {
+        served = posting => panic!("served before it went on: {served:?}"),
+        begins = begins => begins.expect("begun"),
+    }
     go_on.send(()).expect("waiting");
 
     let read = look(&store, move |facts| facts.message(&id, 1)).await;

@@ -9,7 +9,7 @@ use std::time::Duration;
 use dure_team::id::OrgId;
 use dure_team::principal::OrganizationFacts;
 use rusqlite::config::DbConfig;
-use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
+use rusqlite::{Connection, MAIN_DB, OpenFlags, TransactionBehavior, params};
 
 use crate::error::StoreError;
 use crate::row;
@@ -74,7 +74,11 @@ pub(crate) fn open(directory: &Path, organization: &OrgId) -> Result<Connection,
         return Err(StoreError::WrongOrganization { found });
     }
     take(&connection, &path)?;
-    migrate(&mut connection, version, |_| Ok(()))?;
+    // Nothing is written to open a file that is up to date, so one opens
+    // on a disk with nothing free.
+    if version < known {
+        migrate(&mut connection, version, |_| Ok(()))?;
+    }
     Ok(connection)
 }
 
@@ -118,11 +122,16 @@ fn keep_private(_path: &Path) -> Result<(), StoreError> {
 /// Connects to a file that exists, and takes it for this connection alone:
 /// an organization has one host, and the host one writer. Whoever else
 /// tries is told at once. Until the file is known to be one of ours
-/// ([`take`]), closing it writes nothing: not even what a host that crashed
-/// had left to write.
+/// ([`take`]), closing it does not write into it what a host that crashed
+/// had left beside it.
 fn connect(path: &Path) -> Result<Connection, StoreError> {
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let connection = Connection::open_with_flags(path, flags)?;
+    // SQLite opens a file it may not write to for reading, and fails later
+    // at something else.
+    if connection.is_readonly(MAIN_DB)? {
+        return Err(std::io::Error::from(ErrorKind::PermissionDenied).into());
+    }
     connection.busy_timeout(Duration::ZERO)?;
     connection.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
     connection.pragma_update(None, "locking_mode", "EXCLUSIVE")?;
@@ -151,8 +160,8 @@ fn version(connection: &Connection) -> Result<Option<i64>, StoreError> {
 ///
 /// What was answered stays written when the computer loses power. A log
 /// that lost its newest entries would number new ones the same, and a
-/// watcher that had seen the lost ones would pass over them. What was
-/// deleted is gone from the file too, and not only from its tables.
+/// watcher that had seen the lost ones would pass over them. A page that
+/// text is taken out of is written without it ([`forget`]).
 fn take(connection: &Connection, path: &Path) -> Result<(), StoreError> {
     keep_private(path)?;
     connection.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, false)?;
@@ -162,6 +171,14 @@ fn take(connection: &Connection, path: &Path) -> Result<(), StoreError> {
     // On macOS a plain sync leaves the data in the drive's own cache.
     connection.pragma_update(None, "fullfsync", true)?;
     Ok(())
+}
+
+/// Writes what was stored so far into the file itself and empties what
+/// stood beside it. Until then, text that was deleted or replaced is still
+/// in one of the two. Only this connection has the file, so nothing holds
+/// this up.
+pub(crate) fn forget(connection: &Connection) -> Result<(), StoreError> {
+    Ok(connection.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?)
 }
 
 /// Brings the tables from `version` to the newest, with `then` in the same

@@ -79,7 +79,6 @@ CREATE TABLE conversation_request (
 CREATE INDEX request_of_conversation ON conversation_request (conversation);
 
 CREATE TABLE message (
-    stored INTEGER PRIMARY KEY,
     conversation TEXT NOT NULL REFERENCES conversation (id),
     seq INTEGER NOT NULL CHECK (seq > 0),
     id TEXT NOT NULL UNIQUE,

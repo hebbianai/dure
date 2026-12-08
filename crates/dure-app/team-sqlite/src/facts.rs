@@ -96,9 +96,9 @@ impl<'a> Facts<'a> {
     }
 
     /// The first objects after `after` that someone's own rows are on, and
-    /// the rows of each set they are in. Each is read in order and no
-    /// further than the page goes, so a page costs what is theirs and not
-    /// what others have.
+    /// the rows of each set they are in, each read in order and no further
+    /// than the page goes. Which sets those are is asked of all their own
+    /// rows. So a page costs what is theirs, and not what others have.
     fn candidates(
         &self,
         principal: &PrincipalId,
