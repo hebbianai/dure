@@ -656,6 +656,11 @@ fn an_answer_to_an_agent_stays_in_its_thread() {
         ..reply.clone()
     };
     assert_eq!(app.finds(&world.host, &general, &alone, None), moved);
+    // Shown on its own and checked with its thread, or the other way round, it
+    // is not what was signed either.
+    let with_thread = app.finds(&world.host, &general, &alone, Some(&question));
+    assert_eq!(with_thread, None);
+    assert_eq!(app.finds(&world.host, &general, &reply, None), None);
     for other in [&another, &minas] {
         let elsewhere = Message {
             thread_root: Some(other.seq),
