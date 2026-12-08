@@ -11,7 +11,7 @@ use dure_team::id::{
 };
 use dure_team::identity::{
     Attestation, Broken, Change, Commitment, CommittedJoin, Content, Credential, DeviceCertificate,
-    Entry, Gone, HostFingerprint, IdentityKeys, Introduction, InvalidEntry, Invitation,
+    Entry, EntryHash, Gone, HostFingerprint, IdentityKeys, Introduction, InvalidEntry, Invitation,
     InviteStatement, JoinAnswer, JoinCode, Joiner, JoinerKeys, KeyUnavailable, LogEntry, LogHead,
     LoggedPerson, Malformed, Member, MemberDevice, Membership, MembershipLog, MessageName,
     MessageSignature, NotSigned, Opener, PersonRef, Place, PublicKey, Random, Seen, SentCommand,
@@ -37,6 +37,7 @@ struct Vectors {
     refused: Refused,
     weak_keys: WeakKeys,
     log: Vec<LogEntry>,
+    chained: Vec<LogEntry>,
     entries: Vec<Offered>,
     readings: Vec<Reading>,
     messages: Vec<Served>,
@@ -115,7 +116,7 @@ struct Offered {
 struct Reading {
     case: String,
     reader: PersonRef,
-    logs: Vec<Vec<LogEntry>>,
+    logs: Vec<EntryHash>,
     /// The numbers of the last log's entries that changed something.
     took_effect: BTreeSet<u64>,
     #[serde(rename = "in")]
@@ -126,7 +127,7 @@ struct Reading {
 #[derive(Deserialize)]
 struct Served {
     case: String,
-    log: Vec<LogEntry>,
+    log: EntryHash,
     devices: Vec<DeviceCertificate>,
     message: Message,
     signature: MessageSignature,
@@ -139,8 +140,8 @@ struct Served {
 struct Proof {
     case: String,
     /// What the app read earlier.
-    before: Vec<Vec<LogEntry>>,
-    log: Vec<LogEntry>,
+    before: Vec<EntryHash>,
+    log: EntryHash,
     person: PersonRef,
     proof: LogEntry,
     result: bool,
@@ -150,8 +151,8 @@ struct Proof {
 struct Invited {
     case: String,
     reader: PersonRef,
-    before: Vec<Vec<LogEntry>>,
-    log: Vec<LogEntry>,
+    before: Vec<EntryHash>,
+    log: EntryHash,
     invite: InviteStatement,
     result: bool,
 }
@@ -310,22 +311,44 @@ impl Vectors {
         log
     }
 
+    /// The log whose newest entry has this hash, from its first entry on. The
+    /// file has every entry once, and each names the one before it.
+    fn entries_to(&self, newest: &EntryHash) -> Vec<&LogEntry> {
+        let mut entries = Vec::new();
+        let mut hash = *newest;
+        while hash != LogHead::START.hash {
+            let mut known = self.log.iter().chain(&self.chained);
+            let entry = known
+                .find(|entry| entry.hash(&self.organization) == Some(hash))
+                .expect("the file has the entry");
+            entries.push(entry);
+            hash = entry.statement.prev;
+        }
+        entries.reverse();
+        entries
+    }
+
     /// The log of the app of `reader`, which read the logs `before` it first.
     /// What it has seen is kept as a document between two readings.
-    fn read_by<'l>(
+    fn read_by(
         &self,
         reader: &PersonRef,
-        before: &'l [Vec<LogEntry>],
-        last: &'l [LogEntry],
+        before: &[EntryHash],
+        last: &EntryHash,
         keys: &FileKeys,
     ) -> MembershipLog {
         let (mut seen, mut log) = (Seen::default(), MembershipLog::default());
-        for entries in before.iter().map(Vec::as_slice).chain([last]) {
+        for newest in before.iter().chain([last]) {
             let kept = serde_json::to_value(&seen).expect("encodes");
             log = MembershipLog::read_by(reader.person_key, read(&kept));
-            log.extend(&self.organization, &self.root_key, keys, entries)
-                .expect("every log here holds");
-            assert_eq!(log.head().seq, entries.len() as u64);
+            log.extend(
+                &self.organization,
+                &self.root_key,
+                keys,
+                self.entries_to(newest),
+            )
+            .expect("every log here holds");
+            assert_eq!(&log.head().hash, newest);
             seen = log.seen().clone();
         }
         log
@@ -728,7 +751,7 @@ fn what_an_app_has_seen_stays_true_whatever_log_it_reads_later() {
             person_key: TestKeys::public("nobody"),
         };
         assert!(!log.seen().named(&nobody), "{}", case.case);
-        for entry in case.logs.iter().flatten() {
+        for entry in case.logs.iter().flat_map(|log| vectors.entries_to(log)) {
             let Change::Member { member, .. } = &entry.statement.change else {
                 continue;
             };
@@ -766,8 +789,13 @@ fn a_message_is_checked_from_the_root_key_down() {
     let mut found = BTreeSet::new();
     for case in &vectors.messages {
         let mut log = MembershipLog::default();
-        log.extend(&vectors.organization, &vectors.root_key, &keys, &case.log)
-            .expect("the log holds");
+        log.extend(
+            &vectors.organization,
+            &vectors.root_key,
+            &keys,
+            vectors.entries_to(&case.log),
+        )
+        .expect("the log holds");
         let conversation = case.message.conversation();
         let checked: Result<PersonRef, Unverified> = vectors.trust(&log, &keys).message(
             &case.devices,

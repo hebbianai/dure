@@ -24,6 +24,9 @@
 //   plain Ed25519 takes for any message under `key`, and nobody made it.
 // - `log`: the membership log of `organization`, whose root key is Mina's. It
 //   holds from its first entry to its last.
+// - `chained`: every other entry of a log that a case below reads. Such a log
+//   is written as the hash of its newest entry, or as zeros when it is empty:
+//   each entry names the hash of the one before it.
 // - `entries`: one entry offered to an app that holds the first `held` of
 //   `log`, what it finds, and what becomes of the entry: it `takes_effect`, it
 //   is `passed_over`, the log `ends` before it, or the app has it (`held`).
@@ -376,6 +379,13 @@ const LOG = [
   [leaves("zoe"), "zoe"],
 ].reduce((log, [change, by]) => [...log, entryAfter(log, change, by)], []);
 const held = (count) => LOG.slice(0, count);
+// Every entry of a log that a case names, once.
+const CHAINED = new Map();
+/** A log as a case writes it: the hash of its newest entry. */
+const headHash = (log) => {
+  for (const entry of log) CHAINED.set(entryHash(entry), entry);
+  return headOf(log).hash;
+};
 
 // --- Messages ------------------------------------------------------------------------
 
@@ -913,7 +923,7 @@ const me = (name) => ({ principal: person(name), personKey: publicKey(name) });
 const reading = (name, reader, logs, tookEffect, people, owners) => ({
   case: name,
   reader: me(reader),
-  logs,
+  logs: logs.map(headHash),
   tookEffect,
   in: people.map(person),
   owners: owners.map(person),
@@ -1294,21 +1304,19 @@ const read = (
   name,
   result,
   { message: shown, signature },
-  { held: count = 4, ...overrides } = {},
+  { held: count = 4, log = held(count), devices = [THEOS_DEVICE] } = {},
 ) => {
-  const served = {
+  const isAuthor = ({ entry, principal }) => entry === "member" && principal === shown.principal;
+  const author = ({ principal, personKey }) => ({ author: { principal, personKey } });
+  return {
     case: name,
-    log: held(count),
-    devices: [THEOS_DEVICE],
+    log: headHash(log),
+    devices,
     message: shown,
     signature,
-    ...overrides,
     result,
+    ...(result === "verified" ? author(log.find(isAuthor)) : {}),
   };
-  if (result !== "verified") return served;
-  const isAuthor = ({ entry, principal }) => entry === "member" && principal === shown.principal;
-  const { principal, personKey } = served.log.find(isAuthor);
-  return { ...served, author: { principal, personKey } };
 };
 const SAID = served(message(), "theoDevice");
 const DIRECTLY = served(message({ place: DIRECT, mentions: [] }), "theoDevice");
@@ -1518,8 +1526,8 @@ const MESSAGES = [
 
 const proof = (name, log, gone, entry, result, before = []) => ({
   case: name,
-  before,
-  log: typeof log === "number" ? held(log) : log,
+  before: before.map(headHash),
+  log: headHash(typeof log === "number" ? held(log) : log),
   person: me(gone),
   proof: entry,
   result,
@@ -1666,8 +1674,8 @@ const ADAS_INVITE = invite(invitation({ by: person("ada") }), "ada");
 const invited = (name, log, statement, result, before = []) => ({
   case: name,
   reader: me("zoe"),
-  before,
-  log,
+  before: before.map(headHash),
+  log: headHash(log),
   invite: statement,
   result,
 });
@@ -1851,6 +1859,7 @@ const identityVectors = () => {
     refused,
     weakKeys: { refused: WEAK_KEYS, forged: FORGED },
     log: LOG,
+    chained: [...CHAINED.values()].filter((entry) => !LOG.includes(entry)),
     entries: ENTRIES,
     readings: READINGS,
     messages: MESSAGES,
