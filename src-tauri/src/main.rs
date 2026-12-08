@@ -82,6 +82,7 @@ mod structured_terminal_access;
 #[cfg(windows)]
 #[allow(
     dead_code,
+    unused_imports,
     reason = "compiled for Windows now; the Windows shell registers the team commands in its own slice (#1422)"
 )]
 mod team;

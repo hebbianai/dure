@@ -9,7 +9,9 @@
 //! A key is kept under a name made of this app home and the key's own public
 //! half. Two app homes on one account never look up each other's keys, and a
 //! key can't be confused with another one, because nobody else can make the
-//! name of a key before it exists.
+//! name of a key before it exists. The home is named by its real path, so a
+//! home opened through another spelling of it, such as a macOS firmlink,
+//! finds none of its keys: it fails closed.
 
 use std::ffi::OsStr;
 use std::fmt;
@@ -127,7 +129,7 @@ impl Keystore {
         let home = home_tag(&root);
         // An account whose root can't be found has no disposable roots: the
         // flag then changes nothing.
-        let disposable = account_root.is_some_and(|account| !same_place(&root, account));
+        let disposable = account_root.is_some_and(|account| is_elsewhere(&root, account));
         if qa_keys == Some(OsStr::new("1")) && disposable {
             return Ok(Self {
                 class: Class::File,
@@ -172,7 +174,7 @@ impl Keystore {
     pub fn remove(&self, key: &PublicKey) -> Result<(), KeystoreError> {
         let name = self.name(key);
         let removed = match &self.place {
-            Place::System => system::remove(&name),
+            Place::System => platform::remove(&name),
             Place::File(directory) => file::remove(directory, &name),
         };
         match removed {
@@ -200,10 +202,16 @@ fn home_tag(root: &Path) -> String {
         .collect()
 }
 
-/// Whether two paths name one directory. The account's root may not exist
-/// yet, and then only its spelling can match.
-fn same_place(root: &Path, account: &Path) -> bool {
-    std::fs::canonicalize(account).map_or(root == account, |account| root == account)
+/// Whether `root` is surely not the account's own root. The directories are
+/// compared themselves, not their paths: a path can reach the person's root
+/// by a link, by letters in another case or by a firmlink such as
+/// `/System/Volumes/Data/Users`. An account root that does not exist is
+/// elsewhere, since `root` does; one that can't be looked at is not.
+fn is_elsewhere(root: &Path, account: &Path) -> bool {
+    match same_file::is_same_file(root, account) {
+        Ok(same) => !same,
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+    }
 }
 
 /// The system's credential store, through `keyring`.
@@ -218,10 +226,6 @@ mod system {
         entry(name)?.get_secret().map_err(refusal)
     }
 
-    pub(super) fn remove(name: &str) -> Result<(), KeystoreError> {
-        entry(name)?.delete_credential().map_err(refusal)
-    }
-
     pub(super) fn refusal(error: keyring::Error) -> KeystoreError {
         match error {
             keyring::Error::NoEntry => KeystoreError::Missing,
@@ -230,7 +234,8 @@ mod system {
     }
 }
 
-/// Keys as files in a disposable root, readable by this account only.
+/// Keys as files in a disposable root. On Unix only this account can read
+/// them; on Windows they are as private as the root's folder.
 mod file {
     use std::fs::OpenOptions;
     use std::io::{ErrorKind, Read, Write};
@@ -238,14 +243,17 @@ mod file {
 
     use super::KeystoreError;
 
+    #[cfg(unix)]
     fn options() -> OpenOptions {
+        use std::os::unix::fs::OpenOptionsExt;
         let mut options = OpenOptions::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
-        }
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
         options
+    }
+
+    #[cfg(not(unix))]
+    fn options() -> OpenOptions {
+        OpenOptions::new()
     }
 
     fn refusal(error: std::io::Error) -> KeystoreError {
@@ -289,12 +297,14 @@ mod file {
 
 #[cfg(target_os = "macos")]
 mod platform {
+    use security_framework::item::{ItemClass, ItemSearchOptions};
     use security_framework::os::macos::code_signing::{Flags, SecCode, SecRequirement};
     use security_framework::os::macos::keychain::SecKeychain;
 
     use super::{Class, KeystoreError, SERVICE};
 
     const DUPLICATE_ITEM: i32 = -25299;
+    const ITEM_NOT_FOUND: i32 = -25300;
 
     /// A release: Developer ID, this team, this app. An item's access list
     /// names the signature of the build that made it, so a build anybody can
@@ -312,6 +322,22 @@ mod platform {
             .and_then(|keychain| keychain.add_generic_password(SERVICE, name, secret))
             .map_err(|error| match error.code() {
                 DUPLICATE_ITEM => KeystoreError::Exists,
+                _ => KeystoreError::Unavailable,
+            })
+    }
+
+    /// `keyring` drops the status of the delete it makes. This one is the
+    /// system's answer, in the keychain keys are added to.
+    pub(super) fn remove(name: &str) -> Result<(), KeystoreError> {
+        let keychain = SecKeychain::default().map_err(|_| KeystoreError::Unavailable)?;
+        ItemSearchOptions::new()
+            .class(ItemClass::generic_password())
+            .keychains(&[keychain])
+            .service(SERVICE)
+            .account(name)
+            .delete()
+            .map_err(|error| match error.code() {
+                ITEM_NOT_FOUND => KeystoreError::Missing,
                 _ => KeystoreError::Unavailable,
             })
     }
@@ -335,12 +361,55 @@ mod platform {
 
     #[cfg(test)]
     mod tests {
+        use std::path::{Path, PathBuf};
+
+        use super::super::system::read;
         use super::*;
 
         #[test]
         fn a_test_build_is_not_bound() {
             assert!(RELEASE.parse::<SecRequirement>().is_ok());
             assert_eq!(class(), Class::OsUnbound);
+        }
+
+        /// The system's store, on a keychain that is not the person's: run
+        /// it with `--ignored` under a disposable `HOME` whose default
+        /// keychain is a scratch one (#1422 says how).
+        #[test]
+        #[ignore = "writes to the default keychain, so it needs a disposable HOME"]
+        fn the_keychain_adds_and_never_writes_over() {
+            let home = std::env::var_os("HOME").map(PathBuf::from);
+            let account = crate::app_home::account_app_root()
+                .and_then(|root| root.parent().map(Path::to_path_buf));
+            assert!(
+                home.is_some() && account.is_some() && home != account,
+                "run under a disposable HOME, never in the person's own"
+            );
+            let _quiet = SecKeychain::disable_user_interaction().unwrap();
+            let name = format!("test.{}.{}", std::process::id(), line!());
+            add(&name, b"first").unwrap();
+            assert_eq!(add(&name, b"second"), Err(KeystoreError::Exists));
+            assert_eq!(read(&name).unwrap(), b"first");
+
+            // An item another program made first is never written into,
+            // and is not this app's to delete.
+            let planted = format!("{name}.planted");
+            let security = |action: &str, extra: &[&str]| {
+                std::process::Command::new("security")
+                    .args([action, "-s", SERVICE, "-a", &planted])
+                    .args(extra)
+                    .status()
+                    .unwrap()
+                    .success()
+            };
+            assert!(security("add-generic-password", &["-w", "planted"]));
+            assert_eq!(add(&planted, b"ours"), Err(KeystoreError::Exists));
+            assert_eq!(remove(&planted), Err(KeystoreError::Unavailable));
+            assert!(security("delete-generic-password", &[]));
+
+            remove(&name).unwrap();
+            assert_eq!(remove(&name), Err(KeystoreError::Missing));
+            assert_eq!(read(&name), Err(KeystoreError::Missing));
         }
     }
 }
@@ -359,6 +428,10 @@ mod platform {
             Ok(_) => Err(KeystoreError::Exists),
             Err(error) => Err(error),
         }
+    }
+
+    pub(super) fn remove(name: &str) -> Result<(), KeystoreError> {
+        entry(name)?.delete_credential().map_err(refusal)
     }
 
     pub(super) fn class() -> Class {
@@ -432,6 +505,26 @@ mod tests {
         std::os::unix::fs::symlink(&account, &link).unwrap();
         let chosen = Keystore::choose(&link, Some(OsStr::new("1")), Some(&account)).unwrap();
         assert_ne!(chosen.class(), Class::File);
+    }
+
+    /// macOS reaches the same directory through `/System/Volumes/Data`, and
+    /// no path function folds that into the usual spelling.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_person_s_root_through_a_firmlink_is_the_person_s_root() {
+        let (_temporary, _qa_root, account) = roots();
+        let account = std::fs::canonicalize(account).unwrap();
+        let firmlink = Path::new("/System/Volumes/Data").join(account.strip_prefix("/").unwrap());
+        assert_eq!(std::fs::canonicalize(&firmlink).unwrap(), firmlink);
+        let chosen = Keystore::choose(&firmlink, Some(OsStr::new("1")), Some(&account)).unwrap();
+        assert_ne!(chosen.class(), Class::File);
+    }
+
+    #[test]
+    fn an_account_root_not_made_yet_is_elsewhere() {
+        let (temporary, qa_root, _account) = roots();
+        let fresh = temporary.path().join("fresh/.dure");
+        assert_eq!(qa(&qa_root, &fresh).class(), Class::File);
     }
 
     #[test]

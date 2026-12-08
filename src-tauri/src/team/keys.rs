@@ -360,6 +360,27 @@ mod tests {
     }
 
     #[test]
+    fn one_organization_s_keys_never_sign_for_another() {
+        // Every organization of one home shares its keystore.
+        let (_temporary, keystore) = file_store();
+        let harbor = OrganizationKeys::generate(&keystore).unwrap();
+        let other = OrganizationKeys::generate(&keystore).unwrap();
+        let session = Session {
+            organization: OrgId::new("org-harbor").unwrap(),
+            host: HostFingerprint::new([7; 32]),
+            exported: [9; 32],
+        };
+        let opener = || Opener::Device(DeviceId::new("mdev-1").unwrap());
+        for key in [other.person(), other.device()] {
+            assert_eq!(
+                Credential::sign(opener(), &session, &harbor, key),
+                Err(KeyUnavailable)
+            );
+        }
+        assert!(Credential::sign(opener(), &session, &other, other.device()).is_ok());
+    }
+
+    #[test]
     fn a_key_kept_under_another_class_is_never_read() {
         let (_temporary, keystore) = file_store();
         let keys = OrganizationKeys::generate(&keystore).unwrap();

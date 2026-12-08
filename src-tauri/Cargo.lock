@@ -1450,6 +1450,7 @@ dependencies = [
  "reqwest",
  "ring",
  "rustls",
+ "same-file",
  "security-framework",
  "serde",
  "serde_json",
