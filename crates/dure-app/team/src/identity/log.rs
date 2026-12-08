@@ -98,6 +98,13 @@ pub struct Member {
 }
 
 impl Member {
+    pub fn person(&self) -> PersonRef {
+        PersonRef {
+            principal: self.principal.clone(),
+            person_key: self.person_key,
+        }
+    }
+
     pub fn is_owner(&self) -> bool {
         self.role.as_str() == role::ORGANIZATION_OWNER
     }
@@ -110,6 +117,15 @@ pub struct Departed {
     pub person_key: PublicKey,
     /// The signer's clock, for showing. It decides nothing.
     pub at_ms: u64,
+}
+
+impl Departed {
+    pub fn person(&self) -> PersonRef {
+        PersonRef {
+            principal: self.principal.clone(),
+            person_key: self.person_key,
+        }
+    }
 }
 
 impl Change {
@@ -209,6 +225,15 @@ impl LoggedPerson {
     }
 }
 
+/// A person by their id and their person key together. The host assigns ids,
+/// and on two logs it can give one to two people.
+#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersonRef {
+    pub principal: PrincipalId,
+    pub person_key: PublicKey,
+}
+
 /// What an app has seen of an organization's membership, in every log it ever
 /// read. It stays true whatever log a host shows later, so the app keeps it
 /// for as long as it keeps the workspace.
@@ -217,29 +242,8 @@ impl LoggedPerson {
 pub struct Seen {
     /// Every entry that took effect.
     took_effect: BTreeSet<EntryHash>,
-    /// Everyone else who went, with their key.
-    gone: BTreeMap<PrincipalId, PublicKey>,
-}
-
-impl Seen {
-    pub fn saw_go(&self, person: &PrincipalId) -> bool {
-        self.gone.contains_key(person)
-    }
-
-    /// Whether an entry does not go against this. Of someone who went, only
-    /// what had already taken effect counts: they sign nothing new, and are
-    /// not let in again by their id or their key.
-    pub(super) fn permits(&self, entry: &EntryHash, change: &Change) -> bool {
-        let signed_by_gone = change.signer().is_some_and(|signer| self.saw_go(signer));
-        let admits_gone = match change {
-            Change::Member { member, .. } => {
-                self.saw_go(&member.principal)
-                    || self.gone.values().any(|key| key == &member.person_key)
-            }
-            _ => false,
-        };
-        self.took_effect.contains(entry) || !(signed_by_gone || admits_gone)
-    }
+    /// Everyone else who went.
+    gone: BTreeSet<PersonRef>,
 }
 
 /// What the rules ask of a log. Each question is about one entry, person or
@@ -258,10 +262,15 @@ pub trait Membership {
     fn key_was_given(&self, key: &PublicKey) -> bool;
     /// Whether an owner is in besides `person`.
     fn has_other_owner(&self, person: &PrincipalId) -> bool;
-    /// What the reader has seen besides. A host has nothing of the kind: it
-    /// goes by its log.
-    fn seen(&self) -> Option<&Seen> {
-        None
+    /// Whether the reader saw this entry take effect before, in any log. A
+    /// host remembers nothing of the kind: it goes by its log.
+    fn saw_take_effect(&self, _entry: &EntryHash) -> bool {
+        false
+    }
+    /// Whether the reader saw someone go, in any log, who had this id or this
+    /// key. It never says so of the reader.
+    fn saw_go(&self, _person: &PersonRef) -> bool {
+        false
     }
 }
 
@@ -270,7 +279,7 @@ pub trait Membership {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct MembershipLog {
     /// Who reads it. An app never counts itself as gone by what it has seen.
-    reader: Option<PrincipalId>,
+    reader: Option<PersonRef>,
     /// The hash of every entry, in order.
     hashes: Vec<EntryHash>,
     people: BTreeMap<PrincipalId, LoggedPerson>,
@@ -281,7 +290,7 @@ impl MembershipLog {
     /// A log that the app of `reader` is about to read, with what it has
     /// seen so far. Another log of the same organization, such as one a host
     /// went back to, is read from its beginning in the same way.
-    pub fn read_by(reader: PrincipalId, seen: Seen) -> Self {
+    pub fn read_by(reader: PersonRef, seen: Seen) -> Self {
         Self {
             reader: Some(reader),
             seen,
@@ -350,10 +359,9 @@ impl MembershipLog {
         if let Some(person) = self.people.get_mut(&departed.principal) {
             person.gone = Some(gone);
         }
-        if self.reader.as_ref() != Some(&departed.principal) {
-            self.seen
-                .gone
-                .insert(departed.principal.clone(), departed.person_key);
+        let went = departed.person();
+        if self.reader.as_ref() != Some(&went) {
+            self.seen.gone.insert(went);
         }
     }
 }
@@ -387,7 +395,14 @@ impl Membership for MembershipLog {
         })
     }
 
-    fn seen(&self) -> Option<&Seen> {
-        Some(&self.seen)
+    fn saw_take_effect(&self, entry: &EntryHash) -> bool {
+        self.seen.took_effect.contains(entry)
+    }
+
+    fn saw_go(&self, person: &PersonRef) -> bool {
+        let same = |gone: &PersonRef| {
+            gone.principal == person.principal || gone.person_key == person.person_key
+        };
+        self.reader.as_ref() != Some(person) && self.seen.gone.iter().any(same)
     }
 }

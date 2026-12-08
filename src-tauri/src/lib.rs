@@ -7,6 +7,7 @@ mod agent_notice;
 mod agent_registry;
 mod app_channel;
 mod app_instance;
+mod app_run_record;
 mod worktree_release;
 mod app_home;
 mod app_state_snapshot;
@@ -2080,6 +2081,7 @@ pub fn run() {
             return;
         }
     };
+    let mut app_run = app_run_record::AppRunRecord::begin(&app_instance.channel().control_dir);
     #[cfg(target_os = "macos")]
     migrate_legacy_app_identity_data();
     #[cfg(target_os = "macos")]
@@ -2176,7 +2178,13 @@ pub fn run() {
     let app = builder
         .setup(move |app| {
             #[cfg(target_os = "macos")]
-            macos_notification_center::register_app_handle(app.handle());
+            {
+                macos_notification_center::register_app_handle(app.handle());
+                let main = objc2::MainThreadMarker::new().expect("app setup runs on the main thread");
+                if let Err(error) = durable_window_exit::quit_request::observe(main) {
+                    eprintln!("[quit-request] quit requests will not name their sender: {error}");
+                }
+            }
             let notification_click_qa = notification_click_qa::bootstrap(app.handle())?;
             #[cfg(debug_assertions)]
             qa::configure_activation_policy(app.handle())?;
@@ -2475,6 +2483,7 @@ pub fn run() {
         // Every window is already closed at `Exit`; a bounded final flush
         // blocks no UI and the worker cannot keep the process alive.
         if matches!(event, tauri::RunEvent::Exit) {
+            app_run.end(durable_exit.exit_cause());
             app.state::<telemetry::TelemetryRuntime>().shutdown();
         }
         durable_exit.handle(app, event)

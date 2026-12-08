@@ -10,7 +10,7 @@
 
 use super::certificate::{DeviceCertificate, InviteStatement};
 use super::log::{
-    Change, Departed, Entry, Gone, LogEntry, LogHead, LoggedPerson, Membership, Seen,
+    Change, Departed, Entry, Gone, LogEntry, LogHead, LoggedPerson, Membership, PersonRef,
 };
 use super::signature::{MessageSignature, Written};
 use super::{IdentityKeys, PublicKey};
@@ -34,8 +34,9 @@ pub struct Trust<'a> {
 pub enum Broken {
     /// The log has exactly this entry. Nothing is wrong with it.
     Held,
-    /// Its number is not the one after `newest`. Someone was faster, or
-    /// entries between are missing.
+    /// Its number is not the one after `newest`. It is taken, because someone
+    /// was faster or because this is where two histories part, or entries
+    /// between are missing.
     OutOfOrder { newest: u64 },
     /// It follows another entry than the log has at that number, which is
     /// `ours`: it belongs to another history.
@@ -102,7 +103,9 @@ pub enum Unverified {
     /// The device did not sign this message as it stands.
     Signature,
     /// The author did sign it, with another entry at a place this log has.
-    /// The host shows its members different membership.
+    /// It may be one that the host's log lost when it went back. When it is
+    /// in none that were set aside or superseded either, the host shows its
+    /// members different membership.
     OtherHistory,
     /// The author was not in at the membership the message names.
     NotInThen,
@@ -178,11 +181,22 @@ impl Trust<'_> {
         if self.log.head() != LogHead::START {
             self.authority_in_the_log(change)?;
         }
-        let against = |seen: &Seen| !seen.permits(&head.hash, change);
-        if self.log.seen().is_some_and(against) {
+        if !self.log.saw_take_effect(&head.hash) && self.goes_against_what_was_seen(change) {
             return Err(NoAuthority::SeenGone);
         }
         Ok(())
+    }
+
+    /// Whether someone the reader saw go signed it, or is let in by it: they
+    /// sign nothing new, and do not come back by their id or their key.
+    fn goes_against_what_was_seen(&self, change: &Change) -> bool {
+        let signer = change.signer().and_then(|signer| self.log.person(signer));
+        let signed = signer.is_some_and(|signer| self.log.saw_go(&signer.member.person()));
+        let let_in = match change {
+            Change::Member { member, .. } => self.log.saw_go(&member.person()),
+            _ => false,
+        };
+        signed || let_in
     }
 
     fn authority_in_the_log(&self, change: &Change) -> Result<(), NoAuthority> {
@@ -232,9 +246,9 @@ impl Trust<'_> {
     /// Whether someone is in now, as this reader has it: the log has them as
     /// in, and the reader never saw them go.
     pub fn is_in(&self, principal: &PrincipalId) -> bool {
-        let logged = self.log.person(principal);
-        let went = self.log.seen().is_some_and(|seen| seen.saw_go(principal));
-        logged.is_some_and(|person| person.is_in()) && !went
+        self.log
+            .person(principal)
+            .is_some_and(|person| person.is_in() && !self.log.saw_go(&person.member.person()))
     }
 
     /// The person key of `principal`, while they are in as an owner.
@@ -253,24 +267,25 @@ impl Trust<'_> {
     ///
     /// An app drops its keys when this or [`Trust::proves_removal`] says so
     /// of its own person, and when its own leave was taken. Nothing else a
-    /// host shows makes it do that: not even a leave it once signed.
-    pub fn was_removed(&self, person: &PrincipalId) -> bool {
-        self.log
-            .person(person)
-            .is_some_and(|logged| matches!(logged.gone, Some(Gone::Removed { .. })))
+    /// host shows makes it do that: not a leave it once signed, and not the
+    /// removal of someone else whom the host gave the same id.
+    pub fn was_removed(&self, person: &PersonRef) -> bool {
+        self.log.person(&person.principal).is_some_and(|logged| {
+            &logged.member.person() == person && matches!(logged.gone, Some(Gone::Removed { .. }))
+        })
     }
 
     /// Whether `proof`, an entry from beyond the log, is the removal of
-    /// `person` by someone who is an owner for this reader.
-    pub fn proves_removal(&self, person: &PrincipalId, proof: &LogEntry) -> bool {
+    /// `person` by someone who is an owner for this reader. The log may lack
+    /// the person: they can have been let in again after it ends.
+    pub fn proves_removal(&self, person: &PersonRef, proof: &LogEntry) -> bool {
         let Entry { seq, change, .. } = &proof.statement;
         let Change::Removal { by, departed } = change else {
             return false;
         };
-        &departed.principal == person
-            && by != person
+        &departed.person() == person
+            && by != &person.principal
             && *seq > self.log.head().seq
-            && self.in_at_this_point(departed).is_ok()
             && self
                 .owner_key(by)
                 .is_some_and(|key| proof.holds(self.organization, &key, self.keys))
