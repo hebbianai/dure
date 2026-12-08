@@ -94,6 +94,7 @@ CREATE TABLE invite (
         AND (attempt_commitment IS NULL) = (attempt_device IS NULL))
 ) STRICT, WITHOUT ROWID;
 
--- What may still be used, by when it ends.
+-- What may still be used, by when it ends. An invite that met its ten
+-- hellos (MAX_INVITE_HELLOS) is spent, and out of it too.
 CREATE INDEX invite_open ON invite (expires_at_ms)
-    WHERE attempt_commitment IS NULL AND cancelled = 0;
+    WHERE attempt_commitment IS NULL AND cancelled = 0 AND hellos < 10;
