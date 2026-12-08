@@ -1,113 +1,116 @@
 // The systemd user service that starts a Linux host's backend when the host
-// boots: its unit, the commands that set it up, and what their answers mean.
-// `dure backend install` runs them on the host.
+// boots: its unit, the script that sets it up, and what the host's answers
+// mean. `dure backend install` runs the script once the backend is installed.
 //
 // The service only runs `dure backend activate`, which stays the one owner of
-// starting and replacing a backend, so an update hands over as it does without
-// the service. The backend and its agents then belong to the service, which
-// decides these lines of the unit:
+// starting and replacing a backend. While one is running the service joins it,
+// so setting the service up or updating Dure moves no backend and no agent.
+// What it starts at boot belongs to it, which decides these lines of the unit:
+// - ExecStart uses the user's login shell, because the backend passes its
+//   environment on to agents, and their keys and proxy are often set there.
 // - KillMode=process: stopping the service must not end agents.
 // - ConditionPathExists: systemd ends every user service at the user's last
-//   logout, unless the user may linger. The service starts only then; otherwise
-//   the backend runs outside it, as `dure backend activate` starts it.
+//   logout, unless the user may linger. The service starts only then.
 // - TasksMax: a service gets fewer tasks than a login session by default, and
 //   agents run builds.
 // - Restart: a slow boot can outlast the time activation waits for the backend.
 
 const SERVICE = "dure-backend.service";
-const UNITS = "$HOME/.config/systemd/user";
-const WANTED_BY_BOOT = `${UNITS}/default.target.wants`;
-const ACTIVATE = "%h/.local/bin/dure backend activate";
+const ACTIVATE = '%s -lc "exec ~/.local/bin/dure backend activate"';
 
-const UNIT = Object.freeze([
-  "# Written by dure backend install each time it runs. Change it with",
-  "# systemctl --user edit dure-backend, which keeps your changes apart.",
-  "[Unit]",
-  "Description=Dure backend",
-  "ConditionPathExists=/var/lib/systemd/linger/%u",
-  "StartLimitIntervalSec=10min",
-  "StartLimitBurst=5",
-  "",
-  "[Service]",
-  "Type=oneshot",
-  "RemainAfterExit=yes",
-  `ExecStart=${ACTIVATE}`,
-  `ExecReload=${ACTIVATE}`,
-  "KillMode=process",
-  "Restart=on-failure",
-  "RestartSec=30",
-  "TimeoutStartSec=2min",
-  "TasksMax=infinity",
-  "",
-  "[Install]",
-  "WantedBy=default.target",
-]);
+const UNIT = `# Written by dure backend install each time it runs. Change it with
+# systemctl --user edit dure-backend, which keeps your changes apart.
+[Unit]
+Description=Dure backend
+ConditionPathExists=/var/lib/systemd/linger/%u
+StartLimitIntervalSec=10min
+StartLimitBurst=5
 
-/** Files the commands write, for the install to put back if it fails. */
-export const BOOT_SERVICE_PATHS = Object.freeze([
-  `${UNITS}/${SERVICE}`,
-  `${WANTED_BY_BOOT}/${SERVICE}`,
-]);
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=${ACTIVATE}
+ExecReload=${ACTIVATE}
+KillMode=process
+Restart=on-failure
+RestartSec=30
+TimeoutStartSec=2min
+TasksMax=infinity
 
-/** An SSH command without a login session has no runtime directory set. */
-const USER_MANAGER = 'export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"';
-const RELOAD_UNITS = "systemctl --user daemon-reload";
+[Install]
+WantedBy=default.target`;
 
 /**
- * Sets the service up and starts the backend in it. No command can fail the
- * install: the `key=value` lines at the end of each part say how the host
- * stands, and anything else printed says why. Lingering comes first because it
- * starts the user's systemd on a host where nothing else has.
+ * Sets the service up for the next boot and runs it once, which shows that it
+ * works. The `key=value` lines say how the host stands, and anything else
+ * printed says why. A service its user disabled stays disabled. Lingering comes
+ * before the first `systemctl --user` because it starts the user's systemd on a
+ * host where no login has; an SSH command without a login session also has no
+ * runtime directory set, which only these calls may see.
  */
-export const BOOT_SERVICE_COMMANDS = Object.freeze([
-  USER_MANAGER,
-  "system=$(systemctl is-system-running 2>/dev/null) || :",
-  'echo "system=$system"',
-  `if [ "\${system:-offline}" != offline ]; then ${[
-    `mkdir -p "${WANTED_BY_BOOT}" 2>&1 || :`,
-    `{ ${UNIT.map((line) => `echo "${line}"`).join("; ")}; } 2>&1 > "${UNITS}/${SERVICE}" || :`,
-    `ln -sfn "../${SERVICE}" "${WANTED_BY_BOOT}/${SERVICE}" 2>&1 || :`,
-    'loginctl enable-linger "$(id -un)" </dev/null 2>&1 || :',
-    'loginctl show-user "$(id -un)" --property=Linger 2>&1 || :',
-    `tries=0; until ${RELOAD_UNITS} 2>/dev/null || [ $tries -ge 10 ]; do tries=$((tries + 1)); sleep 1; done`,
-    `systemctl --user reload-or-restart ${SERVICE} </dev/null 2>&1 || :`,
-    `systemctl --user show ${SERVICE} --property=ActiveState 2>&1 || :`,
-  ].join("; ")}; fi`,
-]);
-
-/** Makes systemd forget the unit once the install put its files back. */
-export const BOOT_SERVICE_FORGET = `${USER_MANAGER}; ${RELOAD_UNITS} >/dev/null 2>&1 || :`;
+export const BOOT_SERVICE_SCRIPT = `units="$HOME/.config/systemd/user"
+user_systemctl() {
+  XDG_RUNTIME_DIR="\${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" systemctl --user "$@" </dev/null
+}
+system=$(systemctl is-system-running </dev/null 2>/dev/null)
+echo "system=$system"
+if [ "\${system:-offline}" != offline ]; then
+  mkdir -p "$units/default.target.wants"
+  [ -e "$units/${SERVICE}" ] || ln -sfn ../${SERVICE} "$units/default.target.wants/${SERVICE}"
+  cat > "$units/${SERVICE}" <<'UNIT'
+${UNIT}
+UNIT
+  loginctl enable-linger "$(id -un)" </dev/null
+  loginctl show-user "$(id -un)" --property=Linger </dev/null
+  tries=0
+  until user_systemctl daemon-reload 2>/dev/null || [ "$tries" -ge 10 ]; do
+    tries=$((tries + 1))
+    sleep 1
+  done
+  user_systemctl reset-failed ${SERVICE} 2>/dev/null
+  user_systemctl reload-or-restart ${SERVICE}
+  user_systemctl show ${SERVICE} --property=UnitFileState --property=ActiveState
+fi 2>&1
+`;
 
 const OBSTACLES = Object.freeze({
   no_systemd: {
     fixCommand: "dure backend activate",
-    guidance: "that host does not run systemd. Run dure backend activate there after each restart.",
+    guidance: "That host does not run systemd. Run dure backend activate there after each restart.",
   },
   lingering_off: {
     fixCommand: "sudo loginctl enable-linger $USER",
     guidance:
-      "that host runs this user's services only during a login. Run sudo loginctl enable-linger $USER there once; the service is already set up.",
+      "That host runs this user's services only during a login. Run sudo loginctl enable-linger $USER there once; the service is already set up.",
   },
   not_started: {
     fixCommand: "systemctl --user status dure-backend",
-    guidance: "its dure-backend service did not start. Run systemctl --user status dure-backend there to see why.",
+    guidance: "Its dure-backend service did not start. Run systemctl --user status dure-backend there to see why.",
+  },
+  disabled: {
+    fixCommand: "systemctl --user enable dure-backend",
+    guidance: "Its dure-backend service is not enabled. Run systemctl --user enable dure-backend there.",
   },
 });
 
-function obstacle({ system, Linger, ActiveState }) {
+function obstacle({ system, Linger, ActiveState, UnitFileState }) {
   if (!system || system === "offline") return "no_systemd";
   if (Linger !== "yes") return "lingering_off";
-  return ActiveState === "active" ? null : "not_started";
+  if (ActiveState !== "active") return "not_started";
+  return UnitFileState === "enabled" ? null : "disabled";
 }
 
+export const BOOT_SERVICE_ID = "start-at-boot";
+
 /**
- * Whether the host starts its backend when it boots, from the `key=value`
- * facts the commands printed, and what to run there when it does not. `detail`
- * is what the host printed besides them.
+ * Whether the host starts its backend when it boots, in `dure doctor`'s
+ * dependency shape. `facts` are the script's `key=value` lines and `said` is
+ * what the host printed besides them.
  */
-export function assessBootService(facts, detail) {
+export function bootServiceDependency(facts, said) {
   const state = obstacle(facts);
-  return state === null
-    ? { ok: true, state: "enabled" }
-    : { ok: false, state, ...OBSTACLES[state], ...(detail ? { detail } : {}) };
+  const entry = { id: BOOT_SERVICE_ID, label: "start when the host boots" };
+  if (state === null) return { ...entry, ok: true, state: "enabled" };
+  const { fixCommand, guidance } = OBSTACLES[state];
+  return { ...entry, ok: false, state, fixCommand, guidance: said ? `${guidance} (${said})` : guidance };
 }

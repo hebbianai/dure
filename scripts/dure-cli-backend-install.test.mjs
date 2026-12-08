@@ -305,17 +305,12 @@ function factsOutput({
 }
 
 /** What the host prints for a good install; `running` is the backend after activation. */
-function installOutput({
-  running = `${INSTALL_ROOT}/versions/${BUILD_ID}/bin/dure-control-plane`,
-  boot = ["system=running", "Linger=yes", "ActiveState=active"],
-} = {}) {
+function installOutput({ running = `${INSTALL_ROOT}/versions/${BUILD_ID}/bin/dure-control-plane` } = {}) {
   return [
     `${STEP} extract`,
     `${STEP} backup`,
     `${STEP} install`,
     json({ schemaVersion: 1, buildId: BUILD_ID, installRoot: INSTALL_ROOT }),
-    `${STEP} boot`,
-    ...boot,
     `${STEP} activate`,
     "(node:42) ExperimentalWarning: a warning on stderr",
     json({ status: "ready", authority: { backendId: "dure-local", generation: GENERATION } }),
@@ -325,8 +320,12 @@ function installOutput({
   ].join("\n");
 }
 
-function readinessOutput() {
+function readinessOutput({
+  boot = ["system=running", "Linger=yes", "UnitFileState=enabled", "ActiveState=active"],
+} = {}) {
   return [
+    `${STEP} boot`,
+    ...boot,
     `${STEP} prepare`,
     json({
       kind: "dure.backend.prepare",
@@ -484,7 +483,6 @@ describe("dure backend install", () => {
       release: { version: VERSION, package: DEB },
       previousRelease: null,
       cli: { buildId: BUILD_ID },
-      startAtBoot: { ok: true, state: "enabled" },
       profile: { id: "vm-1", expected: { generation: GENERATION } },
     });
     expect(report.readiness).toEqual({
@@ -511,28 +509,32 @@ describe("dure backend install", () => {
     expect(readdirSync(temporaryRoot)).toEqual([]);
   });
 
-  it("says whether the backend starts again after a restart, and what to run when it does not", async () => {
+  it("says whether the host starts its backend again, and what to run when it does not", async () => {
     const started = machine(linuxHost());
     const refused = machine(
       linuxHost({
-        install: () =>
+        readiness: () =>
           success(
-            installOutput({
-              boot: ["system=running", "Could not enable linger: Access denied", "Linger=no", "ActiveState=inactive"],
+            readinessOutput({
+              boot: [
+                "system=running",
+                "Could not enable linger: Access denied\u001b[2J",
+                "Linger=no",
+                "UnitFileState=enabled",
+                "ActiveState=inactive",
+              ],
             }),
           ),
       }),
     );
 
-    const [startedText, refusedText] = [
-      formatBackendInstallReport(await started.run()),
-      formatBackendInstallReport(await refused.run()),
-    ];
+    const startedText = formatBackendInstallReport(await started.run());
+    const refusedText = formatBackendInstallReport(await refused.run());
 
-    expect(startedText).toContain(`The backend starts again when ${HOST.id} restarts`);
-    expect(refusedText).toContain(`The backend does not start again when ${HOST.id} restarts`);
-    expect(refusedText).toContain("sudo loginctl enable-linger $USER");
-    expect(refusedText).toContain("Could not enable linger: Access denied");
+    const startsAgain = `${HOST.id} starts its backend again when it restarts.`;
+    expect(startedText).toContain(startsAgain);
+    expect(refusedText).not.toContain(startsAgain);
+    expect(refusedText).toMatch(/✗ start when the host boots — .*sudo loginctl enable-linger \$USER.*Access denied \[2J\)/);
     expect(refused.profiles()).toEqual(["other", "vm-1"]);
   });
 
@@ -666,7 +668,7 @@ describe("dure backend install", () => {
     const report = await run();
 
     expect(report.readiness).toEqual({ checked: false, missing: [], incomplete: "timeout" });
-    expect(formatBackendInstallReport(report)).toContain("Run dure backend prepare and dure doctor there.");
+    expect(formatBackendInstallReport(report)).toContain("Run dure backend install again to finish.");
     expect(profiles()).toEqual(["other", "vm-1"]);
   });
 

@@ -1,9 +1,4 @@
-import {
-  BOOT_SERVICE_COMMANDS,
-  BOOT_SERVICE_FORGET,
-  BOOT_SERVICE_PATHS,
-  assessBootService,
-} from "./backend-boot-service.mjs";
+import { BOOT_SERVICE_SCRIPT, bootServiceDependency } from "./backend-boot-service.mjs";
 import { comparePackageVersions } from "./package-version.mjs";
 import { LINUX_DEB_DURE_CLI_PAYLOAD } from "./release-assets.mjs";
 
@@ -32,9 +27,8 @@ const LINUX_ARCHITECTURES = Object.freeze({
   arm64: "aarch64",
 });
 
-/** Commands and pointers `dure install --global` replaces, and the boot
- * service. The install keeps what was there, so a failed activation can put it
- * back. */
+/** Commands and pointers `dure install --global` replaces. The install keeps
+ * what was there, so a failed activation can put it back. */
 const REPLACED_PATHS = Object.freeze([
   "$HOME/.local/bin/dure",
   "$HOME/.local/bin/dure-control-plane",
@@ -43,7 +37,6 @@ const REPLACED_PATHS = Object.freeze([
   `${INSTALL_ROOT}/current`,
   `${INSTALL_ROOT}/bin/dure`,
   `${INSTALL_ROOT}/launcher/dure.mjs`,
-  ...BOOT_SERVICE_PATHS,
 ]);
 
 /** Host text a person can read: no control characters, bounded. */
@@ -187,9 +180,6 @@ const INSTALL_STEPS = Object.freeze([
       '"$payload/bin/node" "$payload/bin/dure.mjs" install --global --json </dev/null 2>&1',
     ],
   },
-  // Before `activate`, so that the backend starts in the service where the host
-  // has one; `activate` then finds it running, or starts it otherwise.
-  { name: "boot", rollsBack: true, commands: BOOT_SERVICE_COMMANDS },
   {
     name: "activate",
     rollsBack: true,
@@ -231,13 +221,15 @@ while IFS= read -r path; do
   if [ -e "$rollback/$i" ] || [ -L "$rollback/$i" ]; then cp -P "$rollback/$i" "$path" || exit 1; fi
 done < "$rollback/paths"
 rm -rf "$rollback"
-${BOOT_SERVICE_FORGET}
 echo restored
 `;
 
-/** After the profile is pinned: the Claude chat runtime, then what is missing. */
+/** After the profile is pinned: the start at boot, the Claude chat runtime,
+ * then what is missing. */
 export const HOST_READINESS_SCRIPT = `# dure-backend-install readiness
 rm -rf "${ROLLBACK}"
+echo "${STEP_MARKER}boot"
+${BOOT_SERVICE_SCRIPT}
 echo "${STEP_MARKER}prepare"
 "$HOME/.local/bin/dure" backend prepare --json </dev/null 2>&1
 echo "${STEP_MARKER}check"
@@ -308,19 +300,19 @@ export function installedBuild(steps) {
   };
 }
 
-/** Whether the host starts its backend when it boots, as the `boot` step left
- * it, and what to run there when it does not. */
-export function hostBootService(steps) {
+/** Whether the host starts its backend when it boots, as the `boot` step found it. */
+function hostBootService(steps) {
   const lines = steps.get("boot") ?? [];
-  const fact = (line) => /^[A-Za-z]+=/.test(line);
-  return assessBootService(
-    parseHostFacts(lines.filter(fact).join("\n")),
-    hostText(lines.filter((line) => !fact(line)).join("\n"), { lines: true }),
+  const isFact = (line) => /^[A-Za-z]+=/.test(line);
+  return bootServiceDependency(
+    parseHostFacts(lines.filter(isFact).join("\n")),
+    hostText(lines.filter((line) => !isFact(line)).join("\n")),
   );
 }
 
 /** Every dependency the host still misses, from `dure doctor` with the fresher
- * entry `dure backend prepare` reported in place of doctor's. */
+ * entry `dure backend prepare` reported in place of doctor's, and the start at
+ * boot. */
 export function hostReadiness(steps) {
   const entries = new Map();
   for (const step of ["check", "prepare"]) {
@@ -329,7 +321,8 @@ export function hostReadiness(steps) {
       if (typeof dependency?.id === "string") entries.set(dependency.id, dependency);
     }
   }
-  const missing = [...entries.values()]
+  if (entries.size === 0) return null;
+  return [...entries.values(), hostBootService(steps)]
     .filter((dependency) => dependency.ok !== true)
     .map((dependency) => ({
       id: hostText(dependency.id),
@@ -338,5 +331,4 @@ export function hostReadiness(steps) {
       fixCommand: hostText(dependency.fixCommand),
       guidance: hostText(dependency.guidance),
     }));
-  return entries.size === 0 ? null : missing;
 }

@@ -1,13 +1,13 @@
 import { createReadStream, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { BOOT_SERVICE_ID } from "./backend-boot-service.mjs";
 import {
   HOST_FACTS_SCRIPT,
   HOST_INSTALL_COMMAND,
   HOST_READINESS_SCRIPT,
   HOST_ROLLBACK_SCRIPT,
   assessHost,
-  hostBootService,
   hostReadiness,
   hostSteps,
   installedBuild,
@@ -38,11 +38,9 @@ import {
 // 3. Install it the way a source install does (`dure install --global`, then
 //    `dure backend activate`), keeping the global commands it replaces. If
 //    that fails, or the backend now running is not this build, put them back.
-//    In between, set up the service that starts the backend when the host
-//    boots. A host that does not allow it still gets its backend; the report
-//    says what is missing.
-// 4. Pin the profile; only then prefetch the Claude chat runtime and ask the
-//    host's `dure doctor` what is not ready yet, which cannot fail the install.
+// 4. Pin the profile; only then set the host up to start the backend when it
+//    boots, prefetch the Claude chat runtime and ask the host's `dure doctor`
+//    what is not ready yet, which cannot fail the install.
 //
 // Running it again installs this CLI's release again, which is how an
 // app-less host follows an update.
@@ -127,7 +125,7 @@ async function rollBack(run) {
 }
 
 /** Stream the package's data to the host and install it, or put back what
- * was there and fail. Returns the build and whether it starts at boot. */
+ * was there and fail. */
 async function installOnHost(run, file, data) {
   const archive = createReadStream(file, { start: data.offset, end: data.offset + data.size - 1 });
   let exchange;
@@ -160,7 +158,7 @@ async function installOnHost(run, file, data) {
       detail: `${build.runningExecutable ?? "no backend"} runs instead of ${build.buildId}. ${await rollBack(run)}`,
     });
   }
-  return { buildId: build.buildId, startAtBoot: hostBootService(steps) };
+  return build;
 }
 
 /** What the host still misses. A connection that ends here leaves the
@@ -196,7 +194,7 @@ export async function installSshBackend(
     const name = linuxDebPackage(assessed.arch, packageVersion);
     const directory = mkdtempSync(join(temporaryRoot, "dure-backend-install-"));
     let asset;
-    let installed;
+    let build;
     try {
       onProgress({ stage: "download", name });
       asset = await downloadVerifiedReleaseAsset({
@@ -210,7 +208,7 @@ export async function installSshBackend(
       const noRoom = spaceRefusal(assessed.freeKiB, contents.installedSizeKiB);
       if (noRoom) fail(noRoom.code, { detail: noRoom.detail });
       onProgress({ stage: "install", name: asset.name });
-      installed = await installOnHost(host.run, asset.file, contents.data);
+      build = await installOnHost(host.run, asset.file, contents.data);
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
@@ -224,8 +222,7 @@ export async function installSshBackend(
       hostId: added.hostId,
       release: { version: packageVersion, package: asset.name, sha256: asset.sha256 },
       previousRelease: assessed.installedVersion,
-      cli: { buildId: installed.buildId },
-      startAtBoot: installed.startAtBoot,
+      cli: { buildId: build.buildId },
       readiness: await readHostReadiness(host.run),
       replaced: added.replaced,
       profile: added.profile,
@@ -250,20 +247,18 @@ function readinessLines({ checked, missing, incomplete }, hostId) {
   if (!checked) {
     return [
       `The backend is installed, but checking what ${hostId} still misses did not finish (${incomplete}).`,
-      "  Run dure backend prepare and dure doctor there.",
+      "  Run dure backend install again to finish.",
     ];
   }
-  if (missing.length === 0) return [`${hostId} is ready.`];
+  const boots = missing.some((item) => item.id === BOOT_SERVICE_ID)
+    ? []
+    : [`${hostId} starts its backend again when it restarts.`];
+  if (missing.length === 0) return [...boots, `${hostId} is ready.`];
   return [
+    ...boots,
     `Not ready yet on ${hostId} (run the commands there):`,
     ...missing.map((item) => `  ✗ ${item.label} — ${item.guidance ?? item.fixCommand ?? item.state}`),
   ];
-}
-
-function startAtBootLine({ ok, guidance, detail }, hostId) {
-  if (ok) return `The backend starts again when ${hostId} restarts`;
-  const said = detail ? ` (${hostId} said: ${detail.replaceAll("\n", " ")})` : "";
-  return `The backend does not start again when ${hostId} restarts: ${guidance}${said}`;
 }
 
 export function formatBackendInstallReport(report) {
@@ -277,7 +272,6 @@ export function formatBackendInstallReport(report) {
     `  package: ${report.release.package} sha256:${report.release.sha256}`,
     `${report.replaced ? "Refreshed" : "Added"} backend profile ${id}`,
     `  backend: ${expected.backendId}@${expected.generation}`,
-    startAtBootLine(report.startAtBoot, report.hostId),
     ...readinessLines(report.readiness, report.hostId),
     `Use it with --backend ${id}, for example: dure runs list --backend ${id}`,
   ].join("\n");

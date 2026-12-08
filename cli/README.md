@@ -273,14 +273,15 @@ glibc, a 32-bit userland, too little free space, or a newer installed release
 release's Linux package, checked against the release's recorded digest and Dure's
 release signature, installed in the host user's home without root, and its
 backend activated. If activation fails, or the backend then running is not that
-build, the host's previous Dure commands are put back. On a host with systemd the
-backend runs in the user service `dure-backend`, which starts it again when the
-host boots. That needs lingering for the host user, which the install asks for
-without root; if the host refuses, the backend still runs until the next restart
-and the report names the command to run there (`startAtBoot` with `--json`).
-Stopping the service leaves the backend and its agents running. Once the profile
-is pinned it downloads the Claude chat runtime and lists what is not ready yet,
-from `dure doctor` on the host. Run it again after an update to move the host to the
+build, the host's previous Dure commands are put back. Once the profile is pinned
+it sets up the systemd user service `dure-backend`, which starts the backend when
+the host boots, with the environment of the user's login shell. That needs
+lingering for the host user, which the install asks for without root. It then
+downloads the Claude chat runtime and lists what is not ready yet, from
+`dure doctor` on the host; a host that does not start its backend at boot is
+listed as `start-at-boot`, with the command to run there. Setting up or stopping
+the service leaves a running backend and its agents alone, and a service you
+disable stays disabled. Run the install again after an update to move the host to the
 new release. On the host, `dure backend prepare` downloads the Claude chat runtime
 ahead of the first chat turn.
 
