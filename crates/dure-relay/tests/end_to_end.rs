@@ -15,7 +15,7 @@ use dure_hub_protocol::frame::{self, FrameError};
 use dure_hub_protocol::relay::{
     MAX_RELAY_FRAME_BYTES, RELAY_PROTOCOL_VERSION, RelayAnswer, RelayChallenge, RelayControlEvent,
     RelayHello, RelayProof, RelayRejection, RelayRole, RelayUnavailable, decode_nonce,
-    encode_bytes, registration_transcript,
+    encode_bytes, encode_nonce, registration_transcript,
 };
 use dure_hub_protocol::{fingerprint, hello};
 use dure_relay::{PAIR_TIMEOUT, Relay, RelayLimits, serve};
@@ -171,21 +171,45 @@ fn spawn_hub(
             let RelayControlEvent::Incoming { connection_id } = event else {
                 continue;
             };
-            let mut data = connect(
-                &relay_endpoint,
-                RelayRole::HubData,
-                &server_id,
-                Some(connection_id),
-            );
+            let (relay_endpoint, server_id) = (relay_endpoint.clone(), server_id.clone());
             let serve = Arc::clone(&serve);
-            thread::spawn(move || {
-                let paired: RelayAnswer = read_frame(&mut data).expect("paired");
-                assert_eq!(paired, RelayAnswer::Paired);
-                // Bytes from here on.
-                serve(data);
-            });
+            thread::spawn(move || serve(accept(&relay_endpoint, &server_id, connection_id)));
         }
     });
+}
+
+/// The `connection_id` of the next client the relay announces on `control`.
+fn announced(control: &mut TcpStream) -> String {
+    let event: RelayControlEvent = read_frame(control).expect("an announcement");
+    let RelayControlEvent::Incoming { connection_id } = event else {
+        panic!("expected a client, not {event:?}");
+    };
+    connection_id
+}
+
+/// Take an announced client, as its hub. Bytes from here on.
+fn accept(relay_endpoint: &str, server_id: &str, connection_id: String) -> TcpStream {
+    let mut data = connect(
+        relay_endpoint,
+        RelayRole::HubData,
+        server_id,
+        Some(connection_id),
+    );
+    let paired: RelayAnswer = read_frame(&mut data).expect("paired");
+    assert_eq!(paired, RelayAnswer::Paired);
+    data
+}
+
+/// Decline an announced client as `server_id`. `true` when the relay closed
+/// the connection without a word, which it does whatever the decline named.
+fn decline(relay_endpoint: &str, server_id: &str, connection_id: &str) -> bool {
+    let mut declining = connect(
+        relay_endpoint,
+        RelayRole::HubDecline,
+        server_id,
+        Some(connection_id.to_string()),
+    );
+    closed_within(&mut declining, Duration::from_secs(5))
 }
 
 /// A hub that serves its phones over real TLS.
@@ -390,44 +414,104 @@ fn an_unknown_server_and_an_offline_server_are_told_apart() {
     );
 }
 
-/// A hub answers an announced client with a role this relay does not serve:
-/// declining, which it does not answer yet, or one from a later build. The
-/// client must not be told it is joined to a hub, and gets the timeout it gets
-/// from a hub that says nothing.
+/// A hub answers an announced client with a role from a later build. The client
+/// must not be told it is joined to a hub, and gets the timeout it gets from a
+/// hub that says nothing.
 #[test]
 fn a_role_this_relay_does_not_serve_leaves_the_client_to_its_timeout() {
-    let cases = ["hub_decline", "a_role_from_a_later_build"].map(|role| {
-        thread::spawn(move || {
-            let relay = start_relay();
-            let mut control = register_control(&relay, "server-role", &hub_identity());
-            let endpoint = relay.clone();
-            let hub = thread::spawn(move || {
-                let event: RelayControlEvent = read_frame(&mut control).expect("an announcement");
-                let RelayControlEvent::Incoming { connection_id } = event else {
-                    panic!("{event:?}");
-                };
-                let mut answer = TcpStream::connect(&endpoint).expect("the relay");
-                write_frame(
-                    &mut answer,
-                    &serde_json::json!({
-                        "relay_protocol_version": RELAY_PROTOCOL_VERSION,
-                        "role": role,
-                        "server_id": "server-role",
-                        "connection_id": connection_id,
-                    }),
-                );
-                // Registered until the client has its answer.
-                (control, answer)
-            });
-            let (_client, answer) = phone_hello(&relay, "server-role");
-            hub.join().expect("the hub answered");
-            let reason = RelayUnavailable::Timeout;
-            assert_eq!(answer, RelayAnswer::Unavailable { reason }, "{role}");
-        })
-    });
-    for case in cases {
-        case.join().expect("the client was told");
+    let relay = start_relay();
+    let mut control = register_control(&relay, "server-role", &hub_identity());
+    let mut client = dial(&relay, "server-role");
+    let mut later_build = TcpStream::connect(&relay).expect("the relay");
+    write_frame(
+        &mut later_build,
+        &serde_json::json!({
+            "relay_protocol_version": RELAY_PROTOCOL_VERSION,
+            "role": "a_role_from_a_later_build",
+            "server_id": "server-role",
+            "connection_id": announced(&mut control),
+        }),
+    );
+
+    let answer: RelayAnswer = read_frame(&mut client).expect("an answer");
+    let reason = RelayUnavailable::Timeout;
+    assert_eq!(answer, RelayAnswer::Unavailable { reason });
+}
+
+/// A hub that won't serve a client has the relay tell it `busy` at once, and the
+/// client's place is free again.
+#[test]
+fn a_client_its_hub_declines_is_told_busy_at_once() {
+    let (endpoint, _) = start_relay_with(clients_per_server(1));
+    let mut control = register_control(&endpoint, "server-declines", &hub_identity());
+    let mut declined = dial(&endpoint, "server-declines");
+    let asked = Instant::now();
+
+    let connection_id = announced(&mut control);
+    assert!(
+        decline(&endpoint, "server-declines", &connection_id),
+        "the relay answered the hub"
+    );
+    let answer: RelayAnswer = read_frame(&mut declined).expect("an answer");
+    assert_eq!(answer, BUSY);
+    assert!(asked.elapsed() < PAIR_TIMEOUT, "the answer came too late");
+    assert!(closed_within(&mut declined, Duration::from_secs(5)));
+
+    let mut next = dial(&endpoint, "server-declines");
+    let _hub_end = accept(&endpoint, "server-declines", announced(&mut control));
+    let answer: RelayAnswer = read_frame(&mut next).expect("an answer");
+    assert_eq!(answer, RelayAnswer::Paired);
+}
+
+/// Only the hub a client was announced on can decline it. A decline with a
+/// guessed id, with the id on another server, or replayed after its client was
+/// answered changes nothing, and the relay says nothing that tells it apart from
+/// one it took.
+#[test]
+fn a_decline_from_anyone_but_the_announced_hub_changes_nothing() {
+    let endpoint = start_relay();
+    let mut control = register_control(&endpoint, "server-target", &hub_identity());
+    let _stranger = register_control(&endpoint, "server-stranger", &hub_identity());
+
+    let mut phone = dial(&endpoint, "server-target");
+    let accepted = announced(&mut control);
+    let mut hub_end = accept(&endpoint, "server-target", accepted.clone());
+    let paired: RelayAnswer = read_frame(&mut phone).expect("an answer");
+    assert_eq!(paired, RelayAnswer::Paired);
+
+    let mut declined = dial(&endpoint, "server-target");
+    let refused = announced(&mut control);
+    assert!(decline(&endpoint, "server-target", &refused));
+    assert_eq!(
+        read_frame::<RelayAnswer>(&mut declined).expect("busy"),
+        BUSY
+    );
+
+    let mut waiting = dial(&endpoint, "server-target");
+    let current = announced(&mut control);
+    let guessed = encode_nonce(&[0x5a; 16]);
+    for (server_id, connection_id) in [
+        ("server-target", guessed.as_str()),
+        ("server-stranger", current.as_str()),
+        ("server-target", accepted.as_str()),
+        ("server-target", refused.as_str()),
+    ] {
+        assert!(
+            decline(&endpoint, server_id, connection_id),
+            "the relay answered a decline of {connection_id} on {server_id}"
+        );
     }
+
+    hub_end.write_all(b"still").expect("the hub's side is open");
+    let mut heard = [0u8; 5];
+    phone.read_exact(&mut heard).expect("the pair lives on");
+    let _taken = accept(&endpoint, "server-target", current);
+    let answer: RelayAnswer = read_frame(&mut waiting).expect("an answer");
+    assert_eq!(
+        answer,
+        RelayAnswer::Paired,
+        "a stranger's decline was taken"
+    );
 }
 
 /// 인증서만 베낀 쪽은 그 `server_id` 를 차지하지 못한다.
@@ -569,8 +653,7 @@ fn a_server_full_of_waiting_clients_turns_the_next_one_away_at_once() {
         dial(&endpoint, "server-waiting"),
     ];
     for _ in &waiting {
-        let event: RelayControlEvent = read_frame(&mut control).expect("incoming");
-        assert!(matches!(event, RelayControlEvent::Incoming { .. }));
+        announced(&mut control);
     }
 
     let asked = Instant::now();
@@ -767,20 +850,9 @@ fn a_control_connection_the_relay_gives_up_is_closed_while_its_pair_lives() {
     let (endpoint, relay) = start_relay_with(RelayLimits::default());
     let mut control = register_control(&endpoint, "server-given-up", &hub_identity());
     let mut phone = dial(&endpoint, "server-given-up");
-    let event: RelayControlEvent = read_frame(&mut control).expect("incoming");
-    let RelayControlEvent::Incoming { connection_id } = event else {
-        panic!("expected a client, not {event:?}");
-    };
-    let mut hub_end = connect(
-        &endpoint,
-        RelayRole::HubData,
-        "server-given-up",
-        Some(connection_id),
-    );
-    for end in [&mut phone, &mut hub_end] {
-        let answer: RelayAnswer = read_frame(end).expect("paired");
-        assert_eq!(answer, RelayAnswer::Paired);
-    }
+    let mut hub_end = accept(&endpoint, "server-given-up", announced(&mut control));
+    let answer: RelayAnswer = read_frame(&mut phone).expect("paired");
+    assert_eq!(answer, RelayAnswer::Paired);
 
     // A hub has nothing to say here, so this ends the connection.
     control.write_all(b"?").expect("writes");
