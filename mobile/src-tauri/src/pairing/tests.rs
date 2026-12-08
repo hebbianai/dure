@@ -283,8 +283,8 @@ fn a_proven_answer_becomes_the_phones_own_server_list() {
     assert_eq!(entry.host_key_fingerprint, "SHA256:AAAABBBB");
     assert!(entry.paired);
     assert!(entry.attach_key_confinement.is_forced_command());
-    assert_eq!(entry.granted_by.as_deref(), Some("SHA256:laptop"));
-    assert_eq!(to_entry(host, None).granted_by, None);
+    assert_eq!(entry.granted_by, ["SHA256:laptop"]);
+    assert!(to_entry(host, None).granted_by.is_empty());
 }
 
 /// The failure this check exists to stop: whoever answers that address gets to

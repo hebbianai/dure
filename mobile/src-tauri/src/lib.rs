@@ -259,6 +259,7 @@ fn pairing_stores(app: &AppHandle) -> Result<unpair::PairingStores, CommandError
         servers: store_path(app)?,
         keys: key_root(app)?,
         hubs: hub_store_path(app)?,
+        layouts: layout_store_path(app)?,
         push: push_root(app)?,
     })
 }
@@ -501,7 +502,7 @@ async fn add_ssh_host(app: AppHandle, draft: SshHostDraft) -> Result<SshHostAdde
         // this phone never wrote; the empty value is what the detail screen
         // reads as "the laptop did not say", and no laptop was here.
         attach_key_confinement: server_store::KeyConfinement(String::new()),
-        granted_by: None,
+        granted_by: Vec::new(),
     };
     let guard = device_reset::mutation_guard(generation)?;
     let keys = key_root(&app)?;
@@ -2657,22 +2658,7 @@ async fn hub_forget(app: AppHandle, id: String) -> Result<bool, CommandError> {
         push::stop_alerts_before_forget(entry).await;
     }
     let _guard = device_reset::mutation_guard(generation)?;
-    let removed = unpair::unpair_hub(&hub_store_path(&app)?, &push_root(&app)?, &id)?;
-    if removed {
-        // 잊으라고 한 컴퓨터의 구조가 남아서 목록을 계속 묶으면 안 된다.
-        //
-        // 여기서 실패해도 오류가 아니다. 위에서 **이미 지웠고** 그것이 이 명령이
-        // 하기로 한 일이다. 캐시 한 줄 때문에 실패를 돌려주면 화면은 "못
-        // 지웠습니다" 를 말하고, 사용자는 이미 없는 것을 다시 지우려 한다.
-        if let Ok(layouts) = layout_store_path(&app) {
-            if let Ok(mut remembered) = layout_store::load_or_reset(&layouts) {
-                if layout_store::forget(&mut remembered, &id) {
-                    let _ = layout_store::save(&layouts, &remembered);
-                }
-            }
-        }
-    }
-    Ok(removed)
+    unpair::unpair_hub(&pairing_stores(&app)?, &id)
 }
 
 /// 폰이 기억하고 있는 묶음 전체. 허브 id → 그 노트북의 사이드바 모양.

@@ -588,7 +588,7 @@ pub fn to_entry(host: &PairedHost, granted_by: Option<&str>) -> ServerEntry {
         host_key_fingerprint: host.host_key_fingerprint.clone().unwrap_or_default(),
         paired: true,
         attach_key_confinement: KeyConfinement(CONFINEMENT_FORCED_COMMAND.to_string()),
-        granted_by: granted_by.map(str::to_string),
+        granted_by: granted_by.map(str::to_string).into_iter().collect(),
     }
 }
 

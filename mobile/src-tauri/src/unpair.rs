@@ -1,12 +1,12 @@
 //! Taking a paired computer off this phone.
 //!
-//! There are two ways. A person forgets the computer here: only its entry goes
-//! ([`unpair_hub`]), because the servers it granted keep working without it.
-//! Or the computer removed this phone and answers with a refusal: what it
-//! granted goes too ([`take_back_grant`]).
+//! There are two ways. A person forgets the computer here: only what this phone
+//! knows about the computer goes ([`unpair_hub`]), because the servers it
+//! granted keep working without it. Or the computer removed this phone and
+//! answers with a refusal: what it granted goes too ([`take_back_grant`]).
 
-use crate::{hub_store, identity_store, push_key, server_store, CommandError};
-use std::path::{Path, PathBuf};
+use crate::{hub_store, identity_store, layout_store, push_key, server_store, CommandError};
+use std::path::PathBuf;
 
 /// Where this phone keeps what a pairing gives it.
 pub(crate) struct PairingStores {
@@ -16,6 +16,8 @@ pub(crate) struct PairingStores {
     pub keys: PathBuf,
     /// The paired computers ([`hub_store`]).
     pub hubs: PathBuf,
+    /// The sidebar each computer last sent ([`layout_store`]).
+    pub layouts: PathBuf,
     /// The push key folder ([`push_key`]).
     pub push: PathBuf,
 }
@@ -23,18 +25,18 @@ pub(crate) struct PairingStores {
 /// Drops what computer `hub_id` gave this phone, because that computer removed
 /// the phone. Called under the device reset guard.
 ///
-/// - The servers it granted go, with their keys: it has taken the phone's key
-///   off them, and the phone cannot put it back. Another computer's servers and
-///   typed-in ones stay.
+/// - The servers only it granted go, with their keys: it has taken the phone's
+///   key off them, and the phone cannot put it back. Servers another computer
+///   granted and typed-in ones stay.
 /// - A paired server with no computer on record ([`ServerEntry::granted_by`])
-///   may be any computer's, so it stays while another computer is paired and
-///   goes with the last one. A dead row can be deleted by hand; a working one
-///   comes back only at the desk of the computer that granted it.
+///   stays while another computer is paired and goes with the last one. A dead
+///   row can be deleted by hand; a working one comes back only at the desk of
+///   the computer that granted it.
 /// - The pairing key goes once nothing paired is left. Until then another
 ///   computer files this phone under it ([`identity_store::pairing_identity`]),
 ///   and a new key would leave the old one on that computer's servers when it
-///   removes this phone. The computer that refused keeps no record of the key,
-///   so pairing with it again under the same key starts a new one.
+///   removes this phone. Pairing again with the computer that refused is safe
+///   under the same key: it groups its records of a phone by that key.
 ///
 /// The computer's own entry goes last. It is what asks the computer again, so a
 /// cleanup that failed part-way is finished by the next refusal.
@@ -45,10 +47,7 @@ pub(crate) fn take_back_grant(stores: &PairingStores, hub_id: &str) -> Result<()
     let last_computer = hubs.iter().all(|hub| hub.id == hub_id);
 
     let mut document = server_store::load(&stores.servers)?;
-    let taken = server_store::drop_paired(&mut document, |granted_by| {
-        granted_by.map_or(last_computer, |computer| computer == hub_id)
-    });
-    for id in &taken {
+    for id in &server_store::take_back(&mut document, hub_id, last_computer) {
         identity_store::forget(&stores.keys, id)?;
     }
     server_store::save(&stores.servers, &document)?;
@@ -56,41 +55,57 @@ pub(crate) fn take_back_grant(stores: &PairingStores, hub_id: &str) -> Result<()
     if last_computer && !document.servers.iter().any(|server| server.paired) {
         identity_store::forget_pairing_identity(&stores.keys)?;
     }
-    unpair_hub(&stores.hubs, &stores.push, hub_id)?;
+    unpair_hub(stores, hub_id)?;
     Ok(())
 }
 
-/// Takes computer `id` out of the paired store in `hubs`. `true` when it was
-/// there.
+/// Takes computer `id` out of the paired computers. `true` when it was there.
 ///
-/// The push epoch in `push_root` rises first ([`push_key::supersede`]): a
-/// computer no longer paired keeps no grant to send this phone alerts, and
-/// an epoch that cannot rise keeps the computer listed rather than claim it
-/// was cut off. Every removal of a paired computer goes through here. Called
-/// under the device reset guard.
-pub(crate) fn unpair_hub(hubs: &Path, push_root: &Path, id: &str) -> Result<bool, CommandError> {
-    let mut document = hub_store::load(hubs)?;
+/// The push epoch rises first ([`push_key::supersede`]): a computer no longer
+/// paired keeps no grant to send this phone alerts, and an epoch that cannot
+/// rise keeps the computer listed rather than claim it was cut off. Every
+/// removal of a paired computer goes through here. Called under the device
+/// reset guard.
+pub(crate) fn unpair_hub(stores: &PairingStores, id: &str) -> Result<bool, CommandError> {
+    let mut document = hub_store::load(&stores.hubs)?;
     if !document.hubs.iter().any(|entry| entry.id == id) {
         return Ok(false);
     }
-    push_key::supersede(push_root).map_err(|message| CommandError {
+    push_key::supersede(&stores.push).map_err(|message| CommandError {
         code: "push_epoch_failed".to_string(),
         message,
     })?;
     hub_store::remove(&mut document, id);
-    hub_store::save(hubs, &document)?;
+    hub_store::save(&stores.hubs, &document)?;
+    forget_layout(stores, id);
     Ok(true)
+}
+
+/// Drops the sidebar computer `id` last sent. The session list shows only what
+/// a remembered sidebar places, so one left behind hides sessions on the
+/// servers that stay.
+///
+/// Best effort: the computer is already gone from the list, and an error would
+/// tell the person that it is not.
+fn forget_layout(stores: &PairingStores, id: &str) {
+    let Ok(mut remembered) = layout_store::load_or_reset(&stores.layouts) else {
+        return;
+    };
+    if layout_store::forget(&mut remembered, id) {
+        let _ = layout_store::save(&stores.layouts, &remembered);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use identity_store::KeyRole;
+    use std::path::Path;
 
-    fn paired(id: &str, label: &str) -> hub_store::HubEntry {
+    fn paired(id: &str) -> hub_store::HubEntry {
         hub_store::HubEntry {
             id: id.to_string(),
-            box_label: label.to_string(),
+            box_label: id.to_string(),
             endpoint: "192.168.0.12:47823".to_string(),
             fingerprint: id.to_string(),
             token: "token-1".to_string(),
@@ -107,46 +122,31 @@ mod tests {
     fn unpairing_a_computer_raises_the_push_epoch_before_its_entry_goes() {
         use dure_hub_protocol::push::PushPreference;
         let root = tempfile::tempdir().unwrap();
-        let hubs = root.path().join("config").join(hub_store::HUB_STORE_FILE);
-        let push = root.path().join("push");
         let [early, laptop, desktop] = [b"early".as_slice(), b"laptop", b"desktop"]
             .map(dure_hub_protocol::fingerprint::of_der);
-        let mut document = hub_store::HubDocument::default();
-        for (id, label) in [
-            (&early, "Early"),
-            (&laptop, "Laptop"),
-            (&desktop, "Desktop"),
-        ] {
-            hub_store::upsert(&mut document, paired(id, label)).unwrap();
-        }
-        hub_store::save(&hubs, &document).unwrap();
-        let epoch = || push_key::PushKey::load_or_create(&push).unwrap().epoch();
+        let stores = phone(root.path(), &[&early, &laptop, &desktop], &[]);
+        let push = &stores.push;
+        let epoch = || push_key::PushKey::load_or_create(push).unwrap().epoch();
 
         // Before any alert was granted there is no epoch to raise.
-        assert!(!unpair_hub(&hubs, &push, "SHA256:unknown").unwrap());
-        assert!(unpair_hub(&hubs, &push, &early).unwrap());
+        assert!(!unpair_hub(&stores, "SHA256:unknown").unwrap());
+        assert!(unpair_hub(&stores, &early).unwrap());
         assert!(!push.exists());
 
-        let mut key = push_key::PushKey::load_or_create(&push).unwrap();
-        key.prepare_grants(&push, PushPreference::All).unwrap();
+        let mut key = push_key::PushKey::load_or_create(push).unwrap();
+        key.prepare_grants(push, PushPreference::All).unwrap();
         assert_eq!(epoch(), 1);
-        assert!(unpair_hub(&hubs, &push, &laptop).unwrap());
+        assert!(unpair_hub(&stores, &laptop).unwrap());
         assert_eq!(epoch(), 2);
-        let left: Vec<_> = hub_store::load(&hubs)
-            .unwrap()
-            .hubs
-            .into_iter()
-            .map(|entry| entry.id)
-            .collect();
-        assert_eq!(left, std::slice::from_ref(&desktop));
+        assert_eq!(hubs_left(&stores), std::slice::from_ref(&desktop));
         // A computer no longer listed raises nothing.
-        assert!(!unpair_hub(&hubs, &push, &laptop).unwrap());
+        assert!(!unpair_hub(&stores, &laptop).unwrap());
         assert_eq!(epoch(), 2);
 
         std::fs::write(push.join("epoch"), b"seven").unwrap();
-        let refused = unpair_hub(&hubs, &push, &desktop).unwrap_err();
+        let refused = unpair_hub(&stores, &desktop).unwrap_err();
         assert_eq!(refused.code, "push_epoch_failed");
-        assert_eq!(hub_store::load(&hubs).unwrap().hubs.len(), 1);
+        assert_eq!(hubs_left(&stores), [desktop]);
     }
 
     const LAPTOP: &str = "SHA256:laptop";
@@ -154,21 +154,32 @@ mod tests {
     const KEY: &str =
         "-----BEGIN OPENSSH PRIVATE KEY-----\nbody\n-----END OPENSSH PRIVATE KEY-----";
 
-    /// A phone paired with `hubs`, with the pairing key and one key per server.
-    /// A server is its id, whether it was paired, and who granted it.
-    fn phone(root: &Path, hubs: &[&str], servers: &[(&str, bool, Option<&str>)]) -> PairingStores {
+    /// A server's id, whether it was paired, and who granted it.
+    type Server<'a> = (&'a str, bool, &'a [&'a str]);
+
+    /// A phone paired with `hubs`, with the pairing key, one key per server and
+    /// each computer's sidebar.
+    fn phone(root: &Path, hubs: &[&str], servers: &[Server]) -> PairingStores {
         let config = root.join("config");
         let stores = PairingStores {
             servers: config.join("servers.json"),
             keys: config.join("identities"),
             hubs: config.join(hub_store::HUB_STORE_FILE),
+            layouts: config.join("layouts.json"),
             push: root.join("push"),
         };
         let mut document = hub_store::HubDocument::default();
+        let mut layouts = layout_store::LayoutDocument::default();
         for id in hubs {
-            hub_store::upsert(&mut document, paired(id, id)).unwrap();
+            hub_store::upsert(&mut document, paired(id)).unwrap();
+            let sidebar = layout_store::HubLayout {
+                placements: Default::default(),
+                desktop_order: vec!["Main".to_string()],
+            };
+            layout_store::remember(&mut layouts, id, Some(sidebar)).unwrap();
         }
         hub_store::save(&stores.hubs, &document).unwrap();
+        layout_store::save(&stores.layouts, &layouts).unwrap();
         identity_store::pairing_identity(&stores.keys, || Ok(KEY.to_string())).unwrap();
         for (id, paired, granted_by) in servers {
             let entry = server_store::ServerEntry {
@@ -180,7 +191,7 @@ mod tests {
                 host_key_fingerprint: "SHA256:pin".to_string(),
                 paired: *paired,
                 attach_key_confinement: server_store::KeyConfinement::default(),
-                granted_by: granted_by.map(str::to_string),
+                granted_by: granted_by.iter().map(|id| id.to_string()).collect(),
             };
             server_store::upsert(&stores.servers, entry).unwrap();
             identity_store::store(&stores.keys, id, KeyRole::Attach, KEY).unwrap();
@@ -190,7 +201,7 @@ mod tests {
 
     /// The servers still listed. Each must still have its key, and each of
     /// `all` that is gone must not.
-    fn servers_left(stores: &PairingStores, all: &[(&str, bool, Option<&str>)]) -> Vec<String> {
+    fn servers_left(stores: &PairingStores, all: &[Server]) -> Vec<String> {
         let left: Vec<String> = server_store::load(&stores.servers)
             .unwrap()
             .servers
@@ -207,9 +218,15 @@ mod tests {
         left
     }
 
+    /// The computers still listed. Each must still have its sidebar, and no
+    /// other computer may.
     fn hubs_left(stores: &PairingStores) -> Vec<String> {
         let document = hub_store::load(&stores.hubs).unwrap();
-        document.hubs.into_iter().map(|entry| entry.id).collect()
+        let left: Vec<String> = document.hubs.into_iter().map(|entry| entry.id).collect();
+        let layouts = layout_store::load(&stores.layouts).unwrap().hubs;
+        assert_eq!(layouts.len(), left.len());
+        assert!(left.iter().all(|id| layouts.contains_key(id)));
+        left
     }
 
     /// Whether the next pairing would still use the key this phone has now.
@@ -223,16 +240,20 @@ mod tests {
     #[test]
     fn a_computers_refusal_takes_only_what_that_computer_granted() {
         let root = tempfile::tempdir().unwrap();
-        let servers = [
-            ("laptop-box", true, Some(LAPTOP)),
-            ("desktop-box", true, Some(DESKTOP)),
-            ("typed", false, None),
+        let servers: [Server; 4] = [
+            ("laptop-box", true, &[LAPTOP]),
+            ("desktop-box", true, &[DESKTOP]),
+            ("shared-box", true, &[LAPTOP, DESKTOP]),
+            ("typed", false, &[]),
         ];
         let stores = phone(root.path(), &[LAPTOP, DESKTOP], &servers);
 
         take_back_grant(&stores, LAPTOP).unwrap();
 
-        assert_eq!(servers_left(&stores, &servers), ["desktop-box", "typed"]);
+        assert_eq!(
+            servers_left(&stores, &servers),
+            ["desktop-box", "shared-box", "typed"]
+        );
         assert_eq!(hubs_left(&stores), [DESKTOP]);
         assert!(keeps_pairing_key(&stores));
 
@@ -248,7 +269,7 @@ mod tests {
     #[test]
     fn a_server_with_no_computer_on_record_goes_with_the_last_computer() {
         let root = tempfile::tempdir().unwrap();
-        let servers = [("unattributed", true, None), ("typed", false, None)];
+        let servers: [Server; 2] = [("unattributed", true, &[]), ("typed", false, &[])];
         let stores = phone(root.path(), &[LAPTOP, DESKTOP], &servers);
 
         take_back_grant(&stores, LAPTOP).unwrap();
@@ -264,12 +285,12 @@ mod tests {
     #[test]
     fn a_forgotten_computers_servers_outlive_the_last_refusal() {
         let root = tempfile::tempdir().unwrap();
-        let servers = [
-            ("laptop-box", true, Some(LAPTOP)),
-            ("desktop-box", true, Some(DESKTOP)),
+        let servers: [Server; 2] = [
+            ("laptop-box", true, &[LAPTOP]),
+            ("desktop-box", true, &[DESKTOP]),
         ];
         let stores = phone(root.path(), &[LAPTOP, DESKTOP], &servers);
-        assert!(unpair_hub(&stores.hubs, &stores.push, DESKTOP).unwrap());
+        assert!(unpair_hub(&stores, DESKTOP).unwrap());
 
         take_back_grant(&stores, LAPTOP).unwrap();
 
@@ -282,7 +303,7 @@ mod tests {
     #[test]
     fn a_cleanup_that_failed_is_finished_by_the_next_refusal() {
         let root = tempfile::tempdir().unwrap();
-        let servers = [("laptop-box", true, Some(LAPTOP))];
+        let servers: [Server; 1] = [("laptop-box", true, &[LAPTOP])];
         let stores = phone(root.path(), &[LAPTOP], &servers);
         // A folder where the key file should be cannot be removed as a file.
         let pairing_key = stores.keys.join("pairing-identity.key");

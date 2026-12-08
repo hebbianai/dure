@@ -115,15 +115,18 @@ pub struct ServerEntry {
     /// the line and must not guess.
     #[serde(default)]
     pub attach_key_confinement: KeyConfinement,
-    /// The computer whose QR granted this server, as the id of its
-    /// [`crate::hub_store::HubEntry`]. When that computer removes this phone,
-    /// the server goes with it ([`crate::unpair`]).
+    /// The computers whose QR granted this server, as the ids of their
+    /// [`crate::hub_store::HubEntry`]. The server goes when the last of them
+    /// removes this phone ([`crate::unpair`]).
     ///
-    /// `None` when no computer is known: a typed-in server, one paired without
-    /// a computer's QR (`hmux pair` on its own, or offline), and every entry
+    /// More than one is ordinary: a host from `~/.ssh/config` gets its id from
+    /// its alias, so two computers that list the same server grant one row.
+    ///
+    /// Empty when no computer is known: a typed-in server, one paired without a
+    /// computer's QR (`hmux pair` on its own, or offline), and every entry
     /// stored before this field existed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub granted_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub granted_by: Vec<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
@@ -190,6 +193,26 @@ impl std::fmt::Display for ServerStoreError {
 impl std::error::Error for ServerStoreError {}
 
 impl ServerEntry {
+    /// Keeps the computers that granted `held`, the row this pairing replaces.
+    ///
+    /// This phone pairs with one key, so when another computer grants the same
+    /// account on the same server, both grants open it. They do not when the
+    /// row now names another account. A pairing that names no computer keeps
+    /// none either: an offline one brings a key of its own, which the earlier
+    /// grants do not cover.
+    fn join_grants(&mut self, held: &ServerEntry) {
+        let same_account = self.username == held.username
+            && self.host_key_fingerprint == held.host_key_fingerprint;
+        if self.granted_by.is_empty() || !same_account {
+            return;
+        }
+        for computer in &held.granted_by {
+            if !self.granted_by.contains(computer) {
+                self.granted_by.push(computer.clone());
+            }
+        }
+    }
+
     /// Rejects entries that cannot describe a reachable account.
     ///
     /// Port 0 is refused explicitly: it is a valid `u16` and a valid "let the
@@ -289,15 +312,16 @@ pub fn save(path: &Path, document: &ServerDocument) -> Result<(), ServerStoreErr
     })
 }
 
-/// Inserts `entry`, or replaces the one with its id.
+/// Inserts or replaces `entry` by id and persists.
 ///
-/// An entry that names no granting computer keeps the one on record. Only a
-/// computer's QR names it, so an edit on the screen, or a pairing without that
-/// QR, does not change who granted the server.
-fn put(document: &mut ServerDocument, entry: ServerEntry) {
+/// Who granted the server stays as recorded: only a pairing changes that, and
+/// the screen that edits a server does not know it.
+pub fn upsert(path: &Path, entry: ServerEntry) -> Result<ServerDocument, ServerStoreError> {
+    entry.validate()?;
+    let mut document = load(path)?;
     match document.servers.iter_mut().find(|held| held.id == entry.id) {
         Some(held) => {
-            let granted_by = entry.granted_by.or(held.granted_by.take());
+            let granted_by = std::mem::take(&mut held.granted_by);
             *held = ServerEntry {
                 granted_by,
                 ..entry
@@ -305,13 +329,6 @@ fn put(document: &mut ServerDocument, entry: ServerEntry) {
         }
         None => document.servers.push(entry),
     }
-}
-
-/// Inserts or replaces `entry` by id and persists.
-pub fn upsert(path: &Path, entry: ServerEntry) -> Result<ServerDocument, ServerStoreError> {
-    entry.validate()?;
-    let mut document = load(path)?;
-    put(&mut document, entry);
     document.version = STORE_VERSION;
     save(path, &document)?;
     Ok(document)
@@ -334,31 +351,45 @@ pub fn adopt(path: &Path, incoming: Vec<ServerEntry>) -> Result<ServerDocument, 
         entry.validate()?;
     }
     let mut document = load(path)?;
-    for entry in incoming {
-        put(&mut document, entry);
+    for mut entry in incoming {
+        match document.servers.iter_mut().find(|held| held.id == entry.id) {
+            Some(held) => {
+                entry.join_grants(held);
+                *held = entry;
+            }
+            None => document.servers.push(entry),
+        }
     }
     document.version = STORE_VERSION;
     save(path, &document)?;
     Ok(document)
 }
 
-/// Drops the paired servers whose granting computer ([`ServerEntry::granted_by`])
-/// `taken_back` accepts, and names the ones it dropped.
+/// Takes back what `computer` granted, and names the servers that go with it.
 ///
-/// A hand-entered server always stays. No computer granted it, so none can take
-/// it back; its key is the person's own.
+/// A server goes when no other computer granted it. One with no computer on
+/// record may be any computer's, so it goes only with the last one
+/// (`last_computer`). A hand-entered server always stays: no computer granted
+/// it, and its key is the person's own.
 ///
 /// The ids come back so the caller can delete the matching key files: a key
 /// left behind after its server is gone is key material with no purpose.
-pub fn drop_paired(
+pub fn take_back(
     document: &mut ServerDocument,
-    taken_back: impl Fn(Option<&str>) -> bool,
+    computer: &str,
+    last_computer: bool,
 ) -> Vec<String> {
-    let (dropped, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut document.servers)
-        .into_iter()
-        .partition(|entry| entry.paired && taken_back(entry.granted_by.as_deref()));
-    document.servers = kept;
-    dropped.into_iter().map(|entry| entry.id).collect()
+    let mut gone = Vec::new();
+    document.servers.retain_mut(|entry| {
+        let unknown = entry.granted_by.is_empty();
+        entry.granted_by.retain(|granted| granted != computer);
+        let goes = entry.paired && entry.granted_by.is_empty() && (!unknown || last_computer);
+        if goes {
+            gone.push(entry.id.clone());
+        }
+        !goes
+    });
+    gone
 }
 
 /// Removes the entry with `id` and persists. Removing an absent id succeeds:
@@ -404,7 +435,7 @@ mod tests {
             host_key_fingerprint: "SHA256:AAAABBBBCCCC".to_string(),
             paired: false,
             attach_key_confinement: KeyConfinement::default(),
-            granted_by: None,
+            granted_by: Vec::new(),
         }
     }
 
@@ -648,65 +679,94 @@ mod tests {
         );
     }
 
+    fn granted(computers: &[&str]) -> ServerEntry {
+        ServerEntry {
+            granted_by: computers.iter().map(|id| id.to_string()).collect(),
+            ..paired_entry("box")
+        }
+    }
+
     #[test]
-    fn only_paired_servers_can_be_taken_back() {
+    fn a_server_goes_with_the_last_computer_that_granted_it() {
+        let mut document = ServerDocument {
+            version: STORE_VERSION,
+            servers: vec![granted(&["laptop", "desktop"])],
+        };
+
+        assert!(take_back(&mut document, "laptop", false).is_empty());
+        assert_eq!(document.servers, [granted(&["desktop"])]);
+        assert_eq!(take_back(&mut document, "desktop", false), ["box"]);
+        assert!(document.servers.is_empty());
+    }
+
+    #[test]
+    fn a_hand_entered_server_is_never_taken_back() {
         let mut document = ServerDocument {
             version: STORE_VERSION,
             servers: vec![paired_entry("from-laptop"), entry("typed-by-hand")],
         };
 
-        let dropped = drop_paired(&mut document, |_| true);
-
-        assert_eq!(dropped, ["from-laptop"]);
+        assert_eq!(take_back(&mut document, "laptop", true), ["from-laptop"]);
         assert_eq!(document.servers, [entry("typed-by-hand")]);
     }
 
-    /// The screen edits a server without knowing who granted it, and a pairing
-    /// without a computer's QR names nobody. Neither may lose the record; a
-    /// computer that grants the server again replaces it.
+    /// Two computers with the same alias in `~/.ssh/config` grant one row.
     #[test]
-    fn only_a_computers_qr_changes_who_granted_a_server() {
+    fn a_server_two_computers_grant_records_both() {
         let directory = tempfile::tempdir().expect("tempdir");
         let path = directory.path().join("servers.json");
-        let granted_by = |computer: &str| ServerEntry {
-            granted_by: Some(computer.to_string()),
-            ..paired_entry("box")
+        let pair = |entry| adopt(&path, vec![entry]).expect("pair").servers;
+        pair(granted(&["laptop"]));
+
+        assert_eq!(
+            pair(granted(&["desktop"])),
+            [granted(&["desktop", "laptop"])]
+        );
+        assert_eq!(
+            pair(granted(&["laptop"])),
+            [granted(&["laptop", "desktop"])]
+        );
+
+        // The same alias for another server, or another account: the laptop's
+        // grant does not open what the row names now.
+        let elsewhere = ServerEntry {
+            host_key_fingerprint: "SHA256:another".to_string(),
+            ..granted(&["desktop"])
         };
-        adopt(&path, vec![granted_by("laptop")]).expect("pair with the laptop");
+        assert_eq!(pair(elsewhere.clone()), [elsewhere]);
+        let account = ServerEntry {
+            host_key_fingerprint: "SHA256:another".to_string(),
+            username: "another".to_string(),
+            ..granted(&["laptop"])
+        };
+        assert_eq!(pair(account.clone()), [account]);
+    }
+
+    #[test]
+    fn an_edit_keeps_who_granted_a_server_and_a_pairing_without_a_computer_does_not() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let path = directory.path().join("servers.json");
+        adopt(&path, vec![granted(&["laptop"])]).expect("pair with the laptop");
 
         let mut renamed = paired_entry("box");
         renamed.label = "Build box".to_string();
-        let edited = upsert(&path, renamed).expect("edit on the screen");
-        assert_eq!(edited.servers[0].label, "Build box");
-        assert_eq!(edited.servers[0].granted_by.as_deref(), Some("laptop"));
+        let edited = upsert(&path, renamed).expect("edit on the screen").servers;
+        assert_eq!(edited[0].label, "Build box");
+        assert_eq!(edited[0].granted_by, ["laptop"]);
 
-        let repaired = adopt(&path, vec![paired_entry("box")]).expect("pair without a QR");
-        assert_eq!(repaired.servers[0].granted_by.as_deref(), Some("laptop"));
-
-        adopt(&path, vec![granted_by("desktop")]).expect("pair with the desktop");
-        let reloaded = load(&path).expect("reload");
-        assert_eq!(reloaded.servers, [granted_by("desktop")]);
+        let repaired = adopt(&path, vec![paired_entry("box")]).expect("pair offline");
+        assert_eq!(repaired.servers, [paired_entry("box")]);
     }
 
-    /// Every phone in use has a list without `granted_by`, and an older build
-    /// may read one that has it.
+    /// Every phone in use has a list without `granted_by`, and released builds
+    /// refuse a newer document version.
     #[test]
-    fn who_granted_a_server_is_read_both_ways() {
-        let unattributed = serde_json::to_value(paired_entry("box")).expect("encode");
-        assert!(unattributed.get("granted_by").is_none());
-        let read: ServerEntry = serde_json::from_value(unattributed).expect("an older entry");
-        assert_eq!(read, paired_entry("box"));
+    fn an_entry_without_a_computer_is_stored_as_released_builds_store_it() {
+        let stored = serde_json::to_value(paired_entry("box")).expect("encode");
 
-        let directory = tempfile::tempdir().expect("tempdir");
-        let path = directory.path().join("servers.json");
-        let attributed = ServerEntry {
-            granted_by: Some("laptop".to_string()),
-            ..paired_entry("box")
-        };
-        let document = adopt(&path, vec![attributed]).expect("adopt");
-        assert_eq!(
-            document.version, 3,
-            "released builds refuse a newer version"
-        );
+        assert!(stored.get("granted_by").is_none());
+        let read: ServerEntry = serde_json::from_value(stored).expect("decode");
+        assert_eq!(read, paired_entry("box"));
+        assert_eq!(STORE_VERSION, 3);
     }
 }
