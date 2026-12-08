@@ -84,6 +84,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.pair.expired": "二维码已过期。",
 	"settings.mobile.pair.waiting": "{age}使用了此二维码，正在等待连接。",
 	"settings.mobile.pair.notYours": "不是你的手机？解除登记",
+	"settings.mobile.pair.removeAndRetry": "解除登记并显示新二维码",
 	"settings.mobile.pair.regenerate": "重新生成",
 	"settings.mobile.pair.qrAlt": "配对二维码",
 	"settings.mobile.qr.building": "正在生成二维码…",

@@ -84,6 +84,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.pair.expired": "Este código expirou.",
 	"settings.mobile.pair.waiting": "Usou este código {age}. Aguardando a conexão.",
 	"settings.mobile.pair.notYours": "Não é o seu telefone? Remova-o",
+	"settings.mobile.pair.removeAndRetry": "Remover e mostrar um novo código",
 	"settings.mobile.pair.regenerate": "Novo código",
 	"settings.mobile.pair.qrAlt": "QR de pareamento",
 	"settings.mobile.qr.building": "Gerando o QR…",

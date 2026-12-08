@@ -6,8 +6,11 @@ import {
 	setMaintenanceLaneInterval,
 } from "@/lib/scheduling/maintenanceLaneInterval";
 import {
+	codeEnded,
+	momentNow,
 	type PairingCode,
 	type PairingCodeState,
+	pairingCodeSettled,
 	pairingCodeState,
 } from "@/lib/settings/mobilePairing";
 
@@ -15,21 +18,24 @@ const READ_EVERY_MS = 2000;
 const OPEN: PairingCodeState = { kind: "open" };
 
 /**
- * What has become of the code on screen, read from the device list until
- * nothing about it can change any more. A read that fails keeps the last
- * answer: the next one is two seconds away.
+ * What has become of the one-time code on screen, read from the device list
+ * every two seconds while the window shows it, until the code ran out, its
+ * phone connected, or that phone has been quiet for a while
+ * ([`pairingCodeSettled`]). A read that fails keeps the last answer.
  */
 export function usePairingCodeState(code: PairingCode | undefined): PairingCodeState {
-	const [read, setRead] = useState<{ deviceId: string; state: PairingCodeState }>();
+	const [read, setRead] = useState<{
+		deviceId: string;
+		state: PairingCodeState;
+		settled: boolean;
+	}>();
 	const visible = useDocumentVisible();
-	const deviceId = code?.deviceId;
-	const until = code?.redeemableUntilMs;
-	const state = read && read.deviceId === deviceId ? read.state : OPEN;
-	const watching =
-		visible && until !== undefined && state.kind !== "expired" && state.kind !== "paired";
+	const current = read && read.deviceId === code?.deviceId ? read : undefined;
+	const state = current?.state ?? OPEN;
+	const watching = visible && code?.endsAt !== undefined && !current?.settled;
 
 	useEffect(() => {
-		if (!watching || deviceId === undefined) return;
+		if (!watching || code === undefined) return;
 		let alive = true;
 		let reading = false;
 		const look = async () => {
@@ -37,13 +43,15 @@ export function usePairingCodeState(code: PairingCode | undefined): PairingCodeS
 			reading = true;
 			// Before the list is read: a list read after the code ended holds
 			// every phone that redeemed it.
-			const askedMs = Date.now();
+			const ended = codeEnded(code, momentNow());
 			try {
 				const devices = await hubDevices();
 				if (alive) {
+					const next = pairingCodeState(code, devices, ended);
 					setRead({
-						deviceId,
-						state: pairingCodeState({ deviceId, redeemableUntilMs: until }, devices, askedMs),
+						deviceId: code.deviceId,
+						state: next,
+						settled: pairingCodeSettled(next, Date.now()),
 					});
 				}
 			} catch {
@@ -62,7 +70,7 @@ export function usePairingCodeState(code: PairingCode | undefined): PairingCodeS
 			alive = false;
 			clearMaintenanceLaneInterval(timer);
 		};
-	}, [watching, deviceId, until]);
+	}, [watching, code]);
 
 	return state;
 }

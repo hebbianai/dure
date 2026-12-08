@@ -7,6 +7,7 @@ import type { PairedDevice } from "@/lib/ipc";
 const LIFETIME_MS = 300_000;
 
 const ipc = vi.hoisted(() => ({
+	hubCodeWithdraw: vi.fn(),
 	hubDeviceRevoke: vi.fn(),
 	hubDevices: vi.fn(),
 	hubHostAct: vi.fn(),
@@ -50,6 +51,9 @@ beforeEach(() => {
 		listed = listed.filter((device) => device.device_id !== id);
 		return { revoked, failures: [] };
 	});
+	ipc.hubCodeWithdraw.mockImplementation(async (id: string) =>
+		listed.some((device) => device.device_id === id) ? "redeemed" : "withdrawn",
+	);
 	ipc.hubHostState.mockResolvedValue({ route: "in_app", notice: null });
 	ipc.onHubHostState.mockResolvedValue(() => {});
 	ipc.mobilePairingNetworks.mockResolvedValue([
@@ -145,21 +149,69 @@ describe("a one-time pairing code", () => {
 		expect(ipc.hubDeviceRevoke).not.toHaveBeenCalled();
 	});
 
-	it.each([false, true])(
-		"removes a phone that is not the person's and draws another code (connected: %s)",
-		async (connected) => {
+	it.each([
+		{ connected: false, link: "settings.mobile.pair.removeAndRetry" },
+		{ connected: true, link: "settings.mobile.pair.notYours" },
+	])(
+		"removes the phone that used it and draws another code (connected: $connected)",
+		async ({ connected, link }) => {
 			await openPairing();
 			redeem(connected);
 			await pass(2000);
 
-			await press("settings.mobile.pair.notYours");
+			await press(link);
 
-			expect(ipc.hubDeviceRevoke.mock.calls).toEqual([["phone-1"]]);
+			expect(ipc.hubDeviceRevoke.mock.calls).toEqual([["phone-1", false]]);
 			expect(listed).toEqual([]);
 			expect(ipc.hubPairingOffer).toHaveBeenCalledTimes(2);
 			expect(qr()).not.toBeNull();
 		},
 	);
+
+	/** The phone used it a moment before the click, and the page had not read
+	 *  the list since. */
+	it("never removes a phone that used it when the person asks for a new code", async () => {
+		await openPairing();
+		redeem(true);
+		await press("settings.mobile.pair.regenerate");
+
+		expect(ipc.hubCodeWithdraw.mock.calls).toEqual([["phone-1"]]);
+		expect(ipc.hubDeviceRevoke).not.toHaveBeenCalled();
+		expect(ipc.hubPairingOffer).toHaveBeenCalledTimes(1);
+		await pass(2000);
+		expect(screen.getByRole("status").textContent).toContain("Pixel 11");
+		expect(listed).toHaveLength(1);
+	});
+
+	/** A server was unreachable, and the person removed the phone later from
+	 *  the notice. The code on screen was that phone's, so it goes too. */
+	it("shows a new code once the phone that used it is removed after all", async () => {
+		await openPairing();
+		redeem(false);
+		await pass(2000);
+		ipc.hubDeviceRevoke.mockResolvedValueOnce({
+			revoked: false,
+			failures: [{ name: "build box", failure: "Offline" }],
+		});
+		await press("settings.mobile.pair.removeAndRetry");
+		expect(screen.getByRole("alert").textContent).toContain("build box");
+		expect(ipc.hubPairingOffer).toHaveBeenCalledTimes(1);
+
+		await press("common.retry");
+		expect(listed).toEqual([]);
+		expect(ipc.hubPairingOffer).toHaveBeenCalledTimes(2);
+		expect(qr()).not.toBeNull();
+	});
+
+	it("stops looking for a phone that used it and stayed quiet", async () => {
+		await openPairing();
+		redeem(false);
+		await pass(11 * 60_000);
+		const reads = ipc.hubDevices.mock.calls.length;
+		await pass(60_000);
+		expect(ipc.hubDevices.mock.calls.length).toBe(reads);
+		expect(screen.getByRole("status").textContent).toContain("Pixel 11");
+	});
 
 	it("offers a new code once its time is up", async () => {
 		await openPairing();
@@ -188,7 +240,8 @@ describe("a one-time pairing code", () => {
 	it("gives an older app the code it reads, and goes back", async () => {
 		await openPairing();
 		await press("settings.mobile.pair.olderApp");
-		expect(ipc.hubDeviceRevoke).toHaveBeenLastCalledWith("phone-1");
+		expect(ipc.hubCodeWithdraw).toHaveBeenLastCalledWith("phone-1");
+		expect(ipc.hubDeviceRevoke).not.toHaveBeenCalled();
 		expect(ipc.hubPairingOffer.mock.calls[1][3]).toBe(false);
 		expect(screen.queryByText(/0\.1\.10/)).toBeNull();
 		// Its device is listed already, so only the person knows when it is done.
@@ -196,6 +249,8 @@ describe("a one-time pairing code", () => {
 		expect(qr()).not.toBeNull();
 		expect(button("common.done")?.disabled).toBe(false);
 
+		// Today's code registered its device when it was drawn, so taking it
+		// back removes that device, as "New code" always has for it.
 		await press("settings.mobile.pair.useOneTime");
 		expect(ipc.hubDeviceRevoke).toHaveBeenLastCalledWith("phone-2");
 		expect(ipc.hubPairingOffer.mock.calls[2][3]).toBe(true);

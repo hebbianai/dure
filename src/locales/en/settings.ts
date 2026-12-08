@@ -87,6 +87,7 @@ export const settingsEnglishTranslations = {
 	"settings.mobile.pair.expired": "This code has expired.",
 	"settings.mobile.pair.waiting": "Used this code {age}. Waiting for it to connect.",
 	"settings.mobile.pair.notYours": "Not your phone? Remove it",
+	"settings.mobile.pair.removeAndRetry": "Remove it and show a new code",
 	"settings.mobile.pair.regenerate": "New code",
 	"settings.mobile.pair.qrAlt": "Pairing QR",
 	"settings.mobile.qr.building": "Building the QR…",

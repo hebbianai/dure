@@ -84,6 +84,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.pair.expired": "코드가 만료되었습니다.",
 	"settings.mobile.pair.waiting": "{age} 이 코드를 사용했습니다. 연결을 기다리는 중입니다.",
 	"settings.mobile.pair.notYours": "내 폰이 아닌가요? 등록 해제",
+	"settings.mobile.pair.removeAndRetry": "등록 해제하고 새 코드 받기",
 	"settings.mobile.pair.regenerate": "코드 재생성",
 	"settings.mobile.pair.qrAlt": "페어링 QR",
 	"settings.mobile.qr.building": "QR을 만드는 중…",

@@ -32,14 +32,37 @@ export const MOBILE_INSTALL_URL: Record<MobilePlatform, string> = {
  */
 export const ONE_TIME_CODES_SINCE: string | undefined = undefined;
 
+/** A moment on both of the page's clocks: the wall clock can be set back,
+ *  and the monotonic one may stand still while the computer sleeps. */
+export interface Moment {
+	wallMs: number;
+	monoMs: number;
+}
+
+/** Now, on both clocks. */
+export const momentNow = (): Moment => ({ wallMs: Date.now(), monoMs: performance.now() });
+
 /** A pairing code as the page follows it. */
 export interface PairingCode {
 	/** The device it is for. A one-time code's is on the list once redeemed. */
 	deviceId: string;
-	/** When a one-time code ends. Absent for the other kind, whose device is on
-	 *  the list from the start and says nothing about a phone. */
-	redeemableUntilMs?: number;
+	/** When a one-time code ends, counted from before it was asked for, so the
+	 *  page never shows a code the hub has dropped. Absent for the other kind,
+	 *  whose device is on the list from the start and says nothing about a
+	 *  phone. */
+	endsAt?: Moment;
 }
+
+/** Whether a one-time code has ended at `now`, on either clock. */
+export function codeEnded(code: PairingCode, now: Moment): boolean {
+	const end = code.endsAt;
+	return end !== undefined && (now.wallMs >= end.wallMs || now.monoMs >= end.monoMs);
+}
+
+/** How long after a phone used a code the page keeps looking for its first
+ *  connection. The phone may repeat a lost answer for five minutes; past
+ *  that, the device list shows it. */
+const WATCH_USED_MS = 10 * 60_000;
 
 /**
  * What has become of a code.
@@ -52,16 +75,27 @@ export type PairingCodeState =
 	| { kind: "expired" }
 	| { kind: "used" | "paired"; device: PairedDevice };
 
-/** The state of `code` by the device list that was asked for at `askedMs`. */
+/**
+ * The state of `code` by a device list asked for when the code had `ended` or
+ * not. A device whose record lost the redemption (an older build rewrote the
+ * list) reads as paired: nothing says it did not connect.
+ */
 export function pairingCodeState(
 	code: PairingCode,
 	devices: readonly PairedDevice[],
-	askedMs: number,
+	ended: boolean,
 ): PairingCodeState {
-	if (code.redeemableUntilMs === undefined) return { kind: "open" };
+	if (code.endsAt === undefined) return { kind: "open" };
 	const device = devices.find((device) => device.device_id === code.deviceId);
-	if (device) return { kind: device.redeemed?.connected ? "paired" : "used", device };
-	return { kind: askedMs >= code.redeemableUntilMs ? "expired" : "open" };
+	if (device) return { kind: (device.redeemed?.connected ?? true) ? "paired" : "used", device };
+	return { kind: ended ? "expired" : "open" };
+}
+
+/** Whether nothing about the code is worth reading the list for again. */
+export function pairingCodeSettled(state: PairingCodeState, nowWallMs: number): boolean {
+	if (state.kind === "expired" || state.kind === "paired") return true;
+	if (state.kind !== "used") return false;
+	return nowWallMs - (state.device.redeemed?.at_ms ?? 0) > WATCH_USED_MS;
 }
 
 /**

@@ -45,8 +45,8 @@ function InsteadOfQr({ children }: { children: ReactNode }) {
 /** The phone that used the code. A name is the phone's own word, so the time
  *  is what tells the person whether it was theirs. */
 function UsedBy({ device, connected }: { device: PairedDevice; connected: boolean }) {
-	const atMs = device.redeemed?.at_ms ?? 0;
-	const age = useClockValue((nowMs) => formatRelativeAge(atMs, nowMs));
+	const atMs = device.redeemed?.at_ms;
+	const age = useClockValue((nowMs) => (atMs === undefined ? "" : formatRelativeAge(atMs, nowMs)));
 	const Icon = connected ? Check : Smartphone;
 	return (
 		<InsteadOfQr>
@@ -57,11 +57,13 @@ function UsedBy({ device, connected }: { device: PairedDevice; connected: boolea
 				<p className="line-clamp-2 text-sm font-medium break-words text-foreground">
 					{device.label}
 				</p>
-				<p className="text-xs text-balance break-keep text-muted-foreground">
-					{connected
-						? t("settings.mobile.devices.paired", { age })
-						: t("settings.mobile.pair.waiting", { age })}
-				</p>
+				{atMs !== undefined && (
+					<p className="text-xs text-balance break-keep text-muted-foreground">
+						{connected
+							? t("settings.mobile.devices.paired", { age })
+							: t("settings.mobile.pair.waiting", { age })}
+					</p>
+				)}
 			</div>
 		</InsteadOfQr>
 	);
@@ -72,23 +74,30 @@ export function PairingCodePanel({
 	code,
 	state,
 	onNew,
+	onRemove,
 }: {
 	code: { matrix: QrMatrix; payload: string } | undefined;
 	state: PairingCodeState;
-	/** Draw another code, after removing the device this one was for. */
+	/** Draw another code. It never removes a phone that used this one. */
 	onNew: () => void;
+	/** Remove the phone that used this code. */
+	onRemove: () => void;
 }) {
 	const { status: copyStatus, copy } = useCopyFeedback();
 	if (code && (state.kind === "used" || state.kind === "paired")) {
 		return (
 			<div className="flex shrink-0 flex-col items-center gap-3">
 				<UsedBy device={state.device} connected={state.kind === "paired"} />
+				{/* Still waiting, the phone may be the person's own whose answer was
+				    lost: the way out says what it does, not whose phone it is. */}
 				<button
 					type="button"
-					onClick={onNew}
+					onClick={onRemove}
 					className="text-xs font-medium text-muted-foreground underline underline-offset-4"
 				>
-					{t("settings.mobile.pair.notYours")}
+					{state.kind === "paired"
+						? t("settings.mobile.pair.notYours")
+						: t("settings.mobile.pair.removeAndRetry")}
 				</button>
 			</div>
 		);

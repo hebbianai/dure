@@ -511,6 +511,13 @@ export const hubDevices = () => invoke<PairedDevice[]>("hub_devices");
 export const hubDeviceRevoke = (deviceId: string, forgetUnreachable = false) =>
 	invoke<HubDeviceRevokeOutcome>("hub_device_revoke", { deviceId, forgetUnreachable });
 
+/**
+ * Take back the one-time code drawn for `deviceId`, unless a phone has used
+ * it. `redeemed`: a phone did, and it stays paired.
+ */
+export const hubCodeWithdraw = (deviceId: string) =>
+	invoke<"withdrawn" | "redeemed" | "gone">("hub_code_withdraw", { deviceId });
+
 export interface PairingOffer {
 	/** QR로 그릴 문자열. `dure-hub:4?o=…`, or `dure-hub:3?o=…` for older phone
 	 *  apps. */
