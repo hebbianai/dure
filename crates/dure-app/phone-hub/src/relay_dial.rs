@@ -59,7 +59,7 @@ const CONTROL_SILENCE_LIMIT: Duration = Duration::from_secs(180);
 /// How many refusals the hub may be dialling at a time. Each is one connection to
 /// the relay, and a flood of calls must not become a flood of those. A caller it
 /// has no hand free for waits for the relay's own timeout.
-const MAX_DECLINES: usize = 4;
+pub(super) const MAX_DECLINES: usize = 4;
 
 /// 화면이 보는 릴레이 상태.
 ///

@@ -790,6 +790,7 @@ dependencies = [
  "hmux-client",
  "hmux-runtime-contract",
  "hmux-session-protocol",
+ "libc",
  "rcgen",
  "ring",
  "rustls",
