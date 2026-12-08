@@ -8,6 +8,7 @@
 //! legacy notes are merged in once, with every original retained.
 
 use super::claude_settings::{self, publish_private_file, read_regular};
+use super::transcript::claude_project_key;
 use super::{
     create_or_require_owned_directory, lock_profile, require_owned_real_directory, typed_error,
     unique_sidecar_path,
@@ -24,37 +25,6 @@ const MAX_ENTRIES: usize = 4096;
 
 fn error(detail: &str) -> String {
     typed_error("claude_memory_unavailable", detail)
-}
-
-// Claude Agent SDK 0.3.234 project-key contract: ASCII sanitization over JS
-// UTF-16 units, and a base-36 absolute signed 32-bit hash above 200 units.
-// Keep this only for locating old notes; new identities use SHA-256.
-fn legacy_project_key(path: &str) -> String {
-    let mut hash = 0_i32;
-    let mut slug = String::new();
-    for unit in path.encode_utf16() {
-        hash = hash.wrapping_mul(31).wrapping_add(i32::from(unit));
-        slug.push(if unit < 128 && (unit as u8).is_ascii_alphanumeric() {
-            unit as u8 as char
-        } else {
-            '-'
-        });
-    }
-    if slug.len() > 200 {
-        slug.truncate(200);
-        let mut hash = hash.unsigned_abs();
-        let mut digits = Vec::new();
-        loop {
-            digits.push(char::from_digit(hash % 36, 36).unwrap());
-            hash /= 36;
-            if hash == 0 {
-                break;
-            }
-        }
-        slug.push('-');
-        slug.extend(digits.iter().rev());
-    }
-    slug
 }
 
 /// The project's memory identity (its Git common directory) and the folder
@@ -400,7 +370,7 @@ fn legacy_memory(
             require_owned_real_directory(&projects, "Claude projects")?;
         }
     }
-    let legacy_project = projects.join(legacy_project_key(project_text));
+    let legacy_project = projects.join(claude_project_key(project_text));
     match fs::symlink_metadata(&legacy_project) {
         Ok(_) => {
             require_owned_real_directory(&legacy_project, "legacy Claude project")?;
@@ -546,15 +516,6 @@ mod tests {
     use crate::prepare_managed_provider_profile;
 
     #[test]
-    fn legacy_keys_match_the_pinned_sdk_for_unicode_and_long_paths() {
-        assert_eq!(legacy_project_key("/project/🧠"), "-project---");
-        assert_eq!(
-            legacy_project_key(&format!("/{}", "a".repeat(201))),
-            format!("-{}-85qkr6", "a".repeat(199))
-        );
-    }
-
-    #[test]
     fn managed_memory_is_outside_credentials_and_preserves_hooks() {
         let root = tempfile::tempdir().unwrap();
         let home = root.path();
@@ -638,7 +599,7 @@ mod migration_tests {
         }
         fn legacy(&self) -> PathBuf {
             let (_, project) = project_paths(&self.cwd).unwrap();
-            let slug = legacy_project_key(project.to_str().unwrap());
+            let slug = claude_project_key(project.to_str().unwrap());
             self.account.join("projects").join(slug).join("memory")
         }
         fn key(&self) -> String {

@@ -451,6 +451,24 @@ describe("pane action menu surfaces", () => {
     await waitFor(() => expect(changePermissionMode).toHaveBeenCalledOnce());
   });
 
+  it("names the running Agents that hold this pane's conversation in one line", async () => {
+    const reviewConversation = vi.fn();
+    const peer = { id: "agent-2", name: "claude-1" };
+    const items = (conversationPeers: unknown[]) =>
+      buildPaneActionMenuSections(
+        builderArgs({ conversationPeers, reviewConversation }),
+      );
+    expect(
+      items([]).flatMap((section) => section.items.map((item) => item.id)),
+    ).not.toContain("review-conversation");
+
+    render(<OpenedDropdown sections={items([peer])} />);
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: /대화 검토.*claude-1에서도 실행 중/ }),
+    );
+    await waitFor(() => expect(reviewConversation).toHaveBeenCalledOnce());
+  });
+
   it("offers task delegation from the pane dropdown", async () => {
     const delegate = vi.fn();
     const menuSections = buildPaneActionMenuSections({
