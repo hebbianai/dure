@@ -561,9 +561,10 @@ impl PairingAnswer {
 
 /// Turns one usable row into a stored server.
 ///
-/// `paired` is set here and nowhere else: it records that these keys were
-/// installed by a laptop that will not be consulted again, which is what makes
-/// deleting the entry unrecoverable.
+/// `paired` records that these keys were installed by a laptop that will not be
+/// consulted again, which is what makes deleting the entry unrecoverable.
+/// `granted_by` is the computer whose QR started the pairing, when there was one
+/// ([`ServerEntry::granted_by`]).
 ///
 /// `attach_key_confinement` is [`CONFINEMENT_FORCED_COMMAND`] because
 /// `hmux pair` always writes `command="…",restrict` — both options, always
@@ -573,7 +574,7 @@ impl PairingAnswer {
 /// mode. That distinction is why the census classifies a gateway that refuses to
 /// run as `NotProvisioned` rather than as a broken server.
 #[must_use]
-pub fn to_entry(host: &PairedHost) -> ServerEntry {
+pub fn to_entry(host: &PairedHost, granted_by: Option<&str>) -> ServerEntry {
     ServerEntry {
         id: host.id.clone(),
         label: if host.name.trim().is_empty() {
@@ -587,6 +588,7 @@ pub fn to_entry(host: &PairedHost) -> ServerEntry {
         host_key_fingerprint: host.host_key_fingerprint.clone().unwrap_or_default(),
         paired: true,
         attach_key_confinement: KeyConfinement(CONFINEMENT_FORCED_COMMAND.to_string()),
+        granted_by: granted_by.map(str::to_string),
     }
 }
 

@@ -276,12 +276,15 @@ fn a_proven_answer_becomes_the_phones_own_server_list() {
     let answer = read_current_answer(&raw, b"nonce-bytes-here", TOKEN).expect("a proven answer");
 
     assert_eq!(answer.device_id, "device-1");
-    let entry = to_entry(answer.usable().next().expect("one usable host"));
+    let host = answer.usable().next().expect("one usable host");
+    let entry = to_entry(host, Some("SHA256:laptop"));
     assert_eq!(entry.host, "10.0.0.4");
     assert_eq!(entry.username, "kattpish");
     assert_eq!(entry.host_key_fingerprint, "SHA256:AAAABBBB");
     assert!(entry.paired);
     assert!(entry.attach_key_confinement.is_forced_command());
+    assert_eq!(entry.granted_by.as_deref(), Some("SHA256:laptop"));
+    assert_eq!(to_entry(host, None).granted_by, None);
 }
 
 /// The failure this check exists to stop: whoever answers that address gets to

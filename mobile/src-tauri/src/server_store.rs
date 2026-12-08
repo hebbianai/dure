@@ -22,7 +22,8 @@ use std::path::{Path, PathBuf};
 /// `attach_key_confinement`, both written by the pairing flow. Bumped only for
 /// a shape change this code cannot read; a *newer* version is refused rather
 /// than ignored (see `load`), while an older one is read forward — see
-/// `host_key_fingerprint`.
+/// `host_key_fingerprint`. `granted_by` came without a bump: an older build
+/// reads past it, and an entry without it has a meaning of its own.
 pub const STORE_VERSION: u32 = 3;
 
 /// How confined the phone's attach key is on the server, as reported by the
@@ -114,6 +115,15 @@ pub struct ServerEntry {
     /// the line and must not guess.
     #[serde(default)]
     pub attach_key_confinement: KeyConfinement,
+    /// The computer whose QR granted this server, as the id of its
+    /// [`crate::hub_store::HubEntry`]. When that computer removes this phone,
+    /// the server goes with it ([`crate::unpair`]).
+    ///
+    /// `None` when no computer is known: a typed-in server, one paired without
+    /// a computer's QR (`hmux pair` on its own, or offline), and every entry
+    /// stored before this field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub granted_by: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
@@ -279,14 +289,29 @@ pub fn save(path: &Path, document: &ServerDocument) -> Result<(), ServerStoreErr
     })
 }
 
+/// Inserts `entry`, or replaces the one with its id.
+///
+/// An entry that names no granting computer keeps the one on record. Only a
+/// computer's QR names it, so an edit on the screen, or a pairing without that
+/// QR, does not change who granted the server.
+fn put(document: &mut ServerDocument, entry: ServerEntry) {
+    match document.servers.iter_mut().find(|held| held.id == entry.id) {
+        Some(held) => {
+            let granted_by = entry.granted_by.or(held.granted_by.take());
+            *held = ServerEntry {
+                granted_by,
+                ..entry
+            };
+        }
+        None => document.servers.push(entry),
+    }
+}
+
 /// Inserts or replaces `entry` by id and persists.
 pub fn upsert(path: &Path, entry: ServerEntry) -> Result<ServerDocument, ServerStoreError> {
     entry.validate()?;
     let mut document = load(path)?;
-    match document.servers.iter_mut().find(|held| held.id == entry.id) {
-        Some(held) => *held = entry,
-        None => document.servers.push(entry),
-    }
+    put(&mut document, entry);
     document.version = STORE_VERSION;
     save(path, &document)?;
     Ok(document)
@@ -310,40 +335,30 @@ pub fn adopt(path: &Path, incoming: Vec<ServerEntry>) -> Result<ServerDocument, 
     }
     let mut document = load(path)?;
     for entry in incoming {
-        match document.servers.iter_mut().find(|held| held.id == entry.id) {
-            Some(held) => *held = entry,
-            None => document.servers.push(entry),
-        }
+        put(&mut document, entry);
     }
     document.version = STORE_VERSION;
     save(path, &document)?;
     Ok(document)
 }
 
-/// Drops every server a pairing installed, and names the ones it dropped.
+/// Drops the paired servers whose granting computer ([`ServerEntry::granted_by`])
+/// `taken_back` accepts, and names the ones it dropped.
 ///
-/// Called when the laptop answers that this device is revoked. Those entries
-/// are keys the laptop put on servers and has just taken back, so what is left
-/// on the phone is a list of doors that no longer open — and the phone cannot
-/// restore them itself, which is exactly why they must go rather than sit there
-/// failing.
-///
-/// A hand-entered server stays. The laptop never granted it and is not
-/// revoking it; its key is the person's own, and it can still be typed again
-/// even if it were removed. Deleting it here would turn "the laptop removed
-/// this phone" into "the phone lost servers the laptop never knew about".
+/// A hand-entered server always stays. No computer granted it, so none can take
+/// it back; its key is the person's own.
 ///
 /// The ids come back so the caller can delete the matching key files: a key
 /// left behind after its server is gone is key material with no purpose.
-pub fn drop_paired(document: &mut ServerDocument) -> Vec<String> {
-    let dropped: Vec<String> = document
-        .servers
-        .iter()
-        .filter(|entry| entry.paired)
-        .map(|entry| entry.id.clone())
-        .collect();
-    document.servers.retain(|entry| !entry.paired);
-    dropped
+pub fn drop_paired(
+    document: &mut ServerDocument,
+    taken_back: impl Fn(Option<&str>) -> bool,
+) -> Vec<String> {
+    let (dropped, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut document.servers)
+        .into_iter()
+        .partition(|entry| entry.paired && taken_back(entry.granted_by.as_deref()));
+    document.servers = kept;
+    dropped.into_iter().map(|entry| entry.id).collect()
 }
 
 /// Removes the entry with `id` and persists. Removing an absent id succeeds:
@@ -389,6 +404,7 @@ mod tests {
             host_key_fingerprint: "SHA256:AAAABBBBCCCC".to_string(),
             paired: false,
             attach_key_confinement: KeyConfinement::default(),
+            granted_by: None,
         }
     }
 
@@ -632,27 +648,65 @@ mod tests {
         );
     }
 
-    /// 노트북이 이 기기를 취소하면 노트북이 준 서버는 열리지 않는 문이 된다 —
-    /// 폰 혼자서는 되살릴 수 없으므로 남겨 두는 것은 실패를 보여 주는 목록일
-    /// 뿐이다. 반대로 사람이 직접 적은 서버는 노트북이 준 적이 없으므로 노트북이
-    /// 거둬 갈 것도 아니다.
     #[test]
-    fn a_revoked_pairing_takes_its_own_servers_and_leaves_hand_entered_ones() {
+    fn only_paired_servers_can_be_taken_back() {
         let mut document = ServerDocument {
             version: STORE_VERSION,
             servers: vec![paired_entry("from-laptop"), entry("typed-by-hand")],
         };
 
-        let dropped = drop_paired(&mut document);
+        let dropped = drop_paired(&mut document, |_| true);
 
-        assert_eq!(dropped, vec!["from-laptop"]);
+        assert_eq!(dropped, ["from-laptop"]);
+        assert_eq!(document.servers, [entry("typed-by-hand")]);
+    }
+
+    /// The screen edits a server without knowing who granted it, and a pairing
+    /// without a computer's QR names nobody. Neither may lose the record; a
+    /// computer that grants the server again replaces it.
+    #[test]
+    fn only_a_computers_qr_changes_who_granted_a_server() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let path = directory.path().join("servers.json");
+        let granted_by = |computer: &str| ServerEntry {
+            granted_by: Some(computer.to_string()),
+            ..paired_entry("box")
+        };
+        adopt(&path, vec![granted_by("laptop")]).expect("pair with the laptop");
+
+        let mut renamed = paired_entry("box");
+        renamed.label = "Build box".to_string();
+        let edited = upsert(&path, renamed).expect("edit on the screen");
+        assert_eq!(edited.servers[0].label, "Build box");
+        assert_eq!(edited.servers[0].granted_by.as_deref(), Some("laptop"));
+
+        let repaired = adopt(&path, vec![paired_entry("box")]).expect("pair without a QR");
+        assert_eq!(repaired.servers[0].granted_by.as_deref(), Some("laptop"));
+
+        adopt(&path, vec![granted_by("desktop")]).expect("pair with the desktop");
+        let reloaded = load(&path).expect("reload");
+        assert_eq!(reloaded.servers, [granted_by("desktop")]);
+    }
+
+    /// Every phone in use has a list without `granted_by`, and an older build
+    /// may read one that has it.
+    #[test]
+    fn who_granted_a_server_is_read_both_ways() {
+        let unattributed = serde_json::to_value(paired_entry("box")).expect("encode");
+        assert!(unattributed.get("granted_by").is_none());
+        let read: ServerEntry = serde_json::from_value(unattributed).expect("an older entry");
+        assert_eq!(read, paired_entry("box"));
+
+        let directory = tempfile::tempdir().expect("tempdir");
+        let path = directory.path().join("servers.json");
+        let attributed = ServerEntry {
+            granted_by: Some("laptop".to_string()),
+            ..paired_entry("box")
+        };
+        let document = adopt(&path, vec![attributed]).expect("adopt");
         assert_eq!(
-            document
-                .servers
-                .iter()
-                .map(|server| server.id.as_str())
-                .collect::<Vec<_>>(),
-            vec!["typed-by-hand"]
+            document.version, 3,
+            "released builds refuse a newer version"
         );
     }
 }
