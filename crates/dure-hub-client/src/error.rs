@@ -21,10 +21,18 @@ pub enum HubClientError {
     Protocol(String),
     /// The connection ended after the hello was sent, without an answer.
     ///
-    /// Try again. It says nothing about whether this caller is accepted: a hub
-    /// closes on a caller it does not know, and a hub or a relay that restarts
-    /// looks exactly the same. Nothing may be deleted because of it.
+    /// Try again. The relay or the network can do this at will, so it says
+    /// nothing about this caller, and nothing may be deleted because of it.
     ConnectionLost,
+    /// The hub closed the session in order, with TLS's closing alert, before it
+    /// wrote anything: it does not serve this caller, and says no more.
+    ///
+    /// The alert comes from the pinned hub and nobody on the way can make one.
+    /// It is still no refusal. A hub that was reset or went back to an older
+    /// copy does the same, so nothing may be deleted because of it.
+    Silent,
+    /// The caller's signer gave no token for the hello. Nothing was sent.
+    NotSigned(String),
     /// The hub answered that it refuses, in a frame of its own inside the
     /// pinned session. Holds that frame as the hub wrote it.
     ///
@@ -39,15 +47,13 @@ impl HubClientError {
     /// with these differences, which the phone has to take up before it uses
     /// this crate:
     ///
-    /// - `hub_connection_lost` is new. The phone calls some of these cases
-    ///   `hub_unreachable` and others `hub_refused`, and its lists of codes
-    ///   (whether a queued message was sent, for one) do not know the name.
+    /// - `hub_connection_lost`, `hub_silent` and `hub_not_signed` are new, and
+    ///   the phone's lists of codes (whether a queued message was sent, for one)
+    ///   do not know them.
     /// - A hub that is asleep or full, the relay's `Timeout` and `Busy`, is
     ///   `hub_unreachable` here and `hub_protocol` there.
     /// - `hub_refused` is an explicit refusal here and nothing else. The phone
-    ///   gives it to a connection that closed cleanly without an answer, and
-    ///   deletes its pairing on that name alone. That deletion has to read the
-    ///   refusal's reason.
+    ///   gives it to what is `hub_silent` here, and deletes its pairing on it.
     #[must_use]
     pub fn code(&self) -> &'static str {
         match self {
@@ -58,6 +64,8 @@ impl HubClientError {
             Self::Relay(RelayUnavailable::Unknown) | Self::Protocol(_) => "hub_protocol",
             Self::NotThisHub(_) => "hub_not_this_machine",
             Self::ConnectionLost => "hub_connection_lost",
+            Self::Silent => "hub_silent",
+            Self::NotSigned(_) => "hub_not_signed",
             Self::Refused(_) => "hub_refused",
         }
     }
@@ -80,6 +88,8 @@ impl std::fmt::Display for HubClientError {
             Self::ConnectionLost => {
                 formatter.write_str("the connection to the hub ended without an answer")
             }
+            Self::Silent => formatter.write_str("the hub does not serve this caller"),
+            Self::NotSigned(detail) => write!(formatter, "the hello was not signed: {detail}"),
             Self::Refused(_) => formatter.write_str("the hub refused"),
         }
     }

@@ -1,10 +1,9 @@
-//! This client against a hub behind a real relay.
+//! Reaching the hub and greeting it.
 
-mod support;
-
+use super::support::{self, Hub, Identity, Served, SlowRelay, start_relay};
 use dure_hub_client::{
-    HubAddress, HubClientError, HubStream, OpeningStream, attach_tls, connect, dial_relay,
-    handshake, read_answer,
+    HubAddress, HubClientError, HubStream, TimedStream, attach_tls, connect, dial_relay, handshake,
+    read_answer,
 };
 use dure_hub_protocol::hello::{self, HubRequest};
 use dure_hub_protocol::relay::RelayUnavailable;
@@ -13,7 +12,6 @@ use rustls::version::{TLS12, TLS13};
 use std::io::Write as _;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
-use support::{Hub, Identity, Served, SlowRelay, start_relay};
 
 /// What a hub allows today: both versions, so the client's own choice decides.
 const HUB_VERSIONS: &[&rustls::SupportedProtocolVersion] = &[&TLS13, &TLS12];
@@ -116,7 +114,7 @@ fn both_ends_export_the_same_keying_material_and_no_other_session_shares_it() {
 }
 
 /// Whoever answers in the hub's place gets no hello to read.
-fn assert_not_this_hub(outcome: Result<OpeningStream, HubClientError>) {
+fn assert_not_this_hub(outcome: Result<TimedStream, HubClientError>) {
     let error = outcome.expect_err("refused before any hello");
     assert!(matches!(error, HubClientError::NotThisHub(_)), "{error:?}");
     assert_eq!(error.code(), "hub_not_this_machine");
