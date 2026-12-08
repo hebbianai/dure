@@ -22,6 +22,7 @@ pub mod id;
 pub mod identity;
 pub mod memory;
 pub mod names;
+pub mod notify;
 pub mod policy;
 pub mod principal;
 pub mod resource;

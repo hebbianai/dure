@@ -12,6 +12,7 @@ use crate::id::{
     AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, HomeId, LimitKind, PrincipalId,
     RelationId, ResourceId,
 };
+use crate::notify::{Alert, NotificationPref};
 use crate::policy::{Actor, Context, DenyReason, RelationRow, RowError};
 use crate::principal::PrincipalFacts;
 
@@ -161,6 +162,28 @@ pub enum Command {
         conversation: ResourceId,
         seq: u64,
     },
+    /// Says what of a conversation alerts the caller, or with no
+    /// conversation, what does wherever they said nothing else. Without
+    /// `to`, what was said there is forgotten.
+    SetNotifications {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        conversation: Option<ResourceId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<NotificationPref>,
+    },
+    /// Stops what a person and their agents write from alerting the
+    /// caller, or with `on: false`, lets it alert them again.
+    MutePerson {
+        person: PrincipalId,
+        on: bool,
+    },
+    /// Follows the thread a message belongs to, so that replies in it
+    /// alert the caller, or with `on: false`, stops following it.
+    FollowThread {
+        conversation: ResourceId,
+        seq: u64,
+        on: bool,
+    },
     /// Sets how much of something may happen: for the organization, one
     /// conversation or one principal. Without `to`, the limit set there is
     /// removed and the next wider one holds again.
@@ -218,10 +241,9 @@ pub enum Refusal {
     UnknownConversation,
     UnknownMessage,
     UnknownPrincipal,
+    /// No such delivery to an agent of the caller's. One that went to
+    /// someone else's agent is as unknown as one that does not exist.
     UnknownDelivery,
-    /// The delivery an agent's turn is said to have started with went to
-    /// nobody of that agent's owner.
-    DeliveryNotYours,
     /// The delivery an agent's turn is said to have started with is not one
     /// its backend took.
     DeliveryNotTaken,
@@ -232,6 +254,12 @@ pub enum Refusal {
     WrongHome,
     /// Only a backend says this for its person. An agent does not.
     BackendOnly,
+    /// Only a person says this, about themselves. An agent does not: not
+    /// for itself, and not for its owner.
+    PersonOnly,
+    /// Only a person is muted.
+    NotAPerson,
+    TooManyMuted,
     IdTaken,
     NameTaken,
     /// The client id was already used for another message.
@@ -240,6 +268,7 @@ pub enum Refusal {
     InvalidBody(&'static str),
     InvalidReaction(&'static str),
     InvalidFile(&'static str),
+    InvalidSearch(&'static str),
     TooManyAttachments,
     /// No such file for the author to attach, or for the asker to fetch
     /// through that message. Someone else's file, one of another
@@ -345,6 +374,29 @@ pub enum Change {
         id: DeliveryId,
         state: DeliveryState,
     },
+    /// Stores what `principal` chose for one conversation, or with none,
+    /// for every conversation they chose nothing else for. Or forgets it.
+    SetNotifications {
+        principal: PrincipalId,
+        conversation: Option<ResourceId>,
+        to: Option<NotificationPref>,
+    },
+    /// Adds `person` to the people `principal` muted, or takes them out.
+    Mute {
+        principal: PrincipalId,
+        person: PrincipalId,
+        on: bool,
+    },
+    /// Records whether `principal` follows the thread of `root`, as they
+    /// said or as replying in it implies.
+    Follow {
+        principal: PrincipalId,
+        conversation: ResourceId,
+        root: u64,
+        on: bool,
+    },
+    /// Queues an alert for whatever sends alerts to a person's devices.
+    Alert(Alert),
     /// Stores the limit of `limit` at `place`, or removes it.
     SetLimit {
         limit: LimitKind,

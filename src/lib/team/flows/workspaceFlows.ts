@@ -3,9 +3,12 @@
 // and words of the lists the flows show.
 import type {
 	TeamCreateDraft,
+	TeamHostedWorkspace,
 	TeamJoinProgress,
+	TeamMember,
 	TeamOpenInvite,
 	TeamWaitingJoin,
+	TeamWorkspace,
 } from "@/lib/team/flows/flowsModel";
 import type { TeamListedConversation } from "@/lib/team/teamModel";
 
@@ -127,4 +130,134 @@ export function inviteRoleLabel(role: TeamOpenInvite["role"]): string {
 		INVITE_ROLES.find((each) => each.role === role)?.label ??
 		"team.flows.role.member"
 	);
+}
+
+/** One workspace on the Settings page: the one this app is in, and this
+ * computer's hosting of it, either or both. */
+export interface WorkspaceSettingsRow {
+	id: string;
+	name: string;
+	joined?: TeamWorkspace;
+	hosted?: TeamHostedWorkspace;
+}
+
+const byName = (a: { name: string }, b: { name: string }) =>
+	a.name.localeCompare(b.name);
+
+/** The workspaces this app is in, by name, each with this computer's hosting
+ * of it; then any this computer hosts that this app is not in. */
+export function workspaceSettingsRows(
+	workspaces: readonly TeamWorkspace[],
+	hosted: readonly TeamHostedWorkspace[],
+): WorkspaceSettingsRow[] {
+	const hostedById = new Map(hosted.map((each) => [each.id, each]));
+	const joined = [...workspaces].sort(byName).map((workspace) => ({
+		id: workspace.id,
+		name: workspace.name,
+		joined: workspace,
+		hosted: hostedById.get(workspace.id),
+	}));
+	const joinedIds = new Set(workspaces.map((each) => each.id));
+	const hostedOnly = hosted
+		.filter((each) => !joinedIds.has(each.id))
+		.sort(byName)
+		.map((each) => ({ id: each.id, name: each.name, hosted: each }));
+	return [...joined, ...hostedOnly];
+}
+
+/** What a row offers, from the log this app verified and this computer's
+ * hosting. Managing others needs an owner whose keys this app signs with;
+ * an owner may leave only while another owner remains (4.3); nothing in a
+ * frozen workspace is taken but unfreezing and deleting it (11); freezing
+ * and deleting need only to be the host computer, and unfreezing gives
+ * back, so it needs an owner too (section 6). */
+export function workspaceControls(row: WorkspaceSettingsRow) {
+	const { joined, hosted } = row;
+	const manages = joined?.role === "owner" && joined.manages;
+	const frozen = hosted?.state === "frozen";
+	const owners =
+		joined?.members.filter((member) => member.role === "owner").length ?? 0;
+	const soleOwner = joined?.role === "owner" && owners < 2;
+	return {
+		removeMembers: manages && !frozen,
+		leave: joined !== undefined && !soleOwner && !frozen,
+		/** Why Leave is not offered to this person: no other owner remains. */
+		soleOwner: soleOwner && !frozen,
+		/** The remedy beside it, where this app can sign an invite. */
+		inviteOwner: soleOwner && !frozen && manages,
+		freeze: hosted?.state === "active",
+		unfreeze: frozen && manages,
+		delete: hosted !== undefined,
+		/** A workspace this computer hosts that this app did not make. */
+		stranger: hosted !== undefined && !hosted.created,
+	};
+}
+
+const ROLE_ORDER = ["owner", "member", "viewer"];
+
+/** This person first, then owners, members and viewers, each by name. */
+export function membersInOrder(members: readonly TeamMember[]): TeamMember[] {
+	const rank = (member: TeamMember) =>
+		member.you ? -1 : ROLE_ORDER.indexOf(member.role);
+	return [...members].sort(
+		(a, b) => rank(a) - rank(b) || a.displayName.localeCompare(b.displayName),
+	);
+}
+
+/** A workspace-wide action on the Settings page: which control offers it,
+ * its words, the question asked in place before it runs (none for one that
+ * only gives back), and the port action it calls. */
+export const WORKSPACE_ACTIONS = [
+	{
+		control: "unfreeze",
+		label: "team.flows.settings.unfreeze",
+		method: "unfreeze",
+	},
+	{
+		control: "freeze",
+		label: "team.flows.settings.freeze",
+		question: "team.flows.settings.freezeQuestion",
+		method: "freeze",
+	},
+	{
+		control: "leave",
+		label: "team.flows.settings.leave",
+		question: "team.flows.settings.leaveQuestion",
+		method: "leave",
+	},
+	{
+		control: "delete",
+		label: "team.flows.settings.delete",
+		question: "team.flows.settings.deleteQuestion",
+		method: "deleteHosted",
+	},
+] as const;
+
+/** The one thing a workspace's section asks in place before it runs: removing
+ * a member, or one of `WORKSPACE_ACTIONS` that takes away. */
+export type WorkspaceQuestion =
+	| { remove: TeamMember }
+	| {
+			action: Extract<(typeof WORKSPACE_ACTIONS)[number], { question: string }>;
+	  };
+
+/** The question, if what it asks is still offered: a member still in and
+ * still removable, an action still offered. One that no longer stands is
+ * gone rather than answered. */
+export function standingQuestion(
+	row: WorkspaceSettingsRow,
+	question: WorkspaceQuestion | undefined,
+): WorkspaceQuestion | undefined {
+	if (!question) return undefined;
+	const controls = workspaceControls(row);
+	const stands =
+		"remove" in question
+			? controls.removeMembers &&
+				(row.joined?.members.some(
+					(member) =>
+						member.principal === question.remove.principal && !member.you,
+				) ??
+					false)
+			: controls[question.action.control];
+	return stands ? question : undefined;
 }

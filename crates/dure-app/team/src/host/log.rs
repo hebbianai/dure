@@ -126,10 +126,15 @@ pub(super) fn logged(policy: &Policy, change: &Change) -> Option<Happened> {
             })
         }
         // Nothing a reader of a conversation sees: an agent's registration
-        // and chain, a file no message carries yet, deliveries, limits and
+        // and chain, a file no message carries yet, deliveries, what one
+        // person chose to be alerted by and their alerts, limits and
         // counts, read marks, the log.
         Change::AddAgent { .. }
         | Change::PutUpload(_)
+        | Change::SetNotifications { .. }
+        | Change::Mute { .. }
+        | Change::Follow { .. }
+        | Change::Alert(_)
         | Change::SetManagers { .. }
         | Change::AddDelivery(_)
         | Change::SettleDelivery { .. }
