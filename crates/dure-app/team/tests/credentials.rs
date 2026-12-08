@@ -42,6 +42,7 @@ struct Vectors {
     messages: Vec<Served>,
     removals: Vec<Proof>,
     introductions: Vec<Introduced>,
+    invites: Vec<Invited>,
     answers: Vec<Answered>,
     signatures: Vec<Made>,
 }
@@ -125,21 +126,33 @@ struct Reading {
 #[derive(Deserialize)]
 struct Served {
     case: String,
-    held: usize,
+    log: Vec<LogEntry>,
     devices: Vec<DeviceCertificate>,
     message: Message,
     signature: MessageSignature,
     result: String,
+    /// Whose it is, when it verifies.
+    author: Option<PersonRef>,
 }
 
 #[derive(Deserialize)]
 struct Proof {
     case: String,
     /// What the app read earlier.
-    before: Vec<LogEntry>,
+    before: Vec<Vec<LogEntry>>,
     log: Vec<LogEntry>,
     person: PersonRef,
     proof: LogEntry,
+    result: bool,
+}
+
+#[derive(Deserialize)]
+struct Invited {
+    case: String,
+    reader: PersonRef,
+    before: Vec<Vec<LogEntry>>,
+    log: Vec<LogEntry>,
+    invite: InviteStatement,
     result: bool,
 }
 
@@ -294,6 +307,27 @@ impl Vectors {
         let mut log = MembershipLog::default();
         log.extend(&self.organization, &self.root_key, keys, &self.log[..held])
             .expect("the log holds");
+        log
+    }
+
+    /// The log of the app of `reader`, which read the logs `before` it first.
+    /// What it has seen is kept as a document between two readings.
+    fn read_by<'l>(
+        &self,
+        reader: &PersonRef,
+        before: &'l [Vec<LogEntry>],
+        last: &'l [LogEntry],
+        keys: &FileKeys,
+    ) -> MembershipLog {
+        let (mut seen, mut log) = (Seen::default(), MembershipLog::default());
+        for entries in before.iter().map(Vec::as_slice).chain([last]) {
+            let kept = serde_json::to_value(&seen).expect("encodes");
+            log = MembershipLog::read_by(reader.clone(), read(&kept));
+            log.extend(&self.organization, &self.root_key, keys, entries)
+                .expect("every log here holds");
+            assert_eq!(log.head().seq, entries.len() as u64);
+            seen = log.clone().into_seen();
+        }
         log
     }
 
@@ -685,16 +719,17 @@ fn what_an_app_has_seen_stays_true_whatever_log_it_reads_later() {
     let vectors = Vectors::load();
     let keys = vectors.file_keys();
     for case in &vectors.readings {
-        let (mut seen, mut log) = (Seen::default(), MembershipLog::default());
-        for entries in &case.logs {
-            // It is kept as a document between two readings.
-            let kept = serde_json::to_value(&seen).expect("encodes");
-            log = MembershipLog::read_by(case.reader.clone(), read(&kept));
-            log.extend(&vectors.organization, &vectors.root_key, &keys, entries)
-                .expect("every log here holds");
-            assert_eq!(log.head().seq, entries.len() as u64, "{}", case.case);
-            seen = log.clone().into_seen();
+        let (last, before) = case.logs.split_last().expect("it reads something");
+        let log = vectors.read_by(&case.reader, before, last, &keys);
+        // An owner's app gives nobody an id that any of them named.
+        let named = case.logs.iter().flatten();
+        for principal in named.filter_map(|entry| match &entry.statement.change {
+            Change::Member { member, .. } => Some(&member.principal),
+            _ => None,
+        }) {
+            assert!(log.seen().named(principal), "{}: {principal}", case.case);
         }
+        assert!(!log.seen().named(&principal("prn-nobody")));
         let numbers = |person: &LoggedPerson| [person.came, person.gone.map(Gone::seq)];
         let took_effect: BTreeSet<u64> = log.people().flat_map(numbers).flatten().collect();
         assert_eq!(took_effect, case.took_effect, "{}", case.case);
@@ -717,14 +752,17 @@ fn a_message_is_checked_from_the_root_key_down() {
     let keys = vectors.file_keys();
     let mut found = BTreeSet::new();
     for case in &vectors.messages {
-        let log = vectors.log(case.held, &keys);
+        let mut log = MembershipLog::default();
+        log.extend(&vectors.organization, &vectors.root_key, &keys, &case.log)
+            .expect("the log holds");
         let conversation = case.message.conversation();
-        let checked: Result<(), Unverified> = vectors.trust(&log, &keys).message(
+        let checked: Result<PersonRef, Unverified> = vectors.trust(&log, &keys).message(
             &case.devices,
             &case.message.written(&conversation),
             &case.signature,
         );
-        let result = result_name(checked);
+        assert_eq!(checked.clone().ok(), case.author, "{}", case.case);
+        let result = result_name(checked.map(|_| ()));
         assert_eq!(result, case.result, "{}", case.case);
         found.insert(result);
     }
@@ -736,14 +774,7 @@ fn an_app_drops_its_keys_only_when_an_owner_took_its_person_out() {
     let vectors = Vectors::load();
     let keys = vectors.file_keys();
     for case in &vectors.removals {
-        let read = |seen, entries| {
-            let mut log = MembershipLog::read_by(case.person.clone(), seen);
-            log.extend(&vectors.organization, &vectors.root_key, &keys, entries)
-                .expect("the log holds");
-            log
-        };
-        let seen = read(Seen::default(), &case.before[..]).into_seen();
-        let log = read(seen, &case.log[..]);
+        let log = vectors.read_by(&case.person, &case.before, &case.log, &keys);
         let trust = vectors.trust(&log, &keys);
         let removed =
             trust.was_removed(&case.person) || trust.proves_removal(&case.person, &case.proof);
@@ -784,25 +815,11 @@ fn a_joiner_knows_the_inviter_from_the_root_key_and_their_answer_from_the_invite
 fn only_an_owner_who_is_in_makes_an_invite() {
     let vectors = Vectors::load();
     let keys = vectors.file_keys();
-    let invite = |by: &str| {
-        let made = vectors.introductions.iter().find(|case| {
-            case.inviter.as_ref() == Some(&principal(by))
-                && case.invite.statement.by == principal(by)
-        });
-        &made.expect("they invite someone").invite
-    };
-    let made = |held, by| {
-        let log = vectors.log(held, &keys);
-        vectors.trust(&log, &keys).invite(invite(by))
-    };
-    assert!(made(3, "prn-mina") && made(3, "prn-ada"));
-    // Not before Ada was let in, and not after she was taken out.
-    assert!(!made(1, "prn-ada") && !made(6, "prn-ada"));
-    // Nor in the name of an owner who did not sign it.
-    let mut forged = invite("prn-ada").clone();
-    forged.statement.by = principal("prn-mina");
-    let log = vectors.log(3, &keys);
-    assert!(!vectors.trust(&log, &keys).invite(&forged));
+    for case in &vectors.invites {
+        let log = vectors.read_by(&case.reader, &case.before, &case.log, &keys);
+        let made = vectors.trust(&log, &keys).invite(&case.invite);
+        assert_eq!(made, case.result, "{}", case.case);
+    }
 }
 
 #[test]
