@@ -53,6 +53,8 @@ tokio = { version = "1", features = ["io-std", "io-util", "macros", "net", "proc
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 
 [dev-dependencies]
+# The in-memory host the rules are held to, which only tests may build.
+dure-team = { path = "../team", features = ["memory"] }
 # The phone hub's relay registration is tested against a real relay.
 dure-relay = { path = "../../dure-relay" }
 dure-phone-hub = { path = "../phone-hub", features = ["test-support"] }
