@@ -41,7 +41,8 @@ pub enum Event {
         reactions: Vec<Reaction>,
     },
     /// Every message of the conversation up to `through` is gone: whoever
-    /// kept any drops them.
+    /// kept any drops them. Of a thread that goes on, a mark of the first
+    /// message is there to be read, with nothing in it.
     Purged {
         conversation: ResourceId,
         through: u64,

@@ -5,20 +5,20 @@ mod support;
 
 use dure_team::conversation::{Message, Visibility};
 use dure_team::host::{Answer, Caller, Command, HostFacts, Query, Refusal, Reply, SignedPost};
-use dure_team::id::{ClientId, PrincipalId, ResourceId};
+use dure_team::id::{ClientId, DeviceId, KeystoreClass, PrincipalId, ResourceId};
 use dure_team::identity::{
     DeviceCertificate, EntryHash, LogHead, Membership, MembershipLog, MessageName, PersonRef,
     Place, Seen, Trust, Unverified,
 };
-use dure_team::memory::MemoryHost;
+use dure_team::memory::{LinkRefusal, MemoryHost};
 use dure_team::principal::OrganizationKind;
 use serde_json::json;
 use support::app::{self, sign_under};
 use support::keys::TestKeys;
 use support::member::Team;
 use support::world::{
-    HARBOR, NOW, World, caller, caller_at, caller_when, conversation, device_of, org, organization,
-    principal,
+    HARBOR, NOW, World, caller, caller_at, caller_when, certify, conversation, device_of, org,
+    organization, principal,
 };
 
 /// Someone's app: the membership log it read from the host, and whose each
@@ -514,8 +514,56 @@ fn what_a_moderator_removes_has_no_signature_left() {
     );
 }
 
-/// An agent holds no key of its own, so nothing it writes is signed, and what
+/// What its author deleted is not a moderator's to remove any more: their word
+/// on it stays.
+#[test]
+fn what_its_author_deleted_stays_as_they_left_it() {
+    let mut world = harbor();
+    world.post("prn-theo", "general", None, "oops", &[]);
+    assert_eq!(world.run("prn-theo", delete(1)), Ok(Reply::Done));
+    let left = kept(&world, 1);
+    let moderate = Command::Moderate {
+        conversation: conversation("general"),
+        seq: 1,
+    };
+    assert_eq!(
+        world.run("prn-mina", moderate),
+        Err(Refusal::UnknownMessage)
+    );
+    assert_eq!(kept(&world, 1), left);
+}
+
+/// A message is its author's on every device of theirs.
+#[test]
+fn someone_changes_a_message_from_another_device_of_theirs() {
+    let mut world = harbor();
+    world.post("prn-theo", "general", None, "from here", &[]);
+    let laptop = DeviceId::new("mdev-theo-laptop").expect("valid");
+    let from_laptop = Caller {
+        device: Some(laptop.clone()),
+        ..caller("prn-theo")
+    };
+    // Nobody certified it yet.
+    let refused = world.run_as(&from_laptop, edit(1, "from there"));
+    assert!(refused.is_err(), "{refused:?}");
+    certify(
+        &mut world.host,
+        "prn-theo",
+        &laptop,
+        KeystoreClass::OS_BOUND,
+    );
+    let changed = world.run_as(&from_laptop, edit(1, "from there"));
+    assert_eq!(changed, Ok(Reply::Done));
+    let message = kept(&world, 1);
+    assert_eq!(message.device, Some(device_of("prn-theo")));
+    let signed = message.signed.expect("signed").signature.version;
+    assert_eq!((signed.by, signed.revision), (laptop, 1));
+}
+
+/// An agent posts through the backend it runs on, as it did before people
+/// signed. It holds no key of its own, so nothing it writes is signed, and what
 /// replies to it names no message. No app takes either for someone's word.
+/// Its person posts nothing on that way.
 #[test]
 fn what_an_agent_writes_is_nobody_s_signed_word() {
     let mut world = harbor();
@@ -532,9 +580,16 @@ fn what_an_agent_writes_is_nobody_s_signed_word() {
         };
         *signed = some;
     }
-    world
-        .as_agent("prn-theo", "bot", NOW, post)
-        .expect("the agent posts");
+    let as_himself = world.link("prn-theo").as_person(&post, NOW);
+    let no_device = LinkRefusal::Host(unsigned("message"));
+    assert_eq!(as_himself, Err(no_device));
+    let posted = world.as_agent("prn-theo", "bot", NOW, post);
+    assert!(
+        matches!(posted, Ok(Reply::Posted { seq: 1, .. })),
+        "{posted:?}"
+    );
+    let edited = world.as_agent("prn-theo", "bot", NOW, edit(1, "done, all of it"));
+    assert_eq!(edited, Ok(Reply::Done));
     let message = kept(&world, 1);
     assert_eq!(message.author, bot);
     assert_eq!(
@@ -622,6 +677,25 @@ fn what_someone_wrote_stays_theirs_once_they_are_removed() {
     };
     let whose = trust.message(&devices, &written, signature);
     assert_eq!(whose, Ok(team.departed("theo").person()));
+}
+
+/// What someone wrote for someone else is not their own word, whatever
+/// signature it has.
+#[test]
+fn a_message_written_for_someone_else_is_covered_by_no_signature() {
+    let mut world = harbor();
+    world.post("prn-theo", "general", None, "hello", &[]);
+    let message = kept(&world, 1);
+    let name = MessageName::of(&message).expect("a name");
+    let found = world.host.conversation(&conversation("general"));
+    let found = found.expect("a channel");
+    let place = Place::of(&found).expect("a place");
+    assert!(message.written(&name, place, None).is_some());
+    let for_zoe = Message {
+        on_behalf_of: vec![principal("prn-zoe")],
+        ..message
+    };
+    assert!(for_zoe.written(&name, place, None).is_none());
 }
 
 /// A signature of a form this build does not know, or one with a part missing,

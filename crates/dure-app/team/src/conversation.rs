@@ -146,6 +146,28 @@ pub struct SignedAs {
 }
 
 impl Message {
+    /// Takes away what it said, and keeps its place and its name. `signed` is
+    /// its author's word that they deleted it, when it is theirs.
+    pub fn empty(&mut self, at_ms: i64, signed: Option<SignedAs>) {
+        self.body.clear();
+        self.reactions.clear();
+        self.attachments.clear();
+        self.sent_at_ms = None;
+        self.deleted_at_ms = Some(at_ms);
+        self.signed = signed;
+    }
+
+    /// Leaves a mark of it, once retention takes away the first message of a
+    /// thread that goes on: that it was there, and what its replies name it
+    /// by. One that its author deleted stays as they left it.
+    pub fn mark(&mut self, at_ms: i64) {
+        if self.deleted_at_ms.is_none() {
+            self.empty(at_ms, None);
+        }
+        self.mentions.clear();
+        self.not_delivered.clear();
+    }
+
     /// What its author signed of it and the signature, for
     /// [`Trust::message`](crate::identity::Trust::message). `name` is its own
     /// ([`MessageName::of`]), and `thread_root` that of the message it

@@ -737,9 +737,15 @@ pub enum Change {
     /// delivery made of one of them loses its copy of the text and stays
     /// as a record: an agent's turn may still name it as what it started
     /// with.
+    ///
+    /// The first message of a thread that has a reply beyond `through` is not
+    /// removed. A mark of it stays ([`Message::mark`]), with who follows the
+    /// thread, until a purge takes the last reply: what people sign of a
+    /// reply names that message, and whoever wrote one can always delete it.
     Purge {
         conversation: ResourceId,
         through: u64,
+        at_ms: i64,
     },
     /// Removes a file no message carries, with its bytes.
     DropUpload {

@@ -2,10 +2,11 @@
 
 mod support;
 
-use dure_team::conversation::{DeliveryState, Range, Visibility};
+use dure_team::conversation::{DeliveryState, Message, Range, Visibility};
 use dure_team::file::Received;
 use dure_team::host::{Answer, Command, Event, HostFacts, Query, Refusal, Reply};
 use dure_team::id::ClientId;
+use dure_team::identity::MessageName;
 use dure_team::policy::{Attested, DenyReason};
 use dure_team::retention::{
     MAX_PURGED_AT_ONCE, MIN_RETENTION_AGE_MS, Retention, UNATTACHED_FOR_MS,
@@ -518,6 +519,91 @@ fn a_file_no_message_carries_is_removed_after_a_day() {
     assert_eq!(kept(&world), 2);
 }
 
+/// A thread outlives its first message. A mark of it stays, with nothing in it
+/// but what the replies name it by, so that whoever wrote one can change it
+/// and, above all, delete it. The mark goes with the last of them.
+#[test]
+fn a_thread_goes_on_when_its_first_message_is_swept_away() {
+    let mut world = World::harbor();
+    world.channel("prn-mina", "general", Visibility::Open);
+    for person in ["prn-theo", "prn-zoe"] {
+        world.join(person, "general");
+    }
+    let general = conversation("general");
+    let zoe = principal("prn-zoe");
+    let alone = world.post("prn-mina", "general", None, "nobody replies", &[]);
+    let root = world.post("prn-theo", "general", None, "the launch?", &[&zoe]);
+    let react = Command::React {
+        conversation: general.clone(),
+        seq: root,
+        emoji: "+1".to_string(),
+        on: true,
+    };
+    world.run("prn-zoe", react).expect("given");
+    let early = world.post("prn-mina", "general", Some(root), "soon", &[]);
+    let reply = world.post("prn-zoe", "general", Some(root), "on the ninth", &[]);
+    let before = world.host.message(&general, root).expect("the first one");
+    world
+        .run("prn-mina", retention(None, keeps(None, Some(1))))
+        .expect("set");
+    sweep_all(&mut world, NOW + 5);
+
+    assert_eq!(world.host.message(&general, alone), None);
+    assert_eq!(world.host.message(&general, early), None);
+    let mark = world.host.message(&general, root).expect("a mark");
+    let only_its_name = Message {
+        replies: 1,
+        ..Message {
+            body: String::new(),
+            mentions: Vec::new(),
+            reactions: Vec::new(),
+            deleted_at_ms: Some(NOW + 5),
+            sent_at_ms: None,
+            signed: None,
+            ..before.clone()
+        }
+    };
+    assert_eq!(mark, only_its_name);
+    assert_eq!(MessageName::of(&mark), MessageName::of(&before));
+    // It is where the thread is found.
+    assert_eq!(seqs(&world, "prn-theo", "general"), [root]);
+
+    // Zoe's app signs over the mark what it signed over the message.
+    let edit = Command::Edit {
+        conversation: general.clone(),
+        seq: reply,
+        body: "on the tenth".to_string(),
+        signed: None,
+    };
+    assert_eq!(world.run("prn-zoe", edit), Ok(Reply::Done));
+    let delete = Command::Delete {
+        conversation: general.clone(),
+        seq: reply,
+        signed: None,
+    };
+    assert_eq!(world.run("prn-zoe", delete.clone()), Ok(Reply::Done));
+    let deleted = world.host.message(&general, reply).expect("its place");
+    assert_eq!(deleted.body, "");
+    assert!(deleted.signed.is_some(), "her word that she deleted it");
+    // Nobody changes the mark, its author included.
+    let mut its_own = delete;
+    if let Command::Delete { seq, .. } = &mut its_own {
+        *seq = root;
+    }
+    assert_eq!(world.run("prn-theo", its_own), Err(Refusal::UnknownMessage));
+
+    // Another reply, and the thread is kept for that one.
+    let later = world.post("prn-theo", "general", Some(root), "noted", &[]);
+    sweep_all(&mut world, NOW + 9);
+    assert_eq!(world.host.message(&general, reply), None);
+    let mark = world.host.message(&general, root).expect("a mark");
+    assert_eq!((mark.replies, mark.deleted_at_ms), (1, Some(NOW + 5)));
+    world.post("prn-mina", "general", None, "something else", &[]);
+    sweep_all(&mut world, NOW + 9);
+    assert_eq!(world.host.message(&general, later), None);
+    assert_eq!(world.host.message(&general, root), None);
+}
+
 /// Sending a reply again says where it is, also when the message it replies
 /// to was swept away since.
 #[test]
@@ -531,7 +617,8 @@ fn a_reply_that_is_sent_again_is_posted_once_though_its_root_is_gone() {
         .run("prn-mina", retention(None, keeps(None, Some(1))))
         .expect("set");
     sweep_all(&mut world, NOW);
-    assert_eq!(world.host.message(&conversation("general"), root), None);
+    let root = world.host.message(&conversation("general"), root);
+    assert_eq!(root.expect("a mark").body, "");
     let written = world.host.written();
     assert_eq!(world.run("prn-mina", reply), Ok(first));
     assert_eq!(world.host.written(), written);
