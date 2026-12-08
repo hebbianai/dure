@@ -1,262 +1,326 @@
-//! The people of an organization: founding one with its owner, taking
-//! someone in and out, and the directory that lists them.
+//! The people of an organization: taking someone in and out, and the list of
+//! its members.
 
 use serde::{Deserialize, Serialize};
 
 use super::decide::Draft;
-use super::{Caller, Change, Effect, Host, IdSource, Refusal, Reply};
+use super::{Change, Effect, Host, Refusal, Reply};
 use crate::conversation::check_called;
+use crate::handle::suggested;
 use crate::id::{
     DeviceId, DeviceKind, Handle, KeystoreClass, PrincipalId, PrincipalKind, RoleName,
 };
-use crate::identity::PublicKey;
-use crate::names::{action, role};
-use crate::policy::{Actor, Context, MAX_PAGE};
-use crate::principal::{
-    Device, OrganizationFacts, OrganizationKind, Person, PrincipalFacts, Standing, Tombstone,
+use crate::identity::{
+    Departure, DepartureKind, DeviceCertificate, Member, MemberCertificate, PublicKey, Trust,
 };
-
-/// The most devices one person has. They have the one they came on:
-/// nothing adds another yet.
-pub const MAX_DEVICES: usize = 1;
+use crate::member::{Device, Join, MAX_DEVICES, Person};
+use crate::names::action;
+use crate::policy::{Actor, Context, DenyReason, MAX_PAGE, Subject};
+use crate::principal::{PrincipalFacts, Standing};
 
 /// What someone's app says of them when it brings them in. The host gives
-/// them and their device their ids.
+/// them and their device their ids, and them a handle.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Newcomer {
-    pub handle: Handle,
     pub display_name: String,
     /// Their key in this organization.
-    pub key: PublicKey,
-    pub device: NewDevice,
+    pub person_key: PublicKey,
+    pub device_key: PublicKey,
+    pub device_kind: DeviceKind,
+    pub keystore_class: KeystoreClass,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct NewDevice {
-    pub key: PublicKey,
-    pub kind: DeviceKind,
-    pub keystore: KeystoreClass,
-}
-
-/// What a team organization is made from. It names no id: the store it is
-/// founded in was made for a new one.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Founding {
-    pub name: String,
-    pub owner: Newcomer,
-}
-
-/// A team organization that was decided on, and what to write for it.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Founded {
-    pub owner: PrincipalId,
-    pub device: DeviceId,
-    pub changes: Vec<Change>,
-}
-
-/// Decides a new team organization, in a store that holds none yet: its
-/// name and its owner, on the one device they founded it on. A store that
-/// holds an organization is left as it is, whoever asks.
-pub fn found(
-    host: &Host<'_>,
-    ids: &mut dyn IdSource,
-    context: &Context,
-    founding: &Founding,
-) -> Result<Founded, Refusal> {
-    // There is nobody here yet to ask the policy about. What managing an
-    // organization needs of a person, making one does too.
-    context.attested.suffices(true)?;
-    if host.facts.organization(host.organization).is_some() {
-        return Err(Refusal::AlreadyFounded);
+impl Newcomer {
+    /// Whether both keys are new here, and not the same one. A device that
+    /// signed with its person's key could not be taken away without it.
+    pub(super) fn check_keys(&self, host: &Host<'_>) -> Result<(), Refusal> {
+        if self.person_key == self.device_key
+            || host.facts.key_used(&self.person_key)
+            || host.facts.key_used(&self.device_key)
+        {
+            return Err(Refusal::KeyInUse);
+        }
+        Ok(())
     }
-    check_called(&founding.name).map_err(|why| Refusal::InvalidName(why.into()))?;
 
-    let owner = ids.principal();
-    let caller = Caller {
-        principal: owner.clone(),
-        device: None,
-        home: None,
-        acting: None,
-        context: context.clone(),
-    };
-    let mut draft = Draft::new(host, ids, &caller);
-    draft.changes.push(Change::Found {
-        name: founding.name.clone(),
-        facts: OrganizationFacts {
-            kind: OrganizationKind::Team,
-            person: None,
-        },
-    });
-    let device = draft.take_in(&owner, &founding.owner, Standing::Active, None)?;
-    // An owner is a member too: what an open channel gives members, and
-    // what a conversation asks of one, holds for them.
-    for name in [role::ORGANIZATION_OWNER, role::ORGANIZATION_MEMBER] {
-        draft.grant_to(&owner, name, &host.organization_ref())?;
+    /// Whether what they are called and what they came on are acceptable.
+    pub(super) fn check_said(&self) -> Result<(), Refusal> {
+        check_called(&self.display_name).map_err(|why| Refusal::InvalidName(why.into()))?;
+        // People come on their desktops. A phone and a person's own backend
+        // come later, each with rules of its own.
+        if self.device_kind.as_str() != DeviceKind::DESKTOP {
+            return Err(Refusal::Unsupported);
+        }
+        Ok(())
     }
-    Ok(Founded {
-        owner,
-        device,
-        changes: draft.finish(),
-    })
+
+    pub(super) fn check(&self, host: &Host<'_>) -> Result<(), Refusal> {
+        self.check_keys(host)?;
+        self.check_said()
+    }
+}
+
+/// Someone who comes in, under the ids they were given, and waits for a
+/// certificate.
+pub(super) struct Arrival<'a> {
+    pub(super) principal: &'a PrincipalId,
+    pub(super) device: &'a DeviceId,
+    pub(super) newcomer: &'a Newcomer,
+    pub(super) waits_until_ms: i64,
+    pub(super) certificate: Option<DeviceCertificate>,
+    pub(super) join: Option<Join>,
 }
 
 impl Draft<'_> {
-    /// Puts a newcomer in the directory under `id`, with the one device
-    /// they came on. They hold no role yet.
-    pub(super) fn take_in(
-        &mut self,
-        id: &PrincipalId,
-        newcomer: &Newcomer,
-        standing: Standing,
-        expires_at_ms: Option<i64>,
-    ) -> Result<DeviceId, Refusal> {
-        newcomer.check()?;
+    /// Takes someone in who was checked, and gives them a handle nobody else
+    /// has. They hold no role, and reach nothing until they are certified.
+    pub(super) fn take_in(&mut self, arrival: Arrival<'_>) -> Handle {
+        let Arrival {
+            principal,
+            device,
+            newcomer,
+            waits_until_ms,
+            certificate,
+            join,
+        } = arrival;
+        let handle = self.free_handle(&newcomer.display_name);
         self.changes.push(Change::AddPerson {
             facts: PrincipalFacts {
                 scope: self.host.scope(),
                 kind: PrincipalKind::known(PrincipalKind::PERSON),
-                standing,
+                standing: Standing::Pending,
                 owner: None,
-                expires_at_ms,
+                expires_at_ms: Some(waits_until_ms),
             },
-            person: Person {
-                id: id.clone(),
-                handle: newcomer.handle.clone(),
+            person: Box::new(Person {
+                id: principal.clone(),
+                key: newcomer.person_key,
+                handle: handle.clone(),
                 display_name: newcomer.display_name.clone(),
-                key: newcomer.key,
-            },
+                certificate: None,
+                join,
+            }),
         });
-        let device = self.ids.device();
         self.changes.push(Change::AddDevice(Device {
             id: device.clone(),
-            principal: id.clone(),
-            key: newcomer.device.key,
-            kind: newcomer.device.kind.clone(),
-            keystore: newcomer.device.keystore.clone(),
-            standing: Standing::Active,
+            principal: principal.clone(),
+            key: newcomer.device_key,
+            kind: newcomer.device_kind.clone(),
+            keystore: newcomer.keystore_class.clone(),
             added_at_ms: self.context.now_ms,
+            certificate,
         }));
-        Ok(device)
+        handle
+    }
+
+    /// The first handle for this name that nobody has. Someone who waited
+    /// under one until their time ran out is forgotten for it.
+    fn free_handle(&mut self, display_name: &str) -> Handle {
+        let mut turn = 1;
+        loop {
+            let handle = suggested(display_name, turn);
+            match self.host.facts.person_called(&handle) {
+                None => return handle,
+                Some(holder) if self.host.ran_out(&holder, self.context.now_ms) => {
+                    self.changes.push(Change::Forget(holder));
+                    return handle;
+                }
+                Some(_) => turn += 1,
+            }
+        }
+    }
+
+    /// Makes someone who waits a member, as `role` and by the owner's word
+    /// on exactly who they are here.
+    pub(super) fn certify(
+        &mut self,
+        person: &Person,
+        role: RoleName,
+        certificate: &MemberCertificate,
+    ) -> Result<(), Refusal> {
+        let certifies = certificate.statement == person.member(role.clone())
+            && self
+                .host
+                .trust(&self.host.owner_key()?)
+                .member(certificate)
+                .is_ok();
+        if !certifies {
+            return Err(Refusal::InvalidSignature("member_certificate".into()));
+        }
+        self.changes.push(Change::Certify(certificate.clone()));
+        let subject = Subject::Principal {
+            id: person.id.clone(),
+        };
+        self.grant(subject, role, &self.host.organization_ref())
     }
 
     pub(super) fn remove_member(
         &mut self,
         actor: &Actor,
-        person: &PrincipalId,
+        statement: &Departure,
     ) -> Result<Reply, Refusal> {
         self.allow(actor, action::MEMBER_REVOKE, &self.host.organization_ref())?;
-        self.host
+        let departed = &statement.statement;
+        let person = self
+            .host
             .facts
-            .person(person)
+            .person(&departed.principal)
             .ok_or(Refusal::UnknownPrincipal)?;
-        self.take_out(person, &actor.principal)
+        self.take_out(&person, DepartureKind::Removal, "removal", statement)
     }
 
-    pub(super) fn leave_organization(&mut self, actor: &Actor) -> Result<Reply, Refusal> {
+    pub(super) fn leave_organization(
+        &mut self,
+        actor: &Actor,
+        statement: &Departure,
+    ) -> Result<Reply, Refusal> {
         self.allow(
             actor,
             action::ORGANIZATION_LEAVE,
             &self.host.organization_ref(),
         )?;
-        self.take_out(&actor.principal, &actor.principal)
+        let person = self
+            .host
+            .facts
+            .person(&actor.principal)
+            .ok_or(Refusal::UnknownPrincipal)?;
+        self.take_out(&person, DepartureKind::Leave, "leave", statement)
     }
 
-    /// Ends `person`'s standing for good, at the word of `by`. Standing is
-    /// asked before any row, so every place they had is closed at once,
-    /// however many there are.
-    fn take_out(&mut self, person: &PrincipalId, by: &PrincipalId) -> Result<Reply, Refusal> {
-        if self.host.facts.tombstone(person).is_some() {
+    /// Ends `person`'s standing for good, on a statement of this kind that
+    /// whoever may sign it signed about them. It is kept as the proof. The
+    /// policy asks standing before any row, so every place they had is
+    /// closed at once, however many there are.
+    fn take_out(
+        &mut self,
+        person: &Person,
+        kind: DepartureKind,
+        called: &'static str,
+        statement: &Departure,
+    ) -> Result<Reply, Refusal> {
+        if self.host.facts.departure(&person.id).is_some() {
             return Ok(Reply::Done);
         }
-        let organization = self.host.organization_ref();
-        if self.holds(person, role::ORGANIZATION_OWNER, &organization)
-            && !self.another_owner_than(person)
-        {
-            return Err(Refusal::LastOwner);
+        let owner = self.host.owner().ok_or(DenyReason::UnknownOrganization)?;
+        if person.id == owner.id {
+            return Err(Refusal::OwnerStays);
         }
-        self.changes.push(Change::Remove(Tombstone {
-            person: person.clone(),
-            by: by.clone(),
-            at_ms: self.context.now_ms,
-        }));
+        let proves = statement.statement.kind == kind
+            && self
+                .host
+                .trust(&owner.key)
+                .departure(&person.id, &person.key, statement)
+                .is_ok();
+        if !proves {
+            return Err(Refusal::InvalidSignature(called.into()));
+        }
+        self.changes.push(Change::Depart(statement.clone()));
         // The rows that say what they were here go too, so whoever holds one
         // is someone who is here.
-        for row in self.host.facts.own_rows(person, &organization) {
+        let organization = self.host.organization_ref();
+        for row in self.host.facts.own_rows(&person.id, &organization) {
             self.changes.push(Change::RevokeRelation(row));
         }
-        let devices = self.host.facts.devices_of(person, MAX_DEVICES);
+        let devices = self.host.devices_of(&person.id);
         self.effects.push(Effect::CloseConnections {
             devices: devices.into_iter().map(|device| device.id).collect(),
         });
         Ok(Reply::Done)
     }
-
-    /// Whether someone other than `person` owns the organization now.
-    fn another_owner_than(&self, person: &PrincipalId) -> bool {
-        let owners = self.host.facts.holders(
-            &self.host.organization_ref(),
-            Some(&role::of(role::ORGANIZATION_OWNER)),
-            None,
-            MAX_PAGE,
-        );
-        owners
-            .iter()
-            .any(|owner| owner != person && self.may(owner, action::MEMBER_REVOKE))
-    }
 }
 
-impl Newcomer {
-    fn check(&self) -> Result<(), Refusal> {
-        check_called(&self.display_name).map_err(|why| Refusal::InvalidName(why.into()))?;
-        // People come on their desktops. A phone and a person's own backend
-        // come later, each with rules of its own.
-        if self.device.kind.as_str() != DeviceKind::DESKTOP {
-            return Err(Refusal::Unsupported);
-        }
-        // A device that signs with the person's key could not be taken away
-        // without taking the person's key too.
-        if self.device.key == self.key {
-            return Err(Refusal::KeyInUse);
-        }
-        Ok(())
-    }
+/// Whom to forget at `now_ms`: everyone who waited to be certified until
+/// their time ran out, and those who were turned away meanwhile. They never
+/// were members and left nothing behind. Whoever runs a host asks this now
+/// and then, and again while it names anyone.
+pub fn forgotten(host: &Host<'_>, now_ms: i64) -> Vec<Change> {
+    host.facts
+        .uncertified(None, MAX_PAGE)
+        .into_iter()
+        .filter(|person| host.ran_out(&person.id, now_ms))
+        .map(|person| Change::Forget(person.id))
+        .collect()
 }
 
-/// Someone in the directory, and what they are in the organization now.
+/// A member as others may check them: every word here is signed by the
+/// owner or by the member themselves.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Member {
-    #[serde(flatten)]
-    pub person: Person,
-    pub standing: Standing,
-    /// The roles they hold in the organization. None once removed.
-    pub roles: Vec<RoleName>,
+pub struct ListedMember {
+    pub certificate: MemberCertificate,
+    pub devices: Vec<DeviceCertificate>,
+    /// The proof that they are gone, when they are. They stay on the list,
+    /// since what they wrote is still there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub departure: Option<Departure>,
 }
 
-/// A page of the directory, in id order.
+/// A page of the members, in id order.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct PeoplePage {
-    pub people: Vec<Member>,
+pub struct MembersPage {
+    pub members: Vec<ListedMember>,
     /// The `after` of the next page, when there is one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next: Option<PrincipalId>,
 }
 
 impl Host<'_> {
-    /// A page of the directory, for whoever may read the organization:
-    /// everyone who is in it, and everyone who was, since what they wrote
-    /// is still there. Someone not yet confirmed is not in it.
-    pub(super) fn people_page(
+    /// Whose organization it is. `None` before it was founded.
+    pub(super) fn owner(&self) -> Option<Person> {
+        let charter = self.facts.charter()?;
+        self.facts.person(&charter.owner)
+    }
+
+    /// The key every certificate here goes back to.
+    pub(super) fn owner_key(&self) -> Result<PublicKey, Refusal> {
+        let owner = self.owner().ok_or(DenyReason::UnknownOrganization)?;
+        Ok(owner.key)
+    }
+
+    pub(super) fn trust<'a>(&'a self, owner_key: &'a PublicKey) -> Trust<'a> {
+        Trust {
+            organization: self.organization,
+            owner_key,
+            keys: self.keys,
+        }
+    }
+
+    pub(super) fn devices_of(&self, person: &PrincipalId) -> Vec<Device> {
+        self.facts.devices_of(person, MAX_DEVICES)
+    }
+
+    /// Whether someone waited to be certified until their time ran out. A
+    /// member's standing has no such time.
+    pub(super) fn ran_out(&self, person: &PrincipalId, now_ms: i64) -> bool {
+        self.facts
+            .principal(person)
+            .and_then(|facts| facts.expires_at_ms)
+            .is_some_and(|until| until <= now_ms)
+    }
+
+    /// Tells a caller who is gone that they are, with the proof, whatever
+    /// they ask. One who was never certified is told only until the time
+    /// they had ran out: after that the host knows nothing of them.
+    pub(super) fn still_here(&self, caller: &PrincipalId, now_ms: i64) -> Result<(), Refusal> {
+        match self.facts.departure(caller) {
+            None => Ok(()),
+            Some(_) if self.ran_out(caller, now_ms) => Err(DenyReason::UnknownPrincipal.into()),
+            Some(proof) => Err(Refusal::Revoked {
+                proof: Box::new(proof),
+            }),
+        }
+    }
+
+    /// A page of the members, for whoever may read the organization.
+    pub(super) fn members_page(
         &self,
         actor: &Actor,
         context: &Context,
         after: Option<&PrincipalId>,
         limit: usize,
-    ) -> Result<PeoplePage, Refusal> {
+    ) -> Result<MembersPage, Refusal> {
         self.allow(
             actor,
             action::of(action::ORGANIZATION_READ),
@@ -264,34 +328,38 @@ impl Host<'_> {
             context,
         )?;
         let limit = limit.clamp(1, MAX_PAGE);
-        let mut found = self.facts.people(after, limit + 1);
+        let mut found = self.facts.certified(after, limit + 1);
         let more = found.len() > limit;
         found.truncate(limit);
         let next = found.last().filter(|_| more).map(|last| last.id.clone());
-        let people = found
+        let members = found
             .into_iter()
-            .filter_map(|person| self.member(person))
+            .filter_map(|person| {
+                Some(ListedMember {
+                    devices: self
+                        .devices_of(&person.id)
+                        .into_iter()
+                        .filter_map(|device| device.certificate)
+                        .collect(),
+                    departure: self.facts.departure(&person.id),
+                    certificate: person.certificate?,
+                })
+            })
             .collect();
-        Ok(PeoplePage { people, next })
+        Ok(MembersPage { members, next })
     }
+}
 
-    fn member(&self, person: Person) -> Option<Member> {
-        let standing = self.facts.principal(&person.id)?.standing;
-        let mut roles: Vec<RoleName> = match standing {
-            Standing::Active => self
-                .facts
-                .own_rows(&person.id, &self.organization_ref())
-                .into_iter()
-                .map(|row| row.role)
-                .collect(),
-            Standing::Removed => Vec::new(),
-            Standing::Pending | Standing::Unknown => return None,
-        };
-        roles.sort();
-        Some(Member {
-            person,
-            standing,
-            roles,
-        })
+impl Person {
+    /// What the owner certifies of them, as `role`.
+    pub(super) fn member(&self, role: RoleName) -> Member {
+        Member {
+            principal: self.id.clone(),
+            person_key: self.key,
+            role,
+            handle: self.handle.clone(),
+            display_name: self.display_name.clone(),
+            serial: 1,
+        }
     }
 }

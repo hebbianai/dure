@@ -7,12 +7,13 @@ use crate::audit::{AuditEntry, AuditRecord};
 use crate::conversation::{Conversation, Delivery, Message, Range};
 use crate::file::Upload;
 use crate::id::{
-    AgentRef, AttachmentId, ClientId, DeliveryId, Handle, HomeId, LimitKind, PrincipalId,
+    AgentRef, AttachmentId, ClientId, DeliveryId, Handle, HomeId, InviteId, LimitKind, PrincipalId,
     ResourceId,
 };
+use crate::identity::{Departure, PublicKey};
+use crate::member::{Charter, Device, Invite, Person};
 use crate::notify::NotificationPref;
 use crate::policy::PolicyFacts;
-use crate::principal::{Device, Person, Tombstone};
 use crate::retention::Retention;
 
 /// One organization, as its host's store holds it. Every method is a keyed
@@ -20,22 +21,42 @@ use crate::retention::Retention;
 /// organization's messages: a message's parent is its conversation and its
 /// owner is its author; an agent's owner is the person it belongs to.
 pub trait HostFacts: PolicyFacts {
-    /// A person of the directory, whatever their standing.
+    /// What the organization was founded as, once it was.
+    fn charter(&self) -> Option<Charter>;
+
+    /// A person on record, whatever their standing.
     fn person(&self, id: &PrincipalId) -> Option<Person>;
 
-    /// Who is called `handle` now. Someone who was removed is not: their
-    /// handle is free again.
+    /// Who has `handle` now: a member, or someone who waits. Whoever is gone
+    /// has none any more.
     fn person_called(&self, handle: &Handle) -> Option<PrincipalId>;
 
-    /// That `person` was removed, and by whom, once they were.
-    fn tombstone(&self, person: &PrincipalId) -> Option<Tombstone>;
+    /// The people who have a certificate, gone or not, in id order after
+    /// `after`, at most `limit`.
+    fn certified(&self, after: Option<&PrincipalId>, limit: usize) -> Vec<Person>;
 
-    /// The people of the directory in id order, after `after`, at most
-    /// `limit`.
-    fn people(&self, after: Option<&PrincipalId>, limit: usize) -> Vec<Person>;
+    /// The people who have none: who waits for one, or was turned away. In
+    /// id order after `after`, at most `limit`.
+    fn uncertified(&self, after: Option<&PrincipalId>, limit: usize) -> Vec<Person>;
 
     /// The devices of `person`, at most `limit`.
     fn devices_of(&self, person: &PrincipalId, limit: usize) -> Vec<Device>;
+
+    /// The proof that `person` is gone, once they are.
+    fn departure(&self, person: &PrincipalId) -> Option<Departure>;
+
+    /// Whether `key` is the key of a person, a device or an invite on
+    /// record.
+    fn key_used(&self, key: &PublicKey) -> bool;
+
+    fn invite(&self, id: &InviteId) -> Option<Invite>;
+
+    /// The invite whose own key is `key`.
+    fn invite_by_key(&self, key: &PublicKey) -> Option<Invite>;
+
+    /// How many invites nobody used and whose time is not over at `now_ms`,
+    /// counted up to `limit`.
+    fn open_invites(&self, now_ms: i64, limit: usize) -> usize;
 
     fn conversation(&self, id: &ResourceId) -> Option<Conversation>;
 

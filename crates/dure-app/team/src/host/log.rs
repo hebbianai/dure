@@ -154,13 +154,18 @@ fn logged(policy: &Policy, change: &Change) -> Option<Happened> {
             })
         }
         // Nothing a reader of a conversation sees: the organization, its
-        // people and their devices, an agent's registration and chain, a file no message carries, deliveries, what one
+        // people, their devices and their invites, an agent's registration and chain, a file no message carries, deliveries, what one
         // person chose to be alerted by and their alerts, what is set for
         // retention, limits and counts, read marks, the log.
-        Change::Found { .. }
+        Change::Found(_)
         | Change::AddPerson { .. }
         | Change::AddDevice(_)
-        | Change::Remove(_)
+        | Change::Certify(_)
+        | Change::CertifyDevice(_)
+        | Change::AddInvite { .. }
+        | Change::UseInvite { .. }
+        | Change::Depart(_)
+        | Change::Forget(_)
         | Change::AddAgent { .. }
         | Change::Requested { .. }
         | Change::PutUpload(_)

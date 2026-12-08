@@ -21,6 +21,7 @@ pub mod home;
 pub mod host;
 pub mod id;
 pub mod identity;
+pub mod member;
 pub mod memory;
 pub mod names;
 pub mod notify;

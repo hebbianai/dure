@@ -52,6 +52,9 @@ names!(
         ORGANIZATION_MANAGE = "organization.manage",
         ORGANIZATION_READ = "organization.read",
         ORGANIZATION_LEAVE = "organization.leave",
+        ORGANIZATION_JOIN = "organization.join",
+        MEMBER_INVITE = "member.invite",
+        MEMBER_CONFIRM = "member.confirm",
         MEMBER_REVOKE = "member.revoke",
         AUDIT_READ = "audit.read",
     ]
@@ -65,6 +68,7 @@ names!(
         ORGANIZATION_OWNER = "organization.owner",
         ORGANIZATION_MEMBER = "organization.member",
         ORGANIZATION_VIEWER = "organization.viewer",
+        INVITE_JOIN = "invite.join",
         CONVERSATION_MEMBER = "conversation.member",
         CONVERSATION_VIEWER = "conversation.viewer",
         CONVERSATION_MODERATOR = "conversation.moderator",
@@ -102,6 +106,7 @@ names!(
         AGENT_QUEUED = "agent.queued",
         MEMBER_STORAGE = "member.storage",
         AGENT_RUN = "conversation.agent_run",
+        ORGANIZATION_INVITES = "organization.invites",
     ]
 );
 

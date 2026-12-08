@@ -3,7 +3,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::id::{Action, DeviceId, PrincipalId, PrincipalKind, RelationId, RoleName};
+use crate::id::{
+    Action, DeviceId, KeystoreClass, PrincipalId, PrincipalKind, RelationId, RoleName,
+};
 use crate::policy::facts::{MAX_SET_ROWS, PolicyFacts};
 use crate::policy::relation::{RelationRow, SetRef, Subject};
 use crate::policy::vocabulary::{ActionSpec, MAX_ANCESTRY, Policy};
@@ -268,13 +270,7 @@ fn evaluate(
         && admitted.organization == Some(OrganizationKind::Team)
         && admitted.principal.kind.is(PrincipalKind::PERSON)
     {
-        // Where another program could have used the device's key, neither
-        // its signature nor what it says of the person is their word.
-        let attested = if admitted.key_bound {
-            context.attested
-        } else {
-            Attested::No
-        };
+        let attested = policy.proved(admitted.keystore.as_ref(), context.attested);
         attested.suffices(spec.needs_presence)?;
     }
 
@@ -294,10 +290,8 @@ struct Check<'a> {
 
 struct Admitted {
     principal: PrincipalFacts,
-    /// Whether what the device proved is the person's word, by the class of
-    /// its keystore. Asked about a person and not about a request of
-    /// theirs, there is no device to doubt.
-    key_bound: bool,
+    /// What guards the keys of the device the request came from.
+    keystore: Option<KeystoreClass>,
     organization: Option<OrganizationKind>,
     valid_until_ms: Option<i64>,
 }
@@ -332,7 +326,7 @@ impl Check<'_> {
             return Err(DenyReason::Standing);
         }
         let mut valid_until_ms = principal.expires_at_ms;
-        let mut key_bound = true;
+        let mut keystore = None;
         if let Some(device) = device {
             let device = self.facts.device(device).ok_or(DenyReason::Device)?;
             if &device.principal != id
@@ -342,7 +336,7 @@ impl Check<'_> {
                 return Err(DenyReason::Device);
             }
             valid_until_ms = earliest(valid_until_ms, device.expires_at_ms);
-            key_bound = self.policy.binds(&device.keystore);
+            keystore = Some(device.keystore);
         }
         let organization = match &self.resource.scope {
             Scope::Home(_) => None,
@@ -362,7 +356,7 @@ impl Check<'_> {
         };
         Ok(Admitted {
             principal,
-            key_bound,
+            keystore,
             organization,
             valid_until_ms,
         })

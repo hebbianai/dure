@@ -6,6 +6,7 @@ use crate::conversation::{Conversation, ConversationKind, Visibility, check_name
 use crate::id::{ClientId, PrincipalId, PrincipalKind, ResourceId, RoleName};
 use crate::names::{action, role};
 use crate::policy::{Actor, SetRef, Subject};
+use crate::resource::ResourceRef;
 
 impl Draft<'_> {
     /// The role a person holds in a conversation someone else puts them
@@ -88,7 +89,11 @@ impl Draft<'_> {
                 object: organization.clone(),
                 role,
             };
-            self.grant(Subject::Set(set), role::CONVERSATION_MODERATOR, &channel)?;
+            self.grant(
+                Subject::Set(set),
+                role::of(role::CONVERSATION_MODERATOR),
+                &channel,
+            )?;
         }
         if visibility == Visibility::Open {
             // What an open channel gives the organization: its own rows, on
@@ -101,7 +106,7 @@ impl Draft<'_> {
                     object: organization.clone(),
                     role: role::of(members),
                 };
-                self.grant(Subject::Set(set), gives, &channel)?;
+                self.grant(Subject::Set(set), role::of(gives), &channel)?;
             }
         }
         Ok(Reply::Conversation { id: id.clone() })
@@ -210,11 +215,22 @@ impl Draft<'_> {
         if !self.may(person, action::ORGANIZATION_READ) {
             return Err(Refusal::NotInOrganization);
         }
-        let place = self.place_of(person);
-        if !self.holds(person, place, &channel) {
-            self.grant_to(person, place, &channel)?;
-        }
+        self.put_in(person, &channel)?;
         Ok(Reply::Done)
+    }
+
+    /// Puts `person` in a channel as what they are in the organization, if
+    /// they are not there already.
+    pub(super) fn put_in(
+        &mut self,
+        person: &PrincipalId,
+        channel: &ResourceRef,
+    ) -> Result<(), Refusal> {
+        let place = self.place_of(person);
+        if !self.holds(person, place, channel) {
+            self.grant_to(person, place, channel)?;
+        }
+        Ok(())
     }
 
     /// Whether `person` takes part in the organization's conversations,
@@ -223,12 +239,17 @@ impl Draft<'_> {
         self.may(person, action::CONVERSATION_CREATE)
     }
 
-    /// Whether `person` may do `name` in the organization now, whoever is
-    /// asking about them ([`Host::may`]).
-    pub(super) fn may(&self, person: &PrincipalId, name: &'static str) -> bool {
-        let organization = self.host.organization_ref();
-        self.host
-            .may(person, action::of(name), &organization, self.context.now_ms)
+    /// Whether `person` may do `name` in the organization, whoever is asking
+    /// about them ([`Host::may`]), once what was drafted so far is written:
+    /// someone this transition makes a member is one.
+    fn may(&self, person: &PrincipalId, name: &'static str) -> bool {
+        self.host.may_by(
+            &self.staged(),
+            person,
+            action::of(name),
+            &self.host.organization_ref(),
+            self.context.now_ms,
+        )
     }
 
     pub(super) fn leave(

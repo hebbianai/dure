@@ -21,6 +21,7 @@ pub fn decide(
     caller: &Caller,
     command: &Command,
 ) -> Result<Outcome, Refusal> {
+    host.still_here(&caller.principal, caller.context.now_ms)?;
     let mut draft = Draft::new(host, ids, caller);
     let reply = draft.carry_out(command)?;
     let effects = std::mem::take(&mut draft.effects);
@@ -105,8 +106,18 @@ impl<'a> Draft<'a> {
                 conversation,
                 person,
             } => self.add_member(&self.actor()?, conversation, person),
-            Command::RemoveMember { person } => self.remove_member(&self.actor()?, person),
-            Command::LeaveOrganization => self.leave_organization(&self.themselves()?),
+            Command::Seal {
+                owner_certificate,
+                device_certificate,
+            } => self.seal(owner_certificate, device_certificate),
+            Command::Invite { statement } => self.invite(&self.actor()?, statement),
+            Command::ConfirmMember { certificate } => {
+                self.confirm_member(&self.actor()?, certificate)
+            }
+            Command::RemoveMember { statement } => self.remove_member(&self.actor()?, statement),
+            Command::LeaveOrganization { statement } => {
+                self.leave_organization(&self.themselves()?, statement)
+            }
             Command::SeatAgent {
                 conversation,
                 agent,
@@ -240,21 +251,17 @@ impl<'a> Draft<'a> {
     pub(super) fn grant(
         &mut self,
         subject: Subject,
-        name: &'static str,
+        role: RoleName,
         on: &ResourceRef,
     ) -> Result<(), Refusal> {
         let row = RelationRow {
             id: self.ids.relation(),
             subject,
-            role: role::of(name),
+            role,
             object: on.clone(),
             condition: Condition::default(),
         };
-        let staged = Staged {
-            facts: self.host.facts,
-            changes: &self.changes,
-        };
-        check_row(self.host.policy, &staged, &row).map_err(Refusal::Row)?;
+        check_row(self.host.policy, &self.staged(), &row).map_err(Refusal::Row)?;
         self.changes.push(Change::AddRelation(row));
         Ok(())
     }
@@ -269,9 +276,17 @@ impl<'a> Draft<'a> {
             Subject::Principal {
                 id: principal.clone(),
             },
-            name,
+            role::of(name),
             on,
         )
+    }
+
+    /// The facts as they will be once what was drafted so far is written.
+    pub(super) fn staged(&self) -> Staged<'_> {
+        Staged {
+            facts: self.host.facts,
+            changes: &self.changes,
+        }
     }
 
     /// Whether `principal` holds `name` on `on` by a stored row of its own.
@@ -414,6 +429,7 @@ mod tests {
             policy: &policy,
             facts: &store,
             organization: &organization,
+            keys: &crate::memory::NoKeys,
         };
         let caller = Caller {
             principal: owner,

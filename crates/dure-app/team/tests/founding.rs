@@ -1,128 +1,255 @@
-//! Making a team organization: what it starts with, and who may make one.
+//! Making a team organization: it is founded, and its owner seals it.
 
 mod support;
 
+use std::rc::Rc;
+
 use dure_team::conversation::Visibility;
-use dure_team::host::{Answer, Command, HostFacts, Newcomer, Query, Refusal, Reply};
-use dure_team::id::{ClientId, DeviceKind, KeystoreClass, PrincipalId};
+use dure_team::host::{
+    Answer, Command, Founded, Founding, HostFacts, Newcomer, Query, Refusal, Reply, SEAL_WITHIN_MS,
+};
+use dure_team::id::{ClientId, DeviceKind, KeystoreClass};
+use dure_team::identity::Member;
 use dure_team::memory::MemoryHost;
-use dure_team::policy::{Attested, Context, DenyReason, Policy, PolicyFacts};
+use dure_team::policy::{Attested, DenyReason, Policy, PolicyFacts};
 use dure_team::principal::{OrganizationKind, Standing};
-use support::member::{founding, newcomer, on_device};
+use support::keys::TestKeys;
+use support::member::{
+    Team, device_certificate, founding, newcomer, on_device, owner_certificate, role, signed,
+};
 use support::world::{HARBOR, NOW, org};
 
-fn present() -> Context {
-    Context {
-        now_ms: NOW,
-        attested: Attested::Present,
+fn empty() -> MemoryHost {
+    MemoryHost::empty(org(HARBOR)).with_keys(Rc::new(TestKeys::default()))
+}
+
+fn mina() -> Newcomer {
+    newcomer("mina", "Mina Park")
+}
+
+/// The command that seals what was founded, signed as it should be.
+fn seal(founded: &Founded, owner: &Newcomer) -> Command {
+    Command::Seal {
+        owner_certificate: Box::new(owner_certificate(founded, owner, "mina person")),
+        device_certificate: Box::new(device_certificate(
+            &founded.principal,
+            &founded.device,
+            owner,
+            "mina person",
+        )),
+    }
+}
+
+/// Harbor as it is between the two steps.
+fn unsealed(owner: &Newcomer) -> (Policy, MemoryHost, Founded) {
+    let policy = Policy::v1();
+    let mut host = empty();
+    let founded = host
+        .found(&policy, NOW, &founding("Harbor", owner.clone()))
+        .expect("founded");
+    (policy, host, founded)
+}
+
+fn everyone() -> Query {
+    Query::Members {
+        after: None,
+        limit: 50,
     }
 }
 
 #[test]
-fn a_new_organization_has_its_owner_and_nobody_else() {
-    let policy = Policy::v1();
-    let mut host = MemoryHost::empty(org(HARBOR));
-    let founding = founding("Harbor", newcomer("mina", "Mina Park"));
-    let founded = host
-        .found(&policy, &present(), &founding)
-        .expect("the organization is founded");
+fn a_sealed_organization_has_its_owner_and_nobody_else() {
+    let (policy, mut host, founded) = unsealed(&mina());
+    assert_eq!(founded.handle.as_str(), "mina-park");
+    let caller = on_device(&founded.principal, &founded.device, Attested::Present);
+    assert_eq!(
+        host.run(&policy, &caller, &seal(&founded, &mina())),
+        Ok(Reply::Done)
+    );
 
-    let organization = PolicyFacts::organization(&host, &org(HARBOR)).expect("it exists");
-    assert_eq!(organization.kind, OrganizationKind::Team);
-    assert_eq!(organization.person, None);
+    let charter = host.charter().expect("it was founded");
+    assert_eq!(charter.name, "Harbor");
+    assert_eq!(charter.kind, OrganizationKind::Team);
+    assert_eq!(charter.owner, founded.principal);
 
-    let caller = on_device(&founded.owner, &founded.device, Attested::Present);
-    let everyone = Query::People {
-        after: None,
-        limit: 50,
+    let Ok(Answer::Members(page)) = host.ask(&policy, &caller, &everyone()) else {
+        panic!("the owner reads the members");
     };
-    let Ok(Answer::People(page)) = host.ask(&policy, &caller, &everyone) else {
-        panic!("the owner reads the directory");
-    };
-    assert_eq!(page.people.len(), 1);
     assert_eq!(page.next, None);
-    let owner = &page.people[0];
-    assert_eq!(owner.person.id, founded.owner);
-    assert_eq!(owner.person.handle.as_str(), "mina");
-    assert_eq!(owner.person.display_name, "Mina Park");
-    assert_eq!(owner.person.key, founding.owner.key);
-    assert_eq!(owner.standing, Standing::Active);
-    let roles: Vec<&str> = owner.roles.iter().map(|role| role.as_str()).collect();
-    assert_eq!(roles, ["organization.member", "organization.owner"]);
+    assert_eq!(page.members.len(), 1);
+    let owner = &page.members[0];
+    let certified = owner_certificate(&founded, &mina(), "mina person");
+    assert_eq!(owner.certificate, certified);
+    assert_eq!(owner.certificate.statement.role, role("organization.owner"));
+    assert_eq!(owner.devices.len(), 1);
+    assert_eq!(owner.devices[0].statement.device, founded.device);
+    assert_eq!(owner.departure, None);
 
-    // The one device is the one it was founded on, as it said it is.
-    let devices = host.devices_of(&founded.owner, 10);
-    assert_eq!(devices.len(), 1);
-    assert_eq!(devices[0].id, founded.device);
-    assert_eq!(devices[0].key, founding.owner.device.key);
-    assert_eq!(devices[0].kind.as_str(), DeviceKind::DESKTOP);
-    assert_eq!(devices[0].keystore.as_str(), KeystoreClass::OS_BOUND);
-    assert_eq!(devices[0].standing, Standing::Active);
-    assert_eq!(devices[0].added_at_ms, NOW);
-    assert!(host.rows().len() == 2 && host.log().is_empty());
-}
-
-#[test]
-fn its_owner_uses_it_on_the_device_it_was_founded_on() {
-    let policy = Policy::v1();
-    let mut host = MemoryHost::empty(org(HARBOR));
-    let founded = host
-        .found(
-            &policy,
-            &present(),
-            &founding("Harbor", newcomer("mina", "Mina")),
-        )
-        .expect("founded");
+    // She uses it on the device she founded it on.
     let create = Command::CreateChannel {
         name: "general".to_string(),
         visibility: Visibility::Open,
         client_id: ClientId::new("c-1").expect("valid"),
     };
-    let signed = on_device(&founded.owner, &founded.device, Attested::Signed);
+    let signed = on_device(&founded.principal, &founded.device, Attested::Signed);
     let made = host.run(&policy, &signed, &create);
     assert!(matches!(made, Ok(Reply::Conversation { .. })), "{made:?}");
 }
 
 #[test]
-fn founding_needs_the_person_there() {
-    let policy = Policy::v1();
+fn an_organization_that_is_not_sealed_answers_nobody() {
+    let (policy, mut host, founded) = unsealed(&mina());
+    let caller = on_device(&founded.principal, &founded.device, Attested::Present);
+    let not_yet = Refusal::Denied(DenyReason::Standing);
+    assert_eq!(
+        host.ask(&policy, &caller, &everyone()),
+        Err(not_yet.clone())
+    );
+    let create = Command::CreateChannel {
+        name: "general".to_string(),
+        visibility: Visibility::Open,
+        client_id: ClientId::new("c-1").expect("valid"),
+    };
+    assert_eq!(host.run(&policy, &caller, &create), Err(not_yet));
+    assert!(host.rows().is_empty());
+}
+
+#[test]
+fn sealing_needs_the_owner_there_on_a_keystore_that_binds_their_key() {
+    let (policy, mut host, founded) = unsealed(&mina());
     for (attested, reason) in [
         (Attested::No, DenyReason::NeedsAttestation),
         (Attested::Signed, DenyReason::NeedsPresence),
     ] {
-        let mut host = MemoryHost::empty(org(HARBOR));
-        let context = Context {
-            now_ms: NOW,
-            attested,
-        };
-        let founded = host.found(
-            &policy,
-            &context,
-            &founding("Harbor", newcomer("mina", "Mina")),
-        );
-        assert_eq!(founded.err(), Some(Refusal::Denied(reason)));
-        assert!(PolicyFacts::organization(&host, &org(HARBOR)).is_none());
-        assert_eq!(host.written(), 0);
+        let caller = on_device(&founded.principal, &founded.device, attested);
+        let refused = host.run(&policy, &caller, &seal(&founded, &mina()));
+        assert_eq!(refused, Err(Refusal::Denied(reason)));
     }
+    // On no device, and as someone else.
+    let mut caller = on_device(&founded.principal, &founded.device, Attested::Present);
+    caller.device = None;
+    assert_eq!(
+        host.run(&policy, &caller, &seal(&founded, &mina())),
+        Err(Refusal::Denied(DenyReason::Device))
+    );
+    let theo = on_device(
+        &support::world::principal("prn-theo"),
+        &founded.device,
+        Attested::Present,
+    );
+    assert_eq!(
+        host.run(&policy, &theo, &seal(&founded, &mina())),
+        Err(Refusal::Denied(DenyReason::NoGrant))
+    );
+
+    // Whoever could copy the key could also claim the person is there.
+    let mut unbound = mina();
+    unbound.keystore_class = KeystoreClass::new(KeystoreClass::OS_UNBOUND).expect("valid");
+    let (policy, mut host, founded) = unsealed(&unbound);
+    let caller = on_device(&founded.principal, &founded.device, Attested::Present);
+    assert_eq!(
+        host.run(&policy, &caller, &seal(&founded, &unbound)),
+        Err(Refusal::Denied(DenyReason::NeedsAttestation))
+    );
+}
+
+#[test]
+fn an_organization_is_sealed_with_what_its_owner_signed_about_themselves() {
+    let (_, _, founded) = unsealed(&mina());
+    let changed = |change: &dyn Fn(&mut Member)| {
+        let mut statement = owner_certificate(&founded, &mina(), "mina person").statement;
+        change(&mut statement);
+        signed(&org(HARBOR), "mina person", statement)
+    };
+    let wrong = [
+        owner_certificate(&founded, &mina(), "theo person"),
+        changed(&|member| member.role = role("organization.member")),
+        changed(&|member| member.display_name = "Theo".to_string()),
+        changed(&|member| member.serial = 2),
+        changed(&|member| member.person_key = TestKeys::public("theo person")),
+    ];
+    for owner_certificate in wrong {
+        let (policy, mut host, founded) = unsealed(&mina());
+        let Command::Seal {
+            device_certificate, ..
+        } = seal(&founded, &mina())
+        else {
+            unreachable!("a seal");
+        };
+        let seal = Command::Seal {
+            owner_certificate: Box::new(owner_certificate),
+            device_certificate,
+        };
+        let caller = on_device(&founded.principal, &founded.device, Attested::Present);
+        assert_eq!(
+            host.run(&policy, &caller, &seal),
+            Err(Refusal::InvalidSignature("member_certificate".into()))
+        );
+        assert!(host.rows().is_empty());
+    }
+
+    // The device's certificate is hers too, about the device she came on.
+    let mut other = mina();
+    other.device_key = TestKeys::public("another device");
+    for (newcomer, key) in [(mina(), "theo person"), (other, "mina person")] {
+        let (policy, mut host, founded) = unsealed(&mina());
+        let certificate = device_certificate(&founded.principal, &founded.device, &newcomer, key);
+        let seal = Command::Seal {
+            owner_certificate: Box::new(owner_certificate(&founded, &mina(), "mina person")),
+            device_certificate: Box::new(certificate),
+        };
+        let caller = on_device(&founded.principal, &founded.device, Attested::Present);
+        assert_eq!(
+            host.run(&policy, &caller, &seal),
+            Err(Refusal::InvalidSignature("device_certificate".into()))
+        );
+    }
+}
+
+#[test]
+fn sealing_again_changes_nothing() {
+    let (policy, mut host, founded) = unsealed(&mina());
+    let caller = on_device(&founded.principal, &founded.device, Attested::Present);
+    let seal = seal(&founded, &mina());
+    assert_eq!(host.run(&policy, &caller, &seal), Ok(Reply::Done));
+    let written = host.written();
+    assert_eq!(host.run(&policy, &caller, &seal), Ok(Reply::Done));
+    assert_eq!(host.written(), written);
+}
+
+#[test]
+fn an_organization_that_waits_too_long_is_not_sealed() {
+    let (policy, mut host, founded) = unsealed(&mina());
+    let mut caller = on_device(&founded.principal, &founded.device, Attested::Present);
+    caller.context.now_ms = NOW + SEAL_WITHIN_MS;
+    assert_eq!(
+        host.run(&policy, &caller, &seal(&founded, &mina())),
+        Err(Refusal::Denied(DenyReason::Standing))
+    );
+    caller.context.now_ms -= 1;
+    assert_eq!(
+        host.run(&policy, &caller, &seal(&founded, &mina())),
+        Ok(Reply::Done)
+    );
+    // Sealed, it stays.
+    caller.context.now_ms = NOW + 100 * SEAL_WITHIN_MS;
+    assert!(host.ask(&policy, &caller, &everyone()).is_ok());
 }
 
 #[test]
 fn an_organization_is_founded_once() {
     let policy = Policy::v1();
-    let mut host = MemoryHost::empty(org(HARBOR));
-    let mina = founding("Harbor", newcomer("mina", "Mina"));
-    let founded = host.found(&policy, &present(), &mina).expect("founded");
-    let written = host.written();
-
+    let mut team = Team::founded("mina");
+    let written = team.host.written();
     // Neither again by its owner nor by someone else with their own keys.
-    for again in [mina, founding("Harbor", newcomer("theo", "Theo"))] {
-        assert_eq!(
-            host.found(&policy, &present(), &again).err(),
-            Some(Refusal::AlreadyFounded)
-        );
+    for again in ["mina", "theo"] {
+        let refused = team
+            .host
+            .found(&policy, NOW, &founding("Harbor", newcomer(again, again)));
+        assert_eq!(refused.err(), Some(Refusal::AlreadyFounded));
     }
-    assert_eq!(host.written(), written);
-    assert!(host.person(&founded.owner).is_some());
+    assert_eq!(team.host.written(), written);
+    assert_eq!(team.standing("mina"), Some(Standing::Active));
 
     // Nor over a personal organization.
     let mut personal = support::world::organization(
@@ -130,11 +257,7 @@ fn an_organization_is_founded_once() {
         OrganizationKind::Personal,
         &[("prn-mina", &["organization.owner"])],
     );
-    let refused = personal.found(
-        &policy,
-        &present(),
-        &founding("Harbor", newcomer("theo", "Theo")),
-    );
+    let refused = personal.found(&policy, NOW, &founding("Harbor", newcomer("theo", "Theo")));
     assert_eq!(refused.err(), Some(Refusal::AlreadyFounded));
     let kind = PolicyFacts::organization(&personal, &org("org-mina")).map(|org| org.kind);
     assert_eq!(kind, Some(OrganizationKind::Personal));
@@ -142,15 +265,13 @@ fn an_organization_is_founded_once() {
 
 #[test]
 fn what_a_founder_says_of_themselves_is_checked() {
-    let policy = Policy::v1();
-    let mina = || newcomer("mina", "Mina");
     let with = |change: &dyn Fn(&mut Newcomer)| {
         let mut newcomer = mina();
         change(&mut newcomer);
         founding("Harbor", newcomer)
     };
     let long = "n".repeat(81);
-    let cases = [
+    let cases: [(Founding, Refusal, &str); 7] = [
         (
             founding("", mina()),
             Refusal::InvalidName("empty".into()),
@@ -177,19 +298,19 @@ fn what_a_founder_says_of_themselves_is_checked() {
             "a name of two lines",
         ),
         (
-            with(&|newcomer| newcomer.device.kind = DeviceKind::new("backend").expect("valid")),
+            with(&|newcomer| newcomer.device_kind = DeviceKind::new("backend").expect("valid")),
             Refusal::Unsupported,
             "a backend, which never holds a person's key",
         ),
         (
-            with(&|newcomer| newcomer.device.key = newcomer.key),
+            with(&|newcomer| newcomer.device_key = newcomer.person_key),
             Refusal::KeyInUse,
             "a device that signs with the person's key",
         ),
     ];
     for (founding, refusal, what) in cases {
-        let mut host = MemoryHost::empty(org(HARBOR));
-        let founded = host.found(&policy, &present(), &founding);
+        let mut host = empty();
+        let founded = host.found(&Policy::v1(), NOW, &founding);
         assert_eq!(founded.err(), Some(refusal), "{what}");
         assert_eq!(host.written(), 0, "{what}");
     }
@@ -198,15 +319,9 @@ fn what_a_founder_says_of_themselves_is_checked() {
 /// An organization that was never founded answers nobody.
 #[test]
 fn nobody_is_in_an_organization_before_it_is_founded() {
-    let policy = Policy::v1();
-    let host = MemoryHost::empty(org(HARBOR));
     let caller = support::world::caller("prn-mina");
-    let everyone = Query::People {
-        after: None::<PrincipalId>,
-        limit: 50,
-    };
     assert_eq!(
-        host.ask(&policy, &caller, &everyone),
+        empty().ask(&Policy::v1(), &caller, &everyone()),
         Err(Refusal::Denied(DenyReason::UnknownPrincipal))
     );
 }

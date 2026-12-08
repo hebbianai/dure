@@ -31,14 +31,24 @@ impl Staged<'_> {
 
 impl PolicyFacts for Staged<'_> {
     fn principal(&self, id: &PrincipalId) -> Option<PrincipalFacts> {
-        let drafted = self.changes.iter().find_map(|change| match change {
-            Change::AddAgent {
-                id: added, facts, ..
-            } if added == id => Some(facts.clone()),
-            Change::AddPerson { facts, person } if &person.id == id => Some(facts.clone()),
-            _ => None,
-        });
-        drafted.or_else(|| self.facts.principal(id))
+        let stored = self.facts.principal(id);
+        self.changes
+            .iter()
+            .fold(stored, |known, change| match change {
+                Change::AddAgent {
+                    id: added, facts, ..
+                } if added == id => Some(facts.clone()),
+                Change::AddPerson { facts, person } if &person.id == id => Some(facts.clone()),
+                Change::AddInvite { facts, invite }
+                    if &PrincipalId::of_invite(&invite.id) == id =>
+                {
+                    Some(facts.clone())
+                }
+                Change::Certify(certificate) if &certificate.statement.principal == id => {
+                    known.map(PrincipalFacts::certified)
+                }
+                _ => known,
+            })
     }
 
     fn device(&self, id: &DeviceId) -> Option<DeviceFacts> {
@@ -47,7 +57,7 @@ impl PolicyFacts for Staged<'_> {
 
     fn organization(&self, id: &OrgId) -> Option<OrganizationFacts> {
         let drafted = self.changes.iter().find_map(|change| match change {
-            Change::Found { facts, .. } => Some(facts.clone()),
+            Change::Found(charter) => Some(charter.facts()),
             _ => None,
         });
         drafted.or_else(|| self.facts.organization(id))

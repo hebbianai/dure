@@ -3,8 +3,9 @@
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::audit::AuditPage;
-use super::directory::PeoplePage;
+use super::directory::MembersPage;
 use super::files::fetch;
+use super::join::PendingJoinsPage;
 use super::notify::Chosen;
 use super::read::Listed;
 use super::search::{Hits, SearchCursor, Wanted, search};
@@ -14,9 +15,7 @@ use crate::conversation::{Message, Range};
 use crate::file::Attachment;
 use crate::id::{Action, AttachmentId, PrincipalId, ResourceId};
 use crate::names::action;
-use crate::policy::{
-    Actor, Attested, Context, DenyReason, MAX_PAGE, PageRequest, authorized_objects,
-};
+use crate::policy::{Actor, DenyReason, MAX_PAGE, PageRequest, authorized_objects};
 use crate::resource::ResourceRef;
 use crate::wire::or_bare;
 
@@ -34,9 +33,15 @@ pub enum Query {
         after: Option<ResourceId>,
         limit: usize,
     },
-    /// The directory, in id order: who is in the organization, and who
-    /// was.
-    People {
+    /// The members, in id order: who is in the organization, and who was,
+    /// each with what others check them by.
+    Members {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<PrincipalId>,
+        limit: usize,
+    },
+    /// Who joined and waits to be confirmed, for whoever may confirm them.
+    PendingJoins {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after: Option<PrincipalId>,
         limit: usize,
@@ -108,7 +113,8 @@ pub enum Answer {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         valid_until_ms: Option<i64>,
     },
-    People(PeoplePage),
+    Members(MembersPage),
+    PendingJoins(PendingJoinsPage),
     Messages(MessagePage),
     Granted(Vec<Action>),
     Watched(Watched),
@@ -152,6 +158,7 @@ pub struct MessagePage {
 
 /// Answers one query, or says why not.
 pub fn answer(host: &Host<'_>, caller: &Caller, query: &Query) -> Result<Answer, Refusal> {
+    host.still_here(&caller.principal, caller.context.now_ms)?;
     // A read is answered as whoever a write would be carried out as: an
     // agent with its requesters, its managers and its own seats.
     let actor = host.asked(caller)?.actor;
@@ -182,9 +189,12 @@ pub fn answer(host: &Host<'_>, caller: &Caller, query: &Query) -> Result<Answer,
                 valid_until_ms: page.valid_until_ms,
             })
         }
-        Query::People { after, limit } => host
-            .people_page(&actor, &caller.context, after.as_ref(), *limit)
-            .map(Answer::People),
+        Query::Members { after, limit } => host
+            .members_page(&actor, &caller.context, after.as_ref(), *limit)
+            .map(Answer::Members),
+        Query::PendingJoins { after, limit } => host
+            .pending_joins_page(&actor, &caller.context, after.as_ref(), *limit)
+            .map(Answer::PendingJoins),
         Query::Timeline {
             conversation,
             range,
@@ -248,17 +258,7 @@ pub fn answer(host: &Host<'_>, caller: &Caller, query: &Query) -> Result<Answer,
                 .map(Answer::Notifications)
         }
         Query::Granted { resource } => {
-            // A question is not confirmed, and what it asks about would be.
-            // So a device is told what it could confirm, which the class of
-            // its keystore bounds.
-            let attested = match actor.device {
-                Some(_) => Attested::Present,
-                None => caller.context.attested,
-            };
-            let context = Context {
-                attested,
-                ..caller.context.clone()
-            };
+            let context = host.confirmable(&actor, &caller.context);
             let granted = host
                 .policy
                 .actions()

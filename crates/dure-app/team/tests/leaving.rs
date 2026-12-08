@@ -1,34 +1,25 @@
 //! Who is no longer in an organization: removed by its owner, or gone by
-//! themselves.
+//! themselves. Either way there is a proof of it that a key signed.
 
 mod support;
 
 use dure_team::conversation::{Range, Visibility};
 use dure_team::host::{Command, Effect, Query, Refusal, Reply};
+use dure_team::identity::{Departure, DepartureKind, Trust};
 use dure_team::policy::{Attested, DenyReason};
-use dure_team::principal::Standing;
-use support::member::{Team, handle};
-use support::world::conversation;
+use support::keys::TestKeys;
+use support::member::Team;
+use support::world::{HARBOR, conversation, org};
 
-fn remove(team: &Team, person: &str) -> Command {
-    Command::RemoveMember {
-        person: team.id(person),
-    }
-}
-
-/// A team in which Theo is a member of a private channel, with a message of
-/// his in it.
+/// A team in which Theo is in a private channel, with a message of his in
+/// it.
 fn team() -> Team {
     let mut team = Team::founded("mina");
-    team.add("theo", "organization.member");
-    team.add("vera", "organization.viewer");
     team.channel("mina", "plans", Visibility::Private);
-    let add = Command::AddMember {
-        conversation: conversation("plans"),
-        person: team.id("theo"),
-    };
-    assert_eq!(team.run("mina", &add), Ok(Reply::Done));
-    team.post("theo", "plans", "I'll write it up");
+    team.add_to("theo", "organization.member", &["plans"]);
+    team.add("vera", "organization.viewer");
+    team.post("theo", "plans", "I'll write it up")
+        .expect("posted");
     team
 }
 
@@ -40,56 +31,79 @@ fn timeline() -> Query {
     }
 }
 
+/// The proof someone is told they are gone with. Their own app believes it
+/// and nothing else.
+fn proof_for(team: &Team, name: &str, refusal: Refusal) -> Departure {
+    let Refusal::Revoked { proof } = refusal else {
+        panic!("{name} is told they are gone: {refusal:?}");
+    };
+    let trust = Trust {
+        organization: &org(HARBOR),
+        owner_key: &team.owner_key(),
+        keys: &TestKeys::default(),
+    };
+    let key = TestKeys::public(&format!("{name} person"));
+    assert_eq!(trust.departure(&team.id(name), &key, &proof), Ok(()));
+    *proof
+}
+
 #[test]
-fn a_removed_member_reaches_nothing_and_their_connections_are_closed() {
+fn a_removed_member_is_told_so_with_a_proof_and_reaches_nothing() {
     let mut team = team();
     assert!(team.ask("theo", &timeline()).is_ok());
 
-    let outcome = team
-        .decide("mina", &remove(&team, "theo"))
-        .expect("removed");
+    let outcome = team.decide("mina", &team.removal("theo")).expect("removed");
     assert_eq!(outcome.reply, Reply::Done);
     let closes = Effect::CloseConnections {
         devices: vec![team.device("theo")],
     };
     assert_eq!(outcome.effects, [closes]);
-    team.host.apply(outcome.changes);
+    assert_eq!(team.run("mina", &team.removal("theo")), Ok(Reply::Done));
 
-    let gone = Refusal::Denied(DenyReason::Standing);
-    assert_eq!(team.ask("theo", &timeline()), Err(gone.clone()));
+    let asked = team.ask("theo", &timeline()).unwrap_err();
+    let proof = proof_for(&team, "theo", asked);
+    assert_eq!(proof.statement.kind, DepartureKind::Removal);
     let leave = Command::Leave {
         conversation: conversation("plans"),
     };
-    assert_eq!(team.run("theo", &leave), Err(gone.clone()));
-    assert_eq!(team.run("theo", &Command::LeaveOrganization), Err(gone));
+    let ran = team.run("theo", &leave).unwrap_err();
+    assert_eq!(proof_for(&team, "theo", ran), proof);
 
-    // What they wrote is still there, under a name the directory keeps.
+    // What they wrote is still there, under a name that is still certified,
+    // beside the proof of when they were gone.
     assert!(team.ask("mina", &timeline()).is_ok());
-    let listed = team.people("mina");
-    let theo = listed
+    let members = team.members("mina");
+    let theo = members
         .iter()
-        .find(|member| member.person.id == team.id("theo"))
+        .find(|member| member.certificate.statement.principal == team.id("theo"))
         .expect("still listed");
-    assert_eq!(theo.standing, Standing::Removed);
-    assert!(theo.roles.is_empty());
-    assert_eq!(theo.person.handle, handle("theo"));
+    assert_eq!(theo.departure.as_ref(), Some(&proof));
+    assert_eq!(theo.devices.len(), 1);
+    // The others are as they were.
+    for name in ["mina", "vera"] {
+        let here = members
+            .iter()
+            .find(|member| member.certificate.statement.principal == team.id(name))
+            .expect("listed");
+        assert_eq!(here.departure, None, "{name}");
+    }
 }
 
 #[test]
 fn removing_someone_twice_changes_nothing_more() {
     let mut team = team();
-    assert_eq!(team.run("mina", &remove(&team, "theo")), Ok(Reply::Done));
+    assert_eq!(team.run("mina", &team.removal("theo")), Ok(Reply::Done));
     let written = team.host.written();
-    let again = team.decide("mina", &remove(&team, "theo")).expect("done");
+    let again = team.decide("mina", &team.removal("theo")).expect("done");
     assert!(again.changes.is_empty() && again.effects.is_empty());
-    assert_eq!(team.run("mina", &remove(&team, "theo")), Ok(Reply::Done));
+    assert_eq!(team.run("mina", &team.removal("theo")), Ok(Reply::Done));
     assert_eq!(team.host.written(), written);
 }
 
 #[test]
 fn only_an_owner_who_is_there_removes_anyone() {
     let mut team = team();
-    let vera = remove(&team, "vera");
+    let vera = team.removal("vera");
     for someone in ["theo", "vera"] {
         let refused = team.run(someone, &vera);
         assert_eq!(refused, Err(Refusal::Denied(DenyReason::NoGrant)));
@@ -102,9 +116,9 @@ fn only_an_owner_who_is_there_removes_anyone() {
         assert_eq!(refused, Err(Refusal::Denied(reason)));
     }
     // Leave is asked before anyone is looked for.
-    let nobody = Command::RemoveMember {
-        person: support::world::principal("prn-nobody"),
-    };
+    let mut nobody = team.departure(DepartureKind::Removal, "vera", "mina person");
+    nobody.statement.principal = support::world::principal("prn-nobody");
+    let nobody = Command::RemoveMember { statement: nobody };
     assert_eq!(
         team.run("theo", &nobody),
         Err(Refusal::Denied(DenyReason::NoGrant))
@@ -113,53 +127,100 @@ fn only_an_owner_who_is_there_removes_anyone() {
 }
 
 #[test]
-fn a_member_and_a_viewer_leave_by_themselves() {
+fn a_removal_is_what_the_owner_signed_about_that_person() {
     let mut team = team();
-    for person in ["theo", "vera"] {
-        // It only takes away, so a device that attests nothing does it too.
-        let left = team
-            .decide_attested(person, Attested::No, &Command::LeaveOrganization)
-            .expect("left");
-        let closes = Effect::CloseConnections {
-            devices: vec![team.device(person)],
-        };
-        assert_eq!(left.effects, [closes]);
-        team.host.apply(left.changes);
-        assert_eq!(team.standing(person), Standing::Removed);
-        let everyone = Query::People {
-            after: None,
-            limit: 10,
-        };
+    let unsigned = team.departure(DepartureKind::Removal, "vera", "theo person");
+    // Signed by the person themselves, it is no removal.
+    let left = team.departure(DepartureKind::Leave, "vera", "vera person");
+    // About another key than the one that person has.
+    let mut another_key = team.departure(DepartureKind::Removal, "vera", "mina person");
+    another_key.statement.person_key = TestKeys::public("theo person");
+    let another_key = team.signed_by_owner(another_key.statement);
+    // About another time than the one that was signed.
+    let mut another_time = team.departure(DepartureKind::Removal, "vera", "mina person");
+    another_time.statement.at_ms += 1;
+    for statement in [unsigned, left, another_key, another_time] {
         assert_eq!(
-            team.ask(person, &everyone),
-            Err(Refusal::Denied(DenyReason::Standing))
+            team.run("mina", &Command::RemoveMember { statement }),
+            Err(Refusal::InvalidSignature("removal".into()))
         );
     }
-    assert_eq!(team.standing("mina"), Standing::Active);
+    assert!(team.ask("vera", &timeline()).is_err());
+    assert_eq!(team.run("mina", &team.removal("vera")), Ok(Reply::Done));
 }
 
-/// Without an owner nobody could invite, confirm or remove again.
 #[test]
-fn the_last_owner_neither_leaves_nor_is_removed() {
+fn a_member_and_a_viewer_leave_by_themselves() {
     let mut team = team();
-    let herself = remove(&team, "mina");
-    for command in [Command::LeaveOrganization, herself] {
-        assert_eq!(team.run("mina", &command), Err(Refusal::LastOwner));
+    for name in ["theo", "vera"] {
+        let leaving = team.leaving(name);
+        // It only takes away, so a device that attests nothing does it too.
+        let caller = team.caller(name, Attested::No);
+        let outcome = team
+            .host
+            .decide(&team.policy, &caller, &leaving)
+            .expect("left");
+        let closes = Effect::CloseConnections {
+            devices: vec![team.device(name)],
+        };
+        assert_eq!(outcome.effects, [closes]);
+        assert_eq!(
+            team.run_attested(name, Attested::No, &leaving),
+            Ok(Reply::Done)
+        );
+        // Their own word is the proof.
+        let gone = team.ask(name, &timeline()).unwrap_err();
+        let proof = proof_for(&team, name, gone);
+        assert_eq!(proof.statement.kind, DepartureKind::Leave);
     }
-    assert_eq!(team.standing("mina"), Standing::Active);
+    assert_eq!(team.members("mina").len(), 3);
 }
 
 #[test]
-fn the_last_owner_is_the_last_one_still_there() {
+fn nobody_leaves_in_another_persons_name() {
     let mut team = team();
-    team.give("theo", "organization.owner");
+    // Vera's words, sent by Theo; Theo's, signed with another key; and a
+    // removal, which is not his to sign.
+    let about_vera = team.departure(DepartureKind::Leave, "vera", "vera person");
+    let not_his_key = team.departure(DepartureKind::Leave, "theo", "vera person");
+    let removal = team.departure(DepartureKind::Removal, "theo", "theo person");
+    for statement in [about_vera, not_his_key, removal] {
+        assert_eq!(
+            team.run("theo", &Command::LeaveOrganization { statement }),
+            Err(Refusal::InvalidSignature("leave".into()))
+        );
+    }
+    assert!(team.ask("theo", &timeline()).is_ok());
+}
+
+/// Every certificate goes back to the owner's key, and without the owner
+/// nobody could invite, confirm or remove anyone again.
+#[test]
+fn the_owner_neither_leaves_nor_is_removed() {
+    let mut team = team();
+    for command in [team.leaving("mina"), team.removal("mina")] {
+        assert_eq!(team.run("mina", &command), Err(Refusal::OwnerStays));
+    }
+    assert!(team.ask("mina", &timeline()).is_ok());
+}
+
+#[test]
+fn a_removed_members_handle_is_free_and_their_place_is_not_taken_up_again() {
+    let mut team = team();
+    let first = team.id("theo");
+    assert_eq!(team.run("mina", &team.removal("theo")), Ok(Reply::Done));
+
+    // Invited again with new keys, they are someone new by the same name.
+    let mut again = team.invite("theo", "organization.member", &[]);
+    again.newcomer.person_key = TestKeys::public("theo again person");
+    again.newcomer.device_key = TestKeys::public("theo again device");
+    again.name = "theo again".to_string();
+    team.join(&again);
+    assert_eq!(team.confirm("theo again"), Ok(Reply::Done));
+    assert_ne!(team.id("theo again"), first);
+    assert_eq!(team.handle("theo again"), "theo");
     assert_eq!(
-        team.run("mina", &Command::LeaveOrganization),
-        Ok(Reply::Done)
-    );
-    // Mina's row is still stored, and she is no owner any more.
-    assert_eq!(
-        team.run("theo", &Command::LeaveOrganization),
-        Err(Refusal::LastOwner)
+        team.ask("theo again", &timeline()),
+        Err(Refusal::Denied(DenyReason::NoGrant))
     );
 }

@@ -18,7 +18,7 @@ use crate::audit::{
     AuditEntry, AuditRecord, Denial, GENESIS, MAX_DENIALS_RECORDED, seal, window_start,
 };
 use crate::names::action;
-use crate::policy::{Actor, Context, MAX_PAGE};
+use crate::policy::{Actor, Context, DenyReason, MAX_PAGE};
 use crate::resource::ResourceRef;
 
 /// What was asked of a host.
@@ -74,8 +74,13 @@ impl Host<'_> {
                     within(conversation),
                     Kept::Each,
                 ),
+                Command::Seal { .. } => (action::ORGANIZATION_MANAGE, organization(), Kept::Each),
+                Command::Invite { .. } => (action::MEMBER_INVITE, organization(), Kept::Each),
+                Command::ConfirmMember { .. } => {
+                    (action::MEMBER_CONFIRM, organization(), Kept::Each)
+                }
                 Command::RemoveMember { .. } => (action::MEMBER_REVOKE, organization(), Kept::Each),
-                Command::LeaveOrganization => {
+                Command::LeaveOrganization { .. } => {
                     (action::ORGANIZATION_LEAVE, organization(), Kept::Each)
                 }
                 Command::RegisterAgent { .. } => {
@@ -152,7 +157,8 @@ impl Host<'_> {
                 // Reading the audit is recorded for everyone who does.
                 Query::Audit { .. } => (action::AUDIT_READ, organization(), Kept::Once),
                 Query::Conversations { .. }
-                | Query::People { .. }
+                | Query::Members { .. }
+                | Query::PendingJoins { .. }
                 | Query::Granted { .. }
                 | Query::Notifications
                 | Query::Unsupported => return None,
@@ -209,6 +215,9 @@ pub fn witnessed(
     let denied = match refusal {
         None => None,
         Some(Refusal::Denied(reason)) => Some(Denial::of(*reason)),
+        // Someone who is gone was denied like anyone without standing. They
+        // are only told more of it.
+        Some(Refusal::Revoked { .. }) => Some(Denial::of(DenyReason::Standing)),
         // Refused for what it said, not for who asked: nothing to audit.
         Some(_) => return Vec::new(),
     };

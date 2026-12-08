@@ -12,12 +12,14 @@ use crate::conversation::{
 };
 use crate::file::{Received, Upload};
 use crate::id::{
-    AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, HomeId, LimitKind, PrincipalId,
-    RelationId, ResourceId,
+    AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, HomeId, InviteId, LimitKind,
+    PrincipalId, RelationId, ResourceId,
 };
+use crate::identity::{Departure, DeviceCertificate, InviteStatement, MemberCertificate, Random};
+use crate::member::{Attempt, Charter, Device, Invite, Person};
 use crate::notify::{Alert, NotificationPref};
 use crate::policy::{Actor, Context, DenyReason, RelationRow, RowError};
-use crate::principal::{Device, OrganizationFacts, Person, PrincipalFacts, Tombstone};
+use crate::principal::PrincipalFacts;
 use crate::retention::Retention;
 use crate::wire::or_bare;
 
@@ -94,13 +96,30 @@ pub enum Command {
         conversation: ResourceId,
         person: PrincipalId,
     },
+    /// Seals the organization the caller founded, with what they signed
+    /// about themselves and their device. It has nobody in it before.
+    Seal {
+        owner_certificate: Box<MemberCertificate>,
+        device_certificate: Box<DeviceCertificate>,
+    },
+    /// Invites one person, as the owner signed. The host gives the invite
+    /// its id. Sent again, it names the invite it made the first time.
+    Invite {
+        statement: InviteStatement,
+    },
+    /// Makes someone who joined and waits a member, as the owner signed.
+    ConfirmMember {
+        certificate: Box<MemberCertificate>,
+    },
     /// Takes someone out of the organization for good, or turns away
     /// someone who waits to be confirmed.
     RemoveMember {
-        person: PrincipalId,
+        statement: Departure,
     },
     /// The caller leaves the organization for good.
-    LeaveOrganization,
+    LeaveOrganization {
+        statement: Departure,
+    },
     /// Makes an agent of the caller's own backend known here, or names the
     /// principal it already has, and says which agents manage it, nearest
     /// first. An agent is never known without its chain, so a registration
@@ -262,6 +281,9 @@ pub enum Reply {
     Conversation {
         id: ResourceId,
     },
+    Invited {
+        invite: InviteId,
+    },
     Agent {
         principal: PrincipalId,
     },
@@ -331,12 +353,27 @@ pub enum Refusal {
     /// The client id was already used for something else: another message,
     /// another file, another channel.
     ClientIdReused,
-    /// The organization exists: it is founded once, and no request founds
-    /// it over again.
+    /// The organization exists: it is founded and sealed once, and no
+    /// request does it over again.
     AlreadyFounded,
-    /// The organization's only owner stays in it: without one, nobody could
-    /// invite, confirm or remove anyone again.
-    LastOwner,
+    /// The caller is no longer in the organization. What proves it is signed
+    /// by the owner, or by the caller themselves when they left.
+    Revoked {
+        proof: Box<Departure>,
+    },
+    /// Whoever's organization it is stays in it: every certificate goes back
+    /// to their key.
+    OwnerStays,
+    /// A signature does not hold, or is not on what it was sent for. The
+    /// name says which one.
+    InvalidSignature(Why),
+    /// The invite gives more than one may, or lasts longer.
+    InvalidInvite(Why),
+    /// Someone began to join with the invite. Nobody else does.
+    InviteUsed,
+    InviteExpired,
+    /// What a joiner shows is not what they fixed before.
+    CommitmentMismatch,
     /// A key is someone's already, or the same one is offered twice: for a
     /// person and for their device. Each has one of its own.
     KeyInUse,
@@ -420,18 +457,34 @@ impl From<DenyReason> for Refusal {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Change {
     /// Makes the organization, as the first change of its store.
-    Found {
-        name: String,
-        facts: OrganizationFacts,
-    },
-    /// A new person, in the directory and as a principal.
+    Found(Charter),
+    /// Someone new, who waits to be certified.
     AddPerson {
         facts: PrincipalFacts,
-        person: Person,
+        person: Box<Person>,
     },
     AddDevice(Device),
-    /// Ends a person's standing, and keeps that it ended.
-    Remove(Tombstone),
+    /// Makes whoever the certificate names a member, and keeps it: their
+    /// standing is active, and no longer ends by itself.
+    Certify(MemberCertificate),
+    /// Keeps the certificate of the device it names.
+    CertifyDevice(DeviceCertificate),
+    /// A new invite, which is a principal too.
+    AddInvite {
+        facts: PrincipalFacts,
+        invite: Invite,
+    },
+    /// Records the one join begun with the invite.
+    UseInvite {
+        invite: InviteId,
+        attempt: Attempt,
+    },
+    /// Ends the standing of whoever the statement names, and keeps it as the
+    /// proof.
+    Depart(Departure),
+    /// Removes someone who was never certified, with their device and
+    /// whatever says they were turned away: as if they had never come.
+    Forget(PrincipalId),
     PutConversation(Conversation),
     /// Remembers which conversation a creator's request made, so that the
     /// same request sent again makes nothing more.
@@ -576,13 +629,19 @@ pub enum Effect {
     CloseConnections { devices: Vec<DeviceId> },
 }
 
-/// Where new ids come from. The store's adapter makes them; a transition
-/// never invents one, so the same inputs always give the same outcome.
+/// Where new ids and random values come from. The store's adapter makes
+/// them; a transition never invents one, so the same inputs always give the
+/// same outcome.
 pub trait IdSource {
     fn relation(&mut self) -> RelationId;
     fn conversation(&mut self) -> ResourceId;
     fn principal(&mut self) -> PrincipalId;
+    /// A device's id begins with `mdev-`, so it is never taken for a paired
+    /// phone's.
     fn device(&mut self) -> DeviceId;
+    fn invite(&mut self) -> InviteId;
+    /// A value nobody can foresee, from the operating system's generator.
+    fn random(&mut self) -> Random;
     fn message(&mut self) -> ResourceId;
     fn delivery(&mut self) -> DeliveryId;
     fn attachment(&mut self) -> AttachmentId;

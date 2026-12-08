@@ -8,7 +8,7 @@
 use super::Refusal;
 use super::decide::Draft;
 use crate::admission::{
-    AGENT_INCOMING, AGENT_QUEUED, AGENT_RUN, Admission, LimitSpec, MEMBER_MENTIONS, reach_used,
+    AGENT_INCOMING, AGENT_QUEUED, AGENT_RUN, LimitSpec, MEMBER_MENTIONS, reach_used,
 };
 use crate::conversation::{NotDelivered, Sender};
 use crate::id::{PrincipalId, PrincipalKind, ResourceId};
@@ -41,14 +41,7 @@ impl Draft<'_> {
             return Ok(());
         }
         let gate = self.gate(spec, Some(&sender.author), Some(conversation));
-        let admission = self.admission(&gate, 1);
-        if !admission.is_accepted() {
-            return Err(Refusal::Limited {
-                limit: gate.key.limit,
-                digest: matches!(admission, Admission::Digest { .. }),
-                until_ms: admission.until_ms(),
-            });
-        }
+        self.admitted(&gate, 1)?;
         self.count(&gate);
         Ok(())
     }

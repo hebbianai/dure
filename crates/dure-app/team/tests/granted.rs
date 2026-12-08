@@ -3,7 +3,7 @@
 mod support;
 
 use dure_team::host::{Answer, Query};
-use dure_team::id::{DeviceKind, KeystoreClass, ResourceId, ResourceKind};
+use dure_team::id::{KeystoreClass, ResourceId, ResourceKind};
 use dure_team::policy::Attested;
 use dure_team::resource::{ResourceRef, Scope};
 use support::member::Team;
@@ -44,9 +44,7 @@ fn a_client_is_told_what_its_device_could_confirm() {
 #[test]
 fn a_device_whose_keystore_binds_nothing_is_not_shown_what_it_would_be_refused() {
     let mut team = Team::founded("mina");
-    let kind = DeviceKind::new(DeviceKind::DESKTOP).expect("valid");
-    let class = KeystoreClass::new(KeystoreClass::OS_UNBOUND).expect("valid");
-    team.add_on("zoe", "organization.member", kind, class);
+    team.add_with_keystore("zoe", "organization.member", KeystoreClass::OS_UNBOUND);
     assert_eq!(
         granted(&team, "zoe"),
         ["organization.leave", "organization.read"]

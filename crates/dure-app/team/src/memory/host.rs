@@ -2,26 +2,28 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
+use super::keys::{Handed, NoKeys};
 use crate::admission::{Counter, CounterKey, Limit, LimitPlace};
 use crate::audit::{AuditEntry, AuditRecord};
 use crate::conversation::{Conversation, Delivery, DeliveryState, Message, Range, Reaction};
 use crate::file::Upload;
 use crate::host::{
     Answer, Caller, Change, Command, Deliver, Dispatch, Founded, Founding, Host, HostFacts,
-    IdSource, LogEntry, Notice, Outcome, Query, Refusal, Reply, Request, SearchCursor, announce,
-    answer, decide, dispatch, found, swept, witnessed,
+    HostFrame, IdSource, JoinerFrame, LogEntry, Notice, Outcome, Query, Refusal, Reply, Request,
+    SearchCursor, announce, answer, decide, dispatch, forgotten, found, join, swept, witnessed,
 };
 use crate::id::{
-    AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, Handle, HomeId, LimitKind, OrgId,
-    PrincipalId, RelationId, ResourceId, ResourceKind, RoleName,
+    AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, Handle, HomeId, InviteId, LimitKind,
+    OrgId, PrincipalId, RelationId, ResourceId, ResourceKind, RoleName,
 };
+use crate::identity::{Departure, IdentityKeys, PublicKey, Random};
+use crate::member::{Charter, Device, Invite, Person};
 use crate::names::kind;
 use crate::notify::{Alert, NotificationPref};
-use crate::policy::{Context, Policy, PolicyFacts, PolicySnapshot, RelationRow};
-use crate::principal::{
-    Device, DeviceFacts, OrganizationFacts, Person, PrincipalFacts, Standing, Tombstone,
-};
+use crate::policy::{Policy, PolicyFacts, PolicySnapshot, RelationRow};
+use crate::principal::{DeviceFacts, OrganizationFacts, PrincipalFacts, Standing};
 use crate::resource::{ResourceRef, Scope};
 use crate::retention::Retention;
 
@@ -33,7 +35,10 @@ pub struct MemoryHost {
     policy: PolicySnapshot,
     people: BTreeMap<PrincipalId, Person>,
     devices: BTreeMap<DeviceId, Device>,
-    tombstones: BTreeMap<PrincipalId, Tombstone>,
+    charter: Option<Charter>,
+    departures: BTreeMap<PrincipalId, Departure>,
+    invites: BTreeMap<InviteId, Invite>,
+    keys: Handed,
     conversations: BTreeMap<ResourceId, Conversation>,
     /// The conversation each creator's request made, by its client id.
     requests: BTreeMap<(PrincipalId, ClientId), ResourceId>,
@@ -128,6 +133,18 @@ impl IdSource for Ids {
         DeviceId::new(self.next("mdev")).expect("a counted id is valid")
     }
 
+    fn invite(&mut self) -> InviteId {
+        InviteId::new(self.next("inv")).expect("a counted id is valid")
+    }
+
+    /// As foreseeable as every id here.
+    fn random(&mut self) -> Random {
+        self.counted += 1;
+        let mut bytes = [0; 32];
+        bytes[..8].copy_from_slice(&self.counted.to_be_bytes());
+        Random::new(bytes)
+    }
+
     fn message(&mut self) -> ResourceId {
         ResourceId::new(self.next("msg")).expect("a counted id is valid")
     }
@@ -157,7 +174,10 @@ impl MemoryHost {
             policy: PolicySnapshot::new(),
             people: BTreeMap::new(),
             devices: BTreeMap::new(),
-            tombstones: BTreeMap::new(),
+            charter: None,
+            departures: BTreeMap::new(),
+            invites: BTreeMap::new(),
+            keys: Handed(Rc::new(NoKeys)),
             conversations: BTreeMap::new(),
             requests: BTreeMap::new(),
             messages: BTreeMap::new(),
@@ -182,8 +202,25 @@ impl MemoryHost {
         }
     }
 
+    /// Checks signatures with `keys`, in place of believing none.
+    pub fn with_keys(self, keys: Rc<dyn IdentityKeys>) -> Self {
+        Self {
+            keys: Handed(keys),
+            ..self
+        }
+    }
+
     pub fn organization(&self) -> &OrgId {
         &self.organization
+    }
+
+    fn hosting<'a>(&'a self, policy: &'a Policy) -> Host<'a> {
+        Host {
+            policy,
+            facts: self,
+            organization: &self.organization,
+            keys: &*self.keys.0,
+        }
     }
 
     /// The principals, devices and relation rows, for a test to set up what
@@ -216,19 +253,38 @@ impl MemoryHost {
     pub fn found(
         &mut self,
         policy: &Policy,
-        context: &Context,
+        now_ms: i64,
         founding: &Founding,
     ) -> Result<Founded, Refusal> {
         let mut ids = self.ids.clone();
-        let host = Host {
-            policy,
-            facts: &*self,
-            organization: &self.organization,
-        };
-        let founded = found(&host, &mut ids, context, founding)?;
+        let founded = found(&self.hosting(policy), &mut ids, now_ms, founding)?;
         self.ids = ids;
         self.apply(founded.changes.clone());
         Ok(founded)
+    }
+
+    /// Takes one frame of whoever holds the key of `invite`, and answers
+    /// it.
+    pub fn join(
+        &mut self,
+        policy: &Policy,
+        invite: &InviteId,
+        now_ms: i64,
+        frame: &JoinerFrame,
+    ) -> Result<HostFrame, Refusal> {
+        let mut ids = self.ids.clone();
+        let joining = join(&self.hosting(policy), &mut ids, invite, now_ms, frame)?;
+        self.ids = ids;
+        self.apply(joining.changes);
+        Ok(joining.frame)
+    }
+
+    /// Forgets who waited until their time ran out, and says how many.
+    pub fn forget(&mut self, policy: &Policy, now_ms: i64) -> usize {
+        let changes = forgotten(&self.hosting(policy), now_ms);
+        let forgot = changes.len();
+        self.apply(changes);
+        forgot
     }
 
     /// What one command would do: everything [`MemoryHost::run`] does with
@@ -239,11 +295,7 @@ impl MemoryHost {
         caller: &Caller,
         command: &Command,
     ) -> Result<Outcome, Refusal> {
-        let host = Host {
-            policy,
-            facts: self,
-            organization: &self.organization,
-        };
+        let host = self.hosting(policy);
         decide(&host, &mut self.ids.clone(), caller, command)
     }
 
@@ -255,11 +307,7 @@ impl MemoryHost {
         command: &Command,
     ) -> Result<Reply, Refusal> {
         let mut ids = self.ids.clone();
-        let host = Host {
-            policy,
-            facts: &*self,
-            organization: &self.organization,
-        };
+        let host = self.hosting(policy);
         match decide(&host, &mut ids, caller, command) {
             Ok(outcome) => {
                 self.ids = ids;
@@ -295,11 +343,7 @@ impl MemoryHost {
     /// Answers one query, and records in the audit log that it was asked,
     /// as whatever runs a host does. Nothing else is changed by reading.
     pub fn ask(&self, policy: &Policy, caller: &Caller, query: &Query) -> Result<Answer, Refusal> {
-        let host = Host {
-            policy,
-            facts: self,
-            organization: &self.organization,
-        };
+        let host = self.hosting(policy);
         let answered = answer(&host, caller, query);
         let request = Request::Query(query);
         for change in witnessed(&host, caller, request, answered.as_ref().err()) {
@@ -322,11 +366,7 @@ impl MemoryHost {
         let mut sent = Vec::new();
         let mut closed = Vec::new();
         for delivery in self.pending_deliveries(home, usize::MAX) {
-            let host = Host {
-                policy,
-                facts: &*self,
-                organization: &self.organization,
-            };
+            let host = self.hosting(policy);
             match dispatch(&host, &delivery, now_ms) {
                 Dispatch::Send(deliver) => sent.push(deliver),
                 Dispatch::Cancel(change) => closed.push(change),
@@ -343,11 +383,7 @@ impl MemoryHost {
         let conversations: Vec<ResourceId> = self.conversations.keys().cloned().collect();
         let mut changes = Vec::new();
         for conversation in conversations {
-            let host = Host {
-                policy,
-                facts: &*self,
-                organization: &self.organization,
-            };
+            let host = self.hosting(policy);
             changes.extend(swept(&host, &conversation, now_ms));
         }
         let made = changes.len();
@@ -364,11 +400,7 @@ impl MemoryHost {
     /// again. One that may no longer go is dropped here.
     pub fn notices(&mut self, policy: &Policy, now_ms: i64) -> Vec<Notice> {
         let waiting = std::mem::take(&mut self.alerts);
-        let host = Host {
-            policy,
-            facts: &*self,
-            organization: &self.organization,
-        };
+        let host = self.hosting(policy);
         waiting
             .iter()
             .filter_map(|alert| announce(&host, alert, now_ms))
@@ -389,27 +421,57 @@ impl MemoryHost {
             }
             match change {
                 Change::Audit(entry) => self.audit.borrow_mut().push(entry),
-                Change::Found { facts, .. } => {
+                Change::Found(charter) => {
                     self.policy
-                        .add_organization(self.organization.clone(), facts);
+                        .add_organization(self.organization.clone(), charter.facts());
+                    self.charter = Some(charter);
                 }
                 Change::AddPerson { facts, person } => {
                     self.policy.add_principal(person.id.clone(), facts);
-                    self.people.insert(person.id.clone(), person);
+                    self.people.insert(person.id.clone(), *person);
                 }
                 Change::AddDevice(device) => {
                     self.policy.add_device(device.id.clone(), device.facts());
                     self.devices.insert(device.id.clone(), device);
                 }
-                Change::Remove(tombstone) => {
-                    if let Some(facts) = self.policy.principal(&tombstone.person) {
-                        let removed = PrincipalFacts {
-                            standing: Standing::Removed,
-                            ..facts
-                        };
-                        self.policy.add_principal(tombstone.person.clone(), removed);
+                Change::Certify(certificate) => {
+                    let id = certificate.statement.principal.clone();
+                    self.restand(&id, PrincipalFacts::certified);
+                    if let Some(person) = self.people.get_mut(&id) {
+                        person.certificate = Some(certificate);
                     }
-                    self.tombstones.insert(tombstone.person.clone(), tombstone);
+                }
+                Change::CertifyDevice(certificate) => {
+                    if let Some(device) = self.devices.get_mut(&certificate.statement.device) {
+                        device.certificate = Some(certificate);
+                    }
+                }
+                Change::AddInvite { facts, invite } => {
+                    self.policy
+                        .add_principal(PrincipalId::of_invite(&invite.id), facts);
+                    self.invites.insert(invite.id.clone(), invite);
+                }
+                Change::UseInvite { invite, attempt } => {
+                    if let Some(invite) = self.invites.get_mut(&invite) {
+                        invite.attempt = Some(attempt);
+                    }
+                }
+                Change::Depart(departure) => {
+                    let id = departure.statement.principal.clone();
+                    self.restand(&id, |facts| PrincipalFacts {
+                        standing: Standing::Removed,
+                        ..facts
+                    });
+                    self.departures.insert(id, departure);
+                }
+                Change::Forget(person) => {
+                    self.policy.remove_principal(&person);
+                    self.people.remove(&person);
+                    self.departures.remove(&person);
+                    for device in self.devices_of(&person, usize::MAX) {
+                        self.policy.remove_device(&device.id);
+                        self.devices.remove(&device.id);
+                    }
                 }
                 Change::PutConversation(conversation) => {
                     self.conversations
@@ -600,6 +662,14 @@ impl MemoryHost {
         }
     }
 
+    /// Replaces what the policy knows of someone by what `change` makes of
+    /// it.
+    fn restand(&mut self, id: &PrincipalId, change: impl Fn(PrincipalFacts) -> PrincipalFacts) {
+        if let Some(facts) = self.policy.principal(id) {
+            self.policy.add_principal(id.clone(), change(facts));
+        }
+    }
+
     fn scope(&self) -> Scope {
         Scope::Organization(self.organization.clone())
     }
@@ -616,6 +686,22 @@ impl MemoryHost {
         self.places
             .get(&resource.id)
             .and_then(|place| self.messages.get(place))
+    }
+
+    /// The people who have a certificate, or who have none, in id order.
+    fn people_page(
+        &self,
+        after: Option<&PrincipalId>,
+        limit: usize,
+        certified: bool,
+    ) -> Vec<Person> {
+        self.people
+            .values()
+            .filter(|person| person.certificate.is_some() == certified)
+            .filter(|person| after.is_none_or(|after| &person.id > after))
+            .take(limit)
+            .cloned()
+            .collect()
     }
 
     /// The messages of `conversation` under `root` (or the top-level ones)
@@ -750,6 +836,10 @@ impl PolicyFacts for MemoryHost {
 }
 
 impl HostFacts for MemoryHost {
+    fn charter(&self) -> Option<Charter> {
+        self.charter.clone()
+    }
+
     fn person(&self, id: &PrincipalId) -> Option<Person> {
         self.people.get(id).cloned()
     }
@@ -757,26 +847,16 @@ impl HostFacts for MemoryHost {
     fn person_called(&self, handle: &Handle) -> Option<PrincipalId> {
         self.people
             .values()
-            .filter(|person| &person.handle == handle)
-            .find(|person| {
-                self.policy
-                    .principal(&person.id)
-                    .is_some_and(|facts| facts.standing != Standing::Removed)
-            })
+            .find(|person| &person.handle == handle && !self.departures.contains_key(&person.id))
             .map(|person| person.id.clone())
     }
 
-    fn tombstone(&self, person: &PrincipalId) -> Option<Tombstone> {
-        self.tombstones.get(person).cloned()
+    fn certified(&self, after: Option<&PrincipalId>, limit: usize) -> Vec<Person> {
+        self.people_page(after, limit, true)
     }
 
-    fn people(&self, after: Option<&PrincipalId>, limit: usize) -> Vec<Person> {
-        self.people
-            .values()
-            .filter(|person| after.is_none_or(|after| &person.id > after))
-            .take(limit)
-            .cloned()
-            .collect()
+    fn uncertified(&self, after: Option<&PrincipalId>, limit: usize) -> Vec<Person> {
+        self.people_page(after, limit, false)
     }
 
     fn devices_of(&self, person: &PrincipalId, limit: usize) -> Vec<Device> {
@@ -786,6 +866,35 @@ impl HostFacts for MemoryHost {
             .take(limit)
             .cloned()
             .collect()
+    }
+
+    fn departure(&self, person: &PrincipalId) -> Option<Departure> {
+        self.departures.get(person).cloned()
+    }
+
+    fn key_used(&self, key: &PublicKey) -> bool {
+        self.people.values().any(|person| &person.key == key)
+            || self.devices.values().any(|device| &device.key == key)
+            || self.invite_by_key(key).is_some()
+    }
+
+    fn invite(&self, id: &InviteId) -> Option<Invite> {
+        self.invites.get(id).cloned()
+    }
+
+    fn invite_by_key(&self, key: &PublicKey) -> Option<Invite> {
+        self.invites
+            .values()
+            .find(|invite| &invite.statement.statement.key == key)
+            .cloned()
+    }
+
+    fn open_invites(&self, now_ms: i64, limit: usize) -> usize {
+        self.invites
+            .values()
+            .filter(|invite| invite.attempt.is_none() && invite.expires_at_ms() > now_ms)
+            .take(limit)
+            .count()
     }
 
     fn conversation(&self, id: &ResourceId) -> Option<Conversation> {
