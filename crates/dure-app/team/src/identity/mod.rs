@@ -12,6 +12,7 @@ pub(crate) mod hex;
 mod input;
 mod join;
 mod signature;
+mod uses;
 mod verify;
 
 use std::fmt;
@@ -21,11 +22,12 @@ pub use certificate::{
     Departed, Departure, DepartureKind, DeviceCertificate, Invitation, InviteStatement,
     JoinRequest, Joiner, Member, MemberCertificate, MemberDevice, Signed, Statement,
 };
-pub use credential::{Credential, HostFingerprint, KeyUses, Opener, Session};
+pub use credential::{Credential, HostFingerprint, Opener, Session};
 pub(crate) use hex::hex_bytes;
 pub use input::SigningInput;
 pub use join::{Commitment, JoinCode, JoinerKeys, Random};
 pub use signature::{MessageName, MessageSignature, NotSigned, Version, Written};
+pub use uses::{KeyUses, SentHello};
 pub use verify::{Author, Trust, Unverified};
 
 /// Why a text is not the key, signature or credential it was offered as.
@@ -42,7 +44,8 @@ pub enum Malformed {
 }
 
 hex_bytes!(
-    /// The public half of an Ed25519 key: a person's, or one device's.
+    /// The public half of an Ed25519 key: a person's, a device's or an
+    /// invite's.
     PublicKey,
     32
 );

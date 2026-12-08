@@ -70,7 +70,7 @@ pub struct Member {
     pub role: RoleName,
     pub handle: Handle,
     pub display_name: String,
-    /// One more than the certificate this one replaces, from one.
+    /// From one, and higher than that of any certificate this one replaces.
     pub serial: u64,
 }
 

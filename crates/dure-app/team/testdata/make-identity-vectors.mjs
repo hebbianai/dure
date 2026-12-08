@@ -14,12 +14,14 @@
 //   seeds (7.1). The others are the SHA-256 of "dure-team vector key: <name>".
 // - `signed`: one or more cases for each label. `input` is what `by` signs
 //   for `fields` in `organization`. For each field, `changed` lists other
-//   values; with any one of them the signature must not verify.
-// - `hashed`: the same for the two labels that are hashes.
+//   values; with any one of them the signature must not verify, and neither
+//   must it in `otherOrganization`. `relabelled` is `by`'s signature on the
+//   same fields under another label, which must not verify here.
+// - `hashed`: the same for the two labels that are hashes, which nobody signs.
 // - `refused`: texts that are not a key or not a credential.
 // - `chain`: a message with what is known of its author, and what checking
 //   it from the owner's key down finds. `renewals`: a member certificate that
-//   follows one already seen.
+//   follows one already seen. `owners`: a certificate offered as the owner's.
 // - `signatures`: every signature the chain's documents carry, with the key
 //   that really made it. A reader without Ed25519 can look them up here.
 
@@ -186,12 +188,19 @@ const FIELDS = {
   ],
 };
 
-const inputOf = (label, fields, organization) =>
-  Buffer.concat([text(label), ...FIELDS[label](fields, text(organization))].map(part));
+const inputOf = (label, fields, organization, as = label) =>
+  Buffer.concat([text(as), ...FIELDS[label](fields, text(organization))].map(part));
+
+// The label that each signed case is also signed under: the next one that a
+// key signs, whatever it covers itself.
+const SIGNED_LABELS = Object.keys(FIELDS).filter((label) => !label.startsWith("dure-team-join-"));
+const nextLabel = (label) =>
+  SIGNED_LABELS[(SIGNED_LABELS.indexOf(label) + 1) % SIGNED_LABELS.length];
 
 // --- People and what they sign ------------------------------------------------
 
 const ORGANIZATION = "org-harbor";
+const OTHER_ORGANIZATION = "org-quay";
 const OTHER_KEY = publicKey("zoe");
 const SENT_AT_MS = 1_796_700_000_000;
 const HOST = hex(sha256("example host certificate"));
@@ -515,18 +524,21 @@ const buildChain = () => {
   const said = posted(message(), "theoDevice");
   const edited = posted(edit(), "theoDevice");
 
+  const owners = posted(
+    message({ principal: "prn-mina", device: "mdev-mina1", by: "mdev-mina1" }),
+    "minaDevice",
+  );
+  const minas = certificate(member("mina", { role: "organization.owner" }));
+
   const chain = [
     { case: "a member's message", ...usual, ...said, result: "verified" },
     { case: "a member's edit", ...usual, ...edited, result: "verified" },
     {
       case: "the owner's own message",
-      member: certificate(member("mina", { role: "organization.owner" })),
+      member: minas,
       devices: [device(memberDevice("mina"), "mina")],
       departure: null,
-      ...posted(
-        message({ principal: "prn-mina", device: "mdev-mina1", by: "mdev-mina1" }),
-        "minaDevice",
-      ),
+      ...owners,
       result: "verified",
     },
     {
@@ -544,12 +556,41 @@ const buildChain = () => {
       result: "owner_role",
     },
     {
+      case: "the owner's key with another role",
+      member: certificate(member("mina")),
+      devices: [device(memberDevice("mina"), "mina")],
+      departure: null,
+      ...owners,
+      result: "owner_role",
+    },
+    {
       case: "a message that names another author",
       ...usual,
       ...posted(message({ principal: "prn-zoe" }), "theoDevice"),
       result: "other_author",
     },
-    { case: "a device nobody certified", ...usual, devices: [], ...said, result: "unknown_device" },
+    {
+      case: "a device the author has no certificate for, beside one they have",
+      ...usual,
+      ...posted(message({ device: "mdev-theo2", by: "mdev-theo2" }), "theoDevice"),
+      result: "unknown_device",
+    },
+    {
+      case: "an edit of a message that a device nobody certified posted",
+      ...usual,
+      ...posted(edit({ device: "mdev-theo2" }), "theoDevice"),
+      result: "unknown_device",
+    },
+    {
+      case: "an edit from the author's other device",
+      ...usual,
+      devices: [
+        theosDevice,
+        device(memberDevice("theo", { device: "mdev-theo2", deviceKey: publicKey("zoeDevice") }), "theo"),
+      ],
+      ...posted(edit({ by: "mdev-theo2" }), "zoeDevice"),
+      result: "verified",
+    },
     {
       case: "a device certificate another person signed",
       ...usual,
@@ -630,6 +671,13 @@ const buildChain = () => {
         ...edited,
         result: "after_departure",
       },
+      {
+        case: `an edit dated before a ${statement} of a message sent after it`,
+        ...usual,
+        departure: gone(statement, SENT_AT_MS - 1, by),
+        ...posted(edit({ editedAtMs: SENT_AT_MS - 1 }), "theoDevice"),
+        result: "after_departure",
+      },
     ]),
     {
       case: "a removal the owner did not sign",
@@ -676,12 +724,21 @@ const buildChain = () => {
       result: "member",
     },
   ];
-  return { chain, renewals, signatures };
+  const offered = [
+    { case: "the owner's certificate", certificate: minas, result: "verified" },
+    { case: "another member's certificate", certificate: theo, result: "not_the_owner" },
+    {
+      case: "an owner's certificate that its own person signed",
+      certificate: certificate(member("zoe", { role: "organization.owner" }), "zoe"),
+      result: "member",
+    },
+  ];
+  return { chain, renewals, owners: offered, signatures };
 };
 
 // --- The file --------------------------------------------------------------------------
 
-export const identityVectors = () => {
+const identityVectors = () => {
   const about =
     "Team credentials, certificates and signatures, v1 (#1403), written by make-identity-vectors.mjs. See that file for what each part means.";
   const keys = Object.fromEntries(
@@ -691,7 +748,10 @@ export const identityVectors = () => {
     const input = inputOf(entry.label, entry.fields, ORGANIZATION);
     const signature = signWith(entry.by, input);
     const travels = token === undefined ? {} : { token: `${token}${signature}` };
-    return { ...entry, input: hex(input), signature, ...travels };
+    const label = nextLabel(entry.label);
+    const other = inputOf(entry.label, entry.fields, ORGANIZATION, label);
+    const relabelled = { label, input: hex(other), signature: signWith(entry.by, other) };
+    return { ...entry, input: hex(input), signature, ...travels, relabelled };
   });
   const hashed = HASHED.map((entry) => {
     const input = inputOf(entry.label, entry.fields, ORGANIZATION);
@@ -720,7 +780,16 @@ export const identityVectors = () => {
       `inv1..${signature}`,
     ],
   };
-  return { about, organization: ORGANIZATION, keys, signed, hashed, refused, ...buildChain() };
+  return {
+    about,
+    organization: ORGANIZATION,
+    otherOrganization: OTHER_ORGANIZATION,
+    keys,
+    signed,
+    hashed,
+    refused,
+    ...buildChain(),
+  };
 };
 
 /** The text of the file. */

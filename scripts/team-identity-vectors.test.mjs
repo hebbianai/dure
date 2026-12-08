@@ -29,6 +29,14 @@ describe("the team identity vectors", () => {
     }
   });
 
+  it("carry no signature that holds for the same fields under another label", () => {
+    for (const { by, input, signature, relabelled } of vectors.signed) {
+      expect(signatureHolds(publicKey(by), relabelled.input, relabelled.signature)).toBe(true);
+      expect(signatureHolds(publicKey(by), input, relabelled.signature)).toBe(false);
+      expect(signatureHolds(publicKey(by), relabelled.input, signature)).toBe(false);
+    }
+  });
+
   // Section 13 of the contract. Its author computed these without any of
   // Dure's code.
   it("agree with the contract's worked example", () => {

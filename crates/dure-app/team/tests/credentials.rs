@@ -9,9 +9,9 @@ use dure_team::id::{ClientId, DeviceId, InviteId, OrgId, PrincipalId, ResourceId
 use dure_team::identity::{
     Attestation, Author, Commitment, Credential, Departed, Departure, DepartureKind,
     DeviceCertificate, HostFingerprint, IdentityKeys, Invitation, JoinCode, Joiner, JoinerKeys,
-    KeyUnavailable, KeyUses, Member, MemberCertificate, MemberDevice, MessageName,
-    MessageSignature, NotSigned, Opener, PublicKey, Random, SentCommand, Session, Signature,
-    Signed, SigningInput, Statement, Trust, Unverified, Version, Written,
+    KeyUnavailable, Member, MemberCertificate, MemberDevice, MessageName, MessageSignature,
+    NotSigned, Opener, PublicKey, Random, SentCommand, Session, Signature, Signed, SigningInput,
+    Statement, Trust, Unverified, Version, Written,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -21,14 +21,17 @@ use support::keys::TestKeys;
 // --- The file ---------------------------------------------------------------
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Vectors {
     organization: OrgId,
+    other_organization: OrgId,
     keys: BTreeMap<String, Key>,
-    signed: Vec<Case>,
-    hashed: Vec<Case>,
+    signed: Vec<SignedCase>,
+    hashed: Vec<HashedCase>,
     refused: Refused,
     chain: Vec<ChainCase>,
     renewals: Vec<Renewal>,
+    owners: Vec<Offered>,
     signatures: Vec<Made>,
 }
 
@@ -42,15 +45,34 @@ struct Key {
 struct Case {
     case: String,
     label: String,
-    by: Option<String>,
     fields: Value,
     /// For each field, other values it might have had.
     changed: BTreeMap<String, Vec<Value>>,
-    input: String,
-    signature: Option<Signature>,
+}
+
+#[derive(Deserialize)]
+struct SignedCase {
+    #[serde(flatten)]
+    case: Case,
+    #[serde(flatten)]
+    made: Made,
+    relabelled: Relabelled,
     token: Option<String>,
-    digest: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct HashedCase {
+    #[serde(flatten)]
+    case: Case,
+    digest: Commitment,
     code: Option<String>,
+}
+
+/// The signer's signature on the same fields under another label.
+#[derive(Deserialize)]
+struct Relabelled {
+    input: String,
+    signature: Signature,
 }
 
 #[derive(Deserialize)]
@@ -75,6 +97,14 @@ struct Renewal {
     case: String,
     known: MemberCertificate,
     next: MemberCertificate,
+    result: String,
+}
+
+/// A certificate that a host says is the owner's.
+#[derive(Deserialize)]
+struct Offered {
+    case: String,
+    certificate: MemberCertificate,
     result: String,
 }
 
@@ -142,19 +172,26 @@ impl Vectors {
     }
 
     fn file_keys(&self) -> FileKeys {
-        let cases = self.signed.iter().map(|case| {
-            let by = case.by.as_deref().expect("someone signs it");
-            (by, &case.input, case.signature.expect("and did"))
-        });
-        let chain = self
-            .signatures
-            .iter()
-            .map(|made| (made.by.as_str(), &made.input, made.signature));
-        let made = cases.chain(chain);
-        FileKeys(
-            made.map(|(by, input, signature)| ((self.key(by), input.clone()), signature))
-                .collect(),
-        )
+        let mut made = BTreeMap::new();
+        let mut add = |by: &str, input: &str, signature| {
+            made.insert((self.key(by), input.to_string()), signature);
+        };
+        for Made {
+            by,
+            input,
+            signature,
+        } in &self.signatures
+        {
+            add(by, input, *signature);
+        }
+        for SignedCase {
+            made, relabelled, ..
+        } in &self.signed
+        {
+            add(&made.by, &made.input, made.signature);
+            add(&made.by, &relabelled.input, relabelled.signature);
+        }
+        FileKeys(made)
     }
 }
 
@@ -262,31 +299,46 @@ fn variations(case: &Case) -> Vec<(String, Value)> {
 #[test]
 fn each_signature_covers_every_field_of_its_label_and_nothing_else_holds() {
     let vectors = Vectors::load();
-    let keys = vectors.file_keys();
-    let elsewhere = OrgId::new("org-quay").expect("valid");
+    let (keys, organization) = (vectors.file_keys(), &vectors.organization);
     let mut labels = BTreeSet::new();
 
-    for case in &vectors.signed {
+    for SignedCase {
+        case,
+        made,
+        relabelled,
+        ..
+    } in &vectors.signed
+    {
         labels.insert(case.label.as_str());
-        let by = case.by.as_deref().expect("someone signs it");
-        let signature = case.signature.expect("and did");
-        let check = |organization: &OrgId, fields: &Value, key: &PublicKey| {
+        let name = &case.case;
+        let key = vectors.key(&made.by);
+        let check = |organization: &OrgId, fields: &Value, signature, key: &PublicKey| {
             holds(&case.label, organization, fields, signature, key, &keys)
         };
-        let key = vectors.key(by);
         assert!(
-            check(&vectors.organization, &case.fields, &key),
-            "{}",
-            case.case
+            check(organization, &case.fields, made.signature, &key),
+            "{name}"
         );
-        assert!(!check(&elsewhere, &case.fields, &key), "{}", case.case);
+        let elsewhere = &vectors.other_organization;
+        assert!(
+            !check(elsewhere, &case.fields, made.signature, &key),
+            "{name}"
+        );
+        let other_label = relabelled.signature;
+        assert!(
+            !check(organization, &case.fields, other_label, &key),
+            "{name}"
+        );
         for (what, fields) in variations(case) {
-            assert!(!check(&vectors.organization, &fields, &key), "{what}");
+            assert!(
+                !check(organization, &fields, made.signature, &key),
+                "{what}"
+            );
         }
         // A person's key never stands in for a device's, nor the reverse.
-        for (name, other) in vectors.keys.iter().filter(|(name, _)| *name != by) {
-            let passed = check(&vectors.organization, &case.fields, &other.public);
-            assert!(!passed, "{} under {name}", case.case);
+        for (other, Key { public }) in &vectors.keys {
+            let held = check(organization, &case.fields, made.signature, public);
+            assert_eq!(held, *other == made.by, "{name} under {other}");
         }
     }
     assert_eq!(labels.len(), 11, "{labels:?}");
@@ -311,24 +363,25 @@ fn a_join_s_hashes_cover_every_field() {
         )
     };
 
-    for case in &vectors.hashed {
-        let organization = &vectors.organization;
+    for HashedCase {
+        case,
+        digest,
+        code: digits,
+    } in &vectors.hashed
+    {
         match case.label.as_str() {
             "dure-team-join-commit:1" => {
-                let digest = case.digest.as_deref().expect("a digest");
-                let expected = Commitment::parse(digest).expect("reads");
-                assert_eq!(joiner(&case.fields).commitment(), expected);
+                assert_eq!(&joiner(&case.fields).commitment(), digest);
                 for (what, fields) in variations(case) {
-                    assert_ne!(joiner(&fields).commitment(), expected, "{what}");
+                    assert_ne!(&joiner(&fields).commitment(), digest, "{what}");
                 }
             }
             "dure-team-join-code:1" => {
-                let expected = code(organization, &case.fields);
-                assert_eq!(Some(expected.to_string()), case.code);
-                let elsewhere = OrgId::new("org-quay").expect("valid");
-                assert_ne!(code(&elsewhere, &case.fields), expected);
+                let expected = code(&vectors.organization, &case.fields);
+                assert_eq!(Some(expected.to_string()), *digits);
+                assert_ne!(code(&vectors.other_organization, &case.fields), expected);
                 for (what, fields) in variations(case) {
-                    assert_ne!(code(organization, &fields), expected, "{what}");
+                    assert_ne!(code(&vectors.organization, &fields), expected, "{what}");
                 }
             }
             other => panic!("no check for {other}"),
@@ -341,11 +394,14 @@ fn a_join_s_hashes_cover_every_field() {
 fn a_credential_s_text_reads_back_and_has_one_spelling() {
     let vectors = Vectors::load();
     let mut read_back = 0;
-    for case in &vectors.signed {
-        let Some(token) = &case.token else { continue };
+    for SignedCase {
+        case, made, token, ..
+    } in &vectors.signed
+    {
+        let Some(token) = token else { continue };
         assert!(Credential::claims(token));
         let credential = Credential::parse(token).expect("reads");
-        assert_eq!(Some(credential.signature), case.signature);
+        assert_eq!(credential.signature, made.signature);
         assert_eq!(&credential.to_string(), token);
         let opener = match &case.label[..] {
             "dure-team-dk1:1" => Opener::Device(field(&case.fields, "device")),
@@ -375,6 +431,7 @@ fn result_name(checked: Result<(), Unverified>) -> &'static str {
         Ok(()) => "verified",
         Err(Unverified::Member) => "member",
         Err(Unverified::OwnerRole) => "owner_role",
+        Err(Unverified::NotTheOwner) => "not_the_owner",
         Err(Unverified::OtherAuthor) => "other_author",
         Err(Unverified::Departure) => "departure",
         Err(Unverified::UnknownDevice) => "unknown_device",
@@ -414,7 +471,12 @@ fn a_message_is_checked_from_the_owner_s_key_down() {
         assert_eq!(result_name(checked), case.result, "{}", case.case);
         found.insert(result_name(checked));
     }
-    assert_eq!(found.len(), 12, "every result has a case: {found:?}");
+    for case in &vectors.owners {
+        let checked = trust.owner(&case.certificate);
+        assert_eq!(result_name(checked), case.result, "{}", case.case);
+        found.insert(result_name(checked));
+    }
+    assert_eq!(found.len(), 13, "every result has a case: {found:?}");
 }
 
 // --- What a file cannot say --------------------------------------------------------
@@ -526,29 +588,6 @@ fn a_device_and_an_invite_with_one_id_and_one_key_do_not_open_for_each_other() {
         ..signed
     };
     assert!(!passed_off.opens(&session, &key, &keys));
-}
-
-#[test]
-fn a_count_above_what_the_app_asked_shows_that_its_key_was_used_elsewhere() {
-    let mut uses = KeyUses::default();
-    uses.ask();
-    assert!(!uses.opened(1));
-    uses.ask();
-    assert!(uses.opened(3), "the host counted one the app never asked");
-    // Said once: it counts from there.
-    uses.ask();
-    assert!(!uses.opened(4));
-
-    // One of these never reached the host, which hides a foreign use, but
-    // only until the next answer.
-    uses.ask();
-    uses.ask();
-    assert!(!uses.opened(6));
-    uses.ask();
-    assert!(uses.opened(8));
-    // A host restored from an older copy counts fewer. That says nothing.
-    uses.ask();
-    assert!(!uses.opened(2));
 }
 
 #[test]

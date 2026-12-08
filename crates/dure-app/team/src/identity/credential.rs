@@ -7,8 +7,6 @@
 
 use std::fmt;
 
-use serde::{Deserialize, Serialize};
-
 use super::input::Purpose;
 use super::{IdentityKeys, KeyUnavailable, Malformed, PublicKey, Signature, SigningInput};
 use crate::id::{DeviceId, InviteId, OrgId};
@@ -155,37 +153,5 @@ impl fmt::Display for Credential {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Self { opener, signature } = self;
         write!(formatter, "{}{}.{signature}", opener.scheme(), opener.id())
-    }
-}
-
-/// What an app knows of how often its device's key has opened a session. The
-/// host counts every time the key proved itself and says the number when it
-/// opens one.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct KeyUses {
-    /// The host's number when it last opened a session.
-    counted: u64,
-    /// How often the app has asked since, answered or not.
-    asked: u64,
-}
-
-impl KeyUses {
-    /// The app is about to ask.
-    pub fn ask(&mut self) {
-        self.asked = self.asked.saturating_add(1);
-    }
-
-    /// The host opened a session and says its number. Whether the key was
-    /// also used somewhere else: it says so and does not prevent it. The
-    /// count starts again from the host's number, so an attempt that never
-    /// arrived hides a foreign one only until now.
-    pub fn opened(&mut self, uses: u64) -> bool {
-        let elsewhere = uses > self.counted.saturating_add(self.asked);
-        *self = Self {
-            counted: uses,
-            asked: 0,
-        };
-        elsewhere
     }
 }
