@@ -2145,6 +2145,7 @@ pub fn run() {
     let builder = dure_backend_transport::subscription::configure_window_lifecycle(builder);
     let builder = mobile_simulator::live::configure_window_lifecycle(builder);
     let builder = conv::transcript_follow::configure_window_lifecycle(builder);
+    let builder = builder.plugin(team::commands::plugin());
     let builder = presented_media::configure(builder);
     let builder = full_window::configure(builder);
     #[cfg(target_os = "macos")]

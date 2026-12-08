@@ -8,6 +8,7 @@
 //! presence check build on it.
 
 mod client;
+pub(crate) mod commands;
 mod keys;
 mod keystore;
 mod record;

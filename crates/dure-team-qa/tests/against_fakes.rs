@@ -2,21 +2,30 @@
 //! the contract passes every rule, and one that breaks a rule is caught by
 //! the scenario that names it.
 
-use dure_relay::{Relay, RelayLimits};
+use dure_relay::{DialRate, Relay, RelayLimits};
 use dure_team_qa::Clocks;
 use dure_team_qa::fake::{FakeHost, Fault};
 use dure_team_qa::scenarios::{flood, hostile_member, idle_watch, versions};
 use std::net::TcpListener;
 use std::sync::Arc;
 use std::thread;
+use std::time::Duration;
 
 /// A relay in this process, on a loopback port of its own, with the idle cut
 /// of the fast clocks.
+///
+/// Every device here dials from this machine, where the deployed relay would
+/// see strangers and members come from places of their own. So this relay lets
+/// every dial through, and what a scenario sees is the host's doing.
 fn relay() -> String {
     let listener = TcpListener::bind(("127.0.0.1", 0)).expect("a loopback port");
     let endpoint = listener.local_addr().expect("bound").to_string();
     let relay = Arc::new(Relay::with_limits(RelayLimits {
         pipe_idle: Clocks::FAST.relay_idle,
+        dial_rate: DialRate {
+            burst: 1,
+            every: Duration::ZERO,
+        },
         ..RelayLimits::default()
     }));
     thread::spawn(move || dure_relay::serve(&listener, &relay));
