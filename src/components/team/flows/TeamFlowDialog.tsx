@@ -38,7 +38,9 @@ export function TeamFlowDialog({
 	return (
 		<Dialog open onOpenChange={(next) => !next && dismissible && close()}>
 			<DialogContent
-				className="sm:max-w-md"
+				// Opaque: these are decision surfaces (design/SOUL.md section 4),
+				// and what sits behind them must not read through.
+				className="bg-glass-pane backdrop-blur-none sm:max-w-md dark:bg-glass-pane"
 				dismiss={dismissible ? "all" : "none"}
 				showCloseButton={dismissible}
 				onOpenAutoFocus={onOpenAutoFocus}
