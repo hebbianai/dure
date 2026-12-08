@@ -348,15 +348,10 @@ vi.mock("@tauri-apps/api/core", () => ({
           relay_offered: true,
         });
       case "hub_probe":
-        if (hubProbeError) return Promise.reject(hubProbeError);
-        return Promise.resolve(
-          hubProbeListError
-            ? { ...hubProbe(), sessions: [], layout: null, list_error: hubProbeListError }
-            : hubProbe(),
-        );
+        return hubProbeAnswer();
       case "hub_open":
         // 노트북이 꺼져 있는 상태. 이 폰은 그 컴퓨터의 로컬 세션을 못 본다.
-        if (hubUnreachable) return Promise.reject(new Error("연결하지 못했습니다"));
+        if (hubUnreachable) return Promise.reject(hubOpenError);
         // 느린 연결을 흉내낸다. 참이면 `releaseHubOpen()`을 부를 때까지 답이
         // 오지 않는다 — 실제로 12초까지 걸리는 호출이다.
         if (!holdHubOpen) {
@@ -776,6 +771,30 @@ let holdHubOpen = false;
 let hubProbeError: { code: string; message: string } | undefined;
 /** The computer is paired, and its first session list failed with this. */
 let hubProbeListError: { code: string; message: string } | undefined;
+/** The computer is paired, and its servers could not be added. */
+let hubProbeServersError: { code: string; message: string } | undefined;
+/** Set to hold `hub_probe` until `releaseHubProbe()`. */
+let holdHubProbe = false;
+let releaseHubProbe: (() => void) | undefined;
+
+function hubProbeAnswer(): Promise<unknown> {
+  if (holdHubProbe) {
+    holdHubProbe = false;
+    return new Promise((resolve) => {
+      releaseHubProbe = () => resolve(hubProbeAnswer());
+    });
+  }
+  if (hubProbeError) return Promise.reject(hubProbeError);
+  const probe = { ...hubProbe(), direct_pairing_error: hubProbeServersError ?? null };
+  return Promise.resolve(
+    hubProbeListError
+      ? { ...probe, sessions: [], layout: null, list_error: hubProbeListError }
+      : probe,
+  );
+}
+
+/** What `hub_open` fails with while `hubUnreachable`. */
+let hubOpenError: unknown = new Error("연결하지 못했습니다");
 let releaseHubOpen: (() => void) | undefined;
 
 function hubRow() {
@@ -1049,6 +1068,9 @@ beforeEach(() => {
   holdHubOpen = false;
   hubProbeError = undefined;
   hubProbeListError = undefined;
+  hubProbeServersError = undefined;
+  holdHubProbe = false;
+  hubOpenError = new Error("연결하지 못했습니다");
   releaseHubOpen = undefined;
   holdNextWritableAttach = false;
   releaseHeldWritableAttach = undefined;
@@ -5291,6 +5313,69 @@ describe("페어링한 컴퓨터", () => {
     expect(root.querySelector(".toast__detail")?.textContent).toBe("hub_unreachable");
     expect(opened()).toBeGreaterThan(before);
     expect(root.textContent ?? "").toContain("배선");
+  });
+
+  it("does not call the list of a computer it just paired empty", async () => {
+    hubProbeListError = { code: "hub_unreachable", message: "lost" };
+    const root = await openPairing();
+    hubRows = [hubRow()];
+    hubUnreachable = true;
+
+    await connectWithOneTimeCode(root);
+
+    expect(root.querySelector(".home__empty-title")?.textContent).toBe("Waiting for 맥북");
+  });
+
+  /** Nothing adds these servers later, so the reason has to stay on screen. */
+  it("keeps saying that the code's servers were not added", async () => {
+    hubProbeServersError = { code: "pairing_unreachable", message: "No servers were added" };
+    const root = await openPairing();
+    hubRows = [hubRow()];
+
+    await connectWithOneTimeCode(root);
+
+    expect(root.querySelector(".toast--destructive .toast__title")?.textContent).toBe(
+      "No servers were added",
+    );
+  });
+
+  /**
+   * Back stays live while a code connects. The answer belongs to the code it
+   * was for: not to another computer's confirm screen, and not to a screen the
+   * person has since opened.
+   */
+  it("keeps a late answer off the screens the person moved on to", async () => {
+    for (const error of [{ code: "hub_offer_spent", message: "spent" }, undefined]) {
+      hubRows = [];
+      holdHubProbe = true;
+      hubProbeError = error;
+      const root = await openPairing();
+      hubRows = [hubRow()];
+      await connectWithOneTimeCode(root);
+      pick(root, ".pair-bar button").click();
+      await settle();
+      pick(root, ".paste__submit").click();
+      await settle();
+      const shown = pick(root, ".confirm");
+
+      releaseHubProbe?.();
+      await settle();
+
+      expect(root.querySelector(".confirm"), String(error?.code)).not.toBeNull();
+      expect(root.querySelector(".confirm__notice")).toBeNull();
+      expect(shown.querySelector<HTMLButtonElement>(".confirm__connect")?.disabled).toBe(false);
+    }
+  });
+
+  /** It has to be paired again, so "keeps trying" would never come true. */
+  it("does not wait for a computer that can no longer be this one", async () => {
+    hubRows = [hubRow()];
+    hubUnreachable = true;
+    hubOpenError = { code: "hub_not_this_machine", message: "another certificate" };
+    const root = await launch();
+
+    expect(root.textContent ?? "").not.toContain("Waiting for");
+    expect(root.querySelector(".home__empty-body")?.textContent).toContain(t("연결하지 못했습니다"));
   });
 
   /**

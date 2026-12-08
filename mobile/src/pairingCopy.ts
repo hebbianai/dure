@@ -15,6 +15,7 @@ import type { Notice, ToastModel } from "./toast";
  */
 const ERRORS: Readonly<Record<string, string>> = {
   hub_offer_spent: "pairing.error.codeSpent",
+  hub_store_too_many: "pairing.error.listFull",
   pairing_not_a_code: "pairing.error.notCode",
 };
 
@@ -34,7 +35,7 @@ export function describePairingError(error: unknown): Notice {
  *
  * Servers that could not be added are a failure: nothing adds them later. A
  * session list that has not loaded is not one, because the app keeps asking for
- * it and Home says so too (`awaitedHubs`). So a failure is said alone.
+ * it and Home says so too (`unreadHubs`). So a failure is said alone.
  */
 export function pairedNotice(probe: HubProbe): ToastModel | undefined {
   if (probe.direct_pairing_error) {

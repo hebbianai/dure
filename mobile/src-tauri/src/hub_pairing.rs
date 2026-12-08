@@ -68,7 +68,12 @@ pub(crate) fn pair<G>(
                 redeem(offer, secret, device_label).map_err(|error| client_error(&error))?;
             let entry = entry_for(offer, token);
             keep(entry.clone())?;
-            Ok(list(entry).unwrap_or_else(|error| unlisted(offer, device_label, error)))
+            list(entry).or_else(|error| {
+                // The device was reset meanwhile: the computer is not saved any
+                // more, and nothing else of this pairing may go on.
+                guard()?;
+                Ok(unlisted(offer, device_label, error))
+            })
         }
     }
 }

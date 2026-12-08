@@ -42,7 +42,7 @@ import {
   type ServerRow,
   ipc,
 } from "./ipc";
-import { awaitedHubs, hubReach, hubTitle, reachOf, shownEndpoint, sortHubs } from "./hubs";
+import { hubReach, hubTitle, reachOf, shownEndpoint, sortHubs, unreadHubs } from "./hubs";
 import {
   actionIdFor,
   emptyForm,
@@ -500,6 +500,7 @@ interface State {
    * 묻지 않는 이유는 인구조사와 같다 — 그 화면의 새로고침이 둘을 함께 갱신한다.
    */
   hubSessions: Record<string, HubSessions>;
+  hubErrors: Record<string, string>;
   servers: ServerRow[];
   /** 홈과 세션 목록이 같은 인구조사를 쓴다 — 화면을 옮길 때마다 다시 묻지 않게. */
   reports?: ServerReport[];
@@ -753,6 +754,7 @@ export function startApp(root: HTMLElement): () => void {
     hubs: [],
     hubLayouts: {},
     hubSessions: {},
+    hubErrors: {},
     servers: [],
     serverListings: {},
     hostChecks: {},
@@ -2626,6 +2628,7 @@ export function startApp(root: HTMLElement): () => void {
     }
 
     const reports = state.reports;
+    const unread = unreadHubs(state.hubs, state.hubSessions, state.hubErrors);
     return renderHomeScreen(
       {
         ...homeListing(),
@@ -2640,16 +2643,16 @@ export function startApp(root: HTMLElement): () => void {
         foldsOpen: state.homeFoldsOpen,
         opening: state.opening,
         selectedSessionId: selectedTerminal(state.screen)?.session.session_id,
+        awaiting: unread.awaiting,
         // Not having asked and having asked and found nothing are different
         // facts, and so is "no server answered". `census.ts` owns that
         // distinction; this passes its answer through.
-        awaiting: awaitedHubs(state.hubs, state.hubSessions),
         emptyMessage:
           reports === undefined
             ? t("아직 세션 목록을 받지 않았습니다")
             : reports.length > 0
               ? t(emptyMessage(reports))
-              : t("실행 중인 세션이 없습니다"),
+              : t(unread.lost ? "연결하지 못했습니다" : "실행 중인 세션이 없습니다"),
       },
       {
         open: actionsOpenSession,
@@ -3178,12 +3181,10 @@ export function startApp(root: HTMLElement): () => void {
   /** Put the screen back in reach after a failed step, with the reason. */
   function failPairing(error: unknown): void {
     const screen = state.screen;
-    const notice = describePairingError(error);
-    if (screen.kind === "pair" && screen.stage.kind === "confirm") {
-      setState({ screen: pairScreen({ ...screen.stage, notice }) });
-    } else {
-      setState({ screen: screen.kind === "pair" ? { ...screen, busy: false } : screen, banner: notice });
-    }
+    setState({
+      screen: screen.kind === "pair" ? { ...screen, busy: false } : screen,
+      banner: describePairingError(error),
+    });
   }
 
   /**
@@ -3198,6 +3199,9 @@ export function startApp(root: HTMLElement): () => void {
    * not a sentence.
    */
   async function connectHub(stage: Extract<PairStage, { kind: "confirm" }>): Promise<void> {
+    // The person can leave while it connects. What it answers then must not
+    // move the screen they are on, or land on another computer's.
+    const waiting = () => state.screen.kind === "pair" && state.screen.stage === stage;
     try {
       const probe = await ipc.hubProbe(stage.scanned, stage.deviceLabel);
       await refresh();
@@ -3211,7 +3215,7 @@ export function startApp(root: HTMLElement): () => void {
         // the outcome instead of drawing a row that does not exist.
         setState({
           hubs,
-          screen: pairScreen({ ...stage }),
+          screen: waiting() ? pairScreen({ ...stage }) : state.screen,
           banner: t("{box}에 {device}(으)로 연결했습니다 · 세션 {count}개", {
             box: probe.box_label,
             device: probe.device_label,
@@ -3225,7 +3229,7 @@ export function startApp(root: HTMLElement): () => void {
         hubLayouts: rememberLayout(hub.id, probe),
         // An unread list is not an empty one; the census below reads it.
         hubSessions: probe.list_error ? state.hubSessions : rememberSessions(hub, probe),
-        screen: { kind: "home" },
+        screen: waiting() ? { kind: "home" } : state.screen,
       });
       syncPush();
       void census();
@@ -3234,7 +3238,9 @@ export function startApp(root: HTMLElement): () => void {
       if (notice?.tone === "neutral") report(notice);
       else setState({ banner: notice });
     } catch (error) {
-      failPairing(error);
+      const notice = describePairingError(error);
+      if (waiting()) setState({ screen: pairScreen({ ...stage, notice }) });
+      else if (state.screen.kind !== "pair") setState({ banner: notice });
     }
   }
 
@@ -3559,6 +3565,7 @@ export function startApp(root: HTMLElement): () => void {
       hubs: [],
       hubLayouts: {},
       hubSessions: {},
+      hubErrors: {},
       servers: [],
       serverListings: {},
       reports: undefined,

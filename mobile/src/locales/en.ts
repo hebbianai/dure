@@ -163,6 +163,7 @@ export const en: Record<string, string> = {
   "terminal.input": "Terminal input",
   "terminal.chrome.scrollToBottom": "Scroll to bottom",
   "pairing.error.codeSpent": "This pairing code has expired or was already used. Show a new code on the computer and try again",
+  "pairing.error.listFull": "This phone's list of computers is full. Remove one in Settings and try again",
   "pairing.error.notCode": "This is not an hmux pairing code",
   "pairing.notice.listUnread": "{computer} is paired. Dure keeps trying to load its sessions",
   "home.awaiting.one": "Waiting for {computer}",

@@ -1,6 +1,6 @@
 import type { HubSessions } from "./allSessions";
 import { type RememberedListing, type ServerReport, rememberListings } from "./census";
-import { describeError } from "./commandError";
+import { describeError, errorCode } from "./commandError";
 import { hubTitle } from "./hubs";
 import { t } from "./i18n";
 import { type HubLayout, type HubProbe, type HubRow, ipc } from "./ipc";
@@ -10,6 +10,8 @@ interface CensusState {
   hubs: HubRow[];
   hubLayouts: Record<string, HubLayout>;
   hubSessions: Record<string, HubSessions>;
+  /** Why each computer's last read failed, by code (`unreadHubs`). */
+  hubErrors: Record<string, string>;
   serverListings: Record<string, RememberedListing>;
   reports?: ServerReport[];
   hostChecks: Record<string, { reachable: boolean; checkedAt: number }>;
@@ -70,11 +72,12 @@ export function createSessionCensus(options: {
     let revoked = false;
     const probes = hubs.map(async (hub) => {
       let probe: HubProbe | undefined;
+      let failure = "";
       try {
         probe = await ipc.hubOpen(hub.id);
       } catch (error) {
-        if (typeof error === "object" && error !== null && "code" in error &&
-          error.code === "hub_refused") revoked = true;
+        failure = errorCode(error) ?? "";
+        if (failure === "hub_refused") revoked = true;
       }
       if (!valid()) return;
       // A completed Hub is authoritative on its own. Publish it without waiting
@@ -92,9 +95,10 @@ export function createSessionCensus(options: {
         } };
         if (probe.layout) layouts = { ...layouts, [hub.id]: probe.layout };
       }
-      const patch = { hubSessions: sessions, hubLayouts: layouts };
+      const hubErrors = { ...current.hubErrors, [hub.id]: failure };
+      const patch = { hubSessions: sessions, hubLayouts: layouts, hubErrors };
       if (full || JSON.stringify(patch) !== JSON.stringify({
-        hubSessions: current.hubSessions, hubLayouts: current.hubLayouts,
+        hubSessions: current.hubSessions, hubLayouts: current.hubLayouts, hubErrors: current.hubErrors,
       })) publish(patch);
     });
     if (full) {

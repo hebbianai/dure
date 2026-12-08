@@ -352,6 +352,37 @@ fn a_code_is_not_spent_on_a_pairing_this_phone_cannot_save() {
     assert_eq!(full.saved()[0].token, "issued-token");
 }
 
+/// A device reset wins over a pairing that is under way. Before the redemption
+/// it keeps the code unspent. While the first list is read, it ends the pairing:
+/// a "paired" computer would not be in the list, and its servers would still be
+/// given this phone's key.
+#[test]
+fn a_pairing_ends_when_the_device_is_reset() {
+    // The steps that ask: before the redemption, saving the token, then either
+    // saving what the list taught or going on without a list.
+    for (resets_at, list_fails, greeted) in [(0, false, 0), (2, false, 2), (2, true, 2)] {
+        let hub = TestHub::start();
+        hub.desk()
+            .dying
+            .extend([None, list_fails.then_some(Dies::Unanswered)]);
+        let phone = Phone::new();
+        let asked = std::cell::Cell::new(0);
+        let reset = || {
+            let step = asked.replace(asked.get() + 1);
+            if step < resets_at {
+                return Ok(());
+            }
+            Err(crate::device_reset::DeviceResetError::MutationSuperseded.into())
+        };
+
+        let ended = pair(&hub.one_time_code(), "My phone", &phone.store(), reset)
+            .expect_err("the reset ends it");
+
+        assert_eq!(ended.code, "device_reset_superseded_mutation");
+        assert_eq!(hub.desk().greetings.len(), greeted);
+    }
+}
+
 /// Someone who photographed this hub's code gets the person to scan a code for
 /// another computer with the same secret in it. That computer must not learn
 /// the name this hub answers to: with the secret, the name is worth the token.

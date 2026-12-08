@@ -36,18 +36,30 @@ export function sortHubs(hubs: readonly HubRow[]): HubRow[] {
   });
 }
 
+/** Failures that asking again never ends: the person has to pair again. */
+const LOST: ReadonlySet<string> = new Set([
+  "hub_not_this_machine",
+  "hub_relay_required",
+  "hub_unusable_pin",
+]);
+
 /**
  * The paired computers that have not listed their sessions since the app
- * started, by name. Nothing is known about what runs on them, so a list
- * without their rows is unread, not empty.
+ * started. Nothing is known about what runs on them, so a list without their
+ * rows is unread, not empty.
+ *
+ * `awaiting` names those that can still answer, and the app keeps asking them.
+ * `lost` says whether one of them never will, as `errors` (each computer's last
+ * failure, by code) tells.
  */
-export function awaitedHubs(
+export function unreadHubs(
   hubs: readonly HubRow[],
   answered: Readonly<Record<string, unknown>>,
-): string[] {
-  return sortHubs(hubs)
-    .filter((hub) => !(hub.id in answered))
-    .map(hubTitle);
+  errors: Readonly<Record<string, string>>,
+): { awaiting: string[]; lost: boolean } {
+  const unread = sortHubs(hubs).filter((hub) => !(hub.id in answered));
+  const awaited = unread.filter((hub) => !LOST.has(errors[hub.id]));
+  return { awaiting: awaited.map(hubTitle), lost: awaited.length < unread.length };
 }
 
 /**
