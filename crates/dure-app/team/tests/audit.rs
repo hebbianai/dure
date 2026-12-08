@@ -437,6 +437,59 @@ fn whoever_may_read_the_audit_is_not_recorded_reading_and_writing() {
         recorded(&world, &mut from),
         ["prn-theo conversation.read general"]
     );
+
+    // Zoe owns Harbor on her laptop only: that row holds on no other
+    // device. What she reads from the laptop is an owner's reading. What
+    // she reads from her phone is not, and is recorded.
+    world.join("prn-zoe", "general");
+    let (laptop, phone) = (
+        DeviceId::new("mdev-zoe-1").expect("valid"),
+        DeviceId::new("mdev-zoe-2").expect("valid"),
+    );
+    for device in [&laptop, &phone] {
+        world.host.policy_facts().add_device(
+            device.clone(),
+            DeviceFacts {
+                principal: principal("prn-zoe"),
+                standing: Standing::Active,
+                expires_at_ms: None,
+            },
+        );
+    }
+    let bound = RelationRow {
+        id: RelationId::new("r-org-zoe-owner").expect("valid"),
+        subject: Subject::Principal {
+            id: principal("prn-zoe"),
+        },
+        role: RoleName::new("organization.owner").expect("valid"),
+        object: ResourceRef::new(
+            Scope::Organization(org(HARBOR)),
+            ResourceKind::new("organization").expect("valid"),
+            ResourceId::new(HARBOR).expect("valid"),
+        ),
+        condition: Condition {
+            devices: Some(vec![laptop.clone()]),
+            ..Condition::default()
+        },
+    };
+    world.host.policy_facts().add_row(bound);
+    let mut from = world.host.audit().len();
+    let on = |device: &DeviceId| Caller {
+        device: Some(device.clone()),
+        ..caller("prn-zoe")
+    };
+    for device in [&laptop, &phone] {
+        world
+            .host
+            .ask(&world.policy, &on(device), &timeline("general"))
+            .expect("read");
+    }
+    let lines = recorded(&world, &mut from);
+    assert_eq!(lines, ["prn-zoe conversation.read general"]);
+    assert_eq!(
+        world.host.audit().last().expect("recorded").record.device,
+        Some(phone)
+    );
 }
 
 #[test]

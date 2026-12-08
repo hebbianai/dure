@@ -6,7 +6,7 @@
 mod support;
 
 use dure_team::conversation::{MAX_BODY_BYTES, Visibility};
-use dure_team::home::outgoing;
+use dure_team::home::{HomeRefusal, outgoing};
 use dure_team::host::{Acting, Answer, Caller, Command, HostFacts, Query, Refusal, Reply};
 use dure_team::memory::LinkRefusal;
 use dure_team::redact::{REDACTED, redact};
@@ -53,7 +53,7 @@ fn the_redactor_does_what_the_vectors_say() {
     }
 }
 
-const SECRET: &str = "the key is sk-aaaaaaaaaaaaaaaaaaaaaaaa, keep it";
+const SECRET: &str = "the key is sk-a1B2c3D4e5F6g7H8i9J0k1L2, keep it";
 const HIDDEN: &str = "the key is [redacted], keep it";
 
 /// An open channel with Theo's `bot` and Mina's `lead` seated in it.
@@ -112,7 +112,7 @@ fn what_an_agent_writes_is_kept_and_passed_on_without_its_secrets() {
     assert_eq!(delivered, [HIDDEN]);
     // And nobody finds the secret by searching for it.
     let search = Query::Search {
-        text: "sk-aaaaaaaaaaaaaaaaaaaaaaaa".to_string(),
+        text: "sk-a1B2c3D4e5F6g7H8i9J0k1L2".to_string(),
         conversation: None,
         before: None,
         limit: 10,
@@ -153,7 +153,7 @@ fn a_person_s_own_words_are_not_rewritten() {
 fn an_agent_s_text_leaves_its_backend_without_its_secrets() {
     let mut world = seated();
     let post = world.message("general", None, SECRET, &[]);
-    let Command::Post { body: sent, .. } = outgoing(&post) else {
+    let Ok(Command::Post { body: sent, .. }) = outgoing(&post) else {
         panic!("a post stays a post");
     };
     assert_eq!(sent, HIDDEN);
@@ -164,11 +164,11 @@ fn an_agent_s_text_leaves_its_backend_without_its_secrets() {
     };
     assert_eq!(
         outgoing(&edit),
-        Command::Edit {
+        Ok(Command::Edit {
             conversation: conversation("general"),
             seq: 1,
             body: HIDDEN.to_string(),
-        }
+        })
     );
     // Nothing else of a command is text an agent wrote into a message.
     let react = Command::React {
@@ -177,7 +177,17 @@ fn an_agent_s_text_leaves_its_backend_without_its_secrets() {
         emoji: "password=abcdefgh1".to_string(),
         on: true,
     };
-    assert_eq!(outgoing(&react), react);
+    assert_eq!(outgoing(&react), Ok(react));
+    // A text longer than a message may be is not sent at all, and nothing
+    // reads through it: the host would refuse it whatever it held.
+    let long = world.message("general", None, &"x".repeat(MAX_BODY_BYTES + 1), &[]);
+    assert_eq!(outgoing(&long), Err(HomeRefusal::TooLong));
+    let written = world.host.written();
+    assert_eq!(
+        world.as_agent("prn-theo", "bot", NOW, long),
+        Err(LinkRefusal::Home(HomeRefusal::TooLong))
+    );
+    assert_eq!(world.host.written(), written);
 
     // Through its backend's link, that is what arrives.
     let posted = world.as_agent("prn-theo", "bot", NOW, post);
@@ -208,7 +218,7 @@ fn a_text_is_measured_as_it_is_kept() {
 
     // And as it came, before anything reads through it: a text too long
     // as written is refused though it would fit once its secret is out.
-    let key = format!("sk-{}", "a".repeat(400));
+    let key = format!("sk-{}", "a1".repeat(200));
     let padded = format!("{} {key}", "x".repeat(MAX_BODY_BYTES - 200));
     assert!(padded.len() > MAX_BODY_BYTES);
     assert!(redact(&padded).text.len() < MAX_BODY_BYTES);
@@ -235,7 +245,7 @@ fn an_agent_s_reaction_or_file_name_that_holds_a_secret_is_refused() {
         "agent.uploader",
         "general",
     ));
-    let token = "ghp_aaaaaaaaaaaaaaaaaaaaaaaa";
+    let token = "ghp_x1Y2x3Y4x5Y6x7Y8x9Y0x1Y2";
     let react = |emoji: &str| Command::React {
         conversation: conversation("general"),
         seq: 1,

@@ -152,11 +152,18 @@ impl Host<'_> {
         })
     }
 
-    /// Whether `actor` may read the audit themselves, were they to ask
-    /// for it and confirm it ([`Host::may`]). No agent may.
+    /// Whether the audit is `actor`'s own to read, were they to ask for
+    /// it and confirm it. Asked of the evaluator about them as they are in
+    /// this request: on the device it came from, or on any device of
+    /// theirs when it names none ([`Host::allows_anywhere`]). No agent
+    /// may.
     fn reads_audit(&self, actor: &Actor, now_ms: i64) -> bool {
-        let reads = action::of(action::AUDIT_READ);
-        self.may(&actor.principal, reads, &self.organization_ref(), now_ms)
+        let confirmed = Context {
+            now_ms,
+            attested: true,
+        };
+        let organization = self.organization_ref();
+        self.allows_anywhere(actor, action::AUDIT_READ, &organization, &confirmed)
     }
 
     /// A page of the audit log after entry `after`, for whoever may read
