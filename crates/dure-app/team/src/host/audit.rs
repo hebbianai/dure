@@ -15,9 +15,7 @@
 
 use super::search::searched;
 use super::{Caller, Change, Command, Host, Query, Refusal};
-use crate::audit::{
-    AuditEntry, AuditRecord, Denial, GENESIS, MAX_DENIALS_RECORDED, seal, window_start,
-};
+use crate::audit::{AuditEntry, AuditRecord, Denial, GENESIS, MAX_DENIALS_RECORDED, seal, window};
 use crate::names::action;
 use crate::policy::{Actor, Context, MAX_PAGE};
 use crate::resource::ResourceRef;
@@ -290,6 +288,8 @@ pub fn witnessed(
             let denied = match refusal {
                 None => None,
                 Some(Refusal::Denied(reason)) => Some(Denial::of(*reason)),
+                // A backend that speaks of an agent that runs on another.
+                Some(Refusal::WrongHome) => Some(Denial::wrong_home()),
                 // Refused for what it said, not for who asked: nothing to
                 // audit.
                 Some(_) => return Vec::new(),
@@ -323,8 +323,8 @@ pub fn witnessed(
         resource,
         denied,
     };
-    let since = window_start(caller.context.now_ms);
-    if once && host.facts.audited_since(&record, since) {
+    let window = window(caller.context.now_ms);
+    if once && host.facts.audited_in(&record, &window) {
         return Vec::new();
     }
     if record.denied.is_none() && host.reads_nothing(&actor, caller, request) {
@@ -338,7 +338,7 @@ pub fn witnessed(
     let mut record = record;
     if record.denied.is_some() {
         let bound = MAX_DENIALS_RECORDED;
-        match host.facts.denials_since(&record.caller, since, bound + 1) {
+        match host.facts.denials_in(&record.caller, &window, bound + 1) {
             recorded if recorded < bound => {}
             recorded if recorded == bound => {
                 record.denied = Some(Denial::more_not_recorded());

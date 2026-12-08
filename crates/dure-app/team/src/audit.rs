@@ -175,9 +175,14 @@ pub struct AuditEntry {
     pub record: AuditRecord,
 }
 
-/// When the window that holds `now_ms` began.
-pub fn window_start(now_ms: i64) -> i64 {
-    admission::window_start(AUDIT_WINDOW_MS, now_ms)
+/// A stretch of time one thing is recorded once in: from when it begins
+/// until the next one does.
+pub type Window = std::ops::Range<i64>;
+
+/// The window that holds `now_ms`.
+pub fn window(now_ms: i64) -> Window {
+    let start = admission::window_start(AUDIT_WINDOW_MS, now_ms);
+    start..start.saturating_add(AUDIT_WINDOW_MS)
 }
 
 /// Puts a record in its place after the entry whose hash is
@@ -405,9 +410,9 @@ mod tests {
 
     #[test]
     fn a_window_begins_on_a_multiple_of_its_length() {
-        assert_eq!(window_start(0), 0);
-        assert_eq!(window_start(AUDIT_WINDOW_MS - 1), 0);
-        assert_eq!(window_start(AUDIT_WINDOW_MS), AUDIT_WINDOW_MS);
-        assert_eq!(window_start(-1), -AUDIT_WINDOW_MS);
+        assert_eq!(window(0).start, 0);
+        assert_eq!(window(AUDIT_WINDOW_MS - 1).start, 0);
+        assert_eq!(window(AUDIT_WINDOW_MS).start, AUDIT_WINDOW_MS);
+        assert_eq!(window(-1).start, -AUDIT_WINDOW_MS);
     }
 }
