@@ -98,11 +98,11 @@ fn the_phone_that_redeemed_a_code_gets_the_same_answer_again() {
     assert_eq!(hub.devices(), ["test phone", "First"]);
 }
 
+/// What a phone that redeems is told: its device id and token, or why not.
+type Answer = Result<(String, String), HelloError>;
+
 /// Answers of `count` connections that redeem one code at the same moment.
-fn at_once(
-    count: usize,
-    name: impl Fn(usize) -> String + Sync,
-) -> (TestHub, Vec<Result<(String, String), HelloError>>) {
+fn at_once(count: usize, name: impl Fn(usize) -> String + Sync) -> (TestHub, Vec<Answer>) {
     let hub = hub();
     let code = hub.codes.draw("My phone".into()).unwrap();
     let start = Barrier::new(count);
