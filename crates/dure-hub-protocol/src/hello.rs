@@ -514,8 +514,9 @@ pub enum HubRequest {
     TeamWatchV1 {
         organization_id: String,
     },
-    /// Join an organization with an invite. The one team kind whose caller is
-    /// not a member yet.
+    /// Join an organization. The one team kind an invite may ask for: the
+    /// other three are a member device's, also while its join waits for the
+    /// owner.
     TeamJoinV1 {
         organization_id: String,
     },

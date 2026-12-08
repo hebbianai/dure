@@ -56,45 +56,50 @@ mod tests {
     use crate::frame::{self, FrameError, MAX_HELLO_BYTES};
     use crate::hello::{HubRequest, encode_hello_for, read_hello};
     use serde::Deserialize;
+    use serde_json::json;
 
-    fn kinds(id: &str) -> [(HubRequest, &'static str); 4] {
+    /// Each kind with the document the contract writes for it.
+    fn kinds(id: &str) -> [(HubRequest, serde_json::Value); 4] {
         let organization_id = id.to_string();
         [
             (
                 HubRequest::TeamQueryV1 {
                     organization_id: organization_id.clone(),
                 },
-                "team_query_v1",
+                json!({ "kind": "team_query_v1", "organization_id": id }),
             ),
             (
                 HubRequest::TeamCommandV1 {
                     organization_id: organization_id.clone(),
                     client_id: id.to_string(),
                 },
-                "team_command_v1",
+                json!({ "kind": "team_command_v1", "organization_id": id, "client_id": id }),
             ),
             (
                 HubRequest::TeamWatchV1 {
                     organization_id: organization_id.clone(),
                 },
-                "team_watch_v1",
+                json!({ "kind": "team_watch_v1", "organization_id": id }),
             ),
-            (HubRequest::TeamJoinV1 { organization_id }, "team_join_v1"),
+            (
+                HubRequest::TeamJoinV1 { organization_id },
+                json!({ "kind": "team_join_v1", "organization_id": id }),
+            ),
         ]
     }
 
     /// With ids at the core's 128-byte bound, beside a long credential.
     #[test]
-    fn each_kind_keeps_its_name_and_fits_the_greeting() {
-        for (request, name) in kinds(&"o".repeat(128)) {
-            assert_eq!(serde_json::to_value(&request).unwrap()["kind"], name);
+    fn each_kind_is_written_as_the_contract_has_it_and_fits_the_greeting() {
+        for (request, document) in kinds(&"o".repeat(128)) {
+            assert_eq!(serde_json::to_value(&request).unwrap(), document);
             let framed = encode_hello_for(&"t".repeat(512), request.clone()).expect("fits");
             assert_eq!(read_hello(&mut framed.as_slice()).unwrap().request, request);
         }
     }
 
-    /// No version changed, so a hub from before these kinds still reads the
-    /// greeting and knows it does not know the question.
+    /// A hub from before these kinds takes hello version 2 and no other, so
+    /// the version stays, and it knows that it does not know the question.
     #[test]
     fn a_hub_that_predates_the_kinds_reads_them_as_unsupported() {
         #[derive(Debug, Deserialize, PartialEq)]
@@ -106,12 +111,14 @@ mod tests {
         }
         #[derive(Deserialize)]
         struct EarlierHello {
+            hub_hello_version: u16,
             request: EarlierRequest,
         }
-        for (request, name) in kinds("org-1") {
+        for (request, document) in kinds("org-1") {
             let framed = encode_hello_for("token-1", request).unwrap();
             let hello: EarlierHello = frame::read(&mut framed.as_slice(), MAX_HELLO_BYTES).unwrap();
-            assert_eq!(hello.request, EarlierRequest::Unsupported, "{name}");
+            assert_eq!(hello.hub_hello_version, 2);
+            assert_eq!(hello.request, EarlierRequest::Unsupported, "{document}");
         }
     }
 
