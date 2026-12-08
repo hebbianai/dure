@@ -1,4 +1,4 @@
-use dure_team::audit::seal;
+use dure_team::audit::{Broken, seal, verify};
 use dure_team::conversation::Message;
 use dure_team::file::Received;
 use dure_team::host::{
@@ -218,6 +218,27 @@ async fn a_request_for_what_is_not_kept_fails_and_stores_nothing() {
     let served = store.ask(at_home, search).await;
     assert!(matches!(served, Err(StoreError::NotKept(_))), "{served:?}");
     assert_eq!(contents(&store).await, before);
+}
+
+/// An entry a newer build wrote names the form of its hash. Read as the form
+/// this build knows, it would be called changed.
+#[tokio::test]
+async fn an_audit_entry_keeps_the_form_it_was_made_in() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let store = harbor(&directory).await;
+    general(&store).await;
+    let newer = "dure.team.audit/v2";
+    store
+        .with(move |harbor| {
+            let connection = &harbor.connection;
+            connection.execute("UPDATE audit SET form = ?1", [newer])
+        })
+        .await
+        .expect("an entry of a newer build");
+    let entries = look(&store, |facts| facts.audit_after(0, 9)).await;
+    let entries = entries.expect("looked up");
+    assert_eq!(entries[0].form, newer);
+    assert_eq!(verify(&entries, None), Err(Broken::Form { seq: 1 }));
 }
 
 /// A lookup that fails could read as "no such row", and some of those mean
