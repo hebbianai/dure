@@ -122,7 +122,8 @@ impl Draft<'_> {
         if message.signed.is_some() {
             self.check_signed::<SignedPost>(&found, &message)?;
         }
-        self.changes.push(Change::AppendMessage(message.clone()));
+        let append = Change::AppendMessage(Box::new(message.clone()));
+        self.changes.push(append);
         for agent in delivered {
             let (home, agent_ref) = self
                 .host

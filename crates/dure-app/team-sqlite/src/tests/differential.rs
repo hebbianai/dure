@@ -710,7 +710,7 @@ fn odd_records() -> Vec<Change> {
     };
     let written = [
         Change::PutConversation(channel),
-        Change::AppendMessage(message),
+        Change::AppendMessage(Box::new(message)),
         counted,
         Change::Audit(seal(1, GENESIS, record)),
     ];

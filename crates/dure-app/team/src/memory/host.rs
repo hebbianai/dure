@@ -509,7 +509,7 @@ impl MemoryHost {
                     }
                     let place = (message.conversation.clone(), message.seq);
                     self.places.insert(message.id.clone(), place.clone());
-                    self.messages.insert(place, message);
+                    self.messages.insert(place, *message);
                 }
                 Change::EditMessage {
                     conversation,

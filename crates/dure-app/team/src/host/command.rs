@@ -666,7 +666,7 @@ pub enum Change {
     /// Appends the message, makes its sequence number the conversation's
     /// newest, counts it on the message it replies to, and records that it
     /// carries its files.
-    AppendMessage(Message),
+    AppendMessage(Box<Message>),
     EditMessage {
         conversation: ResourceId,
         seq: u64,

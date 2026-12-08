@@ -102,7 +102,7 @@ async fn a_change_that_does_not_fit_takes_the_whole_request_with_it() {
         signed: None,
     };
     let said = |seq, thread_root| {
-        Change::AppendMessage(Message {
+        Change::AppendMessage(Box::new(Message {
             id: ResourceId::new("msg-unfit").expect("an id"),
             conversation: general.clone(),
             seq,
@@ -122,7 +122,7 @@ async fn a_change_that_does_not_fit_takes_the_whole_request_with_it() {
             device: None,
             sent_at_ms: None,
             signed: None,
-        })
+        }))
     };
     let unfit = [
         // A message that is not the next one, and a reply to none.
