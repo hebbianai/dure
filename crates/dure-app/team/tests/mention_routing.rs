@@ -836,6 +836,54 @@ fn a_message_deleted_before_it_was_delivered_is_not_delivered() {
     );
 }
 
+/// The backend took a delivery, and its word that it did was lost. Then the
+/// message was deleted, so the host withdrew the delivery instead of sending
+/// it again. The agent has it all the same, and goes on with its turn once
+/// its backend says so.
+#[test]
+fn a_delivery_that_was_taken_is_taken_though_its_message_is_gone_since() {
+    let Design { mut world, bot, .. } = design();
+    let asked = world.post("prn-mina", "design", None, "bot, a word", &[&bot]);
+    let delivery = world.host.deliveries().next().expect("one").id.clone();
+    let delete = Command::Delete {
+        conversation: conversation("design"),
+        seq: asked,
+    };
+    world.run("prn-mina", delete).expect("deleted");
+    assert!(world.link("prn-theo").deliver(NOW).is_empty());
+    let state = |host: &dure_team::memory::MemoryHost| host.deliveries().next().expect("one").state;
+    assert_eq!(state(&world.host), DeliveryState::Cancelled);
+
+    let theo_s = caller_at("prn-theo", "home-theo");
+    let citing = dure_team::host::Caller {
+        acting: Some(Acting {
+            agent: bot.clone(),
+            for_delivery: Some(delivery.clone()),
+        }),
+        ..theo_s.clone()
+    };
+    let answer = world.message("design", None, "done", &[]);
+    for (settlement, then, posts) in [
+        // What was withdrawn is not refused as well.
+        (Settlement::Refused, DeliveryState::Cancelled, false),
+        (Settlement::Taken, DeliveryState::Taken, true),
+        // And taken once, it stays taken.
+        (Settlement::Refused, DeliveryState::Taken, true),
+    ] {
+        let settle = Command::Settle {
+            delivery: delivery.clone(),
+            settlement,
+        };
+        world
+            .host
+            .run(&world.policy, &theo_s, &settle)
+            .expect("heard");
+        assert_eq!(state(&world.host), then, "{settlement:?}");
+        let posted = world.host.run(&world.policy, &citing, &answer);
+        assert_eq!(posted.is_ok(), posts, "{settlement:?}");
+    }
+}
+
 #[test]
 fn an_agent_changes_a_message_only_for_whom_it_wrote_it() {
     let Design {

@@ -62,9 +62,9 @@ impl Draft<'_> {
         };
         let found = self.conversation_for(actor, posts, posting.conversation)?;
         let place = self.host.conversation_ref(posting.conversation);
-        let root = self.thread_root(posting)?;
 
-        // Sending the same message twice posts it once.
+        // Sending the same message twice posts it once, also when the one it
+        // replied to was swept away since.
         let sent = self
             .host
             .facts
@@ -79,6 +79,7 @@ impl Draft<'_> {
                 Err(Refusal::ClientIdReused)
             };
         }
+        let root = self.thread_root(posting)?;
         let files = self.attached(actor, posting, &place)?;
         let body = self.wording(actor, posting.body, !files.is_empty())?;
 
