@@ -140,8 +140,9 @@ pub(super) const TEAM: Budget = Budget {
 
 /// How many members' places of the link are each organization's own. They are kept
 /// free while it does not use them, for as many organizations as [`TEAM`] has room
-/// for, and always for one that is yet to come. When more are hosted, or one is
-/// added while the others are full, its places come as theirs are given back.
+/// for. While only one is hosted, they are kept for a second one too. When more are
+/// hosted than there is room for, or one is added while the others are full, its
+/// places come as theirs are given back.
 const FLOOR: usize = 4;
 
 /// Connections that were let go and whose threads have not ended yet.
@@ -295,7 +296,7 @@ mod tests {
     /// however many they would take, up to as many as there are places for.
     #[test]
     fn every_hosted_organization_has_places_no_other_can_take() {
-        // What one organization can have falls by four for each other one.
+        // What one organization can have falls by four for each one from the third on.
         for (hosted, most) in [(1, 28), (2, 28), (3, 24), (5, 16), (8, 4)] {
             let (held, _) = hosting(hosted, TEAM, of(0, 40));
             assert_eq!(held.len(), most, "{hosted} hosted");

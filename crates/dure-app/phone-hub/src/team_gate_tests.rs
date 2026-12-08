@@ -66,8 +66,9 @@ impl TeamGate for ScriptedGate {
         }))
     }
 
+    /// With [`ORGANIZATION`], two that nobody calls.
     fn hosted(&self) -> usize {
-        1
+        3
     }
 
     fn busy(&self, retry_after: Duration) -> Vec<u8> {
@@ -586,6 +587,22 @@ fn a_device_whose_places_are_taken_is_told_the_host_is_busy() {
     }
 }
 
+/// The busy answer is all the host says, and it ends the connection itself. Cut off
+/// instead, the caller could lose the answer and would not know when to come back.
+#[test]
+fn a_busy_host_says_so_once_and_ends_the_connection_in_order() {
+    let hosted = Hosted::start(answering);
+    let _held: Vec<_> = (0..8)
+        .map(|_| QueryCall::open(&hosted.host, as_caller("mdev-1")).expect("a place"))
+        .collect();
+    let mut tls = hosted.session();
+    greet(&mut tls, TeamKind::Query);
+    hello::read_ack(&mut tls).expect("acknowledged");
+    let refused = frame::read_bytes(&mut tls, MAX_TEAM_REQUEST_BYTES).expect("refused");
+    busy(Some(HubClientError::Refused(refused)));
+    assert_eq!(end_of(&mut tls), End::InOrder);
+}
+
 /// Whoever holds a link, waits for the owner or was removed has few places, and
 /// none of a member's. However long they stay, no member is told that the host is
 /// busy.
@@ -606,7 +623,8 @@ fn nobody_beside_the_members_makes_a_member_wait() {
         busy(ask(device).err());
     }
 
-    let members: Vec<_> = (0..28)
+    // Four places each stay free for the two other organizations of this host.
+    let members: Vec<_> = (0..24)
         .map(|device| {
             let device = format!("mdev-{device}");
             QueryCall::open(&hosted.host, move |session| Ok(token(&device, session)))

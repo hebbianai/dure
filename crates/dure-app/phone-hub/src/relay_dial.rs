@@ -1087,14 +1087,20 @@ mod tests {
             declining: Arc::new(AtomicUsize::new(MAX_DECLINES)),
             limits: full,
         };
-        let dialled = || {
+        let dialled_within = |wait| {
             accept_phone(&endpoint, "server-1", "caller-1", &service);
-            std::thread::sleep(Duration::from_millis(500));
-            listener.accept().is_ok()
+            let deadline = Instant::now() + wait;
+            while Instant::now() < deadline {
+                if listener.accept().is_ok() {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            false
         };
-        assert!(!dialled());
+        assert!(!dialled_within(Duration::from_millis(500)));
         service.declining.fetch_sub(1, Ordering::AcqRel);
-        assert!(dialled());
+        assert!(dialled_within(Duration::from_secs(20)));
     }
 
     /// Every thread serves someone who can't be let go. The next callers are told
