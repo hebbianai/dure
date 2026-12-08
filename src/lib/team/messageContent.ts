@@ -1,0 +1,401 @@
+// The one parser for a team message body (#1286 design v2, section 12).
+// Teammates' and agents' text is untrusted: it becomes a small typed tree,
+// never HTML. The subset is what chat needs: paragraphs and line breaks,
+// strong, emphasis, inline code, fenced code, quotes, lists, links and
+// mentions. Links survive only for https, http and mailto; anything else
+// stays the text it was. The hostile inputs and the tree each one gives
+// are in crates/dure-app/team/testdata/content-v1.json, for every client
+// and the core to share.
+
+export type ContentInline =
+	| { type: "text"; text: string }
+	| { type: "strong"; children: ContentInline[] }
+	| { type: "emphasis"; children: ContentInline[] }
+	| { type: "code"; text: string }
+	| { type: "link"; href: string; children: ContentInline[] }
+	| { type: "mention"; handle: string }
+	| { type: "break" };
+
+export type ContentBlock =
+	| { type: "paragraph"; children: ContentInline[] }
+	| { type: "code_block"; language?: string; text: string }
+	| { type: "quote"; children: ContentBlock[] }
+	| {
+			type: "list";
+			ordered: boolean;
+			start?: number;
+			items: ContentInline[][];
+	  };
+
+/** How deep strong, emphasis and links may nest; deeper markers are text. */
+const MAX_INLINE_DEPTH = 6;
+
+const LINK_SCHEME = /^(?:https?:\/\/[^\s/]|mailto:[^\s@/]+@[^\s@]+$)/i;
+/** The longest address that becomes a link; a longer one stays text. It
+ * also bounds how far one place is read, so a body of near-links is still
+ * read in one pass. */
+const MAX_LINK = 2048;
+/** Sticky: tried at one place, never searched for, and never read past one
+ * character beyond the longest link. */
+const BARE_LINK = new RegExp(`(?:https?:\\/\\/|mailto:)[^\\s<>]{1,${MAX_LINK + 1}}`, "iy");
+const HANDLE = /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,62}[A-Za-z0-9])?/;
+const MAX_HANDLE = 64;
+const FENCE = /^ {0,3}```\s*([A-Za-z0-9_+#.-]{1,32})?\s*$/;
+const FENCE_CLOSE = /^ {0,3}```\s*$/;
+const BULLET = /^ {0,3}[-*+] +(.*)$/;
+const ORDERED = /^ {0,3}(\d{1,9})[.)] +(.*)$/;
+const QUOTE = /^ {0,3}> ?(.*)$/;
+const ESCAPABLE = "\\`*_[]()@>#-+.!~|";
+const WORD = /[\p{L}\p{N}_]/u;
+
+/** Whether a link may point here: the web, or a mail address. */
+export function isAllowedLink(href: string): boolean {
+	return LINK_SCHEME.test(href);
+}
+
+export function parseMessageContent(body: string): ContentBlock[] {
+	return parseBlocks(body.replace(/\r\n?/g, "\n").split("\n"), true);
+}
+
+function parseBlocks(lines: readonly string[], quotes: boolean): ContentBlock[] {
+	const blocks: ContentBlock[] = [];
+	let index = 0;
+	while (index < lines.length) {
+		const line = lines[index];
+		if (line.trim() === "") {
+			index += 1;
+			continue;
+		}
+		const fence = FENCE.exec(line);
+		if (fence) {
+			const text: string[] = [];
+			index += 1;
+			while (index < lines.length && !FENCE_CLOSE.test(lines[index])) {
+				text.push(lines[index]);
+				index += 1;
+			}
+			index += 1;
+			blocks.push({
+				type: "code_block",
+				...(fence[1] ? { language: fence[1] } : {}),
+				text: text.join("\n"),
+			});
+			continue;
+		}
+		if (quotes && QUOTE.test(line)) {
+			const quoted: string[] = [];
+			while (index < lines.length) {
+				const match = QUOTE.exec(lines[index]);
+				if (!match) break;
+				quoted.push(match[1]);
+				index += 1;
+			}
+			blocks.push({ type: "quote", children: parseBlocks(quoted, false) });
+			continue;
+		}
+		const ordered = ORDERED.exec(line);
+		if (ordered || BULLET.test(line)) {
+			const pattern = ordered ? ORDERED : BULLET;
+			const items: ContentInline[][] = [];
+			while (index < lines.length) {
+				const match = pattern.exec(lines[index]);
+				if (!match) break;
+				items.push(parseInlines(match[ordered ? 2 : 1]));
+				index += 1;
+			}
+			const start = ordered ? Number(ordered[1]) : 1;
+			blocks.push({
+				type: "list",
+				ordered: Boolean(ordered),
+				...(start !== 1 ? { start } : {}),
+				items,
+			});
+			continue;
+		}
+		const paragraph: string[] = [];
+		while (index < lines.length && !startsBlock(lines[index], quotes)) {
+			paragraph.push(lines[index]);
+			index += 1;
+		}
+		blocks.push({
+			type: "paragraph",
+			children: parseInlines(paragraph.join("\n")),
+		});
+	}
+	return blocks;
+}
+
+function startsBlock(line: string, quotes: boolean): boolean {
+	return (
+		line.trim() === "" ||
+		FENCE.test(line) ||
+		(quotes && QUOTE.test(line)) ||
+		BULLET.test(line) ||
+		ORDERED.test(line)
+	);
+}
+
+/** Every handle the tree mentions, read the same way for every reader. */
+export function mentionedHandles(blocks: readonly ContentBlock[]): Set<string> {
+	const handles = new Set<string>();
+	const inlines = (nodes: readonly ContentInline[]) => {
+		for (const node of nodes) {
+			if (node.type === "mention") handles.add(node.handle);
+			else if (node.type === "strong" || node.type === "emphasis")
+				inlines(node.children);
+		}
+	};
+	const visit = (list: readonly ContentBlock[]) => {
+		for (const block of list) {
+			if (block.type === "paragraph") inlines(block.children);
+			else if (block.type === "list") block.items.forEach(inlines);
+			else if (block.type === "quote") visit(block.children);
+		}
+	};
+	visit(blocks);
+	return handles;
+}
+
+function parseInlines(text: string): ContentInline[] {
+	return new InlineParser(text).run(0, text.length, 0);
+}
+
+type Delimiter = "**" | "*" | "_";
+
+/** Inline markup over one paragraph. Each search for a closing marker that
+ * fails is remembered, so a body full of openers is still read in one
+ * pass. */
+class InlineParser {
+	private readonly unclosed = new Map<string, number>();
+	private readonly text: string;
+
+	constructor(text: string) {
+		this.text = text;
+	}
+
+	run(from: number, to: number, depth: number): ContentInline[] {
+		const out: ContentInline[] = [];
+		const text = this.text;
+		let plain = "";
+		const flush = () => {
+			if (plain) pushText(out, plain);
+			plain = "";
+		};
+		let index = from;
+		while (index < to) {
+			const char = text[index];
+			if (char === "\\" && index + 1 < to && ESCAPABLE.includes(text[index + 1])) {
+				plain += text[index + 1];
+				index += 2;
+				continue;
+			}
+			if (char === "\n") {
+				flush();
+				out.push({ type: "break" });
+				index += 1;
+				continue;
+			}
+			if (char === "`") {
+				const lineEnd = text.indexOf("\n", index);
+				const end = lineEnd < 0 || lineEnd > to ? to : lineEnd;
+				const close = this.find("`", index + 1, end, always);
+				if (close > index + 1) {
+					flush();
+					out.push({ type: "code", text: text.slice(index + 1, close) });
+					index = close + 1;
+					continue;
+				}
+			}
+			if (depth < MAX_INLINE_DEPTH) {
+				const delimiter = this.opener(index, to);
+				if (delimiter) {
+					const close = this.closer(delimiter, index + delimiter.length, to);
+					if (close >= 0) {
+						flush();
+						out.push({
+							type: delimiter === "**" ? "strong" : "emphasis",
+							children: this.run(index + delimiter.length, close, depth + 1),
+						});
+						index = close + delimiter.length;
+						continue;
+					}
+				}
+				if (char === "[") {
+					const link = this.link(index, to, depth);
+					if (link) {
+						flush();
+						out.push(link.node);
+						index = link.end;
+						continue;
+					}
+				}
+			}
+			if ((char === "h" || char === "H" || char === "m" || char === "M") && !WORD.test(text[index - 1] ?? " ")) {
+				const bare = bareLink(text, index, to);
+				if (bare) {
+					flush();
+					out.push({ type: "link", href: bare, children: [{ type: "text", text: bare }] });
+					index += bare.length;
+					continue;
+				}
+			}
+			if (char === "@" && !isHandleNeighbour(text[index - 1])) {
+				const handle = HANDLE.exec(
+					text.slice(index + 1, Math.min(to, index + 1 + MAX_HANDLE)),
+				)?.[0];
+				if (handle) {
+					flush();
+					out.push({ type: "mention", handle });
+					index += 1 + handle.length;
+					continue;
+				}
+			}
+			plain += char;
+			index += 1;
+		}
+		flush();
+		return out;
+	}
+
+	/** The marker that opens here, if one may: a closer must follow, and an
+	 * underscore inside a word (`snake_case`) is a letter. */
+	private opener(index: number, to: number): Delimiter | undefined {
+		const text = this.text;
+		const delimiter: Delimiter | undefined = text.startsWith("**", index)
+			? "**"
+			: text[index] === "*"
+				? "*"
+				: text[index] === "_"
+					? "_"
+					: undefined;
+		if (!delimiter) return undefined;
+		const next = text[index + delimiter.length];
+		if (index + delimiter.length >= to || next === undefined || /\s/.test(next)) return undefined;
+		if (delimiter === "_" && WORD.test(text[index - 1] ?? " ")) return undefined;
+		return delimiter;
+	}
+
+	private closer(delimiter: Delimiter, from: number, to: number): number {
+		const text = this.text;
+		return this.find(delimiter, from, to, (at) => {
+			if (at === from || /\s/.test(text[at - 1])) return false;
+			if (delimiter === "*" && (text[at + 1] === "*" || text[at - 1] === "*"))
+				return false;
+			if (delimiter === "_" && WORD.test(text[at + 1] ?? " ")) return false;
+			return true;
+		});
+	}
+
+	private link(index: number, to: number, depth: number): { node: ContentInline; end: number } | undefined {
+		const text = this.text;
+		const close = this.find("]", index + 1, to, always);
+		if (
+			close <= index + 1 ||
+			text[close + 1] !== "(" ||
+			text.slice(index + 1, close).includes("[")
+		)
+			return undefined;
+		const end = linkEnd(text, close + 2, to);
+		if (end < 0) return undefined;
+		const href = text.slice(close + 2, end);
+		if (!href || /\s/.test(href) || !isAllowedLink(href)) return undefined;
+		return {
+			node: { type: "link", href, children: this.linkText(index + 1, close, depth + 1) },
+			end: end + 1,
+		};
+	}
+
+	/** A link's words: markup, never another link or a mention. */
+	private linkText(from: number, to: number, depth: number): ContentInline[] {
+		return flattenLinks(this.run(from, to, depth));
+	}
+
+	/** The first `needle` in `[from, to)` that `accept` takes, or -1. A
+	 * failed search is remembered for the rest of this range: `accept` only
+	 * ever takes fewer places the later a search starts. */
+	private find(needle: string, from: number, to: number, accept: (at: number) => boolean): number {
+		const key = `${needle}\u0000${to}`;
+		const failedFrom = this.unclosed.get(key);
+		if (failedFrom !== undefined && from >= failedFrom) return -1;
+		let at = this.text.indexOf(needle, from);
+		while (at >= 0 && at + needle.length <= to) {
+			if (accept(at)) return at;
+			at = this.text.indexOf(needle, at + 1);
+		}
+		this.unclosed.set(key, Math.min(from, failedFrom ?? from));
+		return -1;
+	}
+}
+
+const always = () => true;
+
+function isHandleNeighbour(char: string | undefined): boolean {
+	return char !== undefined && (WORD.test(char) || char === "." || char === "-" || char === "@");
+}
+
+/** A bare web or mail address starting at `index`, without the
+ * punctuation that ends the sentence around it. */
+function bareLink(text: string, index: number, to: number): string | undefined {
+	BARE_LINK.lastIndex = index;
+	const match = BARE_LINK.exec(text)?.[0].slice(0, to - index);
+	if (!match || match.length > MAX_LINK) return undefined;
+	let link = match.replace(/[.,;:!?'"*_]+$/, "");
+	let unmatched = count(link, ")") - count(link, "(");
+	while (unmatched > 0 && link.endsWith(")")) {
+		link = link.slice(0, -1);
+		unmatched -= 1;
+	}
+	return isAllowedLink(link) ? link : undefined;
+}
+
+/** Where a bracketed link's address ends: the `)` that balances the ones
+ * inside it, as in `(https://en.wikipedia.org/wiki/Rust_(language))`. No
+ * address holds whitespace or a `[`, or runs past the longest link: the
+ * next link's `[` ends the search, so each character is read for at most
+ * one link. */
+function linkEnd(text: string, from: number, to: number): number {
+	let depth = 0;
+	const last = Math.min(to, from + MAX_LINK + 1);
+	for (let at = from; at < last; at += 1) {
+		const char = text[at];
+		if (char === "(") depth += 1;
+		else if (char === ")") {
+			if (depth === 0) return at;
+			depth -= 1;
+		} else if (char === "[" || /\s/.test(char)) return -1;
+	}
+	return -1;
+}
+
+function count(text: string, char: string): number {
+	let found = 0;
+	for (const each of text) if (each === char) found += 1;
+	return found;
+}
+
+function pushText(out: ContentInline[], text: string) {
+	const last = out[out.length - 1];
+	if (last?.type === "text") last.text += text;
+	else out.push({ type: "text", text });
+}
+
+function flattenLinks(nodes: ContentInline[]): ContentInline[] {
+	const out: ContentInline[] = [];
+	for (const node of nodes) {
+		if (node.type === "link") {
+			for (const child of flattenLinks(node.children)) pushNode(out, child);
+		} else if (node.type === "mention") {
+			pushText(out, `@${node.handle}`);
+		} else if (node.type === "strong" || node.type === "emphasis") {
+			out.push({ ...node, children: flattenLinks(node.children) });
+		} else {
+			pushNode(out, node);
+		}
+	}
+	return out;
+}
+
+function pushNode(out: ContentInline[], node: ContentInline) {
+	if (node.type === "text") pushText(out, node.text);
+	else out.push(node);
+}

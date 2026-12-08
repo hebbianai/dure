@@ -7,8 +7,8 @@ import { t } from "@/lib/i18n";
 import { codeBlockText } from "@/lib/markdown/codeBlockText";
 import { showCopyFailure } from "@/lib/platform/clipboardWrite";
 
-/** react-markdown's `pre` renderer: a fenced code block with a copy button at
- * its top-right. Inline code never reaches it. A copy confirms in place with
+/** A fenced code block with a copy button at its top-right, for any
+ * renderer that has the block's text. A copy confirms in place with
  * the shared check (`useCopyFeedback`); a failed write shows the shared
  * clipboard failure message.
  *
@@ -19,10 +19,13 @@ import { showCopyFailure } from "@/lib/platform/clipboardWrite";
  * 10px inset centres it on a one-line block; the block's own fill, carried
  * from the button to the border and faded on its left, hides a long line
  * running beneath instead of letting its tail show past the button. */
-export function MarkdownCodeBlock({
-	node,
+export function CopyableCodeBlock({
+	copyText,
 	...props
-}: ComponentProps<"pre"> & ExtraProps) {
+}: ComponentProps<"pre"> & {
+	/** The block's text, read when it is copied. */
+	copyText?: () => string;
+}) {
 	const { status, copy } = useCopyFeedback();
 	const copyCode = async (code: string) => {
 		if ((await copy(code)) === "failed") showCopyFailure();
@@ -30,11 +33,11 @@ export function MarkdownCodeBlock({
 	return (
 		<div className="group/code relative">
 			<pre {...props} />
-			{node && (
+			{copyText && (
 				<IconButton
 					title={t("common.copyCode")}
 					className="absolute top-2.5 right-2.5 bg-[var(--prose-chip)] shadow-[9px_0_0_var(--prose-chip),-8px_0_8px_var(--prose-chip)] opacity-0 transition-opacity duration-150 group-hover/code:opacity-100 hover:bg-muted focus-visible:opacity-100 any-pointer-coarse:opacity-100"
-					onClick={() => void copyCode(codeBlockText(node))}
+					onClick={() => void copyCode(copyText())}
 				>
 					{status === "copied" ? (
 						<Check aria-hidden="true" />
@@ -44,5 +47,18 @@ export function MarkdownCodeBlock({
 				</IconButton>
 			)}
 		</div>
+	);
+}
+
+/** react-markdown's `pre` renderer. Inline code never reaches it. */
+export function MarkdownCodeBlock({
+	node,
+	...props
+}: ComponentProps<"pre"> & ExtraProps) {
+	return (
+		<CopyableCodeBlock
+			{...props}
+			copyText={node ? () => codeBlockText(node) : undefined}
+		/>
 	);
 }
