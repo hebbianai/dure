@@ -471,7 +471,9 @@ impl MemoryHost {
                 Change::Forget(person) => {
                     self.policy.remove_principal(&person);
                     self.people.remove(&person);
-                    for device in self.devices_of(&person, usize::MAX) {
+                    let theirs = self.devices.values().filter(|it| it.principal == person);
+                    let theirs: Vec<DeviceId> = theirs.map(|it| it.id.clone()).collect();
+                    for device in theirs {
                         self.policy.remove_device(&device);
                         self.devices.remove(&device);
                     }
@@ -738,6 +740,7 @@ impl MemoryHost {
             .map(|(_, message)| message)
             .filter(|message| message.thread_root == root);
         match range {
+            Range::Unknown => Vec::new(),
             Range::After(seq) => wanted
                 .filter(|message| message.seq > seq)
                 .take(limit)
@@ -935,8 +938,8 @@ impl HostFacts for MemoryHost {
             .collect()
     }
 
-    fn devices_of(&self, principal: &PrincipalId, limit: usize) -> Vec<DeviceId> {
-        self.policy.devices_of(principal, limit)
+    fn devices_of(&self, principal: &PrincipalId, now_ms: i64, limit: usize) -> Vec<DeviceId> {
+        self.policy.devices_of(principal, now_ms, limit)
     }
 
     fn superseded(&self, hash: &EntryHash) -> Option<identity::LogEntry> {
@@ -1263,8 +1266,7 @@ impl HostFacts for MemoryHost {
         self.audit
             .borrow()
             .iter()
-            .rev()
-            .take_while(|entry| entry.record.at_ms >= since_ms)
+            .filter(|entry| entry.record.at_ms >= since_ms)
             .filter(|entry| &entry.record.caller == caller && entry.record.denied.is_some())
             .take(limit)
             .count()
@@ -1274,8 +1276,7 @@ impl HostFacts for MemoryHost {
         self.audit
             .borrow()
             .iter()
-            .rev()
-            .take_while(|entry| entry.record.at_ms >= since_ms)
+            .filter(|entry| entry.record.at_ms >= since_ms)
             .any(|entry| entry.record.repeats(record))
     }
 

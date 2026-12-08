@@ -1,6 +1,8 @@
 //! Conversations, messages and threads, as the host records them.
 
-use serde::{Deserialize, Serialize};
+use serde::de::Error;
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
 
 use crate::file::Attachment;
 use crate::id::{
@@ -138,7 +140,7 @@ pub struct NotDelivered {
 }
 
 /// Which messages of a conversation or thread, in sequence order.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Range {
     /// The newest.
@@ -147,6 +149,32 @@ pub enum Range {
     Before(u64),
     /// The ones just after this sequence number.
     After(u64),
+    /// A range a newer peer names that this build does not know. Asking for
+    /// it is refused as unsupported.
+    Unknown,
+}
+
+impl<'de> Deserialize<'de> for Range {
+    /// Reads `"latest"`, `{"before": 5}` and `{"after": 5}`. Any other name is
+    /// unknown, whatever comes with it.
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let document = Value::deserialize(deserializer)?;
+        let (name, seq) = match &document {
+            Value::String(name) => (name.as_str(), None),
+            Value::Object(fields) if fields.len() == 1 => {
+                let field = fields.iter().next();
+                field.map_or(("", None), |(name, seq)| (name.as_str(), seq.as_u64()))
+            }
+            _ => return Err(D::Error::custom("not a range")),
+        };
+        match (name, seq) {
+            ("latest", None) => Ok(Self::Latest),
+            ("before", Some(seq)) => Ok(Self::Before(seq)),
+            ("after", Some(seq)) => Ok(Self::After(seq)),
+            ("latest" | "before" | "after", _) => Err(D::Error::custom("not a range")),
+            _ => Ok(Self::Unknown),
+        }
+    }
 }
 
 /// Who a message comes from, and whose request it carries.
@@ -245,7 +273,7 @@ pub fn dm_parties(one: &PrincipalId, other: &PrincipalId) -> [PrincipalId; 2] {
 pub enum DeliveryState {
     /// Waiting to be sent to the agent's home.
     Pending,
-    /// The home took it: the agent has it, or will after its current turn.
+    /// The home took it, and the agent has it.
     Taken,
     /// The home would not take it, by its owner's settings.
     Refused,

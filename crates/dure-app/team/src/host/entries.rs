@@ -175,7 +175,7 @@ impl Host<'_> {
         entries.truncate(limit);
         superseded.truncate(limit - entries.len());
         let logged = |entries: Vec<LogEntry>| {
-            let with_device = |entry| self.with_device(entry);
+            let with_device = |entry| self.with_device(entry, context.now_ms);
             entries.into_iter().map(with_device).collect()
         };
         Ok(MembersPage {
@@ -185,10 +185,10 @@ impl Host<'_> {
         })
     }
 
-    fn with_device(&self, entry: LogEntry) -> Logged {
+    fn with_device(&self, entry: LogEntry, now_ms: i64) -> Logged {
         let device = match &entry.statement.change {
             identity::Change::Member { member, .. } => self
-                .devices_of(&member.principal)
+                .devices_of(&member.principal, now_ms)
                 .into_iter()
                 .find_map(|device| device.certificate),
             _ => None,
@@ -403,7 +403,9 @@ impl Draft<'_> {
         if self.host.follows(entry)?.is_none() {
             // Whoever sent it first may have sent it without their device.
             let person = facts.person(&member.principal);
-            let has_none = facts.devices_of(&member.principal, 1).is_empty();
+            let has_none = facts
+                .devices_of(&member.principal, self.context.now_ms, 1)
+                .is_empty();
             if let Some((certificate, holder)) = comes_on
                 && person.is_some_and(|person| person.is_in())
                 && has_none

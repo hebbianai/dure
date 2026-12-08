@@ -2,7 +2,8 @@
 //! sees and may change about that.
 
 use super::inbox::known_in;
-use super::{HomeAgent, HomeChange, HomeFacts, HomeRefusal, Origin, TeamOrigin, Turn};
+use super::turn::release;
+use super::{HomeAgent, HomeChange, HomeFacts, HomeRefusal, Moved, Origin, TeamOrigin, Turn};
 use crate::conversation::MAX_BODY_BYTES;
 use crate::host::{Acting, Command};
 use crate::id::{AgentRef, OrgId, PrincipalId};
@@ -169,28 +170,26 @@ pub fn acting_for(facts: &dyn HomeFacts, agent: &AgentRef) -> Option<TeamOrigin>
 /// unread in the inbox keeps its claim on the next turn while the agent is
 /// there to read it. Once the agent is gone its owner may clear that claim
 /// too: whatever it reads when it comes back, it then reads as its owner's.
-pub fn clear_origin(
-    facts: &dyn HomeFacts,
-    agent: &AgentRef,
-) -> Result<Vec<HomeChange>, HomeRefusal> {
+/// What came meanwhile and waited behind that claim is next.
+pub fn clear_origin(facts: &dyn HomeFacts, agent: &AgentRef) -> Result<Moved, HomeRefusal> {
     if facts.agent(agent).is_none() {
         return Err(HomeRefusal::UnknownAgent);
     }
-    match facts.turn(agent) {
+    let mut moved = Moved::default();
+    let direct = Origin::Direct;
+    let turn = match facts.turn(agent) {
         Turn::Idle {
             last: Origin::Direct,
-        } => Ok(Vec::new()),
-        Turn::Idle { .. } | Turn::Claimed { gone: true, .. } => {
-            let turn = Turn::Idle {
-                last: Origin::Direct,
-            };
-            Ok(vec![HomeChange::SetTurn {
-                agent: agent.clone(),
-                turn,
-            }])
-        }
+        } => return Ok(moved),
+        Turn::Idle { .. } => Turn::Idle { last: direct },
+        Turn::Claimed { gone: true, .. } => release(facts, agent, direct, true, &mut moved),
         Turn::Claimed { gone: false, .. } | Turn::Running { .. } => {
-            Err(HomeRefusal::TurnInProgress)
+            return Err(HomeRefusal::TurnInProgress);
         }
-    }
+    };
+    moved.changes.push(HomeChange::SetTurn {
+        agent: agent.clone(),
+        turn,
+    });
+    Ok(moved)
 }

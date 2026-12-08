@@ -1213,7 +1213,7 @@ fn someone_nobody_confirmed_is_forgotten_with_their_invite() {
     for name in ["theo", "ada"] {
         assert_eq!(team.standing(name), None, "{name}");
         assert!(team.host.person_record(&team.id(name)).is_none(), "{name}");
-        assert!(team.host.devices_of(&team.id(name), 10).is_empty());
+        assert!(team.host.devices_of(&team.id(name), NOW, 10).is_empty());
         assert!(team.host.device_record(&team.device(name)).is_none());
     }
     // Whoever is a member stays, and so does the owner.
