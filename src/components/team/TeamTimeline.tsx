@@ -1,0 +1,106 @@
+import { useMemo } from "react";
+import {
+	AgentChatVirtualTimeline,
+	type ChatTimelineContent,
+} from "@/components/agents/chat/AgentChatVirtualTimeline";
+import { TeamMessageRow } from "@/components/team/TeamMessageRow";
+import { TeamMilestoneRow } from "@/components/team/TeamMilestoneRow";
+import { useLocalDayTick } from "@/components/spaces/useNowTick";
+import { t } from "@/lib/i18n";
+import { dayLabel } from "@/lib/team/teamTime";
+import type { TimelineRow } from "@/lib/team/timelineRows";
+
+/** A line across the timeline with its words at the start: a day, how many
+ * replies follow a thread's root, or where the reader's unread messages
+ * begin. */
+function RuleLine({ label, tone }: { label: string; tone: "quiet" | "unread" }) {
+	return (
+		<div className="flex items-center gap-2 pt-4 pb-1">
+			<span
+				className={
+					tone === "unread"
+						? "shrink-0 text-meta font-medium text-status-warn"
+						: "shrink-0 text-meta font-medium text-muted-foreground"
+				}
+			>
+				{label}
+			</span>
+			<span
+				aria-hidden="true"
+				className={
+					tone === "unread"
+					? "h-px flex-1 bg-status-warn/35"
+					: "h-px flex-1 bg-glass-hairline"
+				}
+			/>
+		</div>
+	);
+}
+
+/** The rows of a conversation or a thread on the chat timeline every Dure
+ * conversation uses: windowed, following the newest row, keeping its place
+ * when older rows arrive above. */
+export function TeamTimeline({
+	rows,
+	granted,
+	inThread,
+	onOpenThread,
+}: {
+	rows: readonly TimelineRow[];
+	granted: readonly string[];
+	inThread: boolean;
+	onOpenThread(root: number, opener: HTMLElement): void;
+}) {
+	// "Today" becomes "Yesterday" at midnight without a new row.
+	const dayStart = useLocalDayTick();
+	const items = useMemo<ChatTimelineContent[]>(() => {
+		return rows.map((row): ChatTimelineContent => {
+			if (row.kind === "day") {
+				return {
+					key: row.key,
+					content: <RuleLine tone="quiet" label={dayLabel(row.dayStartMs, dayStart)} />,
+				};
+			}
+			if (row.kind === "replies") {
+				return {
+					key: row.key,
+					content: (
+						<RuleLine
+							tone="quiet"
+							label={
+								row.count === 1
+									? t("team.thread.replies.one")
+									: t("team.thread.replies", { count: row.count })
+							}
+						/>
+					),
+				};
+			}
+			if (row.kind === "unread") {
+				return {
+					key: row.key,
+					content: <RuleLine tone="unread" label={t("team.timeline.new")} />,
+				};
+			}
+			if (row.kind === "milestone") {
+				return { key: row.key, content: <TeamMilestoneRow milestone={row.milestone} /> };
+			}
+			return {
+				key: row.key,
+				// A question keeps its unsent choice while it scrolls away.
+				keepMounted: row.message.question !== undefined && !row.message.question.answer,
+				content: (
+					<TeamMessageRow
+						message={row.message}
+						grouped={row.grouped}
+						thread={row.thread}
+						granted={granted}
+						inThread={inThread}
+						onOpenThread={onOpenThread}
+					/>
+				),
+			};
+		});
+	}, [rows, granted, inThread, onOpenThread, dayStart]);
+	return <AgentChatVirtualTimeline items={items} layout="start" />;
+}
