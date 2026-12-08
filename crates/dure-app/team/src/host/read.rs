@@ -1,0 +1,84 @@
+//! What a principal has read: one mark per conversation, kept on the host
+//! so it follows a person across their devices.
+
+use super::decide::Draft;
+use super::{Change, Host, Refusal, Reply};
+use crate::conversation::Conversation;
+use crate::id::{PrincipalId, ResourceId};
+use crate::names::action;
+use crate::policy::Actor;
+
+/// The most mentions counted for one conversation. A client shows more as
+/// "that many or more".
+pub const MAX_MENTIONS_COUNTED: usize = 100;
+
+/// One conversation in a list, with what its reader has not read yet.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Listed {
+    pub conversation: Conversation,
+    /// The last message the reader has read, or zero.
+    pub last_read_seq: u64,
+    /// How many messages came after it.
+    pub unread: u64,
+    /// How many of those name the reader, up to [`MAX_MENTIONS_COUNTED`].
+    pub mentions: usize,
+}
+
+impl Host<'_> {
+    /// A conversation as `reader` lists it.
+    pub(super) fn listed(&self, reader: &PrincipalId, conversation: Conversation) -> Listed {
+        let last_read_seq = self.facts.last_read(reader, &conversation.id);
+        let mentions = self.facts.mentions_after(
+            reader,
+            &conversation.id,
+            last_read_seq,
+            MAX_MENTIONS_COUNTED,
+        );
+        Listed {
+            unread: conversation.last_seq.saturating_sub(last_read_seq),
+            last_read_seq,
+            mentions,
+            conversation,
+        }
+    }
+}
+
+impl Draft<'_> {
+    /// Moves the actor's read mark forward to `seq`, or to the newest
+    /// message when `seq` is past it. Whoever may read may say what they
+    /// have read.
+    pub(super) fn mark_read(
+        &mut self,
+        actor: &Actor,
+        conversation: &ResourceId,
+        seq: u64,
+    ) -> Result<Reply, Refusal> {
+        let found = self.conversation(conversation)?;
+        self.allow(
+            actor,
+            action::CONVERSATION_READ,
+            &self.host.conversation_ref(conversation),
+        )?;
+        let seq = seq.min(found.last_seq);
+        if seq > self.host.facts.last_read(&actor.principal, conversation) {
+            self.changes.push(Change::MarkRead {
+                principal: actor.principal.clone(),
+                conversation: conversation.clone(),
+                seq,
+            });
+        }
+        Ok(Reply::Done)
+    }
+
+    /// Keeps an author read: whoever had read everything before their own
+    /// message has read that too.
+    pub(super) fn keep_read(&mut self, author: &PrincipalId, found: &Conversation, seq: u64) {
+        if self.host.facts.last_read(author, &found.id) == found.last_seq {
+            self.changes.push(Change::MarkRead {
+                principal: author.clone(),
+                conversation: found.id.clone(),
+                seq,
+            });
+        }
+    }
+}

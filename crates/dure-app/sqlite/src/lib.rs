@@ -51,6 +51,7 @@ mod checkpoint_bindings;
 mod checkpoints;
 mod child_result_policies;
 mod client_views;
+mod conversation_account;
 mod error;
 mod operations;
 mod orchestration;

@@ -60,16 +60,14 @@ fn launch_integration(
                 .expect("static failure code is valid"),
         );
     };
-    claude_settings::read(&path)
-        .and_then(|mut document| {
-            merge_native_provider_launch_settings(&mut document, settings);
-            claude_settings::publish_beside(&path, &document)
-        })
-        .map(|path| ProviderRuntimeIntegrationV1::SettingsFile { path })
-        .map_err(|_| {
-            ExtensionFailureCodeV1::new("provider_launch_settings_unavailable")
-                .expect("static failure code is valid")
-        })
+    claude_settings::compose_beside(&path, |document| {
+        merge_native_provider_launch_settings(document, settings);
+    })
+    .map(|path| ProviderRuntimeIntegrationV1::SettingsFile { path })
+    .map_err(|_| {
+        ExtensionFailureCodeV1::new("provider_launch_settings_unavailable")
+            .expect("static failure code is valid")
+    })
 }
 
 fn integrate_session_launch(

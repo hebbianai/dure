@@ -69,7 +69,6 @@ import {
 } from "./local-backend-replacement.mjs";
 import { currentChannelLauncher } from "./runtime-diagnostics.mjs";
 
-/** The profile this computer's own backend is known by, to the app too. */
 export const LOCAL_PROFILE_ID = "local";
 const LOCAL_BACKEND_ID = "dure-local";
 const DESCRIPTOR_FILE = "control-plane.json";

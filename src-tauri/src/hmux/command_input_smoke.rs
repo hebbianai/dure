@@ -59,6 +59,7 @@ fn native_managed_dure_command_preserves_semantic_submit() {
             app.handle(),
             ManagedCreateLaunch {
                 replace_current: false,
+                account_moved: false,
                 idempotency_key: "managed-command-input-create".to_string(),
                 session_id: "managed-command-input-session".to_string(),
                 workspace_id: "managed-command-input-workspace".to_string(),

@@ -9,8 +9,8 @@
 //! keys are removed before its hub token.
 
 use super::backend_hub::{BackendHub, PhoneHubRequests};
-use super::host_state::HubRoute;
 use crate::mobile_pairing::PairingRevokeFailure;
+use dure_phone_hub::app_host::Route;
 use dure_phone_hub::devices::PairedDevice;
 use dure_phone_hub::identity::DeviceToken;
 use dure_phone_hub::pairing;
@@ -97,11 +97,11 @@ enum Serving {
 /// The one place a route picks a hub. While the identity moves, neither
 /// serves: a pairing, a revoke or an alert then would write to the home it
 /// is leaving, or reach a hub that has not started.
-fn serving(route: HubRoute) -> Result<Serving, &'static str> {
+fn serving(route: Route) -> Result<Serving, &'static str> {
     match route {
-        HubRoute::InApp => Ok(Serving::InApp),
-        HubRoute::Backend => Ok(Serving::Backend),
-        HubRoute::Moving => Err(MOVING),
+        Route::InApp => Ok(Serving::InApp),
+        Route::Backend => Ok(Serving::Backend),
+        Route::Moving => Err(MOVING),
     }
 }
 
@@ -153,7 +153,7 @@ pub struct HubDeviceRevokeOutcome {
 
 pub(super) async fn pairing_offer(
     hubs: &impl Hubs,
-    route: HubRoute,
+    route: Route,
     request: PairingRequest,
 ) -> Result<PairingOffer, String> {
     on_route!(hubs, route, |host| offer(host, &hubs.invites(), request)
@@ -162,14 +162,14 @@ pub(super) async fn pairing_offer(
 
 pub(super) async fn devices(
     hubs: &impl Hubs,
-    route: HubRoute,
+    route: Route,
 ) -> Result<Vec<PairedDevice>, String> {
     on_route!(hubs, route, |host| PhoneHost::devices(host).await)
 }
 
 pub(super) async fn revoke_device(
     hubs: &impl Hubs,
-    route: HubRoute,
+    route: Route,
     device_id: &str,
     forget_unreachable: bool,
 ) -> Result<HubDeviceRevokeOutcome, String> {
@@ -183,7 +183,7 @@ pub(super) async fn revoke_device(
 /// it, and the next alert goes on as usual.
 pub(super) async fn alert(
     hubs: &impl Hubs,
-    route: HubRoute,
+    route: Route,
     event: PushEvent,
     provider: Option<&str>,
 ) {
@@ -313,7 +313,7 @@ impl<R: PhoneHubRequests> PhoneHost for BackendHub<R> {
     }
 
     async fn dial_relay(&self, endpoint: &str) -> Result<(), String> {
-        self.enable(endpoint, None)
+        self.enable(endpoint)
             .await
             .map(drop)
             .map_err(|error| error.to_string())

@@ -7,9 +7,10 @@ mod autostart;
 mod backend_hub;
 pub mod commands;
 pub mod desktop_host;
+pub mod host;
 pub mod host_state;
 mod phones;
 mod screen;
-pub mod screen_answers;
+mod screen_answers;
 #[cfg(test)]
 mod session_file_tests;

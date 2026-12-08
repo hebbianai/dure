@@ -2,9 +2,14 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::conversation::{Conversation, Delivery, DeliveryState, Message, Visibility};
+use super::log::Happened;
+use crate::admission::{Counter, CounterKey, Limit, LimitPlace};
+use crate::conversation::{
+    Conversation, Delivery, DeliveryState, Message, NotDelivered, Visibility,
+};
 use crate::id::{
-    AgentRef, ClientId, DeliveryId, DeviceId, HomeId, PrincipalId, RelationId, ResourceId,
+    AgentRef, ClientId, DeliveryId, DeviceId, HomeId, LimitKind, PrincipalId, RelationId,
+    ResourceId,
 };
 use crate::policy::{Actor, Context, DenyReason, RelationRow, RowError};
 use crate::principal::PrincipalFacts;
@@ -126,6 +131,21 @@ pub enum Command {
         delivery: DeliveryId,
         settlement: Settlement,
     },
+    /// Says the caller has read a conversation up to `seq`. It only ever
+    /// moves forward, so two devices cannot undo each other.
+    MarkRead {
+        conversation: ResourceId,
+        seq: u64,
+    },
+    /// Sets how much of something may happen: for the organization, one
+    /// conversation or one principal. Without `to`, the limit set there is
+    /// removed and the next wider one holds again.
+    SetLimit {
+        limit: LimitKind,
+        place: LimitPlace,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<Limit>,
+    },
     /// A command this build does not know. It is refused, never guessed at.
     #[serde(other)]
     Unsupported,
@@ -146,9 +166,19 @@ pub enum Settlement {
 )]
 pub enum Reply {
     Done,
-    Conversation { id: ResourceId },
-    Agent { principal: PrincipalId },
-    Posted { seq: u64 },
+    Conversation {
+        id: ResourceId,
+    },
+    Agent {
+        principal: PrincipalId,
+    },
+    Posted {
+        seq: u64,
+        /// The agents the message did not reach, as the message records
+        /// them.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        not_delivered: Vec<NotDelivered>,
+    },
 }
 
 /// Why a command was not carried out. Nothing was changed.
@@ -196,6 +226,16 @@ pub enum Refusal {
     /// request may.
     TooManyHops,
     NotAnAgent,
+    /// Too much of it for now. With `digest`, whoever sent it gathers what
+    /// it has into one and comes back at `until_ms`.
+    Limited {
+        limit: LimitKind,
+        digest: bool,
+        until_ms: Option<i64>,
+    },
+    /// A limit this build does not ask.
+    UnknownLimit,
+    InvalidLimit(&'static str),
     /// A command or query this build does not know.
     Unsupported,
 }
@@ -224,7 +264,9 @@ pub enum Change {
         managers: Vec<PrincipalId>,
     },
     AddRelation(RelationRow),
-    RevokeRelation(RelationId),
+    /// Revokes the row with this id. The row comes whole, so what follows
+    /// a change can say what was taken away.
+    RevokeRelation(RelationRow),
     /// Appends the message, makes its sequence number the conversation's
     /// newest, and counts it on the message it replies to.
     AppendMessage(Message),
@@ -244,6 +286,29 @@ pub enum Change {
     SettleDelivery {
         id: DeliveryId,
         state: DeliveryState,
+    },
+    /// Stores the limit of `limit` at `place`, or removes it.
+    SetLimit {
+        limit: LimitKind,
+        place: LimitPlace,
+        to: Option<Limit>,
+    },
+    /// Replaces what is counted under `key`.
+    Count {
+        key: CounterKey,
+        counter: Counter,
+    },
+    /// Moves a principal's read mark in a conversation.
+    MarkRead {
+        principal: PrincipalId,
+        conversation: ResourceId,
+        seq: u64,
+    },
+    /// Appends an entry to the organization's log, under the next sequence
+    /// number.
+    Log {
+        at_ms: i64,
+        happened: Happened,
     },
 }
 

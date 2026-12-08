@@ -255,7 +255,6 @@ async fn recovery_rows(state: &ServiceState, agent_id: &AgentIdV1) -> usize {
 async fn native_usage_limit_switches_account_and_continues_uses_real_hmux() {
     limit_failure_moves_the_conversation_and_continues_it_once().await;
     a_person_who_resumed_first_supersedes_the_attempt().await;
-    a_dialog_on_the_next_account_keeps_the_continuation_until_it_is_answered().await;
     a_writer_conflict_stops_recovery_without_setting_accounts_aside().await;
 }
 
@@ -717,115 +716,188 @@ async fn age_switch(hmux: &RealHmux, operation_id: &dure_app::OperationIdV1, by_
     .unwrap();
 }
 
-/// The next account's provider can stop at a dialog of its own before it takes
-/// anything, such as who continues a conversation of another account. That is
-/// a wait for a person, not a runtime that failed to start.
-async fn a_dialog_on_the_next_account_keeps_the_continuation_until_it_is_answered() {
-    let NativeRecovery {
-        hmux,
-        state,
-        agent_id,
-        source,
-        prompts,
-        ..
-    } = native_recovery("native-dialog").await;
-    state_reporter::report_turn_failure(&hmux, &source, Some(AgentTurnFailure::RateLimit));
-    assert!(
-        agent_recovery::advance(&state, &agent_id)
+/// An Agent recovery moved to account B, whose provider then stopped at a
+/// dialog of its own, such as who continues a conversation of another account.
+struct AskedAfterMove {
+    recovery: NativeRecovery,
+    target: WorkflowSessionGenerationV1,
+    attempt_id: String,
+}
+
+impl AskedAfterMove {
+    /// The question stands since `asked_ms` ago, and recovery looked at it.
+    async fn new(key: &str, asked_ms: i64) -> Self {
+        let recovery = native_recovery(key).await;
+        let NativeRecovery {
+            hmux,
+            state,
+            agent_id,
+            source,
+            ..
+        } = &recovery;
+        state_reporter::report_turn_failure(hmux, source, Some(AgentTurnFailure::RateLimit));
+        assert!(advance(state, agent_id).await);
+        let selection = state
+            .store
+            .agent_runtime_selection(agent_id)
             .await
             .unwrap()
-            .owns()
-    );
-    let selection = state
-        .store
-        .agent_runtime_selection(&agent_id)
-        .await
-        .unwrap()
-        .unwrap();
-    let operation_id = selection.selected_by_operation_id.clone().unwrap();
-    let switched = state
-        .store
-        .agent_runtime_transition(&operation_id)
-        .await
-        .unwrap()
-        .unwrap()
-        .intent;
-    // Every later launch of the moved conversation is one of a moved
-    // conversation; one the Agent began on the new account is not.
-    let later = |conversation: &str| dure_app::AgentRuntimeTransitionIntentV1 {
-        source: selection.clone(),
-        target_execution_profile: selection.execution_profile.clone(),
-        provider_conversation_ref: dure_app::AgentProviderConversationPlanV1::from_option(Some(
-            conversation.into(),
-        ))
-        .unwrap(),
-        ..switched.clone()
-    };
-    let unmoved = dure_app::AgentRuntimeTransitionIntentV1 {
-        target_execution_profile: switched.source.execution_profile.clone(),
-        ..switched.clone()
-    };
-    for (intent, moved) in [
-        (switched.clone(), true),
-        (later(CONVERSATION), true),
-        (later("019f0000-0000-7000-8000-0000000000ff"), false),
-        (unmoved, false),
-    ] {
-        assert_eq!(
-            agent_runtime_transition_apply::account_move::conversation_moved(&state, &intent)
-                .await
-                .unwrap(),
-            moved,
-            "{intent:?}"
+            .unwrap();
+        let operation_id = selection.selected_by_operation_id.unwrap();
+        let attempt = state
+            .store
+            .prepare_agent_recovery(agent_id, now_ms().unwrap(), None)
+            .await
+            .unwrap()
+            .unwrap();
+        let asked = Self {
+            target: current_generation(state, agent_id).await,
+            attempt_id: attempt.attempt_id().to_owned(),
+            recovery,
+        };
+        asked.report(
+            AgentRuntimeActivity::Waiting,
+            AgentRuntimeAttention::InputRequired,
+            false,
+        );
+        age_switch(&asked.recovery.hmux, &operation_id, asked_ms).await;
+        assert!(
+            asked.advance().await,
+            "recovery keeps the continuation while a person has not answered"
+        );
+        assert!(asked.recovery.prompts.requests().is_empty());
+        asked
+    }
+
+    fn report(
+        &self,
+        activity: AgentRuntimeActivity,
+        attention: AgentRuntimeAttention,
+        completed: bool,
+    ) {
+        state_reporter::report_conversation(
+            &self.recovery.hmux,
+            &self.target,
+            activity,
+            attention,
+            completed,
+            Some(CONVERSATION),
         );
     }
 
-    let target = current_generation(&state, &agent_id).await;
-    let report = |activity, attention| {
-        state_reporter::report_conversation(
-            &hmux,
-            &target,
-            activity,
-            attention,
+    /// The provider goes past its question and rests at its prompt, after a
+    /// whole turn when one `completed`.
+    fn leave_the_question(&self, completed: bool) {
+        self.report(
+            AgentRuntimeActivity::Working,
+            AgentRuntimeAttention::None,
             false,
-            Some(CONVERSATION),
         );
-    };
-    report(
-        AgentRuntimeActivity::Waiting,
-        AgentRuntimeAttention::InputRequired,
-    );
-    age_switch(&hmux, &operation_id, 10 * 60 * 1000).await;
-    assert!(
-        agent_recovery::advance(&state, &agent_id)
-            .await
-            .unwrap()
-            .owns(),
-        "recovery keeps the continuation while a person has not answered"
-    );
-    assert!(prompts.requests().is_empty());
+        self.report(
+            AgentRuntimeActivity::Waiting,
+            AgentRuntimeAttention::None,
+            completed,
+        );
+    }
 
-    // The person's answer takes the provider past its question, to its prompt.
-    report(AgentRuntimeActivity::Working, AgentRuntimeAttention::None);
-    report(AgentRuntimeActivity::Waiting, AgentRuntimeAttention::None);
-    assert!(
-        agent_recovery::advance(&state, &agent_id)
+    async fn advance(&self) -> bool {
+        advance(&self.recovery.state, &self.recovery.agent_id).await
+    }
+
+    /// The Agents one scan wakes the owner for.
+    async fn scan(&self) -> Vec<AgentIdV1> {
+        let (wake, mut woken) = tokio::sync::mpsc::unbounded_channel();
+        agent_recovery::scan(&self.recovery.state, &wake, &mut Default::default())
             .await
-            .unwrap()
-            .owns()
+            .unwrap();
+        std::iter::from_fn(|| woken.try_recv().ok()).collect()
+    }
+
+    async fn close(self, key: &str) {
+        agent_runtime_close_apply::apply(
+            &self.recovery.state,
+            key,
+            agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
+                schema_version: 1,
+                agent_id: self.recovery.agent_id,
+            },
+        )
+        .await
+        .unwrap();
+    }
+}
+
+/// Whether recovery still owns the Agent's next turn after one step.
+async fn advance(state: &ServiceState, agent_id: &AgentIdV1) -> bool {
+    agent_recovery::advance(state, agent_id)
+        .await
+        .unwrap()
+        .owns()
+}
+
+const TEN_MINUTES_MS: i64 = 10 * 60 * 1000;
+
+/// A question on the next account is a wait for a person, not a runtime that
+/// failed to start. While it stands the owner sleeps, and the answer wakes it.
+#[tokio::test]
+#[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
+async fn an_unanswered_question_after_a_move_wakes_recovery_once_answered_uses_real_hmux() {
+    let asked = AskedAfterMove::new("native-dialog", TEN_MINUTES_MS).await;
+    assert_eq!(
+        asked.scan().await,
+        Vec::<AgentIdV1>::new(),
+        "an unchanged question wakes nobody"
     );
-    assert_eq!(prompts.requests().len(), 1);
-    assert_eq!(recovery_rows(&state, &agent_id).await, 0);
-    agent_runtime_close_apply::apply(
-        &state,
-        "close-native-dialog-fixture",
-        agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
-            schema_version: 1,
-            agent_id,
-        },
-    )
-    .await
-    .unwrap();
+    // The answer takes the provider past its question, to its prompt.
+    asked.leave_the_question(false);
+    assert_eq!(asked.scan().await, vec![asked.recovery.agent_id.clone()]);
+    assert!(asked.advance().await);
+    assert_eq!(asked.recovery.prompts.requests().len(), 1);
+    assert_eq!(
+        recovery_rows(&asked.recovery.state, &asked.recovery.agent_id).await,
+        0
+    );
+    asked.close("close-native-dialog-fixture").await;
+}
+
+/// A long wait outlives a Host that does not answer one look.
+#[tokio::test]
+#[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
+async fn a_failed_look_at_the_host_keeps_the_continuation_uses_real_hmux() {
+    let mut asked = AskedAfterMove::new("native-unseen", TEN_MINUTES_MS).await;
+    let hmux_identity = asked.recovery.state.hmux_identity.clone();
+    asked.recovery.state.hmux_identity.executable_path = "/unavailable/hmux".into();
+    assert!(asked.advance().await);
+    asked.recovery.state.hmux_identity = hmux_identity;
+    asked.leave_the_question(false);
+    assert!(asked.advance().await);
+    assert_eq!(asked.recovery.prompts.requests().len(), 1);
+    asked.close("close-native-unseen-fixture").await;
+}
+
+/// A person who answered and finished a turn between two looks continued the
+/// conversation, though the Host shows it at rest again. That holds right
+/// after the switch as well as long after it.
+#[tokio::test]
+#[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
+async fn a_turn_after_the_answer_supersedes_the_continuation_uses_real_hmux() {
+    for (key, asked_ms) in [
+        ("native-went-on", 0),
+        ("native-went-on-later", TEN_MINUTES_MS),
+    ] {
+        let asked = AskedAfterMove::new(key, asked_ms).await;
+        asked.leave_the_question(true);
+        assert!(!asked.advance().await, "{key}");
+        assert_eq!(asked.recovery.prompts.requests().len(), 0, "{key}");
+        assert_eq!(
+            native_attempt(&asked.recovery.state, &asked.attempt_id)
+                .await
+                .stopped,
+            Some(AgentRecoveryStopV1::Superseded),
+            "{key}"
+        );
+        asked.close(&format!("close-{key}-fixture")).await;
+    }
 }
 
 async fn a_person_who_resumed_first_supersedes_the_attempt() {

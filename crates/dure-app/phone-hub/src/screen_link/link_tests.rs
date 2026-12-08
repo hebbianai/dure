@@ -1,11 +1,13 @@
 //! Both halves against each other, over a real socket.
 
+use super::desktop::DesktopScreen;
 use super::hub::{HubLink, Published, ScreenSink};
 use super::screen::{self, Answers, AttachError, Attachment, Dial, Ended};
 use super::wire::{self, Detached, Greeting, Refusal, Stream};
 use super::*;
-use crate::layout::SidebarLayout;
+use crate::layout::{LayoutState, SidebarLayout};
 use crate::roundtrip::Deliver;
+use crate::start_agent::LaunchOfferState;
 use crate::terminal_width::{Observation, Route, Snapshot, TerminalWidths};
 use dure_hub_protocol::catalog::HubCatalogEntry;
 use dure_hub_protocol::frame;
@@ -14,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
@@ -341,6 +344,98 @@ fn a_screen_publishes_only_what_it_is_told_to() {
     });
 }
 
+/// The main window publishes when something changes, and the app may attach
+/// before or after that, and again later.
+#[test]
+fn each_attachment_is_told_what_the_main_window_published_so_far() {
+    let hub = Hub::hosting();
+    let desktop = DesktopScreen::default();
+    let (sidebar, offer) = (LayoutState::default(), LaunchOfferState::default());
+    let attach = || {
+        let (attachment, _) = hub.attach(echoing());
+        let attachment = Arc::new(attachment);
+        desktop.attaching();
+        desktop.attached(&attachment, &sidebar, &offer);
+        attachment
+    };
+    let told = |what: &[&str]| {
+        until(&format!("{what:?}"), || {
+            *hub.recorded.0.lock().unwrap() == what
+        });
+        hub.recorded.take();
+    };
+
+    let first = attach();
+    // Time for the hub to hear of something nobody published.
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(hub.recorded.take().is_empty(), "nothing was published yet");
+    desktop.publish_layout(&sidebar, layout("Work"));
+    told(&["layout Work"]);
+    assert_eq!(sidebar.get(), layout("Work"));
+    drop(first);
+    told(&["left"]);
+
+    desktop.publish_layout(&sidebar, layout("Later"));
+    desktop.publish_launch_offer(&offer, HubLaunchOffer::published(Vec::new(), Vec::new()));
+    let _second = attach();
+    told(&["layout Later", "offer true"]);
+}
+
+/// A window follows one generation and never goes back to one it has left
+/// (`terminalWidthStore.ts`), so each attachment, and the time after it, is one.
+#[test]
+fn widths_belong_to_the_attachment_that_was_told_them() {
+    let desktop = DesktopScreen::default();
+    let widths = |revision: &str| Snapshot {
+        generation: "hub".into(),
+        revision: revision.into(),
+        observations: Vec::new(),
+    };
+    assert_eq!(desktop.widths(), None);
+
+    let first = desktop.attaching();
+    let told = desktop.widths_are(first, widths("7")).expect("shown");
+    assert_eq!(told.revision, "7");
+    assert_eq!(desktop.widths(), Some(told.clone()));
+    let gone = desktop.detached(first).expect("shown");
+    assert!(gone.observations.is_empty());
+    assert_ne!(gone.generation, told.generation);
+
+    let second = desktop.attaching();
+    let again = desktop.widths_are(second, widths("7")).expect("shown");
+    assert_ne!(
+        again.generation, told.generation,
+        "the same hub, told again"
+    );
+    assert_eq!(desktop.widths_are(first, widths("8")), None);
+    assert_eq!(desktop.detached(first), None, "the older one ended late");
+    assert_eq!(desktop.widths(), Some(again));
+}
+
+/// The path is under a short alias that the system may clear away.
+#[test]
+fn a_dial_that_fails_asks_where_the_hub_is_now() {
+    let root = tempfile::tempdir().unwrap();
+    let (gone, now) = (root.path().join("gone"), root.path().join("now"));
+    let _listener = UnixListener::bind(&now).unwrap();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let address = screen::Address::new(gone.clone(), {
+        let (asked, now) = (Arc::clone(&asked), now.clone());
+        move || {
+            asked.fetch_add(1, Ordering::Relaxed);
+            Some(now.clone())
+        }
+    });
+    address.dial().expect("the new path");
+    address.dial().expect("the new path again");
+    assert_eq!(asked.load(Ordering::Relaxed), 1, "it is remembered");
+
+    assert!(screen::Address::new(gone.clone(), || None).dial().is_err());
+    let still_gone = gone.clone();
+    let address = screen::Address::new(gone, move || Some(still_gone.clone()));
+    assert!(address.dial().is_err(), "it dials once more, not for ever");
+}
+
 /// The app after a restart. The older attachment ends as replaced and the
 /// newer one is not touched by that, nor by what the older one still says.
 #[test]
@@ -586,6 +681,41 @@ fn a_screen_that_stops_reading_is_let_go() {
     until("the host was told", || {
         *hub.recorded.0.lock().unwrap() == ["left"]
     });
+}
+
+/// The older screen may still publish before it has read that it was replaced.
+/// It is told all the same: an app that only sees its stream close would attach
+/// again and take the place back.
+#[test]
+fn a_replaced_screen_that_still_publishes_is_told_why() {
+    let hub = Hub::hosting();
+    let (mut older, _) = hub.control("stable", "g-1");
+    older.set_read_timeout(Some(SOON)).unwrap();
+    // More than the socket holds, so the reason waits behind it.
+    widths_are(&hub, 50, 1);
+    let (_newer, _) = hub.control("stable", "g-1");
+    let published = frame::encode(
+        &wire::FromScreen::Layout {
+            layout: layout("Stale"),
+        },
+        wire::MAX_CONTROL_BYTES,
+    )
+    .unwrap();
+    older.write_all(&published).unwrap();
+    // Time for the hub to see that this screen is not the current one.
+    std::thread::sleep(Duration::from_millis(200));
+
+    loop {
+        match frame::read(&mut older, wire::MAX_CONTROL_BYTES).expect("the reason") {
+            wire::ToScreen::Detached { reason } => {
+                assert_eq!(reason, Detached::Replaced);
+                break;
+            }
+            wire::ToScreen::TerminalWidths { .. } => {}
+            other => panic!("{other:?}"),
+        }
+    }
+    assert!(hub.recorded.take().is_empty(), "the stale layout was kept");
 }
 
 /// A refusal and an answer are often the last thing before the stream closes.

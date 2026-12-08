@@ -19,6 +19,7 @@ use std::collections::VecDeque;
 use std::io::{self, Write as _};
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -29,6 +30,36 @@ const GREETING_LIMIT: Duration = Duration::from_secs(5);
 /// runs, so the app reads it again when a dial fails and dials once more.
 pub trait Dial: Send + Sync + 'static {
     fn dial(&self) -> io::Result<UnixStream>;
+}
+
+/// A socket whose path may change while the hub runs: it lives under a short
+/// alias the system may clear away. A dial that fails asks where it is now,
+/// then dials once more.
+pub struct Address<F> {
+    path: Mutex<PathBuf>,
+    again: F,
+}
+
+impl<F> Address<F> {
+    /// `again` reads the path afresh, on the thread that dials.
+    pub fn new(path: PathBuf, again: F) -> Self {
+        Self {
+            path: Mutex::new(path),
+            again,
+        }
+    }
+}
+
+impl<F: Fn() -> Option<PathBuf> + Send + Sync + 'static> Dial for Address<F> {
+    fn dial(&self) -> io::Result<UnixStream> {
+        let known = self.path.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        UnixStream::connect(known).or_else(|error| {
+            let now = (self.again)().ok_or(error)?;
+            let stream = UnixStream::connect(&now)?;
+            *self.path.lock().unwrap_or_else(|e| e.into_inner()) = now;
+            Ok(stream)
+        })
+    }
 }
 
 /// What this screen answers, and what it is told.

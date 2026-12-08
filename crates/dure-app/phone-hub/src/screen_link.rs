@@ -16,6 +16,7 @@
 //! waiting question at once.
 
 pub mod chats;
+pub mod desktop;
 pub mod hub;
 pub mod remote_boxes;
 pub mod screen;

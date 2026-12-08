@@ -1,7 +1,9 @@
 //! What the host role asks about an organization, beyond the policy facts.
 
+use super::log::LogEntry;
+use crate::admission::{Counter, CounterKey, Limit, LimitPlace};
 use crate::conversation::{Conversation, Delivery, Message, Range};
-use crate::id::{AgentRef, ClientId, DeliveryId, HomeId, PrincipalId, ResourceId};
+use crate::id::{AgentRef, ClientId, DeliveryId, HomeId, LimitKind, PrincipalId, ResourceId};
 use crate::policy::PolicyFacts;
 
 /// One organization, as its host's store holds it. Every method is a keyed
@@ -56,4 +58,33 @@ pub trait HostFacts: PolicyFacts {
     /// The oldest deliveries still waiting to be sent to `home`, at most
     /// `limit`.
     fn pending_deliveries(&self, home: &HomeId, limit: usize) -> Vec<Delivery>;
+
+    /// How many deliveries wait to be sent to `agent`, counted up to
+    /// `limit`.
+    fn queued(&self, agent: &PrincipalId, limit: usize) -> usize;
+
+    /// The limit stored for `kind` at exactly `place`, if one was set.
+    fn limit(&self, kind: &LimitKind, place: &LimitPlace) -> Option<Limit>;
+
+    /// What is counted under `key`, if anything was.
+    fn counter(&self, key: &CounterKey) -> Option<Counter>;
+
+    /// The sequence number of the log's newest entry, or zero.
+    fn log_head(&self) -> u64;
+
+    /// The log's entries after `seq`, ascending, at most `limit`.
+    fn log_after(&self, seq: u64, limit: usize) -> Vec<LogEntry>;
+
+    /// The last message `principal` has read in `conversation`, or zero.
+    fn last_read(&self, principal: &PrincipalId, conversation: &ResourceId) -> u64;
+
+    /// How many messages after `seq` in `conversation` name `principal` and
+    /// are still there, counted up to `limit`.
+    fn mentions_after(
+        &self,
+        principal: &PrincipalId,
+        conversation: &ResourceId,
+        seq: u64,
+        limit: usize,
+    ) -> usize;
 }

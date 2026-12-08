@@ -4,14 +4,15 @@
 //! Harbor has Mina (owner), Theo and Zoe (members) and Vera (viewer). Mina's
 //! backend runs `lead`, which manages `reviewer`; Theo's runs `bot`.
 
+use dure_team::admission::{Limit, LimitPlace};
 use dure_team::conversation::Visibility;
 use dure_team::home::{HomeAgent, Moved, Observed, TurnCause, chain, observe};
-use dure_team::host::{Answer, Caller, Command, Query, Refusal, Reply};
+use dure_team::host::{Answer, Caller, Command, Listed, Query, Refusal, Reply};
 use dure_team::id::{
-    AgentRef, ClientId, HomeId, OrgId, PrincipalId, PrincipalKind, RelationId, ResourceId,
-    RoleName, TurnId,
+    AgentRef, ClientId, HomeId, LimitKind, OrgId, PrincipalId, PrincipalKind, RelationId,
+    ResourceId, RoleName, TurnId,
 };
-use dure_team::memory::{Link, MemoryHome, MemoryHost};
+use dure_team::memory::{Link, LinkRefusal, MemoryHome, MemoryHost};
 use dure_team::policy::{Condition, Context, Policy, RelationRow, Subject};
 use dure_team::principal::{OrganizationFacts, OrganizationKind, PrincipalFacts, Standing};
 use dure_team::resource::{ResourceRef, Scope};
@@ -59,6 +60,17 @@ pub fn caller(person: &str) -> Caller {
             now_ms: NOW,
             attested: true,
         },
+    }
+}
+
+/// A person's caller at another time than [`NOW`].
+pub fn caller_when(person: &str, now_ms: i64) -> Caller {
+    Caller {
+        context: Context {
+            now_ms,
+            attested: true,
+        },
+        ..caller(person)
     }
 }
 
@@ -181,6 +193,60 @@ impl World {
 
     pub fn ask(&self, person: &str, query: Query) -> Result<Answer, Refusal> {
         self.host.ask(&self.policy, &caller(person), &query)
+    }
+
+    pub fn run_at(
+        &mut self,
+        person: &str,
+        now_ms: i64,
+        command: Command,
+    ) -> Result<Reply, Refusal> {
+        self.host
+            .run(&self.policy, &caller_when(person, now_ms), &command)
+    }
+
+    /// Sets, or with `None` removes, a limit as Mina, who manages Harbor.
+    pub fn limit(&mut self, kind: &str, place: LimitPlace, to: Option<Limit>) {
+        let command = Command::SetLimit {
+            limit: LimitKind::new(kind).expect("a limit name"),
+            place,
+            to,
+        };
+        self.run("prn-mina", command).expect("the limit is set");
+    }
+
+    /// Sends a command as one of `owner`'s agents, through the owner's
+    /// backend.
+    pub fn as_agent(
+        &mut self,
+        owner: &str,
+        name: &str,
+        now_ms: i64,
+        command: Command,
+    ) -> Result<Reply, LinkRefusal> {
+        self.link(owner).as_agent(&agent(name), &command, now_ms)
+    }
+
+    /// The agents a message was delivered to, in the order the deliveries
+    /// were made.
+    pub fn delivered(&self, id: &str, seq: u64) -> Vec<PrincipalId> {
+        self.host
+            .deliveries()
+            .filter(|delivery| delivery.conversation == conversation(id) && delivery.seq == seq)
+            .map(|delivery| delivery.principal.clone())
+            .collect()
+    }
+
+    /// The conversations `person` lists, as they list them.
+    pub fn listed(&self, person: &str) -> Vec<Listed> {
+        let list = Query::Conversations {
+            after: None,
+            limit: 50,
+        };
+        match self.ask(person, list) {
+            Ok(Answer::Conversations { items, .. }) => items,
+            other => panic!("{person}'s conversations: {other:?}"),
+        }
     }
 
     pub fn channel(&mut self, creator: &str, id: &str, visibility: Visibility) {
@@ -309,7 +375,7 @@ impl World {
     ) -> u64 {
         let command = self.message(id, thread, body, mentions);
         match self.run(person, command) {
-            Ok(Reply::Posted { seq }) => seq,
+            Ok(Reply::Posted { seq, .. }) => seq,
             other => panic!("{person} posts in {id}: {other:?}"),
         }
     }

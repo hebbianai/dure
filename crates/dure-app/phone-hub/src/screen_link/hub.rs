@@ -530,13 +530,11 @@ impl Screen {
     fn detach(&self, reason: Option<Detached>) {
         self.requests().ended = true;
         self.end_requests();
-        match reason {
-            // The writer says it, then closes the stream.
-            Some(reason) => self.outbox.finish(Some(reason)),
-            None => {
-                self.outbox.finish(None);
-                let _ = self.control.shutdown(Shutdown::Both);
-            }
+        // A reason is the writer's to say, and it closes the stream after it.
+        // That holds for one that waits already, too.
+        let silent = reason.is_none();
+        if self.outbox.finish(reason) && silent {
+            let _ = self.control.shutdown(Shutdown::Both);
         }
     }
 
@@ -613,12 +611,14 @@ impl Outbox {
         self.change(|queue| queue.widths = true);
     }
 
-    /// Nothing more is sent but the reason.
-    fn finish(&self, reason: Option<Detached>) {
+    /// Nothing more is sent but the reason. False when that was settled before.
+    fn finish(&self, reason: Option<Detached>) -> bool {
+        let mut first = false;
         self.change(|queue| {
             if queue.finished {
                 return;
             }
+            first = true;
             queue.finished = true;
             queue.widths = false;
             queue.messages.clear();
@@ -626,6 +626,7 @@ impl Outbox {
                 .messages
                 .extend(reason.map(|reason| ToScreen::Detached { reason }));
         });
+        first
     }
 
     /// The next thing to write, or `None` once there will be nothing more.

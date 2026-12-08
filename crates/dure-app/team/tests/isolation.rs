@@ -48,6 +48,34 @@ fn a_person_of_one_organization_does_nothing_in_another() {
         world.host.run(&world.policy, &caller("prn-ines"), &post),
         Err(Refusal::Denied(DenyReason::UnknownPrincipal))
     );
+    // The same holds for watching Harbor's log, for a read mark there and
+    // for its limits.
+    let watch = Query::Watch {
+        after: 0,
+        limit: 10,
+    };
+    assert_eq!(
+        world.host.ask(&world.policy, &caller("prn-ines"), &watch),
+        Err(Refusal::Denied(DenyReason::UnknownPrincipal))
+    );
+    let outside = [
+        Command::MarkRead {
+            conversation: conversation("general"),
+            seq: 1,
+        },
+        Command::SetLimit {
+            limit: dure_team::id::LimitKind::new("agent.posts").expect("valid"),
+            place: dure_team::admission::LimitPlace::Organization,
+            to: None,
+        },
+    ];
+    for command in outside {
+        assert_eq!(
+            world.host.run(&world.policy, &caller("prn-ines"), &command),
+            Err(Refusal::Denied(DenyReason::UnknownPrincipal)),
+            "{command:?}"
+        );
+    }
     // And Mina, an owner in Harbor, is nobody in Cove.
     assert_eq!(
         cove.ask(
@@ -170,7 +198,10 @@ fn a_personal_organization_holds_its_person_and_their_agents_and_nobody_else() {
     };
     assert_eq!(
         personal.run(&policy, &local, &ask),
-        Ok(Reply::Posted { seq: 1 })
+        Ok(Reply::Posted {
+            seq: 1,
+            not_delivered: Vec::new(),
+        })
     );
     let mut link = Link {
         policy: &policy,
@@ -190,7 +221,10 @@ fn a_personal_organization_holds_its_person_and_their_agents_and_nobody_else() {
     };
     assert_eq!(
         link.as_agent(&agent("lead"), &answer, NOW),
-        Ok(Reply::Posted { seq: 2 })
+        Ok(Reply::Posted {
+            seq: 2,
+            not_delivered: Vec::new(),
+        })
     );
 
     // Nobody else can be written into it: a second person's member row is

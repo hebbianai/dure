@@ -2,14 +2,15 @@
 
 use std::collections::BTreeMap;
 
+use crate::admission::{Counter, CounterKey, Limit, LimitPlace};
 use crate::conversation::{Conversation, Delivery, DeliveryState, Message, Range};
 use crate::host::{
-    Answer, Caller, Change, Command, Deliver, Dispatch, Host, HostFacts, IdSource, Query, Refusal,
-    Reply, answer, decide, dispatch,
+    Answer, Caller, Change, Command, Deliver, Dispatch, Host, HostFacts, IdSource, LogEntry, Query,
+    Refusal, Reply, answer, decide, dispatch,
 };
 use crate::id::{
-    AgentRef, ClientId, DeliveryId, DeviceId, HomeId, OrgId, PrincipalId, RelationId, ResourceId,
-    ResourceKind, RoleName,
+    AgentRef, ClientId, DeliveryId, DeviceId, HomeId, LimitKind, OrgId, PrincipalId, RelationId,
+    ResourceId, ResourceKind, RoleName,
 };
 use crate::names::kind;
 use crate::policy::{Policy, PolicyFacts, PolicySnapshot, RelationRow};
@@ -29,22 +30,27 @@ pub struct MemoryHost {
     agents: BTreeMap<PrincipalId, (HomeId, AgentRef)>,
     managers: BTreeMap<PrincipalId, Vec<PrincipalId>>,
     deliveries: BTreeMap<DeliveryId, Delivery>,
-    ids: Counter,
+    limits: BTreeMap<(LimitKind, LimitPlace), Limit>,
+    counters: BTreeMap<CounterKey, Counter>,
+    /// The log, oldest first. An entry's sequence number is its place.
+    log: Vec<LogEntry>,
+    read: BTreeMap<(PrincipalId, ResourceId), u64>,
+    ids: Ids,
     written: usize,
 }
 
 /// Ids that count up, so the order of ids is the order of creation.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Counter(u64);
+pub(crate) struct Ids(u64);
 
-impl Counter {
+impl Ids {
     fn next(&mut self, prefix: &str) -> String {
         self.0 += 1;
         format!("{prefix}-{:06}", self.0)
     }
 }
 
-impl IdSource for Counter {
+impl IdSource for Ids {
     fn relation(&mut self) -> RelationId {
         RelationId::new(self.next("rel")).expect("a counted id is valid")
     }
@@ -75,7 +81,11 @@ impl MemoryHost {
             agents: BTreeMap::new(),
             managers: BTreeMap::new(),
             deliveries: BTreeMap::new(),
-            ids: Counter::default(),
+            limits: BTreeMap::new(),
+            counters: BTreeMap::new(),
+            log: Vec::new(),
+            read: BTreeMap::new(),
+            ids: Ids::default(),
             written: 0,
         }
     }
@@ -97,6 +107,11 @@ impl MemoryHost {
 
     pub fn deliveries(&self) -> impl Iterator<Item = &Delivery> {
         self.deliveries.values()
+    }
+
+    /// The whole log, oldest first, for a test to read what was written.
+    pub fn log(&self) -> &[LogEntry] {
+        &self.log
     }
 
     /// Carries out one command: decides it, and applies what it decided.
@@ -179,8 +194,8 @@ impl MemoryHost {
                 Change::AddRelation(row) => {
                     self.policy.add_row(row);
                 }
-                Change::RevokeRelation(id) => {
-                    self.policy.remove_row(&id);
+                Change::RevokeRelation(row) => {
+                    self.policy.remove_row(&row.id);
                 }
                 Change::AppendMessage(message) => {
                     if let Some(conversation) = self.conversations.get_mut(&message.conversation) {
@@ -224,6 +239,32 @@ impl MemoryHost {
                     if let Some(delivery) = self.deliveries.get_mut(&id) {
                         delivery.state = state;
                     }
+                }
+                Change::SetLimit { limit, place, to } => match to {
+                    Some(to) => {
+                        self.limits.insert((limit, place), to);
+                    }
+                    None => {
+                        self.limits.remove(&(limit, place));
+                    }
+                },
+                Change::Count { key, counter } => {
+                    self.counters.insert(key, counter);
+                }
+                Change::MarkRead {
+                    principal,
+                    conversation,
+                    seq,
+                } => {
+                    self.read.insert((principal, conversation), seq);
+                }
+                Change::Log { at_ms, happened } => {
+                    let seq = self.log_head() + 1;
+                    self.log.push(LogEntry {
+                        seq,
+                        at_ms,
+                        happened,
+                    });
                 }
             }
         }
@@ -460,5 +501,59 @@ impl HostFacts for MemoryHost {
             .take(limit)
             .cloned()
             .collect()
+    }
+
+    fn queued(&self, agent: &PrincipalId, limit: usize) -> usize {
+        self.deliveries
+            .values()
+            .filter(|delivery| {
+                &delivery.principal == agent && delivery.state == DeliveryState::Pending
+            })
+            .take(limit)
+            .count()
+    }
+
+    fn limit(&self, kind: &LimitKind, place: &LimitPlace) -> Option<Limit> {
+        self.limits.get(&(kind.clone(), place.clone())).copied()
+    }
+
+    fn counter(&self, key: &CounterKey) -> Option<Counter> {
+        self.counters.get(key).copied()
+    }
+
+    fn log_head(&self) -> u64 {
+        self.log.last().map_or(0, |entry| entry.seq)
+    }
+
+    fn log_after(&self, seq: u64, limit: usize) -> Vec<LogEntry> {
+        self.log
+            .iter()
+            .filter(|entry| entry.seq > seq)
+            .take(limit)
+            .cloned()
+            .collect()
+    }
+
+    fn last_read(&self, principal: &PrincipalId, conversation: &ResourceId) -> u64 {
+        self.read
+            .get(&(principal.clone(), conversation.clone()))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    fn mentions_after(
+        &self,
+        principal: &PrincipalId,
+        conversation: &ResourceId,
+        seq: u64,
+        limit: usize,
+    ) -> usize {
+        self.messages
+            .range((conversation.clone(), seq.saturating_add(1))..=(conversation.clone(), u64::MAX))
+            .filter(|(_, message)| {
+                message.deleted_at_ms.is_none() && message.mentions.contains(principal)
+            })
+            .take(limit)
+            .count()
     }
 }
