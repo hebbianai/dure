@@ -1,0 +1,271 @@
+use std::time::Duration;
+
+use dure_hub_client::HubClientError;
+use serde_json::json;
+
+use super::super::record::Progress;
+use super::super::test_host::*;
+use super::*;
+
+fn document(cursor: &str) -> Value {
+    json!({ "gap": false, "events": [], "cursor": cursor, "more": false })
+}
+
+fn watched(cursor: &str) -> Result<WatchFrame, HubClientError> {
+    Ok(WatchFrame::Watched(frame(
+        json!({ "frame": "watched", "document": document(cursor) }),
+    )))
+}
+
+fn quiet(cursor: &str) -> Result<WatchFrame, HubClientError> {
+    Ok(WatchFrame::Quiet(frame(
+        json!({ "frame": "quiet", "cursor": cursor }),
+    )))
+}
+
+fn refusal(document: Value) -> HubClientError {
+    HubClientError::Refused(frame(json!({ "frame": "refused", "document": document })))
+}
+
+fn revoked() -> Value {
+    json!({ "refused": "revoked" })
+}
+
+fn streams(uses: u64, stream: Stream) -> Step<Stream> {
+    Step {
+        signs: true,
+        opened: open(uses),
+        ended: Ok(stream),
+    }
+}
+
+fn not_reached() -> Step<Stream> {
+    Step {
+        signs: false,
+        opened: None,
+        ended: Err(HubClientError::Unreachable("no route".into())),
+    }
+}
+
+struct Watched {
+    end: WatchEnd,
+    news: Vec<WatchNews>,
+    waits: Vec<Duration>,
+}
+
+/// Watches with waits that take no time; `go_on` says whether to go on
+/// after a wait.
+fn watch(
+    member: &Member,
+    host: &TestHost,
+    stop: &WatchStop,
+    mut go_on: impl FnMut(usize) -> bool,
+) -> Watched {
+    let mut news = Vec::new();
+    let mut waits = Vec::new();
+    let end = client(member, host).watch_waiting(
+        &member.kept,
+        stop,
+        &mut |told| news.push(told),
+        &mut |wait| {
+            waits.push(wait);
+            go_on(waits.len())
+        },
+    );
+    Watched { end, news, waits }
+}
+
+/// The cursor each watch went on from.
+fn cursors(host: &TestHost) -> Vec<Option<String>> {
+    host.seen()
+        .iter()
+        .map(|seen| {
+            let [frame] = seen.frames.as_slice() else {
+                panic!("one watch frame");
+            };
+            match serde_json::from_slice::<ToHost<Value>>(frame).unwrap() {
+                ToHost::Watch { requires, cursor } => {
+                    assert_eq!(requires, ["watch.v1"]);
+                    cursor.map(|cursor| cursor.as_str().to_owned())
+                }
+                other => panic!("not a watch: {other:?}"),
+            }
+        })
+        .collect()
+}
+
+fn progress(member: &Member) -> Progress {
+    member
+        .organizations
+        .find(&member.kept.joined().organization)
+        .unwrap()
+        .unwrap()
+        .joined()
+        .progress
+}
+
+#[test]
+fn a_watch_goes_on_from_the_newest_cursor_until_the_host_ends_it() {
+    let member = member();
+    let host = TestHost::new(&member.organizations, []);
+    host.then_watch(streams(1, vec![watched("c-1"), quiet("c-2")]));
+    host.then_watch(streams(2, vec![watched("c-3"), Err(refusal(revoked()))]));
+
+    let watched = watch(&member, &host, &WatchStop::default(), |_| true);
+    assert_eq!(watched.end, WatchEnd::Refused(revoked()));
+    assert_eq!(
+        watched.news,
+        [
+            WatchNews::KeyUse(Use::Own),
+            WatchNews::Watched(document("c-1")),
+            WatchNews::KeyUse(Use::Own),
+            WatchNews::Watched(document("c-3")),
+        ]
+    );
+    assert_eq!(watched.waits.len(), 1);
+    // The first watch has no cursor; the next goes on from the quiet one.
+    assert_eq!(cursors(&host), [None, Some("c-2".to_owned())]);
+}
+
+#[test]
+fn a_busy_host_is_asked_again_no_sooner_than_it_said() {
+    let member = member();
+    let host = TestHost::new(&member.organizations, []);
+    host.then_watch(Step {
+        signs: true,
+        opened: None,
+        ended: Err(refusal(
+            json!({ "refused": "busy", "retryAfterMs": 30_000 }),
+        )),
+    });
+    host.then_watch(streams(2, vec![Err(refusal(revoked()))]));
+
+    let watched = watch(&member, &host, &WatchStop::default(), |_| true);
+    assert_eq!(watched.end, WatchEnd::Refused(revoked()));
+    let [wait] = watched.waits.as_slice() else {
+        panic!("one wait");
+    };
+    assert!(*wait >= Duration::from_secs(30), "{wait:?}");
+    // The busy refusal counted the hello: the next count is the app's own.
+    assert_eq!(watched.news, [WatchNews::KeyUse(Use::Own)]);
+}
+
+#[test]
+fn a_host_not_reached_is_tried_again_until_the_watch_is_stopped() {
+    let member = member();
+    let host = TestHost::new(&member.organizations, []);
+    host.then_watch(not_reached());
+    host.then_watch(not_reached());
+
+    let watched = watch(&member, &host, &WatchStop::default(), |waits| waits < 2);
+    assert_eq!(watched.end, WatchEnd::Stopped);
+    assert_eq!(watched.waits.len(), 2);
+    assert!(watched.news.is_empty());
+    assert!(host.seen().is_empty());
+}
+
+#[test]
+fn a_stop_ends_an_open_stream_without_a_wait() {
+    let member = member();
+    let host = TestHost::new(&member.organizations, []);
+    host.then_watch(streams(1, vec![watched("c-1"), watched("c-2")]));
+    let stop = WatchStop::default();
+
+    let mut news = Vec::new();
+    let end = client(&member, &host).watch_waiting(
+        &member.kept,
+        &stop,
+        &mut |told| {
+            if matches!(told, WatchNews::Watched(_)) {
+                stop.stop();
+            }
+            news.push(told);
+        },
+        &mut |_| panic!("no wait after a stop"),
+    );
+    assert_eq!(end, WatchEnd::Stopped);
+    assert_eq!(
+        news,
+        [
+            WatchNews::KeyUse(Use::Own),
+            WatchNews::Watched(document("c-1"))
+        ]
+    );
+}
+
+#[test]
+fn a_stop_from_another_thread_ends_the_wait() {
+    let stop = WatchStop::default();
+    let stopping = stop.clone();
+    let stopper = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(50));
+        stopping.stop();
+    });
+    let started = std::time::Instant::now();
+    assert!(!stop.wait(Duration::from_secs(60)));
+    assert!(started.elapsed() < Duration::from_secs(30));
+    stopper.join().unwrap();
+}
+
+#[test]
+fn a_device_that_cannot_sign_stops_watching_at_once() {
+    let member = member();
+    member
+        .organizations
+        .keys(&member.kept)
+        .unwrap()
+        .forget()
+        .unwrap();
+    let host = TestHost::new(&member.organizations, []);
+    host.then_watch(streams(1, Vec::new()));
+
+    let watched = watch(&member, &host, &WatchStop::default(), |_| true);
+    assert_eq!(watched.end, WatchEnd::Failed(ClientError::NotSigned));
+    assert!(watched.waits.is_empty());
+}
+
+#[test]
+fn a_watch_tells_and_keeps_a_use_somewhere_else() {
+    let member = member();
+    let host = TestHost::new(&member.organizations, []);
+    host.then_watch(streams(3, vec![Err(refusal(revoked()))]));
+
+    let watched = watch(&member, &host, &WatchStop::default(), |_| true);
+    assert_eq!(watched.news, [WatchNews::KeyUse(Use::Elsewhere)]);
+    assert_eq!(progress(&member).untold(), 1);
+}
+
+#[test]
+fn a_frame_the_watch_cannot_read_ends_the_stream_and_keeps_the_cursor() {
+    let member = member();
+    let host = TestHost::new(&member.organizations, []);
+    let no_cursor = Ok(WatchFrame::Watched(frame(
+        json!({ "frame": "watched", "document": { "events": [] } }),
+    )));
+    host.then_watch(streams(1, vec![quiet("c-1"), no_cursor, watched("c-9")]));
+    host.then_watch(streams(2, vec![Err(refusal(revoked()))]));
+
+    let watched = watch(&member, &host, &WatchStop::default(), |_| true);
+    assert_eq!(watched.end, WatchEnd::Refused(revoked()));
+    assert_eq!(watched.news.len(), 2, "{:?}", watched.news);
+    assert_eq!(cursors(&host), [None, Some("c-1".to_owned())]);
+}
+
+#[test]
+fn the_wait_starts_over_once_a_stream_works() {
+    let member = member();
+    let host = TestHost::new(&member.organizations, []);
+    for _ in 0..3 {
+        host.then_watch(not_reached());
+    }
+    host.then_watch(streams(1, vec![quiet("c-1")]));
+    host.then_watch(streams(2, vec![Err(refusal(revoked()))]));
+
+    let watched = watch(&member, &host, &WatchStop::default(), |_| true);
+    let [_, _, third, after] = watched.waits.as_slice() else {
+        panic!("four waits: {:?}", watched.waits);
+    };
+    // A second at first, doubling, each times 0.5 to 1.5.
+    assert!(*third >= Duration::from_secs(2), "{third:?}");
+    assert!(*after <= Duration::from_millis(1500), "{after:?}");
+}

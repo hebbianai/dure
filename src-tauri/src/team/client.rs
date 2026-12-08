@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use base64::Engine as _;
-use dure_hub_client::team::{CommandCall, QueryCall, TeamClocks, TeamHost};
+use dure_hub_client::team::{CommandCall, QueryCall, TeamClocks, TeamHost, Watch, WatchFrame};
 use dure_hub_client::{HubAddress, HubClientError, HubPin};
 use dure_hub_protocol::team::{SessionValue, MAX_TEAM_REQUEST_BYTES, MAX_TEAM_SMALL_BYTES};
 use dure_team::frame::{FromHost, ToHost};
@@ -33,12 +33,23 @@ use super::record::{Joined, Kept, Organizations, Progress, RecordError};
 /// client calls it last, just before the hello goes out.
 pub(super) type Signer<'a> = Box<dyn FnOnce(&SessionValue) -> Result<String, String> + 'a>;
 
-/// How far one call came.
-pub(super) struct Called {
+/// How far one session came.
+pub(super) struct Called<E = Vec<u8>> {
     /// The host's `open` frame, once the session came that far.
     pub(super) opened: Option<Vec<u8>>,
-    /// The frame that ended the exchange, or why none did.
-    pub(super) ended: Result<Vec<u8>, HubClientError>,
+    /// The frame that ended the exchange (for a watch, the stream that goes
+    /// on), or why there is none.
+    pub(super) ended: Result<E, HubClientError>,
+}
+
+/// An open watch, frame by frame. Frames of a kind this client does not
+/// know are passed over already.
+pub(super) trait Watching: Send {
+    fn next_frame(&mut self) -> Result<WatchFrame, HubClientError>;
+
+    /// Ends the stream from another thread: the waiting `next_frame`
+    /// returns a lost connection.
+    fn closer(&self) -> Option<Box<dyn FnOnce() + Send>>;
 }
 
 /// The calls of a device, as frames of bytes: the hub client's in the app,
@@ -54,6 +65,8 @@ pub(super) trait Calls: Send + Sync {
         command: &[u8],
         attestation: &[u8],
     ) -> Called;
+
+    fn watch(&self, host: &TeamHost, sign: Signer<'_>, watch: &[u8]) -> Called<Box<dyn Watching>>;
 }
 
 /// The calls, through the relay to the host.
@@ -91,6 +104,30 @@ impl Calls for Hub {
                 ended: Err(error),
             },
         }
+    }
+
+    fn watch(&self, host: &TeamHost, sign: Signer<'_>, watch: &[u8]) -> Called<Box<dyn Watching>> {
+        match Watch::open(host, watch, sign) {
+            Ok(watch) => Called {
+                opened: Some(watch.opened().to_vec()),
+                ended: Ok(Box::new(watch)),
+            },
+            Err(error) => Called {
+                opened: None,
+                ended: Err(error),
+            },
+        }
+    }
+}
+
+impl Watching for Watch {
+    fn next_frame(&mut self) -> Result<WatchFrame, HubClientError> {
+        Watch::next_frame(self)
+    }
+
+    fn closer(&self) -> Option<Box<dyn FnOnce() + Send>> {
+        let closer = Watch::closer(self).ok()?;
+        Some(Box::new(move || closer.close()))
     }
 }
 
@@ -329,6 +366,25 @@ impl DeviceClient {
         run: impl FnOnce(&dyn Calls, &TeamHost, Signer<'_>) -> Called,
         last: fn(FromHost<T, Value>) -> Option<T>,
     ) -> Result<Answered<T>, Failed> {
+        let (frame, key_use) = self.session(kept, run)?;
+        let document = serde_json::from_slice(&frame)
+            .ok()
+            .and_then(last)
+            .ok_or(Failed {
+                error: ClientError::Frame,
+                key_use: Some(key_use),
+            })?;
+        Ok(Answered { document, key_use })
+    }
+
+    /// Opens one session with a hello of this device's, counted and saved
+    /// before it goes out, and reads the host's count. Gives what ended the
+    /// exchange, and what the count said about the key.
+    pub(super) fn session<E>(
+        &self,
+        kept: &Kept,
+        run: impl FnOnce(&dyn Calls, &TeamHost, Signer<'_>) -> Called<E>,
+    ) -> Result<(E, Use), Failed> {
         let joined = kept.joined();
         let keys = self.organizations.keys(kept).map_err(ClientError::from)?;
         let host = team_host(joined)?;
@@ -381,16 +437,11 @@ impl DeviceClient {
             return Err(error.into());
         };
         let key_use = self.opened(kept, hello, count);
-        let failed = |error| Failed {
-            error,
+        let ended = called.ended.map_err(|error| Failed {
+            error: ended_by(error),
             key_use: Some(key_use),
-        };
-        let frame = called.ended.map_err(|error| failed(ended_by(error)))?;
-        let document = serde_json::from_slice(&frame)
-            .ok()
-            .and_then(last)
-            .ok_or_else(|| failed(ClientError::Frame))?;
-        Ok(Answered { document, key_use })
+        })?;
+        Ok((ended, key_use))
     }
 
     /// A hello is about to go out: counted, and saved before it does. One
@@ -475,7 +526,7 @@ impl Ledger<'_> {
 }
 
 /// Why a call whose hello went out ended without its last frame.
-fn ended_by(error: HubClientError) -> ClientError {
+pub(super) fn ended_by(error: HubClientError) -> ClientError {
     match error {
         HubClientError::Refused(frame) => refusal(&frame),
         // Past the hello, a frame out of place or over its bound is the
@@ -490,7 +541,7 @@ fn names(requires: &[&str]) -> Vec<String> {
 }
 
 /// A frame as sent, refused here when the host would refuse its size.
-fn written(frame: &impl serde::Serialize, bound: usize) -> Result<Vec<u8>, ClientError> {
+pub(super) fn written(frame: &impl serde::Serialize, bound: usize) -> Result<Vec<u8>, ClientError> {
     let written = serde_json::to_vec(frame).map_err(|_| ClientError::Frame)?;
     if written.len() > bound {
         return Err(ClientError::TooLarge);
