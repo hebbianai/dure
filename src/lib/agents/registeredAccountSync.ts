@@ -22,11 +22,17 @@ export async function syncRegisteredAccounts(): Promise<
 		(profile) => profile.kind === "local",
 	);
 	if (!local) return [];
-	const client = createAccountRecoveryClient(local.id);
 	const providers = accountProviders();
 	const [read, home] = await Promise.all([
+		// A client fences its reads to answer in order. Each provider's
+		// registry is its own read, so one answering after another's must
+		// not be refused as stale: each gets its own client.
 		Promise.all(
-			providers.map((provider) => client.get(provider).catch(() => undefined)),
+			providers.map((provider) =>
+				createAccountRecoveryClient(local.id)
+					.get(provider)
+					.catch(() => undefined),
+			),
 		),
 		appHomeInfo(),
 	]);
