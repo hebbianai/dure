@@ -312,13 +312,31 @@ struct Quote {
     escaped: bool,
 }
 
+/// What a name that says it holds a secret is given.
+struct Given {
+    /// Where the value begins.
+    value: usize,
+    quote: Option<Quote>,
+    /// Whether it may as well be prose about the name, as behind a bold name
+    /// or one in a code span. Then a bare value counts only when it reads as
+    /// made ([`looks_made`]).
+    prose: bool,
+}
+
 fn is_quote(byte: u8) -> bool {
     matches!(byte, b'"' | b'\'' | b'`')
 }
 
-/// Where the value begins that a name at `at` is given, when the name says
-/// that it holds a secret, and what the value is enclosed in.
-fn given(text: &str, at: usize) -> Option<(usize, Option<Quote>)> {
+/// Whether a link or an address ends at this byte: at a space, at what
+/// encloses it, or at what divides it from what is listed beside it.
+fn ends_field(byte: u8) -> bool {
+    byte.is_ascii_whitespace()
+        || is_quote(byte)
+        || matches!(byte, b'\\' | b',' | b';' | b'<' | b'>')
+}
+
+/// What a name at `at` is given, when the name says that it holds a secret.
+fn given(text: &str, at: usize) -> Option<Given> {
     let bytes = text.as_bytes();
     let name = run_within(bytes, at, MAX_NAME + 1, |byte| {
         byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.')
@@ -327,37 +345,87 @@ fn given(text: &str, at: usize) -> Option<(usize, Option<Quote>)> {
         return None;
     }
     let blank = |byte| matches!(byte, b' ' | b'\t');
-    // `"password": …`, `\"password\": …` and `**Password**: …` end what
-    // their name stands in first.
-    let next = run_within(bytes, name, 3, |byte| {
-        is_quote(byte) || matches!(byte, b'*' | b'\\')
+    // `"password": …`, `\"password\": …`, `["password"] = …` and
+    // `**Password**: …` end what their name stands in first.
+    let closed = run_within(bytes, name, 3, |byte| {
+        is_quote(byte) || matches!(byte, b'*' | b'\\' | b']')
     });
-    let sign = run(bytes, next, blank);
-    let (behind, arrow) = match (bytes.get(sign), bytes.get(sign + 1)) {
-        (Some(b'='), Some(b'>')) => (sign + 2, true),
-        (Some(b':'), Some(b'=')) => (sign + 2, false),
-        (Some(b'=' | b':'), _) => (sign + 1, false),
+    let closing = &bytes[name..closed];
+    let quoted = closing.iter().any(|byte| matches!(byte, b'"' | b'\''));
+    if closing.contains(&b']') && !quoted {
+        return None;
+    }
+    let sign = run(bytes, closed, blank);
+    let twice = matches!(
+        (bytes.get(sign), bytes.get(sign + 1)),
+        (Some(b'='), Some(b'>')) | (Some(b':'), Some(b'='))
+    );
+    let behind = match bytes.get(sign) {
+        Some(b'=' | b':') => sign + 1 + usize::from(twice),
         _ => return None,
     };
+    // `token == other` compares. Without a space it reads as a value.
+    let equals = run_within(bytes, sign, 3, |byte| byte == b'=');
+    if equals - sign > 1 && (sign > closed || bytes.get(equals).copied().is_none_or(blank)) {
+        return None;
+    }
     // `**Password:** …`
-    let next = run_within(bytes, behind, 2, |byte| byte == b'*');
-    let next = run(bytes, next, blank);
+    let bold = run_within(bytes, behind, 2, |byte| byte == b'*' && bytes[sign] == b':');
+    let next = run(bytes, bold, blank);
+    let prose = bold > behind || closing.iter().any(|byte| matches!(byte, b'*' | b'`'));
+
     let escaped = bytes.get(next) == Some(&b'\\');
     let opens = next + usize::from(escaped);
     let quote = bytes.get(opens).copied().filter(|byte| is_quote(*byte));
-    match quote {
-        Some(byte) => Some((opens + 1, Some(Quote { byte, escaped }))),
-        // `token => check(token)` is code that gives a name to nothing.
-        None => (!arrow).then_some((next, None)),
+    // `config["password"] = read(line)` is code.
+    if closing.contains(&b']') && quote.is_none() {
+        return None;
     }
+    // `token := read(line)` and `token => check(token)` are code, and so is a
+    // match arm that gives a text. With a space beside it, such a sign gives a
+    // secret only when that is quoted, and `=>` only to a name that is.
+    if twice && (sign > closed || next > behind) {
+        // `:password => "…"`, and not `Error::BadPassword => "…"`.
+        let symbol = bytes[..at].ends_with(b":") && !bytes[..at].ends_with(b"::");
+        let quoted_name = quoted || symbol;
+        if quote.is_none() || bytes[sign] == b'=' && !quoted_name {
+            return None;
+        }
+    }
+    let Some(byte) = quote else {
+        return Some(Given {
+            value: next,
+            quote: None,
+            prose,
+        });
+    };
+    // In "`KEY=` is read" the quote behind the sign closes what stands before
+    // the name, and nothing is given.
+    let enclosed = at > 0 && bytes[at - 1] == byte;
+    if enclosed && name == closed && next == behind {
+        return None;
+    }
+    // Two quotes are an empty text, and three open a long one. Two
+    // backquotes open a code span.
+    let value = run_within(bytes, opens, 3, |next| next == byte);
+    if value - opens == 2 && byte != b'`' {
+        return None;
+    }
+    Some(Given {
+        value,
+        quote: Some(Quote { byte, escaped }),
+        prose,
+    })
 }
 
-/// Where a value ends that begins at `from`: a bare one at the next space,
-/// and a quoted one at its closing quote on the same line. A quote that is
-/// written `\"` is part of the value, unless it was opened with one.
-fn value_end(bytes: &[u8], from: usize, quote: Option<Quote>) -> usize {
+/// Where a value ends that begins at `from`, and whether it is closed there:
+/// a bare one ends at the next space, and a quoted one at its closing quote,
+/// or at the end of the line without one. A quote that is written `\"` is
+/// part of the value, unless it was opened with one.
+fn value_end(bytes: &[u8], from: usize, quote: Option<Quote>) -> (usize, bool) {
     let Some(Quote { byte, escaped }) = quote else {
-        return run(bytes, from, |byte| !byte.is_ascii_whitespace());
+        let end = run(bytes, from, |byte| !byte.is_ascii_whitespace());
+        return (end, false);
     };
     let mut end = from;
     loop {
@@ -365,32 +433,43 @@ fn value_end(bytes: &[u8], from: usize, quote: Option<Quote>) -> usize {
             next != byte && !matches!(next, b'\n' | b'\\')
         });
         match (bytes.get(end), bytes.get(end + 1)) {
-            (Some(b'\\'), Some(next)) if escaped && *next == byte => return end,
+            (Some(b'\\'), Some(next)) if escaped && *next == byte => return (end, true),
             (Some(b'\\'), Some(next)) if *next != b'\n' => end += 2,
             (Some(b'\\'), _) => end += 1,
-            _ => return end,
+            (found, _) => return (end, found == Some(&byte)),
         }
     }
 }
 
 /// Where a value from `from` to `end` really ends. A secret that begins
-/// within it may end behind it: a key block that is given with a letter or
-/// a bracket before it ends many lines on, and `{"token": {"password": …`
-/// gives the secret to the second name. Cut in two, the first half goes and
-/// nothing recognizes the second.
-fn reaches(text: &str, from: usize, mut end: usize) -> usize {
+/// within it may end behind it. Cut in two, its first half would go and
+/// nothing would recognize the second.
+///
+/// - A key block does so wherever it begins: it goes on over many lines, each
+///   in quotes of its own or not.
+/// - What is given to a second name does so when its value begins behind the
+///   first: `{"token": {"password": …`. So does one whose opening quote was
+///   taken for the end of a value that is not closed.
+/// - Anything else does so only in a value that nothing closes. What a quote
+///   closes ends there, and what stands behind it is read on its own.
+fn reaches(text: &str, from: usize, mut end: usize, closed: bool) -> usize {
     let bytes = text.as_bytes();
     let mut at = from;
     while at < end {
         if !text.is_char_boundary(at) || !may_begin(bytes, at) {
             at += 1;
-        } else if let Some((value, quote)) = given(text, at) {
+        } else if let Some((_, to)) = Find::KeyBlock.at(text, at) {
+            end = end.max(to);
+            at = to;
+        } else if let Some(Given { value, quote, .. }) = given(text, at) {
             // A bare value within this one ends with it, or before. What is
             // given is looked through in its turn.
-            if quote.is_some() || value >= end {
-                end = end.max(value_end(bytes, value, quote));
+            if value >= end || quote.is_some() && !closed {
+                end = end.max(value_end(bytes, value, quote).0);
             }
             at = value;
+        } else if closed {
+            at += 1;
         } else if let Some(to) = whole(text, at) {
             end = end.max(to);
             at = to;
@@ -470,12 +549,15 @@ impl Find {
                     return None;
                 }
                 let from = at + BLOCK.len();
-                let label = run_within(bytes, from, MAX_LABEL + 1, |byte| {
-                    !matches!(byte, b'-' | b'\n')
-                });
                 // `PRIVATE KEY`, `RSA PRIVATE KEY`, `PGP PRIVATE KEY BLOCK`.
+                let near = bytes.len().min(from + MAX_LABEL + 5);
+                count(near - from);
+                let label = bytes[from..near]
+                    .windows(5)
+                    .position(|five| five == b"-----")
+                    .map(|length| from + length)?;
                 let says = text.get(from..label)?;
-                if !says.contains("PRIVATE KEY") || !text[label..].starts_with("-----") {
+                if !says.contains("PRIVATE KEY") || says.contains('\n') {
                     return None;
                 }
                 let end = find(text, label + 5, "-----END ")
@@ -491,47 +573,35 @@ impl Find {
                     return None;
                 }
                 let user = scheme + 3;
-                // Up to an `@`, unless a path, a query or a space comes
-                // first.
-                let before_host = |byte: u8| {
-                    !byte.is_ascii_whitespace() && !matches!(byte, b'@' | b'/' | b'?' | b'#')
-                };
-                let mut host = run(bytes, user, before_host);
-                if bytes.get(host) != Some(&b'@') {
-                    return None;
-                }
-                let colon = text[user..host].find(':')?;
-                let password = user + colon + 1;
-                // A password may hold an `@`, and then the host is behind the
-                // last one. What is listed or quoted beside it is no part of
-                // the address.
-                loop {
-                    let next = run(bytes, host + 1, |byte| {
-                        before_host(byte)
-                            && !is_quote(byte)
-                            && !matches!(byte, b',' | b';' | b'<' | b'>')
-                    });
-                    if bytes.get(next) != Some(&b'@') {
-                        break;
-                    }
-                    host = next;
-                }
+                // Up to the last `@` before the address ends, or its path or
+                // query begins: a password may hold one.
+                let end = run(bytes, user, |byte| {
+                    !ends_field(byte) && !matches!(byte, b'/' | b'?' | b'#')
+                });
+                let host = user + text[user..end].rfind('@')?;
+                let password = user + text[user..host].find(':')? + 1;
                 (password < host).then_some((password, host))
             }
             Self::Assigned => {
-                let (value, quote) = given(text, at)?;
-                let end = value_end(bytes, value, quote);
-                let said = &bytes[value..end];
-                let only_digits = said.iter().all(u8::is_ascii_digit);
-                (said.len() >= MIN_VALUE && !only_digits)
-                    .then(|| (value, reaches(text, value, end)))
+                let Given {
+                    value,
+                    quote,
+                    prose,
+                } = given(text, at)?;
+                let (end, closed) = value_end(bytes, value, quote);
+                let said = &text[value..end];
+                let only_digits = said.bytes().all(|byte| byte.is_ascii_digit());
+                let no_secret = said.len() < MIN_VALUE
+                    || only_digits
+                    || prose && quote.is_none() && !looks_made(said);
+                (!no_secret).then(|| (value, reaches(text, value, end, closed)))
             }
             Self::Link { scheme } => {
                 if !rest.starts_with(scheme) {
                     return None;
                 }
                 let body = at + scheme.len();
-                let end = run(bytes, body, |byte| !byte.is_ascii_whitespace());
+                let end = run(bytes, body, |byte| !ends_field(byte));
                 (end > body).then_some((at, end))
             }
         }

@@ -788,6 +788,59 @@ fn only_so_many_denials_are_recorded_for_one_caller_in_one_window() {
     assert_eq!(verify(&world.host.audit(), None), Ok(()));
 }
 
+/// A window is five minutes and no more. What was recorded while the host's
+/// clock was ahead, or behind, is of another window, and hides nothing of
+/// this one.
+#[test]
+fn what_was_recorded_in_another_window_hides_nothing_of_this_one() {
+    let mut world = general();
+    let mut from = world.host.audit().len();
+    let mut asks = |world: &mut World, at: i64| {
+        let theo = caller_when("prn-theo", at);
+        let policy = world.policy.clone();
+        for _ in 0..2 {
+            world
+                .host
+                .ask(&policy, &theo, &timeline("general"))
+                .expect("read");
+            world
+                .host
+                .ask(&policy, &theo, &timeline("plans"))
+                .expect_err("denied");
+        }
+        recorded(world, &mut from)
+    };
+    let once = [
+        "prn-theo conversation.read general",
+        "prn-theo conversation.read plans denied NoGrant",
+    ];
+    let year = 365 * 24 * 60 * 60 * 1_000;
+    // The clock is a year ahead, and is set right.
+    assert_eq!(asks(&mut world, NOW + year), once);
+    assert_eq!(asks(&mut world, NOW), once);
+    // It is set back to a window that was recorded before.
+    assert_eq!(asks(&mut world, NOW + 3 * AUDIT_WINDOW_MS), once);
+    assert!(asks(&mut world, NOW + 1).is_empty());
+
+    // As many denials as one window records, in a window to come.
+    let ahead = caller_when("prn-theo", NOW + 2 * year);
+    let policy = world.policy.clone();
+    for number in 0..MAX_DENIALS_RECORDED {
+        let nowhere = timeline(&format!("no-such-{number}"));
+        world
+            .host
+            .ask(&policy, &ahead, &nowhere)
+            .expect_err("denied");
+    }
+    let before = world.host.audit().len();
+    let later = caller_when("prn-theo", NOW + year + AUDIT_WINDOW_MS);
+    world
+        .host
+        .ask(&policy, &later, &timeline("plans"))
+        .expect_err("denied");
+    assert_eq!(world.host.audit().len(), before + 1);
+}
+
 #[test]
 fn what_a_person_says_of_themselves_is_recorded_only_when_it_is_denied() {
     let mut world = general();
@@ -994,6 +1047,30 @@ fn a_backend_that_speaks_for_an_agent_that_is_not_its_own_is_recorded() {
             [format!("prn-theo agent.represent {bot} {why}")]
         );
     }
+}
+
+/// So is a backend that says who manages an agent that runs on another one.
+#[test]
+fn a_backend_that_speaks_of_an_agent_on_another_one_is_recorded() {
+    let mut world = general();
+    let bot = world.register("prn-theo", "bot", None);
+    let mut from = world.host.audit().len();
+    let chain = Command::SetManagers {
+        agent: bot.clone(),
+        managers: Vec::new(),
+    };
+    let elsewhere = caller_at("prn-theo", "home-stolen");
+    assert_eq!(
+        world.host.run(&world.policy, &elsewhere, &chain),
+        Err(Refusal::WrongHome)
+    );
+    let entry = world.host.audit().pop().expect("an entry");
+    assert_eq!(recorded(&world, &mut from).len(), 1);
+    assert_eq!(
+        entry.record.denied,
+        Some(Denial::try_from("wrong_home".to_string()).expect("valid"))
+    );
+    assert_eq!(entry.record.resource.id.as_str(), bot.as_str());
 }
 
 /// A search of everything is recorded when there is something its asker
