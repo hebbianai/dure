@@ -941,6 +941,14 @@ const bobRemovesEve = branch(withOwnerEve, [
   [admits("mina", "invite", "owner", BOB), "mina"],
   [removes("bob", "adaDevice", { principal: EVE.principal }), "invite"],
 ]);
+// Ada removes Theo on a side branch, and Mina removes Ada on the real log.
+const adaRemovesTheo = branch(held(3), [[removes("ada", "theo"), "ada"]]);
+const minaRemovesAda = branch(held(4), [[removes("mina", "ada"), "mina"]]);
+const minaRemovesTheo = branch(held(4), [[removes("mina", "theo"), "mina"]]);
+const removedByAda = branch(held(4), [
+  [removes("ada", "theo"), "ada"],
+  [removes("mina", "ada"), "mina"],
+]);
 const eveRemovesTheo = [removes("eve", "theo"), "adaDevice"];
 const withEve = branch(held(4), [[admitsEve("ada"), "ada"]]);
 const newOwner = branch(held(1), [
@@ -1161,7 +1169,7 @@ const READINGS = [
     ["ada", "mina"],
   ),
   reading(
-    "the reader's key under another id went, and does not come back there",
+    "the reader's own key does not count as gone, whatever id it had",
     "theo",
     [
       branch(held(2), [
@@ -1173,8 +1181,8 @@ const READINGS = [
         [admits("mina", "theo", "member", NEW_PERSON), "mina"],
       ]),
     ],
-    [1, 2, 3],
-    ["ada", "mina", "zoe"],
+    [1, 2, 3, 4],
+    ["ada", "mina", "new", "zoe"],
     ["ada", "mina"],
   ),
   reading(
@@ -1214,6 +1222,31 @@ const READINGS = [
     [1, 2, 3],
     ["ada", "mina", "new"],
     ["ada", "mina"],
+  ),
+  reading(
+    "a creator who went does not found the organization again",
+    "zoe",
+    [
+      branch(held(4), [[leaves("mina"), "mina"]]),
+      branch(
+        [],
+        [
+          [admits("mina", "mina", "owner", { handle: "mina-2" }), "mina"],
+          [admits("mina", "zoe", "member"), "mina"],
+        ],
+      ),
+    ],
+    [],
+    [],
+    [],
+  ),
+  reading(
+    "what an owner did to someone else before she went stands when it is read again",
+    "zoe",
+    [removedByAda, removedByAda],
+    [1, 2, 3, 4, 5, 6],
+    ["mina", "zoe"],
+    ["mina"],
   ),
   reading(
     "a removal without authority was never seen",
@@ -1307,6 +1340,20 @@ const MESSAGES = [
     "verified",
     served(edit({ head: headOf(anotherLog) }), "adaDevice"),
     { log: anotherLog, devices: [anotherDevice] },
+  ),
+  read(
+    "the author's message, with the certificate of someone who had both ids first",
+    "verified",
+    SAID,
+    {
+      devices: [anotherDevice, THEOS_DEVICE],
+    },
+  ),
+  read(
+    "the other person's message, with the author's certificate first",
+    "verified",
+    served(message({ head: headOf(anotherLog) }), "adaDevice"),
+    { log: anotherLog, devices: [THEOS_DEVICE, anotherDevice] },
   ),
   read(
     "a deletion of it by them",
@@ -1529,6 +1576,38 @@ const REMOVALS = [
     branch(bobRemovesEve, [eveRemovesTheo])[6],
     false,
     [withOwnerEve, zedWasBob],
+  ),
+  proof(
+    "a removal in a side branch to which the host goes back, by an owner who went since",
+    adaRemovesTheo,
+    "theo",
+    adaRemovesTheo[3],
+    false,
+    [held(4), adaRemovesTheo, minaRemovesAda],
+  ),
+  proof(
+    "the same branch when its owner has not gone",
+    adaRemovesTheo,
+    "theo",
+    adaRemovesTheo[3],
+    true,
+    [held(4)],
+  ),
+  proof(
+    "a removal by an owner who is removed after it, in one log",
+    branch(adaRemovesTheo, [[removes("mina", "ada"), "mina"]]),
+    "theo",
+    LOG[0],
+    true,
+    [held(3)],
+  ),
+  proof(
+    "a removal that the app read in a side branch, offered as a proof",
+    branch(held(3), [[admits("ada", "zoe", "member"), "ada"]]),
+    "theo",
+    minaRemovesTheo[4],
+    false,
+    [held(3), minaRemovesTheo],
   ),
   proof("someone else's removal", 5, "zoe", LOG[5], false),
   proof("someone else's removal, to the owner who signed it", 5, "mina", LOG[5], false),

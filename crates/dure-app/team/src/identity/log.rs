@@ -245,15 +245,17 @@ pub struct Seen {
     /// The key of everyone else who went. A person is their key: on two logs
     /// a host can give one id to two people.
     gone: BTreeSet<PublicKey>,
-    /// Every id that a certificate named, whether or not it took effect.
-    named: BTreeSet<PrincipalId>,
+    /// Everyone a certificate named, whether or not it took effect.
+    named: BTreeSet<PersonRef>,
 }
 
 impl Seen {
-    /// Whether any log the app read named this id. An owner's app lets nobody
-    /// in with one that is already someone's.
-    pub fn named(&self, principal: &PrincipalId) -> bool {
-        self.named.contains(principal)
+    /// Whether any log the app read named this id or this key. An owner's app
+    /// lets nobody in with either.
+    pub fn named(&self, person: &PersonRef) -> bool {
+        self.named.iter().any(|named| {
+            named.principal == person.principal || named.person_key == person.person_key
+        })
     }
 }
 
@@ -273,14 +275,18 @@ pub trait Membership {
     fn key_was_given(&self, key: &PublicKey) -> bool;
     /// Whether an owner is in besides `person`.
     fn has_other_owner(&self, person: &PrincipalId) -> bool;
+    /// Whether this is the key of whoever reads the log. A host is nobody.
+    fn is_reader(&self, _key: &PublicKey) -> bool {
+        false
+    }
     /// Whether the reader saw this entry take effect before, in any log. A
     /// host remembers nothing of the kind: it goes by its log.
     fn saw_take_effect(&self, _entry: &EntryHash) -> bool {
         false
     }
-    /// Whether the reader saw this person go, in any log. A person is their
-    /// key, whatever id a host gave them. It never says so of the reader.
-    fn saw_go(&self, _person: &PersonRef) -> bool {
+    /// Whether the reader saw the person with this key go, in any log. It
+    /// never says so of the reader.
+    fn saw_go(&self, _key: &PublicKey) -> bool {
         false
     }
 }
@@ -289,8 +295,8 @@ pub trait Membership {
 /// goes by, together with what it has seen.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct MembershipLog {
-    /// Who reads it. An app never counts itself as gone by what it has seen.
-    reader: Option<PersonRef>,
+    /// The key of whoever reads it.
+    reader: Option<PublicKey>,
     /// The hash of every entry, in order.
     hashes: Vec<EntryHash>,
     people: BTreeMap<PrincipalId, LoggedPerson>,
@@ -298,10 +304,10 @@ pub struct MembershipLog {
 }
 
 impl MembershipLog {
-    /// A log that the app of `reader` is about to read, with what it has
-    /// seen so far. Another log of the same organization, such as one a host
+    /// A log that the app of the person with the key `reader` is about to
+    /// read, with what it has seen so far. Another log of the same organization, such as one a host
     /// went back to, is read from its beginning in the same way.
-    pub fn read_by(reader: PersonRef, seen: Seen) -> Self {
+    pub fn read_by(reader: PublicKey, seen: Seen) -> Self {
         Self {
             reader: Some(reader),
             seen,
@@ -342,20 +348,16 @@ impl MembershipLog {
         self.people.values()
     }
 
-    /// What the app has seen, this log included.
+    /// What the app has seen, this log included. It is kept with the log, and
+    /// another log is read with it.
     pub fn seen(&self) -> &Seen {
         &self.seen
-    }
-
-    /// The same, to keep with the log and to read another one with.
-    pub fn into_seen(self) -> Seen {
-        self.seen
     }
 
     fn add(&mut self, LogHead { seq, hash }: LogHead, change: &Change, takes_effect: bool) {
         self.hashes.push(hash);
         if let Change::Member { member, .. } = change {
-            self.seen.named.insert(member.principal.clone());
+            self.seen.named.insert(member.person());
             self.people
                 .entry(member.principal.clone())
                 .or_insert_with(|| LoggedPerson {
@@ -376,7 +378,8 @@ impl MembershipLog {
         if let Some(person) = self.people.get_mut(&departed.principal) {
             person.gone = Some(gone);
         }
-        if self.reader.as_ref() != Some(&departed.person()) {
+        // An app never counts its own person as gone by what it has seen.
+        if !self.is_reader(&departed.person_key) {
             self.seen.gone.insert(departed.person_key);
         }
     }
@@ -411,11 +414,15 @@ impl Membership for MembershipLog {
         })
     }
 
+    fn is_reader(&self, key: &PublicKey) -> bool {
+        self.reader.as_ref() == Some(key)
+    }
+
     fn saw_take_effect(&self, entry: &EntryHash) -> bool {
         self.seen.took_effect.contains(entry)
     }
 
-    fn saw_go(&self, person: &PersonRef) -> bool {
-        self.reader.as_ref() != Some(person) && self.seen.gone.contains(&person.person_key)
+    fn saw_go(&self, key: &PublicKey) -> bool {
+        self.seen.gone.contains(key)
     }
 }

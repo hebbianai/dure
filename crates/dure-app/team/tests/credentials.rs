@@ -322,11 +322,11 @@ impl Vectors {
         let (mut seen, mut log) = (Seen::default(), MembershipLog::default());
         for entries in before.iter().map(Vec::as_slice).chain([last]) {
             let kept = serde_json::to_value(&seen).expect("encodes");
-            log = MembershipLog::read_by(reader.clone(), read(&kept));
+            log = MembershipLog::read_by(reader.person_key, read(&kept));
             log.extend(&self.organization, &self.root_key, keys, entries)
                 .expect("every log here holds");
             assert_eq!(log.head().seq, entries.len() as u64);
-            seen = log.clone().into_seen();
+            seen = log.seen().clone();
         }
         log
     }
@@ -721,15 +721,28 @@ fn what_an_app_has_seen_stays_true_whatever_log_it_reads_later() {
     for case in &vectors.readings {
         let (last, before) = case.logs.split_last().expect("it reads something");
         let log = vectors.read_by(&case.reader, before, last, &keys);
-        // An owner's app gives nobody an id that any of them named.
-        let named = case.logs.iter().flatten();
-        for principal in named.filter_map(|entry| match &entry.statement.change {
-            Change::Member { member, .. } => Some(&member.principal),
-            _ => None,
-        }) {
-            assert!(log.seen().named(principal), "{}: {principal}", case.case);
+        // An owner's app lets nobody in with an id or a key that any of them
+        // named.
+        let nobody = PersonRef {
+            principal: principal("prn-nobody"),
+            person_key: TestKeys::public("nobody"),
+        };
+        assert!(!log.seen().named(&nobody), "{}", case.case);
+        for entry in case.logs.iter().flatten() {
+            let Change::Member { member, .. } = &entry.statement.change else {
+                continue;
+            };
+            let same_id = PersonRef {
+                principal: member.principal.clone(),
+                ..nobody.clone()
+            };
+            let same_key = PersonRef {
+                person_key: member.person_key,
+                ..nobody.clone()
+            };
+            assert!(log.seen().named(&same_id), "{}", case.case);
+            assert!(log.seen().named(&same_key), "{}", case.case);
         }
-        assert!(!log.seen().named(&principal("prn-nobody")));
         let numbers = |person: &LoggedPerson| [person.came, person.gone.map(Gone::seq)];
         let took_effect: BTreeSet<u64> = log.people().flat_map(numbers).flatten().collect();
         assert_eq!(took_effect, case.took_effect, "{}", case.case);
