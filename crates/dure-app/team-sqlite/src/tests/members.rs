@@ -199,9 +199,11 @@ fn join(invite: &str, joiner: &str, of: u8, answered: bool) -> Join {
         request,
         answer,
         random: answered.then(|| Random::new([4; 32])),
-        left_out: answered
-            .then(|| vec![ResourceId::new("cnv-ops").expect("an id")])
-            .unwrap_or_default(),
+        left_out: if answered {
+            vec![ResourceId::new("cnv-ops").expect("an id")]
+        } else {
+            Vec::new()
+        },
     }
 }
 
