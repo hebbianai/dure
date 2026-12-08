@@ -6,10 +6,11 @@ use super::*;
 use crate::identity::load_or_create_certificate;
 use crate::test_phone;
 use crate::test_relay::OddRelay;
-use dure_hub_client::team::{CommandCall, JoinCall, QueryCall, TeamClocks, TeamHost, Watch};
+use dure_hub_client::team::{
+    CommandCall, JoinCall, QueryCall, TeamClocks, TeamHost, Watch, WatchFrame,
+};
 use dure_hub_client::{HubAddress, HubClientError, HubPin};
 use dure_hub_protocol::relay::RelayRole;
-use std::io::{ErrorKind, Read as _};
 use std::net::TcpListener;
 use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -20,6 +21,9 @@ const ORGANIZATION: &str = "org-1";
 const OPEN: &[u8] = br#"{"frame":"open","uses":1}"#;
 const REFUSED: &[u8] = br#"{ "frame": "refused", "document": { "refused": "revoked" } }"#;
 const QUERY: &[u8] = br#"{ "frame": "query" }"#;
+const WATCH: &[u8] = br#"{ "frame": "watch", "requires": ["watch.v1"] }"#;
+const WATCHED: &[u8] = br#"{ "frame": "watched", "document": { "cursor": "c-1" } }"#;
+const QUIET: &[u8] = br#"{ "frame": "quiet", "cursor": "c-2" }"#;
 
 type Script = dyn Fn(&str, &[&[u8]]) -> Reply + Send + Sync;
 
@@ -102,6 +106,21 @@ impl TeamCaller for ScriptedCaller {
     }
     fn request(&mut self, request: &[u8]) -> Reply {
         (self.script)("request", &[request])
+    }
+    fn watch(&mut self, watch: &[u8]) -> Result<Box<dyn TeamEvents>, Vec<u8>> {
+        match (self.script)("watch", &[watch]) {
+            Reply::Frame(_) => Ok(Box::new(ScriptedEvents(Arc::clone(&self.script)))),
+            Reply::Refused(refused) => Err(refused),
+        }
+    }
+}
+
+/// Asks the script for `next`, with the wait in milliseconds.
+struct ScriptedEvents(Arc<Script>);
+
+impl TeamEvents for ScriptedEvents {
+    fn next(&mut self, wait: Duration) -> Reply {
+        (self.0)("next", &[wait.as_millis().to_string().as_bytes()])
     }
 }
 
@@ -225,6 +244,7 @@ fn asking(kind: TeamKind) -> HubRequest {
     match kind {
         TeamKind::Query => HubRequest::TeamQueryV1 { organization_id },
         TeamKind::Join => HubRequest::TeamJoinV1 { organization_id },
+        TeamKind::Watch => HubRequest::TeamWatchV1 { organization_id },
         TeamKind::Command => HubRequest::TeamCommandV1 {
             organization_id,
             client_id: "client-1".to_string(),
@@ -475,13 +495,241 @@ fn the_list_of_faults_is_bounded() {
     assert_eq!(faults.organizations().len(), MAX_FAULTS);
 }
 
-/// A kind that is not served yet says nothing about the member who asks. Read as
-/// the host's silence, it would count towards offering to remove the workspace.
+/// An organization where nothing happens: it says so once the wait is over.
+fn nothing_happens(method: &str, frames: &[&[u8]]) -> Reply {
+    if method != "next" {
+        return answering(method, frames);
+    }
+    let wait = std::str::from_utf8(frames[0]).unwrap().parse().unwrap();
+    std::thread::sleep(Duration::from_millis(wait));
+    frame_of(QUIET)
+}
+
+fn watch(hosted: &Hosted, device: &'static str) -> Result<Watch, HubClientError> {
+    Watch::open(&hosted.host, WATCH, as_caller(device))
+}
+
+/// What `watch` ends with, after whatever comes before it.
+fn last_of(watch: &mut Watch) -> HubClientError {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline {
+        if let Err(error) = watch.next_frame() {
+            return error;
+        }
+    }
+    panic!("the watch goes on");
+}
+
+/// Shorter than in use, and still longer than a machine under load takes a breath.
+const BRISK: Clocks = Clocks {
+    quiet: Duration::from_millis(100),
+    ping: Duration::from_secs(3),
+    ..CLOCKS
+};
+
 #[test]
-fn a_members_watch_is_a_lost_connection_until_it_is_served() {
-    let hosted = Hosted::start(|method, _| panic!("{method}"));
-    let outcome = Watch::open(&hosted.host, br#"{"frame":"watch"}"#, sign);
-    assert_eq!(outcome.err(), Some(HubClientError::ConnectionLost));
+fn a_watch_is_told_what_the_gate_has_byte_for_byte_until_it_refuses() {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&asked);
+    let hosted = Hosted::start(move |method, frames| {
+        let mut asked = seen.lock().unwrap();
+        asked.push((method.to_string(), frames.concat()));
+        match asked.len() {
+            1 => frame_of(OPEN),
+            2 | 3 => frame_of(WATCHED),
+            4 => frame_of(QUIET),
+            _ => Reply::Refused(REFUSED.to_vec()),
+        }
+    });
+    let mut watch = watch(&hosted, "mdev-1").expect("a watch");
+    assert_eq!(watch.opened(), OPEN);
+    assert_eq!(
+        watch.next_frame(),
+        Ok(WatchFrame::Watched(WATCHED.to_vec()))
+    );
+    assert_eq!(watch.next_frame(), Ok(WatchFrame::Quiet(QUIET.to_vec())));
+    let refused = HubClientError::Refused(REFUSED.to_vec());
+    assert_eq!(watch.next_frame(), Err(refused));
+    // The gate gets the contract's eight seconds to find something to say.
+    let next = || ("next".to_string(), b"8000".to_vec());
+    let begun = ("watch".to_string(), WATCH.to_vec());
+    let opened = ("open".to_string(), Vec::new());
+    assert_eq!(
+        *asked.lock().unwrap(),
+        [opened, begun, next(), next(), next()]
+    );
+}
+
+#[test]
+fn a_watch_the_gate_refuses_at_once_ends_in_order() {
+    let hosted = Hosted::start(|method, _| match method {
+        "open" => frame_of(OPEN),
+        "watch" => Reply::Refused(REFUSED.to_vec()),
+        other => panic!("{other} after a refusal"),
+    });
+    let mut tls = hosted.session();
+    greet(&mut tls, TeamKind::Watch);
+    hello::read_ack(&mut tls).expect("acknowledged");
+    frame::read_bytes(&mut tls, MAX_TEAM_SMALL_BYTES).expect("opened");
+    let begin = frame::encode_bytes(WATCH, MAX_TEAM_SMALL_BYTES).unwrap();
+    tls.write_all(&begin).and_then(|()| tls.flush()).unwrap();
+    let refused = frame::read_bytes(&mut tls, MAX_TEAM_REQUEST_BYTES).expect("refused");
+    assert_eq!(refused, REFUSED);
+    assert_eq!(end_of(&mut tls), End::InOrder);
+}
+
+/// A call has an end and a watch has none, while its client pings. One that only
+/// reads is let go, without a word that could be taken for a refusal.
+#[test]
+fn a_watch_lasts_while_its_client_pings() {
+    let clocks = Clocks {
+        call: Duration::from_secs(1),
+        ..BRISK
+    };
+    let mut hosted = Hosted::with_clocks(clocks, nothing_happens);
+    let started = Instant::now();
+    let mut silent = watch(&hosted, "mdev-1").expect("a watch");
+    assert_eq!(last_of(&mut silent), HubClientError::ConnectionLost);
+    assert!(started.elapsed() >= clocks.ping, "{:?}", started.elapsed());
+
+    hosted.host.clocks.ping = Duration::from_millis(200);
+    let mut watch = watch(&hosted, "mdev-1").expect("a watch");
+    let started = Instant::now();
+    while started.elapsed() < clocks.ping * 2 {
+        assert_eq!(watch.next_frame(), Ok(WatchFrame::Quiet(QUIET.to_vec())));
+    }
+}
+
+/// A laptop that changes networks leaves a watch behind that nobody reads. It must not
+/// be told that the host is busy with it, however full the host is.
+#[test]
+fn a_devices_new_watch_ends_its_older_one_and_has_its_place() {
+    // Longer than `last_of` waits, so nothing but the newer one ends the older.
+    let clocks = Clocks {
+        ping: Duration::from_secs(120),
+        ..BRISK
+    };
+    let hosted = Hosted::with_clocks(clocks, nothing_happens);
+    let mut older = watch(&hosted, "mdev-1").expect("a watch");
+    let mut others = watch(&hosted, "mdev-2").expect("another device's watch");
+    let call = QueryCall::open(&hosted.host, as_caller("mdev-1")).expect("a call");
+    let _members: Vec<_> = (3..24)
+        .map(|device| {
+            let device = format!("mdev-{device}");
+            QueryCall::open(&hosted.host, move |session| Ok(token(&device, session)))
+                .expect("a place")
+        })
+        .collect();
+    busy(watch(&hosted, "mdev-99").err());
+
+    let mut newer = watch(&hosted, "mdev-1").expect("the older one's place");
+    assert_eq!(last_of(&mut older), HubClientError::ConnectionLost);
+    busy(watch(&hosted, "mdev-99").err());
+    assert_eq!(newer.next_frame(), Ok(WatchFrame::Quiet(QUIET.to_vec())));
+    assert!(others.next_frame().is_ok(), "another device's watch ended");
+    call.ask(QUERY).expect("its call goes on");
+}
+
+/// A watch that made room keeps its thread until the gate's wait is over.
+#[test]
+fn a_device_that_watches_again_and_again_uses_up_only_its_own_places() {
+    let (release, released) = channel::<()>();
+    let released = Mutex::new(released);
+    let hosted = Hosted::start(move |method, frames| {
+        if method == "next" {
+            let _ = released.lock().unwrap().recv();
+        }
+        answering(method, frames)
+    });
+    // Dropped before the hub is, which waits for its threads.
+    let release = release;
+    let _watches: Vec<_> = (0..8)
+        .map(|_| watch(&hosted, "mdev-1").expect("a watch"))
+        .collect();
+    busy(watch(&hosted, "mdev-1").err());
+    watch(&hosted, "mdev-2").expect("another member's watch");
+    drop(release);
+}
+
+/// This gate does not end a wait for a removal. So what the watch hears is what the
+/// hub asked for itself when it ended the watch.
+#[test]
+fn a_removed_devices_connections_end_and_its_watch_hears_why() {
+    let mut hosted = Hosted::with_clocks(BRISK, |method, frames| match (method, frames) {
+        ("next", [b"0"]) => Reply::Refused(REFUSED.to_vec()),
+        _ => nothing_happens(method, frames),
+    });
+    hosted.host.clocks.ping = Duration::from_millis(200);
+    let mut removed = watch(&hosted, "mdev-1").expect("a watch");
+    let mut call = hosted.session();
+    greet(&mut call, TeamKind::Query);
+    hello::read_ack(&mut call).expect("acknowledged");
+    frame::read_bytes(&mut call, MAX_TEAM_SMALL_BYTES).expect("opened");
+    let mut other = watch(&hosted, "mdev-2").expect("another device's watch");
+    // A device's id is its organization's own.
+    let elsewhere = TeamHost {
+        organization_id: "org-2".to_string(),
+        ..hosted.host.clone()
+    };
+    let mut elsewhere = Watch::open(&elsewhere, WATCH, sign).expect("a watch elsewhere");
+
+    // The phones' way of closing finds no member's device.
+    hosted.link.disconnect_device("mdev-1");
+    assert!(removed.next_frame().is_ok());
+
+    let started = Instant::now();
+    hosted.link.close_team_device(ORGANIZATION, "mdev-1");
+    assert_eq!(end_of(&mut call), End::Cut);
+    let refused = HubClientError::Refused(REFUSED.to_vec());
+    assert_eq!(last_of(&mut removed), refused);
+    assert!(
+        started.elapsed() < relay_dial::LAST_WORDS,
+        "they were waited for"
+    );
+    for _ in 0..5 {
+        assert!(other.next_frame().is_ok() && elsewhere.next_frame().is_ok());
+    }
+}
+
+/// A gate that has no refusal for it leaves a lost connection, never the close in
+/// order that would be the host's word.
+#[test]
+fn a_watch_that_ends_without_a_refusal_is_a_lost_connection() {
+    let hosted = Hosted::with_clocks(BRISK, nothing_happens);
+    let mut tls = hosted.session();
+    greet(&mut tls, TeamKind::Watch);
+    hello::read_ack(&mut tls).expect("acknowledged");
+    frame::read_bytes(&mut tls, MAX_TEAM_SMALL_BYTES).expect("opened");
+    let begin = frame::encode_bytes(WATCH, MAX_TEAM_SMALL_BYTES).unwrap();
+    tls.write_all(&begin).and_then(|()| tls.flush()).unwrap();
+    frame::read_bytes(&mut tls, MAX_TEAM_PAGE_BYTES).expect("a frame");
+    hosted.link.close_team_device(ORGANIZATION, "mdev-1");
+    let end = loop {
+        match frame::read_bytes(&mut tls, MAX_TEAM_PAGE_BYTES) {
+            Ok(frame) => assert_eq!(frame, QUIET),
+            Err(end) => break end,
+        }
+    };
+    assert!(!matches!(end, frame::FrameError::Closed), "closed in order");
+}
+
+#[test]
+fn a_watched_frame_over_a_mebibyte_is_not_sent() {
+    for (over, sent) in [(0, true), (1, false)] {
+        let hosted = Hosted::with_clocks(BRISK, move |method, frames| {
+            if method != "next" {
+                return answering(method, frames);
+            }
+            let mut page = WATCHED.to_vec();
+            page.resize(MAX_WATCHED_BYTES + over, b' ');
+            Reply::Frame(page)
+        });
+        let mut watch = watch(&hosted, "mdev-1").expect("a watch");
+        match watch.next_frame() {
+            Ok(WatchFrame::Watched(page)) => assert!(sent && page.len() == MAX_WATCHED_BYTES),
+            other => assert!(!sent && other == Err(HubClientError::ConnectionLost)),
+        }
+    }
 }
 
 /// Before 1.3 a token is not bound to its session, so none is looked at.

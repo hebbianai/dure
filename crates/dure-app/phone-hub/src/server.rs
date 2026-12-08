@@ -417,8 +417,10 @@ struct LiveConnection {
     deadline: Option<std::time::Instant>,
     /// Whose it is, once proved.
     holder: Option<Holder>,
-    /// It made room for another one and is ending.
+    /// It made room for another one, or its device was removed, and it is ending.
     let_go: bool,
+    /// It is a member's watch, which has no end of its own.
+    watch: bool,
 }
 
 /// One connection in the registry, for as long as this is held.
@@ -438,17 +440,21 @@ impl Drop for ConnectionRegistration {
 }
 
 impl ConnectionRegistration {
-    /// Give the connection `budget` from now in place of the deadline it had.
+    /// Give the connection `budget` from now in place of the deadline it had, unless
+    /// it is ending.
     pub(super) fn allow(&self, budget: std::time::Duration) {
         self.registry.change(self.id, |entry| {
-            entry.deadline = Some(std::time::Instant::now() + budget);
+            if !entry.let_go {
+                entry.deadline = Some(std::time::Instant::now() + budget);
+            }
         });
     }
 
     /// The caller proved to be a paired phone. Give it a place of the phones' for as
     /// long as it likes, or say that they have none left.
     pub(super) fn prove_phone(&self, device: &str) -> bool {
-        self.registry.prove(self.id, Holder::phone(device), None, 0)
+        self.registry
+            .prove(self.id, Holder::phone(device), None, 0, false)
     }
 
     /// The caller proved to be `holder`, of one of `hosted` organizations. Give it a
@@ -459,7 +465,20 @@ impl ConnectionRegistration {
         hosted: usize,
         budget: std::time::Duration,
     ) -> bool {
-        self.registry.prove(self.id, holder, Some(budget), hosted)
+        self.registry
+            .prove(self.id, holder, Some(budget), hosted, false)
+    }
+
+    /// As [`Self::prove_team`], for a watch. A device has one of an organization:
+    /// this one ends the older and has its place.
+    pub(super) fn prove_watch(
+        &self,
+        holder: Holder,
+        hosted: usize,
+        budget: std::time::Duration,
+    ) -> bool {
+        self.registry
+            .prove(self.id, holder, Some(budget), hosted, true)
     }
 }
 
@@ -539,6 +558,7 @@ impl LiveConnections {
             deadline: Some(std::time::Instant::now() + budget),
             holder: None,
             let_go: false,
+            watch: false,
         });
         self.changed.notify_all();
         Some(ConnectionRegistration {
@@ -574,14 +594,33 @@ impl LiveConnections {
         holder: Holder,
         budget: Option<std::time::Duration>,
         hosted: usize,
+        watch: bool,
     ) -> bool {
         let mut entries = self
             .entries
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let held = entries.iter().filter_map(|entry| entry.holder.as_ref());
+        let its_own = |entry: &LiveConnection| entry.holder.as_ref() == Some(&holder);
+        let older = |entry: &LiveConnection| watch && entry.watch && its_own(entry);
+        // A watch that made room keeps its thread until the gate's wait is over. Its
+        // place is free, and it still counts for its device: one that watches again
+        // and again does not use up the threads.
+        if entries.iter().filter(|entry| its_own(entry)).count() >= holder.most() {
+            return false;
+        }
+        let held = entries
+            .iter()
+            .filter(|entry| !entry.let_go && !older(entry))
+            .filter_map(|entry| entry.holder.as_ref());
         if !self.budget.has_room(&holder, held, hosted) {
             return false;
+        }
+        if !entries.iter().any(|entry| entry.id == id && !entry.let_go) {
+            return false;
+        }
+        for entry in entries.iter_mut().filter(|entry| older(entry)) {
+            entry.let_go = true;
+            let _ = entry.handle.shutdown(std::net::Shutdown::Both);
         }
         // One that was let go meanwhile has lost its socket. It takes no place.
         let Some(entry) = entries
@@ -591,6 +630,7 @@ impl LiveConnections {
             return false;
         };
         entry.holder = Some(holder);
+        entry.watch = watch;
         entry.deadline = budget.map(|budget| std::time::Instant::now() + budget);
         self.changed.notify_all();
         true
@@ -669,17 +709,40 @@ impl LiveConnections {
         self.changed.notify_all();
     }
 
+    /// The hub hears nothing more from this member's device and gives its places
+    /// back. What it is being told may still arrive, and above all the refusal that
+    /// says why: that is cut off only after `grace`.
+    pub(super) fn end_team_device(
+        &self,
+        organization: &str,
+        device: &str,
+        grace: std::time::Duration,
+    ) {
+        let mut entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let by = std::time::Instant::now() + grace;
+        for entry in entries.iter_mut() {
+            let holder = entry.holder.as_ref();
+            if holder.is_some_and(|holder| holder.is_of(organization, device)) {
+                entry.let_go = true;
+                entry.deadline = Some(entry.deadline.map_or(by, |deadline| deadline.min(by)));
+                let _ = entry.handle.shutdown(std::net::Shutdown::Read);
+            }
+        }
+        self.changed.notify_all();
+    }
+
+    /// A phone's connections. The phones' ids are no member device's.
     pub(super) fn close_device(&self, device_id: &str) {
+        let phone = Holder::phone(device_id);
         let entries = self
             .entries
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         for entry in entries.iter() {
-            let matches = entry
-                .holder
-                .as_ref()
-                .is_some_and(|holder| holder.id() == device_id);
-            if matches {
+            if entry.holder.as_ref() == Some(&phone) {
                 let _ = entry.handle.shutdown(std::net::Shutdown::Both);
             }
         }
@@ -1781,6 +1844,35 @@ mod tests {
         assert!(!gone[2..].contains(&true), "{gone:?}");
         // One that was let go proves nothing any more.
         assert!(!strangers[0].1.prove_phone("device-2"));
+    }
+
+    /// A gate may keep a watch waiting, and a client may ping on. Neither keeps a
+    /// removed device's connection for longer than it takes to say why, and its place
+    /// is free at once.
+    #[test]
+    fn a_removed_member_devices_connection_ends_and_nothing_prolongs_it() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut peer = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (accepted, _) = listener.accept().unwrap();
+        let connections = Arc::new(LiveConnections::new(places::TEAM));
+        connections.enforce_deadlines().unwrap();
+        let minute = std::time::Duration::from_secs(60);
+        let registration = connections.register(&accepted, minute).unwrap();
+        let member = || Holder::team(places::TeamPlace::Member, "org-1", "mdev-1");
+        assert!(registration.prove_watch(member(), 1, minute));
+
+        connections.end_team_device("org-1", "mdev-1", std::time::Duration::from_millis(300));
+        registration.allow(minute);
+        // The last words still arrive.
+        std::io::Write::write_all(&mut &accepted, b"!").unwrap();
+        peer.set_read_timeout(Some(minute / 2)).unwrap();
+        let mut heard = Vec::new();
+        peer.read_to_end(&mut heard).unwrap();
+        assert_eq!(heard, b"!");
+        let entries = connections.entries.lock().unwrap();
+        assert!(entries[0].let_go, "it still takes a place");
+        drop(entries);
+        connections.close_all();
     }
 
     #[test]

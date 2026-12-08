@@ -95,8 +95,15 @@ impl Holder {
         }
     }
 
-    pub(super) fn id(&self) -> &str {
-        &self.id
+    /// Whether this is the member device or invite `id` of `organization`, whichever
+    /// places it takes.
+    pub(super) fn is_of(&self, organization: &str, id: &str) -> bool {
+        matches!(self.class, Class::Team(_)) && self.organization == organization && self.id == id
+    }
+
+    /// How many connections this one may have, with those that are ending.
+    pub(super) fn most(&self) -> usize {
+        self.class.share().each
     }
 
     /// Whether this one has a place beside `others`.
