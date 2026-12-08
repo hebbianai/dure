@@ -13,6 +13,7 @@ const ACTION = {
 	upload: "file.upload",
 	createChannel: "conversation.create",
 	openDirectMessage: "dm.open",
+	invite: "member.invite",
 } as const;
 
 export interface MessageControls {
@@ -70,13 +71,16 @@ export function composerControls(
 export interface OrganizationControls {
 	createChannel: boolean;
 	openDirectMessage: boolean;
+	/** Make an invite: an owner's, on a device the host lets manage. */
+	invite: boolean;
 }
 
-/** What may be started in an organization: both need an action the host
- * grants on the organization (a viewer is granted neither). */
+/** What may be started in an organization: each needs an action the host
+ * grants on the organization (a viewer is granted none of them). */
 export function organizationControls(granted: readonly string[]): OrganizationControls {
 	return {
 		createChannel: granted.includes(ACTION.createChannel),
 		openDirectMessage: granted.includes(ACTION.openDirectMessage),
+		invite: granted.includes(ACTION.invite),
 	};
 }

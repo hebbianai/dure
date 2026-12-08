@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bytesToBase64 } from "./base64";
+import { base64ToBytes, bytesToBase64 } from "./base64";
 
 describe("bytesToBase64", () => {
 	it("encodes empty and binary input", () => {
@@ -16,5 +16,18 @@ describe("bytesToBase64", () => {
 
 		expect(atob(encoded).length).toBe(bytes.length);
 		expect(atob(encoded).charCodeAt(0x8000)).toBe(bytes[0x8000]);
+	});
+});
+
+describe("base64ToBytes", () => {
+	it("decodes what bytesToBase64 encodes", () => {
+		const bytes = new Uint8Array(0x8000 + 3).map((_, i) => (i * 7) % 256);
+
+		expect(base64ToBytes(bytesToBase64(bytes))).toEqual(bytes);
+		expect(base64ToBytes("")).toEqual(new Uint8Array());
+	});
+
+	it("rejects text that is not base64", () => {
+		expect(() => base64ToBytes("not base64!")).toThrow();
 	});
 });

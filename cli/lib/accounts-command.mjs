@@ -49,7 +49,8 @@ ID on the same backend. A directory the app already registered keeps its app
 account ID; dure accounts list shows that ID.
 
 Dure does not run the sign-in and never copies credentials between machines.
-The desktop app's account list does not show accounts registered this way yet.`;
+The desktop app on the backend's own computer lists a registered login once
+its account settings, new-agent dialog or an agent's account menu opens.`;
 
 function validProfileDirectory(providerId, directory) {
   const prefix = `${providerId}-`;
