@@ -25,7 +25,8 @@
 //! the empty prompt may only be a frame from before the text: for such an
 //! Enter the look counts only from a draw after it. An Enter after another
 //! that nothing acknowledged yet shares that one's wait: the program's state
-//! at the earlier one decides, and any of them with text needs that draw.
+//! at the earlier one decides, as does the prompt it was pressed at, and any
+//! of them with text needs that draw (`SubmittedLines`).
 //!
 //! Without the program's status, or with no prompt known on the screen, the
 //! Enter waits for a report as before.
@@ -33,36 +34,37 @@ use std::time::Instant;
 
 use super::TerminalReplay;
 use super::agent_runtime::InputAcknowledgement;
+use super::line_reading::SubmittedLines;
 
 /// How the program stood when the earliest Enter nothing acknowledged yet
-/// arrived, if it rested then.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// arrived, if it rested then, and the Enters that wait is for.
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct RestingSubmit {
     /// How many times the program had reported itself busy by then.
     busy_reports: u64,
-    /// Every Enter since submitted an empty line, so the screen from before
-    /// them already shows what they leave.
-    empty_lines: bool,
+    lines: SubmittedLines,
 }
 
 impl TerminalReplay {
-    /// Notes how the program stood as an Enter arrived, and whether that
-    /// Enter submitted an empty line. An Enter after another that nothing
-    /// acknowledged yet adds to that one's note: they share one wait.
+    /// Notes how the program stood as an Enter arrived, and the line it
+    /// submitted (`empty_line` when there was none). An Enter after another
+    /// that nothing acknowledged yet adds to that one's note: they share one
+    /// wait.
     pub(super) fn note_program_at_submit(&mut self, empty_line: bool) {
+        let lines = self.line_view.last_submitted(empty_line);
         if self
             .pending_controller_input
             .unacknowledged_submit()
             .is_some()
         {
             if let Some(submit) = &mut self.resting_submit {
-                submit.empty_lines &= empty_line;
+                submit.lines.add(lines);
             }
             return;
         }
         self.resting_submit = self.program_rests().then(|| RestingSubmit {
             busy_reports: self.program_status.busy_reports(),
-            empty_lines: empty_line,
+            lines,
         });
     }
 
@@ -71,7 +73,7 @@ impl TerminalReplay {
     /// for its prompt. Only while the submit itself waits, with nothing
     /// typed since: typed text has its own look (`counted_text_gone`).
     pub(super) fn settle_turnless_submit(&mut self, now: Instant) {
-        let Some(submit) = self.resting_submit else {
+        let Some(submit) = &self.resting_submit else {
             return;
         };
         if !(self.pending_controller_input.is_submitted()
@@ -80,10 +82,13 @@ impl TerminalReplay {
         {
             return;
         }
-        if self.cursor_row().is_ok_and(|row| {
-            self.line_view
-                .back_at_empty_prompt(&row, submit.empty_lines, now)
-        }) {
+        let back_at_empty_prompt = match self.cursor_row() {
+            Ok(row) => self
+                .line_view
+                .back_at_empty_prompt(&row, &submit.lines, now),
+            Err(_) => false,
+        };
+        if back_at_empty_prompt {
             self.acknowledge_controller_submit(InputAcknowledgement::NoTurnStarted);
         }
     }

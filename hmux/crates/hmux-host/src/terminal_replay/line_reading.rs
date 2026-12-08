@@ -253,6 +253,25 @@ struct KnownPrompt {
     submitted: Option<LineAnchor>,
 }
 
+/// The Enters one wait is for, as the screen showed them: the prompt the
+/// earliest was pressed at, if a rule closes it there, and whether every one
+/// submitted an empty line, which leaves the screen as it was.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct SubmittedLines {
+    pressed_at: Option<PromptFrame>,
+    all_empty: bool,
+}
+
+impl SubmittedLines {
+    /// A later Enter joins the same wait. Its prompt stands in only when
+    /// the earlier ones were pressed where nothing marked one, as an Enter
+    /// in a picker is.
+    pub(super) fn add(&mut self, later: Self) {
+        self.pressed_at = self.pressed_at.take().or(later.pressed_at);
+        self.all_empty &= later.all_empty;
+    }
+}
+
 impl LineView {
     /// The line left an empty prompt at `anchor`, or where the Host cannot
     /// tell (a dialog takes the keys, or nothing marks the line's start).
@@ -261,10 +280,12 @@ impl LineView {
         self.anchor = anchor;
     }
 
-    /// The line is empty again.
+    /// The line is empty again. Whether the program drew since the last key
+    /// stays: the screen showing the line empty is no key.
     pub(super) fn clear(&mut self) {
         *self = Self {
             prompt: std::mem::take(&mut self.prompt),
+            drew_since_key: self.drew_since_key,
             ..Self::default()
         };
     }
@@ -349,14 +370,23 @@ impl LineView {
         true
     }
 
-    /// The line at the known prompt, or else at the one the last Enter was
-    /// pressed at, wherever that stands on `screen` now.
-    fn prompt_line_on(&self, screen: &CursorRow) -> Option<DraftText> {
-        let frame = self
-            .prompt
-            .frame
-            .clone()
-            .or_else(|| self.prompt.submitted.as_ref().and_then(PromptFrame::around))?;
+    /// The line the last Enter submitted, as a wait for Enters counts it
+    /// (`SubmittedLines`): `empty` when it submitted nothing.
+    pub(super) fn last_submitted(&self, empty: bool) -> SubmittedLines {
+        SubmittedLines {
+            pressed_at: self.prompt.submitted.as_ref().and_then(PromptFrame::around),
+            all_empty: empty,
+        }
+    }
+
+    /// The line at the known prompt, or else at the one `pressed_at` names,
+    /// wherever that stands on `screen` now.
+    fn prompt_line_on(
+        &self,
+        screen: &CursorRow,
+        pressed_at: Option<&PromptFrame>,
+    ) -> Option<DraftText> {
+        let frame = self.prompt.frame.as_ref().or(pressed_at)?;
         screen.line_from(&frame.anchor_on(screen)?)
     }
 
@@ -390,20 +420,21 @@ impl LineView {
         self.reads_empty_for(line, self.drew_since_key, COUNTED_TEXT_GONE, now)
     }
 
-    /// Looks at `row` at `now` for the program's prompt after an Enter.
-    /// Returns whether each look for `TURNLESS_SUBMIT_SETTLE` found it with
-    /// nothing typed there (`prompt_line_on`), counting from the first after
-    /// the program drew since the Enter. A frame from before the Enter counts
-    /// too when it already shows what the Enter left (`earlier_frame_shows_it`):
-    /// an Enter on an empty line changes nothing on the screen.
+    /// Looks at `row` at `now` for the program's prompt after the Enters
+    /// `lines` counts. Returns whether each look for
+    /// `TURNLESS_SUBMIT_SETTLE` found it with nothing typed there
+    /// (`prompt_line_on`), counting from the first after the program drew
+    /// since the last key or Enter. A frame from before counts too when it
+    /// already shows what the Enters left: an Enter on an empty line changes
+    /// nothing on the screen.
     pub(super) fn back_at_empty_prompt(
         &mut self,
         row: &CursorRow,
-        earlier_frame_shows_it: bool,
+        lines: &SubmittedLines,
         now: Instant,
     ) -> bool {
-        let line = self.prompt_line_on(row);
-        let shown = earlier_frame_shows_it || self.drew_since_key;
+        let line = self.prompt_line_on(row, lines.pressed_at.as_ref());
+        let shown = lines.all_empty || self.drew_since_key;
         self.reads_empty_for(line, shown, TURNLESS_SUBMIT_SETTLE, now)
     }
 

@@ -4,7 +4,7 @@
 //! and status reports are Claude Code 2.1.337's in a real Hmux Host: it
 //! reports `working` within milliseconds of a prompt, a shell command or a
 //! compaction, and nothing at all for an empty Enter, `/model` or `/status`.
-use super::super::line_reading::TURNLESS_SUBMIT_SETTLE;
+use super::super::line_reading::{LINE_SETTLE, TURNLESS_SUBMIT_SETTLE};
 use super::emptied_line::{
     after_a_turn, at_prompt, draws, input_box, ticks_for, ticks_from, types,
 };
@@ -14,7 +14,9 @@ const IDLE: &[u8] = b"\x1b]7501;state=idle:app=claude-code\x07";
 const WORKING: &[u8] = b"\x1b]7501;state=working:app=claude-code\x07";
 const DONE: &[u8] = b"\x1b]7501;state=done:app=claude-code\x07";
 const MODEL_PICKER: &[u8] =
-    b"\x1b[H\x1b[2JSelect model\r\n\r\n  1. Default\r\n  2. Opus\r\n\x1b[?25l";
+    b"\x1b[H\x1b[2JSelect model\r\n\r\n> 1. Default\r\n  2. Opus\r\n\x1b[?25l";
+const MODEL_PICKER_ON_THE_SECOND: &[u8] =
+    b"\x1b[H\x1b[2JSelect model\r\n\r\n  1. Default\r\n> 2. Opus\r\n\x1b[?25l";
 /// Longer than any look the Host makes for an Enter that started no turn.
 const LONG: Duration = Duration::from_secs(20);
 
@@ -78,21 +80,71 @@ fn an_enter_on_an_empty_prompt_stops_refusing_prompts_once_the_program_rests_the
     }
 }
 
-#[test]
-fn a_local_command_stops_refusing_prompts_once_its_picker_closed() {
-    let mut replay = resting_at_prompt();
+/// The person runs `/model` at Claude's prompt, `replay`, and `closes` its
+/// picker. Until it closes, the picker stands where the prompt was.
+fn closes_a_picker(case: &str, mut replay: TerminalReplay, closes: impl Fn(&mut TerminalReplay)) {
     types(&mut replay, "/model");
     draws(&mut replay, &input_box(30, 100, &["/model"]));
     presses_enter(&mut replay);
     draws(&mut replay, MODEL_PICKER);
     ticks_for(&mut replay, LONG);
-    assert_waits(&replay, "the picker stands where the prompt was");
-
-    // Escape closes it, and Claude notes the kept model above its prompt.
-    replay.record_controller_interrupt_request().unwrap();
+    assert_waits(&replay, &format!("{case}: the picker is open"));
+    closes(&mut replay);
+    ticks_for(&mut replay, LONG);
+    assert_waits(&replay, &format!("{case}: the picker is still drawn"));
+    // Claude notes the model above its prompt.
     draws(&mut replay, &input_box(28, 100, &[""]));
-    ticks_for(&mut replay, TURNLESS_SUBMIT_SETTLE + Duration::from_secs(1));
-    assert_released(&replay, "back at the prompt, a row higher");
+    ticks_for(
+        &mut replay,
+        LINE_SETTLE + TURNLESS_SUBMIT_SETTLE + Duration::from_secs(1),
+    );
+    assert_released(
+        &replay,
+        &format!("{case}: back at the prompt, a row higher"),
+    );
+}
+
+fn presses_an_arrow(replay: &mut TerminalReplay) {
+    replay
+        .record_controller_draft_edit(
+            ControllerDraftEdit::InsertedUncounted,
+            ProgramStatusRead::Unsettled,
+        )
+        .unwrap();
+    draws(replay, MODEL_PICKER_ON_THE_SECOND);
+}
+
+#[test]
+fn a_local_command_stops_refusing_prompts_once_its_picker_closed() {
+    let escape = |replay: &mut TerminalReplay| {
+        replay.record_controller_interrupt_request().unwrap();
+    };
+    let arrow_then_escape = |replay: &mut TerminalReplay| {
+        presses_an_arrow(replay);
+        escape(replay);
+    };
+    let arrow_then_enter = |replay: &mut TerminalReplay| {
+        presses_an_arrow(replay);
+        presses_enter(replay);
+    };
+    for (when, replay) in [
+        ("before a turn", resting_at_prompt as fn() -> TerminalReplay),
+        ("after a turn", resting_after_a_turn),
+    ] {
+        closes_a_picker(&format!("Escape, {when}"), replay(), escape);
+        closes_a_picker(
+            &format!("an option chosen, {when}"),
+            replay(),
+            arrow_then_enter,
+        );
+    }
+    // Before any turn the arrow leaves input the Host cannot read on another
+    // row (`line_reading`), which holds prompts on its own.
+    closes_a_picker(
+        "an arrow, then Escape",
+        resting_after_a_turn(),
+        arrow_then_escape,
+    );
 }
 
 #[test]
