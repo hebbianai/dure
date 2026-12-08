@@ -5,9 +5,9 @@ use super::decide::Draft;
 use super::{Change, Refusal, Reply};
 use crate::admission::AGENT_REACTIONS;
 use crate::conversation::{
-    MAX_REACTION_KINDS, MAX_REACTION_KINDS_BY_ONE, MAX_REACTIONS, check_reaction,
+    MAX_REACTION_KINDS, MAX_REACTION_KINDS_BY_ONE, MAX_REACTIONS, Reaction, check_reaction,
 };
-use crate::id::ResourceId;
+use crate::id::{PrincipalId, ResourceId};
 use crate::names::action;
 
 impl Draft<'_> {
@@ -51,14 +51,27 @@ impl Draft<'_> {
                 .map(|reaction| reaction.by.len())
                 .sum();
             let kinds = message.reactions.len();
+            // The kinds one person gives, with their agents: as with
+            // files, what an agent does here counts with its owner. So
+            // nobody uses up the kinds a message carries, however many
+            // agents they seat.
+            let member = |principal: &PrincipalId| {
+                self.host
+                    .owner_of(principal)
+                    .unwrap_or_else(|| principal.clone())
+            };
+            let theirs = member(&actor.principal);
+            let is_theirs =
+                |reaction: &Reaction| reaction.by.iter().any(|giver| member(giver) == theirs);
             let own = message
                 .reactions
                 .iter()
-                .filter(|reaction| reaction.by.contains(&actor.principal))
+                .filter(|reaction| is_theirs(reaction))
                 .count();
+            let one_more_of_theirs = !kind.is_some_and(is_theirs);
             if all >= MAX_REACTIONS
                 || (kind.is_none() && kinds >= MAX_REACTION_KINDS)
-                || own >= MAX_REACTION_KINDS_BY_ONE
+                || (one_more_of_theirs && own >= MAX_REACTION_KINDS_BY_ONE)
             {
                 return Err(Refusal::TooManyReactions);
             }

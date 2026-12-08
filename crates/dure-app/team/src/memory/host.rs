@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::admission::{Counter, CounterKey, Limit, LimitPlace};
+use crate::admission::{Counter, CounterKey, Limit, LimitPlace, kibibytes};
 use crate::conversation::{Conversation, Delivery, DeliveryState, Message, Range, Reaction};
 use crate::file::Upload;
 use crate::host::{
@@ -604,6 +604,10 @@ impl PolicyFacts for MemoryHost {
 }
 
 impl HostFacts for MemoryHost {
+    fn devices_of(&self, principal: &PrincipalId, limit: usize) -> Vec<DeviceId> {
+        self.policy.devices_of(principal, limit)
+    }
+
     fn conversation(&self, id: &ResourceId) -> Option<Conversation> {
         self.conversations.get(id).cloned()
     }
@@ -735,12 +739,13 @@ impl HostFacts for MemoryHost {
             .cloned()
     }
 
-    fn stored_bytes(&self, member: &PrincipalId) -> u64 {
+    fn stored_kibibytes(&self, member: &PrincipalId) -> u32 {
         self.uploads
             .values()
             .filter(|upload| &upload.member == member)
-            .map(|upload| upload.file.bytes)
-            .sum()
+            .fold(0, |kept: u32, upload| {
+                kept.saturating_add(kibibytes(upload.file.bytes))
+            })
     }
 
     fn disk_low(&self) -> bool {
@@ -783,18 +788,23 @@ impl HostFacts for MemoryHost {
             .map(|(_, on)| *on)
     }
 
-    fn followers(&self, conversation: &ResourceId, root: u64, limit: usize) -> Vec<PrincipalId> {
-        self.follows
-            .get(&(conversation.clone(), root))
-            .map(|thread| {
-                thread
-                    .iter()
-                    .filter(|(_, on)| *on)
-                    .take(limit)
-                    .map(|(follower, _)| follower.clone())
-                    .collect()
-            })
-            .unwrap_or_default()
+    fn followers(
+        &self,
+        conversation: &ResourceId,
+        root: u64,
+        after: Option<&PrincipalId>,
+        limit: usize,
+    ) -> Vec<PrincipalId> {
+        let thread = self.follows.get(&(conversation.clone(), root));
+        let mut following: Vec<PrincipalId> = thread
+            .into_iter()
+            .flatten()
+            .filter(|(follower, on)| *on && after.is_none_or(|after| follower > after))
+            .map(|(follower, _)| follower.clone())
+            .collect();
+        following.sort();
+        following.truncate(limit);
+        following
     }
 
     fn retention(&self, conversation: Option<&ResourceId>) -> Option<Retention> {

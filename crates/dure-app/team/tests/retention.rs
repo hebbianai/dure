@@ -347,7 +347,7 @@ fn a_sweep_removes_with_a_message_everything_it_carried() {
     world.run("prn-mina", react).expect("given");
     world.post("prn-mina", "general", Some(1), "a reply", &[]);
     world.post("prn-mina", "general", None, "the newest", &[]);
-    assert_eq!(world.host.stored_bytes(&principal("prn-theo")), 1_024);
+    assert_eq!(world.host.stored_kibibytes(&principal("prn-theo")), 1);
     assert_eq!(world.host.deliveries().count(), 1);
 
     world
@@ -361,7 +361,7 @@ fn a_sweep_removes_with_a_message_everything_it_carried() {
         world.host.upload(&conversation("general"), &attachment),
         None
     );
-    assert_eq!(world.host.stored_bytes(&principal("prn-theo")), 0);
+    assert_eq!(world.host.stored_kibibytes(&principal("prn-theo")), 0);
     assert_eq!(world.host.deliveries().count(), 0);
     assert_eq!(
         world
@@ -389,7 +389,7 @@ fn a_file_no_message_carries_is_removed_after_a_day() {
         },
         client_id: ClientId::new(client).expect("valid"),
     };
-    let kept = |world: &World| world.host.stored_bytes(&principal("prn-theo"));
+    let kept = |world: &World| world.host.stored_kibibytes(&principal("prn-theo"));
     let Ok(Reply::Uploaded { attachment }) = world.run("prn-theo", upload("u-1")) else {
         panic!("uploaded");
     };
@@ -399,13 +399,13 @@ fn a_file_no_message_carries_is_removed_after_a_day() {
         *attachments = vec![attachment];
     }
     world.run("prn-theo", post).expect("posted");
-    assert_eq!(kept(&world), 2_048);
+    assert_eq!(kept(&world), 2);
 
     // A day after it was received it is still there. A moment later it is
     // gone, and the one a message carries is not.
     assert_eq!(sweep_all(&mut world, NOW + UNATTACHED_FOR_MS), 0);
     assert_eq!(sweep_all(&mut world, NOW + UNATTACHED_FOR_MS + 1), 1);
-    assert_eq!(kept(&world), 1_024);
+    assert_eq!(kept(&world), 1);
     assert_eq!(sweep_all(&mut world, NOW + 100 * UNATTACHED_FOR_MS), 0);
 
     // A hold stops this removal too.
@@ -416,5 +416,5 @@ fn a_file_no_message_carries_is_removed_after_a_day() {
     });
     world.run("prn-mina", retention(None, held)).expect("held");
     assert_eq!(sweep_all(&mut world, NOW + 100 * UNATTACHED_FOR_MS), 0);
-    assert_eq!(kept(&world), 2_048);
+    assert_eq!(kept(&world), 2);
 }

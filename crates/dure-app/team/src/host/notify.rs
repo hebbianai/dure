@@ -8,7 +8,8 @@ use crate::conversation::{Conversation, Message, Sender};
 use crate::id::{PrincipalId, PrincipalKind, ResourceId};
 use crate::names::action;
 use crate::notify::{
-    Alert, AlertReason, Level, MAX_FOLLOWERS_ALERTED, MAX_MUTED, NotificationPref, alerts,
+    Alert, AlertReason, Level, MAX_FOLLOWERS_ALERTED, MAX_FOLLOWERS_READ, MAX_MUTED,
+    NotificationPref, alerts,
 };
 use crate::policy::{Actor, Context};
 
@@ -130,12 +131,10 @@ impl Draft<'_> {
             action::ORGANIZATION_READ,
             &self.host.organization_ref(),
         )?;
-        let found = self
-            .host
-            .facts
-            .principal(muted)
-            .ok_or(Refusal::UnknownPrincipal)?;
-        if !found.kind.is(PrincipalKind::PERSON) {
+        // Only a person is muted. An id that is nobody's is refused as one
+        // that is an agent's: which ids there are is not told here.
+        let found = self.host.facts.principal(muted);
+        if !found.is_some_and(|found| found.kind.is(PrincipalKind::PERSON)) {
             return Err(Refusal::NotAPerson);
         }
         if self.host.facts.is_muted(&person.principal, muted) == on {
@@ -162,7 +161,15 @@ impl Draft<'_> {
     ) -> Result<Reply, Refusal> {
         self.conversation_for(person, action::CONVERSATION_READ, conversation)?;
         let root = self.thread_of(conversation, seq)?;
-        if self.host.following(&person.principal, &root) != on {
+        // A "no" is recorded though they do not follow yet: it holds when
+        // they reply later. A "yes" from whoever started the thread needs
+        // no row.
+        let said = self
+            .host
+            .facts
+            .follows(&person.principal, conversation, root.seq);
+        let unsaid_no = !on && said.is_none();
+        if self.host.following(&person.principal, &root) != on || unsaid_no {
             self.changes.push(Change::Follow {
                 principal: person.principal.clone(),
                 conversation: conversation.clone(),
@@ -194,8 +201,8 @@ impl Draft<'_> {
 
     /// Queues an alert for each person a message alerts: those it names,
     /// the other side of a direct conversation, and whoever follows its
-    /// thread. Each only if they are a person who reads the conversation,
-    /// chose to be alerted by it, and the sender's alerts are not used up.
+    /// thread. Each once, for the strongest of those reasons, and never
+    /// its author.
     pub(super) fn alert(
         &mut self,
         sender: &Sender,
@@ -203,85 +210,121 @@ impl Draft<'_> {
         root: Option<&Message>,
         message: &Message,
     ) {
-        let place = self.host.conversation_ref(&found.id);
-        for (person, why) in self.alerted(sender, found, root, &message.mentions) {
-            let reads = self.allows(
-                &self.host.standing(&person),
-                action::CONVERSATION_READ,
-                &place,
-            );
-            let muted = self
-                .host
-                .muted_for(&person, &message.author, &message.on_behalf_of);
-            let pref = self.host.pref(&person, &found.id);
-            if !reads || !alerts(why, &pref, muted, self.context.now_ms) {
-                continue;
-            }
-            // What is wholly the person's own request alerts them at
-            // nobody's cost. Anything else uses the alerts of the person
-            // whose request it is.
-            if let Some(charged) = reach_used(sender, Some(&person)) {
-                let gate = self.gate(&MEMBER_ALERTS, Some(charged), None);
-                if !self.admission(&gate, 1).is_accepted() {
-                    continue;
-                }
-                self.count(&gate);
-            }
-            self.changes.push(Change::Alert(Alert {
-                principal: person,
-                conversation: found.id.clone(),
-                seq: message.seq,
-                why,
-                at_ms: self.context.now_ms,
-            }));
-        }
-    }
-
-    /// The people a message could alert, each once with the strongest
-    /// reason, never its author.
-    fn alerted(
-        &self,
-        sender: &Sender,
-        found: &Conversation,
-        root: Option<&Message>,
-        mentions: &[PrincipalId],
-    ) -> Vec<(PrincipalId, AlertReason)> {
-        let named = mentions
+        let mut considered = vec![sender.author.clone()];
+        let named = message
+            .mentions
             .iter()
-            .map(|person| (person.clone(), AlertReason::Mention));
+            .map(|person| (person, AlertReason::Mention));
         let direct = found
             .parties
             .iter()
             .flatten()
-            .map(|party| (party.clone(), AlertReason::Direct));
-        let mut following = Vec::new();
-        if let Some(root) = root {
-            if self.host.following(&root.author, root) {
-                following.push(root.author.clone());
-            }
-            following.extend(self.host.facts.followers(
+            .map(|party| (party, AlertReason::Direct));
+        for (person, why) in named.chain(direct) {
+            self.alert_one(sender, message, &mut considered, person, why);
+        }
+        let Some(root) = root else {
+            return;
+        };
+        // Whoever started the thread follows it without a row.
+        let mut alerted = 0;
+        if self.host.following(&root.author, root) {
+            let starter = &root.author;
+            let raised = self.alert_one(
+                sender,
+                message,
+                &mut considered,
+                starter,
+                AlertReason::Thread,
+            );
+            alerted += usize::from(raised);
+        }
+        // The rest a page at a time, until as many are alerted as one
+        // reply alerts or as many were read as one reply reads.
+        let mut after: Option<PrincipalId> = None;
+        for _ in 0..MAX_FOLLOWERS_READ / MAX_FOLLOWERS_ALERTED {
+            let page = self.host.facts.followers(
                 &root.conversation,
                 root.seq,
+                after.as_ref(),
                 MAX_FOLLOWERS_ALERTED,
-            ));
-        }
-        let thread = following
-            .into_iter()
-            .map(|person| (person, AlertReason::Thread));
-
-        let mut alerted: Vec<(PrincipalId, AlertReason)> = Vec::new();
-        for (person, why) in named.chain(direct).chain(thread) {
-            let is_person = self
-                .host
-                .facts
-                .principal(&person)
-                .is_some_and(|facts| facts.kind.is(PrincipalKind::PERSON));
-            let known = alerted.iter().any(|(already, _)| already == &person);
-            if is_person && !known && person != sender.author {
-                alerted.push((person, why));
+            );
+            let last_page = page.len() < MAX_FOLLOWERS_ALERTED;
+            for follower in &page {
+                if alerted == MAX_FOLLOWERS_ALERTED {
+                    return;
+                }
+                let raised = self.alert_one(
+                    sender,
+                    message,
+                    &mut considered,
+                    follower,
+                    AlertReason::Thread,
+                );
+                alerted += usize::from(raised);
             }
+            if last_page {
+                return;
+            }
+            after = page.last().cloned();
         }
-        alerted
+    }
+
+    /// Queues one alert of a message, and says whether it did. It does
+    /// when `person` was not considered for this message before, is a
+    /// person who reads the conversation and chose to be alerted by this,
+    /// and the alerts of whoever it is charged to are not used up.
+    fn alert_one(
+        &mut self,
+        sender: &Sender,
+        message: &Message,
+        considered: &mut Vec<PrincipalId>,
+        person: &PrincipalId,
+        why: AlertReason,
+    ) -> bool {
+        if considered.contains(person) {
+            return false;
+        }
+        considered.push(person.clone());
+        let now_ms = self.context.now_ms;
+        let place = self.host.conversation_ref(&message.conversation);
+        let is_person = self
+            .host
+            .facts
+            .principal(person)
+            .is_some_and(|facts| facts.kind.is(PrincipalKind::PERSON));
+        let muted = self
+            .host
+            .muted_for(person, &message.author, &message.on_behalf_of);
+        let pref = self.host.pref(person, &message.conversation);
+        let wanted = is_person
+            && alerts(why, &pref, muted, now_ms)
+            && self
+                .host
+                .may(person, action::CONVERSATION_READ, &place, now_ms);
+        if !wanted {
+            return false;
+        }
+        // What is wholly the alerted person's own request costs nobody.
+        // Any other alert is paid for by the person whose backend sent the
+        // message, on whoever's request: never by the person a delivery
+        // names, which is that backend's own word.
+        let sending = self.host.sent_by(sender);
+        if let Some(charged) = reach_used(sender, &sending, Some(person)).by() {
+            let gate = self.gate(&MEMBER_ALERTS, Some(charged), None);
+            if !self.admission(&gate, 1).is_accepted() {
+                return false;
+            }
+            self.count(&gate);
+        }
+        self.changes.push(Change::Alert(Alert {
+            principal: person.clone(),
+            conversation: message.conversation.clone(),
+            seq: message.seq,
+            why,
+            at_ms: now_ms,
+        }));
+        true
     }
 }
 
@@ -291,23 +334,21 @@ impl Draft<'_> {
 /// that allowed the alert is asked again here, and the message is read as
 /// it is now.
 pub fn announce(host: &Host<'_>, alert: &Alert, now_ms: i64) -> Option<Notice> {
-    let context = Context {
-        now_ms,
-        attested: false,
-    };
-    let reads = host.allows(
-        &host.standing(&alert.principal),
-        action::of(action::CONVERSATION_READ),
-        &host.conversation_ref(&alert.conversation),
-        &context,
-    );
+    let place = host.conversation_ref(&alert.conversation);
+    let reads = host.may(&alert.principal, action::CONVERSATION_READ, &place, now_ms);
     let message = host
         .facts
         .message(&alert.conversation, alert.seq)
         .filter(|message| message.deleted_at_ms.is_none())?;
+    // A thread's alert goes only to someone who follows the thread still.
+    let follows = alert.why != AlertReason::Thread
+        || message
+            .thread_root
+            .and_then(|root| host.facts.message(&alert.conversation, root))
+            .is_some_and(|root| host.following(&alert.principal, &root));
     let muted = host.muted_for(&alert.principal, &message.author, &message.on_behalf_of);
     let pref = host.pref(&alert.principal, &alert.conversation);
-    (reads && alerts(alert.why, &pref, muted, now_ms)).then(|| Notice {
+    (reads && follows && alerts(alert.why, &pref, muted, now_ms)).then(|| Notice {
         alert: alert.clone(),
         message,
     })

@@ -262,10 +262,9 @@ pub enum Refusal {
     UnknownConversation,
     UnknownMessage,
     UnknownPrincipal,
+    /// No such delivery to an agent of the caller's. One that went to
+    /// someone else's agent is as unknown as one that does not exist.
     UnknownDelivery,
-    /// The delivery an agent's turn is said to have started with went to
-    /// nobody of that agent's owner.
-    DeliveryNotYours,
     /// The delivery an agent's turn is said to have started with is not one
     /// its backend took.
     DeliveryNotTaken,
