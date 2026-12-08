@@ -66,6 +66,10 @@ impl TeamGate for ScriptedGate {
         }))
     }
 
+    fn hosted(&self) -> usize {
+        1
+    }
+
     fn busy(&self, retry_after: Duration) -> Vec<u8> {
         let after = retry_after.as_millis();
         format!(r#"{{"frame":"refused","retryAfterMs":{after}}}"#).into_bytes()
@@ -610,6 +614,29 @@ fn nobody_beside_the_members_makes_a_member_wait() {
         .collect();
     assert!(members.iter().all(Result::is_ok));
     busy(ask("mdev-29").err());
+}
+
+/// Two people with links keep both places for joins. Whoever is told to come back
+/// meanwhile is judged, and the host is never asked to open: an invite's ten hellos
+/// are counted there, so those two use up nobody else's invite.
+#[test]
+fn a_join_that_is_told_to_come_back_is_never_opened() {
+    let opened = Arc::new(Mutex::new(0));
+    let counted = Arc::clone(&opened);
+    let hosted = Hosted::start(move |method, frames| {
+        *counted.lock().unwrap() += usize::from(method == "open");
+        answering(method, frames)
+    });
+    let join = |invite| JoinCall::open(&hosted.host, as_caller(invite));
+    let _joins = [
+        join("inv-1").expect("a join"),
+        join("inv-2").expect("a join"),
+    ];
+    for _ in 0..12 {
+        busy(join("inv-3").err());
+    }
+    assert_eq!(hosted.asked.try_iter().count(), 14);
+    assert_eq!(*opened.lock().unwrap(), 2);
 }
 
 fn answering(method: &str, _: &[&[u8]]) -> Reply {

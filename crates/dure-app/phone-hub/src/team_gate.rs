@@ -40,6 +40,10 @@ pub trait TeamGate: Send + Sync {
     /// Who this hello proves.
     fn admit(&self, hello: &TeamHello<'_>) -> Admission;
 
+    /// How many organizations this host serves now. Each has a few places for its
+    /// members that the others can't take, for up to eight of them.
+    fn hosted(&self) -> usize;
+
     /// The `refused` frame that says this host is busy, and when to ask again.
     /// The hub sends it to an admitted caller whose places are all taken.
     fn busy(&self, retry_after: Duration) -> Vec<u8>;
@@ -139,7 +143,9 @@ pub trait TeamCaller: Send {
     fn id(&self) -> &str;
     /// Whose places this connection takes.
     fn place(&self) -> TeamPlace;
-    /// The host's first frame.
+    /// The host's first frame. Asked for only once the caller has a place, so this
+    /// is where the host counts an invite's hello: one that was told to come back
+    /// uses none of the invite's ten.
     fn open(&mut self) -> Reply;
     /// [`TeamKind::Query`].
     fn query(&mut self, query: &[u8]) -> Reply;
@@ -262,7 +268,7 @@ fn serve(
     };
     // The deadline for proving oneself becomes the one for the whole call.
     let holder = Holder::team(caller.place(), &call.organization_id, caller.id());
-    let placed = connection.prove(holder, Some(clocks.call));
+    let placed = connection.prove_team(holder, gate.hosted(), clocks.call);
     let Ok(ack) = hello::encode_ack(caller.id(), "") else {
         return;
     };

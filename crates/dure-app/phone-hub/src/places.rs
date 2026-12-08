@@ -8,7 +8,9 @@
 //! Members have places that nobody else can take. Whoever is not a member, or not
 //! any more, or not yet, stands aside: in places of their own, few of them, which
 //! the organizations of one link share. Members of several organizations share
-//! theirs too, and one organization leaves the others a few.
+//! theirs too, and each organization has [`FLOOR`] of them that no other can take.
+
+use std::collections::BTreeMap;
 
 /// Who a connection belongs to, once proved.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,9 +56,9 @@ impl Class {
         let (each, together) = match self {
             // As many as the hub has always served. One phone may use them all.
             Self::Phone => (PHONES.main, PHONES.main),
-            // A watch, and the calls of an app that is being used. One organization
-            // can't take all the link has for members.
-            Self::Team(TeamPlace::Member) => (8, 28),
+            // A watch, and the calls of an app that is being used. How many an
+            // organization has follows from what is kept for the others.
+            Self::Team(TeamPlace::Member) => (8, TEAM.main),
             // It asks one thing at a time, every few seconds.
             Self::Team(TeamPlace::Waiting) => (1, 4),
             Self::Team(TeamPlace::Removed) => (1, 2),
@@ -136,6 +138,12 @@ pub(super) const TEAM: Budget = Budget {
     aside: 8,
 };
 
+/// How many members' places of the link are each organization's own. They are kept
+/// free while it does not use them, for as many organizations as [`TEAM`] has room
+/// for, and always for one that is yet to come. When more are hosted, or one is
+/// added while the others are full, its places come as theirs are given back.
+const FLOOR: usize = 4;
+
 /// Connections that were let go and whose threads have not ended yet.
 const LEAVING: usize = 4;
 
@@ -147,19 +155,48 @@ impl Budget {
         self.unproved + self.main + self.aside + LEAVING
     }
 
-    /// Whether `holder` has a place beside those who hold one.
+    /// Whether `holder` has a place beside those who hold one, when the link serves
+    /// `hosted` organizations.
     pub(super) fn has_room<'a>(
         self,
         holder: &Holder,
         held: impl Iterator<Item = &'a Holder> + Clone,
+        hosted: usize,
     ) -> bool {
         let aside = holder.class.stands_aside();
         let limit = if aside { self.aside } else { self.main };
         let beside = held
             .clone()
             .filter(|other| other.class.stands_aside() == aside);
-        beside.count() < limit && holder.fits_beside(held)
+        let kept = match holder.class {
+            Class::Team(TeamPlace::Member) => kept_from(holder, beside.clone(), hosted),
+            _ => 0,
+        };
+        beside.count() + kept < limit && holder.fits_beside(held)
     }
+}
+
+/// How many free members' places `member` can't have, because they are another
+/// organization's own.
+fn kept_from<'a>(
+    member: &Holder,
+    members: impl Iterator<Item = &'a Holder>,
+    hosted: usize,
+) -> usize {
+    let mut used = BTreeMap::from([(member.organization.as_str(), 0)]);
+    for other in members {
+        *used.entry(other.organization.as_str()).or_default() += 1;
+    }
+    // Nothing is kept from an organization that takes what is its own.
+    if used[member.organization.as_str()] < FLOOR {
+        return 0;
+    }
+    let absent = hosted.max(2).saturating_sub(used.len());
+    let unused = used
+        .iter()
+        .filter(|(organization, _)| **organization != member.organization)
+        .map(|(_, used)| FLOOR.saturating_sub(*used));
+    absent * FLOOR + unused.sum::<usize>()
 }
 
 #[cfg(test)]
@@ -168,10 +205,18 @@ mod tests {
 
     /// Take places for `callers` in turn, and say who got one.
     fn taken(budget: Budget, callers: impl IntoIterator<Item = Holder>) -> (Vec<Holder>, usize) {
+        hosting(1, budget, callers)
+    }
+
+    fn hosting(
+        hosted: usize,
+        budget: Budget,
+        callers: impl IntoIterator<Item = Holder>,
+    ) -> (Vec<Holder>, usize) {
         let mut held = Vec::new();
         let mut refused = 0;
         for caller in callers {
-            if budget.has_room(&caller, held.iter()) {
+            if budget.has_room(&caller, held.iter(), hosted) {
                 held.push(caller);
             } else {
                 refused += 1;
@@ -188,10 +233,10 @@ mod tests {
     fn one_device_takes_its_share_and_leaves_the_rest_of_the_organizations() {
         let (held, refused) = taken(TEAM, (0..20).map(|_| member(1)));
         assert_eq!((held.len(), refused), (8, 12));
-        assert!(TEAM.has_room(&member(2), held.iter()));
+        assert!(TEAM.has_room(&member(2), held.iter(), 1));
         // A device's id is its organization's own.
         let elsewhere = Holder::team(TeamPlace::Member, "org-2", "mdev-1");
-        assert!(TEAM.has_room(&elsewhere, held.iter()));
+        assert!(TEAM.has_room(&elsewhere, held.iter(), 2));
     }
 
     fn aside(place: TeamPlace, organization: usize, id: usize) -> Holder {
@@ -236,17 +281,49 @@ mod tests {
 
         // And the other way around.
         let (members, _) = taken(TEAM, (0..40).map(member));
-        assert!(TEAM.has_room(&aside(TeamPlace::Join, 1, 1), members.iter()));
+        assert!(TEAM.has_room(&aside(TeamPlace::Join, 1, 1), members.iter(), 1));
     }
 
+    fn of(organization: usize, devices: usize) -> impl Iterator<Item = Holder> {
+        (0..devices).map(move |device| {
+            let organization = format!("org-{organization}");
+            Holder::team(TeamPlace::Member, &organization, &format!("mdev-{device}"))
+        })
+    }
+
+    /// Each has four places of its own, whichever of the others came first and
+    /// however many they would take, up to as many as there are places for.
     #[test]
-    fn one_organization_leaves_another_places_for_its_members() {
-        let (held, refused) = taken(TEAM, (0..40).map(member));
-        assert_eq!((held.len(), refused), (28, 12));
-        let others = (0..10)
-            .map(|device| Holder::team(TeamPlace::Member, "org-2", &format!("mdev-{device}")));
-        let (all, _) = taken(TEAM, held.into_iter().chain(others));
-        assert_eq!(all.len(), TEAM.main);
+    fn every_hosted_organization_has_places_no_other_can_take() {
+        // What one organization can have falls by four for each other one.
+        for (hosted, most) in [(1, 28), (2, 28), (3, 24), (5, 16), (8, 4)] {
+            let (held, _) = hosting(hosted, TEAM, of(0, 40));
+            assert_eq!(held.len(), most, "{hosted} hosted");
+        }
+        // Together they leave the last one its own, and it can take them.
+        for hosted in 2..=8 {
+            let crowd = (0..hosted - 1).flat_map(|organization| of(organization, 40));
+            let (held, _) = hosting(hosted, TEAM, crowd);
+            assert_eq!(held.len(), TEAM.main - FLOOR, "{hosted} hosted");
+            let (all, _) = hosting(hosted, TEAM, held.into_iter().chain(of(hosted - 1, 40)));
+            assert_eq!(all.len(), TEAM.main, "{hosted} hosted");
+        }
+        // More than that can't each have four. Nothing goes over the link's.
+        let (held, _) = hosting(
+            20,
+            TEAM,
+            (0..20).flat_map(|organization| of(organization, 40)),
+        );
+        assert_eq!(held.len(), TEAM.main);
+    }
+
+    /// A place that is kept for an organization is not kept twice.
+    #[test]
+    fn what_an_organization_uses_of_its_own_places_is_not_kept_again() {
+        let (held, _) = hosting(3, TEAM, of(1, 2).chain(of(2, 10)).chain(of(0, 40)));
+        let first = held.iter().filter(|held| held.organization == "org-0");
+        // Two used by one, ten by another, and two more kept for the first of them.
+        assert_eq!(first.count(), TEAM.main - 2 - 10 - 2);
     }
 
     #[test]

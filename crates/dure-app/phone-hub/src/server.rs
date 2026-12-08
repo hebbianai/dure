@@ -445,10 +445,21 @@ impl ConnectionRegistration {
         });
     }
 
-    /// The caller proved to be `holder`. Give it a place of theirs, for `budget`
-    /// from now or for as long as it likes, or say that they have none left.
-    pub(super) fn prove(&self, holder: Holder, budget: Option<std::time::Duration>) -> bool {
-        self.registry.prove(self.id, holder, budget)
+    /// The caller proved to be a paired phone. Give it a place of the phones' for as
+    /// long as it likes, or say that they have none left.
+    pub(super) fn prove_phone(&self, device: &str) -> bool {
+        self.registry.prove(self.id, Holder::phone(device), None, 0)
+    }
+
+    /// The caller proved to be `holder`, of one of `hosted` organizations. Give it a
+    /// place of theirs for `budget` from now, or say that they have none left.
+    pub(super) fn prove_team(
+        &self,
+        holder: Holder,
+        hosted: usize,
+        budget: std::time::Duration,
+    ) -> bool {
+        self.registry.prove(self.id, holder, Some(budget), hosted)
     }
 }
 
@@ -557,13 +568,19 @@ impl LiveConnections {
         self.changed.notify_all();
     }
 
-    fn prove(&self, id: usize, holder: Holder, budget: Option<std::time::Duration>) -> bool {
+    fn prove(
+        &self,
+        id: usize,
+        holder: Holder,
+        budget: Option<std::time::Duration>,
+        hosted: usize,
+    ) -> bool {
         let mut entries = self
             .entries
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         let held = entries.iter().filter_map(|entry| entry.holder.as_ref());
-        if !self.budget.has_room(&holder, held) {
+        if !self.budget.has_room(&holder, held, hosted) {
             return false;
         }
         // One that was let go meanwhile has lost its socket. It takes no place.
@@ -1115,7 +1132,7 @@ pub(super) fn serve_one(
     //
     // A phone whose places are all taken is cut off, as it was when the hub did
     // not answer its dial. It knows no other word for it.
-    if !connection.prove(Holder::phone(&hello.device.device_id), None) {
+    if !connection.prove_phone(&hello.device.device_id) {
         return;
     }
     if listener::write_ack(&mut tls, hello.device).is_err() {
@@ -1670,7 +1687,7 @@ mod tests {
         let registration = connections
             .register(&accepted, std::time::Duration::from_millis(1))
             .expect("등록된다");
-        assert!(registration.prove(Holder::phone("device-1"), None));
+        assert!(registration.prove_phone("device-1"));
 
         std::thread::sleep(std::time::Duration::from_millis(20));
         connections.close_expired();
@@ -1708,7 +1725,7 @@ mod tests {
         let registration = connections
             .register(&accepted_paired, std::time::Duration::from_millis(300))
             .unwrap();
-        assert!(registration.prove(Holder::phone("device-1"), None));
+        assert!(registration.prove_phone("device-1"));
 
         silent
             .set_read_timeout(Some(std::time::Duration::from_secs(5)))
@@ -1747,7 +1764,7 @@ mod tests {
             (peer, registration)
         };
         let (mut phone, proved) = dial();
-        assert!(proved.prove(Holder::phone("device-1"), None));
+        assert!(proved.prove_phone("device-1"));
         let mut strangers: Vec<_> = (0..places::PHONES.unproved + 2).map(|_| dial()).collect();
 
         let ended = |peer: &mut std::net::TcpStream| {
@@ -1760,7 +1777,7 @@ mod tests {
         assert!(gone[0] && gone[1], "{gone:?}");
         assert!(!gone[2..].contains(&true), "{gone:?}");
         // One that was let go proves nothing any more.
-        assert!(!strangers[0].1.prove(Holder::phone("device-2"), None));
+        assert!(!strangers[0].1.prove_phone("device-2"));
     }
 
     #[test]
@@ -1774,14 +1791,14 @@ mod tests {
         let registration_a = connections
             .register(&accepted_a, std::time::Duration::from_secs(30))
             .unwrap();
-        assert!(registration_a.prove(Holder::phone("device-a"), None));
+        assert!(registration_a.prove_phone("device-a"));
 
         let mut peer_b = std::net::TcpStream::connect(endpoint).unwrap();
         let (accepted_b, _) = listener.accept().unwrap();
         let registration_b = connections
             .register(&accepted_b, std::time::Duration::from_secs(30))
             .unwrap();
-        assert!(registration_b.prove(Holder::phone("device-b"), None));
+        assert!(registration_b.prove_phone("device-b"));
 
         connections.close_device("device-a");
 
