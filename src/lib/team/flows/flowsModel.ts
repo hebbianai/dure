@@ -23,7 +23,8 @@
 //   `join.silent` (the host was silent three times, 9.4), `join.cancelled`;
 // - a display name: `display_name.digits` (four or more digits, which could
 //   be read as a code, 4.7 rule 1), `display_name.long`;
-// - hosting: `hosting.backend`, `hosting.update`, `hosting.platform`.
+// - hosting: `hosting.backend`, `hosting.update`, `hosting.platform`;
+// - membership: the host's `invalid_entry.<rule>` (`last_owner`, `self`, ...).
 import type {
 	ConversationId,
 	OrganizationId,
@@ -113,12 +114,51 @@ export interface TeamLinkPreview {
 	expiresAtMs: number;
 }
 
+/** Someone in a workspace, as the membership log this app verified says
+ * (4.1): never the host's word alone. */
+export interface TeamMember {
+	principal: PrincipalId;
+	/** As they chose it: show it as a name or quoted. */
+	displayName: string;
+	handle: string;
+	role: TeamInviteRole;
+	/** This app's own person there. */
+	you: boolean;
+}
+
+/** A workspace this app holds keys for: one it created or joined. */
+export interface TeamWorkspace {
+	id: OrganizationId;
+	name: string;
+	/** This person's role there. */
+	role: TeamInviteRole;
+	/** Whether this app can sign management there: its keys are bound to it
+	 * (`os_bound`) or a test file (section 7). On any other keystore it reads
+	 * and posts only, owner or not. */
+	manages: boolean;
+	members: readonly TeamMember[];
+}
+
+/** A workspace this computer's backend hosts, as `team_list` answers
+ * (section 6). Freezing and deleting one needs no key: they only take away. */
+export interface TeamHostedWorkspace {
+	id: OrganizationId;
+	name: string;
+	state: "active" | "frozen";
+	/** This app created it. One it did not is shown as such, since another
+	 * program of this user could have made it. */
+	created: boolean;
+}
+
 export interface TeamFlowsSnapshot {
 	hosting: TeamHosting;
 	invites: ReadonlyMap<OrganizationId, readonly TeamOpenInvite[]>;
 	waiting: ReadonlyMap<OrganizationId, readonly TeamWaitingJoin[]>;
 	/** This app's own joins, newest last, until each is taken off. */
 	joins: readonly TeamJoin[];
+	workspaces: readonly TeamWorkspace[];
+	/** Empty where this computer hosts none, or cannot say. */
+	hosted: readonly TeamHostedWorkspace[];
 }
 
 export interface TeamCreateDraft {
@@ -175,6 +215,22 @@ export interface TeamFlowsActions {
 	cancelJoin(join: string): Promise<TeamOutcome>;
 	/** Takes a joined or ended join off the list. */
 	dismissJoin(join: string): void;
+	/** An owner removes someone else: their streams close and their app drops
+	 * its keys and data for the workspace (4.3, 11). */
+	removeMember(
+		organization: OrganizationId,
+		principal: PrincipalId,
+	): Promise<TeamOutcome>;
+	/** This person leaves; once the host takes it, this app drops its keys and
+	 * data for the workspace. */
+	leave(organization: OrganizationId): Promise<TeamOutcome>;
+	/** On the host computer, without a key. */
+	freeze(organization: OrganizationId): Promise<TeamOutcome>;
+	/** Gives back, so it needs an owner's presence (section 6). */
+	unfreeze(organization: OrganizationId): Promise<TeamOutcome>;
+	/** On the host computer, without a key: the workspace and its history
+	 * are gone for everyone. */
+	deleteHosted(organization: OrganizationId): Promise<TeamOutcome>;
 }
 
 export interface TeamFlowsSource {

@@ -29,7 +29,7 @@ use super::identity::DeviceToken;
 // **폰이 읽으려고** 존재하므로 쓰는 쪽과 읽는 쪽이 한 정의를 봐야 한다. 여기
 // 남는 것은 켜져 있는 허브에서 그 문서를 만드는 일뿐.
 pub use dure_hub_protocol::offer::{
-    HubOffer, OfferError, PAIRING_SCHEME, decode, encode, is_fingerprint, is_hub_offer,
+    HubOffer, OfferError, OfferGrant, decode, encode, is_fingerprint, is_hub_offer,
 };
 
 /// 켜져 있는 허브와 방금 만든 토큰으로 제안 하나를 만든다.
@@ -51,7 +51,7 @@ pub fn offer_for(
     HubOffer {
         endpoint: format!("{address}:{port}"),
         fingerprint: fingerprint.to_string(),
-        token: device.token.clone(),
+        grant: OfferGrant::Token(device.token.clone()),
         box_label: box_label.to_string(),
         relay_endpoint: relay.map(|(endpoint, _)| endpoint.to_string()),
         server_id: relay.map(|(_, server_id)| server_id.to_string()),
@@ -72,7 +72,7 @@ mod tests {
         HubOffer {
             endpoint: "192.168.0.7:47823".into(),
             fingerprint: format!("SHA256:{}", "A".repeat(43)),
-            token: "B".repeat(43),
+            grant: OfferGrant::Token("B".repeat(43)),
             box_label: "내 노트북".into(),
             relay_endpoint: Some("relay.example:8787".into()),
             server_id: Some("server-1".into()),
@@ -107,7 +107,7 @@ mod tests {
 
         let read = decode(&encode(&made)).expect("진짜 지문이 통과해야 한다");
         assert_eq!(read.fingerprint, certificate.fingerprint());
-        assert_eq!(read.token, device.token);
+        assert_eq!(read.grant, OfferGrant::Token(device.token));
         assert_eq!(read.endpoint, "192.168.0.7:47823");
     }
 
@@ -139,13 +139,13 @@ mod tests {
     /// 아직 오지 않은 판의 QR 을 스캔한 앱은 "이 앱의 코드가 아니다" 가 아니라
     /// "앱이 낡았다" 를 말해야 한다 — 전자는 사용자를 QR 을 다시 만들러 보낸다.
     ///
-    /// 이 빌드가 읽는 판(1, 2, 3)이 늘 때마다 여기 숫자도 올라간다. 그게 의도다:
+    /// 이 빌드가 읽는 판(1, 2, 3, 4)이 늘 때마다 여기 숫자도 올라간다. 그게 의도다:
     /// 판을 더하면서 이 시험을 보게 되고, 그때 "옛 앱에게 무엇으로 보이는가" 를
     /// 다시 생각하게 된다.
     #[test]
     fn a_newer_payload_version_says_the_app_is_old_rather_than_the_code_wrong() {
         assert_eq!(
-            decode("dure-hub:4?o=abc").unwrap_err(),
+            decode("dure-hub:5?o=abc").unwrap_err(),
             OfferError::NewerVersion
         );
     }
@@ -180,7 +180,7 @@ mod tests {
     #[test]
     fn an_offer_without_a_token_is_refused() {
         let mut broken = offer();
-        broken.token = String::new();
+        broken.grant = OfferGrant::Token(String::new());
 
         assert!(matches!(
             decode(&encode(&broken)).unwrap_err(),

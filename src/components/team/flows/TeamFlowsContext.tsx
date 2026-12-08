@@ -31,6 +31,12 @@ export function TeamFlowsProvider({
 	);
 }
 
+/** The flows' source where one is mounted, else null: surfaces outside the
+ * Channels view (Settings) show their team parts only when it is. */
+export function useOptionalTeamFlows(): TeamFlowsSource | null {
+	return useContext(TeamFlowsContext);
+}
+
 export function useTeamFlows(): TeamFlowsSource {
 	const source = useContext(TeamFlowsContext);
 	if (!source) throw new Error("The workspace flows need a TeamFlowsProvider");

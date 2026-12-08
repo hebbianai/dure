@@ -1,4 +1,5 @@
 import { isAbsolute } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 
 export const LOCAL_EXECUTABLE_IDENTITY_KEYS = Object.freeze([
   "executablePath",
@@ -7,6 +8,14 @@ export const LOCAL_EXECUTABLE_IDENTITY_KEYS = Object.freeze([
   "executableSize",
   "executableModified",
   "executableSha256",
+]);
+
+// The device numbers of a recorded identity: an executable's, and the Hmux
+// toolchain's runtime executable and discovery directory.
+const MOUNT_DEVICE_KEYS = new Set([
+  "executableDevice",
+  "runtimeExecutableDevice",
+  "discoveryDevice",
 ]);
 
 const DECIMAL_IDENTITY = /^[0-9]{1,64}$/;
@@ -39,5 +48,21 @@ export function parseLocalExecutableIdentity(value) {
   }
   return Object.fromEntries(
     LOCAL_EXECUTABLE_IDENTITY_KEYS.map((key) => [key, value[key]]),
+  );
+}
+
+/** Whether two recorded identities name the same installed files. A
+ * filesystem gets its device number when it is mounted, and btrfs, ZFS and
+ * overlay mounts can get another one at the next boot, so this compares every
+ * field but the device numbers. Only a service that is not running restarts on
+ * it; a running one keeps its exact identity. */
+export function sameInstallation(left, right) {
+  return isDeepStrictEqual(withoutMountDevices(left), withoutMountDevices(right));
+}
+
+function withoutMountDevices(identity) {
+  if (identity === null || typeof identity !== "object") return identity;
+  return Object.fromEntries(
+    Object.entries(identity).filter(([key]) => !MOUNT_DEVICE_KEYS.has(key)),
   );
 }
