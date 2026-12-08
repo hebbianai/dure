@@ -532,7 +532,33 @@ fn a_thread_goes_on_when_its_first_message_is_swept_away() {
     let general = conversation("general");
     let zoe = principal("prn-zoe");
     let alone = world.post("prn-mina", "general", None, "nobody replies", &[]);
-    let root = world.post("prn-theo", "general", None, "the launch?", &[&zoe]);
+    let upload = Command::Upload {
+        conversation: general.clone(),
+        name: "plan.png".to_string(),
+        received: Received {
+            media_type: "image/png".to_string(),
+            bytes: 1_024,
+            sha256: "ab".repeat(32),
+        },
+        client_id: ClientId::new("u-1").expect("valid"),
+    };
+    let Ok(Reply::Uploaded { attachment }) = world.run("prn-theo", upload) else {
+        panic!("uploaded");
+    };
+    let mut post = world.message("general", None, "the launch?", &[&zoe]);
+    if let Command::Post { attachments, .. } = &mut post {
+        attachments.push(attachment.clone());
+    }
+    let Ok(Reply::Posted { seq: root, .. }) = world.run("prn-theo", post) else {
+        panic!("posted");
+    };
+    // Theo began it and does not want to hear more of it.
+    let no_more = Command::FollowThread {
+        conversation: general.clone(),
+        seq: root,
+        on: false,
+    };
+    world.run("prn-theo", no_more).expect("said");
     let react = Command::React {
         conversation: general.clone(),
         seq: root,
@@ -557,6 +583,7 @@ fn a_thread_goes_on_when_its_first_message_is_swept_away() {
             body: String::new(),
             mentions: Vec::new(),
             reactions: Vec::new(),
+            attachments: Vec::new(),
             deleted_at_ms: Some(NOW + 5),
             sent_at_ms: None,
             signed: None,
@@ -565,6 +592,9 @@ fn a_thread_goes_on_when_its_first_message_is_swept_away() {
     };
     assert_eq!(mark, only_its_name);
     assert_eq!(MessageName::of(&mark), MessageName::of(&before));
+    assert_eq!(world.host.upload(&general, &attachment), None);
+    let follows = world.host.follows(&principal("prn-theo"), &general, root);
+    assert_eq!(follows, Some(false));
     // It is where the thread is found.
     assert_eq!(seqs(&world, "prn-theo", "general"), [root]);
 
