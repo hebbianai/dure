@@ -26,7 +26,9 @@ const WAITING: usize = 64;
 
 /// What the store needs of whoever runs the organization.
 pub struct Ports {
-    /// Where new records get their ids.
+    /// Where new records get their ids. They are random: a source that
+    /// counts would give an id again once the file is opened anew, or a copy
+    /// of it is put back.
     pub ids: Box<dyn IdSource + Send>,
     /// Told what a request stored, once it is stored and before it is
     /// answered: to wake whoever watches what was logged, and to send the
