@@ -46,7 +46,12 @@ pub(super) fn serve(
         // shape but does not register grants yet, so it does not advertise
         // `push_registration` and answers a phone that sends it anyway as a
         // desktop that predates the request would.
-        HubRequest::Unsupported | HubRequest::UpdatePushSubscriptionV2 { .. } => {}
+        //
+        // A redemption that gets here greeted with a device token, and a token
+        // redeems nothing (#1407): no paired phone can register another device.
+        HubRequest::Unsupported
+        | HubRequest::UpdatePushSubscriptionV2 { .. }
+        | HubRequest::RedeemOfferV1 { .. } => {}
 
         HubRequest::Catalog => write_frame(
             &mut tls,

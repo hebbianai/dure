@@ -569,6 +569,14 @@ fn the_real_local_catalog_reaches_a_phone() {
     server.stop();
 }
 
+/// The device token a code holds.
+fn token_in(offer: &dure_phone_hub::pairing::HubOffer) -> &str {
+    match &offer.grant {
+        dure_phone_hub::pairing::OfferGrant::Token(token) => token,
+        grant => panic!("the code holds no token: {grant:?}"),
+    }
+}
+
 /// 페이로드 하나만으로 붙는다.
 ///
 /// 위 시험들은 지문과 토큰을 이미 손에 들고 시작한다 — 그건 페어링이 아직
@@ -620,7 +628,7 @@ fn a_phone_holding_only_the_qr_payload_can_reach_the_hub() {
     let mut tls = connect(
         port.parse().expect("포트"),
         &offer.fingerprint,
-        &offer.token,
+        token_in(&offer),
     )
     .expect("페이로드에 담긴 것만으로 붙는다");
     let ack: listener::HubHelloAck =
@@ -657,7 +665,7 @@ fn a_payload_carrying_another_machines_fingerprint_does_not_connect() {
     ));
     let offer = pairing::decode(&payload).expect("형식은 맞다");
 
-    let result = connect(hub.port, &offer.fingerprint, &offer.token);
+    let result = connect(hub.port, &offer.fingerprint, token_in(&offer));
     assert!(result.is_err(), "고정이 막지 못했다");
     hub.server.stop();
 }

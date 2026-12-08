@@ -74,6 +74,7 @@ import {
   type FolderBrowserScreen,
   type LaunchScreen,
 } from "./folderBrowserFlow";
+import { describePairingError, pairedNotice } from "./pairingCopy";
 import {
   renderCodeEntry,
   renderConfirm,
@@ -3184,10 +3185,7 @@ export function startApp(root: HTMLElement): () => void {
     const screen = state.screen;
     setState({
       screen: screen.kind === "pair" ? { ...screen, busy: false } : screen,
-      banner:
-        isCommandError(error) && error.code === "pairing_not_a_code"
-          ? `${t("pairing.error.notCode")} (${error.code})`
-          : describeError(error),
+      banner: describePairingError(error),
     });
   }
 
@@ -3228,18 +3226,14 @@ export function startApp(root: HTMLElement): () => void {
       setState({
         hubs,
         hubLayouts: rememberLayout(hub.id, probe),
-        hubSessions: rememberSessions(hub, probe),
+        // An unread list is not an empty one; the census below reads it.
+        hubSessions: probe.list_error ? state.hubSessions : rememberSessions(hub, probe),
         screen: { kind: "home" },
-        banner: probe.direct_pairing_error
-          ? describeError(probe.direct_pairing_error)
-          : probe.direct_pairing && probe.direct_pairing.refused.length > 0
-            ? t("이 기기가 쓸 수 없는 서버 {count}대", {
-                count: probe.direct_pairing.refused.length,
-              })
-            : undefined,
       });
       syncPush();
       void census();
+      // After the census, which starts by clearing the last notice.
+      setState({ banner: pairedNotice(probe) });
     } catch (error) {
       failPairing(error);
     }

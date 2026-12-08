@@ -27,6 +27,14 @@
 //! 모르고, 무시한 채 붙어서 실패하면 "QR 이 잘못됐다" 로 읽힌다. 직접 서버
 //! 초대를 더한 `dure-hub:3`도 같은 이유로 판을 올린다. 설계는
 //! `crates/dure-relay/src/lib.rs`.
+//!
+//! # What the code lets the phone do
+//!
+//! Up to `dure-hub:3` the code holds the phone's device token itself, so
+//! whoever reads the code holds a credential that never expires. A
+//! `dure-hub:4` code holds a secret instead: good for one phone, for a few
+//! minutes, and only to ask for a token (`redemption.rs`). [`OfferGrant`] is
+//! that difference, and each scheme carries exactly one kind.
 
 use crate::frame::FrameError;
 use base64::Engine as _;
@@ -37,11 +45,16 @@ use serde::{Deserialize, Serialize};
 // 갈리면 스캔은 되는데 접속만 안 되는 상태가 된다.
 pub use crate::fingerprint::is_fingerprint;
 
-/// 이 빌드가 **만드는** 판.
+/// A code with a one-use secret ([`OfferGrant::Secret`]). The scheme rose so
+/// that a phone that cannot redeem says the app needs an update. Under an
+/// older scheme it would miss its token and call the code unreadable.
+pub const PAIRING_SCHEME_V4: &str = "dure-hub:4";
+
+/// The last scheme whose code holds a device token ([`OfferGrant::Token`]).
 ///
 /// 직접 서버 페어링 초대를 나르기 시작하면서 올렸다. 옛 폰이 필드를 무시하면
 /// 노트북이 꺼진 뒤 원격 서버까지 함께 끊기므로, 판을 올려 업데이트를 요구한다.
-pub const PAIRING_SCHEME: &str = "dure-hub:3";
+pub const PAIRING_SCHEME_V3: &str = "dure-hub:3";
 
 /// 직접 SSH/Tailscale 페어링 초대를 싣기 전 판. **읽기만 한다.**
 pub const PAIRING_SCHEME_V2: &str = "dure-hub:2";
@@ -65,6 +78,47 @@ pub const PAIRING_NAMESPACE: &str = "dure-hub:";
 /// "형식이 틀렸다" 보다 "그건 다른 페어링입니다" 가 쓸모 있다.
 const SSH_PAIRING_PREFIX: &str = "hmux-pair:";
 
+/// What a code gives the phone that reads it. One field of the code, `token`
+/// or `secret`, named after the variant.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum OfferGrant {
+    /// This phone's device token, minted when the code was drawn. Codes up to
+    /// [`PAIRING_SCHEME_V3`].
+    Token(String),
+    /// A secret good for one redemption until it expires, and for nothing
+    /// else ([`PAIRING_SCHEME_V4`]). The hub judges both: the phone's clock
+    /// may differ, and only the hub knows whether the code was used.
+    Secret(String),
+}
+
+impl OfferGrant {
+    /// The scheme a code with this grant is written in.
+    fn scheme(&self) -> &'static str {
+        match self {
+            Self::Token(_) => PAIRING_SCHEME_V3,
+            Self::Secret(_) => PAIRING_SCHEME_V4,
+        }
+    }
+
+    fn value(&self) -> &str {
+        match self {
+            Self::Token(value) | Self::Secret(value) => value,
+        }
+    }
+}
+
+/// Names the kind and withholds the credential, for the reason
+/// [`crate::hello::HubHello`] gives.
+impl std::fmt::Debug for OfferGrant {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Token(_) => "Token(<withheld>)",
+            Self::Secret(_) => "Secret(<withheld>)",
+        })
+    }
+}
+
 /// 폰이 받아 가는 것 전부.
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct HubOffer {
@@ -73,8 +127,9 @@ pub struct HubOffer {
     /// 고정할 인증서 지문. 이 값이 이 페이로드의 요점이다 — 나머지는 없어도
     /// 다시 물어볼 수 있지만, 이것이 틀리면 폰은 엉뚱한 기계를 믿는다.
     pub fingerprint: String,
-    /// 이 폰 전용 토큰.
-    pub token: String,
+    /// What lets this phone in.
+    #[serde(flatten)]
+    pub grant: OfferGrant,
     /// 이 컴퓨터의 이름. 폰의 서버 목록에 이 이름으로 뜬다. 기기 이름이 아니다 —
     /// 기기 이름은 노트북 쪽 목록에 남는다.
     pub box_label: String,
@@ -95,14 +150,14 @@ pub struct HubOffer {
     pub direct_pairing_payload: Option<String>,
 }
 
-/// 토큰을 찍지 않는다. [`crate::hello::HubHello`] 와 같은 이유다.
+/// Leaves out the direct pairing invitation, which carries its own token.
 impl std::fmt::Debug for HubOffer {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("HubOffer")
             .field("endpoint", &self.endpoint)
             .field("fingerprint", &self.fingerprint)
-            .field("token", &"<가려짐>")
+            .field("grant", &self.grant)
             .field("box_label", &self.box_label)
             .finish()
     }
@@ -124,7 +179,7 @@ impl std::fmt::Display for OfferError {
         match self {
             Self::NotAnOffer => write!(
                 formatter,
-                "이 앱의 페어링 코드가 아닙니다 ({PAIRING_SCHEME} 로 시작해야 합니다)"
+                "이 앱의 페어링 코드가 아닙니다 ({PAIRING_NAMESPACE} 로 시작해야 합니다)"
             ),
             Self::SshPairing => write!(
                 formatter,
@@ -155,7 +210,8 @@ impl From<FrameError> for OfferError {
 pub fn encode(offer: &HubOffer) -> String {
     let body = serde_json::to_vec(offer).expect("HubOffer 는 언제나 직렬화된다");
     format!(
-        "{PAIRING_SCHEME}?o={}",
+        "{}?o={}",
+        offer.grant.scheme(),
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(body)
     )
 }
@@ -175,14 +231,19 @@ pub fn decode(text: &str) -> Result<HubOffer, OfferError> {
     }
     // 이 빌드가 읽는 판 전부를 시도한다. 어느 것도 아니면 이름공간은 맞으나
     // 판이 새로운 것 — 이 앱의 코드이되 이 빌드가 못 읽는다.
-    let (scheme, encoded) = [PAIRING_SCHEME, PAIRING_SCHEME_V2, PAIRING_SCHEME_V1]
-        .iter()
-        .find_map(|scheme| {
-            text.strip_prefix(*scheme)
-                .and_then(|rest| rest.strip_prefix("?o="))
-                .map(|encoded| (*scheme, encoded))
-        })
-        .ok_or(OfferError::NewerVersion)?;
+    let (scheme, encoded) = [
+        PAIRING_SCHEME_V4,
+        PAIRING_SCHEME_V3,
+        PAIRING_SCHEME_V2,
+        PAIRING_SCHEME_V1,
+    ]
+    .iter()
+    .find_map(|scheme| {
+        text.strip_prefix(*scheme)
+            .and_then(|rest| rest.strip_prefix("?o="))
+            .map(|encoded| (*scheme, encoded))
+    })
+    .ok_or(OfferError::NewerVersion)?;
 
     let body = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(encoded)
@@ -191,7 +252,14 @@ pub fn decode(text: &str) -> Result<HubOffer, OfferError> {
         .map_err(|_| OfferError::Malformed("본문이 이 판의 JSON 이 아닙니다"))?;
 
     validate(&offer)?;
-    if scheme == PAIRING_SCHEME && offer.direct_pairing_payload.is_none() {
+    // A one-time code that held a token would be a permanent credential in a
+    // code the person was told expires.
+    if (scheme == PAIRING_SCHEME_V4) != matches!(offer.grant, OfferGrant::Secret(_)) {
+        return Err(OfferError::Malformed(
+            "The code's credential does not belong to its version",
+        ));
+    }
+    if scheme == PAIRING_SCHEME_V3 && offer.direct_pairing_payload.is_none() {
         return Err(OfferError::Malformed("직접 서버 페어링 초대가 없습니다"));
     }
     Ok(offer)
@@ -215,8 +283,8 @@ fn validate(offer: &HubOffer) -> Result<(), OfferError> {
             "인증서 지문이 없거나 모양이 다릅니다",
         ));
     }
-    if offer.token.is_empty() {
-        return Err(OfferError::Malformed("기기 토큰이 비어 있습니다"));
+    if offer.grant.value().is_empty() {
+        return Err(OfferError::Malformed("The code's credential is empty"));
     }
     // 릴레이 주소와 `server_id` 는 **둘 다 있거나 둘 다 없어야** 한다. 하나만
     // 있으면 폰은 릴레이로 갈 수 있다고 믿고 갈 곳이나 부를 이름 중 하나를
@@ -287,7 +355,7 @@ mod tests {
             // 손으로 만든 43자가 아니라 실제 계산 결과. 픽스처가 진짜 모양을
             // 쓰지 않으면 검사 규칙이 실제 값과 어긋나도 시험이 통과한다.
             fingerprint: crate::fingerprint::of_der(b"the laptop's certificate"),
-            token: "token-1".to_string(),
+            grant: OfferGrant::Token("token-1".to_string()),
             box_label: "노트북".to_string(),
             relay_endpoint: Some("relay.example:8787".to_string()),
             server_id: Some("server-1".to_string()),
@@ -296,6 +364,23 @@ mod tests {
                     .to_string(),
             ),
         }
+    }
+
+    /// The same computer, drawing a one-time code.
+    fn one_time() -> HubOffer {
+        HubOffer {
+            grant: OfferGrant::Secret("secret-1".to_string()),
+            ..offer()
+        }
+    }
+
+    /// A code in `scheme`, whatever its body says.
+    fn code(scheme: &str, body: &serde_json::Value) -> String {
+        let body = serde_json::to_vec(body).expect("a body");
+        format!(
+            "{scheme}?o={}",
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(body)
+        )
     }
 
     /// 릴레이를 끈 노트북. 직결 주소만 나른다.
@@ -323,10 +408,9 @@ mod tests {
             direct_pairing_payload: None,
             ..direct_only()
         };
-        let body = serde_json::to_vec(&legacy).expect("직렬화");
-        let v1 = format!(
-            "{PAIRING_SCHEME_V1}?o={}",
-            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(body)
+        let v1 = code(
+            PAIRING_SCHEME_V1,
+            &serde_json::to_value(&legacy).expect("직렬화"),
         );
 
         let read = decode(&v1).expect("옛 판도 읽는다");
@@ -341,18 +425,88 @@ mod tests {
             direct_pairing_payload: None,
             ..offer()
         };
-        let body = serde_json::to_vec(&legacy).expect("직렬화");
-        let v2 = format!(
-            "{PAIRING_SCHEME_V2}?o={}",
-            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(body)
+        let v2 = code(
+            PAIRING_SCHEME_V2,
+            &serde_json::to_value(&legacy).expect("직렬화"),
         );
 
         assert_eq!(decode(&v2).expect("v2도 읽는다"), legacy);
     }
 
+    /// The grant decides the scheme, so a phone that cannot redeem never reads
+    /// a one-time code as one it knows: it says the app needs an update.
     #[test]
-    fn this_build_emits_the_current_version() {
-        assert!(encode(&offer()).starts_with(PAIRING_SCHEME));
+    fn a_code_is_written_in_the_scheme_of_its_grant() {
+        assert!(encode(&offer()).starts_with("dure-hub:3?o="));
+        assert!(encode(&one_time()).starts_with("dure-hub:4?o="));
+        assert_eq!(decode(&encode(&one_time())).expect("decodes"), one_time());
+    }
+
+    /// The bytes phones in the field read. A code with a token keeps the
+    /// `token` field of every phone already installed, and a one-time code
+    /// names its secret apart from it.
+    #[test]
+    fn the_grant_is_one_named_field_of_the_code() {
+        let mut body = serde_json::json!({
+            "endpoint": "192.168.0.12:47823",
+            "fingerprint": offer().fingerprint,
+            "token": "token-1",
+            "box_label": "노트북",
+            "relay_endpoint": "relay.example:8787",
+            "server_id": "server-1",
+            "direct_pairing_payload": offer().direct_pairing_payload,
+        });
+        assert_eq!(serde_json::to_value(offer()).expect("a value"), body);
+        assert_eq!(decode(&code("dure-hub:3", &body)), Ok(offer()));
+
+        let fields = body.as_object_mut().expect("an object");
+        fields.remove("token");
+        fields.insert("secret".to_string(), "secret-1".into());
+        assert_eq!(serde_json::to_value(one_time()).expect("a value"), body);
+        assert_eq!(decode(&code("dure-hub:4", &body)), Ok(one_time()));
+    }
+
+    /// A one-time code with a device token in it would be a permanent
+    /// credential on a screen that says it expires, and a secret in an older
+    /// scheme would be sent as a token the hub does not know.
+    #[test]
+    fn a_credential_of_another_scheme_is_refused() {
+        let token = serde_json::to_value(offer()).expect("a value");
+        let secret = serde_json::to_value(one_time()).expect("a value");
+
+        assert!(matches!(
+            decode(&code("dure-hub:4", &token)),
+            Err(OfferError::Malformed(_))
+        ));
+        for scheme in ["dure-hub:1", "dure-hub:2", "dure-hub:3"] {
+            assert!(
+                matches!(
+                    decode(&code(scheme, &secret)),
+                    Err(OfferError::Malformed(_))
+                ),
+                "{scheme}"
+            );
+        }
+    }
+
+    /// A host without an app has no SSH invitation to hand out, and the phone
+    /// pairs with it all the same.
+    #[test]
+    fn a_one_time_code_may_leave_out_the_direct_server_invitation() {
+        let alone = HubOffer {
+            direct_pairing_payload: None,
+            ..one_time()
+        };
+        assert_eq!(decode(&encode(&alone)).expect("decodes"), alone);
+
+        let token_alone = HubOffer {
+            direct_pairing_payload: None,
+            ..offer()
+        };
+        assert!(matches!(
+            decode(&encode(&token_alone)),
+            Err(OfferError::Malformed(_))
+        ));
     }
 
     #[test]
@@ -464,13 +618,18 @@ mod tests {
     }
 
     #[test]
-    fn rejects_an_offer_with_no_token() {
-        let mut broken = offer();
-        broken.token = String::new();
-        assert!(matches!(
-            decode(&encode(&broken)),
-            Err(OfferError::Malformed(_))
-        ));
+    fn rejects_an_offer_with_an_empty_grant() {
+        for grant in [
+            OfferGrant::Token(String::new()),
+            OfferGrant::Secret(String::new()),
+        ] {
+            let mut broken = offer();
+            broken.grant = grant;
+            assert!(matches!(
+                decode(&encode(&broken)),
+                Err(OfferError::Malformed(_))
+            ));
+        }
     }
 
     #[test]
@@ -499,11 +658,13 @@ mod tests {
 
     /// 토큰이 `Debug` 로 새지 않는다는 것.
     #[test]
-    fn debug_withholds_the_token() {
-        let mut secret = offer();
-        secret.direct_pairing_payload = Some("hmux-pair:1?t=nested-secret".to_string());
-        let rendered = format!("{secret:?}");
-        assert!(!rendered.contains("token-1"), "{rendered}");
-        assert!(!rendered.contains("nested-secret"), "{rendered}");
+    fn debug_withholds_the_grant() {
+        for mut offer in [offer(), one_time()] {
+            offer.direct_pairing_payload = Some("hmux-pair:1?t=nested-secret".to_string());
+            let rendered = format!("{offer:?}");
+            assert!(!rendered.contains("token-1"), "{rendered}");
+            assert!(!rendered.contains("secret-1"), "{rendered}");
+            assert!(!rendered.contains("nested-secret"), "{rendered}");
+        }
     }
 }

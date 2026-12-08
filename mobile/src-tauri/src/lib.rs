@@ -26,6 +26,7 @@ pub mod device_key;
 pub mod device_reset;
 pub mod hub_client;
 pub mod hub_conversation;
+mod hub_pairing;
 pub mod hub_session_file;
 pub mod hub_store;
 mod hub_transport;
@@ -1012,14 +1013,10 @@ fn hub_preview(scanned: String) -> Result<HubOfferPreview, CommandError> {
     })
 }
 
-/// 허브 QR 하나로 그 컴퓨터에 붙어 세션 목록을 받아 온다.
-///
-/// # 붙은 **뒤에** 저장한다
-///
-/// 순서가 요점이다. 스캔한 것을 먼저 저장하면 붙지도 않는 항목이 목록에 남고,
-/// 사용자는 그 줄을 누를 때마다 같은 실패를 다시 겪는다. 한 번 저장된 뒤로는
-/// [`hub_open`] 이 재스캔 없이 같은 길을 가고, [`hub_list`] 가 그 목록을 화면에
-/// 준다.
+/// Pairs with the computer whose code was scanned, and returns its session
+/// list. [`hub_pairing`] says what each kind of code takes and when the
+/// computer is saved. From then on [`hub_open`] goes the same way without a
+/// scan, and [`hub_list`] lists it.
 #[tauri::command]
 async fn hub_probe(
     app: AppHandle,
@@ -1032,67 +1029,23 @@ async fn hub_probe(
         message: error.to_string(),
     })?;
     let direct_pairing_payload = offer.direct_pairing_payload.clone();
-    let saved = hub_store::HubEntry {
-        // 지문이 항목의 신원이다. 주소는 네트워크마다 달라지므로 그것으로
-        // 구별하면 같은 컴퓨터가 목록에 여러 줄로 쌓인다.
-        id: offer.fingerprint.clone(),
-        box_label: offer.box_label.clone(),
-        endpoint: offer.endpoint.clone(),
-        fingerprint: offer.fingerprint.clone(),
-        token: offer.token.clone(),
-        relay_endpoint: offer.relay_endpoint.clone(),
-        server_id: offer.server_id.clone(),
-        // Learned from the catalog this scan reads, below.
-        push_registration: None,
-    };
 
     // 붙는 것은 블로킹이다. 여기서 그대로 돌면 webview 가 그동안 멈춘다.
-    let probed = tauri::async_runtime::spawn_blocking(move || {
-        let relay = match (&offer.relay_endpoint, &offer.server_id) {
-            (Some(endpoint), Some(server_id)) => Some((endpoint.as_str(), server_id.as_str())),
-            _ => None,
-        };
-        hub_client::fetch_catalog(&offer.endpoint, relay, &offer.fingerprint, &offer.token).map(
-            |(ack, catalog)| {
-                // 릴레이 주소가 QR 에 있었는지. 없으면 이 폰은 같은 네트워크
-                // 안에서만 이 컴퓨터에 닿는다.
-                //
-                // 신원은 지문이다. 위 `saved.id` 와 같은 값을 써야 화면이 방금
-                // 저장된 줄을 목록에서 찾아낼 수 있다.
-                describe(
-                    &offer.fingerprint,
-                    &offer.box_label,
-                    offer.relay_endpoint.is_some(),
-                    ack,
-                    &catalog,
-                )
-            },
-        )
+    let path = hub_store_path(&app)?;
+    let label = device_label.clone();
+    let probe = tauri::async_runtime::spawn_blocking(move || {
+        hub_pairing::pair(&offer, &label, |entry| {
+            let _guard = device_reset::mutation_guard(generation)?;
+            let mut document = hub_store::load(&path)?;
+            hub_store::upsert(&mut document, entry)?;
+            Ok(hub_store::save(&path, &document)?)
+        })
     })
     .await
     .map_err(|error| CommandError {
         code: "hub_join".to_string(),
         message: error.to_string(),
-    })?;
-
-    let probe = probed.map_err(|error| CommandError {
-        code: error.code().to_string(),
-        message: error.to_string(),
-    })?;
-
-    // **붙고 나서 저장한다.** 순서가 반대면 붙지도 않는 항목이 목록에 남고,
-    // 사용자는 그것을 눌러 볼 때마다 같은 실패를 다시 겪는다.
-    {
-        let _guard = device_reset::mutation_guard(generation)?;
-        let path = hub_store_path(&app)?;
-        let mut document = hub_store::load(&path)?;
-        let saved = hub_store::HubEntry {
-            push_registration: probe.push_registration,
-            ..saved
-        };
-        hub_store::upsert(&mut document, saved)?;
-        hub_store::save(&path, &document)?;
-    }
+    })??;
 
     let mut probe = remember_layout(&app, probe, generation);
     if let Some(payload) = direct_pairing_payload {
@@ -2860,6 +2813,7 @@ fn describe(
         layout_note: None,
         direct_pairing: None,
         direct_pairing_error: None,
+        list_error: None,
         // 대답하지 못한 상자를 숨기지 않는다 — 사라진 상자는 없는 상자로 읽히고,
         // 폰을 꺼낸 이유가 그 상자일 수 있다.
         unreachable: catalog
@@ -2952,6 +2906,11 @@ pub struct HubProbe {
     pub layout_note: Option<String>,
     pub direct_pairing: Option<PairingOutcome>,
     pub direct_pairing_error: Option<CommandError>,
+    /// Why the first session list of a computer that has just been paired
+    /// could not be read ([`hub_pairing`]). `sessions` is then unread, not
+    /// empty.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub list_error: Option<CommandError>,
     pub unreachable: Vec<String>,
     /// The catalog's `push_registration`, for [`remember_push_registration`].
     /// The screen has no use for it.
@@ -3671,6 +3630,7 @@ mod tests {
     #[test]
     fn pairing_codes_keep_their_own_flows() {
         assert_eq!(pairing_flow_for("dure-hub:3?o=abc".into()), "hub");
+        assert_eq!(pairing_flow_for("dure-hub:4?o=abc".into()), "hub");
         assert_eq!(
             pairing_flow_for("hmux-pair:1?a=192.168.0.12&p=47821".into()),
             "online"

@@ -348,7 +348,12 @@ vi.mock("@tauri-apps/api/core", () => ({
           relay_offered: true,
         });
       case "hub_probe":
-        return Promise.resolve(hubProbe());
+        if (hubProbeError) return Promise.reject(hubProbeError);
+        return Promise.resolve(
+          hubProbeListError
+            ? { ...hubProbe(), sessions: [], layout: null, list_error: hubProbeListError }
+            : hubProbe(),
+        );
       case "hub_open":
         // 노트북이 꺼져 있는 상태. 이 폰은 그 컴퓨터의 로컬 세션을 못 본다.
         if (hubUnreachable) return Promise.reject(new Error("연결하지 못했습니다"));
@@ -768,6 +773,9 @@ let hubUnreachable = false;
 
 /** 참이면 `hub_open`이 `releaseHubOpen()`을 부를 때까지 답하지 않는다. */
 let holdHubOpen = false;
+let hubProbeError: { code: string; message: string } | undefined;
+/** The computer is paired, and its first session list failed with this. */
+let hubProbeListError: { code: string; message: string } | undefined;
 let releaseHubOpen: (() => void) | undefined;
 
 function hubRow() {
@@ -1039,6 +1047,8 @@ beforeEach(() => {
   hubLayouts = {};
   hubUnreachable = false;
   holdHubOpen = false;
+  hubProbeError = undefined;
+  hubProbeListError = undefined;
   releaseHubOpen = undefined;
   holdNextWritableAttach = false;
   releaseHeldWritableAttach = undefined;
@@ -5224,6 +5234,52 @@ describe("페어링한 컴퓨터", () => {
     expect(root.querySelector<HTMLTextAreaElement>(".paste__payload")?.value).toBe(
       "dure-hub:3.eyJib3hfbGFiZWwiOiLrp6Xrtoף",
     );
+  });
+
+  /** Pastes a one-time code, then presses Connect on its confirm screen. */
+  async function connectWithOneTimeCode(root: HTMLElement): Promise<void> {
+    const area = root.querySelector("textarea");
+    if (!area) throw new Error("no textarea");
+    area.value = "dure-hub:4?o=abc";
+    pick(root, ".paste__submit").click();
+    await settle();
+    pick(root, ".confirm__connect").click();
+    await settle();
+  }
+
+  it("says what to do about a one-time code the computer no longer takes", async () => {
+    hubProbeError = { code: "hub_offer_spent", message: "spent" };
+    const root = await openPairing();
+
+    await connectWithOneTimeCode(root);
+
+    expect(root.querySelector(".toast")?.textContent).toBe(
+      "This pairing code has expired or was already used. Show a new code on the computer and try again (hub_offer_spent)",
+    );
+    // Still on the confirm screen, free to go back for a new code.
+    expect(root.querySelector<HTMLButtonElement>(".confirm__connect")?.disabled).toBe(false);
+  });
+
+  /**
+   * The computer took the phone and only its first session list failed. The
+   * code is used up, so this is a pairing that worked: the person goes on to
+   * the home screen, and the list is asked for again at once.
+   */
+  it("goes on with a computer that took the phone even when its first list failed", async () => {
+    hubProbeListError = { code: "hub_unreachable", message: "lost" };
+    const root = await openPairing();
+    hubRows = [hubRow()];
+    const opened = () => invocations.filter((entry) => entry.command === "hub_open").length;
+    const before = opened();
+
+    await connectWithOneTimeCode(root);
+
+    expect(root.querySelector(".confirm__connect")).toBeNull();
+    expect(root.querySelector(".toast")?.textContent).toBe(
+      "맥북 is paired, but its sessions could not be loaded yet (hub_unreachable)",
+    );
+    expect(opened()).toBeGreaterThan(before);
+    expect(root.textContent ?? "").toContain("배선");
   });
 
   it("기기 초기화는 확인 뒤 모든 로컬 연결을 지운다", async () => {

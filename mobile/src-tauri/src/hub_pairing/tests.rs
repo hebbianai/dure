@@ -1,0 +1,385 @@
+//! The phone pairs with a test hub through its whole transport: the relay
+//! greeting, the pinned TLS session, the greeting and the documents after it.
+//! The hub keeps the rules of `dure_hub_protocol::redemption`.
+
+use super::*;
+use crate::hub_store::{self, HubDocument};
+use dure_hub_protocol::catalog::{self, HubCatalog, HUB_CATALOG_VERSION};
+use dure_hub_protocol::hello::{self, HubRequest};
+use dure_hub_protocol::relay::{RelayAnswer, RelayHello, MAX_RELAY_FRAME_BYTES};
+use dure_hub_protocol::{fingerprint, frame, offer, redemption};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use std::collections::VecDeque;
+use std::io::Write as _;
+use std::net::{TcpListener, TcpStream};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+const SECRET: &str = "one-time-secret";
+const SERVER_ID: &str = "server-1";
+
+/// Where the next connection dies, as a network would kill it.
+#[derive(Clone, Copy, PartialEq)]
+enum Dies {
+    /// The hub did what was asked, and its answer never arrives.
+    BeforeTheAck,
+    AfterTheAck,
+    /// The hub ends the session itself, with the phone already registered.
+    ClosedAfterTheAck,
+}
+
+/// What the hub knows. It redeems [`SECRET`] for one redemption.
+#[derive(Default)]
+struct Desk {
+    /// Every greeting a phone got through, in order.
+    greetings: Vec<(String, HubRequest)>,
+    /// The redemption that used the code, and the device it registered.
+    redeemed: Option<RedemptionId>,
+    /// Registered devices, by token and label.
+    devices: Vec<(String, String)>,
+    /// One per connection to come; none once it is empty.
+    dying: VecDeque<Option<Dies>>,
+}
+
+impl Desk {
+    /// The acknowledged device's label and the document after it, or nothing
+    /// for a greeting the hub refuses.
+    fn answer(&mut self, token: &str, request: &HubRequest) -> Option<(String, Vec<u8>)> {
+        let HubRequest::RedeemOfferV1 {
+            redemption_id,
+            device_label,
+        } = request
+        else {
+            let (_, label) = self.devices.iter().find(|(known, _)| known == token)?;
+            return Some((label.clone(), catalog::encode(&empty_catalog()).unwrap()));
+        };
+        if token != SECRET {
+            return None;
+        }
+        match &self.redeemed {
+            Some(first) if first != redemption_id => return None,
+            Some(_) => {}
+            None => {
+                self.redeemed = Some(redemption_id.clone());
+                self.devices
+                    .push(("issued-token".into(), device_label.clone()));
+            }
+        }
+        let (token, label) = self.devices.last()?;
+        Some((label.clone(), redemption::encode(token).unwrap()))
+    }
+}
+
+struct TestHub {
+    relay: String,
+    fingerprint: String,
+    desk: Arc<Mutex<Desk>>,
+}
+
+impl TestHub {
+    fn start() -> Self {
+        let certified = rcgen::generate_simple_self_signed(vec!["hub.invalid".into()]).unwrap();
+        let certificate = CertificateDer::from(certified.cert.der().to_vec());
+        let fingerprint = fingerprint::of_der(&certificate);
+        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
+            certified.signing_key.serialize_der(),
+        ));
+        let config = Arc::new(
+            rustls::ServerConfig::builder_with_provider(Arc::new(
+                rustls::crypto::ring::default_provider(),
+            ))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![certificate], key)
+            .unwrap(),
+        );
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let relay = listener.local_addr().unwrap().to_string();
+        let desk = Arc::new(Mutex::new(Desk::default()));
+        let served = Arc::clone(&desk);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                // A phone that leaves early fails its own test, not the hub.
+                let _ = serve(stream.unwrap(), Arc::clone(&config), &served);
+            }
+        });
+        Self {
+            relay,
+            fingerprint,
+            desk,
+        }
+    }
+
+    /// The code this hub draws, as the phone reads it.
+    fn code(&self, grant: OfferGrant) -> HubOffer {
+        let drawn = HubOffer {
+            endpoint: "192.168.0.12:47823".into(),
+            fingerprint: self.fingerprint.clone(),
+            grant,
+            box_label: "Laptop".into(),
+            relay_endpoint: Some(self.relay.clone()),
+            server_id: Some(SERVER_ID.into()),
+            direct_pairing_payload: Some("hmux-pair:1?a=192.168.0.12&p=47821".into()),
+        };
+        offer::decode(&offer::encode(&drawn)).unwrap()
+    }
+
+    fn one_time_code(&self) -> HubOffer {
+        self.code(OfferGrant::Secret(SECRET.into()))
+    }
+
+    fn desk(&self) -> std::sync::MutexGuard<'_, Desk> {
+        self.desk.lock().unwrap()
+    }
+}
+
+/// One phone: the relay joins it to the hub, then everything is the hub's own.
+fn serve(
+    mut stream: TcpStream,
+    config: Arc<rustls::ServerConfig>,
+    desk: &Mutex<Desk>,
+) -> Option<()> {
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .ok()?;
+    let relayed: RelayHello = frame::read(&mut stream, MAX_RELAY_FRAME_BYTES).ok()?;
+    assert_eq!(relayed.server_id, SERVER_ID);
+    stream
+        .write_all(&frame::encode(&RelayAnswer::Paired, MAX_RELAY_FRAME_BYTES).ok()?)
+        .ok()?;
+
+    let mut tls = rustls::StreamOwned::new(rustls::ServerConnection::new(config).ok()?, stream);
+    let hello = hello::read_hello(&mut tls).ok()?;
+    let (answer, dies) = {
+        let mut desk = desk.lock().unwrap();
+        desk.greetings
+            .push((hello.token.clone(), hello.request.clone()));
+        let dies = desk.dying.pop_front().flatten();
+        (desk.answer(&hello.token, &hello.request), dies)
+    };
+    // Returning drops the connection, as a lost network does: the phone sees
+    // it end with no `close_notify`.
+    if dies == Some(Dies::BeforeTheAck) {
+        return None;
+    }
+    if let Some((label, document)) = answer {
+        tls.write_all(&hello::encode_ack("device-1", &label).ok()?)
+            .ok()?;
+        tls.flush().ok()?;
+        if dies == Some(Dies::AfterTheAck) {
+            return None;
+        }
+        if dies != Some(Dies::ClosedAfterTheAck) {
+            tls.write_all(&document).ok()?;
+        }
+    }
+    tls.conn.send_close_notify();
+    tls.flush().ok()
+}
+
+fn empty_catalog() -> HubCatalog {
+    HubCatalog {
+        hub_catalog_version: HUB_CATALOG_VERSION,
+        layout: None,
+        push_registration: Some(2),
+        sessions: Vec::new(),
+        chat_sessions: Vec::new(),
+        unreachable: Vec::new(),
+    }
+}
+
+/// This phone's list of computers.
+struct Phone {
+    root: tempfile::TempDir,
+}
+
+impl Phone {
+    fn new() -> Self {
+        Self {
+            root: tempfile::tempdir().unwrap(),
+        }
+    }
+
+    fn store(&self) -> std::path::PathBuf {
+        self.root.path().join(hub_store::HUB_STORE_FILE)
+    }
+
+    fn saved(&self) -> Vec<HubEntry> {
+        hub_store::load(&self.store()).unwrap().hubs
+    }
+
+    fn pair(&self, offer: &HubOffer) -> Result<HubProbe, CommandError> {
+        pair(offer, "My phone", |entry| {
+            let mut document: HubDocument = hub_store::load(&self.store())?;
+            hub_store::upsert(&mut document, entry)?;
+            Ok(hub_store::save(&self.store(), &document)?)
+        })
+    }
+}
+
+/// The whole of it: the secret is sent once, to redeem; the computer lists the
+/// phone by the name it gave; and what is saved is the token the computer
+/// issued, never anything that was on its screen.
+#[test]
+fn a_one_time_code_becomes_the_token_the_computer_issues() {
+    let hub = TestHub::start();
+    let phone = Phone::new();
+
+    let probe = phone.pair(&hub.one_time_code()).expect("paired");
+
+    assert_eq!(probe.id, hub.fingerprint);
+    assert_eq!(probe.device_label, "My phone");
+    assert!(probe.list_error.is_none());
+    let saved = phone.saved();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].token, "issued-token");
+    assert_eq!(saved[0].push_registration, Some(2));
+    let stored = std::fs::read_to_string(phone.store()).unwrap();
+    assert!(!stored.contains(SECRET), "{stored}");
+
+    let desk = hub.desk();
+    assert_eq!(desk.devices, [("issued-token".into(), "My phone".into())]);
+    let tokens: Vec<&str> = desk.greetings.iter().map(|(token, _)| &**token).collect();
+    assert_eq!(tokens, [SECRET, "issued-token"]);
+    assert!(matches!(
+        desk.greetings[0].1,
+        HubRequest::RedeemOfferV1 { .. }
+    ));
+    assert_eq!(desk.greetings[1].1, HubRequest::Catalog);
+}
+
+/// Another phone was first, or the code expired: the hub closes on both the
+/// same way. The person needs a new code, not "this device was revoked".
+#[test]
+fn a_code_the_computer_no_longer_takes_says_so_and_saves_nothing() {
+    let hub = TestHub::start();
+    hub.desk().redeemed = Some("another phone's redemption".to_string().into());
+    let phone = Phone::new();
+
+    let refused = phone.pair(&hub.one_time_code()).expect_err("refused");
+
+    assert_eq!(refused.code, "hub_offer_spent");
+    assert!(phone.saved().is_empty());
+    assert_eq!(
+        hub.desk().greetings.len(),
+        1,
+        "it went on after the refusal"
+    );
+}
+
+/// The computer registered the phone and the answer was lost. Trying the same
+/// code again finishes that pairing: one device, not a second one and not a
+/// code that was used up by nobody.
+#[test]
+fn a_redemption_whose_answer_was_lost_is_finished_by_the_next_try() {
+    for dies in [
+        Dies::BeforeTheAck,
+        Dies::AfterTheAck,
+        Dies::ClosedAfterTheAck,
+    ] {
+        let hub = TestHub::start();
+        hub.desk().dying.push_back(Some(dies));
+        let phone = Phone::new();
+
+        let lost = phone.pair(&hub.one_time_code()).expect_err("lost");
+        assert_eq!(lost.code, "hub_unreachable", "{}", lost.message);
+        assert!(phone.saved().is_empty());
+        assert_eq!(hub.desk().devices.len(), 1);
+
+        phone.pair(&hub.one_time_code()).expect("paired");
+        assert_eq!(phone.saved()[0].token, "issued-token");
+        assert_eq!(hub.desk().devices.len(), 1);
+    }
+}
+
+/// Redeemed, and then the first session list failed. The token exists nowhere
+/// else and the code is used up, so the phone is paired, and says which part
+/// failed: an error would send the person for a second code.
+#[test]
+fn a_pairing_survives_a_first_list_that_fails() {
+    let hub = TestHub::start();
+    hub.desk().dying.extend([None, Some(Dies::BeforeTheAck)]);
+    let phone = Phone::new();
+
+    let probe = phone.pair(&hub.one_time_code()).expect("paired");
+
+    assert_eq!(probe.id, hub.fingerprint);
+    assert_eq!(
+        probe.list_error.expect("the list failed").code,
+        "hub_unreachable"
+    );
+    let saved = phone.saved();
+    assert_eq!(saved[0].token, "issued-token");
+    connect_to(&saved[0]).expect("the saved computer opens without the code");
+    assert_eq!(hub.desk().devices.len(), 1);
+}
+
+/// Someone who photographed this hub's code gets the person to scan a code for
+/// another computer with the same secret in it. That computer must not learn
+/// the name this hub answers to: with the secret, the name is worth the token.
+#[test]
+fn another_computer_with_a_copied_secret_learns_another_name() {
+    let (hub, other) = (TestHub::start(), TestHub::start());
+    let phone = Phone::new();
+
+    phone.pair(&other.one_time_code()).expect("paired");
+    phone.pair(&hub.one_time_code()).expect("paired");
+
+    assert!(other.desk().redeemed.is_some());
+    assert!(other.desk().redeemed != hub.desk().redeemed);
+}
+
+/// The relay, or whoever answers in its place, is not the computer on the
+/// screen. The secret is good for one use, so it must not be spent on them.
+#[test]
+fn the_secret_is_never_sent_to_another_computer() {
+    let hub = TestHub::start();
+    let mut code = hub.one_time_code();
+    code.fingerprint = fingerprint::of_der(b"the computer on the screen");
+    let phone = Phone::new();
+
+    let refused = phone.pair(&code).expect_err("not that computer");
+
+    assert_eq!(refused.code, "hub_not_this_machine");
+    assert!(hub.desk().greetings.is_empty());
+    assert!(phone.saved().is_empty());
+}
+
+/// A desktop from before one-time codes keeps pairing: its code holds the
+/// token, nothing is redeemed, and the computer is saved once it answered.
+#[test]
+fn a_code_from_an_older_desktop_pairs_with_the_token_in_it() {
+    let hub = TestHub::start();
+    let code = hub.code(OfferGrant::Token("drawn-token".into()));
+    let phone = Phone::new();
+
+    phone.pair(&code).expect_err("not registered yet");
+    assert!(phone.saved().is_empty());
+
+    hub.desk()
+        .devices
+        .push(("drawn-token".into(), "My phone".into()));
+    phone.pair(&code).expect("paired");
+
+    assert_eq!(phone.saved()[0].token, "drawn-token");
+    assert!(hub
+        .desk()
+        .greetings
+        .iter()
+        .all(|(_, request)| *request == HubRequest::Catalog));
+}
+
+#[test]
+fn a_redemption_is_named_once_per_code_and_computer() {
+    let name = |fingerprint: &str, secret: &str| {
+        serde_json::to_value(redemption_id(fingerprint, secret).unwrap()).unwrap()
+    };
+    let first = name("SHA256:a", SECRET);
+
+    assert_eq!(name("SHA256:a", SECRET), first);
+    assert_ne!(name("SHA256:a", "another secret"), first);
+    assert_ne!(name("SHA256:b", SECRET), first);
+    let written = first.as_str().expect("text");
+    assert_eq!(written.len(), 43, "32 bytes: as hard to guess as a token");
+}
