@@ -9,10 +9,11 @@
 //! session, the order of the frames, their bounds and the clocks. It moves the
 //! documents as bytes and holds no rule of a team organization. Who a hello
 //! proves and what each frame is answered is the [`TeamGate`]'s, which the host
-//! of the organizations implements.
+//! of the organizations implements. Whose places are whose is `places`'s.
 
 use crate::identity::HubCertificate;
 use crate::listener::{self, TlsConnection};
+use crate::places::{self, Holder};
 use crate::relay_dial::{self, LinkLimits, REGISTER_TIMEOUT, RelayLink, RelayRegistration};
 use crate::server::{CONNECTION_TIMEOUT, ConnectionRegistration, PRE_AUTH_BUDGET};
 use dure_hub_protocol::frame;
@@ -27,6 +28,8 @@ use std::net::TcpStream;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+pub use crate::places::TeamPlace;
+
 /// Who decides for the organizations this computer hosts.
 ///
 /// Every call comes on a thread of the hub's that serves one connection, never
@@ -36,6 +39,10 @@ use std::time::Duration;
 pub trait TeamGate: Send + Sync {
     /// Who this hello proves.
     fn admit(&self, hello: &TeamHello<'_>) -> Admission;
+
+    /// The `refused` frame that says this host is busy, and when to ask again.
+    /// The hub sends it to an admitted caller whose places are all taken.
+    fn busy(&self, retry_after: Duration) -> Vec<u8>;
 }
 
 /// What the gate makes of a hello.
@@ -130,6 +137,8 @@ pub enum TeamKind {
 pub trait TeamCaller: Send {
     /// The member's device, or the invite.
     fn id(&self) -> &str;
+    /// Whose places this connection takes.
+    fn place(&self) -> TeamPlace;
     /// The host's first frame.
     fn open(&mut self) -> Reply;
     /// [`TeamKind::Query`].
@@ -150,12 +159,6 @@ pub enum Reply {
     /// A `refused` frame. The connection ends with it.
     Refused(Vec<u8>),
 }
-
-/// How many team connections are served at a time.
-///
-/// A fixed number until members, joins and callers who proved nothing yet have
-/// places of their own. Below what the relay passes on for one server.
-const PLACES: usize = 32;
 
 /// How long a connection may take. The contract's values outside tests.
 #[derive(Clone, Copy)]
@@ -185,9 +188,6 @@ const CLOCKS: Clocks = Clocks {
 /// gives a gate that admits nobody and takes as long over it. Were the link
 /// stopped instead, the relay would say "offline", and anyone with the name could
 /// tell a computer that hosts nothing from one that does not know them.
-///
-/// Nothing may call it yet: callers who proved nothing, members and joins share
-/// the same [`PLACES`], so a stranger with the name could keep members out.
 pub fn start(
     link: &Arc<RelayLink>,
     endpoint: String,
@@ -213,7 +213,7 @@ fn start_with(
     faults: Arc<TeamFaults>,
     clocks: Clocks,
 ) {
-    let limits = LinkLimits::new(PLACES, clocks.hello, clocks.pairing);
+    let limits = LinkLimits::new(places::TEAM, clocks.hello, clocks.pairing);
     let serve = move |paired, connection: ConnectionRegistration| {
         serve(
             paired,
@@ -260,18 +260,35 @@ fn serve(
         Admission::Unknown => return end_in_order(&mut tls),
         Admission::NotJudged => return,
     };
-    connection.belongs_to(caller.id());
     // The deadline for proving oneself becomes the one for the whole call.
-    connection.allow(clocks.call);
+    let holder = Holder::team(caller.place(), &call.organization_id, caller.id());
+    let placed = connection.prove(holder, Some(clocks.call));
     let Ok(ack) = hello::encode_ack(caller.id(), "") else {
         return;
     };
     if tls.write_all(&ack).and_then(|()| tls.flush()).is_err() {
         return;
     }
-    if exchange(&mut tls, caller.as_mut(), &call).is_some() {
+    let done = if placed {
+        exchange(&mut tls, caller.as_mut(), &call)
+    } else {
+        let busy = Reply::Refused(gate.busy(retry_after()));
+        write(&mut tls, busy, MAX_TEAM_REQUEST_BYTES).map(|_| ())
+    };
+    if done.is_some() {
         end_in_order(&mut tls);
     }
+}
+
+/// Two to six seconds. A place is free again after a call or two, and callers who
+/// were turned away together should not come back together.
+fn retry_after() -> Duration {
+    let mut random = [0; 2];
+    let spread = match getrandom::fill(&mut random) {
+        Ok(()) => u64::from(u16::from_be_bytes(random)) % 4001,
+        Err(_) => 2000,
+    };
+    Duration::from_millis(2000 + spread)
 }
 
 /// What a hello on this link may ask for.

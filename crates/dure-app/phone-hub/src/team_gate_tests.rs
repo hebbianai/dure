@@ -5,11 +5,9 @@
 use super::*;
 use crate::identity::load_or_create_certificate;
 use crate::test_phone;
+use crate::test_relay::OddRelay;
 use dure_hub_client::team::{CommandCall, JoinCall, QueryCall, TeamClocks, TeamHost, Watch};
 use dure_hub_client::{HubAddress, HubClientError, HubPin};
-use dure_hub_protocol::relay::{
-    MAX_RELAY_FRAME_BYTES, RELAY_PROTOCOL_VERSION, RelayChallenge, RelayControlEvent, encode_nonce,
-};
 use std::io::{ErrorKind, Read as _};
 use std::net::TcpListener;
 use std::sync::Mutex;
@@ -24,14 +22,19 @@ const QUERY: &[u8] = br#"{ "frame": "query" }"#;
 
 type Script = dyn Fn(&str, &[&[u8]]) -> Reply + Send + Sync;
 
-/// Admits `mdev-1` when it signed this session as [`token`] does, and answers
-/// with a script. For `mdev-broken` it fails, and it knows nobody else.
+/// Admits whoever signed this session as [`token`] does, and answers with a
+/// script: `mdev-…` as a member, `gone-…` as a removed device and `inv-…` as an
+/// invite. For `mdev-broken` it fails, and it knows nobody else.
 struct ScriptedGate {
     script: Arc<Script>,
     asked: Mutex<Sender<(String, TeamKind, String)>>,
 }
 
-struct ScriptedCaller(Arc<Script>);
+struct ScriptedCaller {
+    id: String,
+    place: TeamPlace,
+    script: Arc<Script>,
+}
 
 impl TeamGate for ScriptedGate {
     fn admit(&self, hello: &TeamHello<'_>) -> Admission {
@@ -41,34 +44,52 @@ impl TeamGate for ScriptedGate {
             hello.token.to_string(),
         );
         let _ = self.asked.lock().unwrap().send(asked);
-        if hello.token == token("mdev-1", hello.session) {
-            Admission::Admitted(Box::new(ScriptedCaller(Arc::clone(&self.script))))
-        } else if hello.token == token("mdev-broken", hello.session) {
-            Admission::NotJudged
-        } else {
-            Admission::Unknown
+        let id = hello.token.split('.').nth(1).unwrap_or_default();
+        if hello.token != token(id, hello.session) {
+            return Admission::Unknown;
         }
+        let place = match id.split('-').next() {
+            _ if id == "mdev-broken" => return Admission::NotJudged,
+            _ if id == "mdev-unknown" => return Admission::Unknown,
+            Some("mdev") => TeamPlace::Member,
+            Some("gone") => TeamPlace::Removed,
+            Some("inv") => TeamPlace::Join,
+            _ => return Admission::Unknown,
+        };
+        Admission::Admitted(Box::new(ScriptedCaller {
+            id: id.to_string(),
+            place,
+            script: Arc::clone(&self.script),
+        }))
+    }
+
+    fn busy(&self, retry_after: Duration) -> Vec<u8> {
+        let after = retry_after.as_millis();
+        format!(r#"{{"frame":"refused","retryAfterMs":{after}}}"#).into_bytes()
     }
 }
 
 impl TeamCaller for ScriptedCaller {
     fn id(&self) -> &str {
-        "mdev-1"
+        &self.id
+    }
+    fn place(&self) -> TeamPlace {
+        self.place
     }
     fn open(&mut self) -> Reply {
-        (self.0)("open", &[])
+        (self.script)("open", &[])
     }
     fn query(&mut self, query: &[u8]) -> Reply {
-        (self.0)("query", &[query])
+        (self.script)("query", &[query])
     }
     fn command(&mut self, client_id: &str, command: &[u8], attestation: &[u8]) -> Reply {
-        (self.0)("command", &[client_id.as_bytes(), command, attestation])
+        (self.script)("command", &[client_id.as_bytes(), command, attestation])
     }
     fn commit(&mut self, commit: &[u8]) -> Reply {
-        (self.0)("commit", &[commit])
+        (self.script)("commit", &[commit])
     }
     fn request(&mut self, request: &[u8]) -> Reply {
-        (self.0)("request", &[request])
+        (self.script)("request", &[request])
     }
 }
 
@@ -326,7 +347,7 @@ fn a_gate_that_panics_costs_one_connection_and_no_place() {
         ("query", [b"{\"frame\":\"panic\"}"]) => panic!("the scripted panic"),
         _ => frame_of(br#"{"frame":"answer"}"#),
     });
-    for _ in 0..PLACES + 1 {
+    for _ in 0..places::TEAM.threads() + 1 {
         let call = QueryCall::open(&hosted.host, sign).expect("a place is free");
         let outcome = call.ask(br#"{"frame":"panic"}"#);
         assert_eq!(outcome, Err(HubClientError::ConnectionLost));
@@ -468,49 +489,47 @@ fn a_caller_who_says_nothing_is_let_go_without_the_hosts_word() {
     assert_eq!(call.ask(QUERY), Err(HubClientError::ConnectionLost));
 }
 
-/// A relay announces callers and never answers the hub's dials. Each place comes
-/// back at the deadline, and a stop does not wait for the relay.
+/// A relay announces callers and never answers the hub's dials. A dial ends at its
+/// deadline, more callers than there are places are still dialled for, and a stop
+/// does not wait for the relay.
 #[test]
 fn a_relay_that_stays_quiet_keeps_no_place_and_no_stop() {
-    let home = tempfile::tempdir().unwrap();
-    let certificate = Arc::new(load_or_create_certificate(home.path()).unwrap());
-    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    let endpoint = listener.local_addr().unwrap().to_string();
-    let (dialled, dials) = channel();
-    std::thread::spawn(move || {
-        let (mut control, _) = listener.accept().unwrap();
-        register_anyone(&mut control);
-        let _held = announce_to_no_end(&mut control, &listener, &dialled);
-    });
-    let link = Arc::new(RelayLink::default());
-    let gate = ScriptedGate {
-        script: Arc::new(|method, _| panic!("{method}")),
-        asked: Mutex::new(channel().0),
+    let pairing = Duration::from_secs(2);
+    let quiet = |callers| {
+        let relay = OddRelay::start(callers, false);
+        let home = tempfile::tempdir().unwrap();
+        let certificate = Arc::new(load_or_create_certificate(home.path()).unwrap());
+        let link = Arc::new(RelayLink::default());
+        let gate = ScriptedGate {
+            script: Arc::new(|method, _| panic!("{method}")),
+            asked: Mutex::new(channel().0),
+        };
+        let registration = RelayRegistration {
+            endpoint: relay.endpoint.clone(),
+            server_id: SERVER_ID.to_string(),
+            certificate: Arc::clone(&certificate),
+        };
+        let tls = listener::server_config(&certificate).unwrap();
+        let clocks = Clocks { pairing, ..CLOCKS };
+        let gate = Arc::new(gate);
+        start_with(&link, registration, tls, gate, Arc::default(), clocks);
+        (relay, link)
     };
-    let clocks = Clocks {
-        pairing: Duration::from_secs(2),
-        ..CLOCKS
-    };
-    let registration = RelayRegistration {
-        endpoint,
-        server_id: SERVER_ID.to_string(),
-        certificate: Arc::clone(&certificate),
-    };
-    let tls = listener::server_config(&certificate).unwrap();
-    start_with(
-        &link,
-        registration,
-        tls,
-        Arc::new(gate),
-        Arc::default(),
-        clocks,
-    );
+    let wait = Duration::from_secs(30);
 
-    // One more than there are places: one of them came back.
-    for _ in 0..=PLACES {
-        dials
-            .recv_timeout(Duration::from_secs(30))
-            .expect("another dial");
+    let (relay, link) = quiet(1);
+    let (_, mut dial) = relay.dials.recv_timeout(wait).expect("a dial");
+    let started = Instant::now();
+    assert!(matches!(dial.read(&mut [0]), Ok(0)));
+    assert!(started.elapsed() < pairing * 4, "{:?}", started.elapsed());
+    link.stop();
+    link.join();
+
+    let callers = places::TEAM.threads() * 2;
+    let (relay, link) = quiet(callers);
+    let mut held = Vec::new();
+    for _ in 0..callers {
+        held.push(relay.dials.recv_timeout(wait).expect("another dial"));
     }
     let stopped = Instant::now();
     link.stop();
@@ -518,43 +537,87 @@ fn a_relay_that_stays_quiet_keeps_no_place_and_no_stop() {
     assert!(stopped.elapsed() < Duration::from_secs(10));
 }
 
-/// The relay's side of a registration, without looking at the proof.
-fn register_anyone(control: &mut TcpStream) {
-    frame::read_bytes(control, MAX_RELAY_FRAME_BYTES).unwrap();
-    let challenge = RelayChallenge {
-        relay_protocol_version: RELAY_PROTOCOL_VERSION,
-        nonce: encode_nonce(&[1; 32]),
-    };
-    let challenge = frame::encode(&challenge, MAX_RELAY_FRAME_BYTES).unwrap();
-    control.write_all(&challenge).unwrap();
-    frame::read_bytes(control, MAX_RELAY_FRAME_BYTES).unwrap();
-    let registered = frame::encode(&RelayControlEvent::Registered, MAX_RELAY_FRAME_BYTES).unwrap();
-    control.write_all(&registered).unwrap();
+/// Whoever dials and proves nothing shares a pool, and the oldest of them goes. A
+/// member comes in past any number of them.
+#[test]
+fn strangers_who_say_nothing_keep_no_member_out() {
+    let hosted = Hosted::start(answering);
+    let mut strangers: Vec<_> = (0..places::TEAM.unproved * 2)
+        .map(|_| hosted.session())
+        .collect();
+    let call = QueryCall::open(&hosted.host, sign).expect("a member comes in");
+    assert!(call.ask(QUERY).is_ok());
+    assert_eq!(end_of(&mut strangers[0]), End::Cut);
 }
 
-/// Announce callers until the hub leaves, holding every dial and answering none.
-fn announce_to_no_end(
-    control: &mut TcpStream,
-    listener: &TcpListener,
-    dialled: &Sender<()>,
-) -> Vec<TcpStream> {
-    let mut held = Vec::new();
-    listener.set_nonblocking(true).unwrap();
-    for caller in 0.. {
-        let incoming = RelayControlEvent::Incoming {
-            connection_id: format!("caller-{caller}"),
-        };
-        let incoming = frame::encode(&incoming, MAX_RELAY_FRAME_BYTES).unwrap();
-        if control.write_all(&incoming).is_err() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-        while let Ok((data, _)) = listener.accept() {
-            held.push(data);
-            let _ = dialled.send(());
-        }
+/// One member's app uses up its own places, and is told when to come back.
+#[test]
+fn a_device_whose_places_are_taken_is_told_the_host_is_busy() {
+    let hosted = Hosted::start(answering);
+    let held: Vec<_> = (0..8)
+        .map(|_| QueryCall::open(&hosted.host, as_caller("mdev-1")).expect("a place"))
+        .collect();
+    let after = busy(QueryCall::open(&hosted.host, as_caller("mdev-1")).err());
+    assert!((2000..=6000).contains(&after), "{after} ms");
+    let waits: BTreeSet<_> = (0..8)
+        .map(|_| busy(QueryCall::open(&hosted.host, as_caller("mdev-1")).err()))
+        .collect();
+    assert!(waits.len() > 1, "everyone is told to come back at once");
+
+    QueryCall::open(&hosted.host, as_caller("mdev-2")).expect("another member's place");
+    drop(held);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while QueryCall::open(&hosted.host, as_caller("mdev-1")).is_err() {
+        assert!(Instant::now() < deadline, "no place came back");
+        std::thread::sleep(Duration::from_millis(50));
     }
-    held
+}
+
+/// One join for an invite and two for an organization, and a removed device or two.
+/// However long they stay, no member is told that the host is busy.
+#[test]
+fn idle_joins_and_removed_devices_make_no_member_wait() {
+    let hosted = Hosted::start(answering);
+    let join = |invite| JoinCall::open(&hosted.host, as_caller(invite));
+    let _joins = [
+        join("inv-1").expect("a join"),
+        join("inv-2").expect("a join"),
+    ];
+    busy(join("inv-1").err());
+    busy(join("inv-3").err());
+    let gone = |device| QueryCall::open(&hosted.host, as_caller(device));
+    let _gone = [gone("gone-1").expect("told"), gone("gone-2").expect("told")];
+    busy(gone("gone-1").err());
+    busy(gone("gone-3").err());
+
+    let members: Vec<_> = (0..32)
+        .map(|device| {
+            let device = format!("mdev-{device}");
+            QueryCall::open(&hosted.host, move |session| Ok(token(&device, session)))
+        })
+        .collect();
+    assert!(members.iter().all(Result::is_ok));
+    busy(QueryCall::open(&hosted.host, as_caller("mdev-33")).err());
+}
+
+fn answering(method: &str, _: &[&[u8]]) -> Reply {
+    frame_of(match method {
+        "open" => OPEN,
+        _ => br#"{"frame":"answer"}"#,
+    })
+}
+
+fn as_caller(id: &'static str) -> impl FnOnce(&SessionValue) -> Result<String, String> {
+    move |session| Ok(token(id, session))
+}
+
+/// The milliseconds a busy host asked for.
+fn busy(outcome: Option<HubClientError>) -> u64 {
+    let Some(HubClientError::Refused(frame)) = outcome else {
+        panic!("not refused: {outcome:?}");
+    };
+    let frame: serde_json::Value = serde_json::from_slice(&frame).unwrap();
+    frame["retryAfterMs"].as_u64().expect("when to come back")
 }
 
 /// The call has one end, though each of its reads stays short.
