@@ -41,7 +41,7 @@ pub fn dispatch(host: &Host<'_>, delivery: &Delivery, now_ms: i64) -> Dispatch {
     let recipient = host.standing(&delivery.principal);
     // A person is asked about on any device of theirs: the delivery does
     // not say which one they wrote from.
-    let still_reaches = host.allows_anywhere(&reaching, action::MENTION_AGENT, &place, &context);
+    let still_reaches = host.allows_anywhere(&reaching, action::MENTION_AGENT, &place, now_ms);
     let still_seated = host.allows(
         &recipient,
         action::of(action::CONVERSATION_READ),

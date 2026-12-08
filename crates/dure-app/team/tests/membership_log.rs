@@ -5,19 +5,20 @@ mod support;
 
 use dure_team::conversation::{MAX_NAME_BYTES, Range, Visibility};
 use dure_team::host::{
-    Answer, Command, Effect, HostFacts, JoinerFrame, Logged, MAX_REVOKED_ENTRIES, Query, Refusal,
-    Reply,
+    Answer, Caller, Command, Effect, HostFacts, JoinerFrame, Logged, MAX_REVOKED_ENTRIES, Query,
+    Refusal, Reply,
 };
 use dure_team::id::{DeviceId, DeviceKind, Handle, PrincipalId, ResourceId, ResourceKind};
 use dure_team::identity::{
     Change, Departed, DeviceCertificate, LogEntry, LogHead, Member, MemberDevice, Membership, Trust,
 };
+use dure_team::memory::{Link, LinkRefusal, MemoryHome};
 use dure_team::policy::{Attested, DenyReason, MAX_PAGE, PolicyFacts};
 use dure_team::principal::Standing;
 use dure_team::resource::{ResourceRef, Scope};
 use support::keys::TestKeys;
 use support::member::{DAY, Team, entry, role, signed};
-use support::world::{HARBOR, NOW, conversation, org};
+use support::world::{HARBOR, NOW, conversation, home, org};
 
 fn harbor() -> ResourceRef {
     ResourceRef::new(
@@ -273,6 +274,52 @@ fn only_an_owner_who_is_there_removes_anyone() {
             Err(Refusal::Denied(reason))
         );
     }
+}
+
+/// That someone is there is their device's to prove. What comes from no
+/// device proved nothing, whatever it says: not a request without one, and
+/// not a person's own backend.
+#[test]
+fn a_request_from_no_device_confirms_nothing() {
+    let mut team = team();
+    let commands = [
+        Command::Invite {
+            statement: team.invitation("mina", "a key", "organization.owner", &[]),
+        },
+        team.removal("mina", "vera"),
+    ];
+    let unproved = Refusal::Denied(DenyReason::NeedsAttestation);
+    let written = team.host.head();
+    let mut backend = MemoryHome::new(home("home-mina"));
+    backend.join(org(HARBOR), team.id("mina"));
+    for command in &commands {
+        for through in [None, Some(home("home-mina"))] {
+            let caller = Caller {
+                device: None,
+                home: through,
+                ..team.caller("mina", Attested::Present)
+            };
+            let ran = team.host.run(&team.policy, &caller, command);
+            assert_eq!(ran, Err(unproved.clone()));
+        }
+        let person = team.id("mina");
+        let mut link = Link {
+            policy: &team.policy,
+            host: &mut team.host,
+            home: &mut backend,
+            person,
+        };
+        let sent = link.as_person(command, NOW);
+        assert_eq!(sent, Err(LinkRefusal::Host(unproved.clone())));
+    }
+    assert_eq!(team.host.head(), written);
+    assert_eq!(team.standing("vera"), Some(Standing::Active));
+    // On her own device the same two are done.
+    for command in &commands {
+        let ran = team.run("mina", command);
+        assert!(ran.is_ok(), "{ran:?}");
+    }
+    assert_eq!(team.standing("vera"), Some(Standing::Removed));
 }
 
 #[test]

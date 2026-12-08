@@ -63,9 +63,7 @@ pub use watch::{Event, MAX_BEHIND, Sent, Watched};
 use crate::id::{Action, DeviceId, OrgId, PrincipalId, ResourceId};
 use crate::identity::IdentityKeys;
 use crate::names::{action, kind};
-use crate::policy::{
-    AccessRequest, Actor, Allowance, Attested, Context, Decision, Policy, authorize,
-};
+use crate::policy::{AccessRequest, Actor, Allowance, Context, Decision, Policy, authorize, could};
 use crate::resource::{ResourceRef, Scope};
 
 /// One organization on its host: the vocabulary, the facts, which
@@ -146,6 +144,25 @@ impl Host<'_> {
         self.decision(actor, action, resource, context).is_allowed()
     }
 
+    /// Whether `actor` could do `name` on `resource` at `now_ms`, were they
+    /// to confirm it ([`could`]). Never asked about a request that came in.
+    fn could(
+        &self,
+        actor: &Actor,
+        name: &'static str,
+        resource: &ResourceRef,
+        now_ms: i64,
+    ) -> bool {
+        could(
+            self.policy,
+            self.facts,
+            actor,
+            &action::of(name),
+            resource,
+            now_ms,
+        )
+    }
+
     /// Where `actor` may do `name` on `resource`: asked about someone as
     /// they are, not as one request of theirs came in, so whatever device
     /// the actor is on does not count. They are asked about as themselves,
@@ -160,21 +177,21 @@ impl Host<'_> {
         actor: &Actor,
         name: &'static str,
         resource: &ResourceRef,
-        context: &Context,
+        now_ms: i64,
     ) -> Allowed {
         let on = |device: Option<DeviceId>| {
             let there = Actor {
                 device,
                 ..actor.clone()
             };
-            self.allows(&there, action::of(name), resource, context)
+            self.could(&there, name, resource, now_ms)
         };
         if on(None) {
             return Allowed::Anywhere;
         }
         let devices: Vec<DeviceId> = self
             .facts
-            .devices_of(&actor.principal, context.now_ms, MAX_DEVICES_ASKED)
+            .devices_of(&actor.principal, now_ms, MAX_DEVICES_ASKED)
             .into_iter()
             .filter(|device| on(Some(device.clone())))
             .collect();
@@ -192,14 +209,14 @@ impl Host<'_> {
         actor: &Actor,
         name: &'static str,
         resource: &ResourceRef,
-        context: &Context,
+        now_ms: i64,
     ) -> bool {
-        self.allowed_on(actor, name, resource, context) != Allowed::Nowhere
+        self.allowed_on(actor, name, resource, now_ms) != Allowed::Nowhere
     }
 
     /// Where `principal` may do `name` on `resource` at `now_ms`, asked
-    /// about what they are and not about a request of theirs: as
-    /// themselves and as if they had confirmed it ([`Host::allowed_on`]).
+    /// about what they are and not about a request of theirs
+    /// ([`Host::allowed_on`]).
     fn may_on(
         &self,
         principal: &PrincipalId,
@@ -207,11 +224,7 @@ impl Host<'_> {
         resource: &ResourceRef,
         now_ms: i64,
     ) -> Allowed {
-        let confirmed = Context {
-            now_ms,
-            attested: Attested::Present,
-        };
-        self.allowed_on(&self.standing(principal), name, resource, &confirmed)
+        self.allowed_on(&self.standing(principal), name, resource, now_ms)
     }
 
     /// Whether `principal` may do `name` on `resource` at `now_ms`, on any
