@@ -22,6 +22,19 @@ pub struct KeyUses {
     settled: u64,
 }
 
+/// What the host's number says about a key.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Use {
+    /// The app's own hellos explain it.
+    Own,
+    /// The key was also used somewhere else.
+    Elsewhere,
+    /// The host went back to an older copy of its records. It says nothing
+    /// about the key, and the host may lack entries of the membership log
+    /// that the app has.
+    HostWentBack,
+}
+
 /// One hello of the app's own, from when it was sent until it ended.
 #[derive(Debug)]
 #[must_use = "a hello ends with a number or without one"]
@@ -42,21 +55,25 @@ impl KeyUses {
         }
     }
 
-    /// The host opened a session for `hello` and said its number. Whether
-    /// the key was also used somewhere else: this notices it, once, and does
-    /// not prevent it.
-    pub fn opened(&mut self, hello: SentHello, uses: u64) -> bool {
-        let elsewhere = uses > self.counted.saturating_add(self.unexplained());
-        // A number above the one known when the hello was sent is only late
-        // when a newer one overtook it. Any other lower number is a host
-        // that went back to an older copy, and counting starts from there.
-        let late = hello.counted < uses && uses < self.counted;
-        if !late {
+    /// The host opened a session for `hello` and said its number. A use
+    /// somewhere else is noticed once, and not prevented.
+    pub fn opened(&mut self, hello: SentHello, uses: u64) -> Use {
+        // The host's number only rises, so it is above the one known when
+        // the hello was sent, unless the host went back.
+        let found = if uses <= hello.counted {
+            Use::HostWentBack
+        } else if uses > self.counted.saturating_add(self.unexplained()) {
+            Use::Elsewhere
+        } else {
+            Use::Own
+        };
+        // Otherwise a lower number was overtaken by a newer one.
+        if found == Use::HostWentBack || uses > self.counted {
             self.counted = uses;
         }
         self.waiting = self.waiting.saturating_sub(1);
         self.settled = self.settled.max(hello.unanswered);
-        elsewhere
+        found
     }
 
     /// `hello` ended without a number: refused, or the connection was lost.
@@ -107,7 +124,7 @@ mod tests {
     use super::*;
 
     /// One hello after another, each answered.
-    fn one(uses: &mut KeyUses, number: u64) -> bool {
+    fn one(uses: &mut KeyUses, number: u64) -> Use {
         let hello = uses.send();
         uses.opened(hello, number)
     }
@@ -115,9 +132,9 @@ mod tests {
     #[test]
     fn a_use_the_app_did_not_make_is_noticed_once() {
         let mut uses = KeyUses::default();
-        assert!(!one(&mut uses, 1));
-        assert!(one(&mut uses, 3));
-        assert!(!one(&mut uses, 4));
+        assert_eq!(one(&mut uses, 1), Use::Own);
+        assert_eq!(one(&mut uses, 3), Use::Elsewhere);
+        assert_eq!(one(&mut uses, 4), Use::Own);
     }
 
     #[test]
@@ -125,11 +142,11 @@ mod tests {
         for answers in [[1, 2], [2, 1]] {
             let mut uses = KeyUses::default();
             let (first, second) = (uses.send(), uses.send());
-            assert!(!uses.opened(first, answers[0]));
-            assert!(!uses.opened(second, answers[1]));
-            assert!(!one(&mut uses, 3), "{answers:?}");
+            assert_eq!(uses.opened(first, answers[0]), Use::Own);
+            assert_eq!(uses.opened(second, answers[1]), Use::Own);
+            assert_eq!(one(&mut uses, 3), Use::Own, "{answers:?}");
             // And nothing is left over for someone else to hide behind.
-            assert!(one(&mut uses, 5), "{answers:?}");
+            assert_eq!(one(&mut uses, 5), Use::Elsewhere, "{answers:?}");
         }
     }
 
@@ -137,8 +154,8 @@ mod tests {
     fn a_foreign_use_is_noticed_among_several_connections() {
         let mut uses = KeyUses::default();
         let (first, second) = (uses.send(), uses.send());
-        assert!(!uses.opened(first, 2));
-        assert!(uses.opened(second, 4));
+        assert_eq!(uses.opened(first, 2), Use::Own);
+        assert_eq!(uses.opened(second, 4), Use::Elsewhere);
     }
 
     #[test]
@@ -147,38 +164,38 @@ mod tests {
         let mut uses = KeyUses::default();
         let lost = uses.send();
         uses.unanswered(lost);
-        assert!(!one(&mut uses, 1));
-        assert!(one(&mut uses, 3));
+        assert_eq!(one(&mut uses, 1), Use::Own);
+        assert_eq!(one(&mut uses, 3), Use::Elsewhere);
 
         // One that was lost while another waited may be counted after it.
         let mut uses = KeyUses::default();
         let (watch, query) = (uses.send(), uses.send());
         uses.unanswered(query);
-        assert!(!uses.opened(watch, 1));
-        assert!(!one(&mut uses, 3));
-        assert!(one(&mut uses, 5));
+        assert_eq!(uses.opened(watch, 1), Use::Own);
+        assert_eq!(one(&mut uses, 3), Use::Own);
+        assert_eq!(one(&mut uses, 5), Use::Elsewhere);
     }
 
     #[test]
-    fn a_host_restored_from_an_older_copy_says_nothing_about_the_key() {
+    fn a_host_restored_from_an_older_copy_is_told_from_an_overtaken_answer() {
         let mut uses = KeyUses::default();
         for number in 1..=9 {
-            assert!(!one(&mut uses, number));
+            assert_eq!(one(&mut uses, number), Use::Own);
         }
-        assert!(!one(&mut uses, 4));
-        assert!(!one(&mut uses, 5));
-        assert!(one(&mut uses, 7));
+        assert_eq!(one(&mut uses, 4), Use::HostWentBack);
+        assert_eq!(one(&mut uses, 5), Use::Own);
+        assert_eq!(one(&mut uses, 7), Use::Elsewhere);
     }
 
     #[test]
     fn a_hello_that_waited_when_the_app_quit_still_explains_one_use() {
         let mut uses = KeyUses::default();
-        assert!(!one(&mut uses, 1));
+        assert_eq!(one(&mut uses, 1), Use::Own);
         let _waiting = uses.send();
         let saved = serde_json::to_value(uses).expect("encodes");
         assert_eq!(saved, serde_json::json!({"counted": 1, "unanswered": 1}));
         let mut uses: KeyUses = serde_json::from_value(saved).expect("reads");
-        assert!(!one(&mut uses, 3));
-        assert!(one(&mut uses, 5));
+        assert_eq!(one(&mut uses, 3), Use::Own);
+        assert_eq!(one(&mut uses, 5), Use::Elsewhere);
     }
 }

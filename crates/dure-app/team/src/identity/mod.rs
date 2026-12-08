@@ -11,24 +11,31 @@ mod credential;
 pub(crate) mod hex;
 mod input;
 mod join;
+mod log;
 mod signature;
+mod statement;
 mod uses;
 mod verify;
 
 use std::fmt;
 
 pub use attestation::{Attestation, SentCommand};
-pub use certificate::{
-    Departed, Departure, DepartureKind, DeviceCertificate, Invitation, InviteStatement,
-    JoinRequest, Joiner, Member, MemberCertificate, MemberDevice, Signed, Statement,
-};
+pub use certificate::{DeviceCertificate, Invitation, InviteStatement, MemberDevice};
 pub use credential::{Credential, HostFingerprint, Opener, Session};
 pub(crate) use hex::hex_bytes;
 pub use input::SigningInput;
-pub use join::{Commitment, JoinCode, JoinerKeys, Random};
-pub use signature::{MessageName, MessageSignature, NotSigned, Version, Written};
-pub use uses::{KeyUses, SentHello};
-pub use verify::{Author, Trust, Unverified};
+pub use join::{
+    Commitment, CommittedJoin, Introduction, JoinAnswer, JoinCode, JoinRequest, Joiner, JoinerKeys,
+    Random,
+};
+pub use log::{
+    Change, Departed, Entry, EntryHash, LogEntry, LogHead, LoggedPerson, Member, Membership,
+    MembershipLog,
+};
+pub use signature::{Content, MessageName, MessageSignature, Place, Version, Written};
+pub use statement::{NotSigned, Signed, Statement};
+pub use uses::{KeyUses, SentHello, Use};
+pub use verify::{InvalidEntry, Trust, Unverified};
 
 /// Why a text is not the key, signature or credential it was offered as.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
