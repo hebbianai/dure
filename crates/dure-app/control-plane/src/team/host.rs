@@ -150,6 +150,7 @@ impl TeamHost {
     /// Hosts the organizations kept in `home` for as long as `lock` is held,
     /// once it has a route.
     pub(crate) fn open(home: TeamHome, _lock: &HostLock, clock: Clock) -> Self {
+        home.sweep_tombstones();
         Self {
             home,
             clock,
@@ -405,6 +406,7 @@ impl TeamHost {
     /// [`SEAL_WITHIN_MS`] since it was asked for, or whose asking was never
     /// recorded. The caller holds `changing`.
     async fn sweep(&self) {
+        self.home.sweep_tombstones();
         let Ok(kept) = self.home.kept() else {
             return;
         };

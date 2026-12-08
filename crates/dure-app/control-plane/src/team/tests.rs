@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::ops::Deref;
-use std::os::unix::fs::{PermissionsExt as _, symlink};
+use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -285,7 +285,7 @@ async fn a_directory_is_pinned_to_the_organization_it_is_named_for() {
     drop(first);
 
     let team_home = hosted(dure_home.path());
-    let impostor = OrgId::new("org-impostor").unwrap();
+    let impostor = OrgId::new(format!("org-{}", "1f".repeat(16))).unwrap();
     fs::create_dir(team_home.join(impostor.as_str())).unwrap();
     fs::set_permissions(
         team_home.join(impostor.as_str()),
@@ -315,7 +315,7 @@ async fn a_directory_is_pinned_to_the_organization_it_is_named_for() {
             "an organization beside a refused one is served",
         );
     }
-    let never_made = OrgId::new("org-never-made").unwrap();
+    let never_made = OrgId::new(format!("org-{}", "0e".repeat(16))).unwrap();
     assert!(matches!(
         host.ask(&never_made, proven(), conversations()).await,
         Err(TeamHostError::Unknown)
@@ -482,12 +482,89 @@ async fn what_the_app_keeps_as_a_member_is_no_hosted_organization() {
 fn a_directory_is_never_made_twice() {
     let dure_home = tempfile::tempdir().unwrap();
     let home = TeamHome::in_dure_home(dure_home.path());
-    let organization = OrgId::new("org-harbor").unwrap();
+    let organization = OrgId::new(format!("org-{}", "5a".repeat(16))).unwrap();
     let directory = home.make(&organization).unwrap();
     fs::write(directory.join("team.sqlite3"), b"kept").unwrap();
 
     assert!(home.make(&organization).is_err());
     assert_eq!(fs::read(directory.join("team.sqlite3")).unwrap(), b"kept");
+}
+
+/// Only an id spelled as this host makes them names an organization kept
+/// here. On a disk that does not tell letter cases apart, another spelling
+/// of a kept id would otherwise find it.
+#[test]
+fn only_an_id_this_host_makes_is_looked_for() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let home = TeamHome::in_dure_home(dure_home.path());
+    let (made, _) = home.make_new().unwrap();
+    assert!(super::home::minted(&made));
+    let spelled = OrgId::new(made.as_str().to_uppercase().replacen("ORG", "org", 1)).unwrap();
+    let named = OrgId::new("org-harbor").unwrap();
+    assert!(!super::home::minted(&spelled));
+    assert!(!super::home::minted(&named));
+    // Made by hand, as any program of the owner's could.
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(hosted(dure_home.path()).join(named.as_str()))
+        .unwrap();
+    assert!(home.make(&named).is_err());
+    for other in [&spelled, &named] {
+        assert!(matches!(
+            home.directory_of(other),
+            Err(super::home::NotKept::Missing)
+        ));
+    }
+    assert_eq!(home.kept().unwrap(), vec![made]);
+}
+
+/// What a deleted organization's directory leaves while it is removed.
+fn tombstones(dure_home: &Path) -> Vec<String> {
+    fs::read_dir(hosted(dure_home))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.starts_with(".deleted-"))
+        .collect()
+}
+
+/// A delete that stopped right after its rename leaves the store in a
+/// tombstone: no host opens, lists or serves it as an organization, and
+/// the next host takes it away when hosting opens and when it lists.
+#[tokio::test]
+async fn a_delete_that_stopped_half_way_leaves_nothing_to_open() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let first = host(dure_home.path(), fixed(NOW)).await;
+    let organization = organization(&first).await;
+    first.close().await;
+    drop(first);
+    let home = TeamHome::in_dure_home(dure_home.path());
+    let directory = home.directory_of(&organization).unwrap();
+    let tombstone = home.retire(&directory, &organization).unwrap();
+    assert!(
+        tombstone.join("team.sqlite3").exists(),
+        "the store is in it"
+    );
+
+    let next = host(dure_home.path(), fixed(NOW)).await;
+    assert!(
+        tombstones(dure_home.path()).is_empty(),
+        "opening took it away"
+    );
+    assert!(next.list().await.unwrap().is_empty());
+    assert!(matches!(
+        next.ask(&organization, proven(), conversations()).await,
+        Err(TeamHostError::Unknown)
+    ));
+    // One left while this host runs goes when it next lists.
+    let later = hosted(dure_home.path()).join(".deleted-org-later-00");
+    fs::DirBuilder::new().mode(0o700).create(&later).unwrap();
+    fs::write(later.join("team.sqlite3"), b"kept").unwrap();
+    assert!(next.list().await.unwrap().is_empty());
+    assert!(
+        tombstones(dure_home.path()).is_empty(),
+        "listing took it away"
+    );
+    next.close().await;
 }
 
 /// Keys that sign with Ed25519, as a member's app does. The host checks
@@ -786,6 +863,10 @@ async fn delete_takes_an_organization_away() {
         !hosted(dure_home.path())
             .join(organization.as_str())
             .exists()
+    );
+    assert!(
+        tombstones(dure_home.path()).is_empty(),
+        "the tombstone went too"
     );
     assert!(matches!(
         host.ask(&organization, proven(), conversations()).await,
