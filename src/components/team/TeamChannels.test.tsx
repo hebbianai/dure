@@ -297,7 +297,10 @@ describe("the Channels view", () => {
 		fireEvent.click(screen.getByRole("button", { name: t("team.sidebar.createChannel") }));
 		const name = screen.getByRole("textbox", { name: t("team.sidebar.channelName") });
 		fireEvent.change(name, { target: { value: "launch" } });
-		fireEvent.click(screen.getByRole("button", { name: t("team.sidebar.privateChannel") }));
+		const lock = screen.getByRole("button", { name: t("team.sidebar.privateChannel") });
+		expect(lock.getAttribute("aria-pressed")).toBe("false");
+		fireEvent.click(lock);
+		expect(lock.getAttribute("aria-pressed")).toBe("true");
 		await act(async () => {
 			fireEvent.submit(name);
 		});
