@@ -14,7 +14,6 @@ use dure_team::frame::{FromHost, ToHost};
 use dure_team::host::{JoinerFrame, Query, Refusal, speaks};
 use dure_team::id::{ClientId, DeviceId, InviteId, OrgId, PrincipalId};
 use dure_team::identity::{Credential, HostFingerprint, Session};
-use dure_team::policy::Attested;
 use serde::Serialize;
 use tokio::runtime::Handle;
 
@@ -148,7 +147,6 @@ impl TeamCaller for Member {
         let who = Proven {
             principal: self.principal.clone(),
             device: Some(self.device.clone()),
-            attested: Attested::No,
         };
         let connection = &self.connection;
         let asked = connection.runtime.block_on(connection.host.ask(

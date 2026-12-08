@@ -413,10 +413,7 @@ mod tests {
         let first = 0..AUDIT_WINDOW_MS;
         assert_eq!(window(0), first);
         assert_eq!(window(AUDIT_WINDOW_MS - 1), first);
-        assert_eq!(
-            window(AUDIT_WINDOW_MS),
-            AUDIT_WINDOW_MS..2 * AUDIT_WINDOW_MS
-        );
+        assert_eq!(window(AUDIT_WINDOW_MS), first.end..2 * AUDIT_WINDOW_MS);
         assert_eq!(window(-1), -AUDIT_WINDOW_MS..0);
     }
 }

@@ -35,6 +35,7 @@ mod snapshot;
 mod v1;
 mod vocabulary;
 
+pub(crate) use authorize::could;
 pub use authorize::{
     AccessRequest, Actor, Allowance, Attested, Context, Decision, DenyReason, Grant, MAX_MANAGERS,
     MAX_REQUESTERS, authorize,

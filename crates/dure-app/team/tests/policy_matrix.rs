@@ -54,11 +54,11 @@ fn every_principal_action_and_resource_is_allowed_exactly_as_the_matrix_says() {
         for on in fixture.resources() {
             let allowed = fixture.allowed(&principal, &on);
             for (action, _) in policy.actions() {
-                let decision = authorize(
-                    &policy,
-                    &facts,
-                    &request(&principal, action, &on, fixture.now_ms),
-                );
+                let asked = AccessRequest {
+                    actor: fixture.on_own_device(&principal),
+                    ..request(&principal, action, &on, fixture.now_ms)
+                };
+                let decision = authorize(&policy, &facts, &asked);
                 assert_eq!(
                     decision.is_allowed(),
                     allowed.contains(action),
@@ -168,13 +168,15 @@ fn each_special_case_is_decided_as_written() {
     let facts = fixture.snapshot();
 
     for case in &fixture.cases {
+        let own = fixture.on_own_device(&case.principal).device;
+        let own = own.filter(|_| case.attested.is_none());
         let decision = authorize(
             &policy,
             &facts,
             &AccessRequest {
                 actor: Actor {
                     principal: case.principal.clone(),
-                    device: case.device.clone(),
+                    device: case.device.clone().or(own),
                     on_behalf_of: case.on_behalf_of.clone(),
                     managers: case.managers.clone(),
                 },
@@ -271,8 +273,10 @@ fn an_action_that_needs_presence_alone_still_needs_it() {
         condition: Condition::default(),
     });
     let dissolve = Action::new("organization.dissolve").expect("valid");
+    let own = support::fixture().on_own_device(&mina);
     let asked = |attested| {
         let mut request = request(&mina, &dissolve, &on, 1_000);
+        request.actor = own.clone();
         request.context.attested = attested;
         authorize(&policy, &facts, &request)
     };

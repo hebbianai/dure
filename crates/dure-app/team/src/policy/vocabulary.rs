@@ -213,13 +213,12 @@ impl Policy {
 
     /// What a request proved, once what guards the device's keys is taken
     /// into account. Where another program could have used them, neither a
-    /// signature nor what it says of the person is their word. Asked about a
-    /// person and not about a request of theirs, there is no device to
-    /// doubt.
+    /// signature nor what it says of the person is their word. What comes
+    /// from no device proved nothing, whatever it says.
     pub(crate) fn proved(&self, keystore: Option<&KeystoreClass>, said: Attested) -> Attested {
         match keystore {
-            Some(class) if !self.bound_keystores.contains(class) => Attested::No,
-            _ => said,
+            Some(class) if self.bound_keystores.contains(class) => said,
+            _ => Attested::No,
         }
     }
 

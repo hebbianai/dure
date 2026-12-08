@@ -171,15 +171,11 @@ pub struct MessagePage {
 /// The caller of a question, as if their device had confirmed it. A question
 /// is never confirmed, and what it asks about would be: so a device is told
 /// and shown what it could confirm, which what guards its keys still bounds.
-/// A caller on no device could confirm nothing.
+/// On no device there is nothing to confirm with, and this gives nothing.
 fn confirmable(caller: &Caller) -> Caller {
-    let attested = match caller.device {
-        Some(_) => Attested::Present,
-        None => caller.context.attested,
-    };
     Caller {
         context: Context {
-            attested,
+            attested: Attested::Present,
             ..caller.context.clone()
         },
         ..caller.clone()

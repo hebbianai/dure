@@ -15,7 +15,7 @@ use dure_team::id::{
     ResourceId, ResourceKind, RoleName,
 };
 use dure_team::policy::{
-    ActionSpec, Attested, Condition, Policy, PolicySnapshot, RelationRow, SetRef, Subject,
+    ActionSpec, Actor, Attested, Condition, Policy, PolicySnapshot, RelationRow, SetRef, Subject,
 };
 use dure_team::principal::{
     DeviceFacts, OrganizationFacts, OrganizationKind, PrincipalFacts, Standing,
@@ -276,6 +276,23 @@ impl Fixture {
             });
         }
         snapshot
+    }
+
+    /// Someone asking on their own device, as the file's comment says which
+    /// one that is. Who has no such device asks from none.
+    pub fn on_own_device(&self, principal: &PrincipalId) -> Actor {
+        let bound =
+            |class: &KeystoreClass| self.bound_keystores.iter().any(|it| it == class.as_str());
+        let own = self.devices.iter().find(|entry| {
+            &entry.principal == principal
+                && entry.standing.is_none()
+                && entry.expires_at_ms.is_none()
+                && bound(&entry.keystore)
+        });
+        Actor {
+            device: own.map(|entry| entry.id.clone()),
+            ..Actor::of(principal.clone())
+        }
     }
 
     pub fn principals(&self) -> Vec<PrincipalId> {
