@@ -1,6 +1,6 @@
-use dure_team::host::Change;
+use dure_team::host::{Change, Happened};
 
-use super::support::{HARBOR, harbor, person_row, resource, set_row, stored};
+use super::support::{HARBOR, NOW, harbor, person_row, resource, set_row, stored};
 use crate::statement::{self as sql, ALL};
 
 /// Every statement finds its rows by an index and gets them in order from
@@ -93,5 +93,30 @@ async fn listing_conversations_costs_the_same_however_many_others_have() {
     stored(&store, of_others(0, 10)).await.expect("stored");
     let few = work().await;
     stored(&store, of_others(10, 2_000)).await.expect("stored");
+    assert_eq!(work().await, few);
+}
+
+/// Each thing that happens drops what is too old. That costs what goes, and not
+/// what stays.
+#[tokio::test]
+async fn dropping_what_is_too_old_costs_the_same_however_much_stays() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let store = harbor(&directory).await;
+    let entries = |count: usize| {
+        let entry = Change::Log {
+            at_ms: NOW,
+            happened: Happened::Unknown,
+        };
+        vec![entry; count]
+    };
+    let work = || {
+        store.with(|harbor| {
+            let work = sql::TRIM_LOG.work(&harbor.connection, [NOW]);
+            work.expect("trimmed")
+        })
+    };
+    stored(&store, entries(10)).await.expect("stored");
+    let few = work().await;
+    stored(&store, entries(2_000)).await.expect("stored");
     assert_eq!(work().await, few);
 }

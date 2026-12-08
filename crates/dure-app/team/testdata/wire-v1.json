@@ -54,17 +54,19 @@
      "document": {"answer": "granted", "with": ["conversation.read", "message.post"]}},
     {"name": "what happened since", "kind": "answer",
      "document": {"answer": "watched", "with": {
-       "gap": true,
+       "gap": false,
        "events": [
-         {"seq": 41, "event": {"event": "conversation", "id": "cnv-1", "kind": "channel", "visibility": "private", "name": "plans", "lastSeq": 3, "purgedThrough": 0}},
-         {"seq": 42, "event": {"event": "posted", "id": "msg-3", "conversation": "cnv-1", "seq": 3, "author": "prn-theo", "onBehalfOf": [],
-                              "body": "looks good", "mentions": [], "clientId": "c-3", "createdAtMs": 4000, "replies": 0}},
-         {"seq": 43, "event": {"event": "reacted", "conversation": "cnv-1", "seq": 3, "reactions": [{"emoji": "🎉", "by": ["prn-mina"]}]}},
-         {"seq": 44, "event": {"event": "purged", "conversation": "cnv-1", "through": 2}},
-         {"seq": 45, "event": {"event": "entered", "conversation": "cnv-1", "principal": "prn-zoe"}},
-         {"seq": 46, "event": {"event": "left", "conversation": "cnv-1", "principal": "prn-zoe"}}
+         {"event": "conversation", "id": "cnv-1", "kind": "channel", "visibility": "private", "name": "plans", "lastSeq": 3, "purgedThrough": 0},
+         {"event": "posted", "id": "msg-3", "conversation": "cnv-1", "seq": 3, "author": "prn-theo", "onBehalfOf": [],
+          "body": "looks good", "mentions": [], "clientId": "c-3", "createdAtMs": 4000, "replies": 0},
+         {"event": "reacted", "conversation": "cnv-1", "seq": 3, "reactions": [{"emoji": "🎉", "by": ["prn-mina"]}]},
+         {"event": "purged", "conversation": "cnv-1", "through": 2},
+         {"event": "entered", "conversation": "cnv-1", "principal": "prn-zoe"},
+         {"event": "left", "conversation": "cnv-1", "principal": "prn-zoe"}
        ],
-       "next": 46, "more": false}}},
+       "cursor": "c-2", "more": true}}},
+    {"name": "that the watcher was away", "kind": "answer",
+     "document": {"answer": "watched", "with": {"gap": true, "events": [], "cursor": "c-3", "more": false}}},
     {"name": "one file of a message", "kind": "answer",
      "document": {"answer": "attachment", "with": {"id": "att-1", "name": "plan.png", "mediaType": "image/png", "bytes": 2048,
        "sha256": "abababababababababababababababababababababababababababababababab"}}},

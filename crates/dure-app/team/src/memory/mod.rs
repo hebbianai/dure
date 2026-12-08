@@ -6,11 +6,13 @@
 //! stores answer the facts traits and apply changes, and the link only
 //! carries what one role produced to the other.
 
+mod cursors;
 mod home;
 mod host;
 mod keys;
 mod link;
 
+pub use cursors::PlainCursors;
 pub use home::MemoryHome;
 pub use host::{Ids, MemoryHost};
 pub use keys::NoKeys;

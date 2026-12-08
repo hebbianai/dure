@@ -12,14 +12,16 @@ use dure_team::audit::{AUDIT_WINDOW_MS, AuditRecord, GENESIS, seal, window};
 use dure_team::conversation::{
     Conversation, ConversationKind, Message, NotDelivered, Range, Visibility, dm_parties,
 };
+use dure_team::frame::Cursor;
 use dure_team::host::{
-    Answer, Caller, Change, Command, HostFacts, MAX_BEHIND, Query, Refusal, Reply, Settlement,
+    Answer, CURSOR_LASTS_MS, Caller, Change, Command, CursorAt, CursorFor, Cursors, HostFacts,
+    MAX_EVENTS, Query, Refusal, Reply, Settlement,
 };
 use dure_team::id::{
     Action, AttachmentId, ClientId, DeliveryId, DeviceId, HomeId, LimitKind, OrgId, PrincipalId,
     ResourceId, RoleName,
 };
-use dure_team::memory::MemoryHost;
+use dure_team::memory::{MemoryHost, PlainCursors};
 use dure_team::policy::{Attested, Context, MAX_SET_ROWS, Policy};
 use dure_team::resource::{ResourceRef, Scope};
 
@@ -412,10 +414,38 @@ impl Script {
     /// Who asks what. Anyone asks: what they may not see is compared too.
     fn question(&mut self, memory: &MemoryHost) -> (Caller, Query) {
         let asks = self.person();
-        (self.caller(asks), self.query(memory))
+        let caller = self.caller(asks);
+        let query = self.query(memory, &caller);
+        (caller, query)
     }
 
-    fn query(&mut self, memory: &MemoryHost) -> Query {
+    /// Mostly a cursor `asks` could have, and now and then none, one that is
+    /// somebody else's, or one that is too old.
+    fn cursor(&mut self, memory: &MemoryHost, asks: &Caller) -> Option<Cursor> {
+        let back = *self.draw.of(&[0, 1, 3, 30, 200, 700]);
+        let seq = match self.draw.below(12) {
+            0 => u64::MAX,
+            1 => memory.log_head() + 1,
+            _ => memory.log_head().saturating_sub(back),
+        };
+        let lasts = CURSOR_LASTS_MS;
+        let age = *self
+            .draw
+            .of(&[0, 0, 0, 1, lasts - 1, lasts, lasts + 1, -5_000]);
+        let at = CursorAt {
+            seq,
+            at_ms: asks.context.now_ms - age,
+        };
+        let mut whose = asks.clone();
+        if self.draw.one_in(9) {
+            whose.principal = self.person();
+        }
+        let watcher = CursorFor::caller(memory.organization(), &whose);
+        let cursor = PlainCursors.seal(&watcher, at);
+        (!self.draw.one_in(9)).then_some(cursor)
+    }
+
+    fn query(&mut self, memory: &MemoryHost, asks: &Caller) -> Query {
         let (conversation, seq) = self.message();
         let limit = self.size();
         match self.draw.below(9) {
@@ -453,7 +483,7 @@ impl Script {
                 },
             },
             6..8 => Query::Watch {
-                after: *self.draw.of(&[0, 1, 30, 200, 700, u64::MAX]),
+                cursor: self.cursor(memory, asks),
                 limit,
             },
             _ => Query::Audit {
@@ -968,7 +998,7 @@ fn host_lookups(
 
     let head = store.log_head();
     assert_eq!(head, memory.log_head());
-    for back in [0, 1, 40, MAX_BEHIND] {
+    for back in [0, 1, 40, 1_000, u64::MAX] {
         for limit in SIZES {
             let after = head.saturating_sub(back);
             assert_eq!(
@@ -1035,44 +1065,74 @@ fn host_lookups(
     }
 }
 
-/// A watcher far behind is told so, by both, from where the store still has
-/// the log.
+/// Both keep what happened for as long as a cursor lasts, however much that is,
+/// and drop what is older. Whoever was away for less misses nothing.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_watcher_behind_what_is_kept_of_the_log_gets_the_same() {
+async fn what_happened_is_kept_for_as_long_as_a_cursor_lasts() {
+    const POSTS: usize = 1_040;
     let mut both = Both::harbor().await;
-    let mina = caller("prn-mina", NOW);
     let id = both.general().await;
-    let posts = MAX_BEHIND + 40;
-    for number in 0..posts {
-        both.post("prn-mina", &id, None, &format!("number {number}"))
+    let watch = async |both: &Both, at_ms: i64, cursor: Option<Cursor>| {
+        let limit = MAX_EVENTS;
+        let watched = both
+            .ask(&caller("prn-mina", at_ms), &Query::Watch { cursor, limit })
             .await;
-    }
-    let kept: i64 = both
-        .store
-        .with(|harbor| {
-            let count = "SELECT COUNT(*) FROM log";
+        match watched {
+            Ok(Answer::Watched(watched)) => watched,
+            other => panic!("mina watches: {other:?}"),
+        }
+    };
+    // The oldest entry, the newest and how many there are.
+    let kept = async |both: &Both| {
+        let found = both.store.with(|harbor| {
+            let range = "SELECT MIN(seq), MAX(seq), COUNT(*) FROM log";
             let connection = &harbor.connection;
-            connection
-                .query_row(count, [], |row| row.get(0))
-                .expect("a count")
-        })
-        .await;
-    assert_eq!(kept, MAX_BEHIND as i64);
-
-    let head = both.memory.log_head();
-    assert!(head > posts);
-    for after in [0, head - MAX_BEHIND - 1, head - MAX_BEHIND, head - 3, head] {
-        let watch = Query::Watch { after, limit: 50 };
-        let Ok(Answer::Watched(watched)) = both.ask(&mina, &watch).await else {
-            panic!("mina watches from {after}");
-        };
-        assert_eq!(watched.gap, after < head - MAX_BEHIND, "from {after}");
+            let read = connection.query_row(range, [], |row| {
+                let found: [i64; 3] = [row.get(0)?, row.get(1)?, row.get(2)?];
+                Ok(found)
+            });
+            read.expect("the log")
+        });
+        let [oldest, newest, count] = found.await.map(i64::cast_unsigned);
+        (oldest, newest, count)
+    };
+    let first = watch(&both, NOW, None).await;
+    assert!(first.gap);
+    for number in 0..POSTS {
+        let body = format!("number {number}");
+        both.post("prn-mina", &id, None, &body).await;
     }
-    let denied = both
-        .ask(
-            &caller("prn-nobody", NOW),
-            &Query::Watch { after: 0, limit: 5 },
-        )
-        .await;
+    let head = both.memory.log_head();
+    assert_eq!(kept(&both).await, (1, head, head));
+
+    let edge = NOW + CURSOR_LASTS_MS;
+    let (mut told, mut cursor) = (0, first.cursor.clone());
+    loop {
+        let page = watch(&both, edge, Some(cursor)).await;
+        assert!(!page.gap);
+        told += page.events.len();
+        cursor = page.cursor;
+        if !page.more {
+            break;
+        }
+    }
+    assert_eq!(told, POSTS);
+    assert!(watch(&both, edge + 1, Some(first.cursor)).await.gap);
+
+    // Nothing goes while a cursor may still need it, and all of it at once
+    // when none can.
+    for (at_ms, body, gone) in [(edge, "at the edge", 0), (edge + 1, "past it", head)] {
+        let said = super::support::post(&id, None, body);
+        let posted = both.run(&caller("prn-mina", at_ms), &said).await;
+        posted.expect("posted");
+        let newest = both.memory.log_head();
+        assert_eq!(kept(&both).await, (gone + 1, newest, newest - gone));
+        assert_eq!(both.memory.log_after(0, 1)[0].seq, gone + 1);
+    }
+    let query = Query::Watch {
+        cursor: None,
+        limit: 5,
+    };
+    let denied = both.ask(&caller("prn-nobody", NOW), &query).await;
     assert!(matches!(denied, Err(Refusal::Denied(_))), "{denied:?}");
 }
