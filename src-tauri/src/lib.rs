@@ -55,6 +55,7 @@ pub mod hub;
 mod hmux_diagnostics;
 mod pane_recovery_diagnostics;
 mod webview_diagnostics;
+mod conversation_account;
 mod launch_environment;
 mod login_shell;
 mod login_identity;
@@ -504,9 +505,19 @@ async fn hmux_cleanup_stale_sessions(
 async fn hmux_execute_recovery(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
-    request: hmux::RecoveryExecutionRequest,
+    mut request: hmux::RecoveryExecutionRequest,
 ) -> Result<hmux::RecoveryExecutionReceipt, String> {
     let hmux = Arc::clone(&state.hmux);
+    if let Some(resumed) = request.resumed_conversation() {
+        let moved = conversation_account::moved(
+            &app,
+            resumed.recovery_id,
+            resumed.provider_id,
+            resumed.conversation_id,
+        )
+        .await;
+        request.set_account_moved(moved);
+    }
     tauri::async_runtime::spawn_blocking(move || hmux.execute_recovery(&app, request))
         .await
         .map_err(|error| format!("Hmux recovery execution task failed: {error}"))?
@@ -649,6 +660,7 @@ fn prepare_local_managed_create_launch(
         workspace_id,
         provider_id,
         conversation_id,
+        account_moved: false,
         permission_mode,
         credential_id,
         credential_generation,
@@ -679,7 +691,14 @@ async fn hmux_managed_create_advance_v1(
     );
     timing.mark("command.entry");
     let hmux = Arc::clone(&state.hmux);
-    let launch = prepare_local_managed_create_launch(request)?;
+    let mut launch = prepare_local_managed_create_launch(request)?;
+    launch.account_moved = conversation_account::moved(
+        &app,
+        &launch.idempotency_key,
+        &launch.provider_id,
+        launch.conversation_id.as_deref(),
+    )
+    .await;
     timing.mark("profile.ready");
     let (result, mut timing) = tauri::async_runtime::spawn_blocking(move || {
         timing.mark("worker.entry");
@@ -2171,6 +2190,9 @@ pub fn run() {
                         server::start(app_handle, cli_request_broker, app_instance);
                     }
                 })?;
+            if let Err(error) = hub::host::start(app.handle()) {
+                eprintln!("[hub] The phone connection is off until Dure starts again: {error}");
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

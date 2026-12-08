@@ -1,6 +1,15 @@
 //! Runtime lifecycle routes share application authority across CLI and desktop.
 use super::*;
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ConversationAccountInspectBodyV1 {
+    #[serde(rename = "schemaVersion")]
+    _schema_version: u16,
+    provider_id: dure_app::ProviderIdV1,
+    conversation_id: String,
+}
+
 pub(super) async fn dispatch(
     state: &ServiceState,
     request: &BackendRequest,
@@ -90,6 +99,18 @@ pub(super) async fn dispatch(
                     .await?;
             serde_json::to_value(observation)
                 .map_err(|_| "agent_runtime_projection_inspect_response_invalid".into())
+        }
+        "agent_runtime.conversation_account.inspect" => {
+            let body: ConversationAccountInspectBodyV1 =
+                serde_json::from_value(request.body.clone()).map_err(|_| {
+                    "agent_runtime_conversation_account_inspect_request_invalid".to_string()
+                })?;
+            let moved = state
+                .store
+                .conversation_moved_account(&body.provider_id, &body.conversation_id)
+                .await
+                .map_err(|_| "agent_runtime_conversation_account_unavailable".to_string())?;
+            Ok(json!({ "schemaVersion": 1, "moved": moved }))
         }
         agent_runtime_session_lookup::OPERATION => {
             let body: agent_runtime_session_lookup::NativeSessionResolveBodyV1 =

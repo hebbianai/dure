@@ -1,0 +1,192 @@
+{
+  "about": {
+    "cases": "What admission answers for a limit, what was counted, how many more are asked for, and the time. `after` is the counter to store once they were accepted.",
+    "reach": "Whose reach to other people's agents (`member.mentions`) one delivery to an agent uses, given who sent the message and who owns the agent. `uses` is null when it uses nobody's."
+  },
+  "cases": [
+    {
+      "name": "nothing was counted yet",
+      "limit": { "max": 3, "windowMs": 600000 },
+      "over": "refuse",
+      "counter": null,
+      "adding": 1,
+      "nowMs": 1000,
+      "admission": { "is": "accept" },
+      "after": { "windowStartMs": 0, "count": 1 }
+    },
+    {
+      "name": "the last one the limit allows",
+      "limit": { "max": 3, "windowMs": 600000 },
+      "over": "refuse",
+      "counter": { "windowStartMs": 0, "count": 2 },
+      "adding": 1,
+      "nowMs": 599999,
+      "admission": { "is": "accept" },
+      "after": { "windowStartMs": 0, "count": 3 }
+    },
+    {
+      "name": "one past the limit is refused until the window ends",
+      "limit": { "max": 3, "windowMs": 600000 },
+      "over": "refuse",
+      "counter": { "windowStartMs": 0, "count": 3 },
+      "adding": 1,
+      "nowMs": 599999,
+      "admission": { "is": "refuse", "untilMs": 600000 }
+    },
+    {
+      "name": "one past a limit that gathers is told when to come back",
+      "limit": { "max": 3, "windowMs": 600000 },
+      "over": "digest",
+      "counter": { "windowStartMs": 600000, "count": 3 },
+      "adding": 1,
+      "nowMs": 700000,
+      "admission": { "is": "digest", "untilMs": 1200000 }
+    },
+    {
+      "name": "a count from an earlier window is over",
+      "limit": { "max": 3, "windowMs": 600000 },
+      "over": "refuse",
+      "counter": { "windowStartMs": 0, "count": 3 },
+      "adding": 1,
+      "nowMs": 600000,
+      "admission": { "is": "accept" },
+      "after": { "windowStartMs": 600000, "count": 1 }
+    },
+    {
+      "name": "a count from a later window, after a clock went back, is not this window's",
+      "limit": { "max": 3, "windowMs": 600000 },
+      "over": "refuse",
+      "counter": { "windowStartMs": 1200000, "count": 3 },
+      "adding": 1,
+      "nowMs": 700000,
+      "admission": { "is": "accept" },
+      "after": { "windowStartMs": 600000, "count": 1 }
+    },
+    {
+      "name": "several at once are taken whole or not at all",
+      "limit": { "max": 5, "windowMs": 600000 },
+      "over": "refuse",
+      "counter": { "windowStartMs": 0, "count": 3 },
+      "adding": 3,
+      "nowMs": 1000,
+      "admission": { "is": "refuse", "untilMs": 600000 }
+    },
+    {
+      "name": "several at once that fit",
+      "limit": { "max": 5, "windowMs": 600000 },
+      "over": "refuse",
+      "counter": { "windowStartMs": 0, "count": 3 },
+      "adding": 2,
+      "nowMs": 1000,
+      "admission": { "is": "accept" },
+      "after": { "windowStartMs": 0, "count": 5 }
+    },
+    {
+      "name": "a limit of none admits nothing",
+      "limit": { "max": 0, "windowMs": 60000 },
+      "over": "refuse",
+      "counter": null,
+      "adding": 1,
+      "nowMs": 61000,
+      "admission": { "is": "refuse", "untilMs": 120000 }
+    },
+    {
+      "name": "what exists now, under its limit",
+      "limit": { "max": 2 },
+      "over": "refuse",
+      "counter": { "windowStartMs": 0, "count": 1 },
+      "adding": 1,
+      "nowMs": 987654,
+      "admission": { "is": "accept" },
+      "after": { "windowStartMs": 0, "count": 2 }
+    },
+    {
+      "name": "what exists now, at its limit, has no time to come back at",
+      "limit": { "max": 2 },
+      "over": "refuse",
+      "counter": { "windowStartMs": 0, "count": 2 },
+      "adding": 1,
+      "nowMs": 987654,
+      "admission": { "is": "refuse", "untilMs": null }
+    },
+    {
+      "name": "gathering needs a window, so without one it is refused",
+      "limit": { "max": 2 },
+      "over": "digest",
+      "counter": { "windowStartMs": 0, "count": 2 },
+      "adding": 1,
+      "nowMs": 987654,
+      "admission": { "is": "refuse", "untilMs": null }
+    },
+    {
+      "name": "a time before zero falls in the window before zero",
+      "limit": { "max": 3, "windowMs": 1000 },
+      "over": "refuse",
+      "counter": null,
+      "adding": 1,
+      "nowMs": -1,
+      "admission": { "is": "accept" },
+      "after": { "windowStartMs": -1000, "count": 1 }
+    },
+    {
+      "name": "a count that cannot grow further is still a count",
+      "limit": { "max": 4294967295, "windowMs": 1000 },
+      "over": "refuse",
+      "counter": { "windowStartMs": 0, "count": 4294967295 },
+      "adding": 1,
+      "nowMs": 10,
+      "admission": { "is": "accept" },
+      "after": { "windowStartMs": 0, "count": 4294967295 }
+    }
+  ],
+  "reach": [
+    {
+      "name": "a person's own message to someone else's agent uses their reach",
+      "sender": { "author": "prn-theo", "kind": "person", "requester": "prn-theo" },
+      "agentOwner": "prn-mina",
+      "uses": "prn-theo"
+    },
+    {
+      "name": "a person's message to their own agent uses nobody's",
+      "sender": { "author": "prn-mina", "kind": "person", "requester": "prn-mina" },
+      "agentOwner": "prn-mina",
+      "uses": null
+    },
+    {
+      "name": "a member's agent, working for the member, uses the member's reach",
+      "sender": { "author": "prn-bot", "kind": "agent", "requester": "prn-theo", "through": ["prn-theo"] },
+      "agentOwner": "prn-mina",
+      "uses": "prn-theo"
+    },
+    {
+      "name": "an owner's agents among themselves use nobody's",
+      "sender": { "author": "prn-lead", "kind": "agent", "requester": "prn-mina", "through": ["prn-mina"] },
+      "agentOwner": "prn-mina",
+      "uses": null
+    },
+    {
+      "name": "an agent working on someone else's request uses that person's reach, not its owner's",
+      "sender": { "author": "prn-bot", "kind": "agent", "requester": "prn-zoe", "through": ["prn-theo"] },
+      "agentOwner": "prn-mina",
+      "uses": "prn-zoe"
+    },
+    {
+      "name": "an owner's request that comes back through someone else's agent uses the owner's reach",
+      "sender": { "author": "prn-bot", "kind": "agent", "requester": "prn-mina", "through": ["prn-theo"] },
+      "agentOwner": "prn-mina",
+      "uses": "prn-mina"
+    },
+    {
+      "name": "and still does once it is back among the owner's own agents",
+      "sender": { "author": "prn-lead", "kind": "agent", "requester": "prn-mina", "through": ["prn-theo", "prn-mina"] },
+      "agentOwner": "prn-mina",
+      "uses": "prn-mina"
+    },
+    {
+      "name": "an agent nobody is known to own is nobody's own",
+      "sender": { "author": "prn-mina", "kind": "person", "requester": "prn-mina" },
+      "agentOwner": null,
+      "uses": "prn-mina"
+    }
+  ]
+}

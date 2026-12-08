@@ -18,7 +18,9 @@ use std::time::Instant;
 use super::agent_runtime::{ControllerDraft, ControllerDraftEdit, ProgramStatusRead};
 use super::line_reading::{CursorRow, LineAnchor};
 use super::{DraftText, TerminalReplay, TerminalReplayError};
-use crate::local_protocol::{AgentRuntimeStateProjection, HeldDraftProjection};
+use crate::local_protocol::{
+    AgentRuntimeLifecycle, AgentRuntimeStateProjection, HeldDraftProjection,
+};
 
 /// The longest draft a decision may resolve. Clear writes one Backspace per
 /// character; past this the person's paste is better erased by them in the
@@ -147,14 +149,42 @@ impl TerminalReplay {
             .reading()
             .is_some_and(|text| text.chars() == 0)
         {
-            self.change_controller_draft(ControllerDraft::Empty);
-            self.held_agent_prompts.release();
+            self.end_draft_the_screen_shows_gone();
             return true;
         }
         if changed {
             self.draft_revision = next_draft_revision();
         }
         changed
+    }
+
+    /// Ends a draft the Host counted once the screen shows its text gone
+    /// (`LineView::counted_text_gone`), looking once per periodic tick, so a
+    /// frame the program is still drawing is not taken for its line. Only
+    /// beside a running agent, whose prompt shows what is typed there: a
+    /// password prompt reads empty with the text on it.
+    pub(super) fn end_counted_draft_gone_from_line(&mut self, now: Instant) {
+        if self.unsubmitted_controller_draft.counted().is_none()
+            || !self
+                .agent_runtime_state
+                .as_ref()
+                .is_some_and(|state| state.lifecycle == AgentRuntimeLifecycle::Running)
+        {
+            return;
+        }
+        if self
+            .cursor_row()
+            .is_ok_and(|row| self.line_view.counted_text_gone(&row, now))
+        {
+            self.end_draft_the_screen_shows_gone();
+        }
+    }
+
+    /// The line is empty, so the draft ends and the prompts it held are
+    /// released to their senders' retries.
+    fn end_draft_the_screen_shows_gone(&mut self) {
+        self.change_controller_draft(ControllerDraft::Empty);
+        self.held_agent_prompts.release();
     }
 
     /// Right reached the line. Where the line editor draws faint text after

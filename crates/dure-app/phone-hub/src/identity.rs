@@ -109,8 +109,11 @@ impl From<std::io::Error> for IdentityError {
     }
 }
 
+/// The certificate's file, in whichever directory holds the identity.
+pub const CERTIFICATE_FILE: &str = "hub-certificate.der";
+
 fn certificate_path(root: &Path) -> PathBuf {
-    root.join("hub-certificate.der")
+    root.join(CERTIFICATE_FILE)
 }
 
 fn key_path(root: &Path) -> PathBuf {
@@ -169,7 +172,7 @@ pub fn load_server_id(root: &Path) -> Result<String, IdentityError> {
 /// [`load_or_create_certificate`], a missing file is an error, never a new
 /// certificate.
 pub fn load_certificate(root: &Path) -> Result<HubCertificate, IdentityError> {
-    let der = read_identity_file(&certificate_path(root), "hub-certificate.der")?;
+    let der = read_identity_file(&certificate_path(root), CERTIFICATE_FILE)?;
     let private_key_der = read_identity_file(&key_path(root), "hub-certificate-key.der")?;
     if der.is_empty() || private_key_der.is_empty() {
         return Err(IdentityError::Corrupt("The file is empty"));
