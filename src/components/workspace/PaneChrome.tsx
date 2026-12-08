@@ -92,7 +92,10 @@ import {
 import { buildPaneActionMenuSections } from "@/components/workspace/PaneActionMenuSections";
 import { usePanePermissionModeActions } from "@/components/workspace/usePanePermissionModeActions";
 import { usePaneRehostAction } from "@/components/workspace/usePaneRehostAction";
-import { requestDelegateTaskDialog } from "@/lib/workspace/pane/paneMenuSignals";
+import {
+  requestDelegateTaskDialog,
+  requestManagedRecovery,
+} from "@/lib/workspace/pane/paneMenuSignals";
 import { syncSpacesPaneHoverGroup } from "@/lib/workspace/dockviewGroupPresentation";
 import { useDockviewGroupActive } from "@/components/workspace/useDockviewGroupActive";
 import { useDockviewPaneFloating } from "@/components/workspace/useDockviewPaneFloating";
@@ -196,6 +199,7 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
     pinned,
     togglePanePin,
     allAgents,
+    conversationPeers,
     sessionId,
     hmuxBinding,
     paneHostId,
@@ -457,6 +461,7 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
       ? () => setPermissionModeOpen(true)
       : undefined,
     closePane,
+    conversationPeers,
     conversionBusy: conversion.busy,
     conversionTarget: conversion.target,
     convertSession: () => void conversion.convert(),
@@ -487,6 +492,7 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
     pinned,
     ...rehostActions,
     removableWorktree: Boolean(removableWorktree),
+    reviewConversation: () => requestManagedRecovery(props.api.id),
     ...splitActions,
     sshHosts,
     switchCandidates,

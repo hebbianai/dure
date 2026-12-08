@@ -1,4 +1,5 @@
 use hebbian_bounded_process::{self as bounded_process, CommandSpec};
+use dure_provider_profile::transcript::claude_project_key;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
@@ -66,13 +67,6 @@ pub struct Conversation {
     pub mtime: u64,
 }
 
-/// Claude Code는 cwd의 `/`와 `.`를 모두 `-`로 바꿔 프로젝트 디렉토리명을 만든다.
-fn encode_cwd(cwd: &str) -> String {
-    cwd.chars()
-        .map(|c| if c == '/' || c == '.' { '-' } else { c })
-        .collect()
-}
-
 fn mtime_secs(e: &fs::DirEntry) -> u64 {
     e.metadata()
         .ok()
@@ -131,7 +125,7 @@ fn keep_newest_by_key(mut rows: Vec<(Conversation, Option<String>)>) -> Vec<Conv
 }
 
 fn list_claude_from_root(cwd: &str, root: &Path) -> Vec<Conversation> {
-    let dir = root.join("projects").join(encode_cwd(cwd));
+    let dir = root.join("projects").join(claude_project_key(cwd));
     let mut out = Vec::new();
     if let Ok(rd) = fs::read_dir(&dir) {
         for e in rd.flatten() {
@@ -939,7 +933,7 @@ pub fn list(
 }
 
 const REMOTE_LIST_SCRIPT: &str = r##"import glob,hashlib,itertools,json,os,re,subprocess,sys,tempfile,urllib.parse,uuid
-cwd=sys.argv[1]; prov=sys.argv[2]; home=os.path.expanduser("~"); profile=sys.argv[3] or None; out=[]
+cwd=sys.argv[1]; prov=sys.argv[2]; home=os.path.expanduser("~"); profile=sys.argv[3] or None; claude_project=sys.argv[4]; out=[]
 profile_root=os.path.join(home,profile) if profile else None
 limit=1024*1024; safe_id=re.compile(r"^[A-Za-z0-9._:+-]{1,256}$")
 def clip(value): return str(value).strip()[:64]
@@ -993,9 +987,8 @@ if prov=="codex":
       add(metadata.get("payload",{}).get("id"),title,os.path.getmtime(file))
     except Exception: pass
 elif prov=="claude":
-  encoded="".join("-" if character in "/." else character for character in cwd)
   root=profile_root or os.path.join(home,".claude")
-  for file in itertools.islice(glob.iglob(os.path.join(root,"projects",encoded,"*.jsonl")),200):
+  for file in itertools.islice(glob.iglob(os.path.join(root,"projects",claude_project,"*.jsonl")),200):
     try:
       if os.path.getsize(file)>limit: continue
       title="(Untitled)"
@@ -1147,11 +1140,12 @@ pub fn remote_list_command(
         credential_profile_directory.is_some(),
     )?;
     Ok(format!(
-        "python3 -c {} {} {} {} 2>/dev/null || echo '[]'",
+        "python3 -c {} {} {} {} {} 2>/dev/null || echo '[]'",
         shell_words::quote(REMOTE_LIST_SCRIPT),
         shell_words::quote(cwd),
         shell_words::quote(provider),
         shell_words::quote(credential_profile_directory.unwrap_or_default()),
+        shell_words::quote(&claude_project_key(cwd)),
     ))
 }
 
@@ -1210,7 +1204,7 @@ mod tests {
         let profile = temporary.path().join("claude-work");
         let projects = profile
             .join("projects")
-            .join(encode_cwd(&cwd.to_string_lossy()));
+            .join(claude_project_key(&cwd.to_string_lossy()));
         fs::create_dir_all(&projects).unwrap();
         fs::write(
             projects.join("selected.jsonl"),
@@ -1231,6 +1225,42 @@ mod tests {
                 mtime: path_mtime_secs(&projects.join("selected.jsonl")),
             }]
         );
+    }
+
+    /// Claude names a project folder by replacing every character that is not
+    /// an ASCII letter or digit, so the folder is spelled out here.
+    #[cfg(unix)]
+    #[test]
+    fn claude_history_is_found_for_a_folder_claude_renames() {
+        let temporary = tempfile::tempdir().unwrap();
+        let cwd = "/srv/my_app v2";
+        let project = temporary.path().join(".claude/projects/-srv-my-app-v2");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(
+            project.join("renamed.jsonl"),
+            serde_json::json!({
+                "type": "user",
+                "uuid": "renamed-message",
+                "message": {"content": "renamed folder"},
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let local = list(cwd, "claude", Some(&temporary.path().join(".claude"))).unwrap();
+        let output = std::process::Command::new("/bin/sh")
+            .args(["-c", &remote_list_command(cwd, "claude", None).unwrap()])
+            .env("HOME", temporary.path())
+            .output()
+            .unwrap();
+        let remote = serde_json::from_slice::<Vec<Conversation>>(&output.stdout).unwrap();
+        let ids = |conversations: &[Conversation]| {
+            conversations
+                .iter()
+                .map(|conversation| conversation.id.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!((ids(&local), ids(&remote)), (vec!["renamed".into()], vec!["renamed".into()]));
     }
 
     #[test]
@@ -1631,7 +1661,7 @@ fn codex_listing_skips_subagent_threads_and_merges_resumed_files() {
         let write_session = |root: &Path, id: &str| {
             let projects = root
                 .join("projects")
-                .join(encode_cwd(&cwd.to_string_lossy()));
+                .join(claude_project_key(&cwd.to_string_lossy()));
             fs::create_dir_all(&projects).unwrap();
             fs::write(
                 projects.join(format!("{id}.jsonl")),

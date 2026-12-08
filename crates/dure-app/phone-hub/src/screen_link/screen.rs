@@ -1,0 +1,295 @@
+//! The screen's half of the link, in the desktop app.
+//!
+//! [`attach`] dials the hub and becomes its screen until either side ends it.
+//! What the main window publishes goes out from a writer of its own, the
+//! newest of each kind only, so publishing never waits for the hub. Each
+//! question the hub asks is answered on a stream and a thread of its own.
+
+use super::wire::{self, Detached, FromScreen, Greeting, Refusal, Stream, ToScreen};
+use super::{ScreenKind, UntilStream};
+use crate::layout::SidebarLayout;
+use crate::roundtrip::ROUND_TRIP_DEADLINE;
+use crate::terminal_width::Snapshot;
+use dure_hub_protocol::frame;
+use dure_hub_protocol::launch_offer::HubLaunchOffer;
+use serde_json::Value;
+use std::io::{self, Write as _};
+use std::net::Shutdown;
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+/// How long the hub may take to greet.
+const GREETING_LIMIT: Duration = Duration::from_secs(5);
+
+/// How the screen reaches the hub's socket. Its path can change while the hub
+/// runs, so the app reads it again when a dial fails and dials once more.
+pub trait Dial: Send + Sync + 'static {
+    fn dial(&self) -> io::Result<UnixStream>;
+}
+
+/// A socket whose path may change while the hub runs: it lives under a short
+/// alias the system may clear away. A dial that fails asks where it is now,
+/// then dials once more.
+pub struct Address<F> {
+    path: Mutex<PathBuf>,
+    again: F,
+}
+
+impl<F> Address<F> {
+    /// `again` reads the path afresh, on the thread that dials.
+    pub fn new(path: PathBuf, again: F) -> Self {
+        Self {
+            path: Mutex::new(path),
+            again,
+        }
+    }
+}
+
+impl<F: Fn() -> Option<PathBuf> + Send + Sync + 'static> Dial for Address<F> {
+    fn dial(&self) -> io::Result<UnixStream> {
+        let known = self.path.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        UnixStream::connect(known).or_else(|error| {
+            let now = (self.again)().ok_or(error)?;
+            let stream = UnixStream::connect(&now)?;
+            *self.path.lock().unwrap_or_else(|e| e.into_inner()) = now;
+            Ok(stream)
+        })
+    }
+}
+
+/// What this screen answers, and what it is told.
+pub trait Answers: Send + Sync + 'static {
+    /// The kinds it answers, by their names on the wire.
+    fn serves(&self) -> Vec<String>;
+
+    /// Answer one question of the kind `serves` on a stream of its own, on a
+    /// thread of its own. The stream closes when this returns and drops it.
+    fn answer(&self, serves: &str, stream: UnixStream);
+
+    /// The phones' terminal widths, now.
+    fn terminal_widths(&self, snapshot: Snapshot);
+}
+
+/// Why this app did not become the hub's screen.
+#[derive(Debug)]
+pub enum AttachError {
+    Refused(Refusal),
+    /// No hub answered.
+    Unreachable(String),
+}
+
+/// How an attachment ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ended {
+    /// The hub said why.
+    Detached(Detached),
+    /// The stream closed: the hub is gone, or this app let go.
+    Closed,
+}
+
+/// This app while it is the hub's screen. Dropping it lets go.
+#[derive(Debug)]
+pub struct Attachment {
+    control: UnixStream,
+    published: Arc<Published>,
+}
+
+/// Become the screen of the hub behind `dial`.
+///
+/// `ended` is called once, when the attachment has ended. A hub that has a
+/// newer screen of this channel ends the older one, so it can come after
+/// another attachment of the same app has begun.
+pub fn attach(
+    dial: Arc<dyn Dial>,
+    channel: &str,
+    generation: &str,
+    answers: Arc<dyn Answers>,
+    ended: impl FnOnce(Ended) + Send + 'static,
+) -> Result<Attachment, AttachError> {
+    let unreachable = |error: &dyn std::fmt::Display| AttachError::Unreachable(error.to_string());
+    let stream = dial.dial().map_err(|error| unreachable(&error))?;
+    let mut greeting = UntilStream::new(stream, Instant::now() + GREETING_LIMIT);
+    let hello = wire::encode_hello(Stream::Control {
+        channel: channel.to_string(),
+        generation: generation.to_string(),
+        serves: answers.serves(),
+    })
+    .map_err(|error| unreachable(&error))?;
+    greeting
+        .write_all(&hello)
+        .map_err(|error| unreachable(&error))?;
+    let attach_id = match frame::read(&mut greeting, wire::MAX_CONTROL_BYTES) {
+        Ok(Greeting::Welcome { attach_id, .. }) => attach_id,
+        Ok(Greeting::Refused { code }) => return Err(AttachError::Refused(code)),
+        Err(error) => return Err(unreachable(&error)),
+    };
+    let reader = greeting
+        .into_unbounded()
+        .map_err(|error| unreachable(&error))?;
+    let control = reader.try_clone().map_err(|error| unreachable(&error))?;
+    let writer = reader.try_clone().map_err(|error| unreachable(&error))?;
+    let published = Arc::new(Published::default());
+    let attachment = Attachment {
+        control,
+        published: Arc::clone(&published),
+    };
+    // Dropping the attachment on the way out lets go of the hub again.
+    std::thread::Builder::new()
+        .spawn({
+            let published = Arc::clone(&published);
+            move || published.write(writer)
+        })
+        .map_err(|error| unreachable(&error))?;
+    std::thread::Builder::new()
+        .spawn(move || {
+            let how = listen(reader, &dial, &attach_id, &answers);
+            published.close();
+            ended(how);
+        })
+        .map_err(|error| unreachable(&error))?;
+    Ok(attachment)
+}
+
+impl Attachment {
+    /// Tell the hub the sidebar the main window published.
+    pub fn publish_layout(&self, layout: SidebarLayout) {
+        self.published
+            .change(|waiting| waiting.layout = Some(layout));
+    }
+
+    /// Tell the hub where a phone may start an agent.
+    pub fn publish_launch_offer(&self, offer: HubLaunchOffer) {
+        self.published.change(|waiting| waiting.offer = Some(offer));
+    }
+}
+
+impl Drop for Attachment {
+    fn drop(&mut self) {
+        self.published.close();
+        let _ = self.control.shutdown(Shutdown::Both);
+    }
+}
+
+/// Follow the control stream until it ends.
+fn listen(
+    mut reader: UnixStream,
+    dial: &Arc<dyn Dial>,
+    attach_id: &str,
+    answers: &Arc<dyn Answers>,
+) -> Ended {
+    let mut how = Ended::Closed;
+    while let Ok(bytes) = frame::read_bytes(&mut reader, wire::MAX_CONTROL_BYTES) {
+        let Ok(message) = serde_json::from_slice::<ToScreen>(&bytes) else {
+            continue;
+        };
+        match message {
+            ToScreen::TerminalWidths { snapshot } => answers.terminal_widths(snapshot),
+            ToScreen::Open { stream_id, serves } => {
+                let (dial, answers) = (Arc::clone(dial), Arc::clone(answers));
+                let hello = wire::encode_hello(Stream::Request {
+                    attach_id: attach_id.to_string(),
+                    stream_id,
+                });
+                // A question that gets no thread or no stream is answered by the
+                // hub, once its wait for this dial is over.
+                let _ = std::thread::Builder::new().spawn(move || {
+                    if let (Ok(mut stream), Ok(hello)) = (dial.dial(), hello)
+                        && stream.write_all(&hello).is_ok()
+                    {
+                        answers.answer(&serves, stream);
+                    }
+                });
+            }
+            ToScreen::Detached { reason } => {
+                how = Ended::Detached(reason);
+                break;
+            }
+            ToScreen::RemoteRowsAsk { .. } | ToScreen::Unknown => {}
+        }
+    }
+    let _ = reader.shutdown(Shutdown::Both);
+    how
+}
+
+/// What waits to be written to the hub: the newest of each.
+#[derive(Debug, Default)]
+struct Published {
+    waiting: Mutex<Waiting>,
+    changed: Condvar,
+}
+
+#[derive(Debug, Default)]
+struct Waiting {
+    layout: Option<SidebarLayout>,
+    offer: Option<HubLaunchOffer>,
+    closed: bool,
+}
+
+impl Published {
+    fn change(&self, change: impl FnOnce(&mut Waiting)) {
+        change(
+            &mut self
+                .waiting
+                .lock()
+                .unwrap_or_else(|error| error.into_inner()),
+        );
+        self.changed.notify_one();
+    }
+
+    fn close(&self) {
+        self.change(|waiting| waiting.closed = true);
+    }
+
+    fn next(&self) -> Option<FromScreen> {
+        let mut waiting = self
+            .waiting
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        loop {
+            if waiting.closed {
+                return None;
+            }
+            if let Some(layout) = waiting.layout.take() {
+                return Some(FromScreen::Layout { layout });
+            }
+            if let Some(offer) = waiting.offer.take() {
+                return Some(FromScreen::LaunchOffer { offer });
+            }
+            waiting = self
+                .changed
+                .wait(waiting)
+                .unwrap_or_else(|error| error.into_inner());
+        }
+    }
+
+    fn write(&self, mut stream: UnixStream) {
+        while let Some(message) = self.next() {
+            match frame::encode(&message, wire::MAX_CONTROL_BYTES) {
+                Ok(framed) if stream.write_all(&framed).is_ok() => {}
+                Ok(_) => break,
+                // A layout past the limit is left out; the hub keeps the last.
+                Err(error) => eprintln!("[hub] Could not tell the hub what changed: {error}"),
+            }
+        }
+    }
+}
+
+/// Answer one round trip: read its question, ask for the answer within the time
+/// the hub gives, and write it. The question is the JSON the main window gets.
+pub fn answer_round_trip<T: ScreenKind>(
+    stream: UnixStream,
+    ask: impl FnOnce(Value, Duration) -> T,
+) {
+    let mut stream = UntilStream::new(stream, Instant::now() + ROUND_TRIP_DEADLINE);
+    let Ok(question) =
+        frame::read::<wire::RoundTripRequest<Value>, _>(&mut stream, T::MAX_REQUEST_BYTES)
+    else {
+        return;
+    };
+    let within = Duration::from_millis(question.answer_within_ms);
+    if let Ok(framed) = ask(question.request, within).encode_answer() {
+        let _ = stream.write_all(&framed);
+    }
+}

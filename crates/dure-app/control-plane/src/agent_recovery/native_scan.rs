@@ -6,7 +6,9 @@
 //! after a reset, in bounded batches, and sends the owner each Agent that shows
 //! a settled failure another account can continue: a limit, or a sign-in that
 //! expired. It decides nothing: the owner inspects the exact Host again under
-//! its per-Agent order before any attempt exists.
+//! its per-Agent order before any attempt exists. The same probe also watches
+//! the runtimes a switch started that the owner waits on, such as at a
+//! question only a person can answer, and wakes the owner when one changes.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -47,7 +49,7 @@ pub(crate) async fn scan_native_failures(
     }
 }
 
-async fn scan(
+pub(crate) async fn scan(
     state: &ServiceState,
     wake: &mpsc::UnboundedSender<AgentIdV1>,
     sent: &mut BTreeSet<Episode>,
@@ -63,26 +65,46 @@ async fn scan(
         let complete = page.len() < SCAN_PAGE as usize;
         after = page.last().map(|candidate| candidate.agent_id.clone());
         let mut targets = Vec::new();
+        let mut watched = BTreeSet::new();
         for NativeRecoveryCandidateV1 {
             agent_id,
             unfinished_attempt,
         } in page
         {
-            // An unfinished attempt is the owner's until it settles.
-            if unfinished_attempt {
-                let _ = wake.send(agent_id);
-                continue;
-            }
-            if let Some(authority) = state
+            let authority = state
                 .store
                 .agent_checkpoint_binding_authority(&agent_id)
                 .await
-                .map_err(|_| "agent_recovery_store_failed")?
-            {
-                targets.push((agent_id, authority));
+                .map_err(|_| "agent_recovery_store_failed")?;
+            // An unfinished attempt is the owner's until it settles, and is
+            // only probed while the owner waits for its Host to change.
+            if unfinished_attempt {
+                if !authority.as_ref().is_some_and(|authority| {
+                    state
+                        .native_recovery_watches
+                        .watches(&agent_id, &authority.terminal_epoch)
+                }) {
+                    let _ = wake.send(agent_id);
+                    continue;
+                }
+                watched.insert(agent_id.clone());
             }
+            targets.extend(authority.map(|authority| (agent_id, authority)));
         }
-        for episode in recoverable_failures(state, &targets).await? {
+        for (agent_id, terminal_epoch, runtime) in probe(state, &targets).await? {
+            if watched.contains(&agent_id) {
+                if !state
+                    .native_recovery_watches
+                    .saw(&agent_id, runtime.revision())
+                {
+                    let _ = wake.send(agent_id);
+                }
+                continue;
+            }
+            let Some(attention_id) = recoverable_failure(&runtime) else {
+                continue;
+            };
+            let episode = (agent_id, terminal_epoch, attention_id);
             if !sent.contains(&episode) {
                 let _ = wake.send(episode.0.clone());
             }
@@ -133,26 +155,25 @@ impl ProbeReceipt {
             && self.terminal_epoch.as_deref() == Some(authority.terminal_epoch.as_str())
     }
 
-    /// The open episode this probe shows whose failure another account can
-    /// continue, by the same rule the owner's exact inspection applies.
-    fn recoverable_failure(&self) -> Option<(&str, String)> {
-        let state: AgentRuntimeState =
-            serde_json::from_value(self.agent_runtime_state.clone()?).ok()?;
-        let (reason, _) = state.settled_reason()?;
-        reason.account_recovery_cause()?;
-        Some((
-            self.terminal_epoch.as_deref()?,
-            state.attention_id()?.to_owned(),
-        ))
+    fn runtime(&self) -> Option<AgentRuntimeState> {
+        serde_json::from_value(self.agent_runtime_state.clone()?).ok()
     }
 }
 
-/// Probes one batch of exact Hosts and returns the recoverable failure
-/// episodes they show. A Host the batch cannot reach shows nothing.
-async fn recoverable_failures(
+/// The open episode this state shows whose failure another account can
+/// continue, by the same rule the owner's exact inspection applies.
+fn recoverable_failure(runtime: &AgentRuntimeState) -> Option<String> {
+    let (reason, _) = runtime.settled_reason()?;
+    reason.account_recovery_cause()?;
+    runtime.attention_id().map(str::to_owned)
+}
+
+/// Probes one batch of exact Hosts and returns what each shows of its agent,
+/// with its generation. A Host the batch cannot reach shows nothing.
+async fn probe(
     state: &ServiceState,
     targets: &[(AgentIdV1, AgentCheckpointBindingAuthorityV1)],
-) -> Result<Vec<Episode>, &'static str> {
+) -> Result<Vec<(AgentIdV1, String, AgentRuntimeState)>, &'static str> {
     if targets.is_empty() {
         return Ok(Vec::new());
     }
@@ -190,8 +211,11 @@ async fn recoverable_failures(
                 .results
                 .iter()
                 .find(|probe| probe.observes(authority))?;
-            let (terminal_epoch, attention_id) = probe.recoverable_failure()?;
-            Some((agent_id.clone(), terminal_epoch.to_owned(), attention_id))
+            Some((
+                agent_id.clone(),
+                probe.terminal_epoch.clone()?,
+                probe.runtime()?,
+            ))
         })
         .collect())
 }
@@ -200,8 +224,8 @@ async fn recoverable_failures(
 mod tests {
     use super::*;
 
-    fn receipt(state: serde_json::Value) -> ProbeReceipt {
-        serde_json::from_value(serde_json::json!({
+    fn failure(state: serde_json::Value) -> Option<String> {
+        let probe: ProbeReceipt = serde_json::from_value(serde_json::json!({
             "sessionId": "session-1",
             "workspaceId": "workspace-1",
             "liveness": "alive",
@@ -214,7 +238,8 @@ mod tests {
             "outputSequence": "9",
             "agentRuntimeState": state,
         }))
-        .unwrap()
+        .unwrap();
+        recoverable_failure(&probe.runtime()?)
     }
 
     fn runtime_state(attention: &str, detail: Option<(&str, &str)>) -> serde_json::Value {
@@ -243,8 +268,8 @@ mod tests {
             ("input_required", ("startup_gate", "login")),
         ] {
             assert_eq!(
-                receipt(runtime_state(attention, Some(detail))).recoverable_failure(),
-                Some(("terminal-1", "attention-3".to_owned()))
+                failure(runtime_state(attention, Some(detail))).as_deref(),
+                Some("attention-3")
             );
         }
         for (attention, detail) in [
@@ -254,14 +279,11 @@ mod tests {
             ("input_required", None),
             ("input_required", Some(("startup_gate", "a_future_gate"))),
         ] {
-            assert_eq!(
-                receipt(runtime_state(attention, detail)).recoverable_failure(),
-                None
-            );
+            assert_eq!(failure(runtime_state(attention, detail)), None);
         }
         // An unreadable state hides only its own Host's failure.
         assert_eq!(
-            receipt(serde_json::json!({ "lifecycle": "sleeping" })).recoverable_failure(),
+            failure(serde_json::json!({ "lifecycle": "sleeping" })),
             None
         );
     }

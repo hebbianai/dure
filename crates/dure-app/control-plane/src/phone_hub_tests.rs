@@ -4,7 +4,16 @@ use dure_hub_protocol::hello::HubRequest;
 use dure_hub_protocol::push::{
     ApnsEnvironment, PushLanguage, PushPreference, PushSubscription, PushSubscriptionResult,
 };
+use dure_phone_hub::devices::DeviceRegistry;
+use dure_phone_hub::identity;
+use dure_phone_hub::layout::SidebarLayout;
 use dure_phone_hub::push::{PushHttp, SignedRequest, Unreachable};
+use dure_phone_hub::screen_link::{
+    self,
+    screen::{AttachError, Attachment},
+    wire::Refusal,
+};
+use dure_phone_hub::terminal_width::Snapshot;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -53,9 +62,19 @@ async fn hosting_with(dure_home: &Path, push: PushService) -> PhoneHubService {
     service
 }
 
+/// The backend generation these services are.
+const GENERATION: &str = "generation-1";
+
 /// A service that does not host yet.
 fn unhosted(dure_home: &Path, push: PushService) -> PhoneHubService {
-    PhoneHubService::new(dure_home, toolchain(dure_home), nowhere(), push)
+    PhoneHubService::new(
+        dure_home,
+        toolchain(dure_home),
+        nowhere(),
+        push,
+        crate::ensure_backend_root(dure_home).unwrap(),
+        GENERATION,
+    )
 }
 
 #[tokio::test]
@@ -79,6 +98,7 @@ async fn turning_the_hub_on_registers_and_pairs_phones() {
     let status = operation(&service, STATUS, json!({ "schemaVersion": 1 })).await;
     assert_eq!(status["features"], json!(["host.v1"]));
     assert_eq!(status["home"], "absent");
+    assert_eq!(status["ownerChannel"], Value::Null);
 
     let status = turn_on(&service, &relay).await;
     assert_eq!(status["home"], "hosted");
@@ -461,5 +481,354 @@ async fn a_copied_home_sends_no_alerts() {
     let record = std::fs::read(copied.join("hub-autostart.json")).unwrap();
     let record: Value = serde_json::from_slice(&record).unwrap();
     assert_eq!(record["owner_channel"], "dev");
+    service.shutdown().await;
+}
+
+/// The path of a screen's socket, for `screen::attach`.
+struct Socket(PathBuf);
+
+impl screen_link::screen::Dial for Socket {
+    fn dial(&self) -> std::io::Result<std::os::unix::net::UnixStream> {
+        std::os::unix::net::UnixStream::connect(&self.0)
+    }
+}
+
+/// A screen that answers nothing and hands on the widths it is told.
+struct Watching(std::sync::Mutex<mpsc::Sender<Snapshot>>);
+
+impl screen_link::screen::Answers for Watching {
+    fn serves(&self) -> Vec<String> {
+        vec!["probe".into()]
+    }
+
+    /// Takes the question and says nothing, until the hub ends it.
+    fn answer(&self, _: &str, mut stream: std::os::unix::net::UnixStream) {
+        let _ = std::io::Read::read(&mut stream, &mut [0]);
+    }
+
+    fn terminal_widths(&self, snapshot: Snapshot) {
+        let _ = self.0.lock().unwrap().send(snapshot);
+    }
+}
+
+/// Attach as the app does: at the address `phone_hub.status` gives now.
+async fn attach(
+    service: &PhoneHubService,
+    channel: &str,
+) -> Result<(Attachment, mpsc::Receiver<Snapshot>), AttachError> {
+    let status = operation(service, STATUS, json!({ "schemaVersion": 1 })).await;
+    let socket = PathBuf::from(status["screen"]["socket"].as_str().expect("a socket"));
+    let generation = status["screen"]["generation"].as_str().unwrap().to_string();
+    let channel = channel.to_string();
+    tokio::task::spawn_blocking(move || {
+        let (told, widths) = mpsc::channel();
+        screen_link::screen::attach(
+            Arc::new(Socket(socket)),
+            &channel,
+            &generation,
+            Arc::new(Watching(std::sync::Mutex::new(told))),
+            |_| {},
+        )
+        .map(|attachment| (attachment, widths))
+    })
+    .await
+    .unwrap()
+}
+
+async fn attached(service: &PhoneHubService) -> Value {
+    operation(service, STATUS, json!({ "schemaVersion": 1 })).await["screen"]["attached"].clone()
+}
+
+async fn until(what: &str, mut reached: impl AsyncFnMut() -> bool) {
+    for _ in 0..200 {
+        if reached().await {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("never: {what}");
+}
+
+/// The app of the home's channel becomes the screen: phones get the sidebar it
+/// published, and keep it when it leaves. An app of another channel does not.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_owners_app_is_the_screen_and_phones_get_its_layout() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let service = hosting_on_relay(dure_home.path(), PushService::new(None)).await;
+    let status = operation(&service, STATUS, json!({ "schemaVersion": 1 })).await;
+    assert_eq!(status["ownerChannel"], "stable");
+    assert_eq!(status["screen"]["attached"], false);
+    let mode = std::fs::metadata(status["screen"]["socket"].as_str().unwrap())
+        .unwrap()
+        .permissions();
+    assert_eq!(
+        std::os::unix::fs::PermissionsExt::mode(&mode) & 0o777,
+        0o600
+    );
+
+    let refused = attach(&service, "dev").await.expect_err("not the owner");
+    assert!(matches!(refused, AttachError::Refused(Refusal::NotOwner)));
+    assert_eq!(attached(&service).await, false);
+
+    let phone = Phone::pair(&service).await;
+    assert!(phone.catalog().await.layout.is_none());
+    let (screen, widths) = attach(&service, "stable").await.expect("the owner");
+    assert_eq!(attached(&service).await, true);
+    widths
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the phones' widths");
+
+    screen.publish_layout(SidebarLayout {
+        desktop_order: vec!["Workspace".into()],
+        ..Default::default()
+    });
+    let order = async || {
+        phone
+            .catalog()
+            .await
+            .layout
+            .map(|layout| layout.desktop_order)
+    };
+    until("the phone gets the layout", async || {
+        order().await == Some(vec!["Workspace".into()])
+    })
+    .await;
+
+    drop(screen);
+    until("the screen left", async || {
+        attached(&service).await == false
+    })
+    .await;
+    assert_eq!(order().await, Some(vec!["Workspace".to_string()]));
+    let socket = status["screen"]["socket"].as_str().unwrap().to_string();
+    service.shutdown().await;
+    assert!(!Path::new(&socket).exists(), "the socket goes with the hub");
+}
+
+/// The address is a short alias in the OS's temporary tree, which macOS reaps.
+/// The app asks for the status again, and that brings it back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reaped_address_is_back_with_the_next_status() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let service = hosting_on_relay(dure_home.path(), PushService::new(None)).await;
+    let status = operation(&service, STATUS, json!({ "schemaVersion": 1 })).await;
+    let socket = PathBuf::from(status["screen"]["socket"].as_str().unwrap());
+    let alias = socket.parent().unwrap().to_path_buf();
+    assert!(std::fs::symlink_metadata(&alias).unwrap().is_symlink());
+    std::fs::remove_file(&alias).unwrap();
+    assert!(std::os::unix::net::UnixStream::connect(&socket).is_err());
+
+    let (_screen, _) = attach(&service, "stable").await.expect("the new address");
+    assert_eq!(attached(&service).await, true);
+    service.shutdown().await;
+}
+
+/// Turning the hub off waits for the threads that serve phones. One of them
+/// may be waiting for a screen that says nothing; it is answered at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn turning_the_hub_off_does_not_wait_for_a_silent_screen() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let service = hosting_on_relay(dure_home.path(), PushService::new(None)).await;
+    let (_screen, _) = attach(&service, "stable").await.expect("the owner");
+    let link = Arc::clone(&service.hosting.lock().await.as_ref().unwrap().screen.link);
+    let asked = tokio::task::spawn_blocking(move || {
+        let deadline = std::time::Instant::now() + Duration::from_secs(16);
+        let mut stream = link.open("probe", deadline).expect("a stream");
+        let _ = std::io::Read::read(&mut stream, &mut [0]);
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!asked.is_finished());
+
+    let off = tokio::time::timeout(
+        Duration::from_secs(5),
+        operation(&service, DISABLE, json!({ "schemaVersion": 1 })),
+    )
+    .await
+    .expect("it waited for the screen");
+    assert_eq!(off["relay"]["running"], false);
+    assert_eq!(off["screen"]["attached"], true, "the screen stays");
+    tokio::time::timeout(Duration::from_secs(5), asked)
+        .await
+        .expect("the question was not answered")
+        .unwrap();
+    service.shutdown().await;
+}
+
+/// A home that cannot be read has one way out, which deletes nothing and
+/// touches no home that can.
+#[tokio::test]
+async fn starting_over_sets_a_broken_home_aside() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let begin = json!({ "schemaVersion": 1, "ownerChannel": "stable" });
+    let service = hosting(dure_home.path()).await;
+    let refused = service.dispatch(START_OVER, &begin).await.unwrap_err();
+    assert_eq!(
+        refused.code, "phone_hub_home_not_broken",
+        "there is none yet"
+    );
+    turn_on(&service, &relay()).await;
+    Phone::pair(&service).await;
+    let refused = service.dispatch(START_OVER, &begin).await.unwrap_err();
+    assert_eq!(refused.code, "phone_hub_home_not_broken");
+    let before = operation(&service, STATUS, json!({ "schemaVersion": 1 })).await;
+    service.shutdown().await;
+
+    let home = dure_home.path().join("phone-hub");
+    std::fs::remove_file(home.join("hub-certificate-key.der")).unwrap();
+    let service = hosting(dure_home.path()).await;
+    let broken = operation(&service, STATUS, json!({ "schemaVersion": 1 })).await;
+    assert_eq!(broken["home"], "broken");
+    assert_eq!(broken["ownerChannel"], Value::Null);
+
+    let begun = operation(&service, START_OVER, begin).await;
+    assert_eq!(begun["home"], "hosted");
+    assert_eq!(begun["ownerChannel"], "stable");
+    assert_eq!(begun["devices"], 0);
+    assert_eq!(begun["relay"]["running"], false);
+    assert_ne!(begun["serverId"], before["serverId"]);
+    let aside = dure_home.path().join("phone-hub.broken-1");
+    let kept = std::fs::read_to_string(aside.join("hub-devices.json")).unwrap();
+    assert!(kept.contains("phone"), "{kept}");
+    service.shutdown().await;
+}
+
+/// Make `directory` refuse new names while `run` runs.
+async fn read_only<T>(directory: &Path, run: impl Future<Output = T>) -> T {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mode = |mode| std::fs::set_permissions(directory, std::fs::Permissions::from_mode(mode));
+    mode(0o500).unwrap();
+    let done = run.await;
+    mode(0o700).unwrap();
+    done
+}
+
+/// The move makes the home first and then renames the app's copies. When that
+/// fails, turning the hub on fails, and the backend has the identity all the
+/// same: it says so, and serves its phones.
+#[tokio::test]
+async fn a_move_that_failed_after_the_home_was_made_is_one() {
+    let (dure_home, app_data) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let certificate = identity::load_or_create_certificate(app_data.path()).unwrap();
+    let server_id = identity::load_or_create_server_id(app_data.path()).unwrap();
+    let devices = DeviceRegistry::new(app_data.path());
+    devices.register("phone".into()).unwrap();
+    let endpoint = relay();
+    let record = json!({
+        "hub_autostart_version": 1, "address": "127.0.0.1", "relay_endpoint": endpoint,
+    });
+    let record_file = app_data.path().join("hub-autostart.json");
+    std::fs::write(record_file, record.to_string()).unwrap();
+    let service = hosting(dure_home.path()).await;
+    let on = json!({
+        "schemaVersion": 1, "relayEndpoint": endpoint, "ownerChannel": "stable",
+        "appData": app_data.path(),
+    });
+
+    let refused = read_only(app_data.path(), service.dispatch(ENABLE, &on)).await;
+
+    let code = refused.unwrap_err().code;
+    assert!(code.starts_with("phone_hub_storage_failed"), "{code}");
+    assert!(app_data.path().join(identity::CERTIFICATE_FILE).exists());
+    let status = wait_registered(&service).await;
+    assert_eq!(status["home"], "hosted");
+    assert_eq!(status["ownerChannel"], "stable");
+    assert_eq!(status["serverId"], server_id);
+    assert_eq!(status["fingerprint"], certificate.fingerprint());
+    assert_eq!(status["devices"], 1);
+    service.shutdown().await;
+}
+
+/// Whether the hub dials its relay is what its record says, also after a request
+/// that failed half way. This one stopped the link and could not write the
+/// record: the phones would be cut off until the next start.
+#[tokio::test]
+async fn a_hub_whose_record_could_not_be_written_goes_on() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let service = hosting(dure_home.path()).await;
+    turn_on(&service, &relay()).await;
+    let off = json!({ "schemaVersion": 1 });
+
+    let home = dure_home.path().join("phone-hub");
+    let refused = read_only(&home, service.dispatch(DISABLE, &off)).await;
+
+    let code = refused.unwrap_err().code;
+    assert!(code.starts_with("phone_hub_storage_failed"), "{code}");
+    wait_registered(&service).await;
+    service.shutdown().await;
+}
+
+/// A home can be put right while this backend runs, from a backup say. It is
+/// then used as it is, relay and all, and no request may still set it aside.
+#[tokio::test]
+async fn a_home_put_right_on_disk_is_used_again() {
+    for asks in [STATUS, START_OVER] {
+        let dure_home = tempfile::tempdir().unwrap();
+        let service = hosting(dure_home.path()).await;
+        let before = turn_on(&service, &relay()).await;
+        service.shutdown().await;
+        let key = dure_home.path().join("phone-hub/hub-certificate-key.der");
+        let saved = dure_home.path().join("saved");
+        std::fs::rename(&key, &saved).unwrap();
+        let service = hosting(dure_home.path()).await;
+        let broken = operation(&service, STATUS, json!({ "schemaVersion": 1 })).await;
+        assert_eq!(broken["home"], "broken");
+
+        std::fs::rename(&saved, &key).unwrap();
+        if asks == START_OVER {
+            let begin = json!({ "schemaVersion": 1, "ownerChannel": "stable" });
+            let refused = service.dispatch(START_OVER, &begin).await.unwrap_err();
+            assert_eq!(refused.code, "phone_hub_home_not_broken");
+        }
+        let fixed = wait_registered(&service).await;
+        assert_eq!(fixed["home"], "hosted", "{asks}");
+        assert_eq!(fixed["serverId"], before["serverId"], "{asks}");
+        assert_eq!(fixed["ownerChannel"], before["ownerChannel"], "{asks}");
+        assert!(!dure_home.path().join("phone-hub.broken-1").exists());
+        service.shutdown().await;
+    }
+}
+
+/// A home that breaks while its hub is on is still dialed for. Starting over
+/// ends that: the old identity is not this computer's any more.
+#[tokio::test]
+async fn starting_over_ends_the_link_of_the_old_identity() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let service = hosting(dure_home.path()).await;
+    let before = turn_on(&service, &relay()).await;
+    std::fs::remove_file(dure_home.path().join("phone-hub/hub-certificate-key.der")).unwrap();
+
+    let begun = operation(
+        &service,
+        START_OVER,
+        json!({ "schemaVersion": 1, "ownerChannel": "stable" }),
+    )
+    .await;
+    assert_eq!(begun["home"], "hosted");
+    assert_ne!(begun["serverId"], before["serverId"]);
+    assert_eq!(begun["relay"]["running"], false);
+    assert_eq!(begun["relay"]["server_id"], Value::Null);
+    service.shutdown().await;
+}
+
+/// A backend that cannot host at first keeps trying: the app has nothing to
+/// attach to until it does.
+#[tokio::test]
+async fn a_backend_that_cannot_host_yet_tries_again() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let in_the_way = dure_home.path().join("phone-hub.lock");
+    std::fs::create_dir(&in_the_way).unwrap();
+    let service = Arc::new(unhosted(dure_home.path(), PushService::new(None)));
+    let hosting = tokio::spawn({
+        let service = Arc::clone(&service);
+        async move { service.host_until_hosting(Weak::new()).await }
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!hosting.is_finished());
+    std::fs::remove_dir(&in_the_way).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), hosting)
+        .await
+        .expect("it gave up")
+        .unwrap();
+    operation(&service, STATUS, json!({ "schemaVersion": 1 })).await;
     service.shutdown().await;
 }

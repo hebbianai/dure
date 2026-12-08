@@ -410,6 +410,35 @@ pub struct ManagedRecoveryLaunchRequest {
     rows: u16,
     columns: u16,
     terminal_environment: TerminalEnvironment,
+    /// Dure moved the resumed conversation to another account. The app asks
+    /// its backend; the screen does not send it.
+    #[serde(skip)]
+    account_moved: bool,
+}
+
+/// The launch a managed recovery makes, as [`crate::conversation_account`]
+/// asks about it.
+pub(crate) struct ResumedConversation<'a> {
+    pub(crate) recovery_id: &'a str,
+    pub(crate) provider_id: &'a str,
+    pub(crate) conversation_id: Option<&'a str>,
+}
+
+impl RecoveryExecutionRequest {
+    pub(crate) fn resumed_conversation(&self) -> Option<ResumedConversation<'_>> {
+        let launch = self.managed_launch.as_ref()?;
+        Some(ResumedConversation {
+            recovery_id: &self.recovery_id,
+            provider_id: &launch.provider_id,
+            conversation_id: self.conversation_id.as_deref(),
+        })
+    }
+
+    pub(crate) fn set_account_moved(&mut self, moved: bool) {
+        if let Some(launch) = &mut self.managed_launch {
+            launch.account_moved = moved;
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -2663,6 +2692,7 @@ mod tests {
             adapter_supports_explicit_resume: false,
             confirmed: true,
             managed_launch: Some(ManagedRecoveryLaunchRequest {
+                account_moved: false,
                 provider_id: "codex".into(),
                 permission_mode: PermissionMode::Default,
                 credential_id: None,
