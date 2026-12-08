@@ -3,7 +3,7 @@
     "frames": "Each frame as a peer writes it (D0 9.2). `side` says who writes it and `is` which frame it is. `text` is exactly what this build writes for it: a command's attestation signs those bytes. A document of a core type that has a written form (query, command, reply) is read and written with that type; any other is passed on as JSON, and its shape is its own type's to test.",
     "read": "What a peer of another version may write, and the frame this build reads it as (`as`). A field this build does not know is passed over: an attestation covers the bytes as they were sent, so a newer device may add one.",
     "unknown": "A frame of a kind this build does not know. A watcher passes it over and anything else ends the exchange; it is never written.",
-    "notFrames": "Text that is no frame of its side. Reading it fails, and the exchange ends."
+    "notFrames": "Text that is no frame of its side: a frame is a JSON object, and names itself and each field once. Reading it fails, and the exchange ends."
   },
   "frames": [
     { "name": "the host opens a device's session", "side": "host", "is": "open", "text": "{\"frame\":\"open\",\"uses\":17}" },
@@ -39,6 +39,13 @@
     { "name": "a question without its document", "side": "device", "text": "{\"frame\":\"query\",\"requires\":[]}" },
     { "name": "requires that is not a list", "side": "device", "text": "{\"frame\":\"query\",\"requires\":\"watch.v1\",\"document\":{}}" },
     { "name": "an attestation without its signature", "side": "device", "text": "{\"frame\":\"attestation\",\"device\":\"mdev-7f3a\",\"presence\":false}" },
-    { "name": "a frame name that is not text", "side": "device", "text": "{\"frame\":7}" }
+    { "name": "a frame name that is not text", "side": "device", "text": "{\"frame\":7}" },
+    { "name": "an array naming a host's frame", "side": "host", "text": "[\"open\",17]" },
+    { "name": "an array naming a device's frame", "side": "device", "text": "[\"ping\"]" },
+    { "name": "an array naming an unknown frame", "side": "host", "text": "[\"typing\"]" },
+    { "name": "a frame name alone", "side": "device", "text": "\"ping\"" },
+    { "name": "nothing", "side": "host", "text": "null" },
+    { "name": "the frame named twice", "side": "host", "text": "{\"frame\":\"open\",\"frame\":\"quiet\",\"cursor\":\"c-1\"}" },
+    { "name": "a field given twice", "side": "device", "text": "{\"frame\":\"watch\",\"cursor\":\"c-1\",\"cursor\":\"c-2\"}" }
   ]
 }
