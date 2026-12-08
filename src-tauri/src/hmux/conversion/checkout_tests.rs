@@ -1,19 +1,19 @@
 use super::*;
+use hmux_client::{ManagedSessionCreator, StandaloneSessionCreator};
 use crate::shell_words;
 use dure_app::{GitCheckoutRemovalPolicyV1, GitCheckoutRemovalRequestV1, OperationIdV1};
 use dure_git_checkout::{
     capture_git_checkout_registration, read_git_checkout_claims, GitCheckoutRemovalOperation,
 };
 use hmux_client::ProviderConversationIdentitySeed;
-use hmux_client::{ManagedSessionCreator, StandaloneSessionCreator};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 
-mod fixture;
 mod managed_advance;
 mod managed_source;
+mod fixture;
 mod namespaces;
 mod standalone_close;
 mod standalone_handoff;
@@ -238,15 +238,7 @@ fn conversion_fixture(case: ConversionCase) {
         SessionConversionTarget::Managed
     };
     let fixture::ConversionFixture {
-        home,
-        app_home,
-        discovery,
-        checkout,
-        app,
-        manager,
-        current,
-        create,
-        mut source,
+        home, app_home, discovery, checkout, app, manager, current, create, mut source,
     } = fixture::ConversionFixture::new(target_class, None);
     let channel = crate::app_channel::current().unwrap();
     let origin = source.session().descriptor().clone();
@@ -280,16 +272,12 @@ fn conversion_fixture(case: ConversionCase) {
     assert_eq!(read_git_checkout_claims(&registration).unwrap().len(), 1);
     drop(source);
     let mut request = fixture::request(
-        "convert-checkout-shell",
-        &checkout,
-        &source_descriptor,
-        target_class,
+        "convert-checkout-shell", &checkout, &source_descriptor, target_class,
     );
     let expected_colors = matches!(
         case,
         ConversionCase::Managed | ConversionCase::Standalone | ConversionCase::Interrupted
-    )
-    .then(|| hmux_client::TerminalDefaultColors::new(0x171717, 0xffffff).unwrap());
+    ).then(|| hmux_client::TerminalDefaultColors::new(0x171717, 0xffffff).unwrap());
     request.terminal_default_colors = expected_colors;
     let preview = manager
         .convert_session(app.handle(), request.clone())
@@ -561,8 +549,7 @@ fn conversion_fixture(case: ConversionCase) {
         .unwrap();
     fixture::wait_for_provider_start(&home, &target_descriptor);
     let observed_colors = expected_colors.map(|_| {
-        let receipt = home
-            .join("provider-capture/terminal-colors")
+        let receipt = home.join("provider-capture/terminal-colors")
             .join(format!("{}.json", target.session_id));
         serde_json::from_slice::<serde_json::Value>(&fs::read(receipt).unwrap()).unwrap()
     });
@@ -640,21 +627,17 @@ fn conversion_fixture(case: ConversionCase) {
         let operation::ReservedConversion::Completed(completed) =
             operation::reserve(&catalog, request, |_, _| {
                 panic!("completed conversion must not prepare another launch")
-            })
-            .unwrap()
+            }).unwrap()
         else {
             panic!("native conversion must retain its completed journal");
         };
-        let prepared: launch::PreparedConversion =
-            serde_json::from_str(&completed.1.operation_checkpoint.unwrap().canonical_payload)
-                .unwrap();
+        let prepared: launch::PreparedConversion = serde_json::from_str(
+            &completed.1.operation_checkpoint.unwrap().canonical_payload,
+        ).unwrap();
         assert_eq!(prepared.request.terminal_default_colors, Some(colors));
         let launch_colors = match prepared.launch {
             launch::PreparedLaunch::Managed(create) => {
-                assert_eq!(
-                    observed_recipe.unwrap().terminal_default_colors(),
-                    Some(colors)
-                );
+                assert_eq!(observed_recipe.unwrap().terminal_default_colors(), Some(colors));
                 create.terminal_default_colors()
             }
             launch::PreparedLaunch::Standalone(create) => create.terminal_default_colors(),

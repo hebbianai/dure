@@ -117,7 +117,11 @@ fn cleanup(session: &ssh2::Session, staging: &str) {
     );
 }
 
-fn ensure_inner(session: &ssh2::Session, bytes: &[u8], digest: &str) -> Result<String, String> {
+fn ensure_inner(
+    session: &ssh2::Session,
+    bytes: &[u8],
+    digest: &str,
+) -> Result<String, String> {
     let staging = prepare_upload(session)?;
     let result = (|| {
         crate::ssh::upload_on(session, &staging, bytes).map_err(unavailable)?;
@@ -210,16 +214,13 @@ mod tests {
             stdout: serde_json::json!({
                 "schemaVersion": 1,
                 "value": {"protocol": HELPER_PROTOCOL, "operations": HELPER_OPERATIONS}
-            })
-            .to_string(),
+            }).to_string(),
         };
         assert!(validate_capabilities(&exact).is_ok());
         assert!(validate_capabilities(&crate::ssh::ExecResult {
             // The pre-reconciliation helper advertised every operation but could not
             // decode ReconcileManagedClose. It must fail admission before use.
-            stdout: exact
-                .stdout
-                .replace(HELPER_PROTOCOL, "dure-git-checkout-helper-v1"),
+            stdout: exact.stdout.replace(HELPER_PROTOCOL, "dure-git-checkout-helper-v1"),
             ..exact
         })
         .is_err());

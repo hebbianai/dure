@@ -1,7 +1,7 @@
-use std::fs::OpenOptions;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
+use std::fs::OpenOptions;
+use std::io::Write;
 
 const MAX_SNAPSHOTS: usize = 20;
 const MIN_SNAPSHOT_INTERVAL_SECS: u64 = 600; // 10 minutes
@@ -54,8 +54,7 @@ fn should_take_snapshot(directory: &Path) -> Result<bool, String> {
 
     if let Some((_, last_time)) = snapshots.last() {
         let now = SystemTime::now();
-        let elapsed = now
-            .duration_since(*last_time)
+        let elapsed = now.duration_since(*last_time)
             .map_err(|error| error.to_string())?;
 
         if elapsed.as_secs() < MIN_SNAPSHOT_INTERVAL_SECS {
@@ -86,20 +85,16 @@ fn is_empty_state(json: &str) -> bool {
         Ok(value) => {
             if let Some(obj) = value.as_object() {
                 if let Some(state) = obj.get("state").and_then(|s| s.as_object()) {
-                    let has_agents = state
-                        .get("agents")
+                    let has_agents = state.get("agents")
                         .and_then(|a| a.as_array())
                         .is_some_and(|a| !a.is_empty());
-                    let has_accounts = state
-                        .get("accounts")
+                    let has_accounts = state.get("accounts")
                         .and_then(|a| a.as_array())
                         .is_some_and(|a| !a.is_empty());
-                    let has_projects = state
-                        .get("projects")
+                    let has_projects = state.get("projects")
                         .and_then(|p| p.as_array())
                         .is_some_and(|p| !p.is_empty());
-                    let has_layouts = state
-                        .get("layouts")
+                    let has_layouts = state.get("layouts")
                         .and_then(|l| l.as_object())
                         .is_some_and(|l| !l.is_empty());
 
@@ -123,8 +118,8 @@ pub(crate) fn take_snapshot(value: &str) -> Result<(), String> {
         let snapshots = list_snapshots(&directory)?;
 
         if let Some((last_path, _)) = snapshots.last() {
-            let last_content =
-                std::fs::read_to_string(last_path).map_err(|error| error.to_string())?;
+            let last_content = std::fs::read_to_string(last_path)
+                .map_err(|error| error.to_string())?;
             if !is_empty_state(&last_content) {
                 return Err("Refusing to snapshot empty state over non-empty state".to_string());
             }
@@ -152,8 +147,7 @@ pub(crate) fn take_snapshot(value: &str) -> Result<(), String> {
     options.write(true).create_new(true);
     owner_only_options(&mut options);
 
-    let mut file = options
-        .open(&temp_path)
+    let mut file = options.open(&temp_path)
         .map_err(|error| error.to_string())?;
 
     file.write_all(value.as_bytes())
@@ -170,7 +164,8 @@ pub(crate) fn take_snapshot(value: &str) -> Result<(), String> {
 
     drop(file);
 
-    std::fs::rename(&temp_path, &snapshot_path).map_err(|error| error.to_string())?;
+    std::fs::rename(&temp_path, &snapshot_path)
+        .map_err(|error| error.to_string())?;
 
     Ok(())
 }
@@ -191,14 +186,11 @@ mod tests {
         take_snapshot(non_empty).unwrap();
 
         // Attempt to snapshot empty state should fail
-        let empty =
-            r#"{"version":7,"state":{"agents":[],"accounts":[],"projects":[],"layouts":{}}}"#;
+        let empty = r#"{"version":7,"state":{"agents":[],"accounts":[],"projects":[],"layouts":{}}}"#;
         let result = take_snapshot(empty);
 
         assert!(result.is_err());
-        assert!(result
-            .unwrap_err()
-            .contains("Refusing to snapshot empty state"));
+        assert!(result.unwrap_err().contains("Refusing to snapshot empty state"));
 
         // Verify only the non-empty snapshot exists
         let snapshots = list_snapshots(&directory).unwrap();
@@ -216,10 +208,7 @@ mod tests {
         for i in 0..(MAX_SNAPSHOTS + 5) {
             let name = format!("agent-ide-{}.json", 1000000 + i);
             let path = directory.join(name);
-            let content = format!(
-                r#"{{"version":7,"state":{{"agents":[{{"id":"test{}"}}],"accounts":[],"projects":[],"layouts":{{}}}}}}"#,
-                i
-            );
+            let content = format!(r#"{{"version":7,"state":{{"agents":[{{"id":"test{}"}}],"accounts":[],"projects":[],"layouts":{{}}}}}}"#, i);
             std::fs::write(&path, content).unwrap();
         }
 
@@ -231,8 +220,7 @@ mod tests {
 
     #[test]
     fn identifies_empty_state() {
-        let empty =
-            r#"{"version":7,"state":{"agents":[],"accounts":[],"projects":[],"layouts":{}}}"#;
+        let empty = r#"{"version":7,"state":{"agents":[],"accounts":[],"projects":[],"layouts":{}}}"#;
         assert!(is_empty_state(empty));
 
         let non_empty_agents = r#"{"version":7,"state":{"agents":[{"id":"test"}],"accounts":[],"projects":[],"layouts":{}}}"#;

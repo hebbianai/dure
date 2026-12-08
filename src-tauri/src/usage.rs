@@ -276,9 +276,7 @@ fn date_of(ts: &str) -> String {
 
 /// daily 맵을 날짜순 Vec로.
 fn daily_vec(map: BTreeMap<String, u64>) -> Vec<DayTokens> {
-    map.into_iter()
-        .map(|(date, total)| DayTokens { date, total })
-        .collect()
+    map.into_iter().map(|(date, total)| DayTokens { date, total }).collect()
 }
 
 /// 파일의 `from` 바이트 이후 usage 레코드와, 마지막 완결 줄 다음 오프셋.
@@ -286,9 +284,7 @@ fn daily_vec(map: BTreeMap<String, u64>) -> Vec<DayTokens> {
 fn parse_claude_records_from(path: &Path, from: u64) -> (Vec<ClaudeRecord>, u64) {
     let mut out = Vec::new();
     let consumed = usage_cache::for_each_marked_line_from(path, from, "\"usage\"", |line| {
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
-            return;
-        };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { return };
         let ts = v.get("timestamp").and_then(|t| t.as_str()).unwrap_or("");
         if ts.is_empty() {
             return;
@@ -312,9 +308,7 @@ fn observe_scan_plan(
     plan: ResumePlan,
     stamp: FileStamp,
 ) {
-    let Some(telemetry) = telemetry.as_deref_mut() else {
-        return;
-    };
+    let Some(telemetry) = telemetry.as_deref_mut() else { return };
     match plan {
         ResumePlan::Reuse => telemetry.cache_hits += 1,
         ResumePlan::Tail(from) => {
@@ -408,12 +402,8 @@ impl ClaudeAccumulator {
             if record.ts.as_str() < since_iso {
                 continue;
             }
-            let counts = (
-                record.input,
-                record.output,
-                record.cache_read,
-                record.cache_write,
-            );
+            let counts =
+                (record.input, record.output, record.cache_read, record.cache_write);
             let dated = (counts, date_of(&record.ts));
             match &record.id {
                 Some(id) => {
@@ -425,10 +415,7 @@ impl ClaudeAccumulator {
     }
 
     fn finish(self, home: &str, now: u64) -> ProviderStats {
-        let mut report = ProviderStats {
-            sessions: self.sessions,
-            ..Default::default()
-        };
+        let mut report = ProviderStats { sessions: self.sessions, ..Default::default() };
         let mut daily: BTreeMap<String, u64> = BTreeMap::new();
         let mut fold = |record: TokenCounts, date: String, report: &mut ProviderStats| {
             report.input += record.0;
@@ -447,7 +434,8 @@ impl ClaudeAccumulator {
         report.total = report.input + report.output + report.cache_read + report.cache_write;
         report.daily = daily_vec(daily);
 
-        let path = crate::app_home::app_root_under(Path::new(home)).join("claude-rate-limits.json");
+        let path =
+            crate::app_home::app_root_under(Path::new(home)).join("claude-rate-limits.json");
         if let Ok(content) = fs::read_to_string(path) {
             if let Ok(value) = serde_json::from_str::<serde_json::Value>(&content) {
                 apply_claude_cached_rate_limits(&value, now, &mut report);
@@ -477,9 +465,7 @@ fn claude_stats(
 /// 수집 시각 이후 사용이 빠졌을 수 있는 "하한"이며, captured_at을 같이 넘겨
 /// 프론트가 수집 시점을 표시하게 한다.
 fn apply_claude_cached_rate_limits(v: &serde_json::Value, now: u64, r: &mut ProviderStats) {
-    let Some(rl) = v.get("rate_limits") else {
-        return;
-    };
+    let Some(rl) = v.get("rate_limits") else { return };
     let captured = v.get("captured_at").and_then(|x| x.as_u64());
     let window = |key: &str| -> Option<(f64, u64)> {
         let b = rl.get(key)?;
@@ -512,16 +498,9 @@ fn apply_rate_limits(rl: &serde_json::Value, r: &mut ProviderStats) {
     let mut short: Option<(f64, Option<u64>)> = None;
     let mut weekly: Option<(f64, Option<u64>)> = None;
     for key in ["primary", "secondary"] {
-        let Some(b) = rl.get(key).filter(|b| b.is_object()) else {
-            continue;
-        };
-        let Some(pct) = b.get("used_percent").and_then(|x| x.as_f64()) else {
-            continue;
-        };
-        let win = b
-            .get("window_minutes")
-            .and_then(|x| x.as_u64())
-            .unwrap_or(0);
+        let Some(b) = rl.get(key).filter(|b| b.is_object()) else { continue };
+        let Some(pct) = b.get("used_percent").and_then(|x| x.as_f64()) else { continue };
+        let win = b.get("window_minutes").and_then(|x| x.as_u64()).unwrap_or(0);
         let reset = b.get("resets_at").and_then(|x| x.as_u64());
         if win > 0 && win <= 1440 {
             short = Some((pct, reset));
@@ -531,14 +510,8 @@ fn apply_rate_limits(rl: &serde_json::Value, r: &mut ProviderStats) {
     }
     // 구 포맷 폴백: flat primary_used_percent / secondary_used_percent
     if short.is_none() && weekly.is_none() {
-        short = rl
-            .get("primary_used_percent")
-            .and_then(|x| x.as_f64())
-            .map(|p| (p, None));
-        weekly = rl
-            .get("secondary_used_percent")
-            .and_then(|x| x.as_f64())
-            .map(|p| (p, None));
+        short = rl.get("primary_used_percent").and_then(|x| x.as_f64()).map(|p| (p, None));
+        weekly = rl.get("secondary_used_percent").and_then(|x| x.as_f64()).map(|p| (p, None));
     }
     r.used_percent = short.map(|(p, _)| p);
     r.resets_at = short.and_then(|(_, reset)| reset);
@@ -619,10 +592,7 @@ impl CodexAccumulator {
             if is_newer {
                 self.rate_limits.insert(
                     limit.limit_id.clone(),
-                    TimedCodexRateLimit {
-                        timestamp: ts.to_string(),
-                        usage: limit,
-                    },
+                    TimedCodexRateLimit { timestamp: ts.to_string(), usage: limit },
                 );
             }
         }
@@ -654,25 +624,16 @@ impl CodexAccumulator {
         if is_newer {
             self.rate_limits.insert(
                 limit.limit_id.clone(),
-                TimedCodexRateLimit {
-                    timestamp: limit.timestamp.clone(),
-                    usage,
-                },
+                TimedCodexRateLimit { timestamp: limit.timestamp.clone(), usage },
             );
         }
     }
 
     fn finish(mut self) -> ProviderStats {
-        self.stats.rate_limits = self
-            .rate_limits
-            .into_values()
-            .map(|snapshot| snapshot.usage)
-            .collect();
-        if let Some(general) = self
-            .stats
-            .rate_limits
-            .iter()
-            .find(|limit| limit.limit_id == PRIMARY_CODEX_LIMIT_ID)
+        self.stats.rate_limits =
+            self.rate_limits.into_values().map(|snapshot| snapshot.usage).collect();
+        if let Some(general) =
+            self.stats.rate_limits.iter().find(|limit| limit.limit_id == PRIMARY_CODEX_LIMIT_ID)
         {
             self.stats.used_percent = general.used_percent;
             self.stats.used_percent_weekly = general.used_percent_weekly;
@@ -680,8 +641,7 @@ impl CodexAccumulator {
             self.stats.weekly_resets_at = general.weekly_resets_at;
         }
         self.stats.sessions = self.sessions;
-        self.stats.total =
-            self.stats.input.saturating_sub(self.stats.cache_read) + self.stats.output;
+        self.stats.total = self.stats.input.saturating_sub(self.stats.cache_read) + self.stats.output;
         self.stats.daily = daily_vec(self.daily);
         self.stats
     }
@@ -703,9 +663,7 @@ fn codex_conversation_id(content: &str, path: &Path) -> Option<String> {
         if !line.contains("session_meta") {
             continue;
         }
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
-            continue;
-        };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
         if let Some(id) = v.pointer("/payload/session_id").and_then(|x| x.as_str()) {
             return Some(id.to_string());
         }
@@ -751,10 +709,7 @@ fn codex_stats_split(
     let mut files = Vec::new();
     usage_cache::recent_jsonl(&Path::new(home).join(".codex/sessions"), since, &mut files);
 
-    let mut total = CodexAccumulator {
-        sessions: files.len() as u64,
-        ..Default::default()
-    };
+    let mut total = CodexAccumulator { sessions: files.len() as u64, ..Default::default() };
     let mut per: BTreeMap<CodexScope, CodexAccumulator> = BTreeMap::new();
 
     for f in files {
@@ -772,9 +727,7 @@ fn codex_stats_split(
         // 줄 단위 스트리밍 — 이 디렉터리에는 수백 MB짜리 세션 로그가 있어서
         // 파일을 통째로 문자열에 올리는 것 자체가 비용이었다.
         usage_cache::for_each_marked_line(&f, "token_count", |line| {
-            let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
-                return;
-            };
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { return };
             let ts = v.get("timestamp").and_then(|t| t.as_str()).unwrap_or("");
             if ts < since_iso {
                 return;
@@ -825,16 +778,12 @@ fn parse_codex_file_from(
     recent_floor: &str,
 ) -> (crate::usage_cache::CodexFileTotals, u64) {
     let mut totals = crate::usage_cache::CodexFileTotals {
-        conversation_id: (from == 0)
-            .then(|| codex_conversation_id_of(path))
-            .flatten(),
+        conversation_id: (from == 0).then(|| codex_conversation_id_of(path)).flatten(),
         recent_floor: Some(recent_floor.to_string()),
         ..Default::default()
     };
     let consumed = usage_cache::for_each_marked_line_from(path, from, "token_count", |line| {
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
-            return;
-        };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { return };
         let ts = v.get("timestamp").and_then(|t| t.as_str()).unwrap_or("");
         if ts.is_empty() || v.pointer("/payload/info").is_none() {
             return;
@@ -844,11 +793,7 @@ fn parse_codex_file_from(
             let i = u64_at(last, "input_tokens");
             let o = u64_at(last, "output_tokens");
             let cr = u64_at(last, "cached_input_tokens").min(i);
-            totals
-                .days
-                .entry(date.clone())
-                .or_default()
-                .absorb(i, o, cr);
+            totals.days.entry(date.clone()).or_default().absorb(i, o, cr);
             if ts >= recent_floor {
                 totals.absorb_recent(ts, i, o, cr);
             }
@@ -944,10 +889,7 @@ fn absorb_codex_recent_file(
         return;
     }
     total.sessions += 1;
-    let attribution = totals
-        .conversation_id
-        .as_ref()
-        .and_then(|id| bindings.get(id));
+    let attribution = totals.conversation_id.as_ref().and_then(|id| bindings.get(id));
     let scope = attribution.map_or(CodexScope::Unattributed, |credential| {
         CodexScope::Credential(credential.credential_id.clone())
     });
@@ -1092,9 +1034,7 @@ fn since_iso_for(secs_ago: u64) -> (String, SystemTime) {
 /// 버리므로 만료 스냅샷이 현재 창인 척하지 않는다.
 fn claude_account_rate_limits(home: &str, now: u64) -> Vec<AccountRateLimit> {
     let dir = crate::app_home::app_root_under(Path::new(home)).join("usage/claude-rate-limits");
-    let Ok(entries) = fs::read_dir(&dir) else {
-        return Vec::new();
-    };
+    let Ok(entries) = fs::read_dir(&dir) else { return Vec::new() };
     let mut out: Vec<AccountRateLimit> = entries
         .flatten()
         .map(|entry| entry.path())
@@ -1120,7 +1060,8 @@ fn claude_account_rate_limits(home: &str, now: u64) -> Vec<AccountRateLimit> {
 }
 
 fn epoch_seconds(time: SystemTime) -> u64 {
-    time.duration_since(SystemTime::UNIX_EPOCH)
+    time
+        .duration_since(SystemTime::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
 }
@@ -1225,13 +1166,21 @@ fn usage_recent_snapshot_at(
         let (five_codex, five_accounts) = finish_codex_recent(five_total, five_per);
         let (day_codex, day_accounts) = finish_codex_recent(day_total, day_per);
 
-        let five_hours = usage_report(home, now_epoch, five_claude, five_codex, five_accounts);
-        let twenty_four_hours = usage_report(home, now_epoch, day_claude, day_codex, day_accounts);
-        UsageRecentSnapshot {
-            five_hours,
-            twenty_four_hours,
-            telemetry,
-        }
+        let five_hours = usage_report(
+            home,
+            now_epoch,
+            five_claude,
+            five_codex,
+            five_accounts,
+        );
+        let twenty_four_hours = usage_report(
+            home,
+            now_epoch,
+            day_claude,
+            day_codex,
+            day_accounts,
+        );
+        UsageRecentSnapshot { five_hours, twenty_four_hours, telemetry }
     });
     snapshot.telemetry.scan_duration_ms =
         started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
@@ -1242,11 +1191,7 @@ fn usage_recent_snapshot_at(
 pub fn usage_recent(hours: u64) -> UsageReport {
     if hours == 5 || hours == 24 {
         let snapshot = usage_recent_snapshot();
-        return if hours == 5 {
-            snapshot.five_hours
-        } else {
-            snapshot.twenty_four_hours
-        };
+        return if hours == 5 { snapshot.five_hours } else { snapshot.twenty_four_hours };
     }
     let home = std::env::var("HOME").unwrap_or_default();
     let (since_iso, since) = since_iso_for(hours * 3600);
@@ -1272,7 +1217,8 @@ pub fn usage_stats(days: u64) -> UsageStats {
     let since_date = date_of(&since_iso);
     crate::usage_cache_runtime::with_cache(&home, |cache| {
         let claude = claude_stats(&home, &since_iso, since, Some(&mut *cache));
-        let (codex, codex_files) = codex_stats_cached(&home, &since_date, since, &mut *cache);
+        let (codex, codex_files) =
+            codex_stats_cached(&home, &since_date, since, &mut *cache);
 
         let mut claude_files = Vec::new();
         usage_cache::recent_jsonl(
@@ -1423,9 +1369,7 @@ mod tests {
             "payload": {"session_id": conversation, "cwd": "/tmp"},
         })
         .to_string();
-        let body = std::iter::once(meta)
-            .chain(lines.iter().cloned())
-            .collect::<Vec<_>>();
+        let body = std::iter::once(meta).chain(lines.iter().cloned()).collect::<Vec<_>>();
         // 실제 기록기와 같게 개행으로 끝낸다.
         std::fs::write(&path, format!("{}\n", body.join("\n"))).unwrap();
         path
@@ -1461,10 +1405,8 @@ mod tests {
         let t2 = std::time::Instant::now();
         let steady = usage_stats(days);
         let steady_ms = t2.elapsed().as_millis();
-        println!(
-            "steady={steady_ms}ms steady_total={}",
-            steady.claude.total + steady.codex.total
-        );
+        println!("steady={steady_ms}ms steady_total={}", steady.claude.total + steady.codex.total);
+
 
         let cache_bytes = std::fs::metadata(&cache).map(|m| m.len()).unwrap_or(0);
         println!(
@@ -1550,10 +1492,7 @@ mod tests {
         assert_eq!(warm.telemetry.cache_hits, 2);
         assert_eq!(warm.telemetry.bytes_read, 0);
 
-        let mut file = std::fs::OpenOptions::new()
-            .append(true)
-            .open(codex)
-            .unwrap();
+        let mut file = std::fs::OpenOptions::new().append(true).open(codex).unwrap();
         writeln!(file, "{}", token_count_line(&appended, 7, 0, 0)).unwrap();
         let tailed = usage_recent_snapshot_at(home, now, &HashMap::new());
         assert_eq!(tailed.five_hours.codex.input, 27);
@@ -1576,7 +1515,11 @@ mod tests {
         let initial = (0..N)
             .map(|_| token_count_line(&timestamp, 1, 0, 0))
             .collect::<Vec<_>>();
-        let codex = rollout(&sessions, "019fbd88-d82c-78e0-8e29-e436f63ca127", &initial);
+        let codex = rollout(
+            &sessions,
+            "019fbd88-d82c-78e0-8e29-e436f63ca127",
+            &initial,
+        );
         let home = home.to_str().unwrap();
 
         let first = usage_recent_snapshot_at(home, now, &HashMap::new());
@@ -1592,10 +1535,7 @@ mod tests {
         assert_eq!(first.five_hours.codex.input, N);
         assert_eq!(first.five_hours.codex_accounts[0].usage.input, N);
 
-        let mut file = std::fs::OpenOptions::new()
-            .append(true)
-            .open(&codex)
-            .unwrap();
+        let mut file = std::fs::OpenOptions::new().append(true).open(&codex).unwrap();
         for _ in 0..N {
             writeln!(file, "{}", token_count_line(&timestamp, 2, 0, 0)).unwrap();
         }
@@ -1696,15 +1636,9 @@ mod tests {
         let cold = claude_stats(home_str, WIDE_SINCE, wide_since_time(), Some(&mut cache));
         let warm = claude_stats(home_str, WIDE_SINCE, wide_since_time(), Some(&mut cache));
 
-        assert_eq!(
-            cold.turns, 1,
-            "같은 message.id는 파일이 달라도 한 번만 센다"
-        );
+        assert_eq!(cold.turns, 1, "같은 message.id는 파일이 달라도 한 번만 센다");
         assert_eq!(cold.input, 100);
-        assert_eq!(
-            warm.turns, cold.turns,
-            "따뜻한 캐시에서도 중복 제거가 유지돼야 한다"
-        );
+        assert_eq!(warm.turns, cold.turns, "따뜻한 캐시에서도 중복 제거가 유지돼야 한다");
         assert_eq!(warm.input, cold.input);
     }
 
@@ -1717,12 +1651,7 @@ mod tests {
         write_claude_session(
             home,
             "a.jsonl",
-            &[claude_line(
-                Some("msg_1"),
-                "2026-07-29T01:00:00.000Z",
-                10,
-                0,
-            )],
+            &[claude_line(Some("msg_1"), "2026-07-29T01:00:00.000Z", 10, 0)],
         );
         let home_str = home.to_str().unwrap();
         let mut cache = UsageScanCache::load(home_str);
@@ -1759,12 +1688,7 @@ mod tests {
         let mut cache = UsageScanCache::load(home_str);
 
         let wide = claude_stats(home_str, WIDE_SINCE, wide_since_time(), Some(&mut cache));
-        let narrow = claude_stats(
-            home_str,
-            "2026-07-15T00:00:00",
-            wide_since_time(),
-            Some(&mut cache),
-        );
+        let narrow = claude_stats(home_str, "2026-07-15T00:00:00", wide_since_time(), Some(&mut cache));
 
         assert_eq!(wide.input, 15);
         assert_eq!(narrow.input, 5, "좁은 창은 캐시가 있어도 좁아야 한다");
@@ -1915,8 +1839,7 @@ mod tests {
         std::fs::write(&path, &body).unwrap();
 
         let mut cache = UsageScanCache::load(home_str);
-        let (partial, _) =
-            codex_stats_cached(home_str, "2000-01-01", wide_since_time(), &mut cache);
+        let (partial, _) = codex_stats_cached(home_str, "2000-01-01", wide_since_time(), &mut cache);
         assert_eq!(partial.turns, 1, "미완결 줄을 세면 안 된다");
 
         // 기록기가 줄을 마저 쓴다.
@@ -1926,8 +1849,7 @@ mod tests {
         done.push('\n');
         std::fs::write(&path, done).unwrap();
 
-        let (complete, _) =
-            codex_stats_cached(home_str, "2000-01-01", wide_since_time(), &mut cache);
+        let (complete, _) = codex_stats_cached(home_str, "2000-01-01", wide_since_time(), &mut cache);
         assert_eq!(complete.turns, 2, "완성된 줄은 정확히 한 번 세야 한다");
         assert_eq!(complete.input, 170);
     }
@@ -2101,8 +2023,7 @@ mod tests {
 
     #[test]
     fn codex_conversation_id_falls_back_to_rollout_file_name() {
-        let path =
-            Path::new("/x/rollout-2026-07-29T02-02-09-019fa9ad-38dd-7263-9554-7faf5ca228c1.jsonl");
+        let path = Path::new("/x/rollout-2026-07-29T02-02-09-019fa9ad-38dd-7263-9554-7faf5ca228c1.jsonl");
         assert_eq!(
             codex_conversation_id("{}\n", path).as_deref(),
             Some("019fa9ad-38dd-7263-9554-7faf5ca228c1"),
@@ -2140,21 +2061,12 @@ mod tests {
 
         assert_eq!(total.input, 107);
         assert_eq!(total.output, 23);
-        let bound = accounts
-            .iter()
-            .find(|a| a.attributed)
-            .expect("bound bucket");
+        let bound = accounts.iter().find(|a| a.attributed).expect("bound bucket");
         assert_eq!(bound.credential_id.as_deref(), Some("acct-a"));
         assert_eq!(bound.usage.input, 100);
         assert_eq!(bound.usage.used_percent, Some(12.0));
-        assert!(
-            !bound.observed_only,
-            "generation을 만든 launch는 증명된 귀속이다"
-        );
-        let loose = accounts
-            .iter()
-            .find(|a| !a.attributed)
-            .expect("unattributed bucket");
+        assert!(!bound.observed_only, "generation을 만든 launch는 증명된 귀속이다");
+        let loose = accounts.iter().find(|a| !a.attributed).expect("unattributed bucket");
         assert_eq!(loose.credential_id, None);
         assert_eq!(loose.usage.input, 7);
         assert_eq!(loose.usage.used_percent, Some(44.0));
@@ -2204,14 +2116,8 @@ mod tests {
             &[token_count("2026-07-29T03:05:00.000Z", 30, 6, 9.0)],
         );
         let bindings = HashMap::from([
-            (
-                "019fa9b6-9907-70f2-877b-5f07907bd2b1".to_string(),
-                observed("acct-crispy"),
-            ),
-            (
-                "019fa9b6-9907-70f2-877b-5f07907bd2b2".to_string(),
-                committed("acct-crispy"),
-            ),
+            ("019fa9b6-9907-70f2-877b-5f07907bd2b1".to_string(), observed("acct-crispy")),
+            ("019fa9b6-9907-70f2-877b-5f07907bd2b2".to_string(), committed("acct-crispy")),
         ]);
         let (_, accounts) = codex_stats_split(
             temp.path().to_str().unwrap(),

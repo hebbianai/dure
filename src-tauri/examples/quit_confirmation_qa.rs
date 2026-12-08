@@ -22,9 +22,7 @@ fn exercise_command_q() {
         NSEventType::KeyDown, NSPoint::new(0.0, 0.0), NSEventModifierFlags::Command,
         0.0, 0, None, &key, &key, false, 12,
     ).expect("create fixture-local Command-Q event");
-    let menu = NSApplication::sharedApplication(main)
-        .mainMenu()
-        .expect("QA menu must exist");
+    let menu = NSApplication::sharedApplication(main).mainMenu().expect("QA menu must exist");
     println!("qa_command_q matched={}", menu.performKeyEquivalent(&event));
 }
 
@@ -36,28 +34,21 @@ fn main() {
     let root = std::fs::canonicalize(std::env::args().nth(1).expect("QA root required"))
         .expect("QA root must exist");
     assert!(root.is_dir());
-    assert!(root
-        .file_name()
-        .unwrap()
-        .to_string_lossy()
+    assert!(root.file_name().unwrap().to_string_lossy()
         .starts_with("dure-quit-native-"));
     let mut context = tauri::test::mock_context(tauri::test::noop_assets());
     context.package_info_mut().name = "Dure Quit QA".into();
     context.config_mut().identifier = "dev.dure.quit-confirmation-qa".into();
     if !std::env::args().any(|arg| arg == "--without-windows") {
         for index in 0..2 {
-            context
-                .config_mut()
-                .app
-                .windows
-                .push(tauri::utils::config::WindowConfig {
-                    label: format!("quit-qa-{index}"),
-                    title: format!("Dure Quit QA {index}"),
-                    url: tauri::WebviewUrl::External("about:blank".parse().unwrap()),
-                    data_directory: Some(root.join(format!("webview-{index}"))),
-                    incognito: true,
-                    ..Default::default()
-                });
+            context.config_mut().app.windows.push(tauri::utils::config::WindowConfig {
+                label: format!("quit-qa-{index}"),
+                title: format!("Dure Quit QA {index}"),
+                url: tauri::WebviewUrl::External("about:blank".parse().unwrap()),
+                data_directory: Some(root.join(format!("webview-{index}"))),
+                incognito: true,
+                ..Default::default()
+            });
         }
     }
     let mut app = tauri::Builder::default()
@@ -98,12 +89,10 @@ fn main() {
         match &event {
             tauri::RunEvent::Ready => println!(
                 "qa_ready pid={} windows={}",
-                std::process::id(),
-                app.webview_windows().len()
+                std::process::id(), app.webview_windows().len()
             ),
             tauri::RunEvent::Exit => println!(
-                "qa_exit {}",
-                serde_json::to_string(&exit.exit_cause()).unwrap()
+                "qa_exit {}", serde_json::to_string(&exit.exit_cause()).unwrap()
             ),
             _ => {}
         }

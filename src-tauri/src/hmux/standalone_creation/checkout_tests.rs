@@ -12,11 +12,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+mod upgrade;
+mod removal;
+mod managed;
 mod aliases;
 mod finalization;
-mod managed;
-mod removal;
-mod upgrade;
 
 struct Fixture {
     app: tauri::App<tauri::test::MockRuntime>,
@@ -123,21 +123,17 @@ impl Fixture {
             .abandon_unpresented_creation(created.session_id, created.workspace_id)
             .unwrap();
         assert_eq!(receipt.state, "retirement_armed", "receipt: {receipt:?}");
-        assert_eq!(
-            read_git_checkout_claims(&self.registration).unwrap().len(),
-            1
-        );
+        assert_eq!(read_git_checkout_claims(&self.registration).unwrap().len(), 1);
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         loop {
-            let lifecycle = catalog
-                .resolve_completed_standalone_target(&generation, &descriptor.provider_process);
+            let lifecycle = catalog.resolve_completed_standalone_target(
+                &generation,
+                &descriptor.provider_process,
+            );
             if lifecycle == hmux_client::CompletedStandaloneTargetLifecycle::Retired {
                 break;
             }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "target did not retire: {lifecycle:?}"
-            );
+            assert!(std::time::Instant::now() < deadline, "target did not retire: {lifecycle:?}");
             std::thread::sleep(Duration::from_millis(20));
         }
     }

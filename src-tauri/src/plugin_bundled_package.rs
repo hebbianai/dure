@@ -67,7 +67,8 @@ pub(crate) fn bundled_contribution_resources() -> BTreeMap<PluginResourcePathV2,
     ])
 }
 
-pub(crate) fn bundled_github_contribution_resources() -> BTreeMap<PluginResourcePathV2, Arc<[u8]>> {
+pub(crate) fn bundled_github_contribution_resources(
+) -> BTreeMap<PluginResourcePathV2, Arc<[u8]>> {
     BTreeMap::from([
         (
             resource_path("./contributions/issue-tracker.json"),
@@ -84,7 +85,8 @@ pub(crate) fn bundled_github_contribution_resources() -> BTreeMap<PluginResource
     ])
 }
 
-pub(crate) fn bundled_core_contribution_resources() -> BTreeMap<PluginResourcePathV2, Arc<[u8]>> {
+pub(crate) fn bundled_core_contribution_resources(
+) -> BTreeMap<PluginResourcePathV2, Arc<[u8]>> {
     BTreeMap::from([(
         resource_path("./contributions/workflows.json"),
         owned(BUNDLED_CORE_WORKFLOWS),
@@ -173,10 +175,7 @@ pub(crate) fn bundled_package_candidates() -> [(
     [
         (BUNDLED_BEADS_CANDIDATE_ID, bundled_beads_package_snapshot()),
         (BUNDLED_CORE_CANDIDATE_ID, bundled_core_package_snapshot()),
-        (
-            BUNDLED_GITHUB_CANDIDATE_ID,
-            bundled_github_package_snapshot(),
-        ),
+        (BUNDLED_GITHUB_CANDIDATE_ID, bundled_github_package_snapshot()),
         ("dure.slack.bundled", slack::snapshot()),
     ]
 }

@@ -184,8 +184,12 @@ fn install_channel_cli(channel: &str, home: &Path) -> Result<(), String> {
     }
     let mut command = CommandSpec::new(cli);
     command.args(["install", "--global", "--json"]);
-    let output = hebbian_bounded_process::run(&command, INSTALL_TIMEOUT, MAX_INSTALL_OUTPUT_BYTES)
-        .map_err(|error| format!("run Dure CLI installer failed: {}", error.stage()))?;
+    let output = hebbian_bounded_process::run(
+        &command,
+        INSTALL_TIMEOUT,
+        MAX_INSTALL_OUTPUT_BYTES,
+    )
+    .map_err(|error| format!("run Dure CLI installer failed: {}", error.stage()))?;
     if output.exceeded_limit {
         return Err("Dure CLI installer output exceeded its limit".to_string());
     }
@@ -193,15 +197,13 @@ fn install_channel_cli(channel: &str, home: &Path) -> Result<(), String> {
         return Ok(());
     }
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    Err(
-        if let Some(message) = install_failure_message(&output.stdout) {
-            format!("Dure CLI install failed: {message}")
-        } else if !stdout.is_empty() {
-            stdout
-        } else {
-            format!("Dure CLI installer exited with {}", output.status)
-        },
-    )
+    Err(if let Some(message) = install_failure_message(&output.stdout) {
+        format!("Dure CLI install failed: {message}")
+    } else if !stdout.is_empty() {
+        stdout
+    } else {
+        format!("Dure CLI installer exited with {}", output.status)
+    })
 }
 
 pub(crate) fn reconcile_backend_from_current_channel(
@@ -241,8 +243,8 @@ pub(crate) fn reconcile_backend_from_current_channel(
             format!("Dure backend reconciliation exited with {}", output.status),
         ));
     }
-    let receipt: BackendReconcileReceipt =
-        serde_json::from_slice(&output.stdout).map_err(|error| {
+    let receipt: BackendReconcileReceipt = serde_json::from_slice(&output.stdout)
+        .map_err(|error| {
             fail(
                 "backend_reconcile_receipt_invalid",
                 format!("parse Dure backend reconciliation receipt failed: {error}"),
@@ -311,10 +313,7 @@ fn validate_backend_reconcile_receipt(receipt: &BackendReconcileReceipt) -> Resu
         || receipt.kind != "dure.backend.reconcile"
         || !status_matches_authority
         || !valid_token(&receipt.profile.id)
-        || !matches!(
-            receipt.profile.source.as_str(),
-            "cli" | "environment" | "default"
-        )
+        || !matches!(receipt.profile.source.as_str(), "cli" | "environment" | "default")
         || !valid_token(&receipt.profile.transport_kind)
         || !valid_token(&receipt.authority.backend_id)
         || !valid_token(&receipt.authority.generation)
@@ -391,8 +390,7 @@ pub(crate) fn resolve_channel_dure_command(
 }
 
 pub(crate) fn validate_executable_file(path: &Path, label: &str) -> Result<(), String> {
-    let metadata =
-        fs::metadata(path).map_err(|error| format!("inspect {label} failed: {error}"))?;
+    let metadata = fs::metadata(path).map_err(|error| format!("inspect {label} failed: {error}"))?;
     if !metadata.is_file() {
         return Err(format!("{label} is not a regular file"));
     }
@@ -486,7 +484,10 @@ mod tests {
         }
     }
 
-    fn backend_reconcile_receipt(status: &str, transport_kind: &str) -> BackendReconcileReceipt {
+    fn backend_reconcile_receipt(
+        status: &str,
+        transport_kind: &str,
+    ) -> BackendReconcileReceipt {
         BackendReconcileReceipt {
             schema_version: 1,
             api_version: "dure.backend-reconcile/v1".to_string(),
@@ -557,9 +558,19 @@ mod tests {
     #[test]
     fn development_status_uses_the_channel_pinned_install() {
         let home = tempfile::tempdir().unwrap();
-        install_test_payload(home.path(), "stable", "0.1.4+stable", &"b".repeat(64));
+        install_test_payload(
+            home.path(),
+            "stable",
+            "0.1.4+stable",
+            &"b".repeat(64),
+        );
         let channel = "dev-status-a1b2c3d4";
-        let expected = install_test_payload(home.path(), channel, "0.1.4+channel", &"a".repeat(64));
+        let expected = install_test_payload(
+            home.path(),
+            channel,
+            "0.1.4+channel",
+            &"a".repeat(64),
+        );
 
         let status = install_status_for_channel(channel, home.path()).unwrap();
 
@@ -581,8 +592,7 @@ mod tests {
         fs::write(
             &metadata_path,
             current_metadata.replace("\"schemaVersion\":3", "\"schemaVersion\":2"),
-        )
-        .unwrap();
+        ).unwrap();
         assert!(read_cli_identity(Path::new(&installed.executable_path)).is_err());
         let bin = resources.path().join("resources/dure-cli/current/bin");
         fs::create_dir_all(&bin).unwrap();
@@ -735,16 +745,17 @@ mod tests {
 
     #[test]
     fn reconciliation_receipt_cannot_claim_an_external_transport_is_locally_ready() {
-        assert!(
-            validate_backend_reconcile_receipt(&backend_reconcile_receipt("ready", "local"))
-                .is_ok()
-        );
-        assert!(
-            validate_backend_reconcile_receipt(&backend_reconcile_receipt("external", "ssh"))
-                .is_ok()
-        );
-        assert!(
-            validate_backend_reconcile_receipt(&backend_reconcile_receipt("ready", "ssh")).is_err()
-        );
+        assert!(validate_backend_reconcile_receipt(&backend_reconcile_receipt(
+            "ready", "local"
+        ))
+        .is_ok());
+        assert!(validate_backend_reconcile_receipt(&backend_reconcile_receipt(
+            "external", "ssh"
+        ))
+        .is_ok());
+        assert!(validate_backend_reconcile_receipt(&backend_reconcile_receipt(
+            "ready", "ssh"
+        ))
+        .is_err());
     }
 }

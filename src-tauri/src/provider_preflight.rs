@@ -1077,13 +1077,7 @@ mod tests {
             directory.path().to_string_lossy().into_owned(),
         )]);
         let preflight = || {
-            ProviderPreflight::base(
-                "codex",
-                "codex",
-                Path::new("/bin/sh"),
-                directory.path(),
-                None,
-            )
+            ProviderPreflight::base("codex", "codex", Path::new("/bin/sh"), directory.path(), None)
         };
 
         let result = inspect_command(preflight(), directory.path(), &environment, false);
@@ -1096,12 +1090,7 @@ mod tests {
         assert!(result.version.is_none());
         assert_eq!(
             result.resolved_path,
-            Some(
-                fs::canonicalize(&command)
-                    .unwrap()
-                    .to_string_lossy()
-                    .into_owned()
-            )
+            Some(fs::canonicalize(&command).unwrap().to_string_lossy().into_owned())
         );
 
         let diagnostic = inspect_command(preflight(), directory.path(), &environment, true);
@@ -1118,13 +1107,7 @@ mod tests {
         fs::write(&command, "#!/bin/sh\nprintf '2.1.212 (Claude Code)\\n'\n").unwrap();
         fs::set_permissions(&command, fs::Permissions::from_mode(0o700)).unwrap();
         let result = inspect_command(
-            ProviderPreflight::base(
-                "claude",
-                "claude",
-                Path::new("/bin/sh"),
-                directory.path(),
-                None,
-            ),
+            ProviderPreflight::base("claude", "claude", Path::new("/bin/sh"), directory.path(), None),
             directory.path(),
             &BTreeMap::from([(
                 "PATH".to_string(),
@@ -1144,13 +1127,7 @@ mod tests {
         fs::write(&command, "not executable").unwrap();
         fs::set_permissions(&command, fs::Permissions::from_mode(0o600)).unwrap();
         let result = inspect_command(
-            ProviderPreflight::base(
-                "codex",
-                "codex",
-                Path::new("/bin/sh"),
-                directory.path(),
-                None,
-            ),
+            ProviderPreflight::base("codex", "codex", Path::new("/bin/sh"), directory.path(), None),
             directory.path(),
             &BTreeMap::from([(
                 "PATH".to_string(),

@@ -41,13 +41,11 @@ pub(super) fn execution_catalog(
         None => Ok(catalog.clone()),
         Some(root) => LocalSessionCatalog::with_read_only_discovery_roots(
             root,
-            catalog
-                .discovery_paths()
+            catalog.discovery_paths()
                 .filter(|candidate| *candidate != root)
                 .map(std::path::Path::to_path_buf)
                 .collect(),
-        )
-        .map_err(|error| error.to_string()),
+        ).map_err(|error| error.to_string()),
     }
 }
 
@@ -169,9 +167,9 @@ pub(in crate::hmux) fn read_standalone_launch(
             create.validate().map_err(|error| error.to_string())?;
             Ok(Some(*create))
         }
-        super::launch::PreparedLaunch::Managed(_) => {
-            Err("hmux_recovery_journal_invalid: standalone conversion has a managed launch".into())
-        }
+        super::launch::PreparedLaunch::Managed(_) => Err(
+            "hmux_recovery_journal_invalid: standalone conversion has a managed launch".into(),
+        ),
     }
 }
 

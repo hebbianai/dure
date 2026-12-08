@@ -1,7 +1,7 @@
 use super::bounded_process::{self, CommandFailure, CommandSpec};
 use super::runtime_install_health::{
-    assess_independent_install, with_missing_capability, with_probe_failure, with_unsafe_install,
-    IndependentInstallHealth, IndependentInstallReadiness, LOCAL_BUNDLED_SOURCE,
+    assess_independent_install, with_missing_capability, with_probe_failure,
+    with_unsafe_install, IndependentInstallHealth, IndependentInstallReadiness, LOCAL_BUNDLED_SOURCE,
 };
 use hmux_client::{ProtocolVersion, SessionDescriptor, VersionRange};
 use serde::{Deserialize, Serialize};
@@ -227,10 +227,9 @@ fn ensure_current_build_from(
                 Err("hmux_create_runtime_incompatible: installed runtime does not support this app's session contract".to_string())
             }
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(
-            "hmux_current_unavailable: no installed current build or local bundled runtime"
-                .to_string(),
-        ),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Err("hmux_current_unavailable: no installed current build or local bundled runtime".to_string())
+        }
         Err(_) => Err("hmux_current_invalid: current build metadata is unreadable".to_string()),
     }
 }
@@ -258,11 +257,8 @@ fn bundled_build_id(source: &Path, timeout: Duration) -> Option<String> {
 /// `current` was published by an app from its own bundle rather than
 /// installed independently.
 fn app_activated(install_root: &Path, build: &InstalledBuild) -> bool {
-    read_install_metadata_at(
-        &install_root.join("versions").join(&build.build_id),
-        &build.build_id,
-    )
-    .is_ok_and(|metadata| metadata.activation_source.as_deref() == Some(LOCAL_BUNDLED_SOURCE))
+    read_install_metadata_at(&install_root.join("versions").join(&build.build_id), &build.build_id)
+        .is_ok_and(|metadata| metadata.activation_source.as_deref() == Some(LOCAL_BUNDLED_SOURCE))
 }
 
 pub(super) fn current_build_id() -> Option<String> {
@@ -337,7 +333,11 @@ fn rollback_current_at(install_root: &Path) -> Result<InstalledBuild, String> {
     validate_directory(install_root, "hmux_install_root_invalid")?;
     let _lock = MutationLock::acquire(install_root)?;
     let current = resolve_current_at(install_root)?;
-    let previous = resolve_version_link_at(install_root, "previous", "hmux_previous_invalid")?;
+    let previous = resolve_version_link_at(
+        install_root,
+        "previous",
+        "hmux_previous_invalid",
+    )?;
     if previous.build_id == current.build_id {
         return Err("hmux_rollback_unavailable: previous equals current".to_string());
     }
@@ -369,7 +369,10 @@ pub(super) fn select_client(
     host_build_version: &str,
     supported_protocol: &VersionRange,
 ) -> ClientSelectionKind {
-    if protocol_contains(supported_protocol, &ProtocolVersion { major: 1, minor: 0 }) {
+    if protocol_contains(
+        supported_protocol,
+        &ProtocolVersion { major: 1, minor: 0 },
+    ) {
         return ClientSelectionKind::DirectRust;
     }
     let Ok(root) = install_root() else {
@@ -475,7 +478,13 @@ fn probe_receipt_with_version_cli_at(
         install_root,
         host_build_version,
         discovery_root,
-        &["session", "probe", session_id, "--workspace", workspace_id],
+        &[
+            "session",
+            "probe",
+            session_id,
+            "--workspace",
+            workspace_id,
+        ],
         timeout,
         true,
     )?;
@@ -553,9 +562,8 @@ fn run_version_cli_at(
     timeout: Duration,
     allow_nonzero: bool,
 ) -> Result<(Vec<u8>, std::process::ExitStatus), String> {
-    let cli = version_cli_at(install_root, host_build_version)?.ok_or_else(|| {
-        "hmux_external_cli_unavailable: version-matched CLI is missing".to_string()
-    })?;
+    let cli = version_cli_at(install_root, host_build_version)?
+        .ok_or_else(|| "hmux_external_cli_unavailable: version-matched CLI is missing".to_string())?;
     let mut command = CommandSpec::new(cli);
     command
         .arg("--discovery-root")
@@ -567,9 +575,7 @@ fn run_version_cli_at(
         .map_err(external_cli_failure)?;
     let successful_exit = output.status.success();
     if !successful_exit && !allow_nonzero {
-        return Err(
-            "hmux_external_cli_failed: version-matched CLI rejected the request".to_string(),
-        );
+        return Err("hmux_external_cli_failed: version-matched CLI rejected the request".to_string());
     }
     if output.exceeded_limit {
         return Err("hmux_external_cli_invalid: CLI output is too large".to_string());
@@ -653,8 +659,8 @@ fn resolve_version_link_at(
     if !metadata.file_type().is_symlink() {
         return Err(format!("{code}: {link_name} must be a symlink"));
     }
-    let target =
-        fs::read_link(&link).map_err(|_| format!("{code}: {link_name} symlink is unreadable"))?;
+    let target = fs::read_link(&link)
+        .map_err(|_| format!("{code}: {link_name} symlink is unreadable"))?;
     let mut components = target.components();
     if components.next() != Some(Component::Normal("versions".as_ref())) {
         return Err(format!("{code}: {link_name} target is outside versions"));
@@ -672,7 +678,10 @@ fn resolve_version_link_at(
     validate_installed_build(install_root, build_id)
 }
 
-fn validate_installed_build(install_root: &Path, build_id: &str) -> Result<InstalledBuild, String> {
+fn validate_installed_build(
+    install_root: &Path,
+    build_id: &str,
+) -> Result<InstalledBuild, String> {
     if !safe_build_id(build_id) {
         return Err("hmux_build_id_invalid: build id is unsafe".to_string());
     }
@@ -692,7 +701,10 @@ fn validate_installed_build(install_root: &Path, build_id: &str) -> Result<Insta
     })
 }
 
-fn read_install_metadata_at(version: &Path, build_id: &str) -> Result<InstallMetadata, String> {
+fn read_install_metadata_at(
+    version: &Path,
+    build_id: &str,
+) -> Result<InstallMetadata, String> {
     let metadata_path = version.join("install.json");
     validate_regular_file(&metadata_path, "hmux_install_metadata_invalid")?;
     let metadata_size = fs::metadata(&metadata_path)
@@ -773,9 +785,7 @@ fn cached_independent_install_health_using(
         build_id: build.build_id.clone(),
         runtime: build.runtime.clone(),
     };
-    let mut cache = cache
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut cache = cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(cached) = cache.as_ref().filter(|cached| cached.key == key) {
         return cached.health;
     }
@@ -798,11 +808,7 @@ fn independent_install_paths_are_trusted(version: &Path, runtime: &Path, cli: &P
     };
     let bin = version.join("bin");
     let directories = [install_root, versions, version, bin.as_path()];
-    let files = [
-        version.join("install.json"),
-        runtime.to_path_buf(),
-        cli.to_path_buf(),
-    ];
+    let files = [version.join("install.json"), runtime.to_path_buf(), cli.to_path_buf()];
     // SAFETY: geteuid takes no arguments and only reads the current process identity.
     let owner = unsafe { libc::geteuid() };
     directories.iter().all(|path| {
@@ -848,7 +854,9 @@ fn probe_pairing_cli_at(
     if receipt.schema_version != 2 {
         return Err(IndependentCliProbeFailure::ReceiptSchema);
     }
-    if receipt.build_info.build_id != expected_build_id || receipt.build_info.source != "hmux_cli" {
+    if receipt.build_info.build_id != expected_build_id
+        || receipt.build_info.source != "hmux_cli"
+    {
         return Err(IndependentCliProbeFailure::ReceiptIdentity);
     }
     if !install_protocol_contains(&receipt.build_info.protocol, (1, 0)) {
@@ -896,9 +904,8 @@ fn activate_bundled_runtime_at(
         .map_err(|_| "hmux_activation_failed: install root could not be created".to_string())?;
     validate_directory(install_root, "hmux_install_root_invalid")?;
     let versions = install_root.join("versions");
-    fs::create_dir_all(&versions).map_err(|_| {
-        "hmux_activation_failed: versions directory could not be created".to_string()
-    })?;
+    fs::create_dir_all(&versions)
+        .map_err(|_| "hmux_activation_failed: versions directory could not be created".to_string())?;
     validate_directory(&versions, "hmux_versions_invalid")?;
 
     let lock = MutationLock::acquire(install_root)?;
@@ -930,10 +937,7 @@ fn activate_bundled_runtime_at(
     if fs::symlink_metadata(&version).is_ok() {
         let installed = validate_installed_build(install_root, &info.build_id)?;
         if !installed_supports_app_sessions(&installed, build_info_timeout)? {
-            return Err(
-                "hmux_create_runtime_incompatible: immutable bundled version is incompatible"
-                    .into(),
-            );
+            return Err("hmux_create_runtime_incompatible: immutable bundled version is incompatible".into());
         }
         if repairing_current {
             replace_version_link(install_root, "current", &info.build_id)?;
@@ -950,9 +954,8 @@ fn activate_bundled_runtime_at(
         .as_nanos();
     let staging = install_root.join(format!(".activate-{}-{nonce}", std::process::id()));
     let mut staging_guard = StagingGuard::new(staging.clone());
-    fs::create_dir(&staging).map_err(|_| {
-        "hmux_activation_failed: staging directory could not be created".to_string()
-    })?;
+    fs::create_dir(&staging)
+        .map_err(|_| "hmux_activation_failed: staging directory could not be created".to_string())?;
     fs::create_dir(staging.join("bin"))
         .map_err(|_| "hmux_activation_failed: staging bin could not be created".to_string())?;
     let runtime = staging.join("bin").join(runtime_file_name());
@@ -991,9 +994,8 @@ fn activate_bundled_runtime_at(
         .map_err(|_| "hmux_activation_failed: install metadata could not be created".to_string())?;
     serde_json::to_writer_pretty(metadata_file, &metadata)
         .map_err(|_| "hmux_activation_failed: install metadata could not be written".to_string())?;
-    fs::rename(&staging, &version).map_err(|_| {
-        "hmux_activation_failed: immutable version could not be published".to_string()
-    })?;
+    fs::rename(&staging, &version)
+        .map_err(|_| "hmux_activation_failed: immutable version could not be published".to_string())?;
     staging_guard.published = true;
     if repairing_current {
         replace_version_link(install_root, "current", &info.build_id)?;
@@ -1022,7 +1024,10 @@ fn safe_version_link(install_root: &Path, link_name: &str) -> bool {
     let Some(Component::Normal(build_component)) = components.next() else {
         return false;
     };
-    components.next().is_none() && build_component.to_str().is_some_and(safe_build_id)
+    components.next().is_none()
+        && build_component
+            .to_str()
+            .is_some_and(safe_build_id)
 }
 
 /// The CLI sidecar beside a bundled runtime. Both come from one build and are
@@ -1125,8 +1130,9 @@ fn replace_version_link(
             ));
         }
     }
-    symlink(Path::new("versions").join(build_id), &temporary)
-        .map_err(|_| format!("hmux_activation_failed: {link_name} link could not be created"))?;
+    symlink(Path::new("versions").join(build_id), &temporary).map_err(|_| {
+        format!("hmux_activation_failed: {link_name} link could not be created")
+    })?;
     fs::rename(&temporary, install_root.join(link_name))
         .map_err(|_| format!("hmux_activation_failed: {link_name} link could not be activated"))
 }
@@ -1191,8 +1197,8 @@ fn safe_build_id(value: &str) -> bool {
 }
 
 fn validate_directory(path: &Path, code: &str) -> Result<(), String> {
-    let metadata =
-        fs::symlink_metadata(path).map_err(|_| format!("{code}: directory is unavailable"))?;
+    let metadata = fs::symlink_metadata(path)
+        .map_err(|_| format!("{code}: directory is unavailable"))?;
     if metadata.file_type().is_symlink() || !metadata.is_dir() {
         return Err(format!("{code}: path is not a real directory"));
     }
@@ -1310,7 +1316,7 @@ mod tests {
     const FIXTURE_READY_TIMEOUT: Duration = Duration::from_secs(10);
 
     #[cfg(unix)]
-    use std::os::unix::fs::{symlink, PermissionsExt};
+    use std::os::unix::fs::{PermissionsExt, symlink};
     #[cfg(unix)]
     use std::process::Command as StdCommand;
 
@@ -1359,10 +1365,13 @@ mod tests {
     #[cfg(unix)]
     fn mark_independent_install(root: &Path, build_id: &str, cli_available: bool) {
         let version = root.join("versions").join(build_id);
-        let mut metadata: InstallMetadata =
-            serde_json::from_slice(&fs::read(version.join("install.json")).unwrap()).unwrap();
-        metadata.activation_source =
-            Some(super::super::runtime_install_health::INDEPENDENT_INSTALLER_SOURCE.to_string());
+        let mut metadata: InstallMetadata = serde_json::from_slice(
+            &fs::read(version.join("install.json")).unwrap(),
+        )
+        .unwrap();
+        metadata.activation_source = Some(
+            super::super::runtime_install_health::INDEPENDENT_INSTALLER_SOURCE.to_string(),
+        );
         metadata.cli_available = Some(cli_available);
         fs::write(
             version.join("install.json"),
@@ -1560,18 +1569,20 @@ printf '%s' '{"schemaVersion":1,"sessionId":"session-1","workspaceId":"workspace
             .unwrap(),
             ExternalProbeStatus::Healthy
         );
-        assert!(run_after_fixture_ready(&cli, || {
-            probe_with_version_cli_at(
-                temp.path(),
-                "old-build",
-                Path::new("/tmp/discovery"),
-                "different-session",
-                "workspace-1",
-                FIXTURE_OPERATION_TIMEOUT,
-            )
-        })
-        .unwrap_err()
-        .starts_with("hmux_external_cli_invalid"));
+        assert!(
+            run_after_fixture_ready(&cli, || {
+                probe_with_version_cli_at(
+                    temp.path(),
+                    "old-build",
+                    Path::new("/tmp/discovery"),
+                    "different-session",
+                    "workspace-1",
+                    FIXTURE_OPERATION_TIMEOUT,
+                )
+            })
+            .unwrap_err()
+            .starts_with("hmux_external_cli_invalid")
+        );
     }
 
     #[cfg(unix)]
@@ -1723,11 +1734,7 @@ printf '%s' '{"schemaVersion":1,"sessionId":"session-1","workspaceId":"workspace
     fn version_matched_cli_is_killed_after_the_bounded_timeout() {
         let temp = TempDir::new().unwrap();
         installed_build(temp.path(), "old-build", true);
-        write_cli_script(
-            temp.path(),
-            "old-build",
-            b"#!/bin/sh\nwhile :; do :; done\n",
-        );
+        write_cli_script(temp.path(), "old-build", b"#!/bin/sh\nwhile :; do :; done\n");
         let error = probe_with_version_cli_at(
             temp.path(),
             "old-build",
@@ -1832,7 +1839,11 @@ printf '%s' '{"schemaVersion":1,"sessionId":"session-1","workspaceId":"workspace
         let install_root = temp.path().join("install");
 
         let activated = run_after_fixture_ready(&source, || {
-            activate_bundled_runtime_at(&install_root, &source, FIXTURE_OPERATION_TIMEOUT)
+            activate_bundled_runtime_at(
+                &install_root,
+                &source,
+                FIXTURE_OPERATION_TIMEOUT,
+            )
         })
         .unwrap();
 
@@ -1841,9 +1852,7 @@ printf '%s' '{"schemaVersion":1,"sessionId":"session-1","workspaceId":"workspace
             fs::read_link(install_root.join("current")).unwrap(),
             PathBuf::from("versions/bundled-1")
         );
-        assert!(activated
-            .runtime
-            .starts_with(install_root.join("versions/bundled-1")));
+        assert!(activated.runtime.starts_with(install_root.join("versions/bundled-1")));
         assert!(!fs::symlink_metadata(&activated.runtime)
             .unwrap()
             .file_type()
@@ -1867,17 +1876,23 @@ printf '%s' '{"schemaVersion":1,"sessionId":"session-1","workspaceId":"workspace
         let install_root = temp.path().join("install");
         installed_build(&install_root, "bundled-1", false);
         create_compatibility_tests::runtime_script(
-            &install_root
-                .join("versions/bundled-1/bin")
-                .join(runtime_file_name()),
+            &install_root.join("versions/bundled-1/bin").join(runtime_file_name()),
             "bundled-1",
             create_compatibility_tests::APP_CAPABILITIES,
         );
         fs::create_dir_all(install_root.join("versions/broken-current/bin")).unwrap();
-        symlink("versions/broken-current", install_root.join("current")).unwrap();
+        symlink(
+            "versions/broken-current",
+            install_root.join("current"),
+        )
+        .unwrap();
 
         let activated = run_after_fixture_ready(&source, || {
-            activate_bundled_runtime_at(&install_root, &source, FIXTURE_OPERATION_TIMEOUT)
+            activate_bundled_runtime_at(
+                &install_root,
+                &source,
+                FIXTURE_OPERATION_TIMEOUT,
+            )
         })
         .unwrap();
 
@@ -1907,7 +1922,11 @@ printf '%s' '{"schemaVersion":1,"sessionId":"session-1","workspaceId":"workspace
         symlink("../outside", install_root.join("current")).unwrap();
 
         let error = run_after_fixture_ready(&source, || {
-            activate_bundled_runtime_at(&install_root, &source, FIXTURE_OPERATION_TIMEOUT)
+            activate_bundled_runtime_at(
+                &install_root,
+                &source,
+                FIXTURE_OPERATION_TIMEOUT,
+            )
         })
         .unwrap_err();
 
@@ -1933,11 +1952,18 @@ printf '%s' '{"schemaVersion":1,"sessionId":"session-1","workspaceId":"workspace
         fs::set_permissions(&source, fs::Permissions::from_mode(0o755)).unwrap();
         let install_root = temp.path().join("install");
 
-        let activated =
-            run_after_fixture_ready_with_hold(&source, Duration::from_millis(2_250), || {
-                activate_bundled_runtime_at(&install_root, &source, QA_BUILD_INFO_TIMEOUT)
-            })
-            .unwrap();
+        let activated = run_after_fixture_ready_with_hold(
+            &source,
+            Duration::from_millis(2_250),
+            || {
+                activate_bundled_runtime_at(
+                    &install_root,
+                    &source,
+                    QA_BUILD_INFO_TIMEOUT,
+                )
+            },
+        )
+        .unwrap();
 
         assert_eq!(activated.build_id, "loaded-valid");
     }
@@ -2014,21 +2040,24 @@ printf '%s' '{"schemaVersion":1,"sessionId":"session-1","workspaceId":"workspace
         );
         symlink("versions/independent-1", temp.path().join("current")).unwrap();
 
-        let selected =
-            resolve_independent_cli_at_with_timeout(temp.path(), FIXTURE_OPERATION_TIMEOUT)
-                .unwrap()
-                .expect("compatible independent CLI");
+        let selected = resolve_independent_cli_at_with_timeout(
+            temp.path(),
+            FIXTURE_OPERATION_TIMEOUT,
+        )
+            .unwrap()
+            .expect("compatible independent CLI");
         let current = resolve_current_at(temp.path()).unwrap();
         assert_eq!(
-            independent_install_health_at_with_timeout(&current, FIXTURE_OPERATION_TIMEOUT,)
-                .readiness,
+            independent_install_health_at_with_timeout(
+                &current,
+                FIXTURE_OPERATION_TIMEOUT,
+            )
+            .readiness,
             IndependentInstallReadiness::Ready
         );
         assert_eq!(
             selected,
-            temp.path()
-                .join("versions/independent-1/bin")
-                .join(cli_file_name())
+            temp.path().join("versions/independent-1/bin").join(cli_file_name())
         );
 
         write_cli_script(
@@ -2084,7 +2113,11 @@ printf '%s' '{"schemaVersion":1,"sessionId":"session-1","workspaceId":"workspace
         let probe = |script: &[u8]| probe_with_timeout(script, FIXTURE_OPERATION_TIMEOUT);
 
         assert_eq!(
-            probe_pairing_cli_at(&cli, "expected-build", FIXTURE_OPERATION_TIMEOUT,),
+            probe_pairing_cli_at(
+                &cli,
+                "expected-build",
+                FIXTURE_OPERATION_TIMEOUT,
+            ),
             Err(IndependentCliProbeFailure::Command(
                 CommandFailure::ProgramNotFound
             ))
@@ -2223,10 +2256,12 @@ printf '%s' '{"schemaVersion":1,"sessionId":"session-1","workspaceId":"workspace
             "installed CLI capability output is invalid: {}",
             String::from_utf8_lossy(&capability_output.stdout)
         );
-        let selected =
-            resolve_independent_cli_at_with_timeout(&install_root, FIXTURE_OPERATION_TIMEOUT)
-                .unwrap()
-                .expect("fresh independent install is pairing-ready");
+        let selected = resolve_independent_cli_at_with_timeout(
+            &install_root,
+            FIXTURE_OPERATION_TIMEOUT,
+        )
+            .unwrap()
+            .expect("fresh independent install is pairing-ready");
         assert_eq!(selected, installed_cli);
 
         let version = install_root.join("versions").join(build_id);
@@ -2249,13 +2284,16 @@ printf '%s' '{"schemaVersion":1,"sessionId":"session-1","workspaceId":"workspace
             "directory repair failed: {}",
             String::from_utf8_lossy(&repaired_install.stderr)
         );
-        assert!(trust_paths
-            .iter()
-            .all(|path| { fs::metadata(path).unwrap().permissions().mode() & 0o022 == 0 }));
+        assert!(trust_paths.iter().all(|path| {
+            fs::metadata(path).unwrap().permissions().mode() & 0o022 == 0
+        }));
         let current = resolve_current_at(&install_root).unwrap();
         assert_eq!(
-            independent_install_health_at_with_timeout(&current, FIXTURE_OPERATION_TIMEOUT,)
-                .readiness,
+            independent_install_health_at_with_timeout(
+                &current,
+                FIXTURE_OPERATION_TIMEOUT,
+            )
+            .readiness,
             IndependentInstallReadiness::Ready
         );
 
@@ -2305,13 +2343,21 @@ printf '%s' '{"schemaVersion":1,"sessionId":"session-1","workspaceId":"workspace
         let cache = Mutex::new(None);
 
         assert_eq!(
-            cached_independent_install_health_using(&cache, &current, FIXTURE_OPERATION_TIMEOUT,)
-                .readiness,
+            cached_independent_install_health_using(
+                &cache,
+                &current,
+                FIXTURE_OPERATION_TIMEOUT,
+            )
+            .readiness,
             IndependentInstallReadiness::Ready
         );
         assert_eq!(
-            cached_independent_install_health_using(&cache, &current, FIXTURE_OPERATION_TIMEOUT,)
-                .readiness,
+            cached_independent_install_health_using(
+                &cache,
+                &current,
+                FIXTURE_OPERATION_TIMEOUT,
+            )
+            .readiness,
             IndependentInstallReadiness::Ready
         );
         assert_eq!(fs::read_to_string(count).unwrap(), "x\n");

@@ -39,8 +39,7 @@ pub(crate) async fn provider_conversation_metadata(
     }
     let home = conv::conversation_home()?;
     let sqlite_root = std::env::var_os("CODEX_SQLITE_HOME")
-        .filter(|value| !value.is_empty())
-        .map(std::path::PathBuf::from);
+        .filter(|value| !value.is_empty()).map(std::path::PathBuf::from);
     let targets = tauri::async_runtime::spawn_blocking(move || {
         targets
             .into_iter()

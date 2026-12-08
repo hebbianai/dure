@@ -545,9 +545,8 @@ pub(crate) fn revoke_ssh_pairing(
 }
 
 fn pairing_revoke_failures(report: &str) -> Result<Vec<PairingRevokeFailure>, String> {
-    let report: PairingRevokeReport = serde_json::from_str(report).map_err(|error| {
-        format!("Could not read the Hmux per-server key deletion result: {error}")
-    })?;
+    let report: PairingRevokeReport = serde_json::from_str(report)
+        .map_err(|error| format!("Could not read the Hmux per-server key deletion result: {error}"))?;
     Ok(report
         .hosts
         .into_iter()
@@ -598,12 +597,10 @@ fn ssh_pairings_of_device(listing: &str, device_id: &str) -> Result<Vec<String>,
     let fingerprint = field(target, "fingerprint").filter(|value| !value.is_empty());
     Ok(devices
         .iter()
-        .filter(
-            |device| match (&fingerprint, field(device, "fingerprint")) {
-                (Some(wanted), Some(found)) => &found == wanted,
-                _ => field(device, "device_id").as_deref() == Some(device_id),
-            },
-        )
+        .filter(|device| match (&fingerprint, field(device, "fingerprint")) {
+            (Some(wanted), Some(found)) => &found == wanted,
+            _ => field(device, "device_id").as_deref() == Some(device_id),
+        })
         .filter_map(|device| field(device, "device_id"))
         .collect())
 }
@@ -669,10 +666,7 @@ mod tests {
             .iter()
             .position(|argument| argument == "--inventory")
             .expect("인벤토리 인자");
-        assert_eq!(
-            arguments.get(inventory + 1).map(String::as_str),
-            Some("/tmp/inventory")
-        );
+        assert_eq!(arguments.get(inventory + 1).map(String::as_str), Some("/tmp/inventory"));
         assert!(arguments.iter().any(|argument| argument == "--remote-only"));
 
         // 빈 문자열은 경로가 아니다 — 그대로 넘기면 hmux 가 빈 파일을 찾는다.
@@ -733,9 +727,11 @@ mod tests {
     fn an_unlisted_device_collects_nothing() {
         let listing = r#"{"devices": [{ "device_id": "device_2f9c81aa" }]}"#;
 
-        assert!(ssh_pairings_of_device(listing, "device_00000000")
-            .unwrap()
-            .is_empty());
+        assert!(
+            ssh_pairings_of_device(listing, "device_00000000")
+                .unwrap()
+                .is_empty()
+        );
         assert!(
             ssh_pairings_of_device(r#"{"devices": []}"#, "device_2f9c81aa")
                 .unwrap()

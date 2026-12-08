@@ -1339,10 +1339,7 @@ fn forward_claude_hook(app: &AppHandle, hook: managed_claude::ForwardedClaudeHoo
     ) {
         Ok(_receipt) => {
             #[cfg(debug_assertions)]
-            eprintln!(
-                "managed Claude hook forwarded: outcome={:?}",
-                _receipt.outcome
-            );
+            eprintln!("managed Claude hook forwarded: outcome={:?}", _receipt.outcome);
         }
         Err(error) => eprintln!(
             "managed Claude hook report was not applied: {}: {error}",
@@ -2535,11 +2532,7 @@ mod tests {
             managed_claude::ForwardedClaudeHook::host_session,
             move |hook: managed_claude::ForwardedClaudeHook| {
                 released.lock().unwrap().recv().unwrap();
-                applied
-                    .lock()
-                    .unwrap()
-                    .send((hook.source_sequence, hook.event))
-                    .unwrap();
+                applied.lock().unwrap().send((hook.source_sequence, hook.event)).unwrap();
             },
         );
         let serving = std::thread::spawn(move || {
@@ -2580,10 +2573,7 @@ mod tests {
             serde_json::json!({ "ok": true, "accepted": true })
         );
         let _reports = serving.join().unwrap();
-        assert!(
-            reached_host.try_recv().is_err(),
-            "the broker still holds it"
-        );
+        assert!(reached_host.try_recv().is_err(), "the broker still holds it");
 
         release.send(()).unwrap();
         assert_eq!(

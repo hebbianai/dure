@@ -1,9 +1,9 @@
 #![cfg(test)]
 
-#[path = "key_input_smoke.rs"]
-mod key_input_smoke;
 #[path = "command_input_marker_probe.rs"]
 mod marker_probe;
+#[path = "key_input_smoke.rs"]
+mod key_input_smoke;
 
 // Real CLI-to-Host semantic input proof. Kept outside the production command
 // adapter so test orchestration cannot grow its runtime surface.
@@ -164,7 +164,9 @@ fn native_managed_dure_command_preserves_semantic_submit() {
                 .env_remove("HMUX_SESSION_ID")
                 .env_remove("HMUX_WORKSPACE_ID")
                 .output()
-                .map_err(|error| format!("run Dure CLI against isolated managed session: {error}"))
+                .map_err(|error| {
+                    format!("run Dure CLI against isolated managed session: {error}")
+                })
         };
         let run_dure = |arguments: &[&str], stdin_file: Option<&Path>| -> Result<(), String> {
             let output = invoke_dure(arguments, stdin_file)?;
@@ -227,9 +229,9 @@ fn native_managed_dure_command_preserves_semantic_submit() {
             Duration::from_secs(10),
             || read_screen(&session),
         )?;
-        key_input_smoke::exercise(&session, state.path(), &registry, |args| {
-            invoke_dure(args, None)
-        })?;
+        key_input_smoke::exercise(
+            &session, state.path(), &registry, |args| invoke_dure(args, None),
+        )?;
         Ok(text_screen)
     })();
 
@@ -354,13 +356,11 @@ fn managed_command_input_fixture_provider() {
                 let Some(end) = pending.windows(6).position(|part| part == b"\x1b[201~") else {
                     break;
                 };
-                draft.extend(pending[6..end].iter().map(|byte| {
-                    if *byte == b'\r' {
-                        b'\n'
-                    } else {
-                        *byte
-                    }
-                }));
+                draft.extend(
+                    pending[6..end]
+                        .iter()
+                        .map(|byte| if *byte == b'\r' { b'\n' } else { *byte }),
+                );
                 pending.drain(..end + 6);
                 print!(
                     "\rCOMMAND_INPUT_DRAFT:{}\r\n",

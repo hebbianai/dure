@@ -16,14 +16,12 @@ pub(crate) fn render_codex_user_notify_wrapper(chain: &[String]) -> String {
 }
 
 pub(crate) fn claude_settings(script_command: &str) -> Value {
-    let hook_group = || {
-        json!([{ "hooks": [{
+    let hook_group = || json!([{ "hooks": [{
         "type": "command",
         "command": script_command,
         "args": ["claude", "--managed-direct", "--terminal-events"],
         "timeout": 3,
-    }] }])
-    };
+    }] }]);
     json!({
         "hooks": {
             "SessionStart": hook_group(),

@@ -319,10 +319,7 @@ async fn taking_a_code_back_never_removes_a_phone() {
             expected.push("ssh revoke phone-1".to_string());
         }
         assert_eq!(hubs.log(), expected, "{answer}");
-        assert!(!hubs
-            .log()
-            .iter()
-            .any(|entry| entry.contains(" revoke phone-1") && !entry.starts_with("ssh")));
+        assert!(!hubs.log().iter().any(|entry| entry.contains(" revoke phone-1") && !entry.starts_with("ssh")));
     }
 
     let script = ScriptedBackend::default().then(

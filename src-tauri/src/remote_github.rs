@@ -85,34 +85,29 @@ fn ensure(
     let options = opts.clone();
     let bridge_directory = directory.clone();
     let cwd = cwd.to_owned();
-    std::thread::Builder::new()
-        .name("remote-github".into())
-        .spawn(move || {
-            let _liveness = liveness;
-            let mut connection = (session, transport);
-            // ponytail: one worker per scope lives until the desktop exits, as did
-            // the original bridge. Add session leases if inactive scopes accumulate.
-            loop {
-                if let Err(error) = serve(&mut connection.1, &repository) {
-                    eprintln!("remote_github_disconnected: {error}");
-                }
-                let _ = connection.1.get_mut().close();
-                drop(connection);
-                let mut delay = 1;
-                connection = loop {
-                    std::thread::sleep(std::time::Duration::from_secs(delay));
-                    match connect(&options, &bridge_directory, &cwd, Some(&repository)) {
-                        Ok(Some((session, transport, _))) => break (session, transport),
-                        Ok(None) => {
-                            eprintln!("remote_github_reconnect: GitHub origin is unavailable")
-                        }
-                        Err(error) => eprintln!("remote_github_reconnect: {error}"),
-                    }
-                    delay = (delay * 2).min(30);
-                };
+    std::thread::Builder::new().name("remote-github".into()).spawn(move || {
+        let _liveness = liveness;
+        let mut connection = (session, transport);
+        // ponytail: one worker per scope lives until the desktop exits, as did
+        // the original bridge. Add session leases if inactive scopes accumulate.
+        loop {
+            if let Err(error) = serve(&mut connection.1, &repository) {
+                eprintln!("remote_github_disconnected: {error}");
             }
-        })
-        .map_err(|error| error.to_string())?;
+            let _ = connection.1.get_mut().close();
+            drop(connection);
+            let mut delay = 1;
+            connection = loop {
+                std::thread::sleep(std::time::Duration::from_secs(delay));
+                match connect(&options, &bridge_directory, &cwd, Some(&repository)) {
+                    Ok(Some((session, transport, _))) => break (session, transport),
+                    Ok(None) => eprintln!("remote_github_reconnect: GitHub origin is unavailable"),
+                    Err(error) => eprintln!("remote_github_reconnect: {error}"),
+                }
+                delay = (delay * 2).min(30);
+            };
+        }
+    }).map_err(|error| error.to_string())?;
     bridges.insert(
         key,
         Bridge {
@@ -304,16 +299,11 @@ assert path.read_text() != before, 'desktop did not reconnect the existing bridg
         assert_eq!(result.code, 0, "{}", result.stderr);
         let result = remote("issue view 1 --json number,title,comments");
         assert_eq!(result.code, 0, "{}", result.stderr);
-        assert_eq!(
-            serde_json::from_str::<Value>(&result.stdout).unwrap()["number"],
-            1
-        );
+        assert_eq!(serde_json::from_str::<Value>(&result.stdout).unwrap()["number"], 1);
         // A reconnect must validate the original repository before publishing a
         // listener, even when another valid GitHub origin is supplied.
         assert!(connect(&options, &directory, &cwd, Some("other/repo"))
-            .err()
-            .unwrap()
-            .contains("pinned repository"));
+            .err().unwrap().contains("pinned repository"));
         let result = remote("issue list --limit 1 --json number");
         assert_eq!(result.code, 0, "{}", result.stderr);
         for arguments in [

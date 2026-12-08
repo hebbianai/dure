@@ -172,10 +172,7 @@ fn maximum_review_projection_has_an_exact_active_byte_boundary() {
         PermissionJournalFormat::Compact { generation: 1 }
     );
     assert_eq!(compacted.event_count, accepted_events + 1);
-    assert_eq!(
-        compacted.key_event_count(&target.decision_key()),
-        accepted_events + 1
-    );
+    assert_eq!(compacted.key_event_count(&target.decision_key()), accepted_events + 1);
     let restarted = DurePluginPermissionState::open_at(&control_root).unwrap();
     assert_eq!(
         restarted.snapshot(&target).unwrap().record_revision(),
@@ -808,10 +805,7 @@ fn cross_state_enable_serializes_retirement_and_exact_or_conflicting_requests() 
             release_retirement_tx.send(()).unwrap();
             let first_result = first.join().unwrap().unwrap();
             let second_result = second.join().unwrap();
-            assert_eq!(
-                first_result.enablement(),
-                PluginPermissionEnablementV2::Enabled
-            );
+            assert_eq!(first_result.enablement(), PluginPermissionEnablementV2::Enabled);
             if same_request {
                 assert_eq!(second_result.unwrap(), first_result);
             } else {
@@ -847,10 +841,7 @@ fn legacy_enable_publishes_the_old_writer_fence_before_retirement() {
         .unwrap();
     replace_journal(&state, encode_event(&event, 1));
     let lock_path = state.store.directory.join(LOCK_FILE);
-    assert_eq!(
-        std::fs::metadata(&lock_path).unwrap().len(),
-        SECRET_BYTES as u64
-    );
+    assert_eq!(std::fs::metadata(&lock_path).unwrap().len(), SECRET_BYTES as u64);
     let retirement_calls = AtomicUsize::new(0);
 
     let enabled = state
@@ -1033,8 +1024,10 @@ fn compact_bound_covers_maximum_keys_receipts_request_ids_and_current_projection
     let mut representative_plan = None;
 
     for key_index in 0..MAX_PERMISSION_KEYS {
-        let workspace_identity =
-            PluginWorkspaceIdentityV2::from_host_hmac(format!("sha256:{key_index:064x}")).unwrap();
+        let workspace_identity = PluginWorkspaceIdentityV2::from_host_hmac(format!(
+            "sha256:{key_index:064x}"
+        ))
+        .unwrap();
         let plan = crate::plugin_catalog::bundled_permission_plan_with_exact_review_bytes(
             workspace_identity,
             &plugin_id,
@@ -1101,9 +1094,13 @@ fn compact_bound_covers_maximum_keys_receipts_request_ids_and_current_projection
         key_event_counts,
         event_order,
     };
-    let (encoded, generation) = loaded.compacted_bytes(MAX_JOURNAL_LINE_BYTES).unwrap();
+    let (encoded, generation) = loaded
+        .compacted_bytes(MAX_JOURNAL_LINE_BYTES)
+        .unwrap();
     assert_eq!(generation, 1);
-    assert!(encoded.len() + MAX_JOURNAL_LINE_BYTES <= MAX_COMPACT_ACTIVE_JOURNAL_BYTES as usize);
+    assert!(
+        encoded.len() + MAX_JOURNAL_LINE_BYTES <= MAX_COMPACT_ACTIVE_JOURNAL_BYTES as usize
+    );
     let restored = LoadedPermissionJournal::read_bytes(&encoded).unwrap();
     assert_eq!(restored.event_count, MAX_JOURNAL_EVENTS);
     assert_eq!(restored.folds.len(), MAX_PERMISSION_KEYS);

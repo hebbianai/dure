@@ -120,10 +120,7 @@ pub(crate) fn statusline_state(settings: &serde_json::Value) -> CollectorState {
     let Some(status_line) = settings.get("statusLine").filter(|v| !v.is_null()) else {
         return CollectorState::NotInstalled;
     };
-    let command = status_line
-        .get("command")
-        .and_then(|c| c.as_str())
-        .unwrap_or("");
+    let command = status_line.get("command").and_then(|c| c.as_str()).unwrap_or("");
     if command.contains(COLLECTOR_MARKER) {
         CollectorState::Installed
     } else {
@@ -132,7 +129,10 @@ pub(crate) fn statusline_state(settings: &serde_json::Value) -> CollectorState {
 }
 
 /// statusLine에 수집기를 심는다 (순수 로직). foreign이면 거부.
-pub(crate) fn plan_install(settings: &mut serde_json::Value, command: &str) -> Result<(), String> {
+pub(crate) fn plan_install(
+    settings: &mut serde_json::Value,
+    command: &str,
+) -> Result<(), String> {
     match statusline_state(settings) {
         CollectorState::Foreign => Err(
             "A different statusLine is already configured and will not be overwritten. Integrate it manually in ~/.claude/settings.json."
@@ -155,8 +155,7 @@ pub(crate) fn plan_install(settings: &mut serde_json::Value, command: &str) -> R
 /// 다르므로 canonical settings.json만 고쳐서는 그 계정 세션의 statusLine이
 /// 설치되지 않는다 — 계정별 실측 %가 영영 수집되지 않는 원인.
 fn claude_account_settings(home: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(crate::app_home::app_root_under(home).join("accounts"))
-    else {
+    let Ok(entries) = std::fs::read_dir(crate::app_home::app_root_under(home).join("accounts")) else {
         return Vec::new();
     };
     let mut out: Vec<PathBuf> = entries
@@ -180,9 +179,7 @@ fn claude_account_settings(home: &Path) -> Vec<PathBuf> {
 /// 이후에도 새로 생기므로 상태 조회 때마다 다시 맞춘다.
 fn propagate_to_accounts(home: &Path, command: &str) {
     for path in claude_account_settings(home) {
-        let Ok(mut settings) = read_settings(&path) else {
-            continue;
-        };
+        let Ok(mut settings) = read_settings(&path) else { continue };
         if statusline_state(&settings) != CollectorState::NotInstalled {
             continue;
         }
@@ -218,8 +215,7 @@ fn write_settings(path: &Path, settings: &serde_json::Value) -> Result<(), Strin
     let pretty = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
     // 원자적 교체 — statusLine은 모든 Claude 세션이 읽는 파일이다.
     let tmp = path.with_extension("json.hebbian-tmp");
-    std::fs::write(&tmp, pretty + "\n")
-        .map_err(|e| format!("Could not write settings.json: {e}"))?;
+    std::fs::write(&tmp, pretty + "\n").map_err(|e| format!("Could not write settings.json: {e}"))?;
     std::fs::rename(&tmp, path).map_err(|e| format!("Could not replace settings.json: {e}"))
 }
 
@@ -254,11 +250,9 @@ pub fn claude_collector_install() -> Result<CollectorState, String> {
     plan_install(&mut settings, &command)?;
 
     if let Some(parent) = script.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("Could not create the app data directory: {e}"))?;
+        std::fs::create_dir_all(parent).map_err(|e| format!("Could not create the app data directory: {e}"))?;
     }
-    std::fs::write(&script, COLLECTOR_SCRIPT)
-        .map_err(|e| format!("Could not write the collector script: {e}"))?;
+    std::fs::write(&script, COLLECTOR_SCRIPT).map_err(|e| format!("Could not write the collector script: {e}"))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -269,8 +263,7 @@ pub fn claude_collector_install() -> Result<CollectorState, String> {
     // 처음 설치할 때만 원본을 남겨둔다 — 설치 반복으로 백업이 덮이지 않게.
     let backup = settings_file.with_extension("json.hebbian-backup");
     if settings_file.exists() && !backup.exists() {
-        std::fs::copy(&settings_file, &backup)
-            .map_err(|e| format!("Could not back up settings: {e}"))?;
+        std::fs::copy(&settings_file, &backup).map_err(|e| format!("Could not back up settings: {e}"))?;
     }
     if let Some(parent) = settings_file.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("Could not create ~/.claude: {e}"))?;
@@ -314,11 +307,7 @@ mod tests {
     fn quoted_command_path_still_classifies_as_ours() {
         // 설치 시 공백 경로 대비로 경로를 인용한다 — 마커 판별이 유지돼야 한다.
         let mut s = json!({});
-        plan_install(
-            &mut s,
-            "\"/Users/a b/.dure/claude-statusline-collector.py\"",
-        )
-        .unwrap();
+        plan_install(&mut s, "\"/Users/a b/.dure/claude-statusline-collector.py\"").unwrap();
         assert_eq!(statusline_state(&s), CollectorState::Installed);
     }
 
@@ -360,10 +349,7 @@ mod tests {
         assert_eq!(updated["model"], "fable", "기존 키를 보존해야 한다");
         let untouched: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&codex).unwrap()).unwrap();
-        assert!(
-            untouched.get("statusLine").is_none(),
-            "codex 계정은 대상이 아니다"
-        );
+        assert!(untouched.get("statusLine").is_none(), "codex 계정은 대상이 아니다");
     }
 
     #[test]

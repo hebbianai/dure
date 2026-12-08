@@ -92,7 +92,9 @@ fn companion_in(directory: &Path) -> Result<PathBuf, String> {
     let command = canonicalize_optional(&expected, "managed provider runtime")?
         .ok_or_else(|| "managed provider runtime is not installed".to_string())?;
     if command != expected {
-        return Err("managed provider runtime escaped its immutable CLI installation".to_string());
+        return Err(
+            "managed provider runtime escaped its immutable CLI installation".to_string(),
+        );
     }
     validate_executable_file(&command, "managed provider runtime")?;
     Ok(command)
@@ -103,7 +105,7 @@ mod tests {
     use super::*;
     use std::{
         fs,
-        os::unix::fs::{symlink, PermissionsExt},
+        os::unix::fs::{PermissionsExt, symlink},
     };
 
     /// Stage the bundle layout `install-dure-cli.mjs --bundle` produces: one
@@ -139,9 +141,7 @@ mod tests {
             companion.canonicalize().unwrap()
         );
         assert!(fs::read_dir(home.path()).unwrap().next().is_none());
-        assert!(
-            resolve_control_plane_companion("dev-fixture", home.path(), resources.path()).is_err()
-        );
+        assert!(resolve_control_plane_companion("dev-fixture", home.path(), resources.path()).is_err());
         fs::remove_file(&companion).unwrap();
         assert!(resolve_control_plane_companion("stable", home.path(), resources.path()).is_err());
     }

@@ -405,10 +405,7 @@ fn validate_target(
     if !target_path.exists() {
         return Err(ExistingWorktreeResolution::refused(
             "existing_worktree_missing",
-            format!(
-                "The selected worktree does not exist: {}",
-                expected.canonical_path
-            ),
+            format!("The selected worktree does not exist: {}", expected.canonical_path),
             "Recover the Git worktree or refresh the list and select another checkout.",
         ));
     }
@@ -604,7 +601,9 @@ impl<'de> Deserialize<'de> for RegistryDocument {
                     None if matches!(wire.version, Some(1..=2)) => agent
                         .name
                         .filter(|value| !value.is_empty())
-                        .ok_or_else(|| <D::Error as serde::de::Error>::missing_field("id"))?,
+                        .ok_or_else(|| {
+                            <D::Error as serde::de::Error>::missing_field("id")
+                        })?,
                     None => {
                         return Err(<D::Error as serde::de::Error>::missing_field("id"));
                     }
@@ -655,7 +654,8 @@ fn app_channel_liveness(app_root: &Path, channel: &str, current_channel: &str) -
         Ok(metadata)
             if metadata.is_file()
                 && !metadata.file_type().is_symlink()
-                && metadata.len() <= 32 * 1024 => {}
+                && metadata.len() <= 32 * 1024 =>
+        {}
         _ => return Liveness::Unknown,
     }
     let raw = match std::fs::read(path) {
@@ -701,8 +701,7 @@ fn registry_paths(app_root: &Path) -> Result<Vec<(String, PathBuf)>, String> {
     for entry in std::fs::read_dir(&channels)
         .map_err(|error| format!("Could not read the app channel list: {error}"))?
     {
-        let entry =
-            entry.map_err(|error| format!("Could not read the app channel entry: {error}"))?;
+        let entry = entry.map_err(|error| format!("Could not read the app channel entry: {error}"))?;
         let metadata = entry
             .path()
             .symlink_metadata()
@@ -733,7 +732,8 @@ fn registry_paths(app_root: &Path) -> Result<Vec<(String, PathBuf)>, String> {
 }
 
 fn load_registries(app_root: &Path) -> Result<Vec<RegistrySnapshot>, String> {
-    let current_channel = crate::app_channel::current_name().map_err(|error| error.to_string())?;
+    let current_channel =
+        crate::app_channel::current_name().map_err(|error| error.to_string())?;
     let mut snapshots = Vec::new();
     for (channel, path) in registry_paths(app_root)? {
         let metadata = match std::fs::symlink_metadata(&path) {
@@ -758,8 +758,9 @@ fn load_registries(app_root: &Path) -> Result<Vec<RegistrySnapshot>, String> {
                 path.display()
             ));
         }
-        let raw = std::fs::read(&path)
-            .map_err(|error| format!("Could not read the {} registry: {error}", path.display()))?;
+        let raw = std::fs::read(&path).map_err(|error| {
+            format!("Could not read the {} registry: {error}", path.display())
+        })?;
         let document: RegistryDocument = serde_json::from_slice(&raw)
             .map_err(|error| format!("The {} registry is malformed: {error}", path.display()))?;
         if document.agents.len() > MAX_REGISTRY_AGENTS {
@@ -915,7 +916,10 @@ fn load_claims(app_root: &Path) -> Result<Vec<WorktreeClaim>, String> {
                 || path.file_name().and_then(|value| value.to_str())
                     != Some(expected_file_name.as_str())
             {
-                return Err(format!("Invalid {} claim identity", path.display()));
+                return Err(format!(
+                    "Invalid {} claim identity",
+                    path.display()
+                ));
             }
             Ok(claim)
         })
@@ -1331,7 +1335,10 @@ fn unverified_ownership() -> ExistingWorktreeOwnership {
     }
 }
 
-pub fn list(repo: &str, preferred_path: Option<&str>) -> Result<ExistingWorktreeList, String> {
+pub fn list(
+    repo: &str,
+    preferred_path: Option<&str>,
+) -> Result<ExistingWorktreeList, String> {
     let snapshot = repository_snapshot(repo)?;
     let mut entries = snapshot
         .entries
@@ -1446,7 +1453,9 @@ pub fn resolve(
 fn registry_without_agent(raw: &[u8], agent_id: &str) -> Result<String, String> {
     let mut registry: serde_json::Value = serde_json::from_slice(raw)
         .map_err(|error| format!("The stale owner registry is malformed: {error}"))?;
-    let version = registry.get("version").and_then(serde_json::Value::as_u64);
+    let version = registry
+        .get("version")
+        .and_then(serde_json::Value::as_u64);
     let agents = registry
         .get_mut("agents")
         .and_then(serde_json::Value::as_array_mut)
@@ -1489,9 +1498,7 @@ fn recover_dead_registry_owner(
         return Err("Recovery requires exactly one stale registry owner".to_string());
     };
     if !owner_is_stale(owner) {
-        return Err(
-            "The registry owner's runtime and pane are not both confirmed dead".to_string(),
-        );
+        return Err("The registry owner's runtime and pane are not both confirmed dead".to_string());
     }
     let registry = census
         .registries
@@ -1512,9 +1519,8 @@ fn recover_dead_registry_owner(
     let channel = registry.channel.clone();
     let current_channel = crate::app_channel::current_name().map_err(|error| error.to_string())?;
     crate::agent_registry::publish_guarded(&registry_path, &replacement, || {
-        let metadata = std::fs::symlink_metadata(&registry_path).map_err(|error| {
-            format!("Could not read the stale owner registry metadata: {error}")
-        })?;
+        let metadata = std::fs::symlink_metadata(&registry_path)
+            .map_err(|error| format!("Could not read the stale owner registry metadata: {error}"))?;
         if metadata.file_type().is_symlink()
             || !metadata.is_file()
             || metadata.len() > MAX_REGISTRY_BYTES
@@ -1527,9 +1533,7 @@ fn recover_dead_registry_owner(
             return Err("The stale owner registry changed immediately before recovery".to_string());
         }
         if app_channel_liveness(app_root, &channel, &current_channel) != Liveness::Dead {
-            return Err(
-                "The owning app channel liveness changed immediately before recovery".to_string(),
-            );
+            return Err("The owning app channel liveness changed immediately before recovery".to_string());
         }
         Ok(())
     })
@@ -1988,7 +1992,10 @@ mod tests {
             )],
             &["agent-codex"],
         );
-        assert_eq!(ownership(&live, &reference, None).state, "live_owned");
+        assert_eq!(
+            ownership(&live, &reference, None).state,
+            "live_owned"
+        );
 
         let shared = census(
             vec![
@@ -1997,7 +2004,10 @@ mod tests {
             ],
             &["agent-codex", "agent-claude"],
         );
-        assert_eq!(ownership(&shared, &reference, None).state, "live_owned");
+        assert_eq!(
+            ownership(&shared, &reference, None).state,
+            "live_owned"
+        );
 
         let stale_agent = registry_agent("agent-stale", "claude", &reference.canonical_path, true);
         let key = RuntimeKey {
@@ -2006,7 +2016,10 @@ mod tests {
         };
         let mut stale = census(vec![stale_agent], &[]);
         stale.runtime.insert(key, Liveness::Dead);
-        assert_eq!(ownership(&stale, &reference, None).state, "stale_owned");
+        assert_eq!(
+            ownership(&stale, &reference, None).state,
+            "stale_owned"
+        );
 
         let uncertain = census(
             vec![registry_agent(
@@ -2017,7 +2030,10 @@ mod tests {
             )],
             &[],
         );
-        assert_eq!(ownership(&uncertain, &reference, None).state, "ambiguous");
+        assert_eq!(
+            ownership(&uncertain, &reference, None).state,
+            "ambiguous"
+        );
     }
 
     #[test]

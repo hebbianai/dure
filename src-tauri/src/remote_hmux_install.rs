@@ -63,9 +63,7 @@ pub(crate) struct RemoteHmuxRuntimeLocation {
 impl RemoteHmuxRuntimeLocation {
     fn versioned(home: RemotePosixPath, build_id: &str) -> Result<Self, String> {
         let executable = home
-            .join_relative(&format!(
-                ".local/share/hmux/versions/{build_id}/bin/hmux-runtime"
-            ))
+            .join_relative(&format!(".local/share/hmux/versions/{build_id}/bin/hmux-runtime"))
             .map_err(|error| format!("remote_hmux_provision_runtime_invalid: {error}"))?;
         Ok(Self { home, executable })
     }
@@ -273,11 +271,11 @@ fn platform(opts: &crate::ssh::SshOptions) -> Result<&'static str, String> {
         Err(crate::remote_platform::RemotePlatformError::Probe(detail)) => {
             Err(format!("remote_hmux_provision_platform_failed: {detail}"))
         }
-        Err(crate::remote_platform::RemotePlatformError::Unsupported { system, machine }) => {
-            Err(format!(
+        Err(crate::remote_platform::RemotePlatformError::Unsupported { system, machine }) => Err(
+            format!(
                 "remote_hmux_provision_unsupported_platform: no bundled Hmux for {system} {machine}"
-            ))
-        }
+            ),
+        ),
     }
 }
 
@@ -550,8 +548,8 @@ fn ensure_from_resources(
 
     let bundle = bundle.binaries()?;
     let staging = prepare_staging(opts)?;
-    let result =
-        RemoteHmuxRuntimeLocation::versioned(staging.home, &build_id).and_then(|runtime| {
+    let result = RemoteHmuxRuntimeLocation::versioned(staging.home, &build_id)
+        .and_then(|runtime| {
             ensure_inner(opts, &staging.path, bundle).map(|outcome| Provisioned {
                 outcome,
                 runtime,
@@ -648,10 +646,7 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        assert_eq!(
-            availability_probe(home.path()).unwrap().stdout.trim(),
-            "ready"
-        );
+        assert_eq!(availability_probe(home.path()).unwrap().stdout.trim(), "ready");
     }
 
     #[cfg(unix)]
@@ -828,14 +823,8 @@ mod tests {
     /// 것을 고치려 든다.
     #[test]
     fn the_three_plans_stay_three_different_answers() {
-        assert_ne!(
-            ProvisionOutcome::AlreadyCurrent,
-            ProvisionOutcome::Installed
-        );
-        assert_ne!(
-            ProvisionOutcome::AlreadyCurrent,
-            ProvisionOutcome::Activated
-        );
+        assert_ne!(ProvisionOutcome::AlreadyCurrent, ProvisionOutcome::Installed);
+        assert_ne!(ProvisionOutcome::AlreadyCurrent, ProvisionOutcome::Activated);
         assert_ne!(ProvisionOutcome::Activated, ProvisionOutcome::Installed);
     }
 
@@ -851,9 +840,7 @@ mod tests {
         .map(|outcome| serde_json::to_string(&outcome).expect("serialize"))
         .collect();
 
-        assert_eq!(
-            names,
-            vec!["\"alreadyCurrent\"", "\"activated\"", "\"installed\""]
-        );
+        assert_eq!(names, vec!["\"alreadyCurrent\"", "\"activated\"", "\"installed\""]);
     }
+
 }

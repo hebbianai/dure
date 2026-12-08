@@ -15,12 +15,12 @@ use ssh2::Session;
 use crate::secrets;
 use base64::Engine;
 
-pub mod directory;
 mod exec;
+pub(crate) mod target;
 pub(crate) mod host_location;
+pub mod directory;
 #[cfg(test)]
 mod sftp_pool_tests;
-pub(crate) mod target;
 
 const OPENSSH_HOST_KEY_PREFERENCE: &str = concat!(
     "ssh-ed25519,ecdsa-sha2-nistp256,ecdsa-sha2-nistp384,",
@@ -128,9 +128,7 @@ pub(crate) fn connect(opts: &SshOptions) -> Result<Session, String> {
             .ok_or_else(|| "ssh host key is unavailable after handshake".to_string())?;
         let fingerprint = host_key_fingerprint(key);
         if !opts.host_key_fingerprints.contains(&fingerprint) {
-            return Err(format!(
-                "ssh host key rejected: {fingerprint} is not registered"
-            ));
+            return Err(format!("ssh host key rejected: {fingerprint} is not registered"));
         }
     }
 
@@ -166,11 +164,7 @@ pub(crate) fn connect(opts: &SshOptions) -> Result<Session, String> {
             // 공개키(.pub)가 있으면 명시적으로 함께 넘긴다 — libssh2가 파생에
             // 실패하는 백엔드 대비. 없으면 None(개인키에서 파생).
             let pub_key = key.with_extension("pub");
-            let pub_ref = if pub_key.exists() {
-                Some(pub_key.as_path())
-            } else {
-                None
-            };
+            let pub_ref = if pub_key.exists() { Some(pub_key.as_path()) } else { None };
             sess.userauth_pubkey_file(user, pub_ref, &key, opts.passphrase.as_deref())
                 .map_err(|e| format!("key auth ({}): {e}", key.display()))?
         }
@@ -211,9 +205,7 @@ pub(crate) fn connect(opts: &SshOptions) -> Result<Session, String> {
                 } else {
                     ""
                 };
-                return Err(format!(
-                    "Authentication failed for '{user}'; attempted: {joined}{hint}"
-                ));
+                return Err(format!("Authentication failed for '{user}'; attempted: {joined}{hint}"));
             }
         }
     }
@@ -341,11 +333,7 @@ fn with_pool<T>(f: impl FnOnce(&mut HashMap<PoolKey, Vec<IdleSession>>) -> T) ->
 }
 
 fn take_idle(key: &PoolKey) -> Option<Session> {
-    with_pool(|pool| {
-        pool.get_mut(key)
-            .and_then(Vec::pop)
-            .map(|entry| entry.session)
-    })
+    with_pool(|pool| pool.get_mut(key).and_then(Vec::pop).map(|entry| entry.session))
 }
 
 fn park(key: PoolKey, session: Session) {
@@ -598,10 +586,7 @@ impl exec::Channel for SshExecChannel {
     }
 }
 
-fn validate_exec_payload<'a>(
-    cmd: &str,
-    stdin: Option<&'a str>,
-) -> Result<Option<&'a [u8]>, String> {
+fn validate_exec_payload<'a>(cmd: &str, stdin: Option<&'a str>) -> Result<Option<&'a [u8]>, String> {
     if cmd.len() > MAX_EXEC_COMMAND_BYTES {
         return Err("ssh_exec_command_too_large".to_string());
     }

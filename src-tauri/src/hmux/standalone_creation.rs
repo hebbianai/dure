@@ -2,7 +2,8 @@ use super::{project_session, HmuxManager, SessionSummary};
 pub(crate) use crate::standalone_create_request::AppStandaloneCreateRequest;
 use dure_app::OperationIdV1;
 use hmux_client::{
-    SessionClass, StandaloneCreateRequest, TerminalDefaultColors, TerminalEnvironment,
+    SessionClass, StandaloneCreateRequest, TerminalDefaultColors,
+    TerminalEnvironment,
 };
 use tauri::{AppHandle, Runtime};
 
@@ -19,12 +20,8 @@ impl HmuxManager {
         terminal_environment: TerminalEnvironment,
     ) -> Result<SessionSummary, String> {
         self.create_standalone_command(
-            app,
-            cwd,
-            rows,
-            columns,
-            crate::remote_hmux::local_shell_with_ssh_shim(),
-            terminal_environment,
+            app, cwd, rows, columns,
+            crate::remote_hmux::local_shell_with_ssh_shim(), terminal_environment,
         )
     }
 
@@ -63,8 +60,7 @@ impl HmuxManager {
             terminal_env: Some(terminal_environment.values().clone()),
             command_line: None,
             terminal_default_colors: TerminalDefaultColors::default(),
-        }
-        .prepare(command)?;
+        }.prepare(command)?;
         self.create_standalone_request(app, operation, request)
     }
 
@@ -76,8 +72,7 @@ impl HmuxManager {
     ) -> Result<SessionSummary, String> {
         let _operation = self.operations.lock().expect("Hmux operations poisoned");
         let runtime = super::runtime::resolve_runtime(app)?;
-        let created =
-            crate::session_checkout::create_standalone(runtime, None, operation, request)?;
+        let created = crate::session_checkout::create_standalone(runtime, None, operation, request)?;
         let descriptor = created.session().descriptor().clone();
         if descriptor.session_class != SessionClass::Standalone {
             return Err("standalone Hmux runtime returned a managed session".to_string());

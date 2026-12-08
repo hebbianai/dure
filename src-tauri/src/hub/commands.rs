@@ -126,15 +126,11 @@ fn screen_services(app: &tauri::AppHandle, state: &HubState) -> Result<HubServic
 }
 
 impl HubState {
-    fn terminal_widths(
-        &self,
-        app: &tauri::AppHandle,
-    ) -> Arc<dure_phone_hub::terminal_width::TerminalWidths> {
+    fn terminal_widths(&self, app: &tauri::AppHandle) -> Arc<dure_phone_hub::terminal_width::TerminalWidths> {
         let app = app.clone();
-        self.terminal_widths
-            .set_publisher(Arc::new(move |snapshot| {
-                let _ = app.emit(dure_phone_hub::terminal_width::EVENT, snapshot);
-            }));
+        self.terminal_widths.set_publisher(Arc::new(move |snapshot| {
+            let _ = app.emit(dure_phone_hub::terminal_width::EVENT, snapshot);
+        }));
         Arc::clone(&self.terminal_widths)
     }
 
@@ -668,8 +664,9 @@ mod tests {
             "files": [], "commits": [], "commits_read": true
         }))
         .expect("typed git status reply");
-        let silent: HubGitStatusReply = serde_json::from_value(serde_json::json!({ "files": [] }))
-            .expect("typed git status reply");
+        let silent: HubGitStatusReply =
+            serde_json::from_value(serde_json::json!({ "files": [] }))
+                .expect("typed git status reply");
 
         assert!(answered.into_result().commits_read);
         assert!(!silent.into_result().commits_read);
@@ -1015,9 +1012,7 @@ pub fn hub_start_agent_result(
     request_id: String,
     result: HubStartAgentReply,
 ) -> bool {
-    state
-        .pending_launch
-        .settle(&request_id, result.into_result())
+    state.pending_launch.settle(&request_id, result.into_result())
 }
 
 /// 화면이 돌려주는 시작 결과.
@@ -1314,13 +1309,9 @@ impl HubFileDiffReply {
         // 본문도 이유도 없다. 화면이 답을 만들지 못했다는 뜻이고, 조용한 빈
         // 화면보다 그 사실을 말하는 편이 낫다.
         let Some(patch) = self.patch else {
-            return HubFileDiffResult::refused(
-                self.path,
-                "The desktop could not generate the patch",
-            );
+            return HubFileDiffResult::refused(self.path, "The desktop could not generate the patch");
         };
-        let mut result =
-            HubFileDiffResult::read(self.path, patch).with_counts(self.added, self.deleted);
+        let mut result = HubFileDiffResult::read(self.path, patch).with_counts(self.added, self.deleted);
         // 둘 중 하나라도 잘랐으면 잘린 것이다. 덮어쓰면 상자가 자른 사실을
         // 이 노트북의 상한이 지운다.
         result.truncated = result.truncated || self.truncated;

@@ -21,7 +21,7 @@ use crate::mobile_pairing::PairingRevokeFailure;
 use dure_phone_hub::app_host::Route;
 use dure_phone_hub::devices::PairedDevice;
 use dure_phone_hub::pairing::{self, OfferGrant};
-use dure_phone_hub::pairing_codes::{Withdrawal, CODE_LIFETIME};
+use dure_phone_hub::pairing_codes::{CODE_LIFETIME, Withdrawal};
 use dure_phone_hub::push::PushEvent;
 use dure_phone_hub::relay_dial::RelayStatus;
 use serde::Serialize;
@@ -213,7 +213,10 @@ pub(super) async fn withdraw_code(
     })
 }
 
-pub(super) async fn devices(hubs: &impl Hubs, route: Route) -> Result<Vec<PairedDevice>, String> {
+pub(super) async fn devices(
+    hubs: &impl Hubs,
+    route: Route,
+) -> Result<Vec<PairedDevice>, String> {
     on_route!(hubs, route, |host| PhoneHost::devices(host).await)
 }
 

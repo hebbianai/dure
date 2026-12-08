@@ -46,9 +46,7 @@ pub(crate) struct TelemetryStateDto {
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 fn now_ms() -> u64 {
@@ -141,8 +139,7 @@ impl TelemetryRuntime {
             let gate_stored = Arc::clone(&stored);
             let gate_env = Arc::clone(&env);
             let gate: Gate = Arc::new(move || {
-                consent::effective(&gate_env(), lock(&gate_stored).choice, true)
-                    == Effective::Enabled
+                consent::effective(&gate_env(), lock(&gate_stored).choice, true) == Effective::Enabled
             });
             Sender::start(endpoint.to_string(), key.to_string(), common, gate)
         });
@@ -215,9 +212,7 @@ impl TelemetryRuntime {
         }
         let next = match choice {
             Choice::Accepted => Stored {
-                install_id: Some(
-                    crate::random_token::gen_token().map_err(|error| error.to_string())?,
-                ),
+                install_id: Some(crate::random_token::gen_token().map_err(|error| error.to_string())?),
                 choice: Some(Choice::Accepted),
                 decided_at_ms: Some(now_ms()),
             },
@@ -225,9 +220,7 @@ impl TelemetryRuntime {
                 // Accepted → Declined may say goodbye once, while the stored
                 // choice still permits it. Pending → Declined has nothing to
                 // send and no id to send it under.
-                if let (Some(sender), Some(install_id)) =
-                    (&self.sender, current.install_id.as_deref())
-                {
+                if let (Some(sender), Some(install_id)) = (&self.sender, current.install_id.as_deref()) {
                     if self.effective_for(current.choice) == Effective::Enabled {
                         sender.enqueue(TelemetryEvent::TelemetryOptedOut, install_id);
                         sender.flush(FLUSH_WAIT_CAP);
@@ -302,12 +295,7 @@ mod tests {
         Arc::new(EnvSnapshot::default)
     }
 
-    fn runtime(
-        directory: &Path,
-        intake: &Intake,
-        key: Option<&str>,
-        env: EnvReader,
-    ) -> TelemetryRuntime {
+    fn runtime(directory: &Path, intake: &Intake, key: Option<&str>, env: EnvReader) -> TelemetryRuntime {
         TelemetryRuntime::start(Some(directory), key, &intake.endpoint, common(), env)
     }
 
@@ -416,10 +404,7 @@ mod tests {
         assert_eq!(events(&requests[1]), ["telemetry_opted_out"]);
         assert_eq!(requests[1]["batch"][0]["distinct_id"], first_id.as_str());
         assert_eq!(
-            Store::in_directory(directory.path())
-                .read()
-                .unwrap()
-                .install_id,
+            Store::in_directory(directory.path()).read().unwrap().install_id,
             None
         );
 
@@ -468,29 +453,14 @@ mod tests {
         runtime.flush_for_test();
         assert!(intake.requests().is_empty());
         assert!(
-            std::fs::read_dir(directory.path())
-                .unwrap()
-                .next()
-                .is_none(),
+            std::fs::read_dir(directory.path()).unwrap().next().is_none(),
             "a keyless build writes nothing"
         );
 
-        let blank_key = TelemetryRuntime::start(
-            Some(directory.path()),
-            Some(""),
-            &intake.endpoint,
-            common(),
-            quiet_env(),
-        );
+        let blank_key = TelemetryRuntime::start(Some(directory.path()), Some(""), &intake.endpoint, common(), quiet_env());
         assert_eq!(blank_key.state().reason, Some(DisabledReason::NoKey));
 
-        let no_store = TelemetryRuntime::start(
-            None,
-            Some("phc_test"),
-            &intake.endpoint,
-            common(),
-            quiet_env(),
-        );
+        let no_store = TelemetryRuntime::start(None, Some("phc_test"), &intake.endpoint, common(), quiet_env());
         assert_eq!(no_store.state().reason, Some(DisabledReason::NoKey));
         assert!(no_store.set_choice(Choice::Accepted).is_err());
         assert!(!std::path::Path::new("telemetry.json").exists());

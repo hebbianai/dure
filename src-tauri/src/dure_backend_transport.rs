@@ -9,9 +9,9 @@ mod route_authority;
 mod ssh_references;
 pub(crate) mod subscription;
 
-use operation_capability::operation_body_capability;
 #[cfg(test)]
 use operation_capability::operation_capability;
+use operation_capability::operation_body_capability;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::OpenOptions;
@@ -434,11 +434,16 @@ impl Default for DureBackendTransportState {
     }
 }
 
-fn local_liveness_failure(selected: &SelectedProfile, error: &DureBackendTransportError) -> bool {
+fn local_liveness_failure(
+    selected: &SelectedProfile,
+    error: &DureBackendTransportError,
+) -> bool {
     matches!(&selected.profile.transport, ProfileTransport::Local { .. })
         && matches!(
             error.code.as_str(),
-            "backend_transport_timeout" | "backend_transport_unavailable" | "backend_transport_eof"
+            "backend_transport_timeout"
+                | "backend_transport_unavailable"
+                | "backend_transport_eof"
         )
 }
 
@@ -738,11 +743,7 @@ fn selected_profile(
     explicit_selector: Option<&str>,
 ) -> Result<SelectedProfile, DureBackendTransportError> {
     let catalog = read_catalog(root)?;
-    let ids = catalog
-        .profiles
-        .iter()
-        .map(|profile| profile.id.clone())
-        .collect();
+    let ids = catalog.profiles.iter().map(|profile| profile.id.clone()).collect();
     let defaults: Vec<_> = catalog
         .profiles
         .iter()
@@ -792,7 +793,9 @@ fn selected_profile(
                     profile_id: config
                         .ssh_reference_profile_override
                         .clone()
-                        .or_else(|| std::env::var("DURE_BACKEND_SSH_REFERENCE_PROFILE").ok())
+                        .or_else(|| {
+                            std::env::var("DURE_BACKEND_SSH_REFERENCE_PROFILE").ok()
+                        })
                         .filter(|value| !value.is_empty()),
                     known_hosts_file: config.known_hosts_override.clone().or_else(|| {
                         std::env::var_os("DURE_BACKEND_KNOWN_HOSTS_FILE").map(PathBuf::from)
@@ -1121,7 +1124,8 @@ impl PersistentConnection {
                         "the backend SSH references are unavailable",
                     )
                 })?;
-                let materials = ssh_references::pin_with_hook(references, after_material_open)?;
+                let materials =
+                    ssh_references::pin_with_hook(references, after_material_open)?;
                 let mut command = Command::new(&config.ssh_command);
                 command
                     .args(ssh_arguments(
@@ -1182,7 +1186,10 @@ impl PersistentConnection {
         })?
     }
 
-    async fn write_request(&mut self, request: &[u8]) -> Result<(), DureBackendTransportError> {
+    async fn write_request(
+        &mut self,
+        request: &[u8],
+    ) -> Result<(), DureBackendTransportError> {
         match self {
             Self::Local(reader) => {
                 reader.get_mut().write_all(request).await.map_err(|_| {
@@ -1198,7 +1205,11 @@ impl PersistentConnection {
                     )
                 })
             }
-            Self::Ssh { child, stdin, .. } => {
+            Self::Ssh {
+                child,
+                stdin,
+                ..
+            } => {
                 if child
                     .try_wait()
                     .map_err(|_| {
@@ -1636,7 +1647,12 @@ impl DureBackendTransportState {
                     break;
                 }
             };
-            let parsed = parse_response(&response, &request_id, selected, &required_capabilities);
+            let parsed = parse_response(
+                &response,
+                &request_id,
+                selected,
+                &required_capabilities,
+            );
             let handshake_failed = parsed.as_ref().is_err_and(|error| {
                 matches!(
                     error.code.as_str(),
@@ -1730,13 +1746,11 @@ pub(super) fn app_root() -> Result<PathBuf, DureBackendTransportError> {
 pub fn dure_backend_profiles() -> Result<Value, DureBackendTransportError> {
     let root = app_root()?;
     let catalog = read_catalog(&root)?;
-    Ok(
-        json!({ "schemaVersion": 1, "profiles": catalog.profiles.iter().map(|profile| {
+    Ok(json!({ "schemaVersion": 1, "profiles": catalog.profiles.iter().map(|profile| {
         json!({ "id": profile.id, "default": profile.default, "kind": match &profile.transport {
             ProfileTransport::Local { .. } => "local", ProfileTransport::Ssh { .. } => "ssh"
         } })
-    }).collect::<Vec<_>>() }),
-    )
+    }).collect::<Vec<_>>() }))
 }
 
 #[tauri::command]
@@ -1747,7 +1761,9 @@ pub async fn dure_backend_request(
     body: Value,
 ) -> Result<DureBackendTransportResult, DureBackendTransportError> {
     let root = app_root()?;
-    state.request(&root, &route, &operation, body).await
+    state
+        .request(&root, &route, &operation, body)
+        .await
 }
 
 #[tauri::command]
@@ -1772,10 +1788,10 @@ mod tests {
     fn backend_capability_contract_accepts_current_identity_and_bounded_growth() {
         let manifest: Value = serde_json::from_str(include_str!(
             "../../cli/lib/control-plane-build-identity.json"
-        ))
-        .unwrap();
-        let current: Vec<String> =
-            serde_json::from_value(manifest["identity"]["capabilities"].clone()).unwrap();
+        )).unwrap();
+        let current: Vec<String> = serde_json::from_value(
+            manifest["identity"]["capabilities"].clone()
+        ).unwrap();
         // Readers accept more than any build advertises, so a later build may
         // advertise more without locking this client out.
         let maximum: Vec<String> = (0..MAX_ACCEPTED_BACKEND_CAPABILITIES_V1)
@@ -1793,16 +1809,14 @@ mod tests {
                 &json!({ "requestId": "capability-bound" }),
                 &selected.profile.expected.backend_id,
                 &selected.profile.expected.generation,
-            ))
-            .unwrap();
+            )).unwrap();
             response["backend"]["capabilities"] = json!(capabilities);
             parse_response(
                 &serde_json::to_vec(&response).unwrap(),
                 "capability-bound",
                 &selected,
                 &[&capabilities[0]],
-            )
-            .unwrap();
+            ).unwrap();
         }
         for extra in ["capability.extra", "capability.1", "invalid capability"] {
             let mut invalid = maximum.clone();
@@ -1971,10 +1985,7 @@ mod tests {
             operation_capability("provider_launch_defaults.put"),
             Some("provider_launch_defaults.put")
         );
-        assert_eq!(
-            operation_capability("provider_launch_defaults.delete"),
-            None
-        );
+        assert_eq!(operation_capability("provider_launch_defaults.delete"), None);
     }
 
     #[test]
@@ -2200,7 +2211,10 @@ mod tests {
                         minimum: ProtocolVersion { major: 1, minor: 0 },
                         maximum: ProtocolVersion { major: 1, minor: 0 },
                     },
-                    capabilities: vec![PERSISTENT_CAPABILITY.into(), SSH_GATEWAY_CAPABILITY.into()],
+                    capabilities: vec![
+                        PERSISTENT_CAPABILITY.into(),
+                        SSH_GATEWAY_CAPABILITY.into(),
+                    ],
                 },
                 deadline_ms: 5_000,
             },
@@ -2565,9 +2579,7 @@ mod tests {
             .prefix("dure-ssh-reference-pinned-")
             .tempdir_in("/tmp")
             .unwrap();
-        let reference_root = temporary
-            .path()
-            .join("source %h ${DURE_REFERENCE} material");
+        let reference_root = temporary.path().join("source %h ${DURE_REFERENCE} material");
         std::fs::create_dir(&reference_root).unwrap();
         let root = reference_root.as_path();
         std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -2643,10 +2655,7 @@ while IFS= read -r _line; do :; done
             std::fs::read(&observed_known_hosts).unwrap(),
             original_known_hosts
         );
-        assert_eq!(
-            std::fs::read(&observed_identity).unwrap(),
-            original_identity
-        );
+        assert_eq!(std::fs::read(&observed_identity).unwrap(), original_identity);
         let pinned_known_hosts = PathBuf::from(
             std::fs::read_to_string(&observed_known_hosts_path)
                 .unwrap()
@@ -2671,7 +2680,9 @@ while IFS= read -r _line; do :; done
         assert!(pinned_identity.starts_with(&material_owner));
         assert_eq!(material_owner.parent(), Some(Path::new("/tmp")));
         assert!(material_owner.to_str().is_some_and(|path| {
-            !path.contains('%') && !path.contains('$') && !path.chars().any(char::is_whitespace)
+            !path.contains('%')
+                && !path.contains('$')
+                && !path.chars().any(char::is_whitespace)
         }));
         let arguments = std::fs::read_to_string(&observed_arguments)
             .unwrap()
@@ -2708,11 +2719,8 @@ while IFS= read -r _line; do :; done
         let fake_ssh = root.join("ssh-fixture");
         write_owner_file(
             &fake_ssh,
-            format!(
-                "#!/bin/sh\nprintf 'spawned\\n' >> '{}'\n",
-                spawn_log.display()
-            )
-            .as_bytes(),
+            format!("#!/bin/sh\nprintf 'spawned\\n' >> '{}'\n", spawn_log.display())
+                .as_bytes(),
             true,
         );
         let config = RuntimeConfig {
@@ -2981,8 +2989,7 @@ while IFS= read -r _line; do :; done
         replace_catalog(root, local_profile(&replacement_socket));
         let listener = tokio::net::UnixListener::bind(&replacement_socket).unwrap();
         let replacement_observer = tokio::spawn(async move {
-            let accepted =
-                tokio::time::timeout(Duration::from_millis(200), listener.accept()).await;
+            let accepted = tokio::time::timeout(Duration::from_millis(200), listener.accept()).await;
             let Ok(Ok((stream, _))) = accepted else {
                 return false;
             };
@@ -3121,10 +3128,7 @@ while IFS= read -r _line; do :; done
         assert_eq!(route["schemaVersion"], 1);
         assert_eq!(route["profileId"], "local");
         assert_eq!(route["backend"]["id"], "dure-local");
-        assert_eq!(
-            route["target"],
-            json!({ "source": "local", "hostId": "local" })
-        );
+        assert_eq!(route["target"], json!({ "source": "local", "hostId": "local" }));
         assert!(route["revision"]
             .as_str()
             .is_some_and(|revision| revision.starts_with("sha256:") && revision.len() == 71));
@@ -3563,8 +3567,9 @@ done
             .trim()
             .parse::<i32>()
             .unwrap();
-        let pinned_known_hosts =
-            PathBuf::from(std::fs::read_to_string(&material_log).unwrap().trim());
+        let pinned_known_hosts = PathBuf::from(
+            std::fs::read_to_string(&material_log).unwrap().trim(),
+        );
         let material_owner = pinned_known_hosts.parent().unwrap();
         assert!(
             !material_owner.exists(),
@@ -3697,8 +3702,11 @@ done
                 deadline_ms: 1_000,
             },
             ssh_references: Some(SshReferences {
-                known_hosts_file: ssh_references::material_identity_with_hook(known_hosts, || {})
-                    .unwrap(),
+                known_hosts_file: ssh_references::material_identity_with_hook(
+                    known_hosts,
+                    || {},
+                )
+                .unwrap(),
                 identity_file: None,
             }),
             catalog_profile_ids: BTreeSet::from(["remote".into()]),
@@ -3755,7 +3763,11 @@ done
             host: "127.0.0.1".into(),
             port: 4681,
         });
-        selected.ssh_references.as_mut().unwrap().known_hosts_file =
+        selected
+            .ssh_references
+            .as_mut()
+            .unwrap()
+            .known_hosts_file =
             ssh_references::material_identity_with_hook(known_hosts, || {}).unwrap();
         let config = RuntimeConfig {
             ssh_command: fake_ssh,
@@ -3769,8 +3781,9 @@ done
         let error = parse_response(&response, "request-1", &selected, &[PERSISTENT_CAPABILITY])
             .unwrap_err();
         assert_eq!(error.code, "backend_transport_malformed_response");
-        let pinned_known_hosts =
-            PathBuf::from(std::fs::read_to_string(&material_log).unwrap().trim());
+        let pinned_known_hosts = PathBuf::from(
+            std::fs::read_to_string(&material_log).unwrap().trim(),
+        );
         let material_owner = pinned_known_hosts.parent().unwrap().to_path_buf();
         let pid = std::fs::read_to_string(&pid_log)
             .unwrap()

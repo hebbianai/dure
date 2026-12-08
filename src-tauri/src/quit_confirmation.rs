@@ -40,12 +40,9 @@ mod tests {
         for _ in 0..2 {
             let quit_exits = exits.clone();
             let mut reply = None;
-            confirmation.request(
-                |callback| reply = Some(callback),
-                move || {
-                    quit_exits.fetch_add(1, Ordering::SeqCst);
-                },
-            );
+            confirmation.request(|callback| reply = Some(callback), move || {
+                quit_exits.fetch_add(1, Ordering::SeqCst);
+            });
             assert!(reply.is_some(), "Quit must ask before requesting app exit");
             assert_eq!(exits.load(Ordering::SeqCst), 0);
             reply.unwrap()(false);
@@ -59,12 +56,9 @@ mod tests {
         let exits = Arc::new(AtomicUsize::new(0));
         let quit_exits = exits.clone();
         let mut reply = None;
-        confirmation.request(
-            |callback| reply = Some(callback),
-            move || {
-                quit_exits.fetch_add(1, Ordering::SeqCst);
-            },
-        );
+        confirmation.request(|callback| reply = Some(callback), move || {
+            quit_exits.fetch_add(1, Ordering::SeqCst);
+        });
         confirmation.request(|_| panic!("duplicate prompt"), || panic!("duplicate exit"));
         assert_eq!(exits.load(Ordering::SeqCst), 0);
         reply.unwrap()(true);

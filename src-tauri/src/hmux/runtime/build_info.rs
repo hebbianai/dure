@@ -50,9 +50,7 @@ pub(super) fn installed_supports_app_sessions(
 ) -> Result<bool, String> {
     let info = inspect_runtime_at(&installed.runtime, timeout)?;
     if info.build_id != installed.build_id {
-        return Err(
-            "hmux_runtime_identity_mismatch: executable does not match installed build".into(),
-        );
+        return Err("hmux_runtime_identity_mismatch: executable does not match installed build".into());
     }
     Ok(info.supports_app_sessions())
 }

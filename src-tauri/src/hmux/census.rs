@@ -1,8 +1,8 @@
-use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::PathBuf;
 use std::sync::{
-    atomic::{AtomicUsize, Ordering},
     Condvar, Mutex,
+    atomic::{AtomicUsize, Ordering},
 };
 use std::thread;
 use std::time::{Duration, Instant};
@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use hmux_client::{LocalSessionCatalog, SessionDescriptor, SessionLifecycle};
 
 use super::{
-    probe_and_project_session_until, project_known_healthy_session, project_session_with_health,
-    HmuxManager, ProbeHealth, SessionSummary,
+    HmuxManager, ProbeHealth, SessionSummary, probe_and_project_session_until,
+    project_known_healthy_session, project_session_with_health,
 };
 
 /// Shares only an operation that was already running when a caller arrived.
@@ -175,7 +175,9 @@ impl<T: Clone> OverlappingCallCoalescer<T> {
                                 (result, *remaining_followers == 0)
                             }
                             OverlappingCallState::Idle => {
-                                return Err("Hmux census completed without a result".to_string());
+                                return Err(
+                                    "Hmux census completed without a result".to_string(),
+                                );
                             }
                         };
                         if final_follower {
@@ -263,22 +265,24 @@ where
             let should_probe = &should_probe;
             let probe = &probe;
             let now = &now;
-            scope.spawn(move || loop {
-                let index = next.fetch_add(1, Ordering::Relaxed);
-                let Some(item) = items.get(index) else {
-                    break;
-                };
-                if !should_probe(item) {
-                    continue;
+            scope.spawn(move || {
+                loop {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(item) = items.get(index) else {
+                        break;
+                    };
+                    if !should_probe(item) {
+                        continue;
+                    }
+                    let Some(probe_deadline) = now().checked_add(probe_quantum) else {
+                        break;
+                    };
+                    if probe_deadline > deadline {
+                        break;
+                    }
+                    results.lock().expect("census results poisoned")[index] =
+                        Some(probe(item, probe_deadline));
                 }
-                let Some(probe_deadline) = now().checked_add(probe_quantum) else {
-                    break;
-                };
-                if probe_deadline > deadline {
-                    break;
-                }
-                results.lock().expect("census results poisoned")[index] =
-                    Some(probe(item, probe_deadline));
             });
         }
     });
@@ -330,7 +334,7 @@ pub(super) fn project_sessions_with_structured_health(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{atomic::AtomicUsize, Arc, Barrier};
+    use std::sync::{Arc, Barrier, atomic::AtomicUsize};
 
     #[test]
     fn completed_result_is_reserved_for_registered_followers() {
@@ -406,7 +410,9 @@ mod tests {
             .map(|_| {
                 let coalescer = Arc::clone(&coalescer);
                 thread::spawn(move || {
-                    coalescer.run(|| panic!("registered follower must not execute its operation"))
+                    coalescer.run(|| {
+                        panic!("registered follower must not execute its operation")
+                    })
                 })
             })
             .collect::<Vec<_>>();
@@ -596,6 +602,9 @@ mod tests {
             |item| format!("unprobed-{item}"),
         );
 
-        assert_eq!(results, vec!["unprobed-0", "unprobed-1", "unprobed-2"]);
+        assert_eq!(
+            results,
+            vec!["unprobed-0", "unprobed-1", "unprobed-2"]
+        );
     }
 }

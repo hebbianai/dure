@@ -1,9 +1,14 @@
 #![cfg(unix)]
 
-use crate::plugin_catalog::bundled_plugin_registry;
 use crate::plugin_native_cli::PluginNativeCliHostContext;
+use crate::plugin_catalog::bundled_plugin_registry;
 use crate::plugin_native_cli_inspect::{
     inspect_bound_plugin_native_cli_target, PluginNativeCliInspection,
+};
+use crate::plugin_package_materialization::{
+    materialize_registered_plugin_package, open_existing_registered_plugin_package,
+    revalidate_registered_plugin_package_lease, MaterializedPluginPackage,
+    PluginPackageMaterializationReceiptV1,
 };
 use crate::plugin_native_target_binding::{
     execute_bound_plugin_native_cli_command,
@@ -12,11 +17,6 @@ use crate::plugin_native_target_binding::{
     resolve_plugin_native_target_leases, PluginNativeTargetBindingAuthority,
     PluginNativeTargetBindingHostError, PluginNativeTargetExecutionLease,
     PluginNativeTargetExecutionLeaseDisposition, PluginNativeTargetLeases,
-};
-use crate::plugin_package_materialization::{
-    materialize_registered_plugin_package, open_existing_registered_plugin_package,
-    revalidate_registered_plugin_package_lease, MaterializedPluginPackage,
-    PluginPackageMaterializationReceiptV1,
 };
 use dure_app::{
     compile_agent_native_plugin_cli_invocation, AgentAdapterIdV2, AgentInstallScopeV2,
@@ -513,7 +513,13 @@ fn pinned_provider_lifecycle_conforms() {
     for case in &cases {
         run_lifecycle(&state_root, &materialized, case, &source_sha256);
         for mutation in Mutation::ALL {
-            run_inode_swap_mutation(&state_root, &materialized, case, mutation, &source_sha256);
+            run_inode_swap_mutation(
+                &state_root,
+                &materialized,
+                case,
+                mutation,
+                &source_sha256,
+            );
         }
     }
     materialized
@@ -1217,5 +1223,8 @@ fn assert_prepared_provider_hash(
     provider: &ProviderObservation,
 ) {
     assert_prepared_provider_route(prepared, provider);
-    assert_eq!(file_sha256(prepared.command().program()), provider.sha256);
+    assert_eq!(
+        file_sha256(prepared.command().program()),
+        provider.sha256
+    );
 }

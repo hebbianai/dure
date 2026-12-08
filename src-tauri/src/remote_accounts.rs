@@ -6,8 +6,8 @@
 //! implied here: callers explicitly choose either the legacy SSH launch path
 //! or the journaled remote-managed broker after this preflight succeeds.
 
-use crate::shell_words;
 use crate::{accounts, remote_path::RemotePosixPath, ssh};
+use crate::shell_words;
 use dure_app::provider_credential_environment_policy_v1;
 use hmux_client::ProviderStateEnvironment;
 use serde::Serialize;
@@ -49,14 +49,19 @@ impl RemoteAccountOverlayReceipt {
                 .remote_home
                 .join_relative(".codex")
                 .map_err(|error| typed_error("remote_credential_overlay_profile_invalid", error))?;
-            values.insert(policy.state_roots()[1].to_string(), codex_home.to_string());
+            values.insert(
+                policy.state_roots()[1].to_string(),
+                codex_home.to_string(),
+            );
         } else {
-            values.extend(policy.state_roots().iter().map(|state_root| {
-                (
-                    (*state_root).to_string(),
-                    self.remote_profile_path.to_string(),
-                )
-            }));
+            values.extend(
+                policy.state_roots().iter().map(|state_root| {
+                    (
+                        (*state_root).to_string(),
+                        self.remote_profile_path.to_string(),
+                    )
+                }),
+            );
         }
         let removals = policy
             .selected_environment_removals()
@@ -783,7 +788,11 @@ mod tests {
 
     #[test]
     fn remote_profile_name_has_a_hostile_input_bound() {
-        assert!(validate_remote_directory("codex", ".dure/accounts/codex-work").is_ok());
+        assert!(validate_remote_directory(
+            "codex",
+            ".dure/accounts/codex-work"
+        )
+        .is_ok());
         assert!(validate_remote_directory(
             "codex",
             &format!(".dure/accounts/codex-{}", "x".repeat(251))
@@ -1044,8 +1053,11 @@ mod tests {
 
         let (_absolute_temp, absolute_home) = fixture("codex");
         std::fs::create_dir(absolute_home.join(".dure")).unwrap();
-        std::os::unix::fs::symlink(absolute_home.join(".dure"), absolute_home.join(".hebbian"))
-            .unwrap();
+        std::os::unix::fs::symlink(
+            absolute_home.join(".dure"),
+            absolute_home.join(".hebbian"),
+        )
+        .unwrap();
         let accepted = run(
             &absolute_home,
             "prepare",
@@ -1252,8 +1264,12 @@ mod tests {
         });
         assert!(first.join().unwrap().status.success());
         assert!(second.join().unwrap().status.success());
-        assert!(home.join(".dure/accounts/claude-a/projects").is_symlink());
-        assert!(home.join(".dure/accounts/claude-b/projects").is_symlink());
+        assert!(home
+            .join(".dure/accounts/claude-a/projects")
+            .is_symlink());
+        assert!(home
+            .join(".dure/accounts/claude-b/projects")
+            .is_symlink());
     }
 
     #[test]

@@ -1,16 +1,16 @@
-use dure_agent_transcripts::TranscriptLocations;
-use dure_provider_profile::transcript::{
-    bounded_prefix, bounded_suffix, claude_turn, codex_content_text, codex_turn,
-    find_claude_conversation, mtime, provider_context_injection, safe_id, text_content,
-    transcript_name, TranscriptWindows, MAX_TRANSCRIPT_DISCOVERY_ENTRIES,
-};
 #[cfg(test)]
 use dure_provider_profile::transcript::{
     provider_final_response, transcript_from_file, ProviderTranscriptEntry,
 };
+use dure_agent_transcripts::TranscriptLocations;
 pub use dure_provider_profile::transcript::{
     ActivityPage, ConversationTurnRole, NewerCursor, ProviderConversationActivity,
     ProviderConversationTranscript,
+};
+use dure_provider_profile::transcript::{
+    bounded_prefix, bounded_suffix, claude_turn, codex_content_text, codex_turn,
+    find_claude_conversation, mtime, provider_context_injection, safe_id, text_content,
+    transcript_name, TranscriptWindows, MAX_TRANSCRIPT_DISCOVERY_ENTRIES,
 };
 use serde::Serialize;
 #[path = "pi_sessions.rs"]
@@ -66,8 +66,20 @@ const MAX_PROVIDER_TASK_ID_CHARS: usize = 128;
 const MAX_BRANCH_CHARS: usize = 256;
 const MAX_SESSION_SETTING_CHARS: usize = 128;
 
-type LocalLocation = (String, Option<String>, Option<String>, Option<String>, bool);
-type RemoteLocation = (String, Option<String>, Option<String>, Option<String>, bool);
+type LocalLocation = (
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    bool,
+);
+type RemoteLocation = (
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    bool,
+);
 
 /// Repository placement of remote working directories, resolved once per
 /// distinct directory for the life of one scan.
@@ -102,7 +114,9 @@ impl<'a> RemoteLocations<'a> {
             // A box that did not answer still has the conversation: the
             // record is listed without repository placement, and the next
             // record may find the box answering again.
-            RemoteAnswer::Unanswered => Some((cwd.trim().to_string(), None, None, None, false)),
+            RemoteAnswer::Unanswered => {
+                Some((cwd.trim().to_string(), None, None, None, false))
+            }
         }
     }
 }
@@ -321,9 +335,7 @@ fn normalized_remote_path(host: &str, port: Option<u16>, path: &str) -> Option<S
     let path = path.trim().trim_matches('/').trim_end_matches(".git");
     if host.is_empty()
         || path.is_empty()
-        || path
-            .split('/')
-            .any(|segment| segment.is_empty() || segment == "." || segment == "..")
+        || path.split('/').any(|segment| segment.is_empty() || segment == "." || segment == "..")
         || host.chars().any(char::is_whitespace)
         || path.chars().any(char::is_whitespace)
     {
@@ -346,9 +358,10 @@ fn normalized_remote_identity(raw: &str) -> Option<String> {
             return None;
         }
         let port = match (parsed.scheme(), parsed.port()) {
-            ("http", Some(80)) | ("https", Some(443)) | ("ssh", Some(22)) | ("git", Some(9418)) => {
-                None
-            }
+            ("http", Some(80))
+            | ("https", Some(443))
+            | ("ssh", Some(22))
+            | ("git", Some(9418)) => None,
             (_, port) => port,
         };
         return normalized_remote_path(parsed.host_str()?, port, parsed.path());
@@ -357,9 +370,7 @@ fn normalized_remote_identity(raw: &str) -> Option<String> {
     // Git's scp-like syntax: [user@]host:path. Local and relative paths are
     // deliberately excluded because they are not stable cross-host identities.
     let (authority, path) = raw.split_once(':')?;
-    let host = authority
-        .rsplit_once('@')
-        .map_or(authority, |(_, host)| host);
+    let host = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
     if host.contains('/')
         || !host
             .chars()
@@ -514,7 +525,12 @@ fn remote_bounded_prefix(sftp: &Sftp, path: &Path, max_bytes: u64) -> Option<Str
     remote_prefix_with_size(sftp, path, metadata.size?, max_bytes)
 }
 
-fn remote_prefix_with_size(sftp: &Sftp, path: &Path, size: u64, max_bytes: u64) -> Option<String> {
+fn remote_prefix_with_size(
+    sftp: &Sftp,
+    path: &Path,
+    size: u64,
+    max_bytes: u64,
+) -> Option<String> {
     if size == 0 {
         return None;
     }
@@ -836,10 +852,7 @@ fn claude_metadata(content: &str) -> (Option<String>, Option<String>, bool) {
             cwd = value.get("cwd").and_then(Value::as_str).map(str::to_string);
         }
         if identity.is_none() && claude_user_text(&value).is_some() {
-            identity = value
-                .get("uuid")
-                .and_then(Value::as_str)
-                .map(str::to_string);
+            identity = value.get("uuid").and_then(Value::as_str).map(str::to_string);
         }
         if cwd.is_some() && identity.is_some() {
             break;
@@ -894,7 +907,10 @@ fn latest_claude_settings(content: &str) -> (Option<String>, Option<String>) {
     (model, effort)
 }
 
-fn claude_session_settings(prefix: &str, suffix: Option<&str>) -> (Option<String>, Option<String>) {
+fn claude_session_settings(
+    prefix: &str,
+    suffix: Option<&str>,
+) -> (Option<String>, Option<String>) {
     let prefix = latest_claude_settings(prefix);
     let suffix = suffix.map(latest_claude_settings).unwrap_or_default();
     (suffix.0.or(prefix.0), suffix.1.or(prefix.1))
@@ -1049,10 +1065,7 @@ fn latest_codex_title(content: &str) -> Option<String> {
 }
 
 fn codex_interaction_kind(metadata: &Value) -> Option<ConversationInteractionKind> {
-    match metadata
-        .pointer("/payload/originator")
-        .and_then(Value::as_str)
-    {
+    match metadata.pointer("/payload/originator").and_then(Value::as_str) {
         Some("codex-tui") => Some(ConversationInteractionKind::Interactive),
         Some("codex_exec") => Some(ConversationInteractionKind::NonInteractive),
         _ => None,
@@ -1094,7 +1107,10 @@ fn latest_codex_settings(content: &str) -> (Option<String>, Option<String>) {
     (model, effort)
 }
 
-fn codex_session_settings(prefix: &str, suffix: Option<&str>) -> (Option<String>, Option<String>) {
+fn codex_session_settings(
+    prefix: &str,
+    suffix: Option<&str>,
+) -> (Option<String>, Option<String>) {
     let prefix = latest_codex_settings(prefix);
     let suffix = suffix.map(latest_codex_settings).unwrap_or_default();
     (suffix.0.or(prefix.0), suffix.1.or(prefix.1))
@@ -1266,9 +1282,15 @@ fn marked_text<'a>(value: &'a Value, marker: &str) -> Option<&'a str> {
 
 fn subagent_status(value: &str) -> Option<ConversationSubagentStatus> {
     match value {
-        "async_launched" | "running" | "in_progress" => Some(ConversationSubagentStatus::Running),
-        "completed" | "success" | "succeeded" => Some(ConversationSubagentStatus::Completed),
-        "failed" | "error" | "cancelled" | "canceled" => Some(ConversationSubagentStatus::Failed),
+        "async_launched" | "running" | "in_progress" => {
+            Some(ConversationSubagentStatus::Running)
+        }
+        "completed" | "success" | "succeeded" => {
+            Some(ConversationSubagentStatus::Completed)
+        }
+        "failed" | "error" | "cancelled" | "canceled" => {
+            Some(ConversationSubagentStatus::Failed)
+        }
         _ => None,
     }
 }
@@ -1311,7 +1333,8 @@ fn collect_claude_parent_facts(
                     .get("message")
                     .and_then(|message| marked_text(message, "<task-notification>"))
             });
-        let Some(notification) = notification else {
+        let Some(notification) = notification
+        else {
             continue;
         };
         let Some(id) = tagged_value(notification, "task-id").and_then(claude_subagent_fact_id)
@@ -1320,8 +1343,8 @@ fn collect_claude_parent_facts(
         };
         let fact = facts.entry(id).or_default();
         if fact.title.is_none() {
-            fact.title =
-                tagged_value(notification, "summary").and_then(|title| bounded_label(title, 96));
+            fact.title = tagged_value(notification, "summary")
+                .and_then(|title| bounded_label(title, 96));
         }
         if let Some(status) = tagged_value(notification, "status").and_then(subagent_status) {
             fact.status = Some(status);
@@ -1407,6 +1430,9 @@ fn claude_subagent_preview(
         tool_use_id,
     }
 }
+
+
+
 
 fn transcript_for_roots(
     roots: &DiscoveryRoots,
@@ -1809,7 +1835,8 @@ async fn codex_details(
         );
         files
     });
-    let input_authority = exact_codex_input_authority(root, state_database, conversation_id).await;
+    let input_authority =
+        exact_codex_input_authority(root, state_database, conversation_id).await;
     let files = preview_task
         .await
         .map_err(|error| format!("Codex details task failed: {error}"))?;
@@ -1887,8 +1914,12 @@ fn remote_claude_details(
     let Some(parent) = find_remote_claude_conversation(sftp, root, conversation_id) else {
         return Err("provider conversation was not found".to_string());
     };
-    let parent_prefix =
-        remote_prefix_with_size(sftp, &parent.path, parent.size, MAX_REMOTE_PREFIX_BYTES);
+    let parent_prefix = remote_prefix_with_size(
+        sftp,
+        &parent.path,
+        parent.size,
+        MAX_REMOTE_PREFIX_BYTES,
+    );
     let parent_suffix = remote_details_suffix(sftp, &parent.path, parent.size);
     let mut parent_facts = HashMap::new();
     if let Some(prefix) = parent_prefix.as_deref() {
@@ -1904,8 +1935,12 @@ fn remote_claude_details(
         .into_iter()
         .take(MAX_SUBAGENT_PREVIEWS)
         .map(|file| {
-            let prefix =
-                remote_prefix_with_size(sftp, &file.path, file.size, MAX_REMOTE_PREFIX_BYTES);
+            let prefix = remote_prefix_with_size(
+                sftp,
+                &file.path,
+                file.size,
+                MAX_REMOTE_PREFIX_BYTES,
+            );
             let suffix = remote_details_suffix(sftp, &file.path, file.size);
             let metadata = remote_bounded_prefix(
                 sftp,
@@ -1974,7 +2009,8 @@ fn collect_remote_codex_subagent_files(
         let Some(size) = metadata.size else {
             continue;
         };
-        if !metadata.is_file() || path.extension().and_then(|value| value.to_str()) != Some("jsonl")
+        if !metadata.is_file()
+            || path.extension().and_then(|value| value.to_str()) != Some("jsonl")
         {
             continue;
         }
@@ -2390,18 +2426,12 @@ fn collect_grok(root: &Path, output: &mut Vec<Candidate>) {
 fn opencode_json_record(path: &Path) -> Option<Candidate> {
     let content = bounded_full(path, MAX_METADATA_BYTES)?;
     let value = serde_json::from_str::<Value>(&content).ok()?;
-    if value
-        .get("parentID")
-        .is_some_and(|parent| !parent.is_null())
-    {
+    if value.get("parentID").is_some_and(|parent| !parent.is_null()) {
         return None;
     }
     let id = value.get("id").and_then(Value::as_str)?;
     let cwd = value.get("directory").and_then(Value::as_str)?;
-    let title = value
-        .get("title")
-        .and_then(Value::as_str)
-        .map(str::to_string);
+    let title = value.get("title").and_then(Value::as_str).map(str::to_string);
     let updated = value
         .pointer("/time/updated")
         .or_else(|| value.get("updated"))
@@ -2604,18 +2634,18 @@ async fn details_for_roots(
         "claude" => {
             let root = roots.claude_projects.clone();
             let conversation_id = conversation_id.to_string();
-            tauri::async_runtime::spawn_blocking(move || claude_details(&root, &conversation_id))
-                .await
-                .map_err(|error| format!("Claude details task failed: {error}"))?
-        }
-        "codex" => {
-            codex_details(
-                &roots.codex_sessions,
-                &roots.codex_state_database,
-                conversation_id,
-            )
+            tauri::async_runtime::spawn_blocking(move || {
+                claude_details(&root, &conversation_id)
+            })
             .await
+            .map_err(|error| format!("Claude details task failed: {error}"))?
         }
+        "codex" => codex_details(
+            &roots.codex_sessions,
+            &roots.codex_state_database,
+            conversation_id,
+        )
+        .await,
         "pi" => {
             let root = roots.pi_sessions.clone();
             let conversation_id = conversation_id.to_string();
@@ -2665,7 +2695,11 @@ pub fn details_remote(
         .realpath(Path::new("."))
         .map_err(|error| format!("resolve remote home: {error}"))?;
     match provider {
-        "claude" => remote_claude_details(&sftp, &home.join(".claude/projects"), conversation_id),
+        "claude" => remote_claude_details(
+            &sftp,
+            &home.join(".claude/projects"),
+            conversation_id,
+        ),
         "codex" => Ok(remote_codex_details(
             &sftp,
             &home.join(".codex/sessions"),
@@ -2724,18 +2758,8 @@ mod tests {
             .unwrap()
             .as_secs();
         let row = |metadata: Option<&Value>, status: Option<ConversationSubagentStatus>| {
-            let fact = ClaudeSubagentParentFact {
-                title: None,
-                status,
-            };
-            claude_subagent_preview(
-                "agent-a1".to_string(),
-                now,
-                None,
-                None,
-                metadata,
-                Some(&fact),
-            )
+            let fact = ClaudeSubagentParentFact { title: None, status };
+            claude_subagent_preview("agent-a1".to_string(), now, None, None, metadata, Some(&fact))
         };
 
         // A file written a moment ago is not proof the subagent still runs;
@@ -2768,10 +2792,7 @@ mod tests {
         assert_eq!(row(Some(&odd), None).tool_use_id, None);
         let long = serde_json::json!({"toolUseId": "t".repeat(MAX_PROVIDER_TASK_ID_CHARS + 1)});
         assert_eq!(row(Some(&long), None).tool_use_id, None);
-        assert!(serde_json::to_value(row(None, None))
-            .unwrap()
-            .get("toolUseId")
-            .is_none());
+        assert!(serde_json::to_value(row(None, None)).unwrap().get("toolUseId").is_none());
     }
 
     #[test]
@@ -2866,11 +2887,7 @@ mod tests {
             .arg(remote_location_script(cwd))
             .output()
             .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         String::from_utf8(output.stdout).unwrap()
     }
 
@@ -2892,11 +2909,9 @@ mod tests {
         fs::create_dir_all(repo.join("src/deep")).unwrap();
 
         let cwd = repo.join("src/deep");
-        let located = parse_remote_location(
-            cwd.to_str().unwrap(),
-            &run_location_script(cwd.to_str().unwrap()),
-        )
-        .unwrap();
+        let located =
+            parse_remote_location(cwd.to_str().unwrap(), &run_location_script(cwd.to_str().unwrap()))
+                .unwrap();
         let local = repository_metadata(&repo).unwrap();
         assert_eq!(located.0, cwd.to_string_lossy());
         assert_eq!(located.1.as_deref(), Some(repo.to_str().unwrap()));
@@ -2921,10 +2936,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(located.1.as_deref(), Some(worktree.to_str().unwrap()));
-        assert_eq!(
-            located.2.as_deref(),
-            Some(repo.join(".git").to_str().unwrap())
-        );
+        assert_eq!(located.2.as_deref(), Some(repo.join(".git").to_str().unwrap()));
         assert_eq!(located.3, local.1);
 
         // A working directory that was deleted still belongs to the
@@ -3035,11 +3047,7 @@ mod tests {
             ]
         );
 
-        let archived = roots
-            .codex_sessions
-            .parent()
-            .unwrap()
-            .join("archived_sessions");
+        let archived = roots.codex_sessions.parent().unwrap().join("archived_sessions");
         fs::create_dir_all(&archived).unwrap();
         fs::rename(
             rollout,
@@ -3107,11 +3115,7 @@ mod tests {
         let account_root = temporary.path().join("account");
         fs::create_dir_all(canonical_root.join("sessions")).unwrap();
         fs::create_dir_all(&account_root).unwrap();
-        symlink(
-            canonical_root.join("sessions"),
-            account_root.join("sessions"),
-        )
-        .unwrap();
+        symlink(canonical_root.join("sessions"), account_root.join("sessions")).unwrap();
 
         assert_eq!(
             codex_state_database_path(&account_root, None),
@@ -3253,7 +3257,8 @@ mod tests {
         .unwrap();
         fs::write(
             claude_subagents.join("notes.jsonl"),
-            serde_json::json!({"type": "user", "message": {"content": "not a child"}}).to_string(),
+            serde_json::json!({"type": "user", "message": {"content": "not a child"}})
+                .to_string(),
         )
         .unwrap();
 
@@ -3390,7 +3395,10 @@ mod tests {
         assert_eq!(details["claude"]["effort"], "high");
         assert_eq!(details["claude"]["subagentCount"], 1);
         assert!(details["claude"].get("subagents").is_none());
-        assert_eq!(details["codex"]["branch"], "feature/session-details-codex");
+        assert_eq!(
+            details["codex"]["branch"],
+            "feature/session-details-codex"
+        );
         assert_eq!(details["codex"]["model"], "gpt-5.6-sol");
         assert_eq!(details["codex"]["effort"], "xhigh");
         assert_eq!(details["codex"]["subagentCount"], 1);
@@ -3434,9 +3442,12 @@ mod tests {
         );
         assert_eq!(codex_details.subagents[0].kind.as_deref(), Some("explore"));
 
-        let codex_subagent_details =
-            tauri::async_runtime::block_on(details_for_roots(&roots, "codex", "subagent-codex"))
-                .expect("Codex subagent details");
+        let codex_subagent_details = tauri::async_runtime::block_on(details_for_roots(
+            &roots,
+            "codex",
+            "subagent-codex",
+        ))
+        .expect("Codex subagent details");
         assert_eq!(
             serde_json::to_value(codex_subagent_details).unwrap()["inputAuthority"],
             serde_json::json!({
@@ -3789,11 +3800,7 @@ mod tests {
             &mut third,
             &cache,
         );
-        assert_eq!(
-            third.len(),
-            0,
-            "changed file re-reads and drops the old parent"
-        );
+        assert_eq!(third.len(), 0, "changed file re-reads and drops the old parent");
     }
 
     #[test]
@@ -4098,11 +4105,7 @@ mod tests {
         )
         .unwrap();
         fs::write(
-            roots
-                .codex_sessions
-                .parent()
-                .unwrap()
-                .join("session_index.jsonl"),
+            roots.codex_sessions.parent().unwrap().join("session_index.jsonl"),
             [
                 serde_json::json!({
                     "id": "conversation-title",
@@ -4198,7 +4201,13 @@ mod tests {
             let gemini_cwd = temporary.path().join("gemini-work");
             let pi_cwd = temporary.path().join("pi-work");
             let grok_cwd = temporary.path().join("grok-work");
-            for cwd in [&claude_cwd, &codex_cwd, &gemini_cwd, &pi_cwd, &grok_cwd] {
+            for cwd in [
+                &claude_cwd,
+                &codex_cwd,
+                &gemini_cwd,
+                &pi_cwd,
+                &grok_cwd,
+            ] {
                 fs::create_dir_all(cwd).unwrap();
             }
 
@@ -4239,7 +4248,9 @@ mod tests {
             )
             .unwrap();
 
-            let codex = roots.codex_sessions.join("2026/07/31/rollout-codex.jsonl");
+            let codex = roots
+                .codex_sessions
+                .join("2026/07/31/rollout-codex.jsonl");
             fs::create_dir_all(codex.parent().unwrap()).unwrap();
             fs::write(
                 &codex,
@@ -4311,9 +4322,7 @@ mod tests {
                     ("pi", "conversation-pi"),
                 ])
             );
-            assert!(records
-                .windows(2)
-                .all(|rows| rows[0].mtime >= rows[1].mtime));
+            assert!(records.windows(2).all(|rows| rows[0].mtime >= rows[1].mtime));
             assert!(records
                 .iter()
                 .all(|record| record.resume_capability == ResumeCapability::Exact));
@@ -4441,27 +4450,14 @@ mod tests {
             working_directory_available,
         ) = local_location(&nested_child.to_string_lossy()).unwrap();
         assert!(working_directory_available);
-        assert_eq!(
-            cwd,
-            fs::canonicalize(&nested_child).unwrap().to_string_lossy()
-        );
+        assert_eq!(cwd, fs::canonicalize(&nested_child).unwrap().to_string_lossy());
         assert_eq!(
             repository_root,
-            Some(
-                fs::canonicalize(&nested)
-                    .unwrap()
-                    .to_string_lossy()
-                    .into_owned()
-            )
+            Some(fs::canonicalize(&nested).unwrap().to_string_lossy().into_owned())
         );
         assert_eq!(
             repository_common_dir,
-            Some(
-                fs::canonicalize(&common_dir)
-                    .unwrap()
-                    .to_string_lossy()
-                    .into_owned()
-            )
+            Some(fs::canonicalize(&common_dir).unwrap().to_string_lossy().into_owned())
         );
         assert_eq!(
             repository_remote_identity.as_deref(),
@@ -4479,27 +4475,14 @@ mod tests {
             working_directory_available,
         ) = local_location(&alias_child.to_string_lossy()).unwrap();
         assert!(working_directory_available);
-        assert_eq!(
-            cwd,
-            fs::canonicalize(&nested_child).unwrap().to_string_lossy()
-        );
+        assert_eq!(cwd, fs::canonicalize(&nested_child).unwrap().to_string_lossy());
         assert_eq!(
             repository_root,
-            Some(
-                fs::canonicalize(&nested)
-                    .unwrap()
-                    .to_string_lossy()
-                    .into_owned()
-            )
+            Some(fs::canonicalize(&nested).unwrap().to_string_lossy().into_owned())
         );
         assert_eq!(
             repository_common_dir,
-            Some(
-                fs::canonicalize(&common_dir)
-                    .unwrap()
-                    .to_string_lossy()
-                    .into_owned()
-            )
+            Some(fs::canonicalize(&common_dir).unwrap().to_string_lossy().into_owned())
         );
         assert_eq!(
             repository_remote_identity.as_deref(),
@@ -4528,10 +4511,7 @@ mod tests {
             working_directory_available,
         ) = local_location(&standalone.to_string_lossy()).unwrap();
         assert!(working_directory_available);
-        assert_eq!(
-            cwd,
-            fs::canonicalize(&standalone).unwrap().to_string_lossy()
-        );
+        assert_eq!(cwd, fs::canonicalize(&standalone).unwrap().to_string_lossy());
         assert_eq!(repository_root, None);
         assert_eq!(repository_common_dir, None);
         assert_eq!(repository_remote_identity, None);
@@ -4581,23 +4561,11 @@ mod tests {
                  VALUES (?, ?, ?, ?, NULL), (?, ?, ?, ?, 'parent')",
             )
             .bind("ses_sqlite")
-            .bind(
-                temporary
-                    .path()
-                    .join("sqlite-work")
-                    .to_string_lossy()
-                    .as_ref(),
-            )
+            .bind(temporary.path().join("sqlite-work").to_string_lossy().as_ref())
             .bind("SQLite session")
             .bind(9_000_i64)
             .bind("ses_child")
-            .bind(
-                temporary
-                    .path()
-                    .join("child-work")
-                    .to_string_lossy()
-                    .as_ref(),
-            )
+            .bind(temporary.path().join("child-work").to_string_lossy().as_ref())
             .bind("Child session")
             .bind(10_000_i64)
             .execute(&mut connection)
@@ -4645,36 +4613,21 @@ mod tests {
             let roots = roots(&temporary);
             let directory = roots.pi_sessions.join("project");
             fs::create_dir_all(&directory).unwrap();
-            for (id, parent) in [
-                ("pi-current", None),
-                ("pi-fork", Some("/old/session.jsonl")),
-            ] {
+            for (id, parent) in [("pi-current", None), ("pi-fork", Some("/old/session.jsonl"))] {
                 let path = directory.join(format!("2026-09-11_{id}.jsonl"));
-                let content = format!(
-                    "{}\n",
-                    serde_json::json!({
-                        "type": "session", "version": 3, "id": id,
-                        "cwd": temporary.path(), "parentSession": parent,
-                    })
-                );
+                let content = format!("{}\n", serde_json::json!({
+                    "type": "session", "version": 3, "id": id,
+                    "cwd": temporary.path(), "parentSession": parent,
+                }));
                 fs::write(&path, &content).unwrap();
                 let details = details_for_roots(&roots, "pi", id).await.unwrap();
-                assert_eq!(
-                    details.input_authority,
-                    ProviderConversationInputAuthority::Independent
-                );
+                assert_eq!(details.input_authority, ProviderConversationInputAuthority::Independent);
                 assert_eq!(details.total_count, 0);
                 assert!(details.subagents.is_empty());
                 assert_eq!(fs::read_to_string(&path).unwrap(), content);
             }
             let records = discover(&roots).await;
-            assert_eq!(
-                records
-                    .iter()
-                    .filter(|record| record.provider == "pi")
-                    .count(),
-                2
-            );
+            assert_eq!(records.iter().filter(|record| record.provider == "pi").count(), 2);
         });
     }
 

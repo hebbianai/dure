@@ -44,7 +44,9 @@ pub fn classify(name: &str) -> (&'static str, Option<&'static str>) {
         // 바이너리로 취급할 확장자
         "zip" | "tar" | "gz" | "bz2" | "xz" | "7z" | "rar" | "exe" | "dll" | "so" | "dylib"
         | "o" | "a" | "class" | "wasm" | "bin" | "dat" | "db" | "sqlite" | "woff" | "woff2"
-        | "ttf" | "otf" | "eot" | "mp3" | "avi" | "mkv" | "wav" | "flac" => ("binary", None),
+        | "ttf" | "otf" | "eot" | "mp3" | "avi" | "mkv" | "wav" | "flac" => {
+            ("binary", None)
+        }
         _ => ("text", None),
     }
 }
@@ -114,9 +116,7 @@ pub fn write_local(path: &str, content: &str) -> Result<u64, String> {
     if p.is_dir() {
         return Err("The path is a directory".into());
     }
-    let dir = p
-        .parent()
-        .ok_or("Could not determine the parent directory")?;
+    let dir = p.parent().ok_or("Could not determine the parent directory")?;
     if !dir.exists() {
         return Err(format!("{}: directory does not exist", dir.display()));
     }
@@ -262,11 +262,7 @@ pub fn delete_remote(
 
     let (parent, name) = remote_parent(path)?;
     let trimmed_root = root.trim_end_matches('/');
-    let normalized_root = if trimmed_root.is_empty() {
-        "/"
-    } else {
-        trimmed_root
-    };
+    let normalized_root = if trimmed_root.is_empty() { "/" } else { trimmed_root };
     let root_quoted = quote_remote(normalized_root);
     let parent_quoted = quote_remote(parent);
     let name_quoted = shell_words::quote(name);
@@ -397,15 +393,7 @@ pub fn find_local_candidates(missing_path: &str, limit: usize) -> Vec<String> {
 
 /// git 저장소가 아닐 때의 폴백 — 깊이/개수를 제한한 순회.
 fn walk_for_name(root: &std::path::Path, name: &str, max_depth: usize, cap: usize) -> Vec<String> {
-    const SKIP: [&str; 7] = [
-        ".git",
-        "node_modules",
-        "target",
-        "dist",
-        "build",
-        ".next",
-        "out",
-    ];
+    const SKIP: [&str; 7] = [".git", "node_modules", "target", "dist", "build", ".next", "out"];
     let mut found = Vec::new();
     let mut queue = vec![(root.to_path_buf(), 0usize)];
     while let Some((dir, depth)) = queue.pop() {
@@ -466,9 +454,7 @@ pub fn find_remote_candidates(
     let Some(root) = lines.next().map(str::trim).filter(|r| !r.is_empty()) else {
         return Vec::new();
     };
-    let wanted_rel = missing_path
-        .strip_prefix(&format!("{root}/"))
-        .unwrap_or(name);
+    let wanted_rel = missing_path.strip_prefix(&format!("{root}/")).unwrap_or(name);
     let matching: Vec<String> = lines
         .map(str::trim)
         .filter(|rel| !rel.is_empty() && rel.rsplit('/').next().unwrap_or(rel) == name)
@@ -498,10 +484,7 @@ fn read_capped(p: &std::path::Path, len: usize) -> Result<Vec<u8>, String> {
 }
 
 /// SSH: 원격 파일을 base64로 받아 동일 구조로 반환. 크기 확인 후 상한까지만.
-pub fn read_remote(
-    exec: impl Fn(&str) -> Result<String, String>,
-    path: &str,
-) -> Result<FileContent, String> {
+pub fn read_remote(exec: impl Fn(&str) -> Result<String, String>, path: &str) -> Result<FileContent, String> {
     // 원격 셸 인용: 선두 `~/`는 셸이 확장하도록 따옴표 밖에 두고 나머지만
     // 단일 인용 (예: ~/'a b'.md → /home/user/a b.md). 공백/특수문자 안전.
     let quoted = quote_remote(path);
@@ -551,13 +534,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         assert_eq!(
             inspect_local_directory(root.path().to_string_lossy().into_owned()),
-            Ok(root
-                .path()
-                .canonicalize()
-                .unwrap()
-                .to_str()
-                .unwrap()
-                .to_owned())
+            Ok(root.path().canonicalize().unwrap().to_str().unwrap().to_owned())
         );
         let missing = root.path().join("missing");
         assert!(inspect_local_directory(missing.to_string_lossy().into_owned()).is_err());
@@ -583,10 +560,7 @@ mod tests {
             inspect_local_directory(alias.to_str().unwrap().to_owned()).unwrap(),
             target.canonicalize().unwrap().to_str().unwrap(),
         );
-        assert!(std::fs::symlink_metadata(alias)
-            .unwrap()
-            .file_type()
-            .is_symlink());
+        assert!(std::fs::symlink_metadata(alias).unwrap().file_type().is_symlink());
     }
 
     #[test]
@@ -684,14 +658,8 @@ mod tests {
         assert_eq!(n, 100_000);
         let cmds = sent.borrow();
         // 첫 청크는 덮어쓰기(>), 나머지는 이어붙이기(>>)
-        assert!(
-            cmds[0].contains("printf '%s'") && cmds[0].contains("> ~/'big.txt.agent-ide.tmp'.b64")
-        );
-        assert!(
-            cmds.len() > 3,
-            "expected chunking, got {} commands",
-            cmds.len()
-        );
+        assert!(cmds[0].contains("printf '%s'") && cmds[0].contains("> ~/'big.txt.agent-ide.tmp'.b64"));
+        assert!(cmds.len() > 3, "expected chunking, got {} commands", cmds.len());
         assert!(cmds[1].contains(">> ~/'big.txt.agent-ide.tmp'.b64"));
         // 마지막은 디코드 후 원본 자리로 mv
         let last = cmds.last().unwrap();
@@ -727,10 +695,7 @@ mod tests {
         // 이 저장소 안에서 실행되므로 실제 파일로 확인한다.
         let root = std::env::current_dir().unwrap();
         // src-tauri 에서 돌 수도 있으니 상위로 한 번 올라가 본다
-        let repo = if root
-            .join("src/components/terminal/TerminalView.tsx")
-            .exists()
-        {
+        let repo = if root.join("src/components/terminal/TerminalView.tsx").exists() {
             root
         } else {
             root.parent().unwrap().to_path_buf()
@@ -738,9 +703,7 @@ mod tests {
         let missing = repo.join("TerminalView.tsx");
         let found = find_local_candidates(missing.to_str().unwrap(), 10);
         assert!(
-            found
-                .iter()
-                .any(|p| p.ends_with("src/components/terminal/TerminalView.tsx")),
+            found.iter().any(|p| p.ends_with("src/components/terminal/TerminalView.tsx")),
             "expected to locate TerminalView.tsx, got {found:?}"
         );
     }
@@ -755,13 +718,10 @@ mod tests {
     #[test]
     fn find_remote_candidates_parses_root_and_ranks() {
         let found = find_remote_candidates(
-            |_| {
-                Ok("/srv/repo
+            |_| Ok("/srv/repo
 src/components/TerminalView.tsx
 vendor/TerminalView.tsx
-"
-                .into())
-            },
+".into()),
             "/srv/repo/TerminalView.tsx",
             10,
         );

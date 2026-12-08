@@ -32,10 +32,7 @@ pub(crate) fn resolve_exact_resume_cwd(recorded: &str) -> io::Result<PathBuf> {
             if matches!(
                 error.kind(),
                 io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-            ) =>
-        {
-            error
-        }
+            ) => error,
         Err(error) => return Err(error),
     };
 

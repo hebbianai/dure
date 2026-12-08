@@ -194,9 +194,7 @@ fn resolve_with_ref(git: &GitReader, base_ref: &str) -> Result<(String, String),
     let head_sha = lines.next().unwrap_or("").trim().to_string();
     let base_sha = lines.next().unwrap_or("").trim().to_string();
     if head_sha.is_empty() || base_sha.is_empty() {
-        return Err(format!(
-            "rev-parse HEAD/{base_ref} returned an empty result"
-        ));
+        return Err(format!("rev-parse HEAD/{base_ref} returned an empty result"));
     }
     if let Some(e) = BASE_CACHE.lock().unwrap().get(git.directory()) {
         if e.base_ref == base_ref && e.head_sha == head_sha && e.base_sha == base_sha {
@@ -219,9 +217,7 @@ fn resolve_with_ref(git: &GitReader, base_ref: &str) -> Result<(String, String),
 }
 
 fn resolve_base(git: &GitReader, base_ref: Option<&str>) -> Result<(String, String), String> {
-    let explicit = base_ref
-        .filter(|b| !b.trim().is_empty())
-        .map(|b| b.trim().to_string());
+    let explicit = base_ref.filter(|b| !b.trim().is_empty()).map(|b| b.trim().to_string());
     let cached = BASE_CACHE
         .lock()
         .unwrap()
@@ -348,13 +344,7 @@ pub fn agent_diff_review(
     let idx = DiffIndex::create(&git)?;
     let files = stat_files(&idx, &git, &merge_base)?;
     let diff = full_diff(&idx, &git, &merge_base)?;
-    Ok(AgentDiffReview {
-        worktree_path,
-        base_ref,
-        merge_base,
-        files,
-        diff,
-    })
+    Ok(AgentDiffReview { worktree_path, base_ref, merge_base, files, diff })
 }
 
 /// 커밋 하나가 무엇을 했는지. 커밋 목록의 한 줄을 눌렀을 때 오는 질문의 답.
@@ -387,13 +377,7 @@ pub fn agent_commit_detail(worktree: &str, commit: &str) -> Result<AgentCommitDe
     // 각각 다른 실패를 내는데, 사람에게는 한 사실("그 커밋이 없다")이다.
     let short_sha = read(
         &git,
-        &[
-            "rev-parse",
-            "--short",
-            "--verify",
-            "--quiet",
-            &format!("{commit}^{{commit}}"),
-        ],
+        &["rev-parse", "--short", "--verify", "--quiet", &format!("{commit}^{{commit}}")],
     )
     .map_err(|_| "Could not find that commit".to_string())?
     .trim()
@@ -720,10 +704,7 @@ mod tests {
         assert!(patch.contains("+three"), "커밋된 변경이 빠졌다:\n{patch}");
         assert!(patch.contains("+four"), "미커밋 변경이 빠졌다:\n{patch}");
         // 다른 파일의 본문이 섞이면 화면은 제목과 내용이 다른 파일이 된다.
-        assert!(
-            !patch.contains("hello new file"),
-            "다른 파일이 섞였다:\n{patch}"
-        );
+        assert!(!patch.contains("hello new file"), "다른 파일이 섞였다:\n{patch}");
         assert_eq!(read.added, Some(2));
         assert_eq!(read.deleted, Some(0));
     }
@@ -821,20 +802,12 @@ mod tests {
         assert!(!stat.merge_base.is_empty());
         assert_eq!(stat.ahead, 1);
         assert_eq!(stat.behind, 0);
-        let a = stat
-            .files
-            .iter()
-            .find(|f| f.path == "a.txt")
-            .expect("a.txt in stat");
+        let a = stat.files.iter().find(|f| f.path == "a.txt").expect("a.txt in stat");
         // 커밋된 three + 미커밋 four = +2.
         assert_eq!(a.added, Some(2));
         assert_eq!(a.deleted, Some(0));
         assert_eq!(a.status, "M");
-        let n = stat
-            .files
-            .iter()
-            .find(|f| f.path == "new.txt")
-            .expect("untracked new.txt in stat");
+        let n = stat.files.iter().find(|f| f.path == "new.txt").expect("untracked new.txt in stat");
         assert_eq!(n.added, Some(1));
         assert_eq!(n.status, "A");
         let committed = stat
@@ -880,14 +853,8 @@ mod tests {
         let repo = test_repo();
         let diff = agent_diff(wt(&repo), None).expect("diff");
         assert!(diff.contains("+three"), "committed change missing:\n{diff}");
-        assert!(
-            diff.contains("+four"),
-            "uncommitted change missing:\n{diff}"
-        );
-        assert!(
-            diff.contains("+hello new file"),
-            "untracked content missing:\n{diff}"
-        );
+        assert!(diff.contains("+four"), "uncommitted change missing:\n{diff}");
+        assert!(diff.contains("+hello new file"), "untracked content missing:\n{diff}");
     }
 
     #[test]
@@ -897,20 +864,10 @@ mod tests {
         let repo = test_repo();
         fs::write(repo.path().join("한글파일.md"), "안녕\n").unwrap();
         let stat = agent_diff_stat(wt(&repo), None).expect("stat");
-        assert!(
-            stat.files.iter().any(|f| f.path == "한글파일.md"),
-            "{:?}",
-            stat.files
-        );
+        assert!(stat.files.iter().any(|f| f.path == "한글파일.md"), "{:?}", stat.files);
         let diff = agent_diff(wt(&repo), None).expect("diff");
-        assert!(
-            diff.contains("b/한글파일.md"),
-            "escaped path in header:\n{diff}"
-        );
-        assert!(
-            !diff.contains("\\355"),
-            "octal-escaped path leaked:\n{diff}"
-        );
+        assert!(diff.contains("b/한글파일.md"), "escaped path in header:\n{diff}");
+        assert!(!diff.contains("\\355"), "octal-escaped path leaked:\n{diff}");
     }
 
     #[test]
@@ -920,10 +877,7 @@ mod tests {
         let index_path = p.join(".git/index");
         let index_before = fs::read(&index_path).expect("index before");
         let status_before = git(p, &["status", "--porcelain=v2"]);
-        assert!(
-            status_before.contains("? new.txt"),
-            "precondition: new.txt untracked"
-        );
+        assert!(status_before.contains("? new.txt"), "precondition: new.txt untracked");
 
         agent_diff_stat(wt(&repo), None).expect("stat");
         agent_diff(wt(&repo), None).expect("diff");
@@ -932,10 +886,7 @@ mod tests {
         let status_after = git(p, &["status", "--porcelain=v2"]);
         assert_eq!(index_before, index_after, "git index bytes changed");
         assert_eq!(status_before, status_after, "git status changed");
-        assert!(
-            status_after.contains("? new.txt"),
-            "new.txt no longer untracked"
-        );
+        assert!(status_after.contains("? new.txt"), "new.txt no longer untracked");
     }
 
     #[test]
@@ -983,10 +934,7 @@ mod tests {
             review.files
         );
         assert!(
-            review
-                .files
-                .iter()
-                .any(|file| file.path == "nested/deep/inside.txt"),
+            review.files.iter().any(|file| file.path == "nested/deep/inside.txt"),
             "nested untracked file was omitted: {:?}",
             review.files
         );
@@ -1122,10 +1070,7 @@ mod tests {
         git(p, &["stash", "pop"]);
         let second = agent_diff_stat(wt(&repo), None).expect("stat 2");
         let new_main = git(p, &["rev-parse", "main"]).trim().to_string();
-        assert_ne!(
-            first.merge_base, second.merge_base,
-            "cache served a stale merge-base"
-        );
+        assert_ne!(first.merge_base, second.merge_base, "cache served a stale merge-base");
         assert_eq!(second.merge_base, new_main);
         // rebase 후에도 변경 내용은 그대로 보인다.
         assert!(second.files.iter().any(|f| f.path == "a.txt"));

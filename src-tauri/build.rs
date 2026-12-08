@@ -9,10 +9,11 @@ fn git_output(args: &[&str]) -> Option<String> {
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .output()
         .ok()?;
-    output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
+    output.status.success().then(|| {
+        String::from_utf8_lossy(&output.stdout)
+            .trim()
+            .to_string()
+    })
 }
 
 fn emit_git_revision_rerun_paths() {
@@ -37,9 +38,12 @@ fn repository_root() -> PathBuf {
 }
 
 fn valid_runtime_fingerprint(value: &str) -> bool {
-    value.strip_prefix("git-object-v1:").is_some_and(|digest| {
-        matches!(digest.len(), 40 | 64) && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
-    })
+    value
+        .strip_prefix("git-object-v1:")
+        .is_some_and(|digest| {
+            matches!(digest.len(), 40 | 64)
+                && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
 }
 
 fn backend_runtime_fingerprint(repository_root: &Path) -> Option<String> {
@@ -132,12 +136,7 @@ fn main() {
     );
     println!("cargo:rerun-if-changed=src");
     let window_focus_qa = InlinedPlugin::new()
-        .commands(&[
-            "window_context",
-            "report_window",
-            "storage_snapshot",
-            "storage_native_peer",
-        ])
+        .commands(&["window_context", "report_window", "storage_snapshot", "storage_native_peer"])
         .default_permission(DefaultPermissionRule::AllowAllCommands);
     tauri_build::try_build(
         tauri_build::Attributes::new().plugin("window-focus-qa", window_focus_qa),

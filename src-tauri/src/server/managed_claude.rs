@@ -120,10 +120,7 @@ mod tests {
         assert_eq!(forwarded.fence.channel_epoch, 7);
         assert_eq!(
             forwarded.host_session(),
-            (
-                forwarded.fence.workspace_id.clone(),
-                forwarded.fence.session_id.clone()
-            )
+            (forwarded.fence.workspace_id.clone(), forwarded.fence.session_id.clone())
         );
     }
 
@@ -135,18 +132,8 @@ mod tests {
         })
         .unwrap_err();
         assert!(error.contains("X-Hebbian-Hmux-Session-Id"), "{error}");
-        for sequence in [
-            None,
-            Some("0"),
-            Some("+1"),
-            Some("-1"),
-            Some("invalid"),
-            Some("18446744073709551616"),
-        ] {
-            assert!(
-                forwarded_hook(event.clone(), header(sequence, None)).is_err(),
-                "{sequence:?}"
-            );
+        for sequence in [None, Some("0"), Some("+1"), Some("-1"), Some("invalid"), Some("18446744073709551616")] {
+            assert!(forwarded_hook(event.clone(), header(sequence, None)).is_err(), "{sequence:?}");
         }
         assert!(forwarded_hook(serde_json::json!("Stop"), header(Some("1"), None)).is_err());
     }
@@ -155,14 +142,7 @@ mod tests {
     #[test]
     fn only_a_valid_process_is_named() {
         let event = serde_json::json!({ "hook_event_name": "SessionStart", "session_id": "c" });
-        for process in [
-            None,
-            Some("0"),
-            Some("1"),
-            Some("+4242"),
-            Some("4242x"),
-            Some("4294967296"),
-        ] {
+        for process in [None, Some("0"), Some("1"), Some("+4242"), Some("4242x"), Some("4294967296")] {
             let forwarded = forwarded_hook(event.clone(), header(Some("1"), process)).unwrap();
             assert_eq!(forwarded.announced_by_process, None, "{process:?}");
         }

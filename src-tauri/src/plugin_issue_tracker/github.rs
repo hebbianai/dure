@@ -555,16 +555,8 @@ mod tests {
         assert_eq!(
             open,
             [
-                "api",
-                "--hostname",
-                "github.com",
-                "--method",
-                "GET",
-                "search/issues",
-                "-f",
-                "q=repo:o/r is:issue is:open",
-                "-f",
-                "per_page=1"
+                "api", "--hostname", "github.com", "--method", "GET", "search/issues", "-f",
+                "q=repo:o/r is:issue is:open", "-f", "per_page=1"
             ]
         );
         assert_eq!(assigned[7], "q=repo:o/r is:issue is:open assignee:@me");

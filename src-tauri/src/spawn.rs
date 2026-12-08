@@ -13,15 +13,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Map, Value};
 
-#[cfg(test)]
-mod ipc_tests;
-#[cfg(test)]
-mod journal_tests;
 mod prompt_delivery;
 #[cfg(debug_assertions)]
 mod prompt_delivery_qa;
 #[cfg(test)]
 mod prompt_delivery_tests;
+#[cfg(test)]
+mod journal_tests;
+#[cfg(test)]
+mod ipc_tests;
 
 use prompt_delivery::{
     host_atomic_prompt_delivery, prompt_failure_is_unverified, prompt_identity, prompt_step,
@@ -73,7 +73,9 @@ fn spawn_dir() -> Result<PathBuf, String> {
 }
 
 fn valid_receipt_id(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    !id.is_empty()
+        && id.len() <= 64
+        && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 #[cfg(not(windows))]
@@ -278,7 +280,10 @@ pub fn fold(events: &[Map<String, Value>]) -> Value {
                 idempotency_key = ev.get("idempotencyKey").cloned().unwrap_or(Value::Null);
             }
             "step_started" | "step_succeeded" | "step_failed" | "step_skipped" => {
-                let Some(index) = ev.get("step").and_then(Value::as_str).and_then(step_index)
+                let Some(index) = ev
+                    .get("step")
+                    .and_then(Value::as_str)
+                    .and_then(step_index)
                 else {
                     continue;
                 };
@@ -295,11 +300,7 @@ pub fn fold(events: &[Map<String, Value>]) -> Value {
                     _ => "skipped",
                 };
                 entry.insert("status".into(), json!(status));
-                let stamp = if kind == "step_started" {
-                    "startedAt"
-                } else {
-                    "endedAt"
-                };
+                let stamp = if kind == "step_started" { "startedAt" } else { "endedAt" };
                 entry.insert(stamp.into(), json!(at));
                 if kind == "step_started" {
                     entry.remove("endedAt");
@@ -346,7 +347,10 @@ pub fn fold(events: &[Map<String, Value>]) -> Value {
                 }
             }
             "artifact_created" | "artifact_adopted" => {
-                let Some(index) = ev.get("step").and_then(Value::as_str).and_then(step_index)
+                let Some(index) = ev
+                    .get("step")
+                    .and_then(Value::as_str)
+                    .and_then(step_index)
                 else {
                     continue;
                 };
@@ -485,7 +489,10 @@ fn sanitize_request(params: &Value) -> Value {
     }) {
         use sha2::{Digest, Sha256};
         let digest = Sha256::digest(prompt.as_bytes());
-        sanitized.insert("promptDigest".into(), json!(format!("sha256:{digest:x}")));
+        sanitized.insert(
+            "promptDigest".into(),
+            json!(format!("sha256:{digest:x}")),
+        );
         sanitized.insert("promptLen".into(), json!(prompt.len()));
     }
     Value::Object(sanitized)
@@ -493,7 +500,10 @@ fn sanitize_request(params: &Value) -> Value {
 
 /// saga를 생성한다. 같은 idempotencyKey가 이미 있으면 기존 receipt를 돌려준다.
 #[tauri::command(async)]
-pub fn spawn_saga_create(request: Value, idempotency_key: Option<String>) -> Result<Value, String> {
+pub fn spawn_saga_create(
+    request: Value,
+    idempotency_key: Option<String>,
+) -> Result<Value, String> {
     create_saga_in(&spawn_dir()?, request, idempotency_key)
 }
 
@@ -615,7 +625,8 @@ pub fn receipt_for_server(id: &str) -> Result<Value, String> {
 
 #[cfg(not(windows))]
 pub fn journal_for_server(id: &str) -> Result<String, String> {
-    std::fs::read_to_string(journal_path(id)?).map_err(|_| format!("spawn receipt {id} not found"))
+    std::fs::read_to_string(journal_path(id)?)
+        .map_err(|_| format!("spawn receipt {id} not found"))
 }
 
 /// 앱 시작 시 running 상태로 남은 saga 스캔 (크래시 복구의 관찰 창구).
@@ -698,15 +709,9 @@ mod tests {
         let receipt = fold(&events);
         assert_eq!(receipt["state"], "failed");
         assert_eq!(receipt["steps"][1]["status"], "ok");
-        assert_eq!(
-            receipt["steps"][1]["artifacts"][0]["created_by_request"],
-            false
-        );
+        assert_eq!(receipt["steps"][1]["artifacts"][0]["created_by_request"], false);
         assert_eq!(receipt["steps"][2]["status"], "failed");
-        assert_eq!(
-            receipt["steps"][2]["artifacts"][0]["created_by_request"],
-            true
-        );
+        assert_eq!(receipt["steps"][2]["artifacts"][0]["created_by_request"], true);
         assert_eq!(receipt["steps"][2]["error"]["code"], "boom");
         // 손대지 않은 단계는 pending으로 남는다
         assert_eq!(receipt["steps"][5]["status"], "pending");
@@ -777,7 +782,10 @@ mod tests {
         ];
         let receipt = fold(&events);
         assert_eq!(receipt["steps"][5]["evidence"]["level"], "provider_ready");
-        assert_eq!(receipt["steps"][5]["delivery"]["state"], "written_to_pty");
+        assert_eq!(
+            receipt["steps"][5]["delivery"]["state"],
+            "written_to_pty"
+        );
         assert_eq!(
             receipt["steps"][5]["delivery"]["promptDigest"],
             format!("sha256:{}", "a".repeat(64))
@@ -1117,9 +1125,10 @@ mod tests {
     #[test]
     fn truncated_last_line_is_ignored_by_parser() {
         // read_events는 파싱 실패 라인을 건너뛴다 — fold 입력으로 확인
-        let valid =
-            serde_json::from_str::<Value>(r#"{"event":"saga_created","receiptId":"sp_t","at":1}"#)
-                .unwrap();
+        let valid = serde_json::from_str::<Value>(
+            r#"{"event":"saga_created","receiptId":"sp_t","at":1}"#,
+        )
+        .unwrap();
         let events = vec![valid.as_object().cloned().unwrap()];
         let receipt = fold(&events);
         assert_eq!(receipt["state"], "running");

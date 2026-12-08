@@ -98,8 +98,12 @@ impl StructuredTerminalUpstream {
             byte_limit,
         });
         let worker_shared = Arc::clone(&shared);
-        let worker =
-            tauri::async_runtime::spawn(run_upstream(receiver, writer, worker_shared, on_failure));
+        let worker = tauri::async_runtime::spawn(run_upstream(
+            receiver,
+            writer,
+            worker_shared,
+            on_failure,
+        ));
         Self {
             sender,
             shared,
@@ -140,21 +144,24 @@ impl StructuredTerminalUpstream {
                 (current < self.shared.record_limit).then_some(current + 1)
             })
             .map_err(|_| AdmissionError::Backpressure)?;
-        let reserved_bytes = self.shared.retained_bytes.fetch_update(
-            Ordering::AcqRel,
-            Ordering::Acquire,
-            |current| {
+        let reserved_bytes = self
+            .shared
+            .retained_bytes
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
                 current
                     .checked_add(encoded.len())
                     .filter(|next| *next <= self.shared.byte_limit)
-            },
-        );
+            });
         if reserved_bytes.is_err() {
-            self.shared.retained_records.fetch_sub(1, Ordering::AcqRel);
+            self.shared
+                .retained_records
+                .fetch_sub(1, Ordering::AcqRel);
             return Err(AdmissionError::Backpressure);
         }
         if self.shared.closed.load(Ordering::Acquire) {
-            self.shared.retained_records.fetch_sub(1, Ordering::AcqRel);
+            self.shared
+                .retained_records
+                .fetch_sub(1, Ordering::AcqRel);
             self.shared
                 .retained_bytes
                 .fetch_sub(encoded.len(), Ordering::AcqRel);

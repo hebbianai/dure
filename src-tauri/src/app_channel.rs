@@ -52,8 +52,7 @@ pub(crate) fn configured_name() -> io::Result<Option<String>> {
     let canonical = std::env::var_os(APP_CHANNEL_ENV);
     let legacy = std::env::var_os(LEGACY_APP_CHANNEL_ENV);
     crate::worktree_release::resolve_channel(resolve_configured_name(
-        canonical.as_deref(),
-        legacy.as_deref(),
+        canonical.as_deref(), legacy.as_deref(),
     )?)
 }
 
@@ -148,10 +147,9 @@ pub(crate) fn control_dir_for(root: &Path, channel: &str) -> PathBuf {
 }
 
 fn ensure_isolated_control_dir(path: &Path) -> io::Result<()> {
-    if path
-        .symlink_metadata()
-        .is_ok_and(|metadata| metadata.file_type().is_symlink() || !metadata.is_dir())
-    {
+    if path.symlink_metadata().is_ok_and(|metadata| {
+        metadata.file_type().is_symlink() || !metadata.is_dir()
+    }) {
         return Err(io::Error::other(
             "refusing a symlinked or non-directory app channel",
         ));
@@ -167,9 +165,9 @@ fn ensure_isolated_control_dir(path: &Path) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use super::{control_dir_for, parse_channel, resolve_configured_name};
     #[cfg(unix)]
     use super::ensure_control_dir;
-    use super::{control_dir_for, parse_channel, resolve_configured_name};
     use std::ffi::OsStr;
     use std::path::Path;
 
@@ -269,13 +267,11 @@ mod tests {
     fn stable_channel_creates_an_owner_only_backend_root() {
         use std::os::unix::fs::PermissionsExt;
 
-        let root =
-            std::env::temp_dir().join(format!("dure-stable-private-root-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!(
+            "dure-stable-private-root-{}", std::process::id()
+        ));
         ensure_control_dir(&root, "stable").unwrap();
-        assert_eq!(
-            std::fs::metadata(&root).unwrap().permissions().mode() & 0o777,
-            0o700
-        );
+        assert_eq!(std::fs::metadata(&root).unwrap().permissions().mode() & 0o777, 0o700);
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -284,8 +280,9 @@ mod tests {
     fn stable_channel_repairs_its_owned_root_without_changing_user_files() {
         use std::os::unix::fs::PermissionsExt;
 
-        let root =
-            std::env::temp_dir().join(format!("dure-stable-existing-root-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!(
+            "dure-stable-existing-root-{}", std::process::id()
+        ));
         std::fs::create_dir(&root).unwrap();
         std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
         let document = root.join("retained-user-data");
@@ -294,25 +291,17 @@ mod tests {
 
         ensure_control_dir(&root, "stable").unwrap();
 
-        assert_eq!(
-            std::fs::metadata(&root).unwrap().permissions().mode() & 0o777,
-            0o700
-        );
-        assert_eq!(
-            std::fs::read(&document).unwrap(),
-            b"keep this exact content"
-        );
-        assert_eq!(
-            std::fs::metadata(&document).unwrap().permissions().mode() & 0o777,
-            0o640
-        );
+        assert_eq!(std::fs::metadata(&root).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(std::fs::read(&document).unwrap(), b"keep this exact content");
+        assert_eq!(std::fs::metadata(&document).unwrap().permissions().mode() & 0o777, 0o640);
         std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn stable_channel_rejects_a_file_without_replacing_it() {
-        let root =
-            std::env::temp_dir().join(format!("dure-stable-file-root-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!(
+            "dure-stable-file-root-{}", std::process::id()
+        ));
         std::fs::write(&root, b"not a directory").unwrap();
         assert!(ensure_control_dir(&root, "stable").is_err());
         assert_eq!(std::fs::read(&root).unwrap(), b"not a directory");
@@ -349,10 +338,7 @@ mod tests {
 
         ensure_control_dir(&link, "stable").unwrap();
 
-        assert_eq!(
-            std::fs::metadata(&target).unwrap().permissions().mode() & 0o777,
-            0o750
-        );
+        assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o750);
         assert_eq!(std::fs::read_link(&link).unwrap(), target);
         std::fs::remove_dir_all(root).unwrap();
     }

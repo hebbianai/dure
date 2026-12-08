@@ -312,9 +312,7 @@ fn native_request_authorization() -> Result<NotificationAuthorization, String> {
 
 #[cfg(target_os = "macos")]
 pub(crate) async fn query_native_authorization() -> Result<NotificationAuthorization, String> {
-    query_native_settings()
-        .await
-        .map(|settings| settings.authorization)
+    query_native_settings().await.map(|settings| settings.authorization)
 }
 
 #[cfg(target_os = "macos")]

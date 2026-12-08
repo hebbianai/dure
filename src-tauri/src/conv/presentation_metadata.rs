@@ -419,20 +419,11 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("thread.jsonl");
         let mut file = fs::File::create(&path).unwrap();
-        writeln!(
-            file,
-            "{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"thread\"}}}}"
-        )
-        .unwrap();
+        writeln!(file, "{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"thread\"}}}}").unwrap();
         writeln!(file, "{}", serde_json::json!({"type":"response_item", "timestamp":"2026-09-11T00:00:00Z",
             "payload":{"type":"message", "role":"user", "content":[{"type":"input_text", "text":"Deploy the fix"}]}})).unwrap();
-        writeln!(
-            file,
-            "{}",
-            serde_json::json!({"type":"response_item", "timestamp":"2026-09-11T00:01:00Z",
-            "payload":{"type":"function_call_output", "output":"x".repeat(3 * 1024 * 1024)}})
-        )
-        .unwrap();
+        writeln!(file, "{}", serde_json::json!({"type":"response_item", "timestamp":"2026-09-11T00:01:00Z",
+            "payload":{"type":"function_call_output", "output":"x".repeat(3 * 1024 * 1024)}})).unwrap();
         let observed = file_activity("codex", "thread", &path).unwrap();
         assert_eq!(observed.recent_prompts, vec!["Deploy the fix"]);
     }
@@ -444,11 +435,7 @@ mod tests {
             let path = directory.path().join("thread.jsonl");
             let mut file = fs::File::create(&path).unwrap();
             if provider == "codex" {
-                writeln!(
-                    file,
-                    "{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"thread\"}}}}"
-                )
-                .unwrap();
+                writeln!(file, "{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"thread\"}}}}").unwrap();
             }
             let message = |text: &str| {
                 if provider == "codex" {
@@ -464,12 +451,7 @@ mod tests {
             }
             writeln!(file, "{}", message("# AGENTS.md instructions for /repo")).unwrap();
             let first = file_activity(provider, "thread", &path).unwrap();
-            assert_eq!(
-                first.recent_prompts,
-                (2..10)
-                    .map(|index| format!("Prompt {index}"))
-                    .collect::<Vec<_>>()
-            );
+            assert_eq!(first.recent_prompts, (2..10).map(|index| format!("Prompt {index}")).collect::<Vec<_>>());
             assert_eq!(file_activity(provider, "thread", &path), Some(first));
             writeln!(file, "{}", message(&"한".repeat(5000))).unwrap();
             let next = file_activity(provider, "thread", &path).unwrap();
@@ -507,10 +489,7 @@ mod tests {
         )
         .unwrap();
         let expected = Some("2026-09-03T00:47:09.463Z".to_string());
-        assert_eq!(
-            file_activity("claude", "thread", &path).and_then(|metadata| metadata.activity_at),
-            expected
-        );
+        assert_eq!(file_activity("claude", "thread", &path).and_then(|metadata| metadata.activity_at), expected);
         let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
         writeln!(
             file,
@@ -518,23 +497,14 @@ mod tests {
         )
         .unwrap();
         writeln!(file, "{{\"type\":\"system\",\"subtype\":\"local_command\",\"timestamp\":\"2026-09-05T12:48:00Z\"}}").unwrap();
-        assert_eq!(
-            file_activity("claude", "thread", &path).and_then(|metadata| metadata.activity_at),
-            expected
-        );
-        assert_eq!(
-            file_activity("claude", "thread", &path).and_then(|metadata| metadata.activity_at),
-            expected
-        );
+        assert_eq!(file_activity("claude", "thread", &path).and_then(|metadata| metadata.activity_at), expected);
+        assert_eq!(file_activity("claude", "thread", &path).and_then(|metadata| metadata.activity_at), expected);
         fs::write(
             &path,
             "{\"type\":\"bridge-session\",\"timestamp\":\"2026-09-05T13:00:00Z\"}\n",
         )
         .unwrap();
-        assert_eq!(
-            file_activity("claude", "thread", &path).and_then(|metadata| metadata.activity_at),
-            None
-        );
+        assert_eq!(file_activity("claude", "thread", &path).and_then(|metadata| metadata.activity_at), None);
     }
 
     #[tokio::test]
@@ -589,9 +559,7 @@ mod tests {
     async fn claude_reads_only_the_exact_workspace_and_profile() {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path();
-        let project = root
-            .join("projects")
-            .join(claude_project_key("/repo/worktree"));
+        let project = root.join("projects").join(claude_project_key("/repo/worktree"));
         fs::create_dir_all(&project).unwrap();
         fs::write(
             project.join("thread.jsonl"),

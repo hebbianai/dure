@@ -113,9 +113,7 @@ mod tests {
             std::fs::canonicalize(&arguments[1]).unwrap(),
             std::fs::canonicalize(root.join("managed-gemini-hook.mjs")).unwrap(),
         );
-        assert!(root
-            .join("home/.gemini/extensions/dure-lifecycle-v1/hooks/hooks.json")
-            .is_file());
+        assert!(root.join("home/.gemini/extensions/dure-lifecycle-v1/hooks/hooks.json").is_file());
         assert_eq!(std::fs::read(defaults).unwrap(), source);
     }
 }

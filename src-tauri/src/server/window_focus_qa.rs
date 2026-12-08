@@ -2,13 +2,19 @@ use crate::qa::{WindowFocusQa, WindowRole};
 use serde_json::Value;
 use tauri::{AppHandle, Manager};
 
-pub(super) fn step(app: &AppHandle, req: &mut tiny_http::Request) -> Result<Value, String> {
+pub(super) fn step(
+    app: &AppHandle,
+    req: &mut tiny_http::Request,
+) -> Result<Value, String> {
     let body = super::read_json_body(req)?;
     let (proof, role) = action_target(&body, "step")?;
     app.state::<WindowFocusQa>().step(app, &proof, role)
 }
 
-pub(super) fn scroll_rows(app: &AppHandle, req: &mut tiny_http::Request) -> Result<Value, String> {
+pub(super) fn scroll_rows(
+    app: &AppHandle,
+    req: &mut tiny_http::Request,
+) -> Result<Value, String> {
     let body = super::read_json_body(req)?;
     let (proof, role) = action_target(&body, "viewport scroll")?;
     let rows = body

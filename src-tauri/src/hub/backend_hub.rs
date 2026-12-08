@@ -247,12 +247,7 @@ impl<R: PhoneHubRequests> BackendHub<R> {
     /// backend predates them.
     pub async fn draw_code(&self, label: &str) -> Result<Option<BackendPairing>, BackendHubError> {
         let status = self.status().await?;
-        if !status
-            .hub
-            .features
-            .iter()
-            .any(|name| name == ONE_TIME_CODES)
-        {
+        if !status.hub.features.iter().any(|name| name == ONE_TIME_CODES) {
             return Ok(None);
         }
         self.call("phone_hub.draw_code", json!({ "label": label }))
@@ -263,9 +258,12 @@ impl<R: PhoneHubRequests> BackendHub<R> {
     /// Take back a one-time code nobody redeemed. Only a backend that drew
     /// one is asked.
     pub async fn withdraw_code(&self, device_id: &str) -> Result<Withdrawal, BackendHubError> {
-        self.call::<Withdrawn>("phone_hub.withdraw_code", json!({ "deviceId": device_id }))
-            .await
-            .map(|answer| answer.withdrawal)
+        self.call::<Withdrawn>(
+            "phone_hub.withdraw_code",
+            json!({ "deviceId": device_id }),
+        )
+        .await
+        .map(|answer| answer.withdrawal)
     }
 
     /// The paired phones. A home without an identity has none.
@@ -470,10 +468,7 @@ mod tests {
             );
         let hub = hub(&script);
         assert_eq!(hub.alert(&alert, None).await, Ok(()));
-        assert!(
-            hub.alert(&alert, None).await.is_err(),
-            "a copy is not empty"
-        );
+        assert!(hub.alert(&alert, None).await.is_err(), "a copy is not empty");
     }
 
     #[tokio::test]

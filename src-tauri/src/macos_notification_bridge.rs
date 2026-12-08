@@ -24,9 +24,9 @@ fn record_clicked_notification(notification: &AnyObject) {
     let Some(identifier) = identifier else {
         return;
     };
-    let Some(activation) =
-        crate::macos_notification_center::decode_activation_identifier(&identifier.to_string())
-    else {
+    let Some(activation) = crate::macos_notification_center::decode_activation_identifier(
+        &identifier.to_string(),
+    ) else {
         return;
     };
     crate::macos_notification_center::record_activation(activation);
@@ -177,8 +177,12 @@ pub(crate) fn dispatch(
 
     autoreleasepool(|_| {
         let center = default_notification_center()?;
-        let notification =
-            notification_with_content(title, body, sound, activation_identifier.as_deref())?;
+        let notification = notification_with_content(
+            title,
+            body,
+            sound,
+            activation_identifier.as_deref(),
+        )?;
 
         unsafe {
             let _: () = msg_send![&*center, deliverNotification: &*notification];
@@ -200,12 +204,16 @@ mod tests {
     #[test]
     fn one_delegate_owns_foreground_presentation_and_clicks() {
         let delegate = DureInstalledNotificationDelegate::class();
-        assert!(delegate
-            .instance_method(objc2::sel!(userNotificationCenter:shouldPresentNotification:))
-            .is_some());
-        assert!(delegate
-            .instance_method(objc2::sel!(userNotificationCenter:didActivateNotification:))
-            .is_some());
+        assert!(
+            delegate
+                .instance_method(objc2::sel!(userNotificationCenter:shouldPresentNotification:))
+                .is_some()
+        );
+        assert!(
+            delegate
+                .instance_method(objc2::sel!(userNotificationCenter:didActivateNotification:))
+                .is_some()
+        );
     }
 
     #[test]
@@ -215,9 +223,11 @@ mod tests {
             desktop_id: "space".to_string(),
             panel_id: "pane".to_string(),
         };
-        let identifier =
-            crate::macos_notification_center::encode_activation_identifier(Some("event"), &target)
-                .expect("activation identifier");
+        let identifier = crate::macos_notification_center::encode_activation_identifier(
+            Some("event"),
+            &target,
+        )
+        .expect("activation identifier");
         let activation =
             crate::macos_notification_center::decode_activation_identifier(&identifier)
                 .expect("activation route");

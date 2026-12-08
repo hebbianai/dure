@@ -586,8 +586,8 @@ fn token_in(offer: &dure_phone_hub::pairing::HubOffer) -> &str {
 /// 넘겨받고, 폰이 아는 것은 그 문자열뿐이다. 실제 흐름과 같은 모양이다.
 #[test]
 fn a_phone_holding_only_the_qr_payload_can_reach_the_hub() {
-    use agent_ide_lib::hub::desktop_host::local_sessions;
     use dure_phone_hub::pairing;
+    use agent_ide_lib::hub::desktop_host::local_sessions;
 
     // --- 노트북 쪽 ---
     let directory = tempfile::tempdir().expect("임시 디렉터리");

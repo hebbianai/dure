@@ -42,10 +42,12 @@ fn native_current_app_upgrade_replays_without_a_recipe_or_runtime_activation() {
     assert!(install.starts_with(environment_path("HOME")));
     let current = install.join("current");
     let held = install.join("current-held-by-upgrade-fixture");
-    assert!(fs::symlink_metadata(&current)
-        .unwrap()
-        .file_type()
-        .is_symlink());
+    assert!(
+        fs::symlink_metadata(&current)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
     assert!(!held.exists());
     // Hide only this disposable install's selection link, not a mapped
     // executable. A completed replay must not reactivate a current build.
@@ -55,10 +57,12 @@ fn native_current_app_upgrade_replays_without_a_recipe_or_runtime_activation() {
         .upgrade_standalone(fixture.app.handle(), request);
     let reactivated = fs::symlink_metadata(&current).is_ok();
     if reactivated {
-        assert!(fs::symlink_metadata(&current)
-            .unwrap()
-            .file_type()
-            .is_symlink());
+        assert!(
+            fs::symlink_metadata(&current)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
     }
     fs::rename(&held, &current).unwrap();
     let after = catalog.find(&selector).unwrap();
@@ -78,9 +82,11 @@ fn native_current_app_upgrade_replays_without_a_recipe_or_runtime_activation() {
     assert!(after.same_generation(&source));
     assert_eq!(after.provider_process, source.provider_process);
     assert_eq!(claims, 1);
-    assert!(read_git_checkout_claims(&fixture.registration)
-        .unwrap()
-        .is_empty());
+    assert!(
+        read_git_checkout_claims(&fixture.registration)
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(fs::read_to_string(&fixture.marker).unwrap(), "started");
 }
 
@@ -89,63 +95,34 @@ fn native_current_app_upgrade_replays_without_a_recipe_or_runtime_activation() {
 fn native_app_upgrade_transfers_checkout_ownership_until_the_replacement_closes() {
     let fixture = Fixture::new();
     let original = crate::session_checkout::create_standalone(
-        environment_path("DURE_QA_SOURCE_HMUX_RUNTIME"),
-        None,
+        environment_path("DURE_QA_SOURCE_HMUX_RUNTIME"), None,
         OperationIdV1::new("app-upgrade-checkout-source").unwrap(),
         StandaloneCreateRequest::new(
-            &fixture.checkout,
-            Some("checkout-upgrade".into()),
-            vec!["/bin/sh".into()],
-            24,
-            80,
-        )
-        .unwrap(),
-    )
-    .unwrap();
+            &fixture.checkout, Some("checkout-upgrade".into()),
+            vec!["/bin/sh".into()], 24, 80,
+        ).unwrap(),
+    ).unwrap();
     let request = StandaloneUpgradeRequest {
         upgrade_id: "app-upgrade-checkout".into(),
         session_id: original.receipt().session_id().into(),
         workspace_id: original.receipt().workspace_id().into(),
-        session_name: "checkout-upgrade".into(),
-        confirmed: true,
+        session_name: "checkout-upgrade".into(), confirmed: true,
     };
-    let upgraded = fixture
-        .manager
-        .upgrade_standalone(fixture.app.handle(), request.clone())
-        .unwrap();
+    let upgraded = fixture.manager.upgrade_standalone(fixture.app.handle(), request.clone()).unwrap();
     let target = upgraded.replacement_session.unwrap();
-    let replayed = fixture
-        .manager
-        .upgrade_standalone(fixture.app.handle(), request)
-        .unwrap();
-    let claims = read_git_checkout_claims(&fixture.registration)
-        .unwrap()
-        .len();
-    let removal = fixture
-        .removal("remove-upgraded-checkout")
-        .admit()
-        .and_then(|permit| permit.abort())
-        .map_err(|error| error.code);
+    let replayed = fixture.manager.upgrade_standalone(fixture.app.handle(), request).unwrap();
+    let claims = read_git_checkout_claims(&fixture.registration).unwrap().len();
+    let removal = fixture.removal("remove-upgraded-checkout").admit()
+        .and_then(|permit| permit.abort()).map_err(|error| error.code);
     let source_process = hmux_client::probe_local_process_generation(
         &original.session().descriptor().provider_process,
-    )
-    .unwrap();
+    ).unwrap();
     fixture.close(&target);
     assert_eq!(upgraded.outcome, "rehosted");
     assert!(replayed.replayed);
     assert_eq!(replayed.replacement_session.as_ref(), Some(&target));
-    assert_eq!(
-        source_process,
-        hmux_client::LocalProcessGenerationStatus::Absent
-    );
+    assert_eq!(source_process, hmux_client::LocalProcessGenerationStatus::Absent);
     assert_eq!((claims, removal), (1, Err("checkout_use_in_use")));
-    assert!(read_git_checkout_claims(&fixture.registration)
-        .unwrap()
-        .is_empty());
-    fixture
-        .removal("remove-after-upgrade-close")
-        .admit()
-        .unwrap()
-        .abort()
-        .unwrap();
+    assert!(read_git_checkout_claims(&fixture.registration).unwrap().is_empty());
+    fixture.removal("remove-after-upgrade-close").admit().unwrap().abort().unwrap();
 }

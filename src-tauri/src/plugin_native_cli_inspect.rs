@@ -13,8 +13,8 @@ use crate::plugin_native_cli::{
     PreparedPluginNativeCliCommand,
 };
 use crate::plugin_native_cli_state::{
-    inspect_claude_plugin_target_state, inspect_codex_plugin_target_state, ClaudePluginTargetRoot,
-    ClaudePluginTargetStateInspection, PluginNativeCliStateError,
+    inspect_claude_plugin_target_state, inspect_codex_plugin_target_state,
+    ClaudePluginTargetRoot, ClaudePluginTargetStateInspection, PluginNativeCliStateError,
 };
 use crate::plugin_native_target_binding::{
     execute_bound_plugin_native_cli_command, prepare_bound_plugin_native_cli_command,
@@ -112,8 +112,8 @@ fn inspect_once(
             output: AgentNativePluginCliOutputV2::Json,
         },
     );
-    let marketplace = execute_inspection(&marketplace_step, inspection.host, leases, execute)
-        .map_err(|error| match error {
+    let marketplace = execute_inspection(&marketplace_step, inspection.host, leases, execute).map_err(
+        |error| match error {
             InspectionCommandError::Invocation => PluginNativeCliInspectError::Invocation,
             InspectionCommandError::Preparation(error) => {
                 PluginNativeCliInspectError::Preparation(error)
@@ -124,10 +124,11 @@ fn inspect_once(
             InspectionCommandError::Execution(outcome) => {
                 PluginNativeCliInspectError::MarketplaceListFailed(outcome)
             }
-        })?;
+        },
+    )?;
     let plugins =
-        execute_inspection(&plugin_step, inspection.host, leases, execute).map_err(|error| {
-            match error {
+        execute_inspection(&plugin_step, inspection.host, leases, execute).map_err(
+            |error| match error {
                 InspectionCommandError::Invocation => PluginNativeCliInspectError::Invocation,
                 InspectionCommandError::Preparation(error) => {
                     PluginNativeCliInspectError::Preparation(error)
@@ -138,8 +139,8 @@ fn inspect_once(
                 InspectionCommandError::Execution(outcome) => {
                     PluginNativeCliInspectError::PluginListFailed(outcome)
                 }
-            }
-        })?;
+            },
+        )?;
     let state = match inspection.step.executable {
         AgentNativePluginExecutableV2::Codex => inspect_codex_plugin_target_state(
             &marketplace,
@@ -203,7 +204,9 @@ fn inspect_once(
                         expected_source: &expected_source,
                         scope,
                         home_root: ClaudePluginTargetRoot::Path(&home),
-                        workspace_root: workspace.as_deref().map(ClaudePluginTargetRoot::Path),
+                        workspace_root: workspace
+                            .as_deref()
+                            .map(ClaudePluginTargetRoot::Path),
                     })
                 }
             }

@@ -1,7 +1,7 @@
 use crate::AppState;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
 use std::thread;
@@ -20,8 +20,8 @@ mod terminal_resize_render;
 use scrollback_evidence::canonical_snapshot_scrollback_history_line_count;
 pub use terminal_resize_render::TerminalResizeScreenModel;
 use terminal_resize_render::{
-    activate_fixture, fixture_launch, install_snapshot_seed, load_snapshot_seed_from_environment,
-    validate_provider, TerminalSnapshotSeed, TerminalSnapshotSeedReceipt,
+    TerminalSnapshotSeed, TerminalSnapshotSeedReceipt, activate_fixture, fixture_launch,
+    install_snapshot_seed, load_snapshot_seed_from_environment, validate_provider,
 };
 
 const QA_PLUGIN_NAME: &str = "window-focus-qa";
@@ -445,7 +445,10 @@ pub struct WindowFocusQa {
 }
 
 impl WindowFocusQa {
-    pub fn controller_page_status<R: Runtime>(&self, app: &AppHandle<R>) -> Result<Value, String> {
+    pub fn controller_page_status<R: Runtime>(
+        &self,
+        app: &AppHandle<R>,
+    ) -> Result<Value, String> {
         let page = self
             .controller_page
             .lock()
@@ -459,7 +462,10 @@ impl WindowFocusQa {
     }
 
     pub fn prepare_runtime<R: Runtime>(&self, app: &AppHandle<R>) -> Result<Value, String> {
-        let build_id = app.state::<AppState>().hmux.prepare_runtime_fixture(app)?;
+        let build_id = app
+            .state::<AppState>()
+            .hmux
+            .prepare_runtime_fixture(app)?;
         Ok(json!({
             "schemaVersion": 1,
             "kind": "fixture_setup",
@@ -486,7 +492,9 @@ impl WindowFocusQa {
                 (Some(provider), Some(screen_model))
             }
             (WindowFocusProfile::LargeView, _, _) => {
-                return Err("terminal resize profiles require provider and screenModel".to_string());
+                return Err(
+                    "terminal resize profiles require provider and screenModel".to_string()
+                );
             }
             (_, None, None) => (None, None),
             (_, _, _) => {
@@ -501,8 +509,9 @@ impl WindowFocusQa {
         } else {
             None
         };
-        let resize_render_seed_receipt =
-            resize_render_seed.as_ref().map(|seed| seed.receipt.clone());
+        let resize_render_seed_receipt = resize_render_seed
+            .as_ref()
+            .map(|seed| seed.receipt.clone());
         let mut run_slot = self.run.lock().map_err(|_| "QA run lock poisoned")?;
         if run_slot.is_some() {
             return Err("a Hmux window focus smoke is already running".to_string());
@@ -619,7 +628,13 @@ impl WindowFocusQa {
             if profile == WindowFocusProfile::LargeView {
                 self.activate_resize_render(app, &proof)?;
             }
-            self.build_windows(app, &proof, &run_id, profile, &windows)
+            self.build_windows(
+                app,
+                &proof,
+                &run_id,
+                profile,
+                &windows,
+            )
         })();
         if let Err(error) = build_result {
             let cleanup = self.terminate_temporary_session_with_retry(app, &proof);
@@ -1127,7 +1142,8 @@ impl WindowFocusQa {
             let run = self.run.lock().map_err(|_| "QA run lock poisoned")?;
             let run = matching_run(run.as_ref(), proof)?;
             ensure_os_focus_profile(run)?;
-            run.windows
+            run
+                .windows
                 .get(&role)
                 .cloned()
                 .ok_or_else(|| "QA target window is missing".to_string())?
@@ -1165,7 +1181,8 @@ impl WindowFocusQa {
             if run.profile != WindowFocusProfile::LargeView {
                 return Err("window close is reserved for large-view QA".to_string());
             }
-            run.windows
+            run
+                .windows
                 .get(&role)
                 .cloned()
                 .ok_or_else(|| "QA target window is missing".to_string())?
@@ -1202,17 +1219,14 @@ impl WindowFocusQa {
         if app.get_webview_window(label).is_some() {
             return Err("detached large-view QA window is already open".to_string());
         }
-        self.build_window(
-            app,
-            WindowBuildRequest {
-                proof,
-                run_id: &run_id,
-                profile: WindowFocusProfile::LargeView,
-                windows: &windows,
-                role: WindowRole::B,
-                visible: true,
-            },
-        )?;
+        self.build_window(app, WindowBuildRequest {
+            proof,
+            run_id: &run_id,
+            profile: WindowFocusProfile::LargeView,
+            windows: &windows,
+            role: WindowRole::B,
+            visible: true,
+        })?;
         Ok(json!({
             "ok": true,
             "window": WindowRole::B,
@@ -1376,17 +1390,20 @@ impl WindowFocusQa {
                     .as_ref()
                     .and_then(|state| state.visible_scrollback_marker.as_ref()),
             )
-            .chain(report.marker_write_receipts.values().filter_map(|receipt| {
-                receipt
-                    .observation_at_host_receipt
-                    .visible_scrollback_marker
-                    .as_ref()
-            }))
+            .chain(
+                report
+                    .marker_write_receipts
+                    .values()
+                    .filter_map(|receipt| {
+                        receipt
+                            .observation_at_host_receipt
+                            .visible_scrollback_marker
+                            .as_ref()
+                    }),
+            )
             .any(|marker| !run.expected_markers.contains(marker))
         {
-            return Err(
-                "QA report contains a scrollback marker not issued by this run".to_string(),
-            );
+            return Err("QA report contains a scrollback marker not issued by this run".to_string());
         }
         if [report.received_action_id, report.completed_action_id]
             .into_iter()
@@ -1503,17 +1520,14 @@ impl WindowFocusQa {
             &[WindowRole::A, WindowRole::B]
         };
         for role in roles {
-            self.build_window(
-                app,
-                WindowBuildRequest {
-                    proof,
-                    run_id,
-                    profile,
-                    windows,
-                    role: *role,
-                    visible: profile.allows_os_focus(),
-                },
-            )?;
+            self.build_window(app, WindowBuildRequest {
+                proof,
+                run_id,
+                profile,
+                windows,
+                role: *role,
+                visible: profile.allows_os_focus(),
+            })?;
         }
         Ok(())
     }
@@ -1691,11 +1705,14 @@ impl WindowFocusQa {
         session_id: &str,
         workspace_id: &str,
     ) -> Result<(), String> {
-        let first_error =
-            match self.terminate_temporary_session_identity(app, session_id, workspace_id) {
-                Ok(()) => return Ok(()),
-                Err(error) => error,
-            };
+        let first_error = match self.terminate_temporary_session_identity(
+            app,
+            session_id,
+            workspace_id,
+        ) {
+            Ok(()) => return Ok(()),
+            Err(error) => error,
+        };
         thread::sleep(Duration::from_millis(250));
         self.terminate_temporary_session_identity(app, session_id, workspace_id)
             .map_err(|retry_error| {
@@ -1930,10 +1947,8 @@ fn report_window(
 pub fn plugin() -> TauriPlugin<Wry> {
     PluginBuilder::new(QA_PLUGIN_NAME)
         .invoke_handler(tauri::generate_handler![
-            window_context,
-            report_window,
-            storage_probe::storage_snapshot,
-            storage_probe::storage_native_peer
+            window_context, report_window,
+            storage_probe::storage_snapshot, storage_probe::storage_native_peer
         ])
         .on_page_load(|webview, payload| {
             if webview.label() == "main" {
@@ -2165,8 +2180,8 @@ mod tests {
             json!("attachment-a:terminal-a")
         );
         assert_eq!(
-            report_value(&decoded)["markerWriteReceipts"][marker]["observationAtHostReceipt"]
-                ["snapshotCollapses"],
+            report_value(&decoded)["markerWriteReceipts"][marker]
+                ["observationAtHostReceipt"]["snapshotCollapses"],
             json!(1)
         );
     }
@@ -2217,7 +2232,8 @@ mod tests {
 
         let mut candidate = report(WindowRole::A);
         let mut observation = input_receipt_observation();
-        observation.visible_scrollback_marker = Some("HMUX_SCROLL_QA_OTHER_READY".into());
+        observation.visible_scrollback_marker =
+            Some("HMUX_SCROLL_QA_OTHER_READY".into());
         candidate.marker_write_receipts.insert(
             "HMUX_WINDOW_QA_0123456789AB_A_0001".into(),
             WindowInputReceipt {
@@ -2267,6 +2283,7 @@ mod tests {
             },
         );
         assert!(validate_report(&candidate).is_err());
+
     }
 
     #[test]
@@ -2314,7 +2331,10 @@ mod tests {
             "HMUX_WINDOW_QA_0123456789AB_A_0001"
         );
         assert_eq!(serde_json::to_value(&focus).unwrap()["kind"], "focus");
-        assert_eq!(serde_json::to_value(&scroll).unwrap()["rows"], 1);
+        assert_eq!(
+            serde_json::to_value(&scroll).unwrap()["rows"],
+            1
+        );
         assert!(serde_json::to_value(scroll)
             .unwrap()
             .get("marker")
@@ -2356,9 +2376,8 @@ mod tests {
         let evidence = state.controller_page.lock().unwrap().clone();
         assert_eq!(evidence.native_started_count, 0);
         assert_eq!(evidence.native_finished_count, 1);
-        assert!(evidence
-            .native_url
-            .as_deref()
-            .is_some_and(|url| { url.ends_with("/index.html?qaWindowSmokeController=1") }));
+        assert!(evidence.native_url.as_deref().is_some_and(|url| {
+            url.ends_with("/index.html?qaWindowSmokeController=1")
+        }));
     }
 }

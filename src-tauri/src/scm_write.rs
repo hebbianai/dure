@@ -53,19 +53,10 @@ use crate::gitx::run_git;
 #[derive(serde::Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Action {
-    Commit {
-        paths: Vec<String>,
-        message: String,
-    },
-    Discard {
-        paths: Vec<String>,
-    },
-    Checkout {
-        branch: String,
-    },
-    CreateBranch {
-        name: String,
-    },
+    Commit { paths: Vec<String>, message: String },
+    Discard { paths: Vec<String> },
+    Checkout { branch: String },
+    CreateBranch { name: String },
     /// 지금 브랜치를 원격에 올린다. 강제는 없다.
     Push,
 }
@@ -77,9 +68,7 @@ pub enum Receipt {
     Commit(CommitReceipt),
     Discard(DiscardReceipt),
     /// 체크아웃과 브랜치 생성은 셀 것이 없다. 성공했다는 사실이 전부다.
-    Branch {
-        name: String,
-    },
+    Branch { name: String },
     Push(PushReceipt),
 }
 
@@ -130,7 +119,11 @@ pub struct CommitReceipt {
 ///
 /// 추적되지 않은 파일은 `--only` 가 알지 못하므로 먼저 의도만 기록한다
 /// (`add --intent-to-add`). 내용은 여전히 `--only` 가 워크트리에서 가져간다.
-pub fn commit(worktree: &str, paths: &[String], message: &str) -> Result<CommitReceipt, String> {
+pub fn commit(
+    worktree: &str,
+    paths: &[String],
+    message: &str,
+) -> Result<CommitReceipt, String> {
     let worktree = diff::resolve_worktree_root(worktree)?;
     if message.trim().is_empty() {
         return Err("The commit message is empty".to_string());
@@ -258,16 +251,8 @@ pub fn checkout(worktree: &str, branch: &str) -> Result<(), String> {
     let branch = admit_branch(&worktree, branch)?;
     // 이미 존재하는 이름만 받는다. `checkout <이름>` 은 원격에 같은 이름이
     // 있으면 추적 브랜치를 새로 만드는데, 그건 사용자가 고른 목록에 없던 일이다.
-    run_git(
-        &worktree,
-        &[
-            "rev-parse",
-            "--verify",
-            "--quiet",
-            &format!("refs/heads/{branch}"),
-        ],
-    )
-    .map_err(|_| "No branch with that name exists".to_string())?;
+    run_git(&worktree, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")])
+        .map_err(|_| "No branch with that name exists".to_string())?;
     run_git(&worktree, &["checkout", &branch]).map(|_| ())
 }
 
@@ -281,12 +266,7 @@ pub fn create_branch(worktree: &str, name: &str) -> Result<(), String> {
     let name = admit_branch(&worktree, name)?;
     if run_git(
         &worktree,
-        &[
-            "rev-parse",
-            "--verify",
-            "--quiet",
-            &format!("refs/heads/{name}"),
-        ],
+        &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{name}")],
     )
     .is_ok()
     {
@@ -330,12 +310,7 @@ pub fn push(worktree: &str) -> Result<PushReceipt, String> {
     // 이번에 처음 생기는 브랜치인가. 올린 뒤에는 알 수 없으니 먼저 본다.
     let published = run_git(
         &worktree,
-        &[
-            "rev-parse",
-            "--verify",
-            "--quiet",
-            &format!("refs/remotes/{remote}/{branch}"),
-        ],
+        &["rev-parse", "--verify", "--quiet", &format!("refs/remotes/{remote}/{branch}")],
     )
     .is_err();
 
@@ -360,12 +335,7 @@ pub fn push(worktree: &str) -> Result<PushReceipt, String> {
     // 그 순간 데스크탑의 앞뒤 수가 다른 질문에 답하기 시작한다.
     let tracks_something = run_git(
         &worktree,
-        &[
-            "rev-parse",
-            "--verify",
-            "--quiet",
-            &format!("{branch}@{{upstream}}"),
-        ],
+        &["rev-parse", "--verify", "--quiet", &format!("{branch}@{{upstream}}")],
     )
     .is_ok()
         || run_git(
@@ -402,10 +372,7 @@ fn push_remote(worktree: &str, branch: &str) -> Result<String, String> {
         }
     }
     let listed = run_git(worktree, &["remote"])?;
-    let mut remotes = listed
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty());
+    let mut remotes = listed.lines().map(str::trim).filter(|line| !line.is_empty());
     let (Some(only), None) = (remotes.next(), remotes.next()) else {
         return Err("No push remote has been selected".to_string());
     };
@@ -574,11 +541,7 @@ mod tests {
             .env_remove("GIT_INDEX_FILE")
             .output()
             .expect("git");
-        assert!(
-            out.status.success(),
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
     }
 
     /// main 에 한 커밋, feature 에서 커밋된 수정 + 미커밋 수정 + untracked 새 파일.
@@ -706,8 +669,8 @@ mod tests {
 
         commit(path(&repo), &["new.txt".to_string()], "add new.txt").expect("commit");
 
-        let committed =
-            run_git(path(&repo), &["show", "--name-only", "--format=", "HEAD"]).expect("show");
+        let committed = run_git(path(&repo), &["show", "--name-only", "--format=", "HEAD"])
+            .expect("show");
         assert!(committed.contains("new.txt"), "{committed}");
     }
 
@@ -722,16 +685,10 @@ mod tests {
         commit(path(&repo), &["a.txt".to_string()], "just a.txt").expect("commit");
 
         let staged = run_git(path(&repo), &["diff", "--cached", "--name-only"]).expect("diff");
-        assert!(
-            staged.contains("staged.txt"),
-            "스테이징이 사라졌다: {staged:?}"
-        );
-        let committed =
-            run_git(path(&repo), &["show", "--name-only", "--format=", "HEAD"]).expect("show");
-        assert!(
-            !committed.contains("staged.txt"),
-            "남의 스테이징이 실려 나갔다"
-        );
+        assert!(staged.contains("staged.txt"), "스테이징이 사라졌다: {staged:?}");
+        let committed = run_git(path(&repo), &["show", "--name-only", "--format=", "HEAD"])
+            .expect("show");
+        assert!(!committed.contains("staged.txt"), "남의 스테이징이 실려 나갔다");
     }
 
     /// 메시지는 argv 가 아니라 stdin 으로 간다. 그래서 플래그처럼 생긴 메시지도
@@ -740,12 +697,7 @@ mod tests {
     fn a_message_that_looks_like_a_flag_is_still_a_message() {
         let repo = repository();
 
-        commit(
-            path(&repo),
-            &["a.txt".to_string()],
-            "--amend --author=someone",
-        )
-        .expect("commit");
+        commit(path(&repo), &["a.txt".to_string()], "--amend --author=someone").expect("commit");
 
         let subject = run_git(path(&repo), &["log", "-1", "--format=%s"]).expect("log");
         assert_eq!(subject.trim(), "--amend --author=someone");
@@ -807,20 +759,14 @@ mod tests {
     fn discard_restores_a_tracked_file_and_deletes_an_untracked_one() {
         let repo = repository();
 
-        let receipt =
-            discard(path(&repo), &["a.txt".to_string(), "new.txt".to_string()]).expect("discard");
+        let receipt = discard(
+            path(&repo),
+            &["a.txt".to_string(), "new.txt".to_string()],
+        )
+        .expect("discard");
 
-        assert_eq!(
-            receipt,
-            DiscardReceipt {
-                restored: 1,
-                deleted: 1
-            }
-        );
-        assert_eq!(
-            fs::read_to_string(repo.path().join("a.txt")).unwrap(),
-            "one\n"
-        );
+        assert_eq!(receipt, DiscardReceipt { restored: 1, deleted: 1 });
+        assert_eq!(fs::read_to_string(repo.path().join("a.txt")).unwrap(), "one\n");
         assert!(!repo.path().join("new.txt").exists());
     }
 
@@ -838,10 +784,7 @@ mod tests {
     fn push_publishes_a_branch_that_was_only_here() {
         let repo = repository();
         let remote = tempfile::tempdir().expect("tempdir");
-        git(
-            repo.path(),
-            &["remote", "add", "origin", remote.path().to_str().unwrap()],
-        );
+        git(repo.path(), &["remote", "add", "origin", remote.path().to_str().unwrap()]);
         Command::new("git")
             .args(["init", "--bare", "-b", "main"])
             .arg(remote.path())
@@ -874,10 +817,7 @@ mod tests {
             .arg(remote.path())
             .output()
             .expect("bare");
-        git(
-            repo.path(),
-            &["remote", "add", "origin", remote.path().to_str().unwrap()],
-        );
+        git(repo.path(), &["remote", "add", "origin", remote.path().to_str().unwrap()]);
         push(path(&repo)).expect("first push");
         let published = run_git(path(&repo), &["rev-parse", "HEAD"]).expect("sha");
 
@@ -922,10 +862,7 @@ mod tests {
             .arg(remote.path())
             .output()
             .expect("bare");
-        git(
-            repo.path(),
-            &["remote", "add", "origin", remote.path().to_str().unwrap()],
-        );
+        git(repo.path(), &["remote", "add", "origin", remote.path().to_str().unwrap()]);
         // main 을 원격에 올려 두고, 다른 사람의 커밋이 그 위에 있게 한다.
         git(repo.path(), &["push", "origin", "main"]);
         let other = tempfile::tempdir().expect("tempdir");
@@ -949,8 +886,8 @@ mod tests {
         // 강제로 되감긴다.
         push(path(&repo)).expect("feature 는 올라가야 한다");
 
-        let after =
-            run_git(remote.path().to_str().unwrap(), &["rev-parse", "main"]).expect("원격 main");
+        let after = run_git(remote.path().to_str().unwrap(), &["rev-parse", "main"])
+            .expect("원격 main");
         assert_eq!(
             after.trim(),
             theirs.trim(),
@@ -971,10 +908,7 @@ mod tests {
                 .arg(remote.path())
                 .output()
                 .expect("bare");
-            git(
-                repo.path(),
-                &["remote", "add", "origin", remote.path().to_str().unwrap()],
-            );
+            git(repo.path(), &["remote", "add", "origin", remote.path().to_str().unwrap()]);
             git(repo.path(), &["push", "origin", "main"]);
             let main_before =
                 run_git(remote.path().to_str().unwrap(), &["rev-parse", "main"]).expect("sha");
@@ -982,10 +916,7 @@ mod tests {
             git(repo.path(), &["config", "push.default", mode]);
             // `upstream`/`tracking` 이 가리킬 자리를 main 으로 심어 둔다 — 이
             // 설정이 닿으면 feature 의 커밋이 main 으로 간다.
-            git(
-                repo.path(),
-                &["config", "branch.feature.merge", "refs/heads/main"],
-            );
+            git(repo.path(), &["config", "branch.feature.merge", "refs/heads/main"]);
             git(repo.path(), &["config", "branch.feature.remote", "origin"]);
 
             push(path(&repo)).unwrap_or_else(|error| panic!("{mode}: {error}"));
@@ -998,10 +929,7 @@ mod tests {
                 "push.default={mode} 이 main 을 움직였다"
             );
             let feature = run_git(remote.path().to_str().unwrap(), &["rev-parse", "feature"]);
-            assert!(
-                feature.is_ok(),
-                "push.default={mode} 에서 feature 가 안 올라갔다"
-            );
+            assert!(feature.is_ok(), "push.default={mode} 에서 feature 가 안 올라갔다");
         }
     }
 
@@ -1024,20 +952,14 @@ mod tests {
             .arg(remote.path())
             .output()
             .expect("bare");
-        git(
-            repo.path(),
-            &["remote", "add", "origin", remote.path().to_str().unwrap()],
-        );
+        git(repo.path(), &["remote", "add", "origin", remote.path().to_str().unwrap()]);
         git(repo.path(), &["push", "origin", "main"]);
         let main_before =
             run_git(remote.path().to_str().unwrap(), &["rev-parse", "main"]).expect("sha");
 
         // 이 워크트리가 실제로 들고 있는 설정 그대로.
         git(repo.path(), &["config", "branch.feature.remote", "origin"]);
-        git(
-            repo.path(),
-            &["config", "branch.feature.merge", "refs/heads/main"],
-        );
+        git(repo.path(), &["config", "branch.feature.merge", "refs/heads/main"]);
 
         push(path(&repo)).expect("push");
 
@@ -1073,14 +995,8 @@ mod tests {
 
         let a = tempfile::tempdir().expect("tempdir");
         let b = tempfile::tempdir().expect("tempdir");
-        git(
-            repo.path(),
-            &["remote", "add", "origin", a.path().to_str().unwrap()],
-        );
-        git(
-            repo.path(),
-            &["remote", "add", "upstream", b.path().to_str().unwrap()],
-        );
+        git(repo.path(), &["remote", "add", "origin", a.path().to_str().unwrap()]);
+        git(repo.path(), &["remote", "add", "upstream", b.path().to_str().unwrap()]);
 
         assert!(push(path(&repo)).is_err(), "원격 둘 중 하나를 골랐다");
     }
@@ -1090,10 +1006,7 @@ mod tests {
     fn push_refuses_a_detached_head() {
         let repo = repository();
         let remote = tempfile::tempdir().expect("tempdir");
-        git(
-            repo.path(),
-            &["remote", "add", "origin", remote.path().to_str().unwrap()],
-        );
+        git(repo.path(), &["remote", "add", "origin", remote.path().to_str().unwrap()]);
         let head = run_git(path(&repo), &["rev-parse", "HEAD"]).expect("sha");
         git(repo.path(), &["checkout", "-q", "--detach", head.trim()]);
 

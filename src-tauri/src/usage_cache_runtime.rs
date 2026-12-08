@@ -84,9 +84,7 @@ fn flush_loop(slots: Arc<Mutex<HashMap<String, CacheSlot>>>, flush_rx: mpsc::Rec
     while let Ok(home) = flush_rx.recv() {
         loop {
             let mut locked = slots.lock().unwrap_or_else(|error| error.into_inner());
-            let Some(slot) = locked.get_mut(&home) else {
-                break;
-            };
+            let Some(slot) = locked.get_mut(&home) else { break };
             let Some(mut write) = slot.pending.take() else {
                 slot.flush_queued = false;
                 break;
@@ -183,10 +181,7 @@ mod tests {
                 &log,
                 FileStamp::of(&log).unwrap(),
                 Resume::default(),
-                vec![ClaudeRecord {
-                    input: 1,
-                    ..Default::default()
-                }],
+                vec![ClaudeRecord { input: 1, ..Default::default() }],
             );
         });
         let snapshot_path = crate::usage_cache::cache_path(home.to_str().unwrap());
@@ -203,10 +198,7 @@ mod tests {
                 &log,
                 FileStamp::of(&log).unwrap(),
                 Resume::default(),
-                vec![ClaudeRecord {
-                    input: 9,
-                    ..Default::default()
-                }],
+                vec![ClaudeRecord { input: 9, ..Default::default() }],
             );
         });
         let journal_path = crate::usage_cache::cache_journal_path(home.to_str().unwrap());

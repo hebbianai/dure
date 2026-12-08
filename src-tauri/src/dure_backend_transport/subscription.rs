@@ -10,7 +10,7 @@ use tokio::sync::oneshot;
 use tokio::time::Instant;
 
 use super::{
-    request_id, required_capabilities, route_authority, serialize_request, validate_wire_backend,
+    required_capabilities, request_id, route_authority, serialize_request, validate_wire_backend,
     DureBackendRouteV1, DureBackendTransportError, DureBackendTransportResult,
     DureBackendTransportState, PersistentConnection, SelectedProfile, WireBackend,
     BACKEND_PROTOCOL_API, SUBSCRIBE_CAPABILITY,
@@ -64,7 +64,8 @@ const MANAGER_CHANGES_FEED: BackendFeed = BackendFeed {
     reconnect: FeedReconnect::Resync,
 };
 
-const BACKEND_FEEDS: [BackendFeed; 3] = [ACTIVITY_FEED, RUNTIME_CHANGES_FEED, MANAGER_CHANGES_FEED];
+const BACKEND_FEEDS: [BackendFeed; 3] =
+    [ACTIVITY_FEED, RUNTIME_CHANGES_FEED, MANAGER_CHANGES_FEED];
 
 /// What a subscription watches: one conversation's changes, or a feed about
 /// every Agent on the backend. All share admission, capacity, fences and
@@ -233,7 +234,11 @@ struct WireSubscriptionEvent {
     event: Value,
 }
 
-fn remove_if_current(subscriptions: &ActiveSubscriptions, subscription_id: &str, generation: &str) {
+fn remove_if_current(
+    subscriptions: &ActiveSubscriptions,
+    subscription_id: &str,
+    generation: &str,
+) {
     if let Ok(mut subscriptions) = subscriptions.entries.lock() {
         if subscriptions
             .get(subscription_id)
@@ -670,7 +675,7 @@ impl SubscriptionWorker {
                         }
                         Err(next) => error = next,
                     }
-                },
+                }
             };
             if !self.channel.deliver(message) {
                 break;
@@ -772,25 +777,23 @@ async fn open_subscription(
         follows_selected_generation && !current.same_connection_identity(&authority.selected);
     let subscriptions = Arc::downgrade(&state.subscriptions);
     let subscription_id = subscription_id.to_owned();
-    tauri::async_runtime::spawn(
-        SubscriptionWorker {
-            connection,
-            authority,
-            reconnect_on_start,
-            root: root.to_path_buf(),
-            route: route.clone(),
-            body,
-            config: state.config.clone(),
-            request_id,
-            subscription_id,
-            kind,
-            channel: Box::new(channel),
-            cancel,
-            subscriptions,
-            recovery: state.recovery.clone(),
-        }
-        .run(),
-    );
+    tauri::async_runtime::spawn(SubscriptionWorker {
+        connection,
+        authority,
+        reconnect_on_start,
+        root: root.to_path_buf(),
+        route: route.clone(),
+        body,
+        config: state.config.clone(),
+        request_id,
+        subscription_id,
+        kind,
+        channel: Box::new(channel),
+        cancel,
+        subscriptions,
+        recovery: state.recovery.clone(),
+    }
+    .run());
     Ok(initial)
 }
 
@@ -1066,24 +1069,28 @@ mod tests {
         .unwrap();
         assert_eq!(parsed["kind"], "event");
         assert_eq!(parsed["subscriptionId"], "subscription-1");
-        assert!(subscription_event(
-            &event("request-stale", "generation-1"),
-            &selected,
-            &required,
-            "request-1",
-            "subscription-1",
-            &conversation,
-        )
-        .is_err());
-        assert!(subscription_event(
-            &event("request-1", "generation-stale"),
-            &selected,
-            &required,
-            "request-1",
-            "subscription-1",
-            &conversation,
-        )
-        .is_err());
+        assert!(
+            subscription_event(
+                &event("request-stale", "generation-1"),
+                &selected,
+                &required,
+                "request-1",
+                "subscription-1",
+                &conversation,
+            )
+            .is_err()
+        );
+        assert!(
+            subscription_event(
+                &event("request-1", "generation-stale"),
+                &selected,
+                &required,
+                "request-1",
+                "subscription-1",
+                &conversation,
+            )
+            .is_err()
+        );
     }
 
     fn activity_event(request_id: &str, topic: &str) -> Vec<u8> {
@@ -1311,13 +1318,15 @@ mod tests {
                 .unwrap(),
             );
         }
-        assert!(reserve(
-            &state.subscriptions,
-            "subscription-over-capacity",
-            "window-full",
-            "generation-over-capacity",
-        )
-        .is_err());
+        assert!(
+            reserve(
+                &state.subscriptions,
+                "subscription-over-capacity",
+                "window-full",
+                "generation-over-capacity",
+            )
+            .is_err()
+        );
 
         assert_eq!(
             state.cancel_window_subscriptions("window-full"),
@@ -1328,13 +1337,15 @@ mod tests {
                 .await
                 .expect("window retirement must signal every subscription worker");
         }
-        assert!(reserve(
-            &state.subscriptions,
-            "subscription-after-retirement",
-            "window-next",
-            "generation-next",
-        )
-        .is_ok());
+        assert!(
+            reserve(
+                &state.subscriptions,
+                "subscription-after-retirement",
+                "window-next",
+                "generation-next",
+            )
+            .is_ok()
+        );
     }
 
     #[tokio::test]
@@ -1599,7 +1610,10 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(reset["event"]["topic"], "agent_conversation.reset_required");
+        assert_eq!(
+            reset["event"]["topic"],
+            "agent_conversation.reset_required"
+        );
         let resumed = tokio::time::timeout(Duration::from_secs(1), events.recv())
             .await
             .unwrap()
@@ -1830,10 +1844,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(error["kind"], "error");
-        assert_eq!(
-            error["error"]["code"],
-            "backend_transport_authority_changed"
-        );
+        assert_eq!(error["error"]["code"], "backend_transport_authority_changed");
         assert!(
             tokio::time::timeout(Duration::from_millis(100), incidents.recv())
                 .await
@@ -1957,8 +1968,9 @@ done
         .await
         .unwrap();
         assert_eq!(initial.backend_id, "remote-backend");
-        let pinned_known_hosts =
-            std::path::PathBuf::from(std::fs::read_to_string(&material_log).unwrap().trim());
+        let pinned_known_hosts = std::path::PathBuf::from(
+            std::fs::read_to_string(&material_log).unwrap().trim(),
+        );
         let material_owner = pinned_known_hosts.parent().unwrap();
         let pid = std::fs::read_to_string(&pid_log)
             .unwrap()

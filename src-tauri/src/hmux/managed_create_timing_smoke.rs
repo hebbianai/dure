@@ -78,10 +78,7 @@ fn native_timing_fixture_runs_provider_after_environment_probe() {
             .unwrap();
         assert!(output.status.success(), "{shell}: {output:?}");
         assert_eq!(std::fs::read_to_string(&marker).unwrap(), "unset");
-        assert_eq!(
-            output.stdout, b"provider-ran",
-            "{shell}: provider was skipped"
-        );
+        assert_eq!(output.stdout, b"provider-ran", "{shell}: provider was skipped");
     }
 }
 
@@ -117,15 +114,9 @@ fn native_refresh_broker_timing_is_request_scoped_without_parent_environment() {
             .advance_managed_create_with_broker_timing(app.handle(), request, timing)
             .unwrap();
         let native_timings = native_timings.finish();
-        if !matches!(
-            resolution,
-            ManagedCreateAdvanceCommandResolution::Advanced { .. }
-        ) {
+        if !matches!(resolution, ManagedCreateAdvanceCommandResolution::Advanced { .. }) {
             eprintln!("timing fixture repetition={repetition} selected={timing} resolution={resolution:?}");
-            eprintln!(
-                "fixture sessions: {:?}",
-                LocalSessionCatalog::new(&discovery).list()
-            );
+            eprintln!("fixture sessions: {:?}", LocalSessionCatalog::new(&discovery).list());
             eprintln!("fixture timing: {:?}", std::fs::read_to_string(&path));
         }
         let target = advanced(resolution);

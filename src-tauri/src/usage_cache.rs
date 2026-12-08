@@ -46,10 +46,7 @@ impl FileStamp {
             .ok()?
             .as_nanos()
             .min(u128::from(u64::MAX)) as u64;
-        Some(FileStamp {
-            mtime,
-            size: meta.len(),
-        })
+        Some(FileStamp { mtime, size: meta.len() })
     }
 
     pub fn modified_seconds(self) -> u64 {
@@ -231,9 +228,7 @@ pub enum ResumePlan {
 /// 크기가 줄었으면 절단/회전이고, 앞 4KB가 달라졌으면 다른 파일이 같은
 /// 이름을 차지한 것이다. 둘 다 이어 붙이면 없던 사용량이 생긴다.
 pub fn resume_plan(cached: Option<(Resume, FileStamp)>, now: FileStamp, head: u64) -> ResumePlan {
-    let Some((resume, was)) = cached else {
-        return ResumePlan::Full;
-    };
+    let Some((resume, was)) = cached else { return ResumePlan::Full };
     if was == now {
         return ResumePlan::Reuse;
     }
@@ -365,9 +360,7 @@ impl UsageCacheReplacement {
             self.codex_prune_before = Some(
                 self.codex_prune_before
                     .as_deref()
-                    .map_or(cutoff.clone(), |current| {
-                        current.max(cutoff.as_str()).to_string()
-                    }),
+                    .map_or(cutoff.clone(), |current| current.max(cutoff.as_str()).to_string()),
             );
         }
     }
@@ -375,7 +368,8 @@ impl UsageCacheReplacement {
     fn retain_current_file_generations(&mut self) {
         let matches_raw = |path: &str, stamp: FileStamp, resume: Resume| {
             let path = Path::new(path);
-            FileStamp::of(path) == Some(stamp) && head_fingerprint(path, resume) == resume.head
+            FileStamp::of(path) == Some(stamp)
+                && head_fingerprint(path, resume) == resume.head
         };
         let raw_is_absent = |path: &str| {
             fs::metadata(path).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
@@ -449,24 +443,21 @@ pub(crate) fn journal_needs_compaction(home: &str) -> bool {
 }
 
 pub(crate) fn compact_persisted_cache(home: &str) -> bool {
-    let Some(_file_lock) = CacheFileLock::acquire(home) else {
-        return false;
-    };
+    let Some(_file_lock) = CacheFileLock::acquire(home) else { return false };
     compact_persisted_cache_locked(home)
 }
 
 fn compact_persisted_cache_locked(home: &str) -> bool {
-    let Some(mut cache) = persisted_cache_for_rewrite_locked(home) else {
-        return false;
-    };
+    let Some(mut cache) = persisted_cache_for_rewrite_locked(home) else { return false };
     cache.enforce_capacity();
     write_snapshot_atomic(home, &cache)
 }
 
-fn compact_with_replacement_locked(home: &str, replacement: &UsageCacheReplacement) -> bool {
-    let Some(mut cache) = persisted_cache_for_rewrite_locked(home) else {
-        return false;
-    };
+fn compact_with_replacement_locked(
+    home: &str,
+    replacement: &UsageCacheReplacement,
+) -> bool {
+    let Some(mut cache) = persisted_cache_for_rewrite_locked(home) else { return false };
     let mut replacement = replacement.clone();
     replacement.retain_current_file_generations();
     cache.apply_replacement(replacement);
@@ -548,25 +539,15 @@ impl UsageScanCache {
         {
             return None;
         }
-        let mut entries = UsageCacheReplacement {
-            version: JOURNAL_VERSION,
-            ..Default::default()
-        };
+        let mut entries = UsageCacheReplacement { version: JOURNAL_VERSION, ..Default::default() };
         for key in std::mem::take(&mut self.dirty_claude) {
-            entries
-                .claude
-                .insert(key.clone(), self.claude.get(&key).cloned());
+            entries.claude.insert(key.clone(), self.claude.get(&key).cloned());
         }
         for key in std::mem::take(&mut self.dirty_codex) {
-            entries
-                .codex
-                .insert(key.clone(), self.codex.get(&key).cloned());
+            entries.codex.insert(key.clone(), self.codex.get(&key).cloned());
         }
         entries.codex_prune_before = self.codex_prune_before.take();
-        Some(UsageCacheWrite {
-            compact_first,
-            entries,
-        })
+        Some(UsageCacheWrite { compact_first, entries })
     }
 
     pub(crate) fn retry_with_compaction(&mut self) {
@@ -584,21 +565,13 @@ impl UsageScanCache {
     /// 이 파일을 어떻게 읽을지. Reuse면 파일을 열지 않고, Tail이면 그 오프셋
     /// 이후만 읽는다.
     pub fn claude_plan(&self, path: &Path, now: FileStamp) -> ResumePlan {
-        let Some(key) = path.to_str() else {
-            return ResumePlan::Full;
-        };
-        let Some(e) = self.claude.get(key) else {
-            return ResumePlan::Full;
-        };
+        let Some(key) = path.to_str() else { return ResumePlan::Full };
+        let Some(e) = self.claude.get(key) else { return ResumePlan::Full };
         // 지문이 같으면 앞부분을 읽을 이유조차 없다.
         if e.stamp == now {
             return ResumePlan::Reuse;
         }
-        resume_plan(
-            Some((e.resume, e.stamp)),
-            now,
-            head_fingerprint(path, e.resume),
-        )
+        resume_plan(Some((e.resume, e.stamp)), now, head_fingerprint(path, e.resume))
     }
 
     /// Reuse 판정이 난 항목의 레코드.
@@ -606,22 +579,12 @@ impl UsageScanCache {
         Some(self.claude.get(path.to_str()?)?.records.as_slice())
     }
 
-    pub fn put_claude(
-        &mut self,
-        path: &Path,
-        stamp: FileStamp,
-        resume: Resume,
-        records: Vec<ClaudeRecord>,
-    ) {
+    pub fn put_claude(&mut self, path: &Path, stamp: FileStamp, resume: Resume, records: Vec<ClaudeRecord>) {
         if let Some(key) = path.to_str() {
             let records = compact_claude(records);
             self.claude.insert(
                 key.to_string(),
-                Arc::new(ClaudeEntry {
-                    stamp,
-                    resume,
-                    records,
-                }),
+                Arc::new(ClaudeEntry { stamp, resume, records }),
             );
             self.mark_claude_dirty(key);
         }
@@ -644,21 +607,14 @@ impl UsageScanCache {
         self.mark_claude_dirty(key);
     }
 
+
     pub fn codex_plan(&self, path: &Path, now: FileStamp) -> ResumePlan {
-        let Some(key) = path.to_str() else {
-            return ResumePlan::Full;
-        };
-        let Some(e) = self.codex.get(key) else {
-            return ResumePlan::Full;
-        };
+        let Some(key) = path.to_str() else { return ResumePlan::Full };
+        let Some(e) = self.codex.get(key) else { return ResumePlan::Full };
         if e.stamp == now {
             return ResumePlan::Reuse;
         }
-        resume_plan(
-            Some((e.resume, e.stamp)),
-            now,
-            head_fingerprint(path, e.resume),
-        )
+        resume_plan(Some((e.resume, e.stamp)), now, head_fingerprint(path, e.resume))
     }
 
     pub fn codex_recent_plan(
@@ -685,21 +641,11 @@ impl UsageScanCache {
         Some(&self.codex.get(path.to_str()?)?.totals)
     }
 
-    pub fn put_codex(
-        &mut self,
-        path: &Path,
-        stamp: FileStamp,
-        resume: Resume,
-        totals: CodexFileTotals,
-    ) {
+    pub fn put_codex(&mut self, path: &Path, stamp: FileStamp, resume: Resume, totals: CodexFileTotals) {
         if let Some(key) = path.to_str() {
             self.codex.insert(
                 key.to_string(),
-                Arc::new(CodexEntry {
-                    stamp,
-                    resume,
-                    totals,
-                }),
+                Arc::new(CodexEntry { stamp, resume, totals }),
             );
             self.mark_codex_dirty(key);
         }
@@ -707,13 +653,7 @@ impl UsageScanCache {
 
     /// 꼬리 합계를 기존 항목에 더한다. Codex 집계는 덧셈이라 이어 붙이기가
     /// 성립한다 — rate limit만 '더 새 것'이 이긴다.
-    pub fn merge_codex(
-        &mut self,
-        path: &Path,
-        stamp: FileStamp,
-        resume: Resume,
-        more: CodexFileTotals,
-    ) {
+    pub fn merge_codex(&mut self, path: &Path, stamp: FileStamp, resume: Resume, more: CodexFileTotals) {
         let Some(key) = path.to_str() else { return };
         let Some(entry) = self.codex.get_mut(key) else {
             self.put_codex(path, stamp, resume, more);
@@ -731,9 +671,7 @@ impl UsageScanCache {
             self.codex_prune_before = Some(
                 self.codex_prune_before
                     .as_deref()
-                    .map_or(cutoff_iso.to_string(), |current| {
-                        current.max(cutoff_iso).to_string()
-                    }),
+                    .map_or(cutoff_iso.to_string(), |current| current.max(cutoff_iso).to_string()),
             );
         }
     }
@@ -756,10 +694,7 @@ impl UsageScanCache {
             }
             let entry = Arc::make_mut(entry);
             let before = entry.totals.recent.len();
-            entry
-                .totals
-                .recent
-                .retain(|bucket| bucket.second.as_str() >= cutoff_iso);
+            entry.totals.recent.retain(|bucket| bucket.second.as_str() >= cutoff_iso);
             if entry.totals.recent.len() != before {
                 entry.totals.recent.shrink_to_fit();
                 changed = true;
@@ -871,9 +806,7 @@ impl UsageScanCache {
     /// 영원히 안고 커진다.
     pub fn retain_seen(&mut self, claude_seen: &[PathBuf], codex_seen: &[PathBuf]) {
         let keep = |seen: &[PathBuf]| -> std::collections::HashSet<String> {
-            seen.iter()
-                .filter_map(|p| p.to_str().map(String::from))
-                .collect()
+            seen.iter().filter_map(|p| p.to_str().map(String::from)).collect()
         };
         let c = keep(claude_seen);
         let x = keep(codex_seen);
@@ -938,9 +871,7 @@ impl UsageCacheWrite {
     }
 
     pub(crate) fn write(&mut self, home: &str) -> bool {
-        let Some(_file_lock) = CacheFileLock::acquire(home) else {
-            return false;
-        };
+        let Some(_file_lock) = CacheFileLock::acquire(home) else { return false };
         if self.compact_first && !compact_persisted_cache_locked(home) {
             return false;
         }
@@ -966,10 +897,7 @@ struct BoundedWriter<W> {
 
 impl<W> BoundedWriter<W> {
     fn new(inner: W, limit: u64) -> Self {
-        Self {
-            inner,
-            remaining: limit,
-        }
+        Self { inner, remaining: limit }
     }
 }
 
@@ -993,15 +921,11 @@ impl<W: Write> Write for BoundedWriter<W> {
 
 fn has_current_snapshot_header(path: &Path) -> bool {
     let expected = format!("{{\"version\":{CACHE_VERSION},");
-    let Ok(metadata) = fs::metadata(path) else {
-        return false;
-    };
+    let Ok(metadata) = fs::metadata(path) else { return false };
     if metadata.len() > MAX_CACHE_FILE_BYTES || metadata.len() < expected.len() as u64 {
         return false;
     }
-    let Ok(mut file) = fs::File::open(path) else {
-        return false;
-    };
+    let Ok(mut file) = fs::File::open(path) else { return false };
     let mut prefix = vec![0; expected.len()];
     file.read_exact(&mut prefix).is_ok() && prefix == expected.as_bytes()
 }
@@ -1017,9 +941,7 @@ fn read_current_snapshot(path: &Path) -> Option<UsageScanCache> {
 
 fn write_snapshot_atomic(home: &str, cache: &UsageScanCache) -> bool {
     let path = cache_path(home);
-    let Some(dir) = path.parent() else {
-        return false;
-    };
+    let Some(dir) = path.parent() else { return false };
     if fs::create_dir_all(dir).is_err() {
         return false;
     }
@@ -1081,22 +1003,14 @@ fn recover_snapshot_transaction(home: &str) -> bool {
 
 fn append_journal(home: &str, replacement: &UsageCacheReplacement) -> bool {
     let path = cache_journal_path(home);
-    let Some(dir) = path.parent() else {
-        return false;
-    };
+    let Some(dir) = path.parent() else { return false };
     if fs::create_dir_all(dir).is_err() {
         return false;
     }
-    let Ok(mut file) = OpenOptions::new()
-        .create(true)
-        .read(true)
-        .append(true)
-        .open(&path)
-    else {
+    let Ok(mut file) = OpenOptions::new().create(true).read(true).append(true).open(&path) else {
         return false;
     };
-    let Some((before, remaining)) =
-        journal_write_budget(file.metadata().map(|metadata| metadata.len()))
+    let Some((before, remaining)) = journal_write_budget(file.metadata().map(|metadata| metadata.len()))
     else {
         return false;
     };
@@ -1121,7 +1035,11 @@ fn append_journal(home: &str, replacement: &UsageCacheReplacement) -> bool {
     true
 }
 
-fn write_journal_record(sink: impl Write, replacement: &UsageCacheReplacement, limit: u64) -> bool {
+fn write_journal_record(
+    sink: impl Write,
+    replacement: &UsageCacheReplacement,
+    limit: u64,
+) -> bool {
     let mut writer = BoundedWriter::new(
         BufWriter::with_capacity(JOURNAL_WRITE_BUFFER_BYTES, sink),
         limit,
@@ -1145,16 +1063,12 @@ fn replay_journal(home: &str, cache: &mut UsageScanCache) -> bool {
     if metadata.len() > MAX_CACHE_JOURNAL_BYTES {
         return false;
     }
-    let Ok(file) = fs::File::open(path) else {
-        return false;
-    };
+    let Ok(file) = fs::File::open(path) else { return false };
     let mut reader = BufReader::new(file);
     let mut line = String::new();
     loop {
         line.clear();
-        let Ok(read) = reader.read_line(&mut line) else {
-            return false;
-        };
+        let Ok(read) = reader.read_line(&mut line) else { return false };
         if read == 0 {
             return true;
         }
@@ -1217,9 +1131,7 @@ pub fn head_fingerprint_of(path: &Path, len: u64) -> u64 {
     if len == 0 {
         return 0;
     }
-    let Ok(mut file) = fs::File::open(path) else {
-        return 0;
-    };
+    let Ok(mut file) = fs::File::open(path) else { return 0 };
     let mut buf = vec![0u8; len as usize];
     let mut filled = 0usize;
     // read는 짧게 돌려줄 수 있다 — 요청한 길이를 채우거나 EOF일 때까지 읽는다.
@@ -1278,9 +1190,7 @@ where
 {
     use std::io::{Seek, SeekFrom};
 
-    let Ok(mut file) = fs::File::open(path) else {
-        return from;
-    };
+    let Ok(mut file) = fs::File::open(path) else { return from };
     if from > 0 && file.seek(SeekFrom::Start(from)).is_err() {
         return from;
     }
@@ -1368,12 +1278,7 @@ mod tests {
             totals
                 .recent
                 .iter()
-                .map(|bucket| (
-                    bucket.second.as_str(),
-                    bucket.input,
-                    bucket.output,
-                    bucket.turns
-                ))
+                .map(|bucket| (bucket.second.as_str(), bucket.input, bucket.output, bucket.turns))
                 .collect::<Vec<_>>(),
             vec![
                 ("2026-08-24T10:15:00", 11, 22, 2),
@@ -1405,10 +1310,7 @@ mod tests {
         let before = FileStamp::of(&f).unwrap();
         fs::write(&f, "one\ntwo\n").unwrap();
         let after = FileStamp::of(&f).unwrap();
-        assert_ne!(
-            before, after,
-            "append-only 로그가 자라면 지문이 달라져야 한다"
-        );
+        assert_ne!(before, after, "append-only 로그가 자라면 지문이 달라져야 한다");
     }
 
     #[test]
@@ -1422,10 +1324,7 @@ mod tests {
             &f,
             stamp,
             resume_at(&f, 4),
-            vec![ClaudeRecord {
-                input: 5,
-                ..Default::default()
-            }],
+            vec![ClaudeRecord { input: 5, ..Default::default() }],
         );
 
         assert_eq!(cache.claude_plan(&f, stamp), ResumePlan::Reuse);
@@ -1473,9 +1372,7 @@ mod tests {
             r#"{"version":0,"claude":{"/x":{"stamp":{"mtime":1,"size":1},"records":[]}},"codex":{}}"#,
         )
         .unwrap();
-        assert!(UsageScanCache::load(home.to_str().unwrap())
-            .claude
-            .is_empty());
+        assert!(UsageScanCache::load(home.to_str().unwrap()).claude.is_empty());
     }
 
     #[test]
@@ -1488,9 +1385,8 @@ mod tests {
         let mut cache = UsageScanCache::load(home.to_str().unwrap());
 
         assert!(cache.claude.is_empty() && cache.codex.is_empty());
-        let mut write = cache
-            .take_write()
-            .expect("schema migration must schedule one compact rewrite");
+        let mut write =
+            cache.take_write().expect("schema migration must schedule one compact rewrite");
         assert!(write.compact_first);
         assert!(write.write(home.to_str().unwrap()));
         let compact = fs::read_to_string(cache_path(home.to_str().unwrap())).unwrap();
@@ -1530,14 +1426,10 @@ mod tests {
         let mut cache = UsageScanCache::load(home.to_str().unwrap());
 
         assert!(cache.claude.is_empty() && cache.codex.is_empty());
-        let mut write = cache
-            .take_write()
-            .expect("oversized snapshot must be retired");
+        let mut write = cache.take_write().expect("oversized snapshot must be retired");
         assert!(write.write(home.to_str().unwrap()));
         assert!(fs::metadata(&path).unwrap().len() < MAX_CACHE_FILE_BYTES);
-        assert!(fs::read_to_string(path)
-            .unwrap()
-            .starts_with("{\"version\":5,"));
+        assert!(fs::read_to_string(path).unwrap().starts_with("{\"version\":5,"));
     }
 
     #[test]
@@ -1564,9 +1456,7 @@ mod tests {
 
         let again = UsageScanCache::load(home.to_str().unwrap());
         assert_eq!(again.claude_plan(&f, stamp), ResumePlan::Reuse);
-        let records = again
-            .claude_cached(&f)
-            .expect("저장한 항목이 살아 있어야 한다");
+        let records = again.claude_cached(&f).expect("저장한 항목이 살아 있어야 한다");
         assert_eq!(records[0].id.as_deref(), Some("msg_1"));
         assert_eq!(records[0].cache_write, 4);
     }
@@ -1579,18 +1469,8 @@ mod tests {
         fs::write(&keep, "a\n").unwrap();
         fs::write(&gone, "a\n").unwrap();
         let mut cache = UsageScanCache::empty();
-        cache.put_claude(
-            &keep,
-            FileStamp::of(&keep).unwrap(),
-            Resume::default(),
-            vec![],
-        );
-        cache.put_claude(
-            &gone,
-            FileStamp::of(&gone).unwrap(),
-            Resume::default(),
-            vec![],
-        );
+        cache.put_claude(&keep, FileStamp::of(&keep).unwrap(), Resume::default(), vec![]);
+        cache.put_claude(&gone, FileStamp::of(&gone).unwrap(), Resume::default(), vec![]);
 
         cache.retain_seen(std::slice::from_ref(&keep), &[]);
 
@@ -1612,43 +1492,17 @@ mod tests {
             FileStamp::of(&f).unwrap(),
             Resume::default(),
             vec![
-                ClaudeRecord {
-                    id: Some("msg-1".into()),
-                    input: 1,
-                    ..Default::default()
-                },
-                ClaudeRecord {
-                    id: Some("msg-1".into()),
-                    input: 9,
-                    ..Default::default()
-                },
-                ClaudeRecord {
-                    id: None,
-                    input: 2,
-                    ..Default::default()
-                },
-                ClaudeRecord {
-                    id: None,
-                    input: 3,
-                    ..Default::default()
-                },
+                ClaudeRecord { id: Some("msg-1".into()), input: 1, ..Default::default() },
+                ClaudeRecord { id: Some("msg-1".into()), input: 9, ..Default::default() },
+                ClaudeRecord { id: None, input: 2, ..Default::default() },
+                ClaudeRecord { id: None, input: 3, ..Default::default() },
             ],
         );
 
         let records = cache.claude_cached(&f).unwrap();
         assert_eq!(records.len(), 3);
-        assert_eq!(
-            records
-                .iter()
-                .find(|record| record.id.is_some())
-                .unwrap()
-                .input,
-            9
-        );
-        assert_eq!(
-            records.iter().filter(|record| record.id.is_none()).count(),
-            2
-        );
+        assert_eq!(records.iter().find(|record| record.id.is_some()).unwrap().input, 9);
+        assert_eq!(records.iter().filter(|record| record.id.is_none()).count(), 2);
     }
 
     #[test]
@@ -1657,16 +1511,17 @@ mod tests {
         let f = dir.join("a.jsonl");
         fs::write(&f, "x\n").unwrap();
         let mut totals = CodexFileTotals::default();
-        totals
-            .days
-            .entry("2026-08-01".into())
-            .or_default()
-            .absorb(1, 2, 0);
+        totals.days.entry("2026-08-01".into()).or_default().absorb(1, 2, 0);
         totals.recent_floor = Some("2026-08-01T00:00:00".into());
         totals.absorb_recent("2026-08-01T00:00:00Z", 1, 0, 0);
         totals.absorb_recent("2026-08-05T00:00:00Z", 2, 0, 0);
         let mut cache = UsageScanCache::empty();
-        cache.put_codex(&f, FileStamp::of(&f).unwrap(), Resume::default(), totals);
+        cache.put_codex(
+            &f,
+            FileStamp::of(&f).unwrap(),
+            Resume::default(),
+            totals,
+        );
 
         cache.compact_codex_recent_before("2026-08-04T00:00:00");
 
@@ -1688,24 +1543,24 @@ mod tests {
                 ..Default::default()
             };
             for input in 0..event_count {
-                totals.absorb_recent("2026-08-06T00:00:00.000Z", input as u64, 0, 0);
+                totals.absorb_recent(
+                    "2026-08-06T00:00:00.000Z",
+                    input as u64,
+                    0,
+                    0,
+                );
             }
             let mut cache = UsageScanCache::empty();
             cache.put_codex(
                 &file,
                 FileStamp { mtime: 1, size: 1 },
-                Resume {
-                    parsed_bytes: 1,
-                    head: 7,
-                },
+                Resume { parsed_bytes: 1, head: 7 },
                 totals,
             );
             cache.compact_persisted = true;
             let retained = cache.codex_cached(&file).unwrap().recent.len();
             let resident_bytes = serde_json::to_vec(&cache).unwrap().len();
-            let write = cache
-                .take_write()
-                .expect("new cache entry must be persisted");
+            let write = cache.take_write().expect("new cache entry must be persisted");
             let cloned_records = write
                 .entries
                 .codex
@@ -1749,10 +1604,7 @@ mod tests {
         cache.put_codex(
             &f,
             FileStamp { mtime: 1, size: 1 },
-            Resume {
-                parsed_bytes: 1,
-                head: 7,
-            },
+            Resume { parsed_bytes: 1, head: 7 },
             totals,
         );
         let _ = cache.take_write();
@@ -1769,18 +1621,10 @@ mod tests {
         let mut write = cache.take_write().unwrap();
         assert!(write.write(home.to_str().unwrap()));
 
-        assert!(
-            fs::metadata(cache_journal_path(home.to_str().unwrap()))
-                .unwrap()
-                .len()
-                < 1024
-        );
+        assert!(fs::metadata(cache_journal_path(home.to_str().unwrap())).unwrap().len() < 1024);
         let loaded = UsageScanCache::load(home.to_str().unwrap());
         let recent = &loaded.codex_cached(&f).unwrap().recent;
-        assert_eq!(
-            recent.iter().map(|bucket| bucket.input).collect::<Vec<_>>(),
-            [7, 9]
-        );
+        assert_eq!(recent.iter().map(|bucket| bucket.input).collect::<Vec<_>>(), [7, 9]);
     }
 
     #[test]
@@ -1791,18 +1635,10 @@ mod tests {
         let mut cache = UsageScanCache::empty();
         assert!(cache.take_write().is_none());
 
-        cache.put_claude(
-            &f,
-            FileStamp::of(&f).unwrap(),
-            Resume::default(),
-            Vec::new(),
-        );
+        cache.put_claude(&f, FileStamp::of(&f).unwrap(), Resume::default(), Vec::new());
 
         assert!(cache.take_write().is_some());
-        assert!(
-            cache.take_write().is_none(),
-            "unchanged warm reads must not schedule another flush"
-        );
+        assert!(cache.take_write().is_none(), "unchanged warm reads must not schedule another flush");
     }
 
     #[test]
@@ -1815,10 +1651,7 @@ mod tests {
             &f,
             FileStamp::of(&f).unwrap(),
             Resume::default(),
-            vec![ClaudeRecord {
-                input: 1,
-                ..Default::default()
-            }],
+            vec![ClaudeRecord { input: 1, ..Default::default() }],
         );
         let _ = cache.take_write();
         assert!(write_snapshot_atomic(home.to_str().unwrap(), &cache));
@@ -1828,24 +1661,13 @@ mod tests {
             &f,
             FileStamp::of(&f).unwrap(),
             Resume::default(),
-            vec![ClaudeRecord {
-                input: 9,
-                ..Default::default()
-            }],
+            vec![ClaudeRecord { input: 9, ..Default::default() }],
         );
         let mut write = cache.take_write().expect("changed entry must be persisted");
         assert!(write.write(home.to_str().unwrap()));
 
-        assert_eq!(
-            fs::read(cache_path(home.to_str().unwrap())).unwrap(),
-            snapshot
-        );
-        assert!(
-            fs::metadata(cache_journal_path(home.to_str().unwrap()))
-                .unwrap()
-                .len()
-                < 1024
-        );
+        assert_eq!(fs::read(cache_path(home.to_str().unwrap())).unwrap(), snapshot);
+        assert!(fs::metadata(cache_journal_path(home.to_str().unwrap())).unwrap().len() < 1024);
         let loaded = UsageScanCache::load(home.to_str().unwrap());
         assert_eq!(loaded.claude_cached(&f).unwrap()[0].input, 9);
     }
@@ -1860,16 +1682,18 @@ mod tests {
             ..Default::default()
         };
         for index in 0..2_000 {
-            totals.absorb_recent(&format!("2026-08-06T00:{:02}:00Z", index % 60), index, 0, 0);
+            totals.absorb_recent(
+                &format!("2026-08-06T00:{:02}:00Z", index % 60),
+                index,
+                0,
+                0,
+            );
         }
         let mut cache = UsageScanCache::empty();
         cache.put_codex(
             &f,
             FileStamp { mtime: 1, size: 1 },
-            Resume {
-                parsed_bytes: 1,
-                head: 7,
-            },
+            Resume { parsed_bytes: 1, head: 7 },
             totals,
         );
         let _ = cache.take_write();
@@ -1885,9 +1709,7 @@ mod tests {
         assert!(cache.take_write().unwrap().write(home.to_str().unwrap()));
 
         assert!(
-            fs::metadata(cache_journal_path(home.to_str().unwrap()))
-                .unwrap()
-                .len()
+            fs::metadata(cache_journal_path(home.to_str().unwrap())).unwrap().len()
                 < MAX_JOURNAL_RECORD_BYTES
         );
         let loaded = UsageScanCache::load(home.to_str().unwrap());
@@ -1907,20 +1729,14 @@ mod tests {
             &f,
             FileStamp::of(&f).unwrap(),
             Resume::default(),
-            vec![ClaudeRecord {
-                input: 1,
-                ..Default::default()
-            }],
+            vec![ClaudeRecord { input: 1, ..Default::default() }],
         );
         let older = cache.take_write().unwrap();
         cache.put_claude(
             &f,
             FileStamp::of(&f).unwrap(),
             Resume::default(),
-            vec![ClaudeRecord {
-                input: 9,
-                ..Default::default()
-            }],
+            vec![ClaudeRecord { input: 9, ..Default::default() }],
         );
         let newer = cache.take_write().unwrap();
 
@@ -1939,10 +1755,7 @@ mod tests {
         cache.put_codex(
             &f,
             FileStamp { mtime: 1, size: 1 },
-            Resume {
-                parsed_bytes: 1,
-                head: 7,
-            },
+            Resume { parsed_bytes: 1, head: 7 },
             CodexFileTotals {
                 recent_floor: Some("2026-08-04T00:00:00".into()),
                 ..Default::default()
@@ -1966,10 +1779,7 @@ mod tests {
 
         let loaded = UsageScanCache::load(home.to_str().unwrap());
         let recent = &loaded.codex_cached(&f).unwrap().recent;
-        assert_eq!(
-            recent.iter().map(|bucket| bucket.input).collect::<Vec<_>>(),
-            [3, 5]
-        );
+        assert_eq!(recent.iter().map(|bucket| bucket.input).collect::<Vec<_>>(), [3, 5]);
     }
 
     #[test]
@@ -1986,10 +1796,7 @@ mod tests {
         base.put_codex(
             &file,
             FileStamp { mtime: 1, size: 1 },
-            Resume {
-                parsed_bytes: 1,
-                head: 7,
-            },
+            Resume { parsed_bytes: 1, head: 7 },
             totals,
         );
         let _ = base.take_write();
@@ -2032,14 +1839,8 @@ mod tests {
         base.put_claude(
             &file,
             FileStamp { mtime: 1, size: 1 },
-            Resume {
-                parsed_bytes: 1,
-                head: 7,
-            },
-            vec![ClaudeRecord {
-                input: 1,
-                ..Default::default()
-            }],
+            Resume { parsed_bytes: 1, head: 7 },
+            vec![ClaudeRecord { input: 1, ..Default::default() }],
         );
         let _ = base.take_write();
         assert!(write_snapshot_atomic(home.to_str().unwrap(), &base));
@@ -2052,10 +1853,7 @@ mod tests {
                 &file,
                 stamp,
                 resume,
-                vec![ClaudeRecord {
-                    input: 7,
-                    ..Default::default()
-                }],
+                vec![ClaudeRecord { input: 7, ..Default::default() }],
             );
         }
         assert!(first.take_write().unwrap().write(home.to_str().unwrap()));
@@ -2077,10 +1875,7 @@ mod tests {
         let home = tmpdir("journal-hard-cap");
         let file = home.join("a.jsonl");
         fs::write(&file, "x\n").unwrap();
-        assert!(write_snapshot_atomic(
-            home.to_str().unwrap(),
-            &UsageScanCache::empty()
-        ));
+        assert!(write_snapshot_atomic(home.to_str().unwrap(), &UsageScanCache::empty()));
         let journal = cache_journal_path(home.to_str().unwrap());
         let mut padded = OpenOptions::new()
             .create(true)
@@ -2099,17 +1894,16 @@ mod tests {
             &file,
             FileStamp::of(&file).unwrap(),
             resume_at(&file, 2),
-            vec![ClaudeRecord {
-                input: 7,
-                ..Default::default()
-            }],
+            vec![ClaudeRecord { input: 7, ..Default::default() }],
         );
         let mut write = cache.take_write().unwrap();
 
         assert!(write.write(home.to_str().unwrap()));
-        assert!(fs::metadata(&journal)
-            .map(|metadata| metadata.len() <= MAX_CACHE_JOURNAL_BYTES)
-            .unwrap_or(true));
+        assert!(
+            fs::metadata(&journal)
+                .map(|metadata| metadata.len() <= MAX_CACHE_JOURNAL_BYTES)
+                .unwrap_or(true)
+        );
         assert_eq!(
             UsageScanCache::load(home.to_str().unwrap())
                 .claude_cached(&file)
@@ -2132,7 +1926,11 @@ mod tests {
         let totals = CodexFileTotals {
             recent: (0..10_000)
                 .map(|index| CodexTimeBucket {
-                    second: format!("2026-08-30T{:02}:{:02}:00", (index / 60) % 24, index % 60,),
+                    second: format!(
+                        "2026-08-30T{:02}:{:02}:00",
+                        (index / 60) % 24,
+                        index % 60,
+                    ),
                     input: index,
                     turns: 1,
                     ..Default::default()
@@ -2221,9 +2019,7 @@ mod tests {
             ),
             "an unchanged warm poll must not clone a shared entry graph",
         );
-        assert!(
-            serde_json::to_vec(&write.entries).unwrap().len() as u64 > MAX_JOURNAL_RECORD_BYTES
-        );
+        assert!(serde_json::to_vec(&write.entries).unwrap().len() as u64 > MAX_JOURNAL_RECORD_BYTES);
 
         assert!(write.write(home.to_str().unwrap()));
         assert!(!cache_journal_path(home.to_str().unwrap()).exists());
@@ -2284,10 +2080,7 @@ mod tests {
         base.put_codex(
             &file,
             FileStamp { mtime: 1, size: 1 },
-            Resume {
-                parsed_bytes: 1,
-                head: 7,
-            },
+            Resume { parsed_bytes: 1, head: 7 },
             totals,
         );
         let _ = base.take_write();
@@ -2338,10 +2131,7 @@ mod tests {
         cache.put_codex(
             &file,
             FileStamp { mtime: 9, size: 9 },
-            Resume {
-                parsed_bytes: 9,
-                head: 9,
-            },
+            Resume { parsed_bytes: 9, head: 9 },
             newer_totals,
         );
         let _ = cache.take_write();
@@ -2355,10 +2145,7 @@ mod tests {
             file.to_string_lossy().into_owned(),
             Some(Arc::new(CodexEntry {
                 stamp: FileStamp { mtime: 1, size: 1 },
-                resume: Resume {
-                    parsed_bytes: 1,
-                    head: 1,
-                },
+                resume: Resume { parsed_bytes: 1, head: 1 },
                 totals: rewritten_totals,
             })),
         );
@@ -2474,10 +2261,7 @@ mod tests {
         cache.put_codex(
             &file,
             FileStamp { mtime: 1, size: 1 },
-            Resume {
-                parsed_bytes: 1,
-                head: 7,
-            },
+            Resume { parsed_bytes: 1, head: 7 },
             totals,
         );
         let mut tail = CodexFileTotals {
@@ -2488,10 +2272,7 @@ mod tests {
         cache.merge_codex(
             &file,
             FileStamp { mtime: 2, size: 2 },
-            Resume {
-                parsed_bytes: 2,
-                head: 7,
-            },
+            Resume { parsed_bytes: 2, head: 7 },
             tail,
         );
         let observed_input = cache
@@ -2516,12 +2297,7 @@ mod tests {
         let f = home.join("a.jsonl");
         fs::write(&f, "x\n").unwrap();
         let mut cache = UsageScanCache::empty();
-        cache.put_claude(
-            &f,
-            FileStamp::of(&f).unwrap(),
-            Resume::default(),
-            Vec::new(),
-        );
+        cache.put_claude(&f, FileStamp::of(&f).unwrap(), Resume::default(), Vec::new());
         let _ = cache.take_write();
         assert!(write_snapshot_atomic(home.to_str().unwrap(), &cache));
 
@@ -2529,9 +2305,7 @@ mod tests {
         cache.retain_seen(&[], &[]);
         assert!(cache.take_write().unwrap().write(home.to_str().unwrap()));
 
-        assert!(UsageScanCache::load(home.to_str().unwrap())
-            .claude_cached(&f)
-            .is_none());
+        assert!(UsageScanCache::load(home.to_str().unwrap()).claude_cached(&f).is_none());
     }
 
     #[test]
@@ -2540,12 +2314,7 @@ mod tests {
         let f = home.join("a.jsonl");
         fs::write(&f, "x\n").unwrap();
         let mut cache = UsageScanCache::empty();
-        cache.put_claude(
-            &f,
-            FileStamp::of(&f).unwrap(),
-            Resume::default(),
-            Vec::new(),
-        );
+        cache.put_claude(&f, FileStamp::of(&f).unwrap(), Resume::default(), Vec::new());
         let _ = cache.take_write();
         assert!(write_snapshot_atomic(home.to_str().unwrap(), &cache));
         fs::write(cache_journal_path(home.to_str().unwrap()), "{\"v\":1").unwrap();
@@ -2566,10 +2335,7 @@ mod tests {
             &f,
             FileStamp::of(&f).unwrap(),
             Resume::default(),
-            vec![ClaudeRecord {
-                input: 1,
-                ..Default::default()
-            }],
+            vec![ClaudeRecord { input: 1, ..Default::default() }],
         );
         let _ = cache.take_write();
         assert!(write_snapshot_atomic(home.to_str().unwrap(), &cache));
@@ -2577,10 +2343,7 @@ mod tests {
             &f,
             FileStamp::of(&f).unwrap(),
             Resume::default(),
-            vec![ClaudeRecord {
-                input: 9,
-                ..Default::default()
-            }],
+            vec![ClaudeRecord { input: 9, ..Default::default() }],
         );
         assert!(cache.take_write().unwrap().write(home.to_str().unwrap()));
 
@@ -2588,10 +2351,7 @@ mod tests {
             &f,
             FileStamp::of(&f).unwrap(),
             Resume::default(),
-            vec![ClaudeRecord {
-                input: 11,
-                ..Default::default()
-            }],
+            vec![ClaudeRecord { input: 11, ..Default::default() }],
         );
         let tmp = cache_path(home.to_str().unwrap()).with_extension("json.tmp");
         fs::write(&tmp, serde_json::to_string(&cache).unwrap()).unwrap();
@@ -2630,8 +2390,7 @@ mod tests {
         fs::write(&f, "{\"usage\":1}\n{\"usa").unwrap();
 
         let mut first = Vec::new();
-        let after_first =
-            for_each_marked_line_from(&f, 0, "\"usage\"", |l| first.push(l.to_string()));
+        let after_first = for_each_marked_line_from(&f, 0, "\"usage\"", |l| first.push(l.to_string()));
         assert_eq!(first, vec!["{\"usage\":1}"]);
 
         // 기록기가 줄을 완성하고 하나 더 붙였다.
@@ -2640,61 +2399,31 @@ mod tests {
         for_each_marked_line_from(&f, after_first, "\"usage\"", |l| second.push(l.to_string()));
 
         assert_eq!(second, vec!["{\"usage\":2}", "{\"usage\":3}"]);
-        assert!(
-            !second.contains(&"{\"usage\":1}".to_string()),
-            "이미 센 줄을 또 세면 안 된다"
-        );
+        assert!(!second.contains(&"{\"usage\":1}".to_string()), "이미 센 줄을 또 세면 안 된다");
     }
 
     #[test]
     fn resume_plan_reuses_only_an_identical_stamp() {
-        let was = FileStamp {
-            mtime: 10,
-            size: 100,
-        };
-        let resume = Resume {
-            parsed_bytes: 100,
-            head: 7,
-        };
+        let was = FileStamp { mtime: 10, size: 100 };
+        let resume = Resume { parsed_bytes: 100, head: 7 };
         assert_eq!(resume_plan(Some((resume, was)), was, 7), ResumePlan::Reuse);
     }
 
     #[test]
     fn resume_plan_tails_an_append() {
-        let was = FileStamp {
-            mtime: 10,
-            size: 100,
-        };
-        let now = FileStamp {
-            mtime: 11,
-            size: 180,
-        };
-        let resume = Resume {
-            parsed_bytes: 100,
-            head: 7,
-        };
-        assert_eq!(
-            resume_plan(Some((resume, was)), now, 7),
-            ResumePlan::Tail(100)
-        );
+        let was = FileStamp { mtime: 10, size: 100 };
+        let now = FileStamp { mtime: 11, size: 180 };
+        let resume = Resume { parsed_bytes: 100, head: 7 };
+        assert_eq!(resume_plan(Some((resume, was)), now, 7), ResumePlan::Tail(100));
     }
 
     /// 크기가 줄면 절단·회전이다. 꼬리만 읽으면 남은 앞부분을 또 세거나
     /// 엉뚱한 위치에서 이어 붙인다.
     #[test]
     fn resume_plan_restarts_after_truncation() {
-        let was = FileStamp {
-            mtime: 10,
-            size: 100,
-        };
-        let now = FileStamp {
-            mtime: 11,
-            size: 40,
-        };
-        let resume = Resume {
-            parsed_bytes: 100,
-            head: 7,
-        };
+        let was = FileStamp { mtime: 10, size: 100 };
+        let now = FileStamp { mtime: 11, size: 40 };
+        let resume = Resume { parsed_bytes: 100, head: 7 };
         assert_eq!(resume_plan(Some((resume, was)), now, 7), ResumePlan::Full);
     }
 
@@ -2702,18 +2431,9 @@ mod tests {
     /// 이걸 못 잡으면 남의 파일 꼬리를 우리 레코드에 이어 붙인다.
     #[test]
     fn resume_plan_restarts_when_the_head_changed() {
-        let was = FileStamp {
-            mtime: 10,
-            size: 100,
-        };
-        let now = FileStamp {
-            mtime: 11,
-            size: 400,
-        };
-        let resume = Resume {
-            parsed_bytes: 100,
-            head: 7,
-        };
+        let was = FileStamp { mtime: 10, size: 100 };
+        let now = FileStamp { mtime: 11, size: 400 };
+        let resume = Resume { parsed_bytes: 100, head: 7 };
         assert_eq!(resume_plan(Some((resume, was)), now, 999), ResumePlan::Full);
     }
 

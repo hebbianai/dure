@@ -6,18 +6,21 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 use hmux_client::{
+    ClientError, ConnectionRecord, FrameBody, RetryDirective, SessionDescriptor, SessionSelector,
+    TerminalSurfaceAttachment, TerminalSurfaceDetachHandle,
     project_agent_identity as project_agent_identity_descriptor,
     project_agent_runtime_state as project_agent_runtime_state_descriptor,
     project_provider_conversation_identity as project_provider_conversation_identity_descriptor,
-    project_working_directory_projection as project_working_directory_descriptor, ClientError,
-    ConnectionRecord, FrameBody, RetryDirective, SessionDescriptor, SessionSelector,
-    TerminalSurfaceAttachment, TerminalSurfaceDetachHandle,
+    project_working_directory_projection as project_working_directory_descriptor,
 };
 use hmux_ssh_transport::{
     attach_terminal_surface_over_ssh, AttachError, SessionFence, SshExecConfig,
 };
 use serde::Serialize;
-use tauri::{ipc::Response, Manager, State, WebviewWindow};
+use tauri::{
+    ipc::Response,
+    Manager, State, WebviewWindow,
+};
 
 use crate::structured_terminal_access::{
     RequestedTerminalSurfaceAccess, StructuredTerminalDelivery,
@@ -25,10 +28,10 @@ use crate::structured_terminal_access::{
 use crate::AppState;
 
 use super::{
-    observer_webview_lifecycle::ObserverWebviewBinding, product_catalog, project_agent_identity,
-    project_agent_runtime_state, project_provider_conversation_identity, project_session,
-    project_working_directory, retirement::PaneAttachmentIdentity, validate_identifier,
-    HmuxManager, ObserverAgentIdentity, ObserverAgentRuntimeState,
+    observer_webview_lifecycle::ObserverWebviewBinding, product_catalog,
+    project_agent_identity, project_agent_runtime_state, project_provider_conversation_identity,
+    project_session, project_working_directory, retirement::PaneAttachmentIdentity,
+    validate_identifier, HmuxManager, ObserverAgentIdentity, ObserverAgentRuntimeState,
     ObserverProviderConversationIdentity, ObserverWorkingDirectory, SessionSummary,
 };
 
@@ -91,12 +94,19 @@ impl StructuredTerminalAttachBarrier {
     }
 
     fn started(&self) -> Result<bool, String> {
-        self.state.lock().map(|state| state.started).map_err(|_| {
-            "hmux_structured_attach_poisoned: attach transaction state poisoned".into()
-        })
+        self.state
+            .lock()
+            .map(|state| state.started)
+            .map_err(|_| {
+                "hmux_structured_attach_poisoned: attach transaction state poisoned".into()
+            })
     }
 
-    fn cancel_and_wait(&self, cancelled: &AtomicBool, timeout: Duration) -> Result<(), String> {
+    fn cancel_and_wait(
+        &self,
+        cancelled: &AtomicBool,
+        timeout: Duration,
+    ) -> Result<(), String> {
         cancelled.store(true, Ordering::Release);
         let deadline = Instant::now().checked_add(timeout).ok_or_else(|| {
             "hmux_structured_attach_deadline_invalid: attach retirement deadline overflowed"
@@ -123,7 +133,8 @@ impl StructuredTerminalAttachBarrier {
                 .changed
                 .wait_timeout(state, deadline.saturating_duration_since(now))
                 .map_err(|_| {
-                    "hmux_structured_attach_poisoned: attach transaction state poisoned".to_string()
+                    "hmux_structured_attach_poisoned: attach transaction state poisoned"
+                        .to_string()
                 })?;
             state = next;
             if result.timed_out() && !state.finished {
@@ -410,7 +421,8 @@ pub(crate) async fn hmux_structured_terminal_attach(
         .await?;
     let hmux = Arc::clone(&state.hmux);
     let mut receipt = tauri::async_runtime::spawn_blocking(move || {
-        let reservation = hmux.reserve_structured_terminal(observer_id, surface_id, webview)?;
+        let reservation =
+            hmux.reserve_structured_terminal(observer_id, surface_id, webview)?;
         hmux.attach_structured_terminal(reservation, session_id, workspace_id, access)
     })
     .await
@@ -515,12 +527,8 @@ fn agent_runtime_state_record<'a>(
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum AdapterRecord<'a> {
-    Control {
-        body: &'a FrameBody,
-    },
-    AgentIdentity {
-        identity: ObserverAgentIdentity,
-    },
+    Control { body: &'a FrameBody },
+    AgentIdentity { identity: ObserverAgentIdentity },
     AgentRuntimeState {
         state: ObserverAgentRuntimeState,
         /// Boxed: few records carry one, and every record is this size.
@@ -630,9 +638,12 @@ enum StructuredTerminalPullFailure {
 impl StructuredTerminalPullFailure {
     fn into_message(self) -> String {
         match self {
-            Self::Retired => "hmux_structured_pull_retired: attachment is retired".to_string(),
+            Self::Retired => {
+                "hmux_structured_pull_retired: attachment is retired".to_string()
+            }
             Self::Concurrent => {
-                "hmux_structured_pull_concurrent: one record request is already active".to_string()
+                "hmux_structured_pull_concurrent: one record request is already active"
+                    .to_string()
             }
             Self::Other(message) => message,
         }
@@ -686,18 +697,23 @@ impl StructuredTerminalPull {
         Arc::ptr_eq(&self.state, &other.state)
     }
 
-    fn next_record(&self) -> Result<StructuredTerminalPullRecord, StructuredTerminalPullFailure> {
+    fn next_record(
+        &self,
+    ) -> Result<StructuredTerminalPullRecord, StructuredTerminalPullFailure> {
         let _lease = self.enter()?;
         if self.ended.load(Ordering::Acquire) {
             return Err(StructuredTerminalPullFailure::Other(
                 "hmux_structured_pull_ended: terminal stream ended".to_string(),
             ));
         }
-        let mut state = self.state.lock().map_err(|_| {
-            StructuredTerminalPullFailure::Other(
-                "Hmux structured terminal pull state poisoned".to_string(),
-            )
-        })?;
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| {
+                StructuredTerminalPullFailure::Other(
+                    "Hmux structured terminal pull state poisoned".to_string(),
+                )
+            })?;
         if let Some(record) = state.initial_records.pop_front() {
             return Ok(StructuredTerminalPullRecord {
                 encoded: record,
@@ -952,9 +968,9 @@ impl HmuxManager {
             if let Err(cleanup_error) = task.stop_confirmed() {
                 reservation.fail_cleanup(cleanup_error.clone());
                 return Err(match committed {
-                    Ok(()) => {
-                        format!("hmux_structured_uncommitted_detach_unconfirmed: {cleanup_error}")
-                    }
+                    Ok(()) => format!(
+                        "hmux_structured_uncommitted_detach_unconfirmed: {cleanup_error}"
+                    ),
                     Err(error) => format!(
                         "{error}; hmux_structured_uncommitted_detach_unconfirmed: {cleanup_error}"
                     ),
@@ -1020,14 +1036,13 @@ impl HmuxManager {
             let connection = session.connect_with_options(
                 TerminalSurfaceAttachment::connection_options(access.surface_access(), None),
             )?;
-            let surface =
-                TerminalSurfaceAttachment::from_connection(connection).map_err(|error| {
-                    reservation.fail_cleanup(format!(
-                        "hmux_structured_attach_negotiation_unconfirmed: {}: {error}",
-                        error.code()
-                    ));
-                    StructuredTerminalAttachFailure::client(error)
-                })?;
+            let surface = TerminalSurfaceAttachment::from_connection(connection).map_err(|error| {
+                reservation.fail_cleanup(format!(
+                    "hmux_structured_attach_negotiation_unconfirmed: {}: {error}",
+                    error.code()
+                ));
+                StructuredTerminalAttachFailure::client(error)
+            })?;
             self.attach_structured_terminal_surface(
                 &reservation,
                 surface,
@@ -1077,13 +1092,13 @@ impl HmuxManager {
                 fence.workspace_id.clone(),
             );
             let surface = attach_terminal_surface_over_ssh(ssh, fence, access.surface_access())
-                .map_err(|error| {
-                    reservation.fail_cleanup(format!(
-                        "hmux_structured_remote_attach_unconfirmed: {}: {error}",
-                        error.code()
-                    ));
-                    StructuredTerminalAttachFailure::from(error)
-                })?;
+            .map_err(|error| {
+                reservation.fail_cleanup(format!(
+                    "hmux_structured_remote_attach_unconfirmed: {}: {error}",
+                    error.code()
+                ));
+                StructuredTerminalAttachFailure::from(error)
+            })?;
             if let Err(error) = on_host_attach() {
                 let error = detach_uncommitted_surface(&reservation, surface, error);
                 return Err(StructuredTerminalAttachFailure::adapter(
@@ -1445,9 +1460,11 @@ fn observe_structured_provider_conversation_identity(
     else {
         return;
     };
-    if let Err(error) = crate::session_credentials::observe_managed_provider_conversation_identity(
-        generation, identity,
-    ) {
+    if let Err(error) =
+        crate::session_credentials::observe_managed_provider_conversation_identity(
+            generation, identity,
+        )
+    {
         // Attribution is observational. Storage or stale-generation evidence
         // must never prevent the terminal surface from attaching or replaying.
         eprintln!("credential session binding observation failed: {error}");
@@ -1497,7 +1514,12 @@ fn retire_failed_structured_terminal_authority(
     let Some(registry) = registry.upgrade() else {
         return;
     };
-    let _ = retire_structured_terminal_authority_in(registry.as_ref(), slot, observer_id, pull);
+    let _ = retire_structured_terminal_authority_in(
+        registry.as_ref(),
+        slot,
+        observer_id,
+        pull,
+    );
 }
 
 fn exact_pull_authority(
@@ -1681,13 +1703,14 @@ mod tests {
 
     #[test]
     fn live_provider_conversation_identity_is_a_typed_adapter_record() {
-        let body =
-            FrameBody::ProviderConversationIdentity(provider_conversation_identity_projection());
+        let body = FrameBody::ProviderConversationIdentity(
+            provider_conversation_identity_projection(),
+        );
 
         let serialized = serde_json::to_value(
             project_control_record(&body).expect("adapter record should project"),
         )
-        .expect("adapter record should serialize");
+            .expect("adapter record should serialize");
 
         assert_eq!(
             serialized,
@@ -1708,7 +1731,7 @@ mod tests {
             let serialized = serde_json::to_value(
                 project_control_record(&body).expect("adapter record should project"),
             )
-            .expect("adapter record should serialize");
+                .expect("adapter record should serialize");
 
             assert_eq!(
                 serialized,
@@ -1732,7 +1755,7 @@ mod tests {
         let serialized = serde_json::to_value(
             project_control_record(&body).expect("adapter record should project"),
         )
-        .expect("adapter record should serialize");
+            .expect("adapter record should serialize");
 
         assert_eq!(
             serialized,
@@ -1834,14 +1857,16 @@ mod tests {
 
     #[test]
     fn remote_host_attach_refusal_preserves_its_retry_authority_for_the_webview() {
-        let failure =
-            StructuredTerminalAttachFailure::from(AttachError::Session(ClientError::HostRefused {
+        let failure = StructuredTerminalAttachFailure::from(AttachError::Session(
+            ClientError::HostRefused {
                 code: hmux_client::HostErrorCode::TransportClosed,
                 message: "structured terminal projection is inconsistent".into(),
                 retry: RetryDirective::Reconnect,
-            }));
+            },
+        ));
 
-        let serialized = serde_json::to_value(failure).expect("attach failure should serialize");
+        let serialized =
+            serde_json::to_value(failure).expect("attach failure should serialize");
 
         assert_eq!(
             serialized,
@@ -1899,9 +1924,11 @@ mod tests {
 
         assert_eq!(serialized["code"], "hmux_ssh_unreachable");
         assert_eq!(serialized["retryDirective"], "never");
-        assert!(serialized["message"]
-            .as_str()
-            .is_some_and(|message| message.contains("could not reach 127.0.0.1:0 over SSH")));
+        assert!(
+            serialized["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("could not reach 127.0.0.1:0 over SSH"))
+        );
     }
 
     #[test]
@@ -1910,7 +1937,8 @@ mod tests {
             ClientError::TerminalViewportAttachTransportClosed,
         );
 
-        let serialized = serde_json::to_value(failure).expect("attach failure should serialize");
+        let serialized =
+            serde_json::to_value(failure).expect("attach failure should serialize");
 
         assert_eq!(
             serialized,
@@ -2110,7 +2138,12 @@ mod tests {
             owner_id,
             Arc::new(AtomicBool::new(false)),
             |_, _| {
-                StructuredTerminalUpstream::with_writer(Arc::new(SinkWriter), Arc::new(|| {}), 2, 2)
+                StructuredTerminalUpstream::with_writer(
+                    Arc::new(SinkWriter),
+                    Arc::new(|| {}),
+                    2,
+                    2,
+                )
             },
         );
 
@@ -2166,7 +2199,12 @@ mod tests {
             owner_id,
             Arc::new(AtomicBool::new(false)),
             |_, _| {
-                StructuredTerminalUpstream::with_writer(Arc::new(SinkWriter), Arc::new(|| {}), 2, 2)
+                StructuredTerminalUpstream::with_writer(
+                    Arc::new(SinkWriter),
+                    Arc::new(|| {}),
+                    2,
+                    2,
+                )
             },
         );
 
@@ -2242,7 +2280,12 @@ mod tests {
             "pane-stopped",
             Arc::new(AtomicBool::new(false)),
             |_, _| {
-                StructuredTerminalUpstream::with_writer(Arc::new(SinkWriter), Arc::new(|| {}), 2, 2)
+                StructuredTerminalUpstream::with_writer(
+                    Arc::new(SinkWriter),
+                    Arc::new(|| {}),
+                    2,
+                    2,
+                )
             },
         );
         stopped.stop.store(true, Ordering::Release);
@@ -2262,7 +2305,12 @@ mod tests {
             "pane-concurrent",
             Arc::new(AtomicBool::new(false)),
             |_, _| {
-                StructuredTerminalUpstream::with_writer(Arc::new(SinkWriter), Arc::new(|| {}), 2, 2)
+                StructuredTerminalUpstream::with_writer(
+                    Arc::new(SinkWriter),
+                    Arc::new(|| {}),
+                    2,
+                    2,
+                )
             },
         );
         let lease = concurrent.pull.enter().unwrap();
@@ -2322,10 +2370,20 @@ mod tests {
         assert!(overflow.interrupted.load(Ordering::Acquire));
 
         let stop = Arc::new(AtomicBool::new(false));
-        let closed =
-            install_test_attachment(&manager, "observer-closed", "pane-closed", stop, |_, _| {
-                StructuredTerminalUpstream::with_writer(Arc::new(SinkWriter), Arc::new(|| {}), 2, 2)
-            });
+        let closed = install_test_attachment(
+            &manager,
+            "observer-closed",
+            "pane-closed",
+            stop,
+            |_, _| {
+                StructuredTerminalUpstream::with_writer(
+                    Arc::new(SinkWriter),
+                    Arc::new(|| {}),
+                    2,
+                    2,
+                )
+            },
+        );
         {
             let entries = manager.structured_terminals.lock().unwrap();
             entries
@@ -2355,7 +2413,12 @@ mod tests {
             "pane-shared",
             Arc::new(AtomicBool::new(false)),
             |_, _| {
-                StructuredTerminalUpstream::with_writer(Arc::new(SinkWriter), Arc::new(|| {}), 2, 2)
+                StructuredTerminalUpstream::with_writer(
+                    Arc::new(SinkWriter),
+                    Arc::new(|| {}),
+                    2,
+                    2,
+                )
             },
         );
         let successor = manager
@@ -2372,10 +2435,7 @@ mod tests {
 
         let entries = manager.structured_terminals.lock().unwrap();
         assert_eq!(entries.len(), 1);
-        assert_eq!(
-            entries.values().next().unwrap().observer_id(),
-            "observer-successor"
-        );
+        assert_eq!(entries.values().next().unwrap().observer_id(), "observer-successor");
         assert!(!successor.cancelled.load(Ordering::Acquire));
     }
 
@@ -2621,7 +2681,12 @@ mod tests {
             "pane-reload",
             Arc::new(AtomicBool::new(false)),
             |_, _| {
-                StructuredTerminalUpstream::with_writer(Arc::new(SinkWriter), Arc::new(|| {}), 2, 2)
+                StructuredTerminalUpstream::with_writer(
+                    Arc::new(SinkWriter),
+                    Arc::new(|| {}),
+                    2,
+                    2,
+                )
             },
         );
         let detach_guard = predecessor.pull.state.lock().unwrap();
@@ -2668,7 +2733,12 @@ mod tests {
             "pane-reload-chain",
             Arc::new(AtomicBool::new(false)),
             |_, _| {
-                StructuredTerminalUpstream::with_writer(Arc::new(SinkWriter), Arc::new(|| {}), 2, 2)
+                StructuredTerminalUpstream::with_writer(
+                    Arc::new(SinkWriter),
+                    Arc::new(|| {}),
+                    2,
+                    2,
+                )
             },
         );
         let detach_guard = predecessor.pull.state.lock().unwrap();

@@ -188,9 +188,11 @@ mod tests {
 
     #[test]
     fn native_executable_preserves_fresh_and_exact_codex_argv() {
-        let fresh_command =
-            crate::managed_provider_launch::fresh_command("codex", PermissionMode::BypassApprovals)
-                .unwrap();
+        let fresh_command = crate::managed_provider_launch::fresh_command(
+            "codex",
+            PermissionMode::BypassApprovals,
+        )
+        .unwrap();
         let fresh = crate::managed_provider_launch::reviewed_plan_matching_command(
             "codex",
             PermissionMode::BypassApprovals,

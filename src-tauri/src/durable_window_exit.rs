@@ -96,25 +96,17 @@ pub(crate) fn macos_menu_event<R: tauri::Runtime>(
         return;
     }
     let state = app.state::<NativeQuitState>();
-    let copy = state
-        .copy
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .clone();
+    let copy = state.copy.lock()
+        .unwrap_or_else(|error| error.into_inner()).clone();
     let exit_app = app.clone();
     state.confirmation.request(
         |reply| {
-            let mut dialog = app
-                .dialog()
+            let mut dialog = app.dialog()
                 .message(copy.message)
                 .title(copy.title)
-                .buttons(MessageDialogButtons::OkCancelCustom(
-                    copy.confirm,
-                    copy.cancel,
-                ));
+                .buttons(MessageDialogButtons::OkCancelCustom(copy.confirm, copy.cancel));
             let windows = app.webview_windows();
-            if let Some(parent) = windows
-                .values()
+            if let Some(parent) = windows.values()
                 .find(|window| window.is_focused().unwrap_or(false))
             {
                 dialog = dialog.parent(parent);
@@ -129,9 +121,7 @@ pub(crate) fn macos_menu_event<R: tauri::Runtime>(
 enum ExitPhase {
     #[default]
     Idle,
-    ClosingWindows {
-        requested_code: Option<i32>,
-    },
+    ClosingWindows { requested_code: Option<i32> },
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]

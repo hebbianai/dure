@@ -1,5 +1,5 @@
 use hebbian_process_sampler::{
-    process_argv, process_cwd, process_start_time, AgentProvider, SharedProcessSampler,
+    AgentProvider, SharedProcessSampler, process_argv, process_cwd, process_start_time,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -75,8 +75,9 @@ pub(super) fn inspect_provider_under_host(
             "session_conversion_cwd_unavailable: provider cwd is not a directory".to_string(),
         );
     }
-    let host_start_time = process_start_time(host_pid)
-        .ok_or_else(|| "legacy_adoption_source_missing: legacy session host exited".to_string())?;
+    let host_start_time = process_start_time(host_pid).ok_or_else(|| {
+        "legacy_adoption_source_missing: legacy session host exited".to_string()
+    })?;
     let sampler = SharedProcessSampler::host_default().map_err(|_| {
         "legacy_adoption_process_unverified: process sampler is unavailable".to_string()
     })?;
@@ -94,7 +95,9 @@ pub(super) fn inspect_provider_under_host(
             "legacy_adoption_process_unverified: provider process could not be sampled".to_string()
         }
     })?
-    .ok_or_else(|| "legacy_adoption_process_unverified: provider process is missing".to_string())?;
+        .ok_or_else(|| {
+            "legacy_adoption_process_unverified: provider process is missing".to_string()
+        })?;
     if provider.provider.as_str() != expected_provider_id {
         return Err("legacy_adoption_provider_mismatch: sampled provider changed".to_string());
     }
@@ -203,7 +206,8 @@ fn verified_provider_cwd(provider_pid: u32, expected_cwd: &Path) -> Result<PathB
     let provider_cwd = process_cwd(provider_pid)
         .and_then(|path| fs::canonicalize(path).ok())
         .ok_or_else(|| {
-            "conversation_identity_process_unverified: live provider cwd is unavailable".to_string()
+            "conversation_identity_process_unverified: live provider cwd is unavailable"
+                .to_string()
         })?;
     if provider_cwd != expected_cwd {
         return Err(
@@ -231,7 +235,9 @@ fn sample_process_table() -> Result<Vec<ProcessRecord>, String> {
             "legacy_adoption_process_unverified: process table is unavailable".to_string()
         })?;
     if !output.status.success() || output.stdout.len() > MAX_PROCESS_TABLE_BYTES {
-        return Err("legacy_adoption_process_unverified: process table is unavailable".to_string());
+        return Err(
+            "legacy_adoption_process_unverified: process table is unavailable".to_string(),
+        );
     }
     Ok(String::from_utf8_lossy(&output.stdout)
         .lines()
@@ -287,9 +293,11 @@ fn open_paths_for_processes(processes: &[u32]) -> Result<Vec<PathBuf>, String> {
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null()),
         );
-        let Some(output) =
-            fenced_process_inspection(start_time, process_start_time(*pid), inspection)?
-        else {
+        let Some(output) = fenced_process_inspection(
+            start_time,
+            process_start_time(*pid),
+            inspection,
+        )? else {
             continue;
         };
         for line in String::from_utf8_lossy(&output).lines() {
@@ -320,9 +328,11 @@ fn open_paths_for_processes(processes: &[u32]) -> Result<Vec<PathBuf>, String> {
                 "legacy_adoption_process_unverified: provider open files are unavailable"
                     .to_string()
             });
-        let Some(process_paths) =
-            fenced_process_inspection(start_time, process_start_time(*pid), inspection)?
-        else {
+        let Some(process_paths) = fenced_process_inspection(
+            start_time,
+            process_start_time(*pid),
+            inspection,
+        )? else {
             continue;
         };
         for path in process_paths {
@@ -373,25 +383,31 @@ fn bounded_command_output(command: &mut Command) -> Result<Vec<u8>, String> {
                 let _ = child.wait();
                 let _ = reader.join();
                 return Err(
-                    "legacy_adoption_process_unverified: open-file inspection timed out"
-                        .to_string(),
+                    "legacy_adoption_process_unverified: open-file inspection timed out".to_string(),
                 );
             }
         }
     };
     let output = reader
         .join()
-        .map_err(|_| "legacy_adoption_process_unverified: open-file inspection failed".to_string())?
+        .map_err(|_| {
+            "legacy_adoption_process_unverified: open-file inspection failed".to_string()
+        })?
         .map_err(|_| {
             "legacy_adoption_process_unverified: open-file inspection failed".to_string()
         })?;
     if !status.success() || output.len() as u64 > MAX_OPEN_FILE_OUTPUT_BYTES {
-        return Err("legacy_adoption_process_unverified: open-file inspection failed".to_string());
+        return Err(
+            "legacy_adoption_process_unverified: open-file inspection failed".to_string(),
+        );
     }
     Ok(output)
 }
 
-fn exact_codex_conversation(provider_pid: u32, open_paths: &[PathBuf]) -> Result<String, String> {
+fn exact_codex_conversation(
+    provider_pid: u32,
+    open_paths: &[PathBuf],
+) -> Result<String, String> {
     let arguments = process_argv(provider_pid).unwrap_or_default();
     exact_codex_conversation_with_argv(open_paths, &arguments)
 }
@@ -400,12 +416,10 @@ fn exact_codex_conversation_with_argv(
     open_paths: &[PathBuf],
     arguments: &[String],
 ) -> Result<String, String> {
-    if arguments
-        .windows(2)
-        .any(|pair| pair == ["resume", "--last"])
-    {
+    if arguments.windows(2).any(|pair| pair == ["resume", "--last"]) {
         return Err(
-            "conversation_identity_unverified: implicit Codex resume is not pane-local".to_string(),
+            "conversation_identity_unverified: implicit Codex resume is not pane-local"
+                .to_string(),
         );
     }
     let canonical_paths = open_paths
@@ -445,7 +459,8 @@ fn exact_codex_conversation_with_argv(
     }
     if forked_conversation_source_id(arguments)?.is_some() {
         return Err(
-            "conversation_identity_required: Codex fork child rollout is not open yet".to_string(),
+            "conversation_identity_required: Codex fork child rollout is not open yet"
+                .to_string(),
         );
     }
     let conversation_id = resumed_conversation_id(arguments)?;
@@ -515,7 +530,8 @@ fn resolve_fork_conversation(
                     .to_string()
             }
         } else {
-            "conversation_identity_ambiguous: provider has multiple Codex fork children".to_string()
+            "conversation_identity_ambiguous: provider has multiple Codex fork children"
+                .to_string()
         });
     };
     if child.id == source_id {
@@ -526,7 +542,8 @@ fn resolve_fork_conversation(
     }
     if child.parent_id.is_some() || child.codex_home != runtime_home {
         return Err(
-            "conversation_identity_unverified: Codex fork child provenance is invalid".to_string(),
+            "conversation_identity_unverified: Codex fork child provenance is invalid"
+                .to_string(),
         );
     }
     Ok(child.id.clone())
@@ -580,8 +597,7 @@ fn unique_runtime_codex_home(canonical_paths: &HashSet<PathBuf>) -> Result<PathB
         return Err(if homes.is_empty() {
             "conversation_identity_unverified: Codex home evidence is incomplete".to_string()
         } else {
-            "conversation_identity_ambiguous: provider uses multiple Codex runtime homes"
-                .to_string()
+            "conversation_identity_ambiguous: provider uses multiple Codex runtime homes".to_string()
         });
     };
     Ok(home.clone())
@@ -696,7 +712,8 @@ fn session_meta(path: &Path) -> Result<Option<SessionMeta>, String> {
             )
         })
         .ok_or_else(|| {
-            "conversation_identity_unverified: rollout is outside a Codex sessions root".to_string()
+            "conversation_identity_unverified: rollout is outside a Codex sessions root"
+                .to_string()
         })?;
     let codex_home = sessions.parent().ok_or_else(|| {
         "conversation_identity_unverified: Codex sessions root has no home".to_string()
@@ -711,9 +728,8 @@ fn session_meta(path: &Path) -> Result<Option<SessionMeta>, String> {
     if bytes.len() as u64 > MAX_SESSION_META_BYTES {
         return Err("conversation_identity_unverified: session metadata is oversized".to_string());
     }
-    let record: SessionMetaRecord = serde_json::from_slice(&bytes).map_err(|_| {
-        "conversation_identity_unverified: session metadata is malformed".to_string()
-    })?;
+    let record: SessionMetaRecord = serde_json::from_slice(&bytes)
+        .map_err(|_| "conversation_identity_unverified: session metadata is malformed".to_string())?;
     if record.record_type != "session_meta" {
         return Ok(None);
     }
@@ -724,9 +740,8 @@ fn session_meta(path: &Path) -> Result<Option<SessionMeta>, String> {
             .and_then(|value| value.to_str())
             .is_some_and(|name| name.ends_with(&format!("{}.jsonl", record.payload.id)))
     {
-        return Err(
-            "conversation_identity_unverified: session metadata identity is invalid".to_string(),
-        );
+        return Err("conversation_identity_unverified: session metadata identity is invalid"
+            .to_string());
     }
     let parent_id = record
         .payload
@@ -734,10 +749,7 @@ fn session_meta(path: &Path) -> Result<Option<SessionMeta>, String> {
         .pointer("/subagent/thread_spawn/parent_thread_id")
         .and_then(Value::as_str)
         .map(ToString::to_string);
-    if parent_id
-        .as_deref()
-        .is_some_and(|id| !valid_conversation_id(id))
-    {
+    if parent_id.as_deref().is_some_and(|id| !valid_conversation_id(id)) {
         return Err(
             "conversation_identity_unverified: subagent parent identity is invalid".to_string(),
         );
@@ -833,10 +845,7 @@ mod tests {
         let pid = child.id();
         assert!(child.wait().unwrap().success());
 
-        assert_eq!(
-            open_paths_for_processes(&[pid]).unwrap(),
-            Vec::<PathBuf>::new()
-        );
+        assert_eq!(open_paths_for_processes(&[pid]).unwrap(), Vec::<PathBuf>::new());
     }
 
     #[test]
@@ -865,20 +874,22 @@ mod tests {
         let root_id = "019fa342-4698-78b2-a47d-784690b3c756";
         let child_id = "019fa462-8fe7-7680-bec0-07719034abca";
         assert_eq!(
-            resolve_root_conversation(&[
-                SessionMeta {
-                    id: root_id.into(),
-                    parent_id: None,
-                    forked_from_id: None,
-                    codex_home: home.clone(),
-                },
-                SessionMeta {
-                    id: child_id.into(),
-                    parent_id: Some(root_id.into()),
-                    forked_from_id: None,
-                    codex_home: home,
-                },
-            ],)
+            resolve_root_conversation(
+                &[
+                    SessionMeta {
+                        id: root_id.into(),
+                        parent_id: None,
+                        forked_from_id: None,
+                        codex_home: home.clone(),
+                    },
+                    SessionMeta {
+                        id: child_id.into(),
+                        parent_id: Some(root_id.into()),
+                        forked_from_id: None,
+                        codex_home: home,
+                    },
+                ],
+            )
             .unwrap(),
             root_id
         );
@@ -887,20 +898,22 @@ mod tests {
     #[test]
     fn two_independent_open_roots_fail_closed() {
         let home = PathBuf::from("/home/user/.codex");
-        let error = resolve_root_conversation(&[
-            SessionMeta {
-                id: "019fa342-4698-78b2-a47d-784690b3c756".into(),
-                parent_id: None,
-                forked_from_id: None,
-                codex_home: home.clone(),
-            },
-            SessionMeta {
-                id: "019fa462-8fe7-7680-bec0-07719034abca".into(),
-                parent_id: None,
-                forked_from_id: None,
-                codex_home: home,
-            },
-        ])
+        let error = resolve_root_conversation(
+            &[
+                SessionMeta {
+                    id: "019fa342-4698-78b2-a47d-784690b3c756".into(),
+                    parent_id: None,
+                    forked_from_id: None,
+                    codex_home: home.clone(),
+                },
+                SessionMeta {
+                    id: "019fa462-8fe7-7680-bec0-07719034abca".into(),
+                    parent_id: None,
+                    forked_from_id: None,
+                    codex_home: home,
+                },
+            ],
+        )
         .unwrap_err();
         assert!(error.starts_with("conversation_identity_ambiguous"));
     }
@@ -988,13 +1001,8 @@ mod tests {
         .unwrap();
         let state = codex_home.join("state_5.sqlite");
         File::create(&state).unwrap();
-        let arguments = [
-            "codex",
-            "--dangerously-bypass-approvals-and-sandbox",
-            "resume",
-            id,
-        ]
-        .map(ToString::to_string);
+        let arguments = ["codex", "--dangerously-bypass-approvals-and-sandbox", "resume", id]
+            .map(ToString::to_string);
 
         assert_eq!(
             exact_codex_conversation_with_argv(&[state], &arguments).unwrap(),
@@ -1009,7 +1017,9 @@ mod tests {
         let sessions = codex_home.join("sessions/2026/08/02");
         fs::create_dir_all(&sessions).unwrap();
         let source_id = "019fa342-4698-78b2-a47d-784690b3c756";
-        let source = sessions.join(format!("rollout-2026-08-02T00-00-00-{source_id}.jsonl"));
+        let source = sessions.join(format!(
+            "rollout-2026-08-02T00-00-00-{source_id}.jsonl"
+        ));
         let mut source_file = File::create(&source).unwrap();
         writeln!(
             source_file,
@@ -1045,8 +1055,12 @@ mod tests {
         fs::create_dir_all(&sessions).unwrap();
         let source_id = "019fa342-4698-78b2-a47d-784690b3c756";
         let child_id = "019fa462-8fe7-7680-bec0-07719034abca";
-        let source = sessions.join(format!("rollout-2026-08-02T00-00-00-{source_id}.jsonl"));
-        let child = sessions.join(format!("rollout-2026-08-02T00-00-01-{child_id}.jsonl"));
+        let source = sessions.join(format!(
+            "rollout-2026-08-02T00-00-00-{source_id}.jsonl"
+        ));
+        let child = sessions.join(format!(
+            "rollout-2026-08-02T00-00-01-{child_id}.jsonl"
+        ));
         for (path, id, forked_from_id) in [
             (&source, source_id, None),
             (&child, child_id, Some(source_id)),
@@ -1090,8 +1104,12 @@ mod tests {
             codex_home: home.clone(),
         };
 
-        let error = resolve_fork_conversation(std::slice::from_ref(&first_child), source_id, &home)
-            .unwrap_err();
+        let error = resolve_fork_conversation(
+            std::slice::from_ref(&first_child),
+            source_id,
+            &home,
+        )
+        .unwrap_err();
         assert!(error.starts_with("conversation_identity_unverified:"));
 
         let matching_child = SessionMeta {
@@ -1102,9 +1120,12 @@ mod tests {
             id: "019fa662-8fe7-7680-bec0-07719034abcc".into(),
             ..matching_child.clone()
         };
-        let error =
-            resolve_fork_conversation(&[matching_child, second_matching_child], source_id, &home)
-                .unwrap_err();
+        let error = resolve_fork_conversation(
+            &[matching_child, second_matching_child],
+            source_id,
+            &home,
+        )
+        .unwrap_err();
         assert!(error.starts_with("conversation_identity_ambiguous:"));
     }
 
@@ -1214,9 +1235,11 @@ mod tests {
         );
 
         let other = tempfile::tempdir().unwrap();
-        let error =
-            verified_provider_cwd(std::process::id(), &other.path().canonicalize().unwrap())
-                .unwrap_err();
+        let error = verified_provider_cwd(
+            std::process::id(),
+            &other.path().canonicalize().unwrap(),
+        )
+        .unwrap_err();
         assert!(error.starts_with("conversation_identity_mismatch:"));
     }
 }
