@@ -169,7 +169,7 @@ fn a_reaction_is_one_short_token() {
 }
 
 #[test]
-fn one_principal_gives_a_message_only_so_many_kinds() {
+fn one_person_gives_a_message_only_so_many_kinds_their_agents_with_them() {
     let mut world = general();
     for kind in 0..MAX_REACTION_KINDS_BY_ONE {
         world
@@ -190,12 +190,48 @@ fn one_principal_gives_a_message_only_so_many_kinds() {
             Ok(Reply::Done)
         );
     }
-    // Taking one back makes room for another of his own.
+    // What his agents give counts with what he gives, as their files do:
+    // seating more agents gives him no more kinds. One of his kinds given
+    // again by his agent is no new kind of his.
+    for name in ["bot", "helper"] {
+        let agent = world.register("prn-theo", name, None);
+        world.seat("prn-theo", "general", &agent).expect("seated");
+    }
+    let as_agent = |world: &mut World, name: &str, emoji: &str| {
+        world.as_agent("prn-theo", name, NOW, react("general", 1, emoji, true))
+    };
+    let written = world.host.written();
+    for name in ["bot", "helper"] {
+        assert_eq!(
+            as_agent(&mut world, name, &format!("from-{name}")),
+            Err(LinkRefusal::Host(Refusal::TooManyReactions))
+        );
+    }
+    assert_eq!(world.host.written(), written);
+    assert_eq!(as_agent(&mut world, "bot", "k1"), Ok(Reply::Done));
+    // Taking one back makes room for another of his own, or of an agent
+    // of his.
     world
         .run("prn-theo", react("general", 1, "k0", false))
         .expect("taken back");
     assert_eq!(
         world.run("prn-theo", react("general", 1, "one-more", true)),
+        Ok(Reply::Done)
+    );
+    assert_eq!(
+        as_agent(&mut world, "helper", "from-helper"),
+        Err(LinkRefusal::Host(Refusal::TooManyReactions))
+    );
+    // Mina's agent has Mina's kinds, not Theo's.
+    let lead = world.register("prn-mina", "lead", None);
+    world.seat("prn-mina", "general", &lead).expect("seated");
+    assert_eq!(
+        world.as_agent(
+            "prn-mina",
+            "lead",
+            NOW,
+            react("general", 1, "from-lead", true)
+        ),
         Ok(Reply::Done)
     );
 }

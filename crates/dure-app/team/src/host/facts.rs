@@ -72,11 +72,15 @@ pub trait HostFacts: PolicyFacts {
     /// The file its uploader sent under `client_id`, if it arrived before.
     fn upload_by_client(&self, uploader: &PrincipalId, client_id: &ClientId) -> Option<Upload>;
 
-    /// The bytes of every file kept for `member`, whether a message carries
-    /// it yet or not. One number a store keeps for each member as files
-    /// come and go: asked on every upload, it is not a sum over their
-    /// files.
-    fn stored_bytes(&self, member: &PrincipalId) -> u64;
+    /// What every file kept for `member` weighs, whether a message carries
+    /// it yet or not: each file's bytes rounded up to the kibibyte
+    /// ([`kibibytes`](crate::admission::kibibytes)), and those added up. A
+    /// total of bytes rounded once would let files of one byte stop
+    /// counting.
+    ///
+    /// One number a store keeps for each member as files come and go:
+    /// asked on every upload, it is not a sum over their files.
+    fn stored_kibibytes(&self, member: &PrincipalId) -> u32;
 
     /// Whether the disk the store writes to has less free than the host
     /// keeps free. The floor is the machine's, so the store says this and
