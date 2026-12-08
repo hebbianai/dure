@@ -13,7 +13,7 @@
 //! writes what is pending before the lock goes.
 
 use crate::{ControlPlaneError, private_record};
-use dure_phone_hub::layout::{LayoutState, RemoteHost, SessionPlacement, SidebarLayout};
+use dure_phone_hub::layout::{ChatAgent, LayoutState, RemoteHost, SessionPlacement, SidebarLayout};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -27,9 +27,9 @@ const VERSION: u16 = 1;
 /// (`dure_hub_protocol::frame::MAX_CATALOG_BYTES`), so it is never larger.
 const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 
-/// The file: the kept seats, the group order and each remote box by its id
-/// and name. Unknown fields are ignored, so a later field needs no new
-/// version.
+/// The file: the kept seats, the group order, each remote box by its id and
+/// name, and each chat agent by its ids. Unknown fields are ignored, so a
+/// later field needs no new version.
 #[derive(Deserialize, Serialize)]
 struct KeptFile {
     screen_layout_version: u16,
@@ -37,6 +37,8 @@ struct KeptFile {
     desktop_order: Vec<String>,
     #[serde(default)]
     remote_hosts: Vec<RemoteHost>,
+    #[serde(default)]
+    chat_agents: Vec<ChatAgent>,
 }
 
 pub(crate) struct KeptLayout {
@@ -134,9 +136,13 @@ impl KeptLayout {
         if let Some(thread) = thread {
             let _ = thread.join();
         }
-        // The next host reads the file: a write that failed is tried again.
-        let unwritten = self.writer.pending().unwritten.take();
-        if let Some(kept) = unwritten {
+        // The next host reads the file: what no writer thread wrote, or a
+        // write that failed, is written now.
+        let left = {
+            let mut pending = self.writer.pending();
+            pending.next.take().or_else(|| pending.unwritten.take())
+        };
+        if let Some(kept) = left {
             self.writer.write(&kept);
         }
     }
@@ -226,7 +232,7 @@ fn read(path: &Path) -> Result<SidebarLayout, ControlPlaneError> {
         placements: file.placements,
         desktop_order: file.desktop_order,
         remote_hosts: file.remote_hosts,
-        ..SidebarLayout::default()
+        chat_agents: file.chat_agents,
     })
 }
 
@@ -238,6 +244,7 @@ fn write(path: &Path, kept: &SidebarLayout) -> Result<(), ControlPlaneError> {
             placements: kept.placements.clone(),
             desktop_order: kept.desktop_order.clone(),
             remote_hosts: kept.remote_hosts.clone(),
+            chat_agents: kept.chat_agents.clone(),
         },
     )
 }
@@ -339,6 +346,29 @@ mod tests {
         assert_eq!(KeptLayout::open(&directory).layout().get(), layout.kept());
     }
 
+    /// A chat agent the sidebar shows is kept by its ids, so a phone that
+    /// still shows one hears that only the app reaches it, after a restart
+    /// too.
+    #[test]
+    fn the_next_host_reads_the_chat_agents_the_sidebar_shows() {
+        let home = home();
+        let directory = home.path().join("phone-hub");
+        let kept = KeptLayout::open(&directory);
+        let mut layout = seated("Fix the build", "working");
+        layout.chat_agents = vec![ChatAgent {
+            agent_id: "agent-2".into(),
+            backend_profile_id: "remote".into(),
+            provider_id: "codex".into(),
+            name: None,
+        }];
+        kept.publish(layout.clone());
+        kept.close();
+        assert_eq!(
+            KeptLayout::open(&directory).layout().get().chat_agents,
+            layout.chat_agents
+        );
+    }
+
     /// An app that has not published yet sends the layout it starts with,
     /// which has nothing in it. That never replaces what is kept.
     #[test]
@@ -429,17 +459,16 @@ mod tests {
 
         crate::ensure_owner_subdirectory(home.path(), "phone-hub").unwrap();
         kept.publish(seated("Fix the build", "idle"));
-        for _ in 0..500 {
-            if directory.join(FILE).exists() {
-                break;
+        // Before close, which tries a failed write again by itself.
+        let written = (0..500).any(|_| {
+            let written = read(&directory.join(FILE))
+                .is_ok_and(|layout| layout == seated("Fix the build", "working").kept());
+            if !written {
+                std::thread::sleep(std::time::Duration::from_millis(10));
             }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        kept.close();
-        assert_eq!(
-            KeptLayout::open(&directory).layout().get(),
-            seated("Fix the build", "working").kept()
-        );
+            written
+        });
+        assert!(written, "the next publish did not write the layout");
     }
 
     /// A write that failed is tried once more before the host lets go, so
@@ -456,6 +485,29 @@ mod tests {
         kept.close();
         assert_eq!(
             KeptLayout::open(&directory).layout().get(),
+            seated("Fix the build", "working").kept()
+        );
+    }
+
+    /// A writer thread that could not start wrote nothing: closing writes the
+    /// newest layout, so the next host reads it.
+    #[test]
+    fn closing_writes_what_no_writer_thread_wrote() {
+        let home = home();
+        let directory = home.path().join("phone-hub");
+        let kept = KeptLayout {
+            layout: Arc::default(),
+            writer: Arc::new(Writer {
+                path: directory.join(FILE),
+                pending: Mutex::default(),
+                wake: Condvar::new(),
+            }),
+            thread: Mutex::new(None),
+        };
+        kept.publish(seated("Fix the build", "working"));
+        kept.close();
+        assert_eq!(
+            read(&directory.join(FILE)).unwrap(),
             seated("Fix the build", "working").kept()
         );
     }
