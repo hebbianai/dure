@@ -7,11 +7,13 @@
 //! that module builds. The device client, the commands, the join and the OS
 //! presence check build on it.
 
+mod client;
 mod keys;
 mod keystore;
 mod record;
 mod seal;
 
+pub use client::{Answered, ClientError, DeviceClient};
 pub use keys::{KeysError, OrganizationKeys};
 pub use keystore::{Class, Keystore, KeystoreError};
 pub use record::{Host, Joined, Kept, Organizations, Progress, RecordError};
