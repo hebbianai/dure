@@ -98,6 +98,7 @@ fn device(id: &str, of: &str, key_of: u8) -> Device {
         keystore: keystore(),
         added_at_ms: NOW,
         certificate: None,
+        uses: 0,
     }
 }
 
@@ -234,9 +235,11 @@ fn transitions() -> Vec<Vec<Change>> {
     let mut greeted = invite("inv-greeted", 53, NOW + DAY);
     greeted.hellos = MAX_INVITE_HELLOS;
     // A host that went back to an older copy may have given one key to two
-    // devices: the one first by its id answers for it.
+    // devices: the one first by its id answers for it. It comes back on
+    // record with the hellos it had counted.
     let restored = Device {
         id: device_id("mdev-aaa"),
+        uses: 4,
         ..device("mdev-zoe", "prn-zoe", 103)
     };
     let removal = identity::Change::Removal {
@@ -280,7 +283,19 @@ fn transitions() -> Vec<Vec<Change>> {
             principal: principal("prn-theo"),
             join: Box::new(join("inv-theo", "prn-theo", 2, true)),
         }],
-        vec![let_in(2, "prn-theo", 2, member_role())],
+        vec![
+            let_in(2, "prn-theo", 2, member_role()),
+            // Theo's device said hello three times; a device the host never
+            // had changes nothing.
+            Change::UseDevice {
+                device: device_id("mdev-theo"),
+                uses: 3,
+            },
+            Change::UseDevice {
+                device: device_id("mdev-none"),
+                uses: 5,
+            },
+        ],
         vec![
             person("prn-eve", 3, member_role(), None),
             Change::AddDevice(device("mdev-eve", "prn-eve", 103)),
@@ -397,7 +412,10 @@ fn same_membership(memory: &dyn HostFacts, store: &dyn HostFacts) {
                 memory.uncertified(after, limit),
                 "{id}, {limit}"
             );
-            assert_eq!(store.devices_of(&id, limit), memory.devices_of(&id, limit));
+            assert_eq!(
+                store.devices_of(&id, NOW, limit),
+                memory.devices_of(&id, NOW, limit)
+            );
         }
     }
     for limit in [0, 1, 3, 50] {

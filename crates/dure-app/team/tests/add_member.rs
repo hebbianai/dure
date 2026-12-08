@@ -278,6 +278,27 @@ fn what_someone_is_added_as_is_what_the_organization_gives_them_now() {
     assert_eq!(world.run("prn-vera", hello), Err(denied_reading()));
 }
 
+/// A place that ran out is none, though its row is still stored.
+#[test]
+fn someone_whose_place_in_the_channel_ran_out_is_added_again() {
+    use support::world::member_row;
+
+    let mut world = private();
+    let mut lapsed = member_row("r-zoe-plans", "prn-zoe", "plans");
+    lapsed.condition.expires_at_ms = Some(NOW);
+    world.host.policy_facts().add_row(lapsed);
+    assert_eq!(reads(&world, "prn-zoe", "plans"), Err(denied_reading()));
+    for writes in [true, false] {
+        let written = world.host.written();
+        assert_eq!(
+            world.run("prn-theo", add("plans", "prn-zoe")),
+            Ok(Reply::Done)
+        );
+        assert_eq!(world.host.written() > written, writes);
+        assert_eq!(reads(&world, "prn-zoe", "plans"), Ok(1));
+    }
+}
+
 #[test]
 fn whoever_leaves_reads_no_more_whatever_put_them_there() {
     let mut world = private();

@@ -31,7 +31,7 @@ struct Case {
 fn the_redactor_does_what_the_vectors_say() {
     let vectors: Vectors = serde_json::from_str(include_str!("../testdata/redaction-v1.json"))
         .expect("the vectors parse");
-    assert!(vectors.cases.len() >= 44);
+    assert!(vectors.cases.len() >= 100);
     for case in vectors.cases {
         let expected = case.redacted.as_ref().unwrap_or(&case.text);
         // A case that names what was found changes the text, and one that
@@ -212,6 +212,15 @@ fn a_text_is_measured_as_it_is_kept() {
     assert_eq!(
         world.as_agent("prn-theo", "bot", NOW, from_agent),
         Err(LinkRefusal::Host(Refusal::InvalidBody("too_long".into())))
+    );
+    // A backend that takes nothing out sends it as written. The host takes
+    // out what it keeps, and measures that too.
+    let from_agent = world.message("general", None, long.trim_end(), &[]);
+    assert_eq!(
+        world
+            .host
+            .run(&world.policy, &bot_unredacted(&world), &from_agent),
+        Err(Refusal::InvalidBody("too_long".into()))
     );
     // A person's is kept as written, so it is measured as written.
     world.post("prn-theo", "general", None, long.trim_end(), &[]);

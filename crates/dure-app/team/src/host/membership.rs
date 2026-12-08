@@ -40,8 +40,12 @@ impl Draft<'_> {
     /// organization gives them now, in place of the one they had when it
     /// was opened. So someone written to while they only viewed the
     /// organization writes there once they take part in it, and someone
-    /// who no longer does reads only.
+    /// who no longer does reads only. Someone who has no place in the
+    /// organization any more is given none.
     fn place_again(&mut self, person: &PrincipalId, dm: &ResourceRef) -> Result<(), Refusal> {
+        if !self.may(person, action::ORGANIZATION_READ) {
+            return Ok(());
+        }
         let place = self.place_of(person);
         if self.holds(person, place, dm) {
             return Ok(());

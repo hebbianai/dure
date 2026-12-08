@@ -83,10 +83,11 @@ pub trait HostFacts: PolicyFacts + Membership {
 
     fn conversation(&self, id: &ResourceId) -> Option<Conversation>;
 
-    /// The devices of `principal` that are in use, in the order of their
-    /// ids, at most `limit`. One that was revoked is not among them: it
-    /// takes no place of one that is in use.
-    fn devices_of(&self, principal: &PrincipalId, limit: usize) -> Vec<DeviceId>;
+    /// The devices of `principal` that are in use at `now_ms`
+    /// ([`DeviceFacts::in_use`](crate::principal::DeviceFacts::in_use)), in
+    /// the order of their ids, at most `limit`. One that was revoked or ran
+    /// out is not among them: it takes no place of one that is in use.
+    fn devices_of(&self, principal: &PrincipalId, now_ms: i64, limit: usize) -> Vec<DeviceId>;
 
     fn channel_named(&self, name: &str) -> Option<ResourceId>;
 

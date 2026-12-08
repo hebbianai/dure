@@ -19,7 +19,8 @@ pub struct Link<'a> {
     pub host: &'a mut MemoryHost,
     pub home: &'a mut MemoryHome,
     /// The backend's person, as the organization knows them. A link proves
-    /// its person and its backend and nothing more: it is never attested.
+    /// its person and its backend. Only what the person asks themselves can
+    /// be confirmed ([`Link::as_person`]).
     pub person: PrincipalId,
 }
 
@@ -147,17 +148,18 @@ impl Link<'_> {
                     Settlement::Held
                 }
                 // The host sends again what it has no word of. It is told
-                // what is so now, not that it was taken.
-                Receipt::Duplicate { waiting: true } => Settlement::Held,
-                Receipt::Duplicate { waiting: false } => Settlement::Taken,
+                // what is so now.
+                Receipt::Duplicate { settlement } => settlement,
                 Receipt::Refused(_) => Settlement::Refused,
             };
             let settle = Command::Settle {
                 delivery: deliver.delivery.id.clone(),
                 settlement,
             };
-            // A settlement the host refuses leaves the delivery pending, and
-            // it is carried again next time.
+            // A settlement the host never hears leaves the delivery pending,
+            // and it is carried again next time. One that the host withdrew
+            // meanwhile is not: whatever carries settlements says this one
+            // again until it is heard.
             let _ = self.host.run(self.policy, &self.caller(now_ms), &settle);
         }
         inbox

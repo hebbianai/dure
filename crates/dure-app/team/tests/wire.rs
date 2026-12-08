@@ -168,6 +168,114 @@ fn a_query_and_a_reply_keep_their_shape() {
     );
 }
 
+/// What a request relies on is checked by name, and the first thing that is
+/// missing is said.
+#[test]
+fn a_request_that_relies_on_what_is_missing_is_refused_by_its_name() {
+    use dure_team::host::{FEATURES, speaks};
+
+    let names = |names: &[&str]| -> Vec<String> { names.iter().map(|it| it.to_string()).collect() };
+    assert_eq!(speaks(&[]), Ok(()));
+    assert_eq!(speaks(&names(FEATURES)), Ok(()));
+    let missing = |feature: &str| {
+        Err(Refusal::FeatureMissing {
+            feature: feature.to_string(),
+        })
+    };
+    let asked = names(&["members.v1", "polls.v1", "watch.v9"]);
+    assert_eq!(speaks(&asked), missing("polls.v1"));
+    assert_eq!(speaks(&names(&["members.v"])), missing("members.v"));
+}
+
+/// Only what makes something has an id of its sender's.
+#[test]
+fn a_command_that_makes_something_names_its_client_id() {
+    let made = [
+        json!({"do": "create_channel", "name": "x", "visibility": "open", "clientId": "c-7"}),
+        json!({"do": "post", "conversation": "general", "body": "x", "clientId": "c-7"}),
+    ];
+    let given = ClientId::new("c-7").expect("valid");
+    for document in made {
+        let command: Command = serde_json::from_value(document).expect("decodes");
+        assert_eq!(command.client_id(), Some(&given));
+    }
+    let upload = Command::Upload {
+        conversation: conversation("general"),
+        name: "plan.txt".to_string(),
+        received: dure_team::file::Received {
+            media_type: "text/plain".to_string(),
+            bytes: 1,
+            sha256: "0".repeat(64),
+        },
+        client_id: given.clone(),
+    };
+    assert_eq!(upload.client_id(), Some(&given));
+    let join: Command =
+        serde_json::from_value(json!({"do": "join", "conversation": "general", "clientId": "c-7"}))
+            .expect("decodes");
+    assert_eq!(join.client_id(), None);
+}
+
+/// One name in a document that this build does not know does not cost the
+/// document.
+#[test]
+fn a_name_a_newer_peer_puts_within_a_request_reads_as_unknown() {
+    use dure_team::admission::LimitPlace;
+
+    let ask = |range: serde_json::Value| {
+        let document = json!({
+            "read": "timeline", "conversation": "general", "range": range, "limit": 5,
+        });
+        serde_json::from_value::<Query>(document).map(|query| match query {
+            Query::Timeline { range, .. } => range,
+            other => panic!("a timeline: {other:?}"),
+        })
+    };
+    for (range, document) in [
+        (Range::Latest, json!("latest")),
+        (Range::Before(5), json!({"before": 5})),
+        (Range::After(0), json!({"after": 0})),
+    ] {
+        assert_eq!(serde_json::to_value(range).expect("encodes"), document);
+        assert_eq!(ask(document).expect("decodes"), range);
+    }
+    for newer in [json!({"around": 5}), json!("unread"), json!({"since": "x"})] {
+        assert_eq!(ask(newer).expect("decodes"), Range::Unknown);
+    }
+    for wrong in [
+        json!({"before": "x"}),
+        json!("before"),
+        json!({"latest": 5}),
+        json!({}),
+        json!({"before": 5, "after": 1}),
+        json!(5),
+    ] {
+        assert!(ask(wrong.clone()).is_err(), "{wrong}");
+    }
+    let mut world = World::harbor();
+    world.channel("prn-mina", "general", Visibility::Open);
+    let query = Query::Timeline {
+        conversation: conversation("general"),
+        range: Range::Unknown,
+        limit: 5,
+    };
+    assert_eq!(world.ask("prn-mina", query), Err(Refusal::Unsupported));
+
+    let newer = json!({
+        "do": "set_limit", "limit": "agent.posts", "place": {"for": "team", "id": "x"}, "to": null,
+    });
+    let command: Command = serde_json::from_value(newer).expect("decodes");
+    let Command::SetLimit { place, .. } = &command else {
+        panic!("a limit: {command:?}");
+    };
+    assert_eq!(place, &LimitPlace::Unknown);
+    assert_eq!(world.run("prn-mina", command), Err(Refusal::Unsupported));
+    assert_eq!(
+        serde_json::from_value::<HomeRefusal>(json!("out_of_office")).expect("decodes"),
+        HomeRefusal::Unknown
+    );
+}
+
 #[test]
 fn a_state_a_newer_peer_names_reads_as_unknown() {
     let state: DeliveryState = serde_json::from_value(json!("snoozed")).expect("decodes");

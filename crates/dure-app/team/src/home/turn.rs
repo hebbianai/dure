@@ -107,9 +107,22 @@ pub fn observe(facts: &dyn HomeFacts, agent: &AgentRef, observed: &Observed) -> 
 /// where the agent is afterwards. A turn that is not running is left as it
 /// is.
 fn end(facts: &dyn HomeFacts, agent: &AgentRef, turn: Turn, moved: &mut Moved) -> Turn {
-    let Turn::Running { origin: last, .. } = turn else {
-        return turn;
-    };
+    match turn {
+        Turn::Running { origin: last, .. } => release(facts, agent, last, false, moved),
+        turn => turn,
+    }
+}
+
+/// Gives the agent the oldest thing that waits, and what belongs to the same
+/// request. With nothing waiting it is idle, and last worked under `last`.
+/// `gone` says whether it is there to read what it gets.
+pub(super) fn release(
+    facts: &dyn HomeFacts,
+    agent: &AgentRef,
+    last: Origin,
+    gone: bool,
+    moved: &mut Moved,
+) -> Turn {
     let mut next: Option<Origin> = None;
     for held in facts.held(agent) {
         let (origin, released) = match &held {
@@ -140,14 +153,11 @@ fn end(facts: &dyn HomeFacts, agent: &AgentRef, turn: Turn, moved: &mut Moved) -
         moved.inbox.push(released);
         next.get_or_insert(origin);
     }
-    next.map_or(Turn::Idle { last }, |origin| Turn::Claimed {
-        origin,
-        gone: false,
-    })
+    next.map_or(Turn::Idle { last }, |origin| Turn::Claimed { origin, gone })
 }
 
 fn drop_held(agent: &AgentRef, held: &Held, moved: &mut Moved) {
-    moved.changes.push(HomeChange::Release {
+    moved.changes.push(HomeChange::Drop {
         agent: agent.clone(),
         held: held.id(),
     });

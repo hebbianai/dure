@@ -86,13 +86,18 @@ impl Draft<'_> {
         });
     }
 
-    /// Puts the device of someone on record who is, with their word on it.
+    /// Puts the device of someone on record who is, with their word on it. One
+    /// that was on record with the same key goes on counting its uses: the
+    /// count only rises.
     pub(super) fn add_device(
         &mut self,
         device: MemberDevice,
         certificate: Option<DeviceCertificate>,
     ) {
+        let known = self.host.facts.device_record(&device.device);
+        let same = known.filter(|known| known.key == device.device_key);
         self.changes.push(Change::AddDevice(Device {
+            uses: same.map_or(0, |known| known.uses),
             id: device.device,
             principal: device.principal,
             key: device.device_key,
@@ -129,7 +134,10 @@ impl Draft<'_> {
     /// Closes what `person` has open, once their standing has ended.
     pub(super) fn disconnect(&mut self, person: &PrincipalId) {
         self.effects.push(Effect::CloseConnections {
-            devices: self.host.facts.devices_of(person, MAX_DEVICES_ASKED),
+            devices: self
+                .host
+                .facts
+                .devices_of(person, self.context.now_ms, MAX_DEVICES_ASKED),
         });
     }
 }
@@ -174,9 +182,9 @@ impl Host<'_> {
         }
     }
 
-    pub(super) fn devices_of(&self, person: &PrincipalId) -> Vec<Device> {
+    pub(super) fn devices_of(&self, person: &PrincipalId, now_ms: i64) -> Vec<Device> {
         self.facts
-            .devices_of(person, MAX_DEVICES_ASKED)
+            .devices_of(person, now_ms, MAX_DEVICES_ASKED)
             .iter()
             .filter_map(|id| self.facts.device_record(id))
             .collect()
@@ -184,7 +192,7 @@ impl Host<'_> {
 
     /// The device the caller is on, which must be one of their own.
     pub(super) fn own_device(&self, caller: &Caller) -> Result<Device, Refusal> {
-        self.devices_of(&caller.principal)
+        self.devices_of(&caller.principal, caller.context.now_ms)
             .into_iter()
             .find(|device| Some(&device.id) == caller.device.as_ref())
             .ok_or(DenyReason::Device.into())
