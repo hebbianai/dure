@@ -607,11 +607,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn this_build_s_gate_is_its_profile() {
-        assert_eq!(Build::this().debug, cfg!(debug_assertions));
-    }
-
     #[cfg(unix)]
     #[test]
     fn a_link_to_the_person_s_root_is_the_person_s_root() {

@@ -20,6 +20,7 @@ use dure_team::id::{DeviceId, KeystoreClass, OrgId, PrincipalId};
 use dure_team::identity::{KeyUses, PublicKey};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 
 use super::keys::{KeysError, OrganizationKeys};
 use super::keystore::{Class, Keystore, KeystoreError};
@@ -169,23 +170,42 @@ fn unreadable(error: impl fmt::Display) -> RecordError {
 }
 
 /// The file as written. Its version comes first, so another version is known
-/// before anything else in it is read.
+/// before anything else in it is read. `joined` stays the bytes the seal
+/// covers.
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Saved {
     version: u32,
     id: String,
     generation: u64,
-    joined: Joined,
-    /// The seal's tag over `joined` as this generation of this record.
+    joined: Box<RawValue>,
+    /// The seal's tag over `joined`, as this generation of this record.
     seal: String,
+}
+
+/// Where one record is, and where its next generation waits.
+struct Files {
+    current: PathBuf,
+    next: PathBuf,
+}
+
+#[derive(Clone, Copy)]
+enum Lock {
+    Read,
+    Write,
 }
 
 /// The records of one app home, sealed in its keystore.
 ///
-/// Each write replaces a whole file, so a crash leaves the old record or the
-/// new one. Writes to one record come from one place at a time; the device
-/// client keeps that order.
+/// A write is staged beside its record, sealed with a new item of the next
+/// generation; then the item of the generation before is deleted; then the
+/// staged file takes the record's place. That deletion is when the write
+/// happens. Before it the record is the older file; after it only the staged
+/// one holds, and the next read finishes the write. So no older copy holds
+/// once a write has happened, whatever stops in between.
+///
+/// One write at a time, also across processes: a lock file in the
+/// directory orders them, and reads wait for a write to end.
 #[derive(Clone, Debug)]
 pub struct Organizations {
     directory: PathBuf,
@@ -205,39 +225,30 @@ impl Organizations {
     /// is the host's choice, and the keys made for it stay with the first.
     pub fn add(&self, joined: Joined) -> Result<Kept, RecordError> {
         joined.check(&self.keystore)?;
+        let _lock = self.lock(Lock::Write)?;
         if self.holds(&joined.organization)? {
             return Err(RecordError::Exists);
         }
-        let kept = Kept {
-            id: new_id()?,
-            generation: 1,
-            joined: as_saved(&joined)?,
-        };
-        let seal =
-            Seal::add(&self.keystore, &kept.id, kept.generation).map_err(RecordError::Keystore)?;
-        self.write(&kept, &seal, |file, path| {
-            file.persist_noclobber(path)
-                .map(drop)
-                .map_err(|error| io(error.error))
-        })
-        .inspect_err(|_| {
-            let _ = Seal::remove(&self.keystore, &kept.id, kept.generation);
-        })?;
+        let kept = next(new_id()?, 1, &joined)?;
+        self.stage(&kept)?;
+        self.place(&kept);
         Ok(kept)
     }
 
-    /// Every record in this home, in the order of their files. One that
+    /// Every record in this home, in the order of their names. One that
     /// can't be read, or fails its check, is in the list as its error.
     pub fn list(&self) -> Result<Vec<Result<Kept, RecordError>>, RecordError> {
-        Ok(self.files()?.iter().map(|path| self.open(path)).collect())
+        let _lock = self.lock(Lock::Read)?;
+        Ok(self.ids()?.iter().map(|id| self.open(id)).collect())
     }
 
     /// The record of `organization`, compared byte for byte. One that names
     /// it and fails its check is that error.
     pub fn find(&self, organization: &OrgId) -> Result<Option<Kept>, RecordError> {
-        for path in self.files()? {
-            if names(&path, organization) {
-                return self.open(&path).map(Some);
+        let _lock = self.lock(Lock::Read)?;
+        for id in self.ids()? {
+            if self.names(&id, organization)? {
+                return self.open(&id).map(Some);
             }
         }
         Ok(None)
@@ -257,141 +268,122 @@ impl Organizations {
     /// Writes how far the device has come, as the next generation of the
     /// record as it is kept now. The pins stay as they were added.
     pub fn record_progress(&self, kept: &Kept, progress: Progress) -> Result<Kept, RecordError> {
-        let current = self.open(&self.path(&kept.id)?)?;
-        let next = Kept {
-            generation: current.generation + 1,
-            joined: as_saved(&Joined {
-                progress,
-                ..current.joined
-            })?,
-            id: current.id,
+        let _lock = self.lock(Lock::Write)?;
+        let current = self.open(&kept.id)?;
+        let joined = Joined {
+            progress,
+            ..current.joined
         };
-        let seal =
-            Seal::add(&self.keystore, &next.id, next.generation).map_err(RecordError::Keystore)?;
-        self.write(&next, &seal, |file, path| {
-            file.persist(path)
-                .map(drop)
-                .map_err(|error| io(error.error))
-        })
-        .inspect_err(|_| {
-            let _ = Seal::remove(&self.keystore, &next.id, next.generation);
-        })?;
-        // Until this item is gone the older file still holds; reading the
-        // record deletes it again if this fails.
-        let _ = Seal::remove(&self.keystore, &next.id, current.generation);
+        let next = next(current.id, current.generation + 1, &joined)?;
+        self.stage(&next)?;
+        // The write happens here.
+        if let Err(error) = Seal::remove(&self.keystore, &next.id, current.generation) {
+            self.unstage(&next);
+            return Err(RecordError::Keystore(error));
+        }
+        self.place(&next);
         Ok(next)
     }
 
     /// Deletes the record and its seal. Only a record whose seal holds is
     /// deleted: trusted state that fails its check drops nothing.
     pub fn forget(&self, kept: &Kept) -> Result<(), RecordError> {
-        let path = self.path(&kept.id)?;
-        let generation = match self.open(&path) {
+        let _lock = self.lock(Lock::Write)?;
+        let generation = match self.open(&kept.id) {
             Ok(current) => current.generation,
-            Err(RecordError::Io(_)) if !path.exists() => kept.generation,
+            Err(RecordError::Missing) => kept.generation,
             Err(error) => return Err(error),
         };
-        match std::fs::remove_file(&path) {
-            Ok(()) => sync_directory(&self.directory)?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(io(error)),
-        }
-        // A write cut short may have left the next generation's item.
+        // The record ends here: without these items no copy of it holds. A
+        // write cut short may have left the next generation's.
         for generation in [generation, generation + 1] {
             Seal::remove(&self.keystore, &kept.id, generation).map_err(RecordError::Keystore)?;
         }
+        let files = self.files(&kept.id)?;
+        for path in [&files.next, &files.current] {
+            match std::fs::remove_file(path) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(io(error))
+                }
+                _ => {}
+            }
+        }
+        let _ = sync_directory(&self.directory);
         Ok(())
     }
 
-    fn holds(&self, organization: &OrgId) -> Result<bool, RecordError> {
-        Ok(self.files()?.iter().any(|path| names(path, organization)))
+    /// The record `id` as it is now. A staged generation that holds is the
+    /// newest one, and reading it finishes its write; one that does not hold
+    /// was undone, or is not this app's, and the record is its own file.
+    fn open(&self, id: &str) -> Result<Kept, RecordError> {
+        let files = self.files(id)?;
+        match self.open_file(&files.next, id) {
+            Ok(next) => self.finish(&next, &files).map(|()| next),
+            Err(_) => self.open_file(&files.current, id),
+        }
     }
 
-    fn files(&self) -> Result<Vec<PathBuf>, RecordError> {
-        let entries = match std::fs::read_dir(&self.directory) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(error) => return Err(io(error)),
-        };
-        let mut files = entries
-            .map(|entry| entry.map(|entry| entry.path()).map_err(io))
-            .collect::<Result<Vec<_>, _>>()?;
-        files.retain(|path| {
-            path.extension()
-                .is_some_and(|extension| extension == "json")
-        });
-        files.sort();
-        Ok(files)
-    }
-
-    /// Reads a record and checks its seal before anything in it is used.
-    fn open(&self, path: &Path) -> Result<Kept, RecordError> {
+    /// Reads one file and checks its seal before anything in it is used.
+    fn open_file(&self, path: &Path, id: &str) -> Result<Kept, RecordError> {
         #[derive(Deserialize)]
         struct Version {
             version: u32,
         }
-        let bytes = std::fs::read(path).map_err(io)?;
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Err(RecordError::Missing);
+            }
+            Err(error) => return Err(io(error)),
+        };
         let Version { version } = serde_json::from_slice(&bytes).map_err(unreadable)?;
         if version != VERSION {
             return Err(RecordError::Version(version));
         }
         let saved: Saved = serde_json::from_slice(&bytes).map_err(unreadable)?;
-        if !is_id(&saved.id) || self.path(&saved.id)? != path {
+        if saved.id != id {
             return Err(RecordError::Misplaced);
         }
+        let joined: Joined = serde_json::from_str(saved.joined.get()).map_err(unreadable)?;
         // Another build's seal is another build's item: reading it could
         // make the system ask whether this build may.
-        if Class::named(&saved.joined.keystore_class) != Some(self.keystore.class()) {
+        if Class::named(&joined.keystore_class) != Some(self.keystore.class()) {
             return Err(RecordError::OtherBuild);
         }
         let seal =
-            Seal::read(&self.keystore, &saved.id, saved.generation).map_err(
-                |error| match error {
-                    Unsealed::Broken => RecordError::Tampered,
-                    Unsealed::Keystore(error) => RecordError::Keystore(error),
-                },
-            )?;
-        let body = serde_json::to_vec(&saved.joined).map_err(io)?;
-        if !seal.holds(&saved.id, saved.generation, &body, &saved.seal) {
+            Seal::read(&self.keystore, id, saved.generation).map_err(|error| match error {
+                Unsealed::Broken => RecordError::Tampered,
+                Unsealed::Keystore(error) => RecordError::Keystore(error),
+            })?;
+        let body = saved.joined.get().as_bytes();
+        if !seal.holds(id, saved.generation, body, &saved.seal) {
             return Err(RecordError::Tampered);
         }
-        saved.joined.check(&self.keystore)?;
-        if saved.generation > 1 {
-            let _ = Seal::remove(&self.keystore, &saved.id, saved.generation - 1);
-        }
+        joined.check(&self.keystore)?;
         Ok(Kept {
             id: saved.id,
             generation: saved.generation,
-            joined: saved.joined,
+            joined,
         })
     }
 
-    fn path(&self, id: &str) -> Result<PathBuf, RecordError> {
-        if !is_id(id) {
-            return Err(RecordError::Misplaced);
-        }
-        Ok(self.directory.join(format!("{id}.json")))
+    /// Writes `kept` beside its record, sealed with a new item of its
+    /// generation. Undone if it fails.
+    fn stage(&self, kept: &Kept) -> Result<(), RecordError> {
+        let seal =
+            Seal::add(&self.keystore, &kept.id, kept.generation).map_err(RecordError::Keystore)?;
+        self.write_staged(kept, &seal)
+            .inspect_err(|_| self.unstage(kept))
     }
 
-    fn write(
-        &self,
-        kept: &Kept,
-        seal: &Seal,
-        place: impl FnOnce(tempfile::NamedTempFile, &Path) -> Result<(), RecordError>,
-    ) -> Result<(), RecordError> {
-        let mut builder = std::fs::DirBuilder::new();
-        builder.recursive(true);
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        builder.create(&self.directory).map_err(io)?;
-
-        let body = serde_json::to_vec(&kept.joined).map_err(io)?;
+    fn write_staged(&self, kept: &Kept, seal: &Seal) -> Result<(), RecordError> {
+        let body = serde_json::to_string(&kept.joined).map_err(io)?;
         let saved = Saved {
             version: VERSION,
             id: kept.id.clone(),
             generation: kept.generation,
-            joined: kept.joined.clone(),
-            seal: seal.tag(&kept.id, kept.generation, &body),
+            seal: seal.tag(&kept.id, kept.generation, body.as_bytes()),
+            joined: RawValue::from_string(body).map_err(io)?,
         };
         let mut bytes = serde_json::to_vec_pretty(&saved).map_err(io)?;
         bytes.push(b'\n');
@@ -404,16 +396,143 @@ impl Organizations {
         file.write_all(&bytes)
             .and_then(|()| file.as_file().sync_all())
             .map_err(io)?;
-        place(file, &self.path(&kept.id)?)?;
+        // A staged file left by a write that never happened is replaced.
+        file.persist(self.files(&kept.id)?.next)
+            .map_err(|error| io(error.error))?;
         sync_directory(&self.directory)
+    }
+
+    /// Takes back a staged write that did not happen: its file, then its
+    /// item.
+    fn unstage(&self, kept: &Kept) {
+        if let Ok(files) = self.files(&kept.id) {
+            let _ = std::fs::remove_file(files.next);
+        }
+        let _ = Seal::remove(&self.keystore, &kept.id, kept.generation);
+    }
+
+    /// The staged file takes the record's place. The write has happened, so
+    /// if this fails the next read does it.
+    fn place(&self, kept: &Kept) {
+        if let Ok(files) = self.files(&kept.id) {
+            if std::fs::rename(&files.next, &files.current).is_ok() {
+                let _ = sync_directory(&self.directory);
+            }
+        }
+    }
+
+    /// Finishes the write of a staged generation that holds. Until the item
+    /// before it is gone the older file holds too, so nothing reads the
+    /// record before that deletion succeeds.
+    fn finish(&self, next: &Kept, files: &Files) -> Result<(), RecordError> {
+        if next.generation > 1 {
+            Seal::remove(&self.keystore, &next.id, next.generation - 1)
+                .map_err(RecordError::Keystore)?;
+        }
+        if std::fs::rename(&files.next, &files.current).is_ok() {
+            let _ = sync_directory(&self.directory);
+        }
+        Ok(())
+    }
+
+    fn holds(&self, organization: &OrgId) -> Result<bool, RecordError> {
+        for id in self.ids()? {
+            if self.names(&id, organization)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whether either file of `id` names `organization`, whatever else is in
+    /// it and whether or not its seal holds.
+    fn names(&self, id: &str, organization: &OrgId) -> Result<bool, RecordError> {
+        #[derive(Deserialize)]
+        struct Peek {
+            joined: Named,
+        }
+        #[derive(Deserialize)]
+        struct Named {
+            organization: String,
+        }
+        let files = self.files(id)?;
+        Ok([files.current, files.next].iter().any(|path| {
+            std::fs::read(path)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Peek>(&bytes).ok())
+                .is_some_and(|peek| {
+                    peek.joined.organization.as_bytes() == organization.as_str().as_bytes()
+                })
+        }))
+    }
+
+    /// The names of the records in this home, each once, in order.
+    fn ids(&self) -> Result<Vec<String>, RecordError> {
+        let entries = match std::fs::read_dir(&self.directory) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(io(error)),
+        };
+        let mut ids = std::collections::BTreeSet::new();
+        for entry in entries {
+            let name = entry.map_err(io)?.file_name();
+            let name = name.to_string_lossy();
+            if let Some(id) = name
+                .strip_suffix(".json")
+                .or_else(|| name.strip_suffix(".next"))
+                .filter(|id| is_id(id))
+            {
+                ids.insert(id.to_string());
+            }
+        }
+        Ok(ids.into_iter().collect())
+    }
+
+    fn files(&self, id: &str) -> Result<Files, RecordError> {
+        if !is_id(id) {
+            return Err(RecordError::Misplaced);
+        }
+        Ok(Files {
+            current: self.directory.join(format!("{id}.json")),
+            next: self.directory.join(format!("{id}.next")),
+        })
+    }
+
+    /// Holds the directory's lock until dropped: shared to read, exclusive
+    /// to write. Reading a home with no records needs none.
+    fn lock(&self, lock: Lock) -> Result<Option<std::fs::File>, RecordError> {
+        if matches!(lock, Lock::Read) && !self.directory.exists() {
+            return Ok(None);
+        }
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.create(&self.directory).map_err(io)?;
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let file = options.open(self.directory.join(".lock")).map_err(io)?;
+        match lock {
+            Lock::Read => fs2::FileExt::lock_shared(&file),
+            Lock::Write => fs2::FileExt::lock_exclusive(&file),
+        }
+        .map_err(io)?;
+        Ok(Some(file))
     }
 }
 
-/// The record as it reads back. A hello still waiting is kept as one that
-/// went unanswered, since it never will be once the app has quit.
-fn as_saved(joined: &Joined) -> Result<Joined, RecordError> {
+/// `joined` as generation `generation` of record `id`, as it reads back: a
+/// hello still waiting is kept as one that went unanswered, since it never
+/// will be once the app has quit.
+fn next(id: String, generation: u64, joined: &Joined) -> Result<Kept, RecordError> {
     let body = serde_json::to_vec(joined).map_err(io)?;
-    serde_json::from_slice(&body).map_err(io)
+    Ok(Kept {
+        id,
+        generation,
+        joined: serde_json::from_slice(&body).map_err(io)?,
+    })
 }
 
 /// A new name for a record: 16 random bytes in lowercase hex.
@@ -430,23 +549,6 @@ fn is_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-}
-
-/// Whether the file at `path` names `organization`, whatever else is in it
-/// and whether or not its seal holds.
-fn names(path: &Path, organization: &OrgId) -> bool {
-    #[derive(Deserialize)]
-    struct Peek {
-        joined: Named,
-    }
-    #[derive(Deserialize)]
-    struct Named {
-        organization: String,
-    }
-    std::fs::read(path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Peek>(&bytes).ok())
-        .is_some_and(|peek| peek.joined.organization.as_bytes() == organization.as_str().as_bytes())
 }
 
 /// Makes a rename or a removal in `directory` survive a crash.
@@ -489,20 +591,35 @@ mod tests {
     }
 
     /// A QA root with its file store, and the records of that home.
-    fn organizations() -> (tempfile::TempDir, Organizations) {
+    fn home() -> (tempfile::TempDir, Organizations) {
         let (temporary, keystore) = test_file_store();
         let organizations = Organizations::new(temporary.path(), keystore);
         (temporary, organizations)
     }
 
     fn file(organizations: &Organizations, kept: &Kept) -> PathBuf {
-        organizations.path(kept.id()).unwrap()
+        organizations.files(kept.id()).unwrap().current
+    }
+
+    fn staged(organizations: &Organizations, kept: &Kept) -> PathBuf {
+        organizations.files(kept.id()).unwrap().next
     }
 
     fn only(organizations: &Organizations) -> Result<Kept, RecordError> {
         let mut listed = organizations.list().unwrap();
         assert_eq!(listed.len(), 1);
         listed.remove(0)
+    }
+
+    fn holds(organizations: &Organizations, kept: &Kept, generation: u64) -> bool {
+        Seal::read(&organizations.keystore, kept.id(), generation).is_ok()
+    }
+
+    fn at(cursor: u64) -> Progress {
+        Progress {
+            cursor,
+            ..Progress::default()
+        }
     }
 
     /// Changes one field of the file's record, as another program could.
@@ -513,9 +630,21 @@ mod tests {
         std::fs::write(path, serde_json::to_vec(&saved).unwrap()).unwrap();
     }
 
+    /// The next generation staged and not yet written, as a write stopped
+    /// before the item of the generation before was deleted.
+    fn stopped_before_the_write(organizations: &Organizations, kept: &Kept, cursor: u64) -> Kept {
+        let joined = Joined {
+            progress: at(cursor),
+            ..kept.joined.clone()
+        };
+        let next = next(kept.id.clone(), kept.generation + 1, &joined).unwrap();
+        organizations.stage(&next).unwrap();
+        next
+    }
+
     #[test]
     fn a_record_is_added_once_and_read_back_whole() {
-        let (_temporary, organizations) = organizations();
+        let (_temporary, organizations) = home();
         let harbor = joined("org-harbor");
         assert_eq!(organizations.find(&harbor.organization), Ok(None));
         let kept = organizations.add(harbor.clone()).unwrap();
@@ -536,16 +665,31 @@ mod tests {
     }
 
     #[test]
+    fn a_record_that_fails_its_check_still_holds_its_organization() {
+        let (_temporary, organizations) = home();
+        let kept = organizations.add(joined("org-harbor")).unwrap();
+        change(
+            &file(&organizations, &kept),
+            "rootKey",
+            serde_json::json!(key(9).to_string()),
+        );
+        assert_eq!(only(&organizations), Err(RecordError::Tampered));
+        assert_eq!(
+            organizations.add(joined("org-harbor")),
+            Err(RecordError::Exists)
+        );
+    }
+
+    #[test]
     fn a_record_is_filed_under_a_name_the_app_made() {
-        let (_temporary, organizations) = organizations();
+        let (_temporary, organizations) = home();
         let first = organizations.add(joined("org-harbor")).unwrap();
         let second = organizations.add(joined("ORG-HARBOR")).unwrap();
         for kept in [&first, &second] {
             assert!(is_id(kept.id()));
             let name = file(&organizations, kept);
             assert_eq!(name.file_stem(), Some(OsStr::new(kept.id())));
-            assert!(!name.to_string_lossy().contains("harbor"));
-            assert!(!name.to_string_lossy().contains("HARBOR"));
+            assert!(!name.to_string_lossy().to_lowercase().contains("harbor"));
         }
         assert_ne!(first.id(), second.id());
         assert_eq!(organizations.list().unwrap().len(), 2);
@@ -553,7 +697,7 @@ mod tests {
 
     #[test]
     fn progress_moves_the_generation_and_the_pins_stay() {
-        let (_temporary, organizations) = organizations();
+        let (_temporary, organizations) = home();
         let harbor = joined("org-harbor");
         let kept = organizations.add(harbor.clone()).unwrap();
 
@@ -573,8 +717,8 @@ mod tests {
             harbor
         );
         assert_eq!(only(&organizations), Ok(next.clone()));
-        // The first generation's seal is gone.
-        assert!(Seal::read(&organizations.keystore, kept.id(), 1).is_err());
+        assert!(!holds(&organizations, &kept, 1));
+        assert!(!staged(&organizations, &kept).exists());
 
         // A hello that was under way when the app quit still explains a use.
         let mut uses = only(&organizations).unwrap().joined().progress.uses;
@@ -584,21 +728,101 @@ mod tests {
 
     #[test]
     fn an_older_copy_put_back_fails_its_check() {
-        let (_temporary, organizations) = organizations();
+        let (_temporary, organizations) = home();
         let kept = organizations.add(joined("org-harbor")).unwrap();
         let path = file(&organizations, &kept);
         let older = std::fs::read(&path).unwrap();
-        let progress = Progress {
-            cursor: 7,
-            ..Progress::default()
-        };
-        organizations.record_progress(&kept, progress).unwrap();
-        std::fs::write(&path, older).unwrap();
+        let next = organizations.record_progress(&kept, at(7)).unwrap();
+        let newer = std::fs::read(&path).unwrap();
+        std::fs::write(&path, &older).unwrap();
         assert_eq!(only(&organizations), Err(RecordError::Tampered));
         assert_eq!(
             organizations.find(&kept.joined().organization),
             Err(RecordError::Tampered)
         );
+        // Nor as a staged file beside the record.
+        std::fs::write(&path, &newer).unwrap();
+        std::fs::write(staged(&organizations, &kept), &older).unwrap();
+        assert_eq!(only(&organizations), Ok(next));
+    }
+
+    #[test]
+    fn a_write_stopped_before_it_happened_is_finished_or_never_was() {
+        // Staged, and the item before not yet deleted: both files hold.
+        let (_temporary, organizations) = home();
+        let kept = organizations.add(joined("org-harbor")).unwrap();
+        let next = stopped_before_the_write(&organizations, &kept, 5);
+        assert_eq!(only(&organizations), Ok(next.clone()));
+        assert!(!holds(&organizations, &kept, 1));
+        assert!(!staged(&organizations, &kept).exists());
+        // Now the older file is an older copy.
+        assert_eq!(
+            organizations
+                .record_progress(&next, at(6))
+                .unwrap()
+                .generation,
+            3
+        );
+
+        // The staged file taken away before reading: the write never was.
+        let (_temporary, organizations) = home();
+        let kept = organizations.add(joined("org-harbor")).unwrap();
+        stopped_before_the_write(&organizations, &kept, 5);
+        std::fs::remove_file(staged(&organizations, &kept)).unwrap();
+        assert_eq!(only(&organizations), Ok(kept));
+    }
+
+    #[test]
+    fn a_write_that_happened_and_stopped_is_finished_by_reading() {
+        let (_temporary, organizations) = home();
+        let kept = organizations.add(joined("org-harbor")).unwrap();
+        let next = stopped_before_the_write(&organizations, &kept, 5);
+        Seal::remove(&organizations.keystore, kept.id(), 1).unwrap();
+        assert_eq!(only(&organizations), Ok(next.clone()));
+        assert!(!staged(&organizations, &kept).exists());
+
+        // Taking the staged file away then leaves nothing that holds.
+        let (_temporary, organizations) = home();
+        let kept = organizations.add(joined("org-harbor")).unwrap();
+        stopped_before_the_write(&organizations, &kept, 5);
+        Seal::remove(&organizations.keystore, kept.id(), 1).unwrap();
+        std::fs::remove_file(staged(&organizations, &kept)).unwrap();
+        assert_eq!(only(&organizations), Err(RecordError::Tampered));
+    }
+
+    #[test]
+    fn a_write_cut_short_before_staging_is_made_again() {
+        let (_temporary, organizations) = home();
+        let kept = organizations.add(joined("org-harbor")).unwrap();
+        // The next generation's item is there, and no file has it.
+        Seal::add(&organizations.keystore, kept.id(), 2).unwrap();
+        assert_eq!(only(&organizations), Ok(kept.clone()));
+        let next = organizations.record_progress(&kept, at(3)).unwrap();
+        assert_eq!(only(&organizations), Ok(next));
+    }
+
+    #[test]
+    fn writes_from_two_places_at_once_keep_one_record() {
+        let (_temporary, organizations) = home();
+        let kept = organizations.add(joined("org-harbor")).unwrap();
+        std::thread::scope(|scope| {
+            for writer in 0..2_u64 {
+                let (organizations, kept) = (organizations.clone(), kept.clone());
+                scope.spawn(move || {
+                    for step in 0..10 {
+                        organizations
+                            .record_progress(&kept, at(writer * 100 + step))
+                            .unwrap();
+                        organizations.list().unwrap().remove(0).unwrap();
+                    }
+                });
+            }
+        });
+        let last = only(&organizations).unwrap();
+        assert_eq!(last.generation, 21);
+        for generation in 1..21 {
+            assert!(!holds(&organizations, &kept, generation), "{generation}");
+        }
     }
 
     #[test]
@@ -620,23 +844,23 @@ mod tests {
                 serde_json::json!({ "cursor": 0, "uses": { "counted": 9, "unanswered": 0 } }),
             ),
         ] {
-            let (_temporary, organizations) = organizations();
+            let (_temporary, organizations) = home();
             let kept = organizations.add(joined("org-harbor")).unwrap();
             change(&file(&organizations, &kept), field, value);
             assert_eq!(only(&organizations), Err(RecordError::Tampered), "{field}");
         }
 
-        // The generation is covered too.
-        let (_temporary, organizations) = organizations();
+        // The seal covers the bytes as kept: the same record spelled
+        // another way is not the record that was sealed.
+        let (_temporary, organizations) = home();
         let kept = organizations.add(joined("org-harbor")).unwrap();
-        organizations
-            .record_progress(&kept, Progress::default())
-            .unwrap();
         let path = file(&organizations, &kept);
-        let mut saved: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        saved["generation"] = serde_json::json!(1);
-        std::fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(
+            &path,
+            text.replacen("\"organization\":", "\"organization\" :", 1),
+        )
+        .unwrap();
         assert_eq!(only(&organizations), Err(RecordError::Tampered));
     }
 
@@ -648,7 +872,7 @@ mod tests {
             format!("ee{}7f", "ff".repeat(30)),
         ] {
             for field in ["rootKey", "personKey", "deviceKey"] {
-                let (_temporary, organizations) = organizations();
+                let (_temporary, organizations) = home();
                 let kept = organizations.add(joined("org-harbor")).unwrap();
                 change(&file(&organizations, &kept), field, serde_json::json!(weak));
                 let error = only(&organizations).unwrap_err();
@@ -662,7 +886,7 @@ mod tests {
 
     #[test]
     fn a_deleted_or_replaced_seal_fails_its_check() {
-        let (_temporary, organizations) = organizations();
+        let (_temporary, organizations) = home();
         let kept = organizations.add(joined("org-harbor")).unwrap();
         let item = Item::Seal {
             record: kept.id(),
@@ -681,7 +905,7 @@ mod tests {
 
     #[test]
     fn a_record_that_fails_its_check_opens_no_keys_and_is_not_forgotten() {
-        let (_temporary, organizations) = organizations();
+        let (_temporary, organizations) = home();
         let kept = organizations.add(joined("org-harbor")).unwrap();
         let path = file(&organizations, &kept);
         change(&path, "rootKey", serde_json::json!(key(9).to_string()));
@@ -689,12 +913,12 @@ mod tests {
         assert_eq!(only(&organizations), Err(RecordError::Tampered));
         assert_eq!(organizations.forget(&kept), Err(RecordError::Tampered));
         assert!(path.exists());
-        assert!(Seal::read(&organizations.keystore, kept.id(), 1).is_ok());
+        assert!(holds(&organizations, &kept, 1));
     }
 
     #[test]
     fn a_record_of_another_build_is_not_read() {
-        let (temporary, organizations) = organizations();
+        let (temporary, organizations) = home();
         organizations.add(joined("org-harbor")).unwrap();
         // The same home, opened by a build without the file store. Its
         // system store is not touched: on a machine without one, reading
@@ -714,59 +938,45 @@ mod tests {
     }
 
     #[test]
-    fn a_write_cut_short_is_made_again() {
-        let (_temporary, organizations) = organizations();
+    fn a_forgotten_record_and_its_seals_are_gone() {
+        let (_temporary, organizations) = home();
         let kept = organizations.add(joined("org-harbor")).unwrap();
-        // The next generation's item is there, and the file never got it.
-        Seal::add(&organizations.keystore, kept.id(), 2).unwrap();
-        assert_eq!(only(&organizations), Ok(kept.clone()));
-        let progress = Progress {
-            cursor: 3,
-            ..Progress::default()
-        };
-        let next = organizations.record_progress(&kept, progress).unwrap();
-        assert_eq!(only(&organizations), Ok(next));
-    }
-
-    #[test]
-    fn a_forgotten_record_and_its_seal_are_gone() {
-        let (_temporary, organizations) = organizations();
-        let kept = organizations.add(joined("org-harbor")).unwrap();
-        let next = organizations
-            .record_progress(&kept, Progress::default())
-            .unwrap();
+        let next = organizations.record_progress(&kept, at(1)).unwrap();
+        // A write cut short left the generation after it.
+        Seal::add(&organizations.keystore, kept.id(), 3).unwrap();
         // A stale `Kept` forgets the record as it is now.
         organizations.forget(&kept).unwrap();
         organizations.forget(&kept).unwrap();
         assert_eq!(organizations.list(), Ok(Vec::new()));
-        assert!(Seal::read(&organizations.keystore, kept.id(), next.generation).is_err());
-        assert!(matches!(
-            organizations.record_progress(&next, Progress::default()),
-            Err(RecordError::Io(_))
-        ));
+        for generation in 1..=3 {
+            assert!(!holds(&organizations, &kept, generation), "{generation}");
+        }
+        assert_eq!(
+            organizations.record_progress(&next, at(2)),
+            Err(RecordError::Missing)
+        );
         // The organization can be added again.
         organizations.add(joined("org-harbor")).unwrap();
     }
 
     #[test]
     fn every_record_is_listed_and_an_unreadable_one_is_not_skipped() {
-        let (_temporary, organizations) = organizations();
+        let (_temporary, organizations) = home();
         let a = organizations.add(joined("org-a")).unwrap();
         organizations.add(joined("org-b")).unwrap();
         organizations.add(joined("org:with:colons")).unwrap();
-        let other_version = organizations
-            .directory
-            .join(format!("{}.json", "1".repeat(32)));
+        let named = |digit: &str| {
+            organizations
+                .directory
+                .join(format!("{}.json", digit.repeat(32)))
+        };
+        let other_version = named("1");
         std::fs::write(&other_version, br#"{"version":1,"joined":{}}"#).unwrap();
-        let broken = organizations
-            .directory
-            .join(format!("{}.json", "2".repeat(32)));
-        std::fs::write(&broken, b"{\"version\":2,").unwrap();
+        std::fs::write(named("2"), b"{\"version\":2,").unwrap();
         // A record copied under another record's name.
-        let copied = organizations
-            .directory
-            .join(format!("{}.json", "3".repeat(32)));
-        std::fs::copy(file(&organizations, &a), &copied).unwrap();
+        std::fs::copy(file(&organizations, &a), named("3")).unwrap();
+        // Not a record's name at all.
+        std::fs::write(organizations.directory.join("notes.json"), b"{}").unwrap();
 
         let listed = organizations.list().unwrap();
         assert_eq!(listed.len(), 6);
@@ -795,7 +1005,7 @@ mod tests {
 
     #[test]
     fn a_record_no_host_could_have_given_is_refused() {
-        let (_temporary, organizations) = organizations();
+        let (_temporary, organizations) = home();
         let mut wrong = joined("org-harbor");
         wrong.host.fingerprint = "SHA256:short".into();
         assert_eq!(
@@ -821,7 +1031,7 @@ mod tests {
     fn the_keys_of_a_checked_record_sign() {
         use dure_team::identity::{Credential, HostFingerprint, Opener, Session};
 
-        let (_temporary, organizations) = organizations();
+        let (_temporary, organizations) = home();
         let keys = OrganizationKeys::generate(&organizations.keystore).unwrap();
         let kept = organizations
             .add(Joined {
@@ -843,7 +1053,7 @@ mod tests {
 
     #[test]
     fn the_file_is_the_contract_s_spelling() {
-        let (_temporary, organizations) = organizations();
+        let (_temporary, organizations) = home();
         let kept = organizations.add(joined("org-harbor")).unwrap();
         let mut saved: serde_json::Value =
             serde_json::from_slice(&std::fs::read(file(&organizations, &kept)).unwrap()).unwrap();
@@ -884,10 +1094,11 @@ mod tests {
     fn records_are_this_account_s_alone() {
         use std::os::unix::fs::PermissionsExt;
 
-        let (_temporary, organizations) = organizations();
+        let (_temporary, organizations) = home();
         let kept = organizations.add(joined("org-harbor")).unwrap();
         let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&organizations.directory), 0o700);
         assert_eq!(mode(&file(&organizations, &kept)), 0o600);
+        assert_eq!(mode(&organizations.directory.join(".lock")), 0o600);
     }
 }
