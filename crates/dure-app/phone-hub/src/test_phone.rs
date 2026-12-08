@@ -54,7 +54,8 @@ pub fn ask(
     request: HubRequest,
 ) -> Result<(hello::HubHelloAck, PhoneStream), String> {
     let mut tls = pinned(through_relay(relay_endpoint, server_id)?, fingerprint);
-    let greeting = hello::encode_hello_for(token, request).map_err(|error| error.to_string())?;
+    let greeting =
+        hello::encode_phone_hello_for(token, request).map_err(|error| error.to_string())?;
     tls.write_all(&greeting)
         .and_then(|()| tls.flush())
         .map_err(|error| error.to_string())?;
