@@ -143,7 +143,10 @@ impl fmt::Display for RecordError {
             Self::Exists => formatter.write_str("this device already holds the organization"),
             Self::Missing => formatter.write_str("this device has no record of the organization"),
             Self::Version(version) => {
-                write!(formatter, "the record is of version {version}, which this Dure doesn't read")
+                write!(
+                    formatter,
+                    "the record is of version {version}, which this Dure doesn't read"
+                )
             }
             Self::OtherBuild => formatter.write_str("the record was made by another build of Dure"),
             Self::Tampered => formatter.write_str("the workspace's trusted state failed its check"),
@@ -208,10 +211,10 @@ impl Organizations {
         let kept = Kept {
             id: new_id()?,
             generation: 1,
-            joined,
+            joined: as_saved(&joined)?,
         };
-        let seal = Seal::add(&self.keystore, &kept.id, kept.generation)
-            .map_err(RecordError::Keystore)?;
+        let seal =
+            Seal::add(&self.keystore, &kept.id, kept.generation).map_err(RecordError::Keystore)?;
         self.write(&kept, &seal, |file, path| {
             file.persist_noclobber(path)
                 .map(drop)
@@ -257,16 +260,18 @@ impl Organizations {
         let current = self.open(&self.path(&kept.id)?)?;
         let next = Kept {
             generation: current.generation + 1,
-            joined: Joined {
+            joined: as_saved(&Joined {
                 progress,
                 ..current.joined
-            },
+            })?,
             id: current.id,
         };
-        let seal = Seal::add(&self.keystore, &next.id, next.generation)
-            .map_err(RecordError::Keystore)?;
+        let seal =
+            Seal::add(&self.keystore, &next.id, next.generation).map_err(RecordError::Keystore)?;
         self.write(&next, &seal, |file, path| {
-            file.persist(path).map(drop).map_err(|error| io(error.error))
+            file.persist(path)
+                .map(drop)
+                .map_err(|error| io(error.error))
         })
         .inspect_err(|_| {
             let _ = Seal::remove(&self.keystore, &next.id, next.generation);
@@ -311,7 +316,10 @@ impl Organizations {
         let mut files = entries
             .map(|entry| entry.map(|entry| entry.path()).map_err(io))
             .collect::<Result<Vec<_>, _>>()?;
-        files.retain(|path| path.extension().is_some_and(|extension| extension == "json"));
+        files.retain(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "json")
+        });
         files.sort();
         Ok(files)
     }
@@ -336,12 +344,13 @@ impl Organizations {
         if Class::named(&saved.joined.keystore_class) != Some(self.keystore.class()) {
             return Err(RecordError::OtherBuild);
         }
-        let seal = Seal::read(&self.keystore, &saved.id, saved.generation).map_err(|error| {
-            match error {
-                Unsealed::Broken => RecordError::Tampered,
-                Unsealed::Keystore(error) => RecordError::Keystore(error),
-            }
-        })?;
+        let seal =
+            Seal::read(&self.keystore, &saved.id, saved.generation).map_err(
+                |error| match error {
+                    Unsealed::Broken => RecordError::Tampered,
+                    Unsealed::Keystore(error) => RecordError::Keystore(error),
+                },
+            )?;
         let body = serde_json::to_vec(&saved.joined).map_err(io)?;
         if !seal.holds(&saved.id, saved.generation, &body, &saved.seal) {
             return Err(RecordError::Tampered);
@@ -400,6 +409,13 @@ impl Organizations {
     }
 }
 
+/// The record as it reads back. A hello still waiting is kept as one that
+/// went unanswered, since it never will be once the app has quit.
+fn as_saved(joined: &Joined) -> Result<Joined, RecordError> {
+    let body = serde_json::to_vec(joined).map_err(io)?;
+    serde_json::from_slice(&body).map_err(io)
+}
+
 /// A new name for a record: 16 random bytes in lowercase hex.
 fn new_id() -> Result<String, RecordError> {
     let mut bytes = [0_u8; 16];
@@ -447,6 +463,8 @@ fn sync_directory(directory: &Path) -> Result<(), RecordError> {
 #[cfg(test)]
 mod tests {
     use std::ffi::OsStr;
+
+    use dure_team::identity::Use;
 
     use super::super::keys::test_key as key;
     use super::super::keystore::{test_file_store, Build, Item};
@@ -503,7 +521,10 @@ mod tests {
         let kept = organizations.add(harbor.clone()).unwrap();
         assert_eq!(kept.joined(), &harbor);
         assert_eq!(only(&organizations), Ok(kept.clone()));
-        assert_eq!(organizations.find(&harbor.organization), Ok(Some(kept.clone())));
+        assert_eq!(
+            organizations.find(&harbor.organization),
+            Ok(Some(kept.clone()))
+        );
 
         // The same organization again, with other keys, replaces nothing.
         let again = Joined {
@@ -538,12 +559,12 @@ mod tests {
 
         let mut uses = KeyUses::default();
         let hello = uses.send();
-        assert!(!uses.opened(hello, 1));
+        assert_eq!(uses.opened(hello, 1), Use::Own);
         let _waiting = uses.send();
         let progress = Progress { cursor: 42, uses };
         let next = organizations.record_progress(&kept, progress).unwrap();
         assert_eq!(next.generation, 2);
-        assert_eq!(next.joined().progress, progress);
+        assert_eq!(next.joined().progress.cursor, 42);
         assert_eq!(
             Joined {
                 progress: harbor.progress,
@@ -558,7 +579,7 @@ mod tests {
         // A hello that was under way when the app quit still explains a use.
         let mut uses = only(&organizations).unwrap().joined().progress.uses;
         let hello = uses.send();
-        assert!(!uses.opened(hello, 3));
+        assert_eq!(uses.opened(hello, 3), Use::Own);
     }
 
     #[test]
@@ -594,7 +615,10 @@ mod tests {
                     "fingerprint": format!("SHA256:{}", "A".repeat(43)),
                 }),
             ),
-            ("progress", serde_json::json!({ "cursor": 0, "uses": { "counted": 9, "unanswered": 0 } })),
+            (
+                "progress",
+                serde_json::json!({ "cursor": 0, "uses": { "counted": 9, "unanswered": 0 } }),
+            ),
         ] {
             let (_temporary, organizations) = organizations();
             let kept = organizations.add(joined("org-harbor")).unwrap();
@@ -605,13 +629,35 @@ mod tests {
         // The generation is covered too.
         let (_temporary, organizations) = organizations();
         let kept = organizations.add(joined("org-harbor")).unwrap();
-        organizations.record_progress(&kept, Progress::default()).unwrap();
+        organizations
+            .record_progress(&kept, Progress::default())
+            .unwrap();
         let path = file(&organizations, &kept);
         let mut saved: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         saved["generation"] = serde_json::json!(1);
         std::fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
         assert_eq!(only(&organizations), Err(RecordError::Tampered));
+    }
+
+    #[test]
+    fn a_key_under_which_anyone_can_sign_does_not_load() {
+        // The order-1 key, and the same point spelled with y = p + 1.
+        for weak in [
+            format!("01{}", "00".repeat(31)),
+            format!("ee{}7f", "ff".repeat(30)),
+        ] {
+            for field in ["rootKey", "personKey", "deviceKey"] {
+                let (_temporary, organizations) = organizations();
+                let kept = organizations.add(joined("org-harbor")).unwrap();
+                change(&file(&organizations, &kept), field, serde_json::json!(weak));
+                let error = only(&organizations).unwrap_err();
+                assert!(
+                    matches!(error, RecordError::Unreadable(_)),
+                    "{field}: {error:?}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -708,12 +754,18 @@ mod tests {
         let a = organizations.add(joined("org-a")).unwrap();
         organizations.add(joined("org-b")).unwrap();
         organizations.add(joined("org:with:colons")).unwrap();
-        let other_version = organizations.directory.join(format!("{}.json", "1".repeat(32)));
+        let other_version = organizations
+            .directory
+            .join(format!("{}.json", "1".repeat(32)));
         std::fs::write(&other_version, br#"{"version":1,"joined":{}}"#).unwrap();
-        let broken = organizations.directory.join(format!("{}.json", "2".repeat(32)));
+        let broken = organizations
+            .directory
+            .join(format!("{}.json", "2".repeat(32)));
         std::fs::write(&broken, b"{\"version\":2,").unwrap();
         // A record copied under another record's name.
-        let copied = organizations.directory.join(format!("{}.json", "3".repeat(32)));
+        let copied = organizations
+            .directory
+            .join(format!("{}.json", "3".repeat(32)));
         std::fs::copy(file(&organizations, &a), &copied).unwrap();
 
         let listed = organizations.list().unwrap();
@@ -725,10 +777,15 @@ mod tests {
             .collect();
         names.sort_unstable();
         assert_eq!(names, ["org-a", "org-b", "org:with:colons"]);
-        let errors: Vec<_> = listed.iter().filter_map(|record| record.as_ref().err()).collect();
+        let errors: Vec<_> = listed
+            .iter()
+            .filter_map(|record| record.as_ref().err())
+            .collect();
         assert!(errors.contains(&&RecordError::Version(1)));
         assert!(errors.contains(&&RecordError::Misplaced));
-        assert!(errors.iter().any(|error| matches!(error, RecordError::Unreadable(_))));
+        assert!(errors
+            .iter()
+            .any(|error| matches!(error, RecordError::Unreadable(_))));
         // Neither is touched.
         assert_eq!(
             std::fs::read(&other_version).unwrap(),
@@ -741,7 +798,10 @@ mod tests {
         let (_temporary, organizations) = organizations();
         let mut wrong = joined("org-harbor");
         wrong.host.fingerprint = "SHA256:short".into();
-        assert_eq!(organizations.add(wrong), Err(RecordError::Invalid("fingerprint")));
+        assert_eq!(
+            organizations.add(wrong),
+            Err(RecordError::Invalid("fingerprint"))
+        );
         let mut wrong = joined("org-harbor");
         wrong.host.server_id.clear();
         assert_eq!(organizations.add(wrong), Err(RecordError::Invalid("host")));
@@ -790,7 +850,9 @@ mod tests {
         let seal = saved["seal"].take();
         let seal = seal.as_str().unwrap();
         assert_eq!(seal.len(), 64);
-        assert!(seal.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)));
+        assert!(seal
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)));
         assert_eq!(
             saved,
             serde_json::json!({

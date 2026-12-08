@@ -124,12 +124,18 @@ impl IdentityKeys for OrganizationKeys {
         if *key != self.person && *key != self.device {
             return Err(KeyUnavailable);
         }
-        let seed = self.keystore.read(Item::Key(key)).map_err(|_| KeyUnavailable)?;
+        let seed = self
+            .keystore
+            .read(Item::Key(key))
+            .map_err(|_| KeyUnavailable)?;
         sign(&seed, key, input.as_bytes()).ok_or(KeyUnavailable)
     }
 }
 
 /// Whether `signature` is Ed25519's over `message` by the holder of `key`.
+/// A `PublicKey` is never one of small order or spelled other than the one
+/// canonical way, under which plain Ed25519 takes signatures anybody can
+/// make.
 pub fn verify(key: &PublicKey, message: &[u8], signature: &Signature) -> bool {
     UnparsedPublicKey::new(&ED25519, key.as_bytes())
         .verify(message, signature.as_bytes())
@@ -155,9 +161,10 @@ fn generate(keystore: &Keystore, random: &SystemRandom) -> Result<PublicKey, Key
     Ok(key)
 }
 
-/// The public half of `pair`, as the contract spells keys.
+/// The public half of `pair`, through the one check of a key (contract D0,
+/// 1.1), as every key the app holds.
 fn public_half(pair: &Ed25519KeyPair) -> Option<PublicKey> {
-    Some(PublicKey::new(pair.public_key().as_ref().try_into().ok()?))
+    PublicKey::from_bytes(pair.public_key().as_ref().try_into().ok()?).ok()
 }
 
 /// A key of its own for each byte, for the tests of every module.
@@ -172,7 +179,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use dure_team::id::{DeviceId, OrgId};
-    use dure_team::identity::{Credential, HostFingerprint, Opener, Session};
+    use dure_team::identity::{Credential, HostFingerprint, Malformed, Opener, Session};
     use serde::Deserialize;
 
     use super::*;
@@ -278,6 +285,47 @@ mod tests {
                 !verify(key, &relabelled, &case.made.signature),
                 "{}",
                 case.case
+            );
+        }
+    }
+
+    #[test]
+    fn a_key_under_which_anyone_can_sign_is_never_a_key() {
+        #[derive(Deserialize)]
+        struct Weak {
+            refused: Vec<String>,
+            forged: Forged,
+        }
+        #[derive(Deserialize)]
+        struct Forged {
+            key: String,
+            signature: String,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct File {
+            weak_keys: Weak,
+        }
+        let File { weak_keys } = serde_json::from_str(include_str!(
+            "../../../crates/dure-app/team/testdata/identity-v1.json"
+        ))
+        .expect("reads");
+        // Plain Ed25519 takes the forged signature for any message...
+        let forged = &weak_keys.forged;
+        for message in [&b"anything"[..], b"else"] {
+            assert!(UnparsedPublicKey::new(&ED25519, bytes(&forged.key))
+                .verify(message, &bytes(&forged.signature))
+                .is_ok());
+        }
+        // ...so none of these keys can be one this adapter is asked about.
+        assert!(weak_keys.refused.contains(&forged.key));
+        for text in &weak_keys.refused {
+            assert_eq!(PublicKey::parse(text), Err(Malformed::WeakKey), "{text}");
+            let array: [u8; 32] = bytes(text).try_into().unwrap();
+            assert_eq!(
+                PublicKey::from_bytes(array),
+                Err(Malformed::WeakKey),
+                "{text}"
             );
         }
     }

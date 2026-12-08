@@ -631,7 +631,8 @@ mod tests {
         let account = std::fs::canonicalize(account).unwrap();
         let firmlink = Path::new("/System/Volumes/Data").join(account.strip_prefix("/").unwrap());
         assert_eq!(std::fs::canonicalize(&firmlink).unwrap(), firmlink);
-        let chosen = Keystore::choose(&firmlink, Some(OsStr::new("1")), Some(&account), DEV).unwrap();
+        let chosen =
+            Keystore::choose(&firmlink, Some(OsStr::new("1")), Some(&account), DEV).unwrap();
         assert_ne!(chosen.class(), Class::File);
     }
 
@@ -648,7 +649,12 @@ mod tests {
         let locked = temporary.path().join("locked");
         std::fs::create_dir(&locked).unwrap();
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let chosen = Keystore::choose(&qa_root, Some(OsStr::new("1")), Some(&locked.join(".dure")), DEV);
+        let chosen = Keystore::choose(
+            &qa_root,
+            Some(OsStr::new("1")),
+            Some(&locked.join(".dure")),
+            DEV,
+        );
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert_ne!(chosen.unwrap().class(), Class::File);
     }
@@ -672,13 +678,22 @@ mod tests {
     fn the_file_store_adds_and_never_writes_over() {
         let (_temporary, root, account) = roots();
         let store = qa(&root, &account);
-        assert_eq!(store.read(Item::Key(&key(1))).unwrap_err(), KeystoreError::Missing);
+        assert_eq!(
+            store.read(Item::Key(&key(1))).unwrap_err(),
+            KeystoreError::Missing
+        );
         store.add(Item::Key(&key(1)), b"first").unwrap();
-        assert_eq!(store.add(Item::Key(&key(1)), b"second"), Err(KeystoreError::Exists));
+        assert_eq!(
+            store.add(Item::Key(&key(1)), b"second"),
+            Err(KeystoreError::Exists)
+        );
         assert_eq!(store.read(Item::Key(&key(1))).unwrap().as_slice(), b"first");
         store.remove(Item::Key(&key(1))).unwrap();
         store.remove(Item::Key(&key(1))).unwrap();
-        assert_eq!(store.read(Item::Key(&key(1))).unwrap_err(), KeystoreError::Missing);
+        assert_eq!(
+            store.read(Item::Key(&key(1))).unwrap_err(),
+            KeystoreError::Missing
+        );
     }
 
     #[cfg(unix)]
@@ -697,9 +712,16 @@ mod tests {
         // A planted link is not followed, for reading or writing.
         let elsewhere = root.join("elsewhere");
         std::fs::write(&elsewhere, b"planted").unwrap();
-        std::os::unix::fs::symlink(&elsewhere, directory.join(store.name(Item::Key(&key(3))))).unwrap();
-        assert_eq!(store.read(Item::Key(&key(3))).unwrap_err(), KeystoreError::Unavailable);
-        assert_eq!(store.add(Item::Key(&key(3)), b"seed"), Err(KeystoreError::Exists));
+        std::os::unix::fs::symlink(&elsewhere, directory.join(store.name(Item::Key(&key(3)))))
+            .unwrap();
+        assert_eq!(
+            store.read(Item::Key(&key(3))).unwrap_err(),
+            KeystoreError::Unavailable
+        );
+        assert_eq!(
+            store.add(Item::Key(&key(3)), b"seed"),
+            Err(KeystoreError::Exists)
+        );
         assert_eq!(std::fs::read(&elsewhere).unwrap(), b"planted");
     }
 
@@ -709,7 +731,10 @@ mod tests {
         let other = temporary.path().join("other/.dure");
         std::fs::create_dir_all(&other).unwrap();
         let (first, second) = (qa(&root, &account), qa(&other, &account));
-        assert_ne!(first.name(Item::Key(&key(4))), second.name(Item::Key(&key(4))));
+        assert_ne!(
+            first.name(Item::Key(&key(4))),
+            second.name(Item::Key(&key(4)))
+        );
 
         // The system's store is one place for every home: only the name
         // keeps another home, or a copy of this one, from finding a key.

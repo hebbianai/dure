@@ -89,16 +89,22 @@ impl Seal {
         keystore.remove(Item::Seal { record, generation })
     }
 
-    /// The tag over `body` as `generation` of `record`.
-    pub(super) fn tag(&self, record: &str, generation: u64, body: &[u8]) -> [u8; 32] {
+    /// The tag over `body` as `generation` of `record`, in lowercase hex.
+    pub(super) fn tag(&self, record: &str, generation: u64, body: &[u8]) -> String {
         let tag = hmac::sign(&self.hmac_key(), &input(record, generation, body));
-        tag.as_ref().try_into().expect("HMAC-SHA256 tags are 32 bytes")
+        tag.as_ref()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
     }
 
     /// Whether `tag` is this key's over `body` as `generation` of `record`,
     /// compared in constant time.
-    pub(super) fn holds(&self, record: &str, generation: u64, body: &[u8], tag: &[u8]) -> bool {
-        hmac::verify(&self.hmac_key(), &input(record, generation, body), tag).is_ok()
+    pub(super) fn holds(&self, record: &str, generation: u64, body: &[u8], tag: &str) -> bool {
+        let Some(tag) = unhex(tag) else {
+            return false;
+        };
+        hmac::verify(&self.hmac_key(), &input(record, generation, body), &tag).is_ok()
     }
 
     fn hmac_key(&self) -> hmac::Key {
@@ -106,15 +112,28 @@ impl Seal {
     }
 }
 
+/// Lowercase hex of exactly a tag's length, or nothing.
+fn unhex(text: &str) -> Option<[u8; 32]> {
+    let digits = text.as_bytes();
+    if digits.len() != 64 {
+        return None;
+    }
+    let value = |digit: u8| match digit {
+        b'0'..=b'9' => Some(digit - b'0'),
+        b'a'..=b'f' => Some(digit - b'a' + 10),
+        _ => None,
+    };
+    let mut tag = [0_u8; 32];
+    for (byte, pair) in tag.iter_mut().zip(digits.chunks_exact(2)) {
+        *byte = value(pair[0])? << 4 | value(pair[1])?;
+    }
+    Some(tag)
+}
+
 /// The contract's framing (D0, 1.3): each field after its length.
 fn input(record: &str, generation: u64, body: &[u8]) -> Vec<u8> {
     let mut input = Vec::with_capacity(body.len() + 128);
-    for field in [
-        LABEL,
-        record.as_bytes(),
-        &generation.to_be_bytes(),
-        body,
-    ] {
+    for field in [LABEL, record.as_bytes(), &generation.to_be_bytes(), body] {
         let length = u32::try_from(field.len()).expect("a record is far below 4 GiB");
         input.extend_from_slice(&length.to_be_bytes());
         input.extend_from_slice(field);
@@ -137,7 +156,8 @@ mod tests {
         assert!(!read.holds("r2", 3, b"body", &tag));
         assert!(!read.holds("r1", 4, b"body", &tag));
         assert!(!read.holds("r1", 3, b"bodx", &tag));
-        assert!(!read.holds("r1", 3, b"body", &tag[..31]));
+        assert!(!read.holds("r1", 3, b"body", &tag[..62]));
+        assert!(!read.holds("r1", 3, b"body", &tag.to_uppercase()));
         // Another generation's key is another key.
         let next = Seal::add(&keystore, "r1", 4).unwrap();
         assert!(!next.holds("r1", 3, b"body", &tag));
@@ -146,10 +166,7 @@ mod tests {
     #[test]
     fn a_missing_or_foreign_item_is_no_seal() {
         let (_temporary, keystore) = test_file_store();
-        assert_eq!(
-            Seal::read(&keystore, "r1", 1).err(),
-            Some(Unsealed::Broken)
-        );
+        assert_eq!(Seal::read(&keystore, "r1", 1).err(), Some(Unsealed::Broken));
         // An item of another generation, or of the wrong length.
         let moved = Item::Seal {
             record: "r1",
@@ -158,19 +175,13 @@ mod tests {
         let mut content = [7_u8; 40];
         content[32..].copy_from_slice(&1_u64.to_be_bytes());
         keystore.add(moved, &content).unwrap();
-        assert_eq!(
-            Seal::read(&keystore, "r1", 2).err(),
-            Some(Unsealed::Broken)
-        );
+        assert_eq!(Seal::read(&keystore, "r1", 2).err(), Some(Unsealed::Broken));
         let short = Item::Seal {
             record: "r1",
             generation: 5,
         };
         keystore.add(short, &[7; 12]).unwrap();
-        assert_eq!(
-            Seal::read(&keystore, "r1", 5).err(),
-            Some(Unsealed::Broken)
-        );
+        assert_eq!(Seal::read(&keystore, "r1", 5).err(), Some(Unsealed::Broken));
     }
 
     #[test]
