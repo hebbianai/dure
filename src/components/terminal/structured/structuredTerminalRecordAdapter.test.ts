@@ -346,6 +346,7 @@ describe("structured terminal record carrier", () => {
 			revision: string,
 			activity: string,
 			backgroundWork: unknown,
+			scheduledOnly?: unknown,
 		) =>
 			new TextEncoder().encode(
 				JSON.stringify({
@@ -360,6 +361,7 @@ describe("structured terminal record carrier", () => {
 						source: "provider_event",
 						turnCompletedCount: "0",
 						backgroundWork,
+						scheduledOnly,
 					},
 				}),
 			);
@@ -369,10 +371,12 @@ describe("structured terminal record carrier", () => {
 					runtimeState("7", "working", true),
 					runtimeState("8", "waiting", true),
 					runtimeState("9", "working", "yes"),
+					runtimeState("10", "working", true, true),
+					runtimeState("11", "waiting", true, true),
 				]) {
 					request.onRecord(record.buffer as ArrayBuffer);
 				}
-				return Promise.resolve({ ...receipt, initialDeliveryRecordCount: 3 });
+				return Promise.resolve({ ...receipt, initialDeliveryRecordCount: 5 });
 			},
 		);
 
@@ -391,11 +395,21 @@ describe("structured terminal record carrier", () => {
 					? delivered.record.state
 					: undefined,
 			);
-		expect(states.map((state) => state?.revision)).toEqual(["7", "8", "9"]);
-		expect(states.map((state) => state?.backgroundWork)).toEqual([
-			true,
-			undefined,
-			undefined,
+		expect(states.map((state) => state?.revision)).toEqual([
+			"7",
+			"8",
+			"9",
+			"10",
+			"11",
+		]);
+		expect(
+			states.map((state) => [state?.backgroundWork, state?.scheduledOnly]),
+		).toEqual([
+			[true, undefined],
+			[undefined, undefined],
+			[undefined, undefined],
+			[true, true],
+			[undefined, undefined],
 		]);
 	});
 

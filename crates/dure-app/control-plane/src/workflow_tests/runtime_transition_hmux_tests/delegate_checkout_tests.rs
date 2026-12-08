@@ -644,6 +644,7 @@ fn report_worker_state(
             }),
             expected_observation: None,
             background_work: false,
+            scheduled_only: false,
             startup_gate: None,
             turn_failure: None,
             resolved_startup_gate: None,

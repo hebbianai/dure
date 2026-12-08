@@ -611,6 +611,11 @@ pub struct ObserverAgentRuntimeState {
     /// accepts input. Omitted while false.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub background_work: bool,
+    /// Beside `background_work`: nothing runs, and only prompts the provider
+    /// scheduled to run later are pending. Omitted while false and by older
+    /// Hosts.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub scheduled_only: bool,
     /// What the pending approval asks, when its provider reported it. Only
     /// beside `approval_required`; omitted otherwise and by older Hosts.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1972,6 +1977,7 @@ fn project_agent_runtime_state(state: AgentRuntimeStateDescriptor) -> ObserverAg
         turn_completed_count: state.turn_completed_count,
         program_status: state.program_status,
         background_work: state.background_work,
+        scheduled_only: state.scheduled_only,
         approval_request: state.approval_request.map(|request| ObserverApprovalRequest {
             tool_name: request.tool_name,
             summary: request.summary,
@@ -2263,6 +2269,33 @@ mod tests {
     }
 
     #[test]
+    fn agent_runtime_state_projection_says_when_only_scheduled_work_is_left() {
+        let projected = project_agent_runtime_state(AgentRuntimeStateDescriptor {
+            approval_request: None,
+            terminal_epoch: "epoch-1".into(),
+            revision: "7".into(),
+            observed_through_output_seq: "42".into(),
+            lifecycle: AgentRuntimeLifecycle::Running,
+            activity: AgentRuntimeActivity::Working,
+            attention: AgentRuntimeAttention::None,
+            attention_id: None,
+            source: AgentRuntimeStateSource::ProviderEvent,
+            progress: None,
+            turn_completed_count: "3".into(),
+            program_status: None,
+            background_work: true,
+            scheduled_only: true,
+            held_prompts: None,
+            turn_failure: None,
+            startup_gate: None,
+            input_reason: None,
+        });
+        let encoded = serde_json::to_value(projected).unwrap();
+        assert_eq!(encoded["backgroundWork"], true);
+        assert_eq!(encoded["scheduledOnly"], true);
+    }
+
+    #[test]
     fn agent_runtime_state_projection_carries_turn_completed_count() {
         let projected = project_agent_runtime_state(AgentRuntimeStateDescriptor {
             approval_request: None,
@@ -2278,6 +2311,7 @@ mod tests {
             turn_completed_count: "3".into(),
             program_status: None,
             background_work: false,
+            scheduled_only: false,
             held_prompts: None,
             turn_failure: None,
             startup_gate: None,
@@ -2307,6 +2341,7 @@ mod tests {
             turn_completed_count: "3".into(),
             program_status: None,
             background_work: false,
+            scheduled_only: false,
             held_prompts: None,
             turn_failure: None,
             startup_gate: Some(hmux_client::AgentStartupGate::Login),
@@ -2334,6 +2369,7 @@ mod tests {
             turn_completed_count: "3".into(),
             program_status: None,
             background_work: false,
+            scheduled_only: false,
             held_prompts: Some(hmux_session_protocol::HeldAgentPromptsProjection {
                 count: 3,
                 since_unix_ms: 1_700_000_000_000,
@@ -2392,6 +2428,7 @@ mod tests {
                 turn_completed_count: "3".into(),
                 program_status: None,
                 background_work: false,
+                scheduled_only: false,
                 held_prompts: None,
                 turn_failure: None,
                 startup_gate: None,

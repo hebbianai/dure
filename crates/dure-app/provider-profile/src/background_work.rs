@@ -91,7 +91,7 @@ pub struct BackgroundWorkCounts {
 
 /// A prompt the session scheduled to run later: a Claude Code session cron
 /// job. It runs nothing until it fires, so it is not running work, but it
-/// keeps the session from being done and ends with the provider process.
+/// keeps the session from being done.
 #[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ScheduledPrompt {
@@ -105,8 +105,9 @@ pub struct ScheduledPrompt {
     pub created_unix_ms: u64,
 }
 
-/// Claude Code deletes a recurring session cron job seven days after it was
-/// created, once it has fired one final time.
+/// Claude Code deletes a recurring session cron job this long after it was
+/// created, once it has fired one final time, unless the job's record gives
+/// an age limit of its own.
 pub const RECURRING_SCHEDULED_PROMPT_LIFETIME_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, Eq, PartialEq)]
@@ -174,8 +175,10 @@ pub fn read_claude_background_work(
 
 /// The session cron jobs still pending in `conversation_file`, newest first,
 /// at most [`MAX_BACKGROUND_WORK_ITEMS`]. Jobs created before
-/// `since_unix_ms` (the current provider process's start) ended with the
-/// process that created them and are dropped.
+/// `since_unix_ms` (the current provider process's start) are listed when
+/// Claude Code (seen in 2.1.337) brought them back as it resumed the
+/// conversation: a recurring job until it expires, a one-time job that was
+/// not due yet.
 pub fn read_claude_scheduled_prompts(
     conversation_file: &Path,
     since_unix_ms: Option<u64>,
@@ -199,6 +202,40 @@ struct Call {
     name: String,
     label: Option<String>,
     started: u64,
+}
+
+/// A scheduled prompt and when it stops being pending by itself: a recurring
+/// job's expiry, or when a one-time job is due, if its record says.
+#[derive(Clone)]
+struct Scheduled {
+    prompt: ScheduledPrompt,
+    until_unix_ms: Option<u64>,
+}
+
+impl Scheduled {
+    /// `max_age` and `due` are the job record's own, when it has them.
+    fn new(prompt: ScheduledPrompt, max_age: Option<u64>, due: Option<u64>) -> Self {
+        let until_unix_ms = if prompt.recurring {
+            let max_age = max_age.unwrap_or(RECURRING_SCHEDULED_PROMPT_LIFETIME_MS);
+            Some(prompt.created_unix_ms.saturating_add(max_age))
+        } else {
+            due
+        };
+        Self {
+            prompt,
+            until_unix_ms,
+        }
+    }
+
+    fn is_pending(&self, since_unix_ms: Option<u64>, now_unix_ms: u64) -> bool {
+        if self.prompt.recurring {
+            return self.until_unix_ms.is_none_or(|expiry| now_unix_ms < expiry);
+        }
+        since_unix_ms.is_none_or(|since| {
+            self.prompt.created_unix_ms >= since
+                || self.until_unix_ms.is_some_and(|due| due >= since)
+        })
+    }
 }
 
 #[derive(Clone)]
@@ -232,7 +269,7 @@ struct Scan {
     offset: u64,
     calls: HashMap<String, Call>,
     tracked: Vec<Tracked>,
-    scheduled: Vec<ScheduledPrompt>,
+    scheduled: Vec<Scheduled>,
     /// The first end record of each task id.
     ended: HashMap<String, Ending>,
     /// Items that ended, in the order they did, at most
@@ -330,7 +367,7 @@ impl Scan {
             .saturating_sub(MAX_BACKGROUND_WORK_ITEMS);
         self.finished.drain(..excess);
         self.scheduled
-            .retain(|prompt| !ended.contains_key(&prompt.id));
+            .retain(|known| !ended.contains_key(&known.prompt.id));
     }
 
     fn line(&mut self, line: &str) {
@@ -370,7 +407,7 @@ impl Scan {
             {
                 if let Some(job) = record.get("taskId").and_then(Value::as_str) {
                     self.scheduled
-                        .retain(|prompt| prompt.recurring || prompt.id != job);
+                        .retain(|known| known.prompt.recurring || known.prompt.id != job);
                 }
             }
             // The jobs still pending when the conversation was compacted,
@@ -391,20 +428,25 @@ impl Scan {
     }
 }
 
-fn carried_prompt(task: &Value) -> Option<ScheduledPrompt> {
-    Some(ScheduledPrompt {
+fn carried_prompt(task: &Value) -> Option<Scheduled> {
+    let prompt = ScheduledPrompt {
         id: task.get("id").and_then(Value::as_str)?.to_string(),
         schedule: task.get("cron").and_then(Value::as_str).and_then(label),
         recurring: task.get("recurring").and_then(Value::as_bool)?,
         created_unix_ms: task.get("createdAt").and_then(Value::as_u64)?,
-    })
+    };
+    let max_age = task.get("maxAgeMs").and_then(Value::as_u64);
+    Some(Scheduled::new(prompt, max_age, None))
 }
 
 /// Adds a job the scan has not seen yet.
-fn schedule(scheduled: &mut Vec<ScheduledPrompt>, prompt: Option<ScheduledPrompt>) {
-    if let Some(prompt) = prompt {
-        if !scheduled.iter().any(|known| known.id == prompt.id) {
-            scheduled.push(prompt);
+fn schedule(scheduled: &mut Vec<Scheduled>, job: Option<Scheduled>) {
+    if let Some(job) = job {
+        if !scheduled
+            .iter()
+            .any(|known| known.prompt.id == job.prompt.id)
+        {
+            scheduled.push(job);
         }
     }
 }
@@ -434,16 +476,14 @@ pub(crate) fn read_claude_scheduled_prompts_at(
     now_unix_ms: u64,
     limits: &Limits,
 ) -> Vec<ScheduledPrompt> {
-    let mut pending =
-        with_scan(conversation_file, limits, |scan| scan.scheduled.clone()).unwrap_or_default();
-    pending.retain(|prompt| {
-        since_unix_ms.is_none_or(|since| prompt.created_unix_ms >= since)
-            && (!prompt.recurring
-                || now_unix_ms
-                    < prompt
-                        .created_unix_ms
-                        .saturating_add(RECURRING_SCHEDULED_PROMPT_LIFETIME_MS))
-    });
+    let mut pending = with_scan(conversation_file, limits, |scan| {
+        scan.scheduled
+            .iter()
+            .filter(|job| job.is_pending(since_unix_ms, now_unix_ms))
+            .map(|job| job.prompt.clone())
+            .collect::<Vec<_>>()
+    })
+    .unwrap_or_default();
     pending.sort_by(|a, b| {
         b.created_unix_ms
             .cmp(&a.created_unix_ms)
@@ -621,11 +661,17 @@ impl Scan {
                 let prompt = text("id").zip(result.get("recurring").and_then(Value::as_bool));
                 schedule(
                     &mut self.scheduled,
-                    prompt.map(|(id, recurring)| ScheduledPrompt {
-                        id,
-                        schedule: text("humanSchedule").as_deref().and_then(label),
-                        recurring,
-                        created_unix_ms: call.started,
+                    prompt.map(|(id, recurring)| {
+                        Scheduled::new(
+                            ScheduledPrompt {
+                                id,
+                                schedule: text("humanSchedule").as_deref().and_then(label),
+                                recurring,
+                                created_unix_ms: call.started,
+                            },
+                            result.get("maxAgeMs").and_then(Value::as_u64),
+                            result.get("nextFireAt").and_then(Value::as_u64),
+                        )
                     }),
                 );
                 continue;

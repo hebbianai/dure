@@ -131,6 +131,7 @@ fn transition_intent() -> AgentRuntimeTransitionIntentV1 {
         target_launch_selection: None,
         workspace_move: None,
         requested_at_ms: 110,
+        pending_scheduled_prompts: None,
     }
 }
 

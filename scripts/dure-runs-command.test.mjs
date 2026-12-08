@@ -11,6 +11,7 @@ import { AGENT_RUNTIME_PRESENTATION_CAPABILITY, agentRuntimePresentationRequest,
   presentAgentRuntime } from "../cli/lib/run-presentation.mjs";
 import { canonicalNativeReceipt, request as spawnRequest, succeededNativeReceipt } from "./fixtures/agent-spawn-receipts.mjs";
 import { NATIVE_SESSION_RESOLVE_CAPABILITY } from "../cli/lib/run-agent-selection.mjs";
+import { withSourceBusyGuidance } from "../cli/lib/runtime-source-busy.mjs";
 
 function fixture() {
   const receipt = succeededNativeReceipt();
@@ -686,7 +687,15 @@ describe("Run account switching", () => {
     // The restart takes the session's background work with it; say so before Apply.
     expect(text).toContain("Apply restarts this Agent's provider process with this account and the same conversation.");
     expect(text).toContain("Background work the session started (shells, subagents or workflows) ends with the old process");
+    expect(text).toContain("Cron jobs and wakeups it scheduled do not hold the switch, and the resumed session is told to check them.");
     expect(text).not.toContain("This Agent is stopped.");
+  });
+
+  it("does not say that schedules let a Chat session switch", async () => {
+    const f = accountFixture("claude", "local", "structured_protocol");
+    const text = formatRunsCommand(await collectRunsCommand(f));
+    expect(text).toContain("Apply:");
+    expect(text).not.toContain("do not hold the switch");
   });
 
   it("names the lost background work only in the preview of a running Agent", async () => {
@@ -822,6 +831,14 @@ describe("Run account switching", () => {
     expect(f.started[0][f.started[0].indexOf("--session") + 1]).toBe("session-after-switch");
     expect(runsCommandExitCode(report)).toBe(0);
     expect(formatRunsCommand(report)).toContain("exited as it started on the new account; restarted the same conversation");
+    expect(formatRunsCommand(report)).not.toContain("was not told");
+    // That restart takes no first prompt, so the person is told instead.
+    const { accountSwitch } = report;
+    const scheduled = { ...accountSwitch, result: { ...accountSwitch.result,
+      receipt: { ...accountSwitch.result.receipt, scheduledBeforeRestart: [] } } };
+    for (const state of ["completed", "exited"]) {
+      expect(formatRunsCommand({ ...report, accountSwitch: { ...scheduled, state } })).toContain("the new session was not told");
+    }
   });
 
   it("reports a switched provider that exited and could not be restarted instead of success", async () => {
@@ -960,6 +977,41 @@ describe("Run account switching", () => {
       "  cron e5a8992b: 41 * * * * (recurring)\n  cron d6a2387a: 7 12 26 10 * (one-time)");
     expect(text).toContain("CronDelete");
     expect(text).toContain(`Retry once the session is idle: dure runs switch-account ${f.entry.name} --account work --confirm-restart`);
+  });
+
+  it("blames a schedule only when the session Host says nothing else holds it", () => {
+    const scheduled = [{ id: "e5a8992b", schedule: "41 * * * *", recurring: true, createdUnixMs: 7 }];
+    const message = (reasonCode, scheduledOnly) => withSourceBusyGuidance({ remoteCode: "agent_runtime_source_busy",
+      reasonCode, backgroundWork: { items: [], counts: {}, truncated: false, scheduled,
+        ...(scheduledOnly === undefined ? {} : { scheduledOnly }) } }, "claude", "native_cli").message;
+    expect(message("agent_background_work", true)).toContain("CronDelete");
+    // Work the provider's records do not list, such as an MCP task, or a turn.
+    expect(message("agent_background_work", false)).not.toContain("CronDelete");
+    expect(message("agent_working", undefined)).not.toContain("CronDelete");
+    // An older session Host cannot say: the records decide, as before.
+    expect(message("agent_background_work", undefined)).toContain("CronDelete");
+  });
+
+  it("says to leave cron jobs alone while other work runs", async () => {
+    const f = accountFixture("claude");
+    const request = f.requestBackend.getMockImplementation();
+    const backgroundWork = {
+      items: [{ id: "shell-1", kind: "shell", label: "Run the release checks", startedUnixMs: 9 }],
+      counts: { subagents: 0, workflows: 0, shells: 1, monitors: 0 }, truncated: false,
+      scheduled: [{ id: "e5a8992b", schedule: "41 * * * *", recurring: true, createdUnixMs: 7 }],
+    };
+    f.requestBackend.mockImplementation(async (backend, r) => {
+      if (r.operation !== "agent_runtime.transition") return request(backend, r);
+      throw new BackendTransportError("backend_transport_remote_error", { details: {
+        code: "agent_runtime_source_busy", disposition: "retry_same", reasonCode: "agent_background_work",
+        backgroundWork } });
+    });
+    const report = await collectRunsCommand({ ...f, opts: { ...f.opts, confirmRestart: true } });
+    const text = formatRunsCommand(report);
+    expect(text).toContain("Leave the cron jobs listed below until the running work ends");
+    expect(text).not.toContain("CronDelete");
+    expect(text).toContain("Still running in the session (1 shell):\n  shell shell-1: Run the release checks");
+    expect(text).toContain("  cron e5a8992b: 41 * * * * (recurring)");
   });
 
   it("refuses a Chat-mode switch while background work runs, without the terminal-only hint", async () => {

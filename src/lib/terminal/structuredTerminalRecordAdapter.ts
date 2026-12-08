@@ -553,7 +553,12 @@ function validateAgentRuntimeState(value: unknown): HmuxAgentRuntimeState {
 			? { turnCompletedCount: value.turnCompletedCount }
 			: {}),
 		...(value.backgroundWork === true && value.activity === "working"
-			? { backgroundWork: true as const }
+			? {
+					backgroundWork: true as const,
+					...(value.scheduledOnly === true
+						? { scheduledOnly: true as const }
+						: {}),
+				}
 			: {}),
 		...(approvalRequest ? { approvalRequest } : {}),
 		...(heldPrompts ? { heldPrompts } : {}),

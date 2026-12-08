@@ -854,6 +854,11 @@ describe("Dure backend profile transport", () => {
       scheduled: [{ id: "e5a8992b", schedule: "41 * * * * [0m", recurring: true, createdUnixMs: 7 }],
     });
     expect(JSON.stringify(scheduledOnly)).not.toContain("must-not-escape");
+    // The session Host's own word on whether anything else holds it.
+    for (const [sent, kept] of [[true, true], [false, false], ["yes", undefined]]) {
+      expect(refusal({ items: [], counts: none, truncated: false, scheduled: [cron], scheduledOnly: sent })
+        .backgroundWork.scheduledOnly).toBe(kept);
+    }
     for (const scheduled of [
       [{ ...cron, id: "../x" }],
       [{ ...cron, recurring: "yes" }],

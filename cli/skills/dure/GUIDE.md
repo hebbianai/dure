@@ -427,8 +427,12 @@ workflows its records show still running (kind, id and description; at most
 16, with complete counts), and `error.backgroundWork.scheduled` the session
 cron jobs still pending (id, schedule and `recurring`). Wait for that work,
 then run the same retry command; never force-stop a source to change accounts.
-A recurring cron job never finishes: delete it inside the session (CronDelete
-with its id) instead of waiting.
+Cron jobs and wakeups alone do not hold a Terminal session's switch, so do not
+delete them first. Claude Code usually brings cron jobs back when it resumes; a
+pending ScheduleWakeup does not come back. The resumed conversation is told the
+jobs' ids and schedules: check CronList and create only what is missing. Where a
+refusal lists only cron jobs (a Chat session, or an older session Host), delete
+them inside the session (CronDelete with the id) and create them again after.
 In a Terminal session, exiting Claude Code stops background tasks, and "Move to
 background and exit" keeps the conversation running without a pane on the old
 account.

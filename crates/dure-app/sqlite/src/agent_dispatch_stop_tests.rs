@@ -830,6 +830,7 @@ async fn unfenced_plan_cannot_supersede_a_transition_fenced_plan() {
             target_launch_selection: None,
             workspace_move: None,
             requested_at_ms: 201,
+            pending_scheduled_prompts: None,
         })
         .await
         .unwrap();
@@ -1118,6 +1119,7 @@ async fn transition_convergence_commits_only_with_stop_authorization() {
             target_launch_selection: None,
             workspace_move: None,
             requested_at_ms: 201,
+            pending_scheduled_prompts: None,
         })
         .await
         .unwrap();

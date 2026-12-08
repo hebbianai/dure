@@ -17,6 +17,7 @@ fn write_runtime_inspection(state: &mut ServiceState, runtime: Value, pending: b
         None,
         Some(json!({
             "output_seq": "9",
+            "capabilities": [hmux_session_protocol::MANAGED_PROVIDER_SCHEDULED_WORK_STOP_CAPABILITY],
             "controllerInputPending": pending,
             "agentRuntimeState": agent_state,
             "providerConversationIdentity": {"session_id": "coordinator-session", "workspace_id": "coordinator-workspace",
@@ -71,6 +72,35 @@ fn reason(error: &BackendDispatchError) -> Option<&str> {
         .and_then(|details| details["reasonCode"].as_str())
 }
 
+/// A person's switch to another account, to a session of this kind.
+fn switch_to(
+    target: AgentInteractionProfileV1,
+) -> agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
+    agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
+        schema_version: 1,
+        agent_id: AgentIdV1::new("coordinator-1").unwrap(),
+        target_interaction_profile: target,
+        expected_source_revision: Some(1),
+        expected_operation_id: None,
+        source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
+        target_execution_profile: Some(AgentExecutionProfileV1::ProviderDefault),
+        target_launch_selection: None,
+    }
+}
+
+/// What a Host reports while only prompts scheduled to run later are pending.
+fn only_scheduled() -> Value {
+    json!({"activity": "working", "background_work": true, "scheduled_only": true})
+}
+
+async fn active_switch(state: &ServiceState) -> Option<AgentRuntimeTransitionRecordV1> {
+    state
+        .store
+        .active_agent_runtime_transition(&AgentIdV1::new("coordinator-1").unwrap())
+        .await
+        .unwrap()
+}
+
 #[tokio::test]
 async fn account_switch_busy_refusal_names_the_host_evidence_and_changes_nothing() {
     for (runtime, pending, expected) in busy_cases() {
@@ -79,16 +109,7 @@ async fn account_switch_busy_refusal_names_the_host_evidence_and_changes_nothing
         let error = agent_runtime_transition_apply::apply(
             &state,
             &format!("busy-switch-{expected}"),
-            agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
-                schema_version: 1,
-                agent_id: AgentIdV1::new("coordinator-1").unwrap(),
-                target_interaction_profile: AgentInteractionProfileV1::NativeCli,
-                expected_source_revision: Some(1),
-                expected_operation_id: None,
-                source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
-                target_execution_profile: Some(AgentExecutionProfileV1::ProviderDefault),
-                target_launch_selection: None,
-            },
+            switch_to(AgentInteractionProfileV1::NativeCli),
         )
         .await
         .unwrap_err();
@@ -114,6 +135,7 @@ async fn account_switch_busy_refusal_names_the_host_evidence_and_changes_nothing
 async fn project_move_preview_names_why_a_live_source_is_not_idle() {
     let mut cases = busy_cases();
     cases.push((json!({}), true, "controller_input_pending"));
+    cases.push((only_scheduled(), false, "agent_background_work"));
     for (runtime, pending, expected) in cases {
         let (_root, _destination, mut state, launcher) = setup(Vec::new()).await;
         write_runtime_inspection(&mut state, runtime.clone(), pending);
@@ -124,4 +146,134 @@ async fn project_move_preview_names_why_a_live_source_is_not_idle() {
         assert_eq!(reason(&error), Some(expected), "{runtime}: {error:?}");
         assert!(launcher.requests().is_empty());
     }
+}
+
+/// Scheduled prompts alone hold everything but a restart someone asked for
+/// into a Terminal session, which can be told about them.
+#[tokio::test]
+async fn only_a_requested_terminal_restart_goes_ahead_over_scheduled_prompts() {
+    let (_root, _destination, mut state, launcher) = setup(Vec::new()).await;
+    make_fixture_mutation_authority(&mut state);
+    write_runtime_inspection(&mut state, only_scheduled(), false);
+    let to_chat = agent_runtime_transition_apply::apply(
+        &state,
+        "scheduled-to-chat",
+        switch_to(AgentInteractionProfileV1::StructuredProtocol),
+    )
+    .await
+    .unwrap_err();
+    let mut hibernate =
+        orchestration_backend_request(&state, "scheduled-hibernate", "", Value::Null);
+    hibernate.operation = "agent_runtime.hibernate".into();
+    hibernate.expected.required_capabilities.clear();
+    hibernate.body =
+        json!({ "schemaVersion": 1, "agentId": "coordinator-1", "expectedSourceRevision": 1 });
+    let hibernated = dispatch(&state, &hibernate).await.unwrap_err();
+    for refused in [to_chat, hibernated] {
+        assert_eq!(refused.code, "agent_runtime_source_busy", "{refused:?}");
+        assert_eq!(reason(&refused), Some("agent_background_work"));
+    }
+    // Unsent text beside the schedule is what holds the restart.
+    write_runtime_inspection(&mut state, only_scheduled(), true);
+    let typed = agent_runtime_transition_apply::apply(
+        &state,
+        "scheduled-with-draft",
+        switch_to(AgentInteractionProfileV1::NativeCli),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(reason(&typed), Some("controller_input_pending"));
+    assert_eq!(active_switch(&state).await, None);
+
+    // Admitted, with what its provider held recorded; the fake Host stops
+    // nothing, so this switch goes no further.
+    write_runtime_inspection(&mut state, only_scheduled(), false);
+    let _ = agent_runtime_transition_apply::apply(
+        &state,
+        "scheduled-switch",
+        switch_to(AgentInteractionProfileV1::NativeCli),
+    )
+    .await;
+    let admitted = active_switch(&state).await.unwrap();
+    assert_eq!(admitted.intent.pending_scheduled_prompts, Some(Vec::new()));
+    assert!(launcher.requests().is_empty());
+}
+
+/// The stop ends a provider that still holds exactly what the switch was
+/// admitted over: a job that fired or was deleted since is not named to the
+/// next session as scheduled.
+#[tokio::test]
+async fn a_switch_admitted_over_other_scheduled_prompts_stops_nothing() {
+    let (_root, _destination, mut state, launcher) = setup(Vec::new()).await;
+    write_runtime_inspection(&mut state, only_scheduled(), false);
+    let _ = agent_runtime_transition_apply::apply(
+        &state,
+        "scheduled-changed",
+        switch_to(AgentInteractionProfileV1::NativeCli),
+    )
+    .await;
+    let mut admitted = active_switch(&state).await.unwrap();
+    admitted.intent.pending_scheduled_prompts = Some(vec![scheduled_prompt()]);
+    assert!(matches!(
+        agent_runtime_transition_apply::drive_locked(&state, admitted)
+            .await
+            .unwrap(),
+        agent_runtime_transition_apply::TransitionDriveOutcome::SourceRetained
+    ));
+    assert!(launcher.requests().is_empty());
+}
+
+fn scheduled_prompt() -> dure_app::AgentRuntimeScheduledPromptV1 {
+    dure_app::AgentRuntimeScheduledPromptV1::new("e5a8992b", Some("41 * * * *".into()), true)
+        .unwrap()
+}
+
+/// The new session's first prompt names what was scheduled, and so does that
+/// of the session a person starts after the first target failed.
+#[tokio::test]
+async fn the_next_terminal_session_is_told_what_was_scheduled_after_a_failed_one_too() {
+    let (_root, _destination, mut state, launcher) = setup(vec![
+        LaunchOutcome::Reject("fixture_target_rejected"),
+        LaunchOutcome::Reject("fixture_target_rejected"),
+    ])
+    .await;
+    write_runtime_inspection(&mut state, only_scheduled(), false);
+    let _ = agent_runtime_transition_apply::apply(
+        &state,
+        "scheduled-told",
+        switch_to(AgentInteractionProfileV1::NativeCli),
+    )
+    .await;
+    let admitted = active_switch(&state).await.unwrap();
+    let mut stopped = state
+        .store
+        .advance_agent_runtime_transition(&dure_app::AgentRuntimeTransitionAdvanceRequestV1 {
+            schema_version: 1,
+            operation_id: admitted.intent.operation_id.clone(),
+            expected_journal_revision: admitted.journal_revision,
+            advance: AgentRuntimeTransitionAdvanceV1::SourceStopped,
+            advanced_at_ms: admitted.updated_at_ms,
+        })
+        .await
+        .unwrap();
+    stopped.intent.pending_scheduled_prompts = Some(vec![scheduled_prompt()]);
+    assert!(matches!(
+        agent_runtime_transition_apply::drive_locked(&state, stopped)
+            .await
+            .unwrap(),
+        agent_runtime_transition_apply::TransitionDriveOutcome::RepairRequired
+    ));
+    let told = launcher.requests()[0].initial_prompt.clone().unwrap();
+    assert!(told.contains("e5a8992b (41 * * * *, recurring)"), "{told}");
+
+    let _ = agent_runtime_transition_apply::apply(
+        &state,
+        "scheduled-told-again",
+        switch_to(AgentInteractionProfileV1::NativeCli),
+    )
+    .await;
+    let successor = active_switch(&state).await.unwrap();
+    assert_ne!(successor.intent.operation_id, admitted.intent.operation_id);
+    assert_eq!(successor.intent.pending_scheduled_prompts, Some(Vec::new()));
+    assert!(launcher.requests()[1].initial_prompt.is_some());
 }

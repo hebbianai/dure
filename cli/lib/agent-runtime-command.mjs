@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
+import { scheduledUntold } from "./background-work-summary.mjs";
 import { isDureBackendProfileIdV1, isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import {
   agentRuntimeHibernateBody,
@@ -236,7 +237,10 @@ export async function collectAgentRuntimeCommand({
 export function formatAgentRuntimeCommand(report) {
   const backendOption = report.backendProfileId ? ` --backend ${report.backendProfileId}` : "";
   if (!report.ok) {
-    return `${refusalLabel(report.error)}: ${report.error.message ?? "Runtime request failed"}\nRequest: ${report.requestId}\nInspect: dure runtime ${report.action === "idle" ? "idle" : `get ${report.agentId}`}${backendOption}`;
+    return [`${refusalLabel(report.error)}: ${report.error.message ?? "Runtime request failed"}`,
+      ...(report.targetExited ? scheduledUntold(report.result.receipt) : []),
+      `Request: ${report.requestId}`,
+      `Inspect: dure runtime ${report.action === "idle" ? "idle" : `get ${report.agentId}`}${backendOption}`].join("\n");
   }
   if (report.action === "idle") {
     const status = report.result;
@@ -267,6 +271,7 @@ export function formatAgentRuntimeCommand(report) {
     ...(wakeTarget ? [`Wake: dure runtime wake ${report.agentId} --operation-id ${wakeTarget.operationId} --expected-revision ${wakeTarget.expectedJournalRevision}${backendOption}`] : []),
     ...(failure ? [`Target failed: ${failure.kind}${failure.providerCode ? ` (${failure.providerCode})` : ""}`] : []),
     ...(repair ? [`Recover: dure runs resume ${report.agentId}${backendOption}`] : []),
+    ...(report.action === "switch" && profile === "structured_protocol" ? scheduledUntold(report.result.receipt) : []),
     `Request: ${report.requestId}`,
   ].join("\n");
 }

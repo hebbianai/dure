@@ -92,8 +92,8 @@ recovery stops and the agent waits for someone to sign it in.
 A terminal agent moved to another account gets one prompt to continue, which
 names the account and organization it left and the ones it runs on now, and
 also says that the move ended what its previous session still ran in the
-background or had scheduled, and the settings switched on for that session
-alone; its transcripts stay at the same paths.
+background and the settings switched on for that session alone, and to check
+what it had scheduled; its transcripts stay at the same paths.
 Before switching, the backend also reads the usage the app last observed on
 its host. An attempt skips a login the app or the provider reports signed out
 (or past its time limit), a login an agent found signed out since its last

@@ -763,6 +763,7 @@ async fn failed_chat_retirement_advances_from_the_current_binding_generation() {
             target_launch_selection: None,
             workspace_move: None,
             requested_at_ms: 10,
+            pending_scheduled_prompts: None,
         })
         .await
         .unwrap();
@@ -978,6 +979,7 @@ async fn a_retried_chat_replacement_keeps_its_target_after_the_history_settles()
         }),
         workspace_move: None,
         requested_at_ms: source.updated_at_ms + 1,
+        pending_scheduled_prompts: None,
     })
     .unwrap();
     let stopped = dure_app::advance_agent_runtime_transition_v1(
@@ -1168,6 +1170,7 @@ async fn a_chat_move_after_the_terminal_changed_conversation_opens_its_own_timel
             target_launch_selection: None,
             workspace_move: None,
             requested_at_ms: 10,
+            pending_scheduled_prompts: None,
         })
         .await
         .unwrap();

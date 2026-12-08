@@ -20,6 +20,9 @@ pub struct AgentRuntimeObservation {
     /// Working only because of background work after the provider's turn
     /// ended; its prompt accepts input.
     pub background_work: bool,
+    /// That background work is only prompts scheduled to run later; nothing
+    /// runs.
+    pub scheduled_only: bool,
     /// Why the provider's turn ended on an API error, beside `error`. An
     /// observation without one continues the failure of the error episode
     /// it continues.
@@ -44,6 +47,7 @@ impl AgentRuntimeObservation {
             attention,
             source,
             background_work: false,
+            scheduled_only: false,
             turn_failure: None,
             startup_gate: None,
         }
@@ -55,6 +59,7 @@ impl AgentRuntimeObservation {
     pub(super) fn of(current: &AgentRuntimeStateProjection) -> Self {
         Self {
             background_work: current.background_work,
+            scheduled_only: current.scheduled_only,
             turn_failure: current.turn_failure,
             startup_gate: current.startup_gate,
             ..Self::new(
@@ -113,6 +118,9 @@ pub struct AgentStateReportObservation {
     /// Background work the provider started is in flight; see
     /// `AgentStateReport::background_work`.
     pub background_work: bool,
+    /// Only prompts scheduled to run later are pending; see
+    /// `AgentStateReport::scheduled_only`.
+    pub scheduled_only: bool,
     /// The prompt the provider is stopped at, such as its sign-in; see
     /// `AgentStateReport::startup_gate`.
     pub startup_gate: Option<AgentStartupGate>,
@@ -742,6 +750,18 @@ impl TerminalReplay {
             && self
                 .agent_runtime_state()
                 .is_some_and(|state| state.is_semantically_quiescent())
+    }
+
+    /// Whether a fenced stop whose caller accepts ending scheduled work may
+    /// end the provider here: its turn ended with nothing running and only
+    /// prompts it scheduled pending, no input is pending at the prompt and no
+    /// Escape is outstanding.
+    pub(crate) fn is_scheduled_work_stop_boundary(&self) -> bool {
+        !self.has_pending_controller_input()
+            && !self.interrupt_requested
+            && self
+                .agent_runtime_state()
+                .is_some_and(AgentRuntimeStateProjection::is_settled_with_scheduled_work)
     }
 
     /// Whether a quiescence-fenced managed stop may end the provider here:

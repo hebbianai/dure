@@ -28,6 +28,7 @@ async fn hibernated_dispatch_stop_preserves_the_journal_and_fences_wake() {
             target_launch_selection: None,
             workspace_move: None,
             requested_at_ms: 201,
+            pending_scheduled_prompts: None,
         };
         if deferred {
             store

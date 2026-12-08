@@ -639,6 +639,36 @@ fn an_approval_answered_in_the_terminal_ends_with_its_turn() {
     }
 }
 
+/// The same approval in a turn that leaves only scheduled work: the answer is
+/// part of that turn, so its Stop still proves that nothing else is left. A
+/// prompt typed over it does not become part of it.
+#[test]
+fn an_approved_turn_can_leave_only_scheduled_work() {
+    for prompt_typed in [false, true] {
+        let (mut replay, now) = approval_asked_in_a_turn();
+        approve_in_the_terminal(&mut replay);
+        if prompt_typed {
+            replay
+                .record_controller_submit(SubmitWrite::OrdinaryText, ProgramStatusRead::Settled)
+                .unwrap();
+        }
+        let mut stopped = report(3, "turn-1", false);
+        stopped.activity = AgentRuntimeActivity::Waiting;
+        stopped.background_work = true;
+        stopped.scheduled_only = true;
+        replay.apply_agent_state_report_at(stopped, now).unwrap();
+        replay
+            .expire_agent_runtime_state(now + Duration::from_secs(1))
+            .unwrap();
+        assert_eq!(
+            replay.is_scheduled_work_stop_boundary(),
+            !prompt_typed,
+            "{:?}",
+            replay.agent_runtime_state()
+        );
+    }
+}
+
 /// The Host writes the answer from a chat card or the phone, which submits
 /// nothing but is key input all the same. The turn's Stop ends the approval
 /// the same way.

@@ -2477,6 +2477,7 @@ mod tests {
             turn_completed_count: "1".into(),
             program_status: None,
             background_work: false,
+            scheduled_only: false,
             approval_request: Some(Box::new(AgentApprovalRequest {
                 tool_name: "Bash".into(),
                 summary: "ls".into(),
