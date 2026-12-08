@@ -21,9 +21,10 @@ use dure_hub_protocol::team::{
     HELLO_EXPORTER_LABEL, MAX_TEAM_PAGE_BYTES, MAX_TEAM_REQUEST_BYTES, MAX_TEAM_SMALL_BYTES,
     SessionValue, TEAM_CALL_DEADLINE,
 };
+use std::collections::BTreeSet;
 use std::io::Write as _;
 use std::net::TcpStream;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 /// Who decides for the organizations this computer hosts.
@@ -51,9 +52,60 @@ pub enum Admission {
     ///
     /// The connection is cut without a word, and the app only tries again. After
     /// enough silence an app gives up a join or offers to remove the workspace,
-    /// and a full disk is no reason for either.
+    /// and a full disk is no reason for either. The organization is kept in
+    /// [`TeamFaults`] for the owner to be told.
+    ///
+    /// Only for an organization this host has: the owner is told its id.
     NotJudged,
 }
+
+/// The organizations whose callers this host could not judge, because its own
+/// store or disk failed, until one of their callers is admitted again. The host
+/// shows them to the owner, who sees nothing of it otherwise: to a member it is a
+/// connection that keeps getting lost.
+///
+/// An organization that is no longer hosted admits nobody and stays in here, so
+/// the host shows only those it has.
+#[derive(Default)]
+pub struct TeamFaults(Mutex<BTreeSet<String>>);
+
+impl TeamFaults {
+    /// The ids, in order. Empty while every caller could be judged.
+    #[must_use]
+    pub fn organizations(&self) -> Vec<String> {
+        self.held().iter().cloned().collect()
+    }
+
+    /// Keep what `admission` says about the store of `organization_id`.
+    ///
+    /// Only an admitted caller shows that it works again. A hello that proves
+    /// nobody can be answered without it, and anyone can send one. Only a change
+    /// is logged, so that whoever keeps calling does not fill the log.
+    fn note(&self, organization_id: &str, admission: &Admission) {
+        let mut faulty = self.held();
+        match admission {
+            Admission::Admitted(_) => {
+                if faulty.remove(organization_id) {
+                    eprintln!("[hub] The team store of {organization_id} works again");
+                }
+            }
+            Admission::Unknown => {}
+            Admission::NotJudged => {
+                if faulty.len() < MAX_FAULTS && faulty.insert(organization_id.to_string()) {
+                    eprintln!("[hub] The team store of {organization_id} failed");
+                }
+            }
+        }
+    }
+
+    fn held(&self) -> MutexGuard<'_, BTreeSet<String>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Far more than a computer hosts. The ids come from the gate's organizations,
+/// and this keeps a gate's mistake from growing the list with callers' texts.
+const MAX_FAULTS: usize = 64;
 
 /// A complete hello on the team link, over TLS 1.3.
 pub struct TeamHello<'a> {
@@ -143,13 +195,14 @@ pub fn start(
     certificate: Arc<HubCertificate>,
     tls: Arc<rustls::ServerConfig>,
     gate: Arc<dyn TeamGate>,
+    faults: Arc<TeamFaults>,
 ) {
     let registration = RelayRegistration {
         endpoint,
         server_id,
         certificate,
     };
-    start_with(link, registration, tls, gate, CLOCKS);
+    start_with(link, registration, tls, gate, faults, CLOCKS);
 }
 
 fn start_with(
@@ -157,11 +210,19 @@ fn start_with(
     registration: RelayRegistration,
     tls: Arc<rustls::ServerConfig>,
     gate: Arc<dyn TeamGate>,
+    faults: Arc<TeamFaults>,
     clocks: Clocks,
 ) {
     let limits = LinkLimits::new(PLACES, clocks.hello, clocks.pairing);
     let serve = move |paired, connection: ConnectionRegistration| {
-        serve(paired, &connection, Arc::clone(&tls), gate.as_ref(), clocks);
+        serve(
+            paired,
+            &connection,
+            Arc::clone(&tls),
+            gate.as_ref(),
+            &faults,
+            clocks,
+        );
     };
     relay_dial::start_link(link, registration, limits, Arc::new(serve));
 }
@@ -171,6 +232,7 @@ fn serve(
     connection: &ConnectionRegistration,
     tls: Arc<rustls::ServerConfig>,
     gate: &dyn TeamGate,
+    faults: &TeamFaults,
     clocks: Clocks,
 ) {
     let _ = paired.set_read_timeout(Some(clocks.wait));
@@ -191,7 +253,9 @@ fn serve(
     let Some(call) = Call::asked_for(hello.request) else {
         return;
     };
-    let mut caller = match admit(gate, &tls, &call, &hello.token) {
+    let admission = admit(gate, &tls, &call, &hello.token);
+    faults.note(&call.organization_id, &admission);
+    let mut caller = match admission {
         Admission::Admitted(caller) => caller,
         Admission::Unknown => return end_in_order(&mut tls),
         Admission::NotJudged => return,

@@ -87,6 +87,7 @@ struct Hosted {
     link: Arc<RelayLink>,
     host: TeamHost,
     asked: Receiver<(String, TeamKind, String)>,
+    faults: Arc<TeamFaults>,
     _home: tempfile::TempDir,
 }
 
@@ -113,6 +114,7 @@ impl Hosted {
         let relay = Arc::new(dure_relay::Relay::new());
         std::thread::spawn(move || dure_relay::serve(&listener, &relay));
         let (sender, asked) = channel();
+        let faults = Arc::new(TeamFaults::default());
         let link = Arc::new(RelayLink::default());
         start_with(
             &link,
@@ -126,6 +128,7 @@ impl Hosted {
                 script: Arc::new(script),
                 asked: Mutex::new(sender),
             }),
+            Arc::clone(&faults),
             clocks,
         );
         let deadline = Instant::now() + Duration::from_secs(20);
@@ -146,6 +149,7 @@ impl Hosted {
             link,
             host,
             asked,
+            faults,
             _home: home,
         }
     }
@@ -171,11 +175,15 @@ impl Hosted {
 
 /// A hello of `mdev-1` on a session the client did not open.
 fn greet(tls: &mut test_phone::PhoneStream, kind: TeamKind) {
+    greet_as("mdev-1", tls, kind);
+}
+
+fn greet_as(device: &str, tls: &mut test_phone::PhoneStream, kind: TeamKind) {
     let session = tls
         .conn
         .export_keying_material(SessionValue::default(), HELLO_EXPORTER_LABEL, None)
         .unwrap();
-    let hello = hello::encode_hello_for(&token("mdev-1", &session), asking(kind)).unwrap();
+    let hello = hello::encode_hello_for(&token(device, &session), asking(kind)).unwrap();
     tls.write_all(&hello).and_then(|()| tls.flush()).unwrap();
 }
 
@@ -362,13 +370,48 @@ fn a_phone_brought_to_the_team_link_is_cut_off_and_not_told_it_was_removed() {
 }
 
 /// A host whose store failed did not judge the member, so this is not its
-/// silence, and the app only tries again.
+/// silence: no byte, and an end like any lost connection's. The app only tries
+/// again, and the owner can be told which organization it is, until one of its
+/// callers is admitted again. Nobody else can take that word back.
 #[test]
-fn a_gate_that_cannot_tell_is_a_lost_connection() {
-    let hosted = Hosted::start(|method, _| panic!("{method}"));
-    let outcome = QueryCall::open(&hosted.host, |session| Ok(token("mdev-broken", session)));
-    assert_eq!(outcome.err(), Some(HubClientError::ConnectionLost));
-    assert!(hosted.asked.try_recv().is_ok());
+fn a_gate_that_cannot_tell_is_a_lost_connection_and_is_kept_for_the_owner() {
+    let hosted = Hosted::start(|_, _| frame_of(OPEN));
+    let broken = |session: &SessionValue| Ok(token("mdev-broken", session));
+    assert_eq!(hosted.faults.organizations(), [""; 0]);
+    for _ in 0..2 {
+        let outcome = QueryCall::open(&hosted.host, broken);
+        assert_eq!(outcome.err(), Some(HubClientError::ConnectionLost));
+        assert_eq!(hosted.faults.organizations(), [ORGANIZATION]);
+    }
+    let mut tls = hosted.session();
+    greet_as("mdev-broken", &mut tls, TeamKind::Query);
+    assert_eq!(end_of(&mut tls), End::Cut);
+
+    // Another organization's caller says nothing about this one's store.
+    let other = TeamHost {
+        organization_id: "org-2".to_string(),
+        ..hosted.host.clone()
+    };
+    QueryCall::open(&other, sign).expect("opened");
+    // Nor does a stranger, with a token that proves nobody or over TLS 1.2.
+    let stranger = QueryCall::open(&hosted.host, |_| Ok("dk1.mdev-1.00".to_string()));
+    assert_eq!(stranger.err(), Some(HubClientError::Silent));
+    let mut tls = hosted.session_over(&[&rustls::version::TLS12]);
+    greet(&mut tls, TeamKind::Query);
+    assert_eq!(end_of(&mut tls), End::InOrder);
+    assert_eq!(hosted.faults.organizations(), [ORGANIZATION]);
+
+    QueryCall::open(&hosted.host, sign).expect("opened");
+    assert_eq!(hosted.faults.organizations(), [""; 0]);
+}
+
+#[test]
+fn the_list_of_faults_is_bounded() {
+    let faults = TeamFaults::default();
+    for organization in 0..MAX_FAULTS * 2 {
+        faults.note(&format!("org-{organization}"), &Admission::NotJudged);
+    }
+    assert_eq!(faults.organizations().len(), MAX_FAULTS);
 }
 
 /// A kind that is not served yet says nothing about the member who asks. Read as
@@ -454,7 +497,14 @@ fn a_relay_that_stays_quiet_keeps_no_place_and_no_stop() {
         certificate: Arc::clone(&certificate),
     };
     let tls = listener::server_config(&certificate).unwrap();
-    start_with(&link, registration, tls, Arc::new(gate), clocks);
+    start_with(
+        &link,
+        registration,
+        tls,
+        Arc::new(gate),
+        Arc::default(),
+        clocks,
+    );
 
     // One more than there are places: one of them came back.
     for _ in 0..=PLACES {
