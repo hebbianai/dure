@@ -2492,6 +2492,10 @@ pub fn run() {
             app_run.end(durable_exit.exit_cause());
             app.state::<telemetry::TelemetryRuntime>().shutdown();
         }
+        #[cfg(target_os = "macos")]
+        if matches!(event, tauri::RunEvent::Reopen { .. }) {
+            return full_window::main_rebuilt_by(app, || durable_exit.handle(app, event));
+        }
         durable_exit.handle(app, event)
     });
 }

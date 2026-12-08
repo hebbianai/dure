@@ -252,10 +252,7 @@ impl DurableWindowExitCoordinator {
         match tauri::WebviewWindowBuilder::from_config(app, config)
             .and_then(tauri::WebviewWindowBuilder::build)
         {
-            Ok(window) => {
-                crate::full_window::main_opened(app);
-                reveal_window(&window);
-            }
+            Ok(window) => reveal_window(&window),
             Err(error) => eprintln!(
                 "[durable-window-exit] reopen failed: label={} error={error}",
                 config.label
@@ -381,22 +378,16 @@ mod tests {
     fn reopen_recreates_the_configured_window_once() {
         let mut context = tauri::test::mock_context(tauri::test::noop_assets());
         context.config_mut().app.windows.push(Default::default());
-        let app = crate::full_window::configure(tauri::test::mock_builder())
-            .build(context)
-            .unwrap();
-        let full_windows = app.state::<crate::full_window::FullWindows>();
+        let app = tauri::test::mock_builder().build(context).unwrap();
         let mut coordinator = DurableWindowExitCoordinator::default();
 
         coordinator.handle_reopen(app.handle(), true);
         assert!(app.get_webview_window("main").is_none());
-        assert!(!full_windows.admits("main"));
 
         coordinator.handle_reopen(app.handle(), false);
         coordinator.handle_reopen(app.handle(), false);
 
         assert!(app.get_webview_window("main").is_some());
         assert_eq!(app.webview_windows().len(), 1);
-        // The window Rust reopened is the full window main.
-        assert!(full_windows.admits("main"));
     }
 }

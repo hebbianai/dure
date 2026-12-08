@@ -5,8 +5,8 @@ use tauri::{Manager, TitleBarStyle, WebviewUrl, WebviewWindow, WindowEvent};
 
 use super::test_support::{self, create_window, invoke, window, MockApp};
 use super::{
-    desktop_url, forget_destroyed, full_window_config, minted_label, open_desktop_window,
-    FullWindows, MAIN_WINDOW_LABEL,
+    desktop_url, forget_destroyed, full_window_config, main_rebuilt_by, minted_label,
+    open_desktop_window, FullWindows, MAIN_WINDOW_LABEL,
 };
 
 fn builder() -> tauri::Builder<MockRuntime> {
@@ -116,6 +116,29 @@ fn a_window_a_page_names_main_while_main_is_closed_is_not_main() {
         open_desktop(&named, "desk-a").unwrap_err(),
         "\"full_window_required\""
     );
+}
+
+#[test]
+fn a_main_the_reopen_builds_is_main_and_one_a_page_made_is_not() {
+    let admits = |app: &MockApp| app.state::<FullWindows>().admits(MAIN_WINDOW_LABEL);
+
+    let app = test_support::app_without_windows(builder());
+    main_rebuilt_by(app.handle(), || {});
+    assert!(
+        !admits(&app),
+        "a reopen that builds nothing records nothing"
+    );
+    main_rebuilt_by(app.handle(), || {
+        window(&app, MAIN_WINDOW_LABEL);
+    });
+    assert!(admits(&app));
+
+    let app = test_support::app_without_windows(builder());
+    let popout = window(&app, "win-popout-desk-a");
+    create_window(&popout, MAIN_WINDOW_LABEL).unwrap();
+    // The reopen finds that `main` and only reveals it.
+    main_rebuilt_by(app.handle(), || {});
+    assert!(!admits(&app));
 }
 
 #[test]

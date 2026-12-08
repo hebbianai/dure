@@ -67,11 +67,23 @@ fn minted_label(unix_ms: u128, count: u64) -> String {
     format!("win-{unix_ms}-{count}")
 }
 
-/// Rust has opened `main` from the app's configuration: at startup, or again
-/// when macOS reopens the app without a window.
+/// Rust has opened `main` from the app's configuration.
 pub(crate) fn main_opened<R: Runtime>(app: &AppHandle<R>) {
     if let Some(windows) = app.try_state::<FullWindows>() {
         windows.record(app, MAIN_WINDOW_LABEL);
+    }
+}
+
+/// Runs `reopen`, the handler of macOS reopening the app, which builds `main`
+/// from the configuration when it has none. A `main` there after it and not
+/// before is the one it built: no other window is created while the main
+/// thread runs it. One a page made while main was closed is only revealed.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn main_rebuilt_by<R: Runtime>(app: &AppHandle<R>, reopen: impl FnOnce()) {
+    let absent = app.get_webview_window(MAIN_WINDOW_LABEL).is_none();
+    reopen();
+    if absent {
+        main_opened(app);
     }
 }
 
