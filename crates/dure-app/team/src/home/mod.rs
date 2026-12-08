@@ -10,9 +10,11 @@ mod acting;
 mod inbox;
 mod turn;
 
-pub use acting::{act, acting_for, chain, clear_origin, outgoing, spawned, start_child};
+pub use acting::{
+    act, acting_for, chain, clear_origin, for_person, outgoing, spawned, start_child,
+};
 pub use inbox::{Produced, Receipt, receive, receive_produced};
-pub use turn::{Moved, Observed, observe};
+pub use turn::{Moved, Observed, Settled, observe};
 
 use serde::{Deserialize, Serialize};
 
@@ -64,8 +66,9 @@ pub struct TeamOrigin {
     /// The person the request goes back to, however many agents it passed
     /// through.
     pub requester: PrincipalId,
-    /// The owner of every agent it passed through on its way here.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// The owner of every agent it passed through on its way here. Always
+    /// stated, though it may be nobody.
+    #[serde(deserialize_with = "crate::wire::stated")]
     pub through: Vec<PrincipalId>,
     /// Whether the request is this backend's owner's own from end to end.
     pub by_owner: bool,
@@ -218,8 +221,14 @@ pub enum HomeRefusal {
     /// A turn runs, or something waits in the inbox for an agent that is
     /// there to read it.
     TurnInProgress,
+    /// Only the backend says this, on its own: a person's client does not
+    /// send it through.
+    BackendOnly,
     /// What the agent wrote is longer than a message may be.
     TooLong,
+    /// A reason a newer backend gives that this build does not know.
+    #[serde(other)]
+    Unknown,
 }
 
 /// One thing for the home's store to write.
@@ -235,6 +244,12 @@ pub enum HomeChange {
         held: Held,
     },
     Release {
+        agent: AgentRef,
+        held: InboxRef,
+    },
+    /// Lets go of something that waited, unread, and remembers that it did:
+    /// a host that sends it again is told so.
+    Drop {
         agent: AgentRef,
         held: InboxRef,
     },
@@ -262,11 +277,19 @@ pub trait HomeFacts {
     /// The principal an agent has in its organization, once registered.
     fn principal_of(&self, agent: &AgentRef) -> Option<PrincipalId>;
 
+    /// The agent of this backend that is `principal` in `organization`,
+    /// if one is.
+    fn agent_of(&self, organization: &OrgId, principal: &PrincipalId) -> Option<AgentRef>;
+
     fn turn(&self, agent: &AgentRef) -> Turn;
 
     /// What waits for the agent's turn to end, oldest first, at most
     /// [`MAX_HELD`].
     fn held(&self, agent: &AgentRef) -> Vec<Held>;
 
+    /// Whether it was received before, whatever became of it.
     fn seen(&self, item: &InboxRef) -> bool;
+
+    /// Whether it waited and was let go unread ([`HomeChange::Drop`]).
+    fn dropped(&self, item: &InboxRef) -> bool;
 }

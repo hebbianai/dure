@@ -1,9 +1,12 @@
 //! What can be asked of a host, what it answers, and what it writes.
 
-use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
+
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::log::Happened;
 use crate::admission::{Counter, CounterKey, Limit, LimitPlace};
+use crate::audit::AuditEntry;
 use crate::conversation::{
     Conversation, Delivery, DeliveryState, Message, NotDelivered, Visibility,
 };
@@ -16,6 +19,7 @@ use crate::notify::{Alert, NotificationPref};
 use crate::policy::{Actor, Context, DenyReason, RelationRow, RowError};
 use crate::principal::PrincipalFacts;
 use crate::retention::Retention;
+use crate::wire::or_bare;
 
 /// Who sends a command, as the transport proved it.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -51,25 +55,28 @@ pub struct Acting {
     pub agent: PrincipalId,
     /// The delivery that started the agent's current turn, as its backend
     /// recorded it. The host reads whose request it was from its own record
-    /// of that delivery; the backend names nobody. Absent when the agent
-    /// works under its owner alone.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// of that delivery; the backend names nobody. `None` when the agent
+    /// works under its owner alone, and a backend says so: a document that
+    /// leaves this out is not read as one that claims the owner's
+    /// authority.
+    #[serde(deserialize_with = "crate::wire::stated")]
     pub for_delivery: Option<DeliveryId>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "do", rename_all = "snake_case", rename_all_fields = "camelCase")]
 pub enum Command {
+    /// Makes a channel. The host gives it its id. Sent again under the
+    /// same client id, it names the channel it made the first time.
     CreateChannel {
-        id: ResourceId,
         name: String,
         visibility: Visibility,
+        client_id: ClientId,
     },
     /// Opens the direct conversation with `with`, or names the one that
-    /// exists. `via` is a conversation both can read: nobody is reached who
-    /// shares none.
+    /// exists: sent again, it opens nothing more. `via` is a conversation
+    /// both can read: nobody is reached who shares none.
     OpenDm {
-        id: ResourceId,
         with: PrincipalId,
         via: ResourceId,
     },
@@ -224,8 +231,19 @@ pub enum Command {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Settlement {
+    /// The agent has it.
     Taken,
     Refused,
+    /// It waits at the agent's backend until the agent's turn ends. The
+    /// backend says what became of it then: taken, or dropped.
+    Held,
+    /// It waited, and was let go unread.
+    Dropped,
+    /// Something a newer backend says became of a delivery that this
+    /// build does not know. It settles nothing: the command is refused as
+    /// one this build does not know, and no other part of it is lost.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -253,10 +271,27 @@ pub enum Reply {
     Uploaded {
         attachment: AttachmentId,
     },
+    /// A reply a newer host gave that this build does not know. The
+    /// command was carried out; no more is known of what it answered.
+    #[serde(other)]
+    Unknown,
 }
 
-/// Why a command was not carried out. Nothing was changed.
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// A short name for why something a request said is not acceptable, such
+/// as `too_long`. The names this build gives are its own; one a newer host
+/// gives is carried as it came.
+pub type Why = Cow<'static, str>;
+
+/// Why a command was not carried out, or a query not answered. Nothing was
+/// changed.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(
+    remote = "Self",
+    tag = "refused",
+    content = "why",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
 pub enum Refusal {
     Denied(DenyReason),
     /// A relation row the command would write is not one that may exist.
@@ -286,15 +321,15 @@ pub enum Refusal {
     /// confirmed, or never in it.
     NotInOrganization,
     TooManyMuted,
-    IdTaken,
     NameTaken,
-    /// The client id was already used for another message.
+    /// The client id was already used for something else: another message,
+    /// another file, another channel.
     ClientIdReused,
-    InvalidName(&'static str),
-    InvalidBody(&'static str),
-    InvalidReaction(&'static str),
-    InvalidFile(&'static str),
-    InvalidSearch(&'static str),
+    InvalidName(Why),
+    InvalidBody(Why),
+    InvalidReaction(Why),
+    InvalidFile(Why),
+    InvalidSearch(Why),
     TooManyAttachments,
     /// No such file for the author to attach, or for the asker to fetch
     /// through that message. Someone else's file, one of another
@@ -335,10 +370,28 @@ pub enum Refusal {
     },
     /// A limit this build does not ask.
     UnknownLimit,
-    InvalidLimit(&'static str),
-    InvalidRetention(&'static str),
+    InvalidLimit(Why),
+    InvalidRetention(Why),
     /// A command or query this build does not know.
     Unsupported,
+    /// A refusal a newer host gave that this build does not know. Nothing
+    /// was done, and no more is known of why.
+    #[serde(other)]
+    Unknown,
+}
+
+impl Serialize for Refusal {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        Refusal::serialize(self, serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Refusal {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        or_bare(deserializer, "refused", |document| {
+            Refusal::deserialize(document)
+        })
+    }
 }
 
 impl From<DenyReason> for Refusal {
@@ -352,6 +405,13 @@ impl From<DenyReason> for Refusal {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Change {
     PutConversation(Conversation),
+    /// Remembers which conversation a creator's request made, so that the
+    /// same request sent again makes nothing more.
+    Requested {
+        by: PrincipalId,
+        client_id: ClientId,
+        conversation: ResourceId,
+    },
     /// A new agent principal, with where it runs.
     AddAgent {
         id: PrincipalId,
@@ -445,6 +505,10 @@ pub enum Change {
         conversation: ResourceId,
         id: AttachmentId,
     },
+    /// Appends an entry to the audit log. It names its own place and the
+    /// hash of the entry before it: a store that finds either wrong
+    /// refuses the whole change set.
+    Audit(AuditEntry),
     /// Stores the limit of `limit` at `place`, or removes it.
     SetLimit {
         limit: LimitKind,
@@ -480,6 +544,7 @@ pub struct Outcome {
 /// never invents one, so the same inputs always give the same outcome.
 pub trait IdSource {
     fn relation(&mut self) -> RelationId;
+    fn conversation(&mut self) -> ResourceId;
     fn principal(&mut self) -> PrincipalId;
     fn message(&mut self) -> ResourceId;
     fn delivery(&mut self) -> DeliveryId;

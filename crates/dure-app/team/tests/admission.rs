@@ -295,7 +295,7 @@ fn what_an_agent_changes_counts_as_what_it_posts() {
     // A change that is refused for what it is counts against nothing.
     assert_eq!(
         world.as_agent("prn-mina", "lead", MINUTE, edit(seq, "  ")),
-        Err(LinkRefusal::Host(Refusal::InvalidBody("empty")))
+        Err(LinkRefusal::Host(Refusal::InvalidBody("empty".into())))
     );
     for body in ["one", "two"] {
         assert_eq!(
@@ -400,21 +400,24 @@ fn only_who_manages_the_organization_sets_a_limit_and_only_one_that_can_hold() {
             ),
             Refusal::UnknownPrincipal,
         ),
-        (posts(at_once(5)), Refusal::InvalidLimit("window_missing")),
+        (
+            posts(at_once(5)),
+            Refusal::InvalidLimit("window_missing".into()),
+        ),
         (
             set("agent.queued", for_principal(&lead), per_minute(5)),
-            Refusal::InvalidLimit("window_not_counted"),
+            Refusal::InvalidLimit("window_not_counted".into()),
         ),
         (
             set("agent.incoming", in_conversation("general"), per_minute(5)),
-            Refusal::InvalidLimit("not_counted_there"),
+            Refusal::InvalidLimit("not_counted_there".into()),
         ),
         (
             posts(Some(Limit {
                 max: 5,
                 window_ms: Some(1),
             })),
-            Refusal::InvalidLimit("window_out_of_range"),
+            Refusal::InvalidLimit("window_out_of_range".into()),
         ),
     ];
     let written = world.host.written();
@@ -427,15 +430,16 @@ fn only_who_manages_the_organization_sets_a_limit_and_only_one_that_can_hold() {
     }
     assert_eq!(world.host.written(), written);
 
-    // Setting writes once. Setting the same again, or removing what is not
-    // there, writes nothing.
+    // Setting writes the limit, and one count against what one person
+    // changes. Setting the same again, or removing what is not there,
+    // writes nothing.
     assert_eq!(world.run("prn-mina", posts(per_minute(5))), Ok(Reply::Done));
-    assert_eq!(world.host.written(), written + 1);
+    assert_eq!(world.host.written(), written + 2);
     assert_eq!(world.run("prn-mina", posts(per_minute(5))), Ok(Reply::Done));
-    assert_eq!(world.host.written(), written + 1);
+    assert_eq!(world.host.written(), written + 2);
     let absent = set("agent.posts", in_conversation("general"), None);
     assert_eq!(world.run("prn-mina", absent), Ok(Reply::Done));
-    assert_eq!(world.host.written(), written + 1);
+    assert_eq!(world.host.written(), written + 2);
     // A limit of none is one that can hold.
     assert_eq!(world.run("prn-mina", posts(per_minute(0))), Ok(Reply::Done));
     let message = world.message("general", None, "nothing gets in", &[]);

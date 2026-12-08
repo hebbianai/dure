@@ -189,13 +189,15 @@ fn only_a_person_who_is_in_the_organization_is_added() {
         Err(Refusal::Denied(DenyReason::NoGrant))
     );
     // A direct conversation has its two parties and nobody else.
-    let open = Command::OpenDm {
-        id: conversation("dm-theo-mina"),
-        with: principal("prn-mina"),
-        via: conversation("general"),
-    };
     assert_eq!(world.host.written(), written);
-    world.run("prn-theo", open).expect("opened");
+    world
+        .open_dm(
+            "prn-theo",
+            "dm-theo-mina",
+            &principal("prn-mina"),
+            "general",
+        )
+        .expect("opened");
     let written = world.host.written();
     assert_eq!(
         world.run("prn-theo", add("dm-theo-mina", "prn-zoe")),

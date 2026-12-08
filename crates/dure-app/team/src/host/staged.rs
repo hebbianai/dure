@@ -1,6 +1,6 @@
 //! The facts as they will be once the rows a transition has drafted so far
 //! are written, so a later row of the same transition is checked beside
-//! them: a moderator row beside the member row drafted a line earlier.
+//! them: the rows a new channel gives to sets are counted together.
 
 use crate::id::{DeviceId, OrgId, PrincipalId, ResourceId, ResourceKind, RoleName};
 use crate::policy::{MAX_SET_ROWS, PolicyFacts, RelationRow, Subject};
@@ -68,11 +68,12 @@ impl PolicyFacts for Staged<'_> {
         principal: &PrincipalId,
         scope: &Scope,
         kind: &ResourceKind,
+        set_roles: &[RoleName],
         after: Option<&ResourceId>,
         limit: usize,
     ) -> Vec<ResourceId> {
         self.facts
-            .candidate_objects(principal, scope, kind, after, limit)
+            .candidate_objects(principal, scope, kind, set_roles, after, limit)
     }
 
     fn holders(

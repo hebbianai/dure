@@ -211,7 +211,7 @@ fn a_text_is_measured_as_it_is_kept() {
     let from_agent = world.message("general", None, long.trim_end(), &[]);
     assert_eq!(
         world.as_agent("prn-theo", "bot", NOW, from_agent),
-        Err(LinkRefusal::Host(Refusal::InvalidBody("too_long")))
+        Err(LinkRefusal::Host(Refusal::InvalidBody("too_long".into())))
     );
     // A backend that takes nothing out sends it as written. The host takes
     // out what it keeps, and measures that too.
@@ -220,7 +220,7 @@ fn a_text_is_measured_as_it_is_kept() {
         world
             .host
             .run(&world.policy, &bot_unredacted(&world), &from_agent),
-        Err(Refusal::InvalidBody("too_long"))
+        Err(Refusal::InvalidBody("too_long".into()))
     );
     // A person's is kept as written, so it is measured as written.
     world.post("prn-theo", "general", None, long.trim_end(), &[]);
@@ -236,7 +236,7 @@ fn a_text_is_measured_as_it_is_kept() {
         world
             .host
             .run(&world.policy, &bot_unredacted(&world), &from_agent),
-        Err(Refusal::InvalidBody("too_long"))
+        Err(Refusal::InvalidBody("too_long".into()))
     );
 }
 
@@ -279,7 +279,7 @@ fn an_agent_s_reaction_or_file_name_that_holds_a_secret_is_refused() {
         world
             .host
             .run(&world.policy, &bot_unredacted(&world), &react(token)),
-        Err(Refusal::InvalidReaction("secret"))
+        Err(Refusal::InvalidReaction("secret".into()))
     );
     let named = format!("{token}.txt");
     assert_eq!(
@@ -288,7 +288,7 @@ fn an_agent_s_reaction_or_file_name_that_holds_a_secret_is_refused() {
             &bot_unredacted(&world),
             &upload(&named, "u-1")
         ),
-        Err(Refusal::InvalidFile("secret"))
+        Err(Refusal::InvalidFile("secret".into()))
     );
     assert_eq!(world.host.written(), written);
     // What holds none is taken from it, and a person's are their own.

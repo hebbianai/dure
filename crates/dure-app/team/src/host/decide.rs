@@ -2,11 +2,12 @@
 
 use std::collections::BTreeMap;
 
+use super::audit::{Request, witnessed};
 use super::log::with_log;
 use super::post::Posting;
 use super::staged::Staged;
 use super::{Caller, Change, Command, Host, IdSource, Outcome, Refusal, Reply, Settlement};
-use crate::admission::{Counter, CounterKey};
+use crate::admission::{Counter, CounterKey, MEMBER_CHANGES};
 use crate::conversation::{Conversation, DeliveryState};
 use crate::id::{DeliveryId, PrincipalId, PrincipalKind, ResourceId, RoleName};
 use crate::names::{action, role};
@@ -30,10 +31,13 @@ pub fn decide(
         changes: Vec::new(),
     };
     let reply = draft.carry_out(command)?;
-    Ok(Outcome {
-        changes: draft.finish(),
-        reply,
-    })
+    draft.admit_change(command)?;
+    let mut changes = draft.finish();
+    // What a command changed is recorded with the change, or not at all.
+    if !changes.is_empty() {
+        changes.extend(witnessed(host, caller, Request::Command(command), None));
+    }
+    Ok(Outcome { changes, reply })
 }
 
 /// One transition in the making: what it has decided to write so far.
@@ -51,6 +55,29 @@ pub(super) struct Draft<'a> {
 }
 
 impl Draft<'_> {
+    /// Holds a change that can be done and undone for ever to only so many
+    /// in a while for the person whose device or backend asked
+    /// ([`MEMBER_CHANGES`]). Each is recorded in the audit when it
+    /// happens, so without this one person writes there as much as they
+    /// like. A command that changed nothing is not counted, and one that
+    /// is over the limit changes nothing.
+    fn admit_change(&mut self, command: &Command) -> Result<(), Refusal> {
+        if self.changes.is_empty() || !self.host.counts_as_change(command) {
+            return Ok(());
+        }
+        let gate = self.gate(&MEMBER_CHANGES, Some(&self.caller.principal), None);
+        let admission = self.admission(&gate, 1);
+        if !admission.is_accepted() {
+            return Err(Refusal::Limited {
+                limit: gate.key.limit,
+                digest: false,
+                until_ms: admission.until_ms(),
+            });
+        }
+        self.count(&gate);
+        Ok(())
+    }
+
     /// Everything to write: what was decided, each count once, and then a
     /// log entry for each change that people may see.
     fn finish(mut self) -> Vec<Change> {
@@ -83,11 +110,11 @@ impl Draft<'_> {
             // Everything else is done by an actor: the person, or the agent
             // their backend speaks for.
             Command::CreateChannel {
-                id,
                 name,
                 visibility,
-            } => self.create_channel(&self.actor()?, id, name, *visibility),
-            Command::OpenDm { id, with, via } => self.open_dm(&self.actor()?, id, with, via),
+                client_id,
+            } => self.create_channel(&self.actor()?, name, *visibility, client_id),
+            Command::OpenDm { with, via } => self.open_dm(&self.actor()?, with, via),
             Command::Join { conversation } => self.join(&self.actor()?, conversation),
             Command::Leave { conversation } => self.leave(&self.actor()?, conversation),
             Command::AddMember {
@@ -337,20 +364,28 @@ impl Draft<'_> {
             .host
             .delivery_of(Some(&self.caller.principal), delivery)?;
         self.host.represents(self.caller, &found.principal)?;
-        let state = match settlement {
-            Settlement::Taken => DeliveryState::Taken,
-            Settlement::Refused => DeliveryState::Refused,
+        if settlement == Settlement::Unknown {
+            return Err(Refusal::Unsupported);
+        }
+        // A delivery that waits may be held first, and what is held is
+        // taken or dropped later. Nothing else follows: saying again what
+        // was said, or anything after the end, changes nothing. But one that
+        // the host withdrew may have been taken before: its message was
+        // deleted while the word that it was taken was lost on the way. The
+        // agent has it, and works for who sent it.
+        let state = match (found.state, settlement) {
+            (
+                DeliveryState::Pending | DeliveryState::Held | DeliveryState::Cancelled,
+                Settlement::Taken,
+            ) => Some(DeliveryState::Taken),
+            (DeliveryState::Pending | DeliveryState::Held, Settlement::Dropped) => {
+                Some(DeliveryState::Dropped)
+            }
+            (DeliveryState::Pending, Settlement::Refused) => Some(DeliveryState::Refused),
+            (DeliveryState::Pending, Settlement::Held) => Some(DeliveryState::Held),
+            _ => None,
         };
-        // Settled once. Saying it again changes nothing. One that the host
-        // withdrew may have been taken before: its message was deleted while
-        // the word that it was taken was lost on the way. The agent has it,
-        // and works for who sent it.
-        let open = match found.state {
-            DeliveryState::Pending => true,
-            DeliveryState::Cancelled => state == DeliveryState::Taken,
-            _ => false,
-        };
-        if open {
+        if let Some(state) = state {
             self.changes.push(Change::SettleDelivery {
                 id: delivery.clone(),
                 state,

@@ -24,12 +24,17 @@ fn a_person_of_one_organization_does_nothing_in_another() {
         &[("prn-ines", &["organization.owner", "organization.member"])],
     );
     let create = Command::CreateChannel {
-        id: conversation("general"),
         name: "general".to_string(),
         visibility: Visibility::Open,
+        client_id: dure_team::id::ClientId::new("c-cove-1").expect("valid"),
     };
-    cove.run(&policy, &caller("prn-ines"), &create)
-        .expect("Cove has a channel of the same name");
+    cove.run_naming(
+        &policy,
+        &caller("prn-ines"),
+        &create,
+        &conversation("general"),
+    )
+    .expect("Cove has a channel of the same name");
 
     // Ines, known only in Cove, asks Harbor.
     let harbor_reads = Query::Timeline {
@@ -92,6 +97,14 @@ fn a_person_of_one_organization_does_nothing_in_another() {
     };
     assert_eq!(
         world.host.ask(&world.policy, &caller("prn-ines"), &file),
+        Err(Refusal::Denied(DenyReason::UnknownPrincipal))
+    );
+    let audit = Query::Audit {
+        after: 0,
+        limit: 10,
+    };
+    assert_eq!(
+        world.host.ask(&world.policy, &caller("prn-ines"), &audit),
         Err(Refusal::Denied(DenyReason::UnknownPrincipal))
     );
     for command in outside {
@@ -179,12 +192,12 @@ fn a_personal_organization_holds_its_person_and_their_agents_and_nobody_else() {
         ..caller("prn-self")
     };
     let create = Command::CreateChannel {
-        id: conversation("notes"),
         name: "notes".to_string(),
         visibility: Visibility::Open,
+        client_id: dure_team::id::ClientId::new("c-notes").expect("valid"),
     };
     assert_eq!(
-        personal.run(&policy, &local, &create),
+        personal.run_naming(&policy, &local, &create, &conversation("notes")),
         Ok(Reply::Conversation {
             id: conversation("notes")
         })

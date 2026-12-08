@@ -1,6 +1,8 @@
 //! Conversations, messages and threads, as the host records them.
 
-use serde::{Deserialize, Serialize};
+use serde::de::Error;
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
 
 use crate::file::Attachment;
 use crate::id::{
@@ -43,6 +45,11 @@ pub enum Visibility {
     /// Every member of the organization may read and join.
     Open,
     Private,
+    /// A visibility a newer peer names that this build does not know. It
+    /// opens nothing: who reads a conversation is said by rows, and no
+    /// host makes a conversation of a visibility it does not know.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -81,8 +88,10 @@ pub struct Message {
     pub thread_root: Option<u64>,
     pub author: PrincipalId,
     /// The people an authoring agent's turn was bounded by, besides its
-    /// owner, when it wrote this. Empty for a person's own message.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// owner, when it wrote this. Empty for a person's own message, and
+    /// always stated: a message that does not say is not read as one
+    /// written for nobody else.
+    #[serde(deserialize_with = "crate::wire::stated")]
     pub on_behalf_of: Vec<PrincipalId>,
     /// Empty once deleted, and for a message that only carries files.
     pub body: String,
@@ -131,7 +140,7 @@ pub struct NotDelivered {
 }
 
 /// Which messages of a conversation or thread, in sequence order.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Range {
     /// The newest.
@@ -140,6 +149,32 @@ pub enum Range {
     Before(u64),
     /// The ones just after this sequence number.
     After(u64),
+    /// A range a newer peer names that this build does not know. Asking for
+    /// it is refused as unsupported.
+    Unknown,
+}
+
+impl<'de> Deserialize<'de> for Range {
+    /// Reads `"latest"`, `{"before": 5}` and `{"after": 5}`. Any other name is
+    /// unknown, whatever comes with it.
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let document = Value::deserialize(deserializer)?;
+        let (name, seq) = match &document {
+            Value::String(name) => (name.as_str(), None),
+            Value::Object(fields) if fields.len() == 1 => {
+                let field = fields.iter().next();
+                field.map_or(("", None), |(name, seq)| (name.as_str(), seq.as_u64()))
+            }
+            _ => return Err(D::Error::custom("not a range")),
+        };
+        match (name, seq) {
+            ("latest", None) => Ok(Self::Latest),
+            ("before", Some(seq)) => Ok(Self::Before(seq)),
+            ("after", Some(seq)) => Ok(Self::After(seq)),
+            ("latest" | "before" | "after", _) => Err(D::Error::custom("not a range")),
+            _ => Ok(Self::Unknown),
+        }
+    }
 }
 
 /// Who a message comes from, and whose request it carries.
@@ -154,8 +189,9 @@ pub struct Sender {
     pub requester: PrincipalId,
     /// The owner of every agent the request passed through on its way
     /// here, the authoring agent's included. Empty for a person's own
-    /// message.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// message, and always stated: a sender that does not say is not read
+    /// as one whose request passed through nobody.
+    #[serde(deserialize_with = "crate::wire::stated")]
     pub through: Vec<PrincipalId>,
 }
 
@@ -237,12 +273,18 @@ pub fn dm_parties(one: &PrincipalId, other: &PrincipalId) -> [PrincipalId; 2] {
 pub enum DeliveryState {
     /// Waiting to be sent to the agent's home.
     Pending,
-    /// The home took it: the agent has it, or will after its current turn.
+    /// The home took it, and the agent has it.
     Taken,
     /// The home would not take it, by its owner's settings.
     Refused,
     /// The host withdrew it: the sender or the agent lost their place.
     Cancelled,
+    /// The home keeps it until the agent's current turn ends: that turn is
+    /// someone else's request.
+    Held,
+    /// The home let it go unread: the agent was gone, or its owner had
+    /// closed it to the sender by the time its turn ended.
+    Dropped,
     #[serde(other)]
     Unknown,
 }

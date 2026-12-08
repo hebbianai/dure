@@ -467,6 +467,8 @@ fn reaches(text: &str, from: usize, mut end: usize, closed: bool) -> usize {
             }
             at = value;
         } else if closed {
+            // Nothing here is passed over whole: a token without its closing
+            // quote runs into the next name, and what that is given counts.
             at += 1;
         } else if let Some(to) = whole(text, at) {
             end = end.max(to);

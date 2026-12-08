@@ -151,7 +151,9 @@ impl Draft<'_> {
     /// one that is too long costs nothing more to refuse. It is measured
     /// again as it is kept: taking a secret out can make a text longer.
     fn wording(&self, actor: &Actor, text: &str, has_files: bool) -> Result<String, Refusal> {
-        let acceptable = |text: &str| check_body(text, has_files).map_err(Refusal::InvalidBody);
+        let acceptable = |text: &str| {
+            check_body(text, has_files).map_err(|why| Refusal::InvalidBody(why.into()))
+        };
         acceptable(text)?;
         if self.is_person(&actor.principal) {
             return Ok(text.to_string());
