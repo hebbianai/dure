@@ -57,7 +57,11 @@ import {
 	opaqueJsonText,
 } from "@/lib/agents/chat/chatFormat";
 import { presentLifecycleRow } from "@/lib/agents/chat/lifecycleRowPresentation";
-import { presentUserMessage } from "@/lib/agents/chat/messageImages";
+import { readMessageImage } from "@/lib/agents/chat/messageImageReads";
+import {
+	type PresentedMessageImage,
+	presentUserMessage,
+} from "@/lib/agents/chat/messageImages";
 import {
 	type PlanStepState,
 	presentPlan,
@@ -95,6 +99,9 @@ function DureSendCaption({
 		</span>
 	);
 }
+
+const readAgentMessageImage = (image: PresentedMessageImage) =>
+	readMessageImage(image.source);
 
 /** How a person's message sits: in a filled bubble, an outlined one while it
  * is queued, or, when it is only pictures, bare at the bubble's edge: a fill
@@ -170,6 +177,7 @@ function UserBubble({
 					{message.images.length > 0 && (
 						<ChatMessageImages
 							images={message.images}
+							read={readAgentMessageImage}
 							align={frame === "pictures" ? "end" : "start"}
 						/>
 					)}
