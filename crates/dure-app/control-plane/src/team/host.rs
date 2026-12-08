@@ -44,8 +44,10 @@ pub(crate) struct TeamHost {
 }
 
 /// How many organizations one host keeps at most, unsealed ones included.
-/// Any program of the home owner can ask for one, so there is a bound.
-pub(crate) const MAX_HOSTED: usize = 16;
+/// Any program of the home owner can ask for one, so there is a bound; and
+/// the hub keeps four members' places for each organization it serves, up
+/// to eight (lead ruling on #1405, places).
+pub(crate) const MAX_HOSTED: usize = 8;
 
 /// A new organization, as its founder's app is told of it.
 #[derive(Clone, Debug, Eq, PartialEq)]

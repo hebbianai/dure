@@ -657,6 +657,18 @@
       "name": "a long text behind a label that never ends",
       "text": "-----BEGIN PRIVATE KEY and then no dashes no dashes no dashes no dashes no dashes no dashes no dashes no dashes no dashes no dashes no dashes no dashes ",
       "found": []
+    },
+    {
+      "name": "a token without its closing quote that runs into the next name",
+      "text": "password=\"sk-a1B2c3D4e5F6g7H8token=\"correct-horse-battery\"",
+      "redacted": "password=\"[redacted]\"",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a key block with quotes in it that a name is given",
+      "text": "private_key = \"-----BEGIN PRIVATE KEY-----\" + \"MIIEvQIBADANBg\" + \"-----END PRIVATE KEY-----\"",
+      "redacted": "private_key = \"[redacted]\"",
+      "found": ["secret_assignment"]
     }
   ]
 }

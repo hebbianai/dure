@@ -63,6 +63,7 @@ const NOTICE: ReadonlyMap<string, string> = new Map([
 	["key_in_use", "team.notice.joinFailed"],
 	["unknown_principal", "team.notice.joinGone"],
 	["already_member", "team.notice.alreadyMember"],
+	["invalid_entry.last_owner", "team.notice.lastOwner"],
 	["display_name.digits", "team.notice.nameDigits"],
 	["display_name.long", "team.notice.nameLong"],
 	["invalid_invite.role", "team.notice.inviteRole"],
