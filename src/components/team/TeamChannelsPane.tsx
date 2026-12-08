@@ -321,59 +321,60 @@ export function TeamChannelsPane({
 				viewportClassName="pb-3 [&>div]:block! [&>div]:min-w-0"
 			>
 				{aboveConversations}
-				<div className="px-1.5">
-					<ConversationSection
-						label={t("team.sidebar.channels")}
-						action={
-							organization &&
-							may.createChannel && (
-								<IconButton
-									title={t("team.sidebar.createChannel")}
-									pressed={creatingChannel}
-									className={cn(SECTION_ACTION, creatingChannel && "opacity-100")}
-									onClick={() => setCreatingChannel(!creatingChannel)}
-								>
-									<Plus aria-hidden="true" />
-								</IconButton>
-							)
-						}
-					>
-						{organization && may.createChannel && creatingChannel && (
-							<NewChannelField
-								organization={organization.id}
-								onClose={() => setCreatingChannel(false)}
-								onCreated={(conversation) => {
-									setCreatingChannel(false);
-									select(conversation);
-								}}
-							/>
-						)}
-						{rows(channels)}
-					</ConversationSection>
-					<ConversationSection
-						label={t("team.sidebar.directMessages")}
-						action={
-							organization &&
-							may.openDirectMessage && (
-								<StartDirectMessage
+				{/* Before any workspace there is nothing to section. */}
+				{organization && (
+					<div className="px-1.5">
+						<ConversationSection
+							label={t("team.sidebar.channels")}
+							action={
+								may.createChannel && (
+									<IconButton
+										title={t("team.sidebar.createChannel")}
+										pressed={creatingChannel}
+										className={cn(SECTION_ACTION, creatingChannel && "opacity-100")}
+										onClick={() => setCreatingChannel(!creatingChannel)}
+									>
+										<Plus aria-hidden="true" />
+									</IconButton>
+								)
+							}
+						>
+							{may.createChannel && creatingChannel && (
+								<NewChannelField
 									organization={organization.id}
-									onRefused={setDmNotice}
-									onOpened={(conversation) => {
-										setDmNotice(undefined);
+									onClose={() => setCreatingChannel(false)}
+									onCreated={(conversation) => {
+										setCreatingChannel(false);
 										select(conversation);
 									}}
 								/>
-							)
-						}
-					>
-						{dmNotice && (
-							<div className="px-2 pb-1">
-								<TeamInlineNotice notice={dmNotice} />
-							</div>
+							)}
+							{rows(channels)}
+						</ConversationSection>
+						<ConversationSection
+							label={t("team.sidebar.directMessages")}
+							action={
+								may.openDirectMessage && (
+									<StartDirectMessage
+										organization={organization.id}
+										onRefused={setDmNotice}
+										onOpened={(conversation) => {
+											setDmNotice(undefined);
+											select(conversation);
+										}}
+									/>
+								)
+							}
+						>
+							{dmNotice && (
+								<div className="px-2 pb-1">
+									<TeamInlineNotice notice={dmNotice} />
+								</div>
 						)}
 						{rows(dms)}
 					</ConversationSection>
 				</div>
+				)}
 			</SidebarScrollArea>
 		</nav>
 	);

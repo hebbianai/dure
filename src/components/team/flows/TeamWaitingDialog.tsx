@@ -119,7 +119,15 @@ export function TeamWaitingDialog({ organization }: { organization: Organization
 			.find((each) => each.conversation.id === id)?.conversation.name ?? id;
 	return (
 		<Dialog open onOpenChange={(next) => !next && close()}>
-			<DialogContent className="sm:max-w-md">
+			<DialogContent
+				className="sm:max-w-md"
+				// Opening this decides nothing, so no row's button takes focus:
+				// the first one would be a refusal.
+				onOpenAutoFocus={(event) => {
+					event.preventDefault();
+					(event.currentTarget as HTMLElement).focus();
+				}}
+			>
 				<DialogHeader>
 					<DialogTitle>{t("team.flows.waiting.title", { name })}</DialogTitle>
 					<DialogDescription>{t("team.flows.waiting.description")}</DialogDescription>
@@ -142,7 +150,10 @@ export function TeamWaitingDialog({ organization }: { organization: Organization
 				{waiting.length === 0 ? (
 					<p className="m-0 text-xs text-muted-foreground">{t("team.flows.waiting.none")}</p>
 				) : (
-					<ul aria-label={t("team.flows.waiting.list")} className="m-0 -my-2 list-none p-0">
+					<ul
+						aria-label={t("team.flows.waiting.list")}
+						className="m-0 -my-2 max-h-[min(24rem,50vh)] list-none overflow-y-auto p-0"
+					>
 						{waiting.map((join) => (
 							<WaitingRow
 								key={join.principal}

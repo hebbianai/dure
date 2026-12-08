@@ -243,7 +243,7 @@ describe("inviting", () => {
 			fireEvent.click(within(dialog()).getByRole("button", { name: t("team.flows.invite.make") }));
 		});
 		expect(actions.invite).toHaveBeenCalledWith("o", { role: "viewer", conversations: ["c-design"] });
-		expect((within(dialog()).getByRole("textbox") as HTMLTextAreaElement).value).toBe("dure-team:1?i=abc");
+		expect((within(dialog()).getByRole("textbox") as HTMLInputElement).value).toBe("dure-team:1?i=abc");
 		expect(within(dialog()).getByText(t("team.flows.link.once"))).toBeTruthy();
 		// Closing would lose the link, so only Done closes it.
 		expect(within(dialog()).queryByRole("button", { name: t("common.close") })).toBeNull();

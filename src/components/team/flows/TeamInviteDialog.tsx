@@ -17,7 +17,7 @@ import {
 } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import { Segmented } from "@/components/ui/segmented";
-import { Textarea } from "@/components/ui/textarea";
+import { Input } from "@/components/ui/input";
 import { t } from "@/lib/i18n";
 import type { TeamInviteRole, TeamOpenInvite } from "@/lib/team/flows/flowsModel";
 import { useTeamFlowsView } from "@/lib/team/flows/flowsViewStore";
@@ -176,7 +176,7 @@ function InviteForm({
 					<h3 className="m-0 text-meta font-medium text-muted-foreground">
 						{t("team.flows.invite.openCount", { count: open.length })}
 					</h3>
-					<ul className="m-0 list-none p-0">
+					<ul className="m-0 max-h-40 list-none overflow-y-auto p-0">
 						{open.map((invite) => (
 							<OpenInviteRow key={invite.key} organization={organization} invite={invite} />
 						))}
@@ -209,12 +209,12 @@ function InviteLink({ link, expiresAtMs }: { link: string; expiresAtMs: number }
 				</DialogDescription>
 			</DialogHeader>
 			<div className="grid gap-2">
-				<Textarea
+				<Input
 					readOnly
 					value={link}
 					aria-label={t("team.flows.link.label")}
-					rows={3}
-					className="resize-none font-mono break-all"
+					spellCheck={false}
+					className="font-mono text-xs"
 					onFocus={(event) => event.currentTarget.select()}
 				/>
 				<div className="flex items-center gap-2">
