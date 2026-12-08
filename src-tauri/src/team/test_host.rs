@@ -1,0 +1,305 @@
+//! A host of the tests' own, and a member device of one organization, for
+//! the tests of the device client and the watch.
+
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use base64::Engine as _;
+use dure_hub_client::team::{TeamHost, WatchFrame};
+use dure_hub_client::HubClientError;
+use dure_hub_protocol::team::SessionValue;
+use dure_team::id::{DeviceId, OrgId, PrincipalId};
+use serde_json::{json, Value};
+
+use super::client::{Called, Calls, DeviceClient, Signer, Watching};
+use super::keys::OrganizationKeys;
+use super::keystore::{test_file_store, Class};
+use super::record::{Host, Joined, Kept, Organizations, Progress};
+
+pub(super) const PIN_DIGEST: [u8; 32] = [7; 32];
+
+/// What the test's host does on one call.
+pub(super) struct Step<E = Vec<u8>> {
+    /// Whether the hub client asks for the hello's token: once the TLS
+    /// session is up, and not when the host was never reached.
+    pub(super) signs: bool,
+    pub(super) opened: Option<Vec<u8>>,
+    pub(super) ended: Result<E, HubClientError>,
+}
+
+/// What a watch stream gives, frame by frame. Once they are all read, it
+/// waits for nothing and is lost.
+pub(super) type Stream = Vec<Result<WatchFrame, HubClientError>>;
+
+/// What the test's host saw of one call.
+#[derive(Debug)]
+pub(super) struct Seen {
+    pub(super) exported: SessionValue,
+    pub(super) token: String,
+    /// The count the record held when the hello went out.
+    pub(super) saved: Value,
+    pub(super) client_id: Option<String>,
+    pub(super) frames: Vec<Vec<u8>>,
+}
+
+/// A host of the test's own: it answers each call as its script says and
+/// keeps what it was sent. Like the hub client, it reports a frame out of
+/// place as a protocol error, and it sends nothing when no token came.
+#[derive(Clone)]
+pub(super) struct TestHost {
+    /// Whether its watch streams can be closed from another thread.
+    closers: Arc<AtomicBool>,
+    script: Arc<Mutex<VecDeque<Step>>>,
+    watches: Arc<Mutex<VecDeque<Step<Stream>>>>,
+    seen: Arc<Mutex<Vec<Seen>>>,
+    organizations: Organizations,
+}
+
+impl TestHost {
+    pub(super) fn new(
+        organizations: &Organizations,
+        script: impl IntoIterator<Item = Step>,
+    ) -> Self {
+        Self {
+            closers: Arc::new(AtomicBool::new(true)),
+            script: Arc::new(Mutex::new(script.into_iter().collect())),
+            watches: Arc::new(Mutex::new(VecDeque::new())),
+            seen: Arc::new(Mutex::new(Vec::new())),
+            organizations: organizations.clone(),
+        }
+    }
+
+    pub(super) fn then(&self, step: Step) {
+        self.script.lock().unwrap().push_back(step);
+    }
+
+    /// Its watch streams cannot be closed from another thread.
+    pub(super) fn without_closers(&self) {
+        self.closers.store(false, Ordering::SeqCst);
+    }
+
+    /// What the next watch gets.
+    pub(super) fn then_watch(&self, step: Step<Stream>) {
+        self.watches.lock().unwrap().push_back(step);
+    }
+
+    pub(super) fn seen(&self) -> Vec<Seen> {
+        std::mem::take(&mut *self.seen.lock().unwrap())
+    }
+
+    fn answer<E>(
+        &self,
+        step: Option<Step<E>>,
+        host: &TeamHost,
+        sign: Signer<'_>,
+        client_id: Option<&str>,
+        frames: &[&[u8]],
+    ) -> Called<E> {
+        let step = step.expect("a step for every call");
+        if step.signs {
+            let exported = [host.organization_id.len() as u8; 32];
+            let token = match sign(&exported) {
+                Ok(token) => token,
+                Err(text) => {
+                    return Called {
+                        opened: None,
+                        ended: Err(HubClientError::NotSigned(text)),
+                    }
+                }
+            };
+            let organization = OrgId::new(host.organization_id.as_str()).unwrap();
+            let kept = self.organizations.find(&organization).unwrap().unwrap();
+            self.seen.lock().unwrap().push(Seen {
+                exported,
+                token,
+                saved: serde_json::to_value(kept.joined().progress.uses).unwrap(),
+                client_id: client_id.map(str::to_owned),
+                frames: frames.iter().map(|frame| frame.to_vec()).collect(),
+            });
+        }
+        Called {
+            opened: step.opened,
+            ended: step.ended,
+        }
+    }
+}
+
+impl TestHost {
+    fn next(&self) -> Option<Step> {
+        self.script.lock().unwrap().pop_front()
+    }
+}
+
+impl Calls for TestHost {
+    fn query(&self, host: &TeamHost, sign: Signer<'_>, query: &[u8]) -> Called {
+        self.answer(self.next(), host, sign, None, &[query])
+    }
+
+    fn command(
+        &self,
+        host: &TeamHost,
+        client_id: &str,
+        sign: Signer<'_>,
+        command: &[u8],
+        attestation: &[u8],
+    ) -> Called {
+        self.answer(
+            self.next(),
+            host,
+            sign,
+            Some(client_id),
+            &[command, attestation],
+        )
+    }
+
+    fn watch(&self, host: &TeamHost, sign: Signer<'_>, watch: &[u8]) -> Called<Box<dyn Watching>> {
+        let step = self.watches.lock().unwrap().pop_front();
+        let called = self.answer(step, host, sign, None, &[watch]);
+        Called {
+            opened: called.opened,
+            ended: called.ended.map(|frames| {
+                Box::new(TestStream {
+                    frames: frames.into(),
+                    closed: Arc::default(),
+                    closable: self.closers.load(Ordering::SeqCst),
+                }) as Box<dyn Watching>
+            }),
+        }
+    }
+}
+
+/// A watch stream that gives its frames in order, then is lost.
+struct TestStream {
+    frames: VecDeque<Result<WatchFrame, HubClientError>>,
+    closed: Arc<AtomicBool>,
+    closable: bool,
+}
+
+impl Watching for TestStream {
+    fn next_frame(&mut self) -> Result<WatchFrame, HubClientError> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(HubClientError::ConnectionLost);
+        }
+        self.frames
+            .pop_front()
+            .unwrap_or(Err(HubClientError::ConnectionLost))
+    }
+
+    fn closer(&self) -> Option<Box<dyn FnOnce() + Send>> {
+        if !self.closable {
+            return None;
+        }
+        let closed = Arc::clone(&self.closed);
+        Some(Box::new(move || closed.store(true, Ordering::SeqCst)))
+    }
+}
+
+pub(super) fn frame(value: Value) -> Vec<u8> {
+    serde_json::to_vec(&value).unwrap()
+}
+
+pub(super) fn open(uses: u64) -> Option<Vec<u8>> {
+    Some(frame(json!({ "frame": "open", "uses": uses })))
+}
+
+pub(super) fn opens(uses: u64, ended: Value) -> Step {
+    Step {
+        signs: true,
+        opened: open(uses),
+        ended: Ok(frame(ended)),
+    }
+}
+
+pub(super) fn answers(uses: u64) -> Step {
+    opens(
+        uses,
+        json!({ "frame": "answer", "document": { "answer": uses } }),
+    )
+}
+
+pub(super) fn lost() -> Step {
+    Step {
+        signs: true,
+        opened: None,
+        ended: Err(HubClientError::ConnectionLost),
+    }
+}
+
+pub(super) fn unreachable() -> Step {
+    Step {
+        signs: false,
+        opened: None,
+        ended: Err(HubClientError::Unreachable("no route".into())),
+    }
+}
+
+pub(super) fn out_of_place() -> HubClientError {
+    HubClientError::Protocol("the host sent something else".into())
+}
+
+/// An organization this device joined, with keys of its own.
+pub(super) struct Member {
+    _home: tempfile::TempDir,
+    pub(super) organizations: Organizations,
+    pub(super) keys: OrganizationKeys,
+    pub(super) kept: Kept,
+}
+
+pub(super) fn member() -> Member {
+    let (home, keystore) = test_file_store();
+    let organizations = Organizations::new(home.path(), keystore.clone());
+    let keys = OrganizationKeys::generate(&keystore).unwrap();
+    let pin = base64::engine::general_purpose::STANDARD_NO_PAD.encode(PIN_DIGEST);
+    let kept = organizations
+        .add(Joined {
+            organization: OrgId::new("org-harbor").unwrap(),
+            host: Host {
+                relay_endpoint: "relay.example:443".into(),
+                server_id: "server-1".into(),
+                fingerprint: format!("SHA256:{pin}"),
+            },
+            root_key: *keys.person(),
+            principal: PrincipalId::new("prn-theo").unwrap(),
+            device: DeviceId::new("mdev-theo1").unwrap(),
+            person_key: *keys.person(),
+            device_key: *keys.device(),
+            keystore_class: Class::File.name(),
+            progress: Progress::default(),
+        })
+        .unwrap();
+    Member {
+        _home: home,
+        organizations,
+        keys,
+        kept,
+    }
+}
+
+pub(super) fn client(member: &Member, host: &TestHost) -> DeviceClient {
+    DeviceClient::with_calls(member.organizations.clone(), Box::new(host.clone()))
+}
+
+/// The records' directory, made read-only: the next save fails before it
+/// stages anything. None where this account writes there all the same.
+#[cfg(unix)]
+pub(super) fn saves_fail(member: &Member) -> Option<impl Drop + '_> {
+    use std::os::unix::fs::PermissionsExt;
+
+    struct Writable<'a>(&'a std::path::Path);
+    impl Drop for Writable<'_> {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(self.0, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+
+    let directory = member.organizations.directory();
+    std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let writable = Writable(directory);
+    let probe = directory.join("probe");
+    if std::fs::write(&probe, b"").is_ok() {
+        let _ = std::fs::remove_file(&probe);
+        return None;
+    }
+    Some(writable)
+}
