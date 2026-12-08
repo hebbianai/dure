@@ -8,7 +8,7 @@ use dure_team::home::{HomeAgent, HomeRefusal};
 use dure_team::host::{Change, Command, HostFacts, Refusal, Reply, Settlement};
 use dure_team::id::{DeliveryId, PrincipalId};
 use dure_team::memory::LinkRefusal;
-use dure_team::policy::DenyReason;
+use dure_team::policy::{Attested, DenyReason};
 use support::world::{HARBOR, NOW, World, agent, conversation, org, principal};
 
 /// Makes an agent known to Mina's backend, managed by `manager`.
@@ -30,7 +30,9 @@ fn register(world: &mut World, name: &str, claimed: Vec<PrincipalId>) -> Princip
         agent: agent(name),
         managers: claimed,
     };
-    let registered = world.link("prn-mina").as_person(&command, NOW, true);
+    let registered = world
+        .link("prn-mina")
+        .as_person(&command, NOW, Attested::Present);
     let Ok(Reply::Agent { principal }) = registered else {
         panic!("{name} is registered: {registered:?}");
     };
@@ -59,20 +61,22 @@ fn a_person_s_command_through_their_backend_runs_as_that_person() {
     // organization's key. A backend proves its person and itself, and no
     // more: whether it was confirmed is the device's to say.
     assert_eq!(
-        world.link("prn-theo").as_person(&join, NOW, false),
+        world.link("prn-theo").as_person(&join, NOW, Attested::No),
         Err(LinkRefusal::Host(Refusal::Denied(
             DenyReason::NeedsAttestation
         )))
     );
     assert_eq!(
-        world.link("prn-theo").as_person(&join, NOW, true),
+        world
+            .link("prn-theo")
+            .as_person(&join, NOW, Attested::Present),
         Ok(Reply::Done)
     );
     // Writing needs no such confirmation, and what is written is Theo's
     // own, as written.
     let secret = "my key is sk-aaaaaaaaaaaaaaaaaaaaaaaa";
     let post = world.message("general", None, secret, &[]);
-    let posted = world.link("prn-theo").as_person(&post, NOW, false);
+    let posted = world.link("prn-theo").as_person(&post, NOW, Attested::No);
     assert!(
         matches!(posted, Ok(Reply::Posted { seq: 1, .. })),
         "{posted:?}"
@@ -119,7 +123,7 @@ fn who_manages_an_agent_is_the_backend_s_to_say_not_the_request_s() {
     assert_eq!(
         world
             .link("prn-mina")
-            .as_person(&seat("general", &reviewer), NOW, true),
+            .as_person(&seat("general", &reviewer), NOW, Attested::Present),
         Err(LinkRefusal::Host(Refusal::ManagerNotSeated))
     );
     // Mina takes the reviewer out from under the lead, at home. The next
@@ -128,7 +132,7 @@ fn who_manages_an_agent_is_the_backend_s_to_say_not_the_request_s() {
     assert_eq!(
         world
             .link("prn-mina")
-            .as_person(&seat("general", &reviewer), NOW, true),
+            .as_person(&seat("general", &reviewer), NOW, Attested::Present),
         Ok(Reply::Done)
     );
     assert!(world.host.managers(&reviewer).is_empty());
@@ -150,7 +154,9 @@ fn what_only_a_backend_says_is_not_sent_for_a_person() {
     };
     for command in [chain, settle] {
         assert_eq!(
-            world.link("prn-mina").as_person(&command, NOW, true),
+            world
+                .link("prn-mina")
+                .as_person(&command, NOW, Attested::Present),
             Err(LinkRefusal::Home(HomeRefusal::BackendOnly)),
             "{command:?}"
         );
@@ -162,7 +168,9 @@ fn what_only_a_backend_says_is_not_sent_for_a_person() {
         managers: Vec::new(),
     };
     assert_eq!(
-        world.link("prn-mina").as_person(&unknown, NOW, true),
+        world
+            .link("prn-mina")
+            .as_person(&unknown, NOW, Attested::Present),
         Err(LinkRefusal::Home(HomeRefusal::UnknownAgent))
     );
 }
@@ -180,7 +188,7 @@ fn someone_else_s_agent_is_asked_of_the_host_as_it_is() {
     assert_eq!(
         world
             .link("prn-mina")
-            .as_person(&seat("general", &helper), NOW, true),
+            .as_person(&seat("general", &helper), NOW, Attested::Present),
         Err(LinkRefusal::Host(Refusal::Denied(DenyReason::Reserved)))
     );
     assert_eq!(world.host.written(), written);

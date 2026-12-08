@@ -7,7 +7,7 @@ use dure_team::conversation::Visibility;
 use dure_team::home::{HomeAgent, HomeRefusal};
 use dure_team::host::{Answer, Command, Query, Refusal, Reply};
 use dure_team::memory::{Link, LinkRefusal, MemoryHome};
-use dure_team::policy::{DenyReason, Policy, RowError};
+use dure_team::policy::{Attested, DenyReason, Policy, RowError};
 use dure_team::principal::OrganizationKind;
 use support::world::{NOW, World, agent, caller, conversation, home, org, organization, principal};
 
@@ -187,7 +187,7 @@ fn a_personal_organization_holds_its_person_and_their_agents_and_nobody_else() {
         home: Some(home("home-mina")),
         context: dure_team::policy::Context {
             now_ms: NOW,
-            attested: false,
+            attested: Attested::No,
         },
         ..caller("prn-self")
     };

@@ -11,7 +11,7 @@ use crate::home::{
 };
 use crate::host::{Answer, Caller, Command, Query, Refusal, Reply, Settlement};
 use crate::id::{AgentRef, PrincipalId};
-use crate::policy::{Context, Policy};
+use crate::policy::{Attested, Context, Policy};
 
 /// One person's backend linked to one organization's host.
 pub struct Link<'a> {
@@ -41,7 +41,7 @@ impl Link<'_> {
             acting: None,
             context: Context {
                 now_ms,
-                attested: false,
+                attested: Attested::No,
             },
         }
     }
@@ -58,22 +58,21 @@ impl Link<'_> {
         })
     }
 
-    /// Sends a person's command through their backend. `confirmed` says
-    /// whether they made or confirmed it on a device that holds the
-    /// organization's key: that is the device's to prove, and the link only
-    /// carries it. What the backend knows of its own agents is filled in
+    /// Sends a person's command through their backend. `attested` says what
+    /// their device proved of it: that is the device's to prove, and the
+    /// link only carries it. What the backend knows of its own agents is filled in
     /// from its own records ([`for_person`]).
     pub fn as_person(
         &mut self,
         command: &Command,
         now_ms: i64,
-        confirmed: bool,
+        attested: Attested,
     ) -> Result<Reply, LinkRefusal> {
         let organization = self.host.organization().clone();
         let commands =
             for_person(&*self.home, &organization, command).map_err(LinkRefusal::Home)?;
         let mut caller = self.caller(now_ms);
-        caller.context.attested = confirmed;
+        caller.context.attested = attested;
         let mut reply = Reply::Done;
         for command in &commands {
             reply = self

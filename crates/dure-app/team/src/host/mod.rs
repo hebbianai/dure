@@ -45,7 +45,9 @@ pub use watch::{Event, MAX_BEHIND, Sent, Watched};
 
 use crate::id::{Action, OrgId, PrincipalId, ResourceId};
 use crate::names::kind;
-use crate::policy::{AccessRequest, Actor, Allowance, Context, Decision, Policy, authorize};
+use crate::policy::{
+    AccessRequest, Actor, Allowance, Attested, Context, Decision, Policy, authorize,
+};
 use crate::resource::{ResourceRef, Scope};
 
 /// One organization on its host: the vocabulary, the facts, and which
@@ -135,7 +137,7 @@ impl Host<'_> {
     ) -> bool {
         let confirmed = Context {
             now_ms,
-            attested: true,
+            attested: Attested::Present,
         };
         self.allows(&self.standing(principal), action, resource, &confirmed)
     }

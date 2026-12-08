@@ -8,9 +8,9 @@ use dure_team::id::{
     Action, OrgId, PrincipalId, PrincipalKind, RelationId, ResourceId, ResourceKind, RoleName,
 };
 use dure_team::policy::{
-    AccessRequest, ActionSpec, Actor, Allowance, Condition, Context, Decision, DenyReason, Grant,
-    Policy, PolicyFacts, PolicySnapshot, RelationRow, RoleDef, RowError, Subject, authorize,
-    check_row,
+    AccessRequest, ActionSpec, Actor, Allowance, Attested, Condition, Context, Decision,
+    DenyReason, Grant, Policy, PolicyFacts, PolicySnapshot, RelationRow, RoleDef, RowError,
+    Subject, authorize, check_row,
 };
 use dure_team::principal::{OrganizationFacts, OrganizationKind, PrincipalFacts, Standing};
 use dure_team::resource::{ResourceRef, Scope, ScopeKind};
@@ -27,7 +27,7 @@ fn request(
         resource: on.clone(),
         context: Context {
             now_ms,
-            attested: true,
+            attested: Attested::Present,
         },
     }
 }
@@ -106,6 +106,7 @@ fn the_built_in_vocabulary_is_exactly_what_the_contract_states() {
                 author_only: spec.author_only,
                 requester_must_hold: spec.requester_must_hold,
                 needs_attestation: spec.needs_attestation,
+                needs_presence: spec.needs_presence,
                 team_only: spec.team_only,
             };
             (action.to_string(), entry)
@@ -177,7 +178,7 @@ fn each_special_case_is_decided_as_written() {
                 resource: support::resource(&case.on),
                 context: Context {
                     now_ms: case.now_ms.unwrap_or(fixture.now_ms),
-                    attested: case.attested.unwrap_or(true),
+                    attested: case.attested.unwrap_or(Attested::Present),
                 },
             },
         );

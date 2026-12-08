@@ -12,8 +12,8 @@ use dure_team::conversation::{Range, Visibility};
 use dure_team::host::{Answer, AuditPage, Caller, Command, Query, Refusal, Reply};
 use dure_team::id::{DeviceId, LimitKind, RelationId, ResourceId, ResourceKind, RoleName};
 use dure_team::memory::LinkRefusal;
-use dure_team::policy::{Condition, Context, DenyReason, RelationRow, Subject};
-use dure_team::principal::{DeviceFacts, Standing};
+use dure_team::policy::{Attested, Condition, Context, DenyReason, RelationRow, Subject};
+use dure_team::principal::{DeviceFacts, Keystore, Standing};
 use dure_team::resource::{ResourceRef, Scope};
 use dure_team::retention::Retention;
 use serde::Deserialize;
@@ -400,7 +400,7 @@ fn whoever_may_read_the_audit_is_not_recorded_reading_and_writing() {
     let unconfirmed = Caller {
         context: Context {
             now_ms: NOW,
-            attested: false,
+            attested: Attested::No,
         },
         ..caller("prn-mina")
     };
@@ -446,6 +446,7 @@ fn each_device_of_a_reader_is_recorded_on_its_own() {
                 principal: principal("prn-theo"),
                 standing: Standing::Active,
                 expires_at_ms: None,
+                keystore: Keystore::Bound,
             },
         );
     }
@@ -558,7 +559,7 @@ fn a_denial_is_recorded_once_per_window_whoever_was_denied() {
     // A device that does not hold the organization's key is another
     // reason, and so another entry.
     let mut unattested = caller("prn-mina");
-    unattested.context.attested = false;
+    unattested.context.attested = Attested::No;
     let audit = Query::Audit {
         after: 0,
         limit: 10,

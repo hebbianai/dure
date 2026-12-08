@@ -29,6 +29,9 @@ pub struct ActionSpec {
     /// Whether a person in a team organization must make or confirm the
     /// request on a device that holds that organization's key.
     pub needs_attestation: bool,
+    /// Whether that person must also be there when they do, as the device's
+    /// operating system checks.
+    pub needs_presence: bool,
     /// Whether the action exists only in a team organization.
     pub team_only: bool,
 }
@@ -43,6 +46,7 @@ impl ActionSpec {
             author_only: false,
             requester_must_hold: false,
             needs_attestation: false,
+            needs_presence: false,
             team_only: false,
         })
     }

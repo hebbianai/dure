@@ -9,7 +9,7 @@ use dure_team::file::{Attachment, MAX_ATTACHMENTS, Received};
 use dure_team::host::{Answer, Command, Event, HostFacts, Query, Refusal, Reply};
 use dure_team::id::{AttachmentId, ClientId, LimitKind, PrincipalId};
 use dure_team::memory::LinkRefusal;
-use dure_team::policy::DenyReason;
+use dure_team::policy::{Attested, DenyReason};
 use support::world::{NOW, World, agent, caller, conversation, principal, row_on};
 
 const KIB: u64 = 1024;
@@ -214,7 +214,7 @@ fn only_who_may_add_files_to_a_conversation_does() {
     );
     // A person adds a file on a device that holds the organization's key.
     let mut unattested = caller("prn-theo");
-    unattested.context.attested = false;
+    unattested.context.attested = Attested::No;
     assert_eq!(
         world.host.run(
             &world.policy,

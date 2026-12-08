@@ -14,7 +14,7 @@ use dure_team::conversation::{NotDelivered, Sender, Visibility};
 use dure_team::host::{Command, HostFacts, Refusal, Reply};
 use dure_team::id::{LimitKind, PrincipalId};
 use dure_team::memory::LinkRefusal;
-use dure_team::policy::DenyReason;
+use dure_team::policy::{Attested, DenyReason};
 use serde::Deserialize;
 use support::world::{NOW, World, conversation, principal};
 
@@ -353,7 +353,7 @@ fn only_who_manages_the_organization_sets_a_limit_and_only_one_that_can_hold() {
     );
     // Mina manages Harbor, on a device that holds its key.
     let mut unattested = support::world::caller("prn-mina");
-    unattested.context.attested = false;
+    unattested.context.attested = Attested::No;
     assert_eq!(
         world
             .host

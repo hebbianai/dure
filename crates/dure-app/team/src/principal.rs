@@ -58,6 +58,21 @@ pub struct DeviceFacts {
     pub standing: Standing,
     /// When the device's key reaches its maximum age.
     pub expires_at_ms: Option<i64>,
+    pub keystore: Keystore,
+}
+
+/// What guards a device's keys, as the device said when it came.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Keystore {
+    /// The operating system lets only the app itself use them.
+    Bound,
+    /// Any process of the same user can use them, or copy them. What such a
+    /// device signs is not yet its person's word: they must be there.
+    Unbound,
+    /// A class this build does not know. It counts as unbound.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]

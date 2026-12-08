@@ -369,7 +369,7 @@ mod tests {
     use super::*;
     use crate::id::OrgId;
     use crate::memory::{Ids, MemoryHost};
-    use crate::policy::{Policy, RowError};
+    use crate::policy::{Attested, Policy, RowError};
     use crate::principal::{OrganizationFacts, OrganizationKind, PrincipalFacts, Standing};
     use crate::resource::Scope;
 
@@ -413,7 +413,7 @@ mod tests {
             acting: None,
             context: Context {
                 now_ms: 1_000,
-                attested: true,
+                attested: Attested::Present,
             },
         };
         let mut ids = Ids::default();

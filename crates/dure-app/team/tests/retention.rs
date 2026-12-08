@@ -6,7 +6,7 @@ use dure_team::conversation::{Range, Visibility};
 use dure_team::file::Received;
 use dure_team::host::{Answer, Command, Event, HostFacts, Query, Refusal, Reply};
 use dure_team::id::ClientId;
-use dure_team::policy::DenyReason;
+use dure_team::policy::{Attested, DenyReason};
 use dure_team::retention::{
     MAX_PURGED_AT_ONCE, MIN_RETENTION_AGE_MS, Retention, UNATTACHED_FOR_MS,
 };
@@ -78,7 +78,7 @@ fn only_who_manages_the_organization_sets_how_long_messages_are_kept() {
         Err(Refusal::Denied(DenyReason::NoGrant))
     );
     let mut unattested = caller("prn-mina");
-    unattested.context.attested = false;
+    unattested.context.attested = Attested::No;
     assert_eq!(
         world
             .host

@@ -7,7 +7,7 @@ use crate::id::{Action, DeviceId, PrincipalId, PrincipalKind, RelationId, RoleNa
 use crate::policy::facts::{MAX_SET_ROWS, PolicyFacts};
 use crate::policy::relation::{RelationRow, SetRef, Subject};
 use crate::policy::vocabulary::{ActionSpec, MAX_ANCESTRY, Policy};
-use crate::principal::{OrganizationKind, PrincipalFacts, Standing};
+use crate::principal::{Keystore, OrganizationKind, PrincipalFacts, Standing};
 use crate::resource::{ResourceRef, Scope};
 
 /// The most managers an agent may have above it.
@@ -50,9 +50,21 @@ impl Actor {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Context {
     pub now_ms: i64,
-    /// Whether the request was made or confirmed on a device that holds the
-    /// organization's key. A local command-line caller is not attested.
-    pub attested: bool,
+    pub attested: Attested,
+}
+
+/// What the actor's device proved of this one request, beyond being the
+/// device it says it is.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Attested {
+    /// Nothing: a local command-line caller, or a backend's own link.
+    No,
+    /// The device signed the request with its key.
+    Signed,
+    /// It signed the request after its operating system checked that the
+    /// person is there.
+    Present,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -133,6 +145,10 @@ pub enum DenyReason {
     /// A person must make or confirm this on a device that holds the
     /// organization's key.
     NeedsAttestation,
+    /// The person must be there for this, as their device's operating
+    /// system checks: it manages the organization, or the device's keystore
+    /// does not bind its key to the app.
+    NeedsPresence,
     /// A reason a newer peer sent that this build does not know.
     #[serde(other)]
     Unknown,
@@ -233,12 +249,18 @@ fn evaluate(
         }
     }
 
+    // What a person says in a team organization must be theirs, and not
+    // that of something else on their machine.
     if spec.needs_attestation
         && admitted.organization == Some(OrganizationKind::Team)
         && admitted.principal.kind.is(PrincipalKind::PERSON)
-        && !context.attested
     {
-        return Err(DenyReason::NeedsAttestation);
+        match context.attested {
+            Attested::Present => {}
+            Attested::Signed if admitted.key_bound && !spec.needs_presence => {}
+            Attested::Signed => return Err(DenyReason::NeedsPresence),
+            Attested::No => return Err(DenyReason::NeedsAttestation),
+        }
     }
 
     Ok(Allowance { by, valid_until_ms })
@@ -257,6 +279,9 @@ struct Check<'a> {
 
 struct Admitted {
     principal: PrincipalFacts,
+    /// Whether the request came from a device of the principal's that binds
+    /// its key to the app, so that what it signed is the person's.
+    key_bound: bool,
     organization: Option<OrganizationKind>,
     valid_until_ms: Option<i64>,
 }
@@ -291,6 +316,7 @@ impl Check<'_> {
             return Err(DenyReason::Standing);
         }
         let mut valid_until_ms = principal.expires_at_ms;
+        let mut key_bound = false;
         if let Some(device) = device {
             let device = self.facts.device(device).ok_or(DenyReason::Device)?;
             if &device.principal != id
@@ -300,6 +326,7 @@ impl Check<'_> {
                 return Err(DenyReason::Device);
             }
             valid_until_ms = earliest(valid_until_ms, device.expires_at_ms);
+            key_bound = device.keystore == Keystore::Bound;
         }
         let organization = match &self.resource.scope {
             Scope::Home(_) => None,
@@ -319,6 +346,7 @@ impl Check<'_> {
         };
         Ok(Admitted {
             principal,
+            key_bound,
             organization,
             valid_until_ms,
         })

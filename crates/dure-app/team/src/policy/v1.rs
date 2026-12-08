@@ -21,6 +21,7 @@ struct Row {
     author_only: bool,
     requester_must_hold: bool,
     needs_attestation: bool,
+    needs_presence: bool,
     team_only: bool,
 }
 
@@ -33,6 +34,7 @@ const fn row(action: &'static str, on: &'static str) -> Row {
         author_only: false,
         requester_must_hold: false,
         needs_attestation: false,
+        needs_presence: false,
         team_only: false,
     }
 }
@@ -57,6 +59,12 @@ impl Row {
     const fn attested(mut self) -> Self {
         self.needs_attestation = true;
         self
+    }
+    /// Attested, with the person there: what decides who is in an
+    /// organization and what it is set to.
+    const fn present(mut self) -> Self {
+        self.needs_presence = true;
+        self.attested()
     }
     const fn team_only(mut self) -> Self {
         self.team_only = true;
@@ -112,11 +120,11 @@ const ACTIONS: &[Row] = &[
     row("dm.open", ORGANIZATION).attested(),
     row("agent.register", ORGANIZATION).attested(),
     row("audit.read", ORGANIZATION).attested(),
-    row("organization.manage", ORGANIZATION).attested(),
-    row("relation.write", ORGANIZATION).attested().team_only(),
-    row("member.invite", ORGANIZATION).attested().team_only(),
-    row("member.confirm", ORGANIZATION).attested().team_only(),
-    row("member.revoke", ORGANIZATION).attested().team_only(),
+    row("organization.manage", ORGANIZATION).present(),
+    row("relation.write", ORGANIZATION).present().team_only(),
+    row("member.invite", ORGANIZATION).present().team_only(),
+    row("member.confirm", ORGANIZATION).present().team_only(),
+    row("member.revoke", ORGANIZATION).present().team_only(),
     row("organization.join", ORGANIZATION).team_only(),
     // On an agent seated in the organization.
     row("question.answer", AGENT).attested(),
@@ -309,6 +317,7 @@ pub(super) fn policy() -> Result<Policy, PolicyError> {
                 author_only: row.author_only,
                 requester_must_hold: row.requester_must_hold,
                 needs_attestation: row.needs_attestation,
+                needs_presence: row.needs_presence,
                 team_only: row.team_only,
             },
         )?;

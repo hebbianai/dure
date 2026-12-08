@@ -12,7 +12,7 @@ use crate::names::action;
 use crate::notify::{
     Alert, AlertReason, Level, MAX_FOLLOWERS_ALERTED, MAX_MUTED, NotificationPref, alerts,
 };
-use crate::policy::{Actor, Context};
+use crate::policy::{Actor, Attested, Context};
 
 /// What a person chose that holds everywhere: what alerts them where they
 /// chose nothing else, and whom they muted.
@@ -297,7 +297,7 @@ impl Draft<'_> {
 pub fn announce(host: &Host<'_>, alert: &Alert, now_ms: i64) -> Option<Notice> {
     let context = Context {
         now_ms,
-        attested: false,
+        attested: Attested::No,
     };
     let reads = host.allows(
         &host.standing(&alert.principal),
