@@ -198,8 +198,8 @@ impl ServerEntry {
     /// This phone pairs with one key, so when another computer grants the same
     /// account on the same server, both grants open it. They do not when the
     /// row now names another account. A pairing that names no computer keeps
-    /// none either: an offline one brings a key of its own, which the earlier
-    /// grants do not cover.
+    /// none either: any computer may have made it, and an offline one brings a
+    /// key of its own, which the earlier grants do not cover.
     fn join_grants(&mut self, held: &ServerEntry) {
         let same_account = self.username == held.username
             && self.host_key_fingerprint == held.host_key_fingerprint;
