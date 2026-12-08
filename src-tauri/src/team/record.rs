@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
 use super::keys::{KeysError, OrganizationKeys};
-use super::keystore::{Class, Keystore, KeystoreError};
+use super::keystore::{Class, Item, Keystore, KeystoreError};
 use super::seal::{Covered, Seal, Unsealed};
 
 /// The file format's own version. Another one is left as it is.
@@ -371,13 +371,25 @@ impl Organizations {
         Ok((next, changed))
     }
 
-    /// Forgets the record and deletes what is left of it. Only a record
-    /// whose seal holds is forgotten: trusted state that fails its check
-    /// drops nothing. A record that is not there is `Missing`.
+    /// Forgets the record and deletes what is left of it, its keys first.
+    /// Only a record whose seal holds is forgotten: trusted state that fails
+    /// its check drops nothing. A record that is not there is `Missing`.
     pub fn forget(&self, kept: &Kept) -> Result<(), RecordError> {
+        self.forget_with(kept, |_| {})
+    }
+
+    /// As [`Self::forget`], with `change` made to the record's progress in
+    /// the same sealed write: what the reading that decided it had seen is
+    /// kept together with the decision, before anything is dropped.
+    pub fn forget_with(
+        &self,
+        kept: &Kept,
+        change: impl FnOnce(&mut Progress),
+    ) -> Result<(), RecordError> {
         let _lock = self.lock(Lock::Write)?;
         self.tidy();
-        let current = self.open(&kept.id)?;
+        let mut current = self.open(&kept.id)?;
+        change(&mut current.joined.progress);
         let before = current.generation;
         let forgotten = Kept {
             generation: before + 1,
@@ -446,6 +458,14 @@ impl Organizations {
     /// that a stop in between leaves nothing the next write does not sweep.
     fn drop_forgotten(&self, forgotten: &Kept) -> Result<(), RecordError> {
         let files = self.files(&forgotten.id)?;
+        // The keys first, while the forgotten record still says they go: a
+        // drop that stops here is made again by the next write.
+        for key in [&forgotten.joined.person_key, &forgotten.joined.device_key] {
+            self.keystore
+                .remove(Item::Key(key))
+                .map_err(RecordError::Keystore)?;
+        }
+        crash_point("keys dropped");
         self.mark(&files, forgotten.generation)?;
         remove(&files.next)?;
         remove(&files.current)?;
@@ -1312,6 +1332,47 @@ mod tests {
         assert_eq!(advance(&organizations, &next, 2), Err(RecordError::Missing));
         // The organization can be added again.
         organizations.add(joined("org-harbor")).unwrap();
+    }
+
+    #[test]
+    fn a_forget_seals_its_change_and_a_drop_cut_short_takes_the_keys_at_the_next_write() {
+        let (_temporary, organizations) = home();
+        let keys = super::super::keys::OrganizationKeys::generate(&organizations.keystore).unwrap();
+        let kept = organizations
+            .add(Joined {
+                person_key: *keys.person(),
+                device_key: *keys.device(),
+                ..joined("org-harbor")
+            })
+            .unwrap();
+        let staged = staged(&organizations, &kept);
+
+        // The app stops once the forgetting is written, before anything is
+        // dropped.
+        assert!(stopping_at("committed", || {
+            let _ = organizations.forget_with(&kept, |progress| progress.noticed = 7);
+        }));
+        let written: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&staged).unwrap()).unwrap();
+        assert_eq!(written["state"], "forgotten");
+        assert_eq!(written["joined"]["progress"]["noticed"], 7);
+        assert!(organizations
+            .keystore
+            .read(Item::Key(keys.person()))
+            .is_ok());
+
+        // The next write drops what is left: the keys first.
+        organizations.add(joined("org-cove")).unwrap();
+        for key in [keys.person(), keys.device()] {
+            assert_eq!(
+                organizations.keystore.read(Item::Key(key)).err(),
+                Some(KeystoreError::Missing)
+            );
+        }
+        assert!(organizations
+            .find(&OrgId::new("org-harbor").unwrap())
+            .unwrap()
+            .is_none());
     }
 
     #[test]

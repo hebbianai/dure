@@ -488,7 +488,7 @@ fn revoked_call(device: &Device, organization: &Organization) -> TeamError {
             &client_id,
         )
         .unwrap_err();
-    standing(device, &organization.member.kept, failed.into())
+    standing(device, &organization.member.kept, failed)
 }
 
 #[test]
@@ -597,4 +597,41 @@ fn a_window_is_shown_only_what_hello_says_of_this_device_in_the_contracts_words(
             Some(TeamError::code(HOST_ERROR))
         );
     }
+}
+
+#[test]
+fn a_removal_the_hosts_own_log_does_not_show_is_a_conflict_and_the_workspace_stays() {
+    let organization = Organization::new();
+    // Ada's removal of Theo, numbered past a gap after the device's log.
+    let mut away = organization.log.clone();
+    let filler =
+        organization.next(organization.removal_of("prn-nobody", *organization.owner.1.device()));
+    away.push(filler);
+    let gap = organization.signed_by(
+        &organization.owner.1,
+        *organization.owner.1.person(),
+        dure_team::identity::LogHead {
+            seq: 3,
+            hash: away[2].hash(organization.id()).unwrap(),
+        },
+        organization.removal_of(THEO, organization.theo()),
+    );
+    let host = TestHost::new(
+        &organization.member.organizations,
+        [
+            refused(1, revoked(gap, Vec::new())),
+            // The device reads the log: the proof does not follow it, so the
+            // host's log from its first entry; no removal there.
+            opens(2, page(&organization.log)),
+            opens(3, page(&organization.log)),
+        ],
+    );
+    let told = revoked_call(&device(&organization, &host), &organization);
+    assert_eq!(told, TeamError::code(CONFLICT));
+    assert!(organization
+        .member
+        .organizations
+        .find(organization.id())
+        .unwrap()
+        .is_some());
 }

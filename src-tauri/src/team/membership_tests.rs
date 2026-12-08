@@ -268,7 +268,7 @@ fn entries_of_a_revoked_that_do_not_hold_decide_nothing() {
     );
     assert_eq!(
         client.follow(&organization.member.kept),
-        Ok(Reading::Read { head: 2 })
+        Ok(Reading::Conflict { head: 2 })
     );
     assert!(kept(&organization).is_some());
 }
@@ -723,7 +723,7 @@ fn a_proof_beyond_a_gap_is_none_and_the_log_from_its_first_entry_decides() {
     client.follow(&organization.member.kept).unwrap();
     assert_eq!(
         client.follow(&organization.member.kept),
-        Ok(Reading::Read { head: 2 })
+        Ok(Reading::Conflict { head: 2 })
     );
     assert!(kept(&organization).is_some());
 }

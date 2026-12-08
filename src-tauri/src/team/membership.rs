@@ -67,6 +67,11 @@ pub enum Reading {
     /// The log shows this device's person removed, by an owner it has not
     /// seen go. The organization's keys and record are gone.
     Removed,
+    /// The host sent a removal that does not follow this log, and its own
+    /// log, read from its first entry, does not remove this device: it does
+    /// not hold, or it is another one. The keys stay; the person is told
+    /// that the host shows another membership.
+    Conflict { head: u64 },
 }
 
 impl DeviceClient {
@@ -74,6 +79,13 @@ impl DeviceClient {
     /// ends, until the host has no more or ends it with a `revoked`, and
     /// keeps what this reading has seen.
     pub fn follow(&self, kept: &Kept) -> Result<Reading, Failed> {
+        self.follow_after(kept, None)
+    }
+
+    /// As [`Self::follow`], after a call was refused as `revoked` with
+    /// `proof`: the reading weighs it as if the host had sent it with the
+    /// log, unless the host sends one with the log itself.
+    pub fn follow_after(&self, kept: &Kept, proof: Option<LogEntry>) -> Result<Reading, Failed> {
         let followed = self.followed(kept)?;
         let mut followed = lock(&followed);
         let joined = kept.joined();
@@ -85,7 +97,10 @@ impl DeviceClient {
             entries,
             ..
         } = &mut *followed;
-        let read = self.read_on(kept, &keys, log, Some((devices, entries)))?;
+        let mut read = self.read_on(kept, &keys, log, Some((devices, entries)))?;
+        if read.proof.is_none() && !read.revoked_broke {
+            read.proof = proof;
+        }
         let me = PersonRef {
             principal: joined.principal.clone(),
             person_key: joined.person_key,
@@ -97,6 +112,7 @@ impl DeviceClient {
             keys: &keys,
         };
         let mut removed = trust.was_removed(&me);
+        let mut conflict = false;
         if let Some(proof) = read.proof.as_ref().filter(|_| !removed) {
             let in_log = proof
                 .hash(&joined.organization)
@@ -117,11 +133,13 @@ impl DeviceClient {
                     ..trust
                 }
                 .was_removed(&me);
+                conflict = !removed;
             }
         }
         if removed {
+            let seen = followed.log.seen().clone();
             drop(followed);
-            self.drop_organization(kept, keys)?;
+            self.drop_organization(kept, seen)?;
             return Ok(Reading::Removed);
         }
 
@@ -154,6 +172,7 @@ impl DeviceClient {
         followed.began_with = followed.log.seen().clone();
         let head = followed.log.head().seq;
         Ok(match read.broken {
+            _ if conflict => Reading::Conflict { head },
             Some(broken) => Reading::Broken { head, broken },
             None => Reading::Read { head },
         })
@@ -300,12 +319,13 @@ impl DeviceClient {
         Ok(followed)
     }
 
-    /// The organization is gone for this device: its record first, so that
-    /// nothing uses it again, then its keys and what the app holds of it.
-    fn drop_organization(&self, kept: &Kept, keys: OrganizationKeys) -> Result<(), Failed> {
-        self.organizations.forget(kept).map_err(ClientError::from)?;
-        // A key left behind opens nothing: no record names it any more.
-        let _ = keys.forget();
+    /// The organization is gone for this device. The decision and what the
+    /// reading that made it saw are sealed in one write, before anything is
+    /// dropped; then the record drops its keys and itself.
+    fn drop_organization(&self, kept: &Kept, seen: Seen) -> Result<(), Failed> {
+        self.organizations
+            .forget_with(kept, |progress| progress.seen = seen)
+            .map_err(ClientError::from)?;
         lock(&self.home.logs).remove(kept.id());
         Ok(())
     }
@@ -320,7 +340,7 @@ fn follows(log: &MembershipLog, proof: &LogEntry) -> bool {
 
 /// The proof and the entries of a `revoked` refusal, when that is what
 /// `failed` is.
-fn revocation(failed: &Failed) -> Option<(LogEntry, Vec<LogEntry>)> {
+pub(super) fn revocation(failed: &Failed) -> Option<(LogEntry, Vec<LogEntry>)> {
     let ClientError::Refused(document) = &failed.error else {
         return None;
     };

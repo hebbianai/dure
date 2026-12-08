@@ -32,7 +32,7 @@ use tauri::{AppHandle, Manager, RunEvent, Runtime, Url, Webview, WindowEvent};
 
 use super::client::{ClientError, DeviceClient, Failed};
 use super::keystore::Keystore;
-use super::membership::Reading;
+use super::membership::{revocation, Reading};
 use super::record::{Kept, Organizations};
 use super::watch::{WatchEnd, WatchNews, WatchStop};
 
@@ -55,6 +55,10 @@ const STOPPED: &str = "team_stopped";
 /// The membership log this device follows shows its person removed: the
 /// organization's keys and record are gone (D0 11).
 const REMOVED: &str = "team_removed";
+/// The host sent a removal that its own membership log does not show, or a
+/// log that does not hold: it shows this device another membership. The
+/// workspace stays (D0 11).
+const CONFLICT: &str = "team_membership_conflict";
 /// Too much is already under way for this organization.
 const BUSY: &str = "team_busy";
 
@@ -557,7 +561,7 @@ async fn command<R: Runtime>(
         let replied = device
             .client
             .command(&kept, &requires, &command, &client_id)
-            .map_err(|failed| standing(&device, &kept, failed.into()))?;
+            .map_err(|failed| standing(&device, &kept, failed))?;
         Ok(TeamReplied {
             reply: replied.document,
             key_use: replied.key_use.into(),
@@ -671,17 +675,32 @@ async fn watch<R: Runtime>(
                         shared.stop.stop();
                     }
                 });
+                let mut revoked_proof = match &end {
+                    WatchEnd::Refused(document) => {
+                        revocation(&Failed::from(ClientError::Refused(document.clone())))
+                            .map(|(proof, _)| proof)
+                    }
+                    _ => None,
+                };
                 let mut ended = TeamWatchNews::from(end);
                 if let TeamWatchNews::Ended {
                     refusal: Some(refusal),
                     ..
                 } = &ended
                 {
-                    if says_revoked(refusal) && removed(&device, &kept) {
-                        ended = TeamWatchNews::Ended {
-                            code: REMOVED,
-                            refusal: None,
+                    if says_revoked(refusal) {
+                        let proof = revoked_proof.take();
+                        let code = match device.client.follow_after(&kept, proof) {
+                            Ok(Reading::Removed) => Some(REMOVED),
+                            Ok(Reading::Conflict { .. }) => Some(CONFLICT),
+                            _ => None,
                         };
+                        if let Some(code) = code {
+                            ended = TeamWatchNews::Ended {
+                                code,
+                                refusal: None,
+                            };
+                        }
                     }
                 }
                 shared.tell(&ended);
@@ -774,7 +793,7 @@ async fn hello<R: Runtime>(
         let hello = device
             .client
             .hello(&kept)
-            .map_err(|failed| standing(&device, &kept, failed.into()))?
+            .map_err(|failed| standing(&device, &kept, failed))?
             .document;
         TeamHello::shown(hello, &kept)
     })
@@ -784,10 +803,14 @@ async fn hello<R: Runtime>(
 /// After a refusal that says this device's person is gone, the log it
 /// follows decides (D0 11): only when it says so are the keys and the
 /// record dropped, and the window told. Otherwise it is told the refusal.
-fn standing(device: &Device, kept: &Kept, error: TeamError) -> TeamError {
-    match &error.refusal {
-        Some(refusal) if says_revoked(refusal) && removed(device, kept) => TeamError::code(REMOVED),
-        _ => error,
+fn standing(device: &Device, kept: &Kept, failed: Failed) -> TeamError {
+    let Some((proof, _)) = revocation(&failed) else {
+        return failed.into();
+    };
+    match device.client.follow_after(kept, Some(proof)) {
+        Ok(Reading::Removed) => TeamError::code(REMOVED),
+        Ok(Reading::Conflict { .. }) => TeamError::code(CONFLICT),
+        _ => failed.into(),
     }
 }
 
