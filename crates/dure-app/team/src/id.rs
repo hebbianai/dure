@@ -239,6 +239,21 @@ token!(
     check_name
 );
 token!(
+    /// What sort of thing a device is, such as `desktop`. It is an open
+    /// name: a device's certificate signs the name as it was written.
+    DeviceKind,
+    "deviceKind",
+    check_name
+);
+token!(
+    /// What guards a device's keys, such as `os_bound`. It is an open name,
+    /// signed as it was written: a class this build does not know guards
+    /// nothing.
+    KeystoreClass,
+    "keystoreClass",
+    check_name
+);
+token!(
     /// What a limit counts, such as `agent.posts`. It is an open name: a
     /// limit this build does not know is never asked.
     LimitKind,
