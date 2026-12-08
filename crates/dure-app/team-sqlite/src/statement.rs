@@ -214,7 +214,8 @@ statements! {
         "UPDATE message SET body = ?3, edited_at_ms = ?4, signed = ?5
          WHERE conversation = ?1 AND seq = ?2";
     DELETE_MESSAGE =
-        "UPDATE message SET body = '', reactions = '[]', deleted_at_ms = ?3, sent_at_ms = NULL,
+        "UPDATE message SET body = '', mentions = '[]', reactions = '[]', deleted_at_ms = ?3,
+                            sent_at_ms = NULL,
                             signed = ?4
          WHERE conversation = ?1 AND seq = ?2";
     SET_REACTIONS = "UPDATE message SET reactions = ?3 WHERE conversation = ?1 AND seq = ?2";

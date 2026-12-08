@@ -9,8 +9,10 @@ use dure_team::admission::{Limit, LimitPlace, MEMBER_CHANGES};
 use dure_team::audit::{
     AUDIT_WINDOW_MS, AuditEntry, Broken, Denial, GENESIS, MAX_DENIALS_RECORDED, seal, verify,
 };
-use dure_team::conversation::{Range, Visibility};
-use dure_team::host::{Answer, AuditPage, Caller, Command, Query, Refusal, Reply};
+use dure_team::conversation::{Message, Range, Visibility};
+use dure_team::host::{
+    Answer, AuditPage, Caller, Change, Command, HostFacts, Query, Refusal, Reply,
+};
 use dure_team::id::{
     DeviceId, KeystoreClass, LimitKind, PrincipalId, PrincipalKind, RelationId, ResourceId,
     ResourceKind, RoleName,
@@ -264,11 +266,8 @@ fn what_others_read_and_write_is_recorded_once_per_window_for_each_of_them() {
     let Ok(Reply::Uploaded { attachment }) = world.run("prn-zoe", upload) else {
         panic!("uploaded");
     };
-    let mut carrying = world.message("general", None, "the plan", &[]);
-    if let Command::Post { attachments, .. } = &mut carrying {
-        *attachments = vec![attachment.clone()];
-    }
-    at(&mut world, "prn-zoe", NOW, carrying);
+    let plan = world.message("general", None, "the plan", &[]);
+    at(&mut world, "prn-zoe", NOW, plan);
     let delete = Command::Delete {
         conversation: conversation("general"),
         seq: 2,
@@ -288,10 +287,23 @@ fn what_others_read_and_write_is_recorded_once_per_window_for_each_of_them() {
         ]
     );
     // Fetching a file and searching are reads like any other: of one
-    // conversation, or of everything the asker reads.
+    // conversation, or of everything the asker reads. No person posts a file
+    // yet, so one that carries it is put there.
+    let general = conversation("general");
+    let file = world.host.upload(&general, &attachment).expect("kept").file;
+    let plan = world.host.message(&general, 5).expect("the plan");
+    world
+        .host
+        .apply(vec![Change::AppendMessage(Box::new(Message {
+            id: conversation("msg-with-a-file"),
+            seq: 6,
+            client_id: dure_team::id::ClientId::new("c-with-a-file").expect("valid"),
+            attachments: vec![file],
+            ..plan
+        }))]);
     let fetch = Query::Attachment {
-        conversation: conversation("general"),
-        seq: 5,
+        conversation: general,
+        seq: 6,
         attachment,
     };
     world.ask("prn-vera", fetch).expect("fetched");

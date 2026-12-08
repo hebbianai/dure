@@ -17,8 +17,9 @@ use dure_team::identity::{
     Entry, EntryHash, Gone, HostFingerprint, IdentityKeys, Introduction, InvalidEntry, Invitation,
     InviteStatement, JoinAnswer, JoinCode, Joiner, JoinerKeys, KeyUnavailable, LogEntry, LogHead,
     LoggedPerson, Malformed, Member, MemberDevice, Membership, MembershipLog, MessageName,
-    MessageSignature, NotSigned, Opener, PersonRef, Place, PublicKey, Random, Seen, SentCommand,
-    Session, Signature, Signed, SigningInput, Statement, Trust, Unverified, Version, Written,
+    MessageSignature, NotSigned, Opener, PersonRef, Place, PublicKey, Random, RootName, Seen,
+    SentCommand, Session, Signature, Signed, SigningInput, Statement, Trust, Unverified, Version,
+    Written,
 };
 use dure_team::member::{Charter, Device, Person};
 use dure_team::memory::MemoryHost;
@@ -75,9 +76,12 @@ struct From {
 
 /// What a host answers to one, after it took others.
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Hosted {
     case: String,
     log: EntryHash,
+    /// The name of an agent's message that is there already.
+    agent_starts: Option<RootName>,
     before: Vec<Sent>,
     #[serde(flatten)]
     sent: Sent,
@@ -237,7 +241,7 @@ struct Message {
     name: MessageName,
     place: ServedIn,
     head: LogHead,
-    thread_root: Option<MessageName>,
+    thread_root: Option<RootName>,
     #[serde(flatten)]
     content: Option<Said>,
 }
@@ -916,6 +920,22 @@ fn host_of(vectors: &Vectors, newest: &EntryHash) -> MemoryHost {
     host
 }
 
+/// A message that nobody signed, the first in the channel.
+fn agent_message(name: &RootName) -> host::Change {
+    let message = serde_json::json!({
+        "id": "msg-agent",
+        "conversation": "cnv-general",
+        "seq": 1,
+        "author": name.principal,
+        "onBehalfOf": [],
+        "body": "May I?",
+        "mentions": [],
+        "clientId": name.client_id,
+        "createdAtMs": 0,
+    });
+    host::Change::AppendMessage(read(&message))
+}
+
 fn on_record(organization: &OrgId, member: &Member) -> host::Change {
     host::Change::AddPerson {
         facts: PrincipalFacts {
@@ -961,6 +981,9 @@ fn a_host_takes_what_its_author_signed_and_nothing_else() {
     let mut refusals = BTreeSet::new();
     for case in &vectors.hosted {
         let mut host = host_of(&vectors, &case.log);
+        if let Some(agents) = &case.agent_starts {
+            host.apply(vec![agent_message(agents)]);
+        }
         let mut sends = |sent: &Sent| {
             let caller = on_device(&sent.from.principal, &sent.from.device, Attested::No);
             let command: Command = read(&sent.command);
@@ -1347,7 +1370,7 @@ fn the_bytes_are_those_of_the_contract_s_worked_example() {
     );
 
     let posted = message_name("prn-theo", "mdev-theo1", "c-0001");
-    let root = message_name("prn-mina", "mdev-mina1", "c-0042");
+    let root = RootName::from(message_name("prn-mina", "mdev-mina1", "c-0042"));
     let conversation = |id: &str| ResourceId::new(id).expect("valid");
     let (general, direct) = (conversation("cnv-general"), conversation("cnv-dm-7"));
     let channel = Place::Channel {
@@ -1358,7 +1381,7 @@ fn the_bytes_are_those_of_the_contract_s_worked_example() {
         conversation: &direct,
         parties: &[principal("prn-theo"), principal("prn-mina")],
     };
-    let cases: [(Place<'_>, Option<&MessageName>, &[&str], &str); 4] = [
+    let cases: [(Place<'_>, Option<&RootName>, &[&str], &str); 4] = [
         (
             channel,
             None,

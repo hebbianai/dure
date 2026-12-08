@@ -3,7 +3,7 @@
 use super::admit::Reach;
 use super::asked::Asked;
 use super::decide::Draft;
-use super::signed::{SignedDelete, SignedEdit, SignedPost, has_already};
+use super::signed::{SignedDelete, SignedEdit, SignedPost, follows};
 use super::{Change, Host, Refusal, Reply};
 use crate::admission::AGENT_POSTS;
 use crate::conversation::{
@@ -334,10 +334,12 @@ impl Draft<'_> {
             &self.host.message_ref(&message.id),
         )?;
         let signed = self.brought(&actor.principal, signed)?;
-        if let Some(signed) = &signed
-            && has_already(&message, signed)?
-        {
-            return Ok(Reply::Done);
+        if let Some(next) = &signed {
+            // The same edit sent again is done.
+            if message.signed == signed && message.body == body {
+                return Ok(Reply::Done);
+            }
+            follows(&message, next)?;
         }
         let body = self.wording(actor, body, !message.attachments.is_empty())?;
         if signed.is_some() {
@@ -380,9 +382,8 @@ impl Draft<'_> {
             };
         }
         if let Some(next) = &signed {
-            has_already(&message, next)?;
-            message.deleted_at_ms = Some(self.context.now_ms);
-            message.signed.clone_from(&signed);
+            follows(&message, next)?;
+            message.empty(self.context.now_ms, signed.clone());
             self.check_signed::<SignedDelete>(&found, &message)?;
         }
         self.take_away(conversation, seq, signed);

@@ -12,7 +12,7 @@ use dure_team::id::{
 };
 use dure_team::identity::{
     self, Content, Entry, LogHead, Member, MemberDevice, MessageName, MessageSignature, Place,
-    Signed, Statement, Version, Written,
+    RootName, Signed, Statement, Version, Written,
 };
 use dure_team::member::{Device, Person};
 use dure_team::principal::{PrincipalFacts, Standing};
@@ -252,13 +252,13 @@ impl App<'_> {
     }
 
     /// The name of the message that started the thread `seq` is in.
-    fn root(&self, conversation: &ResourceId, seq: u64) -> Option<MessageName> {
+    fn root(&self, conversation: &ResourceId, seq: u64) -> Option<RootName> {
         let named = self.message(conversation, seq)?;
         let root = match named.thread_root {
             None => named,
             Some(root) => self.message(conversation, root)?,
         };
-        MessageName::of(&root)
+        Some(RootName::of(&root))
     }
 
     fn changes(
@@ -277,7 +277,7 @@ impl App<'_> {
         &self,
         conversation: &ResourceId,
         name: &MessageName,
-        root: Option<MessageName>,
+        root: Option<RootName>,
         says: Option<Content<'_>>,
         version: Version,
     ) -> Option<MessageSignature> {

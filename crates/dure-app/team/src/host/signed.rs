@@ -7,8 +7,8 @@ use super::decide::Draft;
 use crate::conversation::{Conversation, Message, SignedAs};
 use crate::id::{DeviceId, PrincipalId};
 use crate::identity::{
-    DeviceCertificate, LogHead, MessageName, MessageSignature, Place, Signature, Unverified,
-    Version,
+    DeviceCertificate, LogHead, MessageName, MessageSignature, Place, RootName, Signature,
+    Unverified, Version,
 };
 use crate::principal::OrganizationKind;
 
@@ -101,16 +101,12 @@ fn unsigned<S: Brought>() -> Refusal {
     Refusal::InvalidSignature(S::CALLED.into())
 }
 
-/// Whether `message` has this signature already: the same command was sent
-/// again. Otherwise it has to be on the version after the one it has.
-pub(super) fn has_already(message: &Message, signed: &SignedAs) -> Result<bool, Refusal> {
+/// Checks that what is signed is the version after the one `message` has.
+pub(super) fn follows(message: &Message, signed: &SignedAs) -> Result<(), Refusal> {
     let has = message.signed.as_ref();
-    if has == Some(signed) {
-        return Ok(true);
-    }
     let revision = has.map_or(0, |has| has.signature.version.revision);
     if revision.checked_add(1) == Some(signed.signature.version.revision) {
-        Ok(false)
+        Ok(())
     } else {
         Err(Refusal::EditOutOfOrder { revision })
     }
@@ -137,8 +133,8 @@ impl Draft<'_> {
     }
 
     /// Checks that `message`, as it would stand in `found`, is what its
-    /// author signed, by the check every app makes. Files are not covered by
-    /// it, and an app shows a message with files as nobody's word.
+    /// author signed, by the check every app makes. No signature covers files
+    /// yet, so a person's message with files is not taken.
     ///
     /// The host answers for its own log: the entry the author's app named is
     /// in it, and the author was in at that entry. That they are in now was
@@ -150,16 +146,14 @@ impl Draft<'_> {
     ) -> Result<(), Refusal> {
         let host = self.host;
         let name = MessageName::of(message).ok_or_else(unsigned::<S>)?;
-        // An agent's message has no name that could be signed, and a reply to
-        // one names no message.
         let root = message
             .thread_root
             .map(|seq| host.facts.message(&found.id, seq).ok_or_else(unsigned::<S>))
             .transpose()?
-            .and_then(|root| MessageName::of(&root));
+            .map(|root| RootName::of(&root));
         let place = Place::of(found).ok_or_else(unsigned::<S>)?;
         let (written, signature) = message
-            .covered(&name, place, root.as_ref())
+            .written(&name, place, root.as_ref())
             .ok_or_else(unsigned::<S>)?;
         let mut devices = vec![&name.device];
         if signature.version.by != name.device {

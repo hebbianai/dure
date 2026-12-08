@@ -9,7 +9,7 @@ use crate::id::{
     AgentRef, ClientId, DeliveryId, DeviceId, HomeId, LimitKind, PrincipalId, PrincipalKind,
     ResourceId,
 };
-use crate::identity::{Content, LogHead, MessageName, MessageSignature, Place, Written};
+use crate::identity::{Content, LogHead, MessageName, MessageSignature, Place, RootName, Written};
 use crate::policy::MAX_REQUESTERS;
 
 /// The longest message body, in bytes.
@@ -146,10 +146,12 @@ pub struct SignedAs {
 }
 
 impl Message {
-    /// Takes away what it said, and keeps its place and its name. `signed` is
-    /// its author's word that they deleted it, when it is theirs.
+    /// Takes away what it said and whom it named, and keeps its place and its
+    /// name. `signed` is its author's word that they deleted it, when it is
+    /// theirs.
     pub fn empty(&mut self, at_ms: i64, signed: Option<SignedAs>) {
         self.body.clear();
+        self.mentions.clear();
         self.reactions.clear();
         self.attachments.clear();
         self.sent_at_ms = None;
@@ -159,51 +161,44 @@ impl Message {
 
     /// Leaves a mark of it, once retention takes away the first message of a
     /// thread that goes on: that it was there, and what its replies name it
-    /// by. One that its author deleted stays as they left it.
+    /// by. It has no text and no signature.
     pub fn mark(&mut self, at_ms: i64) {
-        if self.deleted_at_ms.is_none() {
-            self.empty(at_ms, None);
-        }
-        self.mentions.clear();
+        self.empty(self.deleted_at_ms.unwrap_or(at_ms), None);
         self.not_delivered.clear();
     }
 
     /// What its author signed of it and the signature, for
-    /// [`Trust::message`](crate::identity::Trust::message). `name` is its own
-    /// ([`MessageName::of`]), and `thread_root` that of the message it
-    /// replies to. `None` when there is no signature that could cover it
-    /// whole: without one, with files, written for someone else, and as a
-    /// reply to a message that is not given or has no name.
+    /// [`Trust::message`](crate::identity::Trust::message). A host asks this
+    /// before it keeps a message, and an app before it shows one. `name` is
+    /// its own ([`MessageName::of`]), and `thread_root` that of the message
+    /// its thread began with ([`RootName::of`]).
+    ///
+    /// `None` when no signature covers it whole: without one, with files,
+    /// written for someone else, as a reply when that message is not given,
+    /// in another conversation than `place`, and once it was deleted if it
+    /// still says something.
     pub fn written<'a>(
         &'a self,
         name: &'a MessageName,
         place: Place<'a>,
-        thread_root: Option<&'a MessageName>,
+        thread_root: Option<&'a RootName>,
     ) -> Option<(Written<'a>, &'a MessageSignature)> {
+        let SignedAs { log, signature } = self.signed.as_ref()?;
         let whole = self.attachments.is_empty()
             && self.on_behalf_of.is_empty()
-            && self.thread_root.is_some() == thread_root.is_some();
+            && self.thread_root.is_some() == thread_root.is_some()
+            && place.conversation() == &self.conversation;
         if !whole {
             return None;
         }
-        self.covered(name, place, thread_root)
-    }
-
-    /// The part of it that a signature covers, whatever else it has.
-    pub(crate) fn covered<'a>(
-        &'a self,
-        name: &'a MessageName,
-        place: Place<'a>,
-        thread_root: Option<&'a MessageName>,
-    ) -> Option<(Written<'a>, &'a MessageSignature)> {
-        let SignedAs { log, signature } = self.signed.as_ref()?;
-        let content = match self.deleted_at_ms {
-            Some(_) => None,
-            None => Some(Content {
-                sent_at_ms: self.sent_at_ms?,
+        let content = match (self.deleted_at_ms, self.sent_at_ms) {
+            (None, Some(sent_at_ms)) => Some(Content {
+                sent_at_ms,
                 body: &self.body,
                 mentions: &self.mentions,
             }),
+            (Some(_), None) if self.body.is_empty() && self.mentions.is_empty() => None,
+            _ => return None,
         };
         let written = Written {
             name,

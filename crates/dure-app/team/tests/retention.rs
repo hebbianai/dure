@@ -5,13 +5,14 @@ mod support;
 use dure_team::conversation::{DeliveryState, Message, Range, Visibility};
 use dure_team::file::Received;
 use dure_team::host::{Answer, Command, Event, HostFacts, Query, Refusal, Reply};
-use dure_team::id::ClientId;
+use dure_team::id::{AttachmentId, ClientId, PrincipalId};
 use dure_team::identity::MessageName;
+use dure_team::memory::LinkRefusal;
 use dure_team::policy::{Attested, DenyReason};
 use dure_team::retention::{
     MAX_PURGED_AT_ONCE, MIN_RETENTION_AGE_MS, Retention, UNATTACHED_FOR_MS,
 };
-use support::world::{NOW, World, caller, conversation, principal};
+use support::world::{NOW, World, caller, conversation, principal, row_on};
 
 const HOUR: i64 = MIN_RETENTION_AGE_MS;
 
@@ -28,6 +29,45 @@ fn retention(id: Option<&str>, to: Option<Retention>) -> Command {
         conversation: id.map(conversation),
         to,
     }
+}
+
+/// Mina's `bot`, seated in `general` and allowed to add files there: no person
+/// posts any in a team yet.
+fn uploader_bot(world: &mut World) -> PrincipalId {
+    let bot = world.register("prn-mina", "bot", None);
+    world.seat("prn-mina", "general", &bot).expect("seated");
+    let uploads = row_on("r-bot-uploads", &bot, "agent.uploader", "general");
+    world.host.policy_facts().add_row(uploads);
+    bot
+}
+
+fn upload(client: &str) -> Command {
+    Command::Upload {
+        conversation: conversation("general"),
+        name: "plan.png".to_string(),
+        received: Received {
+            media_type: "image/png".to_string(),
+            bytes: 1_024,
+            sha256: "ab".repeat(32),
+        },
+        client_id: ClientId::new(client).expect("valid"),
+    }
+}
+
+fn uploaded(reply: Result<Reply, LinkRefusal>) -> AttachmentId {
+    match reply {
+        Ok(Reply::Uploaded { attachment }) => attachment,
+        other => panic!("a kept file: {other:?}"),
+    }
+}
+
+/// A post with one file.
+fn carrying(world: &mut World, body: &str, file: &AttachmentId) -> Command {
+    let mut post = world.message("general", None, body, &[]);
+    if let Command::Post { attachments, .. } = &mut post {
+        attachments.push(file.clone());
+    }
+    post
 }
 
 fn seqs(world: &World, person: &str, id: &str) -> Vec<u64> {
@@ -402,26 +442,17 @@ fn a_sweep_removes_with_a_message_everything_it_carried() {
     world.join("prn-theo", "general");
     let lead = world.register("prn-mina", "lead", None);
     world.seat("prn-mina", "general", &lead).expect("seated");
-    let upload = |client: &str| Command::Upload {
-        conversation: conversation("general"),
-        name: "plan.png".to_string(),
-        received: Received {
-            media_type: "image/png".to_string(),
-            bytes: 1_024,
-            sha256: "ab".repeat(32),
-        },
-        client_id: ClientId::new(client).expect("valid"),
-    };
-    let Ok(Reply::Uploaded { attachment }) = world.run("prn-theo", upload("u-1")) else {
-        panic!("uploaded");
-    };
+    uploader_bot(&mut world);
+    let attachment = uploaded(world.as_agent("prn-mina", "bot", NOW, upload("u-1")));
     // A message with a file, a reaction, a delivery and a follower of its
     // thread.
-    let mut post = world.message("general", None, "the plan", &[&lead]);
-    if let Command::Post { attachments, .. } = &mut post {
-        *attachments = vec![attachment.clone()];
+    let mut post = carrying(&mut world, "the plan", &attachment);
+    if let Command::Post { mentions, .. } = &mut post {
+        mentions.push(lead.clone());
     }
-    world.run("prn-theo", post).expect("posted");
+    world
+        .as_agent("prn-mina", "bot", NOW, post)
+        .expect("posted");
     let react = Command::React {
         conversation: conversation("general"),
         seq: 1,
@@ -431,8 +462,10 @@ fn a_sweep_removes_with_a_message_everything_it_carried() {
     world.run("prn-mina", react).expect("given");
     world.post("prn-mina", "general", Some(1), "a reply", &[]);
     world.post("prn-mina", "general", None, "the newest", &[]);
-    assert_eq!(world.host.stored_kibibytes(&principal("prn-theo")), 1);
-    assert_eq!(world.host.deliveries().count(), 1);
+    assert_eq!(world.host.stored_kibibytes(&principal("prn-mina")), 1);
+    // One to the lead it names, and one of the reply to the bot that began the
+    // thread.
+    assert_eq!(world.host.deliveries().count(), 2);
 
     world
         .run("prn-mina", retention(None, keeps(None, Some(1))))
@@ -447,13 +480,13 @@ fn a_sweep_removes_with_a_message_everything_it_carried() {
         world.host.upload(&conversation("general"), &attachment),
         None
     );
-    assert_eq!(world.host.stored_kibibytes(&principal("prn-theo")), 0);
+    assert_eq!(world.host.stored_kibibytes(&principal("prn-mina")), 0);
     let kept: Vec<String> = world
         .host
         .deliveries()
         .map(|delivery| format!("{} {:?}", delivery.seq, delivery.body))
         .collect();
-    assert_eq!(kept, ["1 \"\""]);
+    assert_eq!(kept, ["1 \"\"", "2 \"\""]);
     // It had not been sent yet. With its message gone there is no text to
     // deliver and no thread to answer in: it is closed, not sent empty.
     assert!(world.link("prn-mina").deliver(NOW).is_empty());
@@ -462,7 +495,7 @@ fn a_sweep_removes_with_a_message_everything_it_carried() {
         .deliveries()
         .map(|delivery| delivery.state)
         .collect();
-    assert_eq!(states, [DeliveryState::Cancelled]);
+    assert_eq!(states, [DeliveryState::Cancelled; 2]);
     assert_eq!(
         world
             .host
@@ -478,27 +511,14 @@ fn a_sweep_removes_with_a_message_everything_it_carried() {
 fn a_file_no_message_carries_is_removed_after_a_day() {
     let mut world = World::harbor();
     world.channel("prn-mina", "general", Visibility::Open);
-    world.join("prn-theo", "general");
-    let upload = |client: &str| Command::Upload {
-        conversation: conversation("general"),
-        name: "plan.png".to_string(),
-        received: Received {
-            media_type: "image/png".to_string(),
-            bytes: 1_024,
-            sha256: "ab".repeat(32),
-        },
-        client_id: ClientId::new(client).expect("valid"),
-    };
-    let kept = |world: &World| world.host.stored_kibibytes(&principal("prn-theo"));
-    let Ok(Reply::Uploaded { attachment }) = world.run("prn-theo", upload("u-1")) else {
-        panic!("uploaded");
-    };
-    world.run("prn-theo", upload("u-2")).expect("uploaded");
-    let mut post = world.message("general", None, "carried", &[]);
-    if let Command::Post { attachments, .. } = &mut post {
-        *attachments = vec![attachment];
-    }
-    world.run("prn-theo", post).expect("posted");
+    uploader_bot(&mut world);
+    let kept = |world: &World| world.host.stored_kibibytes(&principal("prn-mina"));
+    let attachment = uploaded(world.as_agent("prn-mina", "bot", NOW, upload("u-1")));
+    world.run("prn-mina", upload("u-2")).expect("uploaded");
+    let post = carrying(&mut world, "carried", &attachment);
+    world
+        .as_agent("prn-mina", "bot", NOW, post)
+        .expect("posted");
     assert_eq!(kept(&world), 2);
 
     // A day after it was received it is still there. A moment later it is
@@ -509,7 +529,7 @@ fn a_file_no_message_carries_is_removed_after_a_day() {
     assert_eq!(sweep_all(&mut world, NOW + 100 * UNATTACHED_FOR_MS), 0);
 
     // A hold stops this removal too.
-    world.run("prn-theo", upload("u-3")).expect("uploaded");
+    world.run("prn-mina", upload("u-3")).expect("uploaded");
     let held = Some(Retention {
         hold: true,
         ..Retention::default()
@@ -532,26 +552,7 @@ fn a_thread_goes_on_when_its_first_message_is_swept_away() {
     let general = conversation("general");
     let zoe = principal("prn-zoe");
     let alone = world.post("prn-mina", "general", None, "nobody replies", &[]);
-    let upload = Command::Upload {
-        conversation: general.clone(),
-        name: "plan.png".to_string(),
-        received: Received {
-            media_type: "image/png".to_string(),
-            bytes: 1_024,
-            sha256: "ab".repeat(32),
-        },
-        client_id: ClientId::new("u-1").expect("valid"),
-    };
-    let Ok(Reply::Uploaded { attachment }) = world.run("prn-theo", upload) else {
-        panic!("uploaded");
-    };
-    let mut post = world.message("general", None, "the launch?", &[&zoe]);
-    if let Command::Post { attachments, .. } = &mut post {
-        attachments.push(attachment.clone());
-    }
-    let Ok(Reply::Posted { seq: root, .. }) = world.run("prn-theo", post) else {
-        panic!("posted");
-    };
+    let root = world.post("prn-theo", "general", None, "the launch?", &[&zoe]);
     // Theo began it and does not want to hear more of it.
     let no_more = Command::FollowThread {
         conversation: general.clone(),
@@ -583,7 +584,6 @@ fn a_thread_goes_on_when_its_first_message_is_swept_away() {
             body: String::new(),
             mentions: Vec::new(),
             reactions: Vec::new(),
-            attachments: Vec::new(),
             deleted_at_ms: Some(NOW + 5),
             sent_at_ms: None,
             signed: None,
@@ -592,7 +592,6 @@ fn a_thread_goes_on_when_its_first_message_is_swept_away() {
     };
     assert_eq!(mark, only_its_name);
     assert_eq!(MessageName::of(&mark), MessageName::of(&before));
-    assert_eq!(world.host.upload(&general, &attachment), None);
     let follows = world.host.follows(&principal("prn-theo"), &general, root);
     assert_eq!(follows, Some(false));
     // It is where the thread is found.
@@ -632,6 +631,44 @@ fn a_thread_goes_on_when_its_first_message_is_swept_away() {
     sweep_all(&mut world, NOW + 9);
     assert_eq!(world.host.message(&general, later), None);
     assert_eq!(world.host.message(&general, root), None);
+}
+
+/// The same for a thread that an agent began, which nobody signed. The file it
+/// came with is gone.
+#[test]
+fn a_thread_that_an_agent_began_goes_on_too() {
+    let mut world = World::harbor();
+    world.channel("prn-mina", "general", Visibility::Open);
+    world.join("prn-zoe", "general");
+    let general = conversation("general");
+    let bot = uploader_bot(&mut world);
+    let attachment = uploaded(world.as_agent("prn-mina", "bot", NOW, upload("u-1")));
+    let post = carrying(&mut world, "ready to ship?", &attachment);
+    world
+        .as_agent("prn-mina", "bot", NOW, post)
+        .expect("posted");
+    let reply = world.post("prn-zoe", "general", Some(1), "yes, do it", &[]);
+    world
+        .run("prn-mina", retention(None, keeps(None, Some(1))))
+        .expect("set");
+    sweep_all(&mut world, NOW);
+    let mark = world.host.message(&general, 1).expect("a mark");
+    assert_eq!((mark.author, mark.device), (bot, None));
+    assert_eq!((mark.body.as_str(), mark.attachments.len()), ("", 0));
+    assert_eq!(world.host.upload(&general, &attachment), None);
+    let edit = Command::Edit {
+        conversation: general.clone(),
+        seq: reply,
+        body: "no, wait".to_string(),
+        signed: None,
+    };
+    assert_eq!(world.run("prn-zoe", edit), Ok(Reply::Done));
+    let delete = Command::Delete {
+        conversation: general,
+        seq: reply,
+        signed: None,
+    };
+    assert_eq!(world.run("prn-zoe", delete), Ok(Reply::Done));
 }
 
 /// Sending a reply again says where it is, also when the message it replies

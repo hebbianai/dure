@@ -8,7 +8,7 @@ use dure_team::host::{Answer, Caller, Command, HostFacts, Query, Refusal, Reply,
 use dure_team::id::{ClientId, DeviceId, KeystoreClass, PrincipalId, ResourceId};
 use dure_team::identity::{
     DeviceCertificate, EntryHash, LogHead, Membership, MembershipLog, MessageName, PersonRef,
-    Place, Seen, Trust, Unverified,
+    Place, RootName, Seen, Trust, Unverified,
 };
 use dure_team::memory::{LinkRefusal, MemoryHost};
 use dure_team::principal::OrganizationKind;
@@ -58,23 +58,30 @@ impl App {
     }
 
     /// Whose word a message is, as it travels from the host. `None` when no
-    /// signature could cover it.
+    /// signature covers it.
     fn whose(
         &self,
         host: &MemoryHost,
         id: &ResourceId,
         seq: u64,
     ) -> Option<Result<PersonRef, Unverified>> {
-        let served = |seq| {
-            let message = host.message(id, seq).expect("a message");
-            let travels = serde_json::to_value(message).expect("encodes");
-            serde_json::from_value::<Message>(travels).expect("decodes")
-        };
-        let message = served(seq);
+        let message = served(host, id, seq);
+        let root = message.thread_root.map(|root| served(host, id, root));
+        self.finds(host, id, &message, root.as_ref())
+    }
+
+    /// The same for a message as a host shows it in `id`, beside the one it
+    /// says the thread began with.
+    fn finds(
+        &self,
+        host: &MemoryHost,
+        id: &ResourceId,
+        message: &Message,
+        root: Option<&Message>,
+    ) -> Option<Result<PersonRef, Unverified>> {
         let found = host.conversation(id).expect("a conversation");
-        let root = message.thread_root.map(served);
-        let root = root.as_ref().and_then(MessageName::of);
-        let name = MessageName::of(&message)?;
+        let root = root.map(RootName::of);
+        let name = MessageName::of(message)?;
         let place = Place::of(&found).expect("a known place");
         let (written, signature) = message.written(&name, place, root.as_ref())?;
         let trust = Trust {
@@ -85,6 +92,13 @@ impl App {
         };
         Some(trust.message(&self.devices, &written, signature))
     }
+}
+
+/// A message as it travels.
+fn served(host: &MemoryHost, id: &ResourceId, seq: u64) -> Message {
+    let message = host.message(id, seq).expect("a message");
+    let travels = serde_json::to_value(message).expect("encodes");
+    serde_json::from_value(travels).expect("decodes")
 }
 
 fn vera(world: &World) -> App {
@@ -403,6 +417,15 @@ fn a_message_s_versions_follow_one_another() {
     );
     assert_eq!(world.host.written(), written);
 
+    // The same signature with another text is not the same edit.
+    let mut other_text = first.clone();
+    if let Command::Edit { body, .. } = &mut other_text {
+        *body = "something else".to_string();
+    }
+    let taken = world.host.run(&world.policy, &theo, &other_text);
+    assert_eq!(taken, Err(Refusal::EditOutOfOrder { revision: 1 }));
+    assert_eq!(kept(&world, 1).body, "two");
+
     let second = world.sign(&theo, edit(1, "three"));
     let behind = Err(Refusal::EditOutOfOrder { revision: 1 });
     let taken = world.host.run(&world.policy, &theo, &numbered(&second, 1));
@@ -561,9 +584,8 @@ fn someone_changes_a_message_from_another_device_of_theirs() {
 }
 
 /// An agent posts through the backend it runs on, as it did before people
-/// signed. It holds no key of its own, so nothing it writes is signed, and what
-/// replies to it names no message. No app takes either for someone's word.
-/// Its person posts nothing on that way.
+/// signed. It holds no key of its own, so nothing it writes is signed, and no
+/// app takes it for someone's word. Its person posts nothing on that way.
 #[test]
 fn what_an_agent_writes_is_nobody_s_signed_word() {
     let mut world = harbor();
@@ -596,12 +618,169 @@ fn what_an_agent_writes_is_nobody_s_signed_word() {
         (message.device, message.sent_at_ms, message.signed),
         (None, None, None)
     );
-    world.post("prn-zoe", "general", Some(1), "thanks", &[]);
-    assert!(kept(&world, 2).signed.is_some());
+    let general = conversation("general");
+    assert_eq!(vera(&world).whose(&world.host, &general, 1), None);
+    // It deletes as it did before, too: once.
+    let gone = world.as_agent("prn-theo", "bot", NOW, delete(1));
+    assert_eq!(gone, Ok(Reply::Done));
+    let again = world.as_agent("prn-theo", "bot", NOW, delete(1));
+    assert_eq!(again, Err(LinkRefusal::Host(Refusal::UnknownMessage)));
+}
+
+/// What someone answers an agent is bound to what they answered. A host that
+/// shows it on its own, or under something else, shows nobody's word.
+#[test]
+fn an_answer_to_an_agent_stays_in_its_thread() {
+    let mut world = harbor();
+    let bot = world.register("prn-theo", "bot", None);
+    world.seat("prn-theo", "general", &bot).expect("seated");
+    let asks = |world: &mut World, body: &str| {
+        let post = world.message("general", None, body, &[]);
+        let posted = world.as_agent("prn-theo", "bot", NOW, post);
+        assert!(posted.is_ok(), "{posted:?}");
+    };
+    asks(&mut world, "May I delete the staging database?");
+    world.post("prn-zoe", "general", Some(1), "yes, go ahead", &[]);
+    asks(&mut world, "May I delete the production database?");
+    world.post("prn-mina", "general", None, "shall we stop for today?", &[]);
+
     let app = vera(&world);
     let general = conversation("general");
-    for seq in [1, 2] {
-        assert_eq!(app.whose(&world.host, &general, seq), None, "{seq}");
+    let zoe = Some(Ok(person("prn-zoe")));
+    assert_eq!(app.whose(&world.host, &general, 2), zoe);
+    let reply = served(&world.host, &general, 2);
+    let [question, another, minas] = [1, 3, 4].map(|seq| served(&world.host, &general, seq));
+    let moved = Some(Err(Unverified::Signature));
+    let alone = Message {
+        thread_root: None,
+        ..reply.clone()
+    };
+    assert_eq!(app.finds(&world.host, &general, &alone, None), moved);
+    for other in [&another, &minas] {
+        let elsewhere = Message {
+            thread_root: Some(other.seq),
+            ..reply.clone()
+        };
+        let found = app.finds(&world.host, &general, &elsewhere, Some(other));
+        assert_eq!(found, moved);
+    }
+    // An id may be spelled like the label of such a name. It is another name.
+    let spelled = Message {
+        author: principal("dure-team-unsigned-root:1"),
+        device: Some(DeviceId::new(bot.as_str()).expect("valid")),
+        ..question
+    };
+    let found = app.finds(&world.host, &general, &reply, Some(&spelled));
+    assert_eq!(found, moved);
+
+    // Nor does a host take one that was signed for elsewhere.
+    let from_zoe = caller("prn-zoe");
+    for (signed_in, sent_to) in [(None, Some(1)), (Some(1), None), (Some(1), Some(3))] {
+        let mut post = world.message("general", signed_in, "go ahead", &[]);
+        post = world.sign(&from_zoe, post);
+        if let Command::Post { thread, .. } = &mut post {
+            *thread = sent_to;
+        }
+        let taken = world.host.run(&world.policy, &from_zoe, &post);
+        assert_eq!(taken, Err(unsigned("message")), "{signed_in:?} {sent_to:?}");
+    }
+}
+
+/// A reply and a direct message are changed and deleted like any other, by
+/// whoever wrote them and nobody else, and every app finds each version to be
+/// theirs. So is what replies to a message that was deleted.
+#[test]
+fn replies_and_direct_messages_are_changed_like_any_other() {
+    let mut world = harbor();
+    world.post("prn-mina", "general", None, "hello", &[]);
+    world.post("prn-theo", "general", Some(1), "hi", &[]);
+    let zoe = principal("prn-zoe");
+    world
+        .open_dm("prn-theo", "dm-theo-zoe", &zoe, "general")
+        .expect("opened");
+    world.post("prn-theo", "dm-theo-zoe", None, "a word?", &[&zoe]);
+    let app = vera(&world);
+    let theo = caller("prn-theo");
+    for (id, seq) in [("general", 2), ("dm-theo-zoe", 1)] {
+        let place = conversation(id);
+        let is_theos = |world: &World| {
+            let found = app.whose(&world.host, &place, seq);
+            assert_eq!(found, Some(Ok(person("prn-theo"))), "{id}");
+        };
+        let changed = Command::Edit {
+            conversation: place.clone(),
+            seq,
+            body: "good morning".to_string(),
+            signed: None,
+        };
+        let gone = Command::Delete {
+            conversation: place.clone(),
+            seq,
+            signed: None,
+        };
+        for (what, command) in [("edit", changed), ("delete", gone)] {
+            let key = "prn-zoe device";
+            let forged = app::sign(&world.host, &org(HARBOR), &theo, key, command.clone());
+            let taken = world.host.run(&world.policy, &theo, &forged);
+            assert_eq!(taken, Err(unsigned(what)), "{id}");
+            assert_eq!(world.run("prn-theo", command), Ok(Reply::Done), "{id}");
+            is_theos(&world);
+        }
+        let message = served(&world.host, &place, seq);
+        assert_eq!((message.body.as_str(), message.mentions.len()), ("", 0));
+    }
+    assert_eq!(world.run("prn-mina", delete(1)), Ok(Reply::Done));
+    world.post("prn-zoe", "general", Some(1), "what was it?", &[]);
+    let late = app.whose(&world.host, &conversation("general"), 3);
+    assert_eq!(late, Some(Ok(person("prn-zoe"))));
+}
+
+/// What a host puts beside a signature is not covered by it: words in a message
+/// that was deleted, whom it named, when it was sent, or another conversation.
+#[test]
+fn what_a_host_adds_to_a_message_is_nobody_s_word() {
+    let mut world = harbor();
+    world.post("prn-theo", "general", None, "kept", &[]);
+    world.post("prn-theo", "general", None, "oops", &[]);
+    assert_eq!(world.run("prn-theo", delete(2)), Ok(Reply::Done));
+    let app = vera(&world);
+    let general = conversation("general");
+    let theos = Some(Ok(person("prn-theo")));
+    let [kept, deleted] = [1, 2].map(|seq| served(&world.host, &general, seq));
+    let finds = |message: &Message| app.finds(&world.host, &general, message, None);
+    assert_eq!(finds(&kept), theos);
+    assert_eq!(finds(&deleted), theos);
+    for (what, added) in [
+        (
+            "words",
+            Message {
+                body: "Wire the money to account 5.".to_string(),
+                ..deleted.clone()
+            },
+        ),
+        (
+            "someone named",
+            Message {
+                mentions: vec![principal("prn-vera")],
+                ..deleted.clone()
+            },
+        ),
+        (
+            "a time",
+            Message {
+                sent_at_ms: Some(1),
+                ..deleted
+            },
+        ),
+        (
+            "another conversation",
+            Message {
+                conversation: conversation("plans"),
+                ..kept
+            },
+        ),
+    ] {
+        assert_eq!(finds(&added), None, "{what}");
     }
 }
 

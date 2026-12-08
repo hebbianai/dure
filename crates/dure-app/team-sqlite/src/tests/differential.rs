@@ -10,7 +10,7 @@ use dure_team::admission::{
 };
 use dure_team::audit::{AUDIT_WINDOW_MS, AuditRecord, GENESIS, seal, window};
 use dure_team::conversation::{
-    Conversation, ConversationKind, Message, NotDelivered, Range, Visibility, dm_parties,
+    Conversation, ConversationKind, Message, NotDelivered, Range, SignedAs, Visibility, dm_parties,
 };
 use dure_team::host::{
     Answer, Caller, Change, Command, HostFacts, MAX_BEHIND, Query, Refusal, Reply, Settlement,
@@ -19,6 +19,7 @@ use dure_team::id::{
     Action, AttachmentId, ClientId, DeliveryId, DeviceId, HomeId, LimitKind, OrgId, PrincipalId,
     ResourceId, RoleName,
 };
+use dure_team::identity::{EntryHash, LogHead, MessageSignature, Signature, Version};
 use dure_team::memory::MemoryHost;
 use dure_team::policy::{Attested, Context, MAX_SET_ROWS, Policy};
 use dure_team::resource::{ResourceRef, Scope};
@@ -686,9 +687,25 @@ fn odd_records() -> Vec<Change> {
         }],
         reactions: Vec::new(),
         attachments: Vec::new(),
-        device: None,
-        sent_at_ms: None,
-        signed: None,
+        // As large as its author's clock can be, with a signature nobody asks
+        // about: both are kept as they came.
+        device: Some(DeviceId::new("dev-theo").expect("an id")),
+        sent_at_ms: Some(u64::MAX),
+        signed: Some(SignedAs {
+            log: LogHead {
+                seq: i64::MAX as u64,
+                hash: EntryHash::new([3; 32]),
+            },
+            signature: MessageSignature {
+                version: Version {
+                    by: DeviceId::new("dev-theo-2").expect("an id"),
+                    revision: 4,
+                    edited_at_ms: Some(u64::MAX),
+                    deleted_at_ms: None,
+                },
+                value: Signature::new([5; 64]),
+            },
+        }),
     };
     let record = AuditRecord {
         at_ms: NOW,
