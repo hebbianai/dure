@@ -12,7 +12,7 @@ use dure_team::identity::{
     Commitment, Departed, DeviceCertificate, Entry, EntryHash, Gone, Invitation, JoinAnswer,
     Joiner, LogEntry, Member, MemberDevice, PublicKey, Random, Signature, Signed,
 };
-use dure_team::member::{Attempt, Charter, Device, Invite, Join, Person};
+use dure_team::member::{Attempt, Charter, Device, Invite, Join, MAX_INVITE_HELLOS, Person};
 use dure_team::memory::MemoryHost;
 use dure_team::names::role;
 use dure_team::principal::{OrganizationKind, PrincipalFacts, Standing};
@@ -231,6 +231,14 @@ fn transitions() -> Vec<Vec<Change>> {
     });
     let mut cancelled = invite("inv-cancelled", 51, NOW + DAY);
     cancelled.cancelled = true;
+    let mut greeted = invite("inv-greeted", 53, NOW + DAY);
+    greeted.hellos = MAX_INVITE_HELLOS;
+    // A host that went back to an older copy may have given one key to two
+    // devices: the one first by its id answers for it.
+    let restored = Device {
+        id: device_id("mdev-aaa"),
+        ..device("mdev-zoe", "prn-zoe", 103)
+    };
     let removal = identity::Change::Removal {
         by: principal("prn-mina"),
         departed: departed("prn-theo", 2),
@@ -297,6 +305,8 @@ fn transitions() -> Vec<Vec<Change>> {
         }],
         vec![
             Change::PutInvite(cancelled),
+            add_invite(greeted),
+            Change::AddDevice(restored),
             person("prn-ada", 5, owner(), None),
             Change::AddDevice(ada_on_theo_s_device),
             let_in(4, "prn-ada", 5, owner()),
@@ -317,14 +327,21 @@ const PEOPLE: [&str; 7] = [
     "prn-ada",
     "prn-nobody",
 ];
-const DEVICES: [&str; 5] = [
+const DEVICES: [&str; 6] = [
     "mdev-mina",
     "mdev-theo",
     "mdev-eve",
     "mdev-zed",
+    "mdev-aaa",
     "mdev-none",
 ];
-const INVITES: [&str; 4] = ["inv-theo", "inv-cancelled", "inv-short", "inv-none"];
+const INVITES: [&str; 5] = [
+    "inv-theo",
+    "inv-cancelled",
+    "inv-short",
+    "inv-greeted",
+    "inv-none",
+];
 
 /// Everything the rules may ask of who is where, asked of both.
 fn same_membership(memory: &dyn HostFacts, store: &dyn HostFacts) {
@@ -389,7 +406,7 @@ fn same_membership(memory: &dyn HostFacts, store: &dyn HostFacts) {
             memory.uncertified(None, limit)
         );
     }
-    for of in [1, 2, 3, 4, 5, 50, 51, 52, 101, 102, 103, 104, 105, 99] {
+    for of in [1, 2, 3, 4, 5, 50, 51, 52, 53, 101, 102, 103, 104, 105, 99] {
         let key = key(of);
         assert_eq!(store.key_holder(&key), memory.key_holder(&key), "{of}");
         assert_eq!(
