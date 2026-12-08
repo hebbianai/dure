@@ -429,6 +429,13 @@ fn a_gate_that_cannot_tell_is_a_lost_connection_and_is_kept_for_the_owner() {
     greet(&mut tls, TeamKind::Query);
     assert_eq!(end_of(&mut tls), End::InOrder);
     assert_eq!(hosted.faults.organizations(), [ORGANIZATION]);
+    // Nor whoever is admitted without being a member: anyone with a link gets that far.
+    JoinCall::open(&hosted.host, as_caller("inv-1")).expect("a join");
+    assert_eq!(hosted.faults.organizations(), [ORGANIZATION]);
+    for device in ["wait-1", "gone-1"] {
+        QueryCall::open(&hosted.host, as_caller(device)).expect("opened");
+        assert_eq!(hosted.faults.organizations(), [ORGANIZATION], "{device}");
+    }
 
     QueryCall::open(&hosted.host, sign).expect("opened");
     assert_eq!(hosted.faults.organizations(), [""; 0]);

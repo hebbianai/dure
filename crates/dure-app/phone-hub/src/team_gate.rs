@@ -89,18 +89,20 @@ impl TeamFaults {
 
     /// Keep what `admission` says about the store of `organization_id`.
     ///
-    /// Only an admitted caller shows that it works again. A hello that proves
-    /// nobody can be answered without it, and anyone can send one. Only a change
-    /// is logged, so that whoever keeps calling does not fill the log.
+    /// Only a member's device shows that it works again. Whoever holds a link is
+    /// admitted too, with an invite that is used up or while the owner has yet to
+    /// let them in, and so is a device that was removed. None of them may take the
+    /// owner's alert away, nor may a hello that proves nobody. Only a change is
+    /// logged, so that whoever keeps calling does not fill the log.
     fn note(&self, organization_id: &str, admission: &Admission) {
         let mut faulty = self.held();
         match admission {
-            Admission::Admitted(_) => {
+            Admission::Admitted(caller) if caller.place() == TeamPlace::Member => {
                 if faulty.remove(organization_id) {
                     eprintln!("[hub] The team store of {organization_id} works again");
                 }
             }
-            Admission::Unknown => {}
+            Admission::Admitted(_) | Admission::Unknown => {}
             Admission::NotJudged => {
                 if faulty.len() < MAX_FAULTS && faulty.insert(organization_id.to_string()) {
                     eprintln!("[hub] The team store of {organization_id} failed");
