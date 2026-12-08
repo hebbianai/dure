@@ -1,9 +1,9 @@
 use super::*;
 
-/// The execution profile `dure run` without `--account` plans, or the message
-/// of the refusal. The fixture provider never runs, so only the plan counts.
-fn run_account(root: &Path, hmux: &Path, key: &str) -> Result<Value, String> {
-    let output = command(
+/// `dure run` without `--account` or `--runtime`, as a shell outside Dure
+/// runs it.
+fn run_command(root: &Path, hmux: &Path, key: &str) -> Command {
+    cli_command(
         root,
         hmux,
         &[
@@ -13,15 +13,24 @@ fn run_account(root: &Path, hmux: &Path, key: &str) -> Result<Value, String> {
             "fixture",
             "--provider",
             "codex",
-            "--runtime",
-            "terminal",
+            "--no-parent",
             "--idempotency-key",
             key,
             "--backend",
             "local",
             "--json",
         ],
-    );
+    )
+}
+
+fn run_account(root: &Path, hmux: &Path, key: &str) -> Result<Value, String> {
+    planned_account(&mut run_command(root, hmux, key))
+}
+
+/// The execution profile a Run plans, or the message of its refusal. The
+/// fixture provider never runs, so only the plan counts.
+fn planned_account(run: &mut Command) -> Result<Value, String> {
+    let output = run.output().unwrap();
     if let Ok(report) = serde_json::from_slice::<Value>(&output.stdout) {
         let profile = &report["receipt"]["plan"]["request"]["executionProfile"];
         assert!(profile.is_object(), "no plan in {report}");
@@ -82,7 +91,8 @@ fn a_run_uses_the_account_the_closed_app_last_selected() {
             "port": closed_port,
             "token": "closed-app",
             "channel": "stable",
-            "capabilities": ["agent.launch_account_v1"],
+            "capabilities": ["agent.launch_account_v1", "agent.launch_preference_v1",
+                "agent.run_background_v1"],
         }))
         .unwrap(),
     );
@@ -122,12 +132,33 @@ fn a_run_uses_the_account_the_closed_app_last_selected() {
             "profileDirectoryName": "codex-work" }),
     );
     select(json!({ "codex": "acc-work" }));
+    let work = json!({ "kind": "credential_reference", "reference_id": "acc-work",
+        "credential_generation": registered["profile"]["credentialGeneration"] });
+    assert_eq!(run_account(root, &hmux, "selected"), Ok(work.clone()));
+
+    // An agent in a pane the app left running asks it for more: where to
+    // show the Run, and whether as a chat or a terminal.
+    write_owner_file(
+        &root.join("agents.json"),
+        &serde_json::to_vec(&json!({ "version": 3, "updatedAt": 1, "agents": [], "projects": [],
+            "clientPresentation": { "schemaVersion": 2, "complete": true,
+                "spaces": [{ "id": "space", "name": "Space", "kind": "desktop", "windowLabel": "main",
+                    "panes": [{ "id": "agent:caller", "type": "agent", "component": "agent",
+                        "agentId": "caller", "binding": { "schemaVersion": 1,
+                            "runtime": "hmux_managed_v1", "source": "local", "hostId": "local",
+                            "workspaceId": "caller-workspace", "sessionId": "caller-session" } }] }],
+                "limits": { "maxSpaces": 64, "maxPanesPerSpace": 128, "maxTotalPanes": 512 },
+                "truncation": { "spaces": false, "panes": false, "omittedSpaceCount": 0,
+                    "omittedPaneCount": 0 } } }))
+        .unwrap(),
+    );
     assert_eq!(
-        run_account(root, &hmux, "selected"),
-        Ok(
-            json!({ "kind": "credential_reference", "reference_id": "acc-work",
-            "credential_generation": registered["profile"]["credentialGeneration"] })
-        )
+        planned_account(
+            run_command(root, &hmux, "from-a-pane")
+                .env("HMUX_SESSION_ID", "caller-session")
+                .env("HMUX_WORKSPACE_ID", "caller-workspace")
+        ),
+        Ok(work.clone())
     );
 
     // The usage check recorded the login signed out.
@@ -149,7 +180,13 @@ fn a_run_uses_the_account_the_closed_app_last_selected() {
         signed_out.contains("codex-work, is signed out on backend local"),
         "{signed_out}"
     );
-    fs::remove_file(&usage).unwrap();
+    assert!(
+        signed_out.contains("start on it with --account acc-work"),
+        "{signed_out}"
+    );
+    // Signing in again is enough, before any app checks the login.
+    write_owner_file(&directory.join("auth.json"), b"{}\n");
+    assert_eq!(run_account(root, &hmux, "signed-in-again"), Ok(work));
 
     fs::remove_dir_all(&directory).unwrap();
     let removed = run_account(root, &hmux, "removed").unwrap_err();

@@ -6,6 +6,8 @@ import { AppControlClientError } from "./app-control-client.mjs";
 import { APP_BACKEND_ID } from "./app-control-location.mjs";
 import { observedLogins, readRegisteredAccounts } from "./recovery-accounts.mjs";
 
+const SIGNED_OUT = "is signed out";
+
 const recordsSelections = (result) => Array.isArray(result?.selectedAccounts);
 
 /** The account ID this app selected, or null for the provider's default login. */
@@ -20,7 +22,7 @@ const loginOf = ({ accounts }, accountId) => accounts?.find((account) =>
 function unusable(read, accountId) {
   const login = loginOf(read, accountId);
   if (!login) return "is not registered";
-  if (login.signedIn === false) return "is signed out";
+  if (login.signedIn === false) return SIGNED_OUT;
   // An observed login is left out when its profile directory cannot be opened.
   return observedLogins(read.result)?.has(login.credentialGeneration) === false
     ? "has no usable profile directory" : undefined;
@@ -44,20 +46,22 @@ export async function resolveAppSelectedAccount({ providerId, appChannel, backen
   const accountId = selectedAccountId(recorded.result, appChannel);
   if (accountId === null) return { kind: "provider_default" };
   let target = appBackend === backend ? recorded : await read(backend);
-  let reason = unusable(target, accountId);
   // Observing a login starts the provider's own check, so only the account
-  // about to launch is observed. Backends learned to observe one login when
-  // they began to record selections.
-  if (!reason && recordsSelections(target.result)) {
+  // about to launch is observed, and it decides: an agent's report that the
+  // login was signed out may predate a new sign-in. Backends learned to
+  // observe one login when they began to record selections.
+  if (loginOf(target, accountId) && recordsSelections(target.result)) {
     target = await read(backend, { observeLogin: accountId });
-    reason = unusable(target, accountId);
   }
+  const reason = unusable(target, accountId);
   if (reason) {
     const { name, profileName } = loginOf(recorded, accountId) ?? {};
     const backendId = backend.profile.id;
     throw new AppControlClientError("agent_launch_account_unavailable",
       `The app cannot be reached, and the ${providerId} account it last selected, ${name ?? profileName ?? accountId}, ` +
-      `${reason} on backend ${backendId}. Nothing was started. Choose an account with --account ` +
+      `${reason} on backend ${backendId}. Nothing was started. ` +
+      (reason === SIGNED_OUT ? `If it is signed in again, start on it with --account ${accountId}. ` : "") +
+      `Choose an account with --account ` +
       `(dure accounts list ${providerId} --backend ${backendId} shows them), or use the provider's own login with --account default.`);
   }
   return { kind: "credential_reference", reference_id: accountId,

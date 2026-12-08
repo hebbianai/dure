@@ -18,7 +18,10 @@ use serde::Deserialize;
 #[path = "provider_credential_profile_marker.rs"]
 mod marker;
 
-use crate::provider_login_observation::{ProviderLoginObservationV1, RegisteredLoginObservationV1};
+use crate::provider_login_observation::{
+    CODEX_CREDENTIAL_FILE, ProviderLoginObservationV1, RegisteredLoginObservationV1, StoredLoginV1,
+    file_written_at_ms, keychain_item_written_at_ms,
+};
 use dure_provider_profile::claude_login::{self, StoredCredential};
 use marker::{
     new_credential_generation, observe_profile_directory, publish_profile_generation,
@@ -123,15 +126,14 @@ pub(crate) trait ProviderCredentialProfileLaunchPreparer: Send + Sync {
         Box::pin(async { None })
     }
 
-    /// Whether the provider has a login stored where a launch with this
-    /// environment looks, asked without reading the secret. `None` when
-    /// unknown.
+    /// The login the provider has stored where a launch with this
+    /// environment looks, asked without reading the secret.
     fn stored_login<'a>(
         &'a self,
         _provider_id: &'a ProviderIdV1,
         _environment: &'a ProviderStateEnvironment,
-    ) -> Pin<Box<dyn Future<Output = Option<bool>> + Send + 'a>> {
-        Box::pin(async { None })
+    ) -> Pin<Box<dyn Future<Output = StoredLoginV1> + Send + 'a>> {
+        Box::pin(async { StoredLoginV1::default() })
     }
 }
 
@@ -260,48 +262,67 @@ impl ProviderCredentialProfileLaunchPreparer for NativeProviderCredentialProfile
         &'a self,
         provider_id: &'a ProviderIdV1,
         environment: &'a ProviderStateEnvironment,
-    ) -> Pin<Box<dyn Future<Output = Option<bool>> + Send + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = StoredLoginV1> + Send + 'a>> {
         Box::pin(async move {
-            if provider_id.as_str() != "claude" {
-                return None;
+            match provider_id.as_str() {
+                "claude" => self.stored_claude_login(environment).await,
+                // Codex can also keep a login in the system's credential
+                // store, so a missing file does not say it has none.
+                "codex" => StoredLoginV1 {
+                    present: None,
+                    written_at_ms: environment.values().get(CODEX_HOME).and_then(|root| {
+                        file_written_at_ms(&Path::new(root).join(CODEX_CREDENTIAL_FILE))
+                    }),
+                },
+                _ => StoredLoginV1::default(),
             }
-            self.stored_claude_login(environment).await
         })
     }
 }
 
 impl NativeProviderCredentialProfileLaunchPreparer {
-    /// Whether Claude Code has a login stored where a launch with this
-    /// environment looks: its CLAUDE_CONFIG_DIR, or its default login in
-    /// `~/.claude` and the Keychain without one. A credential file answers
-    /// without asking the Keychain.
-    async fn stored_claude_login(&self, environment: &ProviderStateEnvironment) -> Option<bool> {
+    /// The login Claude Code has stored where a launch with this environment
+    /// looks: its CLAUDE_CONFIG_DIR, or its default login in `~/.claude` and
+    /// the Keychain without one. A credential file answers without asking the
+    /// Keychain.
+    async fn stored_claude_login(&self, environment: &ProviderStateEnvironment) -> StoredLoginV1 {
         let config_root = environment
             .values()
             .get(CLAUDE_CONFIG_DIR)
             .map(String::as_str);
         let credential_root = match config_root {
             Some(root) => PathBuf::from(root),
-            None => self.platform_home.as_deref()?.join(".claude"),
+            None => match self.platform_home.as_deref() {
+                Some(platform_home) => platform_home.join(".claude"),
+                None => return StoredLoginV1::default(),
+            },
         };
-        let file = claude_login::credential_file(
-            &credential_root.join(claude_login::CLAUDE_CREDENTIAL_FILE),
-        );
-        let keychain = match file {
-            StoredCredential::Present => None,
-            _ if cfg!(target_os = "macos") => Some(claude_keychain_item(config_root).await),
-            _ => None,
+        let path = credential_root.join(claude_login::CLAUDE_CREDENTIAL_FILE);
+        let file = claude_login::credential_file(&path);
+        let (keychain, written_at_ms) = match file {
+            StoredCredential::Present => (None, file_written_at_ms(&path)),
+            _ if cfg!(target_os = "macos") => {
+                let (item, written_at_ms) = claude_keychain_item(config_root).await;
+                (Some(item), written_at_ms)
+            }
+            _ => (None, None),
         };
-        claude_login::stored_login(file, keychain)
+        StoredLoginV1 {
+            present: claude_login::stored_login(file, keychain),
+            written_at_ms,
+        }
     }
 }
 
 /// Claude Code's variable for the directory it keeps a login in.
 const CLAUDE_CONFIG_DIR: &str = "CLAUDE_CONFIG_DIR";
+/// Codex's variable for the directory it keeps a login in.
+const CODEX_HOME: &str = "CODEX_HOME";
 
-/// The Keychain item Claude Code keeps a login under, asked only whether it
-/// exists, never for its secret, so the Keychain shows no access prompt.
-async fn claude_keychain_item(config_root: Option<&str>) -> StoredCredential {
+/// The Keychain item Claude Code keeps a login under and when it was last
+/// written, asked only for its attributes, never for its secret, so the
+/// Keychain shows no access prompt.
+async fn claude_keychain_item(config_root: Option<&str>) -> (StoredCredential, Option<i64>) {
     use hebbian_bounded_process::{CommandSpec, OutputLimitAction, run_async};
     let mut command = CommandSpec::new("/usr/bin/security");
     command
@@ -317,8 +338,12 @@ async fn claude_keychain_item(config_root: Option<&str>) -> StoredCredential {
         64 * 1024,
         tokio::time::sleep,
     )
-    .await;
-    claude_login::keychain_item(output.ok().and_then(|output| output.status.code()))
+    .await
+    .ok();
+    (
+        claude_login::keychain_item(output.as_ref().and_then(|output| output.status.code())),
+        output.and_then(|output| keychain_item_written_at_ms(&output.stdout)),
+    )
 }
 
 /// Claude Code's own answer to whether a launch with this environment finds
@@ -1181,45 +1206,50 @@ where
         let login =
             self.observe_resolved_login(provider_id, registered, Some(&resolved), observed_at_ms);
         // A check that found the login signed out needs no question.
-        let signed_in = match login.signed_in {
-            Some(false) => Some(false),
+        let (signed_in, written_at_ms) = match login.signed_in {
+            Some(false) => (Some(false), None),
             _ => match native_provider_state_environment(provider_id, Some(&resolved)) {
                 Ok(environment) => {
                     self.listed_sign_in(provider_id, &environment, observed_at_ms)
                         .await
                 }
-                Err(_) => None,
+                Err(_) => (None, None),
             },
         };
         Some(RegisteredLoginObservationV1 {
             credential_generation: profile.credential_generation.clone(),
             signed_in,
+            renewed_at_ms: written_at_ms.max(login.usage.captured_at_ms),
             usage: Some(login.usage).filter(|usage| !usage.is_unknown()),
             organization: login.organization,
         })
     }
 
     /// Whether the account listing shows a login launched with this
-    /// environment signed in; see `provider_login_observation::listed_sign_in`.
-    /// A confirmed-missing credential needs no question.
+    /// environment signed in, and when its credential was last written; see
+    /// `provider_login_observation::listed_sign_in`. A confirmed-missing
+    /// credential needs no question.
     async fn listed_sign_in(
         &self,
         provider_id: &ProviderIdV1,
         environment: &ProviderStateEnvironment,
         observed_at_ms: i64,
-    ) -> Option<bool> {
+    ) -> (Option<bool>, Option<i64>) {
         let stored = self
             .launch_preparer
             .stored_login(provider_id, environment)
             .await;
-        if stored == Some(false) {
-            return stored;
+        if stored.present == Some(false) {
+            return (stored.present, None);
         }
         let status = self
             .launch_preparer
             .login_signed_in(provider_id, environment, observed_at_ms)
             .await;
-        crate::provider_login_observation::listed_sign_in(stored, status)
+        (
+            crate::provider_login_observation::listed_sign_in(stored.present, status),
+            stored.written_at_ms,
+        )
     }
 
     /// Whether the provider says this account's login is signed out, asked
@@ -2227,8 +2257,13 @@ mod tests {
             &'a self,
             _: &'a ProviderIdV1,
             _: &'a ProviderStateEnvironment,
-        ) -> Pin<Box<dyn Future<Output = Option<bool>> + Send + 'a>> {
-            Box::pin(async move { self.stored })
+        ) -> Pin<Box<dyn Future<Output = StoredLoginV1> + Send + 'a>> {
+            Box::pin(async move {
+                StoredLoginV1 {
+                    present: self.stored,
+                    written_at_ms: None,
+                }
+            })
         }
     }
 
@@ -2537,17 +2572,26 @@ mod tests {
         let profile = home.join("claude-work");
         fs::create_dir_all(&profile).unwrap();
         fs::write(profile.join(".credentials.json"), b"{}").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(profile.join(".credentials.json"))
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000))
+            .unwrap();
         assert_eq!(
             preparer
                 .stored_claude_login(&launch_on(Some(&profile)))
                 .await,
-            Some(true)
+            StoredLoginV1 {
+                present: Some(true),
+                written_at_ms: Some(1_000_000),
+            }
         );
         // Without CLAUDE_CONFIG_DIR, Claude Code uses ~/.claude.
         fs::create_dir_all(home.join(".claude")).unwrap();
         fs::write(home.join(".claude/.credentials.json"), b"{}").unwrap();
         assert_eq!(
-            preparer.stored_claude_login(&launch_on(None)).await,
+            preparer.stored_claude_login(&launch_on(None)).await.present,
             Some(true)
         );
         // Outside macOS the credential file is the only store.
@@ -2556,7 +2600,10 @@ mod tests {
             fs::create_dir_all(&empty).unwrap();
             assert_eq!(
                 preparer.stored_claude_login(&launch_on(Some(&empty))).await,
-                Some(false)
+                StoredLoginV1 {
+                    present: Some(false),
+                    written_at_ms: None,
+                }
             );
         }
     }

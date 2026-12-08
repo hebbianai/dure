@@ -32,26 +32,30 @@ export function defaultAgentRunName(providerId, idempotencyKey) {
  * Resolve a new Run's interface through the app's existing preference authority.
  * An undefined result leaves no pin, so the backend starts the provider's
  * structured runtime when it has one and plans a terminal session otherwise.
+ * An app that cannot be reached shows no pane, so its Run starts as a
+ * background one does.
  */
 export async function resolveAgentRunInteractionPreference(
   { descriptor, presenting, profile },
   requestClient = requestAppControl,
 ) {
   if (!descriptor) return undefined;
-  if (!presenting) {
-    // The app's background lifecycle adopts only native Runs.
-    return appAdoptsBackgroundRuns(descriptor, profile) ? "native_cli" : undefined;
-  }
+  // The app's background lifecycle adopts only native Runs.
+  const background = () => appAdoptsBackgroundRuns(descriptor, profile) ? "native_cli" : undefined;
+  if (!presenting) return background();
   if (
     !Array.isArray(descriptor.capabilities) ||
     !descriptor.capabilities.includes("agent.launch_preference_v1")
   ) {
     return "native_cli";
   }
-  const preference = await requestClient({
-    descriptor,
-    path: "/agent/launch-preference",
-  });
+  let preference;
+  try {
+    preference = await requestClient({ descriptor, path: "/agent/launch-preference" });
+  } catch (error) {
+    if (isAppConnectionError(error)) return background();
+    throw error;
+  }
   if (
     preference?.ok !== true ||
     preference.schemaVersion !== 1 ||
