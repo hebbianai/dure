@@ -2,7 +2,7 @@
 
 mod support;
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use dure_team::conversation::Visibility;
 use dure_team::host::{
@@ -21,7 +21,7 @@ use support::member::{
 use support::world::{HARBOR, NOW, org};
 
 fn empty() -> MemoryHost {
-    MemoryHost::empty(org(HARBOR)).with_keys(Rc::new(TestKeys::default()))
+    MemoryHost::empty(org(HARBOR)).with_keys(Arc::new(TestKeys::default()))
 }
 
 fn mina() -> Newcomer {

@@ -3,7 +3,7 @@
 //! identity module's own checks, and signs only over what it checked.
 
 use std::collections::BTreeMap;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use dure_team::admission::{Limit, LimitPlace};
 use dure_team::conversation::Visibility;
@@ -215,7 +215,7 @@ pub struct Team {
 impl Team {
     pub fn founded(root: &str) -> Self {
         let policy = Policy::v1();
-        let mut host = MemoryHost::empty(org(HARBOR)).with_keys(Rc::new(TestKeys::default()));
+        let mut host = MemoryHost::empty(org(HARBOR)).with_keys(Arc::new(TestKeys::default()));
         let newcomer = newcomer(root, root);
         let founded = host
             .found(&policy, NOW, &founding("Harbor", newcomer.clone()))

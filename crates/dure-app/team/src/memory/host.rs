@@ -2,7 +2,6 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -126,8 +125,10 @@ impl IdSource for Drawn {
     }
 }
 
+/// The ids of a host in memory. A store that is tested beside it takes a copy
+/// of these where it would draw its own.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Ids {
+pub struct Ids {
     drawn: Drawn,
     /// The id the next conversation gets, when whoever runs the host chose
     /// one for it ([`MemoryHost::run_naming`]).
@@ -165,7 +166,7 @@ impl MemoryHost {
             membership: Vec::new(),
             superseded: Vec::new(),
             invites: BTreeMap::new(),
-            keys: Handed(Rc::new(NoKeys)),
+            keys: Handed(Arc::new(NoKeys)),
             route: Route {
                 server_id: "team-hub".to_string(),
                 relay: "relay.example:443".to_string(),
@@ -195,7 +196,7 @@ impl MemoryHost {
     }
 
     /// Checks signatures with `keys`, in place of believing none.
-    pub fn with_keys(self, keys: Rc<dyn IdentityKeys>) -> Self {
+    pub fn with_keys(self, keys: Arc<dyn IdentityKeys + Send + Sync>) -> Self {
         Self {
             keys: Handed(keys),
             ..self
