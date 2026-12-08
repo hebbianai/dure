@@ -379,6 +379,23 @@ mod tests {
         }
     }
 
+    /// A hub whose device list is gone cannot say that a phone was removed.
+    /// The list moved away (to the backend) or was lost: the phone keeps its
+    /// pairing, and the session never opens, which it reports as "could not
+    /// connect" (`handshake_for` in `mobile/src-tauri/src/hub_client.rs`).
+    #[test]
+    fn a_hub_whose_device_list_moved_away_never_says_removed() {
+        let hub = TestHub::start(|services| services);
+        hub.move_device_list_away();
+
+        let mut phone = hub.connect();
+        let sent = phone
+            .write_all(&encode_hello(hub.token()).unwrap())
+            .and_then(|()| phone.flush());
+
+        assert!(sent.is_err(), "the session opened without a device list");
+    }
+
     /// What the phone reads after it sent `greeting` over TLS.
     fn answer_over_tls(hub: &TestHub, greeting: &[u8]) -> Result<HubHelloAck, HelloError> {
         let mut phone = hub.connect();

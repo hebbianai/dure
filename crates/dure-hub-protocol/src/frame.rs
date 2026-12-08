@@ -36,6 +36,9 @@ pub enum FrameError {
     /// 않은 상대에게 아무 말도 하지 않고 끊는다. 그러니 이것은 흔히 **거절**의
     /// 모양이고, 네트워크 문제와 같은 문장으로 보고하면 사용자를 와이파이를
     /// 보러 보낸다 — 또는 그 반대로, 잠깐 끊긴 사람에게 재페어링을 시킨다.
+    ///
+    /// Over TLS a clean close is `close_notify`, which the hub sends only for a
+    /// token it does not know. A session that merely ends is [`Self::Truncated`].
     Closed,
     /// 기다리다 마감을 넘겼다. 상대는 아직 살아 있을 수 있다.
     TimedOut,

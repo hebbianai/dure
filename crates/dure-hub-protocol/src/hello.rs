@@ -497,11 +497,11 @@ pub enum HubRequest {
     ///
     /// # 왜 갈래가 하나 더 있는가
     ///
-    /// 이것이 없으면 새 폰이 옛 노트북에 새 질문을 했을 때, 문서가 **깨진 것**
-    /// 으로 읽혀 노트북이 한 바이트도 안 쓰고 끊는다. 폰은 그 침묵을 거절로
-    /// 읽고 "이 기기가 컴퓨터에서 취소되었거나 등록되어 있지 않습니다. 다시
-    /// 페어링하세요" 라고 말한다 — 사람을 책상까지 걸어가게 만드는 문장인데,
-    /// 사실은 그 노트북이 아직 이 질문을 모른다는 것뿐이다.
+    /// Without it, a newer phone asking an older laptop a new question sends a
+    /// document that laptop reads as **broken**, and the laptop ends the
+    /// connection without a byte. The phone can only say that it could not
+    /// connect (a refusal is the hub's `close_notify`, for a token it does not
+    /// know), when that laptop just does not know the question yet.
     ///
     /// `serde(other)` 는 태그가 붙은 갈래에만 쓸 수 있고 자리를 갖지 못하므로,
     /// 무엇을 물었는지는 여기 남지 않는다. 그래도 된다 — 노트북이 할 수 있는
@@ -1290,10 +1290,10 @@ mod tests {
 
     /// 모르는 질문은 깨진 문서가 아니다.
     ///
-    /// 이 갈래가 없던 동안, 새 폰이 옛 노트북에 새 질문을 하면 문서가 깨진
-    /// 것으로 읽혀 노트북이 한 바이트도 안 쓰고 끊었고, 폰은 그 침묵을 거절로
-    /// 읽어 "다시 페어링하세요" 라고 말했다 — 사람을 책상까지 걸어가게 만드는
-    /// 문장인데 사실은 그 노트북이 아직 그 질문을 모른다는 것뿐이다.
+    /// Before this variant, a newer phone asking an older laptop a new question
+    /// sent a document the laptop read as broken, and the laptop ended the
+    /// connection without a byte: the phone could only say that it could not
+    /// connect, when that laptop just did not know the question yet.
     #[test]
     fn a_question_this_build_does_not_know_is_read_as_unsupported() {
         let hello: HubHello = serde_json::from_value(serde_json::json!({

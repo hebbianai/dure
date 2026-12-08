@@ -1021,8 +1021,13 @@ fn serve_one(
 
     // 연결마다 목록을 다시 읽는다. 켤 때 찍은 스냅샷을 들고 있으면 취소가 앱을
     // 다시 켤 때까지 반영되지 않는다 — `devices` 모듈 주석 참조.
-    let devices = match registry.load() {
-        Ok(devices) => devices,
+    let devices = match registry.recorded() {
+        Ok(Some(devices)) => devices,
+        // No list here: nobody can pass, and nothing here may tell a phone it
+        // was removed (`listener::end_unaccepted`). Its list may have moved to
+        // the backend. Ending before TLS, the phone hears what it hears from a
+        // hub it cannot reach.
+        Ok(None) => return,
         Err(error) => {
             // 목록을 읽지 못하면 아무도 통과하지 못한다. 조용히 실패하면
             // "폰이 안 붙는다" 만 남고 이유가 어디에도 없다.
@@ -1378,7 +1383,7 @@ mod tests {
         let _network = network_test_guard();
         let root = tempfile::tempdir().unwrap();
         let certificate = crate::identity::load_or_create_certificate(root.path()).unwrap();
-        let registry = Arc::new(DeviceRegistry::new(root.path()));
+        let registry = paired_registry(root.path());
         let server = HubServer::default();
         let port = server
             .start("127.0.0.1", 0, &certificate, registry, empty_catalog())
@@ -1414,6 +1419,14 @@ mod tests {
     ///
     /// 고정 `sleep` 대신 쓰는 이유: 기다림이 짧으면 시험이 흔들리고, 길면 매번
     /// 그만큼 느려진다. 관측할 수 있는 신호가 있으면 둘 다 피한다.
+    /// A device list with one paired phone. A hub serves the TLS session only
+    /// once it has a list (`serve_one`).
+    fn paired_registry(root: &std::path::Path) -> Arc<DeviceRegistry> {
+        let registry = Arc::new(DeviceRegistry::new(root));
+        registry.register("phone".into()).unwrap();
+        registry
+    }
+
     fn wait_until(mut condition: impl FnMut() -> bool) -> bool {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while std::time::Instant::now() < deadline {
@@ -1448,7 +1461,7 @@ mod tests {
         let _network = network_test_guard();
         let root = tempfile::tempdir().unwrap();
         let certificate = crate::identity::load_or_create_certificate(root.path()).unwrap();
-        let registry = Arc::new(DeviceRegistry::new(root.path()));
+        let registry = paired_registry(root.path());
         let server = HubServer::default();
         let port = server
             .start_with_budget(
@@ -1483,7 +1496,7 @@ mod tests {
         let _network = network_test_guard();
         let root = tempfile::tempdir().unwrap();
         let certificate = crate::identity::load_or_create_certificate(root.path()).unwrap();
-        let registry = Arc::new(DeviceRegistry::new(root.path()));
+        let registry = paired_registry(root.path());
         let server = HubServer::default();
         let port = server
             .start_with_budget(

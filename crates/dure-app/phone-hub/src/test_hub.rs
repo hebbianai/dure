@@ -40,7 +40,7 @@ pub struct TestHub {
     registry: Arc<DeviceRegistry>,
     phone: DeviceToken,
     certificate: Vec<u8>,
-    _root: tempfile::TempDir,
+    root: tempfile::TempDir,
 }
 
 impl TestHub {
@@ -77,7 +77,7 @@ impl TestHub {
             registry,
             phone,
             certificate: certificate.der,
-            _root: root,
+            root,
         }
     }
 
@@ -89,6 +89,15 @@ impl TestHub {
     /// Remove the paired phone, as the person does on this computer.
     pub fn remove_phone(&self) {
         assert!(self.registry.revoke(&self.phone.device_id).unwrap());
+    }
+
+    /// Rename the device list aside, as the backend does to the app's copy
+    /// when it takes the hub (`phone_hub::home::adopt`), while this hub runs.
+    pub fn move_device_list_away(&self) {
+        let list = self.root.path().join("hub-devices.json");
+        let mut moved = list.clone().into_os_string();
+        moved.push(super::app_host::app_data::MOVED_SUFFIX);
+        std::fs::rename(list, moved).unwrap();
     }
 
     /// Greet the hub with `request` as the paired phone; the stream is left

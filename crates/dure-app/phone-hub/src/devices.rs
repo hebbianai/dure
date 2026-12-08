@@ -72,9 +72,19 @@ impl DeviceRegistry {
     /// 지금 등록된 기기 전부. 파일이 없으면 빈 목록이다 — 아직 아무도 붙지
     /// 않았다는 뜻이고, 오류가 아니다.
     pub fn load(&self) -> Result<Vec<DeviceToken>, IdentityError> {
+        Ok(self.recorded()?.unwrap_or_default())
+    }
+
+    /// The list as written here, or `None` when there is no list file.
+    ///
+    /// Only a written list can say that a device is not on it. Removing a
+    /// device writes the list without it and never deletes the file, so a
+    /// missing file means nothing was ever paired here, or the list moved away
+    /// (the backend takes it, #1246) or was lost.
+    pub fn recorded(&self) -> Result<Option<Vec<DeviceToken>>, IdentityError> {
         let bytes = match std::fs::read(&self.path) {
             Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(IdentityError::Io(error)),
         };
         let file: DevicesFile = serde_json::from_slice(&bytes)
@@ -82,7 +92,7 @@ impl DeviceRegistry {
         if file.hub_devices_version != DEVICES_VERSION {
             return Err(IdentityError::Corrupt("Unsupported device list version"));
         }
-        Ok(file.devices)
+        Ok(Some(file.devices))
     }
 
     /// 화면에 보여줄 목록.
