@@ -1,4 +1,4 @@
-//! The one deadline over opening a connection.
+//! A socket that has to be done by a given moment.
 
 use crate::HubClientError;
 use dure_hub_protocol::hello;
@@ -15,25 +15,35 @@ pub const OPEN_BUDGET: Duration = Duration::from_secs(30);
 /// is the protocol's.
 const IO_TIMEOUT: Duration = hello::CLIENT_READ_TIMEOUT;
 
-/// A socket that is still being opened, and the moment it has to be open by.
+/// A socket and the moment by which what it is used for has to be done: first
+/// opening the connection, then each team call or each frame of a watch.
 ///
 /// A socket's own timeout starts again at every read, so a relay that sends a
 /// byte now and then could hold a caller for hours. Here every read and write
-/// waits at most for what is left of the deadline.
-/// [`crate::handshake`] gives the ordinary socket back.
+/// waits at most for what is left until that moment.
 #[derive(Debug)]
-pub struct OpeningSocket {
+pub struct TimedSocket {
     stream: TcpStream,
     deadline: Instant,
 }
 
-impl OpeningSocket {
+impl TimedSocket {
     pub(crate) fn new(stream: TcpStream, deadline: Instant) -> Self {
         Self { stream, deadline }
     }
 
-    /// The socket once the hub has acknowledged: no deadline, and the
-    /// protocol's wait for each read and write.
+    /// What comes next has `budget`, from now.
+    pub(crate) fn allow(&mut self, budget: Duration) {
+        self.deadline = Instant::now() + budget;
+    }
+
+    /// Another handle to the same socket.
+    pub(crate) fn second_handle(&self) -> io::Result<TcpStream> {
+        self.stream.try_clone()
+    }
+
+    /// The plain socket: no deadline, and the protocol's wait for each read and
+    /// write.
     pub(crate) fn opened(self) -> TcpStream {
         set_timeouts(&self.stream, IO_TIMEOUT);
         self.stream
@@ -51,7 +61,7 @@ pub(crate) fn time_left(deadline: Instant) -> io::Result<Duration> {
     if left.is_zero() {
         Err(io::Error::new(
             io::ErrorKind::TimedOut,
-            "the connection was not open in time",
+            "the time for this connection ran out",
         ))
     } else {
         Ok(left)
@@ -66,14 +76,14 @@ fn set_timeouts(stream: &TcpStream, wait: Duration) {
     let _ = stream.set_write_timeout(Some(wait));
 }
 
-impl Read for OpeningSocket {
+impl Read for TimedSocket {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         self.arm()?;
         self.stream.read(buffer)
     }
 }
 
-impl Write for OpeningSocket {
+impl Write for TimedSocket {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
         self.arm()?;
         self.stream.write(buffer)
@@ -102,7 +112,7 @@ mod tests {
         let (mut peer, _) = listener.accept().expect("accepted");
         peer.write_all(b"here").expect("written");
 
-        let mut socket = OpeningSocket::new(stream, Instant::now());
+        let mut socket = TimedSocket::new(stream, Instant::now());
 
         for outcome in [socket.read(&mut [0; 4]), socket.write(b"hello")] {
             assert_eq!(outcome.expect_err("late").kind(), io::ErrorKind::TimedOut);

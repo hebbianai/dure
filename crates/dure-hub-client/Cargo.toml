@@ -10,6 +10,7 @@ description = "Reaches a Dure hub through the relay and proves it is the pinned 
 # No Hmux crate and nothing Unix-only: the desktop app is to link this on
 # macOS, Linux and Windows, to reach a hub it shares no files or processes with.
 [dependencies]
+base64 = "0.23"
 dure-hub-protocol = { path = "../dure-hub-protocol", default-features = false }
 # The `ring` provider, as the hub and the relay use.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
