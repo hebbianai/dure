@@ -16,10 +16,12 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
 use rustls::{ServerConfig, ServerConnection, StreamOwned, SupportedProtocolVersion};
-use std::io::Write as _;
+use std::io::{self, Read as _, Write as _};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
+use std::time::Duration;
 
 pub const SERVER_ID: &str = "server-1";
 
@@ -32,6 +34,50 @@ pub fn start_relay() -> String {
     let relay = Arc::new(dure_relay::Relay::new());
     thread::spawn(move || dure_relay::serve(&listener, &relay));
     endpoint
+}
+
+/// A relay whose answers can be slowed down. It passes one client's bytes to
+/// and from a real relay.
+pub struct SlowRelay {
+    pub endpoint: String,
+    /// Milliseconds before each byte to the client. Zero passes them on as
+    /// they come.
+    pause: Arc<AtomicU64>,
+}
+
+impl SlowRelay {
+    pub fn in_front_of(relay_endpoint: &str) -> Self {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("a loopback port");
+        let endpoint = listener.local_addr().expect("bound").to_string();
+        let relay = relay_endpoint.to_string();
+        let pause = Arc::new(AtomicU64::new(0));
+        let pace = Arc::clone(&pause);
+        thread::spawn(move || {
+            let (client, _) = listener.accept().expect("a client");
+            let relay = TcpStream::connect(relay).expect("the relay");
+            let mut from_client = client.try_clone().expect("a second handle");
+            let mut to_relay = relay.try_clone().expect("a second handle");
+            thread::spawn(move || io::copy(&mut from_client, &mut to_relay));
+            // Ends when either side is gone.
+            let _ = drip(relay, client, &pace);
+        });
+        Self { endpoint, pause }
+    }
+
+    /// From now on one byte reaches the client every `pause`.
+    pub fn slow_down(&self, pause: Duration) {
+        let pause = u64::try_from(pause.as_millis()).expect("short enough");
+        self.pause.store(pause, Ordering::SeqCst);
+    }
+}
+
+fn drip(mut relay: TcpStream, mut client: TcpStream, pause: &AtomicU64) -> io::Result<()> {
+    let mut byte = [0];
+    loop {
+        relay.read_exact(&mut byte)?;
+        thread::sleep(Duration::from_millis(pause.load(Ordering::SeqCst)));
+        client.write_all(&byte)?;
+    }
 }
 
 /// A certificate and the key it was made from.

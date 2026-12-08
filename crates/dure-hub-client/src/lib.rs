@@ -8,11 +8,12 @@
 //! 2. [`attach_tls`]: TLS end to end with the hub, trusting exactly one
 //!    certificate, the one whose fingerprint the [`HubPin`] holds.
 //! 3. [`handshake`]: the hello with the caller's credential and the request,
-//!    inside that TLS session, and the hub's acknowledgement.
+//!    inside that TLS session, and the hub's acknowledgement. Then
+//!    [`read_answer`] for what the hub answers, which may be a refusal.
 //!
-//! [`connect`] is the first two. Only the first step knows about sockets. TLS
-//! runs over any byte stream, so a hub reached another way is spoken to by the
-//! same code.
+//! [`connect`] is the first two. One deadline covers all three
+//! ([`OpeningSocket`]): whatever the relay sends, and however slowly, a caller
+//! knows within [`OPEN_BUDGET`] whether it has a connection.
 //!
 //! What the credential is, what the request means and what the hub answers
 //! after the acknowledgement belong to the caller and to `dure-hub-protocol`.
@@ -25,12 +26,14 @@
 mod dial;
 mod error;
 mod hello;
+mod opening;
 mod tls;
 
 pub use dial::dial_relay;
 pub use error::HubClientError;
-pub use hello::handshake;
-pub use tls::{HubPin, HubStream, attach_tls};
+pub use hello::{handshake, read_answer};
+pub use opening::{OPEN_BUDGET, OpeningSocket};
+pub use tls::{HubPin, HubStream, OpeningStream, attach_tls};
 
 /// Where one hub is reached, and the certificate that proves it is that hub.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,9 +50,9 @@ pub struct HubAddress {
 /// # Errors
 /// When the relay or the hub can't be reached, or what answered is not the
 /// pinned hub.
-pub fn connect(address: &HubAddress) -> Result<HubStream, HubClientError> {
+pub fn connect(address: &HubAddress) -> Result<OpeningStream, HubClientError> {
     attach_tls(
-        dial_relay(&address.relay_endpoint, &address.server_id)?,
+        dial_relay(&address.relay_endpoint, &address.server_id, OPEN_BUDGET)?,
         &address.pin,
     )
 }

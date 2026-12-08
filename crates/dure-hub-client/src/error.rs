@@ -19,25 +19,29 @@ pub enum HubClientError {
     NotThisHub(String),
     /// The other side speaks a version this build does not, or broke a frame.
     Protocol(String),
-    /// The hub closed the connection instead of acknowledging the hello.
+    /// The connection ended after the hello was sent, without an answer.
     ///
-    /// A hub tells a caller it does not accept nothing at all, so this is what
-    /// a refusal looks like. It proves none: a hub or a relay that stops at
-    /// that moment looks the same. Nothing may be deleted because of it.
-    Refused,
+    /// Try again. It says nothing about whether this caller is accepted: a hub
+    /// closes on a caller it does not know, and a hub or a relay that restarts
+    /// looks exactly the same. Nothing may be deleted because of it.
+    ConnectionLost,
+    /// The hub answered that it refuses, in a frame of its own inside the
+    /// pinned session. Holds that frame as the hub wrote it.
+    ///
+    /// The only answer a pairing or a membership may be deleted on, and never
+    /// on its own: a hub that is busy refuses the same way. The frame says why,
+    /// and the contract it belongs to says what that reason allows.
+    Refused(Vec<u8>),
 }
 
 impl HubClientError {
     /// The stable name a screen branches on, from the names the phone's client
     /// uses.
     ///
-    /// Two cases differ from the phone's:
-    /// - A hub that drops the connection after the hello is `hub_refused` here
-    ///   and `hub_unreachable` there. The phone deletes its pairing on
-    ///   `hub_refused`, so that deletion has to go before the phone uses this
-    ///   crate: a hub or a relay that restarts at that moment would erase it.
-    /// - A hub that is asleep or full (the relay's `Timeout` and `Busy`) is
-    ///   `hub_unreachable` here, as trying again later can help.
+    /// `hub_refused` is an explicit refusal here and nothing else. The phone's
+    /// client gives it to a connection that closed cleanly without an answer, and
+    /// the phone deletes its pairing on that name alone. Before the phone uses this crate, that deletion has to
+    /// read the refusal's reason.
     #[must_use]
     pub fn code(&self) -> &'static str {
         match self {
@@ -47,7 +51,8 @@ impl HubClientError {
             Self::Relay(RelayUnavailable::Offline) => "hub_computer_offline",
             Self::Relay(RelayUnavailable::Unknown) | Self::Protocol(_) => "hub_protocol",
             Self::NotThisHub(_) => "hub_not_this_machine",
-            Self::Refused => "hub_refused",
+            Self::ConnectionLost => "hub_connection_lost",
+            Self::Refused(_) => "hub_refused",
         }
     }
 }
@@ -66,7 +71,10 @@ impl std::fmt::Display for HubClientError {
                 write!(formatter, "what answered is not the pinned hub: {detail}")
             }
             Self::Protocol(detail) => formatter.write_str(detail),
-            Self::Refused => formatter.write_str("the hub closed the connection without answering"),
+            Self::ConnectionLost => {
+                formatter.write_str("the connection to the hub ended without an answer")
+            }
+            Self::Refused(_) => formatter.write_str("the hub refused"),
         }
     }
 }

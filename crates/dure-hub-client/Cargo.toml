@@ -13,6 +13,8 @@ description = "Reaches a Dure hub through the relay and proves it is the pinned 
 dure-hub-protocol = { path = "../dure-hub-protocol", default-features = false }
 # The `ring` provider, as the hub and the relay use.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 
 [dev-dependencies]
 # The tests dial a *real* relay: against a stand-in they would only check this
@@ -22,4 +24,3 @@ rcgen = { version = "0.14", default-features = false, features = ["ring"] }
 ring = "0.17"
 # `tls12`: the test hub that speaks nothing newer.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-serde = "1"

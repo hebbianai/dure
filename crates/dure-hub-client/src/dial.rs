@@ -1,34 +1,40 @@
 //! The socket: TCP to the relay, and the relay's introduction to the hub.
 
 use crate::HubClientError;
+use crate::opening::{OpeningSocket, time_left, unreachable};
 use dure_hub_protocol::relay::{
     MAX_RELAY_FRAME_BYTES, RELAY_PROTOCOL_VERSION, RelayAnswer, RelayHello, RelayRole,
 };
-use dure_hub_protocol::{frame, hello, offer};
+use dure_hub_protocol::{frame, offer};
 use std::io::{self, Write as _};
 use std::net::{TcpStream, ToSocketAddrs as _};
 use std::time::{Duration, Instant};
 
 /// How long opening the TCP connection to the relay may take, over all of the
-/// addresses its name has.
+/// addresses its name has. Part of the budget for opening the connection, and
+/// shorter, so that a relay nobody reaches is known sooner.
 const CONNECT_BUDGET: Duration = Duration::from_secs(10);
-
-/// How long one read or write may wait once the socket is open. The hub
-/// answers inside it, so the value is the protocol's.
-const IO_TIMEOUT: Duration = hello::CLIENT_READ_TIMEOUT;
 
 /// A socket the relay joined to the hub registered as `server_id`.
 ///
 /// The relay's answer is the last thing read in the clear. Every byte after it
 /// is the hub's, and the next layer is [`crate::attach_tls`].
 ///
+/// `budget` starts now and covers this, TLS and the hello
+/// ([`crate::OPEN_BUDGET`]). Only looking up the relay's name is outside it:
+/// the system's resolver takes no deadline.
+///
 /// # Errors
 /// [`HubClientError::Relay`] with the relay's own reason when it answered and
 /// could not join the two, [`HubClientError::Unreachable`] when it did not
 /// answer, [`HubClientError::Protocol`] when its answer is none this build
 /// reads.
-pub fn dial_relay(relay_endpoint: &str, server_id: &str) -> Result<TcpStream, HubClientError> {
-    let mut stream = dial(relay_endpoint)?;
+pub fn dial_relay(
+    relay_endpoint: &str,
+    server_id: &str,
+    budget: Duration,
+) -> Result<OpeningSocket, HubClientError> {
+    let mut stream = dial(relay_endpoint, budget)?;
     let greeting = frame::encode(
         &RelayHello {
             relay_protocol_version: RELAY_PROTOCOL_VERSION,
@@ -45,31 +51,25 @@ pub fn dial_relay(relay_endpoint: &str, server_id: &str) -> Result<TcpStream, Hu
     }
 }
 
-/// A TCP connection to `endpoint`, with this client's read and write waits.
-fn dial(endpoint: &str) -> Result<TcpStream, HubClientError> {
+/// A TCP connection to `endpoint` that has `budget` to be opened in.
+fn dial(endpoint: &str, budget: Duration) -> Result<OpeningSocket, HubClientError> {
     // The rule the pairing offer is read with, so an endpoint that was accepted
     // is one that can be dialled.
     let (host, port) = offer::split_endpoint(endpoint)
         .ok_or_else(|| HubClientError::Unreachable(format!("not an endpoint: {endpoint}")))?;
-    // Outside the budget: the system's resolver takes no deadline.
     let addresses = (offer::bare_host(host), port)
         .to_socket_addrs()
         .map_err(unreachable)?;
     // One deadline for all addresses. One each would make a name with both an
     // IPv6 and an IPv4 address wait twice as long.
-    let deadline = Instant::now() + CONNECT_BUDGET;
+    let started = Instant::now();
+    let connected_by = started + budget.min(CONNECT_BUDGET);
     let mut last = io::Error::new(io::ErrorKind::NotFound, "the name has no address");
     for address in addresses {
-        match connect_before(deadline, |remaining| {
+        match connect_before(connected_by, |remaining| {
             TcpStream::connect_timeout(&address, remaining)
         }) {
-            Ok(stream) => {
-                stream
-                    .set_read_timeout(Some(IO_TIMEOUT))
-                    .and_then(|()| stream.set_write_timeout(Some(IO_TIMEOUT)))
-                    .map_err(unreachable)?;
-                return Ok(stream);
-            }
+            Ok(stream) => return Ok(OpeningSocket::new(stream, started + budget)),
             // The next address may be the one this network reaches.
             Err(error) => last = error,
         }
@@ -83,27 +83,17 @@ fn connect_before<T>(
     mut connect: impl FnMut(Duration) -> io::Result<T>,
 ) -> io::Result<T> {
     loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "the connection deadline passed",
-            ));
-        }
-        match connect(remaining) {
+        match connect(time_left(deadline)?) {
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             outcome => return outcome,
         }
     }
 }
 
-fn unreachable(error: io::Error) -> HubClientError {
-    HubClientError::Unreachable(error.to_string())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::OPEN_BUDGET;
     use dure_hub_protocol::relay::{RelayControlEvent, RelayRejection};
 
     /// A relay of another version says so in a frame of its own. Trying again
@@ -121,14 +111,14 @@ mod tests {
             let framed = frame::encode(&rejected, MAX_RELAY_FRAME_BYTES).expect("encodes");
             stream.write_all(&framed).expect("answered");
         });
-        let error = dial_relay(&endpoint, "server-1").expect_err("rejected");
+        let error = dial_relay(&endpoint, "server-1", OPEN_BUDGET).expect_err("rejected");
         relay.join().expect("the relay answered");
         assert!(matches!(error, HubClientError::Protocol(_)), "{error:?}");
     }
 
     #[test]
     fn an_endpoint_without_a_port_is_named_rather_than_dialled() {
-        let error = dial("192.168.0.12").expect_err("no port");
+        let error = dial("192.168.0.12", OPEN_BUDGET).expect_err("no port");
         assert_eq!(
             error,
             HubClientError::Unreachable("not an endpoint: 192.168.0.12".to_string())
@@ -144,9 +134,7 @@ mod tests {
         };
         let endpoint = listener.local_addr().expect("bound").to_string();
         assert!(endpoint.starts_with("[::1]:"), "{endpoint}");
-        let stream = dial(&endpoint).expect("dialled");
-        assert_eq!(stream.read_timeout().expect("set"), Some(IO_TIMEOUT));
-        assert_eq!(stream.write_timeout().expect("set"), Some(IO_TIMEOUT));
+        dial(&endpoint, OPEN_BUDGET).expect("dialled");
     }
 
     #[test]

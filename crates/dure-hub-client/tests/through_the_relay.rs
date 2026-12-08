@@ -2,7 +2,10 @@
 
 mod support;
 
-use dure_hub_client::{HubAddress, HubClientError, HubStream, connect, handshake};
+use dure_hub_client::{
+    HubAddress, HubClientError, HubStream, OpeningStream, attach_tls, connect, dial_relay,
+    handshake, read_answer,
+};
 use dure_hub_protocol::hello::{self, HubRequest};
 use dure_hub_protocol::relay::RelayUnavailable;
 use rustls::ProtocolVersion;
@@ -10,7 +13,7 @@ use rustls::version::{TLS12, TLS13};
 use std::io::Write as _;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
-use support::{Hub, Identity, Served, start_relay};
+use support::{Hub, Identity, Served, SlowRelay, start_relay};
 
 /// What a hub allows today: both versions, so the client's own choice decides.
 const HUB_VERSIONS: &[&rustls::SupportedProtocolVersion] = &[&TLS13, &TLS12];
@@ -58,8 +61,9 @@ fn acknowledging(relay: &str, identity: &Identity) -> (Hub, Receiver<Seen>) {
 }
 
 fn greet(address: &HubAddress) -> (HubStream, String) {
-    let mut stream = connect(address).expect("the pinned hub");
-    let ack = handshake(&mut stream, CREDENTIAL, HubRequest::LaunchOffer).expect("acknowledged");
+    let stream = connect(address).expect("the pinned hub");
+    let (ack, stream) =
+        handshake(stream, CREDENTIAL, HubRequest::LaunchOffer).expect("acknowledged");
     (stream, ack.device_id)
 }
 
@@ -112,7 +116,7 @@ fn both_ends_export_the_same_keying_material_and_no_other_session_shares_it() {
 }
 
 /// Whoever answers in the hub's place gets no hello to read.
-fn assert_not_this_hub(outcome: Result<HubStream, HubClientError>) {
+fn assert_not_this_hub(outcome: Result<OpeningStream, HubClientError>) {
     let error = outcome.expect_err("refused before any hello");
     assert!(matches!(error, HubClientError::NotThisHub(_)), "{error:?}");
     assert_eq!(error.code(), "hub_not_this_machine");
@@ -157,20 +161,49 @@ fn a_server_that_speaks_nothing_newer_than_tls_1_2_is_not_this_hub() {
     assert_not_this_hub(connect(&hub.address));
 }
 
-/// As the hub refuses a caller it does not know: it reads the hello and drops
-/// the connection (`phone-hub/src/server.rs`, `serve_one`).
+/// The hub closes like this on a caller it does not know
+/// (`phone-hub/src/server.rs`, `serve_one`), and so does one that restarts at
+/// that moment. Nothing tells the two apart, so it is no refusal.
 #[test]
-fn a_hub_that_reads_the_hello_and_drops_the_connection_refused() {
+fn a_hub_that_closes_after_the_hello_is_a_lost_connection() {
     let identity = Identity::generate();
     let tls = identity.serving(HUB_VERSIONS);
     let hub = Hub::start(&start_relay(), &identity, tls, |mut tls| {
         hello::read_hello(&mut tls).expect("a hello");
     });
 
-    let mut stream = connect(&hub.address).expect("the pinned hub");
-    let outcome = handshake(&mut stream, CREDENTIAL, HubRequest::LaunchOffer);
+    let stream = connect(&hub.address).expect("the pinned hub");
+    let error = handshake(stream, CREDENTIAL, HubRequest::LaunchOffer).expect_err("closed");
 
-    assert_eq!(outcome, Err(HubClientError::Refused));
+    assert_eq!(error, HubClientError::ConnectionLost);
+    assert_eq!(error.code(), "hub_connection_lost");
+}
+
+#[test]
+fn a_hub_that_sends_a_refusal_refused_and_its_words_arrive_unchanged() {
+    const REFUSAL: &[u8] = br#"{ "frame": "refused", "document": { "refused": "revoked" } }"#;
+    let identity = Identity::generate();
+    let tls = identity.serving(HUB_VERSIONS);
+    let hub = Hub::start(&start_relay(), &identity, tls, |mut tls| {
+        hello::read_hello(&mut tls).expect("a hello");
+        let length = u32::try_from(REFUSAL.len()).expect("short");
+        tls.write_all(&hello::encode_ack("device-1", "").expect("encodes"))
+            .and_then(|()| tls.write_all(&length.to_be_bytes()))
+            .and_then(|()| tls.write_all(REFUSAL))
+            .and_then(|()| tls.flush())
+            .expect("refused");
+    });
+
+    let (mut stream, _) = greet(&hub.address);
+    let error = read_answer(&mut stream, 1024).expect_err("refused");
+
+    assert_eq!(error, HubClientError::Refused(REFUSAL.to_vec()));
+    assert_eq!(error.code(), "hub_refused");
+    // The hub has closed by now. That adds nothing to what it said.
+    assert_eq!(
+        read_answer(&mut stream, 1024),
+        Err(HubClientError::ConnectionLost)
+    );
 }
 
 #[test]
@@ -213,4 +246,111 @@ fn the_relay_says_whether_the_hub_is_unknown_or_offline() {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert_eq!(offline.code(), "hub_computer_offline");
+}
+
+/// Long enough to open a connection on a busy machine, and shorter than any
+/// step takes at [`DRIP`].
+const BUDGET: Duration = Duration::from_secs(3);
+
+/// Well inside the wait of one read, so only the deadline ends a step.
+const DRIP: Duration = Duration::from_millis(250);
+
+/// `outcome` is what a step of opening came to when the relay slowed down, and
+/// `started` when the connection was dialled.
+fn assert_given_up_at_the_deadline<T>(started: Instant, outcome: Result<T, HubClientError>) {
+    let took = started.elapsed();
+    let error = outcome.err().map(|error| error.code());
+    assert_eq!(error, Some("hub_unreachable"));
+    assert!(took >= BUDGET, "given up early, after {took:?}");
+    assert!(took < BUDGET * 3, "given up late, after {took:?}");
+}
+
+/// A relay that sends a byte now and then keeps every single read short. Each
+/// step of opening is slowed in turn, and the one deadline ends all of them.
+#[test]
+fn a_dripping_relay_cannot_hold_the_introduction_past_the_deadline() {
+    let identity = Identity::generate();
+    let (_hub, relay, address) = behind_a_slow_relay(&identity);
+    relay.slow_down(DRIP);
+    let started = Instant::now();
+    let outcome = dial_relay(&address.relay_endpoint, &address.server_id, BUDGET);
+    assert_given_up_at_the_deadline(started, outcome);
+}
+
+#[test]
+fn a_dripping_relay_cannot_hold_tls_past_the_deadline() {
+    let identity = Identity::generate();
+    let (_hub, relay, address) = behind_a_slow_relay(&identity);
+    let started = Instant::now();
+    let socket = dial_relay(&address.relay_endpoint, &address.server_id, BUDGET).expect("joined");
+    relay.slow_down(DRIP);
+    assert_given_up_at_the_deadline(started, attach_tls(socket, &address.pin));
+}
+
+#[test]
+fn a_dripping_relay_cannot_hold_the_acknowledgement_past_the_deadline() {
+    let identity = Identity::generate();
+    let (_hub, relay, address) = behind_a_slow_relay(&identity);
+    let started = Instant::now();
+    let socket = dial_relay(&address.relay_endpoint, &address.server_id, BUDGET).expect("joined");
+    let stream = attach_tls(socket, &address.pin).expect("the pinned hub");
+    relay.slow_down(DRIP);
+    let outcome = handshake(stream, CREDENTIAL, HubRequest::LaunchOffer);
+    assert_given_up_at_the_deadline(started, outcome);
+}
+
+/// The wait of a read shrinks to what is left: a relay that goes silent is
+/// given up at the deadline, not at the end of that read's own 20 seconds.
+#[test]
+fn a_silent_relay_is_given_up_at_the_deadline() {
+    let identity = Identity::generate();
+    let (_hub, relay, address) = behind_a_slow_relay(&identity);
+    relay.slow_down(Duration::from_secs(3600));
+    let started = Instant::now();
+    let outcome = dial_relay(&address.relay_endpoint, &address.server_id, BUDGET);
+    assert_given_up_at_the_deadline(started, outcome);
+}
+
+/// The deadline is for opening. An open connection outlives it, with the
+/// protocol's wait for each read.
+#[test]
+fn an_open_connection_outlives_the_deadline() {
+    const ANSWER: &[u8] = br#"{"frame":"answer"}"#;
+    let identity = Identity::generate();
+    let tls = identity.serving(HUB_VERSIONS);
+    let hub = Hub::start(&start_relay(), &identity, tls, |mut tls| {
+        hello::read_hello(&mut tls).expect("a hello");
+        tls.write_all(&hello::encode_ack("device-1", "").expect("encodes"))
+            .expect("acknowledged");
+        tls.flush().expect("flushed");
+        std::thread::sleep(BUDGET + Duration::from_millis(500));
+        let length = u32::try_from(ANSWER.len()).expect("short");
+        tls.write_all(&length.to_be_bytes())
+            .and_then(|()| tls.write_all(ANSWER))
+            .and_then(|()| tls.flush())
+            .expect("answered");
+    });
+    let address = &hub.address;
+    let socket = dial_relay(&address.relay_endpoint, &address.server_id, BUDGET).expect("joined");
+    let stream = attach_tls(socket, &address.pin).expect("the pinned hub");
+    let (_, mut stream) =
+        handshake(stream, CREDENTIAL, HubRequest::LaunchOffer).expect("acknowledged");
+
+    assert_eq!(read_answer(&mut stream, 1024), Ok(ANSWER.to_vec()));
+    let wait = Some(hello::CLIENT_READ_TIMEOUT);
+    assert_eq!(stream.sock.read_timeout().expect("set"), wait);
+    assert_eq!(stream.sock.write_timeout().expect("set"), wait);
+}
+
+/// A hub that acknowledges, and an address that reaches it through a relay the
+/// test can slow down.
+fn behind_a_slow_relay(identity: &Identity) -> (Hub, SlowRelay, HubAddress) {
+    let relay = start_relay();
+    let (hub, _seen) = acknowledging(&relay, identity);
+    let slow = SlowRelay::in_front_of(&relay);
+    let address = HubAddress {
+        relay_endpoint: slow.endpoint.clone(),
+        ..hub.address.clone()
+    };
+    (hub, slow, address)
 }

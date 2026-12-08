@@ -157,6 +157,7 @@ dependencies = [
  "ring",
  "rustls",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -1,26 +1,31 @@
-//! The first exchange inside the TLS session.
+//! What is said inside the TLS session: the hello, and reading the answer.
 
-use crate::{HubClientError, HubStream};
-use dure_hub_protocol::frame::FrameError;
+use crate::opening::unreachable;
+use crate::{HubClientError, HubStream, OpeningStream};
+use dure_hub_protocol::frame::{self, FrameError};
 use dure_hub_protocol::hello::{self, HelloError, HubHelloAck, HubRequest};
+use rustls::StreamOwned;
+use serde::Deserialize;
 use std::io::{self, Read, Write};
 
 /// Greet the hub with `credential`, ask for `request`, and read who the hub
-/// takes this caller for. What the request is answered with follows on
-/// `stream`.
+/// takes this caller for. The session comes back without the deadline it was
+/// opened under, and what the request is answered with follows on it.
 ///
 /// It takes the TLS session [`crate::attach_tls`] gives, not any stream, so
 /// leaving that step out and sending the credential to the relay in the clear
 /// does not compile.
 ///
 /// # Errors
-/// [`HubClientError::Refused`] when the hub closed instead of answering.
-pub fn handshake<S: Read + Write>(
-    stream: &mut HubStream<S>,
+/// [`HubClientError::ConnectionLost`] when the connection ended instead.
+pub fn handshake(
+    mut stream: OpeningStream,
     credential: &str,
     request: HubRequest,
-) -> Result<HubHelloAck, HubClientError> {
-    greet(stream, credential, request)
+) -> Result<(HubHelloAck, HubStream), HubClientError> {
+    let ack = greet(&mut stream, credential, request)?;
+    let StreamOwned { conn, sock } = stream;
+    Ok((ack, StreamOwned::new(conn, sock.opened())))
 }
 
 fn greet(
@@ -32,28 +37,46 @@ fn greet(
     stream
         .write_all(&greeting)
         .and_then(|()| stream.flush())
-        .map_err(|error| HubClientError::Unreachable(error.to_string()))?;
-    hello::read_ack(&mut EndsOnDrop(stream)).map_err(|error| match error {
-        HelloError::Frame(FrameError::Closed) => HubClientError::Refused,
-        HelloError::Frame(error) => error.into(),
+        .map_err(|error| match error.kind() {
+            io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => unreachable(error),
+            _ => HubClientError::ConnectionLost,
+        })?;
+    hello::read_ack(stream).map_err(|error| match error {
+        HelloError::Frame(error) => after_hello(error),
         HelloError::UnsupportedVersion { .. } => HubClientError::Protocol(error.to_string()),
     })
 }
 
-/// Reads a TLS session the other side dropped as one that ended.
+/// The next frame the hub wrote after its acknowledgement, at most `limit`
+/// bytes, exactly as it was written.
 ///
-/// A hub refuses by dropping the connection, without TLS's closing alert, and
-/// rustls reports that as `UnexpectedEof`. The alert guards an answer whose end
-/// is the end of the stream. A frame says its own length, so one cut short is
-/// still found.
-struct EndsOnDrop<'a, S>(&'a mut S);
+/// # Errors
+/// [`HubClientError::Refused`] when that frame is the hub's refusal,
+/// [`HubClientError::ConnectionLost`] when the connection ended instead.
+pub fn read_answer(stream: &mut impl Read, limit: usize) -> Result<Vec<u8>, HubClientError> {
+    let answer = frame::read_bytes(stream, limit).map_err(after_hello)?;
+    if is_refusal(&answer) {
+        Err(HubClientError::Refused(answer))
+    } else {
+        Ok(answer)
+    }
+}
 
-impl<S: Read> Read for EndsOnDrop<'_, S> {
-    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        match self.0.read(buffer) {
-            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Ok(0),
-            outcome => outcome,
-        }
+/// Whether the hub named this frame a refusal. Why it refuses is the team
+/// contract's and is not read here.
+fn is_refusal(answer: &[u8]) -> bool {
+    #[derive(Deserialize)]
+    struct Named {
+        frame: String,
+    }
+    serde_json::from_slice::<Named>(answer).is_ok_and(|named| named.frame == "refused")
+}
+
+/// Once the hello is out, an ended connection is an answer that got lost.
+fn after_hello(error: FrameError) -> HubClientError {
+    match error {
+        FrameError::Closed | FrameError::Truncated(_) => HubClientError::ConnectionLost,
+        error => error.into(),
     }
 }
 
@@ -116,30 +139,67 @@ mod tests {
         assert_eq!(received.request, HubRequest::LaunchOffer);
     }
 
+    /// However the connection ends, and however much of the answer came.
     #[test]
-    fn a_hub_that_closes_instead_of_answering_refused() {
-        for end in [None, Some(io::ErrorKind::UnexpectedEof)] {
-            let mut hub = ScriptedHub::answering(Vec::new(), end);
-            assert_eq!(ask(&mut hub), Err(HubClientError::Refused), "{end:?}");
+    fn a_connection_that_ends_after_the_hello_is_lost_and_refuses_nothing() {
+        for answers in [Vec::new(), ack()[..9].to_vec()] {
+            for end in [
+                None,
+                Some(io::ErrorKind::UnexpectedEof),
+                Some(io::ErrorKind::ConnectionReset),
+            ] {
+                let outcome = ask(&mut ScriptedHub::answering(answers.clone(), end));
+                assert_eq!(outcome, Err(HubClientError::ConnectionLost), "{end:?}");
+            }
         }
     }
 
-    /// A wait that ran out and an answer cut short say something about the
-    /// network, and nothing about whether this caller is accepted.
     #[test]
-    fn an_answer_that_stops_midway_or_never_comes_is_no_refusal() {
-        let cut = ack()[..9].to_vec();
-        for (answers, end) in [
-            (cut, Some(io::ErrorKind::UnexpectedEof)),
-            (Vec::new(), Some(io::ErrorKind::TimedOut)),
-            (Vec::new(), Some(io::ErrorKind::ConnectionReset)),
+    fn a_hub_that_does_not_answer_in_time_is_unreachable() {
+        let mut hub = ScriptedHub::answering(Vec::new(), Some(io::ErrorKind::TimedOut));
+        let outcome = ask(&mut hub);
+        assert!(
+            matches!(outcome, Err(HubClientError::Unreachable(_))),
+            "{outcome:?}"
+        );
+    }
+
+    fn answered(body: &[u8]) -> Result<Vec<u8>, HubClientError> {
+        let mut framed = u32::try_from(body.len()).unwrap().to_be_bytes().to_vec();
+        framed.extend_from_slice(body);
+        read_answer(&mut framed.as_slice(), 1024)
+    }
+
+    #[test]
+    fn only_a_frame_named_refused_is_a_refusal() {
+        let refusal = br#"{ "frame": "refused", "document": { "refused": "frozen" } }"#;
+        assert_eq!(
+            answered(refusal),
+            Err(HubClientError::Refused(refusal.to_vec()))
+        );
+        for other in [
+            br#"{"frame":"answer","document":{"refused":"frozen"}}"#.as_slice(),
+            br#"{"refused":"frozen"}"#,
+            br#""refused""#,
+            b"refused",
         ] {
-            let outcome = ask(&mut ScriptedHub::answering(answers, end));
-            assert!(
-                matches!(outcome, Err(HubClientError::Unreachable(_))),
-                "{end:?}: {outcome:?}"
-            );
+            assert_eq!(answered(other), Ok(other.to_vec()));
         }
+    }
+
+    /// Half of a refusal is a lost connection: nobody said no.
+    #[test]
+    fn a_refusal_cut_short_is_lost() {
+        let body = br#"{"frame":"refused"}"#;
+        let mut framed = u32::try_from(body.len() + 1)
+            .unwrap()
+            .to_be_bytes()
+            .to_vec();
+        framed.extend_from_slice(body);
+        assert_eq!(
+            read_answer(&mut framed.as_slice(), 1024),
+            Err(HubClientError::ConnectionLost)
+        );
     }
 
     #[test]
