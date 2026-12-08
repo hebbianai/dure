@@ -5,7 +5,7 @@
 use super::*;
 use crate::identity::load_or_create_certificate;
 use crate::test_phone;
-use dure_hub_client::team::{CommandCall, JoinCall, QueryCall, TeamClocks, TeamHost};
+use dure_hub_client::team::{CommandCall, JoinCall, QueryCall, TeamClocks, TeamHost, Watch};
 use dure_hub_client::{HubAddress, HubClientError, HubPin};
 use dure_hub_protocol::relay::{
     MAX_RELAY_FRAME_BYTES, RELAY_PROTOCOL_VERSION, RelayChallenge, RelayControlEvent, encode_nonce,
@@ -335,18 +335,34 @@ fn a_caller_the_gate_does_not_admit_meets_silence() {
     }
 }
 
-/// A phone's kinds are not served on the team's link, and the gate is not asked
-/// about them, whatever token comes along.
+/// The phones pin the same certificate, so a relay can bring a phone's dial to
+/// this link. A phone deletes its pairing on a close in order before any answer,
+/// so it must not get one here. The gate is not asked.
 #[test]
-fn a_phones_request_gets_nothing_on_the_team_link() {
+fn a_phone_brought_to_the_team_link_is_cut_off_and_not_told_it_was_removed() {
     let hosted = Hosted::start(|method, _| panic!("{method}"));
+    let paired = "A".repeat(43);
     for request in [HubRequest::Catalog, HubRequest::LaunchOffer] {
         let mut tls = hosted.session();
-        let hello = hello::encode_hello_for(&"A".repeat(43), request).unwrap();
+        let hello = hello::encode_hello_for(&paired, request).unwrap();
         tls.write_all(&hello).and_then(|()| tls.flush()).unwrap();
-        assert_eq!(end_of(&mut tls), End::InOrder);
+        assert_eq!(end_of(&mut tls), End::Cut);
     }
+    let older = &[&rustls::version::TLS12];
+    let mut tls = hosted.session_over(older);
+    let hello = hello::encode_hello(&paired).unwrap();
+    tls.write_all(&hello).and_then(|()| tls.flush()).unwrap();
+    assert_eq!(end_of(&mut tls), End::Cut);
     assert!(hosted.asked.try_recv().is_err());
+}
+
+/// A kind that is not served yet says nothing about the member who asks. Read as
+/// the host's silence, it would count towards offering to remove the workspace.
+#[test]
+fn a_members_watch_is_a_lost_connection_until_it_is_served() {
+    let hosted = Hosted::start(|method, _| panic!("{method}"));
+    let outcome = Watch::open(&hosted.host, br#"{"frame":"watch"}"#, sign);
+    assert_eq!(outcome.err(), Some(HubClientError::ConnectionLost));
 }
 
 /// Before 1.3 a token is not bound to its session, so none is looked at.

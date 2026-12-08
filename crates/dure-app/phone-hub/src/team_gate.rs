@@ -36,7 +36,8 @@ pub trait TeamGate: Send + Sync {
     /// Who this hello proves, or `None`.
     ///
     /// The hub answers every `None` alike: no byte, and a close in order. So the
-    /// reasons may not be told apart by how long this takes either.
+    /// reasons may not be told apart by how long this takes either, and hosting no
+    /// organization is one of them.
     fn admit(&self, hello: &TeamHello<'_>) -> Option<Box<dyn TeamCaller>>;
 }
 
@@ -113,8 +114,14 @@ const CLOCKS: Clocks = Clocks {
 /// Register `server_id`, this hub's name for team traffic, with the relay, and
 /// serve the members who come until `link` is stopped.
 ///
-/// The host of the organizations calls it while it has one to serve, and stops
-/// the link when it has none.
+/// The link runs for as long as the hub does and has such a name, whether or not
+/// an organization is hosted. A host that has none, or has hosting turned off,
+/// gives a gate that admits nobody and takes as long over it. Were the link
+/// stopped instead, the relay would say "offline", and anyone with the name could
+/// tell a computer that hosts nothing from one that does not know them.
+///
+/// Nothing may call it yet: callers who proved nothing, members and joins share
+/// the same [`PLACES`], so a stranger with the name could keep members out.
 pub fn start(
     link: &Arc<RelayLink>,
     endpoint: String,
@@ -163,8 +170,12 @@ fn serve(
     let Ok(hello) = hello::read_hello(&mut tls) else {
         return;
     };
+    // A kind this link does not serve was not judged either. The phones pin the
+    // same certificate, so a relay can bring a phone's dial here, and a phone
+    // reads a close in order as "this computer removed me" and deletes its
+    // pairing.
     let Some(call) = Call::asked_for(hello.request) else {
-        return end_in_order(&mut tls);
+        return;
     };
     let Some(mut caller) = admit(gate, &tls, &call, &hello.token) else {
         return end_in_order(&mut tls);
@@ -204,7 +215,7 @@ impl Call {
             HubRequest::TeamJoinV1 { organization_id } => {
                 (TeamKind::Join, organization_id, String::new())
             }
-            // A phone's kinds are never served here, whoever asks.
+            // A phone's kinds, whoever asks, and the watch, which is to come.
             _ => return None,
         };
         Some(Self {
@@ -287,7 +298,10 @@ fn write(tls: &mut TlsConnection, reply: Reply, limit: usize) -> Option<bool> {
 }
 
 /// Close the session with TLS's closing alert, which only this hub can send.
-/// Before any frame, that alone is how a caller learns it is not served.
+///
+/// Before any frame it is the host's silence: a team hello that came whole and
+/// proves nobody, or came below TLS 1.3. Nothing else may end that way before a
+/// frame, because apps act on it.
 fn end_in_order(tls: &mut TlsConnection) {
     tls.conn.send_close_notify();
     // A caller who has left needs no answer.

@@ -671,22 +671,39 @@ fn serve_relayed_phone(
     (service.serve)(data, connection);
 }
 
-/// Connect to `endpoint`, trying each address it names within `budget`.
+/// A connection to the first of `endpoint`'s addresses that answers, with
+/// `budget` for all of them together. One budget each would let a name with many
+/// dead addresses hold a place, and [`RelayLink::join`], as many times as long.
 fn connect_within(endpoint: &str, budget: Duration) -> std::io::Result<TcpStream> {
     use std::net::ToSocketAddrs as _;
-    let mut last = None;
-    for address in endpoint.to_socket_addrs()? {
-        match TcpStream::connect_timeout(&address, budget) {
-            Ok(stream) => return Ok(stream),
-            Err(error) => last = Some(error),
+    let addresses: Vec<_> = endpoint.to_socket_addrs()?.collect();
+    first_to_answer(&addresses, budget, TcpStream::connect_timeout)
+}
+
+/// Each address may take an equal share of what is left, so a dead one does not
+/// use up the time of a live one behind it.
+fn first_to_answer<T>(
+    addresses: &[std::net::SocketAddr],
+    budget: Duration,
+    connect: impl Fn(&std::net::SocketAddr, Duration) -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    let deadline = Instant::now() + budget;
+    let mut last = std::io::Error::new(
+        std::io::ErrorKind::InvalidInput,
+        "the relay endpoint names no address",
+    );
+    for (address, waiting) in addresses.iter().zip((1..=addresses.len()).rev()) {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let share = left / u32::try_from(waiting).unwrap_or(u32::MAX);
+        if share.is_zero() {
+            break;
+        }
+        match connect(address, share) {
+            Ok(connected) => return Ok(connected),
+            Err(error) => last = error,
         }
     }
-    Err(last.unwrap_or_else(|| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "the relay endpoint names no address",
-        )
-    }))
+    Err(last)
 }
 
 /// 등록 증명. 인증서 개인키로 릴레이가 낸 난수에 서명한다.
@@ -933,6 +950,46 @@ mod tests {
 
         link.stop();
         link.join();
+    }
+
+    /// A relay's name may have many addresses, and a dead one takes all the time
+    /// it is given. They share one budget, and each still gets its turn.
+    #[test]
+    fn dead_addresses_of_a_relay_share_one_budget_and_leave_time_for_a_live_one() {
+        fn dead<T>(share: Duration) -> std::io::Result<T> {
+            std::thread::sleep(share);
+            Err(std::io::ErrorKind::TimedOut.into())
+        }
+
+        let addresses: Vec<_> = (1..=10)
+            .map(|port| std::net::SocketAddr::from(([127, 0, 0, 1], port)))
+            .collect();
+        let budget = Duration::from_millis(500);
+
+        let tried = Mutex::new(Vec::new());
+        let started = Instant::now();
+        let outcome = first_to_answer(
+            &addresses,
+            budget,
+            |address, share| -> std::io::Result<()> {
+                tried.lock().unwrap().push(address.port());
+                dead(share)
+            },
+        );
+        let took = started.elapsed();
+        assert_eq!(outcome.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+        // One budget each would take five seconds.
+        assert!(took < Duration::from_secs(3), "took {took:?}");
+        assert_eq!(tried.lock().unwrap().first(), Some(&1));
+
+        let live = first_to_answer(&addresses[..2], Duration::from_secs(2), |address, share| {
+            if address.port() == 2 {
+                Ok("live")
+            } else {
+                dead(share)
+            }
+        });
+        assert_eq!(live.unwrap(), "live");
     }
 
     fn wait_registered(link: &RelayLink) {
