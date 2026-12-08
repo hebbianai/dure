@@ -690,6 +690,10 @@ fn a_mark_stays_for_the_replies_of_its_own_thread_and_no_others() {
         world.post("prn-mina", channel, None, "a question", &[]);
         world.post("prn-zoe", channel, Some(1), "an answer", &[]);
     }
+    // Over there the thread goes on for longer than anything lasts here.
+    for _ in 0..3 {
+        world.post("prn-zoe", "side", Some(1), "and another", &[]);
+    }
     let delete = Command::Delete {
         conversation: conversation("general"),
         seq: 2,
