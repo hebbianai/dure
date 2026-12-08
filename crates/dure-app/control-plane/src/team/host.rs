@@ -596,6 +596,18 @@ impl TeamHost {
         .await
     }
 
+    /// How the core greets `who` now: `Ok` while it may go on, or why not
+    /// (gone, turned away). Asked at the moment a session opens, not when
+    /// its hello was admitted, which may have been a while before.
+    pub(crate) async fn greet(
+        &self,
+        organization: &OrgId,
+        who: Proven,
+    ) -> Result<Result<(), Refusal>, TeamHostError> {
+        let greeted = self.ask(organization, who, Query::Hello).await?;
+        Ok(greeted.map(drop))
+    }
+
     /// Answers one query in `organization`, or says why not.
     pub(crate) async fn ask(
         &self,
@@ -745,9 +757,6 @@ pub(crate) enum Admitted {
         uses: u64,
         /// Whose places its connection takes.
         class: DeviceClass,
-        /// Why the device is let no further, when it is not: its person is
-        /// gone or was turned away, or it asked for what its key opens not.
-        refused: Option<Refusal>,
     },
     /// Whoever holds an invite's key, which may ask to join and nothing
     /// else. A spent or expired invite is told so: its key was proved.
@@ -812,20 +821,13 @@ fn admission(
                 // Waiting, turned away, or anything else: no member's place.
                 _ => DeviceClass::Waiting,
             };
-            // A device's key opens no join. Its use is counted, and it is
-            // told so: silence would count toward the app's offer to remove
-            // the workspace (lead ruling, D0 3.4).
-            let refused = if joining {
-                Some(Refusal::KindNotAllowed)
-            } else {
-                greeting.answer.err()
-            };
+            // Where it stands is judged again by each call it makes: the
+            // greeting here says only whose places it takes.
             let admitted = Admitted::Device {
                 principal: record.principal,
                 device: record.id,
                 uses,
                 class,
-                refused,
             };
             Some((admitted, changes))
         }

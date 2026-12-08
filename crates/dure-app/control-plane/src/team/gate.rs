@@ -109,7 +109,6 @@ impl Gate {
                 device,
                 uses,
                 class,
-                refused,
             } => Box::new(Member {
                 connection,
                 principal,
@@ -120,14 +119,8 @@ impl Gate {
                     DeviceClass::Waiting => TeamPlace::Waiting,
                     DeviceClass::Removed => TeamPlace::Removed,
                 },
-                // On a query connection a device whose person is gone is let
-                // in like any other, and its question is answered `revoked`:
-                // so `members { after }` can bring it the log up to its
-                // removal (D0 addendum, 9.2). Anywhere else the first frame
-                // says so.
-                refused: refused.filter(|refusal| {
-                    hello.kind != TeamKind::Query || !matches!(refusal, Refusal::Revoked { .. })
-                }),
+                kind: hello.kind,
+                refused: None,
             }),
             Admitted::Invite { invite, joining } => Box::new(Joiner {
                 connection,
@@ -154,9 +147,27 @@ struct Member {
     uses: u64,
     /// Whose places the connection takes.
     place: TeamPlace,
-    /// Why the device is let no further, when it is not: answered to every
-    /// frame it sends.
+    /// What the session asked for.
+    kind: TeamKind,
+    /// Why the session went no further, once a call was refused: answered
+    /// to every frame after, as the session is over.
     refused: Option<Refusal>,
+}
+
+impl Member {
+    fn proven(&self) -> Proven {
+        Proven {
+            principal: self.principal.clone(),
+            device: Some(self.device.clone()),
+        }
+    }
+
+    /// Answers `refusal`, and every frame after with it.
+    fn refuse(&mut self, refusal: Refusal) -> Reply {
+        let answer = refused(&refusal);
+        self.refused = Some(refusal);
+        answer
+    }
 }
 
 impl TeamCaller for Member {
@@ -168,12 +179,36 @@ impl TeamCaller for Member {
         self.place
     }
 
+    /// The first frame, judged when it is asked for: the hub asks it only
+    /// once the caller has a place, which may be a while after the hello.
     fn open(&mut self) -> Reply {
-        match &self.refused {
-            Some(refusal) => refused(refusal),
-            None => frame(&FromHost::<(), ()>::Open {
-                uses: Some(self.uses),
-            }),
+        if let Some(refusal) = &self.refused {
+            return refused(refusal);
+        }
+        // A device's key opens no join. Its use was counted, and it is told
+        // so: silence would count toward the app's offer to remove the
+        // workspace (lead ruling, D0 3.4).
+        if self.kind == TeamKind::Join {
+            return self.refuse(Refusal::KindNotAllowed);
+        }
+        let connection = &self.connection;
+        let greeted = connection.runtime.block_on(
+            connection
+                .host
+                .greet(&connection.organization, self.proven()),
+        );
+        let opened = FromHost::<(), ()>::Open {
+            uses: Some(self.uses),
+        };
+        match greeted {
+            Ok(Ok(())) => frame(&opened),
+            // On a query connection a device whose person is gone is let in
+            // like any other, and its question is answered `revoked`: so
+            // `members { after }` can bring it the log up to its removal (D0
+            // addendum, 9.2). Anywhere else the first frame says so.
+            Ok(Err(Refusal::Revoked { .. })) if self.kind == TeamKind::Query => frame(&opened),
+            Ok(Err(refusal)) => self.refuse(refusal),
+            Err(error) => unavailable(&error),
         }
     }
 
@@ -189,10 +224,7 @@ impl TeamCaller for Member {
         if let Err(missing) = speaks(&requires) {
             return refused(&missing);
         }
-        let who = Proven {
-            principal: self.principal.clone(),
-            device: Some(self.device.clone()),
-        };
+        let who = self.proven();
         let connection = &self.connection;
         let asked = connection.runtime.block_on(connection.host.ask(
             &connection.organization,

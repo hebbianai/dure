@@ -698,8 +698,9 @@ async fn a_removed_device_is_told_with_the_log_up_to_its_removal() {
             },
         },
     );
-    // Calls his device opened while he was a member stay open a while
-    // after he goes (the hub ends them within seconds).
+    // Calls his device made while he was a member: the hub may open them
+    // only later, once they have a place, and ends them within seconds of
+    // his removal. Each is judged when it is called, not when admitted.
     let (query_token, command_token) = (theo_s_token(23), theo_s_token(24));
     let open_query = admit(
         &harbor.gate,
@@ -719,12 +720,32 @@ async fn a_removed_device_is_told_with_the_log_up_to_its_removal() {
     )
     .await;
     let open_command = open_command.expect("admitted");
+    // And one already under way, whose next command comes after he goes.
+    let running_token = theo_s_token(25);
+    let running = admit(
+        &harbor.gate,
+        &organization,
+        TeamKind::Command,
+        &running_token,
+        25,
+    )
+    .await;
+    let (running, opened) = call(running.expect("admitted"), |caller| caller.open()).await;
+    assert!(uses(&opened).is_some(), "a member's call opens");
     let removing = Command::RemoveMember {
         statement: Box::new(third.clone()),
     };
     assert_eq!(harbor.as_mina(&removing).await, Ok(Reply::Done));
     let _ = mina_person;
-    // What they ask once he is gone is answered `revoked` by the core.
+    // Opened once he is gone: the command call is told so at once, and the
+    // query call is let in and told so by its question.
+    let (_, refused) = call(open_command, |caller| caller.open()).await;
+    assert!(
+        matches!(refusal(&refused), Refusal::Revoked { .. }),
+        "{refused:?}"
+    );
+    let (open_query, opened) = call(open_query, |caller| caller.open()).await;
+    assert!(uses(&opened).is_some(), "a query call is let in");
     let asking = serde_json::to_vec(&ToHost::Query {
         requires: Vec::new(),
         document: conversations(),
@@ -743,7 +764,7 @@ async fn a_removed_device_is_told_with_the_log_up_to_its_removal() {
         (&joiner.device, &theo.device_key),
         false,
     );
-    let (_, sent) = call(open_command, move |caller| {
+    let (_, sent) = call(running, move |caller| {
         caller.command("c-general", &frame, &attestation)
     })
     .await;
