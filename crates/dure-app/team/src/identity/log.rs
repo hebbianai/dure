@@ -242,6 +242,8 @@ pub struct PersonRef {
 pub struct Seen {
     /// Every entry that took effect.
     took_effect: BTreeSet<EntryHash>,
+    /// Every entry that was passed over in some log.
+    passed_over: BTreeSet<EntryHash>,
     /// The key of everyone else who went. A person is their key: on two logs
     /// a host can give one id to two people.
     gone: BTreeSet<PublicKey>,
@@ -284,6 +286,10 @@ pub trait Membership {
     fn saw_take_effect(&self, _entry: &EntryHash) -> bool {
         false
     }
+    /// Whether the reader read this entry before, in any log.
+    fn saw_entry(&self, _entry: &EntryHash) -> bool {
+        false
+    }
     /// Whether the reader saw the person with this key go, in any log. It
     /// never says so of the reader.
     fn saw_go(&self, _key: &PublicKey) -> bool {
@@ -305,8 +311,9 @@ pub struct MembershipLog {
 
 impl MembershipLog {
     /// A log that the app of the person with the key `reader` is about to
-    /// read, with what it has seen so far. Another log of the same organization, such as one a host
-    /// went back to, is read from its beginning in the same way.
+    /// read, with what it has seen so far. Another log of the same
+    /// organization, such as one a host went back to, is read from its
+    /// beginning in the same way.
     pub fn read_by(reader: PublicKey, seen: Seen) -> Self {
         Self {
             reader: Some(reader),
@@ -367,6 +374,7 @@ impl MembershipLog {
                 });
         }
         if !takes_effect {
+            self.seen.passed_over.insert(hash);
             return;
         }
         self.seen.took_effect.insert(hash);
@@ -420,6 +428,10 @@ impl Membership for MembershipLog {
 
     fn saw_take_effect(&self, entry: &EntryHash) -> bool {
         self.seen.took_effect.contains(entry)
+    }
+
+    fn saw_entry(&self, entry: &EntryHash) -> bool {
+        self.saw_take_effect(entry) || self.seen.passed_over.contains(entry)
     }
 
     fn saw_go(&self, key: &PublicKey) -> bool {

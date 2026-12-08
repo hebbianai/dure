@@ -950,6 +950,7 @@ const removedByAda = branch(held(4), [
   [removes("mina", "ada"), "mina"],
 ]);
 const eveRemovesTheo = [removes("eve", "theo"), "adaDevice"];
+const passedOver = branch(held(3), [[admitsEve("mina"), "mina"], eveRemovesTheo]);
 const withEve = branch(held(4), [[admitsEve("ada"), "ada"]]);
 const newOwner = branch(held(1), [
   [admits("mina", "ada", "owner", { principal: "prn-new", handle: "new" }), "mina"],
@@ -1355,6 +1356,9 @@ const MESSAGES = [
     served(message({ head: headOf(anotherLog) }), "adaDevice"),
     { log: anotherLog, devices: [THEOS_DEVICE, anotherDevice] },
   ),
+  read("the author's message, with the other person's certificate last", "verified", SAID, {
+    devices: [THEOS_DEVICE, anotherDevice],
+  }),
   read(
     "a deletion of it by them",
     "verified",
@@ -1608,6 +1612,14 @@ const REMOVALS = [
     minaRemovesTheo[4],
     false,
     [held(3), minaRemovesTheo],
+  ),
+  proof(
+    "a removal that was passed over in a side branch, by someone who is an owner here",
+    branch(held(3), [[admitsEve("mina", "owner"), "mina"]]),
+    "theo",
+    passedOver[4],
+    false,
+    [held(3), passedOver],
   ),
   proof("someone else's removal", 5, "zoe", LOG[5], false),
   proof("someone else's removal, to the owner who signed it", 5, "mina", LOG[5], false),

@@ -196,13 +196,8 @@ impl Trust<'_> {
             Change::Removal { departed, .. } => self.log.is_reader(&departed.person_key),
             _ => false,
         };
-        self.was_read(entry) && !of_the_reader
-    }
-
-    /// Whether the reader saw exactly this entry take effect, in any log.
-    fn was_read(&self, entry: &LogEntry) -> bool {
         let hash = entry.hash(self.organization);
-        hash.is_some_and(|hash| self.log.saw_take_effect(&hash))
+        hash.is_some_and(|hash| self.log.saw_take_effect(&hash)) && !of_the_reader
     }
 
     /// Whether someone the reader saw go signed it, or is let in by it. They
@@ -292,7 +287,9 @@ impl Trust<'_> {
     ///
     /// It asks this only of the log it follows, never of one that was set
     /// aside or superseded, and acts on it in the reading that shows it: if
-    /// the owner goes later, another reading passes over her removal.
+    /// the owner goes later, another reading passes over her removal. So it
+    /// drops its keys, or records that it has to, no later than it saves what
+    /// this reading has seen.
     pub fn was_removed(&self, person: &PersonRef) -> bool {
         self.log.person(&person.principal).is_some_and(|logged| {
             &logged.member.person() == person && matches!(logged.gone, Some(Gone::Removed { .. }))
@@ -312,7 +309,9 @@ impl Trust<'_> {
         &departed.person() == person
             && by != &person.principal
             && *seq > self.log.head().seq
-            && !self.was_read(proof)
+            && !proof
+                .hash(self.organization)
+                .is_some_and(|hash| self.log.saw_entry(&hash))
             && self
                 .owner_key(by)
                 .is_some_and(|key| proof.holds(self.organization, &key, self.keys))
