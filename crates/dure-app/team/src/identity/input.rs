@@ -18,11 +18,14 @@ pub(super) enum Purpose {
     Join,
     Removal,
     Leave,
+    JoinAnswer,
     Attestation,
     Message,
     Edit,
+    Delete,
     JoinCommitment,
     JoinCode,
+    LogEntry,
 }
 
 impl Purpose {
@@ -36,11 +39,14 @@ impl Purpose {
             Self::Join => "dure-team-join:1",
             Self::Removal => "dure-team-removal:1",
             Self::Leave => "dure-team-leave:1",
+            Self::JoinAnswer => "dure-team-join-answer:1",
             Self::Attestation => "dure-team-attest:1",
             Self::Message => "dure-team-message:1",
             Self::Edit => "dure-team-edit:1",
+            Self::Delete => "dure-team-delete:1",
             Self::JoinCommitment => "dure-team-join-commit:1",
             Self::JoinCode => "dure-team-join-code:1",
+            Self::LogEntry => "dure-team-log-entry:1",
         }
     }
 }
@@ -83,26 +89,24 @@ impl SigningInput {
         self.bytes(&[u8::from(value)])
     }
 
-    /// Texts that name one thing together, or nothing. An absent tuple is an
-    /// empty part, which no present one is.
-    pub(super) fn tuple<const N: usize>(self, value: Option<[&str; N]>) -> Self {
-        self.texts(value.into_iter().flatten())
+    /// Several values that are one field together.
+    pub(super) fn tuple(self, values: impl FnOnce(Self) -> Self) -> Self {
+        let Self(part) = values(Self(Vec::new()));
+        self.bytes(&part)
+    }
+
+    /// An optional field that is not there: an empty part. No present one
+    /// is empty.
+    pub(super) fn absent(self) -> Self {
+        self.bytes(&[])
     }
 
     /// A set of texts: sorted by their own bytes, each once, however they
     /// came. They are sorted before their lengths are written, which gives
     /// another order than sorting what was written.
     pub(super) fn set<'a>(self, values: impl Iterator<Item = &'a str>) -> Self {
-        self.texts(values.collect::<BTreeSet<_>>())
-    }
-
-    /// Several texts as one part.
-    fn texts<'a>(self, values: impl IntoIterator<Item = &'a str>) -> Self {
-        let mut part = Vec::new();
-        for value in values {
-            push_part(&mut part, value.as_bytes());
-        }
-        self.bytes(&part)
+        let values: BTreeSet<&str> = values.collect();
+        self.tuple(|part| values.into_iter().fold(part, Self::text))
     }
 
     pub fn as_bytes(&self) -> &[u8] {
@@ -161,9 +165,13 @@ mod tests {
     }
 
     #[test]
-    fn an_absent_tuple_is_like_no_present_one() {
-        let absent = input().tuple::<2>(None);
-        assert_eq!(absent.as_bytes(), b"\0\0\0\0");
-        assert_ne!(input().tuple(Some(["", ""])), absent);
+    fn a_tuple_is_one_field() {
+        let named = input().tuple(|tuple| tuple.text("a").number(1));
+        assert_eq!(
+            named.as_bytes(),
+            b"\0\0\0\x11\0\0\0\x01a\0\0\0\x08\0\0\0\0\0\0\0\x01"
+        );
+        assert_eq!(input().absent().as_bytes(), b"\0\0\0\0");
+        assert_ne!(input().tuple(|tuple| tuple.text("")), input().absent());
     }
 }
