@@ -23,6 +23,7 @@ pub mod host;
 pub mod id;
 pub mod identity;
 pub mod member;
+#[cfg(any(test, feature = "memory"))]
 pub mod memory;
 pub mod names;
 pub mod notify;

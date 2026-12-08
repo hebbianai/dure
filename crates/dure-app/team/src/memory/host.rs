@@ -10,13 +10,13 @@ use sha2::{Digest, Sha256};
 use super::keys::{Handed, NoKeys};
 use crate::admission::{Counter, CounterKey, Limit, LimitPlace, kibibytes};
 use crate::audit::{AuditEntry, AuditRecord, Window};
-use crate::conversation::{Conversation, Delivery, DeliveryState, Message, Range, Reaction};
+use crate::conversation::{Conversation, Delivery, DeliveryState, Message, Range, set_reaction};
 use crate::file::Upload;
 use crate::host::{
-    Answer, Caller, Change, Command, Deliver, Dispatch, Founded, Founding, Greeted, Host,
+    Answer, Caller, Change, Command, Deliver, Disk, Dispatch, Founded, Founding, Greeted, Host,
     HostFacts, HostFrame, IdSource, JoinerFrame, LogEntry, Notice, Outcome, Query, Refusal, Reply,
-    Request, Route, SearchCursor, announce, answer, decide, dispatch, forgotten, found, greeted,
-    join, opened, swept, witnessed,
+    Route, SearchCursor, Served, announce, decide, dispatch, forgotten, found, greeted, join,
+    opened, serve_command, serve_query, swept,
 };
 use crate::id::{
     AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, Handle, HomeId, InviteId, LimitKind,
@@ -62,7 +62,7 @@ pub struct MemoryHost {
     deliveries: Vec<Delivery>,
     /// The files received, by conversation. Their bytes are not kept here.
     uploads: BTreeMap<(ResourceId, AttachmentId), Upload>,
-    disk_low: bool,
+    disk: Disk,
     retention: BTreeMap<Option<ResourceId>, Retention>,
     prefs: BTreeMap<(PrincipalId, Option<ResourceId>), NotificationPref>,
     /// The people each principal muted, in the order they did.
@@ -82,32 +82,6 @@ pub struct MemoryHost {
     audit: RefCell<Vec<AuditEntry>>,
     ids: Ids,
     written: usize,
-}
-
-/// Adds one principal's reaction of one kind, or takes it away. A kind
-/// nobody gives any more is gone.
-fn set_reaction(reactions: &mut Vec<Reaction>, principal: PrincipalId, emoji: String, on: bool) {
-    let kind = reactions
-        .iter()
-        .position(|reaction| reaction.emoji == emoji);
-    match (kind, on) {
-        (Some(kind), true) => {
-            if !reactions[kind].by.contains(&principal) {
-                reactions[kind].by.push(principal);
-            }
-        }
-        (None, true) => reactions.push(Reaction {
-            emoji,
-            by: vec![principal],
-        }),
-        (Some(kind), false) => {
-            reactions[kind].by.retain(|by| by != &principal);
-            if reactions[kind].by.is_empty() {
-                reactions.remove(kind);
-            }
-        }
-        (None, false) => {}
-    }
 }
 
 /// Values as if drawn at random, and the same ones each time a test runs. A
@@ -179,7 +153,7 @@ impl MemoryHost {
             managers: BTreeMap::new(),
             deliveries: Vec::new(),
             uploads: BTreeMap::new(),
-            disk_low: false,
+            disk: Disk::default(),
             retention: BTreeMap::new(),
             prefs: BTreeMap::new(),
             muted: BTreeMap::new(),
@@ -237,10 +211,10 @@ impl MemoryHost {
         self.deliveries.iter()
     }
 
-    /// Says whether the disk has less free than the host keeps, as a store
-    /// on a real disk would find out.
-    pub fn set_disk_low(&mut self, low: bool) {
-        self.disk_low = low;
+    /// Says what the disk has left, as a store on a real disk would find
+    /// out.
+    pub fn set_disk(&mut self, disk: Disk) {
+        self.disk = disk;
     }
 
     /// The whole log, oldest first, for a test to read what was written.
@@ -327,20 +301,12 @@ impl MemoryHost {
     ) -> Result<Reply, Refusal> {
         let mut ids = self.ids.clone();
         let host = self.hosting(policy);
-        match decide(&host, &mut ids, caller, command) {
-            Ok(outcome) => {
-                self.ids = ids;
-                self.apply(outcome.changes);
-                Ok(outcome.reply)
-            }
-            Err(refusal) => {
-                // Nothing was changed. That it was refused is recorded.
-                let request = Request::Command(command);
-                let recorded = witnessed(&host, caller, request, Some(&refusal));
-                self.apply(recorded);
-                Err(refusal)
-            }
+        let Served { answer, changes } = serve_command(&host, &mut ids, caller, command);
+        if answer.is_ok() {
+            self.ids = ids;
         }
+        self.apply(changes);
+        answer
     }
 
     /// Carries out one command as [`MemoryHost::run`] does, with `id` as
@@ -363,14 +329,13 @@ impl MemoryHost {
     /// as whatever runs a host does. Nothing else is changed by reading.
     pub fn ask(&self, policy: &Policy, caller: &Caller, query: &Query) -> Result<Answer, Refusal> {
         let host = self.hosting(policy);
-        let answered = answer(&host, caller, query);
-        let request = Request::Query(query);
-        for change in witnessed(&host, caller, request, answered.as_ref().err()) {
+        let Served { answer, changes } = serve_query(&host, caller, query);
+        for change in changes {
             if let Change::Audit(entry) = change {
                 self.audit.borrow_mut().push(entry);
             }
         }
-        answered
+        answer
     }
 
     /// The whole audit log, oldest first, for a test to read what was
@@ -1161,8 +1126,8 @@ impl HostFacts for MemoryHost {
             })
     }
 
-    fn disk_low(&self) -> bool {
-        self.disk_low
+    fn disk(&self) -> Disk {
+        self.disk
     }
 
     fn notification_pref(
