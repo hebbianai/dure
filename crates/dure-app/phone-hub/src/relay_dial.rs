@@ -346,6 +346,8 @@ impl RelayLink {
     /// the refusal the gate gives when it is asked once more
     /// ([`crate::team_gate::TeamEvents::next`]). Whatever is left after [`LAST_WORDS`]
     /// is cut. The same goes for a hello that was let in before and has no place yet.
+    /// One that is let in as a removed device's is not ended: it is told so, and may
+    /// make the one query that a removed device has.
     ///
     /// Remove the device first. For any thread, also from a call of the gate's: it takes
     /// a few short locks, waits for nothing and never calls the gate.

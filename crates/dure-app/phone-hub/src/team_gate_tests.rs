@@ -716,6 +716,63 @@ fn a_removed_device_is_told_nothing_that_happened_since() {
     assert_eq!(watch.next_frame(), Err(refused));
 }
 
+/// The gate's wait may take its full time, and the last words have ten seconds.
+#[test]
+fn a_watch_that_is_ending_does_not_wait_to_hear_why() {
+    let link = Arc::new(std::sync::OnceLock::<Arc<RelayLink>>::new());
+    let gates = Arc::clone(&link);
+    let hosted = Hosted::start(move |method, frames| match (method, frames) {
+        ("watch", _) => {
+            let link = gates.get().expect("the link");
+            link.close_team_device(ORGANIZATION, "mdev-1");
+            frame_of(b"")
+        }
+        ("next", [b"0"]) => Reply::Refused(REFUSED.to_vec()),
+        ("next", _) => panic!("the gate was asked to wait"),
+        _ => answering(method, frames),
+    });
+    assert!(link.set(Arc::clone(&hosted.link)).is_ok());
+    let mut watch = watch(&hosted, "mdev-1").expect("a watch");
+    let refused = HubClientError::Refused(REFUSED.to_vec());
+    assert_eq!(watch.next_frame(), Err(refused));
+}
+
+/// This gate opens everything for it. A query is all that a removed device has.
+#[test]
+fn a_device_let_in_as_removed_has_a_query_and_nothing_else() {
+    // What it gets, and what the gate was asked.
+    let outcome = |call: fn(&Hosted) -> Result<(), HubClientError>| {
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&asked);
+        let hosted = Hosted::start(move |method, frames| {
+            seen.lock().unwrap().push(method.to_string());
+            match method {
+                "next" => frame_of(WATCHED),
+                _ => answering(method, frames),
+            }
+        });
+        let got = call(&hosted);
+        drop(hosted);
+        let asked = asked.lock().unwrap().join(" ");
+        (got, asked)
+    };
+    let nothing = (Err(HubClientError::ConnectionLost), "open".to_string());
+    let watched = outcome(|hosted| watch(hosted, "gone-1")?.next_frame().map(drop));
+    assert_eq!(watched, nothing);
+    let commanded = outcome(|hosted| {
+        CommandCall::open(&hosted.host, "client-1", as_caller("gone-1"))?
+            .send(br#"{"frame":"command"}"#, br#"{"frame":"attestation"}"#)
+            .map(drop)
+    });
+    assert_eq!(commanded, nothing);
+    let queried = outcome(|hosted| {
+        QueryCall::open(&hosted.host, as_caller("gone-1"))?
+            .ask(QUERY)
+            .map(drop)
+    });
+    assert_eq!(queried, (Ok(()), "open query".to_string()));
+}
+
 /// This gate would answer them. The hub does not ask it.
 #[test]
 fn nothing_a_removed_device_still_sends_reaches_the_gate() {

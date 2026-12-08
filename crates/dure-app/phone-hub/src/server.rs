@@ -415,7 +415,7 @@ struct RemovedDevice {
     device: String,
     /// When whatever it has open is cut.
     by: std::time::Instant,
-    /// No hello that was let in before the removal is without a place after this.
+    /// Whatever was without a place at the removal and has none by then was cut.
     until: std::time::Instant,
 }
 

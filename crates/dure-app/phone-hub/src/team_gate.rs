@@ -414,6 +414,11 @@ fn exchange(
     if !write(tls, caller.open(), MAX_TEAM_SMALL_BYTES)? {
         return Some(());
     }
+    // A removed device reads the log up to its removal, by a query, and is refused
+    // anything else. One whose gate opened it all the same gets no further.
+    if caller.place() == TeamPlace::Removed && call.kind != TeamKind::Query {
+        return None;
+    }
     match call.kind {
         TeamKind::Query => {
             let query = read(tls, MAX_TEAM_REQUEST_BYTES, connection)?;
@@ -455,8 +460,13 @@ fn stream(
 ) -> Option<()> {
     connection.allow(clocks.ping);
     loop {
-        let mut told = events.next(clocks.quiet);
-        // Asked after the wait and before anything is written: what came of the wait may
+        let wait = if connection.is_ending() {
+            Duration::ZERO
+        } else {
+            clocks.quiet
+        };
+        let mut told = events.next(wait);
+        // Again after the wait and before anything is written: what came of the wait may
         // be from after the member's removal. All that is still to be said is why.
         if connection.is_ending() && matches!(told, Reply::Frame(_)) {
             told = events.next(Duration::ZERO);
