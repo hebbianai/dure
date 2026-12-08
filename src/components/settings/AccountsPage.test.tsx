@@ -9,13 +9,14 @@ const {
 	addPanel,
 	openCommandTerminalOn,
 	useRecentUsageMock,
-	useAccountsWithoutAgentRunsMock,
+	useRegisteredAccountSyncMock,
 } = vi.hoisted(() => {
 	const addPanel = vi.fn();
 	return {
 		addPanel,
-		useAccountsWithoutAgentRunsMock: vi.fn(
-			(): ReadonlySet<string> => new Set(),
+		useRegisteredAccountSyncMock: vi.fn(
+			(): { providerId: string; agentRan: unknown[] | null }[] | undefined =>
+				undefined,
 		),
 		useRecentUsageMock: vi.fn(() => ({
 			u5: null as UsageRecentReport | null,
@@ -50,8 +51,8 @@ vi.mock("@/lib/workspace/dock/openCommandTerminal", () => ({
 vi.mock("@/components/usage/useRecentUsage", () => ({
 	useRecentUsage: useRecentUsageMock,
 }));
-vi.mock("@/components/settings/useAccountsWithoutAgentRuns", () => ({
-	useAccountsWithoutAgentRuns: useAccountsWithoutAgentRunsMock,
+vi.mock("@/lib/agents/registeredAccountSync", () => ({
+	useRegisteredAccountSync: useRegisteredAccountSyncMock,
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ confirm: vi.fn(async () => false) }));
 vi.mock("@tauri-apps/plugin-opener", () => ({
@@ -128,8 +129,8 @@ afterEach(() => {
 	preflightAccountProfileCreationMock.mockResolvedValue();
 	createAccountDirMock.mockReset();
 	createAccountDirMock.mockResolvedValue("/tmp/claude-work");
-	useAccountsWithoutAgentRunsMock.mockReset();
-	useAccountsWithoutAgentRunsMock.mockReturnValue(new Set());
+	useRegisteredAccountSyncMock.mockReset();
+	useRegisteredAccountSyncMock.mockReturnValue(undefined);
 	useRecentUsageMock.mockReset();
 	useRecentUsageMock.mockReturnValue({
 		u5: null,
@@ -268,7 +269,19 @@ describe("AccountsPage", () => {
 				{ id: "acc-new", provider: "claude", name: "new", dir: "/tmp/claude-new" },
 			],
 		});
-		useAccountsWithoutAgentRunsMock.mockReturnValue(new Set(["acc-new"]));
+		useRegisteredAccountSyncMock.mockReturnValue([
+			{
+				providerId: "claude",
+				agentRan: [
+					{
+						schemaVersion: 1,
+						providerId: "claude",
+						referenceId: "acc-used",
+						credentialGeneration: "generation-used",
+					},
+				],
+			},
+		]);
 		render(<AccountsPage onClose={() => {}} />);
 		const notes = document.querySelectorAll('[data-slot="account-note"]');
 		expect(notes).toHaveLength(1);
@@ -518,6 +531,31 @@ describe("AccountsPage account rows", () => {
 		expect(await screen.findByText(dir)).toBeTruthy();
 		fireEvent.click(screen.getByRole("menuitem", { name: t("settings.storage.revealInFolder") }));
 		expect(revealItemInDir).toHaveBeenCalledWith(dir);
+	});
+
+	it("lists a login registered from the CLI without offering to remove it", async () => {
+		const dir = "/Users/test/.dure/accounts/claude-cli";
+		useStore.setState({
+			accounts: [
+				{ id: "acc-app", provider: "claude", name: "app", dir: "/Users/test/.dure/accounts/claude-app" },
+				// What the registry sync adds for `dure accounts register claude --dir claude-cli`.
+				{ id: "claude-cli", provider: "claude", name: "cli", dir },
+			],
+		});
+		render(<AccountsPage onClose={() => {}} />);
+		expect(useRegisteredAccountSyncMock).toHaveBeenCalled();
+		const menus = screen.getAllByTitle(t("settings.accounts.actionsMenu"));
+		expect(menus).toHaveLength(2);
+		const removable = async (menu: HTMLElement) => {
+			fireEvent.pointerDown(menu, { button: 0, ctrlKey: false });
+			await screen.findByRole("menuitem", { name: t("settings.storage.revealInFolder") });
+			const found = screen.queryByRole("menuitem", { name: t("settings.accounts.removeFromApp") });
+			fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+			await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+			return found !== null;
+		};
+		expect(await removable(menus[0])).toBe(true);
+		expect(await removable(menus[1])).toBe(false);
 	});
 });
 

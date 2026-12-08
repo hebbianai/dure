@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import type { RecoveryAccount } from "@/lib/agents/accountRecoveryContract";
 import { providerAccountDirectoryName } from "@/lib/agents/providers";
+import { accountChoices } from "@/lib/agents/registeredLoginAccounts";
 import {
 	createAccountRecoveryClient,
 	type RecoverySettingsSnapshot,
@@ -56,6 +57,19 @@ export function useAccountRecoverySettings(
 			current = false;
 		};
 	}, [authority]);
+	const local = authority
+		? authority.target.source === "local"
+		: profiles.find((profile) => profile.id === backendId)?.kind === "local";
+	// App accounts are offered only on this computer's backend, where the app
+	// registers them.
+	const choicesOf = (next: RecoverySettingsSnapshot | undefined) =>
+		accountChoices({
+			profiles: next?.profiles ?? [],
+			policy: next?.policy ?? null,
+			accounts: local
+				? accounts.filter((account) => account.provider === provider)
+				: [],
+		});
 	useEffect(() => {
 		setSnapshot(undefined);
 		if (!client) return;
@@ -69,10 +83,15 @@ export function useAccountRecoverySettings(
 				setSnapshot(next);
 				setEnabled(next.policy?.enabled ?? false);
 				setContinueAfterReset(next.policy?.continueAfterReset ?? false);
-				setSelected(
-					next.policy?.accounts.map((account) => account.profile.referenceId) ??
-						[],
-				);
+				// One login stays one choice whichever of its IDs the policy names.
+				const { choiceOf } = choicesOf(next);
+				setSelected([
+					...new Set(
+						next.policy?.accounts.map((account) =>
+							choiceOf(account.profile.referenceId),
+						) ?? [],
+					),
+				]);
 			})
 			.catch((reason: unknown) => {
 				if (current) setError(String(reason));
@@ -84,17 +103,8 @@ export function useAccountRecoverySettings(
 			current = false;
 		};
 	}, [client, provider, revision, authority]);
-	const local = authority
-		? authority.target.source === "local"
-		: profiles.find((profile) => profile.id === backendId)?.kind === "local";
-	const options = new Map<string, string>();
-	for (const profile of snapshot?.profiles ?? [])
-		options.set(profile.referenceId, profile.referenceId);
-	for (const account of snapshot?.policy?.accounts ?? [])
-		options.set(account.profile.referenceId, account.name);
-	if (local)
-		for (const account of accounts)
-			if (account.provider === provider) options.set(account.id, account.name);
+	const { choices } = choicesOf(snapshot);
+	const options = new Map(choices.map(({ id, name }) => [id, name]));
 	async function save() {
 		if (!client || !snapshot) return;
 		setSaving(true);
@@ -184,7 +194,7 @@ export function useAccountRecoverySettings(
 		setContinueAfterReset,
 		selected,
 		setSelected,
-		options: [...options].map(([id, name]) => ({ id, name })),
+		options: choices,
 		error,
 		loading,
 		saving,

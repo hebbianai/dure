@@ -10,10 +10,8 @@ import {
 import { DureLoader } from "@/components/ui/dure-loader";
 import { ToolbarControl } from "@/components/ui/toolbar-control";
 import type { SharedAgentConversationTarget } from "@/lib/agents/chat/sharedAgentConversation";
-import {
-	type SharedConversationAccount,
-	sharedConversationAccounts,
-} from "@/lib/agents/chat/sharedConversationAccounts";
+import { sharedConversationAccounts } from "@/lib/agents/chat/sharedConversationAccounts";
+import type { AccountChoice } from "@/lib/agents/registeredLoginAccounts";
 import { t } from "@/lib/i18n";
 import type { Provider } from "@/types";
 
@@ -40,7 +38,7 @@ export function SharedConversationAccountMenu({
 }) {
 	const localAccounts = useSharedConversationAccountsState();
 	const local = target.authority.target.source === "local";
-	const [accounts, setAccounts] = useState<SharedConversationAccount[]>();
+	const [accounts, setAccounts] = useState<AccountChoice[]>();
 	const [loadError, setLoadError] = useState(false);
 	const [revision, setRevision] = useState(0);
 	const [manageOpen, setManageOpen] = useState(false);
