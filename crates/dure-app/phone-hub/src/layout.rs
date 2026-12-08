@@ -162,10 +162,11 @@ impl SidebarLayout {
 
     /// What a hub keeps of this layout once its screen is gone (#1246):
     /// every seat and the group order, each seat with only the presentation
-    /// that holds without a screen ([`kept_presentation`]), and each remote
-    /// box by its id and name, so a phone hears it is out of reach rather
-    /// than seeing it vanish. How to reach a box, and the chat agents'
-    /// backend profiles, are the screen's, so they go with it.
+    /// that holds without a screen ([`kept_presentation`]), each remote box
+    /// by its id and name, and each chat agent by its ids, so a phone hears
+    /// that a box or an agent only the screen reaches is out of reach rather
+    /// than seeing it vanish. How to reach a box is the screen's, so it goes
+    /// with it.
     #[must_use]
     pub fn kept(&self) -> Self {
         Self {
@@ -196,7 +197,7 @@ impl SidebarLayout {
                     ssh: None,
                 })
                 .collect(),
-            chat_agents: Vec::new(),
+            chat_agents: self.chat_agents.clone(),
         }
     }
 
@@ -458,7 +459,7 @@ mod tests {
             serde_json::json!([{ "id": "box-1", "name": "Box" }]),
             "a remote box is kept by its name, not how the screen reaches it"
         );
-        assert!(kept.chat_agents.is_empty());
+        assert_eq!(kept.chat_agents, layout.chat_agents);
         assert_eq!(
             kept.placements["session"].presentation,
             Some(
