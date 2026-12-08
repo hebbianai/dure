@@ -19,6 +19,7 @@ use crate::disk::Floors;
 use crate::error::StoreError;
 use crate::facts::Facts;
 use crate::file;
+use crate::id::RandomIds;
 
 /// How many requests wait for the thread before whoever sends another has
 /// to wait to send it.
@@ -26,8 +27,6 @@ const WAITING: usize = 64;
 
 /// What the store needs of whoever runs the organization.
 pub struct Ports {
-    /// Where new records get their ids.
-    pub ids: Box<dyn IdSource + Send>,
     /// Told what a request stored, once it is stored and before it is
     /// answered: to wake whoever watches what was logged, and to send the
     /// alerts, which are kept nowhere. It is told whether or not anybody
@@ -201,6 +200,7 @@ pub(crate) struct Organization {
     directory: PathBuf,
     policy: Policy,
     ports: Ports,
+    pub(crate) ids: Box<dyn IdSource + Send>,
     pub(crate) floors: Floors,
 }
 
@@ -212,6 +212,7 @@ impl Organization {
             directory,
             policy: Policy::v1(),
             ports,
+            ids: Box::new(RandomIds),
             floors: Floors::default(),
         }
     }
@@ -246,7 +247,7 @@ impl Organization {
             facts: &facts,
             organization: &self.id,
         };
-        let Served { answer, changes } = decide(&host, self.ports.ids.as_mut());
+        let Served { answer, changes } = decide(&host, self.ids.as_mut());
         facts.finish()?;
         apply(&transaction, &self.id, &changes)?;
         transaction.commit()?;

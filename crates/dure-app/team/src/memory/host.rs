@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 
 use crate::admission::{Counter, CounterKey, Limit, LimitPlace, kibibytes};
 use crate::audit::{AuditEntry, AuditRecord, Window};
@@ -62,10 +63,15 @@ pub struct MemoryHost {
     written: usize,
 }
 
-/// Ids that count up, so the order of ids is the order of creation.
+/// Ids that count up, so that a test does the same each time and the order
+/// of ids is the order of creation.
+///
+/// Every copy goes on from the same count. So a host that is put back to an
+/// older copy gives no id again, as one whose ids are random does not. A
+/// host that is kept anywhere needs random ones ([`IdSource`]).
 #[derive(Clone, Debug, Default)]
 pub struct Ids {
-    counted: u64,
+    counted: Arc<Mutex<u64>>,
     /// The id the next conversation gets, when whoever runs the host chose
     /// one for it ([`MemoryHost::run_naming`]).
     conversation: Option<ResourceId>,
@@ -73,8 +79,9 @@ pub struct Ids {
 
 impl Ids {
     fn next(&mut self, prefix: &str) -> String {
-        self.counted += 1;
-        format!("{prefix}-{:06}", self.counted)
+        let mut counted = self.counted.lock().expect("no count was left half done");
+        *counted += 1;
+        format!("{prefix}-{counted:06}")
     }
 }
 
@@ -181,7 +188,6 @@ impl MemoryHost {
             organization: &self.organization,
         };
         let Served { answer, changes } = serve_command(&host, &mut ids, caller, command);
-        self.ids = ids;
         self.apply(changes);
         answer
     }

@@ -450,7 +450,6 @@ async fn a_fault_of_whoever_is_told_is_not_the_request_s() {
     harbor(&directory).await.close().await.expect("closed");
     let ports = Ports {
         stored: Box::new(|changes| panic!("told of {} changes", changes.len())),
-        ..Runner::default().ports()
     };
     let store = TeamStore::open(directory.path(), org(HARBOR), ports).await;
     let store = store.expect("opened");

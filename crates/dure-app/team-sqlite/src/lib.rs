@@ -19,6 +19,7 @@ mod disk;
 mod error;
 mod facts;
 mod file;
+mod id;
 mod row;
 mod statement;
 mod store;
