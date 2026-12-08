@@ -259,6 +259,11 @@ impl Organizations {
         }
     }
 
+    /// Where the records are.
+    pub(super) fn directory(&self) -> &Path {
+        &self.directory
+    }
+
     /// Keeps the record of an organization this device just joined or
     /// created. An organization it already holds is never replaced: its id
     /// is the host's choice, and the keys made for it stay with the first.

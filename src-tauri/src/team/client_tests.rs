@@ -1,8 +1,6 @@
 use std::collections::VecDeque;
-use std::sync::Arc;
 
 use base64::Engine as _;
-
 use dure_team::conversation::Range;
 use dure_team::id::{DeviceId, OrgId, PrincipalId, ResourceId};
 use serde_json::json;
@@ -16,7 +14,7 @@ const PIN_DIGEST: [u8; 32] = [7; 32];
 
 /// What the test's host does on one call.
 struct Step {
-    /// Whether the hello went out: the hub client signs once the TLS
+    /// Whether the hub client asks for the hello's token: once the TLS
     /// session is up, and not when the host was never reached.
     signs: bool,
     opened: Option<Vec<u8>>,
@@ -35,7 +33,8 @@ struct Seen {
 }
 
 /// A host of the test's own: it answers each call as its script says and
-/// keeps what it was sent.
+/// keeps what it was sent. Like the hub client, it reports a frame out of
+/// place as a protocol error, and it sends nothing when no token came.
 #[derive(Clone)]
 struct TestHost {
     script: Arc<Mutex<VecDeque<Step>>>,
@@ -75,7 +74,15 @@ impl TestHost {
             .expect("a step for every call");
         if step.signs {
             let exported = [host.organization_id.len() as u8; 32];
-            let token = sign(&exported).expect("a token");
+            let token = match sign(&exported) {
+                Ok(token) => token,
+                Err(text) => {
+                    return Called {
+                        opened: None,
+                        ended: Err(HubClientError::NotSigned(text)),
+                    }
+                }
+            };
             let organization = OrgId::new(host.organization_id.as_str()).unwrap();
             let kept = self.organizations.find(&organization).unwrap().unwrap();
             self.seen.lock().unwrap().push(Seen {
@@ -114,10 +121,14 @@ fn frame(value: Value) -> Vec<u8> {
     serde_json::to_vec(&value).unwrap()
 }
 
+fn open(uses: u64) -> Option<Vec<u8>> {
+    Some(frame(json!({ "frame": "open", "uses": uses })))
+}
+
 fn opens(uses: u64, ended: Value) -> Step {
     Step {
         signs: true,
-        opened: Some(frame(json!({ "frame": "open", "uses": uses }))),
+        opened: open(uses),
         ended: Ok(frame(ended)),
     }
 }
@@ -143,6 +154,10 @@ fn unreachable() -> Step {
         opened: None,
         ended: Err(HubClientError::Unreachable("no route".into())),
     }
+}
+
+fn out_of_place() -> HubClientError {
+    HubClientError::Protocol("the host sent something else".into())
 }
 
 /// An organization this device joined, with keys of its own.
@@ -195,8 +210,23 @@ fn timeline() -> Query {
     }
 }
 
-fn ask(client: &DeviceClient, member: &Member) -> Result<Answered<Value>, ClientError> {
+fn ask(client: &DeviceClient, member: &Member) -> Result<Answered<Value>, Failed> {
     client.query(&member.kept, &["conversations.read.v1"], &timeline())
+}
+
+fn failed(error: ClientError, key_use: Option<Use>) -> Result<Answered<Value>, Failed> {
+    Err(Failed { error, key_use })
+}
+
+fn post(client_id: &ClientId, body: String) -> Command {
+    Command::Post {
+        conversation: ResourceId::new("general").unwrap(),
+        thread: None,
+        body,
+        mentions: Vec::new(),
+        attachments: Vec::new(),
+        client_id: client_id.clone(),
+    }
 }
 
 /// The count as a record keeps it, after these hellos were sent and none
@@ -262,6 +292,33 @@ fn a_count_the_apps_own_hellos_do_not_explain_is_a_use_somewhere_else() {
 }
 
 #[test]
+fn a_use_somewhere_else_is_told_when_the_call_is_cut_after_the_open() {
+    let member = member();
+    let host = TestHost::new(
+        &member.organizations,
+        [
+            Step {
+                signs: true,
+                opened: open(3),
+                ended: Err(HubClientError::ConnectionLost),
+            },
+            answers(4),
+        ],
+    );
+    let client = client(&member, &host);
+
+    assert_eq!(
+        ask(&client, &member),
+        failed(
+            ClientError::Hub(HubClientError::ConnectionLost),
+            Some(Use::Elsewhere)
+        )
+    );
+    // It is told once.
+    assert_eq!(ask(&client, &member).unwrap().key_use, Use::Own);
+}
+
+#[test]
 fn a_hello_whose_answer_was_lost_explains_the_next_count() {
     let member = member();
     let host = TestHost::new(&member.organizations, [lost(), answers(2), answers(4)]);
@@ -269,7 +326,7 @@ fn a_hello_whose_answer_was_lost_explains_the_next_count() {
 
     assert_eq!(
         ask(&client, &member),
-        Err(ClientError::Hub(HubClientError::ConnectionLost))
+        failed(ClientError::Hub(HubClientError::ConnectionLost), None)
     );
     assert_eq!(ask(&client, &member).unwrap().key_use, Use::Own);
     // Once a count took it in, it explains nothing more.
@@ -284,7 +341,10 @@ fn nothing_is_counted_or_written_for_a_host_never_reached() {
 
     assert!(matches!(
         ask(&client, &member),
-        Err(ClientError::Hub(HubClientError::Unreachable(_)))
+        Err(Failed {
+            error: ClientError::Hub(HubClientError::Unreachable(_)),
+            key_use: None,
+        })
     ));
     assert_eq!(
         member
@@ -299,6 +359,31 @@ fn nothing_is_counted_or_written_for_a_host_never_reached() {
 }
 
 #[test]
+fn nothing_is_counted_or_sent_when_the_key_cannot_sign() {
+    let member = member();
+    member
+        .organizations
+        .keys(&member.kept)
+        .unwrap()
+        .forget()
+        .unwrap();
+    let host = TestHost::new(&member.organizations, [answers(1)]);
+
+    assert_eq!(
+        ask(&client(&member, &host), &member),
+        failed(ClientError::NotSigned, None)
+    );
+    assert!(host.seen().is_empty());
+    assert_eq!(
+        member
+            .organizations
+            .find(&member.kept.joined().organization)
+            .unwrap(),
+        Some(member.kept.clone())
+    );
+}
+
+#[test]
 fn the_count_outlives_the_app() {
     let member = member();
     let host = TestHost::new(&member.organizations, [answers(1), lost()]);
@@ -306,6 +391,7 @@ fn the_count_outlives_the_app() {
     assert_eq!(ask(&before, &member).unwrap().key_use, Use::Own);
     assert!(ask(&before, &member).is_err());
     drop(before);
+    quit(&member.organizations);
 
     // The host counted the hello whose answer was lost, and then this one.
     host.then(answers(3));
@@ -315,6 +401,18 @@ fn the_count_outlives_the_app() {
     // One more that the app did not send is someone else's.
     host.then(answers(5));
     assert_eq!(ask(&after, &member).unwrap().key_use, Use::Elsewhere);
+}
+
+#[test]
+fn two_clients_over_one_home_share_their_count() {
+    let member = member();
+    let host = TestHost::new(&member.organizations, [answers(1), answers(2), answers(3)]);
+    let first = client(&member, &host);
+    let second = client(&member, &host);
+
+    assert_eq!(ask(&first, &member).unwrap().key_use, Use::Own);
+    assert_eq!(ask(&second, &member).unwrap().key_use, Use::Own);
+    assert_eq!(ask(&first, &member).unwrap().key_use, Use::Own);
 }
 
 #[test]
@@ -328,14 +426,7 @@ fn a_change_carries_the_devices_word_over_the_bytes_it_sent() {
         )],
     );
     let client_id = ClientId::new("c-1").unwrap();
-    let post = Command::Post {
-        conversation: ResourceId::new("general").unwrap(),
-        thread: None,
-        body: "hello".into(),
-        mentions: Vec::new(),
-        attachments: Vec::new(),
-        client_id: client_id.clone(),
-    };
+    let post = post(&client_id, "hello".into());
 
     let replied = client(&member, &host)
         .command(&member.kept, &["messages.post.v1"], &post, &client_id)
@@ -376,6 +467,18 @@ fn a_change_carries_the_devices_word_over_the_bytes_it_sent() {
 }
 
 #[test]
+fn a_change_too_large_for_its_frame_is_never_sent() {
+    let member = member();
+    let host = TestHost::new(&member.organizations, []);
+    let client_id = ClientId::new("c-1").unwrap();
+    let post = post(&client_id, "\"".repeat(40 * 1024));
+
+    let refused = client(&member, &host).command(&member.kept, &[], &post, &client_id);
+    assert_eq!(refused, Err(ClientError::TooLarge.into()));
+    assert!(host.seen().is_empty());
+}
+
+#[test]
 fn a_refusal_in_place_of_the_open_is_the_hosts_and_its_hello_counts() {
     let member = member();
     let refused = json!({ "frame": "refused", "document": { "refused": "busy" } });
@@ -395,7 +498,7 @@ fn a_refusal_in_place_of_the_open_is_the_hosts_and_its_hello_counts() {
 
     assert_eq!(
         ask(&client, &member),
-        Err(ClientError::Refused(json!({ "refused": "busy" })))
+        failed(ClientError::Refused(json!({ "refused": "busy" })), None)
     );
     assert_eq!(ask(&client, &member).unwrap().key_use, Use::Own);
     // Once a count took it in, it explains nothing more.
@@ -411,20 +514,24 @@ fn a_refusal_after_the_open_still_takes_the_hosts_count() {
         [
             Step {
                 signs: true,
-                opened: Some(frame(json!({ "frame": "open", "uses": 4 }))),
+                opened: open(1),
                 ended: Err(HubClientError::Refused(frame(refused))),
             },
-            answers(5),
+            answers(2),
+            answers(4),
         ],
     );
     let client = client(&member, &host);
 
     assert_eq!(
         ask(&client, &member),
-        Err(ClientError::Refused(json!({ "refused": "frozen" })))
+        failed(
+            ClientError::Refused(json!({ "refused": "frozen" })),
+            Some(Use::Own)
+        )
     );
-    // The count of 4 was taken: the next one is the app's own.
     assert_eq!(ask(&client, &member).unwrap().key_use, Use::Own);
+    assert_eq!(ask(&client, &member).unwrap().key_use, Use::Elsewhere);
 }
 
 #[test]
@@ -433,27 +540,40 @@ fn a_frame_out_of_place_is_no_answer() {
     let host = TestHost::new(
         &member.organizations,
         [
+            // An open without the count a device's session has.
             Step {
                 signs: true,
                 opened: Some(frame(json!({ "frame": "open" }))),
                 ended: Ok(frame(json!({ "frame": "answer", "document": {} }))),
             },
-            opens(
-                2,
-                json!({ "frame": "reply", "document": { "reply": "done" } }),
-            ),
+            // A reply to a question.
             Step {
                 signs: true,
-                opened: Some(frame(json!({ "frame": "quiet", "cursor": "c-1" }))),
-                ended: Ok(frame(json!({ "frame": "answer", "document": {} }))),
+                opened: open(2),
+                ended: Err(out_of_place()),
             },
+            // Something else where the open belongs.
+            Step {
+                signs: true,
+                opened: None,
+                ended: Err(out_of_place()),
+            },
+            // An answer without its document.
+            opens(3, json!({ "frame": "answer" })),
         ],
     );
     let client = client(&member, &host);
 
-    assert_eq!(ask(&client, &member), Err(ClientError::Frame));
-    assert_eq!(ask(&client, &member), Err(ClientError::Frame));
-    assert_eq!(ask(&client, &member), Err(ClientError::Frame));
+    assert_eq!(ask(&client, &member), failed(ClientError::Frame, None));
+    assert_eq!(
+        ask(&client, &member),
+        failed(ClientError::Frame, Some(Use::Own))
+    );
+    assert_eq!(ask(&client, &member), failed(ClientError::Frame, None));
+    assert_eq!(
+        ask(&client, &member),
+        failed(ClientError::Frame, Some(Use::Own))
+    );
 }
 
 #[test]
