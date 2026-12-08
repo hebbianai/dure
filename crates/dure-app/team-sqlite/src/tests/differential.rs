@@ -15,6 +15,7 @@ use dure_team::id::{
     AttachmentId, ClientId, DeliveryId, DeviceId, HomeId, LimitKind, OrgId, PrincipalId,
     ResourceId, RoleName,
 };
+use dure_team::memory::MemoryHost;
 use dure_team::policy::Context;
 use dure_team::resource::{ResourceRef, Scope};
 
@@ -45,21 +46,32 @@ impl Draw {
     }
 }
 
-/// What the script knows of what it made so far, to ask about again.
+/// What the script knows of what it made so far, to ask about again. Most
+/// of what it asks is asked by someone who may, so that most of it happens.
 struct Script {
     draw: Draw,
     now_ms: i64,
     clients: u64,
     conversations: Vec<ResourceId>,
+    members: BTreeMap<ResourceId, BTreeSet<PrincipalId>>,
     /// Who wrote each message of each conversation, oldest first.
     authors: BTreeMap<ResourceId, Vec<PrincipalId>>,
     sent: Vec<(Caller, Command)>,
 }
 
 const NAMES: &[&str] = &[
-    "general", "General", "random", "plans", "ops", "a b", " ", "",
+    "general",
+    "General",
+    "random",
+    "plans",
+    "ops",
+    "a b",
+    "日本語",
+    " ",
+    "",
 ];
 const EMOJI: &[&str] = &["+1", "🎉", "eyes", "ship_it", "❤️", "👀", "not one"];
+const SAID: &[&str] = &["hello", "Привет, 世界", "a\nb", "' OR 1=1; --", "%_"];
 
 impl Script {
     fn new(seed: u64) -> Self {
@@ -67,10 +79,16 @@ impl Script {
             draw: Draw(seed),
             now_ms: NOW,
             clients: 0,
-            conversations: vec![ResourceId::new("no-such").expect("an id")],
+            conversations: Vec::new(),
+            members: BTreeMap::new(),
             authors: BTreeMap::new(),
             sent: Vec::new(),
         }
+    }
+
+    /// Whether to ask for something that will not do.
+    fn astray(&mut self) -> bool {
+        self.draw.one_in(20)
     }
 
     /// Time passes, and now and then the clock is set back.
@@ -82,43 +100,57 @@ impl Script {
         }
     }
 
-    fn caller(&mut self) -> Caller {
-        // Mostly those who are in, so that most of what is asked happens.
-        let active = ["prn-mina", "prn-theo", "prn-zoe", "prn-vera"].map(principal);
-        let who = if self.draw.one_in(12) {
-            people()
-        } else {
-            active.to_vec()
-        };
-        let device = self
-            .draw
-            .one_in(4)
-            .then(|| self.draw.of(&devices()).clone());
+    fn caller(&mut self, principal: PrincipalId) -> Caller {
+        let device = self.astray().then(|| self.draw.of(&devices()).clone());
         let home = self
             .draw
             .one_in(6)
             .then(|| HomeId::new("home-theo").expect("a home"));
         Caller {
-            principal: self.draw.of(&who).clone(),
+            principal,
             device,
             home,
             acting: None,
             context: Context {
                 now_ms: self.now_ms,
-                attested: !self.draw.one_in(5),
+                attested: !self.astray(),
             },
         }
     }
 
+    /// Someone who takes part in Harbor, or now and then anyone at all.
     fn person(&mut self) -> PrincipalId {
-        self.draw.of(&people()).clone()
+        let taking_part = ["prn-mina", "prn-theo", "prn-zoe"].map(principal);
+        if self.draw.one_in(6) {
+            self.draw.of(&people()).clone()
+        } else {
+            self.draw.of(&taking_part).clone()
+        }
+    }
+
+    /// Someone in the conversation, if anyone is.
+    fn member(&mut self, conversation: &ResourceId) -> PrincipalId {
+        let members: Vec<_> = self
+            .members
+            .get(conversation)
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect();
+        if members.is_empty() {
+            self.person()
+        } else {
+            self.draw.of(&members).clone()
+        }
     }
 
     /// Mostly one of the first few, so that something goes on there.
     fn conversation(&mut self) -> ResourceId {
-        let busy = self.conversations.len().min(4);
         let all = self.conversations.len();
-        let among = if self.draw.one_in(3) { all } else { busy };
+        if all == 0 || self.astray() {
+            return ResourceId::new("no-such").expect("an id");
+        }
+        let among = if self.draw.one_in(3) { all } else { all.min(4) };
         self.conversations[self.draw.below(among)].clone()
     }
 
@@ -126,10 +158,9 @@ impl Script {
     fn message(&mut self) -> (ResourceId, u64) {
         let conversation = self.conversation();
         let newest = self.authors.get(&conversation).map_or(0, Vec::len) as u64;
-        let seq = if self.draw.one_in(15) {
-            *self
-                .draw
-                .of(&[0, newest + 1, u64::MAX, i64::MAX as u64 + 1])
+        let seq = if self.astray() {
+            let none = [0, newest + 1, u64::MAX, i64::MAX as u64 + 1];
+            *self.draw.of(&none)
         } else {
             1 + self.draw.below(newest.max(1) as usize) as u64
         };
@@ -175,22 +206,31 @@ impl Script {
             }
             return (asks, command);
         }
-        let (mut asks, command) = (self.caller(), self.command());
-        // What only one person may do is mostly asked by that person.
+        let command = self.command();
         let entitled = match &command {
             Command::Edit {
                 conversation, seq, ..
             }
             | Command::Delete { conversation, seq } => self.author(conversation, *seq),
-            Command::Moderate { .. } => Some(principal("prn-mina")),
+            Command::Moderate { .. } | Command::SetLimit { .. } => Some(principal("prn-mina")),
+            Command::Post { conversation, .. }
+            | Command::Leave { conversation }
+            | Command::AddMember { conversation, .. }
+            | Command::React { conversation, .. }
+            | Command::MarkRead { conversation, .. }
+            | Command::FollowThread { conversation, .. }
+            | Command::OpenDm {
+                via: conversation, ..
+            } => Some(self.member(conversation)),
             _ => None,
         };
-        if let Some(entitled) = entitled.filter(|_| !self.draw.one_in(3)) {
-            asks.principal = entitled;
-            asks.device = None;
-        }
-        self.sent.push((asks.clone(), command.clone()));
-        (asks, command)
+        let asks = match entitled.filter(|_| !self.astray()) {
+            Some(entitled) => entitled,
+            None => self.person(),
+        };
+        let sent = (self.caller(asks), command);
+        self.sent.push(sent.clone());
+        sent
     }
 
     fn author(&self, conversation: &ResourceId, seq: u64) -> Option<PrincipalId> {
@@ -200,8 +240,8 @@ impl Script {
 
     fn command(&mut self) -> Command {
         let (conversation, seq) = self.message();
-        match self.draw.below(37) {
-            0..3 => Command::CreateChannel {
+        match self.draw.below(64) {
+            0..4 => Command::CreateChannel {
                 name: self.draw.of(NAMES).to_string(),
                 visibility: *self.draw.of(&[
                     Visibility::Open,
@@ -211,51 +251,61 @@ impl Script {
                 ]),
                 client_id: self.client(),
             },
-            3..5 => Command::OpenDm {
+            4..7 => Command::OpenDm {
                 with: self.person(),
                 via: conversation,
             },
-            5..8 => Command::Join { conversation },
-            8 => Command::Leave { conversation },
-            9..11 => Command::AddMember {
+            7..12 => Command::Join { conversation },
+            12..14 => Command::Leave { conversation },
+            14..17 => Command::AddMember {
                 conversation,
                 person: self.person(),
             },
-            11..20 => {
+            17..35 => {
                 let thread = self.draw.one_in(2).then_some(seq);
-                let named = self.draw.below(4);
+                let named = self.draw.below(3);
+                let mentions = (0..named).map(|_| {
+                    if self.astray() {
+                        self.person()
+                    } else {
+                        self.member(&conversation)
+                    }
+                });
+                let mentions = mentions.collect();
+                let body = if self.astray() {
+                    *self.draw.of(&["", "x\u{0}"])
+                } else {
+                    *self.draw.of(SAID)
+                };
                 Command::Post {
                     conversation,
                     thread,
-                    body: self
-                        .draw
-                        .of(&["hello", "Привет, 世界", "a\nb", "", "x\u{0}"])
-                        .to_string(),
-                    mentions: (0..named).map(|_| self.person()).collect(),
+                    body: body.to_string(),
+                    mentions,
                     attachments: Vec::new(),
                     client_id: self.client(),
                 }
             }
-            20..22 => Command::Edit {
+            35..39 => Command::Edit {
                 conversation,
                 seq,
                 body: "said better".to_string(),
             },
-            22 => Command::Delete { conversation, seq },
-            23..27 => Command::Moderate { conversation, seq },
-            27..31 => Command::React {
+            39..41 => Command::Delete { conversation, seq },
+            41..47 => Command::Moderate { conversation, seq },
+            47..54 => Command::React {
                 conversation,
                 seq,
                 emoji: self.draw.of(EMOJI).to_string(),
                 on: !self.draw.one_in(3),
             },
-            31..33 => Command::MarkRead { conversation, seq },
-            33 => Command::FollowThread {
+            54..57 => Command::MarkRead { conversation, seq },
+            57..60 => Command::FollowThread {
                 conversation,
                 seq,
                 on: self.draw.one_in(2),
             },
-            34..36 => {
+            60..63 => {
                 let (limit, place, to) = self.limit();
                 Command::SetLimit { limit, place, to }
             }
@@ -298,7 +348,13 @@ impl Script {
         *self.draw.of(&[0, 1, 2, 3, 50, usize::MAX])
     }
 
-    fn query(&mut self) -> Query {
+    /// Who asks what. Anyone asks: what they may not see is compared too.
+    fn question(&mut self, memory: &MemoryHost) -> (Caller, Query) {
+        let asks = self.person();
+        (self.caller(asks), self.query(memory))
+    }
+
+    fn query(&mut self, memory: &MemoryHost) -> Query {
         let (conversation, seq) = self.message();
         let limit = self.size();
         match self.draw.below(9) {
@@ -321,7 +377,14 @@ impl Script {
                 resource: match self.draw.below(4) {
                     0 => resource("organization", HARBOR),
                     1 => resource("conversation", conversation.as_str()),
-                    2 => resource("message", &format!("msg-{:06}", 1 + self.draw.below(400))),
+                    2 => {
+                        let message = memory.message(&conversation, seq);
+                        let id = message.map(|message| message.id);
+                        resource(
+                            "message",
+                            id.as_ref().map_or("msg-none", ResourceId::as_str),
+                        )
+                    }
                     _ => ResourceRef {
                         scope: Scope::Organization(org("org-other")),
                         ..resource("conversation", conversation.as_str())
@@ -340,23 +403,49 @@ impl Script {
     }
 
     fn learn(&mut self, asks: &Caller, command: &Command, reply: &Reply) {
+        let person = &asks.principal;
+        if let Reply::Conversation { id } = reply
+            && !self.conversations.contains(id)
+        {
+            self.conversations.push(id.clone());
+            let with = match command {
+                Command::OpenDm { with, .. } => Some(with),
+                _ => None,
+            };
+            let members = std::iter::once(person).chain(with).cloned().collect();
+            self.members.insert(id.clone(), members);
+        }
         match (command, reply) {
-            (_, Reply::Conversation { id }) if !self.conversations.contains(id) => {
-                self.conversations.push(id.clone());
+            (Command::Join { conversation }, _) => self.enter(conversation, person),
+            (
+                Command::AddMember {
+                    conversation,
+                    person,
+                },
+                _,
+            ) => self.enter(conversation, person),
+            (Command::Leave { conversation }, _) => {
+                let members = self.members.entry(conversation.clone()).or_default();
+                members.remove(person);
             }
             (Command::Post { conversation, .. }, Reply::Posted { seq, .. }) => {
                 let authors = self.authors.entry(conversation.clone()).or_default();
                 if *seq > authors.len() as u64 {
-                    authors.push(asks.principal.clone());
+                    authors.push(person.clone());
                 }
             }
             _ => {}
         }
     }
+
+    fn enter(&mut self, conversation: &ResourceId, person: &PrincipalId) {
+        let members = self.members.entry(conversation.clone()).or_default();
+        members.insert(person.clone());
+    }
 }
 
 /// How many commands each script sends. Each is followed by three queries.
-const STEPS: usize = 350;
+const STEPS: usize = 400;
 
 /// The name of a command, a query or a refusal: its first word as printed.
 fn name_of(value: &impl std::fmt::Debug) -> String {
@@ -368,11 +457,21 @@ fn name_of(value: &impl std::fmt::Debug) -> String {
         .to_string()
 }
 
+/// What a command that was carried out is counted as.
+fn done(command: &Command) -> String {
+    match command {
+        Command::Post {
+            thread: Some(_), ..
+        } => "Reply".to_string(),
+        _ => name_of(command),
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_same_requests_get_the_same_answers() {
-    let mut carried_out = BTreeSet::new();
+    let mut carried_out: BTreeMap<String, usize> = BTreeMap::new();
+    let mut answered: BTreeMap<String, usize> = BTreeMap::new();
     let mut refused = BTreeSet::new();
-    let mut answered = BTreeSet::new();
     for seed in [7, 1_404, 90_210] {
         let mut both = Both::harbor().await;
         both.apply(odd_rows()).await;
@@ -382,7 +481,7 @@ async fn the_same_requests_get_the_same_answers() {
             let (asks, command) = script.request();
             match both.run(&asks, &command).await {
                 Ok(reply) => {
-                    carried_out.insert(name_of(&command));
+                    *carried_out.entry(done(&command)).or_default() += 1;
                     script.learn(&asks, &command, &reply);
                 }
                 Err(refusal) => {
@@ -390,10 +489,9 @@ async fn the_same_requests_get_the_same_answers() {
                 }
             }
             for _ in 0..3 {
-                let asks = script.caller();
-                let query = script.query();
+                let (asks, query) = script.question(&both.memory);
                 if both.ask(&asks, &query).await.is_ok() {
-                    answered.insert(name_of(&query));
+                    *answered.entry(name_of(&query)).or_default() += 1;
                 }
             }
             // Halfway, the host is stopped and started again.
@@ -404,15 +502,16 @@ async fn the_same_requests_get_the_same_answers() {
         }
         compare(&both, &script).await;
     }
-    // The scripts did what they are meant to compare.
-    let names = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
-    let commands: BTreeSet<String> = names(&[
+    // Two hosts that refuse everything agree about everything. Each thing
+    // there is to do was done, and more than once.
+    for command in [
         "CreateChannel",
         "OpenDm",
         "Join",
         "Leave",
         "AddMember",
         "Post",
+        "Reply",
         "Edit",
         "Delete",
         "Moderate",
@@ -420,17 +519,21 @@ async fn the_same_requests_get_the_same_answers() {
         "MarkRead",
         "FollowThread",
         "SetLimit",
-    ]);
-    assert_eq!(carried_out, commands);
-    let queries: BTreeSet<String> = names(&[
+    ] {
+        let times = carried_out.get(command).copied().unwrap_or(0);
+        assert!(times >= 10, "{command}: {times} in {carried_out:?}");
+    }
+    for query in [
         "Conversations",
         "Timeline",
         "Thread",
         "Granted",
         "Watch",
         "Audit",
-    ]);
-    assert_eq!(answered, queries);
+    ] {
+        let times = answered.get(query).copied().unwrap_or(0);
+        assert!(times >= 10, "{query}: {times} in {answered:?}");
+    }
     for refusal in ["Denied", "NameTaken", "ClientIdReused", "UnknownMessage"] {
         assert!(refused.contains(refusal), "{refusal} in {refused:?}");
     }
@@ -474,7 +577,7 @@ async fn compare(both: &Both, script: &Script) {
         .conversations
         .iter()
         .cloned()
-        .chain([ResourceId::new("cnv-odd").expect("an id")])
+        .chain(["cnv-odd", "no-such"].map(|id| ResourceId::new(id).expect("an id")))
         .collect();
     let clients: Vec<ClientId> = (1..=script.clients + 1)
         .map(|client| ClientId::new(format!("c-{client}")).expect("an id"))
@@ -509,7 +612,11 @@ fn policy_lookups(memory: &dyn HostFacts, store: &dyn HostFacts, conversations: 
         resource("agent", "prn-agent"),
         resource("session", "no-such-kind"),
     ];
-    objects.extend((0..60).map(|id| resource("message", &format!("msg-{id:06}"))));
+    let messages = conversations
+        .iter()
+        .flat_map(|id| memory.timeline(id, Range::Latest, 8));
+    objects.extend(messages.map(|message| resource("message", message.id.as_str())));
+    objects.push(resource("message", "msg-none"));
     objects.extend(
         conversations
             .iter()
@@ -763,26 +870,11 @@ fn host_lookups(
 async fn a_watcher_behind_what_is_kept_of_the_log_gets_the_same() {
     let mut both = Both::harbor().await;
     let mina = caller("prn-mina", NOW);
-    let create = Command::CreateChannel {
-        name: "general".to_string(),
-        visibility: Visibility::Open,
-        client_id: ClientId::new("c-general").expect("an id"),
-    };
-    let made = both.run(&mina, &create).await;
-    let Ok(Reply::Conversation { id }) = made else {
-        panic!("general is made: {made:?}");
-    };
+    let id = both.general().await;
     let posts = MAX_BEHIND + 40;
     for number in 0..posts {
-        let post = Command::Post {
-            conversation: id.clone(),
-            thread: None,
-            body: format!("number {number}"),
-            mentions: Vec::new(),
-            attachments: Vec::new(),
-            client_id: ClientId::new(format!("p-{number}")).expect("an id"),
-        };
-        both.run(&mina, &post).await.expect("posted");
+        both.post("prn-mina", &id, None, &format!("number {number}"))
+            .await;
     }
     let kept: i64 = both
         .store
@@ -812,4 +904,38 @@ async fn a_watcher_behind_what_is_kept_of_the_log_gets_the_same() {
         )
         .await;
     assert!(matches!(denied, Err(Refusal::Denied(_))), "{denied:?}");
+}
+
+/// Whoever says again that they follow a thread is the last who did, and
+/// whoever stops is not counted.
+#[tokio::test]
+async fn followers_come_in_the_order_they_last_said_so() {
+    let mut both = Both::harbor().await;
+    let general = both.general().await;
+    for person in ["prn-theo", "prn-zoe"] {
+        let join = Command::Join {
+            conversation: general.clone(),
+        };
+        both.run(&caller(person, NOW), &join).await.expect("joined");
+    }
+    both.post("prn-mina", &general, None, "a thread").await;
+    let said = [
+        ("prn-theo", true),
+        ("prn-zoe", true),
+        ("prn-theo", false),
+        ("prn-theo", true),
+        ("prn-mina", false),
+    ];
+    for (person, on) in said {
+        let follow = Command::FollowThread {
+            conversation: general.clone(),
+            seq: 1,
+            on,
+        };
+        both.run(&caller(person, NOW), &follow).await.expect("said");
+    }
+    let memory = both.memory.followers(&general, 1, 9);
+    let store = look(&both.store, move |facts| facts.followers(&general, 1, 9)).await;
+    assert_eq!(store.expect("looked up"), memory);
+    assert_eq!(memory, ["prn-zoe", "prn-theo"].map(principal));
 }

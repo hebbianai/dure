@@ -3,12 +3,13 @@
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use dure_team::conversation::Visibility;
 use dure_team::host::{
     Answer, Caller, Change, Command, HostFacts, IdSource, Query, Refusal, Reply, Served,
 };
 use dure_team::id::{
-    AttachmentId, DeliveryId, DeviceId, OrgId, PrincipalId, PrincipalKind, RelationId, ResourceId,
-    ResourceKind, RoleName,
+    AttachmentId, ClientId, DeliveryId, DeviceId, OrgId, PrincipalId, PrincipalKind, RelationId,
+    ResourceId, ResourceKind, RoleName,
 };
 use dure_team::memory::{Ids, MemoryHost};
 use dure_team::policy::{Condition, Context, Policy, RelationRow, SetRef, Subject};
@@ -114,6 +115,31 @@ pub(super) fn set_row(id: &str, of: &str, role: &str, object: ResourceRef) -> Re
         role: RoleName::new(of).expect("a role"),
     });
     row(id, subject, role, object)
+}
+
+fn client(of: &str, named: &str) -> ClientId {
+    ClientId::new(format!("{of}-{}", named.replace(' ', "-"))).expect("a client id")
+}
+
+/// Makes an open channel.
+pub(super) fn channel(name: &str) -> Command {
+    Command::CreateChannel {
+        name: name.to_string(),
+        visibility: Visibility::Open,
+        client_id: client("channel", name),
+    }
+}
+
+/// Posts `body`, once however often it is sent.
+pub(super) fn post(conversation: &ResourceId, thread: Option<u64>, body: &str) -> Command {
+    Command::Post {
+        conversation: conversation.clone(),
+        thread,
+        body: body.to_string(),
+        mentions: Vec::new(),
+        attachments: Vec::new(),
+        client_id: client("post", body),
+    }
 }
 
 /// Ids that go on counting when the store they are for is opened again.
@@ -326,6 +352,30 @@ impl Both {
             .unwrap_or_else(|error| panic!("{query:?} by {caller:?}: {error}"));
         assert_eq!(served.answer, expected, "{query:?} by {caller:?}");
         expected
+    }
+
+    /// Makes the open channel `general` as Mina.
+    pub(super) async fn general(&mut self) -> ResourceId {
+        let made = self
+            .run(&caller("prn-mina", NOW), &channel("general"))
+            .await;
+        match made {
+            Ok(Reply::Conversation { id }) => id,
+            other => panic!("general is made: {other:?}"),
+        }
+    }
+
+    /// Posts as `person`, who is in the conversation.
+    pub(super) async fn post(
+        &mut self,
+        person: &str,
+        conversation: &ResourceId,
+        thread: Option<u64>,
+        body: &str,
+    ) {
+        let post = post(conversation, thread, body);
+        let posted = self.run(&caller(person, NOW), &post).await;
+        posted.expect("posted");
     }
 
     /// Closes the file and opens it again.

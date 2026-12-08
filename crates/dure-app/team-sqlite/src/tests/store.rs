@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use dure_team::audit::seal;
-use dure_team::conversation::Visibility;
+use dure_team::conversation::Message;
 use dure_team::file::Received;
 use dure_team::host::{Answer, Change, Command, Disk, Query, Refusal, Reply, Served};
 use dure_team::id::{AgentRef, ClientId, HomeId, OrgId, ResourceId};
@@ -11,34 +11,12 @@ use dure_team::resource::{ResourceRef, Scope};
 use dure_team::retention::Retention;
 
 use super::support::{
-    Both, HARBOR, NOW, caller, harbor, look, person_row, principal, resource, set_row, stored,
+    Both, HARBOR, NOW, caller, channel, harbor, look, person_row, post, principal, resource,
+    set_row, stored,
 };
 use crate::disk::Floors;
 use crate::error::StoreError;
 use crate::store::{Organization, TeamStore};
-
-fn client(id: &str) -> ClientId {
-    ClientId::new(id).expect("a client id")
-}
-
-fn channel(name: &str) -> Command {
-    Command::CreateChannel {
-        name: name.to_string(),
-        visibility: Visibility::Open,
-        client_id: client(&format!("c-{name}")),
-    }
-}
-
-fn post(conversation: &ResourceId, body: &str) -> Command {
-    Command::Post {
-        conversation: conversation.clone(),
-        thread: None,
-        body: body.to_string(),
-        mentions: Vec::new(),
-        attachments: Vec::new(),
-        client_id: client(&format!("p-{}", body.replace(' ', "-"))),
-    }
-}
 
 /// Makes `general` as Mina.
 async fn general(store: &TeamStore) -> ResourceId {
@@ -121,7 +99,30 @@ async fn a_change_that_does_not_fit_takes_the_whole_request_with_it() {
         body: "nothing to edit".to_string(),
         edited_at_ms: NOW,
     };
+    let said = |seq, thread_root| {
+        Change::AppendMessage(Message {
+            id: ResourceId::new("msg-unfit").expect("an id"),
+            conversation: general.clone(),
+            seq,
+            thread_root,
+            author: principal("prn-mina"),
+            on_behalf_of: Vec::new(),
+            body: "out of place".to_string(),
+            mentions: Vec::new(),
+            client_id: ClientId::new("p-unfit").expect("an id"),
+            created_at_ms: NOW,
+            edited_at_ms: None,
+            deleted_at_ms: None,
+            replies: 0,
+            not_delivered: Vec::new(),
+            reactions: Vec::new(),
+            attachments: Vec::new(),
+        })
+    };
     let unfit = [
+        // A message that is not the next one, and a reply to none.
+        said(2, None),
+        said(1, Some(7)),
         // Another organization's object, and another's set.
         Change::AddRelation(person_row(
             "r-1",
@@ -186,7 +187,7 @@ async fn a_request_for_what_is_not_kept_fails_and_stores_nothing() {
                 bytes: 1,
                 sha256: "0".repeat(64),
             },
-            client_id: client("u-1"),
+            client_id: ClientId::new("u-1").expect("an id"),
         },
         Command::SetNotifications {
             conversation: None,
@@ -228,7 +229,7 @@ async fn a_row_that_cannot_be_read_answers_nothing() {
     let store = harbor(&directory).await;
     let general = general(&store).await;
     let served = store
-        .run(caller("prn-mina", NOW), post(&general, "hello"))
+        .run(caller("prn-mina", NOW), post(&general, None, "hello"))
         .await;
     assert!(served.expect("served").answer.is_ok());
     let damage = |sql: &'static str| {
@@ -276,24 +277,23 @@ async fn a_row_that_cannot_be_read_answers_nothing() {
 async fn a_full_disk_takes_nothing_that_adds_and_still_takes_things_away() {
     let mut both = Both::harbor().await;
     let mina = caller("prn-mina", NOW);
-    let made = both.run(&mina, &channel("general")).await;
-    let Ok(Reply::Conversation { id }) = made else {
-        panic!("general is made: {made:?}");
-    };
-    both.run(&mina, &post(&id, "before")).await.expect("posted");
+    let id = both.general().await;
+    both.run(&mina, &post(&id, None, "before"))
+        .await
+        .expect("posted");
 
     let disk_with = |files, everything| {
         move |harbor: &mut Organization| harbor.floors = Floors { files, everything }
     };
     both.memory.set_disk(Disk::Low);
     both.store.with(disk_with(u64::MAX, 0)).await;
-    both.run(&mina, &post(&id, "a low disk"))
+    both.run(&mina, &post(&id, None, "a low disk"))
         .await
         .expect("a team can still talk");
 
     both.memory.set_disk(Disk::Full);
     both.store.with(disk_with(u64::MAX, u64::MAX)).await;
-    let more = post(&id, "a full disk");
+    let more = post(&id, None, "a full disk");
     assert_eq!(both.run(&mina, &more).await, Err(Refusal::DiskLow));
     assert_eq!(
         both.run(&mina, &channel("more")).await,

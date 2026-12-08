@@ -1,14 +1,12 @@
 use std::fs;
 use std::path::PathBuf;
 
-use dure_team::host::Command;
-use dure_team::id::ClientId;
 use dure_team::memory::Ids;
 use dure_team::principal::{OrganizationFacts, OrganizationKind};
 use rusqlite::Connection;
 use tempfile::TempDir;
 
-use super::support::{HARBOR, NOW, caller, harbor, look, org};
+use super::support::{HARBOR, NOW, caller, channel, harbor, look, org};
 use crate::error::StoreError;
 use crate::store::TeamStore;
 
@@ -215,13 +213,8 @@ async fn an_answer_waits_for_the_disk() {
 async fn what_was_answered_survives_a_host_that_never_closed() {
     let directory = tempfile::tempdir().expect("a directory");
     let store = harbor(&directory).await;
-    let create = Command::CreateChannel {
-        name: "general".to_string(),
-        visibility: dure_team::conversation::Visibility::Open,
-        client_id: ClientId::new("c-1").expect("an id"),
-    };
     let served = store
-        .run(caller("prn-mina", NOW), create)
+        .run(caller("prn-mina", NOW), channel("general"))
         .await
         .expect("served");
     served.answer.expect("made");
