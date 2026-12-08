@@ -141,7 +141,8 @@ export interface WorkspaceSettingsRow {
 	hosted?: TeamHostedWorkspace;
 }
 
-const byName = (a: { name: string }, b: { name: string }) => a.name.localeCompare(b.name);
+const byName = (a: { name: string }, b: { name: string }) =>
+	a.name.localeCompare(b.name);
 
 /** The workspaces this app is in, by name, each with this computer's hosting
  * of it; then any this computer hosts that this app is not in. */
@@ -184,7 +185,8 @@ const ROLE_ORDER = ["owner", "member", "viewer"];
 
 /** This person first, then owners, members and viewers, each by name. */
 export function membersInOrder(members: readonly TeamMember[]): TeamMember[] {
-	const rank = (member: TeamMember) => (member.you ? -1 : ROLE_ORDER.indexOf(member.role));
+	const rank = (member: TeamMember) =>
+		member.you ? -1 : ROLE_ORDER.indexOf(member.role);
 	return [...members].sort(
 		(a, b) => rank(a) - rank(b) || a.displayName.localeCompare(b.displayName),
 	);
@@ -194,7 +196,11 @@ export function membersInOrder(members: readonly TeamMember[]): TeamMember[] {
  * its words, the question asked in place before it runs (none for one that
  * only gives back), and the port action it calls. */
 export const WORKSPACE_ACTIONS = [
-	{ control: "unfreeze", label: "team.flows.settings.unfreeze", method: "unfreeze" },
+	{
+		control: "unfreeze",
+		label: "team.flows.settings.unfreeze",
+		method: "unfreeze",
+	},
 	{
 		control: "freeze",
 		label: "team.flows.settings.freeze",

@@ -178,14 +178,24 @@ describe("the flows' reasons", () => {
 });
 
 describe("Settings → Workspaces", () => {
-	const ws = (id: string, name: string, role: "owner" | "member", manages = true) => ({
+	const ws = (
+		id: string,
+		name: string,
+		role: "owner" | "member",
+		manages = true,
+	) => ({
 		id,
 		name,
 		role,
 		manages,
 		members: [],
 	});
-	const hosted = (id: string, name: string, state: "active" | "frozen", created = true) => ({
+	const hosted = (
+		id: string,
+		name: string,
+		state: "active" | "frozen",
+		created = true,
+	) => ({
 		id,
 		name,
 		state,
@@ -197,7 +207,9 @@ describe("Settings → Workspaces", () => {
 			[ws("b", "Beta", "member"), ws("a", "Alpha", "owner")],
 			[hosted("z", "Zulu", "active", false), hosted("a", "Alpha", "frozen")],
 		);
-		expect(rows.map((row) => [row.id, row.joined !== undefined, row.hosted?.state])).toEqual([
+		expect(
+			rows.map((row) => [row.id, row.joined !== undefined, row.hosted?.state]),
+		).toEqual([
 			["a", true, "frozen"],
 			["b", true, undefined],
 			["z", false, "active"],
@@ -205,7 +217,10 @@ describe("Settings → Workspaces", () => {
 	});
 
 	it("offers management only to an owner whose keys this app signs with, and hosting to the host", () => {
-		const [owner] = workspaceSettingsRows([ws("a", "A", "owner")], [hosted("a", "A", "frozen")]);
+		const [owner] = workspaceSettingsRows(
+			[ws("a", "A", "owner")],
+			[hosted("a", "A", "frozen")],
+		);
 		expect(workspaceControls(owner)).toMatchObject({
 			removeMembers: true,
 			leave: true,
@@ -214,18 +229,56 @@ describe("Settings → Workspaces", () => {
 			delete: true,
 			stranger: false,
 		});
-		const [unbound] = workspaceSettingsRows([ws("a", "A", "owner", false)], [hosted("a", "A", "frozen")]);
-		expect(workspaceControls(unbound)).toMatchObject({ removeMembers: false, unfreeze: false, delete: true });
-		const [stranger] = workspaceSettingsRows([], [hosted("z", "Z", "active", false)]);
-		expect(workspaceControls(stranger)).toMatchObject({ leave: false, freeze: true, stranger: true });
+		const [unbound] = workspaceSettingsRows(
+			[ws("a", "A", "owner", false)],
+			[hosted("a", "A", "frozen")],
+		);
+		expect(workspaceControls(unbound)).toMatchObject({
+			removeMembers: false,
+			unfreeze: false,
+			delete: true,
+		});
+		const [stranger] = workspaceSettingsRows(
+			[],
+			[hosted("z", "Z", "active", false)],
+		);
+		expect(workspaceControls(stranger)).toMatchObject({
+			leave: false,
+			freeze: true,
+			stranger: true,
+		});
 	});
 
 	it("orders members with this person first, then owners, members and viewers by name", () => {
 		const order = membersInOrder([
-			{ principal: "v", displayName: "Vee", handle: "v", role: "viewer", you: false },
-			{ principal: "m", displayName: "Em", handle: "m", role: "member", you: false },
-			{ principal: "o", displayName: "Oh", handle: "o", role: "owner", you: false },
-			{ principal: "y", displayName: "Zed", handle: "y", role: "member", you: true },
+			{
+				principal: "v",
+				displayName: "Vee",
+				handle: "v",
+				role: "viewer",
+				you: false,
+			},
+			{
+				principal: "m",
+				displayName: "Em",
+				handle: "m",
+				role: "member",
+				you: false,
+			},
+			{
+				principal: "o",
+				displayName: "Oh",
+				handle: "o",
+				role: "owner",
+				you: false,
+			},
+			{
+				principal: "y",
+				displayName: "Zed",
+				handle: "y",
+				role: "member",
+				you: true,
+			},
 		]);
 		expect(order.map((each) => each.principal)).toEqual(["y", "o", "m", "v"]);
 	});

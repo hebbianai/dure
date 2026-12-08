@@ -217,7 +217,10 @@ export interface TeamFlowsActions {
 	dismissJoin(join: string): void;
 	/** An owner removes someone else: their streams close and their app drops
 	 * its keys and data for the workspace (4.3, 11). */
-	removeMember(organization: OrganizationId, principal: PrincipalId): Promise<TeamOutcome>;
+	removeMember(
+		organization: OrganizationId,
+		principal: PrincipalId,
+	): Promise<TeamOutcome>;
 	/** This person leaves; once the host takes it, this app drops its keys and
 	 * data for the workspace. */
 	leave(organization: OrganizationId): Promise<TeamOutcome>;

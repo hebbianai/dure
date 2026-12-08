@@ -234,6 +234,6 @@ export const team: Record<string, string> = {
 	"team.flows.settings.unfreeze": "Descongelar",
 	"team.flows.settings.delete": "Eliminar",
 	"team.flows.settings.deleteQuestion": "¿Eliminar {name} y todo su historial, para todos? No se puede deshacer.",
-	"team.flows.hosting.startOver": "Este ordenador aloja {names}. Si empiezas de nuevo, tus compañeros no podrán acceder a esos espacios de trabajo hasta que se les invite otra vez.",
+	"team.flows.hosting.startOver": "Los compañeros de {names} pierden el acceso a este ordenador y no pueden volver hasta que se les invite otra vez.",
 	"team.notice.lastOwner": "Un espacio de trabajo necesita un propietario. Invita a otro propietario antes de que este se vaya.",
 };

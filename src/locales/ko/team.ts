@@ -234,6 +234,6 @@ export const team: Record<string, string> = {
 	"team.flows.settings.unfreeze": "동결 해제",
 	"team.flows.settings.delete": "삭제",
 	"team.flows.settings.deleteQuestion": "{name}과(와) 모든 기록을 모두에게서 삭제할까요? 되돌릴 수 없습니다.",
-	"team.flows.hosting.startOver": "이 컴퓨터는 {names}을(를) 호스팅합니다. 다시 시작하면 팀원들이 다시 초대받기 전까지 그 워크스페이스에 접근할 수 없습니다.",
+	"team.flows.hosting.startOver": "{names}의 팀원들은 이 컴퓨터로 연결할 수 없게 되고, 다시 초대받기 전까지 돌아올 수 없습니다.",
 	"team.notice.lastOwner": "워크스페이스에는 소유자가 필요합니다. 이 소유자가 나가기 전에 다른 소유자를 초대하세요.",
 };

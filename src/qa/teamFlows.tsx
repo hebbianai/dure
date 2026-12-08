@@ -119,10 +119,15 @@ function withWorkspace(
 	};
 }
 
-function withoutWorkspace(snapshot: TeamChannelsSnapshot, organization: string): TeamChannelsSnapshot {
+function withoutWorkspace(
+	snapshot: TeamChannelsSnapshot,
+	organization: string,
+): TeamChannelsSnapshot {
 	return {
 		...snapshot,
-		organizations: snapshot.organizations.filter((each) => each.id !== organization),
+		organizations: snapshot.organizations.filter(
+			(each) => each.id !== organization,
+		),
 	};
 }
 
@@ -152,7 +157,9 @@ export function TeamFlowsQaRoot({
 	/** `broken`: Settings → Mobile's notice whose action is Start over. */
 	notice: string | null;
 }) {
-	const [settingsPage, setSettingsPage] = useState<string | undefined>(settings ?? undefined);
+	const [settingsPage, setSettingsPage] = useState<string | undefined>(
+		settings ?? undefined,
+	);
 	const [settingsOpen, setSettingsOpen] = useState(settings !== null);
 	// The app's Sidebar owns Settings; here the root answers its bus.
 	useEffect(
@@ -178,7 +185,8 @@ export function TeamFlowsQaRoot({
 					setSnapshot((now) => withWorkspace(now, workspace));
 					useChannelsView.getState().selectOrganization(workspace.id);
 				},
-				onGone: (organization) => setSnapshot((now) => withoutWorkspace(now, organization)),
+				onGone: (organization) =>
+					setSnapshot((now) => withoutWorkspace(now, organization)),
 			}),
 		[seed],
 	);
@@ -212,7 +220,12 @@ export function TeamFlowsQaRoot({
 				<TeamFlowsDialogs />
 				{notice === "broken" && (
 					<div className="fixed right-6 bottom-6 w-[420px]">
-						<PhoneConnectionNotice notice={{ cause: "broken", reason: "QA: the hub identity no longer opens" }} />
+						<PhoneConnectionNotice
+							notice={{
+								cause: "broken",
+								reason: "QA: the hub identity no longer opens",
+							}}
+						/>
 					</div>
 				)}
 				{settingsOpen && (

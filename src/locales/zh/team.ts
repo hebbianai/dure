@@ -234,6 +234,6 @@ export const team: Record<string, string> = {
 	"team.flows.settings.unfreeze": "解冻",
 	"team.flows.settings.delete": "删除",
 	"team.flows.settings.deleteQuestion": "要为所有人删除 {name} 及其全部历史吗？此操作无法撤销。",
-	"team.flows.hosting.startOver": "这台电脑托管着 {names}。重新开始后，队友在被重新邀请之前无法访问这些工作区。",
+	"team.flows.hosting.startOver": "{names} 中的队友将无法再连接到这台电脑，在被重新邀请之前无法回来。",
 	"team.notice.lastOwner": "工作区需要一位所有者。请在此所有者离开前邀请另一位所有者。",
 };

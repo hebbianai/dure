@@ -1,6 +1,13 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import {
+	act,
+	cleanup,
+	fireEvent,
+	render,
+	screen,
+	within,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PhoneConnectionNotice } from "@/components/settings/PhoneConnectionNotice";
 import { TeamFlowsProvider } from "@/components/team/flows/TeamFlowsContext";
@@ -22,7 +29,12 @@ afterEach(() => {
 
 const TAKEN = { taken: true } as const;
 
-const member = (principal: string, displayName: string, role: TeamMember["role"], you = false): TeamMember => ({
+const member = (
+	principal: string,
+	displayName: string,
+	role: TeamMember["role"],
+	you = false,
+): TeamMember => ({
 	principal,
 	displayName,
 	handle: principal,
@@ -35,7 +47,11 @@ const HARBOR: TeamWorkspace = {
 	name: "Harbor",
 	role: "owner",
 	manages: true,
-	members: [member("theo", "Theo", "member"), member("mina", "Mina", "owner", true), member("ada", "Ada", "owner")],
+	members: [
+		member("theo", "Theo", "member"),
+		member("mina", "Mina", "owner", true),
+		member("ada", "Ada", "owner"),
+	],
 };
 
 function snapshot(extra: Partial<TeamFlowsSnapshot> = {}): TeamFlowsSnapshot {
@@ -45,7 +61,9 @@ function snapshot(extra: Partial<TeamFlowsSnapshot> = {}): TeamFlowsSnapshot {
 		waiting: new Map(),
 		joins: [],
 		workspaces: [HARBOR],
-		hosted: [{ id: "o-harbor", name: "Harbor", state: "active", created: true }],
+		hosted: [
+			{ id: "o-harbor", name: "Harbor", state: "active", created: true },
+		],
 		...extra,
 	};
 }
@@ -95,65 +113,129 @@ describe("Settings → Workspaces", () => {
 	it("lets an owner remove someone else after asking in place, never themselves", async () => {
 		const acts = show();
 		const rows = within(section("Harbor")).getAllByRole("listitem");
-		expect(within(rows[0]).queryByRole("button", { name: t("team.flows.settings.remove") })).toBeNull();
-		fireEvent.click(within(rows[2]).getByRole("button", { name: t("team.flows.settings.remove") }));
+		expect(
+			within(rows[0]).queryByRole("button", {
+				name: t("team.flows.settings.remove"),
+			}),
+		).toBeNull();
+		fireEvent.click(
+			within(rows[2]).getByRole("button", {
+				name: t("team.flows.settings.remove"),
+			}),
+		);
 		expect(acts.removeMember).not.toHaveBeenCalled();
 		const asked = screen.getByRole("alertdialog", {
 			name: t("team.flows.settings.removeQuestion", { name: "Theo" }),
 		});
 		await act(async () => {
-			fireEvent.click(within(asked).getByRole("button", { name: t("team.flows.settings.remove") }));
+			fireEvent.click(
+				within(asked).getByRole("button", {
+					name: t("team.flows.settings.remove"),
+				}),
+			);
 		});
 		expect(acts.removeMember).toHaveBeenCalledWith("o-harbor", "theo");
 	});
 
 	it("offers no management where this build cannot sign it, and says so", () => {
 		show(snapshot({ workspaces: [{ ...HARBOR, manages: false }], hosted: [] }));
-		expect(screen.queryByRole("button", { name: t("team.flows.settings.remove") })).toBeNull();
+		expect(
+			screen.queryByRole("button", { name: t("team.flows.settings.remove") }),
+		).toBeNull();
 		expect(screen.getByText(t("team.flows.settings.readOnly"))).toBeTruthy();
-		expect(screen.getByRole("button", { name: t("team.flows.settings.leave") })).toBeTruthy();
+		expect(
+			screen.getByRole("button", { name: t("team.flows.settings.leave") }),
+		).toBeTruthy();
 	});
 
 	it("asks before deleting a hosted workspace, then deletes it without a key", async () => {
 		const acts = show();
-		fireEvent.click(within(section("Harbor")).getByRole("button", { name: t("team.flows.settings.delete") }));
+		fireEvent.click(
+			within(section("Harbor")).getByRole("button", {
+				name: t("team.flows.settings.delete"),
+			}),
+		);
 		const asked = screen.getByRole("alertdialog", {
 			name: t("team.flows.settings.deleteQuestion", { name: "Harbor" }),
 		});
 		await act(async () => {
-			fireEvent.click(within(asked).getByRole("button", { name: t("team.flows.settings.delete") }));
+			fireEvent.click(
+				within(asked).getByRole("button", {
+					name: t("team.flows.settings.delete"),
+				}),
+			);
 		});
 		expect(acts.deleteHosted).toHaveBeenCalledWith("o-harbor");
 	});
 
 	it("unfreezes at once for an owner who can manage, and not for anyone else", async () => {
-		const frozen = { id: "o-harbor", name: "Harbor", state: "frozen" as const, created: true };
+		const frozen = {
+			id: "o-harbor",
+			name: "Harbor",
+			state: "frozen" as const,
+			created: true,
+		};
 		const acts = show(snapshot({ hosted: [frozen] }));
 		await act(async () => {
-			fireEvent.click(screen.getByRole("button", { name: t("team.flows.settings.unfreeze") }));
+			fireEvent.click(
+				screen.getByRole("button", { name: t("team.flows.settings.unfreeze") }),
+			);
 		});
 		expect(acts.unfreeze).toHaveBeenCalledWith("o-harbor");
 		cleanup();
-		show(snapshot({ workspaces: [{ ...HARBOR, role: "member" }], hosted: [frozen] }));
-		expect(screen.queryByRole("button", { name: t("team.flows.settings.unfreeze") })).toBeNull();
+		show(
+			snapshot({
+				workspaces: [{ ...HARBOR, role: "member" }],
+				hosted: [frozen],
+			}),
+		);
+		expect(
+			screen.queryByRole("button", { name: t("team.flows.settings.unfreeze") }),
+		).toBeNull();
 	});
 
 	it("marks a hosted workspace this app did not create, and offers freeze and delete for it", () => {
-		show(snapshot({ workspaces: [], hosted: [{ id: "o-old", name: "Old team", state: "active", created: false }] }));
+		show(
+			snapshot({
+				workspaces: [],
+				hosted: [
+					{ id: "o-old", name: "Old team", state: "active", created: false },
+				],
+			}),
+		);
 		const old = section("Old team");
-		expect(within(old).getByText(t("team.flows.settings.stranger", { name: "Old team" }))).toBeTruthy();
-		expect(within(old).getByRole("button", { name: t("team.flows.settings.freeze") })).toBeTruthy();
-		expect(within(old).queryByRole("button", { name: t("team.flows.settings.leave") })).toBeNull();
+		expect(
+			within(old).getByText(
+				t("team.flows.settings.stranger", { name: "Old team" }),
+			),
+		).toBeTruthy();
+		expect(
+			within(old).getByRole("button", {
+				name: t("team.flows.settings.freeze"),
+			}),
+		).toBeTruthy();
+		expect(
+			within(old).queryByRole("button", {
+				name: t("team.flows.settings.leave"),
+			}),
+		).toBeNull();
 	});
 
 	it("says why the host refused, in place", async () => {
 		const acts = actions();
-		acts.leave = vi.fn(async () => ({ taken: false as const, notice: { reason: "invalid_entry.last_owner" } }));
+		acts.leave = vi.fn(async () => ({
+			taken: false as const,
+			notice: { reason: "invalid_entry.last_owner" },
+		}));
 		show(snapshot(), acts);
-		fireEvent.click(screen.getByRole("button", { name: t("team.flows.settings.leave") }));
+		fireEvent.click(
+			screen.getByRole("button", { name: t("team.flows.settings.leave") }),
+		);
 		await act(async () => {
 			fireEvent.click(
-				within(screen.getByRole("alertdialog")).getByRole("button", { name: t("team.flows.settings.leave") }),
+				within(screen.getByRole("alertdialog")).getByRole("button", {
+					name: t("team.flows.settings.leave"),
+				}),
 			);
 		});
 		expect(screen.getByText(t("team.notice.lastOwner"))).toBeTruthy();
@@ -169,14 +251,26 @@ describe("Settings → Mobile's Start over", () => {
 				<PhoneConnectionNotice notice={broken} />
 			</TeamFlowsProvider>,
 		);
-		fireEvent.click(screen.getByRole("button", { name: t("settings.mobile.connection.startOver") }));
-		expect(screen.getByText(t("team.flows.hosting.startOver", { names: "Harbor" }))).toBeTruthy();
+		fireEvent.click(
+			screen.getByRole("button", {
+				name: t("settings.mobile.connection.startOver"),
+			}),
+		);
+		expect(
+			screen.getByText(t("team.flows.hosting.startOver", { names: "Harbor" })),
+		).toBeTruthy();
 	});
 
 	it("says nothing more where no team source is mounted or nothing is hosted", () => {
 		render(<PhoneConnectionNotice notice={broken} />);
-		fireEvent.click(screen.getByRole("button", { name: t("settings.mobile.connection.startOver") }));
-		expect(screen.getByText(t("settings.mobile.connection.startOverDescription"))).toBeTruthy();
+		fireEvent.click(
+			screen.getByRole("button", {
+				name: t("settings.mobile.connection.startOver"),
+			}),
+		);
+		expect(
+			screen.getByText(t("settings.mobile.connection.startOverDescription")),
+		).toBeTruthy();
 		expect(screen.queryByText(/Harbor/)).toBeNull();
 	});
 });

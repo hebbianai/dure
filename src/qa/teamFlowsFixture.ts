@@ -173,7 +173,9 @@ function seedSnapshot(seed: TeamFlowsSeed): TeamFlowsSnapshot {
 	// Mina owns Studio, which this computer hosts.
 	const owning: Pick<TeamFlowsSnapshot, "workspaces" | "hosted"> = {
 		workspaces: [STUDIO],
-		hosted: [{ id: STUDIO.id, name: STUDIO.name, state: "active", created: true }],
+		hosted: [
+			{ id: STUDIO.id, name: STUDIO.name, state: "active", created: true },
+		],
 	};
 	switch (seed) {
 		case "start":
@@ -213,7 +215,11 @@ function seedSnapshot(seed: TeamFlowsSeed): TeamFlowsSnapshot {
 						members: [
 							...STUDIO.members,
 							...Array.from({ length: 9 }, (_, index) =>
-								member(`p-extra-${index}`, `Teammate ${index + 1}`, `mate${index + 1}`),
+								member(
+									`p-extra-${index}`,
+									`Teammate ${index + 1}`,
+									`mate${index + 1}`,
+								),
 							),
 						],
 					},
@@ -222,7 +228,10 @@ function seedSnapshot(seed: TeamFlowsSeed): TeamFlowsSnapshot {
 						name: "Partner labs with a long organization name",
 						role: "owner",
 						manages: false,
-						members: [member("p-mina", "Mina Park", "mina", "owner", true), member("p-lee", "Lee", "lee", "owner")],
+						members: [
+							member("p-mina", "Mina Park", "mina", "owner", true),
+							member("p-lee", "Lee", "lee", "owner"),
+						],
 					},
 				],
 				hosted: [
@@ -328,15 +337,35 @@ export function createFakeTeamFlows(
 	/** A workspace this app now holds: its own, which this computer hosts,
 	 * or one it joined. */
 	const arrive = (workspace: FakeWorkspace) => {
-		const you = member("p-mina", workspace.owner ? "Mina Park" : "Theo", "you", workspace.owner ? "owner" : "member", true);
+		const you = member(
+			"p-mina",
+			workspace.owner ? "Mina Park" : "Theo",
+			"you",
+			workspace.owner ? "owner" : "member",
+			true,
+		);
 		set({
 			...snapshot,
 			workspaces: [
 				...snapshot.workspaces,
-				{ id: workspace.id, name: workspace.name, role: you.role, manages: true, members: [you] },
+				{
+					id: workspace.id,
+					name: workspace.name,
+					role: you.role,
+					manages: true,
+					members: [you],
+				},
 			],
 			hosted: workspace.owner
-				? [...snapshot.hosted, { id: workspace.id, name: workspace.name, state: "active", created: true }]
+				? [
+						...snapshot.hosted,
+						{
+							id: workspace.id,
+							name: workspace.name,
+							state: "active",
+							created: true,
+						},
+					]
 				: snapshot.hosted,
 		});
 		channels.onWorkspace(workspace);
@@ -344,15 +373,24 @@ export function createFakeTeamFlows(
 	const gone = (organization: OrganizationId, hostedToo: boolean) => {
 		set({
 			...snapshot,
-			workspaces: snapshot.workspaces.filter((each) => each.id !== organization),
-			hosted: hostedToo ? snapshot.hosted.filter((each) => each.id !== organization) : snapshot.hosted,
+			workspaces: snapshot.workspaces.filter(
+				(each) => each.id !== organization,
+			),
+			hosted: hostedToo
+				? snapshot.hosted.filter((each) => each.id !== organization)
+				: snapshot.hosted,
 		});
 		channels.onGone(organization);
 	};
-	const changeHosted = (organization: OrganizationId, state: TeamHostedWorkspace["state"]) =>
+	const changeHosted = (
+		organization: OrganizationId,
+		state: TeamHostedWorkspace["state"],
+	) =>
 		set({
 			...snapshot,
-			hosted: snapshot.hosted.map((each) => (each.id === organization ? { ...each, state } : each)),
+			hosted: snapshot.hosted.map((each) =>
+				each.id === organization ? { ...each, state } : each,
+			),
 		});
 	const later = (ms: number, step: () => void) => window.setTimeout(step, ms);
 	const pause = (ms: number) =>
@@ -556,7 +594,12 @@ export function createFakeTeamFlows(
 				...snapshot,
 				workspaces: snapshot.workspaces.map((each) =>
 					each.id === organization
-						? { ...each, members: each.members.filter((one) => one.principal !== principal) }
+						? {
+								...each,
+								members: each.members.filter(
+									(one) => one.principal !== principal,
+								),
+							}
 						: each,
 				),
 			});
@@ -564,8 +607,11 @@ export function createFakeTeamFlows(
 		},
 		leave: async (organization) => {
 			await pause(PROMPT_MS);
-			const workspace = snapshot.workspaces.find((each) => each.id === organization);
-			const owners = workspace?.members.filter((each) => each.role === "owner") ?? [];
+			const workspace = snapshot.workspaces.find(
+				(each) => each.id === organization,
+			);
+			const owners =
+				workspace?.members.filter((each) => each.role === "owner") ?? [];
 			if (workspace?.role === "owner" && owners.length < 2)
 				return { taken: false, notice: { reason: "invalid_entry.last_owner" } };
 			gone(organization, false);

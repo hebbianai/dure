@@ -234,6 +234,6 @@ export const team: Record<string, string> = {
 	"team.flows.settings.unfreeze": "凍結を解除",
 	"team.flows.settings.delete": "削除",
 	"team.flows.settings.deleteQuestion": "{name} とそのすべての履歴を全員から削除しますか？元に戻せません。",
-	"team.flows.hosting.startOver": "このコンピュータは {names} をホストしています。やり直すと、チームメイトは招待し直されるまでそのワークスペースに接続できません。",
+	"team.flows.hosting.startOver": "{names} のチームメイトはこのコンピュータに接続できなくなり、招待し直されるまで戻れません。",
 	"team.notice.lastOwner": "ワークスペースにはオーナーが必要です。このオーナーが抜ける前に、別のオーナーを招待してください。",
 };
