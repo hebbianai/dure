@@ -37,6 +37,20 @@ export function sortHubs(hubs: readonly HubRow[]): HubRow[] {
 }
 
 /**
+ * The paired computers that have not listed their sessions since the app
+ * started, by name. Nothing is known about what runs on them, so a list
+ * without their rows is unread, not empty.
+ */
+export function awaitedHubs(
+  hubs: readonly HubRow[],
+  answered: Readonly<Record<string, unknown>>,
+): string[] {
+  return sortHubs(hubs)
+    .filter((hub) => !(hub.id in answered))
+    .map(hubTitle);
+}
+
+/**
  * 이 컴퓨터에 어디서 닿을 수 있는지, 한 줄로.
  *
  * 이 문장이 목록에 있는 이유: 릴레이가 없는 컴퓨터는 집을 나서는 순간 조용히

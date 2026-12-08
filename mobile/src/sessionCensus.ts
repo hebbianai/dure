@@ -4,6 +4,7 @@ import { describeError } from "./commandError";
 import { hubTitle } from "./hubs";
 import { t } from "./i18n";
 import { type HubLayout, type HubProbe, type HubRow, ipc } from "./ipc";
+import type { Notice } from "./toast";
 
 interface CensusState {
   hubs: HubRow[];
@@ -13,7 +14,7 @@ interface CensusState {
   reports?: ServerReport[];
   hostChecks: Record<string, { reachable: boolean; checkedAt: number }>;
   censusBusy: boolean;
-  banner?: string;
+  banner?: string | Notice;
 }
 
 /** One census owner for explicit full reads and foreground Home catalog reads. */

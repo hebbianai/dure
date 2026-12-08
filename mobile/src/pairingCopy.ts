@@ -1,8 +1,9 @@
 /** What the phone says about how a pairing went. */
 
-import { describeError, isCommandError } from "./commandError";
+import { isCommandError } from "./commandError";
 import { t } from "./i18n";
-import type { HubProbe } from "./ipc";
+import type { CommandError, HubProbe } from "./ipc";
+import type { Notice, ToastModel } from "./toast";
 
 /**
  * The failures this app words itself, by the code Rust gave them.
@@ -17,22 +18,38 @@ const ERRORS: Readonly<Record<string, string>> = {
   pairing_not_a_code: "pairing.error.notCode",
 };
 
-export function describePairingError(error: unknown): string {
-  if (!isCommandError(error)) return describeError(error);
+/** The sentence, and the code on a line of its own. */
+function worded(error: CommandError): Notice {
   const copy = ERRORS[error.code];
-  return describeError(copy === undefined ? error : { ...error, message: t(copy) });
+  return { title: copy === undefined ? error.message : t(copy), detail: error.code };
 }
 
-/** What a computer that is now paired could not do yet. Nothing when all of it worked. */
-export function pairedNotice(probe: HubProbe): string | undefined {
-  const notices: string[] = [];
-  if (probe.list_error) {
-    notices.push(
-      t("pairing.notice.listUnread", { computer: probe.box_label, code: probe.list_error.code }),
-    );
+export function describePairingError(error: unknown): Notice {
+  return isCommandError(error) ? worded(error) : { title: String(error) };
+}
+
+/**
+ * What to say about a computer that is now paired. Nothing when all of it
+ * worked.
+ *
+ * Servers that could not be added are a failure: nothing adds them later. A
+ * session list that has not loaded is not one, because the app keeps asking for
+ * it and Home says so too (`awaitedHubs`). So a failure is said alone.
+ */
+export function pairedNotice(probe: HubProbe): ToastModel | undefined {
+  if (probe.direct_pairing_error) {
+    return { tone: "destructive", ...worded(probe.direct_pairing_error) };
   }
-  if (probe.direct_pairing_error) notices.push(describeError(probe.direct_pairing_error));
   const refused = probe.direct_pairing?.refused.length ?? 0;
-  if (refused > 0) notices.push(t("이 기기가 쓸 수 없는 서버 {count}대", { count: refused }));
-  return notices.length > 0 ? notices.join(" · ") : undefined;
+  if (refused > 0) {
+    return { tone: "destructive", title: t("이 기기가 쓸 수 없는 서버 {count}대", { count: refused }) };
+  }
+  if (probe.list_error) {
+    return {
+      tone: "neutral",
+      title: t("pairing.notice.listUnread", { computer: probe.box_label }),
+      detail: probe.list_error.code,
+    };
+  }
+  return undefined;
 }

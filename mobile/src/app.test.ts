@@ -1735,9 +1735,8 @@ describe("페어링", () => {
     pick(root, ".paste__submit").click();
     await settle();
 
-    expect(root.querySelector(".toast")?.textContent).toBe(
-      "This is not an hmux pairing code (pairing_not_a_code)",
-    );
+    expect(root.querySelector(".toast__title")?.textContent).toBe("This is not an hmux pairing code");
+    expect(root.querySelector(".toast__detail")?.textContent).toBe("pairing_not_a_code");
   });
 
   it.each(["not-a-pairing-code", ""])("keeps live pairing edits when dismissing an error (initial=%s)", async (initial) => {
@@ -5253,11 +5252,20 @@ describe("페어링한 컴퓨터", () => {
 
     await connectWithOneTimeCode(root);
 
-    expect(root.querySelector(".toast")?.textContent).toBe(
-      "This pairing code has expired or was already used. Show a new code on the computer and try again (hub_offer_spent)",
-    );
-    // Still on the confirm screen, free to go back for a new code.
-    expect(root.querySelector<HTMLButtonElement>(".confirm__connect")?.disabled).toBe(false);
+    // Under the card: a toast would stand on Connect and Cancel.
+    expect(root.querySelector(".toast")).toBeNull();
+    const notice = pick(root, ".confirm__notice");
+    expect([...notice.children].map((line) => line.textContent)).toEqual([
+      "This pairing code has expired or was already used. Show a new code on the computer and try again",
+      "hub_offer_spent",
+    ]);
+    expect(pick(root, ".confirm__connect").hasAttribute("disabled")).toBe(false);
+
+    // The next try starts without the last one's reason.
+    hubProbeError = undefined;
+    pick(root, ".confirm__connect").click();
+    expect(root.querySelector(".confirm__notice")).toBeNull();
+    await settle();
   });
 
   /**
@@ -5275,11 +5283,28 @@ describe("페어링한 컴퓨터", () => {
     await connectWithOneTimeCode(root);
 
     expect(root.querySelector(".confirm__connect")).toBeNull();
-    expect(root.querySelector(".toast")?.textContent).toBe(
-      "맥북 is paired, but its sessions could not be loaded yet (hub_unreachable)",
+    // A report, not a failure: nothing is left for the person to do.
+    expect(root.querySelector(".toast--destructive")).toBeNull();
+    expect(root.querySelector(".toast--neutral .toast__title")?.textContent).toBe(
+      "맥북 is paired. Dure keeps trying to load its sessions",
     );
+    expect(root.querySelector(".toast__detail")?.textContent).toBe("hub_unreachable");
     expect(opened()).toBeGreaterThan(before);
     expect(root.textContent ?? "").toContain("배선");
+  });
+
+  /**
+   * A computer that has not answered since the app started may have agents
+   * running. Home says it is waiting, and "no sessions" only once it knows.
+   */
+  it("waits for a paired computer instead of calling its unread list empty", async () => {
+    hubRows = [hubRow()];
+    hubUnreachable = true;
+    const root = await launch();
+
+    expect(root.querySelector(".home__empty-title")?.textContent).toBe("Waiting for 맥북");
+    expect(root.querySelector(".home__empty .dure-loader")).not.toBeNull();
+    expect(root.textContent ?? "").not.toContain("No sessions");
   });
 
   it("기기 초기화는 확인 뒤 모든 로컬 연결을 지운다", async () => {

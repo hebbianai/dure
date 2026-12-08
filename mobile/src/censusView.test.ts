@@ -780,6 +780,27 @@ describe("empty home", () => {
     expect(screen.querySelector(".home__empty .dure-loader")).toBeNull();
   });
 
+  /**
+   * A computer that has not answered is not one without sessions, whoever else
+   * answered. The "+" is not offered: an agent starts on a computer that
+   * answers.
+   */
+  it("says which computer it waits for while a paired one has not answered", () => {
+    const waiting = (awaiting: string[]) =>
+      renderHomeScreen(model({ ...CONNECTED, awaiting }), noActions).querySelector(".home__empty");
+
+    const one = waiting(["studio"]);
+    expect(one?.querySelector(".home__empty-title")?.textContent).toBe(
+      t("home.awaiting.one", { computer: "studio" }),
+    );
+    expect(one?.querySelector(".dure-loader")).not.toBeNull();
+    expect(one?.textContent).not.toContain(t("세션 없음"));
+    expect(one?.textContent).not.toContain(t("+를 눌러 에이전트를 시작하세요."));
+    expect(waiting(["studio", "lab"])?.querySelector(".home__empty-title")?.textContent).toBe(
+      t("home.awaiting.many", { count: 2 }),
+    );
+  });
+
   /** A remembered desktop stays selectable without exposing stale row counts. */
   it("빈 채로 선 데스크탑은 답하지 않은 세션 수를 노출하지 않는다", () => {
     const screen = renderHomeScreen(

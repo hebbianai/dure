@@ -42,7 +42,7 @@ import {
   type ServerRow,
   ipc,
 } from "./ipc";
-import { hubReach, hubTitle, reachOf, shownEndpoint, sortHubs } from "./hubs";
+import { awaitedHubs, hubReach, hubTitle, reachOf, shownEndpoint, sortHubs } from "./hubs";
 import {
   actionIdFor,
   emptyForm,
@@ -185,7 +185,7 @@ import {
 } from "./hostKeys";
 import { renderHostKeysScreen } from "./hostKeysView";
 import { renderConfirmDialog } from "./confirmDialog";
-import { renderToast } from "./toast";
+import { asNotice, type Notice, renderToast } from "./toast";
 import { createKeyboardHeightRecorder } from "./keyboardHeight";
 import { EMPTY_LEDGER, markEntrances, type MotionLedger } from "./enterMotion";
 import {
@@ -458,6 +458,7 @@ type PairStage =
       deviceLabel: string;
       offer: HubOfferPreview;
       origin: PairOrigin;
+      notice?: Notice;
     }
   /**
    * v2: the QR is in hand and only the code is missing.
@@ -624,9 +625,9 @@ interface State {
    */
   homeApprovals: Record<string, ApprovalAnswer>;
   /** A failure, shown as a destructive toast until it is closed. */
-  banner?: string;
+  banner?: string | Notice;
   /** A plain report, shown as a neutral toast for the desktop's 2.5 seconds. */
-  report?: string;
+  report?: string | Notice;
 }
 
 const DRAFT_ERROR_TEXT: Record<DraftFieldError["code"], string> = {
@@ -1231,20 +1232,11 @@ export function startApp(root: HTMLElement): () => void {
 
     // Notices float over the column rather than sitting in it, so the row
     // somebody pressed stays under the finger still on it (`toast.ts`).
-    if (state.banner) {
+    for (const [key, tone] of [["banner", "destructive"], ["report", "neutral"]] as const) {
+      const notice = state[key];
+      if (!notice) continue;
       view.append(
-        renderToast(
-          { tone: "destructive", title: state.banner },
-          { dismiss: () => setState({ banner: undefined }) },
-        ),
-      );
-    }
-    if (state.report) {
-      view.append(
-        renderToast(
-          { tone: "neutral", title: state.report },
-          { dismiss: () => setState({ report: undefined }) },
-        ),
+        renderToast({ tone, ...asNotice(notice) }, { dismiss: () => setState({ [key]: undefined }) }),
       );
     }
 
@@ -2586,7 +2578,7 @@ export function startApp(root: HTMLElement): () => void {
    * 따라 붙는 데 시간이 걸리고, 그동안 빈 터미널을 여는 것보다 낫다.
    */
   /** A plain report: up for the desktop's 2.5 seconds, then gone on its own. */
-  function report(text: string): void {
+  function report(text: string | Notice): void {
     setState({ report: text });
     window.setTimeout(() => {
       if (!disposed && state.report === text) setState({ report: undefined });
@@ -2651,6 +2643,7 @@ export function startApp(root: HTMLElement): () => void {
         // Not having asked and having asked and found nothing are different
         // facts, and so is "no server answered". `census.ts` owns that
         // distinction; this passes its answer through.
+        awaiting: awaitedHubs(state.hubs, state.hubSessions),
         emptyMessage:
           reports === undefined
             ? t("아직 세션 목록을 받지 않았습니다")
@@ -2884,7 +2877,7 @@ export function startApp(root: HTMLElement): () => void {
       }
       const writable = await attach(source, session, true, returnTo, generation, isCurrent);
       if (writable !== false) return;
-      const refusal = state.banner;
+      const refusal = state.banner && asNotice(state.banner).title;
       // 이유는 세션 화면의 읽기 전용 줄이 들고 간다. 위쪽 빨간 배너로 남기면
       // **열린** 세션 위에 실패가 얹히고, 그 화면이 이미 제대로 말하고 있는 것을
       // 프로토콜 문장으로 한 번 더 말하게 된다.
@@ -2981,6 +2974,7 @@ export function startApp(root: HTMLElement): () => void {
             endpoint: shownEndpoint(stage.offer),
             reach: t(reachOf(stage.offer.relay_offered)),
             fingerprint: stage.offer.fingerprint,
+            notice: stage.notice,
             busy,
           },
           {
@@ -2989,8 +2983,9 @@ export function startApp(root: HTMLElement): () => void {
             back: nativeBack.bind(() => leaveTo(stage.origin), busy),
             cancel: () => leaveTo(stage.origin),
             connect: () => {
-              setState({ screen: pairScreen(stage, true), banner: undefined });
-              void connectHub(stage);
+              const trying = { ...stage, notice: undefined };
+              setState({ screen: pairScreen(trying, true), banner: undefined });
+              void connectHub(trying);
             },
           },
         );
@@ -3183,10 +3178,12 @@ export function startApp(root: HTMLElement): () => void {
   /** Put the screen back in reach after a failed step, with the reason. */
   function failPairing(error: unknown): void {
     const screen = state.screen;
-    setState({
-      screen: screen.kind === "pair" ? { ...screen, busy: false } : screen,
-      banner: describePairingError(error),
-    });
+    const notice = describePairingError(error);
+    if (screen.kind === "pair" && screen.stage.kind === "confirm") {
+      setState({ screen: pairScreen({ ...screen.stage, notice }) });
+    } else {
+      setState({ screen: screen.kind === "pair" ? { ...screen, busy: false } : screen, banner: notice });
+    }
   }
 
   /**
@@ -3233,7 +3230,9 @@ export function startApp(root: HTMLElement): () => void {
       syncPush();
       void census();
       // After the census, which starts by clearing the last notice.
-      setState({ banner: pairedNotice(probe) });
+      const notice = pairedNotice(probe);
+      if (notice?.tone === "neutral") report(notice);
+      else setState({ banner: notice });
     } catch (error) {
       failPairing(error);
     }

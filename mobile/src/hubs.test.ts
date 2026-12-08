@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { hubReach, hubTitle, placeLine, shownEndpoint, sortHubs } from "./hubs";
+import { awaitedHubs, hubReach, hubTitle, placeLine, shownEndpoint, sortHubs } from "./hubs";
 import type { HubRow } from "./ipc";
 
 function hub(overrides: Partial<HubRow> = {}): HubRow {
@@ -44,6 +44,18 @@ describe("sortHubs", () => {
       hub({ id: "SHA256:aaa", box_label: "맥북" }),
     ]).map((row) => row.id);
     expect(order).toEqual(["SHA256:aaa", "SHA256:bbb"]);
+  });
+});
+
+describe("awaitedHubs", () => {
+  it("names the paired computers that have not listed their sessions yet", () => {
+    const hubs = [
+      hub({ id: "SHA256:c", box_label: "studio" }),
+      hub({ id: "SHA256:b", box_label: "lab" }),
+      hub({ id: "SHA256:a", box_label: "answered" }),
+    ];
+    expect(awaitedHubs(hubs, { "SHA256:a": { sessions: [] } })).toEqual(["lab", "studio"]);
+    expect(awaitedHubs([], {})).toEqual([]);
   });
 });
 

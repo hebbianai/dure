@@ -21,11 +21,12 @@ const SERVER_ID: &str = "server-1";
 /// Where the next connection dies, as a network would kill it.
 #[derive(Clone, Copy, PartialEq)]
 enum Dies {
-    /// The hub did what was asked, and its answer never arrives.
-    BeforeTheAck,
-    AfterTheAck,
-    /// The hub ends the session itself, with the phone already registered.
-    ClosedAfterTheAck,
+    /// The hub did what was asked, and nothing of its answer arrives.
+    Unanswered,
+    /// The acknowledgement arrives, and not the document after it.
+    HalfAnswered,
+    /// The same, and the hub ends the session itself.
+    ClosedByTheHub,
 }
 
 /// What the hub knows. It redeems [`SECRET`] for one redemption.
@@ -160,17 +161,17 @@ fn serve(
     };
     // Returning drops the connection, as a lost network does: the phone sees
     // it end with no `close_notify`.
-    if dies == Some(Dies::BeforeTheAck) {
+    if dies == Some(Dies::Unanswered) {
         return None;
     }
     if let Some((label, document)) = answer {
         tls.write_all(&hello::encode_ack("device-1", &label).ok()?)
             .ok()?;
         tls.flush().ok()?;
-        if dies == Some(Dies::AfterTheAck) {
+        if dies == Some(Dies::HalfAnswered) {
             return None;
         }
-        if dies != Some(Dies::ClosedAfterTheAck) {
+        if dies != Some(Dies::ClosedByTheHub) {
             tls.write_all(&document).ok()?;
         }
     }
@@ -273,11 +274,7 @@ fn a_code_the_computer_no_longer_takes_says_so_and_saves_nothing() {
 /// code that was used up by nobody.
 #[test]
 fn a_redemption_whose_answer_was_lost_is_finished_by_the_next_try() {
-    for dies in [
-        Dies::BeforeTheAck,
-        Dies::AfterTheAck,
-        Dies::ClosedAfterTheAck,
-    ] {
+    for dies in [Dies::Unanswered, Dies::HalfAnswered, Dies::ClosedByTheHub] {
         let hub = TestHub::start();
         hub.desk().dying.push_back(Some(dies));
         let phone = Phone::new();
@@ -299,7 +296,7 @@ fn a_redemption_whose_answer_was_lost_is_finished_by_the_next_try() {
 #[test]
 fn a_pairing_survives_a_first_list_that_fails() {
     let hub = TestHub::start();
-    hub.desk().dying.extend([None, Some(Dies::BeforeTheAck)]);
+    hub.desk().dying.extend([None, Some(Dies::Unanswered)]);
     let phone = Phone::new();
 
     let probe = phone.pair(&hub.one_time_code()).expect("paired");

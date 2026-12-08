@@ -48,6 +48,8 @@ export interface CensusModel {
    * about the census, and `census.ts` is where that judgement already lives.
    */
   readonly emptyMessage: string;
+  /** Paired computers that have not listed their sessions yet (`awaitedHubs`). */
+  readonly awaiting?: readonly string[];
   /**
    * The selected tab. Presentation state, so it lives in the phone's store.
    *
@@ -324,6 +326,8 @@ function foldToggle(kind: TreeFold, count: number, open: boolean, toggle: () => 
  * only one of them is that. So the mockup's *layout* is used for all five and
  * the first line comes from whichever fact is actually true:
  *
+ * - a paired computer has not listed its sessions yet → not this screen but
+ *   `awaitingBody`: there may be sessions, and the app is still asking;
  * - a computer answered, nothing failed, and it has nothing running → the
  *   mockup's sentence, with that computer's own name;
  * - anything else → the sentence `census.ts` already decided, which knows the
@@ -335,6 +339,7 @@ function foldToggle(kind: TreeFold, count: number, open: boolean, toggle: () => 
  * draws it for every home screen that gets this far.
  */
 function emptyBody(model: CensusModel, note: string | undefined): HTMLElement {
+  if (note === undefined && model.awaiting?.length) return awaitingBody(model.awaiting);
   const block = element("div", "home__empty");
   // The Dure mark, not `loader()`. This screen has finished asking; a spinner
   // here would say it is still fetching the list it just finished fetching.
@@ -361,6 +366,27 @@ function emptyBody(model: CensusModel, note: string | undefined): HTMLElement {
   body.append(element("br"));
   body.append(element("span", undefined, t("+를 눌러 에이전트를 시작하세요.")));
   block.append(body);
+  return block;
+}
+
+/**
+ * Nothing to list because `computers` have not answered yet.
+ *
+ * The loader, where the empty screen has the mark: the census asks them again
+ * every two seconds for as long as Home is up. It names no "+" to press, since
+ * an agent starts on a computer that answers.
+ */
+function awaitingBody(computers: readonly string[]): HTMLElement {
+  const block = element("div", "home__empty");
+  const title =
+    computers.length === 1
+      ? t("home.awaiting.one", { computer: computers[0] })
+      : t("home.awaiting.many", { count: computers.length });
+  block.append(
+    loader(20),
+    element("p", "home__empty-title", title),
+    element("p", "home__empty-body", t("home.awaiting.body")),
+  );
   return block;
 }
 
