@@ -98,7 +98,7 @@ export function TeamComposer({
 	const submit = async () => {
 		if (sending || (!draft.trim() && files.length === 0)) return;
 		setSending(true);
-		const outcome = await settle(
+		const outcome = await settle(() =>
 			actions.post(conversation, { body: draft, mentions, files }, threadRoot),
 		);
 		setSending(false);

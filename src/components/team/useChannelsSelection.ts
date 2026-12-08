@@ -41,7 +41,7 @@ export function useReadingMark(listed: TeamListedConversation): number {
 	const [mark] = useState(listed.lastReadSeq);
 	useEffect(() => {
 		// Reading is best effort: a refused mark only leaves the count.
-		if (lastSeq > listed.lastReadSeq) void settle(actions.markRead(id, lastSeq));
+		if (lastSeq > listed.lastReadSeq) void settle(() => actions.markRead(id, lastSeq));
 	}, [actions, id, lastSeq, listed.lastReadSeq]);
 	return mark;
 }

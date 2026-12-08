@@ -42,7 +42,9 @@ export function TeamQuestion({ message }: { message: TeamMessage }) {
 		!question.answer && mayAnswer(question, snapshot.viewer, members);
 	const send = async (value: DecisionAnswerProjection) => {
 		setBusy(true);
-		const outcome = await settle(actions.answer(message.conversation, message.seq, value));
+		const outcome = await settle(() =>
+			actions.answer(message.conversation, message.seq, value),
+		);
 		setBusy(false);
 		setNotice(outcome.notice);
 	};

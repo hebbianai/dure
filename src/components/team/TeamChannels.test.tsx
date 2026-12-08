@@ -16,6 +16,7 @@ import type {
 	TeamChannelsActions,
 	TeamChannelsSnapshot,
 	TeamMessage,
+	TeamOutcome,
 	TeamPrincipal,
 } from "@/lib/team/teamModel";
 
@@ -243,6 +244,29 @@ describe("TeamMessageRow", () => {
 		expect(screen.getByRole("status").textContent).toContain(t("team.notice.denied"));
 		fireEvent.keyDown(field, { key: "Escape" });
 		expect(document.activeElement).toBe(screen.getByRole("button", { name: t("team.message.edit") }));
+	});
+
+	it("moves no focus when an edit the person already left is taken later", async () => {
+		let answer: (outcome: TeamOutcome) => void = () => {};
+		const given = actions();
+		given.edit = vi.fn(() => new Promise<TeamOutcome>((resolve) => (answer = resolve)));
+		const view = (value: TeamMessage) => (
+			<TeamChannelsProvider source={{ snapshot: snapshot(), actions: given }}>
+				{row(value)}
+				<input aria-label="elsewhere" />
+			</TeamChannelsProvider>
+		);
+		const { rerender } = render(view(message()));
+		fireEvent.click(screen.getByRole("button", { name: t("team.message.edit") }));
+		const field = screen.getByRole("textbox", { name: t("team.message.editLabel") });
+		fireEvent.change(field, { target: { value: "hello again" } });
+		fireEvent.keyDown(field, { key: "Enter" });
+		fireEvent.keyDown(field, { key: "Escape" });
+		await act(async () => answer({ taken: true }));
+		const elsewhere = screen.getByRole("textbox", { name: "elsewhere" });
+		elsewhere.focus();
+		rerender(view(message({ body: "", deletedAtMs: 5 })));
+		expect(document.activeElement).toBe(elsewhere);
 	});
 
 	it("confirms a delete of one's own message in the row", async () => {

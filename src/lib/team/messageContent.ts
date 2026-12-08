@@ -350,7 +350,9 @@ function bareLink(text: string, index: number, to: number): string | undefined {
 
 /** Where a bracketed link's address ends: the `)` that balances the ones
  * inside it, as in `(https://en.wikipedia.org/wiki/Rust_(language))`. No
- * address holds whitespace or runs past the longest link. */
+ * address holds whitespace or a `[`, or runs past the longest link: the
+ * next link's `[` ends the search, so each character is read for at most
+ * one link. */
 function linkEnd(text: string, from: number, to: number): number {
 	let depth = 0;
 	const last = Math.min(to, from + MAX_LINK + 1);
@@ -360,7 +362,7 @@ function linkEnd(text: string, from: number, to: number): number {
 		else if (char === ")") {
 			if (depth === 0) return at;
 			depth -= 1;
-		} else if (/\s/.test(char)) return -1;
+		} else if (char === "[" || /\s/.test(char)) return -1;
 	}
 	return -1;
 }

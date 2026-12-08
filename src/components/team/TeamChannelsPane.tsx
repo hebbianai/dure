@@ -152,7 +152,7 @@ function StartDirectMessage({
 					<DropdownMenuItem
 						key={principal.id}
 						onSelect={() =>
-							void settle(actions.openDirectMessage(organization, principal.id)).then(
+							void settle(() => actions.openDirectMessage(organization, principal.id)).then(
 								(outcome) =>
 									outcome.taken ? onOpened(outcome.conversation) : onRefused(outcome.notice),
 							)
@@ -192,7 +192,7 @@ function NewChannelField({
 		const trimmed = name.trim();
 		if (!trimmed || busy) return;
 		setBusy(true);
-		const outcome = await settle(
+		const outcome = await settle(() =>
 			actions.createChannel(organization, {
 				name: trimmed,
 				visibility: isPrivate ? "private" : "open",

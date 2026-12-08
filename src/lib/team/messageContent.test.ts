@@ -28,7 +28,21 @@ describe("parseMessageContent", () => {
 	});
 
 	it("reads a body full of openers and unclosed markers in one pass", () => {
-		const size = 16 * 1024;
+		// Relative, not a fixed budget, so a slow machine does not fail it: a
+		// body four times longer takes about four times as long when it is
+		// read in one pass, and sixteen times as long when it is not.
+		const median = (body: string) => {
+			const runs = [0, 1, 2].map(() => {
+				const started = performance.now();
+				parseMessageContent(body);
+				return performance.now() - started;
+			});
+			return runs.sort((a, b) => a - b)[1];
+		};
+		const of = (unit: string, size: number) =>
+			unit.repeat(Math.ceil(size / unit.length)).slice(0, size);
+		// And no body of openers costs many times what ordinary prose does.
+		const prose = median(of("The release build is green on every platform. ", 32 * 1024));
 		for (const unit of [
 			"*a ",
 			"_a ",
@@ -39,15 +53,18 @@ describe("parseMessageContent", () => {
 			"](",
 			"h",
 			"x)",
-			// Near-links: each place reads up to a link's length, no further.
+			// Near-links: each place reads up to a link's length, no further,
+			// and a bracketed address ends at the next link's bracket.
 			"(mailto:x",
 			"(http:///",
 			"[a](https://x(",
+			"[a](",
+			"[a](x(",
 		]) {
-			const body = unit.repeat(Math.ceil(size / unit.length)).slice(0, size);
-			const started = performance.now();
-			parseMessageContent(body);
-			expect(performance.now() - started, unit).toBeLessThan(100);
+			const short = median(of(unit, 8 * 1024));
+			const long = median(of(unit, 32 * 1024));
+			expect(long, unit).toBeLessThan(8 * short + 10);
+			expect(long, unit).toBeLessThan(25 * prose + 15);
 		}
 	});
 });

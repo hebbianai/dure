@@ -63,11 +63,14 @@ describe("notice tables", () => {
 
 describe("settle", () => {
 	it("reads a source that threw as a host it could not reach", async () => {
-		await expect(settle(Promise.reject(new Error("offline")))).resolves.toEqual({
-			taken: false,
-			notice: { reason: "unavailable" },
-		});
-		await expect(settle(Promise.resolve({ taken: true as const }))).resolves.toEqual({
+		const unreachable = { taken: false, notice: { reason: "unavailable" } };
+		await expect(settle(() => Promise.reject(new Error("offline")))).resolves.toEqual(unreachable);
+		await expect(
+			settle(() => {
+				throw new Error("thrown before any promise");
+			}),
+		).resolves.toEqual(unreachable);
+		await expect(settle(() => Promise.resolve({ taken: true as const }))).resolves.toEqual({
 			taken: true,
 		});
 	});

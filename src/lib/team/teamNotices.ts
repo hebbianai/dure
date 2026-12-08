@@ -49,13 +49,13 @@ export function noticeKey(reason: string): string {
 	return NOTICE.get(reason) ?? "team.notice.notDone";
 }
 
-/** A request's outcome, with a source that threw read as a host it could
- * not reach: the view never meets a rejection. */
+/** A request's outcome, with a source that threw, at once or later, read
+ * as a host it could not reach: the view never meets a rejection. */
 export async function settle<Taken extends object>(
-	request: Promise<TeamOutcome<Taken>>,
+	request: () => Promise<TeamOutcome<Taken>>,
 ): Promise<TeamOutcome<Taken>> {
 	try {
-		return await request;
+		return await request();
 	} catch {
 		return { taken: false, notice: { reason: UNAVAILABLE } };
 	}

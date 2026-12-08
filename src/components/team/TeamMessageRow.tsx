@@ -57,6 +57,10 @@ export function TeamMessageRow({
 	const editRef = useRef<HTMLButtonElement>(null);
 	const deleteRef = useRef<HTMLButtonElement>(null);
 	const focusReturn = useRef<FocusReturn | null>(null);
+	// What the row shows now, for an answer that arrives later: an edit
+	// taken after the person already left it must not move focus again.
+	const modeNow = useRef(mode);
+	modeNow.current = mode;
 	const author = directory.get(message.author);
 	const controls = messageControls(granted, message, viewer, inThread);
 	const mentioned = useMemo(
@@ -75,13 +79,14 @@ export function TeamMessageRow({
 	}, [mode, deleted]);
 
 	const finish = (to: FocusReturn) => {
+		if (modeNow.current === "read") return;
 		focusReturn.current = to;
 		setMode("read");
 	};
 	/** Sends one request and says what the host answered; true when taken. */
 	const request = async (send: () => Promise<TeamOutcome>) => {
 		setBusy(true);
-		const outcome = await settle(send());
+		const outcome = await settle(send);
 		setBusy(false);
 		setNotice(outcome.notice);
 		return outcome.taken;
