@@ -1,6 +1,6 @@
 //! The first exchange inside the TLS session.
 
-use crate::HubClientError;
+use crate::{HubClientError, HubStream};
 use dure_hub_protocol::frame::FrameError;
 use dure_hub_protocol::hello::{self, HelloError, HubHelloAck, HubRequest};
 use std::io::{self, Read, Write};
@@ -9,25 +9,34 @@ use std::io::{self, Read, Write};
 /// takes this caller for. What the request is answered with follows on
 /// `stream`.
 ///
+/// It takes the TLS session [`crate::attach_tls`] gives, not any stream, so
+/// leaving that step out and sending the credential to the relay in the clear
+/// does not compile.
+///
 /// # Errors
 /// [`HubClientError::Refused`] when the hub closed instead of answering.
 pub fn handshake<S: Read + Write>(
-    stream: &mut S,
+    stream: &mut HubStream<S>,
     credential: &str,
     request: HubRequest,
 ) -> Result<HubHelloAck, HubClientError> {
-    let greeting = hello::encode_hello_for(credential, request)
-        .map_err(|error| HubClientError::Protocol(error.to_string()))?;
+    greet(stream, credential, request)
+}
+
+fn greet(
+    stream: &mut (impl Read + Write),
+    credential: &str,
+    request: HubRequest,
+) -> Result<HubHelloAck, HubClientError> {
+    let greeting = hello::encode_hello_for(credential, request)?;
     stream
         .write_all(&greeting)
         .and_then(|()| stream.flush())
         .map_err(|error| HubClientError::Unreachable(error.to_string()))?;
     hello::read_ack(&mut EndsOnDrop(stream)).map_err(|error| match error {
         HelloError::Frame(FrameError::Closed) => HubClientError::Refused,
-        HelloError::Frame(error @ (FrameError::TimedOut | FrameError::Truncated(_))) => {
-            HubClientError::Unreachable(error.to_string())
-        }
-        error => HubClientError::Protocol(error.to_string()),
+        HelloError::Frame(error) => error.into(),
+        HelloError::UnsupportedVersion { .. } => HubClientError::Protocol(error.to_string()),
     })
 }
 
@@ -90,8 +99,8 @@ mod tests {
         }
     }
 
-    fn greet(hub: &mut ScriptedHub) -> Result<HubHelloAck, HubClientError> {
-        handshake(hub, "credential-1", HubRequest::LaunchOffer)
+    fn ask(hub: &mut ScriptedHub) -> Result<HubHelloAck, HubClientError> {
+        greet(hub, "credential-1", HubRequest::LaunchOffer)
     }
 
     fn ack() -> Vec<u8> {
@@ -101,7 +110,7 @@ mod tests {
     #[test]
     fn the_hub_reads_the_credential_and_the_request_that_were_sent() {
         let mut hub = ScriptedHub::answering(ack(), None);
-        assert_eq!(greet(&mut hub).expect("acknowledged").device_id, "device-1");
+        assert_eq!(ask(&mut hub).expect("acknowledged").device_id, "device-1");
         let received = hello::read_hello(&mut hub.received.as_slice()).expect("a hello");
         assert_eq!(received.token, "credential-1");
         assert_eq!(received.request, HubRequest::LaunchOffer);
@@ -111,7 +120,7 @@ mod tests {
     fn a_hub_that_closes_instead_of_answering_refused() {
         for end in [None, Some(io::ErrorKind::UnexpectedEof)] {
             let mut hub = ScriptedHub::answering(Vec::new(), end);
-            assert_eq!(greet(&mut hub), Err(HubClientError::Refused), "{end:?}");
+            assert_eq!(ask(&mut hub), Err(HubClientError::Refused), "{end:?}");
         }
     }
 
@@ -125,7 +134,7 @@ mod tests {
             (Vec::new(), Some(io::ErrorKind::TimedOut)),
             (Vec::new(), Some(io::ErrorKind::ConnectionReset)),
         ] {
-            let outcome = greet(&mut ScriptedHub::answering(answers, end));
+            let outcome = ask(&mut ScriptedHub::answering(answers, end));
             assert!(
                 matches!(outcome, Err(HubClientError::Unreachable(_))),
                 "{end:?}: {outcome:?}"
@@ -137,7 +146,7 @@ mod tests {
     fn an_answer_that_is_no_acknowledgement_is_a_protocol_error() {
         let mut answer = 2_u32.to_be_bytes().to_vec();
         answer.extend_from_slice(b"{}");
-        let outcome = greet(&mut ScriptedHub::answering(answer, None));
+        let outcome = ask(&mut ScriptedHub::answering(answer, None));
         assert!(
             matches!(outcome, Err(HubClientError::Protocol(_))),
             "{outcome:?}"

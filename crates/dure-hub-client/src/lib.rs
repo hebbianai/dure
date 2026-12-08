@@ -1,7 +1,7 @@
 //! The client end of a Dure hub: reach it, know it is that hub, greet it.
 //!
-//! A hub has no open port and no certificate authority behind it. A client
-//! reaches it in this order:
+//! The hub needs no open port for this, and no certificate authority stands
+//! behind it. A client reaches it in this order:
 //!
 //! 1. [`dial_relay`]: the relay joins this socket to one the hub opened. It
 //!    carries bytes and can read none of what follows.
@@ -10,16 +10,17 @@
 //! 3. [`handshake`]: the hello with the caller's credential and the request,
 //!    inside that TLS session, and the hub's acknowledgement.
 //!
-//! [`connect`] is the first two. Only the first step knows about sockets. The
-//! other two take any byte stream, so a hub reached another way is spoken to
-//! by the same code.
+//! [`connect`] is the first two. Only the first step knows about sockets. TLS
+//! runs over any byte stream, so a hub reached another way is spoken to by the
+//! same code.
 //!
 //! What the credential is, what the request means and what the hub answers
 //! after the acknowledgement belong to the caller and to `dure-hub-protocol`.
 //!
 //! `mobile/src-tauri/src/hub_client.rs` is the phone's own client, which this
 //! crate was written from. The phone moves onto this crate in a change that is
-//! checked on real devices.
+//! checked on real devices; [`HubClientError::code`] says what has to change
+//! there first.
 
 mod dial;
 mod error;

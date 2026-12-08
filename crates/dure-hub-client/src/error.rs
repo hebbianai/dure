@@ -1,5 +1,6 @@
 //! Why a hub could not be reached or greeted.
 
+use dure_hub_protocol::frame::FrameError;
 use dure_hub_protocol::relay::RelayUnavailable;
 
 /// The cases a caller acts on differently. The text is for logs: a screen
@@ -27,15 +28,24 @@ pub enum HubClientError {
 }
 
 impl HubClientError {
-    /// The stable name a screen branches on. The phone's client uses the same
-    /// names for the same cases.
+    /// The stable name a screen branches on, from the names the phone's client
+    /// uses.
+    ///
+    /// Two cases differ from the phone's:
+    /// - A hub that drops the connection after the hello is `hub_refused` here
+    ///   and `hub_unreachable` there. The phone deletes its pairing on
+    ///   `hub_refused`, so that deletion has to go before the phone uses this
+    ///   crate: a hub or a relay that restarts at that moment would erase it.
+    /// - A hub that is asleep or full (the relay's `Timeout` and `Busy`) is
+    ///   `hub_unreachable` here, as trying again later can help.
     #[must_use]
     pub fn code(&self) -> &'static str {
         match self {
             Self::UnusablePin => "hub_unusable_pin",
-            Self::Unreachable(_) => "hub_unreachable",
+            Self::Unreachable(_)
+            | Self::Relay(RelayUnavailable::Timeout | RelayUnavailable::Busy) => "hub_unreachable",
             Self::Relay(RelayUnavailable::Offline) => "hub_computer_offline",
-            Self::Relay(_) | Self::Protocol(_) => "hub_protocol",
+            Self::Relay(RelayUnavailable::Unknown) | Self::Protocol(_) => "hub_protocol",
             Self::NotThisHub(_) => "hub_not_this_machine",
             Self::Refused => "hub_refused",
         }
@@ -62,3 +72,36 @@ impl std::fmt::Display for HubClientError {
 }
 
 impl std::error::Error for HubClientError {}
+
+impl From<FrameError> for HubClientError {
+    /// A frame that did not arrive is the network's. One that did and can't be
+    /// read was written by something that speaks another version.
+    fn from(error: FrameError) -> Self {
+        match error {
+            FrameError::Closed | FrameError::TimedOut | FrameError::Truncated(_) => {
+                Self::Unreachable(error.to_string())
+            }
+            FrameError::OutOfRange { .. } | FrameError::Malformed(_) => {
+                Self::Protocol(error.to_string())
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Only what can pass on its own is named as a network state.
+    #[test]
+    fn a_relay_reason_is_named_by_what_can_be_done_about_it() {
+        for (reason, code) in [
+            (RelayUnavailable::Offline, "hub_computer_offline"),
+            (RelayUnavailable::Timeout, "hub_unreachable"),
+            (RelayUnavailable::Busy, "hub_unreachable"),
+            (RelayUnavailable::Unknown, "hub_protocol"),
+        ] {
+            assert_eq!(HubClientError::Relay(reason).code(), code, "{reason:?}");
+        }
+    }
+}

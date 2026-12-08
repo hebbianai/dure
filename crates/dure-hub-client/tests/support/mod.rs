@@ -90,7 +90,8 @@ impl Identity {
 struct Always(Arc<CertifiedKey>);
 
 impl ResolvesServerCert for Always {
-    fn resolve(&self, _client_hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+    fn resolve(&self, client_hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        assert_eq!(client_hello.server_name(), None, "a client sends no name");
         Some(Arc::clone(&self.0))
     }
 }

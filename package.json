@@ -231,7 +231,7 @@
     "hub-protocol:verify": "pnpm hub-protocol:fmt && pnpm hub-protocol:test && pnpm hub-protocol:clippy",
     "hub-client:fmt": "cargo fmt --manifest-path crates/dure-hub-client/Cargo.toml --all --check",
     "hub-client:test": "cargo test --locked --manifest-path crates/dure-hub-client/Cargo.toml --all-targets",
-    "hub-client:clippy": "cargo clippy --locked --manifest-path crates/dure-hub-client/Cargo.toml --all-targets -- -D warnings",
+    "hub-client:clippy": "cargo clippy --locked --manifest-path crates/dure-hub-client/Cargo.toml --all-targets -- -D warnings && cargo clippy --locked --manifest-path crates/dure-hub-client/Cargo.toml --lib -- -D warnings",
     "hub-client:verify": "pnpm hub-client:fmt && pnpm hub-client:test && pnpm hub-client:clippy",
     "relay:fmt": "cargo fmt --manifest-path crates/dure-relay/Cargo.toml --all --check",
     "relay:test": "cargo test --locked --manifest-path crates/dure-relay/Cargo.toml --all-targets",

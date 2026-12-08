@@ -7,8 +7,8 @@ license = "Apache-2.0"
 publish = false
 description = "Reaches a Dure hub through the relay and proves it is the pinned one"
 
-# No Hmux crate and nothing Unix-only: the desktop app links this on macOS,
-# Linux and Windows to reach a hub it shares no files or processes with.
+# No Hmux crate and nothing Unix-only: the desktop app is to link this on
+# macOS, Linux and Windows, to reach a hub it shares no files or processes with.
 [dependencies]
 dure-hub-protocol = { path = "../dure-hub-protocol", default-features = false }
 # The `ring` provider, as the hub and the relay use.

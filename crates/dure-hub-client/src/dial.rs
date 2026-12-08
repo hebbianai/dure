@@ -25,7 +25,8 @@ const IO_TIMEOUT: Duration = hello::CLIENT_READ_TIMEOUT;
 /// # Errors
 /// [`HubClientError::Relay`] with the relay's own reason when it answered and
 /// could not join the two, [`HubClientError::Unreachable`] when it did not
-/// answer.
+/// answer, [`HubClientError::Protocol`] when its answer is none this build
+/// reads.
 pub fn dial_relay(relay_endpoint: &str, server_id: &str) -> Result<TcpStream, HubClientError> {
     let mut stream = dial(relay_endpoint)?;
     let greeting = frame::encode(
@@ -36,13 +37,11 @@ pub fn dial_relay(relay_endpoint: &str, server_id: &str) -> Result<TcpStream, Hu
             connection_id: None,
         },
         MAX_RELAY_FRAME_BYTES,
-    )
-    .map_err(|error| HubClientError::Protocol(error.to_string()))?;
+    )?;
     stream.write_all(&greeting).map_err(unreachable)?;
-    match frame::read(&mut stream, MAX_RELAY_FRAME_BYTES) {
-        Ok(RelayAnswer::Paired) => Ok(stream),
-        Ok(RelayAnswer::Unavailable { reason }) => Err(HubClientError::Relay(reason)),
-        Err(error) => Err(HubClientError::Unreachable(error.to_string())),
+    match frame::read(&mut stream, MAX_RELAY_FRAME_BYTES)? {
+        RelayAnswer::Paired => Ok(stream),
+        RelayAnswer::Unavailable { reason } => Err(HubClientError::Relay(reason)),
     }
 }
 
@@ -105,6 +104,27 @@ fn unreachable(error: io::Error) -> HubClientError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dure_hub_protocol::relay::{RelayControlEvent, RelayRejection};
+
+    /// A relay of another version says so in a frame of its own. Trying again
+    /// does not help, so it must not read as a lost network.
+    #[test]
+    fn a_relay_that_refuses_this_version_is_a_protocol_error() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+        let endpoint = listener.local_addr().expect("bound").to_string();
+        let relay = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("a client");
+            let _: RelayHello = frame::read(&mut stream, MAX_RELAY_FRAME_BYTES).expect("a hello");
+            let rejected = RelayControlEvent::Rejected {
+                reason: RelayRejection::UnsupportedVersion,
+            };
+            let framed = frame::encode(&rejected, MAX_RELAY_FRAME_BYTES).expect("encodes");
+            stream.write_all(&framed).expect("answered");
+        });
+        let error = dial_relay(&endpoint, "server-1").expect_err("rejected");
+        relay.join().expect("the relay answered");
+        assert!(matches!(error, HubClientError::Protocol(_)), "{error:?}");
+    }
 
     #[test]
     fn an_endpoint_without_a_port_is_named_rather_than_dialled() {
