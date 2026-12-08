@@ -48,11 +48,25 @@ primary_region = "nrt"
   # 여러 대로 가려면 `server_id` 기준 sticky 라우팅이나 인스턴스 간 조회가
   # 필요하고, 그건 지금 설계에 없다.
 
-  # 핸들러를 두지 않는다. 이 프로토콜은 HTTP 도 WebSocket 도 아니고, 길이 접두
-  # 프레임을 생 TCP 로 흘린다. `handlers = ["tls"]` 를 넣으면 Fly 가 TLS 를
-  # 종단하는데, 우리 클라이언트는 평문으로 붙으므로 아무도 못 붙게 된다.
+  # 이 프로토콜은 HTTP 도 WebSocket 도 아니고, 길이 접두 프레임을 생 TCP 로
+  # 흘린다. `handlers = ["tls"]` 를 넣으면 Fly 가 TLS 를 종단하는데, 우리
+  # 클라이언트는 평문으로 붙으므로 아무도 못 붙게 된다.
+  #
+  # The one handler is `proxy_proto`. Behind Fly's proxy the relay sees only the
+  # proxy's address, and it needs the client's to count how often one source
+  # dials one computer (`dure_relay::DIAL_RATE`). The proxy writes it first on
+  # every connection, as a PROXY protocol v2 header, and
+  # `DURE_RELAY_PROXY_PROTOCOL` below tells the relay to read it. The two go
+  # together: the header without the variable, or the variable without the
+  # header, closes every connection.
   [[services.ports]]
     port = 8787
+    handlers = ["proxy_proto"]
+    proxy_proto_options = { version = "v2" }
+
+# See `handlers` above.
+[env]
+  DURE_RELAY_PROXY_PROTOCOL = "v2"
 
 # 가장 작은 것으로 충분하다. 바이트를 옮기는 일이 전부라 CPU 도 메모리도 거의
 # 쓰지 않는다 — 비용은 사실상 대역폭 하나로 결정된다.
