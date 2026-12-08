@@ -3,6 +3,8 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SettingsDialog } from "@/components/settings/SettingsDialog";
+import { TeamFlowsProvider } from "@/components/team/flows/TeamFlowsContext";
+import type { TeamFlowsActions, TeamFlowsSnapshot } from "@/lib/team/flows/flowsModel";
 import { t } from "@/lib/i18n";
 
 vi.mock("@/lib/workspace/desktop/desktopPlatform", () => ({
@@ -51,5 +53,28 @@ describe("SettingsDialog", () => {
 
     fireEvent.click(close);
     expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it("lists Workspaces only where the team's source is mounted", () => {
+    const workspaces = t("team.flows.settings.title");
+    render(<SettingsDialog onClose={vi.fn()} />);
+    expect(screen.queryByRole("button", { name: workspaces })).toBeNull();
+    cleanup();
+
+    const snapshot: TeamFlowsSnapshot = {
+      hosting: { available: true, phones: [] },
+      invites: new Map(),
+      waiting: new Map(),
+      joins: [],
+      workspaces: [],
+      hosted: [],
+    };
+    render(
+      <TeamFlowsProvider source={{ snapshot, actions: {} as TeamFlowsActions }}>
+        <SettingsDialog onClose={vi.fn()} initialPage="workspaces" />
+      </TeamFlowsProvider>,
+    );
+    expect(screen.getByRole("heading", { name: workspaces })).toBeTruthy();
+    expect(screen.getByText(t("team.flows.settings.empty"))).toBeTruthy();
   });
 });

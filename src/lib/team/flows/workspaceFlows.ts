@@ -3,9 +3,12 @@
 // and words of the lists the flows show.
 import type {
 	TeamCreateDraft,
+	TeamHostedWorkspace,
 	TeamJoinProgress,
+	TeamMember,
 	TeamOpenInvite,
 	TeamWaitingJoin,
+	TeamWorkspace,
 } from "@/lib/team/flows/flowsModel";
 import type { TeamListedConversation } from "@/lib/team/teamModel";
 
@@ -128,3 +131,86 @@ export function inviteRoleLabel(role: TeamOpenInvite["role"]): string {
 		"team.flows.role.member"
 	);
 }
+
+/** One workspace on the Settings page: the one this app is in, and this
+ * computer's hosting of it, either or both. */
+export interface WorkspaceSettingsRow {
+	id: string;
+	name: string;
+	joined?: TeamWorkspace;
+	hosted?: TeamHostedWorkspace;
+}
+
+const byName = (a: { name: string }, b: { name: string }) => a.name.localeCompare(b.name);
+
+/** The workspaces this app is in, by name, each with this computer's hosting
+ * of it; then any this computer hosts that this app is not in. */
+export function workspaceSettingsRows(
+	workspaces: readonly TeamWorkspace[],
+	hosted: readonly TeamHostedWorkspace[],
+): WorkspaceSettingsRow[] {
+	const hostedById = new Map(hosted.map((each) => [each.id, each]));
+	const joined = [...workspaces].sort(byName).map((workspace) => ({
+		id: workspace.id,
+		name: workspace.name,
+		joined: workspace,
+		hosted: hostedById.get(workspace.id),
+	}));
+	const joinedIds = new Set(workspaces.map((each) => each.id));
+	const hostedOnly = hosted
+		.filter((each) => !joinedIds.has(each.id))
+		.sort(byName)
+		.map((each) => ({ id: each.id, name: each.name, hosted: each }));
+	return [...joined, ...hostedOnly];
+}
+
+/** What a row offers. Managing others needs an owner whose keys this app
+ * can sign with; freezing and deleting need only to be the host computer
+ * (section 6); unfreezing gives back, so it needs both. */
+export function workspaceControls(row: WorkspaceSettingsRow) {
+	const manages = row.joined?.role === "owner" && row.joined.manages;
+	return {
+		removeMembers: manages,
+		leave: row.joined !== undefined,
+		freeze: row.hosted?.state === "active",
+		unfreeze: row.hosted?.state === "frozen" && manages,
+		delete: row.hosted !== undefined,
+		/** A workspace this computer hosts that this app did not make. */
+		stranger: row.hosted !== undefined && !row.hosted.created,
+	};
+}
+
+const ROLE_ORDER = ["owner", "member", "viewer"];
+
+/** This person first, then owners, members and viewers, each by name. */
+export function membersInOrder(members: readonly TeamMember[]): TeamMember[] {
+	const rank = (member: TeamMember) => (member.you ? -1 : ROLE_ORDER.indexOf(member.role));
+	return [...members].sort(
+		(a, b) => rank(a) - rank(b) || a.displayName.localeCompare(b.displayName),
+	);
+}
+
+/** A workspace-wide action on the Settings page: which control offers it,
+ * its words, the question asked in place before it runs (none for one that
+ * only gives back), and the port action it calls. */
+export const WORKSPACE_ACTIONS = [
+	{ control: "unfreeze", label: "team.flows.settings.unfreeze", method: "unfreeze" },
+	{
+		control: "freeze",
+		label: "team.flows.settings.freeze",
+		question: "team.flows.settings.freezeQuestion",
+		method: "freeze",
+	},
+	{
+		control: "leave",
+		label: "team.flows.settings.leave",
+		question: "team.flows.settings.leaveQuestion",
+		method: "leave",
+	},
+	{
+		control: "delete",
+		label: "team.flows.settings.delete",
+		question: "team.flows.settings.deleteQuestion",
+		method: "deleteHosted",
+	},
+] as const;

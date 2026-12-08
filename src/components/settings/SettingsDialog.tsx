@@ -29,6 +29,8 @@ import { filterSettingsNavigation } from "@/lib/settings/settingsNavigation";
 import { settingsNavigationGroups } from "@/components/settings/settingsNav";
 import { useBasicFoldedSettingsPages } from "@/components/workspace/useInterfaceMode";
 import { ProvidersPage } from "@/components/settings/ProvidersPage";
+import { useOptionalTeamFlows } from "@/components/team/flows/TeamFlowsContext";
+import { TeamWorkspacesSettings } from "@/components/team/flows/TeamWorkspacesSettings";
 // ================= 새 설정 창 (Figma 420-18557) =================
 // 좌측 카테고리 사이드바 + 우측 페이지. 기존 기능(계정·MCP·플러그인·언어 등)을
 // 페이지로 재배치한다. 디자인 색은 다크 테마 시맨틱 토큰과 맞춘다.
@@ -55,7 +57,13 @@ export function SettingsDialog({
   const [page, setPage] = useState<PageId>(firstPage ?? "general");
   const [query, setQuery] = useState("");
 
-  const foldedPages = useBasicFoldedSettingsPages();
+  const basicFolded = useBasicFoldedSettingsPages();
+  // Workspaces is the team's page: there only where its source is mounted.
+  const teamFlows = useOptionalTeamFlows();
+  const foldedPages = useMemo(
+    () => (teamFlows ? basicFolded : new Set([...basicFolded, "workspaces" as const])),
+    [teamFlows, basicFolded],
+  );
   const nav = useMemo(
     () => settingsNavigationGroups(macPlatform, foldedPages),
     [macPlatform, foldedPages],
@@ -236,6 +244,7 @@ export function SettingsDialog({
             {page === "notifications" && <NotificationsPage />}
             {macPlatform && page === "macos" && <MacosPermsPage />}
             {page === "mobile" && <MobileConnectivityPage />}
+            {page === "workspaces" && teamFlows && <TeamWorkspacesSettings />}
             {page === "privacy" && <PrivacyPage />}
             </div>
           </div>

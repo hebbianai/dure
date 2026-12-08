@@ -3,14 +3,20 @@
 // them, over the in-memory stand-in for the keys, the host and the other
 // person's app. `?qaTeamFlows=owner|joiner|start|unavailable|many|test`
 // picks what the stand-in starts with; `&dialog=create|join|invite|waiting`
-// opens a flow at once. main.tsx mounts it under import.meta.env.DEV only.
+// opens a flow at once, `&settings=workspaces` opens Settings on a page, and
+// `&notice=broken` shows Settings → Mobile's Start over notice. main.tsx
+// mounts it under import.meta.env.DEV only.
 import {
+	useEffect,
 	useLayoutEffect,
 	useMemo,
 	useRef,
 	useState,
 	useSyncExternalStore,
 } from "react";
+import { PhoneConnectionNotice } from "@/components/settings/PhoneConnectionNotice";
+import { SettingsDialog } from "@/components/settings/SettingsDialog";
+import type { PageId } from "@/components/settings/settingsNav";
 import { TeamChannelsPane } from "@/components/team/TeamChannelsPane";
 import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
 import { TeamFlowsProvider } from "@/components/team/flows/TeamFlowsContext";
@@ -20,6 +26,7 @@ import {
 	TeamFlowsRows,
 	TeamWorkspaceMain,
 } from "@/components/team/flows/TeamFlowsEntry";
+import { onOpenSettings } from "@/lib/settings/settingsBus";
 import { useChannelsView } from "@/lib/team/channelsViewStore";
 import {
 	type TeamFlowDialog,
@@ -112,6 +119,13 @@ function withWorkspace(
 	};
 }
 
+function withoutWorkspace(snapshot: TeamChannelsSnapshot, organization: string): TeamChannelsSnapshot {
+	return {
+		...snapshot,
+		organizations: snapshot.organizations.filter((each) => each.id !== organization),
+	};
+}
+
 function startDialog(
 	value: string | null,
 	organization: string | undefined,
@@ -128,10 +142,27 @@ function startDialog(
 export function TeamFlowsQaRoot({
 	seed,
 	dialog,
+	settings,
+	notice,
 }: {
 	seed: TeamFlowsSeed;
 	dialog: string | null;
+	/** A Settings page to open at once, as the app's Sidebar would. */
+	settings: string | null;
+	/** `broken`: Settings → Mobile's notice whose action is Start over. */
+	notice: string | null;
 }) {
+	const [settingsPage, setSettingsPage] = useState<string | undefined>(settings ?? undefined);
+	const [settingsOpen, setSettingsOpen] = useState(settings !== null);
+	// The app's Sidebar owns Settings; here the root answers its bus.
+	useEffect(
+		() =>
+			onOpenSettings((page) => {
+				setSettingsPage(page);
+				setSettingsOpen(true);
+			}),
+		[],
+	);
 	const [snapshot, setSnapshot] = useState(() => channelsFor(seed));
 	const current = useRef(snapshot);
 	current.current = snapshot;
@@ -142,9 +173,12 @@ export function TeamFlowsQaRoot({
 	const source = useMemo(() => ({ snapshot, actions }), [snapshot, actions]);
 	const fake = useMemo(
 		() =>
-			createFakeTeamFlows(seed, (workspace) => {
-				setSnapshot((now) => withWorkspace(now, workspace));
-				useChannelsView.getState().selectOrganization(workspace.id);
+			createFakeTeamFlows(seed, {
+				onWorkspace: (workspace) => {
+					setSnapshot((now) => withWorkspace(now, workspace));
+					useChannelsView.getState().selectOrganization(workspace.id);
+				},
+				onGone: (organization) => setSnapshot((now) => withoutWorkspace(now, organization)),
 			}),
 		[seed],
 	);
@@ -176,6 +210,17 @@ export function TeamFlowsQaRoot({
 					</main>
 				</div>
 				<TeamFlowsDialogs />
+				{notice === "broken" && (
+					<div className="fixed right-6 bottom-6 w-[420px]">
+						<PhoneConnectionNotice notice={{ cause: "broken", reason: "QA: the hub identity no longer opens" }} />
+					</div>
+				)}
+				{settingsOpen && (
+					<SettingsDialog
+						initialPage={settingsPage as PageId | undefined}
+						onClose={() => setSettingsOpen(false)}
+					/>
+				)}
 			</TeamFlowsProvider>
 		</TeamChannelsProvider>
 	);

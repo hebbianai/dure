@@ -9,6 +9,7 @@
  * action. What follows an action arrives as a new host state.
  */
 
+import { TriangleAlert } from "lucide-react";
 import { useState } from "react";
 import { DialogActionFooter } from "@/components/common/DialogActionFooter";
 import {
@@ -29,10 +30,12 @@ import { HUB_NOTICE_ACTION, type HubHostNotice } from "@/lib/hub/hostState";
 import { t } from "@/lib/i18n";
 import { hubHostAct } from "@/lib/ipc";
 import { HUB_NOTICES } from "@/lib/settings/mobilePairing";
+import { useOptionalTeamFlows } from "@/components/team/flows/TeamFlowsContext";
 
 /** The notice for why phones cannot connect, as the host task published it. */
 export function PhoneConnectionNotice({ notice }: { notice: HubHostNotice }) {
 	const copy = HUB_NOTICES[notice.cause];
+	const hosted = useOptionalTeamFlows()?.snapshot.hosted ?? [];
 	return (
 		<MobileNotice
 			sentence={t(copy.sentence)}
@@ -44,6 +47,12 @@ export function PhoneConnectionNotice({ notice }: { notice: HubHostNotice }) {
 					title: t(copy.confirm.title),
 					description: t(copy.confirm.description),
 					destructive: copy.confirm.destructive,
+					warning:
+						copy.resetsIdentity && hosted.length > 0
+							? t("team.flows.hosting.startOver", {
+									names: hosted.map((each) => each.name).join(t("team.list.separator")),
+								})
+							: undefined,
 				},
 			}}
 		/>
@@ -62,8 +71,8 @@ export function MobileNotice({
 	action: {
 		label: string;
 		run: () => Promise<void>;
-		/** Asked before the action runs. */
-		confirm?: { title: string; description: string; destructive?: boolean };
+		/** Asked before the action runs. `warning` is what else it costs. */
+		confirm?: { title: string; description: string; destructive?: boolean; warning?: string };
 	};
 }) {
 	const [confirming, setConfirming] = useState(false);
@@ -139,6 +148,12 @@ export function MobileNotice({
 								{action.confirm.description}
 							</DialogDescription>
 						</DialogHeader>
+						{action.confirm.warning && (
+							<p className="m-0 flex items-baseline gap-1.5 text-xs text-status-warn">
+								<TriangleAlert aria-hidden="true" className="size-3 shrink-0 translate-y-0.5" />
+								{action.confirm.warning}
+							</p>
+						)}
 						<DialogActionFooter
 							onCancel={() => setConfirming(false)}
 							confirmLabel={action.label}
