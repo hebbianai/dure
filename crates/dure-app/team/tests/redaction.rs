@@ -213,6 +213,15 @@ fn a_text_is_measured_as_it_is_kept() {
         world.as_agent("prn-theo", "bot", NOW, from_agent),
         Err(LinkRefusal::Host(Refusal::InvalidBody("too_long")))
     );
+    // A backend that takes nothing out sends it as written. The host takes
+    // out what it keeps, and measures that too.
+    let from_agent = world.message("general", None, long.trim_end(), &[]);
+    assert_eq!(
+        world
+            .host
+            .run(&world.policy, &bot_unredacted(&world), &from_agent),
+        Err(Refusal::InvalidBody("too_long"))
+    );
     // A person's is kept as written, so it is measured as written.
     world.post("prn-theo", "general", None, long.trim_end(), &[]);
 

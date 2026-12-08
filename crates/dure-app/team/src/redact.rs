@@ -202,9 +202,7 @@ fn read(part: &str, out: &mut String, found: &mut Vec<&'static str>) {
                 // again, so this ends.
                 read(&part[at..from], out, found);
                 out.push_str(REDACTED);
-                if !found.contains(&kind) {
-                    found.push(kind);
-                }
+                found.push(kind);
                 at = to;
             }
             None => {
