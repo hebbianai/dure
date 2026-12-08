@@ -75,8 +75,9 @@ pub trait ChatAgents: Send + Sync {
     /// places, within `within`.
     fn list(&self, layout: &SidebarLayout, within: Duration) -> ListedChats;
 
-    /// The listed agent with this id, within `within`. An error is an agent
-    /// that could not be read, never one that is not there.
+    /// The agent with this id, within `within`: a listed one, or one that is
+    /// listed only while this host reaches it. An error is an agent that could
+    /// not be read, never one that is not there.
     fn find(&self, agent_id: &str, within: Duration) -> Result<Option<ChatAgent>, String>;
 }
 

@@ -70,9 +70,10 @@ pub struct RemoteHost {
 
 /// A chat-owned agent the sidebar shows (#562).
 ///
-/// The screen names the agents its sidebar shows here; a hub hosted by the
-/// backend names them from its own records ([`super::host::ChatAgents`]). An
-/// agent's seat in `placements` is keyed by `agent_id`.
+/// The screen names the agents its sidebar shows here. A hub hosted by the
+/// backend takes only those on other backends from it, and its own from its
+/// records ([`super::host::ChatAgents`]). An agent's seat in `placements` is
+/// keyed by `agent_id`.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct ChatAgent {
     pub agent_id: String,

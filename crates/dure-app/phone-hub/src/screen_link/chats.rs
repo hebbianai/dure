@@ -2,7 +2,8 @@
 //!
 //! This computer's own backend answers for its agents. An agent on another
 //! backend, which the app reaches over SSH, is the screen's: it is listed only
-//! while a screen is attached, and each request to it crosses the link.
+//! while a screen is attached, and each request to it crosses the link. Without
+//! a screen the request says so: the agent is still there.
 //!
 //! [`ChatsByProfile`] decides which. [`ScreenChats`] is the hub's half of the
 //! link, and [`answer_request`] and [`answer_watch`] are the screen's.
@@ -39,16 +40,6 @@ impl<L> ChatsByProfile<L> {
             layout,
         }
     }
-
-    /// What the screen's layout says of its agents, while a screen is there to
-    /// reach them.
-    fn of_screen<T: Default>(&self, agents: impl FnOnce() -> T) -> T {
-        if self.screen.link.attached() {
-            agents()
-        } else {
-            T::default()
-        }
-    }
 }
 
 fn is_remote(agent: &ChatAgent) -> bool {
@@ -58,14 +49,15 @@ fn is_remote(agent: &ChatAgent) -> bool {
 impl<L: ChatAgents> ChatAgents for ChatsByProfile<L> {
     fn list(&self, layout: &SidebarLayout, within: Duration) -> ListedChats {
         let mut listed = self.own.list(layout, within);
-        let remote = self.of_screen(|| self.layout.list(layout, within).agents);
-        listed.agents.extend(remote.into_iter().filter(is_remote));
+        if self.screen.link.attached() {
+            let shown = self.layout.list(layout, within).agents;
+            listed.agents.extend(shown.into_iter().filter(is_remote));
+        }
         listed
     }
 
     fn find(&self, agent_id: &str, within: Duration) -> Result<Option<ChatAgent>, String> {
-        let remote = self.of_screen(|| self.layout.find(agent_id, within).unwrap_or_default());
-        match remote.filter(is_remote) {
+        match self.layout.find(agent_id, within)?.filter(is_remote) {
             Some(agent) => Ok(Some(agent)),
             None => self.own.find(agent_id, within),
         }

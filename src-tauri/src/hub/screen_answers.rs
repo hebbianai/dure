@@ -2,8 +2,8 @@
 //! (`dure_phone_hub::screen_link`).
 //!
 //! The hub names a remote box by its id in the layout this app published, and
-//! a backend by its profile. The credentials and routes to both stay here: they
-//! are the ones the app uses for its own views (`desktop_host`).
+//! a backend by its profile. This app signs in to both, as it does for its own
+//! views (`desktop_host`).
 
 use super::desktop_host::{gateway_within, ThisDesktop};
 use dure_hub_protocol::catalog::HubCatalogEntry;
@@ -31,7 +31,8 @@ impl ScreenAnswers {
     fn remote_host(&self, host_id: &str) -> Result<RemoteHost, String> {
         self.layout
             .remote_host(host_id)
-            .ok_or_else(|| "Dure no longer shows this server".to_string())
+            // Removed, or the main window has not published its sidebar yet.
+            .ok_or_else(|| "Dure does not show this server right now".to_string())
     }
 }
 

@@ -670,7 +670,8 @@ impl ChatBackend for Reaching {
 
 /// While the app is attached, a phone sees the remote server and the agent on
 /// another backend that the sidebar shows, and reaches them through the app.
-/// Without it, the server is named with the reason and the agent is not listed.
+/// Without it, the server is named with the reason. The agent is not listed, and
+/// a phone that still shows it hears the reason, not that the agent is gone.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_phone_reaches_what_only_the_app_reaches_while_it_is_attached() {
     let dure_home = tempfile::tempdir().unwrap();
@@ -708,13 +709,17 @@ async fn a_phone_reaches_what_only_the_app_reaches_while_it_is_attached() {
         seen().await == (vec!["far-session".into(), "far-agent".into()], None)
     })
     .await;
-    let read = HubRequest::AgentChatTimelineV1 {
-        box_id: THIS_BOX_ID.into(),
-        agent_id: "far-agent".into(),
-        before: None,
-        limit: None,
+    let read = async || -> Value {
+        phone
+            .ask(HubRequest::AgentChatTimelineV1 {
+                box_id: THIS_BOX_ID.into(),
+                agent_id: "far-agent".into(),
+                before: None,
+                limit: None,
+            })
+            .await
     };
-    let answer: Value = phone.ask(read).await;
+    let answer = read().await;
     assert!(answer.to_string().contains("no such agent"), "{answer}");
     assert_eq!(*app.0.lock().unwrap(), ["remote"]);
 
@@ -726,6 +731,12 @@ async fn a_phone_reaches_what_only_the_app_reaches_while_it_is_attached() {
     let (listed, away) = seen().await;
     assert!(listed.is_empty(), "{listed:?}");
     assert!(away.unwrap().contains("only while Dure is open"));
+    let answer = read().await;
+    assert_eq!(answer["code"], "unavailable", "{answer}");
+    assert_eq!(
+        answer["detail"],
+        "This agent is reached only while Dure is open"
+    );
     service.shutdown().await;
 }
 

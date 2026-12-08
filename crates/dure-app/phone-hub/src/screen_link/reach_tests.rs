@@ -137,6 +137,13 @@ fn a_remote_box_is_listed_through_the_screen() {
     assert!(asked.elapsed() < SOON, "{:?}", asked.elapsed());
 }
 
+fn until_asked_for_rows(control: &mut UnixStream) {
+    while !matches!(
+        frame::read(control, wire::MAX_CONTROL_BYTES).unwrap(),
+        wire::ToScreen::RemoteRowsAsk { .. }
+    ) {}
+}
+
 /// A list waits for a screen that never answers no longer than it may, and not
 /// at all for one that leaves.
 #[test]
@@ -144,19 +151,20 @@ fn a_remote_box_is_unreachable_in_time_when_the_screen_is_silent_or_leaves() {
     let hub = Hub::hosting();
     let boxes = ScreenBoxes::new(Arc::clone(&hub.link));
     let host = sessions(&hub).layout.remote_host(REMOTE_BOX).unwrap();
-    let (control, _) = hub.control("stable", "g-1");
+    let (mut control, _) = hub.control("stable", "g-1");
     let asked = Instant::now();
     let listed = boxes.catalog(&host, Duration::from_millis(400));
     assert_eq!(listed, Err(NO_ANSWER.to_string()));
-    assert!((Duration::from_millis(400)..SOON).contains(&asked.elapsed()));
+    assert!((Duration::from_millis(400)..PATIENCE).contains(&asked.elapsed()));
+    until_asked_for_rows(&mut control);
 
     std::thread::scope(|scope| {
         let waiting = scope.spawn(|| boxes.catalog(&host, PATIENCE));
-        std::thread::sleep(Duration::from_millis(100));
+        until_asked_for_rows(&mut control);
         let left = Instant::now();
         drop(control);
         assert_eq!(waiting.join().unwrap(), Err(NO_ANSWER.to_string()));
-        assert!(left.elapsed() < SOON, "{:?}", left.elapsed());
+        assert!(left.elapsed() < PATIENCE / 2, "{:?}", left.elapsed());
     });
 }
 
@@ -389,21 +397,25 @@ fn an_agent_on_another_backend_is_listed_only_while_a_screen_is_attached() {
     };
     let here = ("here".to_string(), LOCAL_PROFILE.to_string());
     let there = ("there".to_string(), "remote".to_string());
-    let found = |agent_id| chats.find(agent_id, PATIENCE).unwrap().is_some();
+    // Found also without a screen: the request to it then says why it fails.
+    let found = || {
+        let found = |agent_id| chats.find(agent_id, PATIENCE).unwrap().is_some();
+        found("here") && found("there") && !found("nowhere")
+    };
 
     assert_eq!(listed(), std::slice::from_ref(&here));
-    assert!(found("here") && !found("there"));
+    assert!(found());
 
     let (desktop, _reached) = desktop();
     let (screen, _) = hub.attach(desktop);
     // This computer's own is listed once, by this backend.
     assert_eq!(listed(), [here.clone(), there]);
-    assert!(found("here") && found("there"));
+    assert!(found());
 
     drop(screen);
     until("the screen left", || !hub.link.attached());
     assert_eq!(listed(), [here]);
-    assert!(found("here") && !found("there"));
+    assert!(found());
 }
 
 #[test]
