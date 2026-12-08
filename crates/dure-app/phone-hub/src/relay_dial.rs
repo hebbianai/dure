@@ -6,9 +6,12 @@
 //!
 //! # 이 파일이 새 프로토콜을 만들지 않는다
 //!
-//! 릴레이가 이어 준 소켓은 [`super::server::serve_tracked_paired_connection`] 으로
-//! 그대로 들어간다 — 리스너가 `accept` 한 소켓과 **같은 함수**다. TLS, 기기 토큰,
+//! 릴레이가 이어 준 폰의 소켓은 [`super::server::serve_paired_phone`] 으로
+//! 그대로 들어간다 — 리스너가 `accept` 한 소켓과 **같은 길**이다. TLS, 기기 토큰,
 //! 카탈로그 허용 목록, 앞으로 붙을 attach 규칙까지 한 벌만 존재한다.
+//!
+//! The link itself does not know whom it serves: [`start_link`] takes that as a
+//! value. Team members come on a link of their own (`team_gate`).
 //!
 //! 두 벌이 되는 순간 "직결에서는 되는데 릴레이에서만 안 되는" 부류가 생기고,
 //! 그 부류는 집에서는 재현되지 않는다.
@@ -22,7 +25,8 @@
 use super::devices::DeviceRegistry;
 use super::identity::HubCertificate;
 use super::server::{
-    CatalogSource, HubServices, LiveConnections, PRE_AUTH_BUDGET, serve_tracked_paired_connection,
+    CatalogSource, ConnectionRegistration, HubServices, LiveConnections, PRE_AUTH_BUDGET, Place,
+    serve_paired_phone,
 };
 use dure_hub_protocol::frame::{self, FrameError};
 use dure_hub_protocol::relay::{
@@ -39,7 +43,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 /// 등록을 마치기까지 기다리는 시간.
-const REGISTER_TIMEOUT: Duration = Duration::from_secs(15);
+pub(super) const REGISTER_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// 등록 뒤 릴레이가 조용해도 되는 시간.
 ///
@@ -204,15 +208,27 @@ struct Worker {
 }
 
 /// Serves one connection the relay paired with this hub, until it ends.
-pub(super) type ServePaired = dyn Fn(TcpStream) + Send + Sync;
+pub(super) type ServePaired = dyn Fn(TcpStream, ConnectionRegistration) + Send + Sync;
 
 /// What one link does with the connections the relay announces on it.
 #[derive(Clone)]
 struct PairedService {
     serve: Arc<ServePaired>,
+    connections: Arc<LiveConnections>,
     in_flight: Arc<AtomicUsize>,
-    /// How many it serves at a time.
-    places: usize,
+    limits: LinkLimits,
+}
+
+/// What a link allows the connections it serves.
+#[derive(Clone, Copy)]
+pub(super) struct LinkLimits {
+    /// How many at a time.
+    pub(super) places: usize,
+    /// How long one has to prove itself, counted from the moment the relay
+    /// paired it with this hub.
+    pub(super) pre_auth: Duration,
+    /// How long the relay may take to do that once the hub has dialled.
+    pub(super) pairing: Duration,
 }
 
 pub(super) struct RelayRegistration {
@@ -299,8 +315,9 @@ impl RelayLink {
     /// the relay keeps the *last* registration per `server_id`, so a stopped
     /// loop still registering could take the route back from the new host.
     /// `stop` closes the control socket and the phones' sockets, and the loop
-    /// checks its stop between connecting and registering, so the wait is
-    /// bounded by one connect (`REGISTER_TIMEOUT`).
+    /// checks its stop between connecting and registering, so on the hub's side
+    /// the wait is bounded by one connect (`REGISTER_TIMEOUT`). It also waits for
+    /// what a connection is being answered with: a team gate's call in progress.
     pub fn join(&self) {
         let worker = self
             .worker
@@ -386,9 +403,7 @@ pub fn start_with_gateway(
     );
 }
 
-/// `pre_auth_budget` is how long a phone has to authenticate once the relay
-/// paired it with this hub: the listener's budget ([`PRE_AUTH_BUDGET`]) outside
-/// tests.
+/// `pre_auth_budget` is the listener's ([`PRE_AUTH_BUDGET`]) outside tests.
 fn start_inner(
     link: &Arc<RelayLink>,
     registration: RelayRegistration,
@@ -397,28 +412,30 @@ fn start_inner(
     services: HubServices,
     pre_auth_budget: Duration,
 ) {
-    start_link(link, registration, MAX_RELAY_CONNECTIONS, |connections| {
+    let limits = LinkLimits {
+        places: MAX_RELAY_CONNECTIONS,
+        pre_auth: pre_auth_budget,
+        pairing: REGISTER_TIMEOUT,
+    };
+    let serve = move |paired, connection: ConnectionRegistration| {
         // 여기서부터는 리스너가 받은 소켓과 구별되지 않는다.
-        Arc::new(move |paired| {
-            serve_tracked_paired_connection(
-                paired,
-                Arc::clone(&tls),
-                &registry,
-                services.served(),
-                &connections,
-                pre_auth_budget,
-            );
-        })
-    });
+        serve_paired_phone(
+            paired,
+            &connection,
+            Arc::clone(&tls),
+            &registry,
+            services.served(),
+        );
+    };
+    start_link(link, registration, limits, Arc::new(serve));
 }
 
-/// Register with the relay and serve what it announces, `places` at a time,
-/// with what `service` gives for this link's connections.
+/// Register with the relay and serve what it announces with `serve`.
 pub(super) fn start_link(
     link: &Arc<RelayLink>,
     registration: RelayRegistration,
-    places: usize,
-    service: impl FnOnce(Arc<LiveConnections>) -> Arc<ServePaired>,
+    limits: LinkLimits,
+    serve: Arc<ServePaired>,
 ) {
     link.stop();
     let generation = link.open_generation();
@@ -430,10 +447,16 @@ pub(super) fn start_link(
     if let Ok(mut slot) = link.connections.lock() {
         *slot = Some(Arc::clone(&connections));
     }
-    // A relayed phone gets the same pre-auth budget as one the listener
-    // accepted (`serve_tracked_paired_connection`).
+    // Without the sweeper nothing would end a connection that proves nothing, so
+    // the link does not start, as the listener does not.
     if let Err(error) = connections.enforce_deadlines() {
-        eprintln!("[hub] Could not enforce the relay's pre-auth deadline: {error}");
+        link.set(RelayStatus {
+            detail: Some(format!(
+                "Could not enforce the connection deadline: {error}"
+            )),
+            ..RelayStatus::default()
+        });
+        return;
     }
     link.set(RelayStatus {
         running: true,
@@ -444,15 +467,12 @@ pub(super) fn start_link(
     });
 
     let link = Arc::clone(link);
-    // 릴레이를 통해 동시에 서빙하는 폰 수. 리스너 쪽 상한과 같은 이유로 같은
-    // 값이다 — 이쪽은 소켓을 받는 대신 걸어 나가지만, 아직 아무것도 증명하지
-    // 않은 상대가 이 프로세스의 스레드를 원하는 만큼 쓰게 만들 수 있다는 점은
-    // 똑같다.
     let in_flight = Arc::new(AtomicUsize::new(0));
     let service = PairedService {
-        serve: service(connections),
+        serve,
+        connections,
         in_flight: Arc::clone(&in_flight),
-        places,
+        limits,
     };
     // 이번 바퀴에서 등록까지 갔는가.
     //
@@ -597,10 +617,9 @@ fn accept_phone(endpoint: &str, server_id: &str, connection_id: &str, service: &
     //
     // 걸지 않은 자리는 릴레이의 페어링 대기가 10초 뒤에 정리하고, 폰은 다시
     // 시도하면 된다.
-    if service.in_flight.load(Ordering::Acquire) >= service.places {
+    let Some(place) = Place::take(&service.in_flight, service.limits.places) else {
         return;
-    }
-    let place = Place::take(&service.in_flight);
+    };
 
     let endpoint = endpoint.to_string();
     let server_id = server_id.to_string();
@@ -616,23 +635,6 @@ fn accept_phone(endpoint: &str, server_id: &str, connection_id: &str, service: &
         });
 }
 
-/// One of a link's places, given back however the connection ends. A place that
-/// a panic kept would be gone for good, and [`RelayLink::join`] would wait for it.
-struct Place(Arc<AtomicUsize>);
-
-impl Place {
-    fn take(in_flight: &Arc<AtomicUsize>) -> Self {
-        in_flight.fetch_add(1, Ordering::AcqRel);
-        Self(Arc::clone(in_flight))
-    }
-}
-
-impl Drop for Place {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::AcqRel);
-    }
-}
-
 /// 데이터 연결 하나를 열어 폰을 서빙한다. 스레드 위에서 돈다.
 fn serve_relayed_phone(
     endpoint: &str,
@@ -640,7 +642,13 @@ fn serve_relayed_phone(
     connection_id: &str,
     service: &PairedService,
 ) {
-    let Ok(mut data) = TcpStream::connect(endpoint) else {
+    let pairing = service.limits.pairing;
+    let Ok(mut data) = connect_within(endpoint, pairing) else {
+        return;
+    };
+    // Tracked from here: a relay that does not answer, or answers a byte at a
+    // time, is cut at the deadline, and a stop reaches this socket too.
+    let Some(connection) = service.connections.register(&data, pairing) else {
         return;
     };
     let hello = RelayHello {
@@ -657,7 +665,8 @@ fn serve_relayed_phone(
         _ => return,
     }
 
-    (service.serve)(data);
+    connection.allow(service.limits.pre_auth);
+    (service.serve)(data, connection);
 }
 
 /// Connect to `endpoint`, trying each address it names within `budget`.

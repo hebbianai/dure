@@ -13,8 +13,8 @@
 
 use crate::identity::HubCertificate;
 use crate::listener::{self, TlsConnection};
-use crate::relay_dial::{self, RelayLink, RelayRegistration};
-use crate::server::{CONNECTION_TIMEOUT, ConnectionRegistration, LiveConnections, PRE_AUTH_BUDGET};
+use crate::relay_dial::{self, LinkLimits, REGISTER_TIMEOUT, RelayLink, RelayRegistration};
+use crate::server::{CONNECTION_TIMEOUT, ConnectionRegistration, PRE_AUTH_BUDGET};
 use dure_hub_protocol::frame;
 use dure_hub_protocol::hello::{self, HubRequest};
 use dure_hub_protocol::team::{
@@ -30,7 +30,8 @@ use std::time::Duration;
 ///
 /// Every call comes on a thread of the hub's that serves one connection, never
 /// on an async runtime's worker, so an implementation may block. The hub holds
-/// none of its own locks meanwhile.
+/// none of its own locks meanwhile. [`RelayLink::join`] waits for a call in
+/// progress, so it may not be called from one.
 pub trait TeamGate: Send + Sync {
     /// Who this hello proves, or `None`.
     ///
@@ -92,14 +93,20 @@ const PLACES: usize = 32;
 /// How long a connection may take. The contract's values outside tests.
 #[derive(Clone, Copy)]
 struct Clocks {
-    /// From the relay's introduction to an admitted hello.
+    /// The relay's introduction, once this hub has dialled.
+    pairing: Duration,
+    /// From that introduction to an admitted hello.
     hello: Duration,
+    /// For the next bytes, at any point.
+    wait: Duration,
     /// From the acknowledgement to the end of the call.
     call: Duration,
 }
 
 const CLOCKS: Clocks = Clocks {
+    pairing: REGISTER_TIMEOUT,
     hello: PRE_AUTH_BUDGET,
+    wait: CONNECTION_TIMEOUT,
     call: TEAM_CALL_DEADLINE,
 };
 
@@ -131,66 +138,52 @@ fn start_with(
     gate: Arc<dyn TeamGate>,
     clocks: Clocks,
 ) {
-    relay_dial::start_link(link, registration, PLACES, |connections| {
-        Arc::new(move |paired| {
-            let Some(registration) = connections.register(&paired, clocks.hello) else {
-                return;
-            };
-            let connection = Connection {
-                registry: &connections,
-                registration,
-                clocks,
-            };
-            connection.serve(paired, Arc::clone(&tls), gate.as_ref());
-        })
-    });
+    let limits = LinkLimits {
+        places: PLACES,
+        pre_auth: clocks.hello,
+        pairing: clocks.pairing,
+    };
+    let serve = move |paired, connection: ConnectionRegistration| {
+        serve(paired, &connection, Arc::clone(&tls), gate.as_ref(), clocks);
+    };
+    relay_dial::start_link(link, registration, limits, Arc::new(serve));
 }
 
-struct Connection<'a> {
-    registry: &'a LiveConnections,
-    registration: ConnectionRegistration,
+fn serve(
+    paired: TcpStream,
+    connection: &ConnectionRegistration,
+    tls: Arc<rustls::ServerConfig>,
+    gate: &dyn TeamGate,
     clocks: Clocks,
-}
-
-/// The registry holds a second handle to the socket, so a connection ends for
-/// the other side only once it is forgotten, also when the gate panicked.
-impl Drop for Connection<'_> {
-    fn drop(&mut self) {
-        self.registry.forget(self.registration.id);
+) {
+    let _ = paired.set_read_timeout(Some(clocks.wait));
+    let _ = paired.set_write_timeout(Some(clocks.wait));
+    let Ok(mut tls) = listener::accept_tls(paired, tls) else {
+        return;
+    };
+    // A hello that did not come, came in part or can't be read says nothing about
+    // the caller. Those connections just end, as a lost one does: the close in
+    // order is this host's word, and means a hello it judged.
+    let Ok(hello) = hello::read_hello(&mut tls) else {
+        return;
+    };
+    let Some(call) = Call::asked_for(hello.request) else {
+        return end_in_order(&mut tls);
+    };
+    let Some(mut caller) = admit(gate, &tls, &call, &hello.token) else {
+        return end_in_order(&mut tls);
+    };
+    connection.belongs_to(caller.id());
+    // The deadline for proving oneself becomes the one for the whole call.
+    connection.allow(clocks.call);
+    let Ok(ack) = hello::encode_ack(caller.id(), "") else {
+        return;
+    };
+    if tls.write_all(&ack).and_then(|()| tls.flush()).is_err() {
+        return;
     }
-}
-
-impl Connection<'_> {
-    fn serve(&self, paired: TcpStream, tls: Arc<rustls::ServerConfig>, gate: &dyn TeamGate) {
-        let _ = paired.set_read_timeout(Some(CONNECTION_TIMEOUT));
-        let _ = paired.set_write_timeout(Some(CONNECTION_TIMEOUT));
-        let Ok(mut tls) = listener::accept_tls(paired, tls) else {
-            return;
-        };
-        // A hello that did not come, came in part or can't be read says nothing
-        // about the caller. Those connections just end, as a lost one does: the
-        // close in order is this host's word, and means a hello it judged.
-        let Ok(hello) = hello::read_hello(&mut tls) else {
-            return;
-        };
-        let Some(call) = Call::asked_for(hello.request) else {
-            return end_in_order(&mut tls);
-        };
-        let Some(mut caller) = admit(gate, &tls, &call, &hello.token) else {
-            return end_in_order(&mut tls);
-        };
-        self.registration.belongs_to(caller.id());
-        // The deadline for proving oneself becomes the one for the whole call.
-        self.registry.allow(self.registration.id, self.clocks.call);
-        let Ok(ack) = hello::encode_ack(caller.id(), "") else {
-            return;
-        };
-        if tls.write_all(&ack).and_then(|()| tls.flush()).is_err() {
-            return;
-        }
-        if exchange(&mut tls, caller.as_mut(), &call).is_some() {
-            end_in_order(&mut tls);
-        }
+    if exchange(&mut tls, caller.as_mut(), &call).is_some() {
+        end_in_order(&mut tls);
     }
 }
 

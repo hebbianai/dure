@@ -49,7 +49,7 @@ pub(super) fn serve(
         //
         // The team kinds are never this caller's: a paired phone's token does
         // not act in a team organization. They are answered to a member's
-        // device or an invite, which this hub does not take yet.
+        // device or an invite, which come on a link of their own (`team_gate`).
         HubRequest::Unsupported
         | HubRequest::UpdatePushSubscriptionV2 { .. }
         | HubRequest::TeamQueryV1 { .. }

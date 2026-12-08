@@ -7,6 +7,9 @@ use crate::identity::load_or_create_certificate;
 use crate::test_phone;
 use dure_hub_client::team::{CommandCall, JoinCall, QueryCall, TeamClocks, TeamHost};
 use dure_hub_client::{HubAddress, HubClientError, HubPin};
+use dure_hub_protocol::relay::{
+    MAX_RELAY_FRAME_BYTES, RELAY_PROTOCOL_VERSION, RelayChallenge, RelayControlEvent, encode_nonce,
+};
 use std::io::{ErrorKind, Read as _};
 use std::net::TcpListener;
 use std::sync::Mutex;
@@ -161,17 +164,26 @@ impl Hosted {
     }
 }
 
-/// A hello of `mdev-1` for a query, on a session the client did not open.
-fn greet(tls: &mut test_phone::PhoneStream) {
+/// A hello of `mdev-1` on a session the client did not open.
+fn greet(tls: &mut test_phone::PhoneStream, kind: TeamKind) {
     let session = tls
         .conn
         .export_keying_material(SessionValue::default(), HELLO_EXPORTER_LABEL, None)
         .unwrap();
-    let request = HubRequest::TeamQueryV1 {
-        organization_id: ORGANIZATION.to_string(),
-    };
-    let hello = hello::encode_hello_for(&token("mdev-1", &session), request).unwrap();
+    let hello = hello::encode_hello_for(&token("mdev-1", &session), asking(kind)).unwrap();
     tls.write_all(&hello).and_then(|()| tls.flush()).unwrap();
+}
+
+fn asking(kind: TeamKind) -> HubRequest {
+    let organization_id = ORGANIZATION.to_string();
+    match kind {
+        TeamKind::Query => HubRequest::TeamQueryV1 { organization_id },
+        TeamKind::Join => HubRequest::TeamJoinV1 { organization_id },
+        TeamKind::Command => HubRequest::TeamCommandV1 {
+            organization_id,
+            client_id: "client-1".to_string(),
+        },
+    }
 }
 
 fn frame_of(body: &[u8]) -> Reply {
@@ -285,7 +297,7 @@ fn a_refusal_ends_the_connection_in_order() {
         other => panic!("{other} after a refusal"),
     });
     let mut tls = hosted.session();
-    greet(&mut tls);
+    greet(&mut tls, TeamKind::Query);
     hello::read_ack(&mut tls).expect("acknowledged");
     let refused = frame::read_bytes(&mut tls, MAX_TEAM_REQUEST_BYTES).expect("refused");
     assert_eq!(refused, REFUSED);
@@ -342,36 +354,126 @@ fn a_phones_request_gets_nothing_on_the_team_link() {
 fn a_team_hello_below_tls_1_3_meets_silence_and_the_gate_is_not_asked() {
     let hosted = Hosted::start(|method, _| panic!("{method}"));
     let mut tls = hosted.session_over(&[&rustls::version::TLS12]);
-    greet(&mut tls);
+    greet(&mut tls, TeamKind::Query);
     assert_eq!(end_of(&mut tls), End::InOrder);
     assert!(hosted.asked.try_recv().is_err());
 }
 
 /// The close in order is this host's word about a hello it judged. A hello that
 /// never came whole gets no such word: the app would take it for one.
+///
+/// The callers say goodbye themselves, so the hub could still answer.
 #[test]
 fn a_hello_that_did_not_come_whole_ends_without_the_hosts_word() {
-    let clocks = Clocks {
-        hello: Duration::from_millis(1500),
-        ..CLOCKS
-    };
-    let hosted = Hosted::with_clocks(clocks, |method, _| panic!("{method}"));
-    let request = HubRequest::TeamQueryV1 {
-        organization_id: ORGANIZATION.to_string(),
-    };
-    let hello = hello::encode_hello_for("dk1.mdev-1.00", request).unwrap();
-
-    let mut silent = hosted.session();
-    let mut halfway = hosted.session();
-    halfway.write_all(&hello[..20]).unwrap();
-    halfway.flush().unwrap();
-    let mut unreadable = hosted.session();
-    unreadable.write_all(b"\0\0\0\x02{}").unwrap();
-    unreadable.flush().unwrap();
-    for tls in [&mut silent, &mut halfway, &mut unreadable] {
-        assert_eq!(end_of(tls), End::Cut);
+    let hosted = Hosted::start(|method, _| panic!("{method}"));
+    let hello = hello::encode_hello_for("dk1.mdev-1.00", asking(TeamKind::Query)).unwrap();
+    for sent in [b"".as_slice(), &hello[..2], &hello[..20], b"\0\0\0\x02{}"] {
+        let mut tls = hosted.session();
+        tls.write_all(sent).unwrap();
+        tls.conn.send_close_notify();
+        tls.flush().unwrap();
+        assert_eq!(end_of(&mut tls), End::Cut, "{} bytes", sent.len());
     }
     assert!(hosted.asked.try_recv().is_err());
+}
+
+/// The wait for the next bytes, before the hello and within a call. Running out
+/// of it is no word of the host's either.
+#[test]
+fn a_caller_who_says_nothing_is_let_go_without_the_hosts_word() {
+    let wait = Duration::from_secs(3);
+    let hosted = Hosted::with_clocks(Clocks { wait, ..CLOCKS }, |_, _| frame_of(OPEN));
+    let mut idle = hosted.session();
+    let started = Instant::now();
+    assert_eq!(end_of(&mut idle), End::Cut);
+    let took = started.elapsed();
+    assert!(took < CONNECTION_TIMEOUT / 2, "let go after {took:?}");
+
+    let call = QueryCall::open(&hosted.host, sign).expect("opened");
+    std::thread::sleep(wait * 2);
+    assert_eq!(call.ask(QUERY), Err(HubClientError::ConnectionLost));
+}
+
+/// A relay announces callers and never answers the hub's dials. Each place comes
+/// back at the deadline, and a stop does not wait for the relay.
+#[test]
+fn a_relay_that_stays_quiet_keeps_no_place_and_no_stop() {
+    let home = tempfile::tempdir().unwrap();
+    let certificate = Arc::new(load_or_create_certificate(home.path()).unwrap());
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let endpoint = listener.local_addr().unwrap().to_string();
+    let (dialled, dials) = channel();
+    std::thread::spawn(move || {
+        let (mut control, _) = listener.accept().unwrap();
+        register_anyone(&mut control);
+        let _held = announce_to_no_end(&mut control, &listener, &dialled);
+    });
+    let link = Arc::new(RelayLink::default());
+    let gate = ScriptedGate {
+        script: Arc::new(|method, _| panic!("{method}")),
+        asked: Mutex::new(channel().0),
+    };
+    let clocks = Clocks {
+        pairing: Duration::from_secs(2),
+        ..CLOCKS
+    };
+    let registration = RelayRegistration {
+        endpoint,
+        server_id: SERVER_ID.to_string(),
+        certificate: Arc::clone(&certificate),
+    };
+    let tls = listener::server_config(&certificate).unwrap();
+    start_with(&link, registration, tls, Arc::new(gate), clocks);
+
+    // One more than there are places: one of them came back.
+    for _ in 0..=PLACES {
+        dials
+            .recv_timeout(Duration::from_secs(30))
+            .expect("another dial");
+    }
+    let stopped = Instant::now();
+    link.stop();
+    link.join();
+    assert!(stopped.elapsed() < Duration::from_secs(10));
+}
+
+/// The relay's side of a registration, without looking at the proof.
+fn register_anyone(control: &mut TcpStream) {
+    frame::read_bytes(control, MAX_RELAY_FRAME_BYTES).unwrap();
+    let challenge = RelayChallenge {
+        relay_protocol_version: RELAY_PROTOCOL_VERSION,
+        nonce: encode_nonce(&[1; 32]),
+    };
+    let challenge = frame::encode(&challenge, MAX_RELAY_FRAME_BYTES).unwrap();
+    control.write_all(&challenge).unwrap();
+    frame::read_bytes(control, MAX_RELAY_FRAME_BYTES).unwrap();
+    let registered = frame::encode(&RelayControlEvent::Registered, MAX_RELAY_FRAME_BYTES).unwrap();
+    control.write_all(&registered).unwrap();
+}
+
+/// Announce callers until the hub leaves, holding every dial and answering none.
+fn announce_to_no_end(
+    control: &mut TcpStream,
+    listener: &TcpListener,
+    dialled: &Sender<()>,
+) -> Vec<TcpStream> {
+    let mut held = Vec::new();
+    listener.set_nonblocking(true).unwrap();
+    for caller in 0.. {
+        let incoming = RelayControlEvent::Incoming {
+            connection_id: format!("caller-{caller}"),
+        };
+        let incoming = frame::encode(&incoming, MAX_RELAY_FRAME_BYTES).unwrap();
+        if control.write_all(&incoming).is_err() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+        while let Ok((data, _)) = listener.accept() {
+            held.push(data);
+            let _ = dialled.send(());
+        }
+    }
+    held
 }
 
 /// The call has one end, though each of its reads stays short.
@@ -381,35 +483,71 @@ fn a_member_who_sends_a_byte_at_a_time_does_not_hold_the_call_open() {
     let clocks = Clocks { call, ..CLOCKS };
     let hosted = Hosted::with_clocks(clocks, |_, _| frame_of(OPEN));
     let mut tls = hosted.session();
-    greet(&mut tls);
-    hello::read_ack(&mut tls).expect("acknowledged");
     let started = Instant::now();
+    greet(&mut tls, TeamKind::Query);
+    hello::read_ack(&mut tls).expect("acknowledged");
     let _ = tls.write_all(&1000_u32.to_be_bytes());
     while tls.write_all(b" ").and_then(|()| tls.flush()).is_ok() {
         assert!(started.elapsed() < call * 5, "the hub still reads");
         std::thread::sleep(Duration::from_millis(100));
     }
-    assert!(started.elapsed() >= call / 2, "cut early");
+    assert!(started.elapsed() >= call, "cut early");
 }
 
-/// Neither side gets a frame over its bound across.
+/// A page over its bound is not written, and its connection ends.
 #[test]
-fn a_frame_over_its_bound_ends_the_connection() {
+fn an_answer_over_its_bound_is_not_sent() {
     let hosted = Hosted::start(|method, _| match method {
         "open" => frame_of(OPEN),
-        "query" => frame_of(&vec![b' '; MAX_TEAM_PAGE_BYTES + 1]),
-        other => panic!("{other} got a frame over its bound"),
+        _ => frame_of(&vec![b' '; MAX_TEAM_PAGE_BYTES + 1]),
     });
     let call = QueryCall::open(&hosted.host, sign).expect("opened");
     assert_eq!(call.ask(QUERY), Err(HubClientError::ConnectionLost));
+}
 
-    let mut tls = hosted.session();
-    greet(&mut tls);
-    hello::read_ack(&mut tls).expect("acknowledged");
-    frame::read_bytes(&mut tls, MAX_TEAM_SMALL_BYTES).expect("open");
-    let over = u32::try_from(MAX_TEAM_REQUEST_BYTES + 1).unwrap();
-    tls.write_all(&over.to_be_bytes())
-        .and_then(|()| tls.flush())
-        .unwrap();
-    assert_eq!(end_of(&mut tls), End::Cut);
+/// A refusal has its own bound, also where a small frame belongs.
+#[test]
+fn a_large_refusal_is_sent_in_place_of_open() {
+    let proof = "p".repeat(MAX_TEAM_REQUEST_BYTES - 64);
+    let refusal = format!(r#"{{"frame":"refused","document":"{proof}"}}"#).into_bytes();
+    let sent = refusal.clone();
+    let hosted = Hosted::start(move |_, _| Reply::Refused(sent.clone()));
+    let outcome = CommandCall::open(&hosted.host, "client-1", sign);
+    assert_eq!(outcome.err(), Some(HubClientError::Refused(refusal)));
+}
+
+/// Each frame a client writes, one byte over its bound: the gate never sees it.
+#[test]
+fn a_clients_frame_over_its_bound_does_not_reach_the_gate() {
+    const SMALL: usize = MAX_TEAM_SMALL_BYTES;
+    const REQUEST: usize = MAX_TEAM_REQUEST_BYTES;
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&asked);
+    let hosted = Hosted::start(move |method, _| {
+        seen.lock().unwrap().push(method.to_string());
+        frame_of(br#"{"frame":"next"}"#)
+    });
+    for (kind, before, bound, reached) in [
+        (TeamKind::Query, 0, REQUEST, ["open"].as_slice()),
+        (TeamKind::Command, 0, REQUEST, &["open"]),
+        (TeamKind::Command, 1, SMALL, &["open"]),
+        (TeamKind::Join, 0, SMALL, &["open"]),
+        (TeamKind::Join, 1, REQUEST, &["open", "commit"]),
+    ] {
+        asked.lock().unwrap().clear();
+        let mut tls = hosted.session();
+        greet(&mut tls, kind);
+        hello::read_ack(&mut tls).expect("acknowledged");
+        for _ in 0..before {
+            let small = frame::encode_bytes(b"{}", SMALL).unwrap();
+            tls.write_all(&small).unwrap();
+        }
+        // The second frame of a command is read together with the first.
+        let mut over = frame::encode_bytes(&vec![b' '; bound + 1], bound + 1).unwrap();
+        over.extend(frame::encode_bytes(b"{}", SMALL).unwrap());
+        // The hub may go while this is still being written.
+        let _ = tls.write_all(&over).and_then(|()| tls.flush());
+        let _ = tls.read_to_end(&mut Vec::new());
+        assert_eq!(*asked.lock().unwrap(), reached, "{kind:?} after {before}");
+    }
 }
