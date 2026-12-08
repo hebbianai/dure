@@ -47,6 +47,7 @@ pub mod relay;
 pub mod session_account;
 pub mod session_file;
 pub mod start_agent;
+pub mod team;
 #[cfg(feature = "tls")]
 pub mod tls;
 pub mod watch;
