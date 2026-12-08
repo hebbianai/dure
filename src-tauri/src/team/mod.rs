@@ -10,7 +10,8 @@
 mod keys;
 mod keystore;
 mod record;
+mod seal;
 
 pub use keys::{KeysError, OrganizationKeys};
 pub use keystore::{Class, Keystore, KeystoreError};
-pub use record::{Host, Joined, Organizations, Progress, RecordError};
+pub use record::{Host, Joined, Kept, Organizations, Progress, RecordError};

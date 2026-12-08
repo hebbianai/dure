@@ -24,8 +24,8 @@ use zeroize::Zeroizing;
 
 const SERVICE: &str = "io.hebbian.ade.team";
 
-/// The variable that lets a build keep keys in a file, and only in a root
-/// that is not the person's own (contract D0, ruling 12).
+/// The variable that lets a development build keep keys in a file, and only
+/// in a root that is not the person's own (contract D0, 2.3).
 const QA_KEYS_VARIABLE: &str = "DURE_TEAM_QA_KEYS";
 
 /// Where the file store keeps keys, inside the app home it serves.
@@ -93,6 +93,37 @@ impl fmt::Display for KeystoreError {
 
 impl std::error::Error for KeystoreError {}
 
+/// What a keystore item holds, which decides its name.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Item<'a> {
+    /// The seed of a key, named by its public half.
+    Key(&'a PublicKey),
+    /// The key and counter that seal one record at one generation
+    /// (`seal.rs`). Each generation is a new item.
+    Seal { record: &'a str, generation: u64 },
+}
+
+/// What the running build may use: decided when it was compiled, and by its
+/// signature.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Build {
+    /// A development build. Only one may keep keys in a file: in a release
+    /// the variable would be one more way for another program to move a
+    /// person's new keys out of the system's store.
+    pub(super) debug: bool,
+    /// The class of the system's store for this build.
+    pub(super) system: Class,
+}
+
+impl Build {
+    fn this() -> Self {
+        Self {
+            debug: cfg!(debug_assertions),
+            system: platform::class(),
+        }
+    }
+}
+
 /// The keystore of one app home, as this build may use it.
 #[derive(Clone, Debug)]
 pub struct Keystore {
@@ -110,13 +141,15 @@ enum Place {
 
 impl Keystore {
     /// The keystore of the app home at `app_root`, as this process was
-    /// started: `DURE_TEAM_QA_KEYS=1` picks the file store, but only where
-    /// the root is not the one this account has by default.
+    /// started: in a development build, `DURE_TEAM_QA_KEYS=1` picks the file
+    /// store, but only where the root is not the one this account has by
+    /// default.
     pub fn for_app_root(app_root: &Path) -> Result<Self, KeystoreError> {
         Self::choose(
             app_root,
             std::env::var_os(QA_KEYS_VARIABLE).as_deref(),
             crate::app_home::account_app_root().as_deref(),
+            Build::this(),
         )
     }
 
@@ -124,13 +157,18 @@ impl Keystore {
         app_root: &Path,
         qa_keys: Option<&OsStr>,
         account_root: Option<&Path>,
+        build: Build,
     ) -> Result<Self, KeystoreError> {
         let root = std::fs::canonicalize(app_root).map_err(|_| KeystoreError::Unavailable)?;
         let home = home_tag(&root);
         // An account whose root can't be found has no disposable roots: the
-        // flag then changes nothing.
-        let disposable = account_root.is_some_and(|account| is_elsewhere(&root, account));
-        if qa_keys == Some(OsStr::new("1")) && disposable {
+        // flag then changes nothing. A build the system binds keys to never
+        // gives that up.
+        let file = build.debug
+            && build.system != Class::OsBound
+            && qa_keys == Some(OsStr::new("1"))
+            && account_root.is_some_and(|account| is_elsewhere(&root, account));
+        if file {
             return Ok(Self {
                 class: Class::File,
                 place: Place::File(file_directory(&root)),
@@ -138,7 +176,7 @@ impl Keystore {
             });
         }
         Ok(Self {
-            class: platform::class(),
+            class: build.system,
             place: Place::System,
             home,
         })
@@ -149,19 +187,19 @@ impl Keystore {
         self.class
     }
 
-    /// Keeps the seed of `key`. A new key always makes a new item: an item
-    /// that is already there keeps the access its maker gave it, so a program
-    /// that made one first could read a key written into it.
-    pub(super) fn add(&self, key: &PublicKey, seed: &[u8]) -> Result<(), KeystoreError> {
-        let name = self.name(key);
+    /// Keeps a new item. It always makes one: an item that is already there
+    /// keeps the access its maker gave it, so a program that made one first
+    /// could read a secret written into it.
+    pub(super) fn add(&self, item: Item<'_>, secret: &[u8]) -> Result<(), KeystoreError> {
+        let name = self.name(item);
         match &self.place {
-            Place::System => platform::add(&name, seed),
-            Place::File(directory) => file::add(directory, &name, seed),
+            Place::System => platform::add(&name, secret),
+            Place::File(directory) => file::add(directory, &name, secret),
         }
     }
 
-    pub(super) fn read(&self, key: &PublicKey) -> Result<Zeroizing<Vec<u8>>, KeystoreError> {
-        let name = self.name(key);
+    pub(super) fn read(&self, item: Item<'_>) -> Result<Zeroizing<Vec<u8>>, KeystoreError> {
+        let name = self.name(item);
         match &self.place {
             Place::System => system::read(&name),
             Place::File(directory) => file::read(directory, &name),
@@ -169,10 +207,9 @@ impl Keystore {
         .map(Zeroizing::new)
     }
 
-    /// Forgets the private half of `key`. One that is already gone is
-    /// forgotten.
-    pub fn remove(&self, key: &PublicKey) -> Result<(), KeystoreError> {
-        let name = self.name(key);
+    /// Deletes an item. One that is already gone is deleted.
+    pub(super) fn remove(&self, item: Item<'_>) -> Result<(), KeystoreError> {
+        let name = self.name(item);
         let removed = match &self.place {
             Place::System => platform::remove(&name),
             Place::File(directory) => file::remove(directory, &name),
@@ -183,9 +220,31 @@ impl Keystore {
         }
     }
 
-    fn name(&self, key: &PublicKey) -> String {
-        format!("{}.{key}", self.home)
+    fn name(&self, item: Item<'_>) -> String {
+        match item {
+            Item::Key(key) => format!("{}.{key}", self.home),
+            Item::Seal { record, generation } => {
+                format!("{}.seal.{record}.{generation}", self.home)
+            }
+        }
     }
+}
+
+/// A disposable QA root and its file store, for the tests of every module
+/// that keeps something in a keystore.
+#[cfg(test)]
+pub(super) fn test_file_store() -> (tempfile::TempDir, Keystore) {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().join("qa/.dure");
+    std::fs::create_dir_all(&root).unwrap();
+    let account = temporary.path().join("account/.dure");
+    let build = Build {
+        debug: true,
+        system: Class::OsUnbound,
+    };
+    let keystore = Keystore::choose(&root, Some(OsStr::new("1")), Some(&account), build).unwrap();
+    assert_eq!(keystore.class(), Class::File);
+    (temporary, keystore)
 }
 
 /// The first 16 bytes of a hash of the app home's real path, in hex. A copy
@@ -438,6 +497,8 @@ mod platform {
 
 #[cfg(not(target_os = "macos"))]
 mod platform {
+    use zeroize::Zeroizing;
+
     use super::system::{entry, read, refusal};
     use super::{Class, KeystoreError};
 
@@ -445,9 +506,9 @@ mod platform {
     /// the app either, so looking first is as much as there is. Names are
     /// made from keys nobody has seen yet, so no other writer races for one.
     pub(super) fn add(name: &str, secret: &[u8]) -> Result<(), KeystoreError> {
-        match read(name) {
+        match read(name).map(Zeroizing::new) {
             Err(KeystoreError::Missing) => entry(name)?.set_secret(secret).map_err(refusal),
-            Ok(_) => Err(KeystoreError::Exists),
+            Ok(_existing) => Err(KeystoreError::Exists),
             Err(error) => Err(error),
         }
     }
@@ -465,9 +526,13 @@ mod platform {
 mod tests {
     use super::*;
 
-    fn key(byte: u8) -> PublicKey {
-        PublicKey::new([byte; 32])
-    }
+    use super::super::keys::test_key as key;
+
+    /// A development build on a store that binds nothing, as tests run.
+    const DEV: Build = Build {
+        debug: true,
+        system: Class::OsUnbound,
+    };
 
     /// An app root and an account root beside it, as a QA runner makes them.
     fn roots() -> (tempfile::TempDir, PathBuf, PathBuf) {
@@ -480,7 +545,7 @@ mod tests {
     }
 
     fn qa(root: &Path, account: &Path) -> Keystore {
-        Keystore::choose(root, Some(OsStr::new("1")), Some(account)).unwrap()
+        Keystore::choose(root, Some(OsStr::new("1")), Some(account), DEV).unwrap()
     }
 
     #[test]
@@ -502,7 +567,6 @@ mod tests {
         let (_temporary, qa_root, account) = roots();
         assert_eq!(qa(&qa_root, &account).class(), Class::File);
 
-        let system = platform::class();
         for (root, flag, account) in [
             // The person's own root, whatever the environment says.
             (&account, Some("1"), Some(account.as_path())),
@@ -513,10 +577,39 @@ mod tests {
             // An account whose root can't be told.
             (&qa_root, Some("1"), None),
         ] {
-            let chosen = Keystore::choose(root, flag.map(OsStr::new), account).unwrap();
-            assert_eq!(chosen.class(), system, "{root:?} {flag:?} {account:?}");
+            let chosen = Keystore::choose(root, flag.map(OsStr::new), account, DEV).unwrap();
+            assert_eq!(chosen.class(), DEV.system, "{root:?} {flag:?} {account:?}");
             assert!(matches!(chosen.place, Place::System));
         }
+    }
+
+    #[test]
+    fn a_release_or_a_bound_build_never_keeps_keys_in_a_file() {
+        let (_temporary, qa_root, account) = roots();
+        for build in [
+            Build {
+                debug: false,
+                system: Class::OsUnbound,
+            },
+            Build {
+                debug: true,
+                system: Class::OsBound,
+            },
+            Build {
+                debug: false,
+                system: Class::OsBound,
+            },
+        ] {
+            let chosen =
+                Keystore::choose(&qa_root, Some(OsStr::new("1")), Some(&account), build).unwrap();
+            assert_eq!(chosen.class(), build.system, "{build:?}");
+            assert!(matches!(chosen.place, Place::System), "{build:?}");
+        }
+    }
+
+    #[test]
+    fn this_build_s_gate_is_its_profile() {
+        assert_eq!(Build::this().debug, cfg!(debug_assertions));
     }
 
     #[cfg(unix)]
@@ -525,7 +618,7 @@ mod tests {
         let (temporary, _qa_root, account) = roots();
         let link = temporary.path().join("link");
         std::os::unix::fs::symlink(&account, &link).unwrap();
-        let chosen = Keystore::choose(&link, Some(OsStr::new("1")), Some(&account)).unwrap();
+        let chosen = Keystore::choose(&link, Some(OsStr::new("1")), Some(&account), DEV).unwrap();
         assert_ne!(chosen.class(), Class::File);
     }
 
@@ -538,7 +631,7 @@ mod tests {
         let account = std::fs::canonicalize(account).unwrap();
         let firmlink = Path::new("/System/Volumes/Data").join(account.strip_prefix("/").unwrap());
         assert_eq!(std::fs::canonicalize(&firmlink).unwrap(), firmlink);
-        let chosen = Keystore::choose(&firmlink, Some(OsStr::new("1")), Some(&account)).unwrap();
+        let chosen = Keystore::choose(&firmlink, Some(OsStr::new("1")), Some(&account), DEV).unwrap();
         assert_ne!(chosen.class(), Class::File);
     }
 
@@ -555,7 +648,7 @@ mod tests {
         let locked = temporary.path().join("locked");
         std::fs::create_dir(&locked).unwrap();
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let chosen = Keystore::choose(&qa_root, Some(OsStr::new("1")), Some(&locked.join(".dure")));
+        let chosen = Keystore::choose(&qa_root, Some(OsStr::new("1")), Some(&locked.join(".dure")), DEV);
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert_ne!(chosen.unwrap().class(), Class::File);
     }
@@ -571,7 +664,7 @@ mod tests {
     fn a_root_that_does_not_exist_has_no_keystore() {
         let (temporary, _qa_root, account) = roots();
         let missing = temporary.path().join("missing");
-        let chosen = Keystore::choose(&missing, Some(OsStr::new("1")), Some(&account));
+        let chosen = Keystore::choose(&missing, Some(OsStr::new("1")), Some(&account), DEV);
         assert_eq!(chosen.unwrap_err(), KeystoreError::Unavailable);
     }
 
@@ -579,13 +672,13 @@ mod tests {
     fn the_file_store_adds_and_never_writes_over() {
         let (_temporary, root, account) = roots();
         let store = qa(&root, &account);
-        assert_eq!(store.read(&key(1)).unwrap_err(), KeystoreError::Missing);
-        store.add(&key(1), b"first").unwrap();
-        assert_eq!(store.add(&key(1), b"second"), Err(KeystoreError::Exists));
-        assert_eq!(store.read(&key(1)).unwrap().as_slice(), b"first");
-        store.remove(&key(1)).unwrap();
-        store.remove(&key(1)).unwrap();
-        assert_eq!(store.read(&key(1)).unwrap_err(), KeystoreError::Missing);
+        assert_eq!(store.read(Item::Key(&key(1))).unwrap_err(), KeystoreError::Missing);
+        store.add(Item::Key(&key(1)), b"first").unwrap();
+        assert_eq!(store.add(Item::Key(&key(1)), b"second"), Err(KeystoreError::Exists));
+        assert_eq!(store.read(Item::Key(&key(1))).unwrap().as_slice(), b"first");
+        store.remove(Item::Key(&key(1))).unwrap();
+        store.remove(Item::Key(&key(1))).unwrap();
+        assert_eq!(store.read(Item::Key(&key(1))).unwrap_err(), KeystoreError::Missing);
     }
 
     #[cfg(unix)]
@@ -595,18 +688,18 @@ mod tests {
 
         let (_temporary, root, account) = roots();
         let store = qa(&root, &account);
-        store.add(&key(2), b"seed").unwrap();
+        store.add(Item::Key(&key(2)), b"seed").unwrap();
         let directory = file_directory(&root);
         let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&directory), 0o700);
-        assert_eq!(mode(&directory.join(store.name(&key(2)))), 0o600);
+        assert_eq!(mode(&directory.join(store.name(Item::Key(&key(2))))), 0o600);
 
         // A planted link is not followed, for reading or writing.
         let elsewhere = root.join("elsewhere");
         std::fs::write(&elsewhere, b"planted").unwrap();
-        std::os::unix::fs::symlink(&elsewhere, directory.join(store.name(&key(3)))).unwrap();
-        assert_eq!(store.read(&key(3)).unwrap_err(), KeystoreError::Unavailable);
-        assert_eq!(store.add(&key(3), b"seed"), Err(KeystoreError::Exists));
+        std::os::unix::fs::symlink(&elsewhere, directory.join(store.name(Item::Key(&key(3))))).unwrap();
+        assert_eq!(store.read(Item::Key(&key(3))).unwrap_err(), KeystoreError::Unavailable);
+        assert_eq!(store.add(Item::Key(&key(3)), b"seed"), Err(KeystoreError::Exists));
         assert_eq!(std::fs::read(&elsewhere).unwrap(), b"planted");
     }
 
@@ -616,17 +709,17 @@ mod tests {
         let other = temporary.path().join("other/.dure");
         std::fs::create_dir_all(&other).unwrap();
         let (first, second) = (qa(&root, &account), qa(&other, &account));
-        assert_ne!(first.name(&key(4)), second.name(&key(4)));
+        assert_ne!(first.name(Item::Key(&key(4))), second.name(Item::Key(&key(4))));
 
         // The system's store is one place for every home: only the name
         // keeps another home, or a copy of this one, from finding a key.
-        first.add(&key(4), b"seed").unwrap();
+        first.add(Item::Key(&key(4)), b"seed").unwrap();
         let other_home_same_place = Keystore {
             home: second.home.clone(),
             ..first.clone()
         };
         assert_eq!(
-            other_home_same_place.read(&key(4)).unwrap_err(),
+            other_home_same_place.read(Item::Key(&key(4))).unwrap_err(),
             KeystoreError::Missing
         );
     }
@@ -635,13 +728,20 @@ mod tests {
     fn a_name_is_the_home_and_the_whole_key() {
         let (_temporary, root, account) = roots();
         let store = qa(&root, &account);
-        let name = store.name(&key(0xab));
+        let name = store.name(Item::Key(&key(0xab)));
         let (home, key_text) = name.split_once('.').unwrap();
         assert_eq!(home.len(), 32);
         assert!(home.bytes().all(|byte| byte.is_ascii_hexdigit()));
-        assert_eq!(key_text, "ab".repeat(32));
+        assert_eq!(key_text, key(0xab).to_string());
         // The same home, however it is spelled, has one tag.
         let spelled = root.join("..").join(".dure");
-        assert_eq!(qa(&spelled, &account).name(&key(0xab)), name);
+        assert_eq!(qa(&spelled, &account).name(Item::Key(&key(0xab))), name);
+
+        // A seal is named apart from every key.
+        let seal = store.name(Item::Seal {
+            record: "0f",
+            generation: 7,
+        });
+        assert_eq!(seal, format!("{home}.seal.0f.7"));
     }
 }

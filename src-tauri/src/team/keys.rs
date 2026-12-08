@@ -15,7 +15,7 @@ use ring::rand::{SecureRandom, SystemRandom};
 use ring::signature::{Ed25519KeyPair, KeyPair, UnparsedPublicKey, ED25519};
 use zeroize::Zeroizing;
 
-use super::keystore::{Class, Keystore, KeystoreError};
+use super::keystore::{Class, Item, Keystore, KeystoreError};
 
 /// A person key and a device key of one organization, kept in `keystore`.
 ///
@@ -66,7 +66,7 @@ impl OrganizationKeys {
         let person = generate(keystore, &random)?;
         let device = generate(keystore, &random).inspect_err(|_| {
             // Unused, and nothing names it yet.
-            let _ = keystore.remove(&person);
+            let _ = keystore.remove(Item::Key(&person));
         })?;
         Ok(Self {
             keystore: keystore.clone(),
@@ -76,8 +76,10 @@ impl OrganizationKeys {
     }
 
     /// The keys kept under `class` in `keystore`, as a record names them.
-    /// Nothing is read until something is signed.
-    pub fn open(
+    /// Nothing is read until something is signed. Only a record whose seal
+    /// held opens them (`record.rs`), so nothing signs for trusted state
+    /// that failed its check.
+    pub(super) fn open(
         keystore: &Keystore,
         class: &KeystoreClass,
         person: PublicKey,
@@ -108,8 +110,8 @@ impl OrganizationKeys {
 
     /// Deletes both private keys. Keys that are already gone are deleted.
     pub fn forget(self) -> Result<(), KeystoreError> {
-        let person = self.keystore.remove(&self.person);
-        self.keystore.remove(&self.device).and(person)
+        let person = self.keystore.remove(Item::Key(&self.person));
+        self.keystore.remove(Item::Key(&self.device)).and(person)
     }
 }
 
@@ -122,7 +124,7 @@ impl IdentityKeys for OrganizationKeys {
         if *key != self.person && *key != self.device {
             return Err(KeyUnavailable);
         }
-        let seed = self.keystore.read(key).map_err(|_| KeyUnavailable)?;
+        let seed = self.keystore.read(Item::Key(key)).map_err(|_| KeyUnavailable)?;
         sign(&seed, key, input.as_bytes()).ok_or(KeyUnavailable)
     }
 }
@@ -148,20 +150,26 @@ fn generate(keystore: &Keystore, random: &SystemRandom) -> Result<PublicKey, Key
     let mut seed = Zeroizing::new([0_u8; 32]);
     random.fill(seed.as_mut()).map_err(|_| KeysError::Random)?;
     let pair = Ed25519KeyPair::from_seed_unchecked(seed.as_ref()).map_err(|_| KeysError::Random)?;
-    let key = PublicKey::new(
-        pair.public_key()
-            .as_ref()
-            .try_into()
-            .map_err(|_| KeysError::Random)?,
-    );
-    keystore.add(&key, seed.as_ref())?;
+    let key = public_half(&pair).ok_or(KeysError::Random)?;
+    keystore.add(Item::Key(&key), seed.as_ref())?;
     Ok(key)
+}
+
+/// The public half of `pair`, as the contract spells keys.
+fn public_half(pair: &Ed25519KeyPair) -> Option<PublicKey> {
+    Some(PublicKey::new(pair.public_key().as_ref().try_into().ok()?))
+}
+
+/// A key of its own for each byte, for the tests of every module.
+#[cfg(test)]
+pub(super) fn test_key(byte: u8) -> PublicKey {
+    let pair = Ed25519KeyPair::from_seed_unchecked(&[byte; 32]).expect("a seed");
+    public_half(&pair).expect("a key")
 }
 
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
-    use std::ffi::OsStr;
 
     use dure_team::id::{DeviceId, OrgId};
     use dure_team::identity::{Credential, HostFingerprint, Opener, Session};
@@ -221,16 +229,7 @@ mod tests {
             .collect()
     }
 
-    /// A disposable root with the file store, as a QA runner starts the app.
-    fn file_store() -> (tempfile::TempDir, Keystore) {
-        let temporary = tempfile::tempdir().unwrap();
-        let root = temporary.path().join("qa/.dure");
-        let account = temporary.path().join("account/.dure");
-        std::fs::create_dir_all(&root).unwrap();
-        let keystore = Keystore::choose(&root, Some(OsStr::new("1")), Some(&account)).unwrap();
-        assert_eq!(keystore.class(), Class::File);
-        (temporary, keystore)
-    }
+    use super::super::keystore::test_file_store as file_store;
 
     #[test]
     fn every_signature_of_the_contract_s_vectors() {
@@ -308,8 +307,12 @@ mod tests {
         let device = &vectors.keys[&case.made.by];
 
         let (_temporary, keystore) = file_store();
-        keystore.add(&theo.public, &bytes(&theo.seed)).unwrap();
-        keystore.add(&device.public, &bytes(&device.seed)).unwrap();
+        keystore
+            .add(Item::Key(&theo.public), &bytes(&theo.seed))
+            .unwrap();
+        keystore
+            .add(Item::Key(&device.public), &bytes(&device.seed))
+            .unwrap();
         let keys =
             OrganizationKeys::open(&keystore, &Class::File.name(), theo.public, device.public)
                 .unwrap();
@@ -343,7 +346,7 @@ mod tests {
         assert!(!credential.opens(&session, keys.person(), &keys));
 
         // Only these two keys sign, and only while the keystore has them.
-        let stranger = PublicKey::new([5; 32]);
+        let stranger = test_key(5);
         assert_eq!(
             Credential::sign(opener(), &session, &keys, &stranger),
             Err(KeyUnavailable)
@@ -405,8 +408,8 @@ mod tests {
         };
         // Another program deletes the key and keeps its own seed under the
         // same name, which any program of the same user can do.
-        keystore.remove(keys.device()).unwrap();
-        keystore.add(keys.device(), &[3; 32]).unwrap();
+        keystore.remove(Item::Key(keys.device())).unwrap();
+        keystore.add(Item::Key(keys.device()), &[3; 32]).unwrap();
         let opener = Opener::Device(DeviceId::new("mdev-1").unwrap());
         assert_eq!(
             Credential::sign(opener, &session, &keys, keys.device()),
