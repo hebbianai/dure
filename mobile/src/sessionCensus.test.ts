@@ -47,7 +47,7 @@ beforeEach(() => {
   root = document.createElement("div");
   document.body.replaceChildren(root);
   epoch = 0;
-  state = { hubs, hubSessions: {}, hubLayouts: {}, serverListings: {}, hostChecks: {}, censusBusy: false };
+  state = { hubs, hubSessions: {}, hubErrors: {}, hubLayouts: {}, serverListings: {}, hostChecks: {}, censusBusy: false };
   publish = vi.fn((patch) => { state = { ...state, ...patch }; });
   reconcile = vi.fn(async () => {});
   census = createSessionCensus({
