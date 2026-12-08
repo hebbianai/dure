@@ -15,6 +15,9 @@ ALTER TABLE device ADD COLUMN key TEXT;
 ALTER TABLE device ADD COLUMN kind TEXT;
 ALTER TABLE device ADD COLUMN added_at_ms INTEGER;
 ALTER TABLE device ADD COLUMN certificate TEXT;
+-- How many hellos verified under the device's key (D0 3.2). It only rises,
+-- and a new or returned device begins at zero.
+ALTER TABLE device ADD COLUMN uses INTEGER NOT NULL DEFAULT 0;
 
 -- On a host that went back to an older copy, two members' devices may name
 -- one key, so a device's key is not unique.
@@ -23,6 +26,9 @@ CREATE INDEX device_by_key ON device (key, id) WHERE key IS NOT NULL;
 -- Someone who never came is forgotten whole. What refers to a principal is
 -- found by them, and not by reading every row of its kind.
 CREATE INDEX device_of_principal ON device (principal);
+-- That index also finds a person's devices in use, so the partial one the
+-- first version kept for it goes.
+DROP INDEX device_in_use;
 CREATE INDEX principal_by_owner ON principal (owner);
 
 -- Someone who is in the organization, was, or waits to be. A person's key

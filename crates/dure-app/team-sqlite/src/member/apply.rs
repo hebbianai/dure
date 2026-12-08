@@ -28,6 +28,11 @@ pub(crate) fn write(
             .add_principal(&person.id, facts)
             .and_then(|()| writer.add_person(person)),
         Change::AddDevice(device) => writer.put_device(device),
+        Change::UseDevice { device, uses } => {
+            // As the in-memory host: a device not on record is left alone.
+            let values = params![device.as_str(), bound(*uses)];
+            sql::USE_DEVICE.write(connection, values).map(drop)
+        }
         Change::CertifyDevice(certificate) => {
             let values = params![certificate.statement.device.as_str(), json(certificate)?];
             sql::CERTIFY_DEVICE.write_one(connection, values)
@@ -125,6 +130,7 @@ impl Writer<'_> {
             device.kind.as_str(),
             device.added_at_ms,
             certificate,
+            bound(device.uses),
         ];
         sql::PUT_DEVICE.write_one(self.connection, values)
     }

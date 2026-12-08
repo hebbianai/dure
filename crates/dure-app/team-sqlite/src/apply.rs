@@ -118,6 +118,7 @@ impl Writer<'_> {
             Change::Found(_)
             | Change::AddPerson { .. }
             | Change::AddDevice(_)
+            | Change::UseDevice { .. }
             | Change::CertifyDevice(_)
             | Change::Record { .. }
             | Change::Supersede { .. }
