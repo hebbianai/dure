@@ -1,8 +1,9 @@
 //! The host with real stores, in disposable homes, under the real host lock.
 
 use std::fs;
+use std::ops::Deref;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use dure_team::conversation::Visibility;
@@ -16,6 +17,7 @@ use dure_team_sqlite::{Ports, StoreError, TeamStore};
 use super::home::TeamHome;
 use super::host::{Proven, TeamHost, TeamHostError};
 use super::ports::Clock;
+use crate::phone_hub::HostLock;
 use crate::phone_hub::test_support::host_lock;
 
 const NOW: i64 = 1_700_000_000_000;
@@ -58,9 +60,29 @@ fn conversations() -> Query {
     }
 }
 
-async fn host(dure_home: &Path, clock: Clock) -> TeamHost {
+/// A host and the host lock it was opened under, held until both go.
+struct Held {
+    host: TeamHost,
+    _lock: HostLock,
+}
+
+impl Deref for Held {
+    type Target = TeamHost;
+
+    fn deref(&self) -> &TeamHost {
+        &self.host
+    }
+}
+
+async fn host(dure_home: &Path, clock: Clock) -> Held {
     let lock = host_lock(dure_home);
-    TeamHost::open(TeamHome::in_dure_home(dure_home), &lock, clock).await
+    let host = TeamHost::open(TeamHome::in_dure_home(dure_home), &lock, clock).await;
+    Held { host, _lock: lock }
+}
+
+/// Where the organizations of `dure_home` are kept.
+fn hosted(dure_home: &Path) -> PathBuf {
+    dure_home.join("team").join("hosted")
 }
 
 /// That the host served a request, whatever the rules answered it.
@@ -89,20 +111,24 @@ async fn a_new_organization_has_a_new_id_and_an_owner_only_directory() {
     assert_ne!(first, second);
     for organization in [&first, &second] {
         assert!(organization.as_str().starts_with("org-"), "{organization}");
-        let directory = dure_home.path().join("team").join(organization.as_str());
+        let directory = hosted(dure_home.path()).join(organization.as_str());
         let mode = fs::metadata(&directory).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o700, "{organization}");
         assert!(directory.join("team.sqlite3").is_file());
     }
-    let parent = fs::metadata(dure_home.path().join("team")).unwrap();
-    assert_eq!(parent.permissions().mode() & 0o777, 0o700);
+    for parent in [dure_home.path().join("team"), hosted(dure_home.path())] {
+        let mode = fs::metadata(&parent).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700, "{}", parent.display());
+    }
     host.close().await;
 }
 
 /// What the host answers is what the rules decide: the in-memory host,
-/// which is their contract, answers the same command and query alike.
+/// which is their contract, answers the same command and query alike. Only
+/// a stranger can ask yet: who is in an organization comes with its
+/// founding, in the host operations.
 #[tokio::test]
-async fn the_host_answers_as_the_rules_decide() {
+async fn the_host_answers_a_stranger_as_the_rules_decide() {
     let dure_home = tempfile::tempdir().unwrap();
     let host = host(dure_home.path(), fixed(NOW)).await;
     let organization = host.create(team()).await.unwrap();
@@ -176,7 +202,7 @@ async fn organizations_are_held_while_hosted_and_found_by_the_next_host() {
     let dure_home = tempfile::tempdir().unwrap();
     let first = host(dure_home.path(), fixed(NOW)).await;
     let organization = first.create(team()).await.unwrap();
-    let directory = dure_home.path().join("team").join(organization.as_str());
+    let directory = hosted(dure_home.path()).join(organization.as_str());
 
     let second_opener = TeamStore::open(&directory, organization.clone(), quiet_ports()).await;
     assert!(
@@ -189,7 +215,11 @@ async fn organizations_are_held_while_hosted_and_found_by_the_next_host() {
         first
             .ask(&organization, proven(false), conversations())
             .await,
-        Err(TeamHostError::Unknown)
+        Err(TeamHostError::Closed)
+    ));
+    assert!(matches!(
+        first.create(team()).await,
+        Err(TeamHostError::Closed)
     ));
     drop(first);
 
@@ -220,7 +250,7 @@ async fn a_directory_is_pinned_to_the_organization_it_is_named_for() {
     first.close().await;
     drop(first);
 
-    let team_home = dure_home.path().join("team");
+    let team_home = hosted(dure_home.path());
     let impostor = OrgId::new("org-impostor").unwrap();
     fs::create_dir(team_home.join(impostor.as_str())).unwrap();
     fs::set_permissions(
@@ -272,7 +302,7 @@ async fn a_directory_others_can_read_or_a_link_is_refused() {
     first.close().await;
     drop(first);
 
-    let team_home = dure_home.path().join("team");
+    let team_home = hosted(dure_home.path());
     fs::set_permissions(
         team_home.join(shared.as_str()),
         fs::Permissions::from_mode(0o755),
@@ -298,9 +328,9 @@ async fn a_directory_others_can_read_or_a_link_is_refused() {
 }
 
 /// The home of every organization is the owner's alone too. One that others
-/// can read is not read: nothing in it is hosted, and nothing is made in it.
+/// can read is not read: nothing in it is served, and nothing is made in it.
 #[tokio::test]
-async fn a_team_home_others_can_read_hosts_nothing() {
+async fn a_team_home_others_can_read_serves_nothing() {
     let dure_home = tempfile::tempdir().unwrap();
     let first = host(dure_home.path(), fixed(NOW)).await;
     let organization = first.create(team()).await.unwrap();
@@ -316,11 +346,117 @@ async fn a_team_home_others_can_read_hosts_nothing() {
     assert!(matches!(
         host.ask(&organization, proven(false), conversations())
             .await,
-        Err(TeamHostError::Unknown)
+        Err(TeamHostError::Unavailable(_))
     ));
     assert!(matches!(
         host.create(team()).await,
         Err(TeamHostError::Storage(_))
     ));
     host.close().await;
+}
+
+/// The transport says who asks; the host says when. A member's device is
+/// no backend and acts for no agent.
+#[test]
+fn a_caller_is_what_the_transport_proved_at_the_hosts_time() {
+    let device = dure_team::id::DeviceId::new("mdev-mina").unwrap();
+    let signed_in = Proven {
+        principal: mina(),
+        device: Some(device.clone()),
+        attested: true,
+    };
+    assert_eq!(
+        signed_in.at(NOW),
+        dure_team::host::Caller {
+            principal: mina(),
+            device: Some(device),
+            home: None,
+            acting: None,
+            context: Context {
+                now_ms: NOW,
+                attested: true,
+            },
+        }
+    );
+    assert!(!proven(false).at(NOW).context.attested);
+}
+
+/// An organization another process still had when hosting began costs one
+/// try, not the organization: it is opened when it is next asked for.
+#[tokio::test]
+async fn an_organization_that_could_not_be_opened_is_opened_when_next_asked_for() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let first = host(dure_home.path(), fixed(NOW)).await;
+    let organization = first.create(team()).await.unwrap();
+    first.close().await;
+    drop(first);
+    let directory = hosted(dure_home.path()).join(organization.as_str());
+    let elsewhere = TeamStore::open(&directory, organization.clone(), quiet_ports())
+        .await
+        .unwrap();
+
+    let host = host(dure_home.path(), fixed(NOW)).await;
+    let answer = host
+        .ask(&organization, proven(false), conversations())
+        .await;
+    assert!(
+        matches!(&answer, Err(TeamHostError::Unavailable(why)) if why.contains("open elsewhere")),
+        "{answer:?}"
+    );
+    elsewhere.close().await.unwrap();
+    served(
+        host.ask(&organization, proven(false), conversations())
+            .await,
+        "an organization let go of is opened",
+    );
+    host.close().await;
+}
+
+/// The desktop app keeps what it holds as a member beside the hosted
+/// organizations (#1422). None of it is taken for an organization, and
+/// nothing of it is touched.
+#[tokio::test]
+async fn what_the_app_keeps_as_a_member_is_no_hosted_organization() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let team_home = dure_home.path().join("team");
+    for (name, mode) in [("", 0o700), ("organizations", 0o700), ("qa-keys", 0o700)] {
+        let directory = team_home.join(name);
+        fs::create_dir_all(&directory).unwrap();
+        fs::set_permissions(&directory, fs::Permissions::from_mode(mode)).unwrap();
+    }
+    fs::write(team_home.join("organizations").join("record"), b"kept").unwrap();
+
+    let host = host(dure_home.path(), fixed(NOW)).await;
+    let organization = host.create(team()).await.unwrap();
+    for name in ["organizations", "qa-keys"] {
+        let not_one = OrgId::new(name).unwrap();
+        assert!(matches!(
+            host.ask(&not_one, proven(false), conversations()).await,
+            Err(TeamHostError::Unknown)
+        ));
+    }
+    served(
+        host.ask(&organization, proven(false), conversations())
+            .await,
+        "the hosted organization is served",
+    );
+    host.close().await;
+    assert_eq!(
+        fs::read(team_home.join("organizations").join("record")).unwrap(),
+        b"kept"
+    );
+}
+
+/// A directory is made only for an organization that never had one: one
+/// that is there is never taken over.
+#[test]
+fn a_directory_is_never_made_twice() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let home = TeamHome::in_dure_home(dure_home.path());
+    let organization = OrgId::new("org-harbor").unwrap();
+    let directory = home.make(&organization).unwrap();
+    fs::write(directory.join("team.sqlite3"), b"kept").unwrap();
+
+    assert!(home.make(&organization).is_err());
+    assert_eq!(fs::read(directory.join("team.sqlite3")).unwrap(), b"kept");
 }

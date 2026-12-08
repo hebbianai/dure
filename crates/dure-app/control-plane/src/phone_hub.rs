@@ -119,9 +119,11 @@ pub(crate) struct PhoneHubService {
 
 /// While this backend holds the host lock.
 struct Hosting {
+    /// Declared before the lock, so that however hosting ends, the
+    /// organizations' handles go before the lock does.
+    team: TeamHost,
     lock: HostLock,
     state: HomeState,
-    team: TeamHost,
     link: Arc<RelayLink>,
     screen: ScreenHost,
     /// The service this hub answers for.
@@ -313,9 +315,9 @@ impl PhoneHubService {
     async fn begin(&self, lock: HostLock, backend: Weak<ServiceState>) {
         let team = TeamHost::open(self.team.clone(), &lock, team::system_clock()).await;
         let mut hosting = Hosting {
+            team,
             lock,
             state: HomeState::Absent,
-            team,
             link: Arc::new(RelayLink::default()),
             screen: ScreenHost::new(self.runtime_root.clone(), &self.generation),
             backend,

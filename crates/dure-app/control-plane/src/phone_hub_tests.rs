@@ -177,7 +177,10 @@ async fn a_replacement_holds_the_team_organizations_the_first_let_go() {
         let hosting = first.hosting.lock().await;
         hosting.as_ref().unwrap().team.create(facts).await.unwrap()
     };
-    let directory = dure_home.path().join("team").join(organization.as_str());
+    let directory = dure_home
+        .path()
+        .join("team/hosted")
+        .join(organization.as_str());
     let try_open = || {
         let ports = Ports {
             ids: Box::new(dure_team::memory::Ids::default()),
