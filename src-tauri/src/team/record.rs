@@ -265,7 +265,7 @@ impl Organizations {
         };
         let mut bytes = serde_json::to_vec_pretty(&saved).map_err(io)?;
         bytes.push(b'\n');
-        // Created readable by this account only.
+        // On Unix, created readable by this account only.
         let mut file = tempfile::Builder::new()
             .prefix(".joined.")
             .suffix(".tmp")

@@ -206,11 +206,11 @@ fn home_tag(root: &Path) -> String {
 /// compared themselves, not their paths: a path can reach the person's root
 /// by a link, by letters in another case or by a firmlink such as
 /// `/System/Volumes/Data/Users`. An account root that does not exist is
-/// elsewhere, since `root` does; one that can't be looked at is not.
+/// elsewhere, since `root` does; any other doubt, about either, is not.
 fn is_elsewhere(root: &Path, account: &Path) -> bool {
-    match same_file::is_same_file(root, account) {
-        Ok(same) => !same,
+    match std::fs::metadata(account) {
         Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+        Ok(_) => matches!(same_file::is_same_file(root, account), Ok(false)),
     }
 }
 
@@ -372,19 +372,15 @@ mod platform {
             assert_eq!(class(), Class::OsUnbound);
         }
 
-        /// The system's store, on a keychain that is not the person's: run
-        /// it with `--ignored` under a disposable `HOME` whose default
-        /// keychain is a scratch one (#1422 says how).
+        /// The system's store, on a keychain that is not the person's. With
+        /// `HOME` and `K` in a scratch folder, make `K` the default first:
+        /// `security create-keychain -p <pw> K`, then `default-keychain -d
+        /// user -s K`, `list-keychains -d user -s K` and `unlock-keychain -p
+        /// <pw> K`, each under that `HOME`; then run this with `--ignored`.
         #[test]
         #[ignore = "writes to the default keychain, so it needs a disposable HOME"]
         fn the_keychain_adds_and_never_writes_over() {
-            let home = std::env::var_os("HOME").map(PathBuf::from);
-            let account = crate::app_home::account_app_root()
-                .and_then(|root| root.parent().map(Path::to_path_buf));
-            assert!(
-                home.is_some() && account.is_some() && home != account,
-                "run under a disposable HOME, never in the person's own"
-            );
+            assert_disposable_keychain();
             let _quiet = SecKeychain::disable_user_interaction().unwrap();
             let name = format!("test.{}.{}", std::process::id(), line!());
             add(&name, b"first").unwrap();
@@ -410,6 +406,32 @@ mod platform {
             remove(&name).unwrap();
             assert_eq!(remove(&name), Err(KeystoreError::Missing));
             assert_eq!(read(&name), Err(KeystoreError::Missing));
+        }
+
+        /// Refuses unless both `HOME` and the default keychain are other
+        /// directories than the account's own, however they are spelled.
+        fn assert_disposable_keychain() {
+            let other = |left: &Path, right: &Path| {
+                matches!(same_file::is_same_file(left, right), Ok(false))
+            };
+            let home = PathBuf::from(std::env::var_os("HOME").expect("HOME"));
+            let account = crate::app_home::account_app_root()
+                .and_then(|root| root.parent().map(Path::to_path_buf))
+                .expect("the account's home");
+            let listed = std::process::Command::new("security")
+                .args(["default-keychain", "-d", "user"])
+                .output()
+                .expect("security");
+            let keychain = PathBuf::from(
+                String::from_utf8_lossy(&listed.stdout)
+                    .trim()
+                    .trim_matches('"'),
+            );
+            let folder = keychain.parent().expect("a keychain file");
+            assert!(
+                other(&home, &account) && other(folder, &account.join("Library/Keychains")),
+                "run under a disposable HOME and keychain, never the person's own"
+            );
         }
     }
 }
@@ -518,6 +540,24 @@ mod tests {
         assert_eq!(std::fs::canonicalize(&firmlink).unwrap(), firmlink);
         let chosen = Keystore::choose(&firmlink, Some(OsStr::new("1")), Some(&account)).unwrap();
         assert_ne!(chosen.class(), Class::File);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_account_root_that_can_t_be_looked_at_is_not_elsewhere() {
+        use std::os::unix::fs::PermissionsExt;
+
+        // Permissions don't stop root, so there is nothing to show then.
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let (temporary, qa_root, _account) = roots();
+        let locked = temporary.path().join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let chosen = Keystore::choose(&qa_root, Some(OsStr::new("1")), Some(&locked.join(".dure")));
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_ne!(chosen.unwrap().class(), Class::File);
     }
 
     #[test]
