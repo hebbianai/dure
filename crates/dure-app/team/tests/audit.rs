@@ -826,23 +826,24 @@ fn what_was_recorded_in_another_window_hides_nothing_of_this_one() {
     assert_eq!(asks(&mut world, NOW + 3 * AUDIT_WINDOW_MS), once);
     assert!(asks(&mut world, NOW + 1).is_empty());
 
-    // As many denials as one window records, in a window to come.
+    // More denials than one window records, in a window to come.
     let ahead = caller_when("prn-theo", NOW + 2 * year);
     let policy = world.policy.clone();
-    for number in 0..MAX_DENIALS_RECORDED {
+    for number in 0..=MAX_DENIALS_RECORDED {
         let nowhere = timeline(&format!("no-such-{number}"));
         world
             .host
             .ask(&policy, &ahead, &nowhere)
             .expect_err("denied");
     }
-    let before = world.host.audit().len();
+    let filled = recorded(&world, &mut from).len();
+    assert_eq!(filled, MAX_DENIALS_RECORDED + 1);
     let later = caller_when("prn-theo", NOW + year + AUDIT_WINDOW_MS);
     world
         .host
         .ask(&policy, &later, &timeline("plans"))
         .expect_err("denied");
-    assert_eq!(world.host.audit().len(), before + 1);
+    assert_eq!(recorded(&world, &mut from), once[1..]);
 }
 
 #[test]
