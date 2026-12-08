@@ -313,9 +313,9 @@ fn a_page_that_loads_again_or_closes_ends_only_what_it_alone_wanted() {
 #[test]
 fn only_the_channels_windows_reach_the_team_commands() {
     let build = include_str!("../../build.rs");
-    assert!(
-        build.contains(r#".commands(&["workspaces", "command", "told", "watch", "watch_stop"])"#)
-    );
+    assert!(build.contains(
+        r#".commands(&["workspaces", "command", "told", "watch", "watch_stop", "hello"])"#
+    ));
 
     let team: serde_json::Value =
         serde_json::from_str(include_str!("../../capabilities/team.json")).unwrap();

@@ -21,6 +21,7 @@ use serde_json::Value;
 use dure_team::host::{Command, Refusal, Reply};
 use dure_team::id::{ClientId, OrgId};
 use dure_team::identity::Use;
+use dure_team::principal::Standing;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::Serialize;
 use tauri::ipc::Channel;
@@ -30,6 +31,7 @@ use tauri::{AppHandle, Manager, RunEvent, Runtime, Webview, WindowEvent};
 
 use super::client::{ClientError, DeviceClient, Failed};
 use super::keystore::Keystore;
+use super::membership::Reading;
 use super::record::{Kept, Organizations};
 use super::watch::{WatchEnd, WatchNews, WatchStop};
 
@@ -49,6 +51,9 @@ const UNREACHABLE: &str = "team_unreachable";
 const HOST_ERROR: &str = "team_host_error";
 const TOO_LARGE: &str = "team_too_large";
 const STOPPED: &str = "team_stopped";
+/// The membership log this device follows shows its person removed: the
+/// organization's keys and record are gone (D0 11).
+const REMOVED: &str = "team_removed";
 
 /// One organization this device belongs to, as a window is told of it.
 #[derive(Debug, PartialEq, Serialize)]
@@ -405,7 +410,7 @@ async fn command<R: Runtime>(
         let replied = device
             .client
             .command(&kept, &requires, &command, &client_id)
-            .map_err(TeamError::from)?;
+            .map_err(|failed| standing(&device, &kept, failed.into()))?;
         Ok(TeamReplied {
             reply: replied.document,
             key_use: replied.key_use.into(),
@@ -493,7 +498,20 @@ async fn watch<R: Runtime>(
                         shared.stop.stop();
                     }
                 });
-                shared.tell(&end.into());
+                let mut ended = TeamWatchNews::from(end);
+                if let TeamWatchNews::Ended {
+                    refusal: Some(refusal),
+                    ..
+                } = &ended
+                {
+                    if says_revoked(refusal) && removed(&device, &kept) {
+                        ended = TeamWatchNews::Ended {
+                            code: REMOVED,
+                            refusal: None,
+                        };
+                    }
+                }
+                shared.tell(&ended);
                 app.state::<TeamState>().ended(&organization, &shared);
             }
         });
@@ -515,6 +533,59 @@ async fn watch_stop<R: Runtime>(
     app.state::<TeamState>()
         .unsubscribe(webview.label(), &organization);
     Ok(())
+}
+
+/// What the host says of an organization: its name, this device's standing
+/// there, its log's newest entry and the features it speaks. All of it is
+/// the host's word.
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamHello {
+    pub name: String,
+    pub standing: Standing,
+    pub log: u64,
+    pub features: Vec<String>,
+}
+
+#[tauri::command]
+async fn hello<R: Runtime>(
+    app: AppHandle<R>,
+    organization: String,
+) -> Result<TeamHello, TeamError> {
+    blocking(app, move |state| {
+        let device = state.device()?;
+        let kept = device.kept(&organization)?;
+        let hello = device
+            .client
+            .hello(&kept)
+            .map_err(|failed| standing(&device, &kept, failed.into()))?
+            .document;
+        Ok(TeamHello {
+            name: hello.organization.name,
+            standing: hello.you.standing,
+            log: hello.log,
+            features: hello.features.into_iter().map(String::from).collect(),
+        })
+    })
+    .await
+}
+
+/// After a refusal that says this device's person is gone, the log it
+/// follows decides (D0 11): only when it says so are the keys and the
+/// record dropped, and the window told. Otherwise it is told the refusal.
+fn standing(device: &Device, kept: &Kept, error: TeamError) -> TeamError {
+    match &error.refusal {
+        Some(refusal) if says_revoked(refusal) && removed(device, kept) => TeamError::code(REMOVED),
+        _ => error,
+    }
+}
+
+fn says_revoked(refusal: &Value) -> bool {
+    refusal.get("refused").and_then(Value::as_str) == Some("revoked")
+}
+
+fn removed(device: &Device, kept: &Kept) -> bool {
+    matches!(device.client.follow(kept), Ok(Reading::Removed))
 }
 
 /// The features a command relies on (D0 10), for the commands a person
@@ -607,7 +678,7 @@ fn fresh_client_id() -> Result<ClientId, TeamError> {
 pub(crate) fn plugin<R: Runtime>() -> TauriPlugin<R> {
     Builder::new(NAME)
         .invoke_handler(tauri::generate_handler![
-            workspaces, command, told, watch, watch_stop
+            workspaces, command, told, watch, watch_stop, hello
         ])
         .setup(|app, _api| {
             app.manage(TeamState::default());

@@ -1879,7 +1879,12 @@ mod tests {
                     "personKey": key(2).to_string(),
                     "deviceKey": key(3).to_string(),
                     "keystoreClass": "file",
-                    "progress": { "uses": { "counted": 0, "unanswered": 0 }, "noticed": 0, "told": 0 },
+                    "progress": {
+                        "uses": { "counted": 0, "unanswered": 0 },
+                        "noticed": 0,
+                        "told": 0,
+                        "seen": { "tookEffect": [], "passedOver": [], "gone": [], "named": [] },
+                    },
                 },
                 "seal": null,
             })

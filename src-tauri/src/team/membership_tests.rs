@@ -296,13 +296,13 @@ fn a_removed_device_reads_the_log_as_far_as_its_removal() {
 #[test]
 fn a_forged_member_ends_the_log_before_it() {
     let organization = Organization::new();
-    // Theo's own key signs someone in: no owner did.
+    // Said to be the owner's, and signed with Theo's key.
     let forged = organization.signed_by(
         &organization.member.keys,
         organization.theo(),
         organization.head(),
         Change::Member {
-            by: principal(THEO),
+            by: principal(OWNER),
             member: Certified {
                 principal: principal("prn-eve"),
                 person_key: *organization.owner.1.device(),
@@ -325,6 +325,51 @@ fn a_forged_member_ends_the_log_before_it() {
         "{reading:?}"
     );
     assert!(kept(&organization).is_some());
+}
+
+#[test]
+fn someone_a_member_lets_in_is_not_in() {
+    let organization = Organization::new();
+    // Theo signs it as himself, and is no owner.
+    let by_a_member = organization.signed_by(
+        &organization.member.keys,
+        organization.theo(),
+        organization.head(),
+        Change::Member {
+            by: principal(THEO),
+            member: Certified {
+                principal: principal("prn-eve"),
+                person_key: *organization.owner.1.device(),
+                role: RoleName::new("organization.owner").unwrap(),
+                handle: Handle::new("eve").unwrap(),
+                display_name: "eve".into(),
+            },
+        },
+    );
+    let mut served = organization.log.clone();
+    served.push(by_a_member);
+    let host = TestHost::new(
+        &organization.member.organizations,
+        [opens(1, page(&served))],
+    );
+    let client = client(&organization.member, &host);
+
+    // The entry holds and takes no effect: the log passes over it.
+    assert_eq!(
+        client.follow(&organization.member.kept),
+        Ok(Reading::Read { head: 3 })
+    );
+    let followed = client.followed(&organization.member.kept).unwrap();
+    let followed = lock(&followed);
+    let keys = &organization.member.keys;
+    let trust = Trust {
+        organization: organization.id(),
+        root_key: &organization.member.kept.joined().root_key,
+        log: &followed.log,
+        keys,
+    };
+    assert!(!trust.is_in(&principal("prn-eve")));
+    assert!(trust.is_in(&principal(THEO)));
 }
 
 #[test]
@@ -421,4 +466,41 @@ fn hello_answers_the_hosts_word_on_the_organization() {
         .unwrap();
     assert_eq!(answered.document.organization.name, "Harbor");
     assert_eq!(answered.document.log, 2);
+}
+
+#[test]
+fn someone_seen_gone_stays_gone_after_a_host_goes_back() {
+    let mut organization = Organization::new();
+    let mina = *organization.owner.1.device();
+    organization.certify("prn-mina", mina, "organization.member", "mina");
+    let before_removal = organization.log.clone();
+    let removal = organization.next(organization.removal_of("prn-mina", mina));
+    organization.log.push(removal);
+    let host = TestHost::new(
+        &organization.member.organizations,
+        [opens(1, page(&organization.log))],
+    );
+    assert_eq!(
+        client(&organization.member, &host).follow(&organization.member.kept),
+        Ok(Reading::Read { head: 4 })
+    );
+
+    // The app starts again, and the host went back to before the removal.
+    quit(&organization.member.organizations);
+    host.then(opens(2, page(&before_removal)));
+    let again = client(&organization.member, &host);
+    assert_eq!(
+        again.follow(&organization.member.kept),
+        Ok(Reading::Read { head: 3 })
+    );
+    let followed = again.followed(&organization.member.kept).unwrap();
+    let followed = lock(&followed);
+    let trust = Trust {
+        organization: organization.id(),
+        root_key: &organization.member.kept.joined().root_key,
+        log: &followed.log,
+        keys: &organization.member.keys,
+    };
+    // What the app saw stays true: she does not come back.
+    assert!(!trust.is_in(&principal("prn-mina")));
 }
