@@ -483,6 +483,16 @@ async fn watch<R: Runtime>(
             let (app, organization, shared) =
                 (app.clone(), organization.clone(), Arc::clone(&shared));
             move || {
+                // The log first: what this app has seen grows with an honest
+                // host too, and a device whose person is gone does not watch.
+                if removed(&device, &kept) {
+                    shared.tell(&TeamWatchNews::Ended {
+                        code: REMOVED,
+                        refusal: None,
+                    });
+                    app.state::<TeamState>().ended(&organization, &shared);
+                    return;
+                }
                 let end = device.client.watch(&kept, &shared.stop, &mut |news| {
                     // What the watcher may see reaches a window once its
                     // messages are checked against the membership log the
@@ -542,9 +552,45 @@ async fn watch_stop<R: Runtime>(
 #[serde(rename_all = "camelCase")]
 pub struct TeamHello {
     pub name: String,
-    pub standing: Standing,
+    /// `active` or `pending`, as the host says. That the device's person is
+    /// gone is never the host's word: only the log says so, and then the
+    /// window is told `team_removed`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub standing: Option<Standing>,
     pub log: u64,
+    /// The features of the contract the host says it speaks. Any other name
+    /// is left out.
     pub features: Vec<String>,
+}
+
+impl TeamHello {
+    /// What a window is shown of `hello`, when it is about this device in
+    /// this organization.
+    fn shown(hello: dure_team::host::Hello, kept: &Kept) -> Result<Self, TeamError> {
+        let joined = kept.joined();
+        let ours = hello.organization.id == joined.organization
+            && hello.you.principal == joined.principal
+            && hello.you.device == joined.device;
+        let name = hello.organization.name;
+        let readable = !name.is_empty()
+            && name.len() <= dure_team::conversation::MAX_NAME_BYTES
+            && !name.chars().any(char::is_control);
+        if !ours || !readable {
+            return Err(TeamError::code(HOST_ERROR));
+        }
+        Ok(Self {
+            name,
+            standing: matches!(hello.you.standing, Standing::Active | Standing::Pending)
+                .then_some(hello.you.standing),
+            log: hello.log,
+            features: hello
+                .features
+                .into_iter()
+                .filter(|feature| dure_team::host::FEATURES.contains(&feature.as_ref()))
+                .map(String::from)
+                .collect(),
+        })
+    }
 }
 
 #[tauri::command]
@@ -560,12 +606,7 @@ async fn hello<R: Runtime>(
             .hello(&kept)
             .map_err(|failed| standing(&device, &kept, failed.into()))?
             .document;
-        Ok(TeamHello {
-            name: hello.organization.name,
-            standing: hello.you.standing,
-            log: hello.log,
-            features: hello.features.into_iter().map(String::from).collect(),
-        })
+        TeamHello::shown(hello, &kept)
     })
     .await
 }

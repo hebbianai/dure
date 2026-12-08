@@ -413,3 +413,49 @@ fn a_revoked_without_a_proof_that_holds_is_only_a_refusal() {
         .unwrap()
         .is_some());
 }
+
+fn hello_from_host(
+    organization: &Organization,
+    change: impl FnOnce(&mut Value),
+) -> dure_team::host::Hello {
+    let mut document = json!({
+        "organization": { "id": organization.id().as_str(), "name": "Harbor" },
+        "host": { "serverId": "server-1", "relay": "relay.example:443" },
+        "you": { "principal": THEO, "device": "mdev-theo1", "standing": "active" },
+        "log": 2,
+        "features": ["members.v1", "watch.v1", "a host's own words"],
+    });
+    change(&mut document);
+    serde_json::from_value(document).unwrap()
+}
+
+#[test]
+fn a_window_is_shown_only_what_hello_says_of_this_device_in_the_contracts_words() {
+    let organization = Organization::new();
+    let kept = &organization.member.kept;
+
+    let shown = TeamHello::shown(hello_from_host(&organization, |_| {}), kept).unwrap();
+    assert_eq!(shown.name, "Harbor");
+    assert_eq!(shown.standing, Some(Standing::Active));
+    assert_eq!(shown.features, ["members.v1", "watch.v1"]);
+
+    // That the device's person is gone is never the host's word.
+    let removed = hello_from_host(&organization, |hello| {
+        hello["you"]["standing"] = json!("removed")
+    });
+    assert_eq!(TeamHello::shown(removed, kept).unwrap().standing, None);
+
+    for change in [
+        |hello: &mut Value| hello["organization"]["id"] = json!("org-elsewhere"),
+        |hello: &mut Value| hello["you"]["principal"] = json!("prn-mina"),
+        |hello: &mut Value| hello["you"]["device"] = json!("mdev-other"),
+        |hello: &mut Value| hello["organization"]["name"] = json!("a".repeat(81)),
+        |hello: &mut Value| hello["organization"]["name"] = json!("line\nbreak"),
+        |hello: &mut Value| hello["organization"]["name"] = json!(""),
+    ] {
+        assert_eq!(
+            TeamHello::shown(hello_from_host(&organization, change), kept).err(),
+            Some(TeamError::code(HOST_ERROR))
+        );
+    }
+}

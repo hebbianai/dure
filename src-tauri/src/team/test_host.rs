@@ -413,6 +413,11 @@ impl Organization {
 }
 
 pub(super) fn page(entries: &[LogEntry]) -> Value {
+    page_of(entries, false)
+}
+
+/// A page of the log, with more after it when `more`.
+pub(super) fn page_of(entries: &[LogEntry], more: bool) -> Value {
     let page = MembersPage {
         entries: entries
             .iter()
@@ -422,7 +427,7 @@ pub(super) fn page(entries: &[LogEntry]) -> Value {
             })
             .collect(),
         superseded: Vec::new(),
-        more: false,
+        more,
     };
     json!({ "frame": "answer", "document": serde_json::to_value(Answer::Members(page)).unwrap() })
 }

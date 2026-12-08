@@ -29,6 +29,10 @@ use super::record::Kept;
 /// The most entries asked for at a time (D0 9.5 bounds the page).
 const PAGE: usize = 50;
 
+/// The most pages one reading asks for. A reading that stops there goes on
+/// from where it stopped the next time.
+const MAX_PAGES: usize = 400;
+
 /// The log the app follows for one organization, as far as it was read.
 pub(super) struct Followed {
     log: MembershipLog,
@@ -62,14 +66,15 @@ impl DeviceClient {
 
         let mut proof = None;
         let mut broken = None;
-        loop {
+        for _ in 0..MAX_PAGES {
             let after = followed.log.head().seq;
             let asked = Query::Members {
                 after,
                 superseded_after: 0,
                 limit: PAGE,
             };
-            let (entries, more) = match self.query::<Answer>(kept, &["members.v1"], &asked) {
+            let (entries, more, revoked) = match self.query::<Answer>(kept, &["members.v1"], &asked)
+            {
                 Ok(Answered {
                     document: Answer::Members(page),
                     ..
@@ -77,12 +82,9 @@ impl DeviceClient {
                     let entries = page
                         .entries
                         .into_iter()
-                        .map(|logged| {
-                            followed.devices.extend(logged.device);
-                            logged.entry
-                        })
+                        .map(|logged| (logged.entry, logged.device))
                         .collect::<Vec<_>>();
-                    (entries, page.more)
+                    (entries, page.more, false)
                 }
                 Ok(Answered { key_use, .. }) => {
                     return Err(Failed {
@@ -98,24 +100,42 @@ impl DeviceClient {
                             .last()
                             .is_some_and(|last| last.statement.seq < removal.statement.seq);
                         proof = Some(removal);
-                        (entries, more)
+                        let entries = entries.into_iter().map(|entry| (entry, None)).collect();
+                        (entries, more, true)
                     }
                     None => return Err(failed),
                 },
             };
-            if let Err(error) =
-                followed
-                    .log
-                    .extend(&joined.organization, &joined.root_key, &keys, &entries)
-            {
+            let read = followed.log.extend(
+                &joined.organization,
+                &joined.root_key,
+                &keys,
+                entries.iter().map(|(entry, _)| entry),
+            );
+            // Only the certificates of members whose entries held.
+            let head = followed.log.head().seq;
+            for (entry, device) in entries {
+                if entry.statement.seq <= head {
+                    followed.devices.extend(device);
+                }
+            }
+            if let Err(error) = read {
                 broken = Some(error);
+                // Entries that do not continue the log decide nothing, and
+                // the proof that came with them neither (11).
+                if revoked {
+                    proof = None;
+                }
                 break;
             }
             // Asked again only from further on: a host cannot keep it here.
-            if !more || followed.log.head().seq == after {
+            if !more || head == after {
                 break;
             }
         }
+        // A proof right after the log names the log's newest entry before it:
+        // one that names another belongs to another history.
+        let proof = proof.filter(|proof| continues(&followed.log, proof));
 
         let me = PersonRef {
             principal: joined.principal.clone(),
@@ -210,6 +230,13 @@ impl DeviceClient {
         lock(&self.home.logs).remove(kept.id());
         Ok(())
     }
+}
+
+/// Whether `proof` can follow the log: an entry beyond it, or the next one,
+/// naming the log's newest entry before it.
+fn continues(log: &MembershipLog, proof: &LogEntry) -> bool {
+    let head = log.head();
+    proof.statement.seq != head.seq + 1 || proof.statement.prev == head.hash
 }
 
 /// The proof and the entries of a `revoked` refusal, when that is what

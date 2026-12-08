@@ -27,7 +27,12 @@ use super::keystore::{Class, Keystore, KeystoreError};
 use super::seal::{Covered, Seal, Unsealed};
 
 /// The file format's own version. Another one is left as it is.
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
+
+/// The versions this build reads. A record of version 2 has no `seen`: what
+/// it read as nothing seen. A build that writes 2 does not read 3, so it
+/// never writes a record without what this one saw.
+const READABLE: [u32; 2] = [2, VERSION];
 
 /// The most a record file is read for: the contract's largest frame.
 const MAX_RECORD_BYTES: u64 = 4 * 1024 * 1024;
@@ -508,7 +513,7 @@ impl Organizations {
             Err(error) => return Err(io(error)),
         };
         let Version { version } = serde_json::from_slice(&bytes).map_err(unreadable)?;
-        if version != VERSION {
+        if !READABLE.contains(&version) {
             return Err(RecordError::Version(version));
         }
         let saved: Saved = serde_json::from_slice(&bytes).map_err(unreadable)?;
@@ -569,6 +574,10 @@ impl Organizations {
         };
         let mut bytes = serde_json::to_vec_pretty(&saved).map_err(io)?;
         bytes.push(b'\n');
+        // Never written larger than it may be read.
+        if bytes.len() as u64 > MAX_RECORD_BYTES {
+            return Err(RecordError::Invalid("size"));
+        }
         // On Unix, created readable by this account only.
         let mut file = tempfile::Builder::new()
             .prefix(".joined.")
@@ -1848,6 +1857,26 @@ mod tests {
     }
 
     #[test]
+    fn a_record_of_the_version_before_is_read_and_one_of_a_later_is_not() {
+        let (_temporary, organizations) = home();
+        let kept = organizations.add(joined("org-harbor")).unwrap();
+        let path = file(&organizations, &kept);
+        // The seal covers the record's body as stored, not the version
+        // beside it: only the version's text changes.
+        let written = std::fs::read_to_string(&path).unwrap();
+        let version_now = format!("\"version\": {VERSION}");
+        assert!(written.contains(&version_now));
+        let with_version = |version: u32| {
+            let text = written.replacen(&version_now, &format!("\"version\": {version}"), 1);
+            std::fs::write(&path, text).unwrap();
+        };
+        with_version(2);
+        assert_eq!(only(&organizations), Ok(kept.clone()));
+        with_version(4);
+        assert_eq!(only(&organizations), Err(RecordError::Version(4)));
+    }
+
+    #[test]
     fn the_file_is_the_contract_s_spelling() {
         let (_temporary, organizations) = home();
         let kept = organizations.add(joined("org-harbor")).unwrap();
@@ -1862,7 +1891,7 @@ mod tests {
         assert_eq!(
             saved,
             serde_json::json!({
-                "version": 2,
+                "version": 3,
                 "id": kept.id(),
                 "generation": 1,
                 "state": "kept",

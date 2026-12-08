@@ -1,8 +1,10 @@
 use dure_team::id::{Handle, RoleName};
-use dure_team::identity::{Change, LogHead, Member as Certified, Seen, Signed};
+use dure_team::identity::{Change, LogHead, Member as Certified, PublicKey, Seen, Signed};
 use serde_json::json;
 
 use super::super::client::quit;
+use super::super::keys::OrganizationKeys;
+use super::super::keystore::test_file_store;
 use super::super::test_host::*;
 use super::*;
 
@@ -130,25 +132,43 @@ fn a_revoked_whose_proof_holds_by_the_log_drops_the_keys_and_the_record() {
     assert_eq!(kept(&organization), None);
 }
 
+/// Someone `organization`'s owner made an owner too, whose person key is
+/// the owner's device key, so the owner's keys sign for her.
+fn mina(organization: &mut Organization) -> PublicKey {
+    let mina = *organization.owner.1.device();
+    organization.certify("prn-mina", mina, "organization.owner", "mina");
+    mina
+}
+
+/// The removal of Theo, as Mina signs it.
+fn removed_by_mina(organization: &Organization, mina: PublicKey) -> LogEntry {
+    organization.signed_by(
+        &organization.owner.1,
+        mina,
+        organization.head(),
+        Change::Removal {
+            by: principal("prn-mina"),
+            departed: dure_team::identity::Departed {
+                principal: principal(THEO),
+                person_key: organization.theo(),
+                at_ms: 1,
+            },
+        },
+    )
+}
+
 #[test]
 fn a_removed_device_reads_the_log_as_far_as_its_removal() {
     let mut organization = Organization::new();
-    // While the device was away, the owner let someone in and then removed
-    // the device's person.
-    organization.certify(
-        "prn-mina",
-        *organization.owner.1.device(),
-        "organization.member",
-        "mina",
-    );
-    let removal = organization.next(organization.removal_of(THEO, organization.theo()));
+    let read = organization.log.clone();
+    // While the device was away, Mina became an owner and removed Theo: only
+    // the entries the refusal carries show that she may.
+    let mina = mina(&mut organization);
+    let removal = removed_by_mina(&organization, mina);
     let entries = vec![organization.log[2].clone(), removal.clone()];
     let host = TestHost::new(
         &organization.member.organizations,
-        [
-            opens(1, page(&organization.log[..2])),
-            refused(2, revoked(removal, entries)),
-        ],
+        [opens(1, page(&read)), refused(2, revoked(removal, entries))],
     );
     let client = client(&organization.member, &host);
     assert_eq!(
@@ -159,6 +179,143 @@ fn a_removed_device_reads_the_log_as_far_as_its_removal() {
         client.follow(&organization.member.kept),
         Ok(Reading::Removed)
     );
+    assert_eq!(kept(&organization), None);
+}
+
+#[test]
+fn a_removed_device_asks_again_while_the_proof_lies_beyond_the_entries() {
+    let mut organization = Organization::new();
+    let read = organization.log.clone();
+    let mina = mina(&mut organization);
+    let certificate = organization.log[2].clone();
+    let removal = removed_by_mina(&organization, mina);
+    let host = TestHost::new(
+        &organization.member.organizations,
+        [
+            opens(1, page(&read)),
+            // The entries stop before the proof: the device asks again.
+            refused(2, revoked(removal.clone(), vec![certificate])),
+            refused(3, revoked(removal.clone(), vec![removal])),
+        ],
+    );
+    let client = client(&organization.member, &host);
+    client.follow(&organization.member.kept).unwrap();
+    host.seen();
+    assert_eq!(
+        client.follow(&organization.member.kept),
+        Ok(Reading::Removed)
+    );
+    assert_eq!(asked_after(&host), [2, 3]);
+}
+
+#[test]
+fn the_log_is_read_page_by_page() {
+    let organization = Organization::new();
+    let host = TestHost::new(
+        &organization.member.organizations,
+        [
+            opens(1, page_of(&organization.log[..1], true)),
+            opens(2, page(&organization.log[1..])),
+        ],
+    );
+    assert_eq!(
+        client(&organization.member, &host).follow(&organization.member.kept),
+        Ok(Reading::Read { head: 2 })
+    );
+    assert_eq!(asked_after(&host), [0, 1]);
+}
+
+#[test]
+fn entries_of_a_revoked_that_do_not_hold_decide_nothing() {
+    let organization = Organization::new();
+    let removal = organization.next(organization.removal_of(THEO, organization.theo()));
+    // An entry that does not hold where the removal would follow.
+    let forged = organization.signed_by(
+        &organization.member.keys,
+        organization.theo(),
+        organization.head(),
+        organization.removal_of(THEO, organization.theo()),
+    );
+    let mut wrong_history = organization.head();
+    wrong_history.hash = removal.hash(organization.id()).unwrap();
+    let elsewhere = organization.signed_by(
+        &organization.owner.1,
+        *organization.owner.1.person(),
+        wrong_history,
+        organization.removal_of(THEO, organization.theo()),
+    );
+    let host = TestHost::new(
+        &organization.member.organizations,
+        [
+            opens(1, page(&organization.log)),
+            refused(2, revoked(removal, vec![forged])),
+            // The next entry, naming another entry before it.
+            refused(3, revoked(elsewhere, Vec::new())),
+        ],
+    );
+    let client = client(&organization.member, &host);
+    client.follow(&organization.member.kept).unwrap();
+
+    let reading = client.follow(&organization.member.kept);
+    assert!(
+        matches!(reading, Ok(Reading::Broken { head: 2, .. })),
+        "{reading:?}"
+    );
+    assert_eq!(
+        client.follow(&organization.member.kept),
+        Ok(Reading::Read { head: 2 })
+    );
+    assert!(kept(&organization).is_some());
+}
+
+#[test]
+fn an_owner_the_app_saw_go_removes_nobody_after_a_host_went_back() {
+    let mut organization = Organization::new();
+    let (_bob_home, bob_store) = test_file_store();
+    let bob = OrganizationKeys::generate(&bob_store).unwrap();
+    organization.certify("prn-bob", *bob.person(), "organization.owner", "bob");
+    let before_his_removal = organization.log.clone();
+    let removal = organization.next(organization.removal_of("prn-bob", *bob.person()));
+    organization.log.push(removal);
+    // Bob, removed, signs Theo's removal on the log the host goes back to.
+    let by_bob = organization.signed_by(
+        &bob,
+        *bob.person(),
+        LogHead {
+            seq: 3,
+            hash: before_his_removal[2].hash(organization.id()).unwrap(),
+        },
+        Change::Removal {
+            by: principal("prn-bob"),
+            departed: dure_team::identity::Departed {
+                principal: principal(THEO),
+                person_key: organization.theo(),
+                at_ms: 1,
+            },
+        },
+    );
+    let host = TestHost::new(
+        &organization.member.organizations,
+        [opens(1, page(&organization.log))],
+    );
+    client(&organization.member, &host)
+        .follow(&organization.member.kept)
+        .unwrap();
+
+    // The app starts again; the host went back, and sends Bob's removal.
+    quit(&organization.member.organizations);
+    host.then(opens(2, page(&before_his_removal)));
+    host.then(refused(3, revoked(by_bob, Vec::new())));
+    let again = client(&organization.member, &host);
+    assert_eq!(
+        again.follow(&organization.member.kept),
+        Ok(Reading::Read { head: 3 })
+    );
+    assert_eq!(
+        again.follow(&organization.member.kept),
+        Ok(Reading::Read { head: 3 })
+    );
+    assert!(kept(&organization).is_some());
 }
 
 /// The hostile-host cases of D0 (H3, Q1) that a reading of the log meets:
