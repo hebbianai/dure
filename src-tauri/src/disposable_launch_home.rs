@@ -1,8 +1,16 @@
 //! Managed launches read the home directory, the installed Dure CLI and the
 //! settings this app process published. A test of one therefore runs alone in
 //! a process of its own, with a disposable home that holds all three.
+//!
+//! The Hmux runtime found there is an executable that is not one, so a launch
+//! stops before it installs or starts anything, whether or not this build has
+//! a runtime staged beside it.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+
+/// What a launch reports when it reaches the runtime in a disposable home.
+#[cfg(unix)]
+pub(crate) const NO_RUNTIME: &str = "hmux_bundled_runtime_invalid: build info is malformed";
 
 const HOME_VARIABLE: &str = "DURE_QA_DISPOSABLE_LAUNCH_HOME";
 const OWNER: (&str, &[u8]) = ("disposable-launch-home", b"managed-launch-v1");
@@ -20,9 +28,11 @@ pub(crate) fn run(name: &str) {
     std::fs::create_dir_all(launcher.parent().unwrap()).unwrap();
     std::fs::create_dir_all(install.join("bin")).unwrap();
     std::fs::write(&launcher, "#!/bin/sh\nexit 0\n").unwrap();
+    let runtime = home.join("not-a-runtime");
+    std::fs::write(&runtime, "#!/bin/sh\nexit 0\n").unwrap();
     std::fs::create_dir(home.join(".dure")).unwrap();
     #[cfg(unix)]
-    for owned in [launcher, home.join(".dure")] {
+    for owned in [launcher, runtime.clone(), home.join(".dure")] {
         std::fs::set_permissions(owned, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
     symlink("../launcher/dure.mjs", install.join("bin/dure")).unwrap();
@@ -37,6 +47,9 @@ pub(crate) fn run(name: &str) {
         .env("HMUX_DISCOVERY_ROOT", home.join("discovery"))
         .env("DURE_APP_CHANNEL", "stable")
         .env_remove("HEBBIAN_APP_CHANNEL")
+        .env("HMUX_RUNTIME", &runtime)
+        .env_remove("HEBBIAN_HMUX_RUNTIME")
+        .env_remove("HMUX_INSTALL_ROOT")
         .output()
         .unwrap();
     let text = format!(
@@ -59,7 +72,7 @@ pub(crate) fn home() -> PathBuf {
 /// The `env` of each Claude settings document launches composed under `home`
 /// beside the published one.
 #[cfg(unix)]
-pub(crate) fn composed_claude_environments(home: &Path) -> Vec<serde_json::Value> {
+pub(crate) fn composed_claude_environments(home: &std::path::Path) -> Vec<serde_json::Value> {
     let directory = home.join(".dure/claude-launch-settings");
     let Ok(entries) = std::fs::read_dir(directory) else {
         return Vec::new();

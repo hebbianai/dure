@@ -26,8 +26,8 @@ fn refresh_command_process() {
     let window = tauri::WebviewWindowBuilder::new(&app, "refresh", Default::default())
         .build()
         .unwrap();
-    // No Hmux runtime is installed here, so the command fails after it has
-    // composed the launch.
+    // The disposable home has no Hmux runtime, so the command stops after it
+    // has composed the launch.
     let refresh = |launch: &str, moved: bool| {
         super::remember(launch, moved);
         let refused = tauri::test::get_ipc_response(
@@ -59,8 +59,11 @@ fn refresh_command_process() {
                 invoke_key: tauri::test::INVOKE_KEY.into(),
             },
         )
-        .expect_err("no Hmux runtime is installed");
-        assert!(refused.to_string().contains("untime"), "{refused}");
+        .expect_err("the disposable home has no Hmux runtime");
+        assert!(
+            refused.to_string().contains(disposable_launch_home::NO_RUNTIME),
+            "{refused}"
+        );
         disposable_launch_home::composed_claude_environments(&home)
     };
     assert_eq!(refresh("refresh-own", false), Vec::<Value>::new());
