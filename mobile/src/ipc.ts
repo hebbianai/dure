@@ -115,6 +115,8 @@ export interface HubProbe {
   layout_note: string | null;
   direct_pairing: PairingOutcome | null;
   direct_pairing_error: CommandError | null;
+  /** Why a computer just paired could not list its sessions. `sessions` is then unread, not empty. */
+  list_error?: CommandError;
   /** 대답하지 못한 상자. 목록에서 빼면 없는 상자로 읽힌다. */
   unreachable: string[];
 }
@@ -883,11 +885,8 @@ export const ipc = {
     invoke<"online" | "offline" | "hub" | "link">("pairing_flow_for", { scanned }),
 
   /**
-   * 허브 QR 하나로 그 컴퓨터에 붙어 세션 목록을 받는다.
-   *
-   * 붙은 **뒤에** 저장한다. 그래서 이 호출이 성공했다는 것은 곧 그 컴퓨터가
-   * `hubList`에 한 줄로 남았다는 뜻이고, 다음부터는 `hubOpen`이 재스캔 없이
-   * 같은 길을 간다.
+   * Pairs with the computer whose code was scanned. An answer means it is in
+   * `hubList` and `hubOpen` reaches it without a scan, even with a `list_error`.
    */
   hubProbe: (scanned: string, deviceLabel: string) =>
     invoke<HubProbe>("hub_probe", { scanned, deviceLabel }),

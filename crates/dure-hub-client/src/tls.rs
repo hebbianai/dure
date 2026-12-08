@@ -1,6 +1,6 @@
 //! TLS end to end with the hub, trusting one certificate.
 
-use crate::{HubClientError, OpeningSocket};
+use crate::{HubClientError, TimedSocket};
 use dure_hub_protocol::fingerprint;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{CryptoProvider, verify_tls13_signature};
@@ -16,9 +16,9 @@ use std::sync::Arc;
 /// A TLS session with the pinned hub that has acknowledged this caller.
 pub type HubStream = StreamOwned<ClientConnection, TcpStream>;
 
-/// A TLS session with the pinned hub, before the hello and still under the
-/// deadline it was dialled with.
-pub type OpeningStream = StreamOwned<ClientConnection, OpeningSocket>;
+/// A TLS session with the pinned hub under a deadline: the one it was dialled
+/// with until the hub acknowledges.
+pub type TimedStream = StreamOwned<ClientConnection, TimedSocket>;
 
 /// The fingerprint of the one certificate a hub is trusted by.
 ///
@@ -58,7 +58,7 @@ impl HubPin {
 /// # Errors
 /// [`HubClientError::NotThisHub`] when TLS refused the other side,
 /// [`HubClientError::Unreachable`] when the bytes stopped.
-pub fn attach_tls(transport: OpeningSocket, pin: &HubPin) -> Result<OpeningStream, HubClientError> {
+pub fn attach_tls(transport: TimedSocket, pin: &HubPin) -> Result<TimedStream, HubClientError> {
     let connection = ClientConnection::new(Arc::new(client_config(pin)?), placeholder_name())
         .map_err(|error| HubClientError::Protocol(error.to_string()))?;
     let mut stream = StreamOwned::new(connection, transport);

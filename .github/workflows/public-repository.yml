@@ -167,7 +167,9 @@ jobs:
     needs: [plan]
     if: ${{ needs.plan.outputs.run_code_checks == 'true' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # The test step keeps the 15-minute bound and measures only the tests.
+    # Setup steps have their own bounds inside this one.
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -179,34 +181,36 @@ jobs:
           package-manager-cache: false
       - name: Enable the pinned package manager
         run: corepack enable
+      # Only this job's login-shell fixtures start zsh, so the split script jobs
+      # below never wait on the apt mirror. Its packages come from the cache;
+      # only a run that refills it downloads them.
+      - name: Restore zsh packages
+        id: zsh-packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/zsh-packages
+          key: zsh-packages-ubuntu-24.04-${{ runner.arch }}
       - name: Install zsh for test fixtures
-        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends zsh
-      - name: Prepare repository-pinned Rust
-        run: rustup show active-toolchain
+        timeout-minutes: 10
+        env:
+          CACHE_HIT: ${{ steps.zsh-packages.outputs.cache-hit }}
+        run: |
+          if [ "$CACHE_HIT" != true ]; then
+            sudo apt-get update
+            mkdir -p ~/zsh-packages
+            (cd ~/zsh-packages && apt-get download zsh zsh-common)
+          fi
+          sudo dpkg --install ~/zsh-packages/*.deb
       - name: Prepare isolated script test user
-        run: |
-          sudo useradd --create-home --shell /bin/bash dure-source-checks
-          sudo cp -a "$GITHUB_WORKSPACE" /home/dure-source-checks/source
-          sudo chown -R dure-source-checks:dure-source-checks /home/dure-source-checks/source
-          sudo install --owner=dure-source-checks --group=dure-source-checks --mode=0755 "$(command -v rustup)" /home/dure-source-checks/rustup-init
+        timeout-minutes: 10
+        run: sh scripts/ci-script-test-user.sh prepare
+      # The split script jobs run test files directly, so parse every script
+      # module here, including those no test imports.
+      - name: Parse every script module
+        run: sh scripts/ci-script-test-user.sh run node scripts/run-changed-script-tests.mjs --syntax-only
       - name: Run vitest script tests
-        run: |
-          sudo --user=dure-source-checks --set-home env PATH="$PATH" CI=true bash -euo pipefail -c '
-            cd "$HOME/source"
-            export CARGO_HOME="$HOME/.cargo"
-            export RUSTUP_HOME="$HOME/.rustup"
-            "$HOME/rustup-init" -y --no-modify-path --default-toolchain none
-            export PATH="$CARGO_HOME/bin:$PATH"
-            RUSTUP_TOOLCHAIN="$(rustup show active-toolchain | awk '"'"'{print $1}'"'"')"
-            export RUSTUP_TOOLCHAIN
-            rustc -vV
-            corepack enable
-            pnpm install --frozen-lockfile
-            # The split script jobs run test files directly, so parse every
-            # script module here, including those no test imports.
-            node scripts/run-changed-script-tests.mjs --syntax-only
-            corepack pnpm exec vitest run --project scripts
-          '
+        timeout-minutes: 15
+        run: sh scripts/ci-script-test-user.sh run corepack pnpm exec vitest run --project scripts
 
   scripts-node:
     name: Script checks (node ${{ matrix.file }})
@@ -236,31 +240,10 @@ jobs:
           package-manager-cache: false
       - name: Enable the pinned package manager
         run: corepack enable
-      - name: Install zsh for test fixtures
-        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends zsh
-      - name: Prepare repository-pinned Rust
-        run: rustup show active-toolchain
       - name: Prepare isolated script test user
-        run: |
-          sudo useradd --create-home --shell /bin/bash dure-source-checks
-          sudo cp -a "$GITHUB_WORKSPACE" /home/dure-source-checks/source
-          sudo chown -R dure-source-checks:dure-source-checks /home/dure-source-checks/source
-          sudo install --owner=dure-source-checks --group=dure-source-checks --mode=0755 "$(command -v rustup)" /home/dure-source-checks/rustup-init
+        run: sh scripts/ci-script-test-user.sh prepare
       - name: Run node test (${{ matrix.file }})
-        run: |
-          sudo --user=dure-source-checks --set-home env PATH="$PATH" CI=true bash -euo pipefail -c '
-            cd "$HOME/source"
-            export CARGO_HOME="$HOME/.cargo"
-            export RUSTUP_HOME="$HOME/.rustup"
-            "$HOME/rustup-init" -y --no-modify-path --default-toolchain none
-            export PATH="$CARGO_HOME/bin:$PATH"
-            RUSTUP_TOOLCHAIN="$(rustup show active-toolchain | awk '"'"'{print $1}'"'"')"
-            export RUSTUP_TOOLCHAIN
-            rustc -vV
-            corepack enable
-            pnpm install --frozen-lockfile
-            node --test ${{ matrix.file }}
-          '
+        run: sh scripts/ci-script-test-user.sh run node --test ${{ matrix.file }}
 
   scripts-deadline:
     name: Script checks (deadline ${{ matrix.file }})
@@ -284,7 +267,9 @@ jobs:
           - scripts/run-hmux-tests.preparation.test.mjs
           - scripts/run-hmux-tests.test.mjs
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    # The test step keeps the 5-minute bound and measures only the test. Setup
+    # has its own bound, so slow provisioning fails setup, never the deadline.
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -296,31 +281,12 @@ jobs:
           package-manager-cache: false
       - name: Enable the pinned package manager
         run: corepack enable
-      - name: Install zsh for test fixtures
-        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends zsh
-      - name: Prepare repository-pinned Rust
-        run: rustup show active-toolchain
       - name: Prepare isolated script test user
-        run: |
-          sudo useradd --create-home --shell /bin/bash dure-source-checks
-          sudo cp -a "$GITHUB_WORKSPACE" /home/dure-source-checks/source
-          sudo chown -R dure-source-checks:dure-source-checks /home/dure-source-checks/source
-          sudo install --owner=dure-source-checks --group=dure-source-checks --mode=0755 "$(command -v rustup)" /home/dure-source-checks/rustup-init
+        timeout-minutes: 10
+        run: sh scripts/ci-script-test-user.sh prepare
       - name: Run deadline-sensitive script test (${{ matrix.file }})
-        run: |
-          sudo --user=dure-source-checks --set-home env PATH="$PATH" CI=true bash -euo pipefail -c '
-            cd "$HOME/source"
-            export CARGO_HOME="$HOME/.cargo"
-            export RUSTUP_HOME="$HOME/.rustup"
-            "$HOME/rustup-init" -y --no-modify-path --default-toolchain none
-            export PATH="$CARGO_HOME/bin:$PATH"
-            RUSTUP_TOOLCHAIN="$(rustup show active-toolchain | awk '"'"'{print $1}'"'"')"
-            export RUSTUP_TOOLCHAIN
-            rustc -vV
-            corepack enable
-            pnpm install --frozen-lockfile
-            corepack pnpm exec vitest run ${{ matrix.file }}
-          '
+        timeout-minutes: 5
+        run: sh scripts/ci-script-test-user.sh run corepack pnpm exec vitest run ${{ matrix.file }}
 
   scripts-process:
     name: Script checks (process ${{ matrix.file }})
@@ -358,31 +324,10 @@ jobs:
           package-manager-cache: false
       - name: Enable the pinned package manager
         run: corepack enable
-      - name: Install zsh for test fixtures
-        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends zsh
-      - name: Prepare repository-pinned Rust
-        run: rustup show active-toolchain
       - name: Prepare isolated script test user
-        run: |
-          sudo useradd --create-home --shell /bin/bash dure-source-checks
-          sudo cp -a "$GITHUB_WORKSPACE" /home/dure-source-checks/source
-          sudo chown -R dure-source-checks:dure-source-checks /home/dure-source-checks/source
-          sudo install --owner=dure-source-checks --group=dure-source-checks --mode=0755 "$(command -v rustup)" /home/dure-source-checks/rustup-init
+        run: sh scripts/ci-script-test-user.sh prepare
       - name: Run process fixture script test (${{ matrix.file }})
-        run: |
-          sudo --user=dure-source-checks --set-home env PATH="$PATH" CI=true bash -euo pipefail -c '
-            cd "$HOME/source"
-            export CARGO_HOME="$HOME/.cargo"
-            export RUSTUP_HOME="$HOME/.rustup"
-            "$HOME/rustup-init" -y --no-modify-path --default-toolchain none
-            export PATH="$CARGO_HOME/bin:$PATH"
-            RUSTUP_TOOLCHAIN="$(rustup show active-toolchain | awk '"'"'{print $1}'"'"')"
-            export RUSTUP_TOOLCHAIN
-            rustc -vV
-            corepack enable
-            pnpm install --frozen-lockfile
-            corepack pnpm exec vitest run ${{ matrix.file }}
-          '
+        run: sh scripts/ci-script-test-user.sh run corepack pnpm exec vitest run ${{ matrix.file }}
 
   mobile-web:
     name: Mobile web checks
