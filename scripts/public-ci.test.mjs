@@ -1164,4 +1164,35 @@ describe("script test CI coverage", () => {
     // These projects set separateInvocations, so each matrix item is one file.
     expect([...workflow.jobs[name].strategy.matrix.file].sort()).toEqual([...paths].sort());
   });
+
+  it.each(["scripts-vitest", "scripts-node", "scripts-deadline", "scripts-process"])(
+    "runs %s only as the isolated user that one helper prepares",
+    (name) => {
+      const runs = workflow.jobs[name].steps.map((step) => step.run ?? "");
+      const prepare = runs.indexOf("sh scripts/ci-script-test-user.sh prepare");
+      expect(prepare, name).toBeGreaterThan(-1);
+      expect(runs.slice(0, prepare).join("\n")).not.toMatch(/ci-script-test-user|sudo --user/);
+      for (const run of runs.slice(prepare + 1)) {
+        expect(run).toMatch(/^sh scripts\/ci-script-test-user\.sh run \S/);
+      }
+    },
+  );
+
+  it("bounds each deadline-sensitive test by itself, never by its setup", () => {
+    const job = workflow.jobs["scripts-deadline"];
+    const [prepare, test] = job.steps.slice(-2);
+    expect(prepare.run).toBe("sh scripts/ci-script-test-user.sh prepare");
+    expect(test.run).toBe(
+      "sh scripts/ci-script-test-user.sh run corepack pnpm exec vitest run ${{ matrix.file }}",
+    );
+    // The test keeps its 5-minute bound. Setup has its own, and the job bound
+    // leaves room for both, so slow provisioning cannot spend the test's time.
+    expect(test["timeout-minutes"]).toBe(5);
+    expect(prepare["timeout-minutes"]).toBeGreaterThan(0);
+    expect(job["timeout-minutes"]).toBeGreaterThan(
+      prepare["timeout-minutes"] + test["timeout-minutes"],
+    );
+    // Nothing in the job waits on the apt mirror.
+    expect(job.steps.map((step) => step.run ?? "").join("\n")).not.toMatch(/apt-get/);
+  });
 });
