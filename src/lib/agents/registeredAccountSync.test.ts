@@ -92,7 +92,18 @@ it("reads again each time the list opens, and keeps the latest snapshots", async
 	expect(listProfiles).not.toHaveBeenCalled();
 	rerender({ open: true });
 	await waitFor(() => expect(result.current).toHaveLength(accountProviders().length));
+	expect(result.current?.[0].profiles).toEqual([]);
+	// Registered from the CLI while the list was closed.
+	get.mockImplementation(async (_backend: string, provider: string) =>
+		snapshot(provider, provider === "claude" ? [profile("claude-cli")] : []),
+	);
 	rerender({ open: false });
 	rerender({ open: true });
-	await waitFor(() => expect(listProfiles).toHaveBeenCalledTimes(2));
+	await waitFor(() =>
+		expect(
+			result.current?.find(({ providerId }) => providerId === "claude")?.profiles,
+		).toEqual([profile("claude-cli")]),
+	);
+	expect(listProfiles).toHaveBeenCalledTimes(2);
+	expect(useStore.getState().accounts.map(({ id }) => id)).toEqual(["claude-cli"]);
 });

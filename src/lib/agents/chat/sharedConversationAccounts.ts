@@ -6,7 +6,7 @@ import {
 import type { SharedAgentConversationTarget } from "@/lib/agents/chat/sharedAgentConversation";
 import { providerAccountDirectoryName } from "@/lib/agents/providers";
 import {
-	type AccountChoice,
+	type AccountChoices,
 	accountChoices,
 } from "@/lib/agents/registeredLoginAccounts";
 import { createAccountRecoveryClient } from "@/lib/ipc/dureAccountRecovery";
@@ -22,18 +22,16 @@ export async function sharedConversationAccounts(
 	target: SharedAgentConversationTarget,
 	provider: Provider,
 	localAccounts: readonly AccountProfile[],
-): Promise<AccountChoice[]> {
+): Promise<AccountChoices> {
 	const snapshot = await createAccountRecoveryClient(
 		target.authority.profileId,
 	).get(provider, target.authority);
 	return accountChoices({
+		provider,
 		profiles: snapshot.profiles,
 		policy: snapshot.policy,
-		accounts:
-			target.authority.target.source === "local"
-				? localAccounts.filter((account) => account.provider === provider)
-				: [],
-	}).choices;
+		accounts: target.authority.target.source === "local" ? localAccounts : [],
+	});
 }
 
 /** A shared conversation has no IDE Agent or pane identity. Use the same runtime

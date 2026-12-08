@@ -15,8 +15,9 @@ const {
 	return {
 		addPanel,
 		useRegisteredAccountSyncMock: vi.fn(
-			(): { providerId: string; agentRan: unknown[] | null }[] | undefined =>
-				undefined,
+			():
+				| { providerId: string; agentRan: unknown[] | null; profiles?: unknown[] }[]
+				| undefined => undefined,
 		),
 		useRecentUsageMock: vi.fn(() => ({
 			u5: null as UsageRecentReport | null,
@@ -555,7 +556,16 @@ describe("AccountsPage account rows", () => {
 			return found !== null;
 		};
 		expect(await removable(menus[0])).toBe(true);
+		// The registry still lists it, so a removal would come back.
 		expect(await removable(menus[1])).toBe(false);
+		cleanup();
+		// Once the registry no longer lists it, the app can remove it.
+		useRegisteredAccountSyncMock.mockReturnValue([
+			{ providerId: "claude", agentRan: null, profiles: [] },
+		]);
+		render(<AccountsPage onClose={() => {}} />);
+		const [, cli] = screen.getAllByTitle(t("settings.accounts.actionsMenu"));
+		expect(await removable(cli)).toBe(true);
 	});
 });
 

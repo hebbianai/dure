@@ -64,11 +64,10 @@ export function useAccountRecoverySettings(
 	// registers them.
 	const choicesOf = (next: RecoverySettingsSnapshot | undefined) =>
 		accountChoices({
+			provider,
 			profiles: next?.profiles ?? [],
 			policy: next?.policy ?? null,
-			accounts: local
-				? accounts.filter((account) => account.provider === provider)
-				: [],
+			accounts: local ? accounts : [],
 		});
 	useEffect(() => {
 		setSnapshot(undefined);

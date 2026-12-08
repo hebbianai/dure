@@ -45,7 +45,7 @@ import { useLoginIdentity } from "@/lib/agents/loginIdentity";
 import { openProviderSignIn } from "@/lib/agents/providerSignIn";
 import { supportsAccounts } from "@/lib/agents/providers";
 import { useRegisteredAccountSync } from "@/lib/agents/registeredAccountSync";
-import { registeredOutsideApp } from "@/lib/agents/registeredLoginAccounts";
+import { registryKeeps } from "@/lib/agents/registeredLoginAccounts";
 import { t } from "@/lib/i18n";
 import { createAccountDir } from "@/lib/ipc";
 import { showToast } from "@/lib/toast";
@@ -700,9 +700,9 @@ export function AccountsPage({
 																		{t("settings.accounts.openAccountPage")}
 																	</DropdownMenuItem>
 																)}
-																{/* The backend keeps listing a login the CLI
-																    registered, so the app cannot remove it. */}
-																{!registeredOutsideApp(a) && (
+																{/* A login the backend still lists for the CLI
+																    would come back on the next sync. */}
+																{!registryKeeps(a, registry) && (
 																	<>
 																		<DropdownMenuSeparator />
 																		<DropdownMenuItem

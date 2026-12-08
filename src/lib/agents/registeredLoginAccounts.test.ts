@@ -6,7 +6,7 @@ import type {
 import type { AccountProfile } from "@/types";
 import {
 	accountChoices,
-	registeredOutsideApp,
+	registryKeeps,
 	unlistedLoginAccounts,
 } from "./registeredLoginAccounts";
 
@@ -121,30 +121,58 @@ describe("unlistedLoginAccounts", () => {
 	});
 });
 
-describe("registeredOutsideApp", () => {
-	it("tells a CLI-registered login from an app account", () => {
-		const [listed] = unlisted([profile("claude-work")]);
-		expect(registeredOutsideApp(listed)).toBe(true);
-		expect(registeredOutsideApp(account("acc-1", "claude-work"))).toBe(false);
-		// An ID that is some other directory's name is still the app's.
-		expect(registeredOutsideApp(account("claude-home", "claude-work"))).toBe(
+describe("registryKeeps", () => {
+	const [cli] = unlisted([profile("claude-cli")]);
+	const listing = (...ids: string[]) => [
+		{ providerId: "claude", profiles: ids.map((id) => profile(id)) },
+	];
+
+	it("keeps a CLI-registered login the registry still lists", () => {
+		expect(registryKeeps(cli, listing("claude-cli"))).toBe(true);
+		// Not read yet, or the backend could not answer: it may still list it.
+		expect(registryKeeps(cli, undefined)).toBe(true);
+		expect(registryKeeps(cli, [])).toBe(true);
+	});
+
+	it("lets the app remove a login the registry no longer lists", () => {
+		expect(registryKeeps(cli, listing("claude-other"))).toBe(false);
+	});
+
+	it("never keeps an app account", () => {
+		expect(registryKeeps(account("acc-1", "claude-work"), listing("acc-1"))).toBe(
 			false,
 		);
+		// An ID that is some other directory's name is still the app's.
+		expect(
+			registryKeeps(account("claude-home", "claude-work"), listing("claude-home")),
+		).toBe(false);
 	});
 });
 
+const choices = (
+	profiles: RecoveryProfile[],
+	recoveryPolicy: RecoveryPolicy | null,
+	accounts: AccountProfile[],
+) =>
+	accountChoices({
+		provider: "claude",
+		profiles,
+		policy: recoveryPolicy,
+		accounts,
+	});
+
 describe("accountChoices", () => {
 	it("offers one choice per login, under the app account when it lists one", () => {
-		const { choices, choiceOf } = accountChoices({
-			profiles: [
+		const { choices: listed, choiceOf } = choices(
+			[
 				profile("acc-1", "generation-1"),
 				profile("claude-work", "generation-1"),
 				profile("claude-home", "generation-2"),
 			],
-			policy: null,
-			accounts: [{ ...account("acc-1", "claude-work"), name: "Work" }],
-		});
-		expect(choices).toEqual([
+			null,
+			[{ ...account("acc-1", "claude-work"), name: "Work" }],
+		);
+		expect(listed).toEqual([
 			{ id: "acc-1", name: "Work" },
 			{ id: "claude-home", name: "claude-home" },
 		]);
@@ -152,23 +180,65 @@ describe("accountChoices", () => {
 		expect(choiceOf("claude-home")).toBe("claude-home");
 	});
 
+	it("keeps the ID the policy names, so its recovery groups still match", () => {
+		const work = profile("claude-work", "generation-1");
+		const { choices: listed, choiceOf } = choices(
+			[profile("acc-1", "generation-1"), work],
+			policy([{ profile: work, name: "Team" }]),
+			[{ ...account("acc-1", "claude-work"), name: "Work" }],
+		);
+		expect(listed).toEqual([{ id: "claude-work", name: "Work" }]);
+		expect(choiceOf("acc-1")).toBe("claude-work");
+	});
+
 	it("keeps the policy's ID and name for a login the app does not list", () => {
 		const work = profile("claude-work", "generation-1");
-		const { choices, choiceOf } = accountChoices({
-			profiles: [profile("acc-gone", "generation-1"), work],
-			policy: policy([{ profile: work, name: "Team" }]),
-			accounts: [],
-		});
-		expect(choices).toEqual([{ id: "claude-work", name: "Team" }]);
+		const { choices: listed, choiceOf } = choices(
+			[profile("acc-gone", "generation-1"), work],
+			policy([{ profile: work, name: "Team" }]),
+			[],
+		);
+		expect(listed).toEqual([{ id: "claude-work", name: "Team" }]);
 		expect(choiceOf("acc-gone")).toBe("claude-work");
 	});
 
-	it("offers app accounts the backend has not registered yet", () => {
-		const { choices } = accountChoices({
-			profiles: [],
-			policy: null,
-			accounts: [account("acc-new", "claude-new")],
-		});
-		expect(choices).toEqual([{ id: "acc-new", name: "acc-new" }]);
+	it("offers a login under the ID naming its directory before another app's ID", () => {
+		const { choices: listed } = choices(
+			[profile("acc-other", "generation-1"), profile("claude-work", "generation-1")],
+			null,
+			[],
+		);
+		expect(listed).toEqual([{ id: "claude-work", name: "claude-work" }]);
+	});
+
+	it("is one choice for an app account whose directory the CLI registered", () => {
+		// The app account has not launched, so only the CLI registered the folder.
+		const { choices: listed, choiceOf } = choices(
+			[profile("claude-work")],
+			null,
+			[{ ...account("acc-1", "claude-work"), name: "Work" }],
+		);
+		expect(listed).toEqual([{ id: "claude-work", name: "Work" }]);
+		expect(choiceOf("acc-1")).toBe("claude-work");
+	});
+
+	it("offers an ID once when the policy names it under a replaced generation", () => {
+		const { choices: listed } = choices(
+			[profile("claude-work", "generation-2")],
+			policy([
+				{ profile: profile("claude-work", "generation-1"), name: "Work" },
+			]),
+			[],
+		);
+		expect(listed).toEqual([{ id: "claude-work", name: "Work" }]);
+	});
+
+	it("offers app accounts the backend has not registered yet, of its provider only", () => {
+		const { choices: listed } = choices(
+			[profile("codex-work", "generation-1", "codex")],
+			null,
+			[account("acc-new", "claude-new"), account("acc-codex", "codex-work", "codex")],
+		);
+		expect(listed).toEqual([{ id: "acc-new", name: "acc-new" }]);
 	});
 });
