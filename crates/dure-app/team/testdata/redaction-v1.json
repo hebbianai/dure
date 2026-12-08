@@ -612,6 +612,34 @@
       "text": "/v1/messages?api_key=***&beta=true",
       "redacted": "/v1/messages?api_key=[redacted]",
       "found": ["secret_assignment"]
+    },
+    {
+      "name": "the longest name",
+      "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaapassword=hunter2hunter2",
+      "redacted": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaapassword=[redacted]",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a name longer than any",
+      "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaapassword=hunter2hunter2",
+      "found": []
+    },
+    {
+      "name": "the longest scheme",
+      "text": "abcdefghijklmnop://a:hunter2@db",
+      "redacted": "abcdefghijklmnop://a:[redacted]@db",
+      "found": ["credentialed_url"]
+    },
+    {
+      "name": "a scheme longer than any",
+      "text": "abcdefghijklmnopq://a:hunter2@db",
+      "found": []
+    },
+    {
+      "name": "two secrets of one kind",
+      "text": "password=hunter2hunter2 and token=hunter3hunter3",
+      "redacted": "password=[redacted] and token=[redacted]",
+      "found": ["secret_assignment"]
     }
   ]
 }
