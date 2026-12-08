@@ -19,7 +19,14 @@
 //! 틀린 토큰에 "그런 기기 없음" 과 "토큰 불일치" 를 구별해 주면, 붙어 보는
 //! 것만으로 어떤 기기 id 가 등록돼 있는지 알 수 있다. 실패는 한 가지 문장이고
 //! 연결은 그냥 닫힌다.
+//!
+//! The close names no reason either. A token this hub removed ends with TLS
+//! `close_notify` when the greeting asked to be told
+//! (`HubHello::removal_notice`), which the phone reads as "removed"
+//! ([`end_unaccepted`]). Every other failure, every token this hub never
+//! removed, and every client that did not ask, ends without it.
 
+use super::devices::DeviceList;
 use super::identity::{self, DeviceToken, HubCertificate};
 use dure_hub_protocol::frame::FrameError;
 use dure_hub_protocol::hello::{self, HelloError, HubRequest};
@@ -41,8 +48,11 @@ pub enum HandshakeError {
     UnsupportedVersion { found: u16 },
     /// 토큰이 등록된 기기 중 어느 것도 아니다.
     ///
-    /// 이유를 나누지 않는다 — 위 모듈 주석 참조.
-    Rejected,
+    /// 이유를 나누지 않는다 — 위 모듈 주석 참조. `removal_notice`: whether
+    /// [`end_unaccepted`] may tell the peer that it was removed. The greeting
+    /// asked (`HubHello::removal_notice`), and this hub removed that token
+    /// ([`DeviceList::removed`]).
+    Rejected { removal_notice: bool },
 }
 
 impl std::fmt::Display for HandshakeError {
@@ -53,7 +63,9 @@ impl std::fmt::Display for HandshakeError {
                 formatter,
                 "Unsupported hub protocol version: {found} (this build uses {HUB_HELLO_VERSION})"
             ),
-            Self::Rejected => write!(formatter, "This device is not registered with this hub"),
+            Self::Rejected { .. } => {
+                write!(formatter, "This device is not registered with this hub")
+            }
         }
     }
 }
@@ -100,14 +112,47 @@ pub struct AuthenticatedHello<'a> {
 
 pub fn read_hello<'a, S: Read + Write>(
     stream: &mut S,
-    devices: &'a [DeviceToken],
+    list: &'a DeviceList,
 ) -> Result<AuthenticatedHello<'a>, HandshakeError> {
     let hello = hello::read_hello(stream)?;
-    let device = identity::authenticate(&hello.token, devices).ok_or(HandshakeError::Rejected)?;
+    let device = identity::authenticate(&hello.token, &list.devices).ok_or_else(|| {
+        HandshakeError::Rejected {
+            removal_notice: hello.removal_notice && list.removed(&hello.token),
+        }
+    })?;
     Ok(AuthenticatedHello {
         device,
         request: hello.request,
     })
+}
+
+/// End a connection whose greeting this hub did not accept.
+///
+/// A token this hub removed ends with TLS `close_notify` when its greeting
+/// asked for the removal notice. The phone reads that clean close as "this
+/// computer removed me" and drops what this computer granted it (`hub_refused`
+/// in `mobile/src-tauri/src/hub_client.rs`). Only this hub can send it, inside
+/// the session the phone pinned, so a lost network or a restarted relay, which
+/// end the connection too, never read as a removal.
+///
+/// Every other failure ends without it, and the phone keeps its pairing and
+/// reports that it could not connect:
+/// - A greeting this hub could not read, or one in another version, says
+///   nothing about the device.
+/// - A token this hub never removed may belong to a copy of this hub's
+///   identity on another computer, or to a list that was lost
+///   ([`DeviceList::removed`]).
+/// - A peer that did not ask, such as a phone released before it could ask,
+///   would drop every paired server on that close (#1418).
+pub(crate) fn end_unaccepted(mut tls: TlsConnection, error: &HandshakeError) {
+    if let HandshakeError::Rejected {
+        removal_notice: true,
+    } = error
+    {
+        tls.conn.send_close_notify();
+        // A phone that already left needs no answer.
+        let _ = tls.flush();
+    }
 }
 
 /// 받아들였다고 답한다.
@@ -169,6 +214,7 @@ pub fn accept_tls(
 mod tests {
     use super::*;
     use crate::identity::mint_token;
+    use crate::test_hub::TestHub;
     use std::io::Cursor;
 
     /// 읽기/쓰기가 되는 가짜 스트림. TLS 없이 판단만 시험한다.
@@ -205,7 +251,7 @@ mod tests {
     #[test]
     fn a_registered_device_is_recognised_by_its_token() {
         let phone = mint_token("phone".into(), "폰".into()).unwrap();
-        let devices = vec![phone.clone()];
+        let devices = DeviceList::from(vec![phone.clone()]);
         let mut pipe = Pipe::new(encode_hello(&phone.token).unwrap());
 
         let device = read_hello(&mut pipe, &devices).expect("등록된 기기는 받아들여진다");
@@ -218,12 +264,25 @@ mod tests {
     #[test]
     fn a_wrong_token_is_refused_without_saying_why() {
         let phone = mint_token("phone".into(), "폰".into()).unwrap();
-        let devices = vec![phone];
+        let devices = DeviceList::from(vec![phone]);
         let mut pipe = Pipe::new(encode_hello(&"A".repeat(43)).unwrap());
 
         let error = read_hello(&mut pipe, &devices).unwrap_err();
 
-        assert_eq!(error, HandshakeError::Rejected);
+        assert_eq!(
+            error,
+            HandshakeError::Rejected {
+                removal_notice: false
+            }
+        );
+        // Asking to be told changes nothing for a token this hub never removed.
+        let mut asking = Pipe::new(phone_hello(&"A".repeat(43)));
+        assert_eq!(
+            read_hello(&mut asking, &devices).unwrap_err(),
+            HandshakeError::Rejected {
+                removal_notice: false
+            }
+        );
         let rendered = error.to_string();
         // 등록된 기기의 이름이나 개수를 흘리지 않는다.
         assert!(!rendered.contains("phone"), "{rendered}");
@@ -234,7 +293,7 @@ mod tests {
     /// 않은 쪽이 이 프로세스의 메모리를 원하는 만큼 쓰게 만들 수 있다.
     #[test]
     fn an_oversized_hello_is_refused_before_it_is_allocated() {
-        let devices = vec![mint_token("phone".into(), "폰".into()).unwrap()];
+        let devices = DeviceList::from(vec![mint_token("phone".into(), "폰".into()).unwrap()]);
         let mut framed = ((MAX_HELLO_BYTES + 1) as u32).to_be_bytes().to_vec();
         framed.extend_from_slice(b"{}");
         let mut pipe = Pipe::new(framed);
@@ -247,7 +306,7 @@ mod tests {
 
     #[test]
     fn a_zero_length_hello_is_refused() {
-        let devices = vec![mint_token("phone".into(), "폰".into()).unwrap()];
+        let devices = DeviceList::from(vec![mint_token("phone".into(), "폰".into()).unwrap()]);
         let mut pipe = Pipe::new(0u32.to_be_bytes().to_vec());
 
         assert_eq!(
@@ -258,7 +317,7 @@ mod tests {
 
     #[test]
     fn a_truncated_hello_is_refused_rather_than_hanging() {
-        let devices = vec![mint_token("phone".into(), "폰".into()).unwrap()];
+        let devices = DeviceList::from(vec![mint_token("phone".into(), "폰".into()).unwrap()]);
         // 길이는 100 이라고 말하고 10 바이트만 준다.
         let mut framed = 100u32.to_be_bytes().to_vec();
         framed.extend_from_slice(b"0123456789");
@@ -273,7 +332,7 @@ mod tests {
     #[test]
     fn a_version_this_build_does_not_speak_is_named() {
         let phone = mint_token("phone".into(), "폰".into()).unwrap();
-        let devices = vec![phone.clone()];
+        let devices = DeviceList::from(vec![phone.clone()]);
         let body = serde_json::to_vec(&serde_json::json!({
             "hub_hello_version": 999,
             "token": phone.token,
@@ -314,6 +373,106 @@ mod tests {
 
         let rendered = String::from_utf8_lossy(&pipe.output);
         assert!(!rendered.contains(&phone.token), "{rendered}");
+    }
+
+    /// The phone drops what this computer granted it when the hub closes
+    /// cleanly before any answer (`hub_refused`), and only then. Read through
+    /// the real listener and TLS: a pipe that ends always ends cleanly, and a
+    /// TLS session dropped without `close_notify` does not.
+    #[test]
+    fn a_removed_phone_is_told_by_a_clean_close() {
+        let hub = TestHub::start(|services| services);
+        hub.remove_phone();
+
+        assert_eq!(
+            answer_over_tls(&hub, &phone_hello(hub.token())),
+            Err(HelloError::Frame(FrameError::Closed))
+        );
+    }
+
+    /// A token this hub never removed is told nothing, even when it asks. It
+    /// may be a phone paired with a copy of this hub's identity on another
+    /// computer, or one from a device list that was lost.
+    #[test]
+    fn a_token_this_hub_never_removed_hears_a_lost_connection() {
+        let hub = TestHub::start(|services| services);
+
+        let answer = answer_over_tls(&hub, &phone_hello(&"A".repeat(43)));
+        assert!(
+            matches!(answer, Err(HelloError::Frame(FrameError::Truncated(_)))),
+            "{answer:?}"
+        );
+    }
+
+    /// A phone released before it could ask drops every paired server on that
+    /// clean close (#1418), and other clients never asked. Removed all the
+    /// same, they hear what they heard before: a lost connection.
+    #[test]
+    fn a_removed_peer_that_did_not_ask_hears_a_lost_connection() {
+        let hub = TestHub::start(|services| services);
+        hub.remove_phone();
+
+        let answer = answer_over_tls(&hub, &encode_hello(hub.token()).unwrap());
+        assert!(
+            matches!(answer, Err(HelloError::Frame(FrameError::Truncated(_)))),
+            "{answer:?}"
+        );
+    }
+
+    /// A greeting this hub could not read, or one in another version, says
+    /// nothing about the device: it ends as a lost connection does, and the
+    /// phone keeps its pairing.
+    #[test]
+    fn a_greeting_the_hub_cannot_take_ends_like_a_lost_connection() {
+        let hub = TestHub::start(|services| services);
+        let other_version = dure_hub_protocol::frame::encode(
+            &serde_json::json!({
+                "hub_hello_version": 999,
+                "token": hub.token(),
+                "removal_notice": true,
+            }),
+            MAX_HELLO_BYTES,
+        )
+        .unwrap();
+        let out_of_range = ((MAX_HELLO_BYTES + 1) as u32).to_be_bytes().to_vec();
+
+        for greeting in [other_version, out_of_range] {
+            let answer = answer_over_tls(&hub, &greeting);
+            assert!(
+                matches!(answer, Err(HelloError::Frame(FrameError::Truncated(_)))),
+                "{answer:?}"
+            );
+        }
+    }
+
+    /// A hub whose device list is gone cannot say that a phone was removed.
+    /// The list moved away (to the backend) or was lost, and what it
+    /// remembered went with it: the phone keeps its pairing and reports that
+    /// it could not connect.
+    #[test]
+    fn a_hub_whose_device_list_moved_away_never_says_removed() {
+        let hub = TestHub::start(|services| services);
+        hub.remove_phone();
+        hub.move_device_list_away();
+
+        let answer = answer_over_tls(&hub, &phone_hello(hub.token()));
+        assert!(
+            matches!(answer, Err(HelloError::Frame(FrameError::Truncated(_)))),
+            "{answer:?}"
+        );
+    }
+
+    /// The phone app's greeting, which asks for the removal notice.
+    fn phone_hello(token: &str) -> Vec<u8> {
+        hello::encode_phone_hello_for(token, HubRequest::Catalog).unwrap()
+    }
+
+    /// What the phone reads after it sent `greeting` over TLS.
+    fn answer_over_tls(hub: &TestHub, greeting: &[u8]) -> Result<HubHelloAck, HelloError> {
+        let mut phone = hub.connect();
+        phone.write_all(greeting).unwrap();
+        phone.flush().unwrap();
+        hello::read_ack(&mut phone)
     }
 
     /// 인증서로 rustls 설정이 실제로 만들어져야 한다 — 여기서 실패하면 리스너가

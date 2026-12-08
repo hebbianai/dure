@@ -751,11 +751,7 @@ mod tests {
         let registry = Arc::new(DeviceRegistry::new(root.path()));
         let device = registry.register("내 폰".to_string()).expect("기기 등록");
 
-        // 진짜 릴레이.
-        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let relay_endpoint = listener.local_addr().unwrap().to_string();
-        let relay = Arc::new(dure_relay::Relay::new());
-        std::thread::spawn(move || dure_relay::serve(&listener, &relay));
+        let relay_endpoint = real_relay();
 
         let link = Arc::new(RelayLink::default());
         start(
@@ -768,16 +764,7 @@ mod tests {
             Arc::new(EmptyCatalog),
         );
 
-        // 등록될 때까지 기다린다.
-        let mut registered = false;
-        for _ in 0..100 {
-            if link.status().registered {
-                registered = true;
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        assert!(registered, "릴레이에 등록되어야 한다: {:?}", link.status());
+        wait_registered(&link);
 
         let (ack, catalog) = phone_catalog(
             &relay_endpoint,
@@ -824,10 +811,7 @@ mod tests {
         let server_id = load_or_create_server_id(root.path()).unwrap();
         let registry = Arc::new(DeviceRegistry::new(root.path()));
         let device = registry.register("phone".to_string()).unwrap();
-        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let relay_endpoint = listener.local_addr().unwrap().to_string();
-        let relay = Arc::new(dure_relay::Relay::new());
-        std::thread::spawn(move || dure_relay::serve(&listener, &relay));
+        let relay_endpoint = real_relay();
         let link = Arc::new(RelayLink::default());
         start_inner(
             &link,
@@ -888,6 +872,58 @@ mod tests {
         link.join();
     }
 
+    /// A phone removed on the computer hears it through the relay too: the
+    /// hub's clean close crosses the pipe as bytes, ahead of the relay's own
+    /// close of the phone's socket.
+    #[test]
+    fn a_removed_phone_hears_its_refusal_through_a_real_relay() {
+        let root = tempfile::tempdir().unwrap();
+        let certificate = Arc::new(load_or_create_certificate(root.path()).unwrap());
+        let server_id = load_or_create_server_id(root.path()).unwrap();
+        let registry = Arc::new(DeviceRegistry::new(root.path()));
+        let device = registry.register("phone".to_string()).unwrap();
+        assert!(registry.revoke(&device.device_id).unwrap());
+        let relay_endpoint = real_relay();
+        let link = Arc::new(RelayLink::default());
+        start(
+            &link,
+            relay_endpoint.clone(),
+            server_id.clone(),
+            Arc::clone(&certificate),
+            server_config(&certificate).unwrap(),
+            registry,
+            Arc::new(EmptyCatalog),
+        );
+        wait_registered(&link);
+
+        let mut phone = crate::test_phone::pinned(
+            crate::test_phone::through_relay(&relay_endpoint, &server_id).unwrap(),
+            &certificate.fingerprint(),
+        );
+        phone
+            .write_all(
+                &hello::encode_phone_hello_for(&device.token, hello::HubRequest::Catalog).unwrap(),
+            )
+            .unwrap();
+        phone.flush().unwrap();
+        assert_eq!(
+            hello::read_ack(&mut phone),
+            Err(hello::HelloError::Frame(FrameError::Closed))
+        );
+
+        link.stop();
+        link.join();
+    }
+
+    /// A real relay on a loopback port, serving until the test process ends.
+    fn real_relay() -> String {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let endpoint = listener.local_addr().unwrap().to_string();
+        let relay = Arc::new(dure_relay::Relay::new());
+        std::thread::spawn(move || dure_relay::serve(&listener, &relay));
+        endpoint
+    }
+
     fn wait_registered(link: &RelayLink) {
         for _ in 0..100 {
             if link.status().registered {
@@ -929,10 +965,7 @@ mod tests {
         let server_id = load_or_create_server_id(root.path()).unwrap();
         let registry = Arc::new(DeviceRegistry::new(root.path()));
         let device = registry.register("phone".to_string()).unwrap();
-        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let relay_endpoint = listener.local_addr().unwrap().to_string();
-        let relay = Arc::new(dure_relay::Relay::new());
-        std::thread::spawn(move || dure_relay::serve(&listener, &relay));
+        let relay_endpoint = real_relay();
         let host = |name: &'static str| {
             let link = Arc::new(RelayLink::default());
             start(
@@ -1231,10 +1264,7 @@ mod tests {
         let registry = Arc::new(DeviceRegistry::new(root.path()));
         let device = registry.register("내 폰".to_string()).expect("기기 등록");
 
-        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let relay_endpoint = listener.local_addr().unwrap().to_string();
-        let relay = Arc::new(dure_relay::Relay::new());
-        std::thread::spawn(move || dure_relay::serve(&listener, &relay));
+        let relay_endpoint = real_relay();
 
         let link = Arc::new(RelayLink::default());
         start(
@@ -1247,15 +1277,7 @@ mod tests {
             Arc::new(EmptyCatalog),
         );
 
-        let mut registered = false;
-        for _ in 0..100 {
-            if link.status().registered {
-                registered = true;
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        assert!(registered, "릴레이에 등록되어야 한다: {:?}", link.status());
+        wait_registered(&link);
 
         // 첫 폰: 자리를 잡고 조용히 있는다. 끝까지 살려 둔다 — drop 하면 허브
         // 쪽 읽기가 깨어나 버려서 막는 상황 자체가 사라진다.
