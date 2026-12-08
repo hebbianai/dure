@@ -93,8 +93,7 @@ impl Challenge {
     /// made this invite, whose own key did too. A joiner's app asks this
     /// before it shows the host anything.
     pub fn holds(&self, trust: &Trust<'_>, invite_key: &PublicKey) -> bool {
-        &self.owner.statement.person_key == trust.owner_key
-            && trust.member(&self.owner).is_ok()
+        trust.owner(&self.owner).is_ok()
             && &self.invite.statement.key == invite_key
             && self
                 .invite
