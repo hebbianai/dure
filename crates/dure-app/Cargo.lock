@@ -881,6 +881,7 @@ dependencies = [
 name = "dure-team"
 version = "0.1.0"
 dependencies = [
+ "dure-team",
  "serde",
  "serde_json",
  "sha2 0.10.9",

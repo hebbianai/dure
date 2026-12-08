@@ -11,6 +11,11 @@ use dure_team::id::{AttachmentId, DeliveryId, InvalidToken, PrincipalId, Relatio
 /// A file can be put back as it was some time ago. Members' apps have by
 /// then seen ids that this file no longer knows of, and refuse one that
 /// comes to mean someone else. Random ids never come again.
+///
+/// One host is excepted: `dure_team::memory`, which counts, so that a test
+/// does the same each time. It keeps nothing, its copies share one count,
+/// and only tests can build it: it is behind a feature that no production
+/// build turns on.
 pub(crate) struct RandomIds;
 
 const BYTES: usize = 16;
