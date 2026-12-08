@@ -181,7 +181,6 @@ const ROLES: &[RoleDef<'static>] = &[
         PERSON,
         &[
             "organization.read",
-            "organization.leave",
             "conversation.create",
             "dm.open",
             "agent.register",
@@ -191,7 +190,15 @@ const ROLES: &[RoleDef<'static>] = &[
         "organization.viewer",
         ORGANIZATION,
         PERSON,
-        &["organization.read", "organization.leave"],
+        &["organization.read"],
+    ),
+    // Whoever came by joining may go again. Whoever founded the organization
+    // did not: every certificate goes back to their key.
+    role(
+        "organization.joined",
+        ORGANIZATION,
+        PERSON,
+        &["organization.leave"],
     ),
     role("invite.join", ORGANIZATION, INVITE, &["organization.join"]),
     role(

@@ -240,6 +240,53 @@ fn a_host_may_take_another_keystore_class_as_bound() {
     assert!(authorize(&testing, &facts, &create).is_allowed());
 }
 
+/// What needs the person there needs their device's word too, whether or not
+/// a row says both.
+#[test]
+fn an_action_that_needs_presence_alone_still_needs_it() {
+    let policy = Policy::v1()
+        .with_action(
+            "organization.dissolve",
+            ActionSpec {
+                needs_presence: true,
+                ..ActionSpec::on("organization").expect("valid")
+            },
+        )
+        .and_then(|policy| {
+            policy.with_role(person_role(
+                "organization.dissolver",
+                "organization",
+                &["organization.dissolve"],
+            ))
+        })
+        .expect("an adapter's rows register");
+    let on = support::resource("org-harbor/organization/org-harbor");
+    let mina = PrincipalId::new("prn-mina").expect("valid");
+    let mut facts = support::fixture().snapshot();
+    facts.add_row(RelationRow {
+        id: RelationId::new("r-dissolver").expect("valid"),
+        subject: Subject::Principal { id: mina.clone() },
+        role: RoleName::new("organization.dissolver").expect("valid"),
+        object: on.clone(),
+        condition: Condition::default(),
+    });
+    let dissolve = Action::new("organization.dissolve").expect("valid");
+    let asked = |attested| {
+        let mut request = request(&mina, &dissolve, &on, 1_000);
+        request.context.attested = attested;
+        authorize(&policy, &facts, &request)
+    };
+    assert_eq!(
+        asked(Attested::No),
+        Decision::Deny(DenyReason::NeedsAttestation)
+    );
+    assert_eq!(
+        asked(Attested::Signed),
+        Decision::Deny(DenyReason::NeedsPresence)
+    );
+    assert!(asked(Attested::Present).is_allowed());
+}
+
 /// A small world of its own: a space with a file in it, registered the way
 /// an adapter registers a later resource kind.
 struct Space {

@@ -36,7 +36,19 @@ fn a_client_is_told_what_its_device_could_confirm() {
     for action in ["organization.read", "conversation.create", "member.invite"] {
         assert!(mina.contains(&action.to_string()), "{action}: {mina:?}");
     }
+    // What she is shown is what she would be answered: the audit is hers to
+    // read, and there is no leaving her own organization.
+    assert!(mina.contains(&"audit.read".to_string()));
+    let audit = Query::Audit {
+        after: 0,
+        limit: 10,
+    };
+    let read = team.ask("mina", &audit);
+    assert!(matches!(read, Ok(Answer::Audit(_))), "{read:?}");
+    assert!(!mina.contains(&"organization.leave".to_string()));
+
     let theo = granted(&team, "theo");
+    assert!(theo.contains(&"organization.leave".to_string()));
     assert!(theo.contains(&"conversation.create".to_string()));
     assert!(!theo.contains(&"member.invite".to_string()));
 }
@@ -71,12 +83,5 @@ fn a_caller_on_no_device_is_told_what_it_may_do_now() {
         panic!("{answered:?}");
     };
     let names: Vec<&str> = actions.iter().map(|action| action.as_str()).collect();
-    assert_eq!(
-        names,
-        [
-            "conversation.moderate",
-            "organization.leave",
-            "organization.read"
-        ]
-    );
+    assert_eq!(names, ["conversation.moderate", "organization.read"]);
 }

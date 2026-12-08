@@ -47,8 +47,9 @@
   },
   "roles": {
     "organization.owner": {"on": "organization", "holders": ["person"], "actions": ["organization.read", "conversation.create", "dm.open", "agent.register", "conversation.moderate", "audit.read", "organization.manage", "relation.write", "member.invite", "member.confirm", "member.revoke"]},
-    "organization.member": {"on": "organization", "holders": ["person"], "actions": ["organization.read", "organization.leave", "conversation.create", "dm.open", "agent.register"]},
-    "organization.viewer": {"on": "organization", "holders": ["person"], "actions": ["organization.read", "organization.leave"]},
+    "organization.member": {"on": "organization", "holders": ["person"], "actions": ["organization.read", "conversation.create", "dm.open", "agent.register"]},
+    "organization.viewer": {"on": "organization", "holders": ["person"], "actions": ["organization.read"]},
+    "organization.joined": {"on": "organization", "holders": ["person"], "actions": ["organization.leave"]},
     "invite.join": {"on": "organization", "holders": ["invite"], "actions": ["organization.join"]},
     "conversation.member": {"on": "conversation", "holders": ["person"], "actions": ["conversation.read", "file.read", "milestone.read", "agent.presence.read", "message.post", "thread.reply", "reaction.add", "mention.person", "mention.agent", "question.ask", "conversation.leave", "file.upload", "agent.seat.add", "conversation.member.add", "message.edit_own", "message.delete_own"]},
     "conversation.viewer": {"on": "conversation", "holders": ["person"], "actions": ["conversation.read", "file.read", "milestone.read", "agent.presence.read", "conversation.leave"]},
@@ -123,6 +124,8 @@
     {"id": "r-org-theo", "subject": "prn-theo", "role": "organization.member", "on": "org-harbor/organization/org-harbor"},
     {"id": "r-org-zoe", "subject": "prn-zoe", "role": "organization.member", "on": "org-harbor/organization/org-harbor", "condition": {"expiresAtMs": 7000}},
     {"id": "r-org-vera", "subject": "prn-vera", "role": "organization.viewer", "on": "org-harbor/organization/org-harbor"},
+    {"id": "r-org-theo-joined", "subject": "prn-theo", "role": "organization.joined", "on": "org-harbor/organization/org-harbor"},
+    {"id": "r-org-vera-joined", "subject": "prn-vera", "role": "organization.joined", "on": "org-harbor/organization/org-harbor"},
     {"id": "r-org-omar", "subject": "prn-omar", "role": "organization.member", "on": "org-harbor/organization/org-harbor"},
     {"id": "r-org-rosa", "subject": "prn-rosa", "role": "organization.member", "on": "org-harbor/organization/org-harbor"},
     {"id": "r-org-odd", "subject": "prn-odd", "role": "organization.member", "on": "org-harbor/organization/org-harbor"},
@@ -176,8 +179,8 @@
     "SEAT": ["conversation.read", "file.read", "milestone.read", "agent.presence.read", "message.post", "thread.reply", "reaction.add", "mention.person", "mention.agent", "question.ask"],
     "MEMBER": ["conversation.read", "file.read", "milestone.read", "agent.presence.read", "message.post", "thread.reply", "reaction.add", "mention.person", "mention.agent", "question.ask", "conversation.leave", "file.upload", "agent.seat.add", "conversation.member.add"],
     "OWN": ["message.edit_own", "message.delete_own"],
-    "ORG_MEMBER": ["organization.read", "organization.leave", "conversation.create", "dm.open", "agent.register"],
-    "ORG_OWNER": ["organization.read", "organization.leave", "conversation.create", "dm.open", "agent.register", "conversation.moderate", "audit.read", "organization.manage", "relation.write", "member.invite", "member.confirm", "member.revoke"]
+    "ORG_MEMBER": ["organization.read", "conversation.create", "dm.open", "agent.register"],
+    "ORG_OWNER": ["organization.read", "conversation.create", "dm.open", "agent.register", "conversation.moderate", "audit.read", "organization.manage", "relation.write", "member.invite", "member.confirm", "member.revoke"]
   },
   "matrix": [
     {"principal": "prn-mina", "on": "org-harbor/organization/org-harbor", "allow": ["@ORG_OWNER"]},
@@ -191,7 +194,7 @@
     {"principal": "prn-mina", "on": "org-harbor/agent/prn-lead", "allow": ["question.answer", "agent.conversation.read", "agent.manage", "agent.represent"]},
     {"principal": "prn-mina", "on": "org-harbor/agent/prn-reviewer", "allow": ["question.answer", "agent.conversation.read", "agent.manage", "agent.represent"]},
     {"principal": "prn-mina", "on": "org-harbor/agent/prn-theo-bot", "allow": ["question.answer"]},
-    {"principal": "prn-theo", "on": "org-harbor/organization/org-harbor", "allow": ["@ORG_MEMBER"]},
+    {"principal": "prn-theo", "on": "org-harbor/organization/org-harbor", "allow": ["@ORG_MEMBER", "organization.leave"]},
     {"principal": "prn-theo", "on": "org-harbor/conversation/general", "allow": ["@MEMBER", "conversation.join"]},
     {"principal": "prn-theo", "on": "org-harbor/conversation/design", "allow": ["@MEMBER"]},
     {"principal": "prn-theo", "on": "org-harbor/conversation/dm-theo-zoe", "allow": ["@MEMBER"]},

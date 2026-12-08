@@ -60,7 +60,8 @@ pub struct Context {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Attested {
-    /// Nothing: a local command-line caller, or a backend's own link.
+    /// Nothing: a local command-line caller, a backend's own link, and
+    /// whatever else comes from no device that was proved.
     No,
     /// The device signed the request with its key.
     Signed,
@@ -266,7 +267,7 @@ fn evaluate(
 
     // What a person says in a team organization must be theirs, and not
     // that of something else on their machine.
-    if spec.needs_attestation
+    if (spec.needs_attestation || spec.needs_presence)
         && admitted.organization == Some(OrganizationKind::Team)
         && admitted.principal.kind.is(PrincipalKind::PERSON)
     {

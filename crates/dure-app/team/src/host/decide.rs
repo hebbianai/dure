@@ -21,7 +21,11 @@ pub fn decide(
     caller: &Caller,
     command: &Command,
 ) -> Result<Outcome, Refusal> {
-    host.still_here(&caller.principal, caller.context.now_ms)?;
+    // Whoever founded the organization has no place in it until they seal
+    // it: that command asks for itself who sends it.
+    if !matches!(command, Command::Seal { .. }) {
+        host.has_place(&caller.principal, caller.context.now_ms)?;
+    }
     let mut draft = Draft::new(host, ids, caller);
     let reply = draft.carry_out(command)?;
     draft.admit_change(command)?;

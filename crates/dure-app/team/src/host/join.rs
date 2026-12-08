@@ -342,6 +342,11 @@ impl Draft<'_> {
             .statement;
         let place = self.place_as(&invitation.role);
         self.certify(&person, invitation.role, certificate)?;
+        self.grant_to(
+            &person.id,
+            role::ORGANIZATION_JOINED,
+            &host.organization_ref(),
+        )?;
         let channels: BTreeSet<_> = invitation.conversations.iter().collect();
         for id in channels {
             // What was promised is given by whoever confirms, and only as
@@ -484,7 +489,7 @@ impl Host<'_> {
             actor,
             action::of(action::MEMBER_CONFIRM),
             &self.organization_ref(),
-            &self.confirmable(actor, context),
+            context,
         )?;
         let limit = limit.clamp(1, MAX_PAGE);
         let mut found = self.facts.uncertified(after, limit + 1);

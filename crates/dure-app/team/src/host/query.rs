@@ -15,7 +15,9 @@ use crate::conversation::{Message, Range};
 use crate::file::Attachment;
 use crate::id::{Action, AttachmentId, PrincipalId, ResourceId};
 use crate::names::action;
-use crate::policy::{Actor, DenyReason, MAX_PAGE, PageRequest, authorized_objects};
+use crate::policy::{
+    Actor, Attested, Context, DenyReason, MAX_PAGE, PageRequest, authorized_objects,
+};
 use crate::resource::ResourceRef;
 use crate::wire::or_bare;
 
@@ -156,9 +158,28 @@ pub struct MessagePage {
     pub following: Option<bool>,
 }
 
+/// The caller of a question, as if their device had confirmed it. A question
+/// is never confirmed, and what it asks about would be: so a device is told
+/// and shown what it could confirm, which what guards its keys still bounds.
+/// A caller on no device could confirm nothing.
+fn confirmable(caller: &Caller) -> Caller {
+    let attested = match caller.device {
+        Some(_) => Attested::Present,
+        None => caller.context.attested,
+    };
+    Caller {
+        context: Context {
+            attested,
+            ..caller.context.clone()
+        },
+        ..caller.clone()
+    }
+}
+
 /// Answers one query, or says why not.
 pub fn answer(host: &Host<'_>, caller: &Caller, query: &Query) -> Result<Answer, Refusal> {
-    host.still_here(&caller.principal, caller.context.now_ms)?;
+    host.has_place(&caller.principal, caller.context.now_ms)?;
+    let caller = &confirmable(caller);
     // A read is answered as whoever a write would be carried out as: an
     // agent with its requesters, its managers and its own seats.
     let actor = host.asked(caller)?.actor;
@@ -258,12 +279,13 @@ pub fn answer(host: &Host<'_>, caller: &Caller, query: &Query) -> Result<Answer,
                 .map(Answer::Notifications)
         }
         Query::Granted { resource } => {
-            let context = host.confirmable(&actor, &caller.context);
             let granted = host
                 .policy
                 .actions()
                 .filter(|(_, spec)| spec.on == resource.kind)
-                .filter(|(action, _)| host.allows(&actor, (*action).clone(), resource, &context))
+                .filter(|(action, _)| {
+                    host.allows(&actor, (*action).clone(), resource, &caller.context)
+                })
                 .map(|(action, _)| action.clone())
                 .collect();
             Ok(Answer::Granted(granted))

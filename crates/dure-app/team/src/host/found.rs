@@ -135,7 +135,7 @@ impl Draft<'_> {
             };
         }
         if host.ran_out(&owner.id, self.context.now_ms) {
-            return Err(DenyReason::Standing.into());
+            return Err(DenyReason::UnknownPrincipal.into());
         }
 
         let as_owner: RoleName = role::of(role::ORGANIZATION_OWNER);

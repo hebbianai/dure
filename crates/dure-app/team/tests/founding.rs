@@ -6,7 +6,8 @@ use std::rc::Rc;
 
 use dure_team::conversation::Visibility;
 use dure_team::host::{
-    Answer, Command, Founded, Founding, HostFacts, Newcomer, Query, Refusal, Reply, SEAL_WITHIN_MS,
+    Acting, Answer, Command, Founded, Founding, HostFacts, Newcomer, Query, Refusal, Reply,
+    SEAL_WITHIN_MS,
 };
 use dure_team::id::{ClientId, DeviceKind, KeystoreClass};
 use dure_team::identity::Member;
@@ -142,6 +143,17 @@ fn sealing_needs_the_owner_there_on_a_keystore_that_binds_their_key() {
         Err(Refusal::Denied(DenyReason::NoGrant))
     );
 
+    // An agent of the founder's is not the founder.
+    let mut agent = on_device(&founded.principal, &founded.device, Attested::Present);
+    agent.acting = Some(Acting {
+        agent: support::world::principal("prn-lead"),
+        for_delivery: None,
+    });
+    assert_eq!(
+        host.run(&policy, &agent, &seal(&founded, &mina())),
+        Err(Refusal::Denied(DenyReason::NoGrant))
+    );
+
     // Whoever could copy the key could also claim the person is there.
     let mut unbound = mina();
     unbound.keystore_class = KeystoreClass::new(KeystoreClass::OS_UNBOUND).expect("valid");
@@ -214,6 +226,22 @@ fn sealing_again_changes_nothing() {
     assert_eq!(host.run(&policy, &caller, &seal), Ok(Reply::Done));
     let written = host.written();
     assert_eq!(host.run(&policy, &caller, &seal), Ok(Reply::Done));
+    // Nor do other words take the place of the ones it was sealed with.
+    let mut renamed = mina();
+    renamed.display_name = "Mina".to_string();
+    let other = Command::Seal {
+        owner_certificate: Box::new(owner_certificate(&founded, &renamed, "mina person")),
+        device_certificate: Box::new(device_certificate(
+            &founded.principal,
+            &founded.device,
+            &mina(),
+            "mina person",
+        )),
+    };
+    assert_eq!(
+        host.run(&policy, &caller, &other),
+        Err(Refusal::AlreadyFounded)
+    );
     assert_eq!(host.written(), written);
 }
 

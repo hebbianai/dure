@@ -5,8 +5,10 @@ mod support;
 
 use dure_team::conversation::{Range, Visibility};
 use dure_team::host::{Command, Effect, Query, Refusal, Reply};
+use dure_team::id::{ResourceId, ResourceKind};
 use dure_team::identity::{Departure, DepartureKind, Trust};
-use dure_team::policy::{Attested, DenyReason};
+use dure_team::policy::{Attested, DenyReason, PolicyFacts};
+use dure_team::resource::{ResourceRef, Scope};
 use support::keys::TestKeys;
 use support::member::Team;
 use support::world::{HARBOR, conversation, org};
@@ -68,6 +70,18 @@ fn a_removed_member_is_told_so_with_a_proof_and_reaches_nothing() {
     };
     let ran = team.run("theo", &leave).unwrap_err();
     assert_eq!(proof_for(&team, "theo", ran), proof);
+
+    // Nothing says any more that they are a member here.
+    let organization = ResourceRef::new(
+        Scope::Organization(org(HARBOR)),
+        ResourceKind::new("organization").expect("valid"),
+        ResourceId::of_organization(&org(HARBOR)),
+    );
+    assert!(
+        team.host
+            .own_rows(&team.id("theo"), &organization)
+            .is_empty()
+    );
 
     // What they wrote is still there, under a name that is still certified,
     // beside the proof of when they were gone.
@@ -198,9 +212,16 @@ fn nobody_leaves_in_another_persons_name() {
 #[test]
 fn the_owner_neither_leaves_nor_is_removed() {
     let mut team = team();
-    for command in [team.leaving("mina"), team.removal("mina")] {
-        assert_eq!(team.run("mina", &command), Err(Refusal::OwnerStays));
-    }
+    // Nothing lets her leave, so her app shows no way to. Removing is hers to
+    // do, and not to herself.
+    assert_eq!(
+        team.run("mina", &team.leaving("mina")),
+        Err(Refusal::Denied(DenyReason::NoGrant))
+    );
+    assert_eq!(
+        team.run("mina", &team.removal("mina")),
+        Err(Refusal::OwnerStays)
+    );
     assert!(team.ask("mina", &timeline()).is_ok());
 }
 

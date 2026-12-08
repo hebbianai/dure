@@ -68,6 +68,7 @@ names!(
         ORGANIZATION_OWNER = "organization.owner",
         ORGANIZATION_MEMBER = "organization.member",
         ORGANIZATION_VIEWER = "organization.viewer",
+        ORGANIZATION_JOINED = "organization.joined",
         INVITE_JOIN = "invite.join",
         CONVERSATION_MEMBER = "conversation.member",
         CONVERSATION_VIEWER = "conversation.viewer",

@@ -135,21 +135,6 @@ impl Host<'_> {
         self.decision(actor, action, resource, context).is_allowed()
     }
 
-    /// What `actor` could have confirmed of something they only ask about. A
-    /// question is not confirmed, and what it asks about would be: so a
-    /// device is answered as if it had confirmed it, which what guards its
-    /// keys still bounds.
-    fn confirmable(&self, actor: &Actor, context: &Context) -> Context {
-        let attested = match actor.device {
-            Some(_) => Attested::Present,
-            None => context.attested,
-        };
-        Context {
-            attested,
-            ..context.clone()
-        }
-    }
-
     /// Whether `actor` may do `name` on `resource`, on any device of
     /// theirs when the actor names none: asked about someone as they are,
     /// not as one request of theirs came in.

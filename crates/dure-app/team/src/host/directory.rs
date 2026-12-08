@@ -166,6 +166,11 @@ impl Draft<'_> {
         if person.certificate.is_none() {
             return Err(Refusal::NotInOrganization);
         }
+        // Every certificate goes back to the owner's key.
+        let charter = self.host.facts.charter();
+        if charter.is_some_and(|charter| charter.owner == person.id) {
+            return Err(Refusal::OwnerStays);
+        }
         self.take_out(&person, DepartureKind::Removal, "removal", statement)
     }
 
@@ -197,14 +202,10 @@ impl Draft<'_> {
         if self.host.facts.departure(&person.id).is_some() {
             return Ok(Reply::Done);
         }
-        let owner = self.host.owner().ok_or(DenyReason::UnknownOrganization)?;
-        if person.id == owner.id {
-            return Err(Refusal::OwnerStays);
-        }
         let proves = statement.statement.kind == kind
             && self
                 .host
-                .trust(&owner.key)
+                .trust(&self.host.owner_key()?)
                 .departure(&person.id, &person.key, statement)
                 .is_ok();
         if !proves {
@@ -332,11 +333,15 @@ impl Host<'_> {
         pending && !self.ran_out(person, now_ms)
     }
 
-    /// Tells a caller whose place here has ended that it has, whatever they
-    /// ask: a member who is gone with the proof, and someone who was turned
-    /// away without one. Of someone whose time ran out before they were a
-    /// member the host knows nothing.
-    pub(super) fn still_here(&self, caller: &PrincipalId, now_ms: i64) -> Result<(), Refusal> {
+    /// Refuses a caller who has no place here, whatever they ask: a member
+    /// who is gone, with the proof; someone who was turned away, without one;
+    /// and someone who still waits. Of someone whose time ran out before they
+    /// were a member the host knows nothing.
+    ///
+    /// It is asked before anything is looked at. A list shows such a caller
+    /// nothing, and where its next page begins would still tell them what
+    /// there is.
+    pub(super) fn has_place(&self, caller: &PrincipalId, now_ms: i64) -> Result<(), Refusal> {
         if let Some(proof) = self.facts.departure(caller) {
             return Err(Refusal::Revoked {
                 proof: Box::new(proof),
@@ -346,11 +351,14 @@ impl Host<'_> {
             .facts
             .person(caller)
             .is_some_and(|person| person.certificate.is_none());
-        if !uncertified || self.waits(caller, now_ms) {
+        if !uncertified {
             return Ok(());
         }
         if self.ran_out(caller, now_ms) {
             return Err(DenyReason::UnknownPrincipal.into());
+        }
+        if self.waits(caller, now_ms) {
+            return Err(DenyReason::Standing.into());
         }
         Err(Refusal::JoinRefused)
     }

@@ -3,15 +3,15 @@
 
 mod support;
 
-use dure_team::conversation::Visibility;
+use dure_team::conversation::{Range, Visibility};
 use dure_team::host::{
     Answer, Command, Effect, HostFacts, HostFrame, JoinerFrame, MAX_INVITE_CONVERSATIONS, Query,
     Refusal, Reply, Reveal,
 };
-use dure_team::id::{DeviceKind, LimitKind, ResourceKind};
+use dure_team::id::{DeviceKind, LimitKind, PrincipalId, ResourceId, ResourceKind};
 use dure_team::identity::{HostFingerprint, JoinCode, Member, Trust};
 use dure_team::memory::LinkRefusal;
-use dure_team::policy::{Attested, DenyReason, MAX_PAGE, PolicyFacts};
+use dure_team::policy::{Attested, DenyReason, MAX_PAGE, PolicyFacts, Subject};
 use dure_team::principal::{OrganizationKind, Standing};
 use dure_team::resource::{ResourceRef, Scope};
 use support::keys::TestKeys;
@@ -96,6 +96,73 @@ fn someone_invited_joins_waits_and_is_confirmed() {
     assert_eq!(listed.devices[0].statement.device, team.device("Theo"));
 }
 
+/// Not how many conversations there are, nor what any of them is called
+/// inside: a page that shows nothing still says where the next one begins.
+#[test]
+fn someone_who_waits_is_answered_nothing() {
+    let mut team = Team::founded("mina");
+    for id in ["acquisition", "layoffs"] {
+        team.channel("mina", id, Visibility::Private);
+    }
+    team.channel("mina", "general", Visibility::Open);
+    let eve = team.invite("eve", "organization.member", &["general"]);
+    team.join(&eve);
+    let general = || conversation("general");
+    let organization = ResourceRef::new(
+        Scope::Organization(org(HARBOR)),
+        ResourceKind::new("organization").expect("valid"),
+        ResourceId::of_organization(&org(HARBOR)),
+    );
+    let search = |conversation| Query::Search {
+        text: "plans".to_string(),
+        conversation,
+        before: None,
+        limit: 10,
+    };
+    let waits = Refusal::Denied(DenyReason::Standing);
+    for query in [
+        Query::Conversations {
+            after: None,
+            limit: 1,
+        },
+        everyone(),
+        Query::PendingJoins {
+            after: None,
+            limit: 1,
+        },
+        Query::Timeline {
+            conversation: general(),
+            range: Range::Latest,
+            limit: 1,
+        },
+        Query::Thread {
+            conversation: general(),
+            root: 1,
+            range: Range::Latest,
+            limit: 1,
+        },
+        search(None),
+        search(Some(general())),
+        Query::Notifications,
+        Query::Granted {
+            resource: organization,
+        },
+        Query::Watch { after: 0, limit: 1 },
+        Query::Audit { after: 0, limit: 1 },
+    ] {
+        assert_eq!(team.ask("eve", &query), Err(waits.clone()), "{query:?}");
+    }
+    let join = Command::Join {
+        conversation: general(),
+    };
+    for command in [join, team.leaving("eve"), team.refusal("eve")] {
+        assert_eq!(team.run("eve", &command), Err(waits.clone()), "{command:?}");
+    }
+    // Confirmed, they are answered like anyone.
+    assert_eq!(team.confirm("eve"), Ok(Reply::Done));
+    assert_eq!(team.conversations("eve"), [general()]);
+}
+
 #[test]
 fn someone_invited_to_view_only_views() {
     let mut team = Team::founded("mina");
@@ -128,6 +195,28 @@ fn an_invite_has_one_attempt() {
     // Nor does it bring anyone a second time.
     assert_eq!(team.send(&theo, &shown), Err(Refusal::InviteUsed));
     assert_eq!(team.waiting().len(), 1);
+}
+
+/// The policy lets an invite join, by the one row it was given.
+#[test]
+fn an_invite_without_its_row_brings_nobody() {
+    let mut team = Team::founded("mina");
+    let theo = team.invite("theo", "organization.member", &[]);
+    let invite = PrincipalId::of_invite(&theo.invite);
+    let rows: Vec<_> = team
+        .host
+        .rows()
+        .iter()
+        .filter(|row| matches!(&row.subject, Subject::Principal { id } if id == &invite))
+        .cloned()
+        .collect();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].role, role("invite.join"));
+    team.host.policy_facts().remove_row(&rows[0].id);
+    assert_eq!(
+        team.send(&theo, &theo.commit()),
+        Err(Refusal::Denied(DenyReason::NoGrant))
+    );
 }
 
 #[test]
@@ -264,7 +353,7 @@ fn a_joiner_proves_both_the_keys_they_show_and_the_link_they_have() {
 fn what_a_joiner_says_of_themselves_is_checked() {
     let mut team = Team::founded("mina");
     let mut unseen = team.invite("theo", "organization.member", &[]);
-    unseen.newcomer.display_name = "Mina\u{200b}".to_string();
+    unseen.newcomer.display_name = "Mina\u{2063}".to_string();
     let challenge = team.challenge(&unseen);
     assert_eq!(
         team.send(&unseen, &reveal(unseen.reveal(&challenge))),
@@ -908,6 +997,63 @@ fn a_personal_organization_takes_nobody_in_and_lets_nobody_out() {
     assert_eq!(
         personal.join(&policy, &theo.invite, NOW, &theo.commit()),
         Err(Refusal::Denied(DenyReason::UnknownPrincipal))
+    );
+}
+
+/// Who came, who went and who decided it is in the audit, and so is whoever
+/// asks after they have no place here.
+#[test]
+fn every_change_of_who_is_here_is_recorded() {
+    let mut team = Team::founded("mina");
+    let theo = team.invite("theo", "organization.member", &[]);
+    team.join(&theo);
+    assert_eq!(team.confirm("theo"), Ok(Reply::Done));
+    let ada = team.invite("ada", "organization.member", &[]);
+    team.join(&ada);
+    assert_eq!(team.run("mina", &team.refusal("ada")), Ok(Reply::Done));
+    assert_eq!(team.run("mina", &team.removal("theo")), Ok(Reply::Done));
+    team.add("zoe", "organization.member");
+    assert_eq!(team.run("zoe", &team.leaving("zoe")), Ok(Reply::Done));
+    // One with a proof, one without: both were told, and both are seen.
+    for (name, told) in [("theo", "revoked"), ("ada", "refused")] {
+        assert!(team.ask(name, &everyone()).is_err(), "{told}");
+    }
+    let recorded: Vec<(String, String, bool)> = team
+        .host
+        .audit()
+        .into_iter()
+        .map(|entry| {
+            let who = team
+                .people
+                .iter()
+                .find(|(_, (id, _))| id == &entry.record.principal)
+                .map_or("nobody", |(name, _)| name.as_str());
+            (
+                who.to_string(),
+                entry.record.action.to_string(),
+                entry.record.denied.is_some(),
+            )
+        })
+        .collect();
+    let recorded: Vec<(&str, &str, bool)> = recorded
+        .iter()
+        .map(|(who, action, denied)| (who.as_str(), action.as_str(), *denied))
+        .collect();
+    assert_eq!(
+        recorded,
+        [
+            ("mina", "organization.manage", false),
+            ("mina", "member.invite", false),
+            ("mina", "member.confirm", false),
+            ("mina", "member.invite", false),
+            ("mina", "member.confirm", false),
+            ("mina", "member.revoke", false),
+            ("mina", "member.invite", false),
+            ("mina", "member.confirm", false),
+            ("zoe", "organization.leave", false),
+            ("theo", "organization.read", true),
+            ("ada", "organization.read", true),
+        ]
     );
 }
 
