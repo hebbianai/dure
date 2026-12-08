@@ -505,3 +505,312 @@ fn a_directory_is_never_made_twice() {
     assert!(home.make(&organization).is_err());
     assert_eq!(fs::read(directory.join("team.sqlite3")).unwrap(), b"kept");
 }
+
+/// Keys that sign with Ed25519, as a member's app does. The host checks
+/// them with `ring`, as it checks every member's.
+#[derive(Default)]
+struct Seeds(std::collections::BTreeMap<PublicKey, [u8; 32]>);
+
+impl Seeds {
+    fn make(&mut self, seed: u8) -> PublicKey {
+        use ring::signature::KeyPair as _;
+        let pair = ring::signature::Ed25519KeyPair::from_seed_unchecked(&[seed; 32]).unwrap();
+        let public: [u8; 32] = pair.public_key().as_ref().try_into().unwrap();
+        let key = PublicKey::from_bytes(public).expect("a key like any other");
+        self.0.insert(key, [seed; 32]);
+        key
+    }
+}
+
+impl dure_team::identity::IdentityKeys for Seeds {
+    fn verify(
+        &self,
+        _: &PublicKey,
+        _: &dure_team::identity::SigningInput,
+        _: &dure_team::identity::Signature,
+    ) -> bool {
+        unreachable!("only the host checks")
+    }
+
+    fn sign(
+        &self,
+        key: &PublicKey,
+        input: &dure_team::identity::SigningInput,
+    ) -> Result<dure_team::identity::Signature, dure_team::identity::KeyUnavailable> {
+        let seed = self.0.get(key).ok_or(dure_team::identity::KeyUnavailable)?;
+        let pair = ring::signature::Ed25519KeyPair::from_seed_unchecked(seed).unwrap();
+        let signed: [u8; 64] = pair.sign(input.as_bytes()).as_ref().try_into().unwrap();
+        Ok(dure_team::identity::Signature::new(signed))
+    }
+}
+
+/// What Mina's app sends to seal what was created, signed by her keys, with
+/// her there, and the attestation of the command frame it travels in.
+fn sealing(
+    created: &super::host::Created,
+    founding: &Founding,
+    seeds: &Seeds,
+    presence: bool,
+) -> super::attested::SignedCommand {
+    use dure_team::identity::{
+        Attestation, Entry, LogHead, Member, MemberDevice, SentCommand, Signed,
+    };
+    let organization = &created.organization;
+    let root = &founding.root;
+    let certificate = Signed::sign(
+        Entry {
+            seq: 1,
+            prev: LogHead::START.hash,
+            change: dure_team::identity::Change::Member {
+                by: created.principal.clone(),
+                member: Member {
+                    principal: created.principal.clone(),
+                    person_key: root.person_key,
+                    role: dure_team::id::RoleName::new("organization.owner").unwrap(),
+                    handle: created.handle.clone(),
+                    display_name: root.display_name.clone(),
+                },
+            },
+        },
+        organization,
+        seeds,
+        &root.person_key,
+    )
+    .expect("signed");
+    let device_certificate = Signed::sign(
+        MemberDevice {
+            principal: created.principal.clone(),
+            device: created.device.clone(),
+            device_key: root.device_key,
+            device_kind: root.device_kind.clone(),
+            keystore_class: root.keystore_class.clone(),
+        },
+        organization,
+        seeds,
+        &root.person_key,
+    )
+    .expect("signed");
+    let command = Command::Seal {
+        certificate: Box::new(certificate),
+        device_certificate: Box::new(device_certificate),
+    };
+    let frame = serde_json::to_vec(&serde_json::json!({
+        "frame": "command",
+        "requires": ["members.v1"],
+        "document": command,
+    }))
+    .unwrap();
+    let client_id = client();
+    let sent = SentCommand {
+        organization,
+        client_id: &client_id,
+        bytes: &frame,
+    };
+    let attestation = Attestation::sign(
+        &sent,
+        created.device.clone(),
+        presence,
+        seeds,
+        &root.device_key,
+    )
+    .expect("signed");
+    super::attested::SignedCommand::read(client_id, frame, attestation).expect("a command")
+}
+
+fn signing_founding(seeds: &mut Seeds) -> Founding {
+    let mut founding = founding();
+    founding.root.person_key = seeds.make(11);
+    founding.root.device_key = seeds.make(12);
+    founding
+}
+
+fn states(listed: &[super::host::Listed]) -> Vec<super::host::State> {
+    listed.iter().map(|listed| listed.state.clone()).collect()
+}
+
+/// Mina founds Harbor and seals it from her device with real signatures,
+/// which the host checks with Ed25519 in the transaction that decides the
+/// seal. A seal whose attestation was changed after it was signed is
+/// refused, and leaves Harbor unsealed.
+#[tokio::test]
+async fn an_organization_is_founded_and_sealed_by_what_its_founder_signed() {
+    use super::host::State;
+    let dure_home = tempfile::tempdir().unwrap();
+    let host = host(dure_home.path(), fixed(NOW)).await;
+    let mut seeds = Seeds::default();
+    let founding = signing_founding(&mut seeds);
+    let created = host.create(client(), founding.clone()).await;
+    let created = created.expect("hosted").expect("founded");
+    assert_eq!(states(&host.list().await.unwrap()), vec![State::Unsealed]);
+
+    let mut changed = sealing(&created, &founding, &seeds, false);
+    changed.attestation.presence = true;
+    let refused = host.seal(&created.organization, changed).await.unwrap();
+    assert!(
+        matches!(refused, Err(Refusal::InvalidSignature(_))),
+        "{refused:?}"
+    );
+    let without_her = sealing(&created, &founding, &seeds, false);
+    let refused = host.seal(&created.organization, without_her).await.unwrap();
+    assert!(matches!(refused, Err(Refusal::Denied(_))), "{refused:?}");
+    assert_eq!(states(&host.list().await.unwrap()), vec![State::Unsealed]);
+
+    let sealed = sealing(&created, &founding, &seeds, true);
+    let sealed = host.seal(&created.organization, sealed).await.unwrap();
+    assert_eq!(sealed, Ok(dure_team::host::Reply::Done));
+    let listed = host.list().await.unwrap();
+    assert_eq!(states(&listed), vec![State::Active]);
+    assert_eq!(listed[0].name.as_deref(), Some("Harbor"));
+    host.close().await;
+}
+
+/// The same request of the app founds one organization, however often it
+/// is sent; another founds another.
+#[tokio::test]
+async fn the_same_request_founds_one_organization() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let host = host(dure_home.path(), fixed(NOW)).await;
+    let asked = client();
+    let first = host
+        .create(asked.clone(), founding())
+        .await
+        .unwrap()
+        .unwrap();
+    let again = host.create(asked, founding()).await.unwrap().unwrap();
+    assert_eq!(again, first);
+    let other = host.create(client(), founding()).await.unwrap().unwrap();
+    assert_ne!(other.organization, first.organization);
+    assert_eq!(host.list().await.unwrap().len(), 2);
+    host.close().await;
+}
+
+/// Any program of the home owner can ask for an organization, so a host
+/// keeps a bounded number of them.
+#[tokio::test]
+async fn a_host_keeps_a_bounded_number_of_organizations() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let host = host(dure_home.path(), fixed(NOW)).await;
+    for _ in 0..super::host::MAX_HOSTED {
+        organization(&host).await;
+    }
+    assert!(matches!(
+        host.create(client(), founding()).await,
+        Err(TeamHostError::TooMany)
+    ));
+    host.close().await;
+}
+
+/// An organization nobody sealed within ten minutes of asking is deleted
+/// before the next is made or the list is read, and the home audit says
+/// so. A sealed one stays.
+#[tokio::test]
+async fn an_unsealed_organization_that_waited_too_long_is_deleted() {
+    use std::sync::atomic::{AtomicI64, Ordering};
+    let dure_home = tempfile::tempdir().unwrap();
+    let now = Arc::new(AtomicI64::new(NOW));
+    let clock: Clock = Arc::new({
+        let now = Arc::clone(&now);
+        move || now.load(Ordering::Relaxed)
+    });
+    let host = host(dure_home.path(), clock).await;
+    let mut seeds = Seeds::default();
+    let founding = signing_founding(&mut seeds);
+    let kept = host
+        .create(client(), founding.clone())
+        .await
+        .unwrap()
+        .unwrap();
+    let sealed = sealing(&kept, &founding, &seeds, true);
+    host.seal(&kept.organization, sealed)
+        .await
+        .unwrap()
+        .unwrap();
+    let waiting = organization(&host).await;
+
+    now.store(NOW + dure_team::host::SEAL_WITHIN_MS, Ordering::Relaxed);
+    assert_eq!(host.list().await.unwrap().len(), 2);
+    now.store(NOW + dure_team::host::SEAL_WITHIN_MS + 1, Ordering::Relaxed);
+    let listed = host.list().await.unwrap();
+    let organizations: Vec<_> = listed.iter().map(|listed| &listed.organization).collect();
+    assert_eq!(organizations, vec![&kept.organization]);
+    assert!(!hosted(dure_home.path()).join(waiting.as_str()).exists());
+    let audit = fs::read_to_string(dure_home.path().join("team/home-audit.jsonl")).unwrap();
+    let rows: Vec<serde_json::Value> = audit
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let said: Vec<_> = rows
+        .iter()
+        .map(|row| {
+            (
+                row["operation"].as_str().unwrap(),
+                row["organization"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        said,
+        vec![
+            ("create", kept.organization.as_str()),
+            ("seal", kept.organization.as_str()),
+            ("create", waiting.as_str()),
+            ("expire", waiting.as_str()),
+        ]
+    );
+    host.close().await;
+}
+
+/// Members reach an organization only through the hub. Without a route
+/// none is served and none is made; with one again, each is served.
+#[tokio::test]
+async fn without_a_route_nothing_is_hosted_or_made() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let host = host(dure_home.path(), fixed(NOW)).await;
+    let organization = organization(&host).await;
+
+    host.set_route(None).await;
+    assert!(matches!(
+        host.ask(&organization, proven(Attested::No), conversations())
+            .await,
+        Err(TeamHostError::NoRoute)
+    ));
+    assert!(matches!(
+        host.create(client(), founding()).await,
+        Err(TeamHostError::NoRoute)
+    ));
+    host.set_route(Some(route())).await;
+    served(
+        host.ask(&organization, proven(Attested::No), conversations())
+            .await,
+        "served again",
+    );
+    host.close().await;
+}
+
+/// Deleting takes an organization away whole, needs no key, and says so in
+/// the home audit. Then it is no longer hosted.
+#[tokio::test]
+async fn delete_takes_an_organization_away() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let host = host(dure_home.path(), fixed(NOW)).await;
+    let organization = organization(&host).await;
+    host.delete(&organization).await.unwrap();
+    assert!(
+        !hosted(dure_home.path())
+            .join(organization.as_str())
+            .exists()
+    );
+    assert!(matches!(
+        host.ask(&organization, proven(Attested::No), conversations())
+            .await,
+        Err(TeamHostError::Unknown)
+    ));
+    assert!(matches!(
+        host.delete(&organization).await,
+        Err(TeamHostError::Unknown)
+    ));
+    let audit = fs::read_to_string(dure_home.path().join("team/home-audit.jsonl")).unwrap();
+    assert_eq!(audit.lines().count(), 2, "{audit}");
+    assert!(audit.lines().last().unwrap().contains("\"delete\""));
+    host.close().await;
+}

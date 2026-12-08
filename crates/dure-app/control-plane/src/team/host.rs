@@ -542,7 +542,8 @@ impl TeamHost {
     /// before. Nothing is served, opened or made afterwards.
     pub(crate) async fn close(&self) {
         let _changing = self.changing.lock().await;
-        close_each(self.stores().take().unwrap_or_default()).await;
+        let stores = self.stores().take().unwrap_or_default();
+        close_each(stores).await;
     }
 
     fn stores(&self) -> MutexGuard<'_, Option<BTreeMap<OrgId, TeamStore>>> {

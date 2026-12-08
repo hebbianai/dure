@@ -905,3 +905,56 @@ async fn a_backend_that_cannot_host_yet_tries_again() {
     operation(&service, STATUS, json!({ "schemaVersion": 1 })).await;
     service.shutdown().await;
 }
+
+/// The home owner's app founds, lists and deletes a team organization over
+/// the backend transport. Its members reach it under the team's own name at
+/// the relay, never the phones', and only once the hub's relay is on.
+#[tokio::test]
+async fn the_home_owner_founds_lists_and_deletes_a_team_organization() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let service = hosting(dure_home.path()).await;
+    let refused = service
+        .dispatch(team_ops::CREATE, &create_request("c-early"))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "phone_hub_identity_absent");
+
+    let relay = relay();
+    let status = turn_on(&service, &relay).await;
+    let created = operation(&service, team_ops::CREATE, create_request("c-harbor")).await;
+    assert_eq!(created["host"]["fingerprint"], status["fingerprint"]);
+    assert_eq!(created["host"]["relay"], relay);
+    let team_name = created["host"]["serverId"].as_str().unwrap();
+    assert_ne!(team_name, status["serverId"].as_str().unwrap());
+    assert_eq!(created["handle"], "mina");
+    let again = operation(&service, team_ops::CREATE, create_request("c-harbor")).await;
+    assert_eq!(again, created, "the same request founded another");
+
+    let listed = operation(&service, team_ops::LIST, json!({ "schemaVersion": 1 })).await;
+    assert_eq!(
+        listed["organizations"],
+        json!([{
+            "organizationId": created["organizationId"],
+            "name": "Harbor",
+            "state": "unsealed",
+            "detail": null,
+        }])
+    );
+    let deleted = json!({ "schemaVersion": 1, "organizationId": created["organizationId"] });
+    operation(&service, team_ops::DELETE, deleted.clone()).await;
+    let gone = service
+        .dispatch(team_ops::DELETE, &deleted)
+        .await
+        .unwrap_err();
+    assert_eq!(gone.code, "team_organization_unknown");
+    let listed = operation(&service, team_ops::LIST, json!({ "schemaVersion": 1 })).await;
+    assert_eq!(listed["organizations"], json!([]));
+
+    operation(&service, DISABLE, json!({ "schemaVersion": 1 })).await;
+    let off = service
+        .dispatch(team_ops::CREATE, &create_request("c-off"))
+        .await
+        .unwrap_err();
+    assert_eq!(off.code, "team_route_unavailable");
+    service.shutdown().await;
+}
