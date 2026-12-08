@@ -155,19 +155,20 @@ fn what_happened_beside_the_log_is_seen_and_changes_nobody_s_place() {
     };
     assert_eq!(log.history(&lost, nowhere), None);
 
-    // An entry of it proves no removal any more: the app has read it.
-    let keys = TestKeys::default();
-    let proves = |log: &MembershipLog| {
-        let trust = Trust {
-            organization: &harbor(),
-            root_key: &root(),
-            log,
-            keys: &keys,
-        };
-        trust.proves_removal(&who("ada"), &ada_went)
+    // A removal there proves nothing by itself. What it belongs to may be the
+    // log the host has now, and then the app reads that.
+    let trust = Trust {
+        organization: &harbor(),
+        root_key: &root(),
+        log: &before,
+        keys: &TestKeys::default(),
     };
-    assert!(proves(&before));
-    assert!(!proves(&read("ada", log.seen().clone(), &entries)));
+    assert!(!trust.proves_removal(&who("ada"), &ada_went));
+    let trust = Trust {
+        log: &there,
+        ..trust
+    };
+    assert!(trust.was_removed(&who("ada")));
 }
 
 /// What someone signed after they went counts in no history, and neither does
