@@ -12,9 +12,13 @@ use crate::conversation::{
 };
 use crate::file::{Received, Upload};
 use crate::id::{
-    AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, HomeId, LimitKind, PrincipalId,
-    RelationId, ResourceId,
+    AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, HomeId, InviteId, LimitKind,
+    PrincipalId, ResourceId,
 };
+use crate::identity::{
+    DeviceCertificate, EntryHash, InviteStatement, JoinAnswer, LogEntry, LogHead, PublicKey, Random,
+};
+use crate::member::{Charter, Device, Invite, Join, Person};
 use crate::notify::{Alert, NotificationPref};
 use crate::policy::{Actor, Context, DenyReason, RelationRow, RowError};
 use crate::principal::PrincipalFacts;
@@ -93,6 +97,67 @@ pub enum Command {
     AddMember {
         conversation: ResourceId,
         person: PrincipalId,
+    },
+    /// Seals the organization the caller founded, with the first entry of
+    /// its membership log and their word on their device. It has nobody in
+    /// it before.
+    Seal {
+        certificate: Box<LogEntry>,
+        device_certificate: Box<DeviceCertificate>,
+    },
+    /// Invites one person, as the owner who sends it signed. The host gives
+    /// the invite its id. Sent again, it names the invite it made the first
+    /// time.
+    Invite {
+        statement: InviteStatement,
+    },
+    /// Spends an invite of the caller's own.
+    CancelInvite {
+        key: PublicKey,
+    },
+    /// The owner who invited someone answers their join, from the device
+    /// that signed the answer.
+    AnswerJoin {
+        principal: PrincipalId,
+        answer: Box<JoinAnswer>,
+    },
+    /// Someone who waits shows what they committed to, once they hold an
+    /// answer.
+    RevealJoin {
+        random: Random,
+    },
+    /// Makes someone who waits a member, by the next entry of the log.
+    ConfirmMember {
+        certificate: Box<LogEntry>,
+    },
+    /// Turns away someone who waits. Nothing is signed about them: what an
+    /// owner signs says something of a member.
+    RefuseJoin {
+        principal: PrincipalId,
+    },
+    /// Takes a member out of the organization for good, by the next entry of
+    /// the log.
+    RemoveMember {
+        statement: Box<LogEntry>,
+    },
+    /// The caller leaves the organization for good, by the next entry of the
+    /// log.
+    LeaveOrganization {
+        statement: Box<LogEntry>,
+    },
+    /// Gives the host the next entry of a log it lost the end of, as an app
+    /// kept it. One that let someone in comes with their word on their
+    /// device.
+    ExtendLog {
+        entry: Box<LogEntry>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device_certificate: Option<Box<DeviceCertificate>>,
+    },
+    /// Gives the host an entry the caller's app had in its log, where the
+    /// host's log has another one. The host keeps it beside the log for other
+    /// apps to read, and does nothing it says.
+    KeepSuperseded {
+        entry: Box<LogEntry>,
     },
     /// Makes an agent of the caller's own backend known here, or names the
     /// principal it already has, and says which agents manage it, nearest
@@ -257,6 +322,14 @@ pub enum Reply {
     Conversation {
         id: ResourceId,
     },
+    Invited {
+        invite: InviteId,
+    },
+    /// They are a member now. `left_out` are the conversations of the invite
+    /// they could not be put in any more.
+    Confirmed {
+        left_out: Vec<ResourceId>,
+    },
     Agent {
         principal: PrincipalId,
     },
@@ -325,6 +398,55 @@ pub enum Refusal {
     /// The client id was already used for something else: another message,
     /// another file, another channel.
     ClientIdReused,
+    /// The organization exists: it is founded and sealed once, and no
+    /// request does it over again.
+    AlreadyFounded,
+    /// The caller is no longer in the organization. The proof is the entry of
+    /// the log that says so: an owner signed it, or the caller themselves
+    /// when they left.
+    Revoked {
+        proof: Box<LogEntry>,
+    },
+    /// The owner turned the caller away before they were a member.
+    JoinRefused,
+    /// Who the command is about is a member already.
+    AlreadyMember,
+    /// No invite of the caller's own has this key.
+    UnknownInvite,
+    /// The join has an answer, and there is only ever one.
+    AlreadyAnswered,
+    /// A joiner shows nothing before the owner answered them.
+    NotAnswered,
+    /// An entry of the membership log is signed, and may not follow. The name
+    /// says which rule it breaks.
+    InvalidEntry(Why),
+    /// An entry is not the next one of the host's log, whose newest has this
+    /// number: someone else was faster, or the host lost some.
+    LogOutOfOrder {
+        seq: u64,
+    },
+    /// An entry follows another one than the host's log has at that number,
+    /// which is this: the two are different histories.
+    LogConflict(LogHead),
+    /// A signature does not hold, or is not on what it was sent for. The
+    /// name says which one.
+    InvalidSignature(Why),
+    /// The invite gives more than one may, or lasts longer.
+    InvalidInvite(Why),
+    /// The invite is spent: someone began to join with it, its maker
+    /// cancelled it or is gone, or it was tried too often.
+    InviteUsed,
+    InviteExpired,
+    /// What a joiner shows is not what they committed to.
+    CommitmentMismatch,
+    /// A document has a key under which anyone can sign. No such key is ever
+    /// decoded ([`PublicKey::from_bytes`]), so whoever reads a caller's
+    /// document answers this, and no transition does. An entry of the log
+    /// with such a key reads as one of a kind this build does not know.
+    InvalidKey,
+    /// A key is someone's already, or the same one is offered twice: for a
+    /// person and for their device. Each has one of its own.
+    KeyInUse,
     InvalidName(Why),
     InvalidBody(Why),
     InvalidReaction(Why),
@@ -404,6 +526,52 @@ impl From<DenyReason> for Refusal {
 /// together.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Change {
+    /// Makes the organization, as the first change of its store.
+    Found(Charter),
+    /// Someone new, whom the membership log does not have yet.
+    AddPerson {
+        facts: PrincipalFacts,
+        person: Box<Person>,
+    },
+    /// A device of someone on record. One with the same id, of someone who is
+    /// gone, makes room for it.
+    AddDevice(Device),
+    /// Keeps the certificate of the device it names.
+    CertifyDevice(DeviceCertificate),
+    /// Appends an entry to the membership log, with its hash, and makes what
+    /// it says hold: whoever it lets in is active, and no longer until a
+    /// time; the standing of whoever it takes out has ended. On their record
+    /// its number says when.
+    Record {
+        entry: Box<LogEntry>,
+        hash: EntryHash,
+    },
+    /// Keeps an entry beside the membership log, after those that are there.
+    /// Nothing it says holds here.
+    Supersede {
+        /// Who sent it.
+        by: PrincipalId,
+        entry: Box<LogEntry>,
+        hash: EntryHash,
+    },
+    /// A new invite, which is a principal too.
+    AddInvite {
+        facts: PrincipalFacts,
+        invite: Invite,
+    },
+    /// Replaces the invite with this id.
+    PutInvite(Invite),
+    /// Replaces how someone who waits asked to join.
+    SetJoin {
+        principal: PrincipalId,
+        join: Box<Join>,
+    },
+    /// Ends the standing of someone who waited to be let in. It still runs
+    /// out when it would have.
+    TurnAway(PrincipalId),
+    /// Removes someone the membership log never had, with their device: as
+    /// if they had never come.
+    Forget(PrincipalId),
     PutConversation(Conversation),
     /// Remembers which conversation a creator's request made, so that the
     /// same request sent again makes nothing more.
@@ -542,7 +710,16 @@ impl Change {
     /// logs say of them.
     pub fn adds(&self) -> bool {
         match self {
-            Self::PutConversation(_)
+            Self::Found(_)
+            | Self::AddPerson { .. }
+            | Self::AddDevice(_)
+            | Self::CertifyDevice(_)
+            | Self::Supersede { .. }
+            | Self::AddInvite { .. }
+            // What a join brings while it waits: it goes on only once there
+            // is room for whoever it lets in.
+            | Self::SetJoin { .. }
+            | Self::PutConversation(_)
             | Self::Requested { .. }
             | Self::AddAgent { .. }
             | Self::AddRelation(_)
@@ -551,7 +728,16 @@ impl Change {
             | Self::PutUpload(_)
             | Self::AddDelivery(_) => true,
             Self::SetReaction { on, .. } => *on,
-            Self::SetManagers { .. }
+            // An entry that lets someone in adds them. A removal and a leave
+            // take away, and are taken on a full disk.
+            Self::Record { entry, .. } => !matches!(
+                entry.statement.change,
+                crate::identity::Change::Removal { .. } | crate::identity::Change::Leave { .. }
+            ),
+            Self::PutInvite(_)
+            | Self::TurnAway(_)
+            | Self::Forget(_)
+            | Self::SetManagers { .. }
             | Self::RevokeRelation(_)
             | Self::DeleteMessage { .. }
             | Self::SettleDelivery { .. }
@@ -575,19 +761,15 @@ impl Change {
 pub struct Outcome {
     pub changes: Vec<Change>,
     pub reply: Reply,
+    /// What to do once the changes are stored.
+    pub effects: Vec<Effect>,
 }
 
-/// Where new ids come from. The store's adapter makes them; a transition
-/// never invents one, so the same inputs always give the same outcome.
-///
-/// They are random, at least 128 bits each, and not counted: a host that was
-/// restored from an older copy must not give an id again that it gave after
-/// the copy was made.
-pub trait IdSource {
-    fn relation(&mut self) -> RelationId;
-    fn conversation(&mut self) -> ResourceId;
-    fn principal(&mut self) -> PrincipalId;
-    fn message(&mut self) -> ResourceId;
-    fn delivery(&mut self) -> DeliveryId;
-    fn attachment(&mut self) -> AttachmentId;
+/// Something for whatever runs a host to do after it stored a transition's
+/// changes. None is kept: a host that stops before it did one has no
+/// connection left to close.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Effect {
+    /// Closes every connection these devices have open, streams included.
+    CloseConnections { devices: Vec<DeviceId> },
 }

@@ -367,6 +367,55 @@ pub(crate) fn check_line(line: &str, max_bytes: usize) -> Result<(), &'static st
     Ok(())
 }
 
+/// Why what a person or an organization is called is not acceptable: one
+/// line that shows what it holds. Names need not differ, so this does not
+/// keep two from looking alike. It keeps out what has no place in any name:
+/// characters that are never drawn, that turn the reading direction, or that
+/// draw a blank.
+pub(crate) fn check_called(name: &str) -> Result<(), &'static str> {
+    check_line(name, MAX_NAME_BYTES)?;
+    if name.chars().any(is_unseen)
+        || name
+            .split_whitespace()
+            .all(|word| word.chars().all(joins_letters))
+    {
+        return Err("invisible_character");
+    }
+    Ok(())
+}
+
+/// What Unicode says may be left undrawn, the line and paragraph separators,
+/// and the blank braille pattern. Not what [`joins_letters`].
+fn is_unseen(character: char) -> bool {
+    matches!(
+        character,
+        '\u{ad}'
+            | '\u{34f}'
+            | '\u{61c}'
+            | '\u{115f}'..='\u{1160}'
+            | '\u{17b4}'..='\u{17b5}'
+            | '\u{180b}'..='\u{180f}'
+            | '\u{200b}'
+            | '\u{200e}'..='\u{200f}'
+            | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{2800}'
+            | '\u{3164}'
+            | '\u{feff}'
+            | '\u{ffa0}'
+            | '\u{fff0}'..='\u{fff8}'
+            | '\u{1bca0}'..='\u{1bca3}'
+            | '\u{1d173}'..='\u{1d17a}'
+            | '\u{e0000}'..='\u{e0fff}'
+    )
+}
+
+/// What is undrawn too, and changes how the characters beside it are drawn:
+/// some scripts and some emoji are written with it.
+fn joins_letters(character: char) -> bool {
+    matches!(character, '\u{200c}'..='\u{200d}' | '\u{fe00}'..='\u{fe0f}')
+}
+
 /// Why a channel name is not acceptable. A name is one line.
 pub(crate) fn check_name(name: &str) -> Result<(), &'static str> {
     check_line(name, MAX_NAME_BYTES)
@@ -382,6 +431,50 @@ mod tests {
 
     fn agent_kind() -> PrincipalKind {
         PrincipalKind::new("agent").expect("valid")
+    }
+
+    #[test]
+    fn a_name_shows_everything_it_holds() {
+        for right in [
+            "Mina Park",
+            "\u{bbfc}\u{c544}",
+            "Zo\u{eb}",
+            // What some scripts and some emoji are written with.
+            "\u{0645}\u{06cc}\u{200c}\u{0646}\u{0627}",
+            "Mina \u{1f469}\u{200d}\u{1f4bb}",
+            "Mina \u{2764}\u{fe0f}",
+        ] {
+            assert_eq!(check_called(right), Ok(()), "{right:?}");
+        }
+        for unseen in [
+            '\u{ad}',
+            '\u{34f}',
+            '\u{61c}',
+            '\u{115f}',
+            '\u{180e}',
+            '\u{200b}',
+            '\u{200e}',
+            '\u{2028}',
+            '\u{202e}',
+            '\u{2063}',
+            '\u{206a}',
+            '\u{2800}',
+            '\u{3164}',
+            '\u{feff}',
+            '\u{ffa0}',
+            '\u{e0061}',
+        ] {
+            let named = format!("Mi{unseen}na");
+            assert_eq!(
+                check_called(&named),
+                Err("invisible_character"),
+                "{unseen:?}"
+            );
+        }
+        // Nor is a name made of nothing but what joins letters.
+        for blank in ["\u{200d}", "\u{200c}\u{fe0f}", "\u{200d} \u{200d}"] {
+            assert_eq!(check_called(blank), Err("invisible_character"), "{blank:?}");
+        }
     }
 
     #[test]

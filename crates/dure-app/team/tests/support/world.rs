@@ -13,7 +13,7 @@ use dure_team::id::{
     ResourceId, RoleName, TurnId,
 };
 use dure_team::memory::{Link, LinkRefusal, MemoryHome, MemoryHost};
-use dure_team::policy::{Condition, Context, Policy, RelationRow, Subject};
+use dure_team::policy::{Attested, Condition, Context, Policy, RelationRow, Subject};
 use dure_team::principal::{OrganizationFacts, OrganizationKind, PrincipalFacts, Standing};
 use dure_team::resource::{ResourceRef, Scope};
 
@@ -58,7 +58,7 @@ pub fn caller(person: &str) -> Caller {
         acting: None,
         context: Context {
             now_ms: NOW,
-            attested: true,
+            attested: Attested::Present,
         },
     }
 }
@@ -68,7 +68,7 @@ pub fn caller_when(person: &str, now_ms: i64) -> Caller {
     Caller {
         context: Context {
             now_ms,
-            attested: true,
+            attested: Attested::Present,
         },
         ..caller(person)
     }

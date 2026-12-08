@@ -51,6 +51,13 @@ names!(
         AGENT_REPRESENT = "agent.represent",
         ORGANIZATION_MANAGE = "organization.manage",
         ORGANIZATION_READ = "organization.read",
+        ORGANIZATION_LEAVE = "organization.leave",
+        MEMBERSHIP_EXTEND = "membership.extend",
+        ORGANIZATION_JOIN = "organization.join",
+        MEMBER_INVITE = "member.invite",
+        MEMBER_ANSWER = "member.answer",
+        MEMBER_CONFIRM = "member.confirm",
+        MEMBER_REVOKE = "member.revoke",
         AUDIT_READ = "audit.read",
     ]
 );
@@ -60,8 +67,10 @@ names!(
     role,
     RoleName,
     [
+        ORGANIZATION_OWNER = "organization.owner",
         ORGANIZATION_MEMBER = "organization.member",
         ORGANIZATION_VIEWER = "organization.viewer",
+        INVITE_JOIN = "invite.join",
         CONVERSATION_MEMBER = "conversation.member",
         CONVERSATION_VIEWER = "conversation.viewer",
         CONVERSATION_MODERATOR = "conversation.moderator",
@@ -101,7 +110,9 @@ names!(
         AGENT_INCOMING = "agent.incoming",
         AGENT_QUEUED = "agent.queued",
         MEMBER_STORAGE = "member.storage",
+        MEMBER_SUPERSEDED = "member.superseded",
         AGENT_RUN = "conversation.agent_run",
+        ORGANIZATION_INVITES = "organization.invites",
     ]
 );
 

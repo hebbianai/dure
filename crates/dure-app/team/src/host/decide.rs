@@ -3,15 +3,18 @@
 use std::collections::BTreeMap;
 
 use super::audit::{Request, witnessed};
+use super::directory::Place;
 use super::log::with_log;
 use super::post::Posting;
 use super::staged::Staged;
-use super::{Caller, Change, Command, Disk, Host, IdSource, Outcome, Refusal, Reply, Settlement};
+use super::{
+    Caller, Change, Command, Disk, Effect, Host, IdSource, Outcome, Refusal, Reply, Settlement,
+};
 use crate::admission::{Counter, CounterKey, MEMBER_CHANGES};
 use crate::conversation::{Conversation, DeliveryState};
 use crate::id::{DeliveryId, PrincipalId, PrincipalKind, ResourceId, RoleName};
 use crate::names::{action, role};
-use crate::policy::{Actor, Condition, Context, RelationRow, Subject, check_row};
+use crate::policy::{Actor, Condition, Context, DenyReason, RelationRow, Subject, check_row};
 use crate::resource::ResourceRef;
 
 /// Decides one command: the changes to store and the reply, or why not.
@@ -21,17 +24,16 @@ pub fn decide(
     caller: &Caller,
     command: &Command,
 ) -> Result<Outcome, Refusal> {
-    let mut draft = Draft {
-        host,
-        ids,
-        caller,
-        context: &caller.context,
-        rows: Vec::new(),
-        counts: BTreeMap::new(),
-        changes: Vec::new(),
-    };
+    // Whoever waits to be let in sends two commands, which ask for themselves
+    // who sends them: sealing what they founded, and what a join still needs.
+    match (host.place(caller)?, command) {
+        (Place::Asked, _) | (_, Command::Seal { .. } | Command::RevealJoin { .. }) => {}
+        (Place::Waits, _) => return Err(DenyReason::Standing.into()),
+    }
+    let mut draft = Draft::new(host, ids, caller);
     let reply = draft.carry_out(command)?;
     draft.admit_change(command)?;
+    let effects = std::mem::take(&mut draft.effects);
     let mut changes = draft.finish();
     // A command that only takes away still works on a full disk: whoever
     // has to be removed is, and whoever wants to leave or delete does.
@@ -42,7 +44,11 @@ pub fn decide(
     if !changes.is_empty() {
         changes.extend(witnessed(host, caller, Request::Command(command), None));
     }
-    Ok(Outcome { changes, reply })
+    Ok(Outcome {
+        changes,
+        reply,
+        effects,
+    })
 }
 
 /// One transition in the making: what it has decided to write so far.
@@ -51,15 +57,26 @@ pub(super) struct Draft<'a> {
     pub(super) ids: &'a mut dyn IdSource,
     pub(super) caller: &'a Caller,
     pub(super) context: &'a Context,
-    /// The relation rows drafted so far, read beside the stored ones.
-    rows: Vec<RelationRow>,
     /// What this transition has counted so far, read before the stored
     /// counts: one message can count twice against one limit.
     pub(super) counts: BTreeMap<CounterKey, Counter>,
     pub(super) changes: Vec<Change>,
+    pub(super) effects: Vec<Effect>,
 }
 
-impl Draft<'_> {
+impl<'a> Draft<'a> {
+    pub(super) fn new(host: &'a Host<'a>, ids: &'a mut dyn IdSource, caller: &'a Caller) -> Self {
+        Self {
+            host,
+            ids,
+            caller,
+            context: &caller.context,
+            counts: BTreeMap::new(),
+            changes: Vec::new(),
+            effects: Vec::new(),
+        }
+    }
+
     /// Holds a change that can be done and undone for ever to only so many
     /// in a while for the person whose device or backend asked
     /// ([`MEMBER_CHANGES`]). Each is recorded in the audit when it
@@ -71,21 +88,14 @@ impl Draft<'_> {
             return Ok(());
         }
         let gate = self.gate(&MEMBER_CHANGES, Some(&self.caller.principal), None);
-        let admission = self.admission(&gate, 1);
-        if !admission.is_accepted() {
-            return Err(Refusal::Limited {
-                limit: gate.key.limit,
-                digest: false,
-                until_ms: admission.until_ms(),
-            });
-        }
+        self.admitted(&gate, 1)?;
         self.count(&gate);
         Ok(())
     }
 
     /// Everything to write: what was decided, each count once, and then a
     /// log entry for each change that people may see.
-    fn finish(mut self) -> Vec<Change> {
+    pub(super) fn finish(mut self) -> Vec<Change> {
         let counts = std::mem::take(&mut self.counts);
         self.changes.extend(
             counts
@@ -126,6 +136,32 @@ impl Draft<'_> {
                 conversation,
                 person,
             } => self.add_member(&self.actor()?, conversation, person),
+            Command::Seal {
+                certificate,
+                device_certificate,
+            } => self.seal(certificate, device_certificate),
+            Command::Invite { statement } => self.invite(&self.actor()?, statement),
+            Command::CancelInvite { key } => self.cancel_invite(&self.actor()?, key),
+            Command::AnswerJoin { principal, answer } => {
+                self.answer_join(&self.actor()?, principal, answer)
+            }
+            Command::RevealJoin { random } => {
+                self.themselves()?;
+                self.reveal_join(random)
+            }
+            Command::ConfirmMember { certificate } => {
+                self.confirm_member(&self.actor()?, certificate)
+            }
+            Command::RefuseJoin { principal } => self.refuse_join(&self.actor()?, principal),
+            Command::RemoveMember { statement } => self.remove_member(&self.actor()?, statement),
+            Command::LeaveOrganization { statement } => {
+                self.leave_organization(&self.themselves()?, statement)
+            }
+            Command::ExtendLog {
+                entry,
+                device_certificate,
+            } => self.extend_log(&self.themselves()?, entry, device_certificate.as_deref()),
+            Command::KeepSuperseded { entry } => self.keep_superseded(&self.themselves()?, entry),
             Command::SeatAgent {
                 conversation,
                 agent,
@@ -254,27 +290,26 @@ impl Draft<'_> {
         self.host.allows(actor, action::of(name), on, self.context)
     }
 
-    /// Drafts a relation row, checked beside the stored rows and the ones
+    /// Drafts a relation row, checked beside what is stored and what was
     /// drafted before it.
     pub(super) fn grant(
         &mut self,
         subject: Subject,
-        name: &'static str,
+        role: RoleName,
         on: &ResourceRef,
     ) -> Result<(), Refusal> {
         let row = RelationRow {
             id: self.ids.relation(),
             subject,
-            role: role::of(name),
+            role,
             object: on.clone(),
             condition: Condition::default(),
         };
         let staged = Staged {
             facts: self.host.facts,
-            rows: &self.rows,
+            changes: &self.changes,
         };
         check_row(self.host.policy, &staged, &row).map_err(Refusal::Row)?;
-        self.rows.push(row.clone());
         self.changes.push(Change::AddRelation(row));
         Ok(())
     }
@@ -289,7 +324,7 @@ impl Draft<'_> {
             Subject::Principal {
                 id: principal.clone(),
             },
-            name,
+            role::of(name),
             on,
         )
     }
@@ -396,7 +431,7 @@ mod tests {
     use super::*;
     use crate::id::OrgId;
     use crate::memory::{Ids, MemoryHost};
-    use crate::policy::{Policy, RowError};
+    use crate::policy::{Attested, Policy, RowError};
     use crate::principal::{OrganizationFacts, OrganizationKind, PrincipalFacts, Standing};
     use crate::resource::Scope;
 
@@ -432,6 +467,8 @@ mod tests {
             policy: &policy,
             facts: &store,
             organization: &organization,
+            keys: &crate::memory::NoKeys,
+            route: store.route(),
         };
         let caller = Caller {
             principal: owner,
@@ -440,19 +477,11 @@ mod tests {
             acting: None,
             context: Context {
                 now_ms: 1_000,
-                attested: true,
+                attested: Attested::Present,
             },
         };
         let mut ids = Ids::default();
-        let mut draft = Draft {
-            host: &host,
-            ids: &mut ids,
-            caller: &caller,
-            context: &caller.context,
-            rows: Vec::new(),
-            counts: BTreeMap::new(),
-            changes: Vec::new(),
-        };
+        let mut draft = Draft::new(&host, &mut ids, &caller);
         let channel = host.conversation_ref(&ResourceId::new("general").expect("valid"));
 
         let refused = draft.grant_to(&agent, role::CONVERSATION_MEMBER, &channel);

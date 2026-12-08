@@ -6,7 +6,7 @@ use dure_team::conversation::{Range, Visibility};
 use dure_team::host::{Answer, Command, Event, Query, Refusal, Reply};
 use dure_team::id::PrincipalKind;
 use dure_team::memory::LinkRefusal;
-use dure_team::policy::DenyReason;
+use dure_team::policy::{Attested, DenyReason};
 use dure_team::principal::{PrincipalFacts, Standing};
 use dure_team::resource::Scope;
 use support::world::{HARBOR, NOW, World, caller, conversation, org, principal};
@@ -114,7 +114,7 @@ fn only_a_member_of_the_channel_adds_to_it() {
     }
     // Not from a device that does not hold the organization's key.
     let mut unattested = caller("prn-theo");
-    unattested.context.attested = false;
+    unattested.context.attested = Attested::No;
     assert_eq!(
         world
             .host

@@ -4,16 +4,18 @@
 
 #![allow(dead_code)]
 
+pub mod keys;
+pub mod member;
 pub mod world;
 
 use std::collections::BTreeMap;
 
 use dure_team::id::{
-    Action, DeviceId, HomeId, OrgId, PrincipalId, PrincipalKind, RelationId, ResourceId,
-    ResourceKind, RoleName,
+    Action, DeviceId, HomeId, KeystoreClass, OrgId, PrincipalId, PrincipalKind, RelationId,
+    ResourceId, ResourceKind, RoleName,
 };
 use dure_team::policy::{
-    ActionSpec, Condition, Policy, PolicySnapshot, RelationRow, SetRef, Subject,
+    ActionSpec, Attested, Condition, Policy, PolicySnapshot, RelationRow, SetRef, Subject,
 };
 use dure_team::principal::{
     DeviceFacts, OrganizationFacts, OrganizationKind, PrincipalFacts, Standing,
@@ -28,6 +30,7 @@ pub struct Fixture {
     pub kinds: BTreeMap<String, KindEntry>,
     pub actions: BTreeMap<String, ActionEntry>,
     pub roles: BTreeMap<String, RoleEntry>,
+    pub bound_keystores: Vec<String>,
     organizations: Vec<OrganizationEntry>,
     principals: Vec<PrincipalEntry>,
     devices: Vec<DeviceEntry>,
@@ -65,6 +68,8 @@ pub struct ActionEntry {
     #[serde(default)]
     pub needs_attestation: bool,
     #[serde(default)]
+    pub needs_presence: bool,
+    #[serde(default)]
     pub team_only: bool,
 }
 
@@ -101,6 +106,7 @@ struct PrincipalEntry {
 struct DeviceEntry {
     id: DeviceId,
     principal: PrincipalId,
+    keystore: KeystoreClass,
     standing: Option<Standing>,
     expires_at_ms: Option<i64>,
 }
@@ -145,7 +151,7 @@ pub struct Case {
     pub managers: Vec<PrincipalId>,
     pub action: Action,
     pub on: String,
-    pub attested: Option<bool>,
+    pub attested: Option<Attested>,
     pub now_ms: Option<i64>,
     /// `allow`, or the reason a denial names.
     pub expect: String,
@@ -244,6 +250,7 @@ impl Fixture {
                     principal: entry.principal.clone(),
                     standing: entry.standing.unwrap_or(Standing::Active),
                     expires_at_ms: entry.expires_at_ms,
+                    keystore: entry.keystore.clone(),
                 },
             );
         }

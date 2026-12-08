@@ -13,8 +13,14 @@ mod audit;
 mod command;
 mod decide;
 mod deliver;
+mod directory;
+mod entries;
 mod facts;
 mod files;
+mod found;
+mod hello;
+mod ids;
+mod join;
 mod limits;
 mod log;
 mod membership;
@@ -31,11 +37,20 @@ mod watch;
 
 pub use audit::AuditPage;
 pub use command::{
-    Acting, Caller, Change, Command, IdSource, Outcome, Refusal, Reply, Settlement, Why,
+    Acting, Caller, Change, Command, Effect, Outcome, Refusal, Reply, Settlement, Why,
 };
 pub use decide::decide;
 pub use deliver::{Deliver, Dispatch, dispatch};
+pub use directory::{Newcomer, forgotten};
+pub use entries::{Logged, MembersPage};
 pub use facts::{Disk, HostFacts};
+pub use found::{Founded, Founding, SEAL_WITHIN_MS, found};
+pub use hello::{Answered, FEATURES, Greeting, Hello, Route, You};
+pub use ids::IdSource;
+pub use join::{
+    Challenge, HostFrame, INVITE_LASTS_MS, JoinerFrame, Joining, MAX_INVITE_CONVERSATIONS,
+    PendingJoin, PendingJoinsPage, RequestFrame, join, opened,
+};
 pub use log::{Happened, LogEntry};
 pub use notify::{Chosen, Notice, announce};
 pub use query::{Answer, MessagePage, Query, answer};
@@ -46,16 +61,24 @@ pub use serve::{Served, serve_command, serve_query};
 pub use watch::{Event, MAX_BEHIND, Sent, Watched};
 
 use crate::id::{Action, DeviceId, OrgId, PrincipalId, ResourceId};
+use crate::identity::IdentityKeys;
 use crate::names::{action, kind};
-use crate::policy::{AccessRequest, Actor, Allowance, Context, Decision, Policy, authorize};
+use crate::policy::{
+    AccessRequest, Actor, Allowance, Attested, Context, Decision, Policy, authorize,
+};
 use crate::resource::{ResourceRef, Scope};
 
-/// One organization on its host: the vocabulary, the facts, and which
-/// organization they are about.
+/// One organization on its host: the vocabulary, the facts, which
+/// organization they are about, what checks a signature, and where the host
+/// is.
 pub struct Host<'a> {
     pub policy: &'a Policy,
     pub facts: &'a dyn HostFacts,
     pub organization: &'a OrgId,
+    /// What checks the signatures people send. A host signs nothing.
+    pub keys: &'a dyn IdentityKeys,
+    /// How this host is reached.
+    pub route: &'a Route,
 }
 
 impl Host<'_> {
@@ -193,7 +216,7 @@ impl Host<'_> {
     ) -> Allowed {
         let confirmed = Context {
             now_ms,
-            attested: true,
+            attested: Attested::Present,
         };
         self.allowed_on(&self.standing(principal), name, resource, &confirmed)
     }
