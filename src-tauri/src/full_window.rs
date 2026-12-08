@@ -148,5 +148,9 @@ fn forget_destroyed<R: Runtime>(window: &tauri::Window<R>, event: &WindowEvent) 
 }
 
 #[cfg(test)]
+#[path = "full_window_test_support.rs"]
+pub(crate) mod test_support;
+
+#[cfg(test)]
 #[path = "full_window_tests.rs"]
 mod tests;

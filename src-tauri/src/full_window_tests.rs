@@ -1,64 +1,20 @@
-use serde_json::{json, Value};
+use serde_json::json;
 use tauri::test::MockRuntime;
 use tauri::utils::config::{Config, WindowConfig};
-use tauri::{Manager, TitleBarStyle, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+use tauri::{Manager, TitleBarStyle, WebviewUrl, WebviewWindow, WindowEvent};
 
+use super::test_support::{self, create_window, invoke, window, MockApp};
 use super::{
-    configure, desktop_url, forget_destroyed, full_window_config, main_opened, minted_label,
-    open_desktop_window, FullWindows, MAIN_WINDOW_LABEL,
+    desktop_url, forget_destroyed, full_window_config, minted_label, open_desktop_window,
+    FullWindows, MAIN_WINDOW_LABEL,
 };
 
-const CREATE_WINDOW: &str = "plugin:webview|create_webview_window";
-
-/// The app as built, with the capabilities in `capabilities/`, on the mock
-/// runtime, before any window opens.
-fn app_without_windows() -> tauri::App<MockRuntime> {
-    configure(tauri::test::mock_builder())
-        .invoke_handler(tauri::generate_handler![open_desktop_window])
-        .build(tauri::generate_context!(test = true))
-        .expect("the mock app builds")
+fn builder() -> tauri::Builder<MockRuntime> {
+    tauri::test::mock_builder().invoke_handler(tauri::generate_handler![open_desktop_window])
 }
 
-/// The app with its main window, opened and recorded as the app's setup does
-/// (the mock opens configured windows only once it runs).
-fn app() -> tauri::App<MockRuntime> {
-    let app = app_without_windows();
-    window(&app, MAIN_WINDOW_LABEL);
-    main_opened(app.handle());
-    app
-}
-
-/// A window a page opened under `label`, showing the app's own page.
-fn window(app: &tauri::App<MockRuntime>, label: &str) -> WebviewWindow<MockRuntime> {
-    WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
-        .build()
-        .expect("the window opens")
-}
-
-fn invoke(window: &WebviewWindow<MockRuntime>, command: &str, body: Value) -> Result<(), String> {
-    tauri::test::get_ipc_response(
-        window,
-        tauri::webview::InvokeRequest {
-            cmd: command.into(),
-            callback: tauri::ipc::CallbackFn(0),
-            error: tauri::ipc::CallbackFn(1),
-            url: "tauri://localhost".parse().unwrap(),
-            body: tauri::ipc::InvokeBody::Json(body),
-            headers: Default::default(),
-            invoke_key: tauri::test::INVOKE_KEY.into(),
-        },
-    )
-    .map(|_| ())
-    .map_err(|error| error.to_string())
-}
-
-/// What a page asks when it creates a window with `new WebviewWindow(label)`.
-fn create_window(window: &WebviewWindow<MockRuntime>, label: &str) -> Result<(), String> {
-    invoke(
-        window,
-        CREATE_WINDOW,
-        json!({ "options": { "label": label, "url": "index.html" } }),
-    )
+fn app() -> MockApp {
+    test_support::app(builder())
 }
 
 fn open_desktop(window: &WebviewWindow<MockRuntime>, desktop_id: &str) -> Result<(), String> {
@@ -70,7 +26,7 @@ fn open_desktop(window: &WebviewWindow<MockRuntime>, desktop_id: &str) -> Result
 }
 
 /// The labels of windows that exist now and did not before.
-fn opened_since(app: &tauri::App<MockRuntime>, before: &[String]) -> Vec<String> {
+fn opened_since(app: &MockApp, before: &[String]) -> Vec<String> {
     app.webview_windows()
         .into_keys()
         .filter(|label| !before.contains(label))
@@ -151,7 +107,7 @@ fn a_window_a_page_named_like_a_full_window_is_not_one() {
 
 #[test]
 fn a_window_a_page_names_main_while_main_is_closed_is_not_main() {
-    let app = app_without_windows();
+    let app = test_support::app_without_windows(builder());
     let popout = window(&app, "win-popout-desk-a");
     create_window(&popout, MAIN_WINDOW_LABEL).unwrap();
     let named = app.get_webview_window(MAIN_WINDOW_LABEL).unwrap();
