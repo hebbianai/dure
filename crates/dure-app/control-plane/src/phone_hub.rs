@@ -36,13 +36,20 @@
 //! launch offer, is told the phones' terminal widths, and answers what only
 //! it can: source control, patches, launches, accounts, settings and staged
 //! files. With no screen attached, the hub answers those itself, at once.
+//!
+//! It keeps the sidebar layout the screen last published (`kept_layout.rs`),
+//! and seats this backend's running agents that layout does not place
+//! (`unplaced.rs`), so a phone that remembers the sidebar lists an agent
+//! started while the app was closed.
 
 mod chats;
 mod home;
+mod kept_layout;
 mod local_box;
 mod screen;
 #[cfg(test)]
 pub(crate) mod test_support;
+mod unplaced;
 
 use crate::backend_runtime_root::BackendRuntimeRoot;
 use crate::{BackendDispatchError, HmuxToolchainIdentity, ServiceState};
@@ -55,6 +62,7 @@ use dure_phone_hub::relay_dial::{self, RelayLink, RelayStatus};
 use dure_phone_hub::roundtrip::ROUND_TRIP_DEADLINE;
 use dure_phone_hub::server::{GatewayProcess, HubServices, LocalSessions};
 use home::{Adoption, HomeState, HostLock, HostedIdentity, HubHome};
+use kept_layout::KeptLayout;
 use screen::ScreenHost;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -116,6 +124,8 @@ struct Hosting {
     lock: HostLock,
     state: HomeState,
     link: Arc<RelayLink>,
+    /// The sidebar layout this hub keeps for its phones.
+    kept: Arc<KeptLayout>,
     screen: ScreenHost,
     /// The service this hub answers for.
     backend: Weak<ServiceState>,
@@ -303,11 +313,22 @@ impl PhoneHubService {
     }
 
     async fn begin(&self, lock: HostLock, backend: Weak<ServiceState>) {
+        let directory = self.home.directory();
+        let kept = Arc::new(
+            tokio::task::spawn_blocking(move || KeptLayout::open(&directory))
+                .await
+                .expect("opening the kept layout does not panic"),
+        );
         let mut hosting = Hosting {
             lock,
             state: HomeState::Absent,
             link: Arc::new(RelayLink::default()),
-            screen: ScreenHost::new(self.runtime_root.clone(), &self.generation),
+            screen: ScreenHost::new(
+                self.runtime_root.clone(),
+                &self.generation,
+                Arc::clone(&kept),
+            ),
+            kept,
             backend,
         };
         self.open_home(&mut hosting);
@@ -392,10 +413,11 @@ impl PhoneHubService {
             Arc::new(LocalSessions {
                 box_id: THIS_BOX_ID.to_string(),
                 box_label: this_box_label(),
-                layout: Arc::clone(&hosting.screen.published.layout),
+                layout: hosting.kept.layout(),
                 chats: chats.clone(),
                 local: local.clone(),
                 remotes: Arc::new(NoRemoteBoxes),
+                unplaced: chats.clone(),
             }),
             GatewayProcess::new(
                 THIS_BOX_ID.to_string(),
@@ -434,14 +456,35 @@ impl PhoneHubService {
 
     /// Stop hosting. The screen goes first, which answers every phone that
     /// waits for it. The relay link then stops and is joined before the lock
-    /// goes, so the next host's registration is the relay's route.
+    /// goes, so the next host's registration is the relay's route, and the kept
+    /// layout is written, so the next host reads it.
     pub(crate) async fn shutdown(&self) {
         let Some(mut hosting) = self.hosting.lock().await.take() else {
             return;
         };
         hosting.screen.close();
         stop_link(&hosting.link).await;
+        let kept = Arc::clone(&hosting.kept);
+        let _ = tokio::task::spawn_blocking(move || kept.close()).await;
         drop(hosting.lock);
+    }
+
+    /// Who names this backend's agents that no seat names, as the hub asks.
+    #[cfg(test)]
+    pub(crate) fn unplaced_agents(
+        backend: Weak<ServiceState>,
+    ) -> Arc<dyn dure_phone_hub::host::UnplacedAgents> {
+        Arc::new(chats::BackendChats::new(backend))
+    }
+
+    /// The sidebar layout this hub keeps, while it hosts.
+    #[cfg(test)]
+    pub(crate) async fn kept_layout(&self) -> Option<Arc<KeptLayout>> {
+        self.hosting
+            .lock()
+            .await
+            .as_ref()
+            .map(|hosting| Arc::clone(&hosting.kept))
     }
 }
 
