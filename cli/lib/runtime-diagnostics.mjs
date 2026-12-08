@@ -13,7 +13,7 @@ import {
   join,
   resolve,
 } from "node:path";
-import { formatAppExitLines } from "./app-exit-record.mjs";
+import { formatAppExitLines, inspectAppExit } from "./app-exit-record.mjs";
 import { runtimeIdentityFindings } from "./app-bundle-identity.mjs";
 import { loopbackFetch } from "./loopback-fetch.mjs";
 import { formatHubRunLines } from "./hub-run-records.mjs";
@@ -489,6 +489,12 @@ export async function inspectAppRuntime({
       detail: compatibility,
     },
   };
+}
+
+/** The running app, and how the last one ended: both live in the channel's control directory. */
+export async function inspectApp({ controlDirectory }) {
+  const app = await inspectAppRuntime({ descriptorPath: join(controlDirectory, "server.json") });
+  return { ...app, lastExit: inspectAppExit({ controlDirectory, app }) };
 }
 
 /** Package freshness is independent of the app's frontend/backend protocol check. */

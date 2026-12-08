@@ -38,13 +38,12 @@ import {
   evaluateDiagnosticCheck,
   formatDiagnosticReport,
   formatVersion,
-  inspectAppRuntime,
+  inspectApp,
   inspectCliIdentity,
   parseDiagnosticRequirements,
   supportsHmuxCapability,
   versionReport,
 } from "./lib/runtime-diagnostics.mjs";
-import { inspectAppExit } from "./lib/app-exit-record.mjs";
 import { inspectHubRuns } from "./lib/hub-run-records.mjs";
 import {
   inspectRuntimeIdentity,
@@ -709,13 +708,7 @@ async function cmdDiagnostics(opts) {
     }
   }
   const identity = currentCliIdentity();
-  const appRuntime = await inspectAppRuntime({
-    descriptorPath: join(APP_CONTROL_DIR, "server.json"),
-  });
-  const app = {
-    ...appRuntime,
-    lastExit: inspectAppExit({ controlDirectory: APP_CONTROL_DIR, app: appRuntime }),
-  };
+  const app = await inspectApp({ controlDirectory: APP_CONTROL_DIR });
   const hmuxInspection = inspectHmuxCompatibility();
   const hub = await inspectLocalHub();
   const runtimeIdentity = inspectRuntimeIdentity({
