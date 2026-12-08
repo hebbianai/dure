@@ -318,6 +318,59 @@ fn a_use_somewhere_else_is_told_when_the_call_is_cut_after_the_open() {
     assert_eq!(ask(&client, &member).unwrap().key_use, Use::Own);
 }
 
+fn progress(member: &Member) -> Progress {
+    member
+        .organizations
+        .find(&member.kept.joined().organization)
+        .unwrap()
+        .unwrap()
+        .joined()
+        .progress
+}
+
+#[test]
+fn a_use_somewhere_else_is_kept_until_the_person_is_told() {
+    let member = member();
+    let host = TestHost::new(
+        &member.organizations,
+        [
+            answers(1),
+            answers(3),
+            Step {
+                signs: true,
+                opened: open(5),
+                ended: Err(HubClientError::ConnectionLost),
+            },
+        ],
+    );
+    let client = client(&member, &host);
+    assert_eq!(ask(&client, &member).unwrap().key_use, Use::Own);
+    assert_eq!(progress(&member).untold(), 0);
+
+    assert_eq!(ask(&client, &member).unwrap().key_use, Use::Elsewhere);
+    // Kept at once, not with the next hello.
+    assert_eq!(
+        (progress(&member).noticed, progress(&member).untold()),
+        (1, 1)
+    );
+
+    // The app stops before anyone looked: the record still has it.
+    quit(&member.organizations);
+    let client = DeviceClient::with_calls(member.organizations.clone(), Box::new(host.clone()));
+    assert_eq!(progress(&member).untold(), 1);
+    assert!(ask(&client, &member).is_err());
+    assert_eq!(
+        (progress(&member).noticed, progress(&member).untold()),
+        (2, 2)
+    );
+
+    client.told(&member.kept).unwrap();
+    assert_eq!(
+        (progress(&member).noticed, progress(&member).untold()),
+        (2, 0)
+    );
+}
+
 #[test]
 fn a_hello_whose_answer_was_lost_explains_the_next_count() {
     let member = member();

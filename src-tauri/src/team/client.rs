@@ -27,7 +27,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use super::keys::KeysError;
-use super::record::{Joined, Kept, Organizations, RecordError};
+use super::record::{Joined, Kept, Organizations, Progress, RecordError};
 
 /// Signs the hello of one call over the session's exported value. The hub
 /// client calls it last, just before the hello goes out.
@@ -182,9 +182,31 @@ impl From<KeysError> for ClientError {
     }
 }
 
-/// Each record's count of its hellos while the app runs, by record id. The
-/// record keeps it while the app does not.
-type Counts = HashMap<String, KeyUses>;
+/// What the app knows of one record's key while it runs. The record keeps
+/// it while the app does not.
+#[derive(Clone, Copy)]
+struct Count {
+    uses: KeyUses,
+    /// Uses somewhere else noticed so far, saved or about to be.
+    noticed: u64,
+}
+
+impl Count {
+    fn of(progress: &Progress) -> Self {
+        Self {
+            uses: progress.uses,
+            noticed: progress.noticed,
+        }
+    }
+
+    fn save(self, progress: &mut Progress) {
+        progress.uses = self.uses;
+        progress.noticed = progress.noticed.max(self.noticed);
+    }
+}
+
+/// Each record's count while the app runs, by record id.
+type Counts = HashMap<String, Count>;
 
 /// The counts of every directory of records in this process. Every client
 /// over one directory shares its counts: two that kept their own would each
@@ -354,11 +376,11 @@ impl DeviceClient {
             return Err(error.into());
         };
         let Some(count) = called.opened.as_deref().and_then(open_count) else {
-            self.counts().ended(kept, |uses| uses.unanswered(hello));
+            self.counts().entry(kept).uses.unanswered(hello);
             let error = called.ended.map_or_else(ended_by, |_| ClientError::Frame);
             return Err(error.into());
         };
-        let key_use = self.counts().ended(kept, |uses| uses.opened(hello, count));
+        let key_use = self.opened(kept, hello, count);
         let failed = |error| Failed {
             error,
             key_use: Some(key_use),
@@ -383,13 +405,13 @@ impl DeviceClient {
         let mut before = None;
         let mut hello = None;
         let saved = self.organizations.update_progress(kept, |progress| {
-            let uses = counts
+            let count = counts
                 .0
                 .entry(kept.id().to_owned())
-                .or_insert(progress.uses);
-            before = Some(*uses);
-            hello = Some(uses.send());
-            progress.uses = *uses;
+                .or_insert_with(|| Count::of(progress));
+            before = Some(*count);
+            hello = Some(count.uses.send());
+            count.save(progress);
         });
         match (saved, hello) {
             (Ok(_), Some(hello)) => Ok(hello),
@@ -405,6 +427,36 @@ impl DeviceClient {
         }
     }
 
+    /// The host said its count for `hello`. A use somewhere else is kept in
+    /// the record before the caller learns of it, so that neither another
+    /// save nor the app stopping loses it. If that write fails, the next
+    /// hello's save takes it along.
+    fn opened(&self, kept: &Kept, hello: SentHello, count: u64) -> Use {
+        let mut counts = self.counts();
+        let entry = counts.entry(kept);
+        let found = entry.uses.opened(hello, count);
+        if found == Use::Elsewhere {
+            entry.noticed += 1;
+            let count = *entry;
+            let _ = self
+                .organizations
+                .update_progress(kept, |progress| count.save(progress));
+        }
+        found
+    }
+
+    /// The person was told of every use somewhere else noticed so far.
+    pub fn told(&self, kept: &Kept) -> Result<(), RecordError> {
+        let counts = self.counts();
+        let noticed = counts.0.get(kept.id()).map_or(0, |count| count.noticed);
+        self.organizations
+            .update_progress(kept, |progress| {
+                progress.noticed = progress.noticed.max(noticed);
+                progress.told = progress.noticed;
+            })
+            .map(drop)
+    }
+
     fn counts(&self) -> Ledger<'_> {
         Ledger(self.counts.lock().unwrap_or_else(PoisonError::into_inner))
     }
@@ -413,10 +465,12 @@ impl DeviceClient {
 struct Ledger<'a>(MutexGuard<'a, Counts>);
 
 impl Ledger<'_> {
-    /// A hello this app sent ended. It was counted when it was sent, so its
-    /// record has an entry.
-    fn ended<T>(&mut self, kept: &Kept, end: impl FnOnce(&mut KeyUses) -> T) -> T {
-        end(self.0.entry(kept.id().to_owned()).or_default())
+    /// The count of a hello this app sent. It was counted when it was sent,
+    /// so its record has an entry.
+    fn entry(&mut self, kept: &Kept) -> &mut Count {
+        self.0
+            .entry(kept.id().to_owned())
+            .or_insert_with(|| Count::of(&kept.joined().progress))
     }
 }
 
