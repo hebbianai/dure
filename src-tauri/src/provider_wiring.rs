@@ -99,8 +99,8 @@ fn redact_bearer_tokens(content: &str) -> String {
 }
 
 fn wiring_file(path: std::path::PathBuf) -> Result<ProviderWiringFile, String> {
-    let content =
-        std::fs::read_to_string(&path).map_err(|error| format!("Could not read the file: {error}"))?;
+    let content = std::fs::read_to_string(&path)
+        .map_err(|error| format!("Could not read the file: {error}"))?;
     let truncated = content.len() > WIRING_FILE_MAX_BYTES;
     let bounded = if truncated {
         let mut end = WIRING_FILE_MAX_BYTES;
@@ -163,10 +163,8 @@ mod tests {
         // 토큰이 아닌 곳은 그대로 둔다.
         assert_eq!(redact_bearer_tokens("no tokens here"), "no tokens here");
 
-        let directory = std::env::temp_dir().join(format!(
-            "dure-wiring-file-{}",
-            std::process::id()
-        ));
+        let directory =
+            std::env::temp_dir().join(format!("dure-wiring-file-{}", std::process::id()));
         std::fs::create_dir_all(&directory).unwrap();
         let path = directory.join("big.toml");
         std::fs::write(&path, "a".repeat(WIRING_FILE_MAX_BYTES + 10)).unwrap();
@@ -178,11 +176,12 @@ mod tests {
 
     #[test]
     fn wiring_file_kinds_are_enum_gated() {
-        assert!(provider_wiring_file("../../etc/passwd".to_string(), None)
-            .is_err());
+        assert!(provider_wiring_file("../../etc/passwd".to_string(), None).is_err());
         // 오버레이 종류는 검증된 계정 dir 없이는 거부된다.
-        assert!(provider_wiring_file("codexOverlayConfig".to_string(), Some("/etc".to_string()))
-            .is_err());
+        assert!(
+            provider_wiring_file("codexOverlayConfig".to_string(), Some("/etc".to_string()))
+                .is_err()
+        );
     }
 
     #[test]

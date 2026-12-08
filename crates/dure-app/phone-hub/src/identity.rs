@@ -272,6 +272,11 @@ pub struct DeviceToken {
     /// one nobody uses.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub redeemed: Option<Redeemed>,
+    /// A digest of the secret and name of that redemption, so the same phone
+    /// may repeat it after the hub started again (`pairing_codes.rs`). It
+    /// opens nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redemption: Option<String>,
 }
 
 /// A phone that redeemed a one-time code.
@@ -296,6 +301,7 @@ pub fn mint_token(device_id: String, label: String) -> Result<DeviceToken, Ident
         token: random_token()?,
         push: None,
         redeemed: None,
+        redemption: None,
     })
 }
 

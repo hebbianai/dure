@@ -202,7 +202,11 @@ mod tests {
             assert!(!flag_is_set(OsStr::new(unset)), "{unset:?}");
         }
         assert_eq!(
-            effective(&env(&[("DO_NOT_TRACK", "yes")]), Some(Choice::Accepted), true),
+            effective(
+                &env(&[("DO_NOT_TRACK", "yes")]),
+                Some(Choice::Accepted),
+                true
+            ),
             Effective::Disabled(DisabledReason::DoNotTrack)
         );
         assert_eq!(

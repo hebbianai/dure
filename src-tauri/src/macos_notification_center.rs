@@ -18,8 +18,8 @@ use objc2::{define_class, msg_send, MainThreadOnly};
 use objc2_foundation::{MainThreadMarker, NSBundle, NSError, NSObject, NSObjectProtocol, NSString};
 use objc2_user_notifications::{
     UNMutableNotificationContent, UNNotification, UNNotificationPresentationOptions,
-    UNNotificationRequest, UNNotificationResponse, UNNotificationSound,
-    UNUserNotificationCenter, UNUserNotificationCenterDelegate,
+    UNNotificationRequest, UNNotificationResponse, UNNotificationSound, UNUserNotificationCenter,
+    UNUserNotificationCenterDelegate,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashSet, VecDeque};
@@ -209,11 +209,9 @@ define_class!(
             _notification: &UNNotification,
             completion_handler: &DynBlock<dyn Fn(UNNotificationPresentationOptions)>,
         ) {
-            completion_handler.call(
-                (UNNotificationPresentationOptions::Banner
-                    | UNNotificationPresentationOptions::List
-                    | UNNotificationPresentationOptions::Sound,),
-            );
+            completion_handler.call((UNNotificationPresentationOptions::Banner
+                | UNNotificationPresentationOptions::List
+                | UNNotificationPresentationOptions::Sound,));
         }
 
         #[unsafe(method(userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:))]
@@ -248,10 +246,7 @@ pub(crate) fn native_bundle_identifier() -> Option<String> {
 
 pub fn install_delegate() -> Result<(), String> {
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
-    if !should_install_delegate(
-        &executable,
-        native_bundle_identifier().is_some(),
-    ) {
+    if !should_install_delegate(&executable, native_bundle_identifier().is_some()) {
         return Ok(());
     }
     let mtm = MainThreadMarker::new()
@@ -280,10 +275,10 @@ pub(crate) fn is_bundled_app_executable(path: &Path) -> bool {
         return false;
     };
     macos.file_name().is_some_and(|name| name == "MacOS")
-        && contents
-            .file_name()
-            .is_some_and(|name| name == "Contents")
-        && bundle.extension().is_some_and(|extension| extension == "app")
+        && contents.file_name().is_some_and(|name| name == "Contents")
+        && bundle
+            .extension()
+            .is_some_and(|extension| extension == "app")
 }
 
 pub fn register_app_handle(app: &tauri::AppHandle) {

@@ -190,7 +190,9 @@ pub(super) fn inject_command_wrapper(
     let Some(ProviderRuntimeIntegrationV1::CommandWrapper { path }) =
         document.integration(&provider)
     else {
-        return Err(format!("{prefix}: {provider_id} integration was not published"));
+        return Err(format!(
+            "{prefix}: {provider_id} integration was not published"
+        ));
     };
     if document.channel != channel.name
         || Path::new(path).parent() != Some(channel.control_dir.as_path())

@@ -1,6 +1,7 @@
 use super::test_support::{Phone, operation, relay, turn_on, wait_registered};
 use super::*;
-use dure_hub_protocol::hello::HubRequest;
+use dure_hub_protocol::frame::FrameError;
+use dure_hub_protocol::hello::{HelloError, HubRequest};
 use dure_hub_protocol::push::{
     ApnsEnvironment, PushLanguage, PushPreference, PushSubscription, PushSubscriptionResult,
 };
@@ -157,9 +158,14 @@ async fn a_drawn_code_registers_the_one_phone_that_redeems_it() {
     assert_eq!(code["token"], Value::Null);
     assert!(devices().await.is_empty());
 
+    assert!(code["redeemableForMs"].as_u64().unwrap() > 0);
     turn_on(&service, &relay).await;
     let phone = Phone::redeeming(&code, "First phone").await.unwrap();
-    assert!(Phone::redeeming(&code, "Second phone").await.is_none());
+    // A refusal reaches the phone through the relay as the hub's clean close.
+    assert!(matches!(
+        Phone::redeeming(&code, "Second phone").await.err(),
+        Some(HelloError::Frame(FrameError::Closed))
+    ));
     let listed = devices().await;
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0]["device_id"], code["deviceId"]);
@@ -169,15 +175,29 @@ async fn a_drawn_code_registers_the_one_phone_that_redeems_it() {
     phone.catalog().await;
     assert_eq!(devices().await[0]["redeemed"]["connected"], true);
 
+    let withdraw = |code: &Value| {
+        operation(
+            &service,
+            WITHDRAW_CODE,
+            json!({ "schemaVersion": 1, "deviceId": code["deviceId"] }),
+        )
+    };
+    assert_eq!(withdraw(&code).await["withdrawal"], "redeemed");
     let withdrawn = draw().await;
-    let revoked = operation(
+    assert_eq!(withdraw(&withdrawn).await["withdrawal"], "withdrawn");
+    assert!(matches!(
+        Phone::redeeming(&withdrawn, "Late phone").await.err(),
+        Some(HelloError::Frame(FrameError::Closed))
+    ));
+    let revoked = draw().await;
+    let answer = operation(
         &service,
         REVOKE,
-        json!({ "schemaVersion": 1, "deviceId": withdrawn["deviceId"] }),
+        json!({ "schemaVersion": 1, "deviceId": revoked["deviceId"] }),
     )
     .await;
-    assert_eq!(revoked["revoked"], true);
-    assert!(Phone::redeeming(&withdrawn, "Late phone").await.is_none());
+    assert_eq!(answer["revoked"], true);
+    assert!(Phone::redeeming(&revoked, "Late phone").await.is_err());
     assert_eq!(devices().await.len(), 1);
     service.shutdown().await;
 }

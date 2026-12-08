@@ -62,6 +62,7 @@ fn drawn() -> Value {
     let mut code = paired();
     code.as_object_mut().unwrap().remove("token");
     code["secret"] = json!("S".repeat(43));
+    code["redeemableForMs"] = json!(240_000);
     code
 }
 
@@ -170,7 +171,8 @@ async fn a_one_time_code_puts_a_secret_and_the_same_invite_in_the_qr() {
         .expect("an offer");
 
     assert_eq!(made.device_id, "phone-1");
-    assert_eq!(made.redeemable_for_ms, Some(300_000));
+    // What the backend says is left, not this app's own idea of it.
+    assert_eq!(made.redeemable_for_ms, Some(240_000));
     assert_eq!(
         *invites.asked.lock().unwrap(),
         ["start 192.168.0.11 phone-1"]
@@ -245,6 +247,7 @@ async fn drawing_a_code_removes_the_devices_nobody_came_back_for() {
     let script = ScriptedBackend::default()
         .then("phone_hub.status", Ok(registered_here()))
         .then("phone_hub.status", Ok(registered_here()))
+        .then("phone_hub.devices", Ok(devices.clone()))
         .then("phone_hub.devices", Ok(devices))
         .then(
             "phone_hub.revoke",
@@ -265,7 +268,72 @@ async fn drawing_a_code_removes_the_devices_nobody_came_back_for() {
             "start 192.168.0.11 phone-1"
         ]
     );
-    assert_eq!(script.asked.lock().unwrap()[3].1["deviceId"], "abandoned");
+    assert_eq!(script.asked.lock().unwrap()[4].1["deviceId"], "abandoned");
+}
+
+/// The phone came back between the two reads: it is kept.
+#[tokio::test]
+async fn a_phone_that_connects_meanwhile_is_not_removed() {
+    let now_ms = u64::try_from(crate::dure_backend_transport::now_ms().unwrap()).unwrap();
+    let long_ago = now_ms - 8 * 24 * 60 * 60 * 1000;
+    let device = |connected: bool| {
+        listed(json!([{
+            "device_id": "away",
+            "label": "Phone",
+            "redeemed": { "at_ms": long_ago, "connected": connected },
+        }]))
+    };
+    let script = ScriptedBackend::default()
+        .then("phone_hub.status", Ok(registered_here()))
+        .then("phone_hub.status", Ok(registered_here()))
+        .then("phone_hub.devices", Ok(device(false)))
+        .then("phone_hub.devices", Ok(device(true)))
+        .then("phone_hub.status", Ok(drawing_codes()))
+        .then("phone_hub.draw_code", Ok(drawn()));
+    let invites = Invites::new(&script);
+
+    offer(&hub(&script), &invites, one_time())
+        .await
+        .expect("an offer");
+
+    assert!(!script.operations().contains(&"phone_hub.revoke"));
+    assert_eq!(
+        *invites.asked.lock().unwrap(),
+        ["start 192.168.0.11 phone-1"]
+    );
+}
+
+/// A screen that draws another code takes the last one back only if nobody
+/// redeemed it, and then takes back what its SSH invite may have given.
+#[tokio::test]
+async fn taking_a_code_back_never_removes_a_phone() {
+    for (answer, ssh) in [("withdrawn", true), ("redeemed", false), ("gone", false)] {
+        let hubs = Recorded::default();
+        *hubs.withdrawal.lock().unwrap() = answer;
+        let withdrawal = withdraw_code(&hubs, Route::Backend, "phone-1")
+            .await
+            .unwrap();
+        assert_eq!(serde_json::to_value(withdrawal).unwrap(), answer);
+        let mut expected = vec!["backend withdraw_code phone-1".to_string()];
+        if ssh {
+            expected.push("ssh revoke phone-1".to_string());
+        }
+        assert_eq!(hubs.log(), expected, "{answer}");
+        assert!(!hubs
+            .log()
+            .iter()
+            .any(|entry| entry.contains(" revoke phone-1") && !entry.starts_with("ssh")));
+    }
+
+    let script = ScriptedBackend::default().then(
+        "phone_hub.withdraw_code",
+        Ok(json!({ "schemaVersion": 1, "withdrawal": "redeemed" })),
+    );
+    assert_eq!(
+        hub(&script).withdraw_code("phone-1").await,
+        Ok(Withdrawal::Redeemed)
+    );
+    assert_eq!(script.asked.lock().unwrap()[0].1["deviceId"], "phone-1");
 }
 
 #[tokio::test]
@@ -472,10 +540,21 @@ async fn an_alert_goes_to_the_backends_hub_as_raised() {
 }
 
 /// Two hubs and the SSH side, each writing what it was asked into one log.
-#[derive(Default)]
 struct Recorded {
     log: Mutex<Vec<String>>,
     failing: bool,
+    /// What `withdraw_code` answers.
+    withdrawal: Mutex<&'static str>,
+}
+
+impl Default for Recorded {
+    fn default() -> Self {
+        Self {
+            log: Mutex::default(),
+            failing: false,
+            withdrawal: Mutex::new("withdrawn"),
+        }
+    }
 }
 
 impl Recorded {
@@ -524,6 +603,7 @@ impl PhoneHost for Named<'_> {
         Ok(Granted {
             device_id: "phone-1".into(),
             grant: OfferGrant::Token("B".repeat(43)),
+            redeemable_for: None,
             fingerprint: format!("SHA256:{}", "C".repeat(43)),
             box_label: "Studio".into(),
         })
@@ -532,6 +612,13 @@ impl PhoneHost for Named<'_> {
     async fn draw_code(&self, _label: String) -> Result<Option<Granted>, String> {
         self.log.note(format!("{} draw_code", self.name))?;
         Ok(None)
+    }
+
+    async fn withdraw_code(&self, device_id: &str) -> Result<Withdrawal, String> {
+        self.log
+            .note(format!("{} withdraw_code {device_id}", self.name))?;
+        let answer = *self.log.withdrawal.lock().unwrap();
+        Ok(serde_json::from_value(json!(answer)).unwrap())
     }
 
     async fn revoke(&self, device_id: &str) -> Result<bool, String> {

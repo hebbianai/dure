@@ -91,7 +91,11 @@ mod macos {
             let window_height = ns_window.frame().size.height;
             // 세로: 창 좌표는 아래가 원점이라 위에서의 거리로 바꿔 잰다.
             let current_center = window_height - (in_window.origin.y + in_window.size.height / 2.0);
-            let dy = if center > 0.0 { current_center - center } else { 0.0 };
+            let dy = if center > 0.0 {
+                current_center - center
+            } else {
+                0.0
+            };
             // 가로: 기준은 맨 왼쪽 버튼(닫기)의 중심이다.
             let current_left = in_window.origin.x + in_window.size.width / 2.0;
             let dx = if left > 0.0 { left - current_left } else { 0.0 };

@@ -50,9 +50,7 @@ pub(crate) fn with_missing_capability(
     }
 }
 
-pub(crate) fn with_unsafe_install(
-    health: IndependentInstallHealth,
-) -> IndependentInstallHealth {
+pub(crate) fn with_unsafe_install(health: IndependentInstallHealth) -> IndependentInstallHealth {
     IndependentInstallHealth {
         readiness: IndependentInstallReadiness::InstallUnsafe,
         diagnostic_code: "hmux_independent_install_permissions_unsafe",
@@ -168,12 +166,8 @@ mod tests {
 
     #[test]
     fn only_a_complete_independent_install_is_ready() {
-        let ready = assess_independent_install(
-            Some(INDEPENDENT_INSTALLER_SOURCE),
-            Some(true),
-            true,
-            true,
-        );
+        let ready =
+            assess_independent_install(Some(INDEPENDENT_INSTALLER_SOURCE), Some(true), true, true);
         assert_eq!(ready.readiness, IndependentInstallReadiness::Ready);
         assert_eq!(ready.diagnostic_code, "hmux_independent_install_ready");
 
@@ -188,12 +182,8 @@ mod tests {
             IndependentInstallReadiness::CliUnavailable
         );
 
-        let incompatible = assess_independent_install(
-            Some(INDEPENDENT_INSTALLER_SOURCE),
-            Some(true),
-            true,
-            false,
-        );
+        let incompatible =
+            assess_independent_install(Some(INDEPENDENT_INSTALLER_SOURCE), Some(true), true, false);
         assert_eq!(
             incompatible.readiness,
             IndependentInstallReadiness::ProtocolIncompatible
@@ -202,12 +192,8 @@ mod tests {
 
     #[test]
     fn bundled_unknown_and_inconsistent_metadata_fail_closed() {
-        let bundled = assess_independent_install(
-            Some(LOCAL_BUNDLED_SOURCE),
-            Some(false),
-            false,
-            true,
-        );
+        let bundled =
+            assess_independent_install(Some(LOCAL_BUNDLED_SOURCE), Some(false), false, true);
         assert_eq!(
             bundled.readiness,
             IndependentInstallReadiness::BundledFallback
@@ -222,12 +208,8 @@ mod tests {
             IndependentInstallReadiness::ProvenanceUnknown
         );
 
-        let inconsistent = assess_independent_install(
-            Some(INDEPENDENT_INSTALLER_SOURCE),
-            Some(false),
-            true,
-            true,
-        );
+        let inconsistent =
+            assess_independent_install(Some(INDEPENDENT_INSTALLER_SOURCE), Some(false), true, true);
         assert_eq!(
             inconsistent.readiness,
             IndependentInstallReadiness::MetadataInconsistent

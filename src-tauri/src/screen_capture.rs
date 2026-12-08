@@ -68,7 +68,9 @@ pub(crate) fn window_number<R: Runtime>(window: &tauri::WebviewWindow<R>) -> Res
 }
 
 #[cfg(not(target_os = "macos"))]
-pub(crate) fn window_number<R: Runtime>(_window: &tauri::WebviewWindow<R>) -> Result<isize, String> {
+pub(crate) fn window_number<R: Runtime>(
+    _window: &tauri::WebviewWindow<R>,
+) -> Result<isize, String> {
     Err("screenshot_unsupported_platform".to_string())
 }
 

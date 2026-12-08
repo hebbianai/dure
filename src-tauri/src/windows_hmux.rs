@@ -2,23 +2,21 @@ use dure_app::provider_credential_environment_policy_v1;
 use hmux_client::{
     inspect_local_sessions, inspect_local_sessions_exact_isolated, project_agent_identity,
     project_agent_runtime_state, project_provider_conversation_identity,
-    project_working_directory_projection, AgentIdentityDescriptor,
-    AgentIdentitySource, AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeLifecycle,
+    project_working_directory_projection, AgentIdentityDescriptor, AgentIdentitySource,
+    AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeLifecycle,
     AgentRuntimeStateDescriptor, AgentRuntimeStateSource, ClientError, ConnectionInterrupt,
     ConnectionRecord, CreatedManagedSession, CreatedStandaloneSession, ExactDiscoveryWorker,
-    ExactSessionProbeResult,
-    FrameBody, LocalSessionCatalog, ManagedCreateChainStopReceiptV2,
+    ExactSessionProbeResult, FrameBody, LocalSessionCatalog, ManagedCreateChainStopReceiptV2,
     ManagedCreateOutcome, ManagedCreateReconcileRequest, ManagedCreateRequest,
     ManagedSessionStopper, ManagedStopRequest, PermissionMode,
     ProviderConversationIdentityDescriptor, ProviderConversationIdentitySeed,
     ProviderConversationIdentitySource, ProviderStateEnvironment, RetryDirective, SessionClass,
     SessionDescriptor, SessionFence, SessionHealth, SessionInspection, SessionLifecycle,
     SessionRetirementPolicy, SessionRetirementReceipt, SessionRetirementReceiptReason,
-    SessionRetirementReceiptState, SessionSelector,
-    TerminalDefaultColors, TerminalEnvironment, TerminalSurfaceAccess,
-    TerminalSurfaceAttachment,
-    TerminalSurfaceDetachHandle, TerminalUpstreamHandles,
-    MANAGED_STOP_COMPLETE_FENCE_REQUEST_VERSION, MANAGED_STOP_CONVERSATION_FENCE_REQUEST_VERSION,
+    SessionRetirementReceiptState, SessionSelector, TerminalDefaultColors, TerminalEnvironment,
+    TerminalSurfaceAccess, TerminalSurfaceAttachment, TerminalSurfaceDetachHandle,
+    TerminalUpstreamHandles, MANAGED_STOP_COMPLETE_FENCE_REQUEST_VERSION,
+    MANAGED_STOP_CONVERSATION_FENCE_REQUEST_VERSION,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -43,8 +41,8 @@ use crate::structured_terminal_access::{
     RequestedTerminalSurfaceAccess, StructuredTerminalDelivery,
 };
 use crate::windows_managed_provider_launch::{
-    apply_terminal_environment, prepare_windows_managed_provider_command,
-    resolve_windows_command, windows_command_line,
+    apply_terminal_environment, prepare_windows_managed_provider_command, resolve_windows_command,
+    windows_command_line,
 };
 
 const EXACT_DISCOVERY_WORKERS: usize = 4;
@@ -1060,18 +1058,23 @@ impl WindowsHmuxState {
             None => Vec::new(),
         };
         let (operation, create) = request.prepare(command)?;
-        let create = create.with_retirement_policy(
-            SessionRetirementPolicy::AfterGracefulLastClientDepartureV1 {
-                grace_period_ms: APP_STANDALONE_RETIREMENT_GRACE_MS,
-            },
-        ).map_err(|error| error.to_string())?;
+        let create = create
+            .with_retirement_policy(
+                SessionRetirementPolicy::AfterGracefulLastClientDepartureV1 {
+                    grace_period_ms: APP_STANDALONE_RETIREMENT_GRACE_MS,
+                },
+            )
+            .map_err(|error| error.to_string())?;
         let _operation = self
             .operations
             .lock()
             .map_err(|_| "Windows Hmux operation lock poisoned".to_string())?;
         let catalog = self.catalog()?;
         let created = crate::session_checkout::create_standalone(
-            self.runtime()?, Some(catalog.discovery_root().to_path_buf()), operation, create,
+            self.runtime()?,
+            Some(catalog.discovery_root().to_path_buf()),
+            operation,
+            create,
         )?;
         let descriptor = created.session().descriptor().clone();
         if descriptor.session_class != SessionClass::Standalone {
@@ -1698,9 +1701,9 @@ impl WindowsHmuxState {
         validate_identifier("workspace id", workspace_id).map_err(|message| {
             HmuxInputFailure::not_written("hmux_command_input_invalid", message)
         })?;
-        let catalog = self.catalog().map_err(|message| {
-            HmuxInputFailure::not_written("hmux_catalog_failed", message)
-        })?;
+        let catalog = self
+            .catalog()
+            .map_err(|message| HmuxInputFailure::not_written("hmux_catalog_failed", message))?;
         Ok((
             catalog,
             SessionSelector::new(session_id, Some(workspace_id.to_string())),
@@ -1818,23 +1821,15 @@ impl WindowsHmuxState {
         session_id: String,
         workspace_id: String,
     ) -> Result<ManagedCreateChainStopReceiptV2, String> {
-        let root = ManagedCreateReconcileRequest::new(
-            idempotency_key,
-            session_id,
-            workspace_id,
-        )
-        .map_err(|error| error.to_string())?;
+        let root = ManagedCreateReconcileRequest::new(idempotency_key, session_id, workspace_id)
+            .map_err(|error| error.to_string())?;
         let runtime = self.runtime()?;
         let catalog = self.catalog()?;
         let _operation = self
             .operations
             .lock()
             .map_err(|_| "Windows Hmux operation lock poisoned".to_string())?;
-        crate::session_checkout::close(
-            runtime,
-            Some(catalog.discovery_root().to_path_buf()),
-            root,
-        )
+        crate::session_checkout::close(runtime, Some(catalog.discovery_root().to_path_buf()), root)
     }
 }
 
@@ -1989,12 +1984,7 @@ fn run_provider_preflight(
             return Ok(result);
         }
     };
-    result.command_path = Some(
-        resolved_command
-            .command_path
-            .to_string_lossy()
-            .into_owned(),
-    );
+    result.command_path = Some(resolved_command.command_path.to_string_lossy().into_owned());
     result.resolved_path = Some(
         resolved_command
             .resolved_path
@@ -2288,10 +2278,7 @@ pub(crate) async fn hmux_initial_agent_prompt(
     tauri::async_runtime::spawn_blocking(move || state.initial_agent_prompt(request))
         .await
         .map_err(|error| {
-            HmuxInputFailure::unknown(
-                "hmux_initial_agent_prompt_task_failed",
-                error.to_string(),
-            )
+            HmuxInputFailure::unknown("hmux_initial_agent_prompt_task_failed", error.to_string())
         })?
 }
 

@@ -1,9 +1,9 @@
+use hmux_client::recovery_journal::managed_create_ledger::ManagedSessionRetirementObservation;
 use hmux_client::{
     liveness_state_name, probe_local_session_exact, project_session_liveness, LivenessState,
     LocalSession, LocalSessionCatalog, ManagedStopOutcome, Recoverability, SessionClass,
     SessionDescriptor, SessionLifecycle, SessionLivenessInput, SessionProbeStatus, SessionSelector,
 };
-use hmux_client::recovery_journal::managed_create_ledger::ManagedSessionRetirementObservation;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::time::Duration;
@@ -17,9 +17,7 @@ pub(crate) async fn hmux_managed_session_retirement(
     validate_identifier("workspace id", &workspace_id)?;
     tauri::async_runtime::spawn_blocking(move || {
         LocalSessionCatalog::from_environment()
-            .and_then(|catalog| {
-                catalog.read_managed_session_retirement(&session_id, &workspace_id)
-            })
+            .and_then(|catalog| catalog.read_managed_session_retirement(&session_id, &workspace_id))
             .map_err(|error| format!("{}: {error}", error.code()))
     })
     .await
@@ -97,7 +95,11 @@ where
     validate_identifier("terminal epoch", terminal_epoch)?;
     if session_class == SessionClass::Standalone {
         let outcome = crate::session_checkout::close_standalone(
-            catalog.clone(), session_id, workspace_id, Some(terminal_epoch), graceful_timeout,
+            catalog.clone(),
+            session_id,
+            workspace_id,
+            Some(terminal_epoch),
+            graceful_timeout,
         )?;
         return Ok(ExactSessionTerminationReceipt {
             session_id: session_id.to_owned(),
@@ -105,8 +107,12 @@ where
             terminal_epoch: terminal_epoch.to_owned(),
             session_class,
             outcome: match outcome {
-                dure_session_runtime::StandaloneCloseOutcome::Terminated => ExactSessionTerminationOutcome::Terminated,
-                dure_session_runtime::StandaloneCloseOutcome::AlreadyExited => ExactSessionTerminationOutcome::AlreadyExited,
+                dure_session_runtime::StandaloneCloseOutcome::Terminated => {
+                    ExactSessionTerminationOutcome::Terminated
+                }
+                dure_session_runtime::StandaloneCloseOutcome::AlreadyExited => {
+                    ExactSessionTerminationOutcome::AlreadyExited
+                }
             },
         });
     }

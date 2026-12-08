@@ -52,9 +52,8 @@ impl ConversionFixture {
         let current = runtime::ensure_current_build(app.handle()).unwrap();
         assert!(current.runtime.starts_with(&install_root));
         let channel = crate::app_channel::current().unwrap();
-        crate::managed_hooks::publish_codex_runtime(
-            &channel.control_dir, &current.runtime, &home,
-        ).unwrap();
+        crate::managed_hooks::publish_codex_runtime(&channel.control_dir, &current.runtime, &home)
+            .unwrap();
         let create = ManagedCreateRequest::new(
             "conversion-shell-create",
             "conversion-shell",
@@ -110,11 +109,13 @@ pub(super) fn wait_for_provider_start(home: &Path, descriptor: &SessionDescripto
         .join(format!("{}.json", descriptor.session_id));
     let deadline = Instant::now() + Duration::from_secs(5);
     while !receipt.is_file() {
-        assert!(Instant::now() < deadline, "fixture provider did not initialize");
+        assert!(
+            Instant::now() < deadline,
+            "fixture provider did not initialize"
+        );
         thread::sleep(Duration::from_millis(20));
     }
-    let receipt: serde_json::Value =
-        serde_json::from_slice(&fs::read(receipt).unwrap()).unwrap();
+    let receipt: serde_json::Value = serde_json::from_slice(&fs::read(receipt).unwrap()).unwrap();
     assert_eq!(receipt["schema"], 1);
     assert_eq!(receipt["provider"], "codex");
     assert_eq!(receipt["sessionId"], descriptor.session_id);

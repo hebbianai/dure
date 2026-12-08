@@ -1201,7 +1201,9 @@ fn attributions_at(
 /// journal yields an empty map: callers must treat that as unattributed and
 /// never fall back to the active account, which would invent attribution the
 /// journal does not have.
-pub(crate) fn conversation_credentials(provider_id: &str) -> HashMap<String, ConversationCredential> {
+pub(crate) fn conversation_credentials(
+    provider_id: &str,
+) -> HashMap<String, ConversationCredential> {
     let Ok(root) = default_root() else {
         return HashMap::new();
     };
@@ -1328,11 +1330,9 @@ mod tests {
 
         let mut stale = identity.clone();
         stale.terminal_epoch = "terminal-predecessor".into();
-        assert!(
-            exact_managed_provider_conversation(&managed, &stale)
-                .unwrap_err()
-                .starts_with("credential_binding_conversation_conflict:")
-        );
+        assert!(exact_managed_provider_conversation(&managed, &stale)
+            .unwrap_err()
+            .starts_with("credential_binding_conversation_conflict:"));
         assert_eq!(
             exact_managed_provider_conversation(
                 &session_descriptor(SessionClass::Standalone),
@@ -1658,10 +1658,12 @@ mod tests {
             launch("agent-2", "session-2", None, Some("conversation-1")),
         )
         .unwrap();
-        for (label, conversation) in [("힌트 없는 재시도", None), ("다른 대화", Some("conversation-2"))]
-        {
-            let error = prepare_at(&root, launch("agent-2", "session-2", None, conversation))
-                .unwrap_err();
+        for (label, conversation) in [
+            ("힌트 없는 재시도", None),
+            ("다른 대화", Some("conversation-2")),
+        ] {
+            let error =
+                prepare_at(&root, launch("agent-2", "session-2", None, conversation)).unwrap_err();
             assert!(
                 error.starts_with("credential_binding_idempotency_conflict:"),
                 "{label}는 거부해야 한다: {error}",
@@ -1733,7 +1735,12 @@ mod tests {
         assert!(bindings_at(&root, "codex").unwrap().is_empty());
         assert!(attributions_at(&root, "codex").unwrap().is_empty());
         assert_eq!(
-            LockedJournal::open(&root).unwrap().events.last().unwrap().event,
+            LockedJournal::open(&root)
+                .unwrap()
+                .events
+                .last()
+                .unwrap()
+                .event,
             EventKind::LaunchNotAdmitted
         );
     }
@@ -1984,12 +1991,23 @@ mod tests {
         );
         input.preexisting_runtime = true;
         let prepared = prepare_at(&root, input).unwrap();
-        finish_at(&root, &prepared.launch_id, false, generation("generation-1")).unwrap();
+        finish_at(
+            &root,
+            &prepared.launch_id,
+            false,
+            generation("generation-1"),
+        )
+        .unwrap();
 
         assert!(bindings_at(&root, "codex").unwrap().is_empty());
         let attributions = attributions_at(&root, "codex").unwrap();
-        let credential = attributions.get("conversation-1").expect("observed attribution");
-        assert_eq!(credential.credential_id.as_deref(), Some("credential-crispy"));
+        let credential = attributions
+            .get("conversation-1")
+            .expect("observed attribution");
+        assert_eq!(
+            credential.credential_id.as_deref(),
+            Some("credential-crispy")
+        );
         assert_eq!(credential.confidence, AttributionConfidence::Observed);
     }
 
@@ -2001,7 +2019,12 @@ mod tests {
         let root = root(&temp);
         let created = prepare_at(
             &root,
-            launch("launch-1", "session-1", Some("credential-a"), Some("conversation-1")),
+            launch(
+                "launch-1",
+                "session-1",
+                Some("credential-a"),
+                Some("conversation-1"),
+            ),
         )
         .unwrap();
         finish_at(&root, &created.launch_id, true, generation("generation-1")).unwrap();
@@ -2014,7 +2037,13 @@ mod tests {
         );
         reattach.preexisting_runtime = true;
         let reattached = prepare_at(&root, reattach).unwrap();
-        finish_at(&root, &reattached.launch_id, false, generation("generation-1")).unwrap();
+        finish_at(
+            &root,
+            &reattached.launch_id,
+            false,
+            generation("generation-1"),
+        )
+        .unwrap();
 
         let attributions = attributions_at(&root, "codex").unwrap();
         let credential = attributions.get("conversation-1").expect("attribution");
@@ -2040,7 +2069,13 @@ mod tests {
             );
             input.preexisting_runtime = true;
             let prepared = prepare_at(&root, input).unwrap();
-            finish_at(&root, &prepared.launch_id, false, generation("generation-1")).unwrap();
+            finish_at(
+                &root,
+                &prepared.launch_id,
+                false,
+                generation("generation-1"),
+            )
+            .unwrap();
         }
 
         let attributions = attributions_at(&root, "codex").unwrap();

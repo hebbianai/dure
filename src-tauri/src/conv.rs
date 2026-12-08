@@ -1,5 +1,5 @@
-use hebbian_bounded_process::{self as bounded_process, CommandSpec};
 use dure_provider_profile::transcript::claude_project_key;
+use hebbian_bounded_process::{self as bounded_process, CommandSpec};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
@@ -264,9 +264,13 @@ fn collect_codex(dir: &Path, cwd: &str, out: &mut Vec<(Conversation, Option<Stri
         if p.extension().and_then(|x| x.to_str()) != Some("jsonl") {
             continue;
         }
-        let Some(content) = read_bounded_text_prefix(&p, MAX_SESSION_FILE_BYTES) else { continue };
+        let Some(content) = read_bounded_text_prefix(&p, MAX_SESSION_FILE_BYTES) else {
+            continue;
+        };
         let first = content.lines().next().unwrap_or("");
-        let Ok(meta) = serde_json::from_str::<serde_json::Value>(first) else { continue };
+        let Ok(meta) = serde_json::from_str::<serde_json::Value>(first) else {
+            continue;
+        };
         if meta.pointer("/payload/cwd").and_then(|c| c.as_str()) != Some(cwd) {
             continue;
         }
@@ -274,7 +278,10 @@ fn collect_codex(dir: &Path, cwd: &str, out: &mut Vec<(Conversation, Option<Stri
         // 목록을 같은 제목으로 도배한다(2026-07-31 실측: 사용자 스레드 1개에
         // subagent 사본 6개). thread_source 도입 전 파일을 위해 source 객체의
         // subagent 키도 함께 본다.
-        if meta.pointer("/payload/thread_source").and_then(|v| v.as_str()) == Some("subagent")
+        if meta
+            .pointer("/payload/thread_source")
+            .and_then(|v| v.as_str())
+            == Some("subagent")
             || meta.pointer("/payload/source/subagent").is_some()
         {
             continue;
@@ -394,13 +401,11 @@ fn gemini_project_directories(cwd: &Path, root: &Path) -> Vec<PathBuf> {
                     if same_path(Path::new(project), &cwd) {
                         if let Some(slug) = slug.as_str().filter(|slug| {
                             !slug.is_empty()
-                                && slug
-                                    .chars()
-                                    .all(|character| {
-                                        character.is_ascii_lowercase()
-                                            || character.is_ascii_digit()
-                                            || character == '-'
-                                    })
+                                && slug.chars().all(|character| {
+                                    character.is_ascii_lowercase()
+                                        || character.is_ascii_digit()
+                                        || character == '-'
+                                })
                         }) {
                             push_unique_path(&mut directories, &mut seen, tmp.join(slug));
                         }
@@ -467,7 +472,10 @@ fn text_content(value: &Value) -> Option<String> {
 
 fn gemini_user_title(value: &Value) -> Option<String> {
     if value.get("type").and_then(Value::as_str) == Some("user") {
-        return value.get("content").and_then(text_content).map(|text| clip(&text));
+        return value
+            .get("content")
+            .and_then(text_content)
+            .map(|text| clip(&text));
     }
     value
         .get("messages")
@@ -720,10 +728,7 @@ fn grok_session(path: &Path, cwd: &Path) -> Option<Conversation> {
     let record = serde_json::from_str::<Value>(&content).ok()?;
     let id = record.pointer("/info/id").and_then(Value::as_str)?;
     let owner = record.pointer("/info/cwd").and_then(Value::as_str)?;
-    if !safe_conversation_id(id)
-        || !exact_uuid_identity(id)
-        || !same_path(Path::new(owner), cwd)
-    {
+    if !safe_conversation_id(id) || !exact_uuid_identity(id) || !same_path(Path::new(owner), cwd) {
         return None;
     }
     let hidden = record
@@ -822,11 +827,7 @@ fn parse_opencode_sessions(cwd: &Path, output: &[u8]) -> Vec<Conversation> {
                 .map(clip)
                 .filter(|title| !title.is_empty())
                 .unwrap_or_else(|| "OpenCode session".to_string());
-            let mtime = record
-                .get("updated")
-                .and_then(Value::as_u64)
-                .unwrap_or(0)
-                / 1000;
+            let mtime = record.get("updated").and_then(Value::as_u64).unwrap_or(0) / 1000;
             Some(Conversation {
                 id: id.to_string(),
                 title,
@@ -872,11 +873,9 @@ fn opencode_list_command(cwd: &Path) -> CommandSpec {
 pub fn list_opencode(cwd: &str) -> Vec<Conversation> {
     let cwd = Path::new(cwd);
     let command = opencode_list_command(cwd);
-    let Ok(output) = bounded_process::run(
-        &command,
-        PROVIDER_LIST_TIMEOUT,
-        MAX_PROVIDER_LIST_OUTPUT,
-    ) else {
+    let Ok(output) =
+        bounded_process::run(&command, PROVIDER_LIST_TIMEOUT, MAX_PROVIDER_LIST_OUTPUT)
+    else {
         return Vec::new();
     };
     if !output.status.success() || output.exceeded_limit {
@@ -913,10 +912,7 @@ pub fn list(
     provider: &str,
     credential_profile_root: Option<&Path>,
 ) -> Result<Vec<Conversation>, String> {
-    ensure_conversation_credential_profile_supported(
-        provider,
-        credential_profile_root.is_some(),
-    )?;
+    ensure_conversation_credential_profile_supported(provider, credential_profile_root.is_some())?;
     let default_root = |directory: &str| conversation_home().map(|home| home.join(directory));
     let conversations = match (provider, credential_profile_root) {
         ("claude", Some(root)) => list_claude_from_root(cwd, root),
@@ -1260,7 +1256,10 @@ mod tests {
                 .map(|conversation| conversation.id.clone())
                 .collect::<Vec<_>>()
         };
-        assert_eq!((ids(&local), ids(&remote)), (vec!["renamed".into()], vec!["renamed".into()]));
+        assert_eq!(
+            (ids(&local), ids(&remote)),
+            (vec!["renamed".into()], vec!["renamed".into()])
+        );
     }
 
     #[test]
@@ -1402,7 +1401,7 @@ mod tests {
     }
 
     #[test]
-fn codex_listing_skips_subagent_threads_and_merges_resumed_files() {
+    fn codex_listing_skips_subagent_threads_and_merges_resumed_files() {
         // subagent 스레드는 부모 히스토리를 첫 메시지째 복사한 내부 산물이다.
         let temporary = tempfile::tempdir().unwrap();
         let write = |name: &str, meta: serde_json::Value| {
@@ -1587,8 +1586,7 @@ fn codex_listing_skips_subagent_threads_and_merges_resumed_files() {
             .output()
             .unwrap();
         assert!(output.status.success());
-        let conversations =
-            serde_json::from_slice::<Vec<Conversation>>(&output.stdout).unwrap();
+        let conversations = serde_json::from_slice::<Vec<Conversation>>(&output.stdout).unwrap();
         assert_eq!(conversations.len(), 1);
         assert_eq!(conversations[0].id, "conversation-1");
         assert_eq!(conversations[0].title, "Resume this exact conversation");
@@ -1645,9 +1643,11 @@ fn codex_listing_skips_subagent_threads_and_merges_resumed_files() {
             vec![Conversation {
                 id: "selected".to_string(),
                 title: "selected".to_string(),
-                mtime: path_mtime_secs(&temporary.path().join(
-                    ".dure/accounts/codex-work/sessions/2026/08/30/rollout-selected.jsonl"
-                )),
+                mtime: path_mtime_secs(
+                    &temporary.path().join(
+                        ".dure/accounts/codex-work/sessions/2026/08/30/rollout-selected.jsonl"
+                    )
+                ),
             }]
         );
     }
@@ -1694,8 +1694,7 @@ fn codex_listing_skips_subagent_threads_and_merges_resumed_files() {
             .output()
             .unwrap();
         assert!(output.status.success());
-        let conversations =
-            serde_json::from_slice::<Vec<Conversation>>(&output.stdout).unwrap();
+        let conversations = serde_json::from_slice::<Vec<Conversation>>(&output.stdout).unwrap();
         assert_eq!(conversations.len(), 1);
         assert_eq!(conversations[0].id, "selected");
         assert_eq!(conversations[0].title, "selected");
@@ -1712,7 +1711,11 @@ fn codex_listing_skips_subagent_threads_and_merges_resumed_files() {
         let project = gemini.join("tmp/workspace");
         let chats = project.join("chats");
         fs::create_dir_all(&chats).unwrap();
-        fs::write(project.join(".project_root"), cwd.to_string_lossy().as_bytes()).unwrap();
+        fs::write(
+            project.join(".project_root"),
+            cwd.to_string_lossy().as_bytes(),
+        )
+        .unwrap();
         fs::write(
             chats.join("session-valid.jsonl"),
             concat!(
@@ -2015,7 +2018,11 @@ fn codex_listing_skips_subagent_threads_and_merges_resumed_files() {
         let project = temporary.path().join(".gemini/tmp/workspace");
         let chats = project.join("chats");
         fs::create_dir_all(&chats).unwrap();
-        fs::write(project.join(".project_root"), cwd.to_string_lossy().as_bytes()).unwrap();
+        fs::write(
+            project.join(".project_root"),
+            cwd.to_string_lossy().as_bytes(),
+        )
+        .unwrap();
         fs::write(
             chats.join("session-remote.jsonl"),
             concat!(

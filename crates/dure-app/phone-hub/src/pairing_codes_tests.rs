@@ -300,12 +300,25 @@ fn a_code_ends_with_its_time_on_either_clock() {
     let device = redeem(&codes, &code, redeemed_at).unwrap();
     let repeated = redeem(&codes, &code, redeemed_at.after(REPEAT_WINDOW - second)).unwrap();
     assert_eq!(repeated, device);
-    for late in one_clock_after(redeemed_at, REPEAT_WINDOW) {
-        assert!(matches!(
-            redeem(&codes, &code, late),
-            Err(Unredeemed::Refused)
-        ));
-    }
+    // A repeat outlives the code in memory only on the list, which keeps the
+    // wall clock alone: only the phone holding both secret and name gains from
+    // a clock set back.
+    let [monotonic_late, wall_late] = one_clock_after(redeemed_at, REPEAT_WINDOW);
+    assert!(matches!(
+        redeem(&codes, &code, wall_late),
+        Err(Unredeemed::Refused)
+    ));
+    assert_eq!(redeem(&codes, &code, monotonic_late).unwrap(), device);
+    assert!(matches!(
+        codes.redeem(
+            &registry,
+            &code.secret,
+            &named("name-2"),
+            "",
+            monotonic_late
+        ),
+        Err(Unredeemed::Refused)
+    ));
     assert_eq!(registry.load().unwrap(), [device]);
 }
 
@@ -330,8 +343,82 @@ fn only_the_latest_codes_are_kept() {
         codes.redeem(&registry, &code.secret, &named("name-1"), "", Moment::now())
     };
     assert!(matches!(redeem(&drawn[0]), Err(Unredeemed::Refused)));
-    assert!(redeem(&drawn[1]).is_ok());
+    let redeemed = redeem(&drawn[1]).unwrap();
     assert!(redeem(&drawn[MOST_CODES]).is_ok());
+
+    // Pushed out after it was redeemed, it is still the same phone's.
+    for _ in 0..MOST_CODES {
+        codes.draw("My phone".into()).unwrap();
+    }
+    assert_eq!(redeem(&drawn[1]).unwrap(), redeemed);
+}
+
+/// The answer was lost and the app quit, or the backend was replaced, before
+/// the phone asked again: it is still the same phone, and nobody else's.
+#[test]
+fn a_phone_repeats_its_redemption_after_the_hub_started_again() {
+    let root = tempfile::tempdir().unwrap();
+    let registry = DeviceRegistry::new(root.path());
+    let before = PairingCodes::default();
+    let code = before.draw("My phone".into()).unwrap();
+    let now = Moment::now();
+    let device = before
+        .redeem(&registry, &code.secret, &named("name-1"), "Pixel", now)
+        .unwrap();
+    let kept = std::fs::read_to_string(root.path().join("hub-devices.json")).unwrap();
+    assert!(!kept.contains(&code.secret), "the secret is not on disk");
+    assert!(!kept.contains("name-1"), "the name is not on disk");
+
+    let after = PairingCodes::default();
+    let redeem = |name: &str, at| after.redeem(&registry, &code.secret, &named(name), "", at);
+    assert_eq!(redeem("name-1", now).unwrap(), device);
+    assert!(matches!(redeem("name-2", now), Err(Unredeemed::Refused)));
+    assert!(matches!(
+        redeem("name-1", now.after(REPEAT_WINDOW)),
+        Err(Unredeemed::Refused)
+    ));
+    assert_eq!(registry.load().unwrap(), [device]);
+}
+
+/// A screen that draws a new code takes the old one back, and must never
+/// remove the phone that has just used it.
+#[test]
+fn only_a_code_nobody_redeemed_is_taken_back() {
+    let hub = hub();
+    let registry = hub.registry();
+
+    let unused = hub.codes.draw("My phone".into()).unwrap();
+    assert_eq!(
+        hub.codes.withdraw(&registry, &unused.device_id).unwrap(),
+        Withdrawal::Withdrawn
+    );
+    let late = redeem(&hub, &unused.secret, "name-1", "Phone");
+    assert!(is_clean_close(&late), "{late:?}");
+
+    let used = hub.codes.draw("My phone".into()).unwrap();
+    let (_, token) = redeem(&hub, &used.secret, "name-1", "Phone").unwrap();
+    assert_eq!(
+        hub.codes.withdraw(&registry, &used.device_id).unwrap(),
+        Withdrawal::Redeemed
+    );
+    assert_eq!(greet(&hub, &token).unwrap(), used.device_id);
+    assert_eq!(
+        redeem(&hub, &used.secret, "name-1", "Phone").unwrap().1,
+        token,
+        "the phone may still repeat it"
+    );
+
+    assert_eq!(
+        hub.codes.withdraw(&registry, "device_unknown").unwrap(),
+        Withdrawal::Gone
+    );
+    // Forgotten by a hub that started again, but on the list.
+    let restarted = PairingCodes::default();
+    assert_eq!(
+        restarted.withdraw(&registry, &used.device_id).unwrap(),
+        Withdrawal::Redeemed
+    );
+    assert_eq!(hub.devices(), ["test phone", "Phone"]);
 }
 
 /// The name is a stranger's text, and the person decides by it whether to keep

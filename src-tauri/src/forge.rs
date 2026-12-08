@@ -123,7 +123,9 @@ pub enum ForgeReview {
     /// The branch has no review yet. A fact, and the state the create button
     /// exists for — not a failure.
     None,
-    Unavailable { reason: ForgeUnavailable },
+    Unavailable {
+        reason: ForgeUnavailable,
+    },
 }
 
 /// The review open on this worktree's branch, if there is one.
@@ -452,7 +454,9 @@ mod tests {
 
     #[test]
     fn ordinary_logins_pass() {
-        for candidate in ["kattpish", "jay-hong", "a", "dana-l", "komojini", "a1-b2-c3"] {
+        for candidate in [
+            "kattpish", "jay-hong", "a", "dana-l", "komojini", "a1-b2-c3",
+        ] {
             assert!(is_argv_safe_login(candidate), "{candidate:?} 를 거절했다");
         }
     }

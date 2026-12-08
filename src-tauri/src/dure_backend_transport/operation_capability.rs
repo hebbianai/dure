@@ -58,9 +58,7 @@ pub(super) fn operation_capability(operation: &str) -> Option<&'static str> {
         | "provider_recovery.observe_usage"
         | "agent_recovery.read" => Some("account_recovery.v1"),
         "agent_recovery.waits" => Some("account_recovery.waits.v1"),
-        "agent_recovery.pin.get" | "agent_recovery.pin.put" => {
-            Some("account_recovery.boundary.v1")
-        }
+        "agent_recovery.pin.get" | "agent_recovery.pin.put" => Some("account_recovery.boundary.v1"),
         "browser.resource" => Some("browser.resource.v1"),
         "slack.connector" => Some("slack.connector.v1"),
         "agent_conversation.answer_pending" => Some("agent_conversation.answer_pending"),
@@ -130,6 +128,7 @@ pub(super) fn operation_capability(operation: &str) -> Option<&'static str> {
         | "phone_hub.enable"
         | "phone_hub.pair"
         | "phone_hub.draw_code"
+        | "phone_hub.withdraw_code"
         | "phone_hub.devices"
         | "phone_hub.revoke"
         | "phone_hub.alert"
@@ -147,6 +146,7 @@ mod tests {
             "phone_hub.enable",
             "phone_hub.pair",
             "phone_hub.draw_code",
+            "phone_hub.withdraw_code",
             "phone_hub.devices",
             "phone_hub.revoke",
             "phone_hub.alert",

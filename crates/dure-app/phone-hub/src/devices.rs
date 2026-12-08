@@ -53,8 +53,9 @@ struct DevicesFile {
 pub struct PairedDevice {
     pub device_id: String,
     pub label: String,
-    /// Who used a one-time code, and when: the only sign that someone else
-    /// used it first. Absent for a device registered when its code was drawn.
+    /// When a phone used a one-time code, and whether it has connected since:
+    /// the only sign that someone else used it first. Absent for a device
+    /// registered when its code was drawn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub redeemed: Option<Redeemed>,
 }
@@ -135,12 +136,14 @@ impl DeviceRegistry {
         device_id: String,
         label: String,
         at_ms: u64,
+        redemption: String,
     ) -> Result<DeviceToken, IdentityError> {
         self.add(DeviceToken {
             redeemed: Some(Redeemed {
                 at_ms,
                 connected: false,
             }),
+            redemption: Some(redemption),
             ..identity::mint_token(device_id, label)?
         })
     }

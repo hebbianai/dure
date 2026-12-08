@@ -134,7 +134,8 @@ mod tests {
         };
         store.write(&stored).unwrap();
         assert_eq!(store.read().unwrap(), stored);
-        let text = std::fs::read_to_string(directory.path().join("nested").join(FILE_NAME)).unwrap();
+        let text =
+            std::fs::read_to_string(directory.path().join("nested").join(FILE_NAME)).unwrap();
         assert!(text.contains("\"schema_version\": 1"), "{text}");
         assert!(text.contains("\"choice\": \"accepted\""), "{text}");
         #[cfg(unix)]
@@ -173,7 +174,10 @@ mod tests {
             std::fs::remove_file(&path).unwrap();
             std::os::unix::fs::symlink(&target, &path).unwrap();
             assert!(store.read().unwrap_err().contains("regular file"));
-            assert!(store.write(&Stored::default()).unwrap_err().contains("symlink"));
+            assert!(store
+                .write(&Stored::default())
+                .unwrap_err()
+                .contains("symlink"));
         }
     }
 }

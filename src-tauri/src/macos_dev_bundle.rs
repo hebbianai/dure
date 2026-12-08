@@ -144,10 +144,7 @@ fn prepare_dev_bundle(
         product_name,
         bundle_identifier,
     )?;
-    write_file_atomically(
-        &resource_root.join(DEV_BUNDLE_ICON_FILE),
-        DEV_BUNDLE_ICON,
-    )?;
+    write_file_atomically(&resource_root.join(DEV_BUNDLE_ICON_FILE), DEV_BUNDLE_ICON)?;
     for configured in external_bins {
         let name = Path::new(configured).file_name().ok_or_else(|| {
             io::Error::new(
@@ -654,15 +651,14 @@ mod tests {
             .unwrap()
             .set_modified(UNIX_EPOCH)
             .unwrap();
-        assert_eq!(fs::metadata(&bundle).unwrap().modified().unwrap(), UNIX_EPOCH);
-
-        let refreshed =
-            prepare_dev_bundle(&executable, "Dure", IDENTIFIER, &[], KEY).unwrap();
-
         assert_eq!(
-            refreshed.executable,
-            bundle.join("Contents/MacOS/dure")
+            fs::metadata(&bundle).unwrap().modified().unwrap(),
+            UNIX_EPOCH
         );
+
+        let refreshed = prepare_dev_bundle(&executable, "Dure", IDENTIFIER, &[], KEY).unwrap();
+
+        assert_eq!(refreshed.executable, bundle.join("Contents/MacOS/dure"));
         assert!(
             fs::metadata(&bundle).unwrap().modified().unwrap() > UNIX_EPOCH,
             "the ready bundle generation must be visible to Launch Services"
@@ -678,8 +674,7 @@ mod tests {
         fs::create_dir(root.path().join(DEV_BUNDLE_ROOT)).unwrap();
         symlink(outside.path(), root.path().join(DEV_BUNDLE_ROOT).join(KEY)).unwrap();
 
-        let error =
-            prepare_dev_bundle(&executable, "Dure", IDENTIFIER, &[], KEY).unwrap_err();
+        let error = prepare_dev_bundle(&executable, "Dure", IDENTIFIER, &[], KEY).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
         assert!(!outside.path().join(DEV_BUNDLE_NAME).exists());
     }
@@ -701,10 +696,12 @@ mod tests {
         fs::create_dir_all(&contents).unwrap();
         symlink(outside.path(), contents.join("Resources")).unwrap();
 
-        let error =
-            prepare_dev_bundle(&executable, "Dure", IDENTIFIER, &[], KEY).unwrap_err();
+        let error = prepare_dev_bundle(&executable, "Dure", IDENTIFIER, &[], KEY).unwrap_err();
 
         assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
-        assert_eq!(fs::read_link(contents.join("Resources")).unwrap(), outside.path());
+        assert_eq!(
+            fs::read_link(contents.join("Resources")).unwrap(),
+            outside.path()
+        );
     }
 }

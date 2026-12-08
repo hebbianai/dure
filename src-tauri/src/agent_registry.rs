@@ -115,13 +115,16 @@ pub(crate) fn publish_guarded(
     // Empty-over-non-empty guard: refuse to overwrite a populated registry with an empty one
     let is_empty = |value: &serde_json::Value| -> bool {
         if let Some(obj) = value.as_object() {
-            let has_agents = obj.get("agents")
+            let has_agents = obj
+                .get("agents")
                 .and_then(|a| a.as_array())
                 .is_some_and(|a| !a.is_empty());
-            let has_projects = obj.get("projects")
+            let has_projects = obj
+                .get("projects")
                 .and_then(|p| p.as_array())
                 .is_some_and(|p| !p.is_empty());
-            let has_ssh_hosts = obj.get("sshHosts")
+            let has_ssh_hosts = obj
+                .get("sshHosts")
                 .and_then(|s| s.as_array())
                 .is_some_and(|s| !s.is_empty());
 
@@ -137,12 +140,13 @@ pub(crate) fn publish_guarded(
                 if is_empty(&parsed) && !is_empty(&existing_value) {
                     // Save the rejected empty registry for inspection
                     if let Some(backup_path) = destination.parent() {
-                        let _ = std::fs::write(
-                            backup_path.join(".agents.json.rejected-empty"),
-                            json
-                        );
+                        let _ =
+                            std::fs::write(backup_path.join(".agents.json.rejected-empty"), json);
                     }
-                    return Err("Refusing to overwrite populated agent registry with empty registry".to_string());
+                    return Err(
+                        "Refusing to overwrite populated agent registry with empty registry"
+                            .to_string(),
+                    );
                 }
             }
         }
@@ -243,7 +247,9 @@ mod tests {
         let result = publish(&destination, empty);
 
         assert!(result.is_err());
-        assert!(result.unwrap_err().contains("Refusing to overwrite populated agent registry"));
+        assert!(result
+            .unwrap_err()
+            .contains("Refusing to overwrite populated agent registry"));
 
         // Verify the original content is preserved
         let content = std::fs::read_to_string(&destination).unwrap();

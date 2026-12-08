@@ -138,7 +138,9 @@ fn exact_file(
     let digest = sha256_hex(contents.as_bytes());
     Ok(PlannedRemoteFile {
         exact_path: home
-            .join_relative(&format!("{REMOTE_INTEGRATION_ROOT}/{category}/{digest}.{extension}"))
+            .join_relative(&format!(
+                "{REMOTE_INTEGRATION_ROOT}/{category}/{digest}.{extension}"
+            ))
             .map_err(|error| format!("remote_provider_integration_invalid: {error}"))?,
         contents,
         mode,
@@ -172,7 +174,14 @@ fn claude_publication_plan(
     let mut settings = serde_json::to_vec_pretty(&document)
         .map_err(|error| format!("remote_provider_integration_invalid: {error}"))?;
     settings.push(b'\n');
-    let settings = exact_file(runtime.home(), "claude/settings", "json", settings, 0o600, false)?;
+    let settings = exact_file(
+        runtime.home(),
+        "claude/settings",
+        "json",
+        settings,
+        0o600,
+        false,
+    )?;
     Ok(ClaudePublicationPlan { hook, settings })
 }
 
@@ -371,10 +380,9 @@ pub(crate) fn launch_command(
             } else {
                 dure_provider_adapter::provider_runtime_integration_arguments
             };
-            render(&provider_id, integration)
-                .map_err(|error| {
-                    format!("remote_provider_integration_invalid: {}", error.as_str())
-                })?
+            render(&provider_id, integration).map_err(|error| {
+                format!("remote_provider_integration_invalid: {}", error.as_str())
+            })?
         }
         None => Vec::new(),
     };
@@ -797,7 +805,10 @@ sys.stdout.buffer.write(len(reply).to_bytes(4, 'big') + reply)
             .hook
             .contents
             .contains("versions/build-1/bin/hmux-runtime"));
-        assert!(first.settings.contents.contains(first.hook.exact_path.as_str()));
+        assert!(first
+            .settings
+            .contents
+            .contains(first.hook.exact_path.as_str()));
         assert!(!first.settings.contents.contains("--hmux-direct"));
         assert!(!first.settings.contents.contains("127.0.0.1"));
         assert_eq!(first.hook.mode, 0o700);
@@ -862,8 +873,11 @@ sys.stdout.buffer.write(len(reply).to_bytes(4, 'big') + reply)
         // Materialize the remote plan in a disposable direct-exec fixture.
         let hook_path = std::path::PathBuf::from(plan.hook.exact_path.to_string());
         std::fs::create_dir_all(hook_path.parent().unwrap()).unwrap();
-        std::fs::write(&hook_path, "#!/bin/sh\nprintf '%s\\n' remote-hook-ran \"$@\"\n")
-            .unwrap();
+        std::fs::write(
+            &hook_path,
+            "#!/bin/sh\nprintf '%s\\n' remote-hook-ran \"$@\"\n",
+        )
+        .unwrap();
         std::fs::set_permissions(&hook_path, std::fs::Permissions::from_mode(0o700)).unwrap();
         let settings: serde_json::Value = serde_json::from_str(&plan.settings.contents).unwrap();
         for event in [

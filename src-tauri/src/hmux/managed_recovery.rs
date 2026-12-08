@@ -237,8 +237,12 @@ fn admission_request(
     let permission_mode = launch.permission_mode;
     let credential_id = launch.credential_id.as_deref();
     if let ManagedLaunchIntent::ExactResume { conversation_id } = &intent {
-        crate::managed_provider_launch::exact_command(provider_id, permission_mode, conversation_id)
-            .ok_or("managed_recovery_launch_invalid")?;
+        crate::managed_provider_launch::exact_command(
+            provider_id,
+            permission_mode,
+            conversation_id,
+        )
+        .ok_or("managed_recovery_launch_invalid")?;
     }
     let provider_state_environment = resolve_managed_provider_state_environment(
         provider_id,
@@ -442,7 +446,8 @@ pub(super) fn execute<R: tauri::Runtime>(
                 }
             };
             let admission = if request.require_socket_owner_absent {
-                admission.requiring_socket_owner_absence()
+                admission
+                    .requiring_socket_owner_absence()
                     .map_err(|error| format!("managed_recovery_refused:{error}"))?
             } else {
                 admission
@@ -538,11 +543,9 @@ mod tests {
         let mut request = missing_source_plan_request();
         request.expected_source_fence = None;
 
-        assert!(
-            plan_missing_source(&request, None)
-                .unwrap_err()
-                .starts_with("managed_recovery_source_fence_invalid:")
-        );
+        assert!(plan_missing_source(&request, None)
+            .unwrap_err()
+            .starts_with("managed_recovery_source_fence_invalid:"));
     }
 
     fn missing_source_exact_resume_request() -> RecoveryExecutionRequest {
@@ -624,11 +627,9 @@ mod tests {
             terminal_epoch: "terminal-1".to_string(),
         };
 
-        assert!(replacement_presentation(
-            &LocalSessionCatalog::new(state.path()),
-            &target,
-        )
-        .is_none());
+        assert!(
+            replacement_presentation(&LocalSessionCatalog::new(state.path()), &target,).is_none()
+        );
     }
 
     #[test]

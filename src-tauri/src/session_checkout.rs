@@ -23,7 +23,8 @@ static STORE: OnceCell<SqliteDomainStore> = OnceCell::const_new();
 async fn store() -> Result<SqliteDomainStore, SessionCheckoutError> {
     STORE
         .get_or_try_init(|| async {
-            let (root, _) = crate::app_home::app_root_resolution().map_err(std::io::Error::other)?;
+            let (root, _) =
+                crate::app_home::app_root_resolution().map_err(std::io::Error::other)?;
             dure_session_runtime::host_command::open_application_store(&root).await
         })
         .await
@@ -118,9 +119,7 @@ pub(crate) async fn reconcile_checkout<R: tauri::Runtime>(
     let catalog = hmux_client::LocalSessionCatalog::from_environment()?;
     dure_session_runtime::reconcile_catalog_checkout_users(
         store().await?,
-        move || {
-            runtime_executable(&app).map_err(|error| std::io::Error::other(error).into())
-        },
+        move || runtime_executable(&app).map_err(|error| std::io::Error::other(error).into()),
         catalog,
         registration,
     )

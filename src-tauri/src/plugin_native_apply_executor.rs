@@ -2,20 +2,19 @@ use std::error::Error;
 use std::fmt;
 
 use dure_app::{
-    AgentNativePluginCliCommandV2, AgentNativePluginMarketplaceSourceV2, DomainStoreErrorV1,
-    OperationEventIdV1, OperationIdV1, PluginApplyCompensationLinkV2,
-    PluginApplyCompensationPlanErrorV2, PluginApplyExecutionDecisionErrorV2,
-    PluginApplyJournalEventBodyV2, PluginApplyJournalEventV2, PluginApplyJournalReceiptV2,
-    PluginApplyJournalStateV2, PluginApplyJournalStore, PluginApplyRecoveryDirectiveV2,
-    PluginApplyRecoveryStrategyV2, PluginApplyStepCompletionV2, PluginApplyStepV2,
-    PluginNativeApplyAuthorityStore,
-    PluginNativeCheckpointReconciliationV2, PluginNativeExistingOwnershipV2,
-    PluginTargetStateDigestV2, compile_agent_native_plugin_cli_invocation,
-    complete_plugin_apply_step, create_plugin_apply_compensation_started_event,
-    plan_plugin_apply_compensation, plugin_apply_compensation_identity,
-    plugin_native_ownership_target, prepare_plugin_apply_step, reconcile_plugin_apply_step,
-    select_plugin_apply_recovery, validate_plugin_apply_compensation_child,
-    validate_plugin_apply_compensation_completion, validate_plugin_apply_compensation_link,
+    compile_agent_native_plugin_cli_invocation, complete_plugin_apply_step,
+    create_plugin_apply_compensation_started_event, plan_plugin_apply_compensation,
+    plugin_apply_compensation_identity, plugin_native_ownership_target, prepare_plugin_apply_step,
+    reconcile_plugin_apply_step, select_plugin_apply_recovery,
+    validate_plugin_apply_compensation_child, validate_plugin_apply_compensation_completion,
+    validate_plugin_apply_compensation_link, AgentNativePluginCliCommandV2,
+    AgentNativePluginMarketplaceSourceV2, DomainStoreErrorV1, OperationEventIdV1, OperationIdV1,
+    PluginApplyCompensationLinkV2, PluginApplyCompensationPlanErrorV2,
+    PluginApplyExecutionDecisionErrorV2, PluginApplyJournalEventBodyV2, PluginApplyJournalEventV2,
+    PluginApplyJournalReceiptV2, PluginApplyJournalStateV2, PluginApplyJournalStore,
+    PluginApplyRecoveryDirectiveV2, PluginApplyRecoveryStrategyV2, PluginApplyStepCompletionV2,
+    PluginApplyStepV2, PluginNativeApplyAuthorityStore, PluginNativeCheckpointReconciliationV2,
+    PluginNativeExistingOwnershipV2, PluginTargetStateDigestV2,
 };
 
 use crate::plugin_native_cli::{PluginNativeCliHostContext, PluginNativeCliPrepareError};
@@ -217,11 +216,14 @@ async fn advance_plugin_native_apply<
                     .ok_or(PluginNativeApplyExecutorError::InvalidStepIndex)?;
                 require_mutation(step)?;
                 let ownership = ownership_for_step(store, &receipt, step).await?;
-                let before = inspect_bound_plugin_native_cli_target(PluginNativeCliInspection {
-                    step,
-                    marketplace_source: request.marketplace_source,
-                    host: request.host,
-                }, execution_targets)
+                let before = inspect_bound_plugin_native_cli_target(
+                    PluginNativeCliInspection {
+                        step,
+                        marketplace_source: request.marketplace_source,
+                        host: request.host,
+                    },
+                    execution_targets,
+                )
                 .map_err(PluginNativeApplyExecutorError::Inspection)?;
                 execution_targets
                     .validate(request.host)
@@ -247,11 +249,14 @@ async fn advance_plugin_native_apply<
                 .map_err(PluginNativeApplyExecutorError::TargetBinding)?;
                 let execution = execute_bound_plugin_native_cli_command(&prepared)
                     .map_err(PluginNativeApplyExecutorError::TargetBinding)?;
-                let after = inspect_bound_plugin_native_cli_target(PluginNativeCliInspection {
-                    step,
-                    marketplace_source: request.marketplace_source,
-                    host: request.host,
-                }, execution_targets)
+                let after = inspect_bound_plugin_native_cli_target(
+                    PluginNativeCliInspection {
+                        step,
+                        marketplace_source: request.marketplace_source,
+                        host: request.host,
+                    },
+                    execution_targets,
+                )
                 .map_err(PluginNativeApplyExecutorError::Inspection)?;
                 execution_targets
                     .validate(request.host)
@@ -277,11 +282,14 @@ async fn advance_plugin_native_apply<
                     .ok_or(PluginNativeApplyExecutorError::InvalidStepIndex)?;
                 require_mutation(step)?;
                 let ownership = ownership_for_step(store, &receipt, step).await?;
-                let observed = inspect_bound_plugin_native_cli_target(PluginNativeCliInspection {
-                    step,
-                    marketplace_source: request.marketplace_source,
-                    host: request.host,
-                }, execution_targets)
+                let observed = inspect_bound_plugin_native_cli_target(
+                    PluginNativeCliInspection {
+                        step,
+                        marketplace_source: request.marketplace_source,
+                        host: request.host,
+                    },
+                    execution_targets,
+                )
                 .map_err(PluginNativeApplyExecutorError::Inspection)?;
                 execution_targets
                     .validate(request.host)
@@ -302,9 +310,8 @@ async fn advance_plugin_native_apply<
                 ));
             }
             PluginApplyRecoveryDirectiveV2::CompensateOwned { .. } => {
-                let steps =
-                    plan_plugin_apply_compensation(&receipt, request.marketplace_source)
-                        .map_err(PluginNativeApplyExecutorError::CompensationPlan)?;
+                let steps = plan_plugin_apply_compensation(&receipt, request.marketplace_source)
+                    .map_err(PluginNativeApplyExecutorError::CompensationPlan)?;
                 let (operation_id, idempotency_key) =
                     plugin_apply_compensation_identity(&receipt.operation_id)
                         .map_err(PluginNativeApplyExecutorError::CompensationPlan)?;
@@ -388,13 +395,11 @@ async fn advance_plugin_native_apply<
                 }
             }
             PluginApplyRecoveryDirectiveV2::None => {
-                return Ok(
-                    if receipt.state == PluginApplyJournalStateV2::Compensated {
-                        PluginNativeApplyExecutorOutcomeV2::Compensated(receipt)
-                    } else {
-                        PluginNativeApplyExecutorOutcomeV2::Succeeded(receipt)
-                    },
-                );
+                return Ok(if receipt.state == PluginApplyJournalStateV2::Compensated {
+                    PluginNativeApplyExecutorOutcomeV2::Compensated(receipt)
+                } else {
+                    PluginNativeApplyExecutorOutcomeV2::Succeeded(receipt)
+                });
             }
         }
     }
@@ -452,9 +457,7 @@ async fn ownership_for_step<S: PluginApplyJournalStore>(
     Ok(ownership)
 }
 
-async fn validated_target_leases<
-    S: PluginApplyJournalStore + PluginNativeApplyAuthorityStore,
->(
+async fn validated_target_leases<S: PluginApplyJournalStore + PluginNativeApplyAuthorityStore>(
     store: &S,
     receipt: &PluginApplyJournalReceiptV2,
     request: &PluginNativeApplyExecutorRequest<'_>,
@@ -488,10 +491,7 @@ async fn validate_locked_target_leases<
         .validate_bindings(receipt.target_bindings.as_deref())
         .map_err(PluginNativeApplyExecutorError::TargetBinding)?;
     store
-        .validate_plugin_native_target_bindings(
-            &receipt.operation_id,
-            execution_targets.bindings(),
-        )
+        .validate_plugin_native_target_bindings(&receipt.operation_id, execution_targets.bindings())
         .await
         .map_err(PluginNativeApplyExecutorError::Store)?;
     execution_targets

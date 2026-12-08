@@ -3,8 +3,8 @@ use crate::hmux::{ambiguous_provider_resume_recipe, verified_resurrection_recipe
 use base64::Engine;
 use hmux_client::recovery_journal::standalone_launch;
 use hmux_client::{
-    StandaloneRecipeRequirement, StandaloneRecoveryCreateIdentity, StandaloneUpgradeDecision,
-    StandaloneUpgradePolicyInput, evaluate_standalone_upgrade_policy,
+    evaluate_standalone_upgrade_policy, StandaloneRecipeRequirement,
+    StandaloneRecoveryCreateIdentity, StandaloneUpgradeDecision, StandaloneUpgradePolicyInput,
 };
 
 pub(super) fn prepare<R: tauri::Runtime>(
@@ -54,18 +54,17 @@ pub(super) fn prepare<R: tauri::Runtime>(
             source_lock,
         ));
     }
-    let create =
-        match standalone_launch::read_for_session(catalog, &source, decode_launch)? {
-            Some(create) => create,
-            None => {
-                let Some(recipe) =
-                    verified_resurrection_recipe(catalog.discovery_root(), &request.session_name)
-                else {
-                    return Ok(refuse("verified_resurrection_recipe_required", false));
-                };
-                recipe.to_create_request().map_err(message)?
-            }
-        };
+    let create = match standalone_launch::read_for_session(catalog, &source, decode_launch)? {
+        Some(create) => create,
+        None => {
+            let Some(recipe) =
+                verified_resurrection_recipe(catalog.discovery_root(), &request.session_name)
+            else {
+                return Ok(refuse("verified_resurrection_recipe_required", false));
+            };
+            recipe.to_create_request().map_err(message)?
+        }
+    };
     if let Some(reason) = ambiguous_provider_resume_recipe(create.command()) {
         return Ok(refuse(reason, false));
     }

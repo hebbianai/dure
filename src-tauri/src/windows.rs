@@ -405,9 +405,7 @@ mod tests {
         assert!(super::WINDOWS_FEATURES.contains(&"windows.desktop-native-v1"));
         assert!(super::WINDOWS_FEATURES.contains(&"git.remote-checkout-helper-v1"));
         assert!(super::WINDOWS_FEATURES.contains(&"hmux.terminal-state-binary-v1"));
-        assert!(
-            super::WINDOWS_FEATURES.contains(&"hmux.standalone-terminal-surface-v1")
-        );
+        assert!(super::WINDOWS_FEATURES.contains(&"hmux.standalone-terminal-surface-v1"));
         assert!(super::WINDOWS_FEATURES.contains(&"hmux.managed-create-advance-v1"));
         assert!(super::WINDOWS_FEATURES.contains(&"hmux.managed-create-chain-stop-v2"));
         assert!(super::WINDOWS_FEATURES.contains(&"hmux.managed-shell-v1"));

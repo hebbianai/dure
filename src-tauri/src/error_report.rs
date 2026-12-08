@@ -27,11 +27,7 @@ const INCIDENT_FIELDS: &[&str] = &[
 const ERROR_FIELDS: &[&str] = &["name", "message", "stack"];
 const DIAGNOSTIC_FIELDS: &[&str] = &["kind", "code", "reference"];
 const REPRODUCTION_FIELDS: &[&str] = &["notes"];
-const PRIVACY_FIELDS: &[&str] = &[
-    "redactionVersion",
-    "redactionMarker",
-    "excludedByDefault",
-];
+const PRIVACY_FIELDS: &[&str] = &["redactionVersion", "redactionMarker", "excludedByDefault"];
 const EXCLUDED_BY_DEFAULT: &[&str] = &[
     "terminal_scrollback",
     "prompts",
@@ -51,20 +47,13 @@ pub(crate) fn save_error_report_bundle(path: String, bundle: Value) -> Result<()
 
 fn validate_bundle(bundle: &Value) -> Result<Vec<u8>, String> {
     let object = object_with_fields(bundle, TOP_LEVEL_FIELDS, "bundle")?;
-    if object
-        .get("schemaVersion")
-        .and_then(Value::as_u64)
-        != Some(ERROR_REPORT_SCHEMA_VERSION)
+    if object.get("schemaVersion").and_then(Value::as_u64) != Some(ERROR_REPORT_SCHEMA_VERSION)
         || object.get("kind").and_then(Value::as_str) != Some(ERROR_REPORT_KIND)
     {
         return Err("Error report bundle schema is unsupported".into());
     }
     required_string(object.get("createdAt"), "createdAt")?;
-    let app = object_with_fields(
-        object.get("app").unwrap_or(&Value::Null),
-        APP_FIELDS,
-        "app",
-    )?;
+    let app = object_with_fields(object.get("app").unwrap_or(&Value::Null), APP_FIELDS, "app")?;
     required_string(app.get("frontendBuildId"), "frontendBuildId")?;
     required_string(app.get("channel"), "channel")?;
     validate_incident(object.get("incident").unwrap_or(&Value::Null))?;
@@ -96,9 +85,7 @@ fn object_with_fields<'a>(
         .keys()
         .any(|field| !allowed.contains(&field.as_str()))
     {
-        return Err(format!(
-            "Error report {label} has an unsupported field"
-        ));
+        return Err(format!("Error report {label} has an unsupported field"));
     }
     Ok(object)
 }
@@ -142,8 +129,7 @@ fn validate_diagnostics(value: &Value) -> Result<(), String> {
         .as_array()
         .ok_or_else(|| "Error report diagnostics must be an array".to_string())?;
     for diagnostic in diagnostics {
-        let diagnostic =
-            object_with_fields(diagnostic, DIAGNOSTIC_FIELDS, "diagnostic reference")?;
+        let diagnostic = object_with_fields(diagnostic, DIAGNOSTIC_FIELDS, "diagnostic reference")?;
         let kind = required_string(diagnostic.get("kind"), "diagnostic kind")?;
         if !matches!(kind, "backend_receipt" | "hmux_connection" | "render") {
             return Err("Error report diagnostic kind is unsupported".into());
@@ -189,7 +175,9 @@ fn validate_destination(path: &Path) -> Result<&Path, String> {
     let parent = path
         .parent()
         .ok_or_else(|| "Error report destination has no parent directory".to_string())?;
-    let parent_metadata = parent.symlink_metadata().map_err(|error| error.to_string())?;
+    let parent_metadata = parent
+        .symlink_metadata()
+        .map_err(|error| error.to_string())?;
     if !parent_metadata.is_dir() {
         return Err("Error report destination directory is unavailable".into());
     }
@@ -324,10 +312,7 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            assert_eq!(
-                path.metadata().unwrap().permissions().mode() & 0o777,
-                0o600
-            );
+            assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
         }
     }
 
@@ -352,9 +337,11 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let mut unknown = bundle();
         unknown["rawTerminal"] = Value::from("secret");
-        assert!(save_bundle(&directory.path().join("unknown.json"), &unknown)
-            .unwrap_err()
-            .contains("unsupported"));
+        assert!(
+            save_bundle(&directory.path().join("unknown.json"), &unknown)
+                .unwrap_err()
+                .contains("unsupported")
+        );
         let mut nested = bundle();
         nested["incident"]["rawTerminal"] = Value::from("secret");
         assert!(save_bundle(&directory.path().join("nested.json"), &nested)
@@ -363,9 +350,11 @@ mod tests {
 
         let mut oversized = bundle();
         oversized["reproduction"]["notes"] = Value::from("x".repeat(MAX_REPORT_BYTES));
-        assert!(save_bundle(&directory.path().join("large.json"), &oversized)
-            .unwrap_err()
-            .contains("size"));
+        assert!(
+            save_bundle(&directory.path().join("large.json"), &oversized)
+                .unwrap_err()
+                .contains("size")
+        );
     }
 
     #[cfg(unix)]

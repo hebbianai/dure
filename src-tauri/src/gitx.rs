@@ -32,7 +32,10 @@ pub struct GitStatus {
 /// Parse `git status --porcelain=v2 --branch` output.
 /// Shared by local and remote (over ssh) status checks.
 pub fn parse_porcelain_v2(s: &str) -> GitStatus {
-    let mut st = GitStatus { is_repo: true, ..Default::default() };
+    let mut st = GitStatus {
+        is_repo: true,
+        ..Default::default()
+    };
     for line in s.lines() {
         if let Some(rest) = line.strip_prefix("# branch.head ") {
             st.branch = rest.trim().to_string();
@@ -68,9 +71,7 @@ pub(crate) fn run_git(repo: &str, args: &[&str]) -> Result<String, String> {
     let mut command = Command::new("git");
     command.arg("-C").arg(repo).args(args);
     scrub_git_environment(&mut command);
-    let out = command
-        .output()
-        .map_err(|e| format!("git: {e}"))?;
+    let out = command.output().map_err(|e| format!("git: {e}"))?;
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).into_owned());
     }
@@ -79,7 +80,15 @@ pub(crate) fn run_git(repo: &str, args: &[&str]) -> Result<String, String> {
 
 pub fn status(path: &str) -> GitStatus {
     // Observing status must not refresh/write the index or contend with agent writes.
-    match run_git(path, &["--no-optional-locks", "status", "--porcelain=v2", "--branch"]) {
+    match run_git(
+        path,
+        &[
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v2",
+            "--branch",
+        ],
+    ) {
         Ok(out) => parse_porcelain_v2(&out),
         Err(_) => GitStatus::default(),
     }
@@ -101,7 +110,11 @@ pub fn exec(repo: &str, args: &[String]) -> ExecOut {
             stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
             code: out.status.code().unwrap_or(-1),
         },
-        Err(e) => ExecOut { stdout: String::new(), stderr: format!("git: {e}"), code: -1 },
+        Err(e) => ExecOut {
+            stdout: String::new(),
+            stderr: format!("git: {e}"),
+            code: -1,
+        },
     }
 }
 
@@ -129,12 +142,16 @@ pub(crate) fn exec_bounded(repo: &str, args: &[String], timeout_ms: u64) -> Exec
             stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
             code: output.status.code().unwrap_or(-1),
         },
-        Err(crate::provider_preflight::CommandFailure::Timeout) => {
-            ExecOut { stdout: String::new(), stderr: "git_exec_timeout".to_string(), code: -1 }
-        }
-        Err(crate::provider_preflight::CommandFailure::Failed(e)) => {
-            ExecOut { stdout: String::new(), stderr: format!("git: {e}"), code: -1 }
-        }
+        Err(crate::provider_preflight::CommandFailure::Timeout) => ExecOut {
+            stdout: String::new(),
+            stderr: "git_exec_timeout".to_string(),
+            code: -1,
+        },
+        Err(crate::provider_preflight::CommandFailure::Failed(e)) => ExecOut {
+            stdout: String::new(),
+            stderr: format!("git: {e}"),
+            code: -1,
+        },
     }
 }
 
@@ -160,7 +177,10 @@ const DEFAULT_WORKTREE_ROOT: &str = ".worktrees";
 /// 절대 경로와 `..`로 레포 밖 임의 지점까지 올라가는 입력을 잘라낸다.
 /// `../` 한 겹(레포의 형제 디렉터리)은 허용된 선택지다.
 fn normalize_worktree_root(root: Option<&str>) -> String {
-    let raw = root.map(str::trim).filter(|r| !r.is_empty()).unwrap_or(DEFAULT_WORKTREE_ROOT);
+    let raw = root
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
+        .unwrap_or(DEFAULT_WORKTREE_ROOT);
     let portable = raw.replace('\\', "/");
     if portable.starts_with('/')
         || portable
@@ -189,7 +209,11 @@ fn normalize_worktree_root(root: Option<&str>) -> String {
             }
         }
     }
-    if parts.is_empty() { DEFAULT_WORKTREE_ROOT.to_string() } else { parts.join("/") }
+    if parts.is_empty() {
+        DEFAULT_WORKTREE_ROOT.to_string()
+    } else {
+        parts.join("/")
+    }
 }
 
 /// 루트가 레포 안인가 — 밖이면 info/exclude에 넣을 대상이 아니다.
@@ -277,7 +301,10 @@ pub struct BranchInfo {
 
 /// 로컬 저장소의 브랜치 목록 + 각 브랜치가 체크아웃된 워크트리 경로.
 pub fn list_branches(repo: &str) -> Result<Vec<BranchInfo>, String> {
-    let names = run_git(repo, &["for-each-ref", "--format=%(refname:short)", "refs/heads"])?;
+    let names = run_git(
+        repo,
+        &["for-each-ref", "--format=%(refname:short)", "refs/heads"],
+    )?;
     let wt = run_git(repo, &["worktree", "list", "--porcelain"])?;
     let mut at: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     let mut cur: Option<String> = None;
@@ -293,7 +320,10 @@ pub fn list_branches(repo: &str) -> Result<Vec<BranchInfo>, String> {
     Ok(names
         .lines()
         .filter(|l| !l.is_empty())
-        .map(|n| BranchInfo { name: n.to_string(), checked_out_at: at.get(n).cloned() })
+        .map(|n| BranchInfo {
+            name: n.to_string(),
+            checked_out_at: at.get(n).cloned(),
+        })
         .collect())
 }
 
@@ -329,7 +359,10 @@ pub fn parse_branches(output: &str) -> Vec<BranchInfo> {
         .into_iter()
         .map(|name| {
             let checked_out_at = at.get(&name).cloned();
-            BranchInfo { name, checked_out_at }
+            BranchInfo {
+                name,
+                checked_out_at,
+            }
         })
         .collect()
 }
@@ -375,7 +408,9 @@ fn validate_registered_worktree(repo: &str, wt_path: &str) -> Result<(), String>
     {
         Ok(())
     } else {
-        Err(format!("The adoption target is not a registered worktree: {wt_path}"))
+        Err(format!(
+            "The adoption target is not a registered worktree: {wt_path}"
+        ))
     }
 }
 
@@ -388,7 +423,11 @@ pub fn provision_worktree(plan: &WorktreeProvisionPlan) -> Result<WorktreeInfo, 
             let wt = derived_local_worktree_path(repo, &plan.branch, plan.worktree_root.as_deref());
             ensure_worktrees_scaffold(repo, plan.worktree_root.as_deref())?;
             let _ = run_git(repo, &["worktree", "prune"]);
-            let base = plan.base_ref.as_deref().map(str::trim).filter(|s| !s.is_empty());
+            let base = plan
+                .base_ref
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
             if let Some(b) = base {
                 let spec = format!("{b}^{{commit}}");
                 run_git(repo, &["rev-parse", "--verify", "--quiet", &spec])
@@ -399,14 +438,23 @@ pub fn provision_worktree(plan: &WorktreeProvisionPlan) -> Result<WorktreeInfo, 
                 args.push(b);
             }
             run_git(repo, &args)?;
-            Ok(WorktreeInfo { branch: worktree_actual_branch(&wt), path: wt })
+            Ok(WorktreeInfo {
+                branch: worktree_actual_branch(&wt),
+                path: wt,
+            })
         }
         WorktreeAction::CheckoutExistingBranch => {
             let wt = derived_local_worktree_path(repo, &plan.branch, plan.worktree_root.as_deref());
             ensure_worktrees_scaffold(repo, plan.worktree_root.as_deref())?;
             let _ = run_git(repo, &["worktree", "prune"]);
-            run_git(repo, &["worktree", "add", wt.as_str(), plan.branch.as_str()])?;
-            Ok(WorktreeInfo { branch: worktree_actual_branch(&wt), path: wt })
+            run_git(
+                repo,
+                &["worktree", "add", wt.as_str(), plan.branch.as_str()],
+            )?;
+            Ok(WorktreeInfo {
+                branch: worktree_actual_branch(&wt),
+                path: wt,
+            })
         }
         WorktreeAction::AdoptWorktree => {
             validate_registered_worktree(repo, &plan.worktree_path)?;
@@ -436,8 +484,7 @@ pub fn provision_worktree_command(plan: &WorktreeProvisionPlan) -> (String, Stri
     } else {
         String::new()
     };
-    let scaffold =
-        format!("cd {repo_q} && mkdir -p {root_q} && {exclude}git worktree prune");
+    let scaffold = format!("cd {repo_q} && mkdir -p {root_q} && {exclude}git worktree prune");
     match plan.action {
         WorktreeAction::CreateNewBranch => {
             let wt = derived_worktree_path(&plan.repo, &plan.branch, plan.worktree_root.as_deref());
@@ -621,8 +668,14 @@ mod tests {
 
     #[test]
     fn derived_worktree_path_strips_trailing_slash() {
-        assert_eq!(derived_worktree_path("/r/", "agent/a", None), "/r/.worktrees/a");
-        assert_eq!(derived_worktree_path("/r", "feature/b/c", None), "/r/.worktrees/c");
+        assert_eq!(
+            derived_worktree_path("/r/", "agent/a", None),
+            "/r/.worktrees/a"
+        );
+        assert_eq!(
+            derived_worktree_path("/r", "feature/b/c", None),
+            "/r/.worktrees/c"
+        );
     }
 
     /// 고급의 '워크트리 위치'가 실제 생성 경로에 닿는지 — 예전에는 백엔드가
@@ -652,7 +705,10 @@ mod tests {
     /// 경로와 문자열 비교가 어긋나 경로 충돌 검사가 새 나간다.
     #[test]
     fn parent_root_is_folded_to_a_sibling_path() {
-        assert_eq!(derived_worktree_path("/home/u/repo", "feature", Some("../")), "/home/u/feature");
+        assert_eq!(
+            derived_worktree_path("/home/u/repo", "feature", Some("../")),
+            "/home/u/feature"
+        );
     }
 
     #[test]
@@ -661,8 +717,14 @@ mod tests {
         // 워크트리를 만들지 않는다.
         assert_eq!(normalize_worktree_root(Some("/etc")), ".worktrees");
         assert_eq!(normalize_worktree_root(Some(r"C:\\Windows")), ".worktrees");
-        assert_eq!(normalize_worktree_root(Some("../../elsewhere")), ".worktrees");
-        assert_eq!(normalize_worktree_root(Some(r"..\\..\\elsewhere")), ".worktrees");
+        assert_eq!(
+            normalize_worktree_root(Some("../../elsewhere")),
+            ".worktrees"
+        );
+        assert_eq!(
+            normalize_worktree_root(Some(r"..\\..\\elsewhere")),
+            ".worktrees"
+        );
         assert_eq!(normalize_worktree_root(Some("")), ".worktrees");
         assert_eq!(normalize_worktree_root(None), ".worktrees");
     }
@@ -722,7 +784,11 @@ mod tests {
             PathBuf::from(&info.path),
             repo.join(".claude").join("worktrees").join("feature"),
         );
-        assert!(Path::new(&info.path).is_dir(), "워크트리 디렉터리가 없다: {}", info.path);
+        assert!(
+            Path::new(&info.path).is_dir(),
+            "워크트리 디렉터리가 없다: {}",
+            info.path
+        );
         assert_eq!(info.branch, "feature");
         // 기본 루트에는 아무것도 만들어지지 않아야 한다.
         assert!(!repo.join(".worktrees").join("feature").exists());

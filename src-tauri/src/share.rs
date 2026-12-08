@@ -41,8 +41,12 @@ mod macos {
 
     pub(super) fn show_share_picker(window: &tauri::WebviewWindow, path: &str, x: f64, y: f64) {
         // run_on_main_thread 안이므로 마커는 항상 얻어진다.
-        let Some(_mtm) = MainThreadMarker::new() else { return };
-        let Ok(view_ptr) = window.ns_view() else { return };
+        let Some(_mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let Ok(view_ptr) = window.ns_view() else {
+            return;
+        };
         if view_ptr.is_null() {
             return;
         }
@@ -51,15 +55,19 @@ mod macos {
             let url = NSURL::fileURLWithPath(&NSString::from_str(path));
             let items: Retained<NSArray<AnyObject>> =
                 NSArray::from_retained_slice(&[Retained::into_super(Retained::into_super(url))]);
-            let picker = NSSharingServicePicker::initWithItems(
-                NSSharingServicePicker::alloc(),
-                &items,
-            );
+            let picker =
+                NSSharingServicePicker::initWithItems(NSSharingServicePicker::alloc(), &items);
             // 웹뷰는 좌상단 원점, NSView 기본 좌표는 좌하단 원점 — y를 뒤집는다.
             let frame = view.frame();
             let anchor = NSRect {
-                origin: NSPoint { x, y: frame.size.height - y },
-                size: NSSize { width: 1.0, height: 1.0 },
+                origin: NSPoint {
+                    x,
+                    y: frame.size.height - y,
+                },
+                size: NSSize {
+                    width: 1.0,
+                    height: 1.0,
+                },
             };
             picker.showRelativeToRect_ofView_preferredEdge(anchor, view, NSRectEdge::MinY);
             ACTIVE_PICKER.with(|slot| slot.replace(Some(picker)));

@@ -4,9 +4,9 @@ use super::managed_create::{
 use super::{product_catalog, validate_identifier, HmuxManager};
 use hmux_client::{
     LocalSessionCatalog, LocalSessionObserver, ManagedCreateReconcileRequest, ManagedCreateRequest,
-    ObserverAttachOptions, PermissionMode, PresentationCheckpointPredecessor,
-    SessionClass, SessionDescriptor, SessionRetirementPolicy, SessionRetirementReceiptState,
-    SessionSelector, TerminalDefaultColors, TerminalEnvironment,
+    ObserverAttachOptions, PermissionMode, PresentationCheckpointPredecessor, SessionClass,
+    SessionDescriptor, SessionRetirementPolicy, SessionRetirementReceiptState, SessionSelector,
+    TerminalDefaultColors, TerminalEnvironment,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -134,11 +134,8 @@ fn create_managed_shell_request<R: Runtime>(
 ) -> Result<ManagedCreateSummary, String> {
     let request = super::require_conversation_fenced_managed_stop_lifecycle(request)?;
     let expected_cwd = request.provider_cwd().to_path_buf();
-    let created = crate::session_checkout::create(
-        super::runtime::resolve_runtime(app)?,
-        None,
-        request,
-    )?;
+    let created =
+        crate::session_checkout::create(super::runtime::resolve_runtime(app)?, None, request)?;
     project_created(
         created,
         ManagedCreateProjectionContext {

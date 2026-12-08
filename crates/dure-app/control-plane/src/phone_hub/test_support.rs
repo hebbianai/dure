@@ -3,10 +3,11 @@
 
 use super::PhoneHubService;
 use dure_hub_protocol::catalog::HubCatalog;
-use dure_hub_protocol::hello::{HubHelloAck, HubRequest};
+use dure_hub_protocol::hello::{self, HelloError, HubHelloAck, HubRequest};
 use dure_phone_hub::test_phone;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+use std::io::Write as _;
 use std::net::TcpListener;
 use std::sync::Arc;
 use std::time::Duration;
@@ -60,8 +61,8 @@ impl Phone {
     }
 
     /// The phone that redeems `code`, the answer of the operation that drew
-    /// it, as `name`. `None` when the hub does not take it.
-    pub(crate) async fn redeeming(code: &Value, name: &str) -> Option<Self> {
+    /// it, as `name`, through the relay; or what it read instead.
+    pub(crate) async fn redeeming(code: &Value, name: &str) -> Result<Self, HelloError> {
         let (phone, name) = (Self(code.clone()), name.to_string());
         let token = phone
             .blocking(move |phone| {
@@ -69,14 +70,22 @@ impl Phone {
                     redemption_id: name.clone().into(),
                     device_label: name,
                 };
-                let (ack, mut stream) = phone.greet("secret", request).ok()?;
+                let transport = test_phone::through_relay(
+                    phone.field("relayEndpoint"),
+                    phone.field("serverId"),
+                )
+                .expect("the relay pairs the phone");
+                let mut tls = test_phone::pinned(transport, phone.field("fingerprint"));
+                let greeting = hello::encode_hello_for(phone.field("secret"), request).unwrap();
+                tls.write_all(&greeting).and_then(|()| tls.flush()).unwrap();
+                let ack = hello::read_ack(&mut tls)?;
                 assert_eq!(ack.device_id, phone.field("deviceId"));
-                dure_hub_protocol::redemption::read(&mut stream).ok()
+                dure_hub_protocol::redemption::read(&mut tls)
             })
             .await?;
         let mut paired = code.clone();
         paired["token"] = json!(token);
-        Some(Self(paired))
+        Ok(Self(paired))
     }
 
     pub(crate) fn field(&self, name: &str) -> &str {

@@ -7,26 +7,23 @@ use std::{
     time::Duration,
 };
 
-use hmux_client::TerminalEnvironment;
 use dure_app::{
-    ContributionIdV2,
-    ISSUE_TRACKER_QUERY_LIMIT_V1,
-    IssueTrackerAgentBindingSourceV1, IssueTrackerAgentBindingV1, IssueTrackerCountsV1,
-    IssueTrackerIssueDetailV1, IssueTrackerIssueIdV1, IssueTrackerIssueSummaryV1,
-    IssueTrackerOperationV1, IssueTrackerProviderV1, IssueTrackerQueryResultV1,
-    IssueTrackerQueryV1, IssueTrackerWatchEventV1, IssueTrackerWatchSnapshotV1,
-    IssueTrackerWatchStateV1, IssueTrackerWatchSubscriptionV1, PermissionKindIdV2, PluginIdV2,
-    PluginPermissionPlanV2,
+    ContributionIdV2, IssueTrackerAgentBindingSourceV1, IssueTrackerAgentBindingV1,
+    IssueTrackerCountsV1, IssueTrackerIssueDetailV1, IssueTrackerIssueIdV1,
+    IssueTrackerIssueSummaryV1, IssueTrackerOperationV1, IssueTrackerProviderV1,
+    IssueTrackerQueryResultV1, IssueTrackerQueryV1, IssueTrackerWatchEventV1,
+    IssueTrackerWatchSnapshotV1, IssueTrackerWatchStateV1, IssueTrackerWatchSubscriptionV1,
+    PermissionKindIdV2, PluginIdV2, PluginPermissionPlanV2, ISSUE_TRACKER_QUERY_LIMIT_V1,
 };
 use hebbian_bounded_process::{CommandFailure, CommandSpec};
+use hmux_client::TerminalEnvironment;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::plugin_permission_commands::DurePluginPermissionRuntime;
 use crate::plugin_permissions::{
-    PluginPermissionExecutionRequest, PluginPermissionStoreError,
-    ResolvedPluginPermissionTarget,
+    PluginPermissionExecutionRequest, PluginPermissionStoreError, ResolvedPluginPermissionTarget,
 };
 
 /// The GitHub backend: `gh` argv and `gh --json` parsing, pure and fixture
@@ -493,9 +490,7 @@ fn watcher_publication_outcome(
         Ok(false) | Err(IssueTrackerError::AgentClaimPolicyRequired) => {
             WatcherPublicationOutcome::Retry
         }
-        Err(IssueTrackerError::PermissionRequired) => {
-            WatcherPublicationOutcome::PermissionRevoked
-        }
+        Err(IssueTrackerError::PermissionRequired) => WatcherPublicationOutcome::PermissionRevoked,
         Err(_) => WatcherPublicationOutcome::Stop,
     }
 }
@@ -681,13 +676,7 @@ impl DureIssueTrackerState {
         if current_epoch != expected_epoch {
             return Ok(false);
         }
-        emit_activation_state(
-            app,
-            plugin_id,
-            contribution_id,
-            workspace_root,
-            false,
-        );
+        emit_activation_state(app, plugin_id, contribution_id, workspace_root, false);
         Ok(true)
     }
 
@@ -809,9 +798,7 @@ impl DureIssueTrackerState {
                     .cloned();
                 if existing_subscriber
                     .as_ref()
-                    .is_some_and(|current| {
-                        subscriber.subscriber_epoch <= current.subscriber_epoch
-                    })
+                    .is_some_and(|current| subscriber.subscriber_epoch <= current.subscriber_epoch)
                 {
                     drop(subscribers);
                     let latest = existing
@@ -860,56 +847,50 @@ impl DureIssueTrackerState {
         }
 
         let stale = runtime.watchers.remove(&identity);
-        if stale.is_none()
-            && runtime
-                .watchers
-                .len()
-                .saturating_add(retired_count)
-                >= MAX_WATCHERS
-        {
+        if stale.is_none() && runtime.watchers.len().saturating_add(retired_count) >= MAX_WATCHERS {
             return Err(IssueTrackerError::ResourceLimit);
         }
         let (generation, subscribers, revision, latest, existing_interval, stale_handle) =
             match stale {
-            Some(stale) => {
-                let revision_and_latest = stale
-                    .control
-                    .0
-                    .lock()
-                    .map_err(|_| IssueTrackerError::WatcherUnavailable)?;
-                let revision = revision_and_latest.revision;
-                let latest = revision_and_latest.latest.clone();
+                Some(stale) => {
+                    let revision_and_latest = stale
+                        .control
+                        .0
+                        .lock()
+                        .map_err(|_| IssueTrackerError::WatcherUnavailable)?;
+                    let revision = revision_and_latest.revision;
+                    let latest = revision_and_latest.latest.clone();
                     let existing_interval = revision_and_latest.interval;
-                drop(revision_and_latest);
-                (
-                    // The worker is an implementation detail of one logical
-                    // subscriber lease. Preserve its generation so existing
-                    // subscribers can consume the replacement worker and
-                    // later unsubscribe their exact lease.
-                    stale.generation,
-                    stale.subscribers,
-                    revision,
-                    latest,
+                    drop(revision_and_latest);
+                    (
+                        // The worker is an implementation detail of one logical
+                        // subscriber lease. Preserve its generation so existing
+                        // subscribers can consume the replacement worker and
+                        // later unsubscribe their exact lease.
+                        stale.generation,
+                        stale.subscribers,
+                        revision,
+                        latest,
                         Some(existing_interval),
-                    Some(stale.handle),
-                )
-            }
-            None => {
-                let generation = runtime
-                    .last_generation
-                    .checked_add(1)
-                    .ok_or(IssueTrackerError::ResourceLimit)?;
-                runtime.last_generation = generation;
-                (
-                    generation,
-                    Arc::new(Mutex::new(BTreeSet::new())),
-                    0,
-                    None,
-                    None,
+                        Some(stale.handle),
+                    )
+                }
+                None => {
+                    let generation = runtime
+                        .last_generation
+                        .checked_add(1)
+                        .ok_or(IssueTrackerError::ResourceLimit)?;
+                    runtime.last_generation = generation;
+                    (
+                        generation,
+                        Arc::new(Mutex::new(BTreeSet::new())),
+                        0,
                         None,
-                )
-            }
-        };
+                        None,
+                        None,
+                    )
+                }
+            };
         if let Some(stale_handle) = stale_handle {
             let _ = stale_handle.join();
         }
@@ -923,33 +904,24 @@ impl DureIssueTrackerState {
                 .cloned();
             if existing_subscriber
                 .as_ref()
-                .is_some_and(|current| {
-                    subscriber.subscriber_epoch <= current.subscriber_epoch
-                })
+                .is_some_and(|current| subscriber.subscriber_epoch <= current.subscriber_epoch)
             {
-                (
-                    subscribers_include_agent_claims(&subscribers_guard),
-                    false,
-                )
+                (subscribers_include_agent_claims(&subscribers_guard), false)
             } else {
                 if existing_subscriber.is_none()
-                && subscribers_guard.len() >= MAX_SUBSCRIBERS_PER_WORKSPACE
-            {
-                return Err(IssueTrackerError::ResourceLimit);
-            }
+                    && subscribers_guard.len() >= MAX_SUBSCRIBERS_PER_WORKSPACE
+                {
+                    return Err(IssueTrackerError::ResourceLimit);
+                }
                 if let Some(existing_subscriber) = existing_subscriber {
                     subscribers_guard.remove(&existing_subscriber);
                 }
-            subscribers_guard.insert(subscriber);
-                (
-                    subscribers_include_agent_claims(&subscribers_guard),
-                    true,
-                )
-        }
+                subscribers_guard.insert(subscriber);
+                (subscribers_include_agent_claims(&subscribers_guard), true)
+            }
         };
-        let latest = latest.filter(|event| {
-            watch_event_matches_claim_projection(event, includes_agent_claims)
-        });
+        let latest = latest
+            .filter(|event| watch_event_matches_claim_projection(event, includes_agent_claims));
         let interval = if accepted_subscriber {
             interval
         } else {
@@ -1024,8 +996,7 @@ impl DureIssueTrackerState {
         policy_epoch: Option<u32>,
         execute: impl FnOnce() -> T,
     ) -> Result<(T, Option<AgentClaimExecutionGuard>), IssueTrackerError> {
-        let guard =
-            self.begin_query_agent_claim_execution(identity, query, policy_epoch)?;
+        let guard = self.begin_query_agent_claim_execution(identity, query, policy_epoch)?;
         Ok((execute(), guard))
     }
 
@@ -1075,8 +1046,7 @@ impl DureIssueTrackerState {
         {
             current.expect("checked above")
         } else {
-            if current.is_none() && runtime.agent_claim_policies.len() >= MAX_AGENT_CLAIM_POLICIES
-            {
+            if current.is_none() && runtime.agent_claim_policies.len() >= MAX_AGENT_CLAIM_POLICIES {
                 let mut evicted = None;
                 for (candidate, policy) in &runtime.agent_claim_policies {
                     if !runtime.watchers.contains_key(candidate)
@@ -1089,8 +1059,7 @@ impl DureIssueTrackerState {
                         break;
                     }
                 }
-                let evicted =
-                    evicted.ok_or_else(|| IssueTrackerError::ResourceLimit.public())?;
+                let evicted = evicted.ok_or_else(|| IssueTrackerError::ResourceLimit.public())?;
                 runtime.agent_claim_policies.remove(&evicted);
             }
             let epoch = runtime
@@ -1115,8 +1084,7 @@ impl DureIssueTrackerState {
                 .subscribers
                 .lock()
                 .map_err(|_| IssueTrackerError::WatcherUnavailable.public())?;
-            let previously_included_claims =
-                subscribers_include_agent_claims(&subscribers);
+            let previously_included_claims = subscribers_include_agent_claims(&subscribers);
             if !enabled {
                 *subscribers = subscribers
                     .iter()
@@ -1204,11 +1172,12 @@ impl DureIssueTrackerState {
                 {
                     return Err((IssueTrackerError::ResourceLimit.public(), previous_epochs));
                 }
-                prepared_last_epoch = prepared_last_epoch
-                    .checked_add(1)
-                    .ok_or_else(|| {
-                        (IssueTrackerError::ResourceLimit.public(), previous_epochs.clone())
-                    })?;
+                prepared_last_epoch = prepared_last_epoch.checked_add(1).ok_or_else(|| {
+                    (
+                        IssueTrackerError::ResourceLimit.public(),
+                        previous_epochs.clone(),
+                    )
+                })?;
                 changed.push((identity.clone(), enabled));
                 AgentClaimPolicy {
                     enabled,
@@ -1263,10 +1232,7 @@ impl DureIssueTrackerState {
                     (Some(expected), Some(observed)) => {
                         expected.enabled == observed.enabled
                             && expected.epoch == observed.epoch
-                            && Arc::ptr_eq(
-                                &expected.execution_fence,
-                                &observed.execution_fence,
-                            )
+                            && Arc::ptr_eq(&expected.execution_fence, &observed.execution_fence)
                     }
                     _ => false,
                 }
@@ -1386,12 +1352,12 @@ impl DureIssueTrackerState {
                     .subscribers
                     .lock()
                     .map_err(|_| IssueTrackerError::WatcherUnavailable)?
-            .iter()
+                    .iter()
                     .any(|subscriber| {
                         subscriber.window_label == window_label
                             && subscriber.subscriber_id == subscriber_id
                             && subscriber.subscriber_epoch == subscriber_epoch
-            })
+                    })
             };
             if !matches {
                 continue;
@@ -1526,13 +1492,7 @@ impl DureIssueTrackerState {
         }
         drop(runtime);
         for contribution_id in &contributions {
-            emit_activation_state(
-                app,
-                plugin_id,
-                contribution_id,
-                event_workspace_root,
-                false,
-            );
+            emit_activation_state(app, plugin_id, contribution_id, event_workspace_root, false);
         }
         Ok(contributions.len())
     }
@@ -1613,8 +1573,8 @@ fn bundled_provider(
         "dure.issue-tracker",
     )
     .map_err(|_| IssueTrackerError::UnsupportedPlugin)?;
-    let provider: IssueTrackerProviderV1 = serde_json::from_slice(resource)
-        .map_err(|_| IssueTrackerError::UnsupportedPlugin)?;
+    let provider: IssueTrackerProviderV1 =
+        serde_json::from_slice(resource).map_err(|_| IssueTrackerError::UnsupportedPlugin)?;
     provider
         .validate()
         .map_err(|_| IssueTrackerError::UnsupportedPlugin)?;
@@ -1660,13 +1620,13 @@ fn permission_bound_activated_identity(
     let backend = ProviderBackend::from_provider(&bundled_provider(plugin_id, contribution_id)?)?;
     validate_workspace_root_text(workspace_root)?;
     let requested_root = Path::new(workspace_root);
-    let metadata = fs::symlink_metadata(requested_root)
-        .map_err(|_| IssueTrackerError::PermissionRequired)?;
+    let metadata =
+        fs::symlink_metadata(requested_root).map_err(|_| IssueTrackerError::PermissionRequired)?;
     if metadata.file_type().is_symlink() || !metadata.is_dir() {
         return Err(IssueTrackerError::PermissionRequired);
     }
-    let observed_root = fs::canonicalize(requested_root)
-        .map_err(|_| IssueTrackerError::PermissionRequired)?;
+    let observed_root =
+        fs::canonicalize(requested_root).map_err(|_| IssueTrackerError::PermissionRequired)?;
     if observed_root != permission_root {
         return Err(IssueTrackerError::PermissionRequired);
     }
@@ -1808,11 +1768,7 @@ fn claim_list_arguments(
     limit: u16,
     metadata_key: Option<&str>,
 ) -> Vec<String> {
-    let mut arguments = vec![
-        "list".into(),
-        "--status".into(),
-        statuses.join(","),
-    ];
+    let mut arguments = vec!["list".into(), "--status".into(), statuses.join(",")];
     if let Some(metadata_key) = metadata_key {
         arguments.extend(["--has-metadata-key".into(), metadata_key.into()]);
     }
@@ -1864,11 +1820,9 @@ fn command_arguments(
             "--json".into(),
         ],
         IssueTrackerQueryV1::Human { .. } => vec!["human".into(), "list".into(), "--json".into()],
-        IssueTrackerQueryV1::Counts => vec![
-            "status".into(),
-            "--no-activity".into(),
-            "--json".into(),
-        ],
+        IssueTrackerQueryV1::Counts => {
+            vec!["status".into(), "--no-activity".into(), "--json".into()]
+        }
     })
 }
 
@@ -1972,7 +1926,11 @@ fn validate_activated_workspace(
 /// owns the binding's authority directory (a linked worktree's common
 /// repository counts). A tracker or repository must not ship the binary that
 /// reads it.
-fn executable_is_workspace_owned(root: &Path, authority_directory: &Path, executable: &Path) -> bool {
+fn executable_is_workspace_owned(
+    root: &Path,
+    authority_directory: &Path,
+    executable: &Path,
+) -> bool {
     executable.starts_with(root)
         || authority_directory
             .parent()
@@ -1984,10 +1942,7 @@ struct BeadsWhereOutput {
     path: String,
 }
 
-fn validate_beads_where_output(
-    output: &[u8],
-    expected: &Path,
-) -> Result<(), IssueTrackerError> {
+fn validate_beads_where_output(output: &[u8], expected: &Path) -> Result<(), IssueTrackerError> {
     let observed: BeadsWhereOutput =
         serde_json::from_slice(output).map_err(|_| IssueTrackerError::InvalidOutput)?;
     let observed = fs::canonicalize(observed.path).map_err(|_| IssueTrackerError::InvalidOutput)?;
@@ -2080,11 +2035,12 @@ fn preflight_activated_provider(
 }
 
 fn execute_command(command: &CommandSpec) -> Result<Vec<u8>, IssueTrackerError> {
-    let output = hebbian_bounded_process::run(command, QUERY_TIMEOUT, QUERY_OUTPUT_LIMIT)
-        .map_err(|failure| match failure {
+    let output = hebbian_bounded_process::run(command, QUERY_TIMEOUT, QUERY_OUTPUT_LIMIT).map_err(
+        |failure| match failure {
             CommandFailure::Timeout(_) => IssueTrackerError::CommandTimedOut,
             _ => IssueTrackerError::CommandFailed,
-        })?;
+        },
+    )?;
     if output.exceeded_limit {
         return Err(IssueTrackerError::OutputTooLarge);
     }
@@ -2115,8 +2071,8 @@ fn run_query(
                 .map(|arguments| prepare_gh_command(workspace_root, activated, arguments))
                 .collect::<Result<Vec<_>, _>>()?;
             let outputs = execute_prepared(&commands)?;
-            let [open, assigned] = <[Vec<u8>; 2]>::try_from(outputs)
-                .map_err(|_| IssueTrackerError::CommandFailed)?;
+            let [open, assigned] =
+                <[Vec<u8>; 2]>::try_from(outputs).map_err(|_| IssueTrackerError::CommandFailed)?;
             validate_activated_workspace(workspace_root, activated)?;
             return github::parse_counts(&open, &assigned);
         }
@@ -2329,15 +2285,13 @@ fn parse_query_output(
         }),
         IssueTrackerQueryV1::List { .. }
         | IssueTrackerQueryV1::ListByStatus { .. }
-        | IssueTrackerQueryV1::AgentClaims { .. } => {
-            Ok(IssueTrackerQueryResultV1::List {
-                issues: raw
-                    .into_iter()
-                    .map(|issue| raw_summary(issue, provider))
-                    .collect::<Result<_, _>>()?,
-                complete: Some(complete),
-            })
-        }
+        | IssueTrackerQueryV1::AgentClaims { .. } => Ok(IssueTrackerQueryResultV1::List {
+            issues: raw
+                .into_iter()
+                .map(|issue| raw_summary(issue, provider))
+                .collect::<Result<_, _>>()?,
+            complete: Some(complete),
+        }),
         IssueTrackerQueryV1::Human { .. } => Ok(IssueTrackerQueryResultV1::Human {
             issues: raw
                 .into_iter()
@@ -2474,8 +2428,8 @@ fn watch_state(
                 .map(|arguments| prepare_gh_command(root, activated, arguments))
                 .collect::<Result<Vec<_>, _>>()?;
             let outputs = execute_prepared(&commands)?;
-            let [open, assigned] = <[Vec<u8>; 2]>::try_from(outputs)
-                .map_err(|_| IssueTrackerError::CommandFailed)?;
+            let [open, assigned] =
+                <[Vec<u8>; 2]>::try_from(outputs).map_err(|_| IssueTrackerError::CommandFailed)?;
             validate_activated_workspace(root, activated)?;
             github::watch_state(&open, &assigned)
         }
@@ -2604,12 +2558,12 @@ fn build_watch_state(
     let maximum = usize::from(ISSUE_TRACKER_QUERY_LIMIT_V1);
     let (agent_claim_issues, agent_claim_issues_complete) = if include_agent_claims {
         let (issues, complete) = parse_claim_issues(
-        claim_list_output,
-        claim_metadata_output,
-        provider,
-        maximum,
-        None,
-    )?;
+            claim_list_output,
+            claim_metadata_output,
+            provider,
+            maximum,
+            None,
+        )?;
         (Some(issues), Some(complete))
     } else {
         (None, None)
@@ -2641,14 +2595,14 @@ fn build_watch_state(
     digest.update(b"\0human\0");
     digest.update(human_output);
     if include_agent_claims {
-    digest.update(b"\0agent-claims\0");
-    for status in claim_statuses {
-        digest.update(status.as_bytes());
-        digest.update(b"\0");
-    }
-    digest.update(claim_list_output);
-    digest.update(b"\0metadata\0");
-    digest.update(claim_metadata_output);
+        digest.update(b"\0agent-claims\0");
+        for status in claim_statuses {
+            digest.update(status.as_bytes());
+            digest.update(b"\0");
+        }
+        digest.update(claim_list_output);
+        digest.update(b"\0metadata\0");
+        digest.update(claim_metadata_output);
     } else {
         digest.update(b"\0agent-claims-disabled\0");
     }
@@ -2706,7 +2660,7 @@ fn start_workspace_watcher(
                 // turn the two paths into a control/subscriber deadlock.
                 let Ok(subscribers_guard) = subscribers.lock() else {
                     return;
-            };
+                };
                 let agent_claim_policy_epoch =
                     subscribers_agent_claim_policy_epoch(&subscribers_guard);
                 (activated, agent_claim_policy_epoch)
@@ -2732,15 +2686,17 @@ fn start_workspace_watcher(
                         })
                         .transpose()?;
                     let state = watch_state(
-                            &plugin_id,
-                            &contribution_id,
-                            &root,
-                            &activated,
-                            include_agent_claims,
-                        )
-                            .unwrap_or_else(|error| IssueTrackerWatchStateV1::Unavailable {
-                                code: error.public(),
-                        });
+                        &plugin_id,
+                        &contribution_id,
+                        &root,
+                        &activated,
+                        include_agent_claims,
+                    )
+                    .unwrap_or_else(|error| {
+                        IssueTrackerWatchStateV1::Unavailable {
+                            code: error.public(),
+                        }
+                    });
                     Ok::<_, IssueTrackerError>((state, claim_poll_guard))
                 },
                 |(state, claim_poll_guard), _lease| {
@@ -2754,9 +2710,7 @@ fn start_workspace_watcher(
                         }
                         let current_agent_claim_policy_epoch = subscribers
                             .lock()
-                            .map(|subscribers| {
-                                subscribers_agent_claim_policy_epoch(&subscribers)
-                            })
+                            .map(|subscribers| subscribers_agent_claim_policy_epoch(&subscribers))
                             .map_err(|_| IssueTrackerError::WatcherUnavailable)?;
                         if current_agent_claim_policy_epoch != agent_claim_policy_epoch {
                             // A setting transition changed the shared watcher
@@ -2831,7 +2785,7 @@ fn start_workspace_watcher(
                 WatcherPublicationOutcome::Retry => {
                     if !wait_for_watcher_retry(&control, WATCHER_RETRY_BACKOFF) {
                         return;
-            }
+                    }
                     continue 'watch;
                 }
                 WatcherPublicationOutcome::PermissionRevoked => {
@@ -2854,7 +2808,10 @@ fn start_workspace_watcher(
             if control_guard.stop {
                 return;
             }
-            if control_guard.activated.as_ref().map(|current| current.activation_epoch)
+            if control_guard
+                .activated
+                .as_ref()
+                .map(|current| current.activation_epoch)
                 != Some(activated.activation_epoch)
             {
                 // Activation may have changed after targets were prepared but
@@ -2879,12 +2836,9 @@ pub fn dure_issue_tracker_activation_get(
     permissions: State<'_, DurePluginPermissionRuntime>,
     request: DureIssueTrackerActivationRequest,
 ) -> Result<bool, String> {
-    let (permission_target, permission_plan) = current_permission_target(
-        &permissions,
-        &request.plugin_id,
-        &request.workspace_root,
-    )
-    .map_err(IssueTrackerError::public)?;
+    let (permission_target, permission_plan) =
+        current_permission_target(&permissions, &request.plugin_id, &request.workspace_root)
+            .map_err(IssueTrackerError::public)?;
     let permission_state = permissions
         .available()
         .map_err(|_| IssueTrackerError::PermissionRequired.public())?;
@@ -2923,12 +2877,9 @@ pub async fn dure_issue_tracker_activate(
     permissions: State<'_, DurePluginPermissionRuntime>,
     request: DureIssueTrackerActivationRequest,
 ) -> Result<bool, String> {
-    let (permission_target, permission_plan) = current_permission_target(
-        &permissions,
-        &request.plugin_id,
-        &request.workspace_root,
-    )
-    .map_err(IssueTrackerError::public)?;
+    let (permission_target, permission_plan) =
+        current_permission_target(&permissions, &request.plugin_id, &request.workspace_root)
+            .map_err(IssueTrackerError::public)?;
     let permission_app = app.clone();
     let activated_request = request.clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -2985,12 +2936,9 @@ pub async fn dure_issue_tracker_query(
     permissions: State<'_, DurePluginPermissionRuntime>,
     request: DureIssueTrackerQueryRequest,
 ) -> Result<IssueTrackerQueryResultV1, String> {
-    let (permission_target, permission_plan) = current_permission_target(
-        &permissions,
-        &request.plugin_id,
-        &request.workspace_root,
-    )
-    .map_err(IssueTrackerError::public)?;
+    let (permission_target, permission_plan) =
+        current_permission_target(&permissions, &request.plugin_id, &request.workspace_root)
+            .map_err(IssueTrackerError::public)?;
     let permission_operation = permission_operation_value(request.query.operation());
     let query_app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -3012,9 +2960,8 @@ pub async fn dure_issue_tracker_query(
                 ),
                 |_lease| {
                     let execution = (|| -> Result<_, IssueTrackerError> {
-                        let (identity, root, binding) =
-                            permission_bound_activated_identity(
-                                permission_target.workspace().canonical_root(),
+                        let (identity, root, binding) = permission_bound_activated_identity(
+                            permission_target.workspace().canonical_root(),
                             &request.plugin_id,
                             &request.contribution_id,
                             &request.workspace_root,
@@ -3036,11 +2983,11 @@ pub async fn dure_issue_tracker_query(
                                 request.agent_claim_policy_epoch,
                                 || {
                                     run_query(
-                                &request.plugin_id,
-                                &request.contribution_id,
-                                &root,
-                                &activated,
-                                &request.query,
+                                        &request.plugin_id,
+                                        &request.contribution_id,
+                                        &root,
+                                        &activated,
+                                        &request.query,
                                     )
                                 },
                             )?;
@@ -3065,9 +3012,9 @@ pub async fn dure_issue_tracker_query(
                         }
                     };
                     match execution {
-                        QueryExecutionAttempt::Failed(error) => Ok(
-                            QueryAttemptPublication::Complete(Err(error)),
-                        ),
+                        QueryExecutionAttempt::Failed(error) => {
+                            Ok(QueryAttemptPublication::Complete(Err(error)))
+                        }
                         QueryExecutionAttempt::MissingActivation { identity } => {
                             if issue_state.emit_inactive_if_current(
                                 &query_app,
@@ -3162,12 +3109,9 @@ pub fn dure_issue_tracker_watch_subscribe(
     request: DureIssueTrackerWatchSubscribeRequest,
 ) -> Result<IssueTrackerWatchSubscriptionV1, String> {
     validate_subscriber_epoch(request.subscriber_epoch).map_err(IssueTrackerError::public)?;
-    let (permission_target, permission_plan) = current_permission_target(
-        &permissions,
-        &request.plugin_id,
-        &request.workspace_root,
-    )
-    .map_err(IssueTrackerError::public)?;
+    let (permission_target, permission_plan) =
+        current_permission_target(&permissions, &request.plugin_id, &request.workspace_root)
+            .map_err(IssueTrackerError::public)?;
     let checked_plugin_id = request.plugin_id.clone();
     let checked_contribution_id = request.contribution_id.clone();
     let checked_workspace_root = request.workspace_root.clone();
@@ -3193,9 +3137,7 @@ pub fn dure_issue_tracker_watch_subscribe(
                         &checked_workspace_root,
                     )?;
                     let Some(activated) = state.activated_provider(&identity)? else {
-                        return Ok(WatchSubscriptionPreparation::MissingActivation {
-                            identity,
-                        });
+                        return Ok(WatchSubscriptionPreparation::MissingActivation { identity });
                     };
                     if activated.binding != binding {
                         return Ok(WatchSubscriptionPreparation::MismatchedActivation {
@@ -3409,11 +3351,18 @@ mod tests {
 
     #[test]
     fn bundled_providers_name_a_host_backend_each() {
-        let beads = bundled_provider(BUNDLED_BEADS_PLUGIN_ID, BUNDLED_BEADS_CONTRIBUTION_ID).unwrap();
-        assert_eq!(ProviderBackend::from_provider(&beads), Ok(ProviderBackend::Beads));
+        let beads =
+            bundled_provider(BUNDLED_BEADS_PLUGIN_ID, BUNDLED_BEADS_CONTRIBUTION_ID).unwrap();
+        assert_eq!(
+            ProviderBackend::from_provider(&beads),
+            Ok(ProviderBackend::Beads)
+        );
         let github =
             bundled_provider(BUNDLED_GITHUB_PLUGIN_ID, BUNDLED_GITHUB_CONTRIBUTION_ID).unwrap();
-        assert_eq!(ProviderBackend::from_provider(&github), Ok(ProviderBackend::Github));
+        assert_eq!(
+            ProviderBackend::from_provider(&github),
+            Ok(ProviderBackend::Github)
+        );
         assert!(!github.supports(IssueTrackerOperationV1::Human));
         assert_eq!(
             bundled_provider("dure.github", "dure.beads.issue-tracker"),
@@ -3439,18 +3388,17 @@ mod tests {
         let linked = tempfile::tempdir().unwrap();
         fs::create_dir(root.join(".git/worktrees")).unwrap();
         fs::create_dir(root.join(".git/worktrees/linked")).unwrap();
-        fs::write(
-            root.join(".git/worktrees/linked/commondir"),
-            "../..\n",
-        )
-        .unwrap();
+        fs::write(root.join(".git/worktrees/linked/commondir"), "../..\n").unwrap();
         fs::write(
             linked.path().join(".git"),
             format!("gitdir: {}\n", root.join(".git/worktrees/linked").display()),
         )
         .unwrap();
         assert_eq!(
-            workspace_binding(ProviderBackend::Github, &fs::canonicalize(linked.path()).unwrap()),
+            workspace_binding(
+                ProviderBackend::Github,
+                &fs::canonicalize(linked.path()).unwrap()
+            ),
             Ok(ProviderBinding::Github {
                 git_common_directory: root.join(".git"),
             })
@@ -3494,9 +3442,16 @@ mod tests {
         assert!(command.clears_environment());
         assert_eq!(command.program(), Path::new("/trusted/bin/gh"));
         assert_eq!(command.current_directory(), Some(root.as_path()));
-        assert_eq!(environment.get("PATH").map(String::as_str), Some("/trusted/bin"));
+        assert_eq!(
+            environment.get("PATH").map(String::as_str),
+            Some("/trusted/bin")
+        );
         for (key, value) in dure_source_control::forge::NON_INTERACTIVE_ENVIRONMENT {
-            assert_eq!(environment.get(key).map(String::as_str), Some(value), "{key}");
+            assert_eq!(
+                environment.get(key).map(String::as_str),
+                Some(value),
+                "{key}"
+            );
         }
         // The same activation cannot be driven through the other backend's
         // command builder, and a workspace-owned gh is refused.
@@ -3715,32 +3670,21 @@ mod tests {
         .unwrap();
         let provider = provider();
 
-        let IssueTrackerQueryResultV1::List { issues, complete } = parse_query_output(
-            &IssueTrackerQueryV1::List { limit: 1 },
-            &two,
-            &provider,
-        )
-        .unwrap()
+        let IssueTrackerQueryResultV1::List { issues, complete } =
+            parse_query_output(&IssueTrackerQueryV1::List { limit: 1 }, &two, &provider).unwrap()
         else {
             panic!("expected list result");
         };
         assert_eq!(issues.len(), 1);
         assert_eq!(complete, Some(false));
         assert!(
-            parse_query_output(
-                &IssueTrackerQueryV1::List { limit: 1 },
-                &three,
-                &provider,
-            )
-            .is_err()
+            parse_query_output(&IssueTrackerQueryV1::List { limit: 1 }, &three, &provider,)
+                .is_err()
         );
 
-        let IssueTrackerQueryResultV1::Human { issues, complete } = parse_query_output(
-            &IssueTrackerQueryV1::Human { limit: 1 },
-            &three,
-            &provider,
-        )
-        .unwrap()
+        let IssueTrackerQueryResultV1::Human { issues, complete } =
+            parse_query_output(&IssueTrackerQueryV1::Human { limit: 1 }, &three, &provider)
+                .unwrap()
         else {
             panic!("expected human result");
         };
@@ -3778,11 +3722,7 @@ mod tests {
             raw_issue_value("repo-detached", "Detached claim", "deferred"),
         ])
         .unwrap();
-        let mut bound_deferred = raw_issue_value(
-            "repo-deferred",
-            "Deferred claim",
-            "deferred",
-        );
+        let mut bound_deferred = raw_issue_value("repo-deferred", "Deferred claim", "deferred");
         bound_deferred["metadata"] = serde_json::json!({
             "dure_worktree_branch": "agent/plugin"
         });
@@ -3813,7 +3753,10 @@ mod tests {
         let IssueTrackerWatchStateV1::Snapshot { snapshot, .. } = before else {
             panic!("expected watcher snapshot");
         };
-        assert_eq!(snapshot.issues.len(), usize::from(ISSUE_TRACKER_QUERY_LIMIT_V1));
+        assert_eq!(
+            snapshot.issues.len(),
+            usize::from(ISSUE_TRACKER_QUERY_LIMIT_V1)
+        );
         assert_eq!(snapshot.issues_complete, Some(false));
         assert_eq!(
             snapshot
@@ -3837,12 +3780,8 @@ mod tests {
     #[test]
     fn watch_without_claim_interest_runs_only_issue_and_human_commands() {
         let mut commands = Vec::new();
-        let issue = serde_json::to_vec(&vec![raw_issue_value(
-            "repo-open",
-            "Open issue",
-            "open",
-        )])
-        .unwrap();
+        let issue =
+            serde_json::to_vec(&vec![raw_issue_value("repo-open", "Open issue", "open")]).unwrap();
         let state = watch_state_with(
             BUNDLED_BEADS_PLUGIN_ID,
             BUNDLED_BEADS_CONTRIBUTION_ID,
@@ -3851,8 +3790,7 @@ mod tests {
                 batch
                     .into_iter()
                     .map(|arguments| {
-                        let output = if arguments.first().is_some_and(|value| value == "human")
-                        {
+                        let output = if arguments.first().is_some_and(|value| value == "human") {
                             b"[]".to_vec()
                         } else {
                             issue.clone()
@@ -4006,17 +3944,11 @@ mod tests {
             Condvar::new(),
         ));
         let started = Instant::now();
-        assert!(wait_for_watcher_retry(
-            &control,
-            Duration::from_millis(5)
-        ));
+        assert!(wait_for_watcher_retry(&control, Duration::from_millis(5)));
         assert!(started.elapsed() >= Duration::from_millis(1));
         assert!(started.elapsed() < Duration::from_secs(1));
         control.0.lock().unwrap().stop = true;
-        assert!(!wait_for_watcher_retry(
-            &control,
-            Duration::from_secs(1)
-        ));
+        assert!(!wait_for_watcher_retry(&control, Duration::from_secs(1)));
     }
 
     #[test]
@@ -4084,7 +4016,10 @@ mod tests {
                 ("PATH".to_owned(), "/trusted/bin".to_owned()),
                 ("BEADS_DIR".to_owned(), "/wrong/.beads".to_owned()),
                 ("BEADS_DB".to_owned(), "/wrong/database".to_owned()),
-                ("BEADS_DOLT_SERVER_HOST".to_owned(), "server.example".to_owned()),
+                (
+                    "BEADS_DOLT_SERVER_HOST".to_owned(),
+                    "server.example".to_owned(),
+                ),
             ])),
             binding: ProviderBinding::Beads {
                 beads_directory: beads_directory.clone(),
@@ -4117,7 +4052,9 @@ mod tests {
         );
         assert!(!environment.contains_key("BEADS_DB"));
         assert_eq!(
-            environment.get("BEADS_DOLT_SERVER_HOST").map(String::as_str),
+            environment
+                .get("BEADS_DOLT_SERVER_HOST")
+                .map(String::as_str),
             Some("server.example")
         );
     }
@@ -4214,13 +4151,8 @@ mod tests {
             repository: None,
             activation_epoch: 0,
         };
-        assert!(state
-            .activate(identity.clone(), first_provider)
-            .unwrap());
-        let first_provider = state
-            .activated_provider(&identity)
-            .unwrap()
-            .unwrap();
+        assert!(state.activate(identity.clone(), first_provider).unwrap());
+        let first_provider = state.activated_provider(&identity).unwrap().unwrap();
         let first_epoch = first_provider.activation_epoch;
         let stopped = Arc::new(AtomicBool::new(false));
         let worker_stopped = Arc::clone(&stopped);
@@ -4238,8 +4170,8 @@ mod tests {
             .unwrap();
         {
             let runtime = state.runtime.lock().unwrap();
-            runtime.watchers[&identity].control.0.lock().unwrap().latest = Some(
-                IssueTrackerWatchEventV1 {
+            runtime.watchers[&identity].control.0.lock().unwrap().latest =
+                Some(IssueTrackerWatchEventV1 {
                     plugin_id: None,
                     contribution_id: None,
                     workspace_key: "workspace-1".into(),
@@ -4248,8 +4180,7 @@ mod tests {
                     state: IssueTrackerWatchStateV1::Unavailable {
                         code: "old_epoch".into(),
                     },
-                },
-            );
+                });
         }
 
         let replacement = ActivatedProvider {
@@ -4264,14 +4195,7 @@ mod tests {
         let runtime = state.runtime.lock().unwrap();
         let watcher = &runtime.watchers[&identity];
         assert_eq!(watcher.generation, subscription.generation);
-        let refreshed = watcher
-            .control
-            .0
-            .lock()
-            .unwrap()
-            .activated
-            .clone()
-            .unwrap();
+        let refreshed = watcher.control.0.lock().unwrap().activated.clone().unwrap();
         assert_eq!(refreshed.executable, PathBuf::from("/trusted/bin/bd-v2"));
         assert!(refreshed.activation_epoch > first_epoch);
         assert!(watcher.control.0.lock().unwrap().latest.is_none());
@@ -4456,13 +4380,7 @@ mod tests {
             .subscribe_with(
                 identity.clone(),
                 "workspace-1".into(),
-                subscriber(
-                    "main",
-                    "stable-claims",
-                    2,
-                    true,
-                    Some(policy_epoch),
-                ),
+                subscriber("main", "stable-claims", 2, true, Some(policy_epoch)),
                 Duration::from_secs(10),
                 |_, _, _| unreachable!(),
             )
@@ -4488,7 +4406,10 @@ mod tests {
             let subscriber = subscribers.iter().next().unwrap();
             assert_eq!(subscriber.subscriber_epoch, 2);
             assert!(subscriber.include_agent_claims);
-            assert_eq!(watcher.control.0.lock().unwrap().interval, Duration::from_secs(10));
+            assert_eq!(
+                watcher.control.0.lock().unwrap().interval,
+                Duration::from_secs(10)
+            );
         }
 
         assert!(!state
@@ -4525,7 +4446,12 @@ mod tests {
                 None,
             )
             .unwrap());
-        assert!(!state.runtime.lock().unwrap().watchers.contains_key(&identity));
+        assert!(!state
+            .runtime
+            .lock()
+            .unwrap()
+            .watchers
+            .contains_key(&identity));
         stopped.store(true, Ordering::Relaxed);
     }
 
@@ -4602,14 +4528,10 @@ mod tests {
                 false,
             )
             .unwrap();
-        let disabled = state.execute_query_with_claim_policy(
-            &identity,
-            &query,
-            Some(policy_epoch),
-            || {
+        let disabled =
+            state.execute_query_with_claim_policy(&identity, &query, Some(policy_epoch), || {
                 executions += 1;
-            },
-        );
+            });
         assert!(matches!(
             disabled,
             Err(IssueTrackerError::AgentClaimPolicyRequired)
@@ -4656,8 +4578,8 @@ mod tests {
             .unwrap();
         {
             let runtime = state.runtime.lock().unwrap();
-            runtime.watchers[&identity].control.0.lock().unwrap().latest = Some(
-                IssueTrackerWatchEventV1 {
+            runtime.watchers[&identity].control.0.lock().unwrap().latest =
+                Some(IssueTrackerWatchEventV1 {
                     plugin_id: None,
                     contribution_id: None,
                     workspace_key: "workspace-1".into(),
@@ -4666,8 +4588,7 @@ mod tests {
                     state: IssueTrackerWatchStateV1::Unavailable {
                         code: "cached_claims".into(),
                     },
-                },
-            );
+                });
         }
 
         let _disabled_epoch = state
@@ -4816,8 +4737,7 @@ mod tests {
         };
         {
             let runtime = state.runtime.lock().unwrap();
-            runtime.watchers[&identity].control.0.lock().unwrap().latest =
-                Some(cached.clone());
+            runtime.watchers[&identity].control.0.lock().unwrap().latest = Some(cached.clone());
         }
 
         let failure = state
@@ -4900,7 +4820,12 @@ mod tests {
         assert!(state
             .unsubscribe(&identity, "main", "claims", 1, subscription.generation)
             .unwrap());
-        assert!(!state.runtime.lock().unwrap().watchers.contains_key(&identity));
+        assert!(!state
+            .runtime
+            .lock()
+            .unwrap()
+            .watchers
+            .contains_key(&identity));
         let foreground_query_guard = state
             .begin_query_agent_claim_execution(
                 &identity,
@@ -5003,13 +4928,7 @@ mod tests {
             )
             .unwrap();
         assert!(state
-            .unsubscribe(
-                &identity,
-                "main",
-                "claims:first",
-                1,
-                first.generation,
-            )
+            .unsubscribe(&identity, "main", "claims:first", 1, first.generation,)
             .unwrap());
 
         let second = state
@@ -5078,5 +4997,4 @@ mod tests {
         stop_all(&state);
         stopped.store(true, Ordering::Relaxed);
     }
-
 }

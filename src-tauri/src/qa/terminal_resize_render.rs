@@ -329,12 +329,8 @@ mod tests {
 
         let seed = load_snapshot_seed(&root, &path).unwrap();
         assert_eq!(seed.receipt.repaint_bytes, 5);
-        let launch = fixture_launch(
-            "claude",
-            TerminalResizeScreenModel::Alternate,
-            Some(&seed),
-        )
-        .unwrap();
+        let launch =
+            fixture_launch("claude", TerminalResizeScreenModel::Alternate, Some(&seed)).unwrap();
         assert_eq!((launch.rows, launch.columns), (24, 80));
         let command = launch.command.join(" ");
         assert!(command.contains(SEED_MARKER));

@@ -21,7 +21,7 @@ use crate::mobile_pairing::PairingRevokeFailure;
 use dure_phone_hub::app_host::Route;
 use dure_phone_hub::devices::PairedDevice;
 use dure_phone_hub::pairing::{self, OfferGrant};
-use dure_phone_hub::pairing_codes::CODE_LIFETIME;
+use dure_phone_hub::pairing_codes::{Withdrawal, CODE_LIFETIME};
 use dure_phone_hub::push::PushEvent;
 use dure_phone_hub::relay_dial::RelayStatus;
 use serde::Serialize;
@@ -56,6 +56,12 @@ pub(super) trait PhoneHost: Send + Sync {
         &self,
         label: String,
     ) -> impl Future<Output = Result<Option<Granted>, String>> + Send;
+    /// Take back the one-time code drawn for `device_id`, unless a phone has
+    /// redeemed it.
+    fn withdraw_code(
+        &self,
+        device_id: &str,
+    ) -> impl Future<Output = Result<Withdrawal, String>> + Send;
     /// Remove a phone and close its connections, or take back the code drawn
     /// for it; `false` when there was neither.
     fn revoke(&self, device_id: &str) -> impl Future<Output = Result<bool, String>> + Send;
@@ -72,6 +78,8 @@ pub(super) struct Granted {
     /// The phone's device: registered already, or once it redeems the code.
     pub device_id: String,
     pub grant: OfferGrant,
+    /// How long the hub takes a one-time code from now. None for a token.
+    pub redeemable_for: Option<Duration>,
     /// The certificate the phone pins.
     pub fingerprint: String,
     pub box_label: String,
@@ -181,10 +189,31 @@ pub(super) async fn pairing_offer(
         .await)
 }
 
-pub(super) async fn devices(
+/// Take back the one-time code drawn for `device_id`, unless a phone has
+/// redeemed it: drawing another code must never remove a phone. A code taken
+/// back also takes back what its QR's SSH invite gave, normally nothing.
+pub(super) async fn withdraw_code(
     hubs: &impl Hubs,
     route: Route,
-) -> Result<Vec<PairedDevice>, String> {
+    device_id: &str,
+) -> Result<Withdrawal, String> {
+    on_route!(hubs, route, |host| {
+        let withdrawal = host.withdraw_code(device_id).await?;
+        if withdrawal == Withdrawal::Withdrawn {
+            match hubs.invites().revoke(device_id, false).await {
+                Ok(failures) if failures.is_empty() => {}
+                Ok(failures) => eprintln!(
+                    "[hub] An unused pairing code's SSH keys stay on {} server(s)",
+                    failures.len()
+                ),
+                Err(error) => eprintln!("[hub] Could not check an unused code's SSH keys: {error}"),
+            }
+        }
+        Ok(withdrawal)
+    })
+}
+
+pub(super) async fn devices(hubs: &impl Hubs, route: Route) -> Result<Vec<PairedDevice>, String> {
     on_route!(hubs, route, |host| PhoneHost::devices(host).await)
 }
 
@@ -252,7 +281,6 @@ async fn offer(
         None => host.register(request.device_label).await?,
     };
     let device_id = granted.device_id;
-    let one_time = matches!(granted.grant, OfferGrant::Secret(_));
     let direct = match invites.start(&address, &device_id).await {
         Ok(payload) => payload,
         Err(error) => {
@@ -282,8 +310,9 @@ async fn offer(
     Ok(PairingOffer {
         payload: pairing::encode(&offer),
         device_id,
-        redeemable_for_ms: one_time
-            .then(|| u64::try_from(CODE_LIFETIME.as_millis()).unwrap_or(u64::MAX)),
+        redeemable_for_ms: granted
+            .redeemable_for
+            .map(|left| u64::try_from(left.as_millis()).unwrap_or(u64::MAX)),
     })
 }
 
@@ -304,6 +333,15 @@ async fn remove_abandoned(host: &impl PhoneHost, invites: &impl SshInvites) {
         }
     };
     for device in devices.iter().filter(|device| device.is_abandoned(now_ms)) {
+        // Asked again just before: a phone back after a week may have
+        // connected since the list was read.
+        let still = host.devices().await.is_ok_and(|now| {
+            now.iter()
+                .any(|again| again.device_id == device.device_id && again.is_abandoned(now_ms))
+        });
+        if !still {
+            continue;
+        }
         if let Err(error) = revoke(host, invites, &device.device_id, false).await {
             eprintln!("[hub] Could not remove an abandoned device: {error}");
         }
@@ -357,6 +395,14 @@ impl From<BackendPairing> for Granted {
     fn from(pairing: BackendPairing) -> Self {
         Self {
             device_id: pairing.device_id,
+            redeemable_for: match pairing.grant {
+                OfferGrant::Secret(_) => Some(
+                    pairing
+                        .redeemable_for_ms
+                        .map_or(CODE_LIFETIME, Duration::from_millis),
+                ),
+                OfferGrant::Token(_) => None,
+            },
             grant: pairing.grant,
             fingerprint: pairing.fingerprint,
             box_label: pairing.box_label,
@@ -397,6 +443,12 @@ impl<R: PhoneHubRequests> PhoneHost for BackendHub<R> {
         BackendHub::draw_code(self, &label)
             .await
             .map(|code| code.map(Granted::from))
+            .map_err(|error| error.to_string())
+    }
+
+    async fn withdraw_code(&self, device_id: &str) -> Result<Withdrawal, String> {
+        BackendHub::withdraw_code(self, device_id)
+            .await
             .map_err(|error| error.to_string())
     }
 

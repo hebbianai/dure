@@ -6,8 +6,13 @@
 //!
 //! # In memory only
 //!
-//! A hub that restarts has drawn no codes and refuses the ones from before, so
+//! The codes live in the memory of the process that hosts the hub. An app that
+//! quits, or a backend that is replaced, forgets the ones nobody redeemed, and
 //! the person draws a new one. Nothing a code is worth is ever on disk.
+//!
+//! A phone that redeemed a code may still repeat it after that: the device
+//! list keeps a digest of its secret and redemption name
+//! ([`DeviceToken::redemption`]), and the repeat is answered from there.
 //!
 //! # The device id comes first
 //!
@@ -21,24 +26,26 @@
 //! code happen under one lock. So two connections with one name register one
 //! device, two names never both win, and a code withdrawn meanwhile is either
 //! never redeemed or leaves a device that [`PairingCodes::revoke`] then
-//! removes.
+//! removes. [`PairingCodes::withdraw`] takes a code back only while nobody has
+//! redeemed it, so a screen that draws a new one never removes a phone.
 
 use super::devices::DeviceRegistry;
-use super::identity::{DeviceToken, IdentityError, random_token};
+use super::identity::{DeviceToken, IdentityError, Redeemed, random_token};
 use super::listener::{self, TlsConnection};
 use dure_hub_protocol::redemption::{self, RedemptionId};
+use serde::{Deserialize, Serialize};
 use std::io::Write as _;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use subtle::ConstantTimeEq as _;
 
-/// How long a code can be redeemed. The SSH invite in the same QR lasts as
-/// long.
+/// How long a code can be redeemed. The SSH invite in the same QR is given as
+/// long, from when it starts.
 pub const CODE_LIFETIME: Duration = Duration::from_secs(300);
 
 /// How long the phone that redeemed a code may repeat it, counted from the
 /// redemption: an answer can be lost in the last second of the code.
-const REPEAT_WINDOW: Duration = Duration::from_secs(300);
+pub const REPEAT_WINDOW: Duration = Duration::from_secs(300);
 
 /// How many codes are kept. A screen shows one at a time, so the oldest goes.
 const MOST_CODES: usize = 16;
@@ -71,6 +78,18 @@ struct Code {
     /// When the code is forgotten. Redeeming it moves this to the end of the
     /// time to repeat.
     until: Moment,
+}
+
+/// What became of a code a screen took back ([`PairingCodes::withdraw`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Withdrawal {
+    /// Nobody had redeemed it, and nobody can now.
+    Withdrawn,
+    /// A phone redeemed it: it is on the device list, and stays there.
+    Redeemed,
+    /// This hub does not know it: it ran out, or the hub started again.
+    Gone,
 }
 
 /// Why a redemption got no device.
@@ -118,6 +137,38 @@ impl PairingCodes {
         Ok(code)
     }
 
+    /// Take back the code drawn for `device_id`, unless a phone has redeemed
+    /// it.
+    ///
+    /// # Errors
+    /// When the device list cannot be read, for a code this hub has
+    /// forgotten.
+    pub fn withdraw(
+        &self,
+        registry: &DeviceRegistry,
+        device_id: &str,
+    ) -> Result<Withdrawal, IdentityError> {
+        // Held while the list is read: a code is registered under this lock,
+        // so it cannot be redeemed between the two looks.
+        let mut drawn = self.current(Moment::now());
+        if let Some(index) = drawn.iter().position(|code| code.device_id == device_id) {
+            if drawn[index].redeemed_by.is_some() {
+                return Ok(Withdrawal::Redeemed);
+            }
+            drawn.remove(index);
+            return Ok(Withdrawal::Withdrawn);
+        }
+        let listed = registry
+            .load()?
+            .iter()
+            .any(|device| device.device_id == device_id);
+        Ok(if listed {
+            Withdrawal::Redeemed
+        } else {
+            Withdrawal::Gone
+        })
+    }
+
     /// Remove a device from `registry`, and the code that was drawn for it.
     /// `false` when there was neither.
     ///
@@ -153,6 +204,7 @@ impl PairingCodes {
         if name.as_bytes().is_empty() {
             return Err(Unredeemed::Refused);
         }
+        let repeat = redemption_digest(secret, name);
         let mut drawn = self.current(now);
         // Compared in constant time and to the end, as a device token is
         // (`identity::authenticate`).
@@ -162,29 +214,39 @@ impl PairingCodes {
                 found = Some(index);
             }
         }
-        let code = found
-            .and_then(|index| drawn.get_mut(index))
-            .ok_or(Unredeemed::Refused)?;
-        match &code.redeemed_by {
-            Some(redeemed_by) => {
-                if !bool::from(redeemed_by.as_bytes().ct_eq(name.as_bytes())) {
-                    return Err(Unredeemed::Refused);
-                }
-                // From the list: a device removed meanwhile is not handed out
-                // again.
-                registry
-                    .load()?
-                    .into_iter()
-                    .find(|device| device.device_id == code.device_id)
-                    .ok_or(Unredeemed::Refused)
-            }
-            None => {
+        match found.and_then(|index| drawn.get_mut(index)) {
+            Some(code) if code.redeemed_by.is_none() => {
                 let label = phone_label(label).unwrap_or_else(|| code.label.clone());
-                let device =
-                    registry.register_redeemed(code.device_id.clone(), label, now.unix_ms())?;
+                let device = registry.register_redeemed(
+                    code.device_id.clone(),
+                    label,
+                    now.unix_ms(),
+                    repeat,
+                )?;
                 code.redeemed_by = Some(name.clone());
                 code.until = now.after(REPEAT_WINDOW);
                 Ok(device)
+            }
+            // Redeemed already, here or before this hub started: the same
+            // phone again, from the list. Another name has another digest, and
+            // a device removed meanwhile is not handed out again.
+            _ => {
+                let devices = registry.load()?;
+                let mut repeated = None;
+                for device in devices {
+                    let matches = device
+                        .redemption
+                        .as_ref()
+                        .is_some_and(|digest| digest.as_bytes().ct_eq(repeat.as_bytes()).into());
+                    if matches
+                        && device
+                            .redeemed
+                            .is_some_and(|redeemed| repeats(redeemed, now))
+                    {
+                        repeated = Some(device);
+                    }
+                }
+                repeated.ok_or(Unredeemed::Refused)
             }
         }
     }
@@ -195,6 +257,34 @@ impl PairingCodes {
         drawn.retain(|code| !now.reached(code.until));
         drawn
     }
+}
+
+/// Whether a redemption at `redeemed.at_ms` may still be repeated at `now`.
+/// Only the wall clock is kept across a restart.
+fn repeats(redeemed: Redeemed, now: Moment) -> bool {
+    let window = u64::try_from(REPEAT_WINDOW.as_millis()).unwrap_or(u64::MAX);
+    let now_ms = now.unix_ms();
+    now_ms >= redeemed.at_ms && now_ms - redeemed.at_ms < window
+}
+
+/// What the device list keeps of one redemption: enough to know the same phone
+/// again, and nothing that opens anything.
+fn redemption_digest(secret: &str, name: &RedemptionId) -> String {
+    let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
+    digest.update(b"dure-hub redemption v1\0");
+    digest.update(
+        &u64::try_from(secret.len())
+            .unwrap_or(u64::MAX)
+            .to_be_bytes(),
+    );
+    digest.update(secret.as_bytes());
+    digest.update(name.as_bytes());
+    digest
+        .finish()
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 /// Answer a phone that greeted with a code's secret. `registered` is told the

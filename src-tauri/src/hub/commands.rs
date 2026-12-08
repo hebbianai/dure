@@ -31,7 +31,7 @@ use dure_phone_hub::identity;
 use dure_phone_hub::layout::{LayoutState, SidebarLayout};
 use dure_phone_hub::listener;
 use dure_phone_hub::pairing::OfferGrant;
-use dure_phone_hub::pairing_codes::PairingCodes;
+use dure_phone_hub::pairing_codes::{PairingCodes, Withdrawal, CODE_LIFETIME};
 use dure_phone_hub::relay_dial;
 use dure_phone_hub::roundtrip::PendingRoundTrips;
 use dure_phone_hub::screen_link::desktop::DesktopScreen;
@@ -126,11 +126,15 @@ fn screen_services(app: &tauri::AppHandle, state: &HubState) -> Result<HubServic
 }
 
 impl HubState {
-    fn terminal_widths(&self, app: &tauri::AppHandle) -> Arc<dure_phone_hub::terminal_width::TerminalWidths> {
+    fn terminal_widths(
+        &self,
+        app: &tauri::AppHandle,
+    ) -> Arc<dure_phone_hub::terminal_width::TerminalWidths> {
         let app = app.clone();
-        self.terminal_widths.set_publisher(Arc::new(move |snapshot| {
-            let _ = app.emit(dure_phone_hub::terminal_width::EVENT, snapshot);
-        }));
+        self.terminal_widths
+            .set_publisher(Arc::new(move |snapshot| {
+                let _ = app.emit(dure_phone_hub::terminal_width::EVENT, snapshot);
+            }));
         Arc::clone(&self.terminal_widths)
     }
 
@@ -345,6 +349,20 @@ pub async fn hub_pairing_offer(
         .await
 }
 
+/// Take back the one-time code drawn for `device_id`, unless a phone has
+/// redeemed it ([`phones::withdraw_code`]).
+#[tauri::command]
+pub async fn hub_code_withdraw(
+    app: tauri::AppHandle,
+    device_id: String,
+) -> Result<Withdrawal, String> {
+    host::task(&app)?
+        .inside(move |route| async move {
+            phones::withdraw_code(&phones::AppHubs(&app), route, &device_id).await
+        })
+        .await
+}
+
 /// The hub this app hosts, as pairing, the device list, revoking and alerts
 /// reach it (`phones.rs`).
 pub(super) struct InAppHub<'a> {
@@ -410,6 +428,7 @@ impl PhoneHost for InAppHub<'_> {
         Ok(Granted {
             device_id: device.device_id,
             grant: OfferGrant::Token(device.token),
+            redeemable_for: None,
             fingerprint,
             box_label: this_box_label(),
         })
@@ -425,9 +444,17 @@ impl PhoneHost for InAppHub<'_> {
         Ok(Some(Granted {
             device_id: code.device_id,
             grant: OfferGrant::Secret(code.secret),
+            redeemable_for: Some(CODE_LIFETIME),
             fingerprint,
             box_label: this_box_label(),
         }))
+    }
+
+    async fn withdraw_code(&self, device_id: &str) -> Result<Withdrawal, String> {
+        self.state()
+            .codes
+            .withdraw(self.registry()?.as_ref(), device_id)
+            .map_err(|error| error.to_string())
     }
 
     async fn revoke(&self, device_id: &str) -> Result<bool, String> {
@@ -641,9 +668,8 @@ mod tests {
             "files": [], "commits": [], "commits_read": true
         }))
         .expect("typed git status reply");
-        let silent: HubGitStatusReply =
-            serde_json::from_value(serde_json::json!({ "files": [] }))
-                .expect("typed git status reply");
+        let silent: HubGitStatusReply = serde_json::from_value(serde_json::json!({ "files": [] }))
+            .expect("typed git status reply");
 
         assert!(answered.into_result().commits_read);
         assert!(!silent.into_result().commits_read);
@@ -989,7 +1015,9 @@ pub fn hub_start_agent_result(
     request_id: String,
     result: HubStartAgentReply,
 ) -> bool {
-    state.pending_launch.settle(&request_id, result.into_result())
+    state
+        .pending_launch
+        .settle(&request_id, result.into_result())
 }
 
 /// 화면이 돌려주는 시작 결과.
@@ -1286,9 +1314,13 @@ impl HubFileDiffReply {
         // 본문도 이유도 없다. 화면이 답을 만들지 못했다는 뜻이고, 조용한 빈
         // 화면보다 그 사실을 말하는 편이 낫다.
         let Some(patch) = self.patch else {
-            return HubFileDiffResult::refused(self.path, "The desktop could not generate the patch");
+            return HubFileDiffResult::refused(
+                self.path,
+                "The desktop could not generate the patch",
+            );
         };
-        let mut result = HubFileDiffResult::read(self.path, patch).with_counts(self.added, self.deleted);
+        let mut result =
+            HubFileDiffResult::read(self.path, patch).with_counts(self.added, self.deleted);
         // 둘 중 하나라도 잘랐으면 잘린 것이다. 덮어쓰면 상자가 자른 사실을
         // 이 노트북의 상한이 지운다.
         result.truncated = result.truncated || self.truncated;

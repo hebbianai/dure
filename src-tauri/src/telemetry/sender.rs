@@ -403,8 +403,17 @@ pub(crate) mod tests {
     #[test]
     fn posts_a_batch_in_the_posthog_wire_shape() {
         let intake = Intake::start(200);
-        let sender = Sender::start(intake.endpoint.clone(), "phc_test".into(), common(), open_gate()).unwrap();
-        sender.enqueue(TelemetryEvent::PaneHidden, "0123456789abcdef0123456789abcdef");
+        let sender = Sender::start(
+            intake.endpoint.clone(),
+            "phc_test".into(),
+            common(),
+            open_gate(),
+        )
+        .unwrap();
+        sender.enqueue(
+            TelemetryEvent::PaneHidden,
+            "0123456789abcdef0123456789abcdef",
+        );
         sender.enqueue(
             TelemetryEvent::MessageSent {
                 provider: super::super::event::Provider::Codex,
@@ -433,7 +442,10 @@ pub(crate) mod tests {
             assert_eq!(properties["release_channel"], "stable");
             assert_eq!(properties["os"], "macOS 15.5");
             assert_eq!(properties["arch"], "aarch64");
-            assert_eq!(properties["$session_id"], "0192a1b2-c3d4-7e5f-8a6b-7c8d9e0f1a2b");
+            assert_eq!(
+                properties["$session_id"],
+                "0192a1b2-c3d4-7e5f-8a6b-7c8d9e0f1a2b"
+            );
             assert!(!properties.contains_key("$set"));
             assert!(!properties.contains_key("$set_once"));
         }
@@ -447,7 +459,8 @@ pub(crate) mod tests {
         let open = Arc::new(AtomicBool::new(false));
         let gate_flag = Arc::clone(&open);
         let gate: Gate = Arc::new(move || gate_flag.load(Ordering::Relaxed));
-        let sender = Sender::start(intake.endpoint.clone(), "phc_test".into(), common(), gate).unwrap();
+        let sender =
+            Sender::start(intake.endpoint.clone(), "phc_test".into(), common(), gate).unwrap();
         sender.enqueue(TelemetryEvent::PaneHidden, "id");
         sender.flush(Duration::from_secs(5));
         assert!(intake.requests().is_empty());
@@ -464,7 +477,13 @@ pub(crate) mod tests {
     #[test]
     fn a_rejected_batch_stops_the_sender_for_the_process() {
         let intake = Intake::start(401);
-        let sender = Sender::start(intake.endpoint.clone(), "phc_bad".into(), common(), open_gate()).unwrap();
+        let sender = Sender::start(
+            intake.endpoint.clone(),
+            "phc_bad".into(),
+            common(),
+            open_gate(),
+        )
+        .unwrap();
         sender.enqueue(TelemetryEvent::PaneHidden, "id");
         sender.flush(Duration::from_secs(5));
         sender.enqueue(TelemetryEvent::PaneHidden, "id");
@@ -475,21 +494,32 @@ pub(crate) mod tests {
     #[test]
     fn rate_limiting_is_retried_rather_than_fatal() {
         let intake = Intake::start(429);
-        let sender = Sender::start(intake.endpoint.clone(), "phc_test".into(), common(), open_gate()).unwrap();
+        let sender = Sender::start(
+            intake.endpoint.clone(),
+            "phc_test".into(),
+            common(),
+            open_gate(),
+        )
+        .unwrap();
         sender.enqueue(TelemetryEvent::PaneHidden, "id");
         sender.flush(Duration::from_secs(5));
         sender.flush(Duration::from_secs(5));
         assert_eq!(intake.requests().len(), 2);
         sender.enqueue(TelemetryEvent::PaneHidden, "id");
         sender.flush(Duration::from_secs(5));
-        assert_eq!(intake.requests().len(), 3, "a later batch is still attempted");
+        assert_eq!(
+            intake.requests().len(),
+            3,
+            "a later batch is still attempted"
+        );
     }
 
     #[test]
     fn a_full_queue_drops_new_events_but_never_a_flush_request() {
         let intake = Intake::start(200);
         let closed: Gate = Arc::new(|| false);
-        let sender = Sender::start(intake.endpoint.clone(), "phc_test".into(), common(), closed).unwrap();
+        let sender =
+            Sender::start(intake.endpoint.clone(), "phc_test".into(), common(), closed).unwrap();
         // Offer more than the queue holds; whatever the worker has not yet
         // taken is capped, and the flush request still gets through.
         for _ in 0..(QUEUE_CAPACITY + 50) {
@@ -498,14 +528,23 @@ pub(crate) mod tests {
         assert!(sender.queued.load(Ordering::Acquire) <= QUEUE_CAPACITY);
         let started = Instant::now();
         sender.flush(Duration::from_secs(5));
-        assert!(started.elapsed() < Duration::from_secs(5), "flush was acknowledged");
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "flush was acknowledged"
+        );
         assert!(intake.requests().is_empty());
     }
 
     #[test]
     fn a_failed_batch_is_retried_once_then_dropped() {
         let intake = Intake::start(503);
-        let sender = Sender::start(intake.endpoint.clone(), "phc_test".into(), common(), open_gate()).unwrap();
+        let sender = Sender::start(
+            intake.endpoint.clone(),
+            "phc_test".into(),
+            common(),
+            open_gate(),
+        )
+        .unwrap();
         sender.enqueue(TelemetryEvent::PaneHidden, "id");
         for _ in 0..3 {
             sender.flush(Duration::from_secs(5));
@@ -548,11 +587,17 @@ pub(crate) mod tests {
         for id in [&earlier, &later] {
             assert_eq!(id.len(), 36, "{id}");
             assert_eq!(id.as_bytes()[14], b'7', "{id}");
-            assert!(matches!(id.as_bytes()[19], b'8' | b'9' | b'a' | b'b'), "{id}");
+            assert!(
+                matches!(id.as_bytes()[19], b'8' | b'9' | b'a' | b'b'),
+                "{id}"
+            );
         }
         assert!(earlier < later);
         assert_eq!(&earlier[..8], &later[..8]);
-        assert_ne!(uuid_v7(SystemTime::now()).unwrap(), uuid_v7(SystemTime::now()).unwrap());
+        assert_ne!(
+            uuid_v7(SystemTime::now()).unwrap(),
+            uuid_v7(SystemTime::now()).unwrap()
+        );
     }
 
     #[test]

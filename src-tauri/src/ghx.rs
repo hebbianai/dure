@@ -65,17 +65,18 @@ pub fn exec(repo: Option<&str>, args: &[String], timeout_ms: u64) -> GhExecOut {
     // environment owner as the issue tracker, including PATH for gh's git child.
     #[cfg(unix)]
     let mut command = {
-        let resolved = match resolve_login_command_environment("gh", &cwd, TerminalEnvironment::default()) {
-            Ok(resolved) => resolved,
-            Err(error) => {
-                return GhExecOut {
-                    missing: matches!(&error, LoginCommandEnvironmentError::Unavailable(_)),
-                    stderr: String::from(error),
-                    code: -1,
-                    ..Default::default()
-                };
-            }
-        };
+        let resolved =
+            match resolve_login_command_environment("gh", &cwd, TerminalEnvironment::default()) {
+                Ok(resolved) => resolved,
+                Err(error) => {
+                    return GhExecOut {
+                        missing: matches!(&error, LoginCommandEnvironmentError::Unavailable(_)),
+                        stderr: String::from(error),
+                        code: -1,
+                        ..Default::default()
+                    };
+                }
+            };
         let mut command = Command::new(&resolved.executable);
         command.env_clear().envs(&resolved.environment);
         command
@@ -167,7 +168,8 @@ mod tests {
                 "#!/bin/sh\nprintf 'PATH={}:/usr/bin:/bin\\0GHX_LOGIN_MARKER=login\\0'\n",
                 tools.display()
             ),
-        ).unwrap();
+        )
+        .unwrap();
         let gh = tools.join("gh");
         std::fs::write(&gh, "#!/bin/sh\n[ \"$GHX_LOGIN_MARKER\" = login ] || exit 21\n[ \"$GH_PROMPT_DISABLED\" = 1 ] || exit 22\nprintf '%s\\n' \"$PWD\" \"$@\"\n").unwrap();
         for executable in [&shell, &gh] {
@@ -175,7 +177,11 @@ mod tests {
         }
         let mut probe = Command::new(std::env::current_exe().unwrap());
         probe
-            .args(["--exact", "ghx::tests::login_path_child_probe", "--nocapture"])
+            .args([
+                "--exact",
+                "ghx::tests::login_path_child_probe",
+                "--nocapture",
+            ])
             .env_clear()
             .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
             .env("SHELL", &shell)
@@ -187,9 +193,13 @@ mod tests {
                 // The empty captured PATH proves absence independently of host installs.
                 std::fs::write(&shell, "#!/bin/sh\nprintf 'PATH=\\0'\n").unwrap();
             }
-            let output = probe.env("GHX_FIXTURE_MISSING", missing.to_string()).output().unwrap();
+            let output = probe
+                .env("GHX_FIXTURE_MISSING", missing.to_string())
+                .output()
+                .unwrap();
             assert!(
-                output.status.success(), "{}{}",
+                output.status.success(),
+                "{}{}",
                 String::from_utf8_lossy(&output.stdout),
                 String::from_utf8_lossy(&output.stderr)
             );
@@ -226,7 +236,8 @@ mod tests {
         assert_ne!(output.code, 0);
         assert!(
             !output.missing,
-            "missing cwd must remain a repository/environment error: {}", output.stderr
+            "missing cwd must remain a repository/environment error: {}",
+            output.stderr
         );
     }
 

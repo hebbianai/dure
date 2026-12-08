@@ -17,13 +17,10 @@ pub(crate) fn local_create_time_recipe(
     ) else {
         return Ok(None);
     };
-    let command_template = crate::managed_hooks::prepare_managed_exec(
-        provider_id,
-        &command,
-        context,
-    )?
-    .into_command_template(shell);
+    let command_template =
+        crate::managed_hooks::prepare_managed_exec(provider_id, &command, context)?
+            .into_command_template(shell);
     ManagedRehostRecipe::new(command_template, launch_reference)
-    .map(Some)
-    .map_err(|error| error.to_string())
+        .map(Some)
+        .map_err(|error| error.to_string())
 }

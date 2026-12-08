@@ -4,10 +4,10 @@
 //! decision journal. It deliberately does not expose the HMAC key, accept a
 //! workspace identity from IPC, or execute plugin/native code.
 
-#[path = "plugin_permission_compaction.rs"]
-mod compaction;
 #[path = "plugin_permission_callback.rs"]
 mod callback;
+#[path = "plugin_permission_compaction.rs"]
+mod compaction;
 #[path = "plugin_permission_journal.rs"]
 mod journal;
 #[path = "plugin_permission_store_io.rs"]
@@ -36,15 +36,14 @@ use std::cell::Cell;
 use dure_app::{
     apply_plugin_permission_decision_event, apply_plugin_permission_decision_request,
     evaluate_plugin_permission_execution, revalidate_plugin_permission_execution_lease,
-    PermissionKindIdV2, PluginIdV2, PluginPermissionDecisionEventDispositionV2,
-    PluginPermissionDecisionEventBodyV2, PluginPermissionDecisionEventV2,
+    PermissionKindIdV2, PluginIdV2, PluginPermissionDecisionEventBodyV2,
+    PluginPermissionDecisionEventDispositionV2, PluginPermissionDecisionEventV2,
     PluginPermissionDecisionFoldCheckpointV2, PluginPermissionDecisionFoldV2,
     PluginPermissionDecisionKeyV2, PluginPermissionDecisionReplayBodyV2,
-    PluginPermissionDecisionReplayReceiptV2,
-    PluginPermissionDecisionRequestIdV2, PluginPermissionDecisionRequestV2,
-    PluginPermissionDecisionStateV2, PluginPermissionDecisionV2, PluginPermissionEnablementV2,
-    PluginPermissionExecutionLeaseV2, PluginPermissionPlanDigestV2, PluginPermissionPlanV2,
-    PluginWorkspaceIdentityV2, MAX_PLUGIN_PERMISSION_DECISION_EVENTS_V2,
+    PluginPermissionDecisionReplayReceiptV2, PluginPermissionDecisionRequestIdV2,
+    PluginPermissionDecisionRequestV2, PluginPermissionDecisionStateV2, PluginPermissionDecisionV2,
+    PluginPermissionEnablementV2, PluginPermissionExecutionLeaseV2, PluginPermissionPlanDigestV2,
+    PluginPermissionPlanV2, PluginWorkspaceIdentityV2, MAX_PLUGIN_PERMISSION_DECISION_EVENTS_V2,
     MAX_PLUGIN_PERMISSION_DECISION_EVENTS_WITH_DISABLE_RESERVE_V2,
 };
 
@@ -59,15 +58,15 @@ const MAX_ACTIVE_JOURNAL_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_JOURNAL_LINE_BYTES: usize = 16 * 1024;
 const MAX_ACTIVE_JOURNAL_EVENTS: usize = 8_192;
 const MAX_PERMISSION_KEYS: usize = 1_024;
-const MAX_LEGACY_JOURNAL_BYTES: u64 = MAX_ACTIVE_JOURNAL_BYTES
-    + (MAX_PERMISSION_KEYS as u64 * MAX_JOURNAL_LINE_BYTES as u64);
+const MAX_LEGACY_JOURNAL_BYTES: u64 =
+    MAX_ACTIVE_JOURNAL_BYTES + (MAX_PERMISSION_KEYS as u64 * MAX_JOURNAL_LINE_BYTES as u64);
 // Schema 1 keeps its historical 8 MiB active boundary. A compact checkpoint
 // may retain one maximum review projection per admitted key, so schema 2 gets
 // one additional reserve-sized active segment. Both formats still preserve a
 // final physical segment for one maximum-size emergency disable per key.
 const MAX_COMPACT_ACTIVE_JOURNAL_BYTES: u64 = MAX_LEGACY_JOURNAL_BYTES;
-const MAX_JOURNAL_BYTES: u64 = MAX_COMPACT_ACTIVE_JOURNAL_BYTES
-    + (MAX_PERMISSION_KEYS as u64 * MAX_JOURNAL_LINE_BYTES as u64);
+const MAX_JOURNAL_BYTES: u64 =
+    MAX_COMPACT_ACTIVE_JOURNAL_BYTES + (MAX_PERMISSION_KEYS as u64 * MAX_JOURNAL_LINE_BYTES as u64);
 const MAX_JOURNAL_EVENTS: usize = MAX_ACTIVE_JOURNAL_EVENTS + MAX_PERMISSION_KEYS;
 
 #[cfg(test)]
@@ -89,7 +88,8 @@ impl Drop for TestJournalByteLimitsGuard {
 
 #[cfg(test)]
 fn test_journal_byte_limits(legacy: u64, compact: u64) -> TestJournalByteLimitsGuard {
-    let previous = TEST_ACTIVE_JOURNAL_BYTE_LIMITS.with(|limits| limits.replace(Some((legacy, compact))));
+    let previous =
+        TEST_ACTIVE_JOURNAL_BYTE_LIMITS.with(|limits| limits.replace(Some((legacy, compact))));
     TestJournalByteLimitsGuard(previous)
 }
 
@@ -434,11 +434,7 @@ fn ensure_transition_lock(directory: &Path) -> StoreResult<()> {
                 )),
             }
         }
-        Err(error) => Err(io_error(
-            "inspect permission transition lock",
-            &path,
-            error,
-        )),
+        Err(error) => Err(io_error("inspect permission transition lock", &path, error)),
     }
 }
 
@@ -829,32 +825,28 @@ impl DurePluginPermissionState {
         let decision = request.decision;
         self.with_retiring_transition(
             target,
-            move |store| {
-                match store.decide(
+            move |store| match store.decide(
+                target,
+                mutation_request_id,
+                expected_record_revision,
+                expected_plan_digest,
+                current_plan,
+                decision,
+            ) {
+                Ok(state) => Ok(state),
+                Err(original_error) if original_error.code() == "plugin_permission_store_io" => {
+                    match store.recover_decision_transition(
                         target,
-                        mutation_request_id,
+                        &recovery_request_id,
                         expected_record_revision,
-                        expected_plan_digest,
                         current_plan,
                         decision,
                     ) {
-                    Ok(state) => Ok(state),
-                    Err(original_error)
-                        if original_error.code() == "plugin_permission_store_io" =>
-                    {
-                        match store.recover_decision_transition(
-                            target,
-                            &recovery_request_id,
-                            expected_record_revision,
-                            current_plan,
-                            decision,
-                        ) {
-                            Ok(Some(state)) => Ok(state),
-                            Ok(None) | Err(_) => Err(E::from(original_error)),
-                        }
+                        Ok(Some(state)) => Ok(state),
+                        Ok(None) | Err(_) => Err(E::from(original_error)),
                     }
-                    Err(error) => Err(E::from(error)),
                 }
+                Err(error) => Err(E::from(error)),
             },
             |current| current.enablement() == PluginPermissionEnablementV2::Disabled,
             retire,
@@ -885,10 +877,7 @@ impl DurePluginPermissionState {
         {
             Ok(transition) => transition,
             Err(original_error) if original_error.code() == "plugin_permission_store_io" => {
-                match self
-                    .store
-                    .recover_disable_transition(target, &request_id)
-                {
+                match self.store.recover_disable_transition(target, &request_id) {
                     Ok(Some(transition)) => transition,
                     Ok(None) | Err(_) => return Err(E::from(original_error)),
                 }
@@ -977,13 +966,12 @@ impl DurePluginPermissionState {
             retire()?;
         }
         match self.store.enable_after_preflight(
-                target,
-                request_id.clone(),
-                expected_record_revision,
-                expected_plan_digest,
-                current_plan,
-            )
-        {
+            target,
+            request_id.clone(),
+            expected_record_revision,
+            expected_plan_digest,
+            current_plan,
+        ) {
             Ok(state) => Ok(state),
             Err(original_error) if original_error.code() == "plugin_permission_store_io" => {
                 match self.store.recover_enable_transition(
@@ -1199,8 +1187,7 @@ impl PluginPermissionStore {
             match append_envelope(journal, format, event_count, &event) {
                 Ok(()) => {}
                 Err(error)
-                    if error.code()
-                        == "plugin_permission_journal_active_capacity_exhausted"
+                    if error.code() == "plugin_permission_journal_active_capacity_exhausted"
                         && allow_compaction =>
                 {
                     let required_tail_bytes = encode_envelope(event_count, &event)?.len();
@@ -1384,8 +1371,8 @@ impl PluginPermissionStore {
         let current = loaded.state(&key);
         let event_count = loaded.event_count;
         let key_event_count = loaded.key_event_count(&key);
-        let new_key_capacity_exhausted = key_event_count == 0
-            && loaded.folds.len() >= MAX_PERMISSION_KEYS;
+        let new_key_capacity_exhausted =
+            key_event_count == 0 && loaded.folds.len() >= MAX_PERMISSION_KEYS;
         if prior_expected_record_revision.is_none()
             && current.enablement() == PluginPermissionEnablementV2::Disabled
             && (event_count >= MAX_ACTIVE_JOURNAL_EVENTS
@@ -1398,8 +1385,8 @@ impl PluginPermissionStore {
                 current,
             ));
         }
-        let expected_record_revision = prior_expected_record_revision
-            .unwrap_or_else(|| current.record_revision());
+        let expected_record_revision =
+            prior_expected_record_revision.unwrap_or_else(|| current.record_revision());
         let admission = if current.enablement() == PluginPermissionEnablementV2::Enabled {
             JournalAppendAdmission::EmergencyDisable
         } else {
@@ -1407,11 +1394,7 @@ impl PluginPermissionStore {
         };
         let application = apply_plugin_permission_decision_request(
             loaded.fold_mut(&key)?,
-            PluginPermissionDecisionRequestV2::disable(
-                request_id,
-                expected_record_revision,
-                key,
-            ),
+            PluginPermissionDecisionRequestV2::disable(request_id, expected_record_revision, key),
         )
         .map_err(decision_error)?;
         let event_to_append = application.event_to_append().cloned();
@@ -1429,8 +1412,7 @@ impl PluginPermissionStore {
                 event_count,
                 &event,
                 admission,
-            )
-            {
+            ) {
                 if admission == JournalAppendAdmission::Regular
                     && error.code() == "plugin_permission_journal_active_capacity_exhausted"
                 {
@@ -1459,8 +1441,10 @@ impl PluginPermissionStore {
         let loaded = LoadedPermissionJournal::read(&journal)?;
         let state = loaded.state(&key);
         let Some(previous) = loaded.prior_request(&key, request_id) else {
-            return Ok((state.enablement() == PluginPermissionEnablementV2::Disabled)
-                .then(|| PluginPermissionDisableTransition::retirement_repair(state)));
+            return Ok(
+                (state.enablement() == PluginPermissionEnablementV2::Disabled)
+                    .then(|| PluginPermissionDisableTransition::retirement_repair(state)),
+            );
         };
         if matches!(
             previous.body(),

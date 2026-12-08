@@ -5,8 +5,8 @@ mod claude_adoption;
 pub(crate) mod command_input;
 #[cfg(test)]
 mod command_input_smoke;
-mod conversion;
 mod conversation;
+mod conversion;
 mod discovery_worker;
 mod exact_termination;
 mod managed_create;
@@ -21,7 +21,6 @@ pub(crate) mod managed_rehost_recipe;
 mod managed_shell;
 mod observer_webview_lifecycle;
 mod plain_shell_recovery;
-mod standalone_upgrade;
 mod product_catalog;
 mod recovery;
 mod remote_pane;
@@ -29,27 +28,26 @@ mod retirement;
 mod runtime;
 mod runtime_install_health;
 mod standalone_creation;
+mod standalone_upgrade;
 pub(crate) mod structured_terminal;
 
 pub(crate) use standalone_creation::AppStandaloneCreateRequest;
 
-pub use managed_create::ManagedCreateSummary;
-pub(crate) use managed_create::ManagedCreateLaunch;
-pub use conversion::{SessionConversionReceipt, SessionConversionRequest};
+pub(crate) use crate::hmux_exact_termination::ExactSessionTerminationReceipt;
 pub use conversation::{
     ExistingManagedWriterInspection, ExistingManagedWriterRequest, ManagedConversationIdentity,
 };
-pub(crate) use crate::hmux_exact_termination::ExactSessionTerminationReceipt;
+pub use conversion::{SessionConversionReceipt, SessionConversionRequest};
+pub(crate) use managed_create::ManagedCreateLaunch;
+pub use managed_create::ManagedCreateSummary;
 pub use managed_shell::{ManagedShellPromotionRequest, ManagedShellPromotionSummary};
-pub use retirement::{
-    PaneAttachmentStatus, PaneDepartureReceipt, SessionRetirementPolicySummary,
-};
 pub(crate) use observer_webview_lifecycle::{
     configure_builder as configure_observer_webview_lifecycle, ObserverWebviewBinding,
 };
-pub(crate) use runtime::resolve_runtime as resolve_runtime_executable;
 pub(crate) use product_catalog::product_discovery_root_path;
 pub(crate) use retirement::{preserved_receipt, project_receipt};
+pub use retirement::{PaneAttachmentStatus, PaneDepartureReceipt, SessionRetirementPolicySummary};
+pub(crate) use runtime::resolve_runtime as resolve_runtime_executable;
 
 pub(crate) fn resolve_independent_hmux_cli() -> Result<Option<std::path::PathBuf>, String> {
     runtime::resolve_independent_cli()
@@ -57,32 +55,26 @@ pub(crate) fn resolve_independent_hmux_cli() -> Result<Option<std::path::PathBuf
 
 use base64::Engine;
 use hmux_client::{
-    evaluate_recovery_policy,
+    evaluate_recovery_policy, inspect_local_sessions_exact_isolated, list_local_sessions_isolated,
     probe_local_session, probe_local_session_exact, probe_local_session_exact_until,
-    AgentIdentityDescriptor, AgentIdentitySource, AgentProvider, CatalogCensusWorker,
-    AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeLifecycle, AgentRuntimeStateDescriptor,
-    AgentRuntimeStateSource, AgentStateReportOutcome,
-    CreatedStandaloneSession, ExitedSessionRetirementMode, ExitedSessionRetirementReceipt,
-    ExitedSessionRetirementTarget,
-    ExactDiscoveryWorker, ExactSessionProbeResult, LocalSession, LocalSessionCatalog,
-    LocalSessionObserver, ManagedAgentStateReporter, ManagedCreateChainStopReceiptV2,
-    ManagedCreateReceipt, ManagedCreateReconcileRequest, ManagedCreateRequest, ManagedRehostReceipt,
-    ManagedRehostSource, ManagedSessionStopper, ManagedStopReceipt,
-    ManagedStopRequest,
-    ObserverAttachOptions, ExecutionLocation, ExecutionLocationDescriptor, ExecutionLocationSource,
-    PermissionMode,
-    RecoveryDecision, RecoveryPolicyInput,
+    resolve_local_session_name_isolated, AgentIdentityDescriptor, AgentIdentitySource,
+    AgentProvider, AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeLifecycle,
+    AgentRuntimeStateDescriptor, AgentRuntimeStateSource, AgentStateReportOutcome,
+    CatalogCensusWorker, CreatedStandaloneSession, ExactDiscoveryWorker, ExactSessionProbeResult,
+    ExecutionLocation, ExecutionLocationDescriptor, ExecutionLocationSource,
+    ExitedSessionRetirementMode, ExitedSessionRetirementReceipt, ExitedSessionRetirementTarget,
+    LocalSession, LocalSessionCatalog, LocalSessionObserver, ManagedAgentStateReporter,
+    ManagedCreateChainStopReceiptV2, ManagedCreateReceipt, ManagedCreateReconcileRequest,
+    ManagedCreateRequest, ManagedRehostReceipt, ManagedRehostSource, ManagedSessionStopper,
+    ManagedStopReceipt, ManagedStopRequest, ObserverAttachOptions, PermissionMode,
     ProviderConversationIdentityDescriptor, ProviderConversationIdentitySource,
-    ProviderStateEnvironment,
-    PROVIDER_CONVERSATION_IDENTITY_ONLY_REPORT_CAPABILITY,
-    RecoveredPresentationDescriptor, ScreenSnapshotDescriptor, ScreenSnapshotProfileDescriptor,
-    SessionClass, SessionDescriptor, SessionFence, SessionLifecycle, SessionProbeStatus,
-    SessionSelector, StandaloneCreateRequest, StandaloneResurrectionRecipe,
-    MANAGED_STOP_CONVERSATION_FENCE_REQUEST_VERSION,
-    TerminalEnvironment,
+    ProviderStateEnvironment, RecoveredPresentationDescriptor, RecoveryDecision,
+    RecoveryPolicyInput, ScreenSnapshotDescriptor, ScreenSnapshotProfileDescriptor, SessionClass,
+    SessionDescriptor, SessionFence, SessionLifecycle, SessionProbeStatus, SessionSelector,
+    StandaloneCreateRequest, StandaloneResurrectionRecipe, TerminalEnvironment,
     WorkingDirectoryDescriptor, WorkingDirectorySource,
-    inspect_local_sessions_exact_isolated, list_local_sessions_isolated,
-    resolve_local_session_name_isolated,
+    MANAGED_STOP_CONVERSATION_FENCE_REQUEST_VERSION,
+    PROVIDER_CONVERSATION_IDENTITY_ONLY_REPORT_CAPABILITY,
 };
 
 fn require_conversation_fenced_managed_stop_lifecycle(
@@ -94,17 +86,15 @@ fn require_conversation_fenced_managed_stop_lifecycle(
         return Ok(request);
     }
     request
-        .with_required_managed_stop_request_version(
-            MANAGED_STOP_CONVERSATION_FENCE_REQUEST_VERSION,
-        )
+        .with_required_managed_stop_request_version(MANAGED_STOP_CONVERSATION_FENCE_REQUEST_VERSION)
         .map_err(|error| error.to_string())
 }
-#[cfg(unix)]
-use hmux_client::{LocalProcessGenerationStatus, probe_local_process_generation};
 use hmux_client::{
-    DiscoveryGcMode, DiscoveryGcSelection, LocalStateGcPolicy, LocalStateGcReport,
-    collect_local_state, maintain_registration_capacity,
+    collect_local_state, maintain_registration_capacity, DiscoveryGcMode, DiscoveryGcSelection,
+    LocalStateGcPolicy, LocalStateGcReport,
 };
+#[cfg(unix)]
+use hmux_client::{probe_local_process_generation, LocalProcessGenerationStatus};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -259,13 +249,13 @@ pub struct ManagedStopFence {
 }
 
 impl ManagedStopFence {
-	fn matches(&self, session: &SessionDescriptor) -> bool {
-		self.runner_principal == session.runner_principal
-			&& self.runner_instance == session.runner_instance
-			&& self.channel_epoch == session.channel_epoch
-			&& self.host_instance_id == session.host_instance_id
-			&& self.terminal_epoch == session.terminal_epoch
-	}
+    fn matches(&self, session: &SessionDescriptor) -> bool {
+        self.runner_principal == session.runner_principal
+            && self.runner_instance == session.runner_instance
+            && self.channel_epoch == session.channel_epoch
+            && self.host_instance_id == session.host_instance_id
+            && self.terminal_epoch == session.terminal_epoch
+    }
 
     fn validate(&self) -> Result<(), String> {
         validate_identifier("managed stop runner principal", &self.runner_principal)?;
@@ -284,21 +274,17 @@ fn managed_stop_request_for_descriptor(
         .channel_epoch
         .parse::<u64>()
         .map_err(|_| "managed stop channel epoch is invalid".to_string())?;
-    ManagedStopRequest::new(
-        stop_id,
-        &descriptor.session_id,
-        &descriptor.workspace_id,
-    )
-    .and_then(|request| {
-        request.with_expected_fence(
-            &descriptor.runner_principal,
-            &descriptor.runner_instance,
-            channel_epoch,
-            &descriptor.host_instance_id,
-            &descriptor.terminal_epoch,
-        )
-    })
-    .map_err(|error| error.to_string())
+    ManagedStopRequest::new(stop_id, &descriptor.session_id, &descriptor.workspace_id)
+        .and_then(|request| {
+            request.with_expected_fence(
+                &descriptor.runner_principal,
+                &descriptor.runner_instance,
+                channel_epoch,
+                &descriptor.host_instance_id,
+                &descriptor.terminal_epoch,
+            )
+        })
+        .map_err(|error| error.to_string())
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -714,7 +700,10 @@ impl fmt::Debug for ObserverProviderConversationIdentity {
             .field("host_instance_id", &self.host_instance_id)
             .field("terminal_epoch", &self.terminal_epoch)
             .field("revision", &self.revision)
-            .field("observed_through_output_seq", &self.observed_through_output_seq)
+            .field(
+                "observed_through_output_seq",
+                &self.observed_through_output_seq,
+            )
             .field("provider_id", &self.provider_id)
             .field("conversation_id_len", &self.conversation_id.len())
             .field("source", &self.source)
@@ -727,15 +716,16 @@ pub struct HmuxManager {
     operations: Mutex<()>,
     remote_pane_operations: remote_pane::RemotePaneOperations,
     session_census: census::OverlappingCallCoalescer<SessionCensusExecution>,
-    structured_terminals: Arc<Mutex<
-        HashMap<
-            structured_terminal::StructuredTerminalSlot,
-            structured_terminal::StructuredTerminalEntry,
+    structured_terminals: Arc<
+        Mutex<
+            HashMap<
+                structured_terminal::StructuredTerminalSlot,
+                structured_terminal::StructuredTerminalEntry,
+            >,
         >,
-    >>,
+    >,
     observer_webviews: Mutex<ObserverWebviewLifecycle>,
-    pending_remote_creations:
-        Mutex<HashMap<String, remote_pane::RemotePendingCreationAuthority>>,
+    pending_remote_creations: Mutex<HashMap<String, remote_pane::RemotePendingCreationAuthority>>,
     remote_pane_authorities: Mutex<HashMap<String, remote_pane::RemotePaneAuthority>>,
     pending_created: Mutex<HashMap<String, CreatedStandaloneSession>>,
 }
@@ -931,9 +921,8 @@ impl HmuxManager {
     ) -> Result<Vec<RetireExitedReceipt>, String> {
         // 제품 내부 변이는 계속 직렬화하되, CLI/SSH와의 프로세스 간 경합은
         // 공통 client API의 recovery source lock이 막는다.
-        let _operation = confirmed.then(|| {
-            self.operations.lock().expect("Hmux operations poisoned")
-        });
+        let _operation =
+            confirmed.then(|| self.operations.lock().expect("Hmux operations poisoned"));
         let catalog = product_catalog().map_err(|error| error.to_string())?;
         catalog
             .retire_exited_sessions(
@@ -956,9 +945,8 @@ impl HmuxManager {
         items: Vec<CleanupStaleItem>,
         confirmed: bool,
     ) -> Result<Vec<CleanupStaleReceipt>, String> {
-        let _operation = confirmed.then(|| {
-            self.operations.lock().expect("Hmux operations poisoned")
-        });
+        let _operation =
+            confirmed.then(|| self.operations.lock().expect("Hmux operations poisoned"));
         let catalog = product_catalog().map_err(|error| error.to_string())?;
         catalog
             .cleanup_stale_sessions(
@@ -1137,10 +1125,7 @@ impl HmuxManager {
         validate_identifier("workspace id", workspace_id)?;
         let _operation = self.operations.lock().expect("Hmux operations poisoned");
         let catalog = product_catalog().map_err(|error| error.to_string())?;
-        let selector = SessionSelector::new(
-            session_id.to_string(),
-            Some(workspace_id.to_string()),
-        );
+        let selector = SessionSelector::new(session_id.to_string(), Some(workspace_id.to_string()));
         let session = catalog.find(&selector).map_err(|error| error.to_string())?;
         match runtime::select_client(&session.host_build_version, &session.supported_protocol) {
             runtime::ClientSelectionKind::DirectRust => {
@@ -1179,8 +1164,14 @@ impl HmuxManager {
         validate_identifier("session id", session_id)?;
         validate_identifier("workspace id", workspace_id)?;
         let catalog = product_catalog().map_err(|error| error.to_string())?;
-        crate::session_checkout::close_standalone(catalog, session_id, workspace_id, None, graceful_timeout)
-            .map(|_| ())
+        crate::session_checkout::close_standalone(
+            catalog,
+            session_id,
+            workspace_id,
+            None,
+            graceful_timeout,
+        )
+        .map(|_| ())
     }
 
     pub fn terminate_live_session_exact<R: tauri::Runtime>(
@@ -1248,12 +1239,8 @@ impl HmuxManager {
         session_id: &str,
         workspace_id: &str,
     ) -> Result<ManagedCreateChainStopReceiptV2, String> {
-        let root = ManagedCreateReconcileRequest::new(
-            idempotency_key,
-            session_id,
-            workspace_id,
-        )
-        .map_err(|error| error.to_string())?;
+        let root = ManagedCreateReconcileRequest::new(idempotency_key, session_id, workspace_id)
+            .map_err(|error| error.to_string())?;
         let _operation = self.operations.lock().expect("Hmux operations poisoned");
         let current = runtime::ensure_current_build(app)?;
         crate::session_checkout::close(current.runtime, None, root)
@@ -1265,9 +1252,11 @@ impl HmuxManager {
         descriptor: &SessionDescriptor,
         conversation_id: &str,
     ) -> Result<(), String> {
-        if !descriptor.capabilities.iter().any(|capability| {
-            capability == PROVIDER_CONVERSATION_IDENTITY_ONLY_REPORT_CAPABILITY
-        }) {
+        if !descriptor
+            .capabilities
+            .iter()
+            .any(|capability| capability == PROVIDER_CONVERSATION_IDENTITY_ONLY_REPORT_CAPABILITY)
+        {
             // Existing live Hosts are never restarted just to gain an additive
             // projection capability. The exact inspected identity remains
             // usable in the current WebView compatibility path.
@@ -1471,9 +1460,7 @@ fn probe_and_project_session_until(
                             _ => ProbeHealth::GenerationChanged,
                         }
                     }
-                    Ok(runtime::ExternalProbeStatus::StaleTransport) => {
-                        ProbeHealth::StaleTransport
-                    }
+                    Ok(runtime::ExternalProbeStatus::StaleTransport) => ProbeHealth::StaleTransport,
                     Ok(runtime::ExternalProbeStatus::IncompatibleProtocol) => {
                         ProbeHealth::IncompatibleProtocol
                     }
@@ -1520,9 +1507,7 @@ fn project_exact_session_inspection(
                     &inspection.descriptor.host_build_version,
                 ),
                 Some(SessionProbeStatus::StaleTransport) => ProbeHealth::StaleTransport,
-                Some(SessionProbeStatus::IncompatibleProtocol) => {
-                    ProbeHealth::IncompatibleProtocol
-                }
+                Some(SessionProbeStatus::IncompatibleProtocol) => ProbeHealth::IncompatibleProtocol,
                 Some(SessionProbeStatus::Exited) => ProbeHealth::Exited,
                 Some(SessionProbeStatus::GenerationChanged) => ProbeHealth::GenerationChanged,
                 None => ProbeHealth::Unprobed,
@@ -1532,10 +1517,7 @@ fn project_exact_session_inspection(
                 .map(project_agent_runtime_state)
                 .map(Box::new);
             ExactSessionInspectionResult::Found {
-                session: Box::new(project_session_with_health(
-                    inspection.descriptor,
-                    health,
-                )),
+                session: Box::new(project_session_with_health(inspection.descriptor, health)),
                 agent_runtime_state,
             }
         }
@@ -1587,10 +1569,7 @@ pub(super) fn project_session(session: SessionDescriptor) -> SessionSummary {
     project_session_with_health(session, health)
 }
 
-fn project_session_with_health(
-    session: SessionDescriptor,
-    health: ProbeHealth,
-) -> SessionSummary {
+fn project_session_with_health(session: SessionDescriptor, health: ProbeHealth) -> SessionSummary {
     let manifest_lifecycle = match session.lifecycle {
         SessionLifecycle::Ready => "ready",
         SessionLifecycle::Exited => "exited",
@@ -1618,7 +1597,7 @@ fn project_session_with_health(
     let host_socket_owner_absent = (health == ProbeHealth::StaleTransport
         && session.session_class == SessionClass::Managed
         && hmux_client::local_host_socket_owner_absent(&session))
-        .then_some(true);
+    .then_some(true);
     SessionSummary {
         session_id: session.session_id,
         session_name: session.session_name,
@@ -1670,9 +1649,7 @@ fn health_projection(
 ) {
     match health {
         ProbeHealth::CurrentHealthy => ("ready", "current_healthy", true, false, None),
-        ProbeHealth::CompatibleOldHealthy => {
-            ("ready", "compatible_old_healthy", true, false, None)
-        }
+        ProbeHealth::CompatibleOldHealthy => ("ready", "compatible_old_healthy", true, false, None),
         ProbeHealth::CompatibleOldReadOnly => (
             "ready",
             "compatible_old_healthy",
@@ -1789,7 +1766,6 @@ fn recovery_request_refusal(
     }
 }
 
-
 /// Provider-specific resume syntax stays in the product adapter. The Hmux
 /// client layer only sees a verified opaque recipe and remains provider
 /// neutral.
@@ -1867,7 +1843,6 @@ fn validate_cli_identity(name: &str, value: &str) -> Result<(), String> {
     }
     Ok(())
 }
-
 
 fn verified_resurrection_recipe(
     discovery_root: &std::path::Path,
@@ -1972,11 +1947,13 @@ fn project_agent_runtime_state(state: AgentRuntimeStateDescriptor) -> ObserverAg
         turn_completed_count: state.turn_completed_count,
         program_status: state.program_status,
         background_work: state.background_work,
-        approval_request: state.approval_request.map(|request| ObserverApprovalRequest {
-            tool_name: request.tool_name,
-            summary: request.summary,
-            choices: request.choices,
-        }),
+        approval_request: state
+            .approval_request
+            .map(|request| ObserverApprovalRequest {
+                tool_name: request.tool_name,
+                summary: request.summary,
+                choices: request.choices,
+            }),
         held_prompts: state.held_prompts.map(|held| ObserverHeldPrompts {
             count: held.count,
             since_unix_ms: held.since_unix_ms,
@@ -1991,7 +1968,9 @@ fn project_agent_runtime_state(state: AgentRuntimeStateDescriptor) -> ObserverAg
                 })
                 .collect(),
         }),
-        startup_gate: state.startup_gate.map(hmux_client::AgentStartupGate::as_str),
+        startup_gate: state
+            .startup_gate
+            .map(hmux_client::AgentStartupGate::as_str),
         // A reason this app does not know is a plain input wait: omitted.
         input_reason: state
             .input_reason
@@ -2045,9 +2024,7 @@ fn project_execution_location(
         observed_through_output_seq: execution_location.observed_through_output_seq,
         location: match execution_location.location {
             ExecutionLocation::Local => ObserverExecutionLocationValue::Local,
-            ExecutionLocation::Ssh { target } => {
-                ObserverExecutionLocationValue::Ssh { target }
-            }
+            ExecutionLocation::Ssh { target } => ObserverExecutionLocationValue::Ssh { target },
         },
         source: match execution_location.source {
             ExecutionLocationSource::ProcessInspection => "process_inspection",
@@ -2246,12 +2223,9 @@ mod tests {
 
     #[test]
     fn exact_discovery_absence_preserves_workspace_identity_on_the_wire() {
-        let projected = project_exact_session_inspection(
-            ExactSessionProbeResult::NotFound(SessionSelector::new(
-                "shared-id",
-                Some("workspace-b".into()),
-            )),
-        );
+        let projected = project_exact_session_inspection(ExactSessionProbeResult::NotFound(
+            SessionSelector::new("shared-id", Some("workspace-b".into())),
+        ));
         assert_eq!(
             serde_json::to_value(projected).unwrap(),
             serde_json::json!({
@@ -2400,7 +2374,9 @@ mod tests {
             .unwrap()
         };
         assert_eq!(
-            projected(Some(hmux_session_protocol::AgentInputReason::TerminalDialog))["inputReason"],
+            projected(Some(
+                hmux_session_protocol::AgentInputReason::TerminalDialog
+            ))["inputReason"],
             "terminal_dialog"
         );
         assert_eq!(
@@ -2453,14 +2429,12 @@ mod tests {
             terminal_epoch: "terminal-1".into(),
         };
         assert!(valid.clone().into_session_fence().is_ok());
-        assert!(
-            ReportedSessionFence {
-                channel_epoch: "0".into(),
-                ..valid
-            }
-            .into_session_fence()
-            .is_err()
-        );
+        assert!(ReportedSessionFence {
+            channel_epoch: "0".into(),
+            ..valid
+        }
+        .into_session_fence()
+        .is_err());
     }
 
     #[test]
@@ -2509,11 +2483,7 @@ mod tests {
             [
                 ("ready", "unprobed", "build-unprobed"),
                 ("ready", "stale_transport", "build-stale"),
-                (
-                    "ready",
-                    "incompatible_protocol",
-                    "build-incompatible",
-                ),
+                ("ready", "incompatible_protocol", "build-incompatible"),
                 ("ready", "external_probe_failed", "build-external"),
                 ("exited", "exited", "build-retired"),
             ],
@@ -2612,9 +2582,7 @@ mod tests {
             1,
         )
         .unwrap()
-        .with_resurrection_replay_policy(
-            StandaloneResurrectionReplayPolicy::SafeInteractiveShell,
-        )
+        .with_resurrection_replay_policy(StandaloneResurrectionReplayPolicy::SafeInteractiveShell)
         .unwrap();
         let mut digest = Sha256::new();
         digest.update(recipe.session_name().as_bytes());
@@ -2659,12 +2627,8 @@ mod tests {
     fn legacy_adoption_builds_only_exact_claude_resume_commands() {
         let conversation_id = "ea790d0c-6e9b-4b65-aab1-cc93b09ca073";
         assert_eq!(
-            exact_adoption_resume_command(
-                "claude",
-                conversation_id,
-                PermissionMode::Default,
-            )
-            .unwrap(),
+            exact_adoption_resume_command("claude", conversation_id, PermissionMode::Default,)
+                .unwrap(),
             format!("claude --resume {conversation_id}")
         );
         assert_eq!(
@@ -2729,10 +2693,7 @@ mod tests {
             ]),
             None
         );
-        assert_eq!(
-            ambiguous_provider_resume_recipe(&["/bin/zsh".into()]),
-            None
-        );
+        assert_eq!(ambiguous_provider_resume_recipe(&["/bin/zsh".into()]), None);
         assert_eq!(
             ambiguous_provider_resume_recipe(&["claude --continue".into()]),
             Some("upgrade_resume_identity_ambiguous")

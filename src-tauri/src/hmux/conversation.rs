@@ -81,8 +81,7 @@ impl HmuxManager {
             "existing_managed_writer_unverified: create receipt is unavailable".to_string()
         })?;
         let fence = receipt.generation_fence().ok_or_else(|| {
-            "existing_managed_writer_unverified: create generation fence is unavailable"
-                .to_string()
+            "existing_managed_writer_unverified: create generation fence is unavailable".to_string()
         })?;
         if receipt.provider_id() != request.provider_id
             || receipt.permission_mode() != request.permission_mode
@@ -113,7 +112,7 @@ impl HmuxManager {
                     || credential_id != request.credential_id
                 {
                     return Err(
-                        "existing_managed_writer_mismatch: launch identity changed".to_string(),
+                        "existing_managed_writer_mismatch: launch identity changed".to_string()
                     );
                 }
                 credential_id
@@ -191,16 +190,13 @@ impl HmuxManager {
                     .to_string(),
             );
         }
-        let observer = LocalSessionObserver::connect(
-            &catalog,
-            &selector,
-            ObserverAttachOptions::default(),
-        )
-        .map_err(|error| {
-            format!(
+        let observer =
+            LocalSessionObserver::connect(&catalog, &selector, ObserverAttachOptions::default())
+                .map_err(|error| {
+                    format!(
                 "conversation_identity_source_unavailable: attach managed Host failed: {error}"
             )
-        })?;
+                })?;
         let projected_conversation_id = {
             let attachment = observer.attachment();
             if !descriptor.same_generation(&attachment.session) {
@@ -246,11 +242,7 @@ impl HmuxManager {
             );
         }
         if inspected_from_provider {
-            self.report_managed_provider_conversation_identity(
-                app,
-                &descriptor,
-                &conversation_id,
-            )?;
+            self.report_managed_provider_conversation_identity(app, &descriptor, &conversation_id)?;
         }
         crate::session_credentials::observe_managed_conversation(&descriptor, &conversation_id)?;
         Ok(ManagedConversationIdentity {
@@ -370,8 +362,7 @@ mod tests {
         let mut mismatched = projection();
         mismatched.host_instance_id = "host-successor".into();
         assert!(
-            validate_projected_conversation_identity(&descriptor(), "codex", &mismatched)
-                .is_err()
+            validate_projected_conversation_identity(&descriptor(), "codex", &mismatched).is_err()
         );
     }
 }

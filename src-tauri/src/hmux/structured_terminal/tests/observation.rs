@@ -8,14 +8,7 @@ fn qa_status_observation_does_not_wait_for_an_idle_pull() {
         "observer-idle",
         "pane-idle",
         Arc::new(AtomicBool::new(false)),
-        |_, _| {
-            StructuredTerminalUpstream::with_writer(
-                Arc::new(SinkWriter),
-                Arc::new(|| {}),
-                2,
-                2,
-            )
-        },
+        |_, _| StructuredTerminalUpstream::with_writer(Arc::new(SinkWriter), Arc::new(|| {}), 2, 2),
     );
     // next_record retains this mutex while the downstream stream is idle.
     let idle_pull = installed.pull.state.lock().unwrap();

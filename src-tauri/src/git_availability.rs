@@ -41,7 +41,9 @@ fn local_command() -> CommandSpec {
         command.args(["/D", "/C", "git --version"]);
         command
     };
-    command.capture_stderr(true).on_output_limit(OutputLimitAction::TerminateProcessTree);
+    command
+        .capture_stderr(true)
+        .on_output_limit(OutputLimitAction::TerminateProcessTree);
     command
 }
 
@@ -54,7 +56,11 @@ fn observe_local(command: &CommandSpec, timeout: Duration) -> GitAvailability {
             if code == 9009 {
                 return GitAvailability::Missing;
             }
-            observation(code, &String::from_utf8_lossy(&output.stdout), &String::from_utf8_lossy(&output.stderr))
+            observation(
+                code,
+                &String::from_utf8_lossy(&output.stdout),
+                &String::from_utf8_lossy(&output.stderr),
+            )
         }
         Err(error) => GitAvailability::Unknown {
             detail: format!("Git availability check failed: {}", error.stage()),
@@ -81,7 +87,10 @@ mod tests {
     fn fixture() -> (tempfile::TempDir, CommandSpec) {
         let root = tempfile::tempdir().unwrap();
         let mut command = local_command();
-        command.clear_env().env("PATH", root.path()).env("HOME", root.path());
+        command
+            .clear_env()
+            .env("PATH", root.path())
+            .env("HOME", root.path());
         (root, command)
     }
 
@@ -94,26 +103,52 @@ mod tests {
     #[test]
     fn missing_git_recovers_after_installation_without_a_cached_result() {
         let (root, command) = fixture();
-        assert_eq!(observe_local(&command, PROBE_TIMEOUT), GitAvailability::Missing);
+        assert_eq!(
+            observe_local(&command, PROBE_TIMEOUT),
+            GitAvailability::Missing
+        );
         install(root.path(), "printf '%s\\n' 'git version fixture'");
-        assert_eq!(observe_local(&command, PROBE_TIMEOUT), GitAvailability::Available);
+        assert_eq!(
+            observe_local(&command, PROBE_TIMEOUT),
+            GitAvailability::Available
+        );
     }
 
     #[test]
     fn a_failed_or_timed_out_executable_is_not_reported_as_missing() {
         let (root, command) = fixture();
-        install(root.path(), "printf '%s\\n' 'toolchain unavailable' >&2; exit 1");
-        assert!(matches!(observe_local(&command, PROBE_TIMEOUT), GitAvailability::Unknown { detail } if detail.contains("toolchain unavailable")));
+        install(
+            root.path(),
+            "printf '%s\\n' 'toolchain unavailable' >&2; exit 1",
+        );
+        assert!(
+            matches!(observe_local(&command, PROBE_TIMEOUT), GitAvailability::Unknown { detail } if detail.contains("toolchain unavailable"))
+        );
         install(root.path(), "while :; do :; done");
-        assert!(matches!(observe_local(&command, Duration::from_millis(30)), GitAvailability::Unknown { .. }));
+        assert!(matches!(
+            observe_local(&command, Duration::from_millis(30)),
+            GitAvailability::Unknown { .. }
+        ));
     }
 
     #[test]
     fn remote_failure_and_unrecognized_output_are_not_missing_git() {
-        assert_eq!(observation(0, "dure_git_missing\n", ""), GitAvailability::Missing);
-        assert_eq!(observation(0, "git version 2.40.0\n", ""), GitAvailability::Available);
-        assert!(matches!(observation(255, "", "connection failed"), GitAvailability::Unknown { .. }));
-        assert!(matches!(observation(0, "unexpected", ""), GitAvailability::Unknown { .. }));
+        assert_eq!(
+            observation(0, "dure_git_missing\n", ""),
+            GitAvailability::Missing
+        );
+        assert_eq!(
+            observation(0, "git version 2.40.0\n", ""),
+            GitAvailability::Available
+        );
+        assert!(matches!(
+            observation(255, "", "connection failed"),
+            GitAvailability::Unknown { .. }
+        ));
+        assert!(matches!(
+            observation(0, "unexpected", ""),
+            GitAvailability::Unknown { .. }
+        ));
     }
 
     #[test]
@@ -126,9 +161,15 @@ mod tests {
             let _ = stream.write_all(b"not an SSH server\r\n");
         });
         let result = git_availability(Some(crate::ssh::SshOptions {
-            host: "127.0.0.1".into(), port: Some(port), user: "fixture".into(),
-            auth: Some("key".into()), key_path: Some("/no-fixture-key".into()),
-            secret_id: None, password: None, passphrase: None, host_key_fingerprints: vec![],
+            host: "127.0.0.1".into(),
+            port: Some(port),
+            user: "fixture".into(),
+            auth: Some("key".into()),
+            key_path: Some("/no-fixture-key".into()),
+            secret_id: None,
+            password: None,
+            passphrase: None,
+            host_key_fingerprints: vec![],
         }));
         server.join().unwrap();
         assert!(matches!(result, GitAvailability::Unknown { .. }));

@@ -75,23 +75,17 @@ fn exact_conversation_from_state(
     let sessions_root = owned_real_directory(&claude_home.join("sessions"), "Claude sessions")?;
     let session_path = sessions_root.join(format!("{provider_pid}.json"));
     let evidence = read_live_session(&session_path)?;
-    validate_live_session(
-        &evidence.session,
-        provider_pid,
-        expected_cwd,
-        process_start,
-    )?;
+    validate_live_session(&evidence.session, provider_pid, expected_cwd, process_start)?;
 
     // A transcript tree is written on the first recorded turn, so its absence is
     // "not yet" exactly like a missing transcript file below — never a refusal.
     // Only a present-but-untrusted directory is unverifiable evidence.
-    let projects_root = owned_real_directory_if_present(
-        &claude_home.join("projects"),
-        "Claude projects",
-    )?
-    .ok_or_else(|| {
-        "conversation_identity_required: Claude projects root is not available yet".to_string()
-    })?;
+    let projects_root =
+        owned_real_directory_if_present(&claude_home.join("projects"), "Claude projects")?
+            .ok_or_else(|| {
+                "conversation_identity_required: Claude projects root is not available yet"
+                    .to_string()
+            })?;
     let project_root = owned_real_directory_if_present(
         &projects_root.join(claude_project_key(&expected_cwd.to_string_lossy())),
         "Claude project",
@@ -346,9 +340,11 @@ fn valid_conversation_id(value: &str) -> bool {
 }
 
 fn process_start_evidence(process_start_time: u64) -> Result<ProcessStartEvidence, String> {
-    let unix_ms = hebbian_process_sampler::process_start_unix_ms(process_start_time).ok_or_else(|| {
-        "conversation_identity_process_unverified: provider start time is unavailable".to_string()
-    })?;
+    let unix_ms =
+        hebbian_process_sampler::process_start_unix_ms(process_start_time).ok_or_else(|| {
+            "conversation_identity_process_unverified: provider start time is unavailable"
+                .to_string()
+        })?;
     // On Linux Claude records the kernel's start ticks (`/proc/<pid>/stat`),
     // which the sampler reports as they are; elsewhere, the start in UTC.
     let claude_label = if cfg!(target_os = "linux") {
@@ -399,7 +395,6 @@ fn utc_label(unix_ms: u64) -> Result<String, String> {
         broken_down.tm_year + 1900
     ))
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -491,8 +486,7 @@ mod tests {
         let registry = claude_home.join("sessions").join(format!("{pid}.json"));
         let mut record: serde_json::Value =
             serde_json::from_slice(&fs::read(&registry).unwrap()).unwrap();
-        record["startedAt"] =
-            serde_json::json!(process_start().unix_ms + 19 * 60 * 1_000);
+        record["startedAt"] = serde_json::json!(process_start().unix_ms + 19 * 60 * 1_000);
         fs::write(&registry, serde_json::to_vec(&record).unwrap()).unwrap();
 
         assert_eq!(
@@ -728,7 +722,10 @@ mod tests {
             (1_796_541_132_000_000, "Sun Dec  6 07:12:12 2026")
         };
 
-        assert_eq!(process_start_evidence(start_time).unwrap().claude_label, recorded);
+        assert_eq!(
+            process_start_evidence(start_time).unwrap().claude_label,
+            recorded
+        );
     }
 
     #[test]

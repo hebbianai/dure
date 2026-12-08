@@ -266,7 +266,9 @@ fn save_files_to_existing_directory(
     let directory = fs::canonicalize(directory)
         .map_err(|error| format!("dropped_files_destination_invalid: {error}"))?;
     if !directory.is_dir() {
-        return Err("dropped_files_destination_invalid: destination is not a directory".to_string());
+        return Err(
+            "dropped_files_destination_invalid: destination is not a directory".to_string(),
+        );
     }
 
     let staging = create_owned_publish_directory(&directory)?;
@@ -343,11 +345,7 @@ fn parse_remote_publish_directory(output: &str) -> Result<(String, String), Stri
 /// the upload — or a later `rm -rf` — at a directory we did not create.
 fn parse_remote_directory(output: &str, prefix: &str) -> Result<(String, String), String> {
     let directory = output.trim();
-    if !directory.starts_with('/')
-        || directory
-            .chars()
-            .any(|character| character.is_control())
-    {
+    if !directory.starts_with('/') || directory.chars().any(|character| character.is_control()) {
         return Err("dropped_files_remote_directory_invalid: unsafe path".to_string());
     }
     let path = Path::new(directory);
@@ -816,8 +814,7 @@ mod tests {
         );
 
         assert_eq!(
-            read_chat_attachment_under(&attachments, &root.path().join("outside.png"))
-                .unwrap_err(),
+            read_chat_attachment_under(&attachments, &root.path().join("outside.png")).unwrap_err(),
             "chat_attachment_outside_root"
         );
         assert_eq!(
@@ -919,8 +916,14 @@ mod tests {
         }
 
         let duplicates = vec![
-            DecodedDroppedFile { data: vec![], file_name: "same".to_string() },
-            DecodedDroppedFile { data: vec![], file_name: "same".to_string() },
+            DecodedDroppedFile {
+                data: vec![],
+                file_name: "same".to_string(),
+            },
+            DecodedDroppedFile {
+                data: vec![],
+                file_name: "same".to_string(),
+            },
         ];
         assert!(validate_publish_file_names(&duplicates).is_err());
     }
@@ -994,7 +997,8 @@ mod tests {
         assert!(command.contains("${TMPDIR:-/tmp}/dure-drop.XXXXXX"));
 
         let (directory, _) =
-            parse_remote_directory("/tmp/dure-drop.aB123z\n", REMOTE_DROP_DIRECTORY_PREFIX).unwrap();
+            parse_remote_directory("/tmp/dure-drop.aB123z\n", REMOTE_DROP_DIRECTORY_PREFIX)
+                .unwrap();
         assert_eq!(directory, "/tmp/dure-drop.aB123z");
         assert_eq!(
             remote_drop_cleanup_command(&directory).unwrap(),

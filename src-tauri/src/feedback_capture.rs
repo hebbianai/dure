@@ -182,12 +182,17 @@ mod tests {
         let path = dir.path().join("partial-capture.png");
         std::fs::write(&path, b"partial").expect("write partial capture");
 
-        fn returns_early_while_holding_the_guard(path: &std::path::Path) -> Result<(), &'static str> {
+        fn returns_early_while_holding_the_guard(
+            path: &std::path::Path,
+        ) -> Result<(), &'static str> {
             let _cleanup = super::RemoveOnDrop(path);
             Err("simulated screen_recording_permission")
         }
 
-        assert!(path.exists(), "fixture setup: the partial file must exist first");
+        assert!(
+            path.exists(),
+            "fixture setup: the partial file must exist first"
+        );
         assert!(returns_early_while_holding_the_guard(&path).is_err());
         assert!(
             !path.exists(),

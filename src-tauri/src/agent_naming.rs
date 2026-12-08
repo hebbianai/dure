@@ -74,12 +74,9 @@ pub(crate) async fn agent_name_suggestion(
             .current_dir(&cwd)
             .env_clear()
             .envs(&resolved.environment);
-        let output = crate::provider_preflight::run_command(
-            &mut command,
-            NAMING_TIMEOUT,
-            MAX_NAMING_OUTPUT,
-        )
-        .map_err(|failure| format!("agent_naming_failed: {failure:?}"))?;
+        let output =
+            crate::provider_preflight::run_command(&mut command, NAMING_TIMEOUT, MAX_NAMING_OUTPUT)
+                .map_err(|failure| format!("agent_naming_failed: {failure:?}"))?;
         Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
     })
     .await

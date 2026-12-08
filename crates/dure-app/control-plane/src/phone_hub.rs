@@ -50,7 +50,7 @@ use dure_agent_transcripts::TranscriptLocations;
 use dure_phone_hub::agent_chat::BackendAgentChats;
 use dure_phone_hub::conversation::LocalConversations;
 use dure_phone_hub::host::{NoRemoteBoxes, THIS_BOX_ID, this_box_label};
-use dure_phone_hub::pairing_codes::PairingCodes;
+use dure_phone_hub::pairing_codes::{self, PairingCodes};
 use dure_phone_hub::push::{self, PushEvent, PushService};
 use dure_phone_hub::relay_dial::{self, RelayLink, RelayStatus};
 use dure_phone_hub::roundtrip::ROUND_TRIP_DEADLINE;
@@ -72,7 +72,8 @@ pub(crate) const CAPABILITY: &str = "phone_hub.v1";
 /// `host.v1`: it hosts the hub on the relay, with pairing, devices, phone
 /// alerts and the operations below.
 /// `one_time_codes.v1`: it draws codes that register the phone that redeems
-/// them ([`DRAW_CODE`], #1407).
+/// them, and takes back one nobody redeemed ([`DRAW_CODE`], [`WITHDRAW_CODE`],
+/// #1407).
 pub(crate) const FEATURES: [&str; 2] = ["host.v1", "one_time_codes.v1"];
 
 const STATUS: &str = "phone_hub.status";
@@ -82,14 +83,24 @@ const DISABLE: &str = "phone_hub.disable";
 /// redeem one. It goes once those are gone (#1407).
 const PAIR: &str = "phone_hub.pair";
 const DRAW_CODE: &str = "phone_hub.draw_code";
+const WITHDRAW_CODE: &str = "phone_hub.withdraw_code";
 const DEVICES: &str = "phone_hub.devices";
 const REVOKE: &str = "phone_hub.revoke";
 const ALERT: &str = "phone_hub.alert";
 const START_OVER: &str = "phone_hub.start_over";
 
 /// The operations this service answers.
-pub(crate) const OPERATIONS: [&str; 9] = [
-    STATUS, ENABLE, DISABLE, PAIR, DRAW_CODE, DEVICES, REVOKE, ALERT, START_OVER,
+pub(crate) const OPERATIONS: [&str; 10] = [
+    STATUS,
+    ENABLE,
+    DISABLE,
+    PAIR,
+    DRAW_CODE,
+    WITHDRAW_CODE,
+    DEVICES,
+    REVOKE,
+    ALERT,
+    START_OVER,
 ];
 
 /// The waits between tries to host: the first, and the longest they grow to.
@@ -247,7 +258,18 @@ impl PhoneHubService {
                 let mut answer = computer(hosting, identity);
                 answer["deviceId"] = json!(code.device_id);
                 answer["secret"] = json!(code.secret);
+                answer["redeemableForMs"] = json!(
+                    u64::try_from(pairing_codes::CODE_LIFETIME.as_millis()).unwrap_or(u64::MAX)
+                );
                 Ok(answer)
+            }
+            WITHDRAW_CODE => {
+                let request: RevokeRequest = parse(body)?;
+                let withdrawal = hosting
+                    .codes
+                    .withdraw(&hosted(hosting)?.registry, &request.device_id)
+                    .map_err(|error| BackendDispatchError::from(error.to_string()))?;
+                Ok(json!({ "schemaVersion": 1, "withdrawal": withdrawal }))
             }
             DEVICES => {
                 expect_schema(body)?;

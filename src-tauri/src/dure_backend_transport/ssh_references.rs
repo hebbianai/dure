@@ -96,9 +96,7 @@ fn owner_only_regular(metadata: &std::fs::Metadata, maximum: u64) -> bool {
 }
 
 fn owner_only_directory(metadata: &std::fs::Metadata) -> bool {
-    metadata.is_dir()
-        && current_user_owns(metadata.uid())
-        && metadata.mode() & 0o777 == 0o700
+    metadata.is_dir() && current_user_owns(metadata.uid()) && metadata.mode() & 0o777 == 0o700
 }
 
 fn valid_path(path: &Path) -> bool {
@@ -129,9 +127,7 @@ pub(super) fn material_identity_with_hook(
         .open(&path)
         .map_err(|_| unavailable())?;
     let before = file.metadata().map_err(|_| unavailable())?;
-    if !owner_only_regular(&before, MAX_MATERIAL_BYTES)
-        || !same_snapshot(&path_before, &before)
-    {
+    if !owner_only_regular(&before, MAX_MATERIAL_BYTES) || !same_snapshot(&path_before, &before) {
         return Err(unavailable());
     }
     after_open();
@@ -193,9 +189,7 @@ fn read_exact_material(
         .open(&identity.path)
         .map_err(|_| unavailable())?;
     let before = file.metadata().map_err(|_| unavailable())?;
-    if !owner_only_regular(&before, MAX_MATERIAL_BYTES)
-        || !matches_identity(&before, identity)
-    {
+    if !owner_only_regular(&before, MAX_MATERIAL_BYTES) || !matches_identity(&before, identity) {
         return Err(unavailable());
     }
     after_open(&identity.path);
@@ -289,9 +283,7 @@ fn parse_catalog(source: &[u8]) -> Result<BTreeMap<String, Entry>, DureBackendTr
     for entry in catalog.references {
         let valid_kind = match entry.kind {
             Kind::IdentityFile => valid_reference(&entry.reference, "credential-profile:"),
-            Kind::KnownHostsFile => {
-                valid_reference(&entry.reference, "known-hosts-profile:")
-            }
+            Kind::KnownHostsFile => valid_reference(&entry.reference, "known-hosts-profile:"),
         };
         if !valid_kind
             || !valid_path(&entry.path)
@@ -406,11 +398,8 @@ pub(super) fn resolve(
     if compatibility.profile_id.as_deref() != Some(selected_profile_id) {
         return Err(unavailable());
     }
-    let known_hosts_file = material_identity(
-        compatibility
-            .known_hosts_file
-            .ok_or_else(unavailable)?,
-    )?;
+    let known_hosts_file =
+        material_identity(compatibility.known_hosts_file.ok_or_else(unavailable)?)?;
     let identity_file = match auth {
         ProfileAuth::IdentityFile { .. } => Some(material_identity(
             compatibility.identity_file.ok_or_else(unavailable)?,

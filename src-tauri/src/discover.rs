@@ -79,7 +79,10 @@ fn encode_claude_cwd(cwd: &str) -> String {
 
 /// Claude Code stores sessions under ~/.claude/projects/<encoded cwd>/.
 fn scan_claude_sessions(home: &Path, cwd: &str) -> (u32, Option<u64>) {
-    let dir = home.join(".claude").join("projects").join(encode_claude_cwd(cwd));
+    let dir = home
+        .join(".claude")
+        .join("projects")
+        .join(encode_claude_cwd(cwd));
     let mut count = 0u32;
     let mut last: Option<u64> = None;
     let Ok(rd) = std::fs::read_dir(dir) else {

@@ -1,17 +1,17 @@
 use super::{
-    HmuxManager, StandaloneUpgradeReceipt, StandaloneUpgradeRequest, project_known_healthy_session,
-    recovery, runtime,
+    project_known_healthy_session, recovery, runtime, HmuxManager, StandaloneUpgradeReceipt,
+    StandaloneUpgradeRequest,
 };
 use dure_session_runtime::StandaloneReplacementSource;
-use hmux_client::recovery_journal::RecoverySourceLock;
 use hmux_client::recovery_journal::standalone_upgrade::{
-    self, CURRENT_BUILD_ACTION, PreparedStandaloneUpgrade, StandaloneUpgradeOperation,
-    StandaloneUpgradeReplacement,
+    self, PreparedStandaloneUpgrade, StandaloneUpgradeOperation, StandaloneUpgradeReplacement,
+    CURRENT_BUILD_ACTION,
 };
+use hmux_client::recovery_journal::RecoverySourceLock;
 use hmux_client::{
-    CompletedStandaloneTarget, CreatedStandaloneSession, LocalSessionCatalog, SessionClass,
-    SessionDescriptor, SessionLifecycle, SessionProbeStatus, SessionSelector,
-    StandaloneCreateRequest, probe_local_session_exact,
+    probe_local_session_exact, CompletedStandaloneTarget, CreatedStandaloneSession,
+    LocalSessionCatalog, SessionClass, SessionDescriptor, SessionLifecycle, SessionProbeStatus,
+    SessionSelector, StandaloneCreateRequest,
 };
 use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
@@ -47,11 +47,14 @@ pub(super) fn execute<R: tauri::Runtime>(
     let pending_root = match observation {
         Some(StandaloneUpgradeOperation::Rehosted(completed)) => {
             let source = &completed.source.generation().fence;
-            if source.session_id != request.session_id || source.workspace_id != request.workspace_id {
+            if source.session_id != request.session_id
+                || source.workspace_id != request.workspace_id
+            {
                 return Err("hmux_recovery_idempotency_conflict: upgrade source differs".into());
             }
-            let created = CreatedStandaloneSession::from_completed_target(&completed.successor.target)
-                .map_err(message)?;
+            let created =
+                CreatedStandaloneSession::from_completed_target(&completed.successor.target)
+                    .map_err(message)?;
             let descriptor = created.session().descriptor().clone();
             verify(
                 &LocalSessionCatalog::new(completed.successor.target.receipt().discovery_root()),
@@ -95,7 +98,9 @@ pub(super) fn execute<R: tauri::Runtime>(
         None,
     ) {
         Ok(state) => state,
-        Err(error) if pending_root.is_none() && error.starts_with("hmux_recovery_prepare_required:") => {
+        Err(error)
+            if pending_root.is_none() && error.starts_with("hmux_recovery_prepare_required:") =>
+        {
             let (payload, _source_lock) = match prepare::prepare(app, catalog, &request, None)? {
                 Preparation::Prepared(payload, source_lock) => (payload, source_lock),
                 Preparation::Refused(receipt) => return Ok(*receipt),
@@ -205,7 +210,10 @@ fn open_saved(
     replacement: &PreparedReplacement,
     saved: &str,
 ) -> Result<CreatedStandaloneSession, String> {
-    let target_catalog = replacement.discovery_root.as_ref().map(LocalSessionCatalog::new);
+    let target_catalog = replacement
+        .discovery_root
+        .as_ref()
+        .map(LocalSessionCatalog::new);
     let catalog = target_catalog.as_ref().unwrap_or(catalog);
     let target =
         CompletedStandaloneTarget::from_recovery_checkpoint(catalog, &replacement.create, saved)
@@ -223,7 +231,9 @@ fn replay(
         (ACTION, "rehosted") => "rehosted",
         _ => return Err("hmux_recovery_journal_invalid: unsupported upgrade completion".into()),
     };
-    let (descriptor, source_build, target_catalog) = if let Some(checkpoint) = &completion.operation_checkpoint {
+    let (descriptor, source_build, target_catalog) = if let Some(checkpoint) =
+        &completion.operation_checkpoint
+    {
         let payload = PreparedUpgrade::read(checkpoint)?;
         let (descriptor, target_catalog) = match &payload.replacement {
             Some(replacement) => {

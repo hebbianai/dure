@@ -6,8 +6,6 @@ mod agent_registry;
 #[cfg(windows)]
 mod app_channel;
 #[cfg(windows)]
-mod worktree_release;
-#[cfg(windows)]
 mod app_home;
 #[cfg(windows)]
 mod codex_trust;
@@ -20,13 +18,13 @@ mod files;
 #[cfg(windows)]
 mod ghx;
 #[cfg(windows)]
-mod git_checkout_instance;
-#[cfg(windows)]
-mod gitx;
-#[cfg(windows)]
 mod git_availability;
 #[cfg(windows)]
+mod git_checkout_instance;
+#[cfg(windows)]
 mod git_repository;
+#[cfg(windows)]
+mod gitx;
 #[cfg(windows)]
 mod hardware_profile;
 #[cfg(windows)]
@@ -48,35 +46,35 @@ mod native_title_bar;
 #[path = "provider_preflight_windows.rs"]
 mod provider_preflight;
 #[cfg(windows)]
-mod resources;
-#[cfg(windows)]
 mod random_token;
 #[cfg(windows)]
 mod remote_git_checkout_helper;
 #[cfg(windows)]
+mod remote_path;
+#[cfg(windows)]
 mod remote_platform;
 #[cfg(windows)]
-mod remote_path;
+mod resources;
 #[cfg(windows)]
 mod secrets;
 #[cfg(windows)]
 mod session_checkout;
 #[cfg(windows)]
-mod spawn;
-#[cfg(windows)]
-mod standalone_create_request;
-#[cfg(windows)]
-mod ssh_credential_registry;
-#[cfg(windows)]
 mod shell_corner;
 #[cfg(windows)]
 mod shell_words;
 #[cfg(windows)]
+mod spawn;
+#[cfg(windows)]
 mod ssh;
+#[cfg(windows)]
+mod ssh_credential_registry;
 #[cfg(windows)]
 mod ssh_directory_commands;
 #[cfg(windows)]
 mod sshconfig;
+#[cfg(windows)]
+mod standalone_create_request;
 #[cfg(windows)]
 mod structured_terminal_access;
 #[cfg(windows)]
@@ -96,6 +94,8 @@ mod windows_hmux;
 mod windows_managed_provider_launch;
 #[cfg(windows)]
 mod working_directory;
+#[cfg(windows)]
+mod worktree_release;
 
 #[cfg(not(windows))]
 fn main() {

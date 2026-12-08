@@ -135,7 +135,9 @@ fn spawn_hash_poller<R: Runtime>(app: AppHandle<R>, nonce: String) {
                 return; // 창이 닫혔다 — 폴링도 끝난다.
             };
             let Ok(url) = window.url() else { continue };
-            let Some(fragment) = url.fragment() else { continue };
+            let Some(fragment) = url.fragment() else {
+                continue;
+            };
             if fragment == last_hash {
                 continue;
             }
@@ -207,15 +209,15 @@ pub async fn design_mode_open_browser<R: Runtime>(
         WebviewUrl::External(target.clone()),
     )?;
     let builder = WebviewWindowBuilder::from_config(&app, &config)
-    .map_err(|error| format!("create_window_failed: {error}"))?
-    .title(if inject {
-        format!("Design Mode — {target}")
-    } else {
-        target.to_string()
-    })
-    .inner_size(1200.0, 900.0)
-    .min_inner_size(480.0, 360.0)
-    .focused(true);
+        .map_err(|error| format!("create_window_failed: {error}"))?
+        .title(if inject {
+            format!("Design Mode — {target}")
+        } else {
+            target.to_string()
+        })
+        .inner_size(1200.0, 900.0)
+        .min_inner_size(480.0, 360.0)
+        .focused(true);
     let builder = if inject {
         builder.initialization_script(script)
     } else {

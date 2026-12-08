@@ -1,15 +1,14 @@
 use super::{
-    HmuxManager, RecoveryExecutionReceipt, RecoveryExecutionRequest,
-    project_known_healthy_session, recovery, recovery_execution_refusal,
-    recovery_request_refusal, runtime, validate_identifier, verified_resurrection_recipe,
+    project_known_healthy_session, recovery, recovery_execution_refusal, recovery_request_refusal,
+    runtime, validate_identifier, verified_resurrection_recipe, HmuxManager,
+    RecoveryExecutionReceipt, RecoveryExecutionRequest,
 };
 use base64::Engine;
 use hmux_client::{
-    LocalSessionCatalog, PresentationCheckpointPredecessor,
-    RecoveryDecision, RecoveryPolicyInput, SessionClass, SessionDescriptor, SessionLifecycle,
-    SessionProbeStatus, SessionSelector, StandaloneCreateRequest,
-    StandaloneRecoveryCreateIdentity, evaluate_recovery_policy,
-    probe_local_session_exact,
+    evaluate_recovery_policy, probe_local_session_exact, LocalSessionCatalog,
+    PresentationCheckpointPredecessor, RecoveryDecision, RecoveryPolicyInput, SessionClass,
+    SessionDescriptor, SessionLifecycle, SessionProbeStatus, SessionSelector,
+    StandaloneCreateRequest, StandaloneRecoveryCreateIdentity,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -91,11 +90,7 @@ pub(super) fn execute<R: tauri::Runtime>(
         action: ACTION,
         legacy_request_fingerprint: Some(legacy_fingerprint),
     };
-    let state = match recovery::reserve_prepared(
-        catalog.discovery_root(),
-        identity.clone(),
-        None,
-    ) {
+    let state = match recovery::reserve_prepared(catalog.discovery_root(), identity.clone(), None) {
         Ok(state) => state,
         Err(error) if error.starts_with("hmux_recovery_prepare_required:") => {
             let payload = match prepare(app, catalog, &request)? {
@@ -292,9 +287,7 @@ fn prepare<R: tauri::Runtime>(
         ))
         .map_err(|error| error.to_string())?;
     let session = source.descriptor().clone();
-    if session.session_class != SessionClass::Standalone
-        || session.provider_id != "local-shell"
-    {
+    if session.session_class != SessionClass::Standalone || session.provider_id != "local-shell" {
         return Ok(Preparation::Refused(Box::new(recovery_execution_refusal(
             &session,
             target_build_id,
@@ -429,12 +422,9 @@ fn validate_payload(
         .create_request
         .validate()
         .map_err(|_| "hmux_recovery_journal_invalid: create request is invalid".to_string())?;
-    let target = payload
-        .create_request
-        .recovery_identity()
-        .ok_or_else(|| {
-            "hmux_recovery_journal_invalid: deterministic target identity is missing".to_string()
-        })?;
+    let target = payload.create_request.recovery_identity().ok_or_else(|| {
+        "hmux_recovery_journal_invalid: deterministic target identity is missing".to_string()
+    })?;
     for (name, value) in [
         ("recovery id", payload.recovery_id.as_str()),
         ("source session id", payload.source_session_id.as_str()),
@@ -447,7 +437,10 @@ fn validate_payload(
             "source runner instance",
             payload.source_runner_instance.as_str(),
         ),
-        ("source channel epoch", payload.source_channel_epoch.as_str()),
+        (
+            "source channel epoch",
+            payload.source_channel_epoch.as_str(),
+        ),
         (
             "source host instance id",
             payload.source_host_instance_id.as_str(),
@@ -491,9 +484,7 @@ fn validate_predecessor(
         || source.host_instance_id() != payload.source_host_instance_id
         || source.terminal_epoch() != payload.source_terminal_epoch
     {
-        return Err(
-            "hmux_recovery_journal_invalid: exact source predecessor changed".to_string(),
-        );
+        return Err("hmux_recovery_journal_invalid: exact source predecessor changed".to_string());
     }
     Ok(())
 }

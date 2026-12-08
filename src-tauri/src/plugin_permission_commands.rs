@@ -222,10 +222,7 @@ fn permission_snapshot(
             }
             Some(reviewed) => DurePluginPermissionReviewComparison::ChangedSinceReview {
                 reviewed_plan_digest: binding.plan_digest().clone(),
-                diff: diff_plugin_permission_review_projections(
-                    reviewed,
-                    plan.review_projection(),
-                ),
+                diff: diff_plugin_permission_review_projections(reviewed, plan.review_projection()),
             },
         },
     };

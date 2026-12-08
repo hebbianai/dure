@@ -44,7 +44,9 @@ impl RemotePosixPath {
             return None;
         }
         let (parent, _) = self.0.rsplit_once('/')?;
-        Some(Self(if parent.is_empty() { "/" } else { parent }.to_string()))
+        Some(Self(
+            if parent.is_empty() { "/" } else { parent }.to_string(),
+        ))
     }
 
     fn validate_relative(relative: &str) -> Result<(), String> {
@@ -80,10 +82,21 @@ mod tests {
     #[test]
     fn rejects_relative_and_backslash_windows_style_paths() {
         for path in [
-            "", "home/developer", "C:/home/developer", "\\home\\developer",
-            "/home\\developer", "/home/../developer", "/home/./developer",
-            "/home//developer", "//home/developer", "//", "/home/a\n",
-            "/home/a\r", "/home/a\t", "/home/a\0", "/home/a\u{85}",
+            "",
+            "home/developer",
+            "C:/home/developer",
+            "\\home\\developer",
+            "/home\\developer",
+            "/home/../developer",
+            "/home/./developer",
+            "/home//developer",
+            "//home/developer",
+            "//",
+            "/home/a\n",
+            "/home/a\r",
+            "/home/a\t",
+            "/home/a\0",
+            "/home/a\u{85}",
         ] {
             assert!(RemotePosixPath::from_absolute(path).is_err(), "{path:?}");
         }
@@ -105,14 +118,20 @@ mod tests {
         let home = RemotePosixPath::from_absolute(format!("/{}", "h".repeat(4093))).unwrap();
         let joined = home.join_relative("x").unwrap();
         assert_eq!(joined.as_str().len(), 4096);
-        assert_eq!(RemotePosixPath::from_absolute(joined.as_str()).unwrap(), joined);
+        assert_eq!(
+            RemotePosixPath::from_absolute(joined.as_str()).unwrap(),
+            joined
+        );
     }
 
     #[test]
     fn accepts_spaces_and_slash_join_for_remote_relative_append() {
         let home = RemotePosixPath::from_absolute("/home/has spaces").unwrap();
         let profile = home.join_relative(".dure/accounts/codex-work").unwrap();
-        assert_eq!(profile.as_str(), "/home/has spaces/.dure/accounts/codex-work");
+        assert_eq!(
+            profile.as_str(),
+            "/home/has spaces/.dure/accounts/codex-work"
+        );
     }
 
     #[test]
@@ -122,7 +141,10 @@ mod tests {
         assert_eq!(home.to_string(), "/home/developer");
         assert_eq!(home.parent().unwrap().as_str(), "/home");
         assert_eq!(root.join_relative(".codex").unwrap().as_str(), "/.codex");
-        assert_eq!(root.join_relative(".codex").unwrap().parent(), Some(root.clone()));
+        assert_eq!(
+            root.join_relative(".codex").unwrap().parent(),
+            Some(root.clone())
+        );
         assert_eq!(root.parent(), None);
     }
 
@@ -137,6 +159,9 @@ mod tests {
             .unwrap()
             .contains('\\'));
         let remote = RemotePosixPath::from_absolute(linux_home).unwrap();
-        assert_eq!(remote.join_relative(".codex").unwrap().as_str(), "/home/has spaces/.codex");
+        assert_eq!(
+            remote.join_relative(".codex").unwrap().as_str(),
+            "/home/has spaces/.codex"
+        );
     }
 }

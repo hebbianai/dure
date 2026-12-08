@@ -1,3 +1,5 @@
+#[cfg(test)]
+use std::sync::Arc;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{File, OpenOptions},
@@ -6,41 +8,38 @@ use std::{
     sync::{Mutex, OnceLock},
     time::{SystemTime, UNIX_EPOCH},
 };
-#[cfg(test)]
-use std::sync::Arc;
 
-use fs2::FileExt;
+use crate::plugin_bundled_package::bundled_package_candidates;
+#[cfg(test)]
+use crate::plugin_bundled_package::{
+    bundled_contribution_resources, bundled_core_contribution_resources,
+    BUNDLED_BEADS_ISSUE_TRACKER, BUNDLED_BEADS_MANIFEST, BUNDLED_BEADS_SETTINGS,
+    BUNDLED_BEADS_VIEWS, BUNDLED_CORE_MANIFEST, BUNDLED_CORE_WORKFLOWS,
+};
+use crate::plugin_installed_package_source::InstalledPluginPackageSourceV2;
+#[cfg(test)]
+use crate::plugin_installed_package_source::INSTALLED_PLUGIN_PACKAGES_DIRECTORY;
+use crate::plugin_issue_tracker::DureIssueTrackerState;
+use crate::plugin_permission_commands::DurePluginPermissionRuntime;
 use dure_app::{
     canonicalize_plugin_permission_plan, negotiate_plugin_manifest, AgentAdapterIdV2,
     AgentAdapterSupportV2, ContractVersionRangeV2, ContributionDescriptorV2,
-    ContributionFamilyIdV2, ContributionFamilySupportV2, ContributionIdV2,
-    IssueTrackerOperationV1, IssueTrackerProviderV1, NegotiatedContributionV2, PermissionKindIdV2,
+    ContributionFamilyIdV2, ContributionFamilySupportV2, ContributionIdV2, IssueTrackerOperationV1,
+    IssueTrackerProviderV1, NegotiatedContributionV2, PermissionKindIdV2,
     PluginBundledPermissionPackageV2, PluginCompatibilityOutcomeV2, PluginHostContractV2,
-    PluginIdV2, PluginIssueTrackerDefaultQueryV1, PluginManifestV2,
-    PluginPackageCandidateIdV2, PluginPackageRegistryV2, PluginPackageSourceCandidateV2,
-    PluginPackageSourceErrorV2, PluginPackageSourceIdV2, PluginPackageSourceRegistrationV2,
-    PluginPackageSourceV2, PluginPermissionHostPolicyV2, PluginPermissionKindPolicyV2,
-    PluginPermissionParameterPolicyV2, PluginPermissionPlanV2, PluginSettingDefinitionV1,
-    PluginSettingKeyV1, PluginSettingScopeV1, PluginSettingValueV1, PluginSettingsSchemaV1,
-    PluginVersionV2, PluginViewKindV1, PluginViewsV1, PluginWorkflowContributionV1,
-    PluginWorkspaceIdentityV2, RegisteredPluginPackageV2,
+    PluginIdV2, PluginIssueTrackerDefaultQueryV1, PluginManifestV2, PluginPackageCandidateIdV2,
+    PluginPackageRegistryV2, PluginPackageSourceCandidateV2, PluginPackageSourceErrorV2,
+    PluginPackageSourceIdV2, PluginPackageSourceRegistrationV2, PluginPackageSourceV2,
+    PluginPermissionHostPolicyV2, PluginPermissionKindPolicyV2, PluginPermissionParameterPolicyV2,
+    PluginPermissionPlanV2, PluginSettingDefinitionV1, PluginSettingKeyV1, PluginSettingScopeV1,
+    PluginSettingValueV1, PluginSettingsSchemaV1, PluginVersionV2, PluginViewKindV1, PluginViewsV1,
+    PluginWorkflowContributionV1, PluginWorkspaceIdentityV2, RegisteredPluginPackageV2,
 };
 #[cfg(test)]
 use dure_app::{
     InMemoryPluginPackageSourceV2, PluginPackageCatalogSnapshotV2, PluginResourcePathV2,
 };
-use crate::plugin_bundled_package::bundled_package_candidates;
-use crate::plugin_issue_tracker::DureIssueTrackerState;
-use crate::plugin_installed_package_source::InstalledPluginPackageSourceV2;
-#[cfg(test)]
-use crate::plugin_installed_package_source::INSTALLED_PLUGIN_PACKAGES_DIRECTORY;
-use crate::plugin_permission_commands::DurePluginPermissionRuntime;
-#[cfg(test)]
-use crate::plugin_bundled_package::{
-    bundled_contribution_resources, BUNDLED_BEADS_ISSUE_TRACKER, BUNDLED_BEADS_MANIFEST,
-    BUNDLED_BEADS_SETTINGS, BUNDLED_BEADS_VIEWS, BUNDLED_CORE_MANIFEST,
-    BUNDLED_CORE_WORKFLOWS, bundled_core_contribution_resources,
-};
+use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -312,19 +311,19 @@ struct BundledPluginPackageSourceV2;
 impl PluginPackageSourceV2 for BundledPluginPackageSourceV2 {
     fn load(&self) -> Vec<PluginPackageSourceCandidateV2> {
         bundled_package_candidates()
-        .into_iter()
-        .map(|(candidate_id, package)| {
-            let candidate_id = PluginPackageCandidateIdV2::new(candidate_id)
-                .expect("bundled candidate ID is static and valid");
-            match package {
-                Ok(package) => PluginPackageSourceCandidateV2::accepted(candidate_id, package),
-                Err(error) => PluginPackageSourceCandidateV2::rejected(
-                    candidate_id,
-                    PluginPackageSourceErrorV2::new(error.to_string()),
-                ),
-            }
-        })
-        .collect()
+            .into_iter()
+            .map(|(candidate_id, package)| {
+                let candidate_id = PluginPackageCandidateIdV2::new(candidate_id)
+                    .expect("bundled candidate ID is static and valid");
+                match package {
+                    Ok(package) => PluginPackageSourceCandidateV2::accepted(candidate_id, package),
+                    Err(error) => PluginPackageSourceCandidateV2::rejected(
+                        candidate_id,
+                        PluginPackageSourceErrorV2::new(error.to_string()),
+                    ),
+                }
+            })
+            .collect()
     }
 }
 
@@ -459,11 +458,9 @@ pub(crate) fn bundled_permission_plan_with_exact_review_bytes(
         let mut resources = bundled_contribution_resources();
         for (index, padding_length) in padding_lengths.iter().copied().enumerate() {
             let prefix = format!("./review-padding/{index:03}-");
-            let resource = PluginResourcePathV2::new(format!(
-                "{prefix}{}",
-                "x".repeat(padding_length)
-            ))
-            .map_err(|error| error.to_string())?;
+            let resource =
+                PluginResourcePathV2::new(format!("{prefix}{}", "x".repeat(padding_length)))
+                    .map_err(|error| error.to_string())?;
             resources.insert(resource, Arc::from(&b"bounded-review-padding"[..]));
         }
         let package = PluginPackageCatalogSnapshotV2::try_new(manifest, resources)
@@ -567,10 +564,7 @@ impl CatalogEntryRejection {
         }
     }
 
-    fn incompatible(
-        plugin_id: &PluginIdV2,
-        compatibility: PluginCompatibilityOutcomeV2,
-    ) -> Self {
+    fn incompatible(plugin_id: &PluginIdV2, compatibility: PluginCompatibilityOutcomeV2) -> Self {
         Self {
             reason: Box::new(DurePluginCatalogRejectionV2::Incompatible {
                 compatibility: compatibility.clone(),
@@ -612,9 +606,10 @@ pub(crate) fn bundled_contribution_resource(
         .package(&plugin_id)
         .map_err(|error| error.to_string())?;
     let (_, negotiated) = negotiated_contributions(package.manifest())?;
-    if !negotiated.iter().any(|candidate| {
-        candidate.id == contribution_id && candidate.family == expected_family
-    }) {
+    if !negotiated
+        .iter()
+        .any(|candidate| candidate.id == contribution_id && candidate.family == expected_family)
+    {
         return Err(format!(
             "contribution {} is not enabled for plugin {}",
             contribution_id.as_str(),
@@ -721,9 +716,7 @@ fn validate_issue_tracker_view_settings(
     Ok(())
 }
 
-fn package_identity(
-    package: &RegisteredPluginPackageV2,
-) -> DurePluginCatalogCandidateIdentityV2 {
+fn package_identity(package: &RegisteredPluginPackageV2) -> DurePluginCatalogCandidateIdentityV2 {
     DurePluginCatalogCandidateIdentityV2 {
         source_id: package.source_id().as_str().to_owned(),
         candidate_id: package.candidate_id().as_str().to_owned(),
@@ -771,24 +764,21 @@ fn catalog_entry_v2(
             ));
         }
     };
-    let settings_family = ContributionFamilyIdV2::new("dure.settings")
-        .expect("settings family is static and valid");
-    let settings_resources = contribution_resources(
-        registry,
-        &manifest.id,
-        &negotiated,
-        &settings_family,
-    )?;
+    let settings_family =
+        ContributionFamilyIdV2::new("dure.settings").expect("settings family is static and valid");
+    let settings_resources =
+        contribution_resources(registry, &manifest.id, &negotiated, &settings_family)?;
     let settings_contribution = match settings_resources.as_slice() {
         [] => None,
         [(contribution_id, resource)] => {
-            let schema: PluginSettingsSchemaV1 = serde_json::from_slice(resource).map_err(|error| {
-                CatalogEntryRejection::invalid_contribution(
-                    Some(contribution_id.clone()),
-                    Some(settings_family.clone()),
-                    error.to_string(),
-                )
-            })?;
+            let schema: PluginSettingsSchemaV1 =
+                serde_json::from_slice(resource).map_err(|error| {
+                    CatalogEntryRejection::invalid_contribution(
+                        Some(contribution_id.clone()),
+                        Some(settings_family.clone()),
+                        error.to_string(),
+                    )
+                })?;
             schema.validate().map_err(|error| {
                 CatalogEntryRejection::invalid_contribution(
                     Some(contribution_id.clone()),
@@ -815,34 +805,31 @@ fn catalog_entry_v2(
     };
     let issue_tracker_family = ContributionFamilyIdV2::new("dure.issue-tracker")
         .expect("issue tracker family is static and valid");
-    let issue_tracker_contributions = contribution_resources(
-        registry,
-        &manifest.id,
-        &negotiated,
-        &issue_tracker_family,
-    )?
-    .into_iter()
-    .map(|(contribution_id, resource)| {
-        let provider: IssueTrackerProviderV1 = serde_json::from_slice(resource).map_err(|error| {
-            CatalogEntryRejection::invalid_contribution(
-                Some(contribution_id.clone()),
-                Some(issue_tracker_family.clone()),
-                error.to_string(),
-            )
-        })?;
-        provider.validate().map_err(|error| {
-            CatalogEntryRejection::invalid_contribution(
-                Some(contribution_id.clone()),
-                Some(issue_tracker_family.clone()),
-                error.to_string(),
-            )
-        })?;
-        Ok(DureIssueTrackerCatalogContribution {
-            contribution_id,
-            provider,
-        })
-    })
-    .collect::<Result<Vec<_>, CatalogEntryRejection>>()?;
+    let issue_tracker_contributions =
+        contribution_resources(registry, &manifest.id, &negotiated, &issue_tracker_family)?
+            .into_iter()
+            .map(|(contribution_id, resource)| {
+                let provider: IssueTrackerProviderV1 =
+                    serde_json::from_slice(resource).map_err(|error| {
+                        CatalogEntryRejection::invalid_contribution(
+                            Some(contribution_id.clone()),
+                            Some(issue_tracker_family.clone()),
+                            error.to_string(),
+                        )
+                    })?;
+                provider.validate().map_err(|error| {
+                    CatalogEntryRejection::invalid_contribution(
+                        Some(contribution_id.clone()),
+                        Some(issue_tracker_family.clone()),
+                        error.to_string(),
+                    )
+                })?;
+                Ok(DureIssueTrackerCatalogContribution {
+                    contribution_id,
+                    provider,
+                })
+            })
+            .collect::<Result<Vec<_>, CatalogEntryRejection>>()?;
     let views_family =
         ContributionFamilyIdV2::new("dure.views").expect("views family is static and valid");
     let view_contributions = contribution_resources(
@@ -938,24 +925,19 @@ fn catalog_entry_v2(
     .collect::<Result<Vec<_>, CatalogEntryRejection>>()?;
     let workflows_family = ContributionFamilyIdV2::new("dure.workflows")
         .expect("workflows family is static and valid");
-    let workflow_resources = contribution_resources(
-        registry,
-        &manifest.id,
-        &negotiated,
-        &workflows_family,
-    )?;
+    let workflow_resources =
+        contribution_resources(registry, &manifest.id, &negotiated, &workflows_family)?;
     let mut workflow_kinds = BTreeSet::new();
     let mut workflow_contributions = Vec::with_capacity(workflow_resources.len());
     for (contribution_id, resource) in workflow_resources {
-        let workflow: PluginWorkflowContributionV1 = serde_json::from_slice(resource).map_err(
-            |error| {
+        let workflow: PluginWorkflowContributionV1 =
+            serde_json::from_slice(resource).map_err(|error| {
                 CatalogEntryRejection::invalid_contribution(
                     Some(contribution_id.clone()),
                     Some(workflows_family.clone()),
                     error.to_string(),
                 )
-            },
-        )?;
+            })?;
         workflow.validate_for_manifest(manifest).map_err(|error| {
             CatalogEntryRejection::invalid_contribution(
                 Some(contribution_id.clone()),
@@ -1133,9 +1115,7 @@ pub fn dure_plugin_catalog(
     legacy_plugin_catalog(&state)
 }
 
-fn legacy_plugin_catalog(
-    state: &DurePluginState,
-) -> Result<Vec<DurePluginCatalogEntry>, String> {
+fn legacy_plugin_catalog(state: &DurePluginState) -> Result<Vec<DurePluginCatalogEntry>, String> {
     legacy_catalog_projection(plugin_catalog_v2(state))
 }
 
@@ -1231,7 +1211,9 @@ fn resolved_agent_claim_policy_update(
             // local watcher to fence. Keep its workspace settings editable.
             return Ok(None);
         }
-        return Err("local workspace plugin settings require an authoritative workspace root".into());
+        return Err(
+            "local workspace plugin settings require an authoritative workspace root".into(),
+        );
     };
     Ok(Some((workspace_root.to_path_buf(), policies)))
 }
@@ -1289,14 +1271,12 @@ fn catalog_settings_schema(
         ));
     }
     let entry = catalog_entry_v2(registry, package).map_err(|rejection| rejection.message)?;
-    let contribution = entry
-        .settings_contribution
-        .ok_or_else(|| {
-            format!(
-                "plugin {} does not declare settings",
-                target.plugin_id.as_str()
-            )
-        })?;
+    let contribution = entry.settings_contribution.ok_or_else(|| {
+        format!(
+            "plugin {} does not declare settings",
+            target.plugin_id.as_str()
+        )
+    })?;
     if &contribution.target != target {
         return Err(format!(
             "plugin settings target for {} does not match the catalog contribution",
@@ -1456,7 +1436,7 @@ fn read_stored_settings(path: &Path) -> Result<StoredSettings, String> {
     if let Ok(document) = serde_json::from_slice::<StoredSettingsDocument>(&bytes) {
         if document.schema_version != SETTINGS_DOCUMENT_SCHEMA_VERSION {
             return Err("plugin settings document version is not supported".into());
-}
+        }
         return Ok(StoredSettings {
             revision: document.revision,
             values: document.values,
@@ -1669,8 +1649,7 @@ impl Drop for SettingsFileLock {
 
 fn lock_settings_directory(root: &Path) -> Result<SettingsFileLock, String> {
     let directory = root.join(SETTINGS_DIRECTORY);
-    if std::fs::symlink_metadata(&directory)
-        .is_ok_and(|metadata| metadata.file_type().is_symlink())
+    if std::fs::symlink_metadata(&directory).is_ok_and(|metadata| metadata.file_type().is_symlink())
     {
         return Err("plugin settings root cannot be a symlink".into());
     }
@@ -1681,9 +1660,7 @@ fn lock_settings_directory(root: &Path) -> Result<SettingsFileLock, String> {
         return Err("plugin settings root is not a real directory".into());
     }
     let path = directory.join(SETTINGS_LOCK_FILE);
-    if std::fs::symlink_metadata(&path)
-        .is_ok_and(|metadata| metadata.file_type().is_symlink())
-    {
+    if std::fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
         return Err("plugin settings lock cannot be a symlink".into());
     }
     let mut options = OpenOptions::new();
@@ -1791,7 +1768,7 @@ pub async fn dure_plugin_settings_get(
                 )?;
                 Ok(snapshot)
             },
-    )
+        )
     })
     .await
     .map_err(|error| error.to_string())?
@@ -1962,32 +1939,29 @@ mod tests {
             vec![("dure.beads.issue-tracker".into(), false)]
         );
         snapshot.scope_key = Some("ssh:host:project".into());
-        assert!(
-            resolved_agent_claim_policy_update(&snapshot, None)
-                .unwrap()
-                .is_none()
-        );
+        assert!(resolved_agent_claim_policy_update(&snapshot, None)
+            .unwrap()
+            .is_none());
     }
 
     #[test]
     fn bundled_permission_plan_uses_the_trusted_registry_snapshot() {
         let plan = bundled_permission_plan(
             &PluginIdV2::new("dure.beads").unwrap(),
-            PluginWorkspaceIdentityV2::from_host_hmac(format!(
-                "sha256:{}",
-                "a".repeat(64)
-            ))
-            .unwrap(),
+            PluginWorkspaceIdentityV2::from_host_hmac(format!("sha256:{}", "a".repeat(64)))
+                .unwrap(),
         )
         .unwrap();
 
         assert_eq!(plan.identity().plugin_id().as_str(), "dure.beads");
-        assert_eq!(plan.authority().authority().as_str(), BUNDLED_PLUGIN_AUTHORITY_ID);
-        assert!(
-            plan.permissions()
-                .iter()
-                .any(|permission| permission.kind.as_str() == "dure.issue-tracker.read")
+        assert_eq!(
+            plan.authority().authority().as_str(),
+            BUNDLED_PLUGIN_AUTHORITY_ID
         );
+        assert!(plan
+            .permissions()
+            .iter()
+            .any(|permission| permission.kind.as_str() == "dure.issue-tracker.read"));
     }
 
     fn test_registry(
@@ -2025,13 +1999,11 @@ mod tests {
         manifest["display_name"] = serde_json::Value::String(display_name.to_owned());
         for contribution in manifest["contributions"].as_array_mut().unwrap() {
             let id = contribution["id"].as_str().unwrap();
-            contribution["id"] =
-                serde_json::Value::String(id.replacen("dure.beads", plugin_id, 1));
+            contribution["id"] = serde_json::Value::String(id.replacen("dure.beads", plugin_id, 1));
         }
         for integration in manifest["agent_integrations"].as_array_mut().unwrap() {
             let id = integration["id"].as_str().unwrap();
-            integration["id"] =
-                serde_json::Value::String(id.replacen("dure.beads", plugin_id, 1));
+            integration["id"] = serde_json::Value::String(id.replacen("dure.beads", plugin_id, 1));
         }
         serde_json::from_value(manifest).unwrap()
     }
@@ -2077,14 +2049,11 @@ mod tests {
     fn settings_only_manifest_and_resources(
         plugin_id: &str,
         display_name: &str,
-    ) -> (
-        PluginManifestV2,
-        BTreeMap<PluginResourcePathV2, Arc<[u8]>>,
-    ) {
+    ) -> (PluginManifestV2, BTreeMap<PluginResourcePathV2, Arc<[u8]>>) {
         let mut manifest = renamed_beads_manifest(plugin_id, display_name);
-        manifest.contributions.retain(|contribution| {
-            contribution.family.as_str() == "dure.settings"
-        });
+        manifest
+            .contributions
+            .retain(|contribution| contribution.family.as_str() == "dure.settings");
         manifest.permissions.clear();
         manifest.agent_integrations.clear();
         let settings_path = manifest.contributions[0].resource.clone();
@@ -2098,8 +2067,7 @@ mod tests {
         plugin_id: &str,
         display_name: &str,
     ) -> PluginPackageCatalogSnapshotV2 {
-        let (manifest, resources) =
-            settings_only_manifest_and_resources(plugin_id, display_name);
+        let (manifest, resources) = settings_only_manifest_and_resources(plugin_id, display_name);
         package(manifest, resources)
     }
 
@@ -2224,7 +2192,9 @@ mod tests {
                 "candidate_id": BUNDLED_BEADS_CANDIDATE_ID,
             })
         );
-        assert!(wire["outcomes"][0]["entry"].get("settings_schema").is_none());
+        assert!(wire["outcomes"][0]["entry"]
+            .get("settings_schema")
+            .is_none());
         assert_eq!(
             wire["outcomes"][0]["entry"]["settings_contribution"]["contribution_id"],
             "dure.beads.settings"
@@ -2336,8 +2306,7 @@ mod tests {
 
     #[test]
     fn legacy_projection_includes_settings_contributions_from_available_plugins() {
-        let mut sibling_manifest =
-            renamed_beads_manifest("example.agent-only", "Agent only");
+        let mut sibling_manifest = renamed_beads_manifest("example.agent-only", "Agent only");
         sibling_manifest.contributions.clear();
         sibling_manifest.permissions.clear();
         let registry = registry_with_packages(vec![
@@ -2351,13 +2320,12 @@ mod tests {
         let mut settings_less_beads = beads_manifest();
         settings_less_beads.contributions.clear();
         settings_less_beads.permissions.clear();
-        let registry = registry_with_packages(vec![package(
-            settings_less_beads,
-            BTreeMap::new(),
-        )]);
-        assert!(legacy_catalog_projection(catalog_snapshot_from_registry(&registry))
-            .unwrap()
-            .is_empty());
+        let registry = registry_with_packages(vec![package(settings_less_beads, BTreeMap::new())]);
+        assert!(
+            legacy_catalog_projection(catalog_snapshot_from_registry(&registry))
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -2464,11 +2432,7 @@ mod tests {
     #[test]
     fn production_registry_composes_bundled_and_installed_sources() {
         let app_root = tempfile::tempdir().unwrap();
-        write_installed_settings_package(
-            app_root.path(),
-            "example.installed",
-            "example.installed",
-        );
+        write_installed_settings_package(app_root.path(), "example.installed", "example.installed");
 
         let state = DurePluginState::from_app_root(app_root.path());
         let snapshot = plugin_catalog_v2(&state);
@@ -2525,7 +2489,10 @@ mod tests {
         let wire = serde_json::to_value(&snapshot).unwrap();
         assert_eq!(wire["outcomes"][0]["status"], "conflict");
         assert_eq!(wire["outcomes"][0]["plugin_id"], "dure.beads");
-        assert_eq!(wire["outcomes"][0]["candidates"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            wire["outcomes"][0]["candidates"].as_array().unwrap().len(),
+            2
+        );
         assert!(wire["outcomes"][0]["candidates"][0]
             .get("candidate_id")
             .is_some());
@@ -2539,9 +2506,7 @@ mod tests {
             vec![
                 PluginPackageSourceCandidateV2::rejected(
                     PluginPackageCandidateIdV2::new("candidate.broken").unwrap(),
-                    PluginPackageSourceErrorV2::new(
-                        "failed below /Users/private/installed-plugin",
-                    ),
+                    PluginPackageSourceErrorV2::new("failed below /Users/private/installed-plugin"),
                 ),
                 PluginPackageSourceCandidateV2::accepted(
                     PluginPackageCandidateIdV2::new("candidate.beads").unwrap(),
@@ -2553,12 +2518,11 @@ mod tests {
 
     #[test]
     fn source_rejection_is_secret_free_and_does_not_hide_a_valid_sibling() {
-        let registry = PluginPackageRegistryV2::from_sources(&[
-            PluginPackageSourceRegistrationV2::new(
+        let registry =
+            PluginPackageRegistryV2::from_sources(&[PluginPackageSourceRegistrationV2::new(
                 PluginPackageSourceIdV2::new(BUNDLED_PLUGIN_SOURCE_ID).unwrap(),
                 &RejectedSiblingSource,
-            ),
-        ]);
+            )]);
 
         let snapshot = catalog_snapshot_from_registry(&registry);
         assert!(matches!(
@@ -2606,8 +2570,7 @@ mod tests {
         let registry = registry_with_packages(vec![package(manifest, resources)]);
 
         let snapshot = catalog_snapshot_from_registry(&registry);
-        let [DurePluginCatalogOutcomeV2::Available { entry, .. }] =
-            snapshot.outcomes.as_slice()
+        let [DurePluginCatalogOutcomeV2::Available { entry, .. }] = snapshot.outcomes.as_slice()
         else {
             panic!("settings-less view without setting references must remain available")
         };
@@ -2643,7 +2606,8 @@ mod tests {
     #[test]
     fn catalog_settings_views_provider_and_claims_share_the_injected_snapshot() {
         let mut resources = bundled_contribution_resources();
-        let mut settings: serde_json::Value = serde_json::from_slice(BUNDLED_BEADS_SETTINGS).unwrap();
+        let mut settings: serde_json::Value =
+            serde_json::from_slice(BUNDLED_BEADS_SETTINGS).unwrap();
         settings["settings"][3]["default"] = serde_json::Value::Bool(false);
         resources.insert(
             PluginResourcePathV2::new("./contributions/settings.json").unwrap(),
@@ -2674,29 +2638,23 @@ mod tests {
 
         let registry = test_registry(beads_manifest(), resources, BUNDLED_PLUGIN_SOURCE_ID);
         let entry = catalog_from_test_registry(&registry).unwrap();
-        assert!(
-            entry
-                .settings_contribution
-                .as_ref()
-                .unwrap()
-                .schema
-                .settings
-                .iter()
-                .any(|setting| matches!(
-                    setting,
-                    PluginSettingDefinitionV1::Boolean { key, default: false, .. }
-                        if key.as_str() == "notifications"
-                ))
-        );
-        assert!(
-            !entry.issue_tracker_contributions[0]
-                .provider
-                .supports(IssueTrackerOperationV1::Human)
-        );
+        assert!(entry
+            .settings_contribution
+            .as_ref()
+            .unwrap()
+            .schema
+            .settings
+            .iter()
+            .any(|setting| matches!(
+                setting,
+                PluginSettingDefinitionV1::Boolean { key, default: false, .. }
+                    if key.as_str() == "notifications"
+            )));
+        assert!(!entry.issue_tracker_contributions[0]
+            .provider
+            .supports(IssueTrackerOperationV1::Human));
         assert_eq!(
-            entry.view_contributions[0].views.views[0]
-                .title
-                .default,
+            entry.view_contributions[0].views.views[0].title.default,
             "주입된 이슈"
         );
         assert_eq!(
@@ -2724,7 +2682,10 @@ mod tests {
             let registry = test_registry(manifest, resources, BUNDLED_PLUGIN_SOURCE_ID);
             let error = catalog_from_test_registry(&registry)
                 .expect_err("consumed resource must fail the catalog entry");
-            assert!(error.contains("resource"), "unexpected error for {path}: {error}");
+            assert!(
+                error.contains("resource"),
+                "unexpected error for {path}: {error}"
+            );
         }
     }
 
@@ -2763,11 +2724,7 @@ mod tests {
     fn catalog_policy_comes_from_host_source_identity_not_manifest_publisher() {
         let (manifest, resources) =
             settings_only_manifest_and_resources("example.installed", "Installed");
-        let registry = test_registry(
-            manifest,
-            resources,
-            INSTALLED_PLUGIN_SOURCE_ID,
-        );
+        let registry = test_registry(manifest, resources, INSTALLED_PLUGIN_SOURCE_ID);
 
         let entry = catalog_entry_for_test_registry(&registry, "example.installed").unwrap();
         let wire = serde_json::to_value(entry).unwrap();
@@ -2941,17 +2898,11 @@ mod tests {
         let settings_root = tempfile::tempdir().unwrap();
         let workspace = tempfile::tempdir().unwrap();
         let target = settings_target(bundled_plugin_registry(), "dure.beads");
-        let workspace_identity = PluginWorkspaceIdentityV2::from_host_hmac(format!(
-            "sha256:{}",
-            "b".repeat(64)
-        ))
-        .unwrap();
-        let resolved = authoritative_workspace_scope(
-            None,
-            &workspace_identity,
-            workspace.path(),
-        )
-        .unwrap();
+        let workspace_identity =
+            PluginWorkspaceIdentityV2::from_host_hmac(format!("sha256:{}", "b".repeat(64)))
+                .unwrap();
+        let resolved =
+            authoritative_workspace_scope(None, &workspace_identity, workspace.path()).unwrap();
         assert_eq!(
             resolved.scope_key.as_deref(),
             Some(workspace_identity.as_str())
@@ -2988,12 +2939,8 @@ mod tests {
             PluginSettingKeyV1::new("show_agent_claims").unwrap(),
             PluginSettingValueV1::Boolean(false),
         );
-        let saved = save_snapshot(
-            bundled_plugin_registry(),
-            settings_root.path(),
-            snapshot,
-        )
-        .unwrap();
+        let saved =
+            save_snapshot(bundled_plugin_registry(), settings_root.path(), snapshot).unwrap();
         assert_eq!(saved.settings_revision, "1");
         assert_eq!(
             saved
@@ -3046,11 +2993,9 @@ mod tests {
         let legacy_bytes = b"not-json-from-another-workspace\n".to_vec();
         write_owner_only(&legacy_path, &legacy_bytes).unwrap();
 
-        let workspace_identity = PluginWorkspaceIdentityV2::from_host_hmac(format!(
-            "sha256:{}",
-            "d".repeat(64)
-        ))
-        .unwrap();
+        let workspace_identity =
+            PluginWorkspaceIdentityV2::from_host_hmac(format!("sha256:{}", "d".repeat(64)))
+                .unwrap();
         let resolved = authoritative_workspace_scope(
             Some(legacy_scope_key.into()),
             &workspace_identity,
@@ -3092,11 +3037,9 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let workspace = tempfile::tempdir().unwrap();
         let target = settings_target(bundled_plugin_registry(), "dure.beads");
-        let workspace_identity = PluginWorkspaceIdentityV2::from_host_hmac(format!(
-            "sha256:{}",
-            "e".repeat(64)
-        ))
-        .unwrap();
+        let workspace_identity =
+            PluginWorkspaceIdentityV2::from_host_hmac(format!("sha256:{}", "e".repeat(64)))
+                .unwrap();
         let mut current = read_snapshot(
             bundled_plugin_registry(),
             root.path(),
@@ -3111,17 +3054,10 @@ mod tests {
         );
         let current = save_snapshot(bundled_plugin_registry(), root.path(), current).unwrap();
         let tracker = DureIssueTrackerState::default();
-        let current_update = resolved_agent_claim_policy_update(
-            &current,
-            Some(workspace.path()),
-        )
-        .unwrap();
-        let current_epoch = apply_agent_claim_policy_update(
-            &tracker,
-            "dure.beads",
-            current_update,
-        )
-        .unwrap()["dure.beads.issue-tracker"];
+        let current_update =
+            resolved_agent_claim_policy_update(&current, Some(workspace.path())).unwrap();
+        let current_epoch = apply_agent_claim_policy_update(&tracker, "dure.beads", current_update)
+            .unwrap()["dure.beads.issue-tracker"];
 
         let mut stale = current.clone();
         stale.settings_revision = "0".into();
@@ -3137,7 +3073,10 @@ mod tests {
                 resolved_agent_claim_policy_update(&stale, Some(workspace.path()))?,
             )
         })();
-        assert_eq!(stale_result.unwrap_err(), "plugin settings revision conflict");
+        assert_eq!(
+            stale_result.unwrap_err(),
+            "plugin settings revision conflict"
+        );
         let unchanged_epoch = apply_agent_claim_policy_update(
             &tracker,
             "dure.beads",
@@ -3217,10 +3156,7 @@ mod tests {
             target: target.clone(),
             scope: PluginSettingScopeV1::User,
             scope_key: None,
-            values: BTreeMap::from([(
-                notifications.clone(),
-                PluginSettingValueV1::Boolean(false),
-            )]),
+            values: BTreeMap::from([(notifications.clone(), PluginSettingValueV1::Boolean(false))]),
             settings_revision: "0".into(),
             agent_claim_policy_epochs: BTreeMap::from([(
                 "dure.beads.issue-tracker".to_owned(),
@@ -3247,5 +3183,5 @@ mod tests {
             .unwrap(),
             saved
         );
-}
+    }
 }

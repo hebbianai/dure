@@ -23,13 +23,13 @@ use dure_app::{
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
 
+#[cfg(all(test, unix, feature = "provider-conformance-test-support"))]
+use crate::plugin_native_cli::execute_prepared_plugin_native_cli_command_with_pre_exec_barrier;
 #[cfg(unix)]
 use crate::plugin_native_cli::{
     execute_prepared_plugin_native_cli_command_with_directory_anchors,
     rewrite_prepared_plugin_native_cli_route,
 };
-#[cfg(all(test, unix, feature = "provider-conformance-test-support"))]
-use crate::plugin_native_cli::execute_prepared_plugin_native_cli_command_with_pre_exec_barrier;
 use crate::plugin_native_cli::{
     prepare_plugin_native_cli_command, PluginNativeCliExecution, PluginNativeCliHostContext,
     PluginNativeCliPrepareError, PreparedPluginNativeCliCommand,
@@ -165,9 +165,7 @@ impl UnixPluginNativeDescriptorRoute {
                 };
             }
             return match self {
-                Self::Codex { .. } => {
-                    "macos_codex_volume_file_id_exec_fchdir_relative_home_v2"
-                }
+                Self::Codex { .. } => "macos_codex_volume_file_id_exec_fchdir_relative_home_v2",
                 Self::Claude {
                     workspace_anchor: None,
                     ..
@@ -579,9 +577,10 @@ fn prepare_descriptor_bound_command<'a>(
         )?;
         for (index, argument) in invocation.arguments().iter().enumerate() {
             if let AgentNativePluginCliArgumentV2::PackageResource(resource) = argument {
-                let relative = resource.as_str().strip_prefix("./").ok_or(
-                    PluginNativeTargetBindingHostError::DescriptorRouteUnavailable,
-                )?;
+                let relative = resource
+                    .as_str()
+                    .strip_prefix("./")
+                    .ok_or(PluginNativeTargetBindingHostError::DescriptorRouteUnavailable)?;
                 argument_overrides.insert(index, package_route.join(relative).into_os_string());
             }
         }
@@ -1359,9 +1358,9 @@ mod tests {
     };
     #[cfg(feature = "provider-conformance-test-support")]
     use dure_app::{AgentNativePluginMarketplaceSourceV2, PluginResourcePathV2};
+    use std::os::unix::fs::PermissionsExt;
     #[cfg(feature = "provider-conformance-test-support")]
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-    use std::os::unix::fs::PermissionsExt;
     use std::process::{Child, Command};
     use std::time::{Duration, Instant};
 
@@ -1978,8 +1977,14 @@ mod tests {
                 b"decoy"
             );
         }
-        assert_eq!(std::fs::metadata(&retained).unwrap().ino(), package_identity.ino());
-        assert_ne!(std::fs::metadata(&package_root).unwrap().ino(), package_identity.ino());
+        assert_eq!(
+            std::fs::metadata(&retained).unwrap().ino(),
+            package_identity.ino()
+        );
+        assert_ne!(
+            std::fs::metadata(&package_root).unwrap().ino(),
+            package_identity.ino()
+        );
     }
 
     #[test]

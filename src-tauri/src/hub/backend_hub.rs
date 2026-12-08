@@ -9,6 +9,7 @@
 use dure_phone_hub::app_host::BackendStatus;
 use dure_phone_hub::devices::PairedDevice;
 use dure_phone_hub::pairing::OfferGrant;
+use dure_phone_hub::pairing_codes::Withdrawal;
 use dure_phone_hub::push::PushEvent;
 use dure_phone_hub::relay_dial::RelayStatus;
 use serde::de::DeserializeOwned;
@@ -137,6 +138,14 @@ pub struct BackendPairing {
     #[serde(default)]
     pub relay_endpoint: Option<String>,
     pub box_label: String,
+    /// How long the backend takes a one-time code from now.
+    #[serde(default)]
+    pub redeemable_for_ms: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct Withdrawn {
+    withdrawal: Withdrawal,
 }
 
 #[derive(Deserialize)]
@@ -238,12 +247,25 @@ impl<R: PhoneHubRequests> BackendHub<R> {
     /// backend predates them.
     pub async fn draw_code(&self, label: &str) -> Result<Option<BackendPairing>, BackendHubError> {
         let status = self.status().await?;
-        if !status.hub.features.iter().any(|name| name == ONE_TIME_CODES) {
+        if !status
+            .hub
+            .features
+            .iter()
+            .any(|name| name == ONE_TIME_CODES)
+        {
             return Ok(None);
         }
         self.call("phone_hub.draw_code", json!({ "label": label }))
             .await
             .map(Some)
+    }
+
+    /// Take back a one-time code nobody redeemed. Only a backend that drew
+    /// one is asked.
+    pub async fn withdraw_code(&self, device_id: &str) -> Result<Withdrawal, BackendHubError> {
+        self.call::<Withdrawn>("phone_hub.withdraw_code", json!({ "deviceId": device_id }))
+            .await
+            .map(|answer| answer.withdrawal)
     }
 
     /// The paired phones. A home without an identity has none.
@@ -448,7 +470,10 @@ mod tests {
             );
         let hub = hub(&script);
         assert_eq!(hub.alert(&alert, None).await, Ok(()));
-        assert!(hub.alert(&alert, None).await.is_err(), "a copy is not empty");
+        assert!(
+            hub.alert(&alert, None).await.is_err(),
+            "a copy is not empty"
+        );
     }
 
     #[tokio::test]

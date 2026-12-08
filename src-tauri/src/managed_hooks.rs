@@ -10,22 +10,21 @@ mod opencode;
 mod pi;
 #[cfg(unix)]
 mod qwen;
-pub(crate) use integrations::{publish_native_runtimes, publish_provider_runtime_integrations};
 #[cfg(test)]
 use integrations::provider_runtime_integrations_document;
+pub(crate) use integrations::{publish_native_runtimes, publish_provider_runtime_integrations};
 #[cfg(unix)]
 mod codex_native;
 
 #[cfg(unix)]
 pub(crate) use codex_native::publish_codex_runtime;
 
-pub(crate) use claude::{claude_settings_available, publish_claude_settings};
-use claude::{claude_settings_path, published_claude_settings, validate_published_claude_settings};
 #[cfg(test)]
 use claude::{
-    claude_hook_script_path, claude_settings, publish_claude_settings_from,
-    PublishedClaudeSettings,
+    claude_hook_script_path, claude_settings, publish_claude_settings_from, PublishedClaudeSettings,
 };
+pub(crate) use claude::{claude_settings_available, publish_claude_settings};
+use claude::{claude_settings_path, published_claude_settings, validate_published_claude_settings};
 
 #[cfg(all(test, unix))]
 use claude::native_hook_shim;
@@ -244,8 +243,7 @@ fn codex_notify_chain(config_root: &Path) -> Result<Vec<String>, String> {
             .iter()
             .map(|item| {
                 item.as_str().map(str::to_string).ok_or_else(|| {
-                    "managed_codex_notify_config_invalid: notify must be a string array"
-                        .to_string()
+                    "managed_codex_notify_config_invalid: notify must be a string array".to_string()
                 })
             })
             .collect::<Result<Vec<_>, _>>()
@@ -255,9 +253,9 @@ fn codex_notify_chain(config_root: &Path) -> Result<Vec<String>, String> {
                     .filter(|entry| !entry.ends_with(CODEX_NOTIFY_SCRIPT_FILE))
                     .collect()
             }),
-        Some(_) => Err(
-            "managed_codex_notify_config_invalid: notify must be a string array".to_string(),
-        ),
+        Some(_) => {
+            Err("managed_codex_notify_config_invalid: notify must be a string array".to_string())
+        }
     }
 }
 
@@ -304,9 +302,7 @@ fn publish_codex_user_notify_wrapper(
     let serialized = serde_json::to_vec(chain)
         .map_err(|error| format!("managed_codex_notify_wrapper_invalid: {error}"))?;
     let digest = format!("{:x}", Sha256::digest(&serialized));
-    let path = control_dir.join(format!(
-        "{CODEX_USER_NOTIFY_WRAPPER_PREFIX}{digest}.sh"
-    ));
+    let path = control_dir.join(format!("{CODEX_USER_NOTIFY_WRAPPER_PREFIX}{digest}.sh"));
     let contents = crate::managed_hook_rendering::render_codex_user_notify_wrapper(chain);
     write_owner_only_file(control_dir, &path, contents.as_bytes(), 0o700)
         .map_err(|error| format!("managed_codex_notify_wrapper_unavailable: {error}"))?;
@@ -339,7 +335,9 @@ fn inject_provider_settings_from(
             let mut notify = Vec::new();
             if native_launcher.is_none() {
                 notify.push(
-                    codex_notify_script_path(control_dir).to_string_lossy().into_owned(),
+                    codex_notify_script_path(control_dir)
+                        .to_string_lossy()
+                        .into_owned(),
                 );
             }
             if let Some(wrapper) =
@@ -347,9 +345,8 @@ fn inject_provider_settings_from(
             {
                 notify.push(wrapper.to_string_lossy().into_owned());
             }
-            let override_value = toml::Value::Array(
-                notify.into_iter().map(toml::Value::String).collect(),
-            );
+            let override_value =
+                toml::Value::Array(notify.into_iter().map(toml::Value::String).collect());
             let terminal_title =
                 toml::Value::Array(vec![toml::Value::String("thread".to_string())]);
             let mut arguments = vec![
@@ -371,7 +368,9 @@ fn inject_provider_settings_from(
             let prefix = native_launcher
                 .map(|path| format!("{} ", shell_words::quote(path)))
                 .unwrap_or_default();
-            Ok(format!("{prefix}codex {config_arguments}{separator}{suffix}"))
+            Ok(format!(
+                "{prefix}codex {config_arguments}{separator}{suffix}"
+            ))
         }
         _ => Ok(command.to_string()),
     }
@@ -408,7 +407,8 @@ fn claude_command(
             dure_provider_adapter::merge_native_provider_launch_settings(
                 document,
                 dure_provider_adapter::native_provider_moved_account_settings(
-                    &dure_app::ProviderIdV1::new("claude").expect("the Claude provider ID is valid"),
+                    &dure_app::ProviderIdV1::new("claude")
+                        .expect("the Claude provider ID is valid"),
                 ),
             );
         })?
@@ -492,8 +492,9 @@ pub(crate) fn inject_provider_settings(
                 .to_string(),
         );
     }
-    let codex_user_notify =
-        codex_notify_chain(&effective_codex_config_root(context.provider_state_environment)?)?;
+    let codex_user_notify = codex_notify_chain(&effective_codex_config_root(
+        context.provider_state_environment,
+    )?)?;
     #[cfg(unix)]
     let native_launcher = Some(codex_native::launcher_path()?.ok_or_else(|| {
         "managed_codex_launcher_unavailable: native launcher was not published".to_string()
@@ -600,10 +601,11 @@ pub(crate) fn prepare_managed_exec(
     context: &ManagedExecContext<'_>,
 ) -> Result<PreparedManagedExec, String> {
     let command = inject_provider_settings(provider_id, command, context)?;
-    let channel = crate::app_channel::current()
-        .map_err(|error| format!("resolve Dure app channel for managed provider failed: {error}"))?;
-    let home = dirs::home_dir()
-        .ok_or_else(|| "resolve home for managed Dure CLI failed".to_string())?;
+    let channel = crate::app_channel::current().map_err(|error| {
+        format!("resolve Dure app channel for managed provider failed: {error}")
+    })?;
+    let home =
+        dirs::home_dir().ok_or_else(|| "resolve home for managed Dure CLI failed".to_string())?;
     let dure = crate::dure_cli_install::resolve_channel_dure_command(&channel.name, &home)?
         .ok_or_else(|| {
             format!(
@@ -716,12 +718,18 @@ mod tests {
             command.contains("managed-codex-notify.sh"),
             "system-default managed Codex launch had no semantic completion producer: {command}"
         );
-        assert!(command.contains("notify="), "Codex notify override missing: {command}");
+        assert!(
+            command.contains("notify="),
+            "Codex notify override missing: {command}"
+        );
         assert!(
             command.contains("hooks.SessionStart=") && command.contains("startup|resume|clear"),
             "Codex startup identity hook missing: {command}"
         );
-        assert!(command.contains("hooks.Interrupt="), "Codex interruption hook missing: {command}");
+        assert!(
+            command.contains("hooks.Interrupt="),
+            "Codex interruption hook missing: {command}"
+        );
         assert!(
             !command.contains("hooks.Stop="),
             "Codex completion was installed twice: {command}"
@@ -808,7 +816,8 @@ mod tests {
             private_argument.to_string(),
         ];
 
-        let command = inject_provider_settings_from("codex", "codex", &control, &chain, None).unwrap();
+        let command =
+            inject_provider_settings_from("codex", "codex", &control, &chain, None).unwrap();
         assert!(command.contains(CODEX_NOTIFY_SCRIPT_FILE));
         assert!(command.contains(CODEX_USER_NOTIFY_WRAPPER_PREFIX));
         assert!(
@@ -860,7 +869,11 @@ mod tests {
         .into_command_template(Path::new("/bin/sh"));
         assert_eq!(
             command[2],
-            format!("PATH='/verified channel/bin':{} exec {}", crate::login_shell::USER_COMMAND_PATH, inject_app_channel_from("codex --resume conversation-1", "dev-feature-a1b2c3d4"))
+            format!(
+                "PATH='/verified channel/bin':{} exec {}",
+                crate::login_shell::USER_COMMAND_PATH,
+                inject_app_channel_from("codex --resume conversation-1", "dev-feature-a1b2c3d4")
+            )
         );
     }
 
@@ -1061,11 +1074,7 @@ mod tests {
         let unsafe_settings = claude_settings_path(&unsafe_channel);
         let unsafe_contents = b"{\"notOwnerOnly\":true}\n";
         std::fs::write(&unsafe_settings, unsafe_contents).unwrap();
-        std::fs::set_permissions(
-            &unsafe_settings,
-            std::fs::Permissions::from_mode(0o644),
-        )
-        .unwrap();
+        std::fs::set_permissions(&unsafe_settings, std::fs::Permissions::from_mode(0o644)).unwrap();
         let script_contents = native_hook_shim(
             Path::new("/fixture/bin/dure-control-plane"),
             Path::new("/fixture/bin/hmux-runtime"),
@@ -1160,7 +1169,10 @@ mod tests {
         let mut moved: serde_json::Value =
             serde_json::from_slice(&std::fs::read(moved).unwrap()).unwrap();
         let env = moved.as_object_mut().unwrap().remove("env");
-        assert_eq!(env, Some(json!({ "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG": "1" })));
+        assert_eq!(
+            env,
+            Some(json!({ "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG": "1" }))
+        );
         assert_eq!(moved, composed);
 
         std::fs::remove_dir_all(app_root).unwrap();
@@ -1282,17 +1294,18 @@ mod tests {
         let rendered = render_managed_provider_hook_script(runtime).unwrap();
         publish_codex_notify(&directory, runtime).unwrap();
         let script = codex_notify_command().expect("published notify must verify");
-        assert_eq!(script, codex_notify_script_path(&directory).to_string_lossy());
+        assert_eq!(
+            script,
+            codex_notify_script_path(&directory).to_string_lossy()
+        );
         assert_eq!(
             std::fs::metadata(&script).unwrap().permissions().mode() & 0o777,
             0o700
         );
         assert_eq!(std::fs::read(&script).unwrap(), rendered);
-        assert!(
-            std::str::from_utf8(&rendered)
-                .unwrap()
-                .contains("/fixture/immutable/hmux-runtime")
-        );
+        assert!(std::str::from_utf8(&rendered)
+            .unwrap()
+            .contains("/fixture/immutable/hmux-runtime"));
 
         // A post-publication mutation must make spawn injection fail closed.
         std::fs::write(codex_notify_script_path(&directory), "#!/bin/sh\nexit 0\n").unwrap();

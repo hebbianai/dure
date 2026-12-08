@@ -57,7 +57,11 @@ pub(crate) struct WebviewStorageOptions {
 }
 
 fn configured_options(config: &Config) -> Result<WebviewStorageOptions, String> {
-    let initial = config.app.windows.first().ok_or("initial window config is missing")?;
+    let initial = config
+        .app
+        .windows
+        .first()
+        .ok_or("initial window config is missing")?;
     Ok(WebviewStorageOptions {
         data_store_identifier: initial.data_store_identifier,
         data_directory: initial.data_directory.clone(),
@@ -81,7 +85,9 @@ pub(crate) fn window_config(
 }
 
 #[tauri::command]
-pub(crate) fn webview_storage_options(app: tauri::AppHandle) -> Result<WebviewStorageOptions, String> {
+pub(crate) fn webview_storage_options(
+    app: tauri::AppHandle,
+) -> Result<WebviewStorageOptions, String> {
     configured_options(app.config())
 }
 
@@ -104,17 +110,23 @@ mod tests {
             ..Default::default()
         }];
         let options = serde_json::to_value(configured_options(&config).unwrap()).unwrap();
-        assert_eq!(options, serde_json::json!({
-            "dataStoreIdentifier": vec![17; 16],
-            "dataDirectory": "configured-directory",
-        }));
+        assert_eq!(
+            options,
+            serde_json::json!({
+                "dataStoreIdentifier": vec![17; 16],
+                "dataDirectory": "configured-directory",
+            })
+        );
         for label in ["qa-window", "design-mode-browser"] {
             let url = WebviewUrl::App("secondary.html".into());
             let secondary = window_config(&config, label, url.clone()).unwrap();
             assert_eq!(secondary.label, label);
             assert_eq!(secondary.url, url);
             assert_eq!(secondary.data_store_identifier, Some([17; 16]));
-            assert_eq!(secondary.data_directory, config.app.windows[0].data_directory);
+            assert_eq!(
+                secondary.data_directory,
+                config.app.windows[0].data_directory
+            );
             assert_eq!(secondary.width, WindowConfig::default().width);
             assert!(secondary.create);
         }

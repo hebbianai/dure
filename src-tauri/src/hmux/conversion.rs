@@ -993,9 +993,9 @@ mod tests {
             "foregroundRgb": 0x171717, "backgroundRgb": 0xffffff,
         });
         let request = serde_json::from_value(value).unwrap();
-        let create = launch::standalone_request(
-            &request, vec!["/bin/sh".into()], 0, "fixture-proof".into(),
-        ).unwrap();
+        let create =
+            launch::standalone_request(&request, vec!["/bin/sh".into()], 0, "fixture-proof".into())
+                .unwrap();
         assert_eq!(
             create.terminal_default_colors(),
             Some(hmux_client::TerminalDefaultColors::new(0x171717, 0xffffff).unwrap()),
@@ -1023,9 +1023,9 @@ mod tests {
         let request: SessionConversionRequest = serde_json::from_value(value.clone()).unwrap();
         validate_request(&request).unwrap();
         assert_eq!(serde_json::to_value(&request).unwrap(), value);
-        let create = launch::standalone_request(
-            &request, vec!["/bin/sh".into()], 0, "fixture-proof".into(),
-        ).unwrap();
+        let create =
+            launch::standalone_request(&request, vec!["/bin/sh".into()], 0, "fixture-proof".into())
+                .unwrap();
         assert_eq!(create.terminal_default_colors(), None);
     }
 
@@ -1100,5 +1100,4 @@ mod tests {
             SourceProcessPosture::Retired
         );
     }
-
 }

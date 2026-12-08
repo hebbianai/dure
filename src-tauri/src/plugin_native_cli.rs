@@ -18,17 +18,15 @@ use std::time::Duration;
 
 #[path = "plugin_native_cli/execution.rs"]
 mod execution_result;
-pub use execution_result::PluginNativeCliExecution;
 use execution_result::classify_execution;
+pub use execution_result::PluginNativeCliExecution;
 
 #[cfg(unix)]
 use hebbian_bounded_process::{
-    UnixBoundCommandFailure, UnixDirectoryAnchor, run_unix_bound_command,
+    run_unix_bound_command, UnixBoundCommandFailure, UnixDirectoryAnchor,
 };
 #[cfg(all(test, unix, feature = "provider-conformance-test-support"))]
-use hebbian_bounded_process::{
-    UnixPreExecBarrier, run_unix_bound_command_with_pre_exec_barrier,
-};
+use hebbian_bounded_process::{run_unix_bound_command_with_pre_exec_barrier, UnixPreExecBarrier};
 
 const PLUGIN_NATIVE_CLI_TIMEOUT: Duration = Duration::from_secs(30);
 const PLUGIN_NATIVE_CLI_OUTPUT_LIMIT: usize = 1024 * 1024;
@@ -177,9 +175,7 @@ pub(crate) fn execute_prepared_plugin_native_cli_command_with_directory_anchors(
         PLUGIN_NATIVE_CLI_OUTPUT_LIMIT,
     ) {
         Ok(output) => Ok(classify_execution(Ok(output))),
-        Err(UnixBoundCommandFailure::Command(failure)) => {
-            Ok(classify_execution(Err(failure)))
-        }
+        Err(UnixBoundCommandFailure::Command(failure)) => Ok(classify_execution(Err(failure))),
         Err(error) => Err(error),
     }
 }
@@ -200,9 +196,7 @@ pub(crate) fn execute_prepared_plugin_native_cli_command_with_pre_exec_barrier(
         PLUGIN_NATIVE_CLI_OUTPUT_LIMIT,
     ) {
         Ok(output) => Ok(classify_execution(Ok(output))),
-        Err(UnixBoundCommandFailure::Command(failure)) => {
-            Ok(classify_execution(Err(failure)))
-        }
+        Err(UnixBoundCommandFailure::Command(failure)) => Ok(classify_execution(Err(failure))),
         Err(error) => Err(error),
     }
 }

@@ -273,8 +273,13 @@ fn compatible_independent_current_is_preserved_while_the_app_runs_its_own_build(
     let selected = ensure_current_build_from(&root, Some(&source), BUILD_INFO_TIMEOUT).unwrap();
 
     assert_eq!(selected.build_id, "bundled-older");
-    assert!(selected.runtime.starts_with(root.join("versions/bundled-older")));
-    assert_eq!(resolve_current_at(&root).unwrap().build_id, "independent-newer");
+    assert!(selected
+        .runtime
+        .starts_with(root.join("versions/bundled-older")));
+    assert_eq!(
+        resolve_current_at(&root).unwrap().build_id,
+        "independent-newer"
+    );
     assert_eq!(fs::read(current).unwrap(), before);
     assert!(!root.join("previous").exists());
 }
@@ -445,7 +450,10 @@ fn create_managed_with_current_grammar(root: &Path, discovery: &Path, cwd: &Path
         .agent_runtime_state
         .as_ref()
         .unwrap();
-    assert_eq!(state.source, hmux_client::AgentRuntimeStateSource::ProviderEvent);
+    assert_eq!(
+        state.source,
+        hmux_client::AgentRuntimeStateSource::ProviderEvent
+    );
     assert_eq!(state.activity, hmux_client::AgentRuntimeActivity::Waiting);
     assert_eq!(state.terminal_epoch, descriptor.terminal_epoch);
     observer.detach().unwrap();
