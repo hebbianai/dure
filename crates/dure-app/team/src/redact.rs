@@ -122,11 +122,9 @@ const MIN_VALUE: usize = 8;
 const MIN_BEARER: usize = 12;
 /// The shortest run of each part of a signed token.
 const MIN_SIGNED_PART: usize = 4;
-/// The longest name looked at, the longest scheme of an address, and the
-/// longest label of a key block.
+/// The longest name looked at, and the longest scheme of an address.
 const MAX_NAME: usize = 64;
 const MAX_SCHEME: usize = 16;
-const MAX_LABEL: usize = 64;
 
 /// How a key block begins.
 const BLOCK: &str = "-----BEGIN ";
@@ -350,9 +348,6 @@ fn given(text: &str, at: usize) -> Option<Given> {
     });
     let closing = &bytes[name..closed];
     let quoted = closing.iter().any(|byte| matches!(byte, b'"' | b'\''));
-    if closing.contains(&b']') && !quoted {
-        return None;
-    }
     let sign = run(bytes, closed, blank);
     let twice = matches!(
         (bytes.get(sign), bytes.get(sign + 1)),
@@ -448,17 +443,15 @@ fn value_end(bytes: &[u8], from: usize, quote: Option<Quote>) -> (usize, bool) {
 /// - What is given to a second name does so when its value begins behind the
 ///   first: `{"token": {"password": …`. So does one whose opening quote was
 ///   taken for the end of a value that is not closed.
-/// - Anything else does so only in a value that nothing closes. What a quote
-///   closes ends there, and what stands behind it is read on its own.
+/// - What is given in quotes within it does so only in a value that nothing
+///   closes. What a quote closes ends there, and what stands behind it is read
+///   on its own. Links, addresses and tokens end at a quote by themselves.
 fn reaches(text: &str, from: usize, mut end: usize, closed: bool) -> usize {
     let bytes = text.as_bytes();
     let mut at = from;
     while at < end {
         if !text.is_char_boundary(at) || !may_begin(bytes, at) {
             at += 1;
-        } else if let Some((_, to)) = Find::KeyBlock.at(text, at) {
-            end = end.max(to);
-            at = to;
         } else if let Some(Given { value, quote, .. }) = given(text, at) {
             // A bare value within this one ends with it, or before. What is
             // given is looked through in its turn.
@@ -466,8 +459,6 @@ fn reaches(text: &str, from: usize, mut end: usize, closed: bool) -> usize {
                 end = end.max(value_end(bytes, value, quote).0);
             }
             at = value;
-        } else if closed {
-            at += 1;
         } else if let Some(to) = whole(text, at) {
             end = end.max(to);
             at = to;
@@ -548,13 +539,8 @@ impl Find {
                 }
                 let from = at + BLOCK.len();
                 // `PRIVATE KEY`, `RSA PRIVATE KEY`, `PGP PRIVATE KEY BLOCK`.
-                let near = bytes.len().min(from + MAX_LABEL + 5);
-                count(near - from);
-                let label = bytes[from..near]
-                    .windows(5)
-                    .position(|five| five == b"-----")
-                    .map(|length| from + length)?;
-                let says = text.get(from..label)?;
+                let label = find(text, from, "-----")?;
+                let says = &text[from..label];
                 if !says.contains("PRIVATE KEY") || says.contains('\n') {
                     return None;
                 }
@@ -756,8 +742,8 @@ mod tests {
             READ.with(|read| read.set(0));
             let once = redact(&text);
             let read = READ.with(Cell::get);
-            // From each place a word begins, a name, a scheme and a label
-            // are read at most as far as the longest that is looked for. What
+            // From each place a word begins, a name and a scheme are read at
+            // most as far as the longest that is looked for. What
             // is given to a name is read once to find its end and once to
             // look through it. So there are so many bytes for each byte of
             // the text in one reading, whatever its length, and a text is

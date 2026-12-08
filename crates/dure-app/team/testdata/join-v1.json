@@ -675,6 +675,47 @@
         "refused": "denied",
         "why": "needs_presence"
       }
+    },
+    {
+      "name": "no place just now",
+      "kind": "refusal",
+      "document": {
+        "refused": "busy",
+        "why": {
+          "retryAfterMs": 2000
+        }
+      }
+    },
+    {
+      "name": "a frozen organization",
+      "kind": "refusal",
+      "document": {
+        "refused": "frozen"
+      }
+    },
+    {
+      "name": "something this host does not do",
+      "kind": "refusal",
+      "document": {
+        "refused": "feature_missing",
+        "why": {
+          "feature": "signatures.v1"
+        }
+      }
+    },
+    {
+      "name": "a confirmation of another command",
+      "kind": "refusal",
+      "document": {
+        "refused": "client_id_mismatch"
+      }
+    },
+    {
+      "name": "something larger than an answer",
+      "kind": "refusal",
+      "document": {
+        "refused": "too_large"
+      }
     }
   ],
   "exchange": {
