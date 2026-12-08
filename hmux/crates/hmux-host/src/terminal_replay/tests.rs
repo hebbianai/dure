@@ -1,6 +1,7 @@
 mod approval_request;
 mod background_work;
 mod causal_reports;
+mod choice_keys;
 mod controller_input;
 mod dialog_answer;
 mod draft_resolution;
