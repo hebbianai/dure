@@ -453,10 +453,11 @@ function scopesForKnownPath(path) {
   if (path.startsWith("crates/dure-hub-protocol/")) {
     return ["app-core", "desktop", "hub-client", "hub-protocol", "mobile-rust", "relay"];
   }
-  // No product links the hub client yet, so its own suite is the whole
-  // consumer set. Each crate that links it adds its gate here.
+  // No product links the hub client yet. The phone hub takes it as a
+  // *dev*-dependency, to test its team gate with the client a member's app
+  // uses. Each crate that links it adds its gate here.
   if (path.startsWith("crates/dure-hub-client/")) {
-    return ["hub-client"];
+    return ["app-core", "hub-client"];
   }
   // The relay is a separately deployed service and no shipped product code
   // links it. The phone hub and the hub client do take it as a

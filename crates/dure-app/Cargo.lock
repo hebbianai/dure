@@ -744,6 +744,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "dure-hub-client"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "dure-hub-protocol",
+ "rustls",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "dure-hub-conversation"
 version = "0.1.0"
 dependencies = [
@@ -770,6 +781,7 @@ dependencies = [
  "base64 0.23.1",
  "dure-agent-transcripts",
  "dure-app",
+ "dure-hub-client",
  "dure-hub-conversation",
  "dure-hub-protocol",
  "dure-provider-adapter",

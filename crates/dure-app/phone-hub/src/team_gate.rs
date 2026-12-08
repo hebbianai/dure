@@ -1,0 +1,303 @@
+//! Serving the members of a team organization this computer hosts.
+//!
+//! Team traffic has a relay id of its own and so a link of its own
+//! ([`start`]), with its own places and deadlines. Nothing on it reads the
+//! paired phones, and the phones' link takes no team token: a flood on one
+//! leaves the other alone.
+//!
+//! The hub does the carrying: TLS, the hello, the value both ends take from the
+//! session, the order of the frames, their bounds and the clocks. It moves the
+//! documents as bytes and holds no rule of a team organization. Who a hello
+//! proves and what each frame is answered is the [`TeamGate`]'s, which the host
+//! of the organizations implements.
+
+use crate::identity::HubCertificate;
+use crate::listener::{self, TlsConnection};
+use crate::relay_dial::{self, LinkLimits, REGISTER_TIMEOUT, RelayLink, RelayRegistration};
+use crate::server::{CONNECTION_TIMEOUT, ConnectionRegistration, PRE_AUTH_BUDGET};
+use dure_hub_protocol::frame;
+use dure_hub_protocol::hello::{self, HubRequest};
+use dure_hub_protocol::team::{
+    HELLO_EXPORTER_LABEL, MAX_TEAM_PAGE_BYTES, MAX_TEAM_REQUEST_BYTES, MAX_TEAM_SMALL_BYTES,
+    SessionValue, TEAM_CALL_DEADLINE,
+};
+use std::io::Write as _;
+use std::net::TcpStream;
+use std::sync::Arc;
+use std::time::Duration;
+
+/// Who decides for the organizations this computer hosts.
+///
+/// Every call comes on a thread of the hub's that serves one connection, never
+/// on an async runtime's worker, so an implementation may block. The hub holds
+/// none of its own locks meanwhile. [`RelayLink::join`] waits for a call in
+/// progress, so it may not be called from one.
+pub trait TeamGate: Send + Sync {
+    /// Who this hello proves, or `None`.
+    ///
+    /// The hub answers every `None` alike: no byte, and a close in order. So the
+    /// reasons may not be told apart by how long this takes either.
+    fn admit(&self, hello: &TeamHello<'_>) -> Option<Box<dyn TeamCaller>>;
+}
+
+/// A complete hello on the team link, over TLS 1.3.
+pub struct TeamHello<'a> {
+    pub organization_id: &'a str,
+    pub kind: TeamKind,
+    /// As the caller wrote it. Anything at all.
+    pub token: &'a str,
+    /// What a token has to be signed over, taken from this end of the session.
+    pub session: &'a SessionValue,
+}
+
+/// What a connection is for. It serves that and nothing else.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TeamKind {
+    Query,
+    Command,
+    Join,
+}
+
+/// A caller the gate admitted, for one connection. Each method gets the
+/// client's frames as they were written and gives the frame to write back.
+pub trait TeamCaller: Send {
+    /// The member's device, or the invite.
+    fn id(&self) -> &str;
+    /// The host's first frame.
+    fn open(&mut self) -> Reply;
+    /// [`TeamKind::Query`].
+    fn query(&mut self, query: &[u8]) -> Reply;
+    /// [`TeamKind::Command`], with the client id its hello named.
+    fn command(&mut self, client_id: &str, command: &[u8], attestation: &[u8]) -> Reply;
+    /// [`TeamKind::Join`], the first frame. Answered with the challenge.
+    fn commit(&mut self, commit: &[u8]) -> Reply;
+    /// [`TeamKind::Join`], the second.
+    fn request(&mut self, request: &[u8]) -> Reply;
+}
+
+/// One frame of the host's, ready to write.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Reply {
+    /// The frame that belongs here.
+    Frame(Vec<u8>),
+    /// A `refused` frame. The connection ends with it.
+    Refused(Vec<u8>),
+}
+
+/// How many team connections are served at a time.
+///
+/// A fixed number until members, joins and callers who proved nothing yet have
+/// places of their own. Below what the relay passes on for one server.
+const PLACES: usize = 32;
+
+/// How long a connection may take. The contract's values outside tests.
+#[derive(Clone, Copy)]
+struct Clocks {
+    /// The relay's introduction, once this hub has dialled.
+    pairing: Duration,
+    /// From that introduction to an admitted hello.
+    hello: Duration,
+    /// For the next bytes, at any point.
+    wait: Duration,
+    /// From the acknowledgement to the end of the call.
+    call: Duration,
+}
+
+const CLOCKS: Clocks = Clocks {
+    pairing: REGISTER_TIMEOUT,
+    hello: PRE_AUTH_BUDGET,
+    wait: CONNECTION_TIMEOUT,
+    call: TEAM_CALL_DEADLINE,
+};
+
+/// Register `server_id`, this hub's name for team traffic, with the relay, and
+/// serve the members who come until `link` is stopped.
+///
+/// The host of the organizations calls it while it has one to serve, and stops
+/// the link when it has none.
+pub fn start(
+    link: &Arc<RelayLink>,
+    endpoint: String,
+    server_id: String,
+    certificate: Arc<HubCertificate>,
+    tls: Arc<rustls::ServerConfig>,
+    gate: Arc<dyn TeamGate>,
+) {
+    let registration = RelayRegistration {
+        endpoint,
+        server_id,
+        certificate,
+    };
+    start_with(link, registration, tls, gate, CLOCKS);
+}
+
+fn start_with(
+    link: &Arc<RelayLink>,
+    registration: RelayRegistration,
+    tls: Arc<rustls::ServerConfig>,
+    gate: Arc<dyn TeamGate>,
+    clocks: Clocks,
+) {
+    let limits = LinkLimits {
+        places: PLACES,
+        pre_auth: clocks.hello,
+        pairing: clocks.pairing,
+    };
+    let serve = move |paired, connection: ConnectionRegistration| {
+        serve(paired, &connection, Arc::clone(&tls), gate.as_ref(), clocks);
+    };
+    relay_dial::start_link(link, registration, limits, Arc::new(serve));
+}
+
+fn serve(
+    paired: TcpStream,
+    connection: &ConnectionRegistration,
+    tls: Arc<rustls::ServerConfig>,
+    gate: &dyn TeamGate,
+    clocks: Clocks,
+) {
+    let _ = paired.set_read_timeout(Some(clocks.wait));
+    let _ = paired.set_write_timeout(Some(clocks.wait));
+    let Ok(mut tls) = listener::accept_tls(paired, tls) else {
+        return;
+    };
+    // A hello that did not come, came in part or can't be read says nothing about
+    // the caller. Those connections just end, as a lost one does: the close in
+    // order is this host's word, and means a hello it judged.
+    let Ok(hello) = hello::read_hello(&mut tls) else {
+        return;
+    };
+    let Some(call) = Call::asked_for(hello.request) else {
+        return end_in_order(&mut tls);
+    };
+    let Some(mut caller) = admit(gate, &tls, &call, &hello.token) else {
+        return end_in_order(&mut tls);
+    };
+    connection.belongs_to(caller.id());
+    // The deadline for proving oneself becomes the one for the whole call.
+    connection.allow(clocks.call);
+    let Ok(ack) = hello::encode_ack(caller.id(), "") else {
+        return;
+    };
+    if tls.write_all(&ack).and_then(|()| tls.flush()).is_err() {
+        return;
+    }
+    if exchange(&mut tls, caller.as_mut(), &call).is_some() {
+        end_in_order(&mut tls);
+    }
+}
+
+/// What a hello on this link may ask for.
+struct Call {
+    organization_id: String,
+    kind: TeamKind,
+    /// A command's, and empty for the rest.
+    client_id: String,
+}
+
+impl Call {
+    fn asked_for(request: HubRequest) -> Option<Self> {
+        let (kind, organization_id, client_id) = match request {
+            HubRequest::TeamQueryV1 { organization_id } => {
+                (TeamKind::Query, organization_id, String::new())
+            }
+            HubRequest::TeamCommandV1 {
+                organization_id,
+                client_id,
+            } => (TeamKind::Command, organization_id, client_id),
+            HubRequest::TeamJoinV1 { organization_id } => {
+                (TeamKind::Join, organization_id, String::new())
+            }
+            // A phone's kinds are never served here, whoever asks.
+            _ => return None,
+        };
+        Some(Self {
+            organization_id,
+            kind,
+            client_id,
+        })
+    }
+}
+
+fn admit(
+    gate: &dyn TeamGate,
+    tls: &TlsConnection,
+    call: &Call,
+    token: &str,
+) -> Option<Box<dyn TeamCaller>> {
+    // Below 1.3 the exported value does not bind the token to the session.
+    if tls.conn.protocol_version() != Some(rustls::ProtocolVersion::TLSv1_3) {
+        return None;
+    }
+    let session = tls
+        .conn
+        .export_keying_material(SessionValue::default(), HELLO_EXPORTER_LABEL, None)
+        .ok()?;
+    gate.admit(&TeamHello {
+        organization_id: &call.organization_id,
+        kind: call.kind,
+        token,
+        session: &session,
+    })
+}
+
+/// The frames of one call, in their order. `None` when the connection broke off
+/// or a side broke a bound.
+fn exchange(tls: &mut TlsConnection, caller: &mut dyn TeamCaller, call: &Call) -> Option<()> {
+    if !write(tls, caller.open(), MAX_TEAM_SMALL_BYTES)? {
+        return Some(());
+    }
+    match call.kind {
+        TeamKind::Query => {
+            let query = read(tls, MAX_TEAM_REQUEST_BYTES)?;
+            write(tls, caller.query(&query), MAX_TEAM_PAGE_BYTES)?;
+        }
+        TeamKind::Command => {
+            let command = read(tls, MAX_TEAM_REQUEST_BYTES)?;
+            let attestation = read(tls, MAX_TEAM_SMALL_BYTES)?;
+            let reply = caller.command(&call.client_id, &command, &attestation);
+            write(tls, reply, MAX_TEAM_REQUEST_BYTES)?;
+        }
+        TeamKind::Join => {
+            let commit = read(tls, MAX_TEAM_SMALL_BYTES)?;
+            if write(tls, caller.commit(&commit), MAX_TEAM_REQUEST_BYTES)? {
+                let request = read(tls, MAX_TEAM_REQUEST_BYTES)?;
+                write(tls, caller.request(&request), MAX_TEAM_SMALL_BYTES)?;
+            }
+        }
+    }
+    Some(())
+}
+
+fn read(tls: &mut TlsConnection, limit: usize) -> Option<Vec<u8>> {
+    frame::read_bytes(tls, limit).ok()
+}
+
+/// Write the host's frame, and say whether the call goes on after it.
+fn write(tls: &mut TlsConnection, reply: Reply, limit: usize) -> Option<bool> {
+    let (body, limit, goes_on) = match reply {
+        Reply::Frame(body) => (body, limit, true),
+        Reply::Refused(body) => (body, MAX_TEAM_REQUEST_BYTES, false),
+    };
+    let framed = match frame::encode_bytes(&body, limit) {
+        Ok(framed) => framed,
+        Err(error) => {
+            eprintln!("[hub] A team frame was not sent: {error}");
+            return None;
+        }
+    };
+    tls.write_all(&framed).and_then(|()| tls.flush()).ok()?;
+    Some(goes_on)
+}
+
+/// Close the session with TLS's closing alert, which only this hub can send.
+/// Before any frame, that alone is how a caller learns it is not served.
+fn end_in_order(tls: &mut TlsConnection) {
+    tls.conn.send_close_notify();
+    // A caller who has left needs no answer.
+    let _ = tls.flush();
+}
+
+#[cfg(test)]
+#[path = "team_gate_tests.rs"]
+mod tests;

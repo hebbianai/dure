@@ -73,6 +73,15 @@ pub fn answer<T: serde::de::DeserializeOwned>(stream: &mut PhoneStream) -> Resul
 /// 링크할 수는 없다(허브가 폰 앱에 의존하게 된다). 지문 비교는 두 쪽 모두
 /// `dure_hub_protocol::fingerprint` 를 부르므로 규칙 자체는 한 벌이다.
 pub fn pinned(transport: TcpStream, pin: &str) -> PhoneStream {
+    pinned_over(transport, pin, rustls::DEFAULT_VERSIONS)
+}
+
+/// [`pinned`], offering only `versions` of TLS.
+pub fn pinned_over(
+    transport: TcpStream,
+    pin: &str,
+    versions: &[&'static rustls::SupportedProtocolVersion],
+) -> PhoneStream {
     #[derive(Debug)]
     struct Pinned {
         fingerprint: String,
@@ -132,7 +141,7 @@ pub fn pinned(transport: TcpStream, pin: &str) -> PhoneStream {
 
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let config = rustls::ClientConfig::builder_with_provider(Arc::clone(&provider))
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(versions)
         .unwrap()
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(Pinned {

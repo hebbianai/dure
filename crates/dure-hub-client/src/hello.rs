@@ -1,7 +1,7 @@
 //! What is said inside the TLS session: the hello, and reading the answer.
 
-use crate::opening::unreachable;
-use crate::{HubClientError, HubStream, OpeningStream};
+use crate::timed::unreachable;
+use crate::{HubClientError, HubStream, TimedStream};
 use dure_hub_protocol::frame::{self, FrameError};
 use dure_hub_protocol::hello::{self, HelloError, HubHelloAck, HubRequest};
 use rustls::StreamOwned;
@@ -17,9 +17,10 @@ use std::io::{self, Read, Write};
 /// does not compile.
 ///
 /// # Errors
-/// [`HubClientError::ConnectionLost`] when the connection ended instead.
+/// [`HubClientError::Silent`] when the hub closed on this caller,
+/// [`HubClientError::ConnectionLost`] when the connection ended any other way.
 pub fn handshake(
-    mut stream: OpeningStream,
+    mut stream: TimedStream,
     credential: &str,
     request: HubRequest,
 ) -> Result<(HubHelloAck, HubStream), HubClientError> {
@@ -28,7 +29,7 @@ pub fn handshake(
     Ok((ack, StreamOwned::new(conn, sock.opened())))
 }
 
-fn greet(
+pub(crate) fn greet(
     stream: &mut (impl Read + Write),
     credential: &str,
     request: HubRequest,
@@ -42,6 +43,8 @@ fn greet(
             _ => HubClientError::ConnectionLost,
         })?;
     hello::read_ack(stream).map_err(|error| match error {
+        // Only the hub can end its session in order, and it wrote nothing.
+        HelloError::Frame(FrameError::Closed) => HubClientError::Silent,
         HelloError::Frame(error) => after_hello(error),
         HelloError::UnsupportedVersion { .. } => HubClientError::Protocol(error.to_string()),
     })
@@ -60,23 +63,25 @@ pub fn read_answer(stream: &mut HubStream, limit: usize) -> Result<Vec<u8>, HubC
     next_answer(stream, limit)
 }
 
-fn next_answer(stream: &mut impl Read, limit: usize) -> Result<Vec<u8>, HubClientError> {
+pub(crate) fn next_answer(stream: &mut impl Read, limit: usize) -> Result<Vec<u8>, HubClientError> {
     let answer = frame::read_bytes(stream, limit).map_err(after_hello)?;
-    if is_refusal(&answer) {
+    // Why it refuses is the team contract's and is not read here.
+    if frame_name(&answer).as_deref() == Some("refused") {
         Err(HubClientError::Refused(answer))
     } else {
         Ok(answer)
     }
 }
 
-/// Whether the hub named this frame a refusal. Why it refuses is the team
-/// contract's and is not read here.
-fn is_refusal(answer: &[u8]) -> bool {
+/// What a frame of the team contract says it is.
+pub(crate) fn frame_name(frame: &[u8]) -> Option<String> {
     #[derive(Deserialize)]
     struct Named {
         frame: String,
     }
-    serde_json::from_slice::<Named>(answer).is_ok_and(|named| named.frame == "refused")
+    serde_json::from_slice::<Named>(frame)
+        .ok()
+        .map(|named| named.frame)
 }
 
 /// Once the hello is out, an ended connection is an answer that got lost.
@@ -151,18 +156,22 @@ mod tests {
         assert_eq!(received.request, HubRequest::LaunchOffer);
     }
 
-    /// However the connection ends, and however much of the answer came.
+    /// However else it ends, and however much of the answer came.
     #[test]
-    fn a_connection_that_ends_after_the_hello_is_lost_and_refuses_nothing() {
-        for answers in [Vec::new(), ack()[..9].to_vec()] {
-            for end in [
-                None,
-                Some(io::ErrorKind::UnexpectedEof),
-                Some(io::ErrorKind::ConnectionReset),
-            ] {
-                let outcome = ask(&mut ScriptedHub::answering(answers.clone(), end));
-                assert_eq!(outcome, Err(HubClientError::ConnectionLost), "{end:?}");
-            }
+    fn a_connection_that_ends_after_the_hello_is_lost_unless_the_hub_closed_it() {
+        let cut = Some(io::ErrorKind::UnexpectedEof);
+        let reset = Some(io::ErrorKind::ConnectionReset);
+        let part = ack()[..9].to_vec();
+        for (answers, end, error) in [
+            (Vec::new(), None, HubClientError::Silent),
+            (Vec::new(), cut, HubClientError::ConnectionLost),
+            (Vec::new(), reset, HubClientError::ConnectionLost),
+            (part.clone(), None, HubClientError::ConnectionLost),
+            (part.clone(), cut, HubClientError::ConnectionLost),
+            (part, reset, HubClientError::ConnectionLost),
+        ] {
+            let outcome = ask(&mut ScriptedHub::answering(answers, end));
+            assert_eq!(outcome, Err(error), "{end:?}");
         }
     }
 
