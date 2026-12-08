@@ -433,7 +433,7 @@ async fn a_member_asks_and_commands_through_the_gate() {
                 feature: "nope.v1".to_string(),
             },
         ),
-        // Attested by a device other than the one that said hello.
+        // Attested by a device that is not on record.
         (
             harbor.command(
                 &channel,
@@ -656,6 +656,20 @@ async fn a_removed_device_is_told_with_the_log_up_to_its_removal() {
         matches!(confirmed, Ok(Reply::Confirmed { .. })),
         "{confirmed:?}"
     );
+
+    // On a connection Mina's device opened, a command Theo's device
+    // attested is not one to carry out, though his signature holds.
+    let theo_s = (&joiner.device, &theo.device_key);
+    let channel = create_channel();
+    let (frame, attestation) = harbor.command_by(&channel, &[], "c-general", theo_s, false);
+    let token = harbor.credential(11);
+    let caller = admit(&harbor.gate, &organization, TeamKind::Command, &token, 11).await;
+    let (_, answered) = call(caller.expect("admitted"), move |caller| {
+        caller.command("c-general", &frame, &attestation)
+    })
+    .await;
+    let mixed = Refusal::InvalidSignature("attestation".into());
+    assert_eq!(refusal(&answered), mixed);
     let third = harbor.entry(
         3,
         &second,
@@ -702,4 +716,31 @@ async fn a_removed_device_is_told_with_the_log_up_to_its_removal() {
     let (_, opened) = call(caller.expect("admitted"), |caller| caller.open()).await;
     assert!(matches!(refusal(&opened), Refusal::Revoked { .. }));
     harbor.host.close().await;
+}
+
+/// A team home others can reach serves nothing. A hello for an organization
+/// in it is not judged; one for an id nobody hosts here is unknown, as
+/// anywhere else.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_team_home_others_can_reach_judges_only_what_it_holds() {
+    let harbor = harbor().await;
+    let organization = harbor.created.organization.clone();
+    let token = harbor.credential(7);
+    let other = harbor.host.create(client(), harbor.founding.clone()).await;
+    let other = other.expect("hosted").expect("founded");
+    let in_other = harbor.credential_in(&other, 7);
+    harbor.host.delete(&other.organization).await.unwrap();
+    harbor.host.close().await;
+    let team_home = hosted(harbor.dure_home.path());
+    fs::set_permissions(&team_home, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let home = TeamHome::in_dure_home(harbor.dure_home.path());
+    let host = Arc::new(TeamHost::open(home, &harbor.lock, fixed(NOW)));
+    host.set_route(Some(route())).await;
+    let gate = gate(&host);
+    let judged = admission(&gate, &organization, TeamKind::Query, &token, 7).await;
+    assert!(matches!(judged, Admission::NotJudged));
+    let nowhere = admission(&gate, &other.organization, TeamKind::Query, &in_other, 7).await;
+    assert!(matches!(nowhere, Admission::Unknown));
+    host.close().await;
 }

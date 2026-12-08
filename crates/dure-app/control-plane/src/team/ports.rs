@@ -89,6 +89,18 @@ mod tests {
         let signature = Signature::new([9; 64]);
         let credential = Credential { opener, signature };
         assert!(!credential.opens(&session, &stand_in, &HostKeys));
+
+        // A device's own signature, which its own key opens.
+        let pair = Ed25519KeyPair::from_seed_unchecked(&[1; 32]).unwrap();
+        let device = PublicKey::from_bytes(pair.public_key().as_ref().try_into().unwrap()).unwrap();
+        let input = credential.opener.signing_input(&session);
+        let signed: [u8; 64] = pair.sign(input.as_bytes()).as_ref().try_into().unwrap();
+        let credential = Credential {
+            signature: Signature::new(signed),
+            ..credential
+        };
+        assert!(credential.opens(&session, &device, &HostKeys));
+        assert!(!credential.opens(&session, &stand_in, &HostKeys));
     }
 
     /// The contract's vectors (#1403), signed with real Ed25519 by their

@@ -67,6 +67,21 @@ pub(crate) enum NotKept {
     Refused(String),
 }
 
+/// Whether `organization` is spelled as this host names the organizations it
+/// makes: `org-` and 32 lowercase hexadecimal digits. Only such a name is
+/// looked for on disk: a file system that does not tell letter cases apart
+/// would otherwise find an organization under another spelling of its id,
+/// and tell whoever asked that it is there.
+pub(crate) fn minted(organization: &OrgId) -> bool {
+    let digits = organization.as_str().strip_prefix("org-");
+    digits.is_some_and(|digits| {
+        digits.len() == 32
+            && digits
+                .bytes()
+                .all(|digit| matches!(digit, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
 impl TeamHome {
     pub(crate) fn in_dure_home(dure_home: &Path) -> Self {
         Self {
@@ -99,7 +114,8 @@ impl TeamHome {
         let mut kept = Vec::new();
         for entry in fs::read_dir(parent)? {
             let name = entry?.file_name();
-            if let Some(organization) = name.to_str().and_then(|name| OrgId::new(name).ok()) {
+            let named = name.to_str().and_then(|name| OrgId::new(name).ok());
+            if let Some(organization) = named.filter(minted) {
                 kept.push(organization);
             }
         }
@@ -108,12 +124,31 @@ impl TeamHome {
     }
 
     /// The directory of `organization`, once it is known to be one this host
-    /// may open.
+    /// may open. An id spelled other than this host makes them is none it
+    /// keeps, whatever the disk holds under that name.
     pub(crate) fn directory_of(&self, organization: &OrgId) -> Result<PathBuf, NotKept> {
-        let parent = self
-            .parent()
-            .map_err(|error| NotKept::Refused(error.to_string()))?
-            .ok_or(NotKept::Missing)?;
+        if !minted(organization) {
+            return Err(NotKept::Missing);
+        }
+        let parent = match self.parent() {
+            Ok(Some(parent)) => parent,
+            Ok(None) => return Err(NotKept::Missing),
+            // Nothing in a home others can reach is served. Still, an id
+            // nobody hosts here is told from one that is, so that what a
+            // caller made up is never taken for the host's own failure.
+            Err(error) => {
+                let unchecked = DIRECTORIES
+                    .iter()
+                    .fold(self.dure_home.clone(), |path, name| path.join(name));
+                let there = fs::symlink_metadata(unchecked.join(organization.as_str()));
+                return Err(match there {
+                    Err(missing) if missing.kind() == std::io::ErrorKind::NotFound => {
+                        NotKept::Missing
+                    }
+                    _ => NotKept::Refused(error.to_string()),
+                });
+            }
+        };
         let directory = parent.join(organization.as_str());
         owner_only(&directory)?;
         Ok(directory)
@@ -137,6 +172,11 @@ impl TeamHome {
     /// Makes the directory of `organization`. An id that was ever made here
     /// is never made again: the directory must not exist.
     pub(super) fn make(&self, organization: &OrgId) -> Result<PathBuf, ControlPlaneError> {
+        if !minted(organization) {
+            return Err(ControlPlaneError::Message(format!(
+                "{organization} is not an id this host makes"
+            )));
+        }
         let mut parent = self.dure_home.clone();
         for name in DIRECTORIES {
             parent = ensure_owner_subdirectory(&parent, name)?;
