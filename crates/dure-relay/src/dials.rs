@@ -79,9 +79,13 @@ impl Dials {
         self.answer(hello, |_| true, HubAnswer::Accepts(data));
     }
 
-    /// A hub won't serve the client it names. Taken only on the server that
-    /// client was announced on: a decline is answered to the client before
-    /// any TLS, so nothing past the relay would catch one from a stranger.
+    /// A hub won't serve the client it names.
+    ///
+    /// Holding the `connection_id` is the right to decline, as it is the right
+    /// to accept. The decline names its own `server_id`, and nothing checks
+    /// that against a registration, so matching it to the server the client
+    /// was announced on is a consistency check: a decline that names the wrong
+    /// server declines nothing.
     pub(crate) fn decline(&self, hello: &RelayHello) {
         self.answer(
             hello,
@@ -160,7 +164,7 @@ mod tests {
     }
 
     #[test]
-    fn the_announced_server_is_heard_after_a_stranger() {
+    fn a_decline_that_names_another_server_does_not_use_up_the_dial() {
         let dials = Dials::default();
         let dial = dials.open("server").expect("a dial");
         let connection_id = dial.connection_id().to_string();

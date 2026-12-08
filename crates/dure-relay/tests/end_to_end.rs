@@ -463,15 +463,14 @@ fn a_client_its_hub_declines_is_told_busy_at_once() {
     assert_eq!(answer, RelayAnswer::Paired);
 }
 
-/// Only the hub a client was announced on can decline it. A decline with a
-/// guessed id, with the id on another server, or replayed after its client was
-/// answered changes nothing, and the relay says nothing that tells it apart from
-/// one it took.
+/// A decline is taken once, for a client that waits, under the server it was
+/// announced on. A guessed id, the waiting client's id under another server, or
+/// a decline replayed after its client was answered changes nothing, and the
+/// relay says nothing that tells it apart from one it took.
 #[test]
-fn a_decline_from_anyone_but_the_announced_hub_changes_nothing() {
+fn a_guessed_mismatched_or_replayed_decline_changes_nothing() {
     let endpoint = start_relay();
     let mut control = register_control(&endpoint, "server-target", &hub_identity());
-    let _stranger = register_control(&endpoint, "server-stranger", &hub_identity());
 
     let mut phone = dial(&endpoint, "server-target");
     let accepted = announced(&mut control);
@@ -492,7 +491,7 @@ fn a_decline_from_anyone_but_the_announced_hub_changes_nothing() {
     let guessed = encode_nonce(&[0x5a; 16]);
     for (server_id, connection_id) in [
         ("server-target", guessed.as_str()),
-        ("server-stranger", current.as_str()),
+        ("server-other", current.as_str()),
         ("server-target", accepted.as_str()),
         ("server-target", refused.as_str()),
     ] {
@@ -510,7 +509,7 @@ fn a_decline_from_anyone_but_the_announced_hub_changes_nothing() {
     assert_eq!(
         answer,
         RelayAnswer::Paired,
-        "a stranger's decline was taken"
+        "a decline for no waiting client was taken"
     );
 }
 
