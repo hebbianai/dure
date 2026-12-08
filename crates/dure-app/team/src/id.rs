@@ -213,6 +213,13 @@ token!(
     "principalKind",
     check_name
 );
+token!(
+    /// What a limit counts, such as `agent.posts`. It is an open name: a
+    /// limit this build does not know is never asked.
+    LimitKind,
+    "limit",
+    check_name
+);
 
 impl ResourceId {
     /// The organization as a resource: what organization-wide actions are
