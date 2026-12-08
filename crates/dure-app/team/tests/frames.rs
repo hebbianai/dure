@@ -27,6 +27,9 @@ struct Written {
 struct ReadAs {
     name: String,
     side: Side,
+    /// Read as this frame's core document, where it has one.
+    #[serde(default)]
+    is: String,
     text: String,
     #[serde(rename = "as")]
     read_as: String,
@@ -128,7 +131,7 @@ fn every_frame_reads_as_itself_and_is_written_byte_for_byte() {
 #[test]
 fn a_frame_is_read_as_the_vectors_say() {
     for case in vectors().read {
-        let read = Read::new(case.side, "", &case.text)
+        let read = Read::new(case.side, &case.is, &case.text)
             .unwrap_or_else(|error| panic!("{}: {error}", case.name));
         assert_eq!(
             read.written().expect("writes"),

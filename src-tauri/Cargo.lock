@@ -1420,6 +1420,7 @@ dependencies = [
  "dure-app",
  "dure-app-sqlite",
  "dure-git-checkout",
+ "dure-hub-client",
  "dure-hub-protocol",
  "dure-phone-hub",
  "dure-provider-adapter",
@@ -1528,6 +1529,17 @@ dependencies = [
  "getrandom 0.4.3",
  "hebbian-bounded-process",
  "libc",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "dure-hub-client"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "dure-hub-protocol",
+ "rustls",
  "serde",
  "serde_json",
 ]
