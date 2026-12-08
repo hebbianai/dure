@@ -6,7 +6,7 @@ use super::audit::{Request, witnessed};
 use super::log::with_log;
 use super::post::Posting;
 use super::staged::Staged;
-use super::{Caller, Change, Command, Host, IdSource, Outcome, Refusal, Reply, Settlement};
+use super::{Caller, Change, Command, Disk, Host, IdSource, Outcome, Refusal, Reply, Settlement};
 use crate::admission::{Counter, CounterKey, MEMBER_CHANGES};
 use crate::conversation::{Conversation, DeliveryState};
 use crate::id::{DeliveryId, PrincipalId, PrincipalKind, ResourceId, RoleName};
@@ -33,6 +33,11 @@ pub fn decide(
     let reply = draft.carry_out(command)?;
     draft.admit_change(command)?;
     let mut changes = draft.finish();
+    // A command that only takes away still works on a full disk: whoever
+    // has to be removed is, and whoever wants to leave or delete does.
+    if changes.iter().any(Change::adds) && host.facts.disk() == Disk::Full {
+        return Err(Refusal::DiskLow);
+    }
     // What a command changed is recorded with the change, or not at all.
     if !changes.is_empty() {
         changes.extend(witnessed(host, caller, Request::Command(command), None));

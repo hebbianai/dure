@@ -2,15 +2,16 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 
 use crate::admission::{Counter, CounterKey, Limit, LimitPlace, kibibytes};
 use crate::audit::{AuditEntry, AuditRecord, Window};
-use crate::conversation::{Conversation, Delivery, DeliveryState, Message, Range, Reaction};
+use crate::conversation::{Conversation, Delivery, DeliveryState, Message, Range, set_reaction};
 use crate::file::Upload;
 use crate::host::{
-    Answer, Caller, Change, Command, Deliver, Dispatch, Host, HostFacts, IdSource, LogEntry,
-    Notice, Query, Refusal, Reply, Request, SearchCursor, announce, answer, decide, dispatch,
-    swept, witnessed,
+    Answer, Caller, Change, Command, Deliver, Disk, Dispatch, Host, HostFacts, IdSource, LogEntry,
+    Notice, Query, Refusal, Reply, SearchCursor, Served, announce, dispatch, serve_command,
+    serve_query, swept,
 };
 use crate::id::{
     AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, HomeId, LimitKind, OrgId, PrincipalId,
@@ -40,7 +41,7 @@ pub struct MemoryHost {
     deliveries: BTreeMap<DeliveryId, Delivery>,
     /// The files received, by conversation. Their bytes are not kept here.
     uploads: BTreeMap<(ResourceId, AttachmentId), Upload>,
-    disk_low: bool,
+    disk: Disk,
     retention: BTreeMap<Option<ResourceId>, Retention>,
     prefs: BTreeMap<(PrincipalId, Option<ResourceId>), NotificationPref>,
     /// The people each principal muted, in the order they did.
@@ -62,36 +63,15 @@ pub struct MemoryHost {
     written: usize,
 }
 
-/// Adds one principal's reaction of one kind, or takes it away. A kind
-/// nobody gives any more is gone.
-fn set_reaction(reactions: &mut Vec<Reaction>, principal: PrincipalId, emoji: String, on: bool) {
-    let kind = reactions
-        .iter()
-        .position(|reaction| reaction.emoji == emoji);
-    match (kind, on) {
-        (Some(kind), true) => {
-            if !reactions[kind].by.contains(&principal) {
-                reactions[kind].by.push(principal);
-            }
-        }
-        (None, true) => reactions.push(Reaction {
-            emoji,
-            by: vec![principal],
-        }),
-        (Some(kind), false) => {
-            reactions[kind].by.retain(|by| by != &principal);
-            if reactions[kind].by.is_empty() {
-                reactions.remove(kind);
-            }
-        }
-        (None, false) => {}
-    }
-}
-
-/// Ids that count up, so the order of ids is the order of creation.
+/// Ids that count up, so that a test does the same each time and the order
+/// of ids is the order of creation.
+///
+/// Every copy goes on from the same count. So a host that is put back to an
+/// older copy gives no id again, as one whose ids are random does not. A
+/// host that is kept anywhere needs random ones ([`IdSource`]).
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Ids {
-    counted: u64,
+pub struct Ids {
+    counted: Arc<Mutex<u64>>,
     /// The id the next conversation gets, when whoever runs the host chose
     /// one for it ([`MemoryHost::run_naming`]).
     conversation: Option<ResourceId>,
@@ -99,8 +79,9 @@ pub(crate) struct Ids {
 
 impl Ids {
     fn next(&mut self, prefix: &str) -> String {
-        self.counted += 1;
-        format!("{prefix}-{:06}", self.counted)
+        let mut counted = self.counted.lock().expect("no count was left half done");
+        *counted += 1;
+        format!("{prefix}-{counted:06}")
     }
 }
 
@@ -147,7 +128,7 @@ impl MemoryHost {
             managers: BTreeMap::new(),
             deliveries: BTreeMap::new(),
             uploads: BTreeMap::new(),
-            disk_low: false,
+            disk: Disk::default(),
             retention: BTreeMap::new(),
             prefs: BTreeMap::new(),
             muted: BTreeMap::new(),
@@ -182,10 +163,10 @@ impl MemoryHost {
         self.deliveries.values()
     }
 
-    /// Says whether the disk has less free than the host keeps, as a store
-    /// on a real disk would find out.
-    pub fn set_disk_low(&mut self, low: bool) {
-        self.disk_low = low;
+    /// Says what the disk has left, as a store on a real disk would find
+    /// out.
+    pub fn set_disk(&mut self, disk: Disk) {
+        self.disk = disk;
     }
 
     /// The whole log, oldest first, for a test to read what was written.
@@ -206,20 +187,9 @@ impl MemoryHost {
             facts: &*self,
             organization: &self.organization,
         };
-        match decide(&host, &mut ids, caller, command) {
-            Ok(outcome) => {
-                self.ids = ids;
-                self.apply(outcome.changes);
-                Ok(outcome.reply)
-            }
-            Err(refusal) => {
-                // Nothing was changed. That it was refused is recorded.
-                let request = Request::Command(command);
-                let recorded = witnessed(&host, caller, request, Some(&refusal));
-                self.apply(recorded);
-                Err(refusal)
-            }
-        }
+        let Served { answer, changes } = serve_command(&host, &mut ids, caller, command);
+        self.apply(changes);
+        answer
     }
 
     /// Carries out one command as [`MemoryHost::run`] does, with `id` as
@@ -246,14 +216,13 @@ impl MemoryHost {
             facts: self,
             organization: &self.organization,
         };
-        let answered = answer(&host, caller, query);
-        let request = Request::Query(query);
-        for change in witnessed(&host, caller, request, answered.as_ref().err()) {
+        let Served { answer, changes } = serve_query(&host, caller, query);
+        for change in changes {
             if let Change::Audit(entry) = change {
                 self.audit.borrow_mut().push(entry);
             }
         }
-        answered
+        answer
     }
 
     /// The whole audit log, oldest first, for a test to read what was
@@ -833,8 +802,8 @@ impl HostFacts for MemoryHost {
             })
     }
 
-    fn disk_low(&self) -> bool {
-        self.disk_low
+    fn disk(&self) -> Disk {
+        self.disk
     }
 
     fn notification_pref(

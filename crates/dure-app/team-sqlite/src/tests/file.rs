@@ -1,0 +1,491 @@
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::fs;
+use std::path::PathBuf;
+
+use dure_team::host::{Caller, Change, Command, Reply};
+use dure_team::id::{PrincipalId, ResourceId};
+use dure_team::principal::{OrganizationFacts, OrganizationKind};
+use rusqlite::Connection;
+use tempfile::TempDir;
+
+use super::support::{HARBOR, NOW, Runner, caller, channel, harbor, look, org, post};
+use crate::apply::apply;
+use crate::error::StoreError;
+use crate::store::TeamStore;
+
+const TEAM: OrganizationFacts = OrganizationFacts {
+    kind: OrganizationKind::Team,
+    person: None,
+};
+
+fn path(directory: &TempDir) -> PathBuf {
+    directory.path().join("team.sqlite3")
+}
+
+async fn create(directory: &TempDir, id: &str) -> Result<TeamStore, StoreError> {
+    TeamStore::create(directory.path(), org(id), TEAM, Runner::default().ports()).await
+}
+
+async fn open(directory: &TempDir, id: &str) -> Result<TeamStore, StoreError> {
+    TeamStore::open(directory.path(), org(id), Runner::default().ports()).await
+}
+
+/// The files as they are while a host has them open: as a crash would
+/// leave them.
+fn crashed(directory: &TempDir) -> TempDir {
+    let crashed = tempfile::tempdir().expect("a directory");
+    for (name, bytes) in files(directory) {
+        fs::write(crashed.path().join(name), bytes).expect("copied");
+    }
+    crashed
+}
+
+/// Every file in the directory, with what is in it.
+fn files(directory: &TempDir) -> BTreeMap<OsString, Vec<u8>> {
+    let files = fs::read_dir(directory.path()).expect("the directory");
+    files
+        .map(|file| {
+            let file = file.expect("a file");
+            let bytes = fs::read(file.path()).expect("its bytes");
+            (file.file_name(), bytes)
+        })
+        .collect()
+}
+
+/// Changes a closed file as something other than the store.
+fn alter(directory: &TempDir, sql: &str) {
+    let connection = Connection::open(path(directory)).expect("the file opens");
+    connection.execute_batch(sql).expect("the file is changed");
+}
+
+#[tokio::test]
+async fn a_file_is_one_organization_s_and_opens_as_no_other() {
+    let directory = tempfile::tempdir().expect("a directory");
+    create(&directory, HARBOR)
+        .await
+        .expect("created")
+        .close()
+        .await
+        .expect("closed");
+
+    let other = open(&directory, "org-other").await;
+    assert!(
+        matches!(&other, Err(StoreError::WrongOrganization { found }) if found == &org(HARBOR)),
+        "{other:?}"
+    );
+    let store = open(&directory, HARBOR).await.expect("its own opens");
+    let facts = look(&store, |facts| facts.organization(&org(HARBOR))).await;
+    assert_eq!(facts.expect("looked up"), Some(TEAM));
+}
+
+#[tokio::test]
+async fn a_new_organization_never_replaces_one() {
+    let directory = tempfile::tempdir().expect("a directory");
+    create(&directory, HARBOR)
+        .await
+        .expect("created")
+        .close()
+        .await
+        .expect("closed");
+    for id in [HARBOR, "org-other"] {
+        let again = create(&directory, id).await;
+        assert!(matches!(again, Err(StoreError::Exists)), "{again:?}");
+    }
+    open(&directory, HARBOR).await.expect("it is still there");
+}
+
+#[tokio::test]
+async fn a_file_whose_making_was_interrupted_is_none_and_can_be_made() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let missing = open(&directory, HARBOR).await;
+    assert!(matches!(missing, Err(StoreError::Missing)), "{missing:?}");
+    assert!(!path(&directory).exists(), "looking makes no file");
+
+    fs::write(path(&directory), b"").expect("an empty file");
+    let unfinished = open(&directory, HARBOR).await;
+    assert!(
+        matches!(unfinished, Err(StoreError::Missing)),
+        "{unfinished:?}"
+    );
+    create(&directory, HARBOR).await.expect("made now");
+}
+
+#[tokio::test]
+async fn one_process_has_the_file_at_a_time() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let store = create(&directory, HARBOR).await.expect("created");
+    for second in [
+        open(&directory, HARBOR).await,
+        create(&directory, HARBOR).await,
+    ] {
+        assert!(matches!(second, Err(StoreError::InUse)), "{second:?}");
+    }
+    // Nothing else reads it either.
+    let reader = Connection::open(path(&directory)).expect("a handle");
+    reader
+        .busy_timeout(std::time::Duration::ZERO)
+        .expect("no waiting");
+    let read = reader.query_row("SELECT id FROM organization", [], |row| {
+        row.get::<_, String>(0)
+    });
+    assert!(read.is_err(), "{read:?}");
+    drop(reader);
+
+    store.close().await.expect("closed");
+    open(&directory, HARBOR).await.expect("free again");
+}
+
+#[tokio::test]
+async fn a_file_this_build_does_not_know_is_left_as_it_is() {
+    let directory = tempfile::tempdir().expect("a directory");
+    create(&directory, HARBOR)
+        .await
+        .expect("created")
+        .close()
+        .await
+        .expect("closed");
+    alter(&directory, "PRAGMA user_version = 99");
+    let before = fs::read(path(&directory)).expect("the file");
+    let newer = open(&directory, HARBOR).await;
+    assert!(
+        matches!(
+            newer,
+            Err(StoreError::TooNew {
+                found: 99,
+                known: 1
+            })
+        ),
+        "{newer:?}"
+    );
+    assert_eq!(fs::read(path(&directory)).expect("the file"), before);
+
+    // Another program's database, and no database at all.
+    let directory = tempfile::tempdir().expect("a directory");
+    alter(&directory, "CREATE TABLE notes (text TEXT)");
+    let before = fs::read(path(&directory)).expect("the file");
+    for foreign in [
+        open(&directory, HARBOR).await,
+        create(&directory, HARBOR).await,
+    ] {
+        assert!(
+            matches!(foreign, Err(StoreError::NotATeamStore)),
+            "{foreign:?}"
+        );
+    }
+    assert_eq!(fs::read(path(&directory)).expect("the file"), before);
+
+    let directory = tempfile::tempdir().expect("a directory");
+    let text = "these are some notes, not a database. ".repeat(40);
+    fs::write(path(&directory), &text).expect("a file");
+    for foreign in [
+        open(&directory, HARBOR).await,
+        create(&directory, HARBOR).await,
+    ] {
+        assert!(
+            matches!(foreign, Err(StoreError::NotATeamStore)),
+            "{foreign:?}"
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(path(&directory)).expect("the file"),
+        text
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn only_its_owner_reads_the_files() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let directory = tempfile::tempdir().expect("a directory");
+    let store = harbor(&directory).await;
+    let files: Vec<_> = fs::read_dir(directory.path())
+        .expect("the directory")
+        .map(|file| file.expect("a file"))
+        .collect();
+    assert!(files.len() > 1, "the file and what is not yet in it");
+    for file in files {
+        let mode = file.metadata().expect("its facts").permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "{:?}", file.file_name());
+    }
+    drop(store);
+}
+
+/// What was answered is on the disk before it is answered: a log that lost
+/// its end would give the same numbers to other things.
+#[tokio::test]
+async fn an_answer_waits_for_the_disk() {
+    async fn closes_having_waited(store: TeamStore) {
+        let set = store
+            .with(|harbor| {
+                let connection = &harbor.connection;
+                let value = |name| connection.pragma_query_value(None, name, |row| row.get(0));
+                ["synchronous", "fullfsync", "foreign_keys"].map(value)
+            })
+            .await;
+        // `FULL` is 2, and the others are on.
+        assert_eq!(set, [Ok(2_i64), Ok(1), Ok(1)]);
+        store.close().await.expect("closed");
+    }
+    let directory = tempfile::tempdir().expect("a directory");
+    closes_having_waited(create(&directory, HARBOR).await.expect("created")).await;
+    closes_having_waited(open(&directory, HARBOR).await.expect("opened")).await;
+}
+
+/// What was stored is there after the process that stored it is gone
+/// without closing anything.
+#[tokio::test]
+async fn what_was_answered_survives_a_host_that_never_closed() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let store = harbor(&directory).await;
+    let served = store
+        .run(caller("prn-mina", NOW), channel("general"))
+        .await
+        .expect("served");
+    served.expect("made");
+    let crashed = crashed(&directory);
+    let store = open(&crashed, HARBOR).await.expect("opened");
+    let found = look(&store, |facts| facts.channel_named("general")).await;
+    assert!(found.expect("looked up").is_some());
+}
+
+/// A file this build refuses may have been left by a host that crashed. What
+/// that host had not yet written into it is its own to write.
+#[tokio::test]
+async fn a_refused_file_is_left_as_a_crash_left_it() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let store = harbor(&directory).await;
+    store
+        .with(|harbor| {
+            let connection = &harbor.connection;
+            connection.pragma_update(None, "user_version", 99)
+        })
+        .await
+        .expect("a newer build's file");
+    let newer = crashed(&directory);
+    let before = files(&newer);
+    assert_eq!(before.len(), 2, "the file, and what is not yet in it");
+    let refused = open(&newer, HARBOR).await;
+    assert!(
+        matches!(refused, Err(StoreError::TooNew { found: 99, .. })),
+        "{refused:?}"
+    );
+    assert_eq!(files(&newer), before);
+
+    let directory = tempfile::tempdir().expect("a directory");
+    let store = harbor(&directory).await;
+    let other = crashed(&directory);
+    let before = files(&other);
+    let refused = open(&other, "org-other").await;
+    assert!(
+        matches!(refused, Err(StoreError::WrongOrganization { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(files(&other), before);
+    drop(store);
+    open(&other, HARBOR).await.expect("its own opens");
+}
+
+#[tokio::test]
+async fn another_program_s_empty_database_is_not_taken_over() {
+    for marks in [
+        "PRAGMA application_id = 1196444487",
+        "PRAGMA user_version = 10300",
+    ] {
+        let directory = tempfile::tempdir().expect("a directory");
+        alter(&directory, marks);
+        let before = files(&directory);
+        let made = create(&directory, HARBOR).await;
+        assert!(
+            matches!(made, Err(StoreError::NotATeamStore)),
+            "{marks}: {made:?}"
+        );
+        assert_eq!(files(&directory), before, "{marks}");
+    }
+}
+
+/// A copy or a backup may have left the file open to others.
+#[cfg(unix)]
+#[tokio::test]
+async fn opening_the_files_leaves_them_to_their_owner() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let directory = tempfile::tempdir().expect("a directory");
+    let store = harbor(&directory).await;
+    let copied = crashed(&directory);
+    let open_to_all = fs::Permissions::from_mode(0o644);
+    for name in files(&copied).keys() {
+        let file = copied.path().join(name);
+        fs::set_permissions(file, open_to_all.clone()).expect("open to all");
+    }
+    let opened = open(&copied, HARBOR).await.expect("opened");
+    for name in files(&copied).keys() {
+        let file = fs::metadata(copied.path().join(name)).expect("its facts");
+        assert_eq!(file.permissions().mode() & 0o777, 0o600, "{name:?}");
+    }
+    drop((store, opened));
+}
+
+/// Whether any file in the directory has `text` in it.
+fn held(directory: &TempDir, text: &str) -> bool {
+    let files = files(directory).into_values();
+    let mut found = files.map(|bytes| {
+        bytes
+            .windows(text.len())
+            .any(|part| part == text.as_bytes())
+    });
+    found.any(|found| found)
+}
+
+const SECRET: &str = "the launch is on the ninth";
+
+/// Harbor with `general`, and the messages in it, by Mina.
+async fn harbor_saying(directory: &TempDir, bodies: &[&str]) -> (TeamStore, ResourceId) {
+    let store = harbor(directory).await;
+    let made = store.run(mina(), channel("general")).await.expect("served");
+    let Ok(Reply::Conversation { id }) = made else {
+        panic!("general is made: {made:?}");
+    };
+    for body in bodies {
+        let posted = store.run(mina(), post(&id, None, body)).await;
+        posted.expect("served").expect("posted");
+    }
+    (store, id)
+}
+
+fn mina() -> Caller {
+    caller("prn-mina", NOW)
+}
+
+fn delete(conversation: &ResourceId, seq: u64) -> Command {
+    Command::Delete {
+        conversation: conversation.clone(),
+        seq,
+    }
+}
+
+fn edit(conversation: &ResourceId, seq: u64) -> Command {
+    Command::Edit {
+        conversation: conversation.clone(),
+        seq,
+        body: "soon".to_string(),
+    }
+}
+
+/// What a message said before it was deleted or changed is in no file once
+/// that is answered: not beside the main file, where it was just written,
+/// and not in it, where it may have been for weeks.
+#[tokio::test]
+async fn text_that_is_taken_away_is_in_no_file() {
+    let long = [SECRET].repeat(300).join(", ");
+    for takes_away in [delete, edit] {
+        for body in [SECRET, &long] {
+            for written_into_the_file in [false, true] {
+                let directory = tempfile::tempdir().expect("a directory");
+                let (mut store, id) = harbor_saying(&directory, &[body]).await;
+                if written_into_the_file {
+                    store.close().await.expect("closed");
+                    store = open(&directory, HARBOR).await.expect("opened again");
+                }
+                assert!(held(&directory, SECRET), "the text was in the files");
+                let served = store.run(mina(), takes_away(&id, 1)).await;
+                served.expect("served").expect("taken away");
+                assert!(!held(&directory, SECRET), "{written_into_the_file}");
+            }
+        }
+    }
+}
+
+/// A host can stop after a delete is stored and before its text is out of
+/// the files. Nobody can delete the message again, so opening them does the
+/// rest.
+#[tokio::test]
+async fn text_a_crash_left_behind_goes_when_the_file_is_opened() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let (store, id) = harbor_saying(&directory, &[SECRET]).await;
+    let deleted = Change::DeleteMessage {
+        conversation: id,
+        seq: 1,
+        deleted_at_ms: NOW,
+    };
+    store
+        .with(move |harbor| apply(&harbor.connection, &org(HARBOR), &[deleted]))
+        .await
+        .expect("stored, and no more than that");
+    let crashed = crashed(&directory);
+    assert!(held(&crashed, SECRET), "the text was left behind");
+    let store = open(&crashed, HARBOR).await.expect("opened");
+    assert!(!held(&crashed, SECRET), "the text is gone");
+    drop(store);
+}
+
+/// A host whose disk has nothing free can still be opened, to remove
+/// someone or to leave.
+#[tokio::test]
+async fn opening_a_file_that_is_up_to_date_writes_nothing() {
+    let directory = tempfile::tempdir().expect("a directory");
+    harbor(&directory).await.close().await.expect("closed");
+    let before = files(&directory);
+    let store = open(&directory, HARBOR).await.expect("opened");
+    let now = files(&directory);
+    let file = OsString::from("team.sqlite3");
+    assert_eq!(now.get(&file), before.get(&file));
+    let beside = now.iter().filter(|(name, _)| **name != file);
+    for (name, bytes) in beside {
+        assert_eq!(bytes.len(), 0, "{name:?}");
+    }
+    drop(store);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_file_that_cannot_be_written_to_is_said_to_be_that() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let directory = tempfile::tempdir().expect("a directory");
+    harbor(&directory).await.close().await.expect("closed");
+    let readable = fs::Permissions::from_mode(0o400);
+    fs::set_permissions(path(&directory), readable).expect("read-only");
+    let refused = open(&directory, HARBOR).await;
+    let denied = std::io::ErrorKind::PermissionDenied;
+    assert!(
+        matches!(&refused, Err(StoreError::Io(why)) if why.kind() == denied),
+        "{refused:?}"
+    );
+}
+
+/// A personal organization is one person's, and says whose.
+#[tokio::test]
+async fn whose_an_organization_is_is_kept() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let personal = OrganizationFacts {
+        kind: OrganizationKind::Personal,
+        person: PrincipalId::new("prn-mina").ok(),
+    };
+    let ports = Runner::default().ports();
+    let made = TeamStore::create(directory.path(), org("org-mina"), personal.clone(), ports).await;
+    made.expect("created").close().await.expect("closed");
+    let store = open(&directory, "org-mina").await.expect("opened");
+    let found = look(&store, |facts| facts.organization(&org("org-mina"))).await;
+    assert_eq!(found.expect("looked up"), Some(personal));
+}
+
+/// A file that is put back as it was is asked for new ids again. It gives
+/// none that the later file gave.
+#[tokio::test]
+async fn a_restored_file_gives_no_id_again() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let store = harbor(&directory).await;
+    let restored = crashed(&directory);
+    let restored = open(&restored, HARBOR).await.expect("opened");
+    let mut made = Vec::new();
+    for store in [&store, &restored] {
+        let served = store.run(caller("prn-mina", NOW), channel("general")).await;
+        let Ok(Reply::Conversation { id }) = served.expect("served") else {
+            panic!("general is made");
+        };
+        made.push(id);
+    }
+    assert_ne!(made[0], made[1]);
+}

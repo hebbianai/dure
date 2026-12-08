@@ -337,7 +337,7 @@ pub enum Refusal {
     /// that does not exist.
     UnknownAttachment,
     /// The host's disk has less free than it keeps: it takes no more files
-    /// for now.
+    /// for now, or nothing more at all ([`Disk`](super::Disk)).
     DiskLow,
     /// The message carries as many reactions, or as many kinds of them, as
     /// one message may.
@@ -534,6 +534,43 @@ pub enum Change {
     },
 }
 
+impl Change {
+    /// Whether it adds to what the organization keeps. Such a change is not
+    /// taken while the disk is full ([`Disk::Full`](super::Disk)). What
+    /// takes something away is, and so is what is small and goes with
+    /// reading and taking away: settings, read marks, counts, and what the
+    /// logs say of them.
+    pub fn adds(&self) -> bool {
+        match self {
+            Self::PutConversation(_)
+            | Self::Requested { .. }
+            | Self::AddAgent { .. }
+            | Self::AddRelation(_)
+            | Self::AppendMessage(_)
+            | Self::EditMessage { .. }
+            | Self::PutUpload(_)
+            | Self::AddDelivery(_) => true,
+            Self::SetReaction { on, .. } => *on,
+            Self::SetManagers { .. }
+            | Self::RevokeRelation(_)
+            | Self::DeleteMessage { .. }
+            | Self::SettleDelivery { .. }
+            | Self::SetNotifications { .. }
+            | Self::Mute { .. }
+            | Self::Follow { .. }
+            | Self::Alert(_)
+            | Self::SetRetention { .. }
+            | Self::Purge { .. }
+            | Self::DropUpload { .. }
+            | Self::Audit(_)
+            | Self::SetLimit { .. }
+            | Self::Count { .. }
+            | Self::MarkRead { .. }
+            | Self::Log { .. } => false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Outcome {
     pub changes: Vec<Change>,
@@ -542,6 +579,10 @@ pub struct Outcome {
 
 /// Where new ids come from. The store's adapter makes them; a transition
 /// never invents one, so the same inputs always give the same outcome.
+///
+/// They are random, at least 128 bits each, and not counted: a host that was
+/// restored from an older copy must not give an id again that it gave after
+/// the copy was made.
 pub trait IdSource {
     fn relation(&mut self) -> RelationId;
     fn conversation(&mut self) -> ResourceId;

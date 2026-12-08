@@ -1,4 +1,5 @@
-//! Both roles held in memory, and the link between them in one process.
+//! Both roles held in memory, and the link between them in one process. Only
+//! tests have them: a production build has no `memory` feature.
 //!
 //! The contract tests run against these with no adapter, and a store adapter
 //! is correct when it behaves as they do. Nothing here decides anything: the
@@ -10,7 +11,5 @@ mod host;
 mod link;
 
 pub use home::MemoryHome;
-#[cfg(test)]
-pub(crate) use host::Ids;
-pub use host::MemoryHost;
+pub use host::{Ids, MemoryHost};
 pub use link::{Link, LinkRefusal};

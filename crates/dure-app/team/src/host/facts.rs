@@ -14,6 +14,19 @@ use crate::notify::NotificationPref;
 use crate::policy::PolicyFacts;
 use crate::retention::Retention;
 
+/// What the disk a store writes to has left.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Disk {
+    #[default]
+    Enough,
+    /// Too little for files. Messages are still taken: a team that could
+    /// not talk could not say its disk is full.
+    Low,
+    /// Too little for anything that adds to what is kept
+    /// ([`Change::adds`](super::Change::adds)).
+    Full,
+}
+
 /// One organization, as its host's store holds it. Every method is a keyed
 /// lookup or a bounded page. The policy facts it extends also answer for the
 /// organization's messages: a message's parent is its conversation and its
@@ -114,10 +127,10 @@ pub trait HostFacts: PolicyFacts {
     /// asked on every upload, it is not a sum over their files.
     fn stored_kibibytes(&self, member: &PrincipalId) -> u32;
 
-    /// Whether the disk the store writes to has less free than the host
-    /// keeps free. The floor is the machine's, so the store says this and
-    /// no organization's limit sets it.
-    fn disk_low(&self) -> bool;
+    /// How much the disk the store writes to has left. The floors are the
+    /// machine's, so the store says this and no organization's limit sets
+    /// it.
+    fn disk(&self) -> Disk;
 
     /// What `principal` chose for `conversation`, or with none, for every
     /// conversation they chose nothing else for. Exactly that: one is not

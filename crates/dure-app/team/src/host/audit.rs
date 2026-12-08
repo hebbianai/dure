@@ -24,7 +24,7 @@ use crate::resource::ResourceRef;
 
 /// What was asked of a host.
 #[derive(Clone, Copy, Debug)]
-pub enum Request<'a> {
+pub(super) enum Request<'a> {
     Command(&'a Command),
     Query(&'a Query),
 }
@@ -273,10 +273,10 @@ impl Host<'_> {
 /// entry to append, or nothing.
 ///
 /// [`decide`](super::decide) calls this for a command it carried out, so
-/// the entry is written with what the command changed. Whatever runs a
-/// host calls it for a command that was refused and for every query, and
-/// applies what it returns.
-pub fn witnessed(
+/// the entry is written with what the command changed.
+/// [`serve_command`](super::serve_command) calls it for a command that was
+/// refused, and [`serve_query`](super::serve_query) for every query.
+pub(super) fn witnessed(
     host: &Host<'_>,
     caller: &Caller,
     request: Request<'_>,

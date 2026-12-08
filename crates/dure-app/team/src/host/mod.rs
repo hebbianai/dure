@@ -25,22 +25,24 @@ mod react;
 mod read;
 mod retention;
 mod search;
+mod serve;
 mod staged;
 mod watch;
 
-pub use audit::{AuditPage, Request, witnessed};
+pub use audit::AuditPage;
 pub use command::{
     Acting, Caller, Change, Command, IdSource, Outcome, Refusal, Reply, Settlement, Why,
 };
 pub use decide::decide;
 pub use deliver::{Deliver, Dispatch, dispatch};
-pub use facts::HostFacts;
+pub use facts::{Disk, HostFacts};
 pub use log::{Happened, LogEntry};
 pub use notify::{Chosen, Notice, announce};
 pub use query::{Answer, MessagePage, Query, answer};
 pub use read::{Listed, MAX_MENTIONS_COUNTED};
 pub use retention::swept;
 pub use search::{Hits, MAX_SEARCH_BYTES, MAX_SEARCHED, SearchCursor};
+pub use serve::{Served, serve_command, serve_query};
 pub use watch::{Event, MAX_BEHIND, Sent, Watched};
 
 use crate::id::{Action, DeviceId, OrgId, PrincipalId, ResourceId};
