@@ -9,6 +9,10 @@ const LONGEST: Duration = Duration::from_secs(60);
 /// again, whatever it said: a wrong number must not keep an app away for days.
 const LONGEST_ASKED_FOR: Duration = Duration::from_secs(15 * 60);
 
+/// Where the waits begin for a host that asked for more than this, so that they
+/// still differ below [`LONGEST_ASKED_FOR`].
+const LATE: Duration = Duration::from_secs(15 * 60 * 3 / 4);
+
 /// The waits between tries at one host: a second, doubling up to a minute, each
 /// times a random factor between a half and one and a half. Without the factor,
 /// everyone a restarted relay dropped would come back at the same moment.
@@ -26,14 +30,15 @@ impl Default for Backoff {
 impl Backoff {
     /// How long to wait now. `asked_for` is the least a busy host asked for. Up
     /// to half as much again is added to it, so that everyone it turned away does
-    /// not come back together, and it counts for at most 15 minutes.
+    /// not come back together. No such wait is longer than 15 minutes: a host that
+    /// asked for more than 11 is asked again between then and 15 minutes.
     #[must_use]
     pub fn next_wait(&mut self, asked_for: Option<Duration>) -> Duration {
-        let wait = self.wait * random_permille(500) / 1000;
+        let wait = between(self.wait / 2, self.wait * 3 / 2);
         self.wait = (self.wait * 2).min(LONGEST);
         let asked_for = asked_for.unwrap_or_default().min(LONGEST_ASKED_FOR);
-        let asked_for = asked_for * random_permille(1000) / 1000;
-        wait.max(asked_for.min(LONGEST_ASKED_FOR))
+        let latest = (asked_for * 3 / 2).min(LONGEST_ASKED_FOR);
+        wait.max(between(asked_for.min(LATE), latest))
     }
 
     /// A try succeeded: the next wait starts over.
@@ -42,16 +47,18 @@ impl Backoff {
     }
 }
 
-/// From `least` to 1500, or 1000 when the system gives no random bytes.
-fn random_permille(least: u32) -> u32 {
+/// A moment between the two at random, or their middle when the system gives no
+/// random bytes.
+fn between(first: Duration, last: Duration) -> Duration {
     let mut bytes = [0; 4];
-    match rustls::crypto::ring::default_provider()
+    let part = match rustls::crypto::ring::default_provider()
         .secure_random
         .fill(&mut bytes)
     {
-        Ok(()) => least + u32::from_be_bytes(bytes) % (1501 - least),
-        Err(_) => 1000,
-    }
+        Ok(()) => u32::from_be_bytes(bytes) % 1001,
+        Err(_) => 500,
+    };
+    first + (last - first) * part / 1000
 }
 
 #[cfg(test)]
@@ -96,10 +103,23 @@ mod tests {
 
     #[test]
     fn a_host_cannot_send_a_client_away_for_longer_than_a_quarter_of_an_hour() {
-        for said in [LONGEST_ASKED_FOR, LONGEST_ASKED_FOR * 100, Duration::MAX] {
-            assert_eq!(Backoff::default().next_wait(Some(said)), LONGEST_ASKED_FOR);
+        let minutes = |minutes: u64| Duration::from_secs(minutes * 60);
+        for said in [minutes(12), minutes(15), minutes(1500), Duration::MAX] {
+            let waits: Vec<_> = (0..200)
+                .map(|_| Backoff::default().next_wait(Some(said)))
+                .collect();
+            let (first, last) = (waits.iter().min().unwrap(), waits.iter().max().unwrap());
+            assert!(
+                *first >= LATE && *last <= LONGEST_ASKED_FOR,
+                "{first:?} {last:?}"
+            );
+            // Nor does everyone come back at the same moment.
+            assert!(*last - *first > minutes(1), "{first:?} {last:?}");
         }
-        let near = Backoff::default().next_wait(Some(Duration::from_secs(14 * 60)));
-        assert!(near <= LONGEST_ASKED_FOR, "{near:?}");
+        // Up to there it is never asked sooner than it said.
+        for _ in 0..200 {
+            let wait = Backoff::default().next_wait(Some(LATE));
+            assert!(wait >= LATE && wait <= LONGEST_ASKED_FOR, "{wait:?}");
+        }
     }
 }
