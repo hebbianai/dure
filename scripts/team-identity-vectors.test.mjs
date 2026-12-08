@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
@@ -37,26 +36,29 @@ describe("the team identity vectors", () => {
     }
   });
 
+  it("show why the weak keys are refused: anyone signs anything under them", () => {
+    const { refused, forged } = vectors.weakKeys;
+    expect(refused).toContain(forged.key);
+    for (const { input } of vectors.signed) {
+      expect(signatureHolds(forged.key, input, forged.signature)).toBe(true);
+    }
+  });
+
   // Section 13 of the contract. Its author computed these without any of
-  // Dure's code.
+  // Dure's code. The messages of that example are in tests/credentials.rs.
   it("agree with the contract's worked example", () => {
-    const inputOf = (name) => vectors.signed.find((entry) => entry.case === name).input;
-    const digest = (input) => createHash("sha256").update(Buffer.from(input, "hex")).digest("hex");
-    const [commitment, code] = vectors.hashed;
-    expect(commitment.input).toHaveLength(147 * 2);
+    const [commitment, code, entry] = vectors.hashed;
+    expect(commitment.input).toHaveLength(171 * 2);
     expect(commitment.digest).toBe(
-      "4c397913f05c67cdfd5f5a6dcd1dd27d8d68deb70567a67f9804ddfc60ee28ea",
+      "070983c862dcdb070e59c05611b5b636b5cc5db2a931732f6e57fe7fce91e2f4",
     );
-    expect(code.digest).toBe("f1acf6c5b65f9f2ddcf3e9879a5c9ac782c1d785f1d2b6e602a0372f0ad1d0d5");
-    expect(code.code).toBe("575597");
-    expect(digest(inputOf("a top-level message"))).toBe(
-      "7f075c97b89369ddc4a8dd1b7e3d499b3afd0d15151d3b486df7378640aef219",
+    expect(code.input).toHaveLength(291 * 2);
+    expect(code.digest).toBe("bda0b19e4bd3a369e7cf4b6f0f6f448bdf230f4452f2c80b306524d51daaee41");
+    expect(code.code).toBe("195113");
+    expect(entry.fields.signature).toBe(
+      "0705d4fe3160173e980bd2d939c505e044730634ae7ffa802ce5616319bdab7a" +
+        "f73cddcbc8749f118ba59ae84d313a85468d0aac8024a115a6513f0e06a0070c",
     );
-    expect(digest(inputOf("a reply that mentions nobody"))).toBe(
-      "5de49a6624664fec2aaa6f3b502a510b3b7d0178a20aa4dd69eeeb3c3558ff47",
-    );
-    const sorted = inputOf("mentions are a set, sorted by their own bytes and not by what is written");
-    expect(sorted.endsWith("0000000670726e2d61620000000570726e2d62")).toBe(true);
-    expect(digest(sorted)).toBe("8f2a462a023a7446d022bfde9e54dc33c682b98ca9a8e90b26a50d035dc2ec86");
+    expect(entry.digest).toBe("6b5e3787535cd4c050fd8c8334b686d53131301cd304a44e3ee68a3830308300");
   });
 });

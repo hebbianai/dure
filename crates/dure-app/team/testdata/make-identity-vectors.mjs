@@ -17,13 +17,23 @@
 //   values; with any one of them the signature must not verify, and neither
 //   must it in `otherOrganization`. `relabelled` is `by`'s signature on the
 //   same fields under another label, which must not verify here.
-// - `hashed`: the same for the two labels that are hashes, which nobody signs.
+// - `hashed`: the same for the labels that are hashes, which nobody signs.
 // - `refused`: texts that are not a key or not a credential.
-// - `chain`: a message with what is known of its author, and what checking
-//   it from the owner's key down finds. `renewals`: a member certificate that
-//   follows one already seen. `owners`: a certificate offered as the owner's.
-// - `signatures`: every signature the chain's documents carry, with the key
-//   that really made it. A reader without Ed25519 can look them up here.
+// - `weakKeys`: keys that are well spelled and refused all the same (contract
+//   1.1), because anyone can sign under them. `forged` is a signature that
+//   plain Ed25519 takes for any message under `key`, and nobody made it.
+// - `log`: the membership log of `organization`, whose root key is Mina's. It
+//   holds from its first entry to its last.
+// - `entries`: one entry offered to an app that holds the first `held` of
+//   `log`, and what it finds.
+// - `messages`: a message served to an app that holds the first `held` of
+//   `log`, with the device certificates it was given, and what it finds.
+// - `departures`: an entry served as the proof that `person` is gone, to an
+//   app that holds the first `held` of `log`, and whether it is one.
+// - `introductions`: what a host shows a joiner, and the inviter it proves.
+// - `answers`: an answer to a join, and whether it is the inviter's.
+// - `signatures`: every signature those documents carry, with the key that
+//   really made it. A reader without Ed25519 can look them up here.
 
 import { createHash, createPrivateKey, createPublicKey, sign, verify } from "node:crypto";
 import { writeFileSync } from "node:fs";
@@ -42,10 +52,14 @@ const SEEDS = {
   mina: "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
   theo: "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb",
   theoDevice: "c5aa8df43f9f837bedb7442f31dcb7b166d38535076f094b85ce3a2e0b4458f7",
-  invite: "f5e5767cf153319517630f226876b86c8160cc583bc013744c6bf255f5cc0ee5",
-  minaDevice: "833fe62409237b9d62ec77587520911e9a759cec1d19755b7da901b96dca3d42",
-  zoe: hex(sha256("dure-team vector key: zoe")),
-  zoeDevice: hex(sha256("dure-team vector key: zoeDevice")),
+  minaDevice: "f5e5767cf153319517630f226876b86c8160cc583bc013744c6bf255f5cc0ee5",
+  invite: "833fe62409237b9d62ec77587520911e9a759cec1d19755b7da901b96dca3d42",
+  ...Object.fromEntries(
+    ["ada", "adaDevice", "zoe", "zoeDevice"].map((name) => [
+      name,
+      hex(sha256(`dure-team vector key: ${name}`)),
+    ]),
+  ),
 };
 
 const privateKey = (name) =>
@@ -90,26 +104,65 @@ const number = (value) => {
   return bytes;
 };
 const flag = (value) => Buffer.from([value ? 1 : 0]);
-const tuple = (values) => Buffer.concat(values.map((value) => part(text(value))));
-const set = (values) => {
-  const unique = [...new Set(values)].map(text).sort(Buffer.compare);
-  return Buffer.concat(unique.map(part));
-};
+const tuple = (values) => Buffer.concat(values.map(part));
+const set = (values) => tuple([...new Set(values)].map(text).sort(Buffer.compare));
 const root = (name) =>
-  name === null ? Buffer.alloc(0) : tuple([name.principal, name.device, name.clientId]);
+  name === null
+    ? Buffer.alloc(0)
+    : tuple([text(name.principal), text(name.device), text(name.clientId)]);
+const where = ({ place, head }) => [
+  text(place.conversation),
+  text(place.kind),
+  text(place.visibility),
+  set(place.parties),
+  tuple([number(head.seq), raw(head.hash)]),
+];
+const entryPlace = (f, org) => [org, number(f.seq), raw(f.prev)];
+const joiner = (f) => [
+  text(f.principal),
+  text(f.device),
+  raw(f.personKey),
+  raw(f.deviceKey),
+  text(f.displayName),
+  text(f.deviceKind),
+  text(f.keystoreClass),
+];
+const change = (f, org) => [
+  text(f.by),
+  org,
+  text(f.principal),
+  ...where(f),
+  root(f.threadRoot),
+  text(f.device),
+  text(f.clientId),
+  number(f.revision),
+];
 
 // Each label with its fields, in the order the contract lists them.
 const FIELDS = {
   "dure-team-dk1:1": (f, org) => [text(f.device), org, raw(f.host), raw(f.exported)],
   "dure-team-inv1:1": (f, org) => [text(f.invite), org, raw(f.host), raw(f.exported)],
   "dure-team-member:1": (f, org) => [
-    org,
+    ...entryPlace(f, org),
+    text(f.by),
     text(f.principal),
     raw(f.personKey),
     text(f.role),
     text(f.handle),
     text(f.displayName),
-    number(f.serial),
+  ],
+  "dure-team-removal:1": (f, org) => [
+    ...entryPlace(f, org),
+    text(f.by),
+    text(f.principal),
+    raw(f.personKey),
+    number(f.atMs),
+  ],
+  "dure-team-leave:1": (f, org) => [
+    ...entryPlace(f, org),
+    text(f.principal),
+    raw(f.personKey),
+    number(f.atMs),
   ],
   "dure-team-device:1": (f, org) => [
     org,
@@ -121,23 +174,20 @@ const FIELDS = {
   ],
   "dure-team-invite:1": (f, org) => [
     org,
+    text(f.by),
     raw(f.key),
     text(f.role),
     set(f.conversations),
     number(f.expiresAtMs),
   ],
-  "dure-team-join:1": (f, org) => [
+  "dure-team-join:1": (f, org) => [org, ...joiner(f)],
+  "dure-team-join-answer:1": (f, org) => [
     org,
-    text(f.principal),
-    text(f.device),
-    raw(f.personKey),
-    raw(f.deviceKey),
-    text(f.displayName),
-    text(f.deviceKind),
-    text(f.keystoreClass),
+    raw(f.inviteKey),
+    raw(f.commitment),
+    ...joiner(f),
+    raw(f.random),
   ],
-  "dure-team-removal:1": (f, org) => [org, text(f.principal), raw(f.personKey), number(f.atMs)],
-  "dure-team-leave:1": (f, org) => [org, text(f.principal), raw(f.personKey), number(f.atMs)],
   "dure-team-attest:1": (f, org) => [
     text(f.device),
     org,
@@ -149,7 +199,7 @@ const FIELDS = {
     text(f.by),
     org,
     text(f.principal),
-    text(f.conversation),
+    ...where(f),
     root(f.threadRoot),
     text(f.clientId),
     number(f.sentAtMs),
@@ -157,21 +207,15 @@ const FIELDS = {
     set(f.mentions),
   ],
   "dure-team-edit:1": (f, org) => [
-    text(f.by),
-    org,
-    text(f.principal),
-    text(f.conversation),
-    root(f.threadRoot),
-    text(f.device),
-    text(f.clientId),
-    number(f.revision),
+    ...change(f, org),
     number(f.sentAtMs),
     number(f.editedAtMs),
     sha256(text(f.body)),
     set(f.mentions),
   ],
+  "dure-team-delete:1": (f, org) => [...change(f, org), number(f.deletedAtMs)],
   "dure-team-join-commit:1": (f) => [
-    text(f.invite),
+    raw(f.inviteKey),
     raw(f.personKey),
     raw(f.deviceKey),
     raw(f.random),
@@ -179,21 +223,27 @@ const FIELDS = {
   "dure-team-join-code:1": (f, org) => [
     raw(f.host),
     org,
-    raw(f.ownerKey),
-    text(f.invite),
+    raw(f.rootKey),
+    raw(f.inviteKey),
     raw(f.personKey),
     raw(f.deviceKey),
     raw(f.random),
-    raw(f.hostRandom),
+    raw(f.ownerRandom),
+  ],
+  // An entry with its signature. What the entry is signed over is one field.
+  "dure-team-log-entry:1": (f, org) => [
+    inputOf(`dure-team-${f.entry}:1`, f, org.toString("utf8")),
+    raw(f.signature),
   ],
 };
+const HASHES = ["dure-team-join-commit:1", "dure-team-join-code:1", "dure-team-log-entry:1"];
 
 const inputOf = (label, fields, organization, as = label) =>
   Buffer.concat([text(as), ...FIELDS[label](fields, text(organization))].map(part));
 
 // The label that each signed case is also signed under: the next one that a
 // key signs, whatever it covers itself.
-const SIGNED_LABELS = Object.keys(FIELDS).filter((label) => !label.startsWith("dure-team-join-"));
+const SIGNED_LABELS = Object.keys(FIELDS).filter((label) => !HASHES.includes(label));
 const nextLabel = (label) =>
   SIGNED_LABELS[(SIGNED_LABELS.indexOf(label) + 1) % SIGNED_LABELS.length];
 
@@ -204,68 +254,205 @@ const OTHER_ORGANIZATION = "org-quay";
 const OTHER_KEY = publicKey("zoe");
 const SENT_AT_MS = 1_796_700_000_000;
 const HOST = hex(sha256("example host certificate"));
+const OTHER_HOST = hex(sha256("another host certificate"));
+const START = "00".repeat(32);
 
-const PRINCIPALS = { mina: "prn-mina", theo: "prn-theo", zoe: "prn-zoe" };
-const member = (name, overrides = {}) => ({
-  principal: PRINCIPALS[name],
+const person = (name) => `prn-${name}`;
+const DISPLAY_NAMES = { mina: "Mina", ada: "Ada", theo: "Theo 테오", zoe: "Zoe" };
+
+// What an entry changes, before it has its place in a log.
+const admits = (by, name, role, overrides = {}) => ({
+  entry: "member",
+  by: person(by),
+  principal: person(name),
   personKey: publicKey(name),
-  role: "organization.member",
+  role: `organization.${role}`,
   handle: name,
-  displayName: { mina: "Mina", theo: "Theo 테오", zoe: "Zoe" }[name],
-  serial: 1,
+  displayName: DISPLAY_NAMES[name],
   ...overrides,
 });
+const removes = (by, name, overrides = {}) => ({
+  entry: "removal",
+  by: person(by),
+  principal: person(name),
+  personKey: publicKey(name),
+  atMs: SENT_AT_MS,
+  ...overrides,
+});
+const leaves = (name) => ({
+  entry: "leave",
+  principal: person(name),
+  personKey: publicKey(name),
+  atMs: SENT_AT_MS,
+});
+
 const memberDevice = (name, overrides = {}) => ({
-  principal: PRINCIPALS[name],
+  principal: person(name),
   device: `mdev-${name}1`,
   deviceKey: publicKey(`${name}Device`),
   deviceKind: "desktop",
   keystoreClass: "os_bound",
   ...overrides,
 });
-const departed = (statement, name, atMs) => ({
-  statement,
-  principal: PRINCIPALS[name],
-  personKey: publicKey(name),
-  atMs,
+const invitation = (overrides = {}) => ({
+  by: person("mina"),
+  key: publicKey("invite"),
+  role: "organization.member",
+  conversations: ["cnv-general", "cnv-b", "cnv-ab", "cnv-b"],
+  expiresAtMs: SENT_AT_MS + 86_400_000,
+  ...overrides,
 });
-const ROOT = { principal: "prn-mina", device: "mdev-mina1", clientId: "c-0042" };
-const message = (overrides = {}) => ({
-  principal: "prn-theo",
+
+const THEO_ASKS = {
+  principal: person("theo"),
+  device: "mdev-theo1",
+  personKey: publicKey("theo"),
+  deviceKey: publicKey("theoDevice"),
+  displayName: DISPLAY_NAMES.theo,
+  deviceKind: "desktop",
+  keystoreClass: "os_bound",
+};
+const THEO_COMMITS = {
+  inviteKey: publicKey("invite"),
+  personKey: publicKey("theo"),
+  deviceKey: publicKey("theoDevice"),
+  random: "11".repeat(32),
+};
+const OWNER_RANDOM = "22".repeat(32);
+const THEO_JOINS = {
+  inviteKey: publicKey("invite"),
+  commitment: hex(sha256(inputOf("dure-team-join-commit:1", THEO_COMMITS, ORGANIZATION))),
+  ...THEO_ASKS,
+};
+
+// --- Everything that is signed besides the label cases ----------------------------
+
+// Every signature is kept once, with the key that made it.
+const signatures = [];
+const signed = (label, fields, by) => {
+  const input = hex(inputOf(label, fields, ORGANIZATION));
+  const known = signatures.find((made) => made.by === by && made.input === input);
+  if (known) return known.signature;
+  const signature = signWith(by, Buffer.from(input, "hex"));
+  signatures.push({ by, input, signature });
+  return signature;
+};
+const document = (label, fields, by) => ({ ...fields, signature: signed(label, fields, by) });
+const device = (fields, by) => document("dure-team-device:1", fields, by);
+
+const entryHash = (entry) => hex(sha256(inputOf("dure-team-log-entry:1", entry, ORGANIZATION)));
+const headOf = (log) =>
+  log.length === 0
+    ? { seq: 0, hash: START }
+    : { seq: log.length, hash: entryHash(log[log.length - 1]) };
+/** `change` as the entry after `log`, or at another place, signed by `by`. */
+const entryAfter = (log, change, by, place = {}) => {
+  const head = headOf(log);
+  const { entry, ...fields } = change;
+  const whole = { entry, seq: head.seq + 1, prev: head.hash, ...fields, ...place };
+  return document(`dure-team-${entry}:1`, whole, by);
+};
+
+// Two owners write it. Theo comes with entry 3 and leaves with entry 5. Ada is
+// removed with entry 6.
+const LOG = [
+  [admits("mina", "mina", "owner"), "mina"],
+  [admits("mina", "ada", "owner"), "mina"],
+  [admits("ada", "theo", "member"), "ada"],
+  [admits("mina", "zoe", "viewer"), "mina"],
+  [leaves("theo"), "theo"],
+  [removes("mina", "ada"), "mina"],
+  [leaves("zoe"), "zoe"],
+].reduce((log, [change, by]) => [...log, entryAfter(log, change, by)], []);
+const held = (count) => LOG.slice(0, count);
+
+// --- Messages ------------------------------------------------------------------------
+
+const GENERAL = {
+  conversation: "cnv-general",
+  kind: "channel",
+  visibility: "open",
+  parties: [],
+};
+const DIRECT = {
+  conversation: "cnv-dm-7",
+  kind: "dm",
+  visibility: "private",
+  parties: [person("theo"), person("mina")],
+};
+const ROOT = { principal: person("mina"), device: "mdev-mina1", clientId: "c-0042" };
+const named = {
+  principal: person("theo"),
   device: "mdev-theo1",
   clientId: "c-0001",
-  conversation: "cnv-general",
+  place: GENERAL,
+  head: headOf(held(4)),
   threadRoot: null,
+};
+const message = (overrides = {}) => ({
+  ...named,
   sentAtMs: SENT_AT_MS,
   body: "Shipping at 3.\nOK?",
-  mentions: ["prn-mina", "prn-ada"],
+  mentions: [person("mina"), person("ada")],
   by: "mdev-theo1",
   revision: 0,
   ...overrides,
 });
 const edit = (overrides = {}) =>
   message({ revision: 1, editedAtMs: SENT_AT_MS + 60_000, ...overrides });
+const deletion = (overrides = {}) => ({
+  ...named,
+  by: "mdev-theo1",
+  revision: 2,
+  deletedAtMs: SENT_AT_MS + 120_000,
+  ...overrides,
+});
 
 // --- One or more cases for each label --------------------------------------------
 
 const otherName = (name) => [
   null,
-  { ...name, principal: "prn-zoe" },
+  { ...name, principal: person("zoe") },
   { ...name, device: "mdev-mina2" },
   { ...name, clientId: "c-0043" },
 ];
-const otherMessage = {
-  principal: ["prn-zoe"],
+const otherNamed = {
+  principal: [person("zoe")],
   device: ["mdev-theo2"],
   clientId: ["c-0002"],
-  conversation: ["cnv-random"],
+  place: [
+    { ...GENERAL, conversation: "cnv-random" },
+    { ...GENERAL, visibility: "private" },
+    { ...DIRECT, conversation: GENERAL.conversation },
+  ],
+  head: [headOf(held(3)), { ...named.head, seq: 3 }, { ...named.head, hash: START }],
   threadRoot: [ROOT],
+  by: ["mdev-theo2"],
+};
+const otherContent = {
   sentAtMs: [SENT_AT_MS + 1],
   body: ["Shipping at 3.\r\nOK?", "Shipping at 4.\nOK?"],
-  mentions: [[], ["prn-mina"], ["prn-mina", "prn-ada", "prn-zoe"]],
-  by: ["mdev-theo2"],
-  revision: [1],
+  mentions: [[], [person("mina")], [person("mina"), person("ada"), person("zoe")]],
 };
+const otherMessage = { ...otherNamed, ...otherContent, revision: [1] };
+const otherEntry = {
+  // A change no build knows yet.
+  entry: ["promotion"],
+  seq: [4],
+  prev: [START],
+  principal: [person("zoe")],
+  personKey: [OTHER_KEY],
+};
+const otherJoiner = {
+  principal: [person("zoe")],
+  device: ["mdev-theo2"],
+  personKey: [OTHER_KEY],
+  deviceKey: [OTHER_KEY],
+  displayName: ["Theo"],
+  deviceKind: ["phone"],
+  keystoreClass: ["os_unbound"],
+};
+const fieldsOf = ({ signature: _, ...fields }) => fields;
 
 const SIGNED = [
   {
@@ -273,11 +460,7 @@ const SIGNED = [
     label: "dure-team-dk1:1",
     by: "theoDevice",
     fields: { device: "mdev-theo.1", host: HOST, exported: "33".repeat(32) },
-    changed: {
-      device: ["mdev-theo.2"],
-      host: [hex(sha256("another host certificate"))],
-      exported: ["34".repeat(32)],
-    },
+    changed: { device: ["mdev-theo.2"], host: [OTHER_HOST], exported: ["34".repeat(32)] },
     token: "dk1.mdev-theo.1.",
   },
   {
@@ -285,102 +468,45 @@ const SIGNED = [
     label: "dure-team-inv1:1",
     by: "invite",
     fields: { invite: "inv-7f3a", host: HOST, exported: "33".repeat(32) },
-    changed: {
-      invite: ["inv-7f3b"],
-      host: [hex(sha256("another host certificate"))],
-      exported: ["34".repeat(32)],
-    },
+    changed: { invite: ["inv-7f3b"], host: [OTHER_HOST], exported: ["34".repeat(32)] },
     token: "inv1.inv-7f3a.",
   },
   {
-    case: "the owner makes someone a member",
+    case: "the creator's certificate of themselves",
     label: "dure-team-member:1",
     by: "mina",
-    fields: member("theo"),
+    fields: fieldsOf(LOG[0]),
     changed: {
-      principal: ["prn-zoe"],
-      personKey: [OTHER_KEY],
+      ...otherEntry,
+      prev: [entryHash(LOG[0])],
+      by: [person("ada")],
+      role: ["organization.member"],
+      handle: ["mina-2"],
+      displayName: ["Mina K."],
+    },
+  },
+  {
+    case: "an owner lets someone in",
+    label: "dure-team-member:1",
+    by: "ada",
+    fields: fieldsOf(LOG[2]),
+    changed: {
+      ...otherEntry,
+      by: [person("mina")],
       role: ["organization.viewer", "organization.owner"],
       handle: ["theo-2"],
       displayName: ["Theo"],
-      serial: [2],
     },
   },
   {
-    case: "a person says a device is theirs",
-    label: "dure-team-device:1",
-    by: "theo",
-    fields: memberDevice("theo"),
-    changed: {
-      principal: ["prn-zoe"],
-      device: ["mdev-theo2"],
-      deviceKey: [OTHER_KEY],
-      deviceKind: ["phone"],
-      keystoreClass: ["os_unbound"],
-    },
-  },
-  {
-    case: "a class and a kind no build knows yet are signed as they are written",
-    label: "dure-team-device:1",
-    by: "theo",
-    fields: memberDevice("theo", { deviceKind: "watch", keystoreClass: "os_enclave" }),
-    changed: {
-      principal: ["prn-zoe"],
-      device: ["mdev-theo2"],
-      deviceKey: [OTHER_KEY],
-      deviceKind: ["desktop"],
-      keystoreClass: ["os_bound"],
-    },
-  },
-  {
-    case: "the owner says what an invite gives; its conversations are a set",
-    label: "dure-team-invite:1",
-    by: "mina",
-    fields: {
-      key: publicKey("invite"),
-      role: "organization.member",
-      conversations: ["cnv-general", "cnv-b", "cnv-ab", "cnv-b"],
-      expiresAtMs: SENT_AT_MS + 86_400_000,
-    },
-    changed: {
-      key: [OTHER_KEY],
-      role: ["organization.viewer"],
-      conversations: [[], ["cnv-general", "cnv-b"]],
-      expiresAtMs: [SENT_AT_MS + 86_400_001],
-    },
-  },
-  {
-    case: "a joiner shows the owner their keys",
-    label: "dure-team-join:1",
-    by: "invite",
-    fields: {
-      principal: "prn-theo",
-      device: "mdev-theo1",
-      personKey: publicKey("theo"),
-      deviceKey: publicKey("theoDevice"),
-      displayName: "Theo 테오",
-      deviceKind: "desktop",
-      keystoreClass: "os_bound",
-    },
-    changed: {
-      principal: ["prn-zoe"],
-      device: ["mdev-theo2"],
-      personKey: [OTHER_KEY],
-      deviceKey: [OTHER_KEY],
-      displayName: ["Theo"],
-      deviceKind: ["phone"],
-      keystoreClass: ["os_unbound"],
-    },
-  },
-  {
-    case: "the owner removes someone",
+    case: "an owner takes someone out",
     label: "dure-team-removal:1",
     by: "mina",
-    fields: departed("removal", "theo", SENT_AT_MS),
+    fields: fieldsOf(LOG[5]),
     changed: {
-      statement: ["leave"],
-      principal: ["prn-zoe"],
-      personKey: [OTHER_KEY],
+      ...otherEntry,
+      entry: ["leave", "promotion"],
+      by: [person("theo")],
       atMs: [SENT_AT_MS + 1],
     },
   },
@@ -388,12 +514,58 @@ const SIGNED = [
     case: "someone leaves",
     label: "dure-team-leave:1",
     by: "theo",
-    fields: departed("leave", "theo", SENT_AT_MS),
+    fields: fieldsOf(LOG[4]),
+    changed: { ...otherEntry, atMs: [SENT_AT_MS + 1] },
+  },
+  ...[
+    ["a person says a device is theirs", {}],
+    [
+      "a class and a kind no build knows yet are signed as they are written",
+      { deviceKind: "watch", keystoreClass: "os_enclave" },
+    ],
+  ].map(([name, overrides]) => ({
+    case: name,
+    label: "dure-team-device:1",
+    by: "theo",
+    fields: memberDevice("theo", overrides),
     changed: {
-      statement: ["removal"],
-      principal: ["prn-zoe"],
-      personKey: [OTHER_KEY],
-      atMs: [SENT_AT_MS + 1],
+      principal: [person("zoe")],
+      device: ["mdev-theo2"],
+      deviceKey: [OTHER_KEY],
+      deviceKind: ["phone"],
+      keystoreClass: ["os_unbound"],
+    },
+  })),
+  {
+    case: "an owner says what an invite gives; its conversations are a set",
+    label: "dure-team-invite:1",
+    by: "mina",
+    fields: invitation(),
+    changed: {
+      by: [person("ada")],
+      key: [OTHER_KEY],
+      role: ["organization.viewer"],
+      conversations: [[], ["cnv-general", "cnv-b"]],
+      expiresAtMs: [SENT_AT_MS + 86_400_001],
+    },
+  },
+  {
+    case: "a joiner asks with the invite's key",
+    label: "dure-team-join:1",
+    by: "invite",
+    fields: THEO_ASKS,
+    changed: otherJoiner,
+  },
+  {
+    case: "the inviting owner's device answers a join",
+    label: "dure-team-join-answer:1",
+    by: "minaDevice",
+    fields: { ...THEO_JOINS, random: OWNER_RANDOM },
+    changed: {
+      ...otherJoiner,
+      inviteKey: [OTHER_KEY],
+      commitment: [START],
+      random: ["23".repeat(32)],
     },
   },
   ...[true, false].map((presence) => ({
@@ -428,7 +600,7 @@ const SIGNED = [
     label: "dure-team-message:1",
     by: "theoDevice",
     fields: message({ threadRoot: ROOT, mentions: [] }),
-    changed: { ...otherMessage, threadRoot: otherName(ROOT), mentions: [["prn-mina"]] },
+    changed: { ...otherMessage, threadRoot: otherName(ROOT), mentions: [[person("mina")]] },
   },
   {
     case: "mentions are a set, sorted by their own bytes and not by what is written",
@@ -436,6 +608,22 @@ const SIGNED = [
     by: "theoDevice",
     fields: message({ mentions: ["prn-b", "prn-ab", "prn-b"] }),
     changed: otherMessage,
+  },
+  {
+    case: "a message in a direct conversation",
+    label: "dure-team-message:1",
+    by: "theoDevice",
+    fields: message({ place: DIRECT, mentions: [] }),
+    changed: {
+      ...otherMessage,
+      place: [
+        { ...DIRECT, conversation: "cnv-dm-8" },
+        { ...DIRECT, parties: [person("theo"), person("zoe")] },
+        { ...DIRECT, kind: "channel", parties: [] },
+        { ...GENERAL, conversation: DIRECT.conversation },
+      ],
+      mentions: [[person("mina")]],
+    },
   },
   {
     case: "an edit of a reply",
@@ -450,16 +638,22 @@ const SIGNED = [
       editedAtMs: [SENT_AT_MS + 60_001],
     },
   },
+  {
+    case: "a deletion of a reply",
+    label: "dure-team-delete:1",
+    by: "theoDevice",
+    fields: deletion({ threadRoot: ROOT }),
+    changed: {
+      ...otherNamed,
+      threadRoot: otherName(ROOT),
+      revision: [0, 1],
+      deletedAtMs: [SENT_AT_MS + 120_001],
+    },
+  },
 ];
 
-const JOINER = {
-  invite: "inv-7f3a",
-  personKey: publicKey("theo"),
-  deviceKey: publicKey("theoDevice"),
-  random: "11".repeat(32),
-};
-const otherJoiner = {
-  invite: ["inv-7f3b"],
+const otherCommitted = {
+  inviteKey: [OTHER_KEY],
   personKey: [OTHER_KEY],
   deviceKey: [OTHER_KEY],
   random: ["12".repeat(32)],
@@ -468,283 +662,598 @@ const HASHED = [
   {
     case: "what a joiner commits to",
     label: "dure-team-join-commit:1",
-    fields: JOINER,
-    changed: otherJoiner,
+    fields: THEO_COMMITS,
+    changed: otherCommitted,
   },
   {
     case: "the six digits both people compare",
     label: "dure-team-join-code:1",
     fields: {
-      ...JOINER,
+      ...THEO_COMMITS,
       host: HOST,
-      ownerKey: publicKey("mina"),
-      hostRandom: "22".repeat(32),
+      rootKey: publicKey("mina"),
+      ownerRandom: OWNER_RANDOM,
     },
     changed: {
-      ...otherJoiner,
-      host: [hex(sha256("another host certificate"))],
-      ownerKey: [OTHER_KEY],
-      hostRandom: ["23".repeat(32)],
+      ...otherCommitted,
+      host: [OTHER_HOST],
+      rootKey: [OTHER_KEY],
+      ownerRandom: ["23".repeat(32)],
+    },
+  },
+  {
+    case: "the hash of the first entry, which the second names",
+    label: "dure-team-log-entry:1",
+    fields: LOG[0],
+    changed: {
+      ...otherEntry,
+      prev: [entryHash(LOG[0])],
+      by: [person("ada")],
+      role: ["organization.member"],
+      handle: ["mina-2"],
+      displayName: ["Mina K."],
+      signature: [LOG[1].signature],
     },
   },
 ];
 
-// --- The chain from the owner's key to a message -----------------------------------
+// Every encoding of a point of small order, with either sign, and numbers that
+// are not reduced.
+const WEAK_KEYS = [
+  `01${"00".repeat(31)}`,
+  `ec${"ff".repeat(30)}7f`,
+  "00".repeat(32),
+  "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+  "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+  `ed${"ff".repeat(30)}7f`,
+  `ee${"ff".repeat(30)}7f`,
+  `${"ff".repeat(31)}7f`,
+].flatMap((key) => {
+  const signed = Buffer.from(key, "hex");
+  signed[31] |= 0x80;
+  return [key, hex(signed)];
+});
+// With the key of order one, what is checked is only that S times the base
+// point is R. S is one here, so R is the base point.
+const FORGED = { key: WEAK_KEYS[0], signature: `58${"66".repeat(31)}01${"00".repeat(31)}` };
 
-const buildChain = () => {
-  const signatures = [];
-  const signed = (label, fields, by) => {
-    const input = inputOf(label, fields, ORGANIZATION);
-    const signature = signWith(by, input);
-    const made = { by, input: hex(input), signature };
-    if (!signatures.some((known) => known.by === by && known.input === made.input)) {
-      signatures.push(made);
-    }
-    return signature;
-  };
-  const document = (label, fields, by) => ({ ...fields, signature: signed(label, fields, by) });
-  const certificate = (fields, by = "mina") => document("dure-team-member:1", fields, by);
-  const device = (fields, by) => document("dure-team-device:1", fields, by);
-  const gone = (statement, atMs, by) =>
-    document(`dure-team-${statement}:1`, departed(statement, "theo", atMs), by);
-  const posted = (fields, by) => {
-    const label = fields.revision === 0 ? "dure-team-message:1" : "dure-team-edit:1";
-    const { by: device, revision, editedAtMs, ...written } = fields;
-    const version = editedAtMs === undefined ? {} : { editedAtMs };
-    return {
-      message: written,
-      signature: { by: device, revision, ...version, value: signed(label, fields, by) },
-    };
-  };
+// --- What an app finds -----------------------------------------------------------------
 
-  const theo = certificate(member("theo"));
-  const theosDevice = device(memberDevice("theo"), "theo");
-  const zoesDevice = (fields) => device(memberDevice("zoe", fields), "zoe");
-  const usual = { member: theo, devices: [theosDevice], departure: null };
-  const said = posted(message(), "theoDevice");
-  const edited = posted(edit(), "theoDevice");
-
-  const owners = posted(
-    message({ principal: "prn-mina", device: "mdev-mina1", by: "mdev-mina1" }),
+const offered = (name, count, change, by, result, place = {}, after = held(count)) => ({
+  case: name,
+  held: count,
+  entry: entryAfter(after, change, by, place),
+  result,
+});
+// What else Mina might have signed as entry 4.
+const FORK = [...held(3), entryAfter(held(3), removes("mina", "theo"), "mina")];
+const ENTRIES = [
+  offered(
+    "a later entry",
+    4,
+    admits("ada", "mina", "member", {
+      principal: "prn-new",
+      personKey: publicKey("theoDevice"),
+    }),
+    "ada",
+    "verified",
+  ),
+  offered("a number that was skipped", 4, removes("mina", "ada"), "mina", "out_of_order", {
+    seq: 6,
+  }),
+  { case: "an entry the log has", held: 4, entry: LOG[3], result: "held" },
+  { case: "another entry where the log has one", held: 4, entry: FORK[3], result: "out_of_order" },
+  offered("number zero", 4, removes("mina", "ada"), "mina", "out_of_order", { seq: 0 }),
+  offered("another entry before it", 4, removes("mina", "ada"), "mina", "other_history", {
+    prev: entryHash(LOG[2]),
+  }),
+  offered("the next entry of a fork", 4, leaves("ada"), "ada", "other_history", {}, FORK),
+  offered("the same, further back", 6, leaves("ada"), "ada", "other_history", {}, FORK),
+  {
+    case: "a certificate for a key under which anyone can sign",
+    held: 3,
+    entry: {
+      ...entryAfter(held(3), admits("mina", "zoe", "member"), "mina"),
+      personKey: WEAK_KEYS[0],
+    },
+    result: "unknown_change",
+  },
+  offered(
+    "a first entry for another key than the root's",
+    0,
+    admits("ada", "ada", "owner"),
+    "ada",
+    "not_the_root",
+  ),
+  offered(
+    "a first entry without the owner's role",
+    0,
+    admits("mina", "mina", "member"),
+    "mina",
+    "not_the_root",
+  ),
+  offered(
+    "a first entry that someone else makes",
+    0,
+    admits("ada", "mina", "owner"),
+    "mina",
+    "not_the_root",
+  ),
+  offered(
+    "a first entry the root key did not sign",
+    0,
+    admits("mina", "mina", "owner"),
+    "ada",
+    "signature",
+  ),
+  offered("a first entry that lets nobody in", 0, leaves("mina"), "mina", "not_the_root"),
+  offered(
+    "a certificate by a member who is no owner",
+    3,
+    admits("theo", "zoe", "member"),
+    "theo",
+    "not_an_owner",
+  ),
+  offered(
+    "a certificate by someone the log never had",
+    3,
+    admits("zoe", "zoe", "member"),
+    "zoe",
+    "not_an_owner",
+  ),
+  offered(
+    "a certificate by an owner removed two entries earlier",
+    7,
+    admits("ada", "zoe", "member", {
+      principal: "prn-new",
+      personKey: publicKey("theoDevice"),
+    }),
+    "ada",
+    "not_an_owner",
+  ),
+  offered(
+    "a certificate one owner signs in another's name",
+    3,
+    admits("mina", "zoe", "member"),
+    "ada",
+    "signature",
+  ),
+  offered(
+    "a certificate an owner's device signs",
+    3,
+    admits("mina", "zoe", "member"),
     "minaDevice",
-  );
-  const minas = certificate(member("mina", { role: "organization.owner" }));
+    "signature",
+  ),
+  offered(
+    "a second certificate for someone who is in",
+    3,
+    admits("mina", "theo", "owner"),
+    "mina",
+    "already_in",
+  ),
+  offered(
+    "an id that someone who left had",
+    5,
+    admits("mina", "theo", "member", { personKey: publicKey("theoDevice") }),
+    "mina",
+    "already_in",
+  ),
+  offered(
+    "a key that someone who left had",
+    5,
+    admits("mina", "theo", "member", { principal: "prn-new" }),
+    "mina",
+    "already_in",
+  ),
+  offered(
+    "a removal by a member who is no owner",
+    3,
+    removes("theo", "ada"),
+    "theo",
+    "not_an_owner",
+  ),
+  offered(
+    "a removal one owner signs in another's name",
+    3,
+    removes("mina", "theo"),
+    "ada",
+    "signature",
+  ),
+  offered("a removal of someone the log never had", 3, removes("mina", "zoe"), "mina", "not_in"),
+  offered("a removal of someone who left", 5, removes("mina", "theo"), "mina", "not_in"),
+  offered(
+    "a removal that names another key",
+    3,
+    removes("mina", "theo", { personKey: OTHER_KEY }),
+    "mina",
+    "not_in",
+  ),
+  offered("an owner removes themselves", 3, removes("mina", "mina"), "mina", "themselves"),
+  offered("a leave the owner signs for someone", 3, leaves("theo"), "mina", "signature"),
+  offered("a leave of someone who left", 5, leaves("theo"), "theo", "not_in"),
+  offered("the last owner leaves", 6, leaves("mina"), "mina", "last_owner"),
+  offered("an owner leaves and another stays", 3, leaves("mina"), "mina", "verified"),
+  {
+    case: "a change no build knows yet",
+    held: 3,
+    entry: { ...entryAfter(held(3), removes("mina", "theo"), "mina"), entry: "promotion" },
+    result: "unknown_change",
+  },
+];
 
-  const chain = [
-    { case: "a member's message", ...usual, ...said, result: "verified" },
-    { case: "a member's edit", ...usual, ...edited, result: "verified" },
-    {
-      case: "the owner's own message",
-      member: minas,
-      devices: [device(memberDevice("mina"), "mina")],
-      departure: null,
-      ...owners,
-      result: "verified",
+const THEOS_DEVICE = device(memberDevice("theo"), "theo");
+const served = (fields, by) => {
+  const { by: signer, revision, editedAtMs, deletedAtMs, ...rest } = fields;
+  const form = deletedAtMs === undefined ? (revision === 0 ? "message" : "edit") : "delete";
+  const times = { editedAtMs, deletedAtMs };
+  return {
+    message: rest,
+    signature: {
+      by: signer,
+      revision,
+      // Only the one that applies is written.
+      ...Object.fromEntries(Object.entries(times).filter(([, at]) => at !== undefined)),
+      value: signed(`dure-team-${form}:1`, fields, by),
     },
-    {
-      case: "a member certificate its own person signed",
-      ...usual,
-      member: certificate(member("theo"), "theo"),
-      ...said,
-      result: "member",
-    },
-    {
-      case: "the owner's role on another key",
-      ...usual,
-      member: certificate(member("theo", { role: "organization.owner" })),
-      ...said,
-      result: "owner_role",
-    },
-    {
-      case: "the owner's key with another role",
-      member: certificate(member("mina")),
-      devices: [device(memberDevice("mina"), "mina")],
-      departure: null,
-      ...owners,
-      result: "owner_role",
-    },
-    {
-      case: "a message that names another author",
-      ...usual,
-      ...posted(message({ principal: "prn-zoe" }), "theoDevice"),
-      result: "other_author",
-    },
-    {
-      case: "a device the author has no certificate for, beside one they have",
-      ...usual,
-      ...posted(message({ device: "mdev-theo2", by: "mdev-theo2" }), "theoDevice"),
-      result: "unknown_device",
-    },
-    {
-      case: "an edit of a message that a device nobody certified posted",
-      ...usual,
-      ...posted(edit({ device: "mdev-theo2" }), "theoDevice"),
-      result: "unknown_device",
-    },
-    {
-      case: "an edit from the author's other device",
-      ...usual,
-      devices: [
-        theosDevice,
-        device(memberDevice("theo", { device: "mdev-theo2", deviceKey: publicKey("zoeDevice") }), "theo"),
-      ],
-      ...posted(edit({ by: "mdev-theo2" }), "zoeDevice"),
-      result: "verified",
-    },
-    {
-      case: "a device certificate another person signed",
-      ...usual,
-      devices: [device(memberDevice("theo"), "zoe")],
-      ...said,
-      result: "device",
-    },
-    {
-      case: "a device certificate the device signed for itself",
-      ...usual,
-      devices: [device(memberDevice("theo"), "theoDevice")],
-      ...said,
-      result: "device",
-    },
-    {
-      case: "two people's devices with one id: the author's counts",
-      ...usual,
-      devices: [zoesDevice({ device: "mdev-theo1" }), theosDevice],
-      ...said,
-      result: "verified",
-    },
-    {
-      case: "two people's devices with one id: the other person's does not",
-      ...usual,
-      devices: [zoesDevice({ device: "mdev-theo1" }), theosDevice],
-      ...posted(message(), "zoeDevice"),
-      result: "message",
-    },
-    {
-      case: "a message signed with the person key",
-      ...usual,
-      ...posted(message(), "theo"),
-      result: "message",
-    },
-    {
-      case: "a body the host changed",
-      ...usual,
-      ...said,
-      message: { ...said.message, body: "Shipping at 4.\nOK?" },
-      result: "message",
-    },
-    {
-      case: "a message as posted that claims the time of an edit",
-      ...usual,
-      ...said,
-      signature: { ...said.signature, editedAtMs: SENT_AT_MS },
-      result: "version",
-    },
-    {
-      case: "an edit without its time",
-      ...usual,
-      ...said,
-      signature: { ...said.signature, revision: 1 },
-      result: "version",
-    },
-    ...[
-      ["removal", "mina"],
-      ["leave", "theo"],
-    ].flatMap(([statement, by]) => [
-      {
-        case: `a message from just before a ${statement}`,
-        ...usual,
-        departure: gone(statement, SENT_AT_MS, by),
-        ...said,
-        result: "verified",
-      },
-      {
-        case: `a message from after a ${statement}`,
-        ...usual,
-        departure: gone(statement, SENT_AT_MS - 1, by),
-        ...said,
-        result: "after_departure",
-      },
-      {
-        case: `an edit from after a ${statement}`,
-        ...usual,
-        departure: gone(statement, SENT_AT_MS, by),
-        ...edited,
-        result: "after_departure",
-      },
-      {
-        case: `an edit dated before a ${statement} of a message sent after it`,
-        ...usual,
-        departure: gone(statement, SENT_AT_MS - 1, by),
-        ...posted(edit({ editedAtMs: SENT_AT_MS - 1 }), "theoDevice"),
-        result: "after_departure",
-      },
-    ]),
-    {
-      case: "a removal the owner did not sign",
-      ...usual,
-      departure: gone("removal", SENT_AT_MS, "zoe"),
-      ...said,
-      result: "departure",
-    },
-    {
-      case: "a leave the owner signed for someone",
-      ...usual,
-      departure: gone("leave", SENT_AT_MS, "mina"),
-      ...said,
-      result: "departure",
-    },
-  ];
-
-  const second = certificate(member("theo", { serial: 2, displayName: "Theo B." }));
-  const renewals = [
-    { case: "the same certificate again", known: theo, next: theo, result: "verified" },
-    { case: "a later certificate", known: theo, next: second, result: "verified" },
-    {
-      case: "a lower serial after a higher one",
-      known: second,
-      next: theo,
-      result: "older_certificate",
-    },
-    {
-      case: "the same serial with other words",
-      known: theo,
-      next: certificate(member("theo", { handle: "theo-2" })),
-      result: "conflict",
-    },
-    {
-      case: "a second key for one person",
-      known: theo,
-      next: certificate(member("theo", { serial: 2, personKey: OTHER_KEY })),
-      result: "conflict",
-    },
-    {
-      case: "a later certificate the owner did not sign",
-      known: theo,
-      next: certificate(member("theo", { serial: 2 }), "theo"),
-      result: "member",
-    },
-  ];
-  const offered = [
-    { case: "the owner's certificate", certificate: minas, result: "verified" },
-    { case: "another member's certificate", certificate: theo, result: "not_the_owner" },
-    {
-      case: "an owner's certificate that its own person signed",
-      certificate: certificate(member("zoe", { role: "organization.owner" }), "zoe"),
-      result: "member",
-    },
-  ];
-  return { chain, renewals, owners: offered, signatures };
+  };
 };
+const read = (name, result, { message: shown, signature }, overrides = {}) => ({
+  case: name,
+  held: 4,
+  devices: [THEOS_DEVICE],
+  message: shown,
+  signature,
+  ...overrides,
+  result,
+});
+const SAID = served(message(), "theoDevice");
+const DIRECTLY = served(message({ place: DIRECT, mentions: [] }), "theoDevice");
+const EDITED = served(edit(), "theoDevice");
+const DELETED = served(deletion(), "theoDevice");
+const changed = ({ message: shown, signature }, message, version = {}) => ({
+  message: { ...shown, ...message },
+  signature: { ...signature, ...version },
+});
+const zoesDevice = device(memberDevice("zoe", { device: "mdev-theo1" }), "zoe");
+const theosOther = device(
+  memberDevice("theo", { device: "mdev-theo2", deviceKey: publicKey("adaDevice") }),
+  "theo",
+);
+const FORKED = { seq: 4, hash: entryHash(LOG[2]) };
+
+const MESSAGES = [
+  read("a member's message", "verified", SAID),
+  read("a member's edit", "verified", EDITED),
+  read("a member's deletion", "verified", DELETED),
+  read("a message in a direct conversation", "verified", DIRECTLY),
+  read(
+    "an owner's own message",
+    "verified",
+    served(
+      message({ principal: person("mina"), device: "mdev-mina1", by: "mdev-mina1" }),
+      "minaDevice",
+    ),
+    { devices: [device(memberDevice("mina"), "mina")] },
+  ),
+  read(
+    "an author whose own entry is the newest one they name",
+    "verified",
+    served(message({ head: headOf(held(3)) }), "theoDevice"),
+  ),
+  read("a message of someone who has left since, from before that", "verified", SAID, { held: 7 }),
+  read(
+    "the same with a time from after they left: a signed time decides nothing",
+    "verified",
+    served(message({ sentAtMs: SENT_AT_MS + 86_400_000 }), "theoDevice"),
+    { held: 7 },
+  ),
+  read("a message that names a later entry than the app has", "ahead_of_log", SAID, { held: 3 }),
+  read(
+    "a message that names another entry at a number the app has",
+    "other_history",
+    served(message({ head: FORKED }), "theoDevice"),
+  ),
+  read("the same, and nobody signed it", "signature", changed(SAID, { head: FORKED })),
+  read(
+    "an author who was not in yet at the entry it names",
+    "not_in_then",
+    served(message({ head: headOf(held(2)) }), "theoDevice"),
+  ),
+  read(
+    "an author who had left at the entry it names",
+    "not_in_then",
+    served(message({ head: headOf(held(5)) }), "theoDevice"),
+    { held: 7 },
+  ),
+  read(
+    "a message that names no entry",
+    "other_history",
+    served(message({ head: headOf([]) }), "theoDevice"),
+  ),
+  read(
+    "an author the log never had",
+    "unknown_author",
+    served(
+      message({
+        principal: person("zoe"),
+        device: "mdev-zoe1",
+        by: "mdev-zoe1",
+        head: headOf(held(3)),
+      }),
+      "zoeDevice",
+    ),
+    { held: 3, devices: [device(memberDevice("zoe"), "zoe")] },
+  ),
+  read(
+    "a device the author has no certificate for",
+    "unknown_device",
+    served(message({ device: "mdev-theo2", by: "mdev-theo2" }), "theoDevice"),
+  ),
+  read(
+    "an edit of a message that a device nobody certified posted",
+    "unknown_device",
+    served(edit({ device: "mdev-theo2" }), "theoDevice"),
+  ),
+  read(
+    "an edit from the author's other device",
+    "verified",
+    served(edit({ by: "mdev-theo2" }), "adaDevice"),
+    { devices: [THEOS_DEVICE, theosOther] },
+  ),
+  read("a device certificate another person signed", "device", SAID, {
+    devices: [device(memberDevice("theo"), "zoe")],
+  }),
+  read("a device certificate the device signed for itself", "device", SAID, {
+    devices: [device(memberDevice("theo"), "theoDevice")],
+  }),
+  read("two people's devices with one id: the author's counts", "verified", SAID, {
+    devices: [zoesDevice, THEOS_DEVICE],
+  }),
+  read(
+    "two people's devices with one id: the other person's does not",
+    "signature",
+    served(message(), "zoeDevice"),
+    { devices: [zoesDevice, THEOS_DEVICE] },
+  ),
+  read(
+    "a message served as another person's",
+    "unknown_device",
+    changed(SAID, { principal: person("zoe") }),
+  ),
+  read("a message signed with the person key", "signature", served(message(), "theo")),
+  read("a body the host changed", "signature", changed(SAID, { body: "Shipping at 4.\nOK?" })),
+  read(
+    "a message served in another channel",
+    "signature",
+    changed(SAID, { place: { ...GENERAL, conversation: "cnv-random" } }),
+  ),
+  read(
+    "a message of an open channel served in a private one",
+    "signature",
+    changed(SAID, { place: { ...GENERAL, visibility: "private" } }),
+  ),
+  read(
+    "a direct message served in a channel",
+    "signature",
+    changed(DIRECTLY, { place: { ...DIRECT, kind: "channel", parties: [] } }),
+  ),
+  read(
+    "a direct message served to another pair",
+    "signature",
+    changed(DIRECTLY, { place: { ...DIRECT, parties: [person("theo"), person("zoe")] } }),
+  ),
+  read(
+    "a direct message between two others",
+    "no_form",
+    served(
+      message({ place: { ...DIRECT, parties: [person("mina"), person("zoe")] } }),
+      "theoDevice",
+    ),
+  ),
+  read(
+    "a direct message with one party twice",
+    "no_form",
+    served(
+      message({ place: { ...DIRECT, parties: [person("theo"), person("theo")] } }),
+      "theoDevice",
+    ),
+  ),
+  read(
+    "a message as posted that claims the time of an edit",
+    "no_form",
+    changed(SAID, {}, { editedAtMs: SENT_AT_MS }),
+  ),
+  read("an edit without its time", "no_form", changed(SAID, {}, { revision: 1 })),
+  read(
+    "a deletion that still says something",
+    "no_form",
+    changed(DELETED, { sentAtMs: SENT_AT_MS, body: "Shipping at 3.", mentions: [] }),
+  ),
+  read(
+    "a deletion with the time of an edit",
+    "no_form",
+    changed(DELETED, {}, { editedAtMs: SENT_AT_MS }),
+  ),
+];
+
+const proof = (name, count, gone, entry, result) => ({
+  case: name,
+  held: count,
+  person: person(gone),
+  proof: entry,
+  result,
+});
+const DEPARTURES = [
+  proof("an owner's removal, next in the log", 5, "ada", LOG[5], true),
+  proof("the same, with entries between that the app was not shown", 3, "ada", LOG[5], true),
+  proof("one's own leave", 4, "theo", LOG[4], true),
+  proof("a removal the log already has", 6, "ada", LOG[5], true),
+  proof("someone else's removal", 5, "zoe", LOG[5], false),
+  proof("someone else's removal, to the owner who signed it", 5, "mina", LOG[5], false),
+  proof(
+    "a removal someone who is no owner signed",
+    4,
+    "ada",
+    entryAfter(held(4), removes("theo", "ada"), "theo"),
+    false,
+  ),
+  proof(
+    "a removal the owner it names did not sign",
+    4,
+    "theo",
+    entryAfter(held(4), removes("mina", "theo"), "ada"),
+    false,
+  ),
+  proof(
+    "a removal that names another key",
+    4,
+    "theo",
+    entryAfter(held(4), removes("mina", "theo", { personKey: OTHER_KEY }), "mina"),
+    false,
+  ),
+  proof(
+    "a leave someone else signed",
+    4,
+    "theo",
+    entryAfter(held(4), leaves("theo"), "mina"),
+    false,
+  ),
+  proof(
+    "a removal at a number the log has, which is another entry there",
+    4,
+    "theo",
+    entryAfter(held(3), removes("mina", "theo"), "mina"),
+    false,
+  ),
+  proof(
+    "one's own removal",
+    4,
+    "mina",
+    entryAfter(held(4), removes("mina", "mina"), "mina"),
+    false,
+  ),
+  proof("a certificate", 4, "theo", LOG[2], false),
+];
+
+const invite = (fields = invitation(), by = "mina") => document("dure-team-invite:1", fields, by);
+const ADAS_INVITE = invite(invitation({ by: person("ada") }), "ada");
+const introduced = (name, owners, statement, inviter, inviteKey = publicKey("invite")) => ({
+  case: name,
+  owners,
+  invite: statement,
+  inviteKey,
+  inviter,
+});
+const INTRODUCTIONS = [
+  introduced("the creator invites", [LOG[0]], invite(), person("mina")),
+  introduced("an owner the creator let in invites", [LOG[0], LOG[1]], ADAS_INVITE, person("ada")),
+  ...["ada", "mina"].map((by) =>
+    introduced(
+      `a third owner whom ${by === "ada" ? "the second" : "the creator"} let in invites`,
+      [LOG[0], LOG[1], entryAfter(held(2), admits(by, "zoe", "owner"), by)],
+      invite(invitation({ by: person("zoe") }), "zoe"),
+      person("zoe"),
+    ),
+  ),
+  introduced("nobody", [], invite(), null),
+  introduced("a list that does not begin with the root", [LOG[1]], ADAS_INVITE, null),
+  introduced(
+    "an owner signed by nobody before them",
+    [LOG[0], entryAfter(held(1), admits("zoe", "ada", "owner"), "zoe")],
+    ADAS_INVITE,
+    null,
+  ),
+  introduced(
+    "an owner whose certificate another key signed",
+    [LOG[0], entryAfter(held(1), admits("mina", "ada", "owner"), "ada")],
+    ADAS_INVITE,
+    null,
+  ),
+  introduced(
+    "a member who is no owner",
+    [LOG[0], LOG[1], LOG[2]],
+    invite(invitation({ by: person("theo") }), "theo"),
+    null,
+  ),
+  introduced("an invite that the last owner did not make", [LOG[0], LOG[1]], invite(), null),
+  introduced(
+    "an invite that the last owner signed in another's name",
+    [LOG[0], LOG[1]],
+    invite(invitation(), "ada"),
+    null,
+  ),
+  introduced(
+    "an invite in the name of an owner who did not sign it",
+    [LOG[0]],
+    invite(invitation(), "ada"),
+    null,
+  ),
+  introduced("an invite with another key than the link's", [LOG[0]], invite(), null, OTHER_KEY),
+  introduced("an entry that is no certificate", [LOG[0], LOG[5]], invite(), null),
+];
+
+const MINAS_DEVICE = device(memberDevice("mina"), "mina");
+const answered = (name, result, overrides = {}) => {
+  const { by, certificate, signer, join, random } = {
+    by: "mina",
+    certificate: MINAS_DEVICE,
+    signer: "minaDevice",
+    join: THEO_JOINS,
+    random: OWNER_RANDOM,
+    ...overrides,
+  };
+  return {
+    case: name,
+    // What the joiner's own app knows, whatever was answered.
+    join: THEO_JOINS,
+    inviter: fieldsOf(LOG[0]),
+    answer: {
+      by: person(by),
+      device: certificate,
+      random,
+      signature: signed("dure-team-join-answer:1", { ...join, random: OWNER_RANDOM }, signer),
+    },
+    result,
+  };
+};
+const ANSWERS = [
+  answered("the inviter's answer", true),
+  answered("an answer to another commitment", false, {
+    join: { ...THEO_JOINS, commitment: START },
+  }),
+  answered("an answer to another name", false, { join: { ...THEO_JOINS, displayName: "Theo" } }),
+  answered("an answer with another random than was signed", false, { random: "23".repeat(32) }),
+  answered("another owner's answer", false, {
+    by: "ada",
+    certificate: device(memberDevice("ada"), "ada"),
+    signer: "adaDevice",
+  }),
+  answered("the inviter's answer in another owner's name", false, { by: "ada" }),
+  answered("a device the inviter certified as another owner's", false, {
+    certificate: device(memberDevice("ada"), "mina"),
+    signer: "adaDevice",
+  }),
+  answered("another owner's device in the inviter's name", false, {
+    certificate: device(memberDevice("ada"), "ada"),
+    signer: "adaDevice",
+  }),
+  answered("a device the inviter did not certify", false, {
+    certificate: device(memberDevice("mina", { deviceKey: publicKey("adaDevice") }), "ada"),
+    signer: "adaDevice",
+  }),
+  answered("an answer the person key signed", false, { signer: "mina" }),
+];
 
 // --- The file --------------------------------------------------------------------------
 
 const identityVectors = () => {
   const about =
-    "Team credentials, certificates and signatures, v1 (#1403), written by make-identity-vectors.mjs. See that file for what each part means.";
+    "Team credentials, the membership log and signatures, v1 (#1403), written by make-identity-vectors.mjs. See that file for what each part means.";
   const keys = Object.fromEntries(
     Object.entries(SEEDS).map(([name, seed]) => [name, { seed, public: publicKey(name) }]),
   );
-  const signed = SIGNED.map(({ token, ...entry }) => {
+  const cases = SIGNED.map(({ token, ...entry }) => {
     const input = inputOf(entry.label, entry.fields, ORGANIZATION);
     const signature = signWith(entry.by, input);
     const travels = token === undefined ? {} : { token: `${token}${signature}` };
@@ -764,7 +1273,7 @@ const identityVectors = () => {
   });
 
   const key = publicKey("theo");
-  const signature = signed[0].signature;
+  const signature = cases[0].signature;
   const refused = {
     keys: ["", key.toUpperCase(), key.slice(2), `${key}00`, `${key.slice(1)}g`, ` ${key.slice(1)}`],
     tokens: [
@@ -784,11 +1293,19 @@ const identityVectors = () => {
     about,
     organization: ORGANIZATION,
     otherOrganization: OTHER_ORGANIZATION,
+    rootKey: publicKey("mina"),
     keys,
-    signed,
+    signed: cases,
     hashed,
     refused,
-    ...buildChain(),
+    weakKeys: { refused: WEAK_KEYS, forged: FORGED },
+    log: LOG,
+    entries: ENTRIES,
+    messages: MESSAGES,
+    departures: DEPARTURES,
+    introductions: INTRODUCTIONS,
+    answers: ANSWERS,
+    signatures,
   };
 };
 

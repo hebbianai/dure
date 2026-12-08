@@ -1,0 +1,285 @@
+// Development-only root for the Channels view (#1394): the real sidebar
+// column and main area over an in-memory organization, at
+// `?qaTeamChannels=empty|few|many`. main.tsx mounts it under
+// import.meta.env.DEV only, so release builds leave it out. Everything a
+// person does here changes the fixture the way the host would answer.
+import {
+	type Dispatch,
+	type SetStateAction,
+	useLayoutEffect,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
+import { TeamChannelsMain } from "@/components/team/TeamChannelsMain";
+import { TeamChannelsPane } from "@/components/team/TeamChannelsPane";
+import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
+import { useChannelsView } from "@/lib/team/channelsViewStore";
+import type {
+	TeamChannelsActions,
+	TeamChannelsSnapshot,
+	TeamListedConversation,
+	TeamMessage,
+} from "@/lib/team/teamModel";
+import {
+	newFixtureChannel,
+	newFixtureDm,
+	type TeamChannelsScenario,
+	teamChannelsFixture,
+} from "@/qa/teamChannelsFixture";
+
+/** A copy of `map` with `key` set: the snapshot is never changed in place. */
+function withEntry<K, V>(map: ReadonlyMap<K, V>, key: K, value: V): ReadonlyMap<K, V> {
+	return new Map(map).set(key, value);
+}
+
+function withMessages(
+	snapshot: TeamChannelsSnapshot,
+	conversation: string,
+	change: (messages: readonly TeamMessage[]) => readonly TeamMessage[],
+): TeamChannelsSnapshot {
+	const messages = withEntry(
+		snapshot.messages,
+		conversation,
+		change(snapshot.messages.get(conversation) ?? []),
+	);
+	return { ...snapshot, messages };
+}
+
+function changeMessage(
+	snapshot: TeamChannelsSnapshot,
+	conversation: string,
+	seq: number,
+	change: (message: TeamMessage) => TeamMessage,
+) {
+	return withMessages(snapshot, conversation, (list) =>
+		list.map((each) => (each.seq === seq ? change(each) : each)),
+	);
+}
+
+function changeListed(
+	snapshot: TeamChannelsSnapshot,
+	conversation: string,
+	change: (listed: TeamListedConversation) => TeamListedConversation,
+): TeamChannelsSnapshot {
+	const conversations = new Map(
+		[...snapshot.conversations].map(([org, list]) => [
+			org,
+			list.map((each) => (each.conversation.id === conversation ? change(each) : each)),
+		]),
+	);
+	return { ...snapshot, conversations };
+}
+
+/** A small picture drawn in grays, standing in for an uploaded screenshot. */
+async function fixtureImage(seed: string): Promise<string> {
+	const canvas = new OffscreenCanvas(480, 300);
+	const context = canvas.getContext("2d");
+	if (!context) throw new Error("no 2d context");
+	const dark = seed.includes("dark");
+	context.fillStyle = dark ? "#202020" : "#f4f4f4";
+	context.fillRect(0, 0, 480, 300);
+	context.fillStyle = dark ? "#2c2c2c" : "#e6e6e6";
+	context.fillRect(0, 0, 140, 300);
+	for (let row = 0; row < 8; row += 1) {
+		context.fillStyle = dark ? "#3a3a3a" : "#d4d4d4";
+		context.fillRect(16, 24 + row * 30, 90 - (row % 3) * 14, 10);
+		context.fillRect(164, 24 + row * 30, 260 - (row % 4) * 30, 10);
+	}
+	const blob = await canvas.convertToBlob({ type: "image/png" });
+	const bytes = new Uint8Array(await blob.arrayBuffer());
+	let binary = "";
+	for (const byte of bytes) binary += String.fromCharCode(byte);
+	return btoa(binary);
+}
+
+/** The core's longest message body, in UTF-8 bytes. */
+const MAX_BODY_BYTES = 16 * 1024;
+const TAKEN = { taken: true } as const;
+const tooLong = (body: string) => new TextEncoder().encode(body).length > MAX_BODY_BYTES;
+const refused = (reason: string) => ({ taken: false, notice: { reason } }) as const;
+
+/** The fixture as the host would answer: it takes what the core would take,
+ * and refuses with the core's reasons what it would refuse (a body over
+ * 16 KB, a channel name already used). It never touches the view's state. */
+function fixtureActions(
+	latest: () => TeamChannelsSnapshot,
+	update: Dispatch<SetStateAction<TeamChannelsSnapshot>>,
+): TeamChannelsActions {
+	const images = new Map<string, Promise<string>>();
+	const changeOne = (
+		conversation: string,
+		seq: number,
+		change: (message: TeamMessage) => TeamMessage,
+	) => {
+		update((snapshot) => changeMessage(snapshot, conversation, seq, change));
+		return TAKEN;
+	};
+	return {
+		post: async (conversation, draft, threadRoot) => {
+			if (tooLong(draft.body)) return refused("invalid_body.too_long");
+			const agents = draft.mentions.filter((id) => latest().directory.get(id)?.kind === "agent");
+			// Past two agents in one message, this person's reach is spent.
+			const limited = agents.length >= 2;
+			const untilMs = Date.now() + 25 * 60_000;
+			update((snapshot) => {
+				const list = snapshot.messages.get(conversation) ?? [];
+				const seq = list.reduce((max, each) => Math.max(max, each.seq), 0) + 1;
+				const posted: TeamMessage = {
+					id: `${conversation}:${seq}`,
+					conversation,
+					seq,
+					author: snapshot.viewer,
+					body: draft.body,
+					mentions: draft.mentions,
+					clientId: crypto.randomUUID(),
+					createdAtMs: Date.now(),
+					replies: 0,
+					...(threadRoot === undefined ? {} : { threadRoot }),
+					...(limited
+						? { notDelivered: agents.map((agent) => ({ agent, reason: "member.mentions", untilMs })) }
+						: {}),
+					...(draft.files.length > 0
+						? {
+								attachments: draft.files.map((file, index) => ({
+									id: `${conversation}:${seq}:${index}`,
+									name: file.fileName,
+									mediaType: file.mediaType,
+									bytes: file.bytes,
+									sha256: "0".repeat(64),
+								})),
+							}
+						: {}),
+				};
+				const next = withMessages(snapshot, conversation, (messages) => [
+					...messages.map((each) =>
+						each.seq === threadRoot ? { ...each, replies: each.replies + 1 } : each,
+					),
+					posted,
+				]);
+				return changeListed(next, conversation, (listed) => ({
+					...listed,
+					conversation: { ...listed.conversation, lastSeq: seq },
+					lastReadSeq: seq,
+					unread: 0,
+				}));
+			});
+			return limited ? { taken: true, notice: { reason: "member.mentions", untilMs } } : TAKEN;
+		},
+		edit: async (conversation, seq, body) =>
+			tooLong(body)
+				? refused("invalid_body.too_long")
+				: changeOne(conversation, seq, (each) => ({ ...each, body, editedAtMs: Date.now() })),
+		remove: async (conversation, seq) =>
+			changeOne(conversation, seq, (each) => ({
+				...each,
+				body: "",
+				attachments: [],
+				reactions: [],
+				deletedAtMs: Date.now(),
+			})),
+		react: async (conversation, seq, emoji, on) => {
+			const viewer = latest().viewer;
+			return changeOne(conversation, seq, (each) => {
+				const reactions = [...(each.reactions ?? [])];
+				const index = reactions.findIndex((reaction) => reaction.emoji === emoji);
+				const by = new Set(index < 0 ? [] : reactions[index].by);
+				if (on) by.add(viewer);
+				else by.delete(viewer);
+				if (index < 0) reactions.push({ emoji, by: [...by] });
+				else if (by.size === 0) reactions.splice(index, 1);
+				else reactions[index] = { emoji, by: [...by] };
+				return { ...each, reactions };
+			});
+		},
+		answer: async (conversation, seq, value) => {
+			const viewer = latest().viewer;
+			return changeOne(conversation, seq, (each) =>
+				each.question
+					? { ...each, question: { ...each.question, answer: { by: viewer, value, atMs: Date.now() } } }
+					: each,
+			);
+		},
+		markRead: async (conversation, seq) => {
+			update((snapshot) =>
+				changeListed(snapshot, conversation, (listed) => ({
+					...listed,
+					lastReadSeq: seq,
+					unread: 0,
+					mentions: 0,
+				})),
+			);
+			return TAKEN;
+		},
+		readAttachment: async (_conversation, attachment) => {
+			let image = images.get(attachment.id);
+			if (!image) {
+				image = fixtureImage(attachment.name);
+				images.set(attachment.id, image);
+			}
+			return { mime: attachment.mediaType, dataB64: await image };
+		},
+		openAttachment: () => {},
+		createChannel: async (organization, channel) => {
+			const list = latest().conversations.get(organization) ?? [];
+			// The client id names the request: sending it again is the same
+			// channel, not a second one.
+			const id = `c-${channel.clientId}`;
+			if (list.some((each) => each.conversation.id === id)) return { taken: true, conversation: id };
+			if (list.some((each) => each.conversation.name === channel.name)) return refused("name_taken");
+			update((snapshot) => ({
+				...snapshot,
+				conversations: withEntry(snapshot.conversations, organization, [
+					...(snapshot.conversations.get(organization) ?? []),
+					newFixtureChannel(id, channel.name, channel.visibility),
+				]),
+				members: withEntry(snapshot.members, id, [snapshot.viewer]),
+			}));
+			return { taken: true, conversation: id };
+		},
+		openDirectMessage: async (organization, principal) => {
+			const existing = (latest().conversations.get(organization) ?? []).find(
+				(each) =>
+					each.conversation.kind === "dm" && each.conversation.parties?.includes(principal),
+			);
+			if (existing) return { taken: true, conversation: existing.conversation.id };
+			const id = `d-${organization}-${principal}`;
+			update((snapshot) => ({
+				...snapshot,
+				conversations: withEntry(snapshot.conversations, organization, [
+					...(snapshot.conversations.get(organization) ?? []),
+					newFixtureDm(id, snapshot.viewer, principal),
+				]),
+				members: withEntry(snapshot.members, id, [snapshot.viewer, principal]),
+			}));
+			return { taken: true, conversation: id };
+		},
+	};
+}
+
+export function TeamChannelsQaRoot({ scenario }: { scenario: TeamChannelsScenario }) {
+	const fixture = useMemo(() => teamChannelsFixture(scenario), [scenario]);
+	const [snapshot, setSnapshot] = useState(fixture.snapshot);
+	const current = useRef(snapshot);
+	current.current = snapshot;
+	const actions = useMemo(() => fixtureActions(() => current.current, setSnapshot), []);
+	const source = useMemo(() => ({ snapshot, actions }), [snapshot, actions]);
+	useLayoutEffect(() => {
+		const { start } = fixture;
+		if (!start) return;
+		const view = useChannelsView.getState();
+		view.selectOrganization(start.organization);
+		if (start.conversation) view.selectConversation(start.organization, start.conversation);
+		if (start.panel) view.openPanel(start.panel);
+	}, [fixture]);
+	return (
+		<TeamChannelsProvider source={source}>
+			<div data-qa-team-channels={scenario} className="flex h-screen min-h-0 bg-sidebar p-2 pl-0">
+				<TeamChannelsPane className="w-64 shrink-0 pt-1" />
+				<main className="pane-card-surface relative flex min-w-0 flex-1 overflow-hidden rounded-[var(--glass-radius-pane)] bg-glass-pane">
+					<TeamChannelsMain />
+				</main>
+			</div>
+		</TeamChannelsProvider>
+	);
+}

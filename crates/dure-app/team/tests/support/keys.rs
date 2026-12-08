@@ -21,7 +21,7 @@ impl TestKeys {
 
     /// The public half of the key that goes by `name`, wherever it is held.
     pub fn public(name: &str) -> PublicKey {
-        PublicKey::new(Sha256::digest(name).into())
+        PublicKey::from_bytes(Sha256::digest(name).into()).expect("a key like any other")
     }
 }
 

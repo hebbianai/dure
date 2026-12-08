@@ -1,21 +1,26 @@
-//! The contract of every credential, certificate and signature, from
-//! `testdata/identity-v1.json`, and what a file cannot say about them.
+//! The contract of every credential, log entry and signature, from
+//! `testdata/identity-v1.json`, and the contract's own worked example.
 
 mod support;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use dure_team::id::{ClientId, DeviceId, InviteId, OrgId, PrincipalId, ResourceId};
+use dure_team::conversation::{Conversation, ConversationKind, Visibility};
+use dure_team::id::{
+    ClientId, DeviceId, Handle, InviteId, OrgId, PrincipalId, ResourceId, RoleName,
+};
 use dure_team::identity::{
-    Attestation, Author, Commitment, Credential, Departed, Departure, DepartureKind,
-    DeviceCertificate, HostFingerprint, IdentityKeys, Invitation, JoinCode, Joiner, JoinerKeys,
-    KeyUnavailable, Member, MemberCertificate, MemberDevice, MessageName, MessageSignature,
-    NotSigned, Opener, PublicKey, Random, SentCommand, Session, Signature, Signed, SigningInput,
-    Statement, Trust, Unverified, Version, Written,
+    Attestation, Change, Commitment, CommittedJoin, Content, Credential, DeviceCertificate, Entry,
+    HostFingerprint, IdentityKeys, Introduction, InvalidEntry, Invitation, InviteStatement,
+    JoinAnswer, JoinCode, Joiner, JoinerKeys, KeyUnavailable, LogEntry, LogHead, Malformed, Member,
+    MemberDevice, Membership, MembershipLog, MessageName, MessageSignature, NotSigned, Opener,
+    Place, PublicKey, Random, SentCommand, Session, Signature, Signed, SigningInput, Statement,
+    Trust, Unverified, Version, Written,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use support::keys::TestKeys;
 
 // --- The file ---------------------------------------------------------------
@@ -25,13 +30,18 @@ use support::keys::TestKeys;
 struct Vectors {
     organization: OrgId,
     other_organization: OrgId,
+    root_key: PublicKey,
     keys: BTreeMap<String, Key>,
     signed: Vec<SignedCase>,
     hashed: Vec<HashedCase>,
     refused: Refused,
-    chain: Vec<ChainCase>,
-    renewals: Vec<Renewal>,
-    owners: Vec<Offered>,
+    weak_keys: WeakKeys,
+    log: Vec<LogEntry>,
+    entries: Vec<Offered>,
+    messages: Vec<Served>,
+    departures: Vec<Proof>,
+    introductions: Vec<Introduced>,
+    answers: Vec<Answered>,
     signatures: Vec<Made>,
 }
 
@@ -64,7 +74,7 @@ struct SignedCase {
 struct HashedCase {
     #[serde(flatten)]
     case: Case,
-    digest: Commitment,
+    digest: String,
     code: Option<String>,
 }
 
@@ -82,30 +92,64 @@ struct Refused {
 }
 
 #[derive(Deserialize)]
-struct ChainCase {
+struct WeakKeys {
+    refused: Vec<String>,
+}
+
+/// An entry offered to an app that holds the first `held` of the log.
+#[derive(Deserialize)]
+struct Offered {
     case: String,
-    member: MemberCertificate,
+    held: usize,
+    entry: LogEntry,
+    result: String,
+}
+
+#[derive(Deserialize)]
+struct Served {
+    case: String,
+    held: usize,
     devices: Vec<DeviceCertificate>,
-    departure: Option<Departure>,
     message: Message,
     signature: MessageSignature,
     result: String,
 }
 
 #[derive(Deserialize)]
-struct Renewal {
+struct Proof {
     case: String,
-    known: MemberCertificate,
-    next: MemberCertificate,
-    result: String,
+    held: usize,
+    person: PrincipalId,
+    proof: LogEntry,
+    result: bool,
 }
 
-/// A certificate that a host says is the owner's.
 #[derive(Deserialize)]
-struct Offered {
+#[serde(rename_all = "camelCase")]
+struct Introduced {
     case: String,
-    certificate: MemberCertificate,
-    result: String,
+    owners: Vec<LogEntry>,
+    invite: InviteStatement,
+    invite_key: PublicKey,
+    inviter: Option<PrincipalId>,
+}
+
+#[derive(Deserialize)]
+struct Answered {
+    case: String,
+    join: Join,
+    inviter: Member,
+    answer: JoinAnswer,
+    result: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Join {
+    invite_key: PublicKey,
+    commitment: Commitment,
+    #[serde(flatten)]
+    joiner: Joiner,
 }
 
 #[derive(Deserialize)]
@@ -121,22 +165,54 @@ struct Made {
 struct Message {
     #[serde(flatten)]
     name: MessageName,
-    conversation: ResourceId,
+    place: ServedIn,
+    head: LogHead,
     thread_root: Option<MessageName>,
+    #[serde(flatten)]
+    content: Option<Said>,
+}
+
+#[derive(Deserialize)]
+struct ServedIn {
+    conversation: ResourceId,
+    kind: ConversationKind,
+    visibility: Visibility,
+    parties: Vec<PrincipalId>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Said {
     sent_at_ms: u64,
     body: String,
     mentions: Vec<PrincipalId>,
 }
 
 impl Message {
-    fn written(&self) -> Written<'_> {
+    /// The conversation it is served in, as the app has it.
+    fn conversation(&self) -> Conversation {
+        let place = &self.place;
+        Conversation {
+            id: place.conversation.clone(),
+            kind: place.kind,
+            visibility: place.visibility,
+            name: None,
+            parties: place.parties.clone().try_into().ok(),
+            last_seq: 0,
+        }
+    }
+
+    fn written<'a>(&'a self, conversation: &'a Conversation) -> Written<'a> {
         Written {
             name: &self.name,
-            conversation: &self.conversation,
+            place: Place::of(conversation).expect("the file has no other place"),
+            head: self.head,
             thread_root: self.thread_root.as_ref(),
-            sent_at_ms: self.sent_at_ms,
-            body: &self.body,
-            mentions: &self.mentions,
+            content: self.content.as_ref().map(|said| Content {
+                sent_at_ms: said.sent_at_ms,
+                body: &said.body,
+                mentions: &said.mentions,
+            }),
         }
     }
 }
@@ -193,6 +269,23 @@ impl Vectors {
         }
         FileKeys(made)
     }
+
+    /// The log of an app that has read `held` entries.
+    fn log(&self, held: usize, keys: &FileKeys) -> MembershipLog {
+        let mut log = MembershipLog::default();
+        log.extend(&self.organization, &self.root_key, keys, &self.log[..held])
+            .expect("the log holds");
+        log
+    }
+
+    fn trust<'a>(&'a self, log: &'a MembershipLog, keys: &'a FileKeys) -> Trust<'a> {
+        Trust {
+            organization: &self.organization,
+            root_key: &self.root_key,
+            log,
+            keys,
+        }
+    }
 }
 
 fn read<T: DeserializeOwned>(value: &Value) -> T {
@@ -203,9 +296,9 @@ fn field<T: DeserializeOwned>(fields: &Value, name: &str) -> T {
     read(&fields[name])
 }
 
-/// 32 bytes the documents never carry themselves, written as a key is.
+/// 32 bytes the documents never carry themselves, written as a hash is.
 fn bytes(fields: &Value, name: &str) -> [u8; 32] {
-    *field::<PublicKey>(fields, name).as_bytes()
+    *field::<Commitment>(fields, name).as_bytes()
 }
 
 // --- One check for each label ---------------------------------------------------
@@ -219,15 +312,6 @@ fn holds(
     key: &PublicKey,
     keys: &dyn IdentityKeys,
 ) -> bool {
-    fn document<T: Statement + DeserializeOwned>(
-        fields: &Value,
-        signature: Signature,
-    ) -> Signed<T> {
-        Signed {
-            statement: read(fields),
-            signature,
-        }
-    }
     let opens = |opener| {
         let session = Session {
             organization: organization.clone(),
@@ -236,11 +320,17 @@ fn holds(
         };
         Credential { opener, signature }.opens(&session, key, keys)
     };
+    fn document<T: DeserializeOwned>(fields: &Value, signature: Signature) -> Signed<T> {
+        Signed {
+            statement: read(fields),
+            signature,
+        }
+    }
     match label {
         "dure-team-dk1:1" => opens(Opener::Device(field(fields, "device"))),
         "dure-team-inv1:1" => opens(Opener::Invite(field(fields, "invite"))),
-        "dure-team-member:1" => {
-            document::<Member>(fields, signature).holds(organization, key, keys)
+        "dure-team-member:1" | "dure-team-removal:1" | "dure-team-leave:1" => {
+            document::<Entry>(fields, signature).holds(organization, key, keys)
         }
         "dure-team-device:1" => {
             document::<MemberDevice>(fields, signature).holds(organization, key, keys)
@@ -249,8 +339,27 @@ fn holds(
             document::<Invitation>(fields, signature).holds(organization, key, keys)
         }
         "dure-team-join:1" => document::<Joiner>(fields, signature).holds(organization, key, keys),
-        "dure-team-removal:1" | "dure-team-leave:1" => {
-            document::<Departed>(fields, signature).holds(organization, key, keys)
+        "dure-team-join-answer:1" => {
+            // The inviter and the device are as they should be, so only what
+            // the device signed is in question.
+            let mut by = TestKeys::default();
+            let inviter = member("mina", by.make("mina"), "organization.owner");
+            let device = MemberDevice {
+                principal: inviter.principal.clone(),
+                device: DeviceId::new("mdev-mina1").expect("valid"),
+                device_key: *key,
+                device_kind: read(&"desktop".into()),
+                keystore_class: read(&"os_bound".into()),
+            };
+            let device = Signed::sign(device, organization, &by, &inviter.person_key);
+            let join: Join = read(fields);
+            let answer = JoinAnswer {
+                by: inviter.principal.clone(),
+                device: device.expect("the key is held"),
+                random: field(fields, "random"),
+                signature,
+            };
+            answer.holds(&join.committed(), &inviter, organization, &Both(keys, &by))
         }
         "dure-team-attest:1" => {
             let sent: String = field(fields, "command");
@@ -266,14 +375,38 @@ fn holds(
             };
             attestation.holds(&command, key, keys)
         }
-        "dure-team-message:1" | "dure-team-edit:1" => {
+        "dure-team-message:1" | "dure-team-edit:1" | "dure-team-delete:1" => {
             let message: Message = read(fields);
+            let version: Version = read(fields);
             message
-                .written()
-                .signing_input(organization, &read::<Version>(fields))
+                .written(&message.conversation())
+                .signing_input(organization, &version)
                 .is_some_and(|input| keys.verify(key, &input, &signature))
         }
         other => panic!("no check for {other}"),
+    }
+}
+
+/// The keys of the file, and some that a test made.
+struct Both<'a>(&'a dyn IdentityKeys, &'a TestKeys);
+
+impl IdentityKeys for Both<'_> {
+    fn verify(&self, key: &PublicKey, input: &SigningInput, signature: &Signature) -> bool {
+        self.0.verify(key, input, signature) || self.1.verify(key, input, signature)
+    }
+
+    fn sign(&self, _: &PublicKey, _: &SigningInput) -> Result<Signature, KeyUnavailable> {
+        Err(KeyUnavailable)
+    }
+}
+
+impl Join {
+    fn committed(&self) -> CommittedJoin<'_> {
+        CommittedJoin {
+            invite_key: &self.invite_key,
+            commitment: &self.commitment,
+            joiner: &self.joiner,
+        }
     }
 }
 
@@ -341,53 +474,50 @@ fn each_signature_covers_every_field_of_its_label_and_nothing_else_holds() {
             assert_eq!(held, *other == made.by, "{name} under {other}");
         }
     }
-    assert_eq!(labels.len(), 11, "{labels:?}");
+    assert_eq!(labels.len(), 13, "{labels:?}");
 }
 
 #[test]
-fn a_join_s_hashes_cover_every_field() {
+fn each_hash_covers_every_field_of_its_label() {
     let vectors = Vectors::load();
     let joiner = |fields: &Value| JoinerKeys {
-        invite: field(fields, "invite"),
+        invite_key: field(fields, "inviteKey"),
         person_key: field(fields, "personKey"),
         device_key: field(fields, "deviceKey"),
         random: field(fields, "random"),
     };
-    let code = |organization: &OrgId, fields: &Value| {
-        JoinCode::of(
-            &HostFingerprint::new(bytes(fields, "host")),
-            organization,
-            &field(fields, "ownerKey"),
-            &joiner(fields),
-            &field::<Random>(fields, "hostRandom"),
-        )
+    let hash = |label: &str, organization: &OrgId, fields: &Value| match label {
+        "dure-team-join-commit:1" => Some(joiner(fields).commitment().to_string()),
+        "dure-team-join-code:1" => {
+            let code = JoinCode::of(
+                &HostFingerprint::new(bytes(fields, "host")),
+                organization,
+                &field(fields, "rootKey"),
+                &joiner(fields),
+                &field::<Random>(fields, "ownerRandom"),
+            );
+            Some(code.to_string())
+        }
+        "dure-team-log-entry:1" => {
+            let hash = read::<LogEntry>(fields).hash(organization);
+            hash.map(|hash| hash.to_string())
+        }
+        other => panic!("no check for {other}"),
     };
 
-    for HashedCase {
-        case,
-        digest,
-        code: digits,
-    } in &vectors.hashed
-    {
-        match case.label.as_str() {
-            "dure-team-join-commit:1" => {
-                assert_eq!(&joiner(&case.fields).commitment(), digest);
-                for (what, fields) in variations(case) {
-                    assert_ne!(&joiner(&fields).commitment(), digest, "{what}");
-                }
-            }
-            "dure-team-join-code:1" => {
-                let expected = code(&vectors.organization, &case.fields);
-                assert_eq!(Some(expected.to_string()), *digits);
-                assert_ne!(code(&vectors.other_organization, &case.fields), expected);
-                for (what, fields) in variations(case) {
-                    assert_ne!(code(&vectors.organization, &fields), expected, "{what}");
-                }
-            }
-            other => panic!("no check for {other}"),
+    for HashedCase { case, digest, code } in &vectors.hashed {
+        let expected = Some(code.clone().unwrap_or_else(|| digest.clone()));
+        let of = |organization: &OrgId, fields: &Value| hash(&case.label, organization, fields);
+        assert_eq!(of(&vectors.organization, &case.fields), expected);
+        if case.label != "dure-team-join-commit:1" {
+            // The commitment covers an invite key, which is one organization's.
+            assert_ne!(of(&vectors.other_organization, &case.fields), expected);
+        }
+        for (what, fields) in variations(case) {
+            assert_ne!(of(&vectors.organization, &fields), expected, "{what}");
         }
     }
-    assert_eq!(vectors.hashed.len(), 2);
+    assert_eq!(vectors.hashed.len(), 3);
 }
 
 #[test]
@@ -420,155 +550,363 @@ fn a_credential_s_text_reads_back_and_has_one_spelling() {
         let decoded: Result<PublicKey, _> = serde_json::from_value(key.as_str().into());
         assert!(decoded.is_err(), "{key:?}");
     }
+    // Under these anyone can sign, so no document, record or link has one.
+    assert_eq!(vectors.weak_keys.refused.len(), 16);
+    for key in &vectors.weak_keys.refused {
+        assert_eq!(PublicKey::parse(key), Err(Malformed::WeakKey), "{key}");
+        let bytes = *Commitment::parse(key).expect("well spelled").as_bytes();
+        assert_eq!(
+            PublicKey::from_bytes(bytes),
+            Err(Malformed::WeakKey),
+            "{key}"
+        );
+        let decoded: Result<PublicKey, _> = serde_json::from_value(key.as_str().into());
+        assert!(decoded.is_err(), "{key}");
+        let mut invite = serde_json::to_value(&vectors.introductions[0].invite).expect("encodes");
+        invite["key"] = key.as_str().into();
+        assert!(
+            serde_json::from_value::<InviteStatement>(invite).is_err(),
+            "{key}"
+        );
+    }
     // A malformed one is still no pairing token.
     assert!(Credential::claims("dk1.nonsense"));
     assert!(!Credential::claims("dGhpcyBpcyBhIHBhaXJpbmcgdG9rZW4"));
 }
 
-/// What the file calls each result.
-fn result_name(checked: Result<(), Unverified>) -> &'static str {
-    match checked {
-        Ok(()) => "verified",
-        Err(Unverified::Member) => "member",
-        Err(Unverified::OwnerRole) => "owner_role",
-        Err(Unverified::NotTheOwner) => "not_the_owner",
-        Err(Unverified::OtherAuthor) => "other_author",
-        Err(Unverified::Departure) => "departure",
-        Err(Unverified::UnknownDevice) => "unknown_device",
-        Err(Unverified::Device) => "device",
-        Err(Unverified::Version) => "version",
-        Err(Unverified::Message) => "message",
-        Err(Unverified::AfterDeparture) => "after_departure",
-        Err(Unverified::OlderCertificate) => "older_certificate",
-        Err(Unverified::Conflict) => "conflict",
+// --- What an app finds ------------------------------------------------------------
+
+/// What the file calls a result: the name of its variant, in lowercase words.
+fn result_name<E: std::fmt::Debug>(checked: Result<(), E>) -> String {
+    let Err(reason) = checked else {
+        return "verified".to_string();
+    };
+    let reason = format!("{reason:?}");
+    let variant = reason.split(' ').next().expect("a name");
+    let mut name = String::new();
+    for character in variant.chars() {
+        if character.is_uppercase() && !name.is_empty() {
+            name.push('_');
+        }
+        name.extend(character.to_lowercase());
+    }
+    name
+}
+
+#[test]
+fn a_log_is_read_from_its_first_entry_and_each_rule_refuses_its_own() {
+    let vectors = Vectors::load();
+    let keys = vectors.file_keys();
+    let whole = vectors.log(vectors.log.len(), &keys);
+    assert_eq!(whole.head().seq, 7);
+    let is_in = |name: &str| {
+        let person = whole.person(&principal(name)).expect("the log had them");
+        person.is_in()
+    };
+    assert!(is_in("prn-mina") && !is_in("prn-ada") && !is_in("prn-theo") && !is_in("prn-zoe"));
+    assert_eq!(whole.people().count(), 4);
+
+    let mut found = BTreeSet::new();
+    for case in &vectors.entries {
+        let before = vectors.log(case.held, &keys);
+        let mut log = before.clone();
+        let extended = log.extend(
+            &vectors.organization,
+            &vectors.root_key,
+            &keys,
+            [&case.entry],
+        );
+        let trust = vectors.trust(&before, &keys);
+        let checked = trust.next_entry(&case.entry).map(|_| ());
+        if checked == Err(InvalidEntry::Held) {
+            assert_eq!(extended, Ok(()), "{}: it is read past", case.case);
+            assert_eq!(log, before, "{}", case.case);
+        } else {
+            assert_eq!(extended, checked, "{}", case.case);
+        }
+        if checked.is_ok() {
+            assert_eq!(log.head().seq, before.head().seq + 1, "{}", case.case);
+        } else {
+            assert_eq!(log, before, "{}: what was refused left nothing", case.case);
+        }
+        match checked {
+            Err(InvalidEntry::OutOfOrder { newest }) => assert_eq!(newest, before.head().seq),
+            Err(InvalidEntry::OtherHistory { ours }) => {
+                assert_eq!(before.hash_at(ours.seq), Some(ours.hash));
+                assert_eq!(ours.seq + 1, case.entry.statement.seq);
+            }
+            _ => {}
+        }
+        let result = result_name(checked);
+        assert_eq!(result, case.result, "{}", case.case);
+        found.insert(result);
+    }
+    assert_eq!(found.len(), 12, "every result has a case: {found:?}");
+}
+
+#[test]
+fn a_message_is_checked_from_the_root_key_down() {
+    let vectors = Vectors::load();
+    let keys = vectors.file_keys();
+    let mut found = BTreeSet::new();
+    for case in &vectors.messages {
+        let log = vectors.log(case.held, &keys);
+        let conversation = case.message.conversation();
+        let checked: Result<(), Unverified> = vectors.trust(&log, &keys).message(
+            &case.devices,
+            &case.message.written(&conversation),
+            &case.signature,
+        );
+        let result = result_name(checked);
+        assert_eq!(result, case.result, "{}", case.case);
+        found.insert(result);
+    }
+    assert_eq!(found.len(), 9, "every result has a case: {found:?}");
+}
+
+#[test]
+fn an_app_drops_its_keys_only_for_a_proof_about_itself() {
+    let vectors = Vectors::load();
+    let keys = vectors.file_keys();
+    for case in &vectors.departures {
+        let log = vectors.log(case.held, &keys);
+        let gone = vectors
+            .trust(&log, &keys)
+            .is_gone(&case.person, &case.proof);
+        assert_eq!(gone, case.result, "{}", case.case);
     }
 }
 
 #[test]
-fn a_message_is_checked_from_the_owner_s_key_down() {
+fn a_joiner_knows_the_inviter_from_the_root_key_and_their_answer_from_the_inviter() {
     let vectors = Vectors::load();
-    let (keys, owner_key) = (vectors.file_keys(), vectors.key("mina"));
-    let trust = Trust {
-        organization: &vectors.organization,
-        owner_key: &owner_key,
-        keys: &keys,
-    };
-    let mut found = BTreeSet::new();
-
-    for case in &vectors.chain {
-        let author = Author {
-            member: &case.member,
-            devices: &case.devices,
-            departure: case.departure.as_ref(),
+    let keys = vectors.file_keys();
+    for case in &vectors.introductions {
+        let introduction = Introduction {
+            owners: &case.owners,
+            invite: &case.invite,
         };
-        let checked = trust.message(&author, &case.message.written(), &case.signature);
-        assert_eq!(result_name(checked), case.result, "{}", case.case);
-        found.insert(result_name(checked));
+        let inviter = introduction.inviter(
+            &vectors.organization,
+            &vectors.root_key,
+            &case.invite_key,
+            &keys,
+        );
+        let inviter = inviter.map(|member| member.principal.clone());
+        assert_eq!(inviter, case.inviter, "{}", case.case);
     }
-    for case in &vectors.renewals {
-        assert_eq!(trust.member(&case.known), Ok(()), "{}", case.case);
-        let checked = trust.renewed(&case.known.statement, &case.next);
-        assert_eq!(result_name(checked), case.result, "{}", case.case);
-        found.insert(result_name(checked));
+    for case in &vectors.answers {
+        let held = case.answer.holds(
+            &case.join.committed(),
+            &case.inviter,
+            &vectors.organization,
+            &keys,
+        );
+        assert_eq!(held, case.result, "{}", case.case);
     }
-    for case in &vectors.owners {
-        let checked = trust.owner(&case.certificate);
-        assert_eq!(result_name(checked), case.result, "{}", case.case);
-        found.insert(result_name(checked));
+}
+
+#[test]
+fn only_an_owner_who_is_in_makes_an_invite() {
+    let vectors = Vectors::load();
+    let keys = vectors.file_keys();
+    let invite = |by: &str| {
+        let made = vectors.introductions.iter().find(|case| {
+            case.inviter.as_ref() == Some(&principal(by))
+                && case.invite.statement.by == principal(by)
+        });
+        &made.expect("they invite someone").invite
+    };
+    let made = |held, by| {
+        let log = vectors.log(held, &keys);
+        vectors.trust(&log, &keys).invite(invite(by))
+    };
+    assert!(made(3, "prn-mina") && made(3, "prn-ada"));
+    // Not before Ada was let in, and not after she was taken out.
+    assert!(!made(1, "prn-ada") && !made(6, "prn-ada"));
+    // Nor in the name of an owner who did not sign it.
+    let mut forged = invite("prn-ada").clone();
+    forged.statement.by = principal("prn-mina");
+    let log = vectors.log(3, &keys);
+    assert!(!vectors.trust(&log, &keys).invite(&forged));
+}
+
+#[test]
+fn a_document_is_written_as_the_contract_has_it() {
+    let file: Value =
+        serde_json::from_str(include_str!("../testdata/identity-v1.json")).expect("reads");
+    let vectors = Vectors::load();
+    assert_eq!(
+        serde_json::to_value(&vectors.log).expect("encodes"),
+        file["log"]
+    );
+    for (case, written) in vectors
+        .messages
+        .iter()
+        .zip(file["messages"].as_array().expect("cases"))
+    {
+        let signature = serde_json::to_value(&case.signature).expect("encodes");
+        assert_eq!(signature, written["signature"], "{}", case.case);
     }
-    assert_eq!(found.len(), 13, "every result has a case: {found:?}");
+    let answer = &vectors.answers[0].answer;
+    assert_eq!(
+        serde_json::to_value(answer).expect("encodes"),
+        file["answers"][0]["answer"]
+    );
+
+    // A field a newer build added is not signed, so it says nothing. What
+    // cannot be read, such as a negative time, ends the log there and not the
+    // reading of the page.
+    let leave = &file["log"][4];
+    let mut newer = leave.clone();
+    newer["note"] = "new".into();
+    assert_eq!(read::<LogEntry>(&newer), vectors.log[4]);
+    let mut negative = leave.clone();
+    negative["atMs"] = (-5).into();
+    assert_eq!(
+        read::<LogEntry>(&negative).statement.change,
+        Change::Unknown
+    );
 }
 
 // --- What a file cannot say --------------------------------------------------------
 
 #[test]
-fn an_app_drops_its_keys_only_for_a_proof_about_itself() {
+fn a_joiner_s_device_is_the_one_they_asked_with() {
     let mut keys = TestKeys::default();
-    let organization = OrgId::new("org-harbor").expect("valid");
-    let (owner_key, theo, zoe) = (keys.make("mina"), keys.make("theo"), keys.make("zoe"));
-    let principal = |id: &str| PrincipalId::new(id).expect("valid");
-    let gone = |kind, id: &str, person_key, signer| {
-        let departed = Departed {
-            kind,
-            principal: principal(id),
-            person_key,
-            at_ms: 5,
-        };
-        Signed::sign(departed, &organization, &keys, &signer).expect("the key is held")
+    let (invite_key, person_key) = (keys.make("invite"), keys.make("theo"));
+    let joiner = Joiner {
+        principal: principal("prn-theo"),
+        device: DeviceId::new("mdev-theo1").expect("valid"),
+        person_key,
+        device_key: TestKeys::public("theo-device"),
+        display_name: "Theo".to_string(),
+        device_kind: read(&"desktop".into()),
+        keystore_class: read(&"os_unbound".into()),
     };
-    let trust = Trust {
-        organization: &organization,
-        owner_key: &owner_key,
-        keys: &keys,
+    let request = Signed::sign(joiner.clone(), &organization(), &keys, &invite_key);
+    let request = request.expect("the key is held");
+    let certified = |device: MemberDevice, signer| {
+        let certificate = Signed::sign(device, &organization(), &keys, signer);
+        let certificate = certificate.expect("the key is held");
+        request.holds_with(&certificate, &organization(), &invite_key, &keys)
     };
-    let check = |proof: &Departure| trust.departure(&principal("prn-theo"), &theo, proof);
-    use DepartureKind::{Leave, Removal};
-
-    assert_eq!(check(&gone(Removal, "prn-theo", theo, owner_key)), Ok(()));
-    assert_eq!(check(&gone(Leave, "prn-theo", theo, theo)), Ok(()));
-    for proof in [
-        // The host's own word, and someone else's.
-        gone(Removal, "prn-theo", theo, zoe),
-        gone(Leave, "prn-theo", theo, zoe),
-        // The owner did remove someone: another person, or an earlier one
-        // whose id or key was the same.
-        gone(Removal, "prn-zoe", zoe, owner_key),
-        gone(Removal, "prn-theo", zoe, owner_key),
-        gone(Removal, "prn-zoe", theo, owner_key),
-    ] {
-        assert_eq!(check(&proof), Err(Unverified::Departure), "{proof:?}");
-    }
+    assert!(certified(joiner.device(), &person_key));
+    assert!(!certified(joiner.device(), &invite_key));
+    // Nobody asks without the invite's key, though the device is right.
+    let device = Signed::sign(joiner.device(), &organization(), &keys, &person_key);
+    let device = device.expect("the key is held");
+    let forged = Signed::sign(joiner.clone(), &organization(), &keys, &person_key);
+    let forged = forged.expect("the key is held");
+    assert!(!forged.holds_with(&device, &organization(), &invite_key, &keys));
+    // A stronger keystore than they asked with is another device.
+    let stronger = MemberDevice {
+        keystore_class: read(&"os_bound".into()),
+        ..joiner.device()
+    };
+    assert!(!certified(stronger, &person_key));
 }
 
 #[test]
-fn a_version_that_contradicts_itself_is_not_signed() {
+fn an_owner_s_app_gets_the_code_s_inputs_only_from_what_opens_the_commitment() {
+    let vectors = Vectors::load();
+    let join = &vectors.answers[0].join;
+    let random = field::<Random>(&vectors.hashed[0].case.fields, "random");
+    let opened = join.committed().open(random).expect("the joiner's random");
+    assert_eq!(opened.person_key, join.joiner.person_key);
+    assert_eq!(opened.commitment(), join.commitment);
+    assert_eq!(join.committed().open(Random::new([0x12; 32])), None);
+    assert!(!format!("{opened:?}").contains(&random.to_string()));
+}
+
+#[test]
+fn what_has_no_form_is_not_signed() {
     let mut keys = TestKeys::default();
     let key = keys.make("theo-device");
-    let organization = OrgId::new("org-harbor").expect("valid");
-    let device = |id: &str| DeviceId::new(id).expect("valid");
-    let name = MessageName {
-        principal: PrincipalId::new("prn-theo").expect("valid"),
-        device: device("mdev-theo1"),
-        client_id: ClientId::new("c-1").expect("valid"),
-    };
-    let conversation = ResourceId::new("cnv-general").expect("valid");
-    let written = Written {
-        name: &name,
-        conversation: &conversation,
-        thread_root: None,
+    let name = message_name("prn-theo", "mdev-theo1", "c-1");
+    let general = ResourceId::new("cnv-general").expect("valid");
+    let said = Content {
         sent_at_ms: 1,
         body: "Yes.",
         mentions: &[],
     };
-    let sign = |by: &str, revision, edited_at_ms| {
+    let sign = |by: &str, revision, edited_at_ms, deleted_at_ms, content| {
         let version = Version {
-            by: device(by),
+            by: DeviceId::new(by).expect("valid"),
             revision,
             edited_at_ms,
+            deleted_at_ms,
         };
-        written.sign(&organization, version, &keys, &key)
+        let written = Written {
+            name: &name,
+            place: Place::Channel {
+                conversation: &general,
+                visibility: Visibility::Open,
+            },
+            head: LogHead::START,
+            thread_root: None,
+            content,
+        };
+        let signed = written.sign(&organization(), version, &keys, &key);
+        signed.map(|_| ())
     };
-
-    assert!(sign("mdev-theo1", 0, None).is_ok());
-    assert!(sign("mdev-theo1", 1, Some(2)).is_ok());
+    let said = Some(said);
+    assert_eq!(sign("mdev-theo1", 0, None, None, said), Ok(()));
+    assert_eq!(sign("mdev-theo1", 1, Some(2), None, said), Ok(()));
+    assert_eq!(sign("mdev-theo1", 1, None, Some(2), None), Ok(()));
     for contradiction in [
-        sign("mdev-theo1", 0, Some(2)),
-        sign("mdev-theo1", 1, None),
+        sign("mdev-theo1", 0, Some(2), None, said),
+        sign("mdev-theo1", 0, None, None, None),
+        sign("mdev-theo1", 0, None, Some(2), None),
         // Only the device that posted a message signed it as it was posted.
-        sign("mdev-theo2", 0, None),
+        sign("mdev-theo2", 0, None, None, said),
+        sign("mdev-theo1", 1, None, None, said),
+        sign("mdev-theo1", 1, Some(2), None, None),
+        sign("mdev-theo1", 1, None, Some(2), said),
+        sign("mdev-theo1", 1, Some(2), Some(2), None),
     ] {
-        assert_eq!(contradiction, Err(NotSigned::Version));
+        assert_eq!(contradiction, Err(NotSigned::NoForm));
     }
-    let elsewhere = TestKeys::public("zoe-device");
+
+    let unknown = Entry {
+        seq: 1,
+        prev: LogHead::START.hash,
+        change: Change::Unknown,
+    };
     assert_eq!(
-        written.sign(
-            &organization,
-            Version::posted(name.device.clone()),
-            &keys,
-            &elsewhere
-        ),
-        Err(NotSigned::Key(KeyUnavailable))
+        Signed::sign(unknown, &organization(), &keys, &key),
+        Err(NotSigned::NoForm)
     );
+}
+
+#[test]
+fn a_conversation_that_contradicts_itself_is_no_place() {
+    let conversation = |kind, visibility, parties: Option<[&str; 2]>| Conversation {
+        id: ResourceId::new("cnv-1").expect("valid"),
+        kind,
+        visibility,
+        name: None,
+        parties: parties.map(|parties| parties.map(principal)),
+        last_seq: 0,
+    };
+    use ConversationKind::{Channel, Dm, Unknown};
+    use Visibility::{Open, Private};
+    let pair = Some(["prn-mina", "prn-theo"]);
+    for place in [
+        conversation(Channel, Open, None),
+        conversation(Channel, Private, None),
+        conversation(Dm, Private, pair),
+    ] {
+        assert!(Place::of(&place).is_some(), "{place:?}");
+    }
+    for none in [
+        conversation(Channel, Private, pair),
+        conversation(Dm, Open, pair),
+        conversation(Dm, Private, None),
+        conversation(Unknown, Private, None),
+    ] {
+        assert_eq!(Place::of(&none), None, "{none:?}");
+    }
 }
 
 #[test]
@@ -590,25 +928,157 @@ fn a_device_and_an_invite_with_one_id_and_one_key_do_not_open_for_each_other() {
     assert!(!passed_off.opens(&session, &key, &keys));
 }
 
+// --- The worked example ---------------------------------------------------------------
+
+fn organization() -> OrgId {
+    OrgId::new("org-harbor").expect("valid")
+}
+
+fn principal(id: &str) -> PrincipalId {
+    PrincipalId::new(id).expect("valid")
+}
+
+fn message_name(person: &str, device: &str, client_id: &str) -> MessageName {
+    MessageName {
+        principal: principal(person),
+        device: DeviceId::new(device).expect("valid"),
+        client_id: ClientId::new(client_id).expect("valid"),
+    }
+}
+
+fn member(name: &str, person_key: PublicKey, role: &str) -> Member {
+    Member {
+        principal: principal(&format!("prn-{name}")),
+        person_key,
+        role: RoleName::new(role).expect("valid"),
+        handle: Handle::new(name).expect("valid"),
+        display_name: format!("{}{}", name[..1].to_uppercase(), &name[1..]),
+    }
+}
+
+/// Section 13 of the contract, whose author computed it without this code.
 #[test]
-fn a_document_passes_over_what_it_does_not_know_and_refuses_a_negative_time() {
-    let vectors = Vectors::load();
-    let proof = vectors
-        .chain
-        .iter()
-        .find_map(|case| case.departure.as_ref())
-        .expect("someone is gone");
-    let written = serde_json::to_value(proof).expect("encodes");
-    let names: Vec<&String> = written.as_object().expect("fields").keys().collect();
+fn the_bytes_are_those_of_the_contract_s_worked_example() {
+    let key = |text: &str| PublicKey::parse(text).expect("a key");
+    let root_key = key("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a");
+    let joiner = JoinerKeys {
+        invite_key: key("ec172b93ad5e563bf4932c70e1245034c35467ef2efd4d64ebf819683467e2bf"),
+        person_key: key("3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"),
+        device_key: key("fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025"),
+        random: Random::new([0x11; 32]),
+    };
     assert_eq!(
-        names,
-        ["atMs", "personKey", "principal", "signature", "statement"]
+        joiner.commitment().to_string(),
+        "070983c862dcdb070e59c05611b5b636b5cc5db2a931732f6e57fe7fce91e2f4"
     );
-    // A field a newer build added is not signed, so it says nothing.
-    let mut newer = written.clone();
-    newer["note"] = "new".into();
-    assert_eq!(&read::<Departure>(&newer), proof);
-    let mut negative = written;
-    negative["atMs"] = (-5).into();
-    assert!(serde_json::from_value::<Departure>(negative).is_err());
+    let host = HostFingerprint::new(Sha256::digest("example host certificate").into());
+    let owner_random = Random::new([0x22; 32]);
+    let code = JoinCode::of(&host, &organization(), &root_key, &joiner, &owner_random);
+    assert_eq!(code.to_string(), "195113");
+
+    let entry: LogEntry = Signed {
+        statement: Entry {
+            seq: 1,
+            prev: LogHead::START.hash,
+            change: Change::Member {
+                by: principal("prn-mina"),
+                member: member("mina", root_key, "organization.owner"),
+            },
+        },
+        signature: Signature::parse(
+            "0705d4fe3160173e980bd2d939c505e044730634ae7ffa802ce5616319bdab7a\
+             f73cddcbc8749f118ba59ae84d313a85468d0aac8024a115a6513f0e06a0070c",
+        )
+        .expect("a signature"),
+    };
+    let input = entry.statement.signing_input(&organization());
+    let input = input.expect("a certificate has a form");
+    assert_eq!(input.as_bytes().len(), 182);
+    assert_eq!(
+        hex(&Sha256::digest(input.as_bytes())),
+        "8ef989d7ceede1008852995f6b3c7dc86f5c872b658d709beff19254f8d7c232"
+    );
+    let hash = entry.hash(&organization()).expect("and a hash");
+    assert_eq!(
+        hash.to_string(),
+        "6b5e3787535cd4c050fd8c8334b686d53131301cd304a44e3ee68a3830308300"
+    );
+
+    let second: LogEntry = Signed {
+        statement: Entry {
+            seq: 2,
+            prev: hash,
+            change: Change::Member {
+                by: principal("prn-mina"),
+                member: member("theo", joiner.person_key, "organization.member"),
+            },
+        },
+        signature: Signature::parse(
+            "45bc40b59f33f6afa2671ff3b5b82b7123d2cc50b458535b4074169448848549\
+             01c5cf635ba72cd8d125d7c26db4ad76229b8182a03352ae2f74a80067ca3500",
+        )
+        .expect("a signature"),
+    };
+    let hash = second.hash(&organization()).expect("a hash");
+    assert_eq!(
+        hash.to_string(),
+        "1b512e16e58201d7bf8841ca05e9767d4041f94a54c4347f260549dcc0a07332"
+    );
+
+    let posted = message_name("prn-theo", "mdev-theo1", "c-0001");
+    let root = message_name("prn-mina", "mdev-mina1", "c-0042");
+    let conversation = |id: &str| ResourceId::new(id).expect("valid");
+    let (general, direct) = (conversation("cnv-general"), conversation("cnv-dm-7"));
+    let channel = Place::Channel {
+        conversation: &general,
+        visibility: Visibility::Open,
+    };
+    let dm = Place::Dm {
+        conversation: &direct,
+        parties: &[principal("prn-theo"), principal("prn-mina")],
+    };
+    let cases: [(Place<'_>, Option<&MessageName>, &[&str], &str); 4] = [
+        (
+            channel,
+            None,
+            &["prn-mina", "prn-ada"],
+            "603e79f4a0a1fb4586e939236cedd6407ce5f422780ccdb4cf997fd93a7ad093",
+        ),
+        (
+            channel,
+            Some(&root),
+            &[],
+            "17d6fcc235c7395ca505fabc32ffee75c13ca578c47ce7c87695f193648a886e",
+        ),
+        (
+            channel,
+            None,
+            &["prn-b", "prn-ab", "prn-b"],
+            "d20eb9572ec45cd4b6c18e7347b0f3b39476f61eeb790ccbab076044a4faca84",
+        ),
+        (
+            dm,
+            None,
+            &[],
+            "44ef0d530bf179cb49cf227c231527a6deebd7f132834ba7d652e1296bc6009e",
+        ),
+    ];
+    for (place, thread_root, mentions, expected) in cases {
+        let mentions: Vec<PrincipalId> = mentions.iter().copied().map(principal).collect();
+        let written = Written {
+            name: &posted,
+            place,
+            head: LogHead { seq: 2, hash },
+            thread_root,
+            content: Some(Content {
+                sent_at_ms: 1_796_700_000_000,
+                body: "Shipping at 3.\nOK?",
+                mentions: &mentions,
+            }),
+        };
+        let version = Version::posted(posted.device.clone());
+        let input = written.signing_input(&organization(), &version);
+        let input = input.expect("a message as it was posted");
+        assert_eq!(hex(&Sha256::digest(input.as_bytes())), expected);
+    }
 }

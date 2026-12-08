@@ -1,0 +1,522 @@
+// Fixture data for the Channels view (#1394): one person's view of a
+// personal organization and a team, in three sizes. Development only; the
+// shapes are the view's own (`src/lib/team/teamModel.ts`), so the backend's
+// team contract can stand in for this file without touching the view.
+import type { ChannelsPanel } from "@/lib/team/channelsViewStore";
+import type {
+	PrincipalId,
+	TeamAgent,
+	TeamAttachment,
+	TeamChannelsSnapshot,
+	TeamListedConversation,
+	TeamMessage,
+	TeamMilestone,
+	TeamPrincipal,
+} from "@/lib/team/teamModel";
+
+export type TeamChannelsScenario = "empty" | "few" | "many";
+
+export interface TeamChannelsFixture {
+	snapshot: TeamChannelsSnapshot;
+	/** What the view opens on. */
+	start?: { organization: string; conversation?: string; panel?: ChannelsPanel };
+}
+
+const MINUTE = 60_000;
+
+/** What the core grants a member on a conversation. Editing and deleting
+ * one's own messages are granted on the message, never listed here. */
+const EVERY_ACTION = [
+	"conversation.read",
+	"message.post",
+	"thread.reply",
+	"reaction.add",
+	"mention.person",
+	"mention.agent",
+	"file.upload",
+	"file.read",
+];
+
+/** What the core grants a member on the organization itself. */
+const ORGANIZATION_ACTIONS = ["organization.read", "conversation.create", "dm.open"];
+
+const person = (id: string, name: string, handle = id): TeamPrincipal => ({
+	kind: "person",
+	id,
+	name,
+	handle,
+});
+
+const agent = (
+	id: string,
+	name: string,
+	owner: PrincipalId,
+	extra: Partial<TeamAgent> = {},
+): TeamPrincipal => ({
+	kind: "agent",
+	id,
+	name,
+	handle: name.toLowerCase().replace(/[^a-z0-9]+/g, "-"),
+	owner,
+	provider: "claude",
+	state: "waiting",
+	...extra,
+});
+
+/** Today at `hour:minute`, local time; `day` counts back from today. */
+function at(hour: number, minute: number, day = 0): number {
+	const date = new Date();
+	date.setDate(date.getDate() - day);
+	date.setHours(hour, minute, 0, 0);
+	return date.getTime();
+}
+
+const VIEWER = "p-mina";
+
+const PEOPLE = [
+	person(VIEWER, "Mina Park", "mina"),
+	person("p-ray", "Ray Kim", "ray"),
+	person("p-ana", "Ana Souza", "ana"),
+	person("p-theo", "Theo Laurent", "theo"),
+];
+
+const AGENTS = [
+	agent("a-atlas", "Atlas", VIEWER, { state: "working" }),
+	agent("a-quill", "Quill", VIEWER, { manager: "a-atlas", provider: "codex", state: "working" }),
+	agent("a-probe", "Probe", VIEWER, { manager: "a-atlas", state: "needs_owner", mentionableBy: "owner" }),
+	agent("a-juno", "Juno", "p-ana", { state: "offline", provider: "gemini" }),
+	agent("a-sable", "Sable", "p-ray", { manager: "a-atlas", provider: "codex", mentionableBy: "owner" }),
+];
+
+function directoryOf(principals: readonly TeamPrincipal[]): Map<PrincipalId, TeamPrincipal> {
+	return new Map(principals.map((each) => [each.id, each]));
+}
+
+/** A fixture table, keyed by literal ids, as the snapshot's Map. */
+function keyed<V>(entries: Record<string, V>): Map<string, V> {
+	return new Map(Object.entries(entries));
+}
+
+function listed(
+	id: string,
+	{
+		name,
+		dm,
+		privateChannel,
+		lastSeq = 0,
+		unread = 0,
+		mentions = 0,
+	}: {
+		name?: string;
+		dm?: readonly [PrincipalId, PrincipalId];
+		privateChannel?: boolean;
+		lastSeq?: number;
+		unread?: number;
+		mentions?: number;
+	},
+): TeamListedConversation {
+	return {
+		conversation: {
+			id,
+			kind: dm ? "dm" : "channel",
+			visibility: dm || privateChannel ? "private" : "open",
+			...(name ? { name } : {}),
+			...(dm ? { parties: dm } : {}),
+			lastSeq,
+		},
+		lastReadSeq: lastSeq - unread,
+		unread,
+		mentions,
+		granted: EVERY_ACTION,
+	};
+}
+
+let clientIds = 0;
+
+function message(
+	conversation: string,
+	seq: number,
+	author: PrincipalId,
+	createdAtMs: number,
+	body: string,
+	extra: Partial<TeamMessage> = {},
+): TeamMessage {
+	clientIds += 1;
+	return {
+		id: `${conversation}:${seq}`,
+		conversation,
+		seq,
+		author,
+		body,
+		mentions: [],
+		clientId: `fixture-${clientIds}`,
+		createdAtMs,
+		replies: 0,
+		...extra,
+	};
+}
+
+function attachment(id: string, name: string, mediaType: string, bytes: number): TeamAttachment {
+	return { id, name, mediaType, bytes, sha256: "0".repeat(64) };
+}
+
+function milestone(
+	id: string,
+	agentId: PrincipalId,
+	kind: string,
+	atMs: number,
+	conversation: string,
+	threadRoot?: number,
+	fields: Record<string, string> = {},
+): TeamMilestone {
+	return {
+		id,
+		agent: agentId,
+		kind,
+		atMs,
+		evidence: kind === "pr.linked" ? "reported" : "observed",
+		conversation,
+		...(threadRoot === undefined ? {} : { threadRoot }),
+		fields,
+	};
+}
+
+/** The design conversation: every kind of row the view draws. */
+function designTimeline(conversation: string): {
+	messages: TeamMessage[];
+	milestones: TeamMilestone[];
+} {
+	const c = conversation;
+	const messages: TeamMessage[] = [
+		message(c, 1, "p-ray", at(17, 40, 1), "Pushed the new sidebar tokens. Light and dark are tuned separately, as the charter asks.", {
+			attachments: [
+				attachment("img-light", "sidebar-light.png", "image/png", 184_320),
+				attachment("img-dark", "sidebar-dark.png", "image/png", 179_002),
+				attachment("tokens", "tokens.json", "application/json", 4_301),
+			],
+			reactions: [
+				{ emoji: "👍", by: [VIEWER, "p-ana"] },
+				{ emoji: "👀", by: ["p-theo"] },
+			],
+		}),
+		message(c, 2, "p-ana", at(17, 52, 1), "Spacing between groups is **12px** now, down from 16. Rows keep their 28px height.", {
+			editedAtMs: at(17, 55, 1),
+		}),
+		message(c, 3, "p-ray", at(9, 12), "", { deletedAtMs: at(9, 13) }),
+		message(c, 4, "p-ray", at(9, 20), "@atlas can you check the CSP draft against section 12? Links have to open outside the app, and inline images are PNG, JPEG, GIF or WebP only.", {
+			mentions: ["a-atlas"],
+			replies: 4,
+		}),
+		message(c, 5, "a-atlas", at(9, 22), "On it. I'll read the draft and the vectors first, then report here.", {
+			threadRoot: 4,
+			onBehalfOf: ["p-ray"],
+		}),
+		message(c, 6, "a-quill", at(9, 31), "Checked every `img-src` and `connect-src` entry. Two things:\n\n- `data:` is allowed for images, which the chat thumbnails need\n- nothing allows `unsafe-inline` for scripts", {
+			threadRoot: 4,
+			onBehalfOf: ["p-ray"],
+		}),
+		message(c, 7, "p-ray", at(9, 40), "Thanks, that matches what I expected.", { threadRoot: 4 }),
+		message(c, 8, "a-atlas", at(9, 44), "Opened a pull request with the policy and a test that loads a hostile message. See https://github.com/example/dure/pull/1402", {
+			threadRoot: 4,
+			onBehalfOf: ["p-ray"],
+		}),
+		message(c, 9, "p-theo", at(10, 5), "Rules for message text, for anyone writing fixtures:\n\n```md\n**bold**, _emphasis_, `code`, [links](https://example.com)\n```\n\n> Raw HTML never renders, it shows as text.", {}),
+		message(c, 10, "p-ray", at(10, 18), "@quill and @juno, could you both review the copy for the empty states?", {
+			mentions: ["a-quill", "a-juno"],
+			notDelivered: [
+				{ agent: "a-quill", reason: "agent.incoming", untilMs: at(11, 0) },
+				{ agent: "a-juno", reason: "delivery.expired" },
+			],
+		}),
+		message(c, 11, "a-atlas", at(10, 31), "Which nonce strategy should the CSP use for the one inline style left in the splash screen?", {
+			question: {
+				response: {
+					kind: "select",
+					options: [
+						{ id: "nonce", label: "A nonce per load" },
+						{ id: "hash", label: "A hash of the style" },
+						{ id: "move", label: "Move it to a stylesheet" },
+					],
+					minSelections: 1,
+					maxSelections: 1,
+				},
+				answerers: [VIEWER],
+			},
+		}),
+		message(c, 12, "a-juno", at(10, 40), "Which locales should the empty-state copy go to first?", {
+			question: {
+				response: {
+					kind: "select",
+					options: [
+						{ id: "all", label: "All seven" },
+						{ id: "en", label: "English, then the rest" },
+					],
+					minSelections: 1,
+					maxSelections: 1,
+				},
+				answerers: ["p-ana"],
+			},
+		}),
+		message(c, 13, "a-sable", at(10, 52), "@probe please run the layout smoke on the new tokens.", {
+			mentions: ["a-probe"],
+			notDelivered: [{ agent: "a-probe", reason: "conversation.agent_run" }],
+		}),
+		message(c, 14, "p-ana", at(11, 3), "@mina the captures look right to me. Anything else before review?", {
+			mentions: [VIEWER],
+			reactions: [{ emoji: "✅", by: ["p-ray"] }],
+		}),
+	];
+	const milestones = [
+		milestone("m1", "a-atlas", "agent.started", at(9, 21), c, 4),
+		milestone("m2", "a-quill", "agent.started", at(9, 25), c, 4),
+		milestone("m3", "a-quill", "agent.turn_finished", at(9, 31), c, 4),
+		milestone("m4", "a-atlas", "pr.linked", at(9, 44), c, 4, { url: "https://github.com/example/dure/pull/1402" }),
+		milestone("m5", "a-atlas", "agent.turn_finished", at(9, 45), c, 4),
+		milestone("m6", "a-juno", "agent.failed", at(10, 42), c, undefined, { failure: "usage_limit" }),
+		milestone("m7", "a-probe", "approval.needed", at(10, 55), c),
+	];
+	return { messages, milestones };
+}
+
+function fewFixture(): TeamChannelsFixture {
+	const design = designTimeline("c-design");
+	const general = [
+		message("c-general", 1, "p-theo", at(8, 2), "Morning. Release notes for 0.3 are in the doc."),
+		message("c-general", 2, "p-ana", at(8, 30), "Thanks, reading now."),
+		message("c-general", 3, "p-ray", at(11, 10), "Lunch at noon?"),
+	];
+	const dmRay = [
+		message("d-ray", 1, "p-ray", at(11, 20), "Do you have a minute for the CSP review after lunch?"),
+	];
+	const dmAtlas = [
+		message("d-atlas", 1, VIEWER, at(8, 50), "Keep an eye on #design today, Ray may ask you for the CSP check."),
+		message("d-atlas", 2, "a-atlas", at(8, 51), "Will do."),
+	];
+	const notes = [
+		message("c-notes", 1, VIEWER, at(18, 0, 2), "Ideas for the onboarding flow:\n\n1. Start with one agent\n2. Show the Work view early\n3. Ask before the first push"),
+		message("c-notes", 2, "a-atlas", at(18, 4, 2), "Noted. I'll draft the copy for step 2 when you're ready."),
+	];
+	const members = {
+		"c-design": [...PEOPLE.map((p) => p.id), ...AGENTS.map((a) => a.id)],
+		"c-general": PEOPLE.map((p) => p.id),
+		"c-release": [VIEWER, "p-ray", "a-atlas"],
+		"d-ray": [VIEWER, "p-ray"],
+		"d-atlas": [VIEWER, "a-atlas"],
+		"c-notes": [VIEWER, "a-atlas", "a-quill", "a-probe"],
+	};
+	return {
+		snapshot: {
+			viewer: VIEWER,
+			organizations: [
+				{ id: "o-personal", name: "Mina Park", personal: true, granted: ORGANIZATION_ACTIONS },
+				{ id: "o-studio", name: "Studio", personal: false, granted: ORGANIZATION_ACTIONS },
+			],
+			organizationMembers: keyed({
+				"o-personal": [VIEWER, ...AGENTS.filter((each) => each.kind === "agent" && each.owner === VIEWER).map((each) => each.id)],
+				"o-studio": [...PEOPLE, ...AGENTS].map((each) => each.id),
+			}),
+			directory: directoryOf([...PEOPLE, ...AGENTS]),
+			conversations: keyed({
+				"o-personal": [listed("c-notes", { name: "notes", lastSeq: 2 })],
+				"o-studio": [
+					listed("c-general", { name: "general", lastSeq: 3, unread: 1 }),
+					listed("c-design", { name: "design", lastSeq: 14, unread: 4, mentions: 1 }),
+					listed("c-release", { name: "release", privateChannel: true }),
+					listed("d-ray", { dm: [VIEWER, "p-ray"], lastSeq: 1, unread: 1, mentions: 1 }),
+					listed("d-atlas", { dm: [VIEWER, "a-atlas"], lastSeq: 2 }),
+				],
+			}),
+			members: keyed(members),
+			messages: keyed({
+				"c-design": design.messages,
+				"c-general": general,
+				"d-ray": dmRay,
+				"d-atlas": dmAtlas,
+				"c-notes": notes,
+			}),
+			milestones: keyed({ "c-design": design.milestones }),
+		},
+		start: { organization: "o-studio", conversation: "c-design" },
+	};
+}
+
+const CHANNEL_WORDS = [
+	"general", "design", "release", "desktop", "mobile", "backend", "hub",
+	"onboarding", "docs", "support", "security", "infra", "billing", "growth",
+	"research", "qa", "incidents", "random", "hiring", "marketing", "sales",
+	"partners", "legal", "finance", "ops", "data", "ml", "search", "perf",
+	"accessibility",
+];
+
+const LINES = [
+	"Merged the fix for the sidebar scroll memory.",
+	"Can someone look at the flaky test in the hub suite? It fails one run in twenty.",
+	"The release build is green on all three platforms.",
+	"I moved the copy review to Thursday so the translations can land first.",
+	"Numbers from the load test: page reads stay under 20 ms at 100k messages.",
+	"Agreed. Let's keep the default and revisit after the beta.",
+	"Here's the summary from the design review:\n\n- quieter mention counts\n- no avatars column\n- threads open beside the conversation",
+	"Pushed a draft. It's rough, but the structure is there.",
+	"I'll take the Korean strings.",
+	"Small thing: the empty state should offer the next action, not just say it's empty.",
+];
+
+function manyFixture(): TeamChannelsFixture {
+	const people = [
+		...PEOPLE,
+		...Array.from({ length: 16 }, (_, index) =>
+			person(`p-${index}`, `Member ${String.fromCharCode(65 + index)}. ${["Lee", "Okafor", "Rossi", "Tanaka", "Silva", "Novak", "Haddad", "Moreau"][index % 8]}`),
+		),
+	];
+	const agents: TeamPrincipal[] = [...AGENTS];
+	for (let index = 0; index < 20; index += 1) {
+		const owner = people[index % 6].id;
+		const manager = index > 3 && index % 3 !== 0 ? `a-many-${index - 3}` : undefined;
+		agents.push(
+			agent(`a-many-${index}`, `Worker ${index + 1}`, owner, {
+				...(manager ? { manager } : {}),
+				provider: (["claude", "codex", "gemini"] as const)[index % 3],
+				state: (["working", "waiting", "needs_owner", "offline", "working"] as const)[index % 5],
+			}),
+		);
+	}
+	const directory = directoryOf([...people, ...agents]);
+	const design = designTimeline("c-design");
+	const authors = [...people.slice(0, 8).map((p) => p.id), "a-atlas", "a-quill", "a-sable"];
+	const many: TeamMessage[] = [];
+	let seq = 0;
+	for (let index = 0; index < 150; index += 1) {
+		seq += 1;
+		const day = Math.max(0, 3 - Math.floor(index / 40));
+		const minute = (index % 40) * 9;
+		many.push(
+			message("c-design", seq, authors[(index * 7) % authors.length], at(9 + Math.floor(minute / 60), minute % 60, day), LINES[index % LINES.length], {
+				...(index % 11 === 0 ? { reactions: [{ emoji: "👍", by: authors.slice(0, 1 + (index % 5)) }] } : {}),
+			}),
+		);
+	}
+	// The design conversation's own rows follow, renumbered after the history.
+	const offset = seq;
+	const designRows = design.messages.map((each) => ({
+		...each,
+		id: `c-design:${each.seq + offset}`,
+		seq: each.seq + offset,
+		...(each.threadRoot === undefined ? {} : { threadRoot: each.threadRoot + offset }),
+	}));
+	const threadRoot = 4 + offset;
+	const longThread = Array.from({ length: 36 }, (_, index) =>
+		message("c-design", designRows.length + offset + index + 1, authors[index % authors.length], at(9, 50) + index * MINUTE, LINES[(index + 3) % LINES.length], {
+			threadRoot,
+		}),
+	);
+	const root = designRows.find((each) => each.seq === threadRoot);
+	if (root) root.replies += longThread.length;
+	const designMessages = [...many, ...designRows, ...longThread];
+	const milestones = design.milestones.map((each) => ({
+		...each,
+		...(each.threadRoot === undefined ? {} : { threadRoot: each.threadRoot + offset }),
+	}));
+
+	const channels = CHANNEL_WORDS.map((word, index) =>
+		listed(`c-${word}`, {
+			name:
+				index === 5
+					? "release-train-q4-planning-retros-and-follow-ups"
+					: word === "design"
+						? "design"
+						: word,
+			privateChannel: index % 7 === 3,
+			lastSeq: word === "design" ? designMessages.length : 20 + index,
+			unread: word === "design" ? 130 : index % 3 === 0 ? 5 + index : 0,
+			mentions: word === "design" ? 120 : index % 5 === 0 ? index % 9 : 0,
+		}),
+	).filter((each, index, list) => list.findIndex((other) => other.conversation.id === each.conversation.id) === index);
+	const dms = people.slice(1, 13).map((each, index) =>
+		listed(`d-${each.id}`, {
+			dm: [VIEWER, each.id],
+			lastSeq: 5,
+			unread: index % 4 === 0 ? 2 : 0,
+			mentions: index % 4 === 0 ? 2 : 0,
+		}),
+	);
+	const agentDms = ["a-atlas", "a-quill"].map((id) => listed(`d-${id}`, { dm: [VIEWER, id], lastSeq: 3 }));
+	return {
+		snapshot: {
+			viewer: VIEWER,
+			organizations: [
+				{ id: "o-personal", name: "Mina Park", personal: true, granted: ORGANIZATION_ACTIONS },
+				{ id: "o-studio", name: "Studio", personal: false, granted: ORGANIZATION_ACTIONS },
+				{ id: "o-labs", name: "Partner labs with a long organization name", personal: false, granted: ORGANIZATION_ACTIONS },
+			],
+			organizationMembers: keyed({
+				"o-personal": [VIEWER, "a-atlas", "a-quill", "a-probe"],
+				"o-studio": [...directory.keys()],
+				"o-labs": [VIEWER, "p-ray"],
+			}),
+			directory,
+			conversations: keyed({
+				"o-personal": [listed("c-notes", { name: "notes", lastSeq: 0 })],
+				"o-studio": [...channels, ...dms, ...agentDms],
+				"o-labs": [listed("c-labs", { name: "shared", lastSeq: 9, unread: 9, mentions: 3 })],
+			}),
+			members: keyed({ "c-design": [...directory.keys()] }),
+			messages: keyed({ "c-design": designMessages }),
+			milestones: keyed({ "c-design": milestones }),
+		},
+		start: { organization: "o-studio", conversation: "c-design" },
+	};
+}
+
+function emptyFixture(): TeamChannelsFixture {
+	return {
+		snapshot: {
+			viewer: VIEWER,
+			organizations: [
+				{ id: "o-personal", name: "Mina Park", personal: true, granted: ORGANIZATION_ACTIONS },
+				{ id: "o-studio", name: "Studio", personal: false, granted: ORGANIZATION_ACTIONS },
+			],
+			organizationMembers: keyed({
+				"o-personal": [VIEWER, "a-atlas"],
+				"o-studio": [VIEWER, "p-ray", "a-atlas"],
+			}),
+			directory: directoryOf([PEOPLE[0], PEOPLE[1], AGENTS[0]]),
+			conversations: keyed({
+				"o-personal": [],
+				"o-studio": [listed("c-ideas", { name: "ideas" })],
+			}),
+			members: keyed({ "c-ideas": [VIEWER, "p-ray", "a-atlas"] }),
+			messages: keyed({}),
+			milestones: keyed({}),
+		},
+	};
+}
+
+/** A channel just created, as the host would list it to its creator. */
+export function newFixtureChannel(
+	id: string,
+	name: string,
+	visibility: "open" | "private",
+): TeamListedConversation {
+	return listed(id, { name, privateChannel: visibility === "private" });
+}
+
+/** A direct conversation just opened between the viewer and `other`. */
+export function newFixtureDm(id: string, viewer: PrincipalId, other: PrincipalId): TeamListedConversation {
+	return listed(id, { dm: [viewer, other] });
+}
+
+/** The scenario a `?qaTeamChannels=` value names; "few" when it names none. */
+export function teamChannelsScenario(value: string | null): TeamChannelsScenario {
+	return value === "empty" || value === "many" ? value : "few";
+}
+
+export function teamChannelsFixture(scenario: TeamChannelsScenario): TeamChannelsFixture {
+	switch (scenario) {
+		case "empty":
+			return emptyFixture();
+		case "few":
+			return fewFixture();
+		case "many":
+			return manyFixture();
+	}
+}

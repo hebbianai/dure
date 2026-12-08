@@ -1,8 +1,9 @@
 import { t } from "@/lib/i18n";
-import type {
-	DecisionAnswerProjection,
-	DecisionResponseProjection,
-	InteractionTargetProjection,
+import {
+	answerFitsResponse,
+	type DecisionAnswerProjection,
+	type DecisionResponseProjection,
+	type InteractionTargetProjection,
 } from "@/lib/interactions/interactionProjection";
 import {
 	createDureBackendRequester,
@@ -295,26 +296,6 @@ function answer(value: unknown): DecisionAnswerProjection | undefined {
 	return optionIds ? { kind: "select", optionIds } : undefined;
 }
 
-function answerMatchesResponse(
-	parsedAnswer: DecisionAnswerProjection,
-	response: DecisionResponseProjection,
-): boolean {
-	if (parsedAnswer.kind !== response.kind) return false;
-	if (parsedAnswer.kind === "text" && response.kind === "text") {
-		const length = bytes(parsedAnswer.value);
-		return length >= response.minBytes && length <= response.maxBytes;
-	}
-	if (parsedAnswer.kind === "select" && response.kind === "select") {
-		const optionIds = new Set(response.options.map((option) => option.id));
-		return (
-			parsedAnswer.optionIds.length >= response.minSelections &&
-			parsedAnswer.optionIds.length <= response.maxSelections &&
-			parsedAnswer.optionIds.every((optionId) => optionIds.has(optionId))
-		);
-	}
-	return false;
-}
-
 function interactionRecord(
 	value: unknown,
 	participant?: string,
@@ -401,7 +382,7 @@ function interactionRecord(
 		if (
 			!receipt ||
 			!parsedAnswer ||
-			!answerMatchesResponse(parsedAnswer, parsedResponse) ||
+			!answerFitsResponse(parsedAnswer, parsedResponse) ||
 			!reference(receipt.answeredBy) ||
 			!timestamp(receipt.answeredAtMs)
 		) {
