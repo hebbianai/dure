@@ -75,8 +75,8 @@ struct Code {
     label: String,
     /// `None` until a phone redeems it.
     redeemed_by: Option<RedemptionId>,
-    /// When the code is forgotten. Redeeming it moves this to the end of the
-    /// time to repeat.
+    /// When the code is forgotten. A repeat after that is answered from the
+    /// device list.
     until: Moment,
 }
 
@@ -224,7 +224,6 @@ impl PairingCodes {
                     repeat,
                 )?;
                 code.redeemed_by = Some(name.clone());
-                code.until = now.after(REPEAT_WINDOW);
                 Ok(device)
             }
             // Redeemed already, here or before this hub started: the same
