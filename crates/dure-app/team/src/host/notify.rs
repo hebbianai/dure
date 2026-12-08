@@ -29,7 +29,8 @@ pub struct Notice {
     pub message: Message,
     /// The devices of theirs it may go to, when they read the conversation
     /// on some of their devices only. Nothing of it goes to any other.
-    /// `None` when it may go to any device of theirs.
+    /// `None` when it may go to any device of theirs that is in use. One that
+    /// was revoked or ran out gets nothing, in either case.
     pub devices: Option<Vec<DeviceId>>,
 }
 
@@ -164,7 +165,7 @@ impl Draft<'_> {
         on: bool,
     ) -> Result<Reply, Refusal> {
         self.conversation_for(person, action::CONVERSATION_READ, conversation)?;
-        let root = self.thread_of(conversation, seq)?;
+        let root = self.host.thread_of(conversation, seq)?;
         // A "no" is recorded though they do not follow yet: it holds when
         // they reply later. A "yes" from whoever started the thread needs
         // no row.
