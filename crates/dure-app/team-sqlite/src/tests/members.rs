@@ -636,3 +636,48 @@ async fn a_personal_organization_is_its_person_s() {
         Some(principal("prn-mina"))
     );
 }
+
+/// What is to be done once a request is stored reaches whoever runs the
+/// organization, with what was stored: when it is founded, and after, also
+/// when nothing was changed. That is how a removed member's connections
+/// are closed.
+#[tokio::test]
+async fn whoever_runs_the_organization_is_told_what_to_do() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let ports = crate::store::Ports {
+        stored: Box::new({
+            let told = told.clone();
+            move |stored| told.lock().expect("told").push(stored)
+        }),
+        ..quiet_ports()
+    };
+    let close = |device: &str| dure_team::host::Effect::CloseConnections {
+        devices: vec![device_id(device)],
+    };
+    let founding = transitions().remove(0);
+    let made = TeamStore::found(directory.path(), org(HARBOR), ports, {
+        let (changes, effects) = (founding.clone(), vec![close("mdev-one")]);
+        move |_, _| Served {
+            answer: Ok(()),
+            changes,
+            effects,
+        }
+    });
+    let (store, ()) = made.await.expect("stored").expect("founded");
+    let served = store.serve(move |_, _| Served {
+        answer: Ok(()),
+        changes: Vec::new(),
+        effects: vec![close("mdev-two")],
+    });
+    served.await.expect("served").expect("answered");
+    let stored = crate::store::Stored {
+        changes: founding,
+        effects: vec![close("mdev-one")],
+    };
+    let closed = crate::store::Stored {
+        changes: Vec::new(),
+        effects: vec![close("mdev-two")],
+    };
+    assert_eq!(*told.lock().expect("told"), vec![stored, closed]);
+}

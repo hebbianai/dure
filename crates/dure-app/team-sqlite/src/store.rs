@@ -117,18 +117,25 @@ impl TeamStore {
                     route: &ports.route,
                 };
                 let Served {
-                    answer, changes, ..
+                    answer,
+                    changes,
+                    effects,
                 } = decide(&host, &mut RandomIds);
                 facts.finish()?;
-                if answer.is_ok() {
-                    apply(connection, &organization, &changes)?;
-                }
-                Ok(answer)
+                Ok(match answer {
+                    Ok(made) => {
+                        apply(connection, &organization, &changes)?;
+                        Ok((made, Stored { changes, effects }))
+                    }
+                    Err(refusal) => Err(refusal),
+                })
             };
             let made = file::create(&directory, first)?;
-            Ok(made.map(|(connection, answer)| {
-                let organization = Organization::new(connection, organization, directory, ports);
-                (organization, answer)
+            Ok(made.map(|(connection, (made, stored))| {
+                let mut organization =
+                    Organization::new(connection, organization, directory, ports);
+                organization.tell(stored);
+                (organization, made)
             }))
         })
         .await
@@ -327,13 +334,17 @@ impl Organization {
             // SQLite next does the same by itself.
             let _ = file::forget(&self.connection);
         }
-        if !changes.is_empty() || !effects.is_empty() {
-            // It is stored. A fault of whoever is told of it is not this
-            // request's.
-            let tell = || (self.ports.stored)(Stored { changes, effects });
+        self.tell(Stored { changes, effects });
+        Ok(answer)
+    }
+
+    /// Tells whoever runs the organization what a request stored, once it
+    /// is. A fault of theirs is not the request's.
+    fn tell(&mut self, stored: Stored) {
+        if !stored.changes.is_empty() || !stored.effects.is_empty() {
+            let tell = || (self.ports.stored)(stored);
             let _ = catch_unwind(AssertUnwindSafe(tell));
         }
-        Ok(answer)
     }
 }
 
