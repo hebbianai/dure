@@ -21,8 +21,13 @@ use dure_team::resource::{ResourceRef, Scope};
 use dure_team::retention::Retention;
 use rusqlite::{Connection, params};
 
+use dure_team::id::{Handle, InviteId};
+use dure_team::identity::{self, EntryHash, LogHead, LoggedPerson, Membership, PublicKey};
+use dure_team::member::{Charter, Device, Invite, Person};
+
 use crate::disk::Floors;
 use crate::error::StoreError;
+use crate::member;
 use crate::row::{self, bound};
 use crate::statement as sql;
 
@@ -251,7 +256,82 @@ impl PolicyFacts for Facts<'_> {
     }
 }
 
+impl Membership for Facts<'_> {
+    fn head(&self) -> LogHead {
+        let head = self.found(member::head(self.connection));
+        head.unwrap_or(LogHead::START)
+    }
+
+    fn hash_at(&self, seq: u64) -> Option<EntryHash> {
+        self.found(member::hash_at(self.connection, seq))
+    }
+
+    fn person(&self, principal: &PrincipalId) -> Option<LoggedPerson> {
+        self.found(member::logged(self.connection, principal))
+    }
+
+    fn key_was_given(&self, key: &PublicKey) -> bool {
+        self.found(member::key_was_given(self.connection, key))
+    }
+
+    fn has_other_owner(&self, person: &PrincipalId) -> bool {
+        self.found(member::has_other_owner(self.connection, person))
+    }
+}
+
 impl HostFacts for Facts<'_> {
+    fn charter(&self) -> Option<Charter> {
+        self.found(member::charter(self.connection))
+    }
+
+    fn person_record(&self, id: &PrincipalId) -> Option<Person> {
+        self.found(member::person(self.connection, id))
+    }
+
+    fn person_called(&self, handle: &Handle) -> Option<PrincipalId> {
+        self.found(member::person_called(self.connection, handle))
+    }
+
+    fn uncertified(&self, after: Option<&PrincipalId>, limit: usize) -> Vec<Person> {
+        self.found(member::uncertified(self.connection, after, limit))
+    }
+
+    fn membership_after(&self, seq: u64, limit: usize) -> Vec<identity::LogEntry> {
+        self.found(member::membership_after(self.connection, seq, limit))
+    }
+
+    fn superseded(&self, hash: &EntryHash) -> Option<identity::LogEntry> {
+        self.found(member::superseded(self.connection, hash))
+    }
+
+    fn superseded_after(&self, count: u64, limit: usize) -> Vec<identity::LogEntry> {
+        self.found(member::superseded_after(self.connection, count, limit))
+    }
+
+    fn superseded_by(&self, sender: &PrincipalId) -> u64 {
+        self.found(member::superseded_by(self.connection, sender))
+    }
+
+    fn device_record(&self, id: &DeviceId) -> Option<Device> {
+        self.found(member::device(self.connection, id))
+    }
+
+    fn key_holder(&self, key: &PublicKey) -> Option<PrincipalId> {
+        self.found(member::key_holder(self.connection, key))
+    }
+
+    fn invite(&self, id: &InviteId) -> Option<Invite> {
+        self.found(member::invite(self.connection, id))
+    }
+
+    fn invite_by_key(&self, key: &PublicKey) -> Option<Invite> {
+        self.found(member::invite_by_key(self.connection, key))
+    }
+
+    fn open_invites(&self, now_ms: i64, limit: usize) -> usize {
+        self.found(member::open_invites(self.connection, now_ms, limit))
+    }
+
     fn devices_of(&self, principal: &PrincipalId, limit: usize) -> Vec<DeviceId> {
         let values = params![principal.as_str(), bound(limit)];
         self.found(sql::DEVICES_IN_USE.many(self.connection, values, row::id))

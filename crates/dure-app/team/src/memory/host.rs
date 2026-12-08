@@ -2,7 +2,6 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -144,7 +143,7 @@ impl MemoryHost {
             membership: Vec::new(),
             superseded: Vec::new(),
             invites: BTreeMap::new(),
-            keys: Handed(Rc::new(NoKeys)),
+            keys: Handed(Arc::new(NoKeys)),
             route: Route {
                 server_id: "team-hub".to_string(),
                 relay: "relay.example:443".to_string(),
@@ -174,7 +173,7 @@ impl MemoryHost {
     }
 
     /// Checks signatures with `keys`, in place of believing none.
-    pub fn with_keys(self, keys: Rc<dyn IdentityKeys>) -> Self {
+    pub fn with_keys(self, keys: Arc<dyn IdentityKeys + Send + Sync>) -> Self {
         Self {
             keys: Handed(keys),
             ..self

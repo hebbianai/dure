@@ -4,8 +4,7 @@
 
 use super::audit::{Request, witnessed};
 use super::{
-    Answer, Caller, Change, Command, Effect, Host, IdSource, Query, Refusal, Reply, answer,
-    decide,
+    Answer, Caller, Change, Command, Effect, Host, IdSource, Query, Refusal, Reply, answer, decide,
 };
 
 /// What one request comes to: the answer, the changes to store with it, and

@@ -1,7 +1,7 @@
 //! What a host in memory checks signatures with.
 
 use std::fmt;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::identity::{IdentityKeys, KeyUnavailable, PublicKey, Signature, SigningInput};
 
@@ -23,7 +23,7 @@ impl IdentityKeys for NoKeys {
 
 /// The keys a host in memory was handed.
 #[derive(Clone)]
-pub(super) struct Handed(pub(super) Rc<dyn IdentityKeys>);
+pub(super) struct Handed(pub(super) Arc<dyn IdentityKeys + Send + Sync>);
 
 impl fmt::Debug for Handed {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
