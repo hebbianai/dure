@@ -1074,7 +1074,7 @@ fn serve_one(
 
     // 연결마다 목록을 다시 읽는다. 켤 때 찍은 스냅샷을 들고 있으면 취소가 앱을
     // 다시 켤 때까지 반영되지 않는다 — `devices` 모듈 주석 참조.
-    let devices = match registry.load() {
+    let devices = match registry.snapshot() {
         Ok(devices) => devices,
         Err(error) => {
             // 목록을 읽지 못하면 아무도 통과하지 못한다. 조용히 실패하면
@@ -1086,8 +1086,15 @@ fn serve_one(
         }
     };
 
-    let Ok(hello) = listener::authenticate(hello, &devices) else {
-        return;
+    let hello = match listener::authenticate(hello, &devices) {
+        Ok(hello) => hello,
+        // 이유를 돌려주지 않는다 — 붙어 보는 것만으로 어떤 기기가 등록돼 있는지
+        // 알 수 있게 되는 것을 막는다(`listener` 모듈 주석). Only a phone this
+        // hub removed, and that asked, hears that it was removed.
+        Err(error) => {
+            listener::end_unaccepted(tls, &error);
+            return;
+        }
     };
     admitted(hello.device);
     if hello

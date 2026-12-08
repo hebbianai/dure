@@ -65,6 +65,8 @@ dure-provider-adapter = { path = "../crates/dure-app/provider-adapter" }
 dure-provider-profile = { path = "../crates/dure-app/provider-profile" }
 dure-session-runtime = { path = "../crates/dure-app/session-runtime" }
 dure-source-control = { path = "../crates/dure-app/source-control" }
+# A member device reaches its organizations' host as the phone reaches its hub.
+dure-hub-client = { path = "../crates/dure-hub-client" }
 # 폰과 이 앱이 주고받는 문서의 모양. 폰 쪽(`mobile/src-tauri`)도 같은 크레이트를
 # 링크한다 — 두 벌로 두면 필드 순서 하나가 갈려도 책상에서 폰을 들고서야 드러난다.
 dure-hub-protocol = { path = "../crates/dure-hub-protocol" }

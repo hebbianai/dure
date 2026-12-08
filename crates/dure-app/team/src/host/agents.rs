@@ -168,8 +168,11 @@ impl Draft<'_> {
         self.allow(actor, action::AGENT_MANAGE, &self.host.agent_ref(agent))?;
         let seat = self.host.conversation_ref(conversation);
         // Where the agent has no seat there is nothing to take, and nothing
-        // is said of the place: not that it exists, nor what it is.
-        if !self.holds(agent, role::AGENT_SEAT, &seat) {
+        // is said of the place: not that it exists, nor what it is. A seat
+        // that ran out is taken too, with what stands beside it.
+        let gives = [role::AGENT_SEAT, role::AGENT_UPLOADER].map(role::of);
+        let rows = self.host.facts.own_rows(agent, &seat);
+        if !rows.iter().any(|row| gives.contains(&row.role)) {
             return Ok(Reply::Done);
         }
         // A direct conversation keeps its two parties.

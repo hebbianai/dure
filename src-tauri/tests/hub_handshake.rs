@@ -115,8 +115,8 @@ fn start_hub(devices: Vec<identity::DeviceToken>) -> Hub {
     let handle = std::thread::spawn(move || {
         let (stream, _) = socket.accept().map_err(|error| error.to_string())?;
         let mut tls = listener::accept_tls(stream, config).map_err(|error| error.to_string())?;
-        match listener::read_hello(&mut tls)
-            .and_then(|hello| listener::authenticate(hello, &devices))
+        let list = dure_phone_hub::devices::DeviceList::from(devices);
+        match listener::read_hello(&mut tls).and_then(|hello| listener::authenticate(hello, &list))
         {
             Ok(hello) => {
                 let device = hello.device.clone();

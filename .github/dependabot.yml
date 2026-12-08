@@ -60,6 +60,7 @@ updates:
       - /crates/dure-relay
       - /crates/dure-hub-protocol
       - /crates/dure-hub-client
+      - /crates/dure-team-qa
       - /crates/dure-feedback-intake
       - /crates/hebbian-bounded-process
       - /crates/hebbian-process-sampler

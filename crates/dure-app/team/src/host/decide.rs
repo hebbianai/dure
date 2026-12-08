@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use super::log::logged;
+use super::log::with_log;
 use super::post::Posting;
 use super::staged::Staged;
 use super::{Caller, Change, Command, Host, IdSource, Outcome, Refusal, Reply, Settlement};
@@ -60,17 +60,7 @@ impl Draft<'_> {
                 .into_iter()
                 .map(|(key, counter)| Change::Count { key, counter }),
         );
-        let entries: Vec<Change> = self
-            .changes
-            .iter()
-            .filter_map(|change| logged(self.host.policy, change))
-            .map(|happened| Change::Log {
-                at_ms: self.context.now_ms,
-                happened,
-            })
-            .collect();
-        self.changes.extend(entries);
-        self.changes
+        with_log(self.host.policy, self.changes, self.context.now_ms)
     }
 
     fn carry_out(&mut self, command: &Command) -> Result<Reply, Refusal> {
@@ -100,6 +90,10 @@ impl Draft<'_> {
             Command::OpenDm { id, with, via } => self.open_dm(&self.actor()?, id, with, via),
             Command::Join { conversation } => self.join(&self.actor()?, conversation),
             Command::Leave { conversation } => self.leave(&self.actor()?, conversation),
+            Command::AddMember {
+                conversation,
+                person,
+            } => self.add_member(&self.actor()?, conversation, person),
             Command::SeatAgent {
                 conversation,
                 agent,
@@ -131,7 +125,7 @@ impl Draft<'_> {
                 conversation,
                 seq,
                 body,
-            } => self.edit(&self.actor()?, conversation, *seq, body),
+            } => self.edit(&self.host.asked(self.caller)?, conversation, *seq, body),
             Command::Delete { conversation, seq } => self.remove(
                 &self.actor()?,
                 conversation,
@@ -180,6 +174,9 @@ impl Draft<'_> {
                 seq,
                 on,
             } => self.follow_thread(&self.themselves()?, conversation, *seq, *on),
+            Command::SetRetention { conversation, to } => {
+                self.set_retention(&self.actor()?, conversation.as_ref(), to.as_ref())
+            }
             Command::SetLimit { limit, place, to } => {
                 self.set_limit(&self.actor()?, limit, place, to.as_ref())
             }
@@ -265,7 +262,8 @@ impl Draft<'_> {
         )
     }
 
-    /// Whether `principal` holds `name` on `on` by a stored row of its own.
+    /// Whether `principal` holds `name` on `on` by a row of its own that has
+    /// not run out.
     pub(super) fn holds(
         &self,
         principal: &PrincipalId,
@@ -277,7 +275,11 @@ impl Draft<'_> {
             .facts
             .own_rows(principal, on)
             .iter()
-            .any(|row| row.role == role)
+            .filter(|row| row.role == role)
+            .any(|row| {
+                let until = row.condition.expires_at_ms;
+                until.is_none_or(|until| until > self.context.now_ms)
+            })
     }
 
     /// Revokes the rows of `principal` on `on` that give one of `names`.
@@ -293,6 +295,13 @@ impl Draft<'_> {
                 self.changes.push(Change::RevokeRelation(row));
             }
         }
+    }
+
+    pub(super) fn is_person(&self, principal: &PrincipalId) -> bool {
+        self.host
+            .facts
+            .principal(principal)
+            .is_some_and(|facts| facts.kind.is(PrincipalKind::PERSON))
     }
 
     pub(super) fn is_agent(&self, principal: &PrincipalId) -> bool {
@@ -328,12 +337,20 @@ impl Draft<'_> {
             .host
             .delivery_of(Some(&self.caller.principal), delivery)?;
         self.host.represents(self.caller, &found.principal)?;
-        // Settled once. Saying it again changes nothing.
-        if found.state == DeliveryState::Pending {
-            let state = match settlement {
-                Settlement::Taken => DeliveryState::Taken,
-                Settlement::Refused => DeliveryState::Refused,
-            };
+        let state = match settlement {
+            Settlement::Taken => DeliveryState::Taken,
+            Settlement::Refused => DeliveryState::Refused,
+        };
+        // Settled once. Saying it again changes nothing. One that the host
+        // withdrew may have been taken before: its message was deleted while
+        // the word that it was taken was lost on the way. The agent has it,
+        // and works for who sent it.
+        let open = match found.state {
+            DeliveryState::Pending => true,
+            DeliveryState::Cancelled => state == DeliveryState::Taken,
+            _ => false,
+        };
+        if open {
             self.changes.push(Change::SettleDelivery {
                 id: delivery.clone(),
                 state,

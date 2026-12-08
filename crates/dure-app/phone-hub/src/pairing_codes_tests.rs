@@ -183,10 +183,11 @@ fn a_hub_without_codes_refuses_every_secret() {
     assert!(is_clean_close(&answer), "{answer:?}");
 }
 
-/// Phones delete a saved pairing on a clean close, so only a refused
-/// redemption may end with one (#1413).
+/// Phones delete a saved pairing on a clean close. Besides a refused
+/// redemption, only a phone this hub removed, and that asked to be told, gets
+/// one (#1413): an unknown token or a greeting the hub cannot read never does.
 #[test]
-fn only_a_refused_redemption_ends_with_a_clean_close() {
+fn a_greeting_the_hub_cannot_take_ends_without_a_clean_close() {
     let hub = hub();
     let unknown_token = greet(&hub, &"A".repeat(43));
     assert!(is_lost_connection(&unknown_token), "{unknown_token:?}");
@@ -229,15 +230,15 @@ fn removing_a_device_also_takes_its_code_away() {
 
     // Before anyone redeemed it.
     let unused = hub.codes.draw("My phone".into()).unwrap();
-    assert!(hub.codes.revoke(&registry, &unused.device_id).unwrap());
-    assert!(!hub.codes.revoke(&registry, &unused.device_id).unwrap());
+    assert!(hub.codes.revoke(registry, &unused.device_id).unwrap());
+    assert!(!hub.codes.revoke(registry, &unused.device_id).unwrap());
     let late = redeem(&hub, &unused.secret, "name-1", "Phone");
     assert!(is_clean_close(&late), "{late:?}");
 
     // And after: the phone that redeemed it cannot come back with it.
     let used = hub.codes.draw("My phone".into()).unwrap();
     let (device_id, token) = redeem(&hub, &used.secret, "name-1", "Phone").unwrap();
-    assert!(hub.codes.revoke(&registry, &device_id).unwrap());
+    assert!(hub.codes.revoke(registry, &device_id).unwrap());
     let again = redeem(&hub, &used.secret, "name-1", "Phone");
     assert!(is_clean_close(&again), "{again:?}");
     assert!(greet(&hub, &token).is_err());
@@ -389,7 +390,7 @@ fn only_a_code_nobody_redeemed_is_taken_back() {
 
     let unused = hub.codes.draw("My phone".into()).unwrap();
     assert_eq!(
-        hub.codes.withdraw(&registry, &unused.device_id).unwrap(),
+        hub.codes.withdraw(registry, &unused.device_id).unwrap(),
         Withdrawal::Withdrawn
     );
     let late = redeem(&hub, &unused.secret, "name-1", "Phone");
@@ -398,7 +399,7 @@ fn only_a_code_nobody_redeemed_is_taken_back() {
     let used = hub.codes.draw("My phone".into()).unwrap();
     let (_, token) = redeem(&hub, &used.secret, "name-1", "Phone").unwrap();
     assert_eq!(
-        hub.codes.withdraw(&registry, &used.device_id).unwrap(),
+        hub.codes.withdraw(registry, &used.device_id).unwrap(),
         Withdrawal::Redeemed
     );
     assert_eq!(greet(&hub, &token).unwrap(), used.device_id);
@@ -409,13 +410,13 @@ fn only_a_code_nobody_redeemed_is_taken_back() {
     );
 
     assert_eq!(
-        hub.codes.withdraw(&registry, "device_unknown").unwrap(),
+        hub.codes.withdraw(registry, "device_unknown").unwrap(),
         Withdrawal::Gone
     );
     // Forgotten by a hub that started again, but on the list.
     let restarted = PairingCodes::default();
     assert_eq!(
-        restarted.withdraw(&registry, &used.device_id).unwrap(),
+        restarted.withdraw(registry, &used.device_id).unwrap(),
         Withdrawal::Redeemed
     );
     assert_eq!(hub.devices(), ["test phone", "Phone"]);
