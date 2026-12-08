@@ -370,7 +370,7 @@ pub(crate) fn check_line(line: &str, max_bytes: usize) -> Result<(), &'static st
 /// keep two from looking alike. It keeps out what has no place in any name:
 /// characters that are never drawn, that turn the reading direction, or that
 /// draw a blank.
-pub(crate) fn check_called(name: &str) -> Result<(), &'static str> {
+pub fn check_called(name: &str) -> Result<(), &'static str> {
     check_line(name, MAX_NAME_BYTES)?;
     if name.chars().any(is_unseen)
         || name
@@ -401,7 +401,7 @@ fn is_unseen(character: char) -> bool {
             | '\u{3164}'
             | '\u{feff}'
             | '\u{ffa0}'
-            | '\u{fff0}'..='\u{fff8}'
+            | '\u{fff0}'..='\u{fffc}'
             | '\u{1bca0}'..='\u{1bca3}'
             | '\u{1d173}'..='\u{1d17a}'
             | '\u{e0000}'..='\u{e0fff}'
@@ -460,6 +460,7 @@ mod tests {
             '\u{3164}',
             '\u{feff}',
             '\u{ffa0}',
+            '\u{fffc}',
             '\u{e0061}',
         ] {
             let named = format!("Mi{unseen}na");

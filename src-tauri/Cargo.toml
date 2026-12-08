@@ -143,7 +143,11 @@ objc2-foundation = { version = "0.3", features = [
   "NSGeometry",
   "NSData",
   "NSDictionary",
+  "NSUserDefaults",
 ] }
+# The presence prompt before a management command is signed
+# (`src/team/presence_macos.rs`).
+objc2-local-authentication = { version = "0.3.2", default-features = false, features = ["std", "block2", "LAContext", "LAError"] }
 objc2-user-notifications = "0.3.2"
 
 [dev-dependencies]

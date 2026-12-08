@@ -366,6 +366,61 @@ fn an_entry_is_taken_for_what_it_says_and_where_it_stands() {
     team.remove("mina", "vera");
 }
 
+/// An app asks about a change before anyone signs it, and is told what it
+/// would be told about the entry its signer makes of it.
+#[test]
+fn a_change_is_judged_before_it_is_signed_as_it_is_after() {
+    let mut team = team();
+    team.add("ada", "organization.owner");
+    team.add("eli", "organization.member");
+    team.remove("mina", "eli");
+    let log = team.log_read_by("mina");
+    let root_key = TestKeys::public("mina person");
+    let trust = Trust {
+        organization: &org(HARBOR),
+        root_key: &root_key,
+        log: &log,
+        keys: &TestKeys::default(),
+    };
+    let removal = |by: &str, name: &str| Change::Removal {
+        by: team.id(by),
+        departed: team.departed(name),
+    };
+    let letting_in = |by: &str, name: &str, key: &str| {
+        let person = log.person(&team.id("theo")).expect("is in");
+        let mut member = person.member;
+        member.principal = support::world::principal(&format!("prn-{name}"));
+        member.person_key = TestKeys::public(key);
+        let by = team.id(by);
+        Change::Member { by, member }
+    };
+    let leave = |name: &str| Change::Leave {
+        departed: team.departed(name),
+    };
+    let mut allowed = 0;
+    for (signer, change) in [
+        ("mina", removal("mina", "vera")),
+        ("ada", removal("ada", "mina")),
+        ("mina", removal("mina", "mina")),
+        ("mina", removal("mina", "eli")),
+        ("theo", removal("theo", "vera")),
+        ("mina", letting_in("mina", "new", "new person")),
+        ("mina", letting_in("mina", "new", "theo person")),
+        ("vera", letting_in("vera", "new", "new person")),
+        ("theo", leave("theo")),
+        ("eli", leave("eli")),
+    ] {
+        let before = trust.may_change(&change);
+        let entry = entry(&format!("{signer} person"), log.head(), change.clone());
+        let after = trust.next_entry(&entry).map(|_| ());
+        assert_eq!(before, after, "{signer} {change:?}");
+        allowed += usize::from(before.is_ok());
+    }
+    assert_eq!(allowed, 4);
+    // Nobody can sign a change this build does not know.
+    assert!(trust.may_change(&Change::Unknown).is_err());
+}
+
 /// Whoever only waits is not in the log, so nothing there says they are gone.
 #[test]
 fn someone_who_waits_is_not_removed() {
