@@ -920,3 +920,26 @@ async fn only_a_seal_is_carried_as_one() {
     ));
     host.close().await;
 }
+
+/// A creation that stopped half way takes no place of its own when it is
+/// asked for again: a full host makes it again in the place it held.
+#[tokio::test]
+async fn a_creation_made_again_takes_the_place_it_held() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let host = host(dure_home.path(), fixed(NOW)).await;
+    for _ in 1..super::host::MAX_HOSTED {
+        organization(&host).await;
+    }
+    let asked = client();
+    let home = TeamHome::in_dure_home(dure_home.path());
+    let (_, directory) = home.make_new().unwrap();
+    let created = super::home::Created {
+        client_id: asked.clone(),
+        at_ms: NOW,
+    };
+    home.record_created(&directory, &created).unwrap();
+
+    host.create(asked, founding()).await.unwrap().unwrap();
+    assert_eq!(host.list().await.unwrap().len(), super::host::MAX_HOSTED);
+    host.close().await;
+}

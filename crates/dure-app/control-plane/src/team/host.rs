@@ -214,6 +214,7 @@ impl TeamHost {
         let route = self.route().ok_or(TeamHostError::NoRoute)?;
         self.sweep().await;
         let kept = self.home.kept().map_err(TeamHostError::Storage)?;
+        let mut hosted = kept.len();
         for organization in &kept {
             let asked = self
                 .home
@@ -224,12 +225,15 @@ impl TeamHost {
                 match self.founded(organization).await {
                     // Its making stopped before it held anything: nobody was
                     // answered, and it is made again.
-                    Err(TeamHostError::Unfounded) => self.remove(organization).await?,
+                    Err(TeamHostError::Unfounded) => {
+                        self.remove(organization).await?;
+                        hosted -= 1;
+                    }
                     found => return found.map(Ok),
                 }
             }
         }
-        if kept.len() >= MAX_HOSTED {
+        if hosted >= MAX_HOSTED {
             return Err(TeamHostError::TooMany);
         }
         let (organization, directory) = self.home.make_new().map_err(TeamHostError::Storage)?;
