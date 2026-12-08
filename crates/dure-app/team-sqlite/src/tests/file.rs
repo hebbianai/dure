@@ -419,3 +419,22 @@ async fn whose_an_organization_is_is_kept() {
     let found = look(&store, |facts| facts.organization(&org("org-mina"))).await;
     assert_eq!(found.expect("looked up"), Some(personal));
 }
+
+/// A file that is put back as it was is asked for new ids again. It gives
+/// none that the later file gave.
+#[tokio::test]
+async fn a_restored_file_gives_no_id_again() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let store = harbor(&directory).await;
+    let restored = crashed(&directory);
+    let restored = open(&restored, HARBOR).await.expect("opened");
+    let mut made = Vec::new();
+    for store in [&store, &restored] {
+        let served = store.run(caller("prn-mina", NOW), channel("general")).await;
+        let Ok(Reply::Conversation { id }) = served.expect("served") else {
+            panic!("general is made");
+        };
+        made.push(id);
+    }
+    assert_ne!(made[0], made[1]);
+}

@@ -1,15 +1,13 @@
 //! Harbor, held twice: by the in-memory host, which is the contract, and by
 //! this store.
 
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 
 use dure_team::conversation::Visibility;
-use dure_team::host::{
-    Answer, Caller, Change, Command, HostFacts, IdSource, Query, Refusal, Reply, Served,
-};
+use dure_team::host::{Answer, Caller, Change, Command, HostFacts, Query, Refusal, Reply, Served};
 use dure_team::id::{
-    AttachmentId, ClientId, DeliveryId, DeviceId, OrgId, PrincipalId, PrincipalKind, RelationId,
-    ResourceId, ResourceKind, RoleName,
+    ClientId, DeviceId, OrgId, PrincipalId, PrincipalKind, RelationId, ResourceId, ResourceKind,
+    RoleName,
 };
 use dure_team::memory::{Ids, MemoryHost};
 use dure_team::policy::{Condition, Context, Policy, RelationRow, SetRef, Subject};
@@ -198,46 +196,9 @@ pub(super) fn post(conversation: &ResourceId, thread: Option<u64>, body: &str) -
     }
 }
 
-/// Ids that go on counting when the store they are for is opened again.
-#[derive(Clone, Default)]
-struct SharedIds(Arc<Mutex<Ids>>);
-
-impl SharedIds {
-    fn ids(&self) -> MutexGuard<'_, Ids> {
-        self.0.lock().expect("no id was half made")
-    }
-}
-
-impl IdSource for SharedIds {
-    fn relation(&mut self) -> RelationId {
-        self.ids().relation()
-    }
-
-    fn conversation(&mut self) -> ResourceId {
-        self.ids().conversation()
-    }
-
-    fn principal(&mut self) -> PrincipalId {
-        self.ids().principal()
-    }
-
-    fn message(&mut self) -> ResourceId {
-        self.ids().message()
-    }
-
-    fn delivery(&mut self) -> DeliveryId {
-        self.ids().delivery()
-    }
-
-    fn attachment(&mut self) -> AttachmentId {
-        self.ids().attachment()
-    }
-}
-
 /// Whoever runs Harbor, and what they were told was stored.
 #[derive(Clone, Default)]
 pub(super) struct Runner {
-    ids: SharedIds,
     told: Arc<Mutex<Vec<Change>>>,
 }
 
@@ -245,7 +206,6 @@ impl Runner {
     pub(super) fn ports(&self) -> Ports {
         let told = self.told.clone();
         Ports {
-            ids: Box::new(self.ids.clone()),
             stored: Box::new(move |changes| {
                 told.lock().expect("no test fails here").extend(changes);
             }),
@@ -275,6 +235,13 @@ pub(super) async fn harbor_run_by(directory: &TempDir, runner: &Runner) -> TeamS
     store.with(|harbor| seed(&harbor.connection)).await;
     stored(&store, founding()).await.expect("the first rows");
     store
+}
+
+/// Has a store count its ids. Each copy of `ids` goes on from the same
+/// count.
+fn count_with(ids: &Ids) -> impl FnOnce(&mut Organization) + Send + use<> {
+    let ids = Box::new(ids.clone());
+    move |harbor| harbor.ids = ids
 }
 
 /// Lets a test that stores thousands of things not wait for the disk.
@@ -355,6 +322,7 @@ pub(super) struct Both {
     pub(super) store: TeamStore,
     pub(super) directory: TempDir,
     runner: Runner,
+    ids: Ids,
     alerted: usize,
 }
 
@@ -364,6 +332,10 @@ impl Both {
         let runner = Runner::default();
         let store = harbor_run_by(&directory, &runner).await;
         runner.told();
+        // Both count their ids alike, so that what they make can be
+        // compared.
+        let ids = Ids::default();
+        store.with(count_with(&ids)).await;
         let organization = OrganizationFacts {
             kind: OrganizationKind::Team,
             person: None,
@@ -389,6 +361,7 @@ impl Both {
             store,
             directory,
             runner,
+            ids,
             alerted: 0,
         }
     }
@@ -464,9 +437,11 @@ impl Both {
     /// Closes the file and opens it again.
     pub(super) async fn reopen(&mut self) {
         self.store.clone().close().await.expect("closed");
-        self.store = TeamStore::open(self.directory.path(), org(HARBOR), self.runner.ports())
+        let ports = self.runner.ports();
+        self.store = TeamStore::open(self.directory.path(), org(HARBOR), ports)
             .await
             .expect("opened again");
         in_a_hurry(&self.store).await;
+        self.store.with(count_with(&self.ids)).await;
     }
 }

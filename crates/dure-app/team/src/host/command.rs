@@ -579,6 +579,10 @@ pub struct Outcome {
 
 /// Where new ids come from. The store's adapter makes them; a transition
 /// never invents one, so the same inputs always give the same outcome.
+///
+/// They are random, at least 128 bits each, and not counted: a host that was
+/// restored from an older copy must not give an id again that it gave after
+/// the copy was made.
 pub trait IdSource {
     fn relation(&mut self) -> RelationId;
     fn conversation(&mut self) -> ResourceId;
