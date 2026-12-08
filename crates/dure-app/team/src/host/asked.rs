@@ -4,7 +4,7 @@
 //! other than a write would be carried out as.
 
 use super::{Caller, Host, Refusal};
-use crate::conversation::{DeliveryState, Sender};
+use crate::conversation::{Delivery, DeliveryState, Sender};
 use crate::id::{DeliveryId, PrincipalId, PrincipalKind};
 use crate::names::action;
 use crate::policy::Actor;
@@ -64,6 +64,21 @@ impl Host<'_> {
         Ok(())
     }
 
+    /// The delivery `id`, for the person whose agent it went to. Anyone
+    /// else's is as unknown as one that does not exist: which deliveries
+    /// there are says how much reached agents, in conversations the asker
+    /// may read nothing of.
+    pub(super) fn delivery_of(
+        &self,
+        owner: Option<&PrincipalId>,
+        id: &DeliveryId,
+    ) -> Result<Delivery, Refusal> {
+        self.facts
+            .delivery(id)
+            .filter(|found| owner.is_some() && self.owner_of(&found.principal).as_ref() == owner)
+            .ok_or(Refusal::UnknownDelivery)
+    }
+
     /// Who sent the delivery an agent's turn started with. The delivery
     /// must have gone to an agent of the same owner: the agent itself, or
     /// the one whose turn it was started in. And its backend must have
@@ -71,14 +86,7 @@ impl Host<'_> {
     /// reached no agent, so no turn started with it and nothing is done in
     /// its sender's name.
     fn started_by(&self, agent: &PrincipalId, delivery: &DeliveryId) -> Result<Sender, Refusal> {
-        let found = self
-            .facts
-            .delivery(delivery)
-            .ok_or(Refusal::UnknownDelivery)?;
-        let owner = self.owner_of(agent);
-        if owner.is_none() || self.owner_of(&found.principal) != owner {
-            return Err(Refusal::DeliveryNotYours);
-        }
+        let found = self.delivery_of(self.owner_of(agent).as_ref(), delivery)?;
         if found.state != DeliveryState::Taken {
             return Err(Refusal::DeliveryNotTaken);
         }
