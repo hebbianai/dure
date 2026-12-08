@@ -36,6 +36,11 @@ pub enum Happened {
         conversation: ResourceId,
         seq: u64,
     },
+    /// The reactions of a message changed.
+    Reacted {
+        conversation: ResourceId,
+        seq: u64,
+    },
     /// A principal came to hold a row of its own that lets it read the
     /// conversation: it joined, was added, or was seated.
     Entered {
@@ -60,6 +65,7 @@ impl Happened {
             | Self::Posted { conversation, .. }
             | Self::Edited { conversation, .. }
             | Self::Deleted { conversation, .. }
+            | Self::Reacted { conversation, .. }
             | Self::Entered { conversation, .. }
             | Self::Left { conversation, .. } => Some(conversation),
             Self::Unknown => None,
@@ -101,6 +107,12 @@ pub(super) fn logged(policy: &Policy, change: &Change) -> Option<Happened> {
             conversation: conversation.clone(),
             seq: *seq,
         }),
+        Change::SetReaction {
+            conversation, seq, ..
+        } => Some(Happened::Reacted {
+            conversation: conversation.clone(),
+            seq: *seq,
+        }),
         Change::AddRelation(row) => {
             place_of(policy, row).map(|(conversation, principal)| Happened::Entered {
                 conversation,
@@ -114,8 +126,10 @@ pub(super) fn logged(policy: &Policy, change: &Change) -> Option<Happened> {
             })
         }
         // Nothing a reader of a conversation sees: an agent's registration
-        // and chain, deliveries, limits and counts, read marks, the log.
+        // and chain, a file no message carries yet, deliveries, limits and
+        // counts, read marks, the log.
         Change::AddAgent { .. }
+        | Change::PutUpload(_)
         | Change::SetManagers { .. }
         | Change::AddDelivery(_)
         | Change::SettleDelivery { .. }

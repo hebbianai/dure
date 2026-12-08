@@ -4,11 +4,11 @@ use super::admit::Reach;
 use super::asked::Asked;
 use super::decide::Draft;
 use super::{Change, Refusal, Reply};
+use crate::admission::AGENT_POSTS;
 use crate::conversation::{
-    Conversation, Delivery, DeliveryState, MAX_BODY_BYTES, MAX_MENTIONS, Message, Sender,
-    check_text,
+    Conversation, Delivery, DeliveryState, MAX_MENTIONS, Message, Sender, check_body,
 };
-use crate::id::{ClientId, PrincipalId, PrincipalKind, ResourceId};
+use crate::id::{AttachmentId, ClientId, PrincipalId, PrincipalKind, ResourceId};
 use crate::names::action;
 use crate::policy::Actor;
 use crate::resource::ResourceRef;
@@ -19,6 +19,7 @@ pub(super) struct Posting<'a> {
     pub(super) thread: Option<u64>,
     pub(super) body: &'a str,
     pub(super) mentions: &'a [PrincipalId],
+    pub(super) attachments: &'a [AttachmentId],
     pub(super) client_id: &'a ClientId,
 }
 
@@ -31,15 +32,14 @@ struct Mentions {
 impl Draft<'_> {
     pub(super) fn post(&mut self, asked: &Asked, posting: &Posting<'_>) -> Result<Reply, Refusal> {
         let actor = &asked.actor;
-        let found = self.conversation(posting.conversation)?;
-        let place = self.host.conversation_ref(posting.conversation);
-        let root = self.thread_root(posting)?;
-        let posts = if root.is_some() {
+        let posts = if posting.thread.is_some() {
             action::THREAD_REPLY
         } else {
             action::MESSAGE_POST
         };
-        self.allow(actor, posts, &place)?;
+        let found = self.conversation_for(actor, posts, posting.conversation)?;
+        let place = self.host.conversation_ref(posting.conversation);
+        let root = self.thread_root(posting)?;
 
         // Sending the same message twice posts it once.
         let sent = self
@@ -56,11 +56,12 @@ impl Draft<'_> {
                 Err(Refusal::ClientIdReused)
             };
         }
-        check_text(posting.body, MAX_BODY_BYTES).map_err(Refusal::InvalidBody)?;
+        let files = self.attached(actor, posting, &place)?;
+        check_body(posting.body, !files.is_empty()).map_err(Refusal::InvalidBody)?;
 
         let mentions = self.mentions(actor, posting.mentions, &found, &place)?;
         let sender = self.sender(asked)?;
-        self.admit_post(&sender, posting.conversation)?;
+        self.admit_own(&AGENT_POSTS, &sender, posting.conversation)?;
         let reached = self.reached(actor, &found, &place, root.as_ref(), mentions.agents);
         // The message is posted whatever becomes of its deliveries: it
         // says itself which agents it did not reach.
@@ -85,6 +86,8 @@ impl Draft<'_> {
             deleted_at_ms: None,
             replies: 0,
             not_delivered: not_delivered.clone(),
+            reactions: Vec::new(),
+            attachments: files,
         }));
         for agent in delivered {
             let (home, agent_ref) = self
@@ -112,7 +115,7 @@ impl Draft<'_> {
 
     /// Who the message comes from: a person as themselves, an agent for the
     /// request its turn was started by.
-    fn sender(&self, asked: &Asked) -> Result<Sender, Refusal> {
+    pub(super) fn sender(&self, asked: &Asked) -> Result<Sender, Refusal> {
         let id = asked.actor.principal.clone();
         let author = self
             .host
@@ -161,12 +164,15 @@ impl Draft<'_> {
             agents: Vec::new(),
         };
         for mention in named {
-            if !mentions.all.contains(mention) {
-                mentions.all.push(mention.clone());
+            if mentions.all.contains(mention) {
+                continue;
             }
-        }
-        if mentions.all.len() > MAX_MENTIONS {
-            return Err(Refusal::TooManyMentions);
+            // Measured as it grows, so a list of any length costs no more
+            // to refuse than one that is one too long.
+            if mentions.all.len() == MAX_MENTIONS {
+                return Err(Refusal::TooManyMentions);
+            }
+            mentions.all.push(mention.clone());
         }
         for mention in &mentions.all {
             let target = self
@@ -230,7 +236,24 @@ impl Draft<'_> {
     }
 
     /// A message that is still there to act on.
-    fn message(&self, conversation: &ResourceId, seq: u64) -> Result<Message, Refusal> {
+    /// A message, for a caller who may read its conversation. Asked before
+    /// the message is looked for: whoever may not read there does not
+    /// learn which messages exist, or which are gone.
+    fn readable(
+        &self,
+        actor: &Actor,
+        conversation: &ResourceId,
+        seq: u64,
+    ) -> Result<Message, Refusal> {
+        self.allow(
+            actor,
+            action::CONVERSATION_READ,
+            &self.host.conversation_ref(conversation),
+        )?;
+        self.message(conversation, seq)
+    }
+
+    pub(super) fn message(&self, conversation: &ResourceId, seq: u64) -> Result<Message, Refusal> {
         self.host
             .facts
             .message(conversation, seq)
@@ -245,13 +268,13 @@ impl Draft<'_> {
         seq: u64,
         body: &str,
     ) -> Result<Reply, Refusal> {
-        let message = self.message(conversation, seq)?;
+        let message = self.readable(actor, conversation, seq)?;
         self.allow(
             actor,
             action::MESSAGE_EDIT_OWN,
             &self.host.message_ref(&message.id),
         )?;
-        check_text(body, MAX_BODY_BYTES).map_err(Refusal::InvalidBody)?;
+        check_body(body, !message.attachments.is_empty()).map_err(Refusal::InvalidBody)?;
         self.changes.push(Change::EditMessage {
             conversation: conversation.clone(),
             seq,
@@ -269,7 +292,7 @@ impl Draft<'_> {
         seq: u64,
         removing: &'static str,
     ) -> Result<Reply, Refusal> {
-        let message = self.message(conversation, seq)?;
+        let message = self.readable(actor, conversation, seq)?;
         self.allow(actor, removing, &self.host.message_ref(&message.id))?;
         self.changes.push(Change::DeleteMessage {
             conversation: conversation.clone(),
