@@ -4,13 +4,13 @@ mod support;
 
 use dure_team::conversation::{ConversationKind, Range, Visibility};
 use dure_team::host::{Answer, Command, Query, Refusal, Reply};
-use dure_team::id::{ClientId, RelationId, ResourceId, ResourceKind, RoleName};
+use dure_team::id::{ClientId, KeystoreClass, RelationId, ResourceId, ResourceKind, RoleName};
 use dure_team::policy::{
     Condition, DenyReason, MAX_LIST_PASSED, PolicyFacts, RelationRow, SetRef, Subject,
 };
 use dure_team::principal::Standing;
 use dure_team::resource::{ResourceRef, Scope};
-use support::world::{HARBOR, NOW, World, conversation, member_row, org, principal};
+use support::world::{HARBOR, NOW, World, conversation, member_row, org, principal, put_on_device};
 
 fn messages(world: &World, person: &str, query: Query) -> (Vec<u64>, bool) {
     match world.ask(person, query) {
@@ -787,6 +787,20 @@ fn who_moderates_is_read_from_the_organization_when_it_is_asked() {
     world.host.policy_facts().remove_row(&hers);
     assert_eq!(world.run("prn-mina", moderate(3)), denied);
     assert_eq!(world.run("prn-theo", moderate(3)), Ok(Reply::Done));
+}
+
+/// Someone's place in a direct conversation is theirs by what they are in the
+/// organization, and not by what their device can confirm.
+#[test]
+fn a_member_written_to_is_one_there_whatever_keeps_their_keys() {
+    let mut world = World::harbor();
+    world.channel("prn-mina", "general", Visibility::Open);
+    world.join("prn-theo", "general");
+    put_on_device(&mut world.host, "prn-zoe", KeystoreClass::OS_UNBOUND);
+    world
+        .open_dm("prn-theo", "dm-theo-zoe", &principal("prn-zoe"), "general")
+        .expect("opened");
+    world.post("prn-zoe", "dm-theo-zoe", None, "hello", &[]);
 }
 
 #[test]
