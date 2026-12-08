@@ -102,13 +102,11 @@ pub struct Greeted {
 pub fn greeted(host: &Host<'_>, device: &DeviceId) -> Result<Greeted, Refusal> {
     let found = host.facts.device_record(device);
     let uses = found.ok_or(DenyReason::Device)?.uses.saturating_add(1);
-    Ok(Greeted {
-        changes: vec![Change::UseDevice {
-            device: device.clone(),
-            uses,
-        }],
+    let changes = host.taken(vec![Change::UseDevice {
+        device: device.clone(),
         uses,
-    })
+    }])?;
+    Ok(Greeted { changes, uses })
 }
 
 impl Host<'_> {

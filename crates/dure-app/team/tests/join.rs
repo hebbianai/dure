@@ -5,8 +5,8 @@ mod support;
 
 use dure_team::conversation::{Range, Visibility};
 use dure_team::host::{
-    Answer, Command, Effect, HostFacts, HostFrame, JoinerFrame, MAX_INVITE_CONVERSATIONS, Query,
-    Refusal, Reply, RequestFrame,
+    Answer, Command, Disk, Effect, HostFacts, HostFrame, JoinerFrame, MAX_INVITE_CONVERSATIONS,
+    Query, Refusal, Reply, RequestFrame,
 };
 use dure_team::id::{DeviceKind, KeystoreClass, LimitKind, PrincipalId, ResourceId, ResourceKind};
 use dure_team::identity::{
@@ -1346,6 +1346,52 @@ fn a_personal_organization_takes_nobody_in_and_lets_nobody_out() {
         personal.opened(&policy, &theo.invite, NOW),
         Err(Refusal::Denied(DenyReason::UnknownPrincipal))
     );
+}
+
+/// On a full disk nobody comes in, and nobody's invite is spent for nothing.
+/// Whoever has to go goes, what is open can be closed, and the counts that
+/// show a key used elsewhere still rise.
+#[test]
+fn on_a_full_disk_nobody_comes_in_and_whoever_has_to_go_goes() {
+    let mut team = Team::founded("mina");
+    for member in ["theo", "zoe"] {
+        team.add(member, "organization.member");
+    }
+    let [eve, ines, vera, spare] =
+        ["eve", "ines", "vera", "spare"].map(|name| team.invite(name, "organization.member", &[]));
+    let shown = team.challenge(&ines);
+    team.ask_to_join(&vera);
+    let another = Command::Invite {
+        statement: team.invitation("mina", "a key", "organization.member", &[]),
+    };
+
+    team.host.set_disk(Disk::Full);
+    let before = team.host.written();
+    let asks = request(ines.request(&shown));
+    assert_eq!(team.send(&eve, &eve.commit()), Err(Refusal::DiskLow));
+    assert_eq!(team.send(&ines, &asks), Err(Refusal::DiskLow));
+    assert_eq!(team.run("mina", &another), Err(Refusal::DiskLow));
+    assert_eq!(team.host.written(), before);
+
+    let policy = team.policy.clone();
+    assert_eq!(team.host.opened(&policy, &eve.invite, NOW), Ok(()));
+    let theo = team.device("theo");
+    assert_eq!(team.host.greeted(&policy, &theo), Ok(1));
+    let cancel = Command::CancelInvite {
+        key: TestKeys::public(&spare.invite_key),
+    };
+    let turned_away = team.refusal("vera");
+    for command in [cancel, turned_away] {
+        assert_eq!(team.run("mina", &command), Ok(Reply::Done));
+    }
+    team.remove("mina", "theo");
+    let leaving = team.leaving("zoe");
+    assert_eq!(team.run("zoe", &leaving), Ok(Reply::Done));
+
+    // Once there is room, both go on where they were.
+    team.host.set_disk(Disk::Low);
+    assert!(team.send(&eve, &eve.commit()).is_ok());
+    assert!(team.send(&ines, &asks).is_ok());
 }
 
 /// Each device has a count of its own, which rises whatever its person is
