@@ -368,7 +368,7 @@ jobs never depend on the Linux jobs either way.
 
 How the packages are made:
 
-1. `linux-packages` calls [linux-desktop.yml](../../.github/workflows/linux-desktop.yml)
+1. `linux-packages` calls [linux-desktop-build.yml](../../.github/workflows/linux-desktop-build.yml)
    with the version-only tag commit. On a GitHub-hosted `macos-15` runner,
    `scripts/linux-desktop-supply.mjs supply` cross-builds the Hmux sidecars,
    the Linux SSH host runtimes and the remote checkout helper for both
