@@ -1,5 +1,6 @@
 //! Posting, editing and removing messages, and who each one reaches.
 
+use super::admit::Reach;
 use super::asked::Asked;
 use super::decide::Draft;
 use super::{Change, Refusal, Reply};
@@ -47,7 +48,10 @@ impl Draft<'_> {
             .message_by_client(&actor.principal, posting.client_id);
         if let Some(sent) = sent {
             return if &sent.conversation == posting.conversation {
-                Ok(Reply::Posted { seq: sent.seq })
+                Ok(Reply::Posted {
+                    seq: sent.seq,
+                    not_delivered: sent.not_delivered,
+                })
             } else {
                 Err(Refusal::ClientIdReused)
             };
@@ -55,8 +59,15 @@ impl Draft<'_> {
         check_text(posting.body, MAX_BODY_BYTES).map_err(Refusal::InvalidBody)?;
 
         let mentions = self.mentions(actor, posting.mentions, &found, &place)?;
-        let reached = self.reached(actor, &found, &place, root.as_ref(), mentions.agents);
         let sender = self.sender(asked)?;
+        self.admit_post(&sender, posting.conversation)?;
+        let reached = self.reached(actor, &found, &place, root.as_ref(), mentions.agents);
+        // The message is posted whatever becomes of its deliveries: it
+        // says itself which agents it did not reach.
+        let Reach {
+            delivered,
+            not_delivered,
+        } = self.admit_reach(&sender, reached, posting.conversation);
         let seq = found.last_seq + 1;
         let thread_root = root.map(|root| root.seq);
         self.changes.push(Change::AppendMessage(Message {
@@ -73,8 +84,9 @@ impl Draft<'_> {
             edited_at_ms: None,
             deleted_at_ms: None,
             replies: 0,
+            not_delivered: not_delivered.clone(),
         }));
-        for agent in reached {
+        for agent in delivered {
             let (home, agent_ref) = self
                 .host
                 .facts
@@ -94,7 +106,8 @@ impl Draft<'_> {
                 created_at_ms: self.context.now_ms,
             }));
         }
-        Ok(Reply::Posted { seq })
+        self.keep_read(&actor.principal, &found, seq);
+        Ok(Reply::Posted { seq, not_delivered })
     }
 
     /// Who the message comes from: a person as themselves, an agent for the

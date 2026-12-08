@@ -6,6 +6,7 @@ mod autostart;
 mod backend_hub;
 pub mod commands;
 pub mod desktop_host;
+pub mod host;
 pub mod host_state;
 #[cfg_attr(
     not(test),

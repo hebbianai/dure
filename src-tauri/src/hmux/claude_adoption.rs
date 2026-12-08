@@ -5,6 +5,7 @@
 //! generation, then corroborate its UUID and cwd against the transcript. No
 //! latest-file or interactive-picker inference is accepted.
 
+use dure_provider_profile::transcript::claude_project_key;
 use serde::Deserialize;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read};
@@ -92,7 +93,7 @@ fn exact_conversation_from_state(
         "conversation_identity_required: Claude projects root is not available yet".to_string()
     })?;
     let project_root = owned_real_directory_if_present(
-        &projects_root.join(encode_cwd(expected_cwd)),
+        &projects_root.join(claude_project_key(&expected_cwd.to_string_lossy())),
         "Claude project",
     )?
     .ok_or_else(|| {
@@ -333,19 +334,6 @@ fn validate_transcript(
     }
 }
 
-fn encode_cwd(cwd: &Path) -> String {
-    cwd.to_string_lossy()
-        .chars()
-        .map(|character| {
-            if character.is_ascii_alphanumeric() {
-                character
-            } else {
-                '-'
-            }
-        })
-        .collect()
-}
-
 fn valid_conversation_id(value: &str) -> bool {
     value.len() == 36
         && value.bytes().enumerate().all(|(index, byte)| {
@@ -428,7 +416,9 @@ mod tests {
     fn fixture(temp: &tempfile::TempDir, pid: u32, conversation_id: &str, cwd: &Path) -> PathBuf {
         let claude_home = temp.path().join(".claude");
         let sessions = claude_home.join("sessions");
-        let project = claude_home.join("projects").join(encode_cwd(cwd));
+        let project = claude_home
+            .join("projects")
+            .join(claude_project_key(&cwd.to_string_lossy()));
         fs::create_dir_all(&sessions).unwrap();
         fs::create_dir_all(&project).unwrap();
         fs::write(
@@ -608,7 +598,7 @@ mod tests {
         let claude_home = fixture(&temp, pid, id, &cwd);
         let transcript = claude_home
             .join("projects")
-            .join(encode_cwd(&cwd))
+            .join(claude_project_key(&cwd.to_string_lossy()))
             .join(format!("{id}.jsonl"));
         fs::write(
             transcript,
@@ -641,7 +631,12 @@ mod tests {
         let pid = 42_424;
         let id = "ea790d0c-6e9b-4b65-aab1-cc93b09ca073";
         let claude_home = fixture(&temp, pid, id, &cwd);
-        fs::remove_dir_all(claude_home.join("projects").join(encode_cwd(&cwd))).unwrap();
+        fs::remove_dir_all(
+            claude_home
+                .join("projects")
+                .join(claude_project_key(&cwd.to_string_lossy())),
+        )
+        .unwrap();
 
         let error =
             exact_conversation_from_state(&claude_home, pid, &cwd, &process_start()).unwrap_err();
@@ -683,7 +678,9 @@ mod tests {
         let pid = 42_424;
         let id = "ea790d0c-6e9b-4b65-aab1-cc93b09ca073";
         let claude_home = fixture(&temp, pid, id, &cwd);
-        let project = claude_home.join("projects").join(encode_cwd(&cwd));
+        let project = claude_home
+            .join("projects")
+            .join(claude_project_key(&cwd.to_string_lossy()));
         fs::remove_dir_all(&project).unwrap();
         fs::write(&project, b"not a directory").unwrap();
 
@@ -705,7 +702,9 @@ mod tests {
         let pid = 42_424;
         let id = "ea790d0c-6e9b-4b65-aab1-cc93b09ca073";
         let claude_home = fixture(&temp, pid, id, &cwd);
-        let project = claude_home.join("projects").join(encode_cwd(&cwd));
+        let project = claude_home
+            .join("projects")
+            .join(claude_project_key(&cwd.to_string_lossy()));
         let elsewhere = temp.path().join("elsewhere");
         fs::rename(&project, &elsewhere).unwrap();
         std::os::unix::fs::symlink(&elsewhere, &project).unwrap();
@@ -762,7 +761,7 @@ mod tests {
         let claude_home = fixture(&temp, pid, id, &cwd);
         let transcript = claude_home
             .join("projects")
-            .join(encode_cwd(&cwd))
+            .join(claude_project_key(&cwd.to_string_lossy()))
             .join(format!("{id}.jsonl"));
         fs::write(
             transcript,

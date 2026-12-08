@@ -139,7 +139,7 @@ fn moving_the_same_identity_again_only_renames_the_apps_copies() {
         home.adopt(&lock, app_data.path(), "stable").unwrap(),
         Adoption::AlreadyHere
     );
-    assert!(!app_data.path().join(CERTIFICATE).exists());
+    assert!(!app_data.path().join(CERTIFICATE_FILE).exists());
     assert_eq!(
         home.adopt(&lock, app_data.path(), "stable").unwrap(),
         Adoption::AlreadyHere
@@ -169,7 +169,7 @@ fn a_home_holding_another_identity_is_never_overwritten() {
         first.fingerprint()
     );
     assert!(
-        second_app.path().join(CERTIFICATE).exists(),
+        second_app.path().join(CERTIFICATE_FILE).exists(),
         "both are kept"
     );
 }
@@ -225,7 +225,7 @@ fn a_staging_directory_left_by_a_crash_does_not_stop_the_move() {
     let lock = home.lock_host().unwrap();
     let staging = dure_home.path().join(STAGING_DIRECTORY);
     fs::create_dir(&staging).unwrap();
-    fs::write(staging.join(CERTIFICATE), b"half").unwrap();
+    fs::write(staging.join(CERTIFICATE_FILE), b"half").unwrap();
 
     assert_eq!(
         home.adopt(&lock, app_data.path(), "stable").unwrap(),

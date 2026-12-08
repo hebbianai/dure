@@ -269,9 +269,12 @@ fn admission_request(
         permission_mode,
         credential_id.map(str::to_string),
         &shell,
-        &cwd,
-        &provider_state_environment,
-        path_supplement.as_deref(),
+        &crate::managed_hooks::ManagedExecContext {
+            provider_state_environment: &provider_state_environment,
+            cwd: &cwd,
+            path_supplement: path_supplement.as_deref(),
+            account_moved: launch.account_moved,
+        },
     )
     .map_err(|_| "managed_recovery_launch_invalid")?
     .ok_or("managed_recovery_exact_resume_unsupported")?;
@@ -299,9 +302,12 @@ fn admission_request(
             let command = crate::managed_hooks::prepare_managed_exec(
                 provider_id,
                 &fresh_command,
-                replacement.provider_state_environment(),
-                &cwd,
-                path_supplement.as_deref(),
+                &crate::managed_hooks::ManagedExecContext {
+                    provider_state_environment: replacement.provider_state_environment(),
+                    cwd: &cwd,
+                    path_supplement: path_supplement.as_deref(),
+                    account_moved: false,
+                },
             )
             .map_err(|_| "managed_recovery_launch_invalid")?;
             let replacement = replacement
@@ -558,6 +564,7 @@ mod tests {
             adapter_supports_explicit_resume: true,
             confirmed: true,
             managed_launch: Some(ManagedRecoveryLaunchRequest {
+                account_moved: false,
                 provider_id: "codex".into(),
                 permission_mode: PermissionMode::Default,
                 credential_id: None,

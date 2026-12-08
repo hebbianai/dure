@@ -86,7 +86,11 @@ pub(super) fn operation_capability(operation: &str) -> Option<&'static str> {
         "agent_runtime.inspect" => Some("agent_runtime.inspect"),
         "agent_runtime.native_rehost.reconcile" => Some("agent_runtime.native_rehost.reconcile"),
         "agent_runtime.native_resume.publish" => Some("agent_runtime.native_resume.publish"),
-        "agent_runtime.projection.inspect" => Some("agent_runtime.projection.inspect"),
+        // A backend that predates the question refuses it, and a launch then
+        // starts without the answer.
+        "agent_runtime.projection.inspect" | "agent_runtime.conversation_account.inspect" => {
+            Some("agent_runtime.projection.inspect")
+        }
         "agent_runtime.repair" => Some("agent_runtime.repair"),
         "agent_runtime.repair_intent.inspect.v1" => Some("agent_runtime.repair_intent.inspect.v1"),
         "agent_runtime.stop" => Some("agent_runtime.stop"),

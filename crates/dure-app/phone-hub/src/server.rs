@@ -30,7 +30,6 @@ use super::listener;
 use super::session_account;
 use super::start_agent;
 use super::terminal_width::TerminalWidths;
-use serde::Serialize;
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -63,8 +62,8 @@ pub(super) const PRE_AUTH_BUDGET: std::time::Duration = std::time::Duration::fro
 /// 붙어 놓고 아무것도 보내지 않는 상대가 슬롯을 잡아 두지 못하게 하는 시간.
 const CONNECTION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
-/// 화면이 보는 허브 상태.
-#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+/// Whether the listener runs, and where.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HubStatus {
     pub running: bool,
     /// 실제로 바인딩된 주소. 요청한 포트가 0 이면 OS 가 고른 값이 여기 들어온다.
@@ -72,9 +71,6 @@ pub struct HubStatus {
     pub port: Option<u16>,
     /// 폰이 고정할 인증서 지문.
     pub fingerprint: Option<String>,
-    /// 등록된 기기 수. 이름은 여기 넣지 않는다 — 상태 표시가 기기 목록을 겸하면
-    /// 화면 하나가 두 가지를 말하게 되고, 취소 흐름이 어디에 붙는지 모호해진다.
-    pub device_count: usize,
 }
 
 /// How this box's own `hmux mobile-gateway` runs for an `Attach`: the box it
@@ -869,7 +865,6 @@ impl HubServer {
             address: Some(bound.ip().to_string()),
             port: Some(bound.port()),
             fingerprint: Some(fingerprint),
-            device_count: 0,
         })
     }
 
@@ -901,8 +896,7 @@ impl HubServer {
         }
     }
 
-    /// 지금 상태. 기기 수는 리스너가 아니라 목록이 아는 것이라 밖에서 받는다.
-    pub fn status(&self, device_count: usize) -> HubStatus {
+    pub fn status(&self) -> HubStatus {
         let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         match state.running.as_ref() {
             Some(running) => HubStatus {
@@ -910,15 +904,8 @@ impl HubServer {
                 address: Some(running.address.clone()),
                 port: Some(running.port),
                 fingerprint: Some(running.fingerprint.clone()),
-                device_count,
             },
-            None => HubStatus {
-                running: false,
-                address: None,
-                port: None,
-                fingerprint: None,
-                device_count,
-            },
+            None => HubStatus::default(),
         }
     }
 
@@ -1282,14 +1269,12 @@ mod tests {
     fn a_stopped_hub_says_so_rather_than_guessing() {
         let server = HubServer::default();
 
-        let status = server.status(3);
+        let status = server.status();
 
         assert!(!status.running);
         assert_eq!(status.address, None);
         assert_eq!(status.port, None);
         assert_eq!(status.fingerprint, None);
-        // 기기 수는 리스너와 무관하다 — 꺼져 있어도 등록된 기기는 있다.
-        assert_eq!(status.device_count, 3);
     }
 
     #[test]
@@ -1312,7 +1297,7 @@ mod tests {
         assert_eq!(status.fingerprint, Some(certificate.fingerprint()));
 
         server.stop();
-        assert!(!server.status(0).running);
+        assert!(!server.status().running);
     }
 
     /// 껐다 켜는 것이 반복해서 되어야 한다. 스레드를 기다리지 않거나 직전에
@@ -1772,7 +1757,7 @@ mod tests {
 
         assert_ne!(first.port, second.port);
         // 상태는 하나만 말한다.
-        assert_eq!(server.status(0).port, second.port);
+        assert_eq!(server.status().port, second.port);
         server.stop();
     }
 
