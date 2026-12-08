@@ -66,8 +66,7 @@ impl DeviceList {
     /// identity on another computer, or on a list that was lost (#1413).
     #[must_use]
     pub fn removed(&self, token: &str) -> bool {
-        let digest = token_digest(token);
-        self.removed.iter().any(|removed| *removed == digest)
+        self.removed.contains(&token_digest(token))
     }
 
     fn remember_removal(&mut self, token: &str) {
@@ -494,18 +493,16 @@ mod tests {
     fn only_the_latest_removals_are_remembered() {
         let root = tempfile::tempdir().unwrap();
         let registry = DeviceRegistry::new(root.path());
-        let first = registry.register("처음".into()).unwrap();
-        assert!(registry.revoke(&first.device_id).unwrap());
-        let mut last = None;
-        for _ in 0..REMEMBERED_REMOVALS {
+        let mut removed = Vec::new();
+        for _ in 0..=REMEMBERED_REMOVALS {
             let phone = registry.register("폰".into()).unwrap();
             assert!(registry.revoke(&phone.device_id).unwrap());
-            last = Some(phone);
+            removed.push(phone.token);
         }
 
         let list = registry.snapshot().unwrap();
-        assert!(!list.removed(&first.token));
-        assert!(list.removed(&last.unwrap().token));
+        assert!(!list.removed(&removed[0]));
+        assert!(removed[1..].iter().all(|token| list.removed(token)));
     }
 
     /// A list written before removals were remembered reads as one that

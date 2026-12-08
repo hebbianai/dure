@@ -1131,6 +1131,7 @@ async fn hub_probe(
 async fn hub_open(app: AppHandle, id: String) -> Result<HubProbe, CommandError> {
     let generation = device_reset::current_generation();
     let entry = hub_target(&app, &id)?;
+    let asked_with = entry.token.clone();
 
     let probe = match tauri::async_runtime::spawn_blocking(move || connect_to(&entry))
         .await
@@ -1147,7 +1148,7 @@ async fn hub_open(app: AppHandle, id: String) -> Result<HubProbe, CommandError> 
             // 남아 있는 화면" 이다.
             if refusal.code == hub_client::HubClientError::Refused.code() {
                 let _guard = device_reset::mutation_guard(generation)?;
-                unpair::take_back_grant(&pairing_stores(&app)?, &id)?;
+                unpair::take_back_grant(&pairing_stores(&app)?, &id, &asked_with)?;
             }
             return Err(refusal);
         }

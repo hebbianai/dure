@@ -511,8 +511,8 @@ pub enum HubRequest {
     /// Without it, a newer phone asking an older laptop a new question sends a
     /// document that laptop reads as **broken**, and the laptop ends the
     /// connection without a byte. The phone can only say that it could not
-    /// connect (a refusal is the hub's `close_notify`, for a token it does not
-    /// know), when that laptop just does not know the question yet.
+    /// connect (a refusal is the hub's `close_notify`, only for a token it
+    /// removed), when that laptop just does not know the question yet.
     ///
     /// `serde(other)` 는 태그가 붙은 갈래에만 쓸 수 있고 자리를 갖지 못하므로,
     /// 무엇을 물었는지는 여기 남지 않는다. 그래도 된다 — 노트북이 할 수 있는

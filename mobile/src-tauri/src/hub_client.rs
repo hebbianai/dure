@@ -883,8 +883,9 @@ mod tests {
         assert!(sent.removal_notice);
     }
 
-    /// 허브는 등록되지 않은 기기에 이유를 말하지 않고 끊는다. 그 침묵이
-    /// "형식 오류" 로 번역되면 사용자는 네트워크를 보러 간다.
+    /// A hub that removed this phone closes cleanly before any answer and says
+    /// no more. Read as a broken format, that close would send the person to
+    /// look at the network.
     #[test]
     fn a_hub_that_closes_without_answering_reads_as_a_refusal() {
         let mut stream = Duplex::new(Vec::new());
