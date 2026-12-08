@@ -239,6 +239,56 @@ fn an_agent_that_posts_too_often_is_told_to_gather_the_rest_into_one() {
 }
 
 #[test]
+fn what_an_agent_changes_counts_as_what_it_posts() {
+    let Seated { mut world, .. } = seated();
+    world.limit("agent.posts", in_conversation("general"), per_minute(2));
+    let edit = |seq: u64, body: &str| Command::Edit {
+        conversation: conversation("general"),
+        seq,
+        body: body.to_string(),
+    };
+
+    // One message and one change to it are the two the agent may write.
+    let first = world.message("general", None, "thinking", &[]);
+    let (seq, _) = agent_posted(world.as_agent("prn-mina", "lead", NOW, first));
+    assert_eq!(
+        world.as_agent("prn-mina", "lead", NOW, edit(seq, "an answer")),
+        Ok(Reply::Done)
+    );
+    // Everyone watching is told of a change as of a message. A third
+    // write is not made, whichever it is, and writes nothing.
+    let written = world.host.written();
+    let limited = Err(LinkRefusal::Host(Refusal::Limited {
+        limit: limit_kind("agent.posts"),
+        digest: true,
+        until_ms: Some(MINUTE),
+    }));
+    assert_eq!(
+        world.as_agent("prn-mina", "lead", NOW, edit(seq, "a better answer")),
+        limited
+    );
+    let more = world.message("general", None, "and more", &[]);
+    assert_eq!(world.as_agent("prn-mina", "lead", NOW, more), limited);
+    assert_eq!(world.host.written(), written);
+    // A change that is refused for what it is counts against nothing.
+    assert_eq!(
+        world.as_agent("prn-mina", "lead", MINUTE, edit(seq, "  ")),
+        Err(LinkRefusal::Host(Refusal::InvalidBody("empty".into())))
+    );
+    for body in ["one", "two"] {
+        assert_eq!(
+            world.as_agent("prn-mina", "lead", MINUTE, edit(seq, body)),
+            Ok(Reply::Done)
+        );
+    }
+    // A person's changes are not counted.
+    let theirs = world.post("prn-mina", "general", None, "draft", &[]);
+    for body in ["a", "b", "c", "d"] {
+        assert_eq!(world.run("prn-mina", edit(theirs, body)), Ok(Reply::Done));
+    }
+}
+
+#[test]
 fn the_narrowest_limit_set_is_the_one_that_holds() {
     let Seated {
         mut world, lead, ..
@@ -253,6 +303,9 @@ fn the_narrowest_limit_set_is_the_one_that_holds() {
         loop {
             let message = world.message(channel, None, "again", &[]);
             match world.as_agent(owner, name, now, message) {
+                // A limit that never holds is a failure, not a test that
+                // never ends.
+                Ok(_) if count >= 10 * AGENT_POSTS.default.max => panic!("never limited"),
                 Ok(_) => count += 1,
                 Err(LinkRefusal::Host(Refusal::Limited { .. })) => return count,
                 Err(other) => panic!("a post or a limit: {other:?}"),
@@ -325,21 +378,24 @@ fn only_who_manages_the_organization_sets_a_limit_and_only_one_that_can_hold() {
             ),
             Refusal::UnknownPrincipal,
         ),
-        (posts(at_once(5)), Refusal::InvalidLimit("window_missing")),
+        (
+            posts(at_once(5)),
+            Refusal::InvalidLimit("window_missing".into()),
+        ),
         (
             set("agent.queued", for_principal(&lead), per_minute(5)),
-            Refusal::InvalidLimit("window_not_counted"),
+            Refusal::InvalidLimit("window_not_counted".into()),
         ),
         (
             set("agent.incoming", in_conversation("general"), per_minute(5)),
-            Refusal::InvalidLimit("not_counted_there"),
+            Refusal::InvalidLimit("not_counted_there".into()),
         ),
         (
             posts(Some(Limit {
                 max: 5,
                 window_ms: Some(1),
             })),
-            Refusal::InvalidLimit("window_out_of_range"),
+            Refusal::InvalidLimit("window_out_of_range".into()),
         ),
     ];
     let written = world.host.written();

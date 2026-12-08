@@ -3,9 +3,10 @@
 
 use super::inbox::known_in;
 use super::{HomeAgent, HomeChange, HomeFacts, HomeRefusal, Origin, TeamOrigin, Turn};
-use crate::host::Acting;
+use crate::host::{Acting, Command};
 use crate::id::{AgentRef, OrgId, PrincipalId};
 use crate::policy::MAX_MANAGERS;
+use crate::redact::redact;
 
 /// How an agent's command or query goes to its host: as which principal,
 /// and for the turn started by which delivery. The agent supplies neither,
@@ -27,6 +28,57 @@ pub fn act(
         agent: principal,
         for_delivery,
     })
+}
+
+/// An agent's command as it leaves its backend: what looks like a secret is
+/// taken out of what the agent wrote before it goes anywhere. The host does
+/// the same again when it arrives.
+pub fn outgoing(command: &Command) -> Command {
+    let mut command = command.clone();
+    if let Command::Post { body, .. } | Command::Edit { body, .. } = &mut command {
+        *body = redact(body).text;
+    }
+    command
+}
+
+/// A person's command as it leaves their backend: the commands to send in
+/// its place, in order.
+///
+/// What a backend knows of its own agents is its to say, whatever the
+/// person's client put in the command:
+/// - the agents that manage an agent it registers come from the backend's
+///   own manager links, and what the command named is not read;
+/// - before one of its agents is seated, the host is told who manages that
+///   agent now, so the seat is asked of the chain as it is.
+///
+/// What only a backend says on its own, a chain by itself or what became
+/// of a delivery, is not something a person's client sends through it.
+pub fn for_person(
+    facts: &dyn HomeFacts,
+    organization: &OrgId,
+    command: &Command,
+) -> Result<Vec<Command>, HomeRefusal> {
+    match command {
+        Command::SetManagers { .. } | Command::Settle { .. } => Err(HomeRefusal::BackendOnly),
+        Command::RegisterAgent { agent, .. } => Ok(vec![Command::RegisterAgent {
+            agent: agent.clone(),
+            managers: chain(facts, agent, organization)?,
+        }]),
+        Command::SeatAgent { agent: seated, .. } => {
+            let mut commands = Vec::new();
+            // Someone else's agent is asked of the host as it is: this
+            // backend knows nothing of who manages it.
+            if let Some(agent) = facts.agent_of(organization, seated) {
+                commands.push(Command::SetManagers {
+                    agent: seated.clone(),
+                    managers: chain(facts, &agent, organization)?,
+                });
+            }
+            commands.push(command.clone());
+            Ok(commands)
+        }
+        other => Ok(vec![other.clone()]),
+    }
 }
 
 /// The agents above `agent`, nearest first, as principals of its

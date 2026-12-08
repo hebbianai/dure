@@ -1,0 +1,247 @@
+{
+  "about": "What the redactor makes of a text: `redacted` is the text with what looks like a secret taken out, and `found` names the kinds found, each once, in the order they were met. A case without `redacted` is left as it is. Redacting a redacted text changes nothing and finds nothing.",
+  "cases": [
+    {
+      "name": "nothing to take out",
+      "text": "The build is green and the plan is ready.",
+      "found": []
+    },
+    {
+      "name": "a key by its prefix",
+      "text": "use sk-aaaaaaaaaaaaaaaaaaaaaaaa for now",
+      "redacted": "use [redacted] for now",
+      "found": ["key"]
+    },
+    {
+      "name": "too short after the prefix to be a key",
+      "text": "sk-short is not a key",
+      "found": []
+    },
+    {
+      "name": "a prefix inside a word begins no key",
+      "text": "a mask-aaaaaaaaaaaaaaaaaaaaaaaa, a task-aaaaaaaaaaaaaaaaaaaaaaaa and my_sk-aaaaaaaaaaaaaaaaaaaaaaaa",
+      "found": []
+    },
+    {
+      "name": "an access key id",
+      "text": "AKIAIOSFODNN7EXAMPLE",
+      "redacted": "[redacted]",
+      "found": ["key"]
+    },
+    {
+      "name": "a source host's token",
+      "text": "push with ghp_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "redacted": "push with [redacted]",
+      "found": ["token"]
+    },
+    {
+      "name": "a workspace token",
+      "text": "xoxb-000000000000-000000000000-abcdefabcdef",
+      "redacted": "[redacted]",
+      "found": ["token"]
+    },
+    {
+      "name": "a signed token",
+      "text": "eyJhbGciOiJub25lIn0.eyJzdWIiOiJ0ZXN0In0.c2lnbmF0dXJl",
+      "redacted": "[redacted]",
+      "found": ["token"]
+    },
+    {
+      "name": "three parts that are no signed token",
+      "text": "eyJust.a.word and eyJhbGciOiJub25lIn0.only-two",
+      "found": []
+    },
+    {
+      "name": "a credential after Bearer",
+      "text": "Authorization: Bearer abcdefghijklmnop",
+      "redacted": "Authorization: Bearer [redacted]",
+      "found": ["token"]
+    },
+    {
+      "name": "Bearer in any case, after any blanks",
+      "text": "bearer \t ABCDEFGHIJKLMNOP==",
+      "redacted": "bearer \t [redacted]",
+      "found": ["token"]
+    },
+    {
+      "name": "a bearer of something short",
+      "text": "the bearer of news",
+      "found": []
+    },
+    {
+      "name": "a private key block",
+      "text": "-----BEGIN PRIVATE KEY-----\nMIIBVQ\n-----END PRIVATE KEY-----\nthanks",
+      "redacted": "[redacted]\nthanks",
+      "found": ["private_key"]
+    },
+    {
+      "name": "a private key block that was cut off",
+      "text": "here: -----BEGIN OPENSSH PRIVATE KEY-----\nb3Blbn",
+      "redacted": "here: [redacted]",
+      "found": ["private_key"]
+    },
+    {
+      "name": "a public key block stays",
+      "text": "-----BEGIN PUBLIC KEY-----\nMFkw\n-----END PUBLIC KEY-----",
+      "found": []
+    },
+    {
+      "name": "a password in an address",
+      "text": "postgres://admin:hunter2@db.internal:5432/app",
+      "redacted": "postgres://admin:[redacted]@db.internal:5432/app",
+      "found": ["credentialed_url"]
+    },
+    {
+      "name": "an address with no password",
+      "text": "https://user@example.com/a and https://example.com/a?b=c@d and mailto:x@y",
+      "found": []
+    },
+    {
+      "name": "a value given to a secret name",
+      "text": "export GITHUB_TOKEN=abcd1234efgh",
+      "redacted": "export GITHUB_TOKEN=[redacted]",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a quoted value, to its closing quote",
+      "text": "{\"password\": \"correct horse battery\"}",
+      "redacted": "{\"password\": \"[redacted]\"}",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a value after a colon",
+      "text": "api_key: abcdefgh12345678",
+      "redacted": "api_key: [redacted]",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a quoted value that is cut off ends with its line",
+      "text": "client_secret = 'abcdefgh ijkl\nnext line",
+      "redacted": "client_secret = '[redacted]\nnext line",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a value too short to be a secret",
+      "text": "password: abc and token = \"short\"",
+      "found": []
+    },
+    {
+      "name": "a number is no secret, and neither is a count of tokens",
+      "text": "max_tokens: 4096, token_count = 12345678, ACCESS_TOKEN=12345678",
+      "found": []
+    },
+    {
+      "name": "a name that only mentions a secret",
+      "text": "tokenizer = sentencepiece and password_hint = something",
+      "found": []
+    },
+    {
+      "name": "a secret name whose value is a key",
+      "text": "SERVICE_API_KEY=sk-aaaaaaaaaaaaaaaaaaaaaaaa",
+      "redacted": "SERVICE_API_KEY=[redacted]",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a secret in an address's query",
+      "text": "https://example.com/cb?access_token=abcdefgh1234&state=1",
+      "redacted": "https://example.com/cb?access_token=[redacted]",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "an invite link",
+      "text": "join with dure-team:1:abcDEF123 today",
+      "redacted": "join with [redacted] today",
+      "found": ["invite"]
+    },
+    {
+      "name": "the scheme alone is no link",
+      "text": "the dure-team: scheme",
+      "found": []
+    },
+    {
+      "name": "several in one text, each kind named once",
+      "text": "key sk-aaaaaaaaaaaaaaaaaaaaaaaa, again sk-aaaaaaaaaaaaaaaaaaaaaaaa, postgres://u:p@h and dure-team:1:x",
+      "redacted": "key [redacted], again [redacted], postgres://u:[redacted]@h and [redacted]",
+      "found": ["key", "credentialed_url", "invite"]
+    },
+    {
+      "name": "text of any script around a secret",
+      "text": "비밀번호는 password=hunter2hunter 입니다 ✓",
+      "redacted": "비밀번호는 password=[redacted] 입니다 ✓",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "what was taken out before is left as it is",
+      "text": "PASSWORD=[redacted] and https://u:[redacted]@h and Bearer [redacted]",
+      "found": []
+    },
+    {
+      "name": "exactly as long as a key must be",
+      "text": "sk-aaaaaaaaaaaaaaaaaaaa",
+      "redacted": "[redacted]",
+      "found": ["key"]
+    },
+    {
+      "name": "one short of a key",
+      "text": "sk-aaaaaaaaaaaaaaaaaaa",
+      "found": []
+    },
+    {
+      "name": "three dotted parts that begin as no signed token",
+      "text": "www.example.com and docs.example.org",
+      "found": []
+    },
+    {
+      "name": "a signed token's parts are joined by dots",
+      "text": "eyJhbGciOiJub25lIn0 with spaces between",
+      "found": []
+    },
+    {
+      "name": "exactly as long as a credential after Bearer must be",
+      "text": "Bearer abcdefghijkl",
+      "redacted": "Bearer [redacted]",
+      "found": ["token"]
+    },
+    {
+      "name": "one short of a credential, and no blank after Bearer",
+      "text": "Bearer abcdefghijk and BearerABCDEFGHIJKLMNOP",
+      "found": []
+    },
+    {
+      "name": "a label over two lines begins no key block",
+      "text": "-----BEGIN a line\nthen PRIVATE KEY----- is no key block",
+      "found": []
+    },
+    {
+      "name": "a port is no password",
+      "text": "https://example.com:8080/path and db.internal:5432",
+      "found": []
+    },
+    {
+      "name": "an address needs a scheme, of a usual length, and a password that is not empty",
+      "text": "a bare ://user:pass@host, averyveryverylongscheme://user:pass@host and ftp://user:@host",
+      "found": []
+    },
+    {
+      "name": "exactly as long as a secret value must be",
+      "text": "export GITHUB_TOKEN=abcd1234",
+      "redacted": "export GITHUB_TOKEN=[redacted]",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "one short of a secret value",
+      "text": "token=abcd123",
+      "found": []
+    },
+    {
+      "name": "a secret name with no sign after it",
+      "text": "the password hunter2hunter has no sign between",
+      "found": []
+    },
+    {
+      "name": "a name too long to be looked at",
+      "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx_token=abcdefgh1234",
+      "found": []
+    }
+  ]
+}

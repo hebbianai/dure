@@ -1,21 +1,27 @@
 //! One organization, held in memory.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use crate::admission::{Counter, CounterKey, Limit, LimitPlace};
-use crate::conversation::{Conversation, Delivery, DeliveryState, Message, Range};
+use crate::audit::{AuditEntry, AuditRecord};
+use crate::conversation::{Conversation, Delivery, DeliveryState, Message, Range, Reaction};
+use crate::file::Upload;
 use crate::host::{
-    Answer, Caller, Change, Command, Deliver, Dispatch, Host, HostFacts, IdSource, LogEntry, Query,
-    Refusal, Reply, answer, decide, dispatch,
+    Answer, Caller, Change, Command, Deliver, Dispatch, Host, HostFacts, IdSource, LogEntry,
+    Notice, Query, Refusal, Reply, Request, SearchCursor, announce, answer, decide, dispatch,
+    swept, witnessed,
 };
 use crate::id::{
-    AgentRef, ClientId, DeliveryId, DeviceId, HomeId, LimitKind, OrgId, PrincipalId, RelationId,
-    ResourceId, ResourceKind, RoleName,
+    AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, HomeId, LimitKind, OrgId, PrincipalId,
+    RelationId, ResourceId, ResourceKind, RoleName,
 };
 use crate::names::kind;
+use crate::notify::{Alert, NotificationPref};
 use crate::policy::{Policy, PolicyFacts, PolicySnapshot, RelationRow};
 use crate::principal::{DeviceFacts, OrganizationFacts, PrincipalFacts};
 use crate::resource::{ResourceRef, Scope};
+use crate::retention::Retention;
 
 #[derive(Clone, Debug)]
 pub struct MemoryHost {
@@ -24,35 +30,89 @@ pub struct MemoryHost {
     /// host itself holds are answered from the records below.
     policy: PolicySnapshot,
     conversations: BTreeMap<ResourceId, Conversation>,
+    /// The conversation each creator's request made, by its client id.
+    requests: BTreeMap<(PrincipalId, ClientId), ResourceId>,
     messages: BTreeMap<(ResourceId, u64), Message>,
     /// A message's place, by its resource id.
     places: BTreeMap<ResourceId, (ResourceId, u64)>,
     agents: BTreeMap<PrincipalId, (HomeId, AgentRef)>,
     managers: BTreeMap<PrincipalId, Vec<PrincipalId>>,
     deliveries: BTreeMap<DeliveryId, Delivery>,
+    /// The files received, by conversation. Their bytes are not kept here.
+    uploads: BTreeMap<(ResourceId, AttachmentId), Upload>,
+    disk_low: bool,
+    retention: BTreeMap<Option<ResourceId>, Retention>,
+    prefs: BTreeMap<(PrincipalId, Option<ResourceId>), NotificationPref>,
+    /// The people each principal muted, in the order they did.
+    muted: BTreeMap<PrincipalId, Vec<PrincipalId>>,
+    /// Who was recorded as following, or as not following, each thread, in
+    /// the order they were.
+    follows: BTreeMap<(ResourceId, u64), Vec<(PrincipalId, bool)>>,
+    /// The alerts not yet handed to whatever sends them.
+    alerts: Vec<Alert>,
     limits: BTreeMap<(LimitKind, LimitPlace), Limit>,
     counters: BTreeMap<CounterKey, Counter>,
     /// The log, oldest first. An entry's sequence number is its place.
     log: Vec<LogEntry>,
     read: BTreeMap<(PrincipalId, ResourceId), u64>,
+    /// The audit log, oldest first. It is kept apart from the rest so that
+    /// a read can be recorded: reading changes nothing else.
+    audit: RefCell<Vec<AuditEntry>>,
     ids: Ids,
     written: usize,
 }
 
+/// Adds one principal's reaction of one kind, or takes it away. A kind
+/// nobody gives any more is gone.
+fn set_reaction(reactions: &mut Vec<Reaction>, principal: PrincipalId, emoji: String, on: bool) {
+    let kind = reactions
+        .iter()
+        .position(|reaction| reaction.emoji == emoji);
+    match (kind, on) {
+        (Some(kind), true) => {
+            if !reactions[kind].by.contains(&principal) {
+                reactions[kind].by.push(principal);
+            }
+        }
+        (None, true) => reactions.push(Reaction {
+            emoji,
+            by: vec![principal],
+        }),
+        (Some(kind), false) => {
+            reactions[kind].by.retain(|by| by != &principal);
+            if reactions[kind].by.is_empty() {
+                reactions.remove(kind);
+            }
+        }
+        (None, false) => {}
+    }
+}
+
 /// Ids that count up, so the order of ids is the order of creation.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Ids(u64);
+pub(crate) struct Ids {
+    counted: u64,
+    /// The id the next conversation gets, when whoever runs the host chose
+    /// one for it ([`MemoryHost::run_naming`]).
+    conversation: Option<ResourceId>,
+}
 
 impl Ids {
     fn next(&mut self, prefix: &str) -> String {
-        self.0 += 1;
-        format!("{prefix}-{:06}", self.0)
+        self.counted += 1;
+        format!("{prefix}-{:06}", self.counted)
     }
 }
 
 impl IdSource for Ids {
     fn relation(&mut self) -> RelationId {
         RelationId::new(self.next("rel")).expect("a counted id is valid")
+    }
+
+    fn conversation(&mut self) -> ResourceId {
+        self.conversation
+            .take()
+            .unwrap_or_else(|| ResourceId::new(self.next("cnv")).expect("a counted id is valid"))
     }
 
     fn principal(&mut self) -> PrincipalId {
@@ -66,6 +126,10 @@ impl IdSource for Ids {
     fn delivery(&mut self) -> DeliveryId {
         DeliveryId::new(self.next("dlv")).expect("a counted id is valid")
     }
+
+    fn attachment(&mut self) -> AttachmentId {
+        AttachmentId::new(self.next("att")).expect("a counted id is valid")
+    }
 }
 
 impl MemoryHost {
@@ -76,15 +140,24 @@ impl MemoryHost {
             organization,
             policy,
             conversations: BTreeMap::new(),
+            requests: BTreeMap::new(),
             messages: BTreeMap::new(),
             places: BTreeMap::new(),
             agents: BTreeMap::new(),
             managers: BTreeMap::new(),
             deliveries: BTreeMap::new(),
+            uploads: BTreeMap::new(),
+            disk_low: false,
+            retention: BTreeMap::new(),
+            prefs: BTreeMap::new(),
+            muted: BTreeMap::new(),
+            follows: BTreeMap::new(),
+            alerts: Vec::new(),
             limits: BTreeMap::new(),
             counters: BTreeMap::new(),
             log: Vec::new(),
             read: BTreeMap::new(),
+            audit: RefCell::new(Vec::new()),
             ids: Ids::default(),
             written: 0,
         }
@@ -109,6 +182,12 @@ impl MemoryHost {
         self.deliveries.values()
     }
 
+    /// Says whether the disk has less free than the host keeps, as a store
+    /// on a real disk would find out.
+    pub fn set_disk_low(&mut self, low: bool) {
+        self.disk_low = low;
+    }
+
     /// The whole log, oldest first, for a test to read what was written.
     pub fn log(&self) -> &[LogEntry] {
         &self.log
@@ -127,22 +206,60 @@ impl MemoryHost {
             facts: &*self,
             organization: &self.organization,
         };
-        let outcome = decide(&host, &mut ids, caller, command)?;
-        self.ids = ids;
-        self.apply(outcome.changes);
-        Ok(outcome.reply)
+        match decide(&host, &mut ids, caller, command) {
+            Ok(outcome) => {
+                self.ids = ids;
+                self.apply(outcome.changes);
+                Ok(outcome.reply)
+            }
+            Err(refusal) => {
+                // Nothing was changed. That it was refused is recorded.
+                let request = Request::Command(command);
+                let recorded = witnessed(&host, caller, request, Some(&refusal));
+                self.apply(recorded);
+                Err(refusal)
+            }
+        }
     }
 
+    /// Carries out one command as [`MemoryHost::run`] does, with `id` as
+    /// the id of the conversation it makes, if it makes one. A host gives
+    /// a conversation its id; this lets a test choose a readable one.
+    pub fn run_naming(
+        &mut self,
+        policy: &Policy,
+        caller: &Caller,
+        command: &Command,
+        id: &ResourceId,
+    ) -> Result<Reply, Refusal> {
+        self.ids.conversation = Some(id.clone());
+        let reply = self.run(policy, caller, command);
+        self.ids.conversation = None;
+        reply
+    }
+
+    /// Answers one query, and records in the audit log that it was asked,
+    /// as whatever runs a host does. Nothing else is changed by reading.
     pub fn ask(&self, policy: &Policy, caller: &Caller, query: &Query) -> Result<Answer, Refusal> {
-        answer(
-            &Host {
-                policy,
-                facts: self,
-                organization: &self.organization,
-            },
-            caller,
-            query,
-        )
+        let host = Host {
+            policy,
+            facts: self,
+            organization: &self.organization,
+        };
+        let answered = answer(&host, caller, query);
+        let request = Request::Query(query);
+        for change in witnessed(&host, caller, request, answered.as_ref().err()) {
+            if let Change::Audit(entry) = change {
+                self.audit.borrow_mut().push(entry);
+            }
+        }
+        answered
+    }
+
+    /// The whole audit log, oldest first, for a test to read what was
+    /// recorded.
+    pub fn audit(&self) -> Vec<AuditEntry> {
+        self.audit.borrow().clone()
     }
 
     /// What goes out to `home` now: each pending delivery, decided again.
@@ -165,19 +282,69 @@ impl MemoryHost {
         sent
     }
 
-    /// How many changes have been applied so far: a command that changes
-    /// nothing leaves it as it was.
+    /// Sweeps every conversation once at `now_ms`, and says how many
+    /// changes that made. Whatever runs sweeps runs them again while one
+    /// removes anything.
+    pub fn sweep(&mut self, policy: &Policy, now_ms: i64) -> usize {
+        let conversations: Vec<ResourceId> = self.conversations.keys().cloned().collect();
+        let mut changes = Vec::new();
+        for conversation in conversations {
+            let host = Host {
+                policy,
+                facts: &*self,
+                organization: &self.organization,
+            };
+            changes.extend(swept(&host, &conversation, now_ms));
+        }
+        let made = changes.len();
+        self.apply(changes);
+        made
+    }
+
+    /// The alerts that wait to be sent, for a test to read what was queued.
+    pub fn alerts(&self) -> &[Alert] {
+        &self.alerts
+    }
+
+    /// What goes to people's devices now: each waiting alert, decided
+    /// again. One that may no longer go is dropped here.
+    pub fn notices(&mut self, policy: &Policy, now_ms: i64) -> Vec<Notice> {
+        let waiting = std::mem::take(&mut self.alerts);
+        let host = Host {
+            policy,
+            facts: &*self,
+            organization: &self.organization,
+        };
+        waiting
+            .iter()
+            .filter_map(|alert| announce(&host, alert, now_ms))
+            .collect()
+    }
+
+    /// How many changes have been applied so far, the audit log's own
+    /// entries aside: a command that changes nothing leaves it as it was,
+    /// whether or not it was recorded.
     pub fn written(&self) -> usize {
         self.written
     }
 
     pub fn apply(&mut self, changes: Vec<Change>) {
-        self.written += changes.len();
         for change in changes {
+            if !matches!(change, Change::Audit(_)) {
+                self.written += 1;
+            }
             match change {
+                Change::Audit(entry) => self.audit.borrow_mut().push(entry),
                 Change::PutConversation(conversation) => {
                     self.conversations
                         .insert(conversation.id.clone(), conversation);
+                }
+                Change::Requested {
+                    by,
+                    client_id,
+                    conversation,
+                } => {
+                    self.requests.insert((by, client_id), conversation);
                 }
                 Change::AddAgent {
                     id,
@@ -207,6 +374,12 @@ impl MemoryHost {
                             root.replies += 1;
                         }
                     }
+                    for file in &message.attachments {
+                        let key = (message.conversation.clone(), file.id.clone());
+                        if let Some(upload) = self.uploads.get_mut(&key) {
+                            upload.attached_to = Some(message.seq);
+                        }
+                    }
                     let place = (message.conversation.clone(), message.seq);
                     self.places.insert(message.id.clone(), place.clone());
                     self.messages.insert(place, message);
@@ -227,9 +400,28 @@ impl MemoryHost {
                     seq,
                     deleted_at_ms,
                 } => {
-                    if let Some(message) = self.messages.get_mut(&(conversation, seq)) {
+                    if let Some(message) = self.messages.get_mut(&(conversation.clone(), seq)) {
                         message.body.clear();
+                        message.reactions.clear();
+                        for file in message.attachments.drain(..) {
+                            self.uploads.remove(&(conversation.clone(), file.id));
+                        }
                         message.deleted_at_ms = Some(deleted_at_ms);
+                    }
+                }
+                Change::PutUpload(upload) => {
+                    let key = (upload.conversation.clone(), upload.file.id.clone());
+                    self.uploads.insert(key, upload);
+                }
+                Change::SetReaction {
+                    conversation,
+                    seq,
+                    principal,
+                    emoji,
+                    on,
+                } => {
+                    if let Some(message) = self.messages.get_mut(&(conversation, seq)) {
+                        set_reaction(&mut message.reactions, principal, emoji, on);
                     }
                 }
                 Change::AddDelivery(delivery) => {
@@ -239,6 +431,68 @@ impl MemoryHost {
                     if let Some(delivery) = self.deliveries.get_mut(&id) {
                         delivery.state = state;
                     }
+                }
+                Change::SetNotifications {
+                    principal,
+                    conversation,
+                    to,
+                } => match to {
+                    Some(to) => {
+                        self.prefs.insert((principal, conversation), to);
+                    }
+                    None => {
+                        self.prefs.remove(&(principal, conversation));
+                    }
+                },
+                Change::Mute {
+                    principal,
+                    person,
+                    on,
+                } => {
+                    let muted = self.muted.entry(principal).or_default();
+                    muted.retain(|already| already != &person);
+                    if on {
+                        muted.push(person);
+                    }
+                }
+                Change::Follow {
+                    principal,
+                    conversation,
+                    root,
+                    on,
+                } => {
+                    let thread = self.follows.entry((conversation, root)).or_default();
+                    thread.retain(|(already, _)| already != &principal);
+                    thread.push((principal, on));
+                }
+                Change::Alert(alert) => self.alerts.push(alert),
+                Change::SetRetention { conversation, to } => match to {
+                    Some(to) => {
+                        self.retention.insert(conversation, to);
+                    }
+                    None => {
+                        self.retention.remove(&conversation);
+                    }
+                },
+                Change::Purge {
+                    conversation,
+                    through,
+                } => {
+                    let gone = |at: &ResourceId, seq: u64| at == &conversation && seq <= through;
+                    self.messages.retain(|(at, seq), _| !gone(at, *seq));
+                    self.places.retain(|_, (at, seq)| !gone(at, *seq));
+                    self.uploads.retain(|(at, _), upload| {
+                        !upload.attached_to.is_some_and(|seq| gone(at, seq))
+                    });
+                    self.deliveries
+                        .retain(|_, delivery| !gone(&delivery.conversation, delivery.seq));
+                    self.follows.retain(|(at, root), _| !gone(at, *root));
+                    if let Some(found) = self.conversations.get_mut(&conversation) {
+                        found.purged_through = through;
+                    }
+                }
+                Change::DropUpload { conversation, id } => {
+                    self.uploads.remove(&(conversation, id));
                 }
                 Change::SetLimit { limit, place, to } => match to {
                     Some(to) => {
@@ -431,6 +685,16 @@ impl HostFacts for MemoryHost {
             .map(|conversation| conversation.id.clone())
     }
 
+    fn conversation_by_client(
+        &self,
+        creator: &PrincipalId,
+        client_id: &ClientId,
+    ) -> Option<ResourceId> {
+        self.requests
+            .get(&(creator.clone(), client_id.clone()))
+            .cloned()
+    }
+
     fn dm_between(&self, parties: &[PrincipalId; 2]) -> Option<ResourceId> {
         self.conversations
             .values()
@@ -461,6 +725,31 @@ impl HostFacts for MemoryHost {
         limit: usize,
     ) -> Vec<Message> {
         self.page(conversation, Some(root), range, limit)
+    }
+
+    /// A text matches when the message says every word of it, in any
+    /// case.
+    fn search(
+        &self,
+        text: &str,
+        conversations: &[ResourceId],
+        before: Option<&SearchCursor>,
+        limit: usize,
+    ) -> Vec<Message> {
+        let words: Vec<String> = text.split_whitespace().map(str::to_lowercase).collect();
+        let mut found: Vec<&Message> = self
+            .messages
+            .values()
+            .filter(|message| {
+                let body = message.body.to_lowercase();
+                conversations.contains(&message.conversation)
+                    && message.deleted_at_ms.is_none()
+                    && words.iter().all(|word| body.contains(word))
+                    && before.is_none_or(|before| &SearchCursor::of(message) < before)
+            })
+            .collect();
+        found.sort_by_key(|message| std::cmp::Reverse(SearchCursor::of(message)));
+        found.into_iter().take(limit).cloned().collect()
     }
 
     fn agent_principal(
@@ -511,6 +800,156 @@ impl HostFacts for MemoryHost {
             })
             .take(limit)
             .count()
+    }
+
+    fn upload(&self, conversation: &ResourceId, id: &AttachmentId) -> Option<Upload> {
+        self.uploads
+            .get(&(conversation.clone(), id.clone()))
+            .cloned()
+    }
+
+    fn upload_by_client(&self, uploader: &PrincipalId, client_id: &ClientId) -> Option<Upload> {
+        self.uploads
+            .values()
+            .find(|upload| &upload.uploader == uploader && &upload.client_id == client_id)
+            .cloned()
+    }
+
+    fn stored_bytes(&self, member: &PrincipalId) -> u64 {
+        self.uploads
+            .values()
+            .filter(|upload| &upload.member == member)
+            .map(|upload| upload.file.bytes)
+            .sum()
+    }
+
+    fn disk_low(&self) -> bool {
+        self.disk_low
+    }
+
+    fn notification_pref(
+        &self,
+        principal: &PrincipalId,
+        conversation: Option<&ResourceId>,
+    ) -> Option<NotificationPref> {
+        self.prefs
+            .get(&(principal.clone(), conversation.cloned()))
+            .copied()
+    }
+
+    fn muted(&self, principal: &PrincipalId, limit: usize) -> Vec<PrincipalId> {
+        self.muted
+            .get(principal)
+            .map(|muted| muted.iter().take(limit).cloned().collect())
+            .unwrap_or_default()
+    }
+
+    fn is_muted(&self, principal: &PrincipalId, person: &PrincipalId) -> bool {
+        self.muted
+            .get(principal)
+            .is_some_and(|muted| muted.contains(person))
+    }
+
+    fn follows(
+        &self,
+        principal: &PrincipalId,
+        conversation: &ResourceId,
+        root: u64,
+    ) -> Option<bool> {
+        self.follows
+            .get(&(conversation.clone(), root))?
+            .iter()
+            .find(|(follower, _)| follower == principal)
+            .map(|(_, on)| *on)
+    }
+
+    fn followers(&self, conversation: &ResourceId, root: u64, limit: usize) -> Vec<PrincipalId> {
+        self.follows
+            .get(&(conversation.clone(), root))
+            .map(|thread| {
+                thread
+                    .iter()
+                    .filter(|(_, on)| *on)
+                    .take(limit)
+                    .map(|(follower, _)| follower.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn retention(&self, conversation: Option<&ResourceId>) -> Option<Retention> {
+        self.retention.get(&conversation.cloned()).copied()
+    }
+
+    fn seq_before(&self, conversation: &ResourceId, at_ms: i64) -> u64 {
+        let mut through = 0;
+        for ((_, seq), message) in self
+            .messages
+            .range((conversation.clone(), 0)..=(conversation.clone(), u64::MAX))
+        {
+            if message.created_at_ms >= at_ms {
+                break;
+            }
+            through = *seq;
+        }
+        through
+    }
+
+    fn stale_uploads(
+        &self,
+        conversation: &ResourceId,
+        at_ms: i64,
+        limit: usize,
+    ) -> Vec<AttachmentId> {
+        let mut stale: Vec<&Upload> = self
+            .uploads
+            .values()
+            .filter(|upload| {
+                &upload.conversation == conversation
+                    && upload.attached_to.is_none()
+                    && upload.created_at_ms < at_ms
+            })
+            .collect();
+        stale.sort_by_key(|upload| upload.created_at_ms);
+        stale
+            .into_iter()
+            .take(limit)
+            .map(|upload| upload.file.id.clone())
+            .collect()
+    }
+
+    fn audit_tail(&self) -> Option<AuditEntry> {
+        self.audit.borrow().last().cloned()
+    }
+
+    fn audit_after(&self, seq: u64, limit: usize) -> Vec<AuditEntry> {
+        self.audit
+            .borrow()
+            .iter()
+            .filter(|entry| entry.seq > seq)
+            .take(limit)
+            .cloned()
+            .collect()
+    }
+
+    fn denials_since(&self, caller: &PrincipalId, since_ms: i64, limit: usize) -> usize {
+        self.audit
+            .borrow()
+            .iter()
+            .rev()
+            .take_while(|entry| entry.record.at_ms >= since_ms)
+            .filter(|entry| &entry.record.caller == caller && entry.record.denied.is_some())
+            .take(limit)
+            .count()
+    }
+
+    fn audited_since(&self, record: &AuditRecord, since_ms: i64) -> bool {
+        self.audit
+            .borrow()
+            .iter()
+            .rev()
+            .take_while(|entry| entry.record.at_ms >= since_ms)
+            .any(|entry| entry.record.repeats(record))
     }
 
     fn limit(&self, kind: &LimitKind, place: &LimitPlace) -> Option<Limit> {

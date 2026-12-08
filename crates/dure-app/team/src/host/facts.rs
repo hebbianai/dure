@@ -1,10 +1,17 @@
 //! What the host role asks about an organization, beyond the policy facts.
 
 use super::log::LogEntry;
+use super::search::SearchCursor;
 use crate::admission::{Counter, CounterKey, Limit, LimitPlace};
+use crate::audit::{AuditEntry, AuditRecord};
 use crate::conversation::{Conversation, Delivery, Message, Range};
-use crate::id::{AgentRef, ClientId, DeliveryId, HomeId, LimitKind, PrincipalId, ResourceId};
+use crate::file::Upload;
+use crate::id::{
+    AgentRef, AttachmentId, ClientId, DeliveryId, HomeId, LimitKind, PrincipalId, ResourceId,
+};
+use crate::notify::NotificationPref;
 use crate::policy::PolicyFacts;
+use crate::retention::Retention;
 
 /// One organization, as its host's store holds it. Every method is a keyed
 /// lookup or a bounded page. The policy facts it extends also answer for the
@@ -14,6 +21,14 @@ pub trait HostFacts: PolicyFacts {
     fn conversation(&self, id: &ResourceId) -> Option<Conversation>;
 
     fn channel_named(&self, name: &str) -> Option<ResourceId>;
+
+    /// The conversation its creator's request under `client_id` made, if
+    /// that request arrived before.
+    fn conversation_by_client(
+        &self,
+        creator: &PrincipalId,
+        client_id: &ClientId,
+    ) -> Option<ResourceId>;
 
     /// The direct conversation whose two parties are exactly these, if
     /// there is one ([`dm_parties`](crate::conversation::dm_parties)).
@@ -35,6 +50,19 @@ pub trait HostFacts: PolicyFacts {
         conversation: &ResourceId,
         root: u64,
         range: Range,
+        limit: usize,
+    ) -> Vec<Message>;
+
+    /// The messages of `conversations` whose text matches `text` and that
+    /// are still there, newest first ([`SearchCursor`]), after the place
+    /// `before` in that order, at most `limit`. How a text matches is the
+    /// store's own. Which conversations to search is not: it searches
+    /// exactly the ones it is given.
+    fn search(
+        &self,
+        text: &str,
+        conversations: &[ResourceId],
+        before: Option<&SearchCursor>,
         limit: usize,
     ) -> Vec<Message>;
 
@@ -62,6 +90,86 @@ pub trait HostFacts: PolicyFacts {
     /// How many deliveries wait to be sent to `agent`, counted up to
     /// `limit`.
     fn queued(&self, agent: &PrincipalId, limit: usize) -> usize;
+
+    /// A file received for `conversation`.
+    fn upload(&self, conversation: &ResourceId, id: &AttachmentId) -> Option<Upload>;
+
+    /// The file its uploader sent under `client_id`, if it arrived before.
+    fn upload_by_client(&self, uploader: &PrincipalId, client_id: &ClientId) -> Option<Upload>;
+
+    /// The bytes of every file kept for `member`, whether a message carries
+    /// it yet or not. One number a store keeps for each member as files
+    /// come and go: asked on every upload, it is not a sum over their
+    /// files.
+    fn stored_bytes(&self, member: &PrincipalId) -> u64;
+
+    /// Whether the disk the store writes to has less free than the host
+    /// keeps free. The floor is the machine's, so the store says this and
+    /// no organization's limit sets it.
+    fn disk_low(&self) -> bool;
+
+    /// What `principal` chose for `conversation`, or with none, for every
+    /// conversation they chose nothing else for. Exactly that: one is not
+    /// answered for the other.
+    fn notification_pref(
+        &self,
+        principal: &PrincipalId,
+        conversation: Option<&ResourceId>,
+    ) -> Option<NotificationPref>;
+
+    /// The people `principal` muted, in the order they did, at most
+    /// `limit`.
+    fn muted(&self, principal: &PrincipalId, limit: usize) -> Vec<PrincipalId>;
+
+    fn is_muted(&self, principal: &PrincipalId, person: &PrincipalId) -> bool;
+
+    /// Whether `principal` follows the thread of `root`, if that was ever
+    /// recorded.
+    fn follows(
+        &self,
+        principal: &PrincipalId,
+        conversation: &ResourceId,
+        root: u64,
+    ) -> Option<bool>;
+
+    /// Those recorded as following the thread of `root`, in the order they
+    /// began to, at most `limit`.
+    fn followers(&self, conversation: &ResourceId, root: u64, limit: usize) -> Vec<PrincipalId>;
+
+    /// The retention set for `conversation`, or with none named, for the
+    /// organization. Exactly that: one is not answered for the other.
+    fn retention(&self, conversation: Option<&ResourceId>) -> Option<Retention>;
+
+    /// Up to which sequence number every message of `conversation` that is
+    /// still there was written before `at_ms`: the one just before the
+    /// oldest message that was not, or the newest when all were. Zero when
+    /// none was.
+    fn seq_before(&self, conversation: &ResourceId, at_ms: i64) -> u64;
+
+    /// The files received for `conversation` before `at_ms` that no
+    /// message carries, oldest first, at most `limit`.
+    fn stale_uploads(
+        &self,
+        conversation: &ResourceId,
+        at_ms: i64,
+        limit: usize,
+    ) -> Vec<AttachmentId>;
+
+    /// The audit log's newest entry, if it has one.
+    fn audit_tail(&self) -> Option<AuditEntry>;
+
+    /// The audit log's entries after entry `seq`, oldest first, at most
+    /// `limit`.
+    fn audit_after(&self, seq: u64, limit: usize) -> Vec<AuditEntry>;
+
+    /// Whether the audit log holds an entry at or after `since_ms` that
+    /// says what `record` says of everything but the time
+    /// ([`AuditRecord::repeats`]).
+    fn audited_since(&self, record: &AuditRecord, since_ms: i64) -> bool;
+
+    /// How many denials the audit log holds whose caller is `caller`, at
+    /// or after `since_ms`, counted up to `limit`.
+    fn denials_since(&self, caller: &PrincipalId, since_ms: i64, limit: usize) -> usize;
 
     /// The limit stored for `kind` at exactly `place`, if one was set.
     fn limit(&self, kind: &LimitKind, place: &LimitPlace) -> Option<Limit>;

@@ -2,7 +2,8 @@
 
 use std::collections::BTreeMap;
 
-use super::log::logged;
+use super::audit::{Request, witnessed};
+use super::log::with_log;
 use super::post::Posting;
 use super::staged::Staged;
 use super::{Caller, Change, Command, Host, IdSource, Outcome, Refusal, Reply, Settlement};
@@ -30,10 +31,12 @@ pub fn decide(
         changes: Vec::new(),
     };
     let reply = draft.carry_out(command)?;
-    Ok(Outcome {
-        changes: draft.finish(),
-        reply,
-    })
+    let mut changes = draft.finish();
+    // What a command changed is recorded with the change, or not at all.
+    if !changes.is_empty() {
+        changes.extend(witnessed(host, caller, Request::Command(command), None));
+    }
+    Ok(Outcome { changes, reply })
 }
 
 /// One transition in the making: what it has decided to write so far.
@@ -60,17 +63,7 @@ impl Draft<'_> {
                 .into_iter()
                 .map(|(key, counter)| Change::Count { key, counter }),
         );
-        let entries: Vec<Change> = self
-            .changes
-            .iter()
-            .filter_map(|change| logged(self.host.policy, change))
-            .map(|happened| Change::Log {
-                at_ms: self.context.now_ms,
-                happened,
-            })
-            .collect();
-        self.changes.extend(entries);
-        self.changes
+        with_log(self.host.policy, self.changes, self.context.now_ms)
     }
 
     fn carry_out(&mut self, command: &Command) -> Result<Reply, Refusal> {
@@ -93,13 +86,17 @@ impl Draft<'_> {
             // Everything else is done by an actor: the person, or the agent
             // their backend speaks for.
             Command::CreateChannel {
-                id,
                 name,
                 visibility,
-            } => self.create_channel(&self.actor()?, id, name, *visibility),
-            Command::OpenDm { id, with, via } => self.open_dm(&self.actor()?, id, with, via),
+                client_id,
+            } => self.create_channel(&self.actor()?, name, *visibility, client_id),
+            Command::OpenDm { with, via } => self.open_dm(&self.actor()?, with, via),
             Command::Join { conversation } => self.join(&self.actor()?, conversation),
             Command::Leave { conversation } => self.leave(&self.actor()?, conversation),
+            Command::AddMember {
+                conversation,
+                person,
+            } => self.add_member(&self.actor()?, conversation, person),
             Command::SeatAgent {
                 conversation,
                 agent,
@@ -114,6 +111,7 @@ impl Draft<'_> {
                 thread,
                 body,
                 mentions,
+                attachments,
                 client_id,
             } => {
                 let posting = Posting {
@@ -121,6 +119,7 @@ impl Draft<'_> {
                     thread: *thread,
                     body,
                     mentions,
+                    attachments,
                     client_id,
                 };
                 self.post(&self.host.asked(self.caller)?, &posting)
@@ -129,7 +128,7 @@ impl Draft<'_> {
                 conversation,
                 seq,
                 body,
-            } => self.edit(&self.actor()?, conversation, *seq, body),
+            } => self.edit(&self.host.asked(self.caller)?, conversation, *seq, body),
             Command::Delete { conversation, seq } => self.remove(
                 &self.actor()?,
                 conversation,
@@ -139,8 +138,47 @@ impl Draft<'_> {
             Command::Moderate { conversation, seq } => {
                 self.remove(&self.actor()?, conversation, *seq, action::MESSAGE_MODERATE)
             }
+            Command::Upload {
+                conversation,
+                name,
+                received,
+                client_id,
+            } => self.upload(
+                &self.host.asked(self.caller)?,
+                conversation,
+                name,
+                received,
+                client_id,
+            ),
+            Command::React {
+                conversation,
+                seq,
+                emoji,
+                on,
+            } => self.react(
+                &self.host.asked(self.caller)?,
+                conversation,
+                *seq,
+                emoji,
+                *on,
+            ),
             Command::MarkRead { conversation, seq } => {
                 self.mark_read(&self.actor()?, conversation, *seq)
+            }
+            // What alerts a person is theirs alone to say.
+            Command::SetNotifications { conversation, to } => {
+                self.set_notifications(&self.themselves()?, conversation.as_ref(), to.as_ref())
+            }
+            Command::MutePerson { person, on } => {
+                self.mute_person(&self.themselves()?, person, *on)
+            }
+            Command::FollowThread {
+                conversation,
+                seq,
+                on,
+            } => self.follow_thread(&self.themselves()?, conversation, *seq, *on),
+            Command::SetRetention { conversation, to } => {
+                self.set_retention(&self.actor()?, conversation.as_ref(), to.as_ref())
             }
             Command::SetLimit { limit, place, to } => {
                 self.set_limit(&self.actor()?, limit, place, to.as_ref())
@@ -156,6 +194,16 @@ impl Draft<'_> {
             return Err(Refusal::BackendOnly);
         }
         Ok(self)
+    }
+
+    /// The caller as themselves. What a person says about themselves is
+    /// not taken from an agent: it has no such thing of its own, and does
+    /// not speak for its owner.
+    fn themselves(&self) -> Result<Actor, Refusal> {
+        if self.caller.acting.is_some() {
+            return Err(Refusal::PersonOnly);
+        }
+        Ok(self.caller.person())
     }
 
     fn actor(&self) -> Result<Actor, Refusal> {
@@ -247,11 +295,31 @@ impl Draft<'_> {
         }
     }
 
+    pub(super) fn is_person(&self, principal: &PrincipalId) -> bool {
+        self.host
+            .facts
+            .principal(principal)
+            .is_some_and(|facts| facts.kind.is(PrincipalKind::PERSON))
+    }
+
     pub(super) fn is_agent(&self, principal: &PrincipalId) -> bool {
         self.host
             .facts
             .principal(principal)
             .is_some_and(|facts| facts.kind.is(PrincipalKind::AGENT))
+    }
+
+    /// The conversation `id`, for a caller who may do `name` there. Leave
+    /// is asked before the conversation is looked for: whoever may not is
+    /// told so, whether it exists or not.
+    pub(super) fn conversation_for(
+        &self,
+        actor: &Actor,
+        name: &'static str,
+        id: &ResourceId,
+    ) -> Result<Conversation, Refusal> {
+        self.allow(actor, name, &self.host.conversation_ref(id))?;
+        self.conversation(id)
     }
 
     pub(super) fn conversation(&self, id: &ResourceId) -> Result<Conversation, Refusal> {
@@ -269,12 +337,24 @@ impl Draft<'_> {
             .delivery(delivery)
             .ok_or(Refusal::UnknownDelivery)?;
         self.host.represents(self.caller, &found.principal)?;
-        // Settled once. Saying it again changes nothing.
-        if found.state == DeliveryState::Pending {
-            let state = match settlement {
-                Settlement::Taken => DeliveryState::Taken,
-                Settlement::Refused => DeliveryState::Refused,
-            };
+        if settlement == Settlement::Unknown {
+            return Err(Refusal::Unsupported);
+        }
+        // A delivery that waits may be held first, and what is held is
+        // taken or dropped later. Nothing else follows: saying again what
+        // was said, or anything after the end, changes nothing.
+        let state = match (found.state, settlement) {
+            (DeliveryState::Pending | DeliveryState::Held, Settlement::Taken) => {
+                Some(DeliveryState::Taken)
+            }
+            (DeliveryState::Pending | DeliveryState::Held, Settlement::Dropped) => {
+                Some(DeliveryState::Dropped)
+            }
+            (DeliveryState::Pending, Settlement::Refused) => Some(DeliveryState::Refused),
+            (DeliveryState::Pending, Settlement::Held) => Some(DeliveryState::Held),
+            _ => None,
+        };
+        if let Some(state) = state {
             self.changes.push(Change::SettleDelivery {
                 id: delivery.clone(),
                 state,
