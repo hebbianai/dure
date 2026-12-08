@@ -211,11 +211,11 @@ impl Draft<'_> {
             {
                 return Err(Refusal::MentionOutside);
             }
-            if !self.allows(
-                &self.host.standing(mention),
-                action::CONVERSATION_READ,
-                place,
-            ) {
+            let now_ms = self.context.now_ms;
+            if !self
+                .host
+                .may(mention, action::CONVERSATION_READ, place, now_ms)
+            {
                 return Err(Refusal::MentionOutside);
             }
         }

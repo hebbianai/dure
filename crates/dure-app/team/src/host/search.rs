@@ -20,6 +20,11 @@ pub const MAX_SEARCH_BYTES: usize = 256;
 /// The most conversations one search covers. Whoever reads more is told
 /// the search was not of all of them, and narrows it to one.
 pub const MAX_SEARCHED: usize = 1_000;
+/// The most pages of conversations one search passes through to find the
+/// ones its asker reads. An agent seated in a few channels of a large
+/// organization passes over many that carry a row and are not its to
+/// read.
+const MAX_SEARCH_PAGES: usize = 4 * MAX_SEARCHED / MAX_PAGE;
 
 /// Where a page of hits ended: the place of its last hit in the one order
 /// hits come in, newest first by time, then by conversation and sequence
@@ -121,11 +126,16 @@ fn searched(
         readable.extend(listed.items.into_iter().map(|conversation| conversation.id));
         pages += 1;
         match listed.next {
-            None => break true,
-            Some(_) if pages == MAX_SEARCHED / MAX_PAGE => break false,
+            None => break readable.len() <= MAX_SEARCHED,
+            // As many as one search covers, or as far as one search looks
+            // for them: a page may hold nothing the actor reads.
+            Some(_) if readable.len() >= MAX_SEARCHED || pages == MAX_SEARCH_PAGES => break false,
             next => after = next,
         }
     };
+    while readable.len() > MAX_SEARCHED {
+        readable.pop_last();
+    }
     Ok((readable, complete))
 }
 

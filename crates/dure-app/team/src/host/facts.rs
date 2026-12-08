@@ -6,7 +6,8 @@ use crate::admission::{Counter, CounterKey, Limit, LimitPlace};
 use crate::conversation::{Conversation, Delivery, Message, Range};
 use crate::file::Upload;
 use crate::id::{
-    AgentRef, AttachmentId, ClientId, DeliveryId, HomeId, LimitKind, PrincipalId, ResourceId,
+    AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, HomeId, LimitKind, PrincipalId,
+    ResourceId,
 };
 use crate::notify::NotificationPref;
 use crate::policy::PolicyFacts;
@@ -17,6 +18,10 @@ use crate::policy::PolicyFacts;
 /// owner is its author; an agent's owner is the person it belongs to.
 pub trait HostFacts: PolicyFacts {
     fn conversation(&self, id: &ResourceId) -> Option<Conversation>;
+
+    /// The devices recorded for `principal`, in the order of their ids, at
+    /// most `limit`.
+    fn devices_of(&self, principal: &PrincipalId, limit: usize) -> Vec<DeviceId>;
 
     fn channel_named(&self, name: &str) -> Option<ResourceId>;
 
@@ -122,9 +127,15 @@ pub trait HostFacts: PolicyFacts {
         root: u64,
     ) -> Option<bool>;
 
-    /// Those recorded as following the thread of `root`, in the order they
-    /// began to, at most `limit`.
-    fn followers(&self, conversation: &ResourceId, root: u64, limit: usize) -> Vec<PrincipalId>;
+    /// Those recorded as following the thread of `root`, in the order of
+    /// their ids, after `after`, at most `limit`.
+    fn followers(
+        &self,
+        conversation: &ResourceId,
+        root: u64,
+        after: Option<&PrincipalId>,
+        limit: usize,
+    ) -> Vec<PrincipalId>;
 
     /// The limit stored for `kind` at exactly `place`, if one was set.
     fn limit(&self, kind: &LimitKind, place: &LimitPlace) -> Option<Limit>;
