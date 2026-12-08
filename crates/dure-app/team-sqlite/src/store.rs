@@ -331,7 +331,7 @@ impl Organization {
         if changes.iter().any(takes_text_away) {
             // It is deleted whether or not this works. If it does not, the
             // text goes with the next request that takes some away, or when
-            // SQLite next does the same by itself.
+            // the file is next opened or closed.
             let _ = file::forget(&self.connection);
         }
         self.tell(Stored { changes, effects });
@@ -352,6 +352,6 @@ impl Organization {
 fn takes_text_away(change: &Change) -> bool {
     matches!(
         change,
-        Change::DeleteMessage { .. } | Change::EditMessage { .. }
+        Change::DeleteMessage { .. } | Change::EditMessage { .. } | Change::Purge { .. }
     )
 }
