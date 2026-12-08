@@ -429,17 +429,16 @@ mod tests {
 
         crate::ensure_owner_subdirectory(home.path(), "phone-hub").unwrap();
         kept.publish(seated("Fix the build", "idle"));
-        for _ in 0..500 {
-            if directory.join(FILE).exists() {
-                break;
+        // Before close, which tries a failed write again by itself.
+        let written = (0..500).any(|_| {
+            let written = read(&directory.join(FILE))
+                .is_ok_and(|layout| layout == seated("Fix the build", "working").kept());
+            if !written {
+                std::thread::sleep(std::time::Duration::from_millis(10));
             }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        kept.close();
-        assert_eq!(
-            KeptLayout::open(&directory).layout().get(),
-            seated("Fix the build", "working").kept()
-        );
+            written
+        });
+        assert!(written, "the next publish did not write the layout");
     }
 
     /// A write that failed is tried once more before the host lets go, so
