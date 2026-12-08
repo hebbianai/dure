@@ -106,6 +106,10 @@ pub(crate) enum TeamHostError {
     Unknown,
     /// It is kept here and could not be opened, for this reason.
     Unavailable(String),
+    /// Its directory holds no organization: its making stopped half way.
+    Unfounded,
+    /// What was sent to seal an organization is some other command.
+    NotASeal,
     /// This host has stopped hosting.
     Closed,
     /// The hub gives members no route to this host: it is off, or has no
@@ -122,6 +126,8 @@ impl fmt::Display for TeamHostError {
         match self {
             Self::Unknown => formatter.write_str("no such organization is hosted here"),
             Self::Unavailable(why) => write!(formatter, "the organization cannot be opened: {why}"),
+            Self::Unfounded => formatter.write_str("no organization is stored here"),
+            Self::NotASeal => formatter.write_str("the command is no seal"),
             Self::Closed => formatter.write_str("this backend no longer hosts organizations"),
             Self::NoRoute => {
                 formatter.write_str("the phone hub gives members no route to this host")
@@ -215,7 +221,12 @@ impl TeamHost {
                 .ok()
                 .and_then(|directory| self.home.created(&directory));
             if asked.is_some_and(|asked| asked.client_id == client_id) {
-                return self.founded(organization).await.map(Ok);
+                match self.founded(organization).await {
+                    // Its making stopped before it held anything: nobody was
+                    // answered, and it is made again.
+                    Err(TeamHostError::Unfounded) => self.remove(organization).await?,
+                    found => return found.map(Ok),
+                }
             }
         }
         if kept.len() >= MAX_HOSTED {
@@ -303,6 +314,9 @@ impl TeamHost {
         organization: &OrgId,
         signed: SignedCommand,
     ) -> Result<Result<Reply, Refusal>, TeamHostError> {
+        if !matches!(signed.command, Command::Seal { .. }) {
+            return Err(TeamHostError::NotASeal);
+        }
         let store = self.store(organization).await?;
         let clock = Arc::clone(&self.clock);
         let client_id = signed.client_id.clone();
@@ -399,10 +413,12 @@ impl TeamHost {
             if !waited_out {
                 continue;
             }
+            // Only what is known to hold nobody goes: a store that opens with
+            // an empty membership log, or a directory that holds no store.
+            // One that does not open now, in use or newer or broken, stays.
             let unsealed = match self.store_held(&organization).await {
                 Ok(store) => look(&store, |facts| facts.head().seq == 0).await.ok(),
-                // No store is in it: its making stopped half way.
-                Err(TeamHostError::Unavailable(_)) => Some(true),
+                Err(TeamHostError::Unfounded) => Some(true),
                 Err(_) => None,
             };
             if unsealed == Some(true) && self.remove(&organization).await.is_ok() {
@@ -525,7 +541,10 @@ impl TeamHost {
         let route = self.route().ok_or(TeamHostError::NoRoute)?;
         let store = TeamStore::open(&directory, organization.clone(), ports(route))
             .await
-            .map_err(|error| TeamHostError::Unavailable(error.to_string()))?;
+            .map_err(|error| match error {
+                StoreError::Missing => TeamHostError::Unfounded,
+                error => TeamHostError::Unavailable(error.to_string()),
+            })?;
         self.hold(organization, store.clone());
         Ok(store)
     }

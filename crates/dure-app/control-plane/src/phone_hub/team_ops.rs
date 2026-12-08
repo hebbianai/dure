@@ -146,6 +146,10 @@ fn team_error(error: TeamHostError) -> BackendDispatchError {
     BackendDispatchError::from(match error {
         TeamHostError::Unknown => "team_organization_unknown".to_string(),
         TeamHostError::Unavailable(why) => format!("team_organization_unavailable: {why}"),
+        TeamHostError::Unfounded => {
+            "team_organization_unavailable: no organization is stored here".to_string()
+        }
+        TeamHostError::NotASeal => "phone_hub_request_invalid: the command is no seal".to_string(),
         TeamHostError::Closed => "phone_hub_not_hosted".to_string(),
         TeamHostError::NoRoute => "team_route_unavailable".to_string(),
         TeamHostError::TooMany => "team_host_full".to_string(),

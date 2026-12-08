@@ -927,6 +927,19 @@ async fn the_home_owner_founds_lists_and_deletes_a_team_organization() {
     let team_name = created["host"]["serverId"].as_str().unwrap();
     assert_ne!(team_name, status["serverId"].as_str().unwrap());
     assert_eq!(created["handle"], "mina");
+    let route = || async {
+        let hosting = service.hosting.lock().await;
+        hosting.as_ref().unwrap().team.route()
+    };
+    let expected = dure_team::host::Route {
+        server_id: team_name.to_string(),
+        relay: relay.clone(),
+    };
+    assert_eq!(
+        route().await,
+        Some(expected),
+        "members are told another route"
+    );
     let again = operation(&service, team_ops::CREATE, create_request("c-harbor")).await;
     assert_eq!(again, created, "the same request founded another");
 
@@ -956,5 +969,6 @@ async fn the_home_owner_founds_lists_and_deletes_a_team_organization() {
         .await
         .unwrap_err();
     assert_eq!(off.code, "team_route_unavailable");
+    assert_eq!(route().await, None, "a hub that is off still gives a route");
     service.shutdown().await;
 }

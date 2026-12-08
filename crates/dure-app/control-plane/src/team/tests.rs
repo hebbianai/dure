@@ -552,9 +552,7 @@ fn sealing(
     seeds: &Seeds,
     presence: bool,
 ) -> super::attested::SignedCommand {
-    use dure_team::identity::{
-        Attestation, Entry, LogHead, Member, MemberDevice, SentCommand, Signed,
-    };
+    use dure_team::identity::{Entry, LogHead, Member, MemberDevice, Signed};
     let organization = &created.organization;
     let root = &founding.root;
     let certificate = Signed::sign(
@@ -594,6 +592,19 @@ fn sealing(
         certificate: Box::new(certificate),
         device_certificate: Box::new(device_certificate),
     };
+    signed_command(created, command, seeds, &root.device_key, presence)
+}
+
+/// A command frame carrying `command`, attested by the founder's device.
+fn signed_command(
+    created: &super::host::Created,
+    command: Command,
+    seeds: &Seeds,
+    device_key: &PublicKey,
+    presence: bool,
+) -> super::attested::SignedCommand {
+    use dure_team::identity::{Attestation, SentCommand};
+    let organization = &created.organization;
     let frame = serde_json::to_vec(&serde_json::json!({
         "frame": "command",
         "requires": ["members.v1"],
@@ -606,14 +617,8 @@ fn sealing(
         client_id: &client_id,
         bytes: &frame,
     };
-    let attestation = Attestation::sign(
-        &sent,
-        created.device.clone(),
-        presence,
-        seeds,
-        &root.device_key,
-    )
-    .expect("signed");
+    let attestation = Attestation::sign(&sent, created.device.clone(), presence, seeds, device_key)
+        .expect("signed");
     super::attested::SignedCommand::read(client_id, frame, attestation).expect("a command")
 }
 
@@ -812,5 +817,106 @@ async fn delete_takes_an_organization_away() {
     let audit = fs::read_to_string(dure_home.path().join("team/home-audit.jsonl")).unwrap();
     assert_eq!(audit.lines().count(), 2, "{audit}");
     assert!(audit.lines().last().unwrap().contains("\"delete\""));
+    host.close().await;
+}
+
+/// A sealed organization whose store does not open now (another process
+/// still has it, or it is newer or broken) is never taken for one whose
+/// making stopped, however long ago it was asked for.
+#[tokio::test]
+async fn a_sealed_organization_that_does_not_open_is_never_swept() {
+    use std::sync::atomic::{AtomicI64, Ordering};
+    let dure_home = tempfile::tempdir().unwrap();
+    let now = Arc::new(AtomicI64::new(NOW));
+    let clock: Clock = Arc::new({
+        let now = Arc::clone(&now);
+        move || now.load(Ordering::Relaxed)
+    });
+    let first = host(dure_home.path(), Arc::clone(&clock)).await;
+    let mut seeds = Seeds::default();
+    let founding = signing_founding(&mut seeds);
+    let created = first
+        .create(client(), founding.clone())
+        .await
+        .unwrap()
+        .unwrap();
+    let sealed = sealing(&created, &founding, &seeds, true);
+    first
+        .seal(&created.organization, sealed)
+        .await
+        .unwrap()
+        .unwrap();
+    first.close().await;
+    drop(first);
+    let directory = hosted(dure_home.path()).join(created.organization.as_str());
+    let elsewhere = TeamStore::open(&directory, created.organization.clone(), quiet_ports())
+        .await
+        .unwrap();
+
+    now.store(NOW + 2 * dure_team::host::SEAL_WITHIN_MS, Ordering::Relaxed);
+    let host = host(dure_home.path(), clock).await;
+    let listed = host.list().await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert!(
+        matches!(listed[0].state, super::host::State::Unavailable(_)),
+        "{listed:?}"
+    );
+    assert!(directory.join("team.sqlite3").is_file());
+    host.close().await;
+    elsewhere.close().await.unwrap();
+}
+
+/// The app asked, and the backend stopped before the organization held
+/// anything, so nobody was answered. Asked again, it is made again.
+#[tokio::test]
+async fn a_creation_that_stopped_half_way_is_made_again() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let host = host(dure_home.path(), fixed(NOW)).await;
+    let asked = client();
+    let home = TeamHome::in_dure_home(dure_home.path());
+    let (stopped, directory) = home.make_new().unwrap();
+    let created = super::home::Created {
+        client_id: asked.clone(),
+        at_ms: NOW,
+    };
+    home.record_created(&directory, &created).unwrap();
+
+    let made = host.create(asked, founding()).await.unwrap().unwrap();
+    assert_ne!(made.organization, stopped);
+    assert!(!directory.exists());
+    assert_eq!(host.list().await.unwrap().len(), 1);
+    host.close().await;
+}
+
+/// The local socket carries a seal and nothing else: another command a
+/// device signed goes through the hub, where members are.
+#[tokio::test]
+async fn only_a_seal_is_carried_as_one() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let host = host(dure_home.path(), fixed(NOW)).await;
+    let mut seeds = Seeds::default();
+    let founding = signing_founding(&mut seeds);
+    let created = host
+        .create(client(), founding.clone())
+        .await
+        .unwrap()
+        .unwrap();
+    let sealed = sealing(&created, &founding, &seeds, true);
+    host.seal(&created.organization, sealed)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let other = signed_command(
+        &created,
+        create_channel(),
+        &seeds,
+        &founding.root.device_key,
+        true,
+    );
+    assert!(matches!(
+        host.seal(&created.organization, other).await,
+        Err(TeamHostError::NotASeal)
+    ));
     host.close().await;
 }
