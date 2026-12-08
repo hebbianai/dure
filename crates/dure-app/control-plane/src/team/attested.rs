@@ -4,27 +4,11 @@
 //! command is decided as that device's, attested as far as its signature
 //! says. The host never takes "signed" or "present" from anything else.
 
+use dure_team::frame::ToHost;
 use dure_team::host::{Caller, Command, Host, IdSource, Refusal, Reply, Served, serve_command};
 use dure_team::id::ClientId;
 use dure_team::identity::{Attestation, SentCommand};
 use dure_team::policy::{Attested, Context};
-use serde::Deserialize;
-
-/// A command frame as a client writes it: `{ "frame": "command", "requires":
-/// [...], "document": <command> }`. Fields this build does not know are
-/// passed over (D0 1.2). What `requires` names is not asked yet: the core has
-/// no refusal for a missing feature.
-#[derive(Debug, Deserialize)]
-struct CommandFrame {
-    frame: Kind,
-    document: Command,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum Kind {
-    Command,
-}
 
 /// A frame that is not a command frame.
 #[derive(Debug)]
@@ -40,20 +24,23 @@ pub(crate) struct SignedCommand {
 }
 
 impl SignedCommand {
-    /// Reads a command frame. The bytes are kept as they came: the
-    /// attestation is checked against exactly them.
+    /// Reads a command frame (D0 9.2). The bytes are kept as they came: the
+    /// attestation is checked against exactly them. What `requires` names
+    /// is not asked yet: the core has no refusal for a missing feature.
     pub(crate) fn read(
         client_id: ClientId,
         bytes: Vec<u8>,
         attestation: Attestation,
     ) -> Result<Self, NotACommand> {
-        let frame: CommandFrame =
+        let frame: ToHost<Command> =
             serde_json::from_slice(&bytes).map_err(|error| NotACommand(error.to_string()))?;
-        let Kind::Command = frame.frame;
+        let ToHost::Command { document, .. } = frame else {
+            return Err(NotACommand("not a command frame".to_string()));
+        };
         Ok(Self {
             client_id,
             bytes,
-            command: frame.document,
+            command: document,
             attestation,
         })
     }
