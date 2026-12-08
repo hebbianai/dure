@@ -633,7 +633,10 @@ fn what_notifications_add_keeps_its_shape() {
     );
     for silent in [
         json!({"do": "set_notifications"}),
-        json!({"do": "set_notifications", "to": {"level": "none"}}),
+        json!({"do": "set_notifications", "to": {"level": "none", "mutedUntilMs": null}}),
+        // A choice says whether it mutes until a time: left out, that
+        // would lift a mute.
+        json!({"do": "set_notifications", "conversation": null, "to": {"level": "none"}}),
         json!({"do": "set_notifications", "conversation": "general"}),
     ] {
         assert!(
@@ -652,14 +655,15 @@ fn what_notifications_add_keeps_its_shape() {
         };
         assert_eq!(
             serde_json::to_value(pref).expect("encodes"),
-            json!({"level": name})
+            json!({"level": name, "mutedUntilMs": null})
         );
     }
     // A level this build does not know reads as unknown, so one choice a
     // newer host lists does not cost the list it came in. No host stores
     // it: asking for it is refused.
     assert_eq!(
-        serde_json::from_value::<NotificationPref>(json!({"level": "loud"})).expect("decodes"),
+        serde_json::from_value::<NotificationPref>(json!({"level": "loud", "mutedUntilMs": null}))
+            .expect("decodes"),
         NotificationPref {
             level: Level::Unknown,
             muted_until_ms: None,

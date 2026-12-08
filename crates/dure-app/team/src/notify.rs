@@ -41,8 +41,10 @@ pub enum Level {
 #[serde(rename_all = "camelCase")]
 pub struct NotificationPref {
     pub level: Level,
-    /// Nothing alerts them before this time, whatever the level.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Nothing alerts them before this time, whatever the level. A
+    /// document says whether there is one: left out, it would be read as
+    /// lifting a mute.
+    #[serde(deserialize_with = "crate::wire::stated")]
     pub muted_until_ms: Option<i64>,
 }
 

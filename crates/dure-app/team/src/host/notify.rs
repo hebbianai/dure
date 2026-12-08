@@ -4,10 +4,10 @@
 use serde::{Deserialize, Serialize};
 
 use super::decide::Draft;
-use super::{Change, Host, Refusal, Reply};
-use crate::admission::{MEMBER_ALERTS, reach_used};
+use super::{Allowed, Change, Host, Refusal, Reply};
+use crate::admission::{MEMBER_ALERTS, MEMBER_RELAY_ALERTS, Paid, reach_used};
 use crate::conversation::{Conversation, Message, Sender};
-use crate::id::{PrincipalId, PrincipalKind, ResourceId};
+use crate::id::{DeviceId, PrincipalId, PrincipalKind, ResourceId};
 use crate::names::action;
 use crate::notify::{
     Alert, AlertReason, Level, MAX_FOLLOWERS_ALERTED, MAX_FOLLOWERS_READ, MAX_MUTED,
@@ -31,6 +31,10 @@ pub struct Chosen {
 pub struct Notice {
     pub alert: Alert,
     pub message: Message,
+    /// The devices of theirs it may go to, when they read the conversation
+    /// on some of their devices only. Nothing of it goes to any other.
+    /// `None` when it may go to any device of theirs.
+    pub devices: Option<Vec<DeviceId>>,
 }
 
 impl Host<'_> {
@@ -311,11 +315,19 @@ impl Draft<'_> {
         }
         // What is wholly the alerted person's own request costs nobody.
         // Any other alert is paid for by the person whose backend sent the
-        // message, on whoever's request: never by the person a delivery
-        // names, which is that backend's own word.
+        // message: as their own, or from a second budget of theirs when
+        // their agent wrote it on someone else's request. So a teammate
+        // who asks their agent for a lot uses up none of the alerts their
+        // own messages raise. The person a delivery names never pays: that
+        // is the sending backend's own word.
         let sending = self.host.sent_by(sender);
-        if let Some(charged) = reach_used(sender, &sending, Some(person)).by() {
-            let gate = self.gate(&MEMBER_ALERTS, Some(charged), None);
+        let budget = match reach_used(sender, &sending, Some(person)) {
+            Paid::Nobody => None,
+            Paid::Own(_) => Some(&MEMBER_ALERTS),
+            Paid::Relayed(_) => Some(&MEMBER_RELAY_ALERTS),
+        };
+        if let Some(budget) = budget {
+            let gate = self.gate(budget, Some(&sending), None);
             if !self.admission(&gate, 1).is_accepted() {
                 return false;
             }
@@ -339,7 +351,11 @@ impl Draft<'_> {
 /// it is now.
 pub fn announce(host: &Host<'_>, alert: &Alert, now_ms: i64) -> Option<Notice> {
     let place = host.conversation_ref(&alert.conversation);
-    let reads = host.may(&alert.principal, action::CONVERSATION_READ, &place, now_ms);
+    let devices = match host.may_on(&alert.principal, action::CONVERSATION_READ, &place, now_ms) {
+        Allowed::Nowhere => return None,
+        Allowed::Anywhere => None,
+        Allowed::On(devices) => Some(devices),
+    };
     let message = host
         .facts
         .message(&alert.conversation, alert.seq)
@@ -352,8 +368,9 @@ pub fn announce(host: &Host<'_>, alert: &Alert, now_ms: i64) -> Option<Notice> {
             .is_some_and(|root| host.following(&alert.principal, &root));
     let muted = host.muted_for(&alert.principal, &message.author, &message.on_behalf_of);
     let pref = host.pref(&alert.principal, &alert.conversation);
-    (reads && follows && alerts(alert.why, &pref, muted, now_ms)).then(|| Notice {
+    (follows && alerts(alert.why, &pref, muted, now_ms)).then(|| Notice {
         alert: alert.clone(),
         message,
+        devices,
     })
 }
