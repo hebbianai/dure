@@ -23,7 +23,7 @@ pub use certificate::{
     Departed, Departure, DepartureKind, DeviceCertificate, Invitation, InviteStatement,
     JoinRequest, Joiner, Member, MemberCertificate, MemberDevice, Signed, Statement,
 };
-pub use credential::{Credential, HostFingerprint, Opener, Session, UseCount};
+pub use credential::{Credential, HostFingerprint, KeyUses, Opener, Session};
 pub(crate) use hex::hex_bytes;
 pub use input::SigningInput;
 pub use join::{Commitment, JoinCode, JoinerKeys, Random};

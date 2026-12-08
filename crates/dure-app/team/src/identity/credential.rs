@@ -158,27 +158,34 @@ impl fmt::Display for Credential {
     }
 }
 
-/// How often a device's key has opened a session. The host counts those it
-/// accepted and says so in its answer; the app counts those it asked for.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
-#[serde(transparent)]
-pub struct UseCount(u64);
+/// What an app knows of how often its device's key has opened a session. The
+/// host counts every time the key proved itself and says the number when it
+/// opens one.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyUses {
+    /// The host's number when it last opened a session.
+    counted: u64,
+    /// How often the app has asked since, answered or not.
+    asked: u64,
+}
 
-impl UseCount {
-    pub const fn new(uses: u64) -> Self {
-        Self(uses)
+impl KeyUses {
+    /// The app is about to ask.
+    pub fn ask(&mut self) {
+        self.asked = self.asked.saturating_add(1);
     }
 
-    /// The count after one more.
-    pub const fn next(self) -> Self {
-        Self(self.0.saturating_add(1))
-    }
-
-    /// Whether the key was also used by someone else, where `self` is the
-    /// host's count and `asked` is the app's own. It says that it happened
-    /// and does not prevent it. A host that counts fewer lost an answer or
-    /// its own records, which says nothing about the key.
-    pub fn shows_use_elsewhere(self, asked: Self) -> bool {
-        self > asked
+    /// The host opened a session and says its number. Whether the key was
+    /// also used somewhere else: it says so and does not prevent it. The
+    /// count starts again from the host's number, so an attempt that never
+    /// arrived hides a foreign one only until now.
+    pub fn opened(&mut self, uses: u64) -> bool {
+        let elsewhere = uses > self.counted.saturating_add(self.asked);
+        *self = Self {
+            counted: uses,
+            asked: 0,
+        };
+        elsewhere
     }
 }
