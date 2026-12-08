@@ -5,6 +5,7 @@ import {
 	HUB_NOTICES,
 	MOBILE_INSTALL_URL,
 	mobilePageBody,
+	pairingCodeState,
 	preferredPairingAddress,
 	splitAroundPlaceholder,
 } from "./mobilePairing";
@@ -53,6 +54,40 @@ describe("splitAroundPlaceholder", () => {
 			before: "Send it to your phone.",
 			after: "",
 		});
+	});
+});
+
+describe("pairingCodeState", () => {
+	const code = { deviceId: "phone-1", redeemableUntilMs: 1000 };
+	const device = (connected: boolean) => ({
+		device_id: "phone-1",
+		label: "Pixel 11",
+		redeemed: { at_ms: 900, connected },
+	});
+	const other = { ...device(true), device_id: "phone-2" };
+
+	it("is open until a phone redeems it or its time is up", () => {
+		expect(pairingCodeState(code, [other], 999)).toEqual({ kind: "open" });
+		expect(pairingCodeState(code, [other], 1000)).toEqual({ kind: "expired" });
+	});
+
+	it("says who redeemed it, also after its time, and whether that phone connected", () => {
+		for (const askedMs of [950, 5000]) {
+			expect(pairingCodeState(code, [other, device(false)], askedMs)).toEqual({
+				kind: "used",
+				device: device(false),
+			});
+			expect(pairingCodeState(code, [device(true)], askedMs)).toEqual({
+				kind: "paired",
+				device: device(true),
+			});
+		}
+	});
+
+	/** Its device is on the list before any phone has the code. */
+	it("learns nothing from the list about a code that is not one-time", () => {
+		const listed = { device_id: "phone-1", label: "My phone" };
+		expect(pairingCodeState({ deviceId: "phone-1" }, [listed], 5000)).toEqual({ kind: "open" });
 	});
 });
 

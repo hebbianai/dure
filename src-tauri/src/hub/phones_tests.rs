@@ -40,7 +40,33 @@ fn request() -> PairingRequest {
         device_label: "Phone".into(),
         advertised_address: " 192.168.0.11 ".into(),
         relay_endpoint: String::new(),
+        one_time: false,
     }
+}
+
+fn one_time() -> PairingRequest {
+    PairingRequest {
+        one_time: true,
+        ..request()
+    }
+}
+
+/// [`registered_here`], from a backend that draws one-time codes.
+fn drawing_codes() -> Value {
+    let mut status = registered_here();
+    status["features"] = json!(["host.v1", "one_time_codes.v1"]);
+    status
+}
+
+fn drawn() -> Value {
+    let mut code = paired();
+    code.as_object_mut().unwrap().remove("token");
+    code["secret"] = json!("S".repeat(43));
+    code
+}
+
+fn listed(devices: Value) -> Value {
+    json!({ "schemaVersion": 1, "devices": devices })
 }
 
 /// SSH invites that answer from a script and check, when asked to remove a
@@ -110,6 +136,7 @@ async fn pairing_leaves_a_registered_relay_alone_and_names_the_relay_in_the_qr()
         ["phone_hub.status", "phone_hub.status", "phone_hub.pair"]
     );
     assert_eq!(made.device_id, "phone-1");
+    assert_eq!(made.redeemable_for_ms, None);
     assert_eq!(
         *invites.asked.lock().unwrap(),
         ["start 192.168.0.11 phone-1"]
@@ -124,6 +151,133 @@ async fn pairing_leaves_a_registered_relay_alone_and_names_the_relay_in_the_qr()
     assert_eq!(qr.server_id.as_deref(), Some("server-1"));
     assert_eq!(qr.direct_pairing_payload.as_deref(), Some(DIRECT));
     assert_eq!(script.asked.lock().unwrap()[2].1["label"], "Phone");
+}
+
+/// The SSH invite is recorded under the id the code reserved, so that one
+/// removal later reaches both.
+#[tokio::test]
+async fn a_one_time_code_puts_a_secret_and_the_same_invite_in_the_qr() {
+    let script = ScriptedBackend::default()
+        .then("phone_hub.status", Ok(registered_here()))
+        .then("phone_hub.status", Ok(registered_here()))
+        .then("phone_hub.devices", Ok(listed(json!([]))))
+        .then("phone_hub.status", Ok(drawing_codes()))
+        .then("phone_hub.draw_code", Ok(drawn()));
+    let invites = Invites::new(&script);
+
+    let made = offer(&hub(&script), &invites, one_time())
+        .await
+        .expect("an offer");
+
+    assert_eq!(made.device_id, "phone-1");
+    assert_eq!(made.redeemable_for_ms, Some(300_000));
+    assert_eq!(
+        *invites.asked.lock().unwrap(),
+        ["start 192.168.0.11 phone-1"]
+    );
+    let qr = pairing::decode(&made.payload).expect("the QR decodes");
+    assert_eq!(qr.grant, pairing::OfferGrant::Secret("S".repeat(43)));
+    assert_eq!(qr.relay_endpoint.as_deref(), Some(DEFAULT_RELAY_ENDPOINT));
+    assert_eq!(qr.direct_pairing_payload.as_deref(), Some(DIRECT));
+    assert_eq!(script.asked.lock().unwrap()[4].1["label"], "Phone");
+}
+
+/// The app and its backend update apart. The QR says which kind it became.
+#[tokio::test]
+async fn a_backend_from_before_one_time_codes_draws_the_other_kind() {
+    let script = ScriptedBackend::default()
+        .then("phone_hub.status", Ok(registered_here()))
+        .then("phone_hub.status", Ok(registered_here()))
+        .then("phone_hub.devices", Ok(listed(json!([]))))
+        .then("phone_hub.status", Ok(registered_here()))
+        .then("phone_hub.pair", Ok(paired()));
+
+    let made = offer(&hub(&script), &Invites::new(&script), one_time())
+        .await
+        .expect("an offer");
+
+    assert_eq!(made.redeemable_for_ms, None);
+    let qr = pairing::decode(&made.payload).expect("the QR decodes");
+    assert_eq!(qr.grant, pairing::OfferGrant::Token("B".repeat(43)));
+}
+
+#[tokio::test]
+async fn a_failed_ssh_invite_takes_the_code_back() {
+    let script = ScriptedBackend::default()
+        .then("phone_hub.status", Ok(registered_here()))
+        .then("phone_hub.status", Ok(registered_here()))
+        .then("phone_hub.devices", Ok(listed(json!([]))))
+        .then("phone_hub.status", Ok(drawing_codes()))
+        .then("phone_hub.draw_code", Ok(drawn()))
+        .then(
+            "phone_hub.revoke",
+            Ok(json!({ "schemaVersion": 1, "revoked": true })),
+        );
+    let mut invites = Invites::new(&script);
+    invites.start = Err("Could not start the SSH invite".to_string());
+
+    let error = offer(&hub(&script), &invites, one_time()).await.err();
+
+    assert_eq!(error.as_deref(), Some("Could not start the SSH invite"));
+    assert_eq!(script.asked.lock().unwrap()[5].1["deviceId"], "phone-1");
+}
+
+/// A phone whose answer was lost left a device nobody holds the token of. It
+/// goes the way a person removes one, server keys first, and no other device
+/// does.
+#[tokio::test]
+async fn drawing_a_code_removes_the_devices_nobody_came_back_for() {
+    let now_ms = u64::try_from(crate::dure_backend_transport::now_ms().unwrap()).unwrap();
+    let long_ago = now_ms - 8 * 24 * 60 * 60 * 1000;
+    let device = |id: &str, at_ms: u64, connected: bool| {
+        json!({
+            "device_id": id,
+            "label": "Phone",
+            "redeemed": { "at_ms": at_ms, "connected": connected },
+        })
+    };
+    let devices = listed(json!([
+        { "device_id": "older-app", "label": "Phone" },
+        device("in-use", long_ago, true),
+        device("abandoned", long_ago, false),
+        device("just-paired", now_ms, false),
+    ]));
+    let script = ScriptedBackend::default()
+        .then("phone_hub.status", Ok(registered_here()))
+        .then("phone_hub.status", Ok(registered_here()))
+        .then("phone_hub.devices", Ok(devices))
+        .then(
+            "phone_hub.revoke",
+            Ok(json!({ "schemaVersion": 1, "revoked": true })),
+        )
+        .then("phone_hub.status", Ok(drawing_codes()))
+        .then("phone_hub.draw_code", Ok(drawn()));
+    let invites = Invites::new(&script);
+
+    offer(&hub(&script), &invites, one_time())
+        .await
+        .expect("an offer");
+
+    assert_eq!(
+        *invites.asked.lock().unwrap(),
+        [
+            "revoke abandoned forget=false",
+            "start 192.168.0.11 phone-1"
+        ]
+    );
+    assert_eq!(script.asked.lock().unwrap()[3].1["deviceId"], "abandoned");
+}
+
+#[tokio::test]
+async fn a_list_that_cannot_be_read_does_not_hold_up_a_code() {
+    let script = ScriptedBackend::default()
+        .then("phone_hub.status", Ok(registered_here()))
+        .then("phone_hub.status", Ok(registered_here()))
+        .then("phone_hub.devices", Err(BackendHubError::NotHosted))
+        .then("phone_hub.status", Ok(drawing_codes()))
+        .then("phone_hub.draw_code", Ok(drawn()));
+    let made = offer(&hub(&script), &Invites::new(&script), one_time()).await;
+    assert!(made.is_ok());
 }
 
 #[tokio::test]
@@ -365,18 +519,19 @@ impl PhoneHost for Named<'_> {
         self.log.note(format!("{} dial_relay", self.name))
     }
 
-    async fn register(&self, label: String) -> Result<Registration, String> {
+    async fn register(&self, _label: String) -> Result<Granted, String> {
         self.log.note(format!("{} register", self.name))?;
-        Ok(Registration {
-            device: DeviceToken {
-                device_id: "phone-1".into(),
-                label,
-                token: "B".repeat(43),
-                push: None,
-            },
+        Ok(Granted {
+            device_id: "phone-1".into(),
+            grant: OfferGrant::Token("B".repeat(43)),
             fingerprint: format!("SHA256:{}", "C".repeat(43)),
             box_label: "Studio".into(),
         })
+    }
+
+    async fn draw_code(&self, _label: String) -> Result<Option<Granted>, String> {
+        self.log.note(format!("{} draw_code", self.name))?;
+        Ok(None)
     }
 
     async fn revoke(&self, device_id: &str) -> Result<bool, String> {

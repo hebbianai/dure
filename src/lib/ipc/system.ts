@@ -485,6 +485,9 @@ export const openSharingSettings = () => invoke<void>("open_sharing_settings");
 export interface PairedDevice {
 	device_id: string;
 	label: string;
+	/** Set on a phone that redeemed a one-time code: when, and whether it has
+	 *  connected since. */
+	redeemed?: { at_ms: number; connected: boolean };
 }
 
 export interface HubDeviceRevokeFailure {
@@ -509,25 +512,34 @@ export const hubDeviceRevoke = (deviceId: string, forgetUnreachable = false) =>
 	invoke<HubDeviceRevokeOutcome>("hub_device_revoke", { deviceId, forgetUnreachable });
 
 export interface PairingOffer {
-	/** QR로 그릴 문자열. `dure-hub:3?o=…` */
+	/** QR로 그릴 문자열. `dure-hub:4?o=…`, or `dure-hub:3?o=…` for older phone
+	 *  apps. */
 	payload: string;
+	/** The phone's device. {@link hubDeviceRevoke} removes it, or takes back a
+	 *  one-time code nobody has redeemed. */
 	device_id: string;
+	/** How long a one-time code is good for, and null for the other kind. */
+	redeemable_for_ms: number | null;
 }
 
 /**
- * 기기를 하나 등록하고 그 기기 전용 QR 페이로드를 받는다.
+ * Draw the pairing code of one phone.
  *
- * 부를 때마다 **새 기기가 등록된다.** 폰 하나에 하나씩이고, 취소도 기기 단위다.
+ * A one-time code registers the phone that redeems it. Without `oneTime`, and
+ * on a backend that cannot draw one, the device is registered **on each
+ * call**, before any phone has the code.
  */
 export const hubPairingOffer = (
 	deviceLabel: string,
 	advertisedAddress: string,
 	relayEndpoint: string,
+	oneTime: boolean,
 ) =>
 	invoke<PairingOffer>("hub_pairing_offer", {
 		deviceLabel,
 		advertisedAddress,
 		relayEndpoint,
+		oneTime,
 	});
 
 /** Where this app's phone connection lives, as the host task last published it. */

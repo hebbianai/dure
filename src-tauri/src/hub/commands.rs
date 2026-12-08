@@ -7,7 +7,7 @@
 
 use super::host;
 use super::host_state::HostStateCell;
-use super::phones::{self, HubDeviceRevokeOutcome, PairingOffer, PhoneHost, Registration};
+use super::phones::{self, Granted, HubDeviceRevokeOutcome, PairingOffer, PhoneHost};
 use super::screen;
 use dure_hub_protocol::agent_setting::{AgentSettingRefusal, HubAgentSettingResult};
 use dure_hub_protocol::git_status::BranchFacts;
@@ -30,6 +30,8 @@ use dure_phone_hub::host::{this_box_label, THIS_BOX_ID};
 use dure_phone_hub::identity;
 use dure_phone_hub::layout::{LayoutState, SidebarLayout};
 use dure_phone_hub::listener;
+use dure_phone_hub::pairing::OfferGrant;
+use dure_phone_hub::pairing_codes::PairingCodes;
 use dure_phone_hub::relay_dial;
 use dure_phone_hub::roundtrip::PendingRoundTrips;
 use dure_phone_hub::screen_link::desktop::DesktopScreen;
@@ -46,6 +48,8 @@ use tauri::Manager as _;
 pub struct HubState {
     server: HubServer,
     registry: OnceLock<Arc<DeviceRegistry>>,
+    /// The one-time pairing codes the hub in this app has drawn.
+    codes: Arc<PairingCodes>,
     /// 릴레이와의 연결. QR 이 릴레이 주소를 실을지 여기서 정해진다.
     pub relay: Arc<dure_phone_hub::relay_dial::RelayLink>,
     /// 화면이 내려보낸 사이드바 배치. 카탈로그가 세션마다 여기서 자리를 찾는다.
@@ -113,6 +117,7 @@ fn screen_services(app: &tauri::AppHandle, state: &HubState) -> Result<HubServic
     .changing_agent_settings(screen::round_trip(app, &state.pending_agent_setting))
     .serving_conversations(Arc::new(super::desktop_host::local_conversations()))
     .serving_agent_chats(agent_chats(app, state))
+    .redeeming(Arc::clone(&state.codes))
     .registering_push_with(Arc::new(super::desktop_host::push_service()));
     Ok(match dirs::home_dir() {
         Some(home) => services.browsing_folders_in(home),
@@ -325,11 +330,13 @@ pub async fn hub_pairing_offer(
     device_label: String,
     advertised_address: String,
     relay_endpoint: String,
+    one_time: bool,
 ) -> Result<PairingOffer, String> {
     let request = phones::PairingRequest {
         device_label,
         advertised_address,
         relay_endpoint,
+        one_time,
     };
     host::task(&app)?
         .inside(move |route| async move {
@@ -355,6 +362,16 @@ impl<'a> InAppHub<'a> {
 
     fn registry(&self) -> Result<Arc<DeviceRegistry>, String> {
         self.state().registry(self.app)
+    }
+
+    /// The certificate a phone pins. Asked before a device or a code is made:
+    /// without it there is no QR to put them in.
+    fn fingerprint(&self) -> Result<String, String> {
+        self.state()
+            .server
+            .status()
+            .fingerprint
+            .ok_or_else(|| HUB_INCOMPLETE.to_string())
     }
 }
 
@@ -384,28 +401,40 @@ impl PhoneHost for InAppHub<'_> {
         hub_relay_start(self.app.clone(), endpoint.to_string())
     }
 
-    async fn register(&self, label: String) -> Result<Registration, String> {
-        let fingerprint = self
-            .state()
-            .server
-            .status()
-            .fingerprint
-            .ok_or_else(|| HUB_INCOMPLETE.to_string())?;
+    async fn register(&self, label: String) -> Result<Granted, String> {
+        let fingerprint = self.fingerprint()?;
         let device = self
             .registry()?
             .register(label)
             .map_err(|error| error.to_string())?;
-        Ok(Registration {
-            device,
+        Ok(Granted {
+            device_id: device.device_id,
+            grant: OfferGrant::Token(device.token),
             fingerprint,
             box_label: this_box_label(),
         })
     }
 
+    async fn draw_code(&self, label: String) -> Result<Option<Granted>, String> {
+        let fingerprint = self.fingerprint()?;
+        let code = self
+            .state()
+            .codes
+            .draw(label)
+            .map_err(|error| error.to_string())?;
+        Ok(Some(Granted {
+            device_id: code.device_id,
+            grant: OfferGrant::Secret(code.secret),
+            fingerprint,
+            box_label: this_box_label(),
+        }))
+    }
+
     async fn revoke(&self, device_id: &str) -> Result<bool, String> {
         let revoked = self
-            .registry()?
-            .revoke(device_id)
+            .state()
+            .codes
+            .revoke(self.registry()?.as_ref(), device_id)
             .map_err(|error| error.to_string())?;
         if revoked {
             self.state().server.disconnect_device(device_id);

@@ -8,6 +8,7 @@
 
 use dure_phone_hub::app_host::BackendStatus;
 use dure_phone_hub::devices::PairedDevice;
+use dure_phone_hub::pairing::OfferGrant;
 use dure_phone_hub::push::PushEvent;
 use dure_phone_hub::relay_dial::RelayStatus;
 use serde::de::DeserializeOwned;
@@ -20,6 +21,9 @@ use std::path::PathBuf;
 const LOCAL_PROFILE: &str = "local";
 /// The one capability the backend's phone hub takes.
 const CAPABILITY: &str = "phone_hub.v1";
+
+/// What a backend lists in `phone_hub.status` when it draws one-time codes.
+const ONE_TIME_CODES: &str = "one_time_codes.v1";
 
 /// The backend has no identity yet, so no phone is paired.
 const IDENTITY_ABSENT: &str = "phone_hub_identity_absent";
@@ -119,12 +123,15 @@ pub struct BackendHubStatus {
     pub relay: RelayStatus,
 }
 
-/// A phone the backend has just registered, with what its QR carries.
+/// What the backend gives one phone, and what its QR says of this computer.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct BackendPairing {
     pub device_id: String,
-    pub token: String,
+    /// `token` for a phone that is registered already, `secret` for one that
+    /// redeems it.
+    #[serde(flatten)]
+    pub grant: OfferGrant,
     pub server_id: String,
     pub fingerprint: String,
     #[serde(default)]
@@ -225,6 +232,18 @@ impl<R: PhoneHubRequests> BackendHub<R> {
 
     pub async fn pair(&self, label: &str) -> Result<BackendPairing, BackendHubError> {
         self.call("phone_hub.pair", json!({ "label": label })).await
+    }
+
+    /// Draw a code that registers the phone that redeems it. `None` when this
+    /// backend predates them.
+    pub async fn draw_code(&self, label: &str) -> Result<Option<BackendPairing>, BackendHubError> {
+        let status = self.status().await?;
+        if !status.hub.features.iter().any(|name| name == ONE_TIME_CODES) {
+            return Ok(None);
+        }
+        self.call("phone_hub.draw_code", json!({ "label": label }))
+            .await
+            .map(Some)
     }
 
     /// The paired phones. A home without an identity has none.
@@ -448,7 +467,8 @@ mod tests {
             hub.devices().await,
             Ok(vec![PairedDevice {
                 device_id: "phone-1".into(),
-                label: "Phone".into()
+                label: "Phone".into(),
+                redeemed: None,
             }])
         );
     }

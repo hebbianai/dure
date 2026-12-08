@@ -115,7 +115,9 @@ fn start_hub(devices: Vec<identity::DeviceToken>) -> Hub {
     let handle = std::thread::spawn(move || {
         let (stream, _) = socket.accept().map_err(|error| error.to_string())?;
         let mut tls = listener::accept_tls(stream, config).map_err(|error| error.to_string())?;
-        match listener::read_hello(&mut tls, &devices) {
+        match listener::read_hello(&mut tls)
+            .and_then(|hello| listener::authenticate(hello, &devices))
+        {
             Ok(hello) => {
                 let device = hello.device.clone();
                 listener::write_ack(&mut tls, &device).map_err(|error| error.to_string())?;
@@ -613,7 +615,7 @@ fn a_phone_holding_only_the_qr_payload_can_reach_the_hub() {
         status.address.as_deref().unwrap(),
         status.port.unwrap(),
         status.fingerprint.as_deref().unwrap(),
-        &device,
+        pairing::OfferGrant::Token(device.token.clone()),
         "내 노트북",
         // 이 시험은 직결 경로만 본다. 릴레이는 자기 관통 시험을 따로 가진다
         // (`hub::relay_dial`).
@@ -658,7 +660,7 @@ fn a_payload_carrying_another_machines_fingerprint_does_not_connect() {
         "127.0.0.1",
         hub.port,
         &other_fingerprint,
-        &device,
+        pairing::OfferGrant::Token(device.token.clone()),
         "사칭",
         None,
         "hmux-pair:1?a=127.0.0.1&p=47821&t=token&k=ssh-ed25519&f=fingerprint&e=1",

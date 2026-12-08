@@ -129,6 +129,7 @@ pub(super) fn operation_capability(operation: &str) -> Option<&'static str> {
         "phone_hub.status"
         | "phone_hub.enable"
         | "phone_hub.pair"
+        | "phone_hub.draw_code"
         | "phone_hub.devices"
         | "phone_hub.revoke"
         | "phone_hub.alert"
@@ -145,6 +146,7 @@ mod tests {
             "phone_hub.status",
             "phone_hub.enable",
             "phone_hub.pair",
+            "phone_hub.draw_code",
             "phone_hub.devices",
             "phone_hub.revoke",
             "phone_hub.alert",

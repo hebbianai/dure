@@ -6,7 +6,7 @@
  */
 
 import type { HubHostNotice, HubHostState } from "@/lib/hub/hostState";
-import type { NetworkChoice } from "@/lib/ipc";
+import type { NetworkChoice, PairedDevice } from "@/lib/ipc";
 
 export type MobilePlatform = "ios" | "android";
 
@@ -21,6 +21,48 @@ export const MOBILE_INSTALL_URL: Record<MobilePlatform, string> = {
 	ios: "https://github.com/hebbianai/hebbian-releases/releases/latest",
 	android: "https://github.com/hebbianai/hebbian-releases/releases/latest",
 };
+
+/**
+ * The first phone release that redeems one-time codes (#1407), or undefined
+ * while none is in the stores.
+ *
+ * Until then the page draws the code every released phone reads. Once this
+ * names a release the page draws one-time codes, says which version they need,
+ * and keeps the other kind behind "My app is older".
+ */
+export const ONE_TIME_CODES_SINCE: string | undefined = undefined;
+
+/** A pairing code as the page follows it. */
+export interface PairingCode {
+	/** The device it is for. A one-time code's is on the list once redeemed. */
+	deviceId: string;
+	/** When a one-time code ends. Absent for the other kind, whose device is on
+	 *  the list from the start and says nothing about a phone. */
+	redeemableUntilMs?: number;
+}
+
+/**
+ * What has become of a code.
+ * - `used`: a phone redeemed it and has not connected with what it got. The
+ *   answer may have been lost, so the person may still need a new code.
+ * - `paired`: that phone has connected.
+ */
+export type PairingCodeState =
+	| { kind: "open" }
+	| { kind: "expired" }
+	| { kind: "used" | "paired"; device: PairedDevice };
+
+/** The state of `code` by the device list that was asked for at `askedMs`. */
+export function pairingCodeState(
+	code: PairingCode,
+	devices: readonly PairedDevice[],
+	askedMs: number,
+): PairingCodeState {
+	if (code.redeemableUntilMs === undefined) return { kind: "open" };
+	const device = devices.find((device) => device.device_id === code.deviceId);
+	if (device) return { kind: device.redeemed?.connected ? "paired" : "used", device };
+	return { kind: askedMs >= code.redeemableUntilMs ? "expired" : "open" };
+}
 
 /**
  * 폰에게 알릴 주소.

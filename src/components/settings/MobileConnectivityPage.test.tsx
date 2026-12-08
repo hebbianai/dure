@@ -23,9 +23,10 @@ const {
 		hubHostState: vi.fn(async (): Promise<HubHostState> => ({ route: "in_app", notice: null })),
 		onHubHostState: vi.fn(async (_callback: (state: HubHostState) => void) => () => {}),
 		hubPairingOffer: vi.fn(
-			async (_label: string, _address: string, _relay: string) => ({
+			async (_label: string, _address: string, _relay: string, _oneTime: boolean) => ({
 				payload: "dure-hub:3?o=abc",
 				device_id: "phone-1",
+				redeemable_for_ms: null as number | null,
 			}),
 		),
 		mobilePairingNetworks: vi.fn(async () => [
@@ -79,7 +80,11 @@ describe("설정 → 모바일", () => {
 		hubDevices.mockImplementation(async () => [...registered]);
 		hubPairingOffer.mockImplementationOnce(async () => {
 			registered.push({ device_id: "phone-1", label: "New phone" });
-			return { device_id: "phone-1", payload: "dure-hub:3?o=exact-offer" };
+			return {
+				device_id: "phone-1",
+				payload: "dure-hub:3?o=exact-offer",
+				redeemable_for_ms: null,
+			};
 		});
 		render(<MobileConnectivityPage />);
 		fireEvent.click(await screen.findByRole("button", { name: /다른 장치와 페어링/ }));
@@ -143,7 +148,7 @@ describe("설정 → 모바일", () => {
 		hubPairingOffer.mockImplementationOnce(async () => {
 			// Issuing an offer registers its credential before any phone connects.
 			registered.push({ device_id: "phone-1", label: "내 폰" });
-			return { payload: "dure-hub:3?o=abc", device_id: "phone-1" };
+			return { payload: "dure-hub:3?o=abc", device_id: "phone-1", redeemable_for_ms: null };
 		});
 		render(<MobileConnectivityPage />);
 		fireEvent.click(await screen.findByRole("button", { name: /이 컴퓨터와 페어링/ }));
@@ -184,6 +189,8 @@ describe("설정 → 모바일", () => {
 		await waitFor(() => expect(hubPairingOffer).toHaveBeenCalledTimes(1));
 		// 테일넷 주소가 먼저 왔지만 폰이 닿는 것은 랜 주소다.
 		expect(hubPairingOffer.mock.calls[0][1]).toBe("192.168.0.11");
+		// No released phone redeems a one-time code yet (#1407).
+		expect(hubPairingOffer.mock.calls[0][3]).toBe(false);
 		expect(await screen.findByText("휴대폰에서 Dure Mobile을 여세요.")).toBeTruthy();
 	});
 

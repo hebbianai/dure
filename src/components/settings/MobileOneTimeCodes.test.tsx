@@ -1,0 +1,236 @@
+// @vitest-environment jsdom
+/** Settings → Mobile once a released phone redeems one-time codes (#1407). */
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { PairedDevice } from "@/lib/ipc";
+
+const LIFETIME_MS = 300_000;
+
+const ipc = vi.hoisted(() => ({
+	hubDeviceRevoke: vi.fn(),
+	hubDevices: vi.fn(),
+	hubHostAct: vi.fn(),
+	hubHostState: vi.fn(),
+	hubPairingOffer: vi.fn(),
+	mobilePairingNetworks: vi.fn(),
+	mobilePairingQr: vi.fn(),
+	onHubHostState: vi.fn(),
+}));
+vi.mock("@/lib/ipc", () => ipc);
+vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({ writeText: vi.fn() }));
+vi.mock("@/lib/settings/mobilePairing", async (original) => ({
+	...(await original<typeof import("@/lib/settings/mobilePairing")>()),
+	ONE_TIME_CODES_SINCE: "0.1.10",
+}));
+vi.mock("@/lib/scheduling/maintenanceLaneInterval", () => ({
+	setMaintenanceLaneInterval: (callback: () => void, delay: number) =>
+		setInterval(callback, delay),
+	clearMaintenanceLaneInterval: (timer: ReturnType<typeof setInterval>) =>
+		clearInterval(timer),
+}));
+
+import { t } from "@/lib/i18n";
+import { MobileConnectivityPage } from "./MobileConnectivityPage";
+
+/** What the hub has on its list. */
+let listed: PairedDevice[];
+/** The codes drawn so far, each for a device of its own. */
+let drawn: number;
+/** Whether the hub can draw one-time codes. */
+let drawsOneTime: boolean;
+
+beforeEach(() => {
+	vi.useFakeTimers({ now: 1_800_000_000_000 });
+	listed = [];
+	drawn = 0;
+	drawsOneTime = true;
+	ipc.hubDevices.mockImplementation(async () => [...listed]);
+	ipc.hubDeviceRevoke.mockImplementation(async (id: string) => {
+		const revoked = listed.some((device) => device.device_id === id);
+		listed = listed.filter((device) => device.device_id !== id);
+		return { revoked, failures: [] };
+	});
+	ipc.hubHostState.mockResolvedValue({ route: "in_app", notice: null });
+	ipc.onHubHostState.mockResolvedValue(() => {});
+	ipc.mobilePairingNetworks.mockResolvedValue([
+		{ address: "192.168.0.11", interface: "en0", tailnet: false },
+	]);
+	ipc.mobilePairingQr.mockResolvedValue({ size: 1, modules: [true] });
+	ipc.hubPairingOffer.mockImplementation(
+		async (label: string, _address: string, _relay: string, oneTime: boolean) => {
+			drawn += 1;
+			const device_id = `phone-${drawn}`;
+			if (oneTime && drawsOneTime) {
+				return { payload: "dure-hub:4?o=a", device_id, redeemable_for_ms: LIFETIME_MS };
+			}
+			listed.push({ device_id, label });
+			return { payload: "dure-hub:3?o=a", device_id, redeemable_for_ms: null };
+		},
+	);
+});
+
+afterEach(() => {
+	cleanup();
+	vi.useRealTimers();
+	vi.resetAllMocks();
+});
+
+const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+const button = (id: string) =>
+	screen.queryByRole("button", { name: t(id) }) as HTMLButtonElement | null;
+const press = async (id: string) => {
+	fireEvent.click(button(id) as HTMLButtonElement);
+	await pass(0);
+};
+const qr = () => screen.queryByRole("img", { name: t("settings.mobile.pair.qrAlt") });
+
+/** A phone redeems the code on screen. */
+const redeem = (connected: boolean) => {
+	listed = [
+		...listed.filter((device) => device.device_id !== `phone-${drawn}`),
+		{
+			device_id: `phone-${drawn}`,
+			label: "Pixel 11",
+			redeemed: { at_ms: Date.now(), connected },
+		},
+	];
+};
+
+async function openPairing() {
+	render(<MobileConnectivityPage />);
+	await pass(0);
+	await press("settings.mobile.install.pairCta");
+}
+
+describe("a one-time pairing code", () => {
+	it("says what it needs and is finished by a phone, not by the person", async () => {
+		await openPairing();
+		expect(ipc.hubPairingOffer.mock.calls[0][3]).toBe(true);
+		expect(qr()).not.toBeNull();
+		expect(screen.getByText(/0\.1\.10/)).toBeTruthy();
+		expect(screen.getByText(t("settings.mobile.pair.oneTime", { minutes: 5 }))).toBeTruthy();
+		expect(button("common.done")?.disabled).toBe(true);
+
+		await pass(10_000);
+		expect(qr()).not.toBeNull();
+		expect(button("common.done")?.disabled).toBe(true);
+	});
+
+	it("shows who redeemed it, and then that the phone connected", async () => {
+		await openPairing();
+		redeem(false);
+		await pass(2000);
+
+		const age = t("common.time.justNow");
+		expect(screen.getByRole("status").textContent).toContain("Pixel 11");
+		expect(screen.getByText(t("settings.mobile.pair.waiting", { age }))).toBeTruthy();
+		expect(qr()).toBeNull();
+		expect(button("common.back")).toBeNull();
+		// It would remove the phone that has just paired.
+		expect(button("settings.mobile.pair.olderApp")).toBeNull();
+		expect(button("common.done")?.disabled).toBe(false);
+
+		redeem(true);
+		await pass(2000);
+		expect(screen.getByText(t("settings.mobile.devices.paired", { age }))).toBeTruthy();
+
+		// Nothing about it can change any more.
+		const reads = ipc.hubDevices.mock.calls.length;
+		await pass(20_000);
+		expect(ipc.hubDevices.mock.calls.length).toBe(reads);
+
+		await press("common.done");
+		expect(screen.getByText(t("settings.mobile.devices.title"))).toBeTruthy();
+		expect(screen.getByText("Pixel 11")).toBeTruthy();
+		expect(ipc.hubDeviceRevoke).not.toHaveBeenCalled();
+	});
+
+	it.each([false, true])(
+		"removes a phone that is not the person's and draws another code (connected: %s)",
+		async (connected) => {
+			await openPairing();
+			redeem(connected);
+			await pass(2000);
+
+			await press("settings.mobile.pair.notYours");
+
+			expect(ipc.hubDeviceRevoke.mock.calls).toEqual([["phone-1"]]);
+			expect(listed).toEqual([]);
+			expect(ipc.hubPairingOffer).toHaveBeenCalledTimes(2);
+			expect(qr()).not.toBeNull();
+		},
+	);
+
+	it("offers a new code once its time is up", async () => {
+		await openPairing();
+		await pass(LIFETIME_MS + 2000);
+		expect(qr()).toBeNull();
+		expect(screen.getByText(t("settings.mobile.pair.expired"))).toBeTruthy();
+
+		await press("settings.mobile.pair.regenerate");
+		expect(qr()).not.toBeNull();
+		expect(ipc.hubPairingOffer).toHaveBeenCalledTimes(2);
+	});
+
+	/** The person went back while the phone was redeeming. */
+	it("keeps the phone that redeemed it while the step was closed", async () => {
+		await openPairing();
+		await press("common.back");
+		redeem(true);
+		await pass(LIFETIME_MS * 2);
+		await press("settings.mobile.install.pairCta");
+
+		expect(screen.getByRole("status").textContent).toContain("Pixel 11");
+		expect(ipc.hubPairingOffer).toHaveBeenCalledTimes(1);
+		expect(ipc.hubDeviceRevoke).not.toHaveBeenCalled();
+	});
+
+	it("gives an older app the code it reads, and goes back", async () => {
+		await openPairing();
+		await press("settings.mobile.pair.olderApp");
+		expect(ipc.hubDeviceRevoke).toHaveBeenLastCalledWith("phone-1");
+		expect(ipc.hubPairingOffer.mock.calls[1][3]).toBe(false);
+		expect(screen.queryByText(/0\.1\.10/)).toBeNull();
+		// Its device is listed already, so only the person knows when it is done.
+		await pass(4000);
+		expect(qr()).not.toBeNull();
+		expect(button("common.done")?.disabled).toBe(false);
+
+		await press("settings.mobile.pair.useOneTime");
+		expect(ipc.hubDeviceRevoke).toHaveBeenLastCalledWith("phone-2");
+		expect(ipc.hubPairingOffer.mock.calls[2][3]).toBe(true);
+		expect(listed).toEqual([]);
+	});
+
+	/** The app asked for a one-time code and its backend cannot draw one. */
+	it("pairs as before with a backend that draws none", async () => {
+		drawsOneTime = false;
+		await openPairing();
+		expect(qr()).not.toBeNull();
+		expect(screen.queryByText(/0\.1\.10/)).toBeNull();
+		expect(button("settings.mobile.pair.useOneTime")).toBeNull();
+		expect(button("common.done")?.disabled).toBe(false);
+	});
+});
+
+describe("the device list", () => {
+	it("says when a phone used its code, and whether it ever connected", async () => {
+		const minutesAgo = (n: number) => Date.now() - n * 60_000;
+		listed = [
+			{ device_id: "a", label: "Older" },
+			{ device_id: "b", label: "Mine", redeemed: { at_ms: minutesAgo(3), connected: true } },
+			{ device_id: "c", label: "Whose", redeemed: { at_ms: minutesAgo(9), connected: false } },
+		];
+		render(<MobileConnectivityPage />);
+		await pass(0);
+
+		const rows = screen.getAllByRole("listitem").map((row) => row.textContent);
+		const remove = t("settings.mobile.devices.revoke");
+		const ago = (n: number) => t("common.time.minutesAgo", { n });
+		expect(rows).toEqual([
+			`Older${remove}`,
+			`Mine${t("settings.mobile.devices.paired", { age: ago(3) })}${remove}`,
+			`Whose${t("settings.mobile.devices.neverConnected", { age: ago(9) })}${remove}`,
+		]);
+	});
+});
