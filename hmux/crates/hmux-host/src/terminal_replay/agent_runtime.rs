@@ -511,7 +511,14 @@ impl TerminalReplay {
     }
 
     fn apply_controller_draft_edit(&mut self, edit: ControllerDraftEdit, read: ProgramStatusRead) {
-        let edit = self.countable_edit(edit);
+        // A key a card offers may answer the card instead of reaching the
+        // line, so the Host cannot count it (`choice_keys`).
+        let card = self.card_offering(&edit);
+        let edit = if card.is_some() {
+            ControllerDraftEdit::InsertedUncounted
+        } else {
+            edit
+        };
         // An uncounted key while a dialog holds the keys, read settled,
         // chooses in that dialog (an arrow picking an option), which begins
         // no conversation, so a fresh agent's brief keeps its one attempt.
@@ -524,6 +531,9 @@ impl TerminalReplay {
         let after = self.unsubmitted_controller_draft.clone().apply(edit);
         self.change_controller_draft(after);
         self.key_reached_line();
+        if let Some(card) = card {
+            self.line_view.offered_by(card);
+        }
     }
 
     /// Changes the draft estimate and the pending-input fact with it: input

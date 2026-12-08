@@ -19,7 +19,7 @@ use super::*;
 const CARD_PROVIDER: &str = r#"stty raw -echo
 rule=''
 column=0
-while [ "$column" -lt 80 ]; do rule="$rule─"; column=$((column + 1)); done
+while [ "$column" -lt 80 ]; do rule="${rule}─"; column=$((column + 1)); done
 note=1
 line=''
 draw() {

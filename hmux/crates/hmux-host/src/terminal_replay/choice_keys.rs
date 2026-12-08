@@ -6,18 +6,32 @@
 //! session survey. Typed into the empty prompt, such a key answers the card
 //! and never reaches the line. With no card to take it, the same key is text
 //! on the line. The key alone cannot tell the Host which happened, so it
-//! does not count a key a card offers. Once the program has drawn the key,
-//! the Host reads the line (`line_reading`). If the line reads empty, the
-//! key put nothing there and nothing is held. If the line shows the key, it
-//! is the draft.
+//! does not count a key a card offers, and the Host reads the line once the
+//! program drew it (`line_reading`). If the line shows the key, it is the
+//! draft. An empty line ends the draft only once the card shows it took the
+//! key: the program drew since the key, and the card's row no longer stands
+//! as it did. A program that stalled may first draw a frame from before the
+//! key, with the card unchanged above an empty line. A card that never
+//! changes leaves the key to the wait for typed text (`COUNTED_TEXT_GONE`).
 //!
 //! A row offers choices only when it shows at least two of them, so one
-//! `Step 1: build` in a program's output offers nothing.
-use super::line_reading::RowCell;
+//! `Step 1: build` in a program's output offers nothing. While a dialog
+//! holds the keys, they are the dialog's, and a card offers none of them.
+use std::time::Instant;
+
+use super::line_reading::{CursorRow, RowCell};
 use super::{ControllerDraftEdit, TerminalReplay};
 
 /// The fewest choices a row shows to offer any of them.
 const FEWEST_CHOICES: usize = 2;
+
+/// The row of a card that offered the person's last key as a choice, as it
+/// stood when the key came.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct OfferingCard {
+    row: u16,
+    cells: Vec<RowCell>,
+}
 
 /// Whether `row` offers `key` among its choices.
 fn row_offers(row: &[RowCell], key: &str) -> bool {
@@ -47,32 +61,45 @@ fn choice_keys(row: &[RowCell]) -> impl Iterator<Item = &str> {
 }
 
 impl TerminalReplay {
-    /// `edit` as the Host can count it. A single key typed at an empty line
-    /// that a card above the cursor offers as a choice may answer the card
-    /// instead of reaching the line, so it is a key the Host cannot count:
-    /// the line read once the program drew it says what it did.
-    pub(super) fn countable_edit(&self, edit: ControllerDraftEdit) -> ControllerDraftEdit {
-        match &edit {
-            ControllerDraftEdit::Inserted(text)
-                if self.unsubmitted_controller_draft.is_empty()
-                    && text
-                        .single_character()
-                        .is_some_and(|key| self.card_offers(key)) =>
-            {
-                ControllerDraftEdit::InsertedUncounted
-            }
-            _ => edit,
+    /// The card that may take `edit` instead of the line: `edit` is a single
+    /// key typed at an empty line while keys reach the line editor, and a
+    /// row above the cursor offers that key as a choice.
+    pub(super) fn card_offering(&self, edit: &ControllerDraftEdit) -> Option<OfferingCard> {
+        let ControllerDraftEdit::Inserted(text) = edit else {
+            return None;
+        };
+        if !self.unsubmitted_controller_draft.is_empty() || !self.keys_reach_line_editor() {
+            return None;
         }
+        let key = text.single_character()?;
+        let (cursor_row, _) = self.terminal.cursor_position();
+        (0..cursor_row).find_map(|row| {
+            let cells = self.terminal.row_cells(row).ok()?;
+            row_offers(&cells, key).then_some(OfferingCard { row, cells })
+        })
     }
 
-    /// Whether a row above the cursor offers `key` as a choice.
-    fn card_offers(&self, key: &str) -> bool {
-        let (cursor_row, _) = self.terminal.cursor_position();
-        (0..cursor_row).any(|row| {
-            self.terminal
-                .row_cells(row)
-                .is_ok_and(|cells| row_offers(&cells, key))
-        })
+    /// Whether the line that `row` shows read empty proves the last key put
+    /// nothing there. It does for any key but one a card offered: that card
+    /// must show it took the key, or the line must have read empty as long as
+    /// typed text must (`LineView::counted_text_gone`), whose wait this keeps
+    /// on every look.
+    pub(super) fn line_shows_key_put_nothing(&mut self, row: &CursorRow, now: Instant) -> bool {
+        let reads_empty = self
+            .line_view
+            .reading()
+            .is_some_and(|text| text.chars() == 0);
+        let Some(card_took_key) = self.line_view.offering_card().map(|card| {
+            self.line_view.drew_since_key()
+                && self
+                    .terminal
+                    .row_cells(card.row)
+                    .is_ok_and(|cells| cells != card.cells)
+        }) else {
+            return reads_empty;
+        };
+        let waited = self.line_view.counted_text_gone(row, now);
+        reads_empty && (card_took_key || waited)
     }
 }
 

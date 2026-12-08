@@ -10,6 +10,7 @@ mod held_prompts;
 mod input_while_working;
 mod interrupt_request;
 mod line_reading;
+mod line_steps;
 mod startup_gate;
 mod turn_failure;
 

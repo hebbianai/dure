@@ -6,10 +6,12 @@
 //! turn with its own cursor over the first character, and its shortcuts
 //! panel, which pushes the input box up.
 use super::super::line_reading::{COUNTED_TEXT_GONE, LINE_SETTLE};
+use super::line_steps::{assert_released, draws, holds_a_message, ticks_for, ticks_from, types};
 use super::*;
 use crate::local_protocol::HeldDraftProjection;
 
-const MESSAGE: &[u8] = b"Dure inbox message: 0123";
+const DIALOG_OPEN: &[u8] = b"\x1b]7501;state=blocked:app=claude-code\x07";
+const DONE: &[u8] = b"\x1b]7501;state=done:app=claude-code\x07";
 /// The note, its choice keys drawn in Claude's suggestion color.
 const NOTE: &[&str] = &[
     "  Heads up \u{b7} The release checks skip the Windows build, so a break there goes unseen.",
@@ -79,71 +81,25 @@ fn at_rest(above: &[&str]) -> TerminalReplay {
     replay
 }
 
-fn draws(replay: &mut TerminalReplay, screen: &[u8]) {
-    replay.ingest_output(screen).unwrap();
-}
-
-fn types(replay: &mut TerminalReplay, text: &str) {
-    replay
-        .record_controller_draft_edit(
-            ControllerDraftEdit::inserted(text),
-            ProgramStatusRead::Unsettled,
-        )
-        .unwrap();
-}
-
-fn hold_message(replay: &mut TerminalReplay) -> AgentRuntimeStateProjection {
-    replay
-        .hold_agent_prompt(AgentPromptKey::of(MESSAGE), 1_000)
-        .unwrap()
-        .expect("the message is held")
-}
-
 fn draft_of(projection: &AgentRuntimeStateProjection) -> Option<&HeldDraftProjection> {
     projection.held_prompts.as_ref()?.draft.as_ref()
 }
 
-/// The Host's periodic ticks over the next `duration`; what the last one
-/// that published says.
-fn ticks_for(
-    replay: &mut TerminalReplay,
-    duration: Duration,
-) -> Option<AgentRuntimeStateProjection> {
-    let start = Instant::now();
-    let interval = Duration::from_millis(750);
-    let mut published = None;
-    let mut elapsed = Duration::ZERO;
-    while elapsed <= duration {
-        published = replay
-            .expire_agent_runtime_state(start + elapsed)
-            .unwrap()
-            .or(published);
-        elapsed += interval;
-    }
-    published
-}
-
-fn assert_released(replay: &TerminalReplay, published: Option<AgentRuntimeStateProjection>) {
-    assert_eq!(
-        published.expect("the release is published").held_prompts,
-        None
-    );
-    assert!(!replay.has_unsubmitted_controller_draft());
-    assert!(!replay.has_pending_controller_input());
-    assert_eq!(
-        replay.agent_prompt_admission(&existing_conversation_prompt_target()),
-        AgentPromptAdmission::Eligible
-    );
-}
-
 #[test]
-fn a_key_that_answers_a_card_holds_nothing_once_the_line_shows_empty() {
+fn a_key_that_answers_a_card_holds_nothing_once_the_card_shows_it() {
     for after in [&[][..], &["  Dismissed."][..]] {
         let mut replay = at_rest(NOTE);
         types(&mut replay, "2");
-        // Until Claude draws the key, the line may hold it after all.
-        let held = hold_message(&mut replay);
+        let held = holds_a_message(&mut replay);
         assert_eq!(draft_of(&held), None, "the key is never shown as text");
+        // Until Claude draws, the key may still be on its way to the line.
+        ticks_for(&mut replay, LINE_SETTLE * 2);
+        assert!(replay.has_unsubmitted_controller_draft(), "not drawn yet");
+        // A stalled Claude may first draw a frame from before the key: the
+        // note as it was, above the empty line.
+        draws(&mut replay, &screen(NOTE, "", STATUS));
+        ticks_for(&mut replay, LINE_SETTLE * 2);
+        assert!(replay.has_unsubmitted_controller_draft(), "a stale frame");
         // The note closed, or showed what it does next, and the line still
         // shows only the suggestion.
         draws(&mut replay, &screen(after, "", STATUS));
@@ -156,7 +112,7 @@ fn a_key_that_answers_a_card_holds_nothing_once_the_line_shows_empty() {
 fn a_key_a_card_offers_is_the_draft_once_the_line_shows_it() {
     let mut replay = at_rest(NOTE);
     types(&mut replay, "2");
-    hold_message(&mut replay);
+    holds_a_message(&mut replay);
     draws(&mut replay, &screen(NOTE, "2", STATUS));
     let published = ticks_for(&mut replay, LINE_SETTLE * 2).expect("the draft is offered");
     let draft = draft_of(&published).expect("the key on the line is the draft");
@@ -165,6 +121,24 @@ fn a_key_a_card_offers_is_the_draft_once_the_line_shows_it() {
     // It stays: the line shows it.
     ticks_for(&mut replay, COUNTED_TEXT_GONE * 2);
     assert!(replay.has_unsubmitted_controller_draft());
+}
+
+#[test]
+fn a_key_a_card_never_answered_ends_as_typed_text_does() {
+    // Claude drew since the key, but the note stands as it was above an
+    // empty line: the key went nowhere, and the wait for typed text ends it.
+    let mut replay = at_rest(NOTE);
+    types(&mut replay, "2");
+    holds_a_message(&mut replay);
+    draws(
+        &mut replay,
+        &screen(NOTE, "", &["  \u{23f8} manual mode on"]),
+    );
+    let start = Instant::now();
+    ticks_from(&mut replay, start, COUNTED_TEXT_GONE);
+    assert!(replay.has_unsubmitted_controller_draft());
+    let published = ticks_from(&mut replay, start + COUNTED_TEXT_GONE, LINE_SETTLE * 2);
+    assert_released(&replay, published);
 }
 
 #[test]
@@ -181,11 +155,31 @@ fn a_key_no_card_offers_is_counted_as_typed() {
         for key in keys {
             types(&mut replay, key);
         }
-        let held = hold_message(&mut replay);
+        let held = holds_a_message(&mut replay);
         assert_eq!(
             draft_of(&held).map(|draft| draft.preview.as_str()),
             Some(typed),
             "{keys:?}"
+        );
+    }
+}
+
+#[test]
+fn a_key_typed_while_a_dialog_holds_the_keys_is_the_dialogs() {
+    // Text typed in a dialog the program reports open stays counted, card
+    // or not, so its Enter waits for the turn it may start.
+    for above in [&[][..], NOTE] {
+        let mut replay = at_rest(above);
+        draws(&mut replay, DIALOG_OPEN);
+        types(&mut replay, "2");
+        replay
+            .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
+            .unwrap();
+        draws(&mut replay, DONE);
+        assert_eq!(
+            replay.agent_prompt_admission(&existing_conversation_prompt_target()),
+            AgentPromptAdmission::Refused,
+            "{above:?}"
         );
     }
 }
@@ -197,7 +191,7 @@ fn a_suggestion_alone_reads_as_an_empty_line_where_the_line_moved() {
     // shows only the suggestion, so the `?` the Host counted is gone.
     let mut replay = at_rest(&[]);
     types(&mut replay, "?");
-    hold_message(&mut replay);
+    holds_a_message(&mut replay);
     draws(&mut replay, &screen(&[], "", SHORTCUTS));
     let published = ticks_for(&mut replay, COUNTED_TEXT_GONE + LINE_SETTLE);
     assert_released(&replay, published);

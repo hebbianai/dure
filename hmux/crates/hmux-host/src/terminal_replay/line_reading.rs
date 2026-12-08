@@ -31,6 +31,7 @@
 use std::time::{Duration, Instant};
 
 use super::DraftText;
+use super::choice_keys::OfferingCard;
 
 /// How long after the last key the Host waits before it reads the line: a
 /// frame the program drew before the key can still arrive after it, and the
@@ -227,6 +228,9 @@ pub(super) struct LineView {
     /// Since when every look at the line read it empty, from the first one
     /// after the program drew since the last key.
     empty_since: Option<Instant>,
+    /// The card that offered the last key as a choice, which it may have
+    /// answered instead of reaching the line (`choice_keys`).
+    offering_card: Option<OfferingCard>,
 }
 
 /// The prompt of the running program, learned from a submitted line that
@@ -275,12 +279,30 @@ impl LineView {
         self.last_key = Some(now);
         self.drew_since_key = false;
         self.empty_since = None;
+        self.offering_card = None;
         self.forget_reading()
+    }
+
+    /// The last key was one `card` offered as a choice.
+    pub(super) fn offered_by(&mut self, card: OfferingCard) {
+        self.offering_card = Some(card);
+    }
+
+    /// The card that offered the last key as a choice, if one did.
+    #[must_use]
+    pub(super) fn offering_card(&self) -> Option<&OfferingCard> {
+        self.offering_card.as_ref()
     }
 
     /// The program changed its screen.
     pub(super) fn program_drew(&mut self) {
         self.drew_since_key = true;
+    }
+
+    /// Whether the program changed its screen since the last key.
+    #[must_use]
+    pub(super) fn drew_since_key(&self) -> bool {
+        self.drew_since_key
     }
 
     /// Forgets what was read. Returns whether there was a reading.
@@ -326,9 +348,9 @@ impl LineView {
         true
     }
 
-    /// Looks at the line at `now` for text the Host counted there. Returns
-    /// whether it is gone: each look for `COUNTED_TEXT_GONE` read the line
-    /// empty. Only looks after the program drew since the last key count: a
+    /// Looks at the line at `now` for text the Host counted there, or a key
+    /// a card offered that may be on its way there. Returns whether it is
+    /// gone: each look for `COUNTED_TEXT_GONE` read the line empty. Only looks after the program drew since the last key count: a
     /// program that stalled may draw a frame from before the key first, and
     /// needs the whole wait from there to draw the text.
     pub(super) fn counted_text_gone(&mut self, row: &CursorRow, now: Instant) -> bool {
