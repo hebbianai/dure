@@ -383,6 +383,59 @@ fn nothing_is_counted_or_sent_when_the_key_cannot_sign() {
     );
 }
 
+/// The records' directory, made read-only: the next save fails before it
+/// stages anything. None where this account writes there all the same.
+#[cfg(unix)]
+fn saves_fail(member: &Member) -> Option<impl Drop + '_> {
+    use std::os::unix::fs::PermissionsExt;
+
+    struct Writable<'a>(&'a Path);
+    impl Drop for Writable<'_> {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(self.0, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+
+    let directory = member.organizations.directory();
+    std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let writable = Writable(directory);
+    let probe = directory.join("probe");
+    if std::fs::write(&probe, b"").is_ok() {
+        let _ = std::fs::remove_file(&probe);
+        return None;
+    }
+    Some(writable)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_hello_whose_count_could_not_be_saved_never_counts() {
+    let member = member();
+    let host = TestHost::new(&member.organizations, [answers(1), answers(1), answers(3)]);
+    let client = client(&member, &host);
+    assert_eq!(ask(&client, &member).unwrap().key_use, Use::Own);
+
+    {
+        let Some(_failing) = saves_fail(&member) else {
+            eprintln!("skipped: this account writes to a read-only directory");
+            return;
+        };
+        assert!(matches!(
+            ask(&client, &member),
+            Err(Failed {
+                error: ClientError::Record(_),
+                key_use: None,
+            })
+        ));
+    }
+    // Only the first hello went out.
+    assert_eq!(host.seen().len(), 1);
+
+    // Someone else used the key once, then this device does: the host has
+    // counted 3, and only 2 of them are this device's.
+    assert_eq!(ask(&client, &member).unwrap().key_use, Use::Elsewhere);
+}
+
 #[test]
 fn the_count_outlives_the_app() {
     let member = member();

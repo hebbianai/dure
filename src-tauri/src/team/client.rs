@@ -380,22 +380,26 @@ impl DeviceClient {
     /// never make the app's own use look like someone else's.
     fn send(&self, kept: &Kept) -> Result<SentHello, RecordError> {
         let mut counts = self.counts();
+        let mut before = None;
         let mut hello = None;
         let saved = self.organizations.update_progress(kept, |progress| {
             let uses = counts
                 .0
                 .entry(kept.id().to_owned())
                 .or_insert(progress.uses);
+            before = Some(*uses);
             hello = Some(uses.send());
             progress.uses = *uses;
         });
         match (saved, hello) {
             (Ok(_), Some(hello)) => Ok(hello),
             (Ok(_), None) => unreachable!("the change runs before the write"),
-            (Err(error), None) => Err(error),
-            // Counted and not saved: it goes nowhere, and ends unanswered.
-            (Err(error), Some(hello)) => {
-                counts.ended(kept, |uses| uses.unanswered(hello));
+            // Not saved, so it never goes out: the count is as it was. One
+            // kept as unanswered would explain a use somewhere else.
+            (Err(error), _) => {
+                if let Some(before) = before {
+                    counts.0.insert(kept.id().to_owned(), before);
+                }
                 Err(error)
             }
         }
