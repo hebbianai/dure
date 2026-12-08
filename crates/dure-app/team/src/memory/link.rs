@@ -126,8 +126,10 @@ impl Link<'_> {
                 delivery: deliver.delivery.id.clone(),
                 settlement,
             };
-            // A settlement the host refuses leaves the delivery pending, and
-            // it is carried again next time.
+            // A settlement the host never hears leaves the delivery pending,
+            // and it is carried again next time. One that the host withdrew
+            // meanwhile is not: whatever carries settlements says this one
+            // again until it is heard.
             let _ = self.host.run(self.policy, &self.caller(now_ms), &settle);
         }
         inbox
