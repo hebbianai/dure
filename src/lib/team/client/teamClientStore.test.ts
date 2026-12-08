@@ -1,0 +1,148 @@
+import { describe, expect, it, vi } from "vitest";
+import { channelsActions, channelsSnapshot } from "@/lib/team/client/channelsSource";
+import { createFakeTeamHost, type FakeOrganization } from "@/lib/team/client/fakeTeamClient";
+import type { TeamClient } from "@/lib/team/client/teamClient";
+import { createTeamClientStore } from "@/lib/team/client/teamClientStore";
+import type { TeamMessage } from "@/lib/team/teamModel";
+
+const POST = ["conversation.read", "message.post", "thread.reply", "reaction.add", "mention.person"];
+
+const message = (seq: number, author: string, extra: Partial<TeamMessage> = {}): TeamMessage => ({
+	id: `msg-${seq}`,
+	conversation: "cnv-design",
+	seq,
+	author,
+	body: `message ${seq}`,
+	mentions: [],
+	clientId: `c-${seq}`,
+	createdAtMs: seq,
+	replies: 0,
+	...extra,
+});
+
+function seed(): FakeOrganization[] {
+	return [
+		{
+			workspace: { id: "org-studio", name: "Studio", personal: false, principal: "prn-mina" },
+			granted: ["organization.read", "conversation.create", "dm.open"],
+			people: [
+				{ kind: "person", id: "prn-mina", name: "Mina", handle: "mina" },
+				{ kind: "person", id: "prn-ray", name: "Ray", handle: "ray" },
+			],
+			conversations: [
+				{
+					conversation: { id: "cnv-design", kind: "channel", visibility: "open", name: "design", lastSeq: 2 },
+					members: ["prn-mina", "prn-ray"],
+					messages: [message(1, "prn-ray", { replies: 1 }), message(2, "prn-ray", { threadRoot: 1 })],
+					lastReadSeq: 2,
+					granted: POST,
+				},
+			],
+		},
+	];
+}
+
+async function started() {
+	const host = createFakeTeamHost(seed());
+	const store = createTeamClientStore(host.client);
+	await store.start();
+	return { host, store, held: () => store.getState().workspaces.get("org-studio") };
+}
+
+describe("the team client store over a fake host", () => {
+	it("reads every joined workspace: conversations, people and grants", async () => {
+		const { held } = await started();
+		expect([...(held()?.listed.keys() ?? [])]).toEqual(["cnv-design"]);
+		expect(held()?.people.get("prn-ray")?.name).toBe("Ray");
+		expect(held()?.granted).toContain("conversation.create");
+		expect(held()?.conversationGrants.get("cnv-design")).toEqual(POST);
+	});
+
+	it("reads a shown conversation and its thread, and keeps them current from the watch", async () => {
+		const { host, store, held } = await started();
+		await store.show("org-studio", "cnv-design");
+		await store.show("org-studio", "cnv-design", 1);
+		expect(held()?.timelines.get("cnv-design")?.messages.map((each) => each.seq)).toEqual([1]);
+		expect(held()?.members.get("cnv-design")).toEqual(["prn-mina", "prn-ray"]);
+		host.act("org-studio", "prn-ray", { do: "post", conversation: "cnv-design", body: "@mina look", mentions: ["prn-mina"], clientId: "x" });
+		host.act("org-studio", "prn-ray", { do: "post", conversation: "cnv-design", thread: 1, body: "and here", mentions: [], clientId: "y" });
+		await vi.waitFor(() => expect(held()?.timelines.get("cnv-design")?.messages.map((each) => each.seq)).toEqual([1, 3]));
+		expect(held()?.listed.get("cnv-design")).toMatchObject({ unread: 2, mentions: 1 });
+		expect(held()?.timelines.get("cnv-design")?.messages[0].replies).toBe(2);
+	});
+
+	it("reads everything again after a watch gap", async () => {
+		const { host, store, held } = await started();
+		await store.show("org-studio", "cnv-design");
+		host.act("org-studio", "prn-ray", { do: "post", conversation: "cnv-design", body: "while away", mentions: [], clientId: "z" });
+		host.restartLog("org-studio");
+		await vi.waitFor(() => expect(held()?.stale).toBe(false));
+		expect(held()?.timelines.get("cnv-design")?.messages.map((each) => each.body)).toContain("while away");
+	});
+
+	it("says what the host refused, and reads an unreachable host as a refusal", async () => {
+		const { store } = await started();
+		await store.show("org-studio", "cnv-design");
+		expect(await store.send("org-studio", { do: "edit", conversation: "cnv-design", seq: 1, body: "mine now" })).toEqual({
+			taken: false,
+			notice: { reason: "denied" },
+		});
+		expect(
+			await store.send("org-studio", { do: "post", conversation: "cnv-design", body: "x".repeat(17 * 1024), mentions: [], clientId: "big" }),
+		).toEqual({ taken: false, notice: { reason: "invalid_body.too_long" } });
+		const offline: TeamClient = {
+			workspaces: async () => [{ id: "org-studio", name: "Studio", personal: false, principal: "prn-mina" }],
+			query: async () => {
+				throw new Error("offline");
+			},
+			command: async () => {
+				throw new Error("offline");
+			},
+			watch: () => () => {},
+		};
+		const cut = createTeamClientStore(offline);
+		await cut.start();
+		expect(await cut.send("org-studio", { do: "mark_read", conversation: "cnv-design", seq: 1 })).toEqual({
+			taken: false,
+			notice: { reason: "unavailable" },
+		});
+	});
+});
+
+describe("the view's source over the store", () => {
+	it("shows the client state as the view's snapshot, as the joined person", async () => {
+		const { store } = await started();
+		await store.show("org-studio", "cnv-design");
+		const snapshot = channelsSnapshot(store.getState(), "org-studio");
+		expect(snapshot.viewer).toBe("prn-mina");
+		expect(snapshot.organizations).toEqual([
+			{ id: "org-studio", name: "Studio", personal: false, granted: ["organization.read", "conversation.create", "dm.open"] },
+		]);
+		expect(snapshot.conversations.get("org-studio")?.[0]).toMatchObject({ granted: POST, conversation: { name: "design" } });
+		expect(snapshot.messages.get("cnv-design")?.map((each) => each.seq)).toEqual([1]);
+		expect(snapshot.directory.get("prn-ray")?.name).toBe("Ray");
+	});
+
+	it("sends the view's requests as the contract's commands", async () => {
+		const { store, held } = await started();
+		const actions = channelsActions(store);
+		const created = await actions.createChannel("org-studio", { name: "launch", visibility: "private", clientId: "k1" });
+		expect(created).toEqual({ taken: true, conversation: "cnv-k1" });
+		// Sent again under the same client id, it names the same channel.
+		expect(await actions.createChannel("org-studio", { name: "launch", visibility: "private", clientId: "k1" })).toEqual(created);
+		expect(await actions.createChannel("org-studio", { name: "design", visibility: "open", clientId: "k2" })).toEqual({
+			taken: false,
+			notice: { reason: "name_taken" },
+		});
+		const dm = await actions.openDirectMessage("org-studio", "prn-ray");
+		expect(dm).toMatchObject({ taken: true });
+		await vi.waitFor(() => expect(held()?.listed.get(dm.taken ? dm.conversation : "")?.conversation.kind).toBe("dm"));
+		expect(await actions.openDirectMessage("org-studio", "prn-ray")).toEqual(dm);
+		expect(await actions.post("cnv-design", { body: "hello", mentions: [], files: [] })).toEqual({ taken: true });
+		await vi.waitFor(() => expect(held()?.listed.get("cnv-design")?.conversation.lastSeq).toBe(3));
+		expect(await actions.post("cnv-nowhere", { body: "hello", mentions: [], files: [] })).toEqual({
+			taken: false,
+			notice: { reason: "unknown_conversation" },
+		});
+	});
+});

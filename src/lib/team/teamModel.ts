@@ -84,7 +84,7 @@ export interface TeamListedConversation {
 	granted: readonly string[];
 }
 
-interface TeamReaction {
+export interface TeamReaction {
 	emoji: string;
 	by: readonly PrincipalId[];
 }
@@ -100,7 +100,7 @@ export interface TeamAttachment {
 /** One agent a message did not reach. `reason` is the core's limit name
  * (`agent.incoming`, `conversation.agent_run`, ...) or what became of the
  * delivery (`delivery.refused`, `delivery.expired`). */
-interface TeamNotDelivered {
+export interface TeamNotDelivered {
 	agent: PrincipalId;
 	reason: string;
 	/** When the reason ends, when a time says so. */
@@ -219,6 +219,9 @@ interface TeamChannelDraft {
 /** What the view asks of whoever holds the organization: the fixture now,
  * the backend's team contract once it is wired. */
 export interface TeamChannelsActions {
+	/** The view shows this conversation, or one thread of it: a source that
+	 * reads from a host reads it now and keeps it current. */
+	show(conversation: ConversationId, threadRoot?: number): void;
 	post(
 		conversation: ConversationId,
 		draft: TeamDraft,
