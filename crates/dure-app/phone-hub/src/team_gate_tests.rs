@@ -583,7 +583,8 @@ fn a_watch_the_gate_refuses_at_once_ends_in_order() {
 #[test]
 fn a_watch_lasts_while_its_client_pings() {
     let clocks = Clocks {
-        call: Duration::from_secs(1),
+        call: Duration::from_secs(2),
+        ping: Duration::from_secs(4),
         ..BRISK
     };
     let mut hosted = Hosted::with_clocks(clocks, nothing_happens);
@@ -595,7 +596,7 @@ fn a_watch_lasts_while_its_client_pings() {
     hosted.host.clocks.ping = Duration::from_millis(200);
     let mut watch = watch(&hosted, "mdev-1").expect("a watch");
     let started = Instant::now();
-    while started.elapsed() < clocks.ping * 2 {
+    while started.elapsed() < clocks.ping * 3 / 2 {
         assert_eq!(watch.next_frame(), Ok(WatchFrame::Quiet(QUIET.to_vec())));
     }
 }
@@ -635,16 +636,24 @@ fn a_devices_new_watch_ends_its_older_one_and_has_its_place() {
 fn a_device_that_watches_again_and_again_uses_up_only_its_own_places() {
     let (release, released) = channel::<()>();
     let released = Mutex::new(released);
+    let (waits, waiting) = channel();
+    let waits = Mutex::new(waits);
     let hosted = Hosted::start(move |method, frames| {
         if method == "next" {
+            let _ = waits.lock().unwrap().send(());
             let _ = released.lock().unwrap().recv();
         }
         answering(method, frames)
     });
     // Dropped before the hub is, which waits for its threads.
     let release = release;
-    let _watches: Vec<_> = (0..8)
-        .map(|_| watch(&hosted, "mdev-1").expect("a watch"))
+    let _watches: Vec<_> = (0..8 + places::LEAVING)
+        .map(|_| {
+            let begun = watch(&hosted, "mdev-1").expect("a watch");
+            // Its thread is the gate's now, and stays when the next one ends it.
+            waiting.recv_timeout(Duration::from_secs(20)).unwrap();
+            begun
+        })
         .collect();
     busy(watch(&hosted, "mdev-1").err());
     watch(&hosted, "mdev-2").expect("another member's watch");
@@ -725,9 +734,17 @@ fn a_watched_frame_over_a_mebibyte_is_not_sent() {
             Reply::Frame(page)
         });
         let mut watch = watch(&hosted, "mdev-1").expect("a watch");
-        match watch.next_frame() {
-            Ok(WatchFrame::Watched(page)) => assert!(sent && page.len() == MAX_WATCHED_BYTES),
-            other => assert!(!sent && other == Err(HubClientError::ConnectionLost)),
+        // More than one: the socket has to take a whole page every time.
+        for _ in 0..8 {
+            match watch.next_frame() {
+                Ok(WatchFrame::Watched(page)) => {
+                    assert!(sent && page.len() == MAX_WATCHED_BYTES);
+                }
+                other => {
+                    assert!(!sent && other == Err(HubClientError::ConnectionLost));
+                    break;
+                }
+            }
         }
     }
 }

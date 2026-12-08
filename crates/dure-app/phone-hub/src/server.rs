@@ -450,6 +450,18 @@ impl ConnectionRegistration {
         });
     }
 
+    /// Whether the hub is ending it: it made room, or its device was removed.
+    pub(super) fn is_ending(&self) -> bool {
+        let entries = self
+            .registry
+            .entries
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        entries
+            .iter()
+            .any(|entry| entry.id == self.id && entry.let_go)
+    }
+
     /// The caller proved to be a paired phone. Give it a place of the phones' for as
     /// long as it likes, or say that they have none left.
     pub(super) fn prove_phone(&self, device: &str) -> bool {
@@ -600,19 +612,21 @@ impl LiveConnections {
             .entries
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let its_own = |entry: &LiveConnection| entry.holder.as_ref() == Some(&holder);
-        let older = |entry: &LiveConnection| watch && entry.watch && its_own(entry);
-        // A watch that made room keeps its thread until the gate's wait is over. Its
-        // place is free, and it still counts for its device: one that watches again
-        // and again does not use up the threads.
-        if entries.iter().filter(|entry| its_own(entry)).count() >= holder.most() {
-            return false;
-        }
-        let held = entries
+        let older = |entry: &LiveConnection| {
+            watch && entry.watch && !entry.let_go && entry.holder.as_ref() == Some(&holder)
+        };
+        let mut leaving = 0;
+        let held: Vec<_> = entries
             .iter()
-            .filter(|entry| !entry.let_go && !older(entry))
-            .filter_map(|entry| entry.holder.as_ref());
-        if !self.budget.has_room(&holder, held, hosted) {
+            .filter(|entry| entry.holder.is_some())
+            .filter(|entry| {
+                let ends = entry.let_go || older(entry);
+                leaving += usize::from(ends);
+                !ends || leaving > places::LEAVING
+            })
+            .filter_map(|entry| entry.holder.as_ref())
+            .collect();
+        if !self.budget.has_room(&holder, held.iter().copied(), hosted) {
             return false;
         }
         if !entries.iter().any(|entry| entry.id == id && !entry.let_go) {
@@ -709,9 +723,9 @@ impl LiveConnections {
         self.changed.notify_all();
     }
 
-    /// The hub hears nothing more from this member's device and gives its places
-    /// back. What it is being told may still arrive, and above all the refusal that
-    /// says why: that is cut off only after `grace`.
+    /// End what this member's device has open. A call is cut: whoever asks again is
+    /// told why. Its watch is told on the spot, by its own thread, and is cut after
+    /// `grace` if that has not happened by then.
     pub(super) fn end_team_device(
         &self,
         organization: &str,
@@ -725,10 +739,14 @@ impl LiveConnections {
         let by = std::time::Instant::now() + grace;
         for entry in entries.iter_mut() {
             let holder = entry.holder.as_ref();
-            if holder.is_some_and(|holder| holder.is_of(organization, device)) {
-                entry.let_go = true;
+            if !holder.is_some_and(|holder| holder.is_of(organization, device)) {
+                continue;
+            }
+            entry.let_go = true;
+            if entry.watch {
                 entry.deadline = Some(entry.deadline.map_or(by, |deadline| deadline.min(by)));
-                let _ = entry.handle.shutdown(std::net::Shutdown::Read);
+            } else {
+                let _ = entry.handle.shutdown(std::net::Shutdown::Both);
             }
         }
         self.changed.notify_all();
@@ -1846,33 +1864,123 @@ mod tests {
         assert!(!strangers[0].1.prove_phone("device-2"));
     }
 
-    /// A gate may keep a watch waiting, and a client may ping on. Neither keeps a
-    /// removed device's connection for longer than it takes to say why, and its place
-    /// is free at once.
-    #[test]
-    fn a_removed_member_devices_connection_ends_and_nothing_prolongs_it() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let mut peer = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        let (accepted, _) = listener.accept().unwrap();
-        let connections = Arc::new(LiveConnections::new(places::TEAM));
-        connections.enforce_deadlines().unwrap();
-        let minute = std::time::Duration::from_secs(60);
-        let registration = connections.register(&accepted, minute).unwrap();
-        let member = || Holder::team(places::TeamPlace::Member, "org-1", "mdev-1");
-        assert!(registration.prove_watch(member(), 1, minute));
+    /// The connections of a team link, without the link.
+    struct TeamLink {
+        listener: TcpListener,
+        connections: Arc<LiveConnections>,
+    }
 
-        connections.end_team_device("org-1", "mdev-1", std::time::Duration::from_millis(300));
-        registration.allow(minute);
-        // The last words still arrive.
+    const MINUTE: std::time::Duration = std::time::Duration::from_secs(60);
+
+    impl TeamLink {
+        fn new() -> Self {
+            Self {
+                listener: TcpListener::bind("127.0.0.1:0").unwrap(),
+                connections: Arc::new(LiveConnections::new(places::TEAM)),
+            }
+        }
+
+        /// Both ends of a connection, and the hub's hold on it.
+        fn dial(
+            &self,
+        ) -> (
+            std::net::TcpStream,
+            std::net::TcpStream,
+            ConnectionRegistration,
+        ) {
+            let address = self.listener.local_addr().unwrap();
+            let peer = std::net::TcpStream::connect(address).unwrap();
+            peer.set_read_timeout(Some(MINUTE / 2)).unwrap();
+            let (accepted, _) = self.listener.accept().unwrap();
+            let registration = self.connections.register(&accepted, MINUTE).unwrap();
+            (peer, accepted, registration)
+        }
+
+        /// A watch of this device, with two organizations hosted, if it has a place.
+        fn watch(&self, organization: &str, device: usize) -> Option<ConnectionRegistration> {
+            let (_, _, registration) = self.dial();
+            let holder = member(organization, device);
+            registration
+                .prove_watch(holder, 2, MINUTE)
+                .then_some(registration)
+        }
+    }
+
+    fn member(organization: &str, device: usize) -> Holder {
+        let device = format!("mdev-{device}");
+        Holder::team(places::TeamPlace::Member, organization, &device)
+    }
+
+    /// A gate may keep a watch waiting, and a client may ping on. Neither keeps a
+    /// removed device's watch for longer than it takes to say why.
+    #[test]
+    fn a_removed_devices_call_is_cut_and_nothing_prolongs_its_watch() {
+        let link = TeamLink::new();
+        link.connections.enforce_deadlines().unwrap();
+        let (mut watching, accepted, watch) = link.dial();
+        assert!(watch.prove_watch(member("org-1", 1), 1, MINUTE));
+        let (mut calling, _accepted, call) = link.dial();
+        assert!(call.prove_team(member("org-1", 1), 1, MINUTE));
+        assert!(!watch.is_ending());
+
+        let grace = std::time::Duration::from_secs(3);
+        let removed = std::time::Instant::now();
+        link.connections.end_team_device("org-1", "mdev-1", grace);
+        assert!(watch.is_ending());
+        assert!(matches!(calling.read(&mut [0]), Ok(0)));
+        assert!(removed.elapsed() < grace, "the call was not cut at once");
+        watch.allow(MINUTE);
         std::io::Write::write_all(&mut &accepted, b"!").unwrap();
-        peer.set_read_timeout(Some(minute / 2)).unwrap();
         let mut heard = Vec::new();
-        peer.read_to_end(&mut heard).unwrap();
+        watching.read_to_end(&mut heard).unwrap();
         assert_eq!(heard, b"!");
-        let entries = connections.entries.lock().unwrap();
-        assert!(entries[0].let_go, "it still takes a place");
-        drop(entries);
-        connections.close_all();
+        assert!(removed.elapsed() >= grace);
+        link.connections.close_all();
+    }
+
+    /// Whoever watches again has the older one's place, and so has the next member
+    /// when one is removed, while the thread of the one that ends is still there. That
+    /// goes for a few. Otherwise some devices that come back again and again would use
+    /// up the threads, and nobody else would be served.
+    #[test]
+    fn a_few_that_are_ending_give_their_places_up_and_no_more() {
+        let link = TeamLink::new();
+        let mut held: Vec<_> = (0..28)
+            .filter_map(|device| link.watch("org-1", device))
+            .collect();
+        assert_eq!(held.len(), 28);
+        assert!(link.watch("org-1", 99).is_none());
+
+        for device in 0..places::LEAVING - 1 {
+            held.push(link.watch("org-1", device).expect("the older one's place"));
+        }
+        link.connections.end_team_device("org-1", "mdev-10", MINUTE);
+        held.push(link.watch("org-1", 99).expect("the removed one's place"));
+        assert!(link.watch("org-1", 20).is_none());
+        assert!(!held[20].is_ending(), "the older one ended for nothing");
+        let threads = link.connections.entries.lock().unwrap().len();
+        assert_eq!(threads, 28 + places::LEAVING);
+        let elsewhere = link.watch("org-2", 1);
+        assert!(
+            elsewhere.is_some(),
+            "another organization's place was taken"
+        );
+
+        // The first that ended has ended now.
+        drop(held.remove(0));
+        assert!(link.watch("org-1", 20).is_some());
+    }
+
+    /// A connection that made room for others while the gate judged it is gone. It
+    /// must not take the device's good watch with it.
+    #[test]
+    fn a_watch_that_was_let_go_meanwhile_ends_no_older_one() {
+        let link = TeamLink::new();
+        let older = link.watch("org-1", 1).expect("a watch");
+        let (_peer, _accepted, newer) = link.dial();
+        let _strangers: Vec<_> = (0..places::TEAM.unproved).map(|_| link.dial()).collect();
+        assert!(!newer.prove_watch(member("org-1", 1), 1, MINUTE));
+        assert!(!older.is_ending());
     }
 
     #[test]

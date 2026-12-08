@@ -61,8 +61,8 @@ const CONTROL_SILENCE_LIMIT: Duration = Duration::from_secs(180);
 /// has no hand free for waits for the relay's own timeout.
 const MAX_DECLINES: usize = 4;
 
-/// How long a removed member's device may still be told so. Longer than a watch waits
-/// for its gate ([`crate::team_gate`]), so that one that is waiting gets to it.
+/// How long a removed member's watch may still be told so. Longer than it waits for
+/// its gate ([`crate::team_gate`]), so that one that is waiting gets to it.
 pub(super) const LAST_WORDS: Duration = Duration::from_secs(10);
 
 /// 화면이 보는 릴레이 상태.
@@ -341,11 +341,12 @@ impl RelayLink {
     }
 
     /// A member's device was removed from `organization_id`, which this team link
-    /// serves. Whatever it has open ends now.
+    /// serves. Its calls are cut. Its watch asks the gate once more, writes the refusal
+    /// it is given ([`crate::team_gate::TeamEvents::next`]) and ends, within
+    /// [`LAST_WORDS`] whatever the gate and the device do.
     ///
-    /// For any thread: it takes a short lock, waits for nothing and never calls the
-    /// gate. Remove the device first. Its watch asks the gate once more, and writes the
-    /// refusal it is given ([`crate::team_gate::TeamEvents::next`]).
+    /// Remove the device first. For any thread: it takes two short locks, waits for
+    /// nothing and never calls the gate.
     pub fn close_team_device(&self, organization_id: &str, device_id: &str) {
         if let Ok(connections) = self.connections.lock() {
             if let Some(connections) = connections.as_ref() {

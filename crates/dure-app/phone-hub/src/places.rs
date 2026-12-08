@@ -101,11 +101,6 @@ impl Holder {
         matches!(self.class, Class::Team(_)) && self.organization == organization && self.id == id
     }
 
-    /// How many connections this one may have, with those that are ending.
-    pub(super) fn most(&self) -> usize {
-        self.class.share().each
-    }
-
     /// Whether this one has a place beside `others`.
     fn fits_beside<'a>(&self, others: impl Iterator<Item = &'a Self>) -> bool {
         let share = self.class.share();
@@ -157,8 +152,10 @@ const FLOOR: usize = 4;
 /// is room for four. With more, each has at most this many, whoever comes first.
 const FLOOR_ASIDE: usize = 2;
 
-/// Connections that were let go and whose threads have not ended yet.
-const LEAVING: usize = 4;
+/// Connections that were let go and whose threads have not ended yet. This many have
+/// given their places up already. Any more of them keep theirs until they have ended,
+/// so that whoever comes back again and again uses up no more threads than places.
+pub(super) const LEAVING: usize = 4;
 
 impl Budget {
     /// How many threads may serve connections, which bounds everything else. A

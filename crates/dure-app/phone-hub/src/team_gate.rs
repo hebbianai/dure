@@ -179,8 +179,8 @@ pub trait TeamEvents: Send {
     fn next(&mut self, wait: Duration) -> Reply;
 }
 
-/// The largest `watched` frame a host writes. A client reads larger ones, and has 20
-/// seconds for each.
+/// The largest `watched` frame a host writes. A client reads larger ones, and has a
+/// minute for each.
 pub const MAX_WATCHED_BYTES: usize = 1024 * 1024;
 
 const _: () = assert!(MAX_WATCHED_BYTES <= MAX_TEAM_PAGE_BYTES);
@@ -449,19 +449,15 @@ fn stream(
 ) -> Option<()> {
     connection.allow(clocks.ping);
     while write(tls, events.next(clocks.quiet), MAX_WATCHED_BYTES)? {
-        match heard(tls) {
-            Some(true) => connection.allow(clocks.ping),
-            Some(false) => {}
-            // The client has left, or the hub has stopped hearing it because the
-            // member was removed, and that is still to be said.
-            None => {
-                return match events.next(Duration::ZERO) {
-                    refused @ Reply::Refused(_) => {
-                        write(tls, refused, MAX_WATCHED_BYTES).map(|_| ())
-                    }
-                    Reply::Frame(_) => None,
-                };
-            }
+        if heard(tls)? {
+            connection.allow(clocks.ping);
+        }
+        if connection.is_ending() {
+            // The member was removed, and that is still to be said.
+            return match events.next(Duration::ZERO) {
+                refused @ Reply::Refused(_) => write(tls, refused, MAX_WATCHED_BYTES).map(|_| ()),
+                Reply::Frame(_) => None,
+            };
         }
     }
     Some(())
