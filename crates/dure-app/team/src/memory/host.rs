@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::admission::{Counter, CounterKey, Limit, LimitPlace};
+use crate::admission::{Counter, CounterKey, Limit, LimitPlace, kibibytes};
 use crate::conversation::{Conversation, Delivery, DeliveryState, Message, Range, Reaction};
 use crate::file::Upload;
 use crate::host::{
@@ -689,12 +689,13 @@ impl HostFacts for MemoryHost {
             .cloned()
     }
 
-    fn stored_bytes(&self, member: &PrincipalId) -> u64 {
+    fn stored_kibibytes(&self, member: &PrincipalId) -> u32 {
         self.uploads
             .values()
             .filter(|upload| &upload.member == member)
-            .map(|upload| upload.file.bytes)
-            .sum()
+            .fold(0, |kept: u32, upload| {
+                kept.saturating_add(kibibytes(upload.file.bytes))
+            })
     }
 
     fn disk_low(&self) -> bool {
