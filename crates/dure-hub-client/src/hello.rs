@@ -73,11 +73,15 @@ pub(crate) fn next_answer(stream: &mut impl Read, limit: usize) -> Result<Vec<u8
     }
 }
 
-/// What a frame of the team contract says it is.
+/// What a frame of the team contract says it is. A frame is an object: serde would
+/// also read the name from an array that holds one string.
 pub(crate) fn frame_name(frame: &[u8]) -> Option<String> {
     #[derive(Deserialize)]
     struct Named {
         frame: String,
+    }
+    if frame.trim_ascii_start().first() != Some(&b'{') {
+        return None;
     }
     serde_json::from_slice::<Named>(frame)
         .ok()
@@ -217,8 +221,20 @@ mod tests {
             br#"{"refused":"frozen"}"#,
             br#""refused""#,
             b"refused",
+            br#"["refused"]"#,
+            br#" [ "refused", { "refused": "frozen" } ]"#,
+            b"7",
         ] {
             assert_eq!(answered(other), Ok(other.to_vec()));
+        }
+    }
+
+    #[test]
+    fn only_an_object_has_a_frames_name() {
+        let object = b" \n{ \"uses\": 1, \"frame\": \"open\" }";
+        assert_eq!(frame_name(object).as_deref(), Some("open"));
+        for other in [br#"["open"]"#.as_slice(), b"7", br#""open""#, b"{}", b""] {
+            assert_eq!(frame_name(other), None);
         }
     }
 
