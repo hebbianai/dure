@@ -863,24 +863,43 @@ fn someone_who_asked_again_by_another_name_is_who_the_log_says() {
     now.people.insert("theo".to_string(), his);
     now.meet("mina", &theo, &challenge);
     now.confirm("mina", "theo");
-    let back = extend(&served(&now, "ada")[2]);
+    let logged = served(&now, "ada")[2].clone();
+    let alone = Logged {
+        device: None,
+        ..logged.clone()
+    };
 
     let mut before = Team::founded("mina");
-    before.host = older;
     before.people = now.people.clone();
-    let mut other = theo.clone();
-    other.newcomer.display_name = "Theodor".to_string();
-    assert!(before.send(&other, &asks(&other)).is_ok());
-    let outcome = before.decide("ada", &back).expect("taken");
-    let closes = Effect::CloseConnections {
-        devices: vec![challenge.device.clone()],
+    let mut renamed = theo.clone();
+    renamed.newcomer.display_name = "Theodor".to_string();
+    // Nor does anyone else with the link become him, whose join it was not.
+    let eve = support::member::Joining {
+        name: "eve".to_string(),
+        newcomer: support::member::newcomer("eve", "Eve"),
+        ..theo.clone()
     };
-    assert_eq!(outcome.effects, [closes]);
-    assert_eq!(before.run("ada", &back), Ok(Reply::Done));
-    assert_eq!(before.host.head(), now.host.head());
-    assert!(before.hello("theo").is_ok());
-    assert_eq!(before.handle("theo"), "theo");
-    assert!(before.waiting("mina").is_empty());
+    let closes = [Effect::CloseConnections {
+        devices: vec![challenge.device.clone()],
+    }];
+    for other in [&renamed, &eve] {
+        for (back, on_his_device) in [(&logged, true), (&alone, false)] {
+            before.host = older.clone();
+            assert!(before.send(other, &asks(other)).is_ok());
+            let outcome = before.decide("ada", &extend(back)).expect("taken");
+            assert_eq!(outcome.effects, closes);
+            assert_eq!(before.run("ada", &extend(back)), Ok(Reply::Done));
+            assert_eq!(before.host.head(), now.host.head());
+            assert_eq!(before.handle("theo"), "theo");
+            assert!(before.waiting("mina").is_empty());
+            // He is on the device he certified, or on none. On theirs he is
+            // not.
+            let device = before.host.device_record(&challenge.device);
+            let his = device.map(|device| device.key == TestKeys::public("theo device"));
+            assert_eq!(his, on_his_device.then_some(true));
+            assert_eq!(before.hello("theo").is_ok(), on_his_device);
+        }
+    }
 }
 
 fn keep(entry: &LogEntry) -> Command {
