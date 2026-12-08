@@ -3,6 +3,10 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use sha2::{Digest, Sha256};
 
 use super::keys::{Handed, NoKeys};
 use crate::admission::{Counter, CounterKey, Limit, LimitPlace, kibibytes};
@@ -17,7 +21,7 @@ use crate::host::{
 };
 use crate::id::{
     AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, Handle, HomeId, InviteId, LimitKind,
-    OrgId, PrincipalId, RelationId, ResourceId, ResourceKind, RoleName,
+    OrgId, PrincipalId, ResourceId, ResourceKind, RoleName,
 };
 use crate::identity::{
     self, EntryHash, Gone, IdentityKeys, LogHead, LoggedPerson, Membership, PublicKey,
@@ -55,7 +59,8 @@ pub struct MemoryHost {
     places: BTreeMap<ResourceId, (ResourceId, u64)>,
     agents: BTreeMap<PrincipalId, (HomeId, AgentRef)>,
     managers: BTreeMap<PrincipalId, Vec<PrincipalId>>,
-    deliveries: BTreeMap<DeliveryId, Delivery>,
+    /// The oldest first.
+    deliveries: Vec<Delivery>,
     /// The files received, by conversation. Their bytes are not kept here.
     uploads: BTreeMap<(ResourceId, AttachmentId), Upload>,
     disk_low: bool,
@@ -106,55 +111,37 @@ fn set_reaction(reactions: &mut Vec<Reaction>, principal: PrincipalId, emoji: St
     }
 }
 
-/// Ids that count up, so the order of ids is the order of creation.
+/// Values as if drawn at random, and the same ones each time a test runs. A
+/// host draws from outside its store, so copies of one share what was drawn:
+/// a host that is put back to an older copy gives no id a second time.
+#[derive(Clone, Debug, Default)]
+struct Drawn(Arc<AtomicU64>);
+
+impl IdSource for Drawn {
+    fn random(&mut self) -> u128 {
+        let drawn = self.0.fetch_add(1, Ordering::Relaxed);
+        let digest = Sha256::digest(drawn.to_be_bytes());
+        let bits = digest.first_chunk().expect("a digest has 32 bytes");
+        u128::from_be_bytes(*bits)
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Ids {
-    counted: u64,
+    drawn: Drawn,
     /// The id the next conversation gets, when whoever runs the host chose
     /// one for it ([`MemoryHost::run_naming`]).
     conversation: Option<ResourceId>,
 }
 
-impl Ids {
-    fn next(&mut self, prefix: &str) -> String {
-        self.counted += 1;
-        format!("{prefix}-{:06}", self.counted)
-    }
-}
-
 impl IdSource for Ids {
-    fn relation(&mut self) -> RelationId {
-        RelationId::new(self.next("rel")).expect("a counted id is valid")
+    fn random(&mut self) -> u128 {
+        self.drawn.random()
     }
 
     fn conversation(&mut self) -> ResourceId {
-        self.conversation
-            .take()
-            .unwrap_or_else(|| ResourceId::new(self.next("cnv")).expect("a counted id is valid"))
-    }
-
-    fn principal(&mut self) -> PrincipalId {
-        PrincipalId::new(self.next("prn")).expect("a counted id is valid")
-    }
-
-    fn device(&mut self) -> DeviceId {
-        DeviceId::new(self.next("mdev")).expect("a counted id is valid")
-    }
-
-    fn invite(&mut self) -> InviteId {
-        InviteId::new(self.next("inv")).expect("a counted id is valid")
-    }
-
-    fn message(&mut self) -> ResourceId {
-        ResourceId::new(self.next("msg")).expect("a counted id is valid")
-    }
-
-    fn delivery(&mut self) -> DeliveryId {
-        DeliveryId::new(self.next("dlv")).expect("a counted id is valid")
-    }
-
-    fn attachment(&mut self) -> AttachmentId {
-        AttachmentId::new(self.next("att")).expect("a counted id is valid")
+        let chosen = self.conversation.take();
+        chosen.unwrap_or_else(|| self.drawn.conversation())
     }
 }
 
@@ -189,7 +176,7 @@ impl MemoryHost {
             places: BTreeMap::new(),
             agents: BTreeMap::new(),
             managers: BTreeMap::new(),
-            deliveries: BTreeMap::new(),
+            deliveries: Vec::new(),
             uploads: BTreeMap::new(),
             disk_low: false,
             retention: BTreeMap::new(),
@@ -246,7 +233,7 @@ impl MemoryHost {
     }
 
     pub fn deliveries(&self) -> impl Iterator<Item = &Delivery> {
-        self.deliveries.values()
+        self.deliveries.iter()
     }
 
     /// Says whether the disk has less free than the host keeps, as a store
@@ -578,10 +565,11 @@ impl MemoryHost {
                     }
                 }
                 Change::AddDelivery(delivery) => {
-                    self.deliveries.insert(delivery.id.clone(), delivery);
+                    self.deliveries.push(delivery);
                 }
                 Change::SettleDelivery { id, state } => {
-                    if let Some(delivery) = self.deliveries.get_mut(&id) {
+                    let settled = self.deliveries.iter_mut().find(|it| it.id == id);
+                    if let Some(delivery) = settled {
                         delivery.state = state;
                     }
                 }
@@ -637,7 +625,7 @@ impl MemoryHost {
                     self.uploads.retain(|(at, _), upload| {
                         !upload.attached_to.is_some_and(|seq| gone(at, seq))
                     });
-                    for delivery in self.deliveries.values_mut() {
+                    for delivery in &mut self.deliveries {
                         if gone(&delivery.conversation, delivery.seq) {
                             delivery.body.clear();
                         }
@@ -1112,12 +1100,12 @@ impl HostFacts for MemoryHost {
     }
 
     fn delivery(&self, id: &DeliveryId) -> Option<Delivery> {
-        self.deliveries.get(id).cloned()
+        self.deliveries.iter().find(|it| &it.id == id).cloned()
     }
 
     fn pending_deliveries(&self, home: &HomeId, limit: usize) -> Vec<Delivery> {
         self.deliveries
-            .values()
+            .iter()
             .filter(|delivery| &delivery.home == home && delivery.state == DeliveryState::Pending)
             .take(limit)
             .cloned()
@@ -1126,7 +1114,7 @@ impl HostFacts for MemoryHost {
 
     fn queued(&self, agent: &PrincipalId, limit: usize) -> usize {
         self.deliveries
-            .values()
+            .iter()
             .filter(|delivery| {
                 &delivery.principal == agent && delivery.state == DeliveryState::Pending
             })

@@ -13,7 +13,7 @@ use crate::conversation::{
 use crate::file::{Received, Upload};
 use crate::id::{
     AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, HomeId, InviteId, LimitKind,
-    PrincipalId, RelationId, ResourceId,
+    PrincipalId, ResourceId,
 };
 use crate::identity::{
     DeviceCertificate, EntryHash, InviteStatement, JoinAnswer, LogEntry, LogHead, PublicKey, Random,
@@ -717,23 +717,4 @@ pub struct Outcome {
 pub enum Effect {
     /// Closes every connection these devices have open, streams included.
     CloseConnections { devices: Vec<DeviceId> },
-}
-
-/// Where new ids come from. The store's adapter makes them; a transition
-/// never invents one, so the same inputs always give the same outcome.
-///
-/// They are random, and not counted: a host that was restored from an older
-/// copy must not give an id again that it gave after the copy was made. The
-/// membership log it gets back still has that id for someone.
-pub trait IdSource {
-    fn relation(&mut self) -> RelationId;
-    fn conversation(&mut self) -> ResourceId;
-    fn principal(&mut self) -> PrincipalId;
-    /// A device's id begins with `mdev-`, so it is never taken for a paired
-    /// phone's.
-    fn device(&mut self) -> DeviceId;
-    fn invite(&mut self) -> InviteId;
-    fn message(&mut self) -> ResourceId;
-    fn delivery(&mut self) -> DeliveryId;
-    fn attachment(&mut self) -> AttachmentId;
 }

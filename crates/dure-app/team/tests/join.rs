@@ -937,10 +937,15 @@ fn who_waits_is_read_a_page_at_a_time() {
             }
         }
     };
-    let id = |name: &str| team.id(name);
-    assert_eq!(pages("mina", 2), [vec![id("a"), id("c")], vec![id("d")]]);
-    assert_eq!(pages("mina", 3), [vec![id("a"), id("c"), id("d")]]);
-    assert_eq!(pages("ada", 1), [[id("v")], [id("w")], [id("x")]]);
+    let in_order = |names: [&str; 3]| {
+        let mut ids = names.map(|name| team.id(name));
+        ids.sort();
+        ids
+    };
+    let (minas, adas) = (in_order(["a", "c", "d"]), in_order(["v", "w", "x"]));
+    assert_eq!(pages("mina", 2), [&minas[..2], &minas[2..]]);
+    assert_eq!(pages("mina", 3), [&minas[..]]);
+    assert_eq!(pages("ada", 1), [&adas[..1], &adas[1..2], &adas[2..]]);
 }
 
 // ---- confirming and refusing
@@ -1221,22 +1226,33 @@ fn someone_nobody_confirmed_is_forgotten_with_their_invite() {
 fn someone_out_of_time_is_forgotten_behind_everyone_who_is_not() {
     let mut team = Team::founded("mina");
     team.without_hurry();
-    let many = MAX_PAGE + 1;
+    let many = 2 * MAX_PAGE;
     for index in 0..many {
         let joining = team.invite(&format!("p{index}"), "organization.member", &[]);
         team.ask_to_join(&joining);
     }
-    // The last to come has the least time.
-    let mut invitation = team.invitation("mina", "a short key", "organization.member", &[]);
-    invitation.statement.expires_at_ms = (NOW + MINUTE) as u64;
-    let statement = team.sign_invitation("mina", invitation.statement);
-    let last = team
-        .invited("mina", "last", "a short key", statement)
-        .expect("invited");
-    team.ask_to_join(&last);
-    assert!(team.id("last") > team.id(&format!("p{}", many - 1)));
-    assert_eq!(team.host.forget(&team.policy, NOW + MINUTE), 1);
-    assert!(team.host.person_record(&team.id("last")).is_none());
+    // Some with little time, until one of them is read after the first page.
+    let mut short = 0;
+    loop {
+        let name = format!("short {short}");
+        let mut invitation = team.invitation("mina", &name, "organization.member", &[]);
+        invitation.statement.expires_at_ms = (NOW + MINUTE) as u64;
+        let statement = team.sign_invitation("mina", invitation.statement);
+        let joining = team
+            .invited("mina", &name, &name, statement)
+            .expect("invited");
+        team.ask_to_join(&joining);
+        short += 1;
+        let others = (0..many).map(|index| team.id(&format!("p{index}")));
+        if others.filter(|id| id < &team.id(&name)).count() > MAX_PAGE {
+            break;
+        }
+    }
+    assert_eq!(team.host.forget(&team.policy, NOW + MINUTE), short);
+    for index in 0..short {
+        let id = team.id(&format!("short {index}"));
+        assert!(team.host.person_record(&id).is_none());
+    }
 
     // Everyone else goes with their own time, a bounded number at once
     // however the pages they are read in fall.

@@ -689,9 +689,6 @@ fn a_member_comes_back_on_a_device_they_certified_or_on_none() {
 fn nobody_waits_under_the_id_of_a_members_device() {
     for (waits, late) in [(true, false), (true, true), (false, false)] {
         let (mut before, _, entries) = restored();
-        for index in 0..10 {
-            before.channel("mina", &format!("c-{index}"), Visibility::Private);
-        }
         let eve = before.invite("eve", "organization.member", &[]);
         let challenge = before.challenge(&eve);
         let asks = JoinerFrame::Request(Box::new(eve.request(&challenge)));
@@ -733,9 +730,6 @@ fn nobody_waits_under_the_id_of_a_members_device() {
 #[test]
 fn someone_who_waits_with_a_members_device_key_is_in_nobodys_way() {
     let (mut before, _, entries) = restored();
-    for index in 0..10 {
-        before.channel("mina", &format!("c-{index}"), Visibility::Private);
-    }
     let mut eve = before.invite("eve", "organization.member", &[]);
     eve.newcomer.device_key = TestKeys::public("theo device");
     let waits = before.ask_to_join(&eve).principal;
@@ -807,37 +801,28 @@ fn a_role_of_a_newer_build_keeps_no_entry_away() {
     assert!(before.hello("vera").is_ok());
 }
 
-/// What the log says is a member's is theirs, whoever waits with it: a name,
-/// a key or an id. Anyone with a link could otherwise keep a restored host
-/// from getting its removals back.
+/// What the log says is a member's is theirs, whoever waits with it: a name
+/// or a key. Anyone with a link could otherwise keep a restored host from
+/// getting its removals back.
 #[test]
 fn whoever_only_waits_gives_way_to_a_member_the_log_brings_back() {
     type Takes = fn(&mut support::member::Joining);
-    let takes: [(&str, bool, Takes); 3] = [
-        ("his id", true, |_| {}),
-        ("his handle", false, |it| {
+    let takes: [(&str, Takes); 2] = [
+        ("his handle", |it| {
             it.newcomer.display_name = "theo".to_string();
         }),
-        ("his person key", false, |it| {
+        ("his person key", |it| {
             it.newcomer.person_key = TestKeys::public("theo person");
             it.name = "theo".to_string();
         }),
     ];
-    for (what, same_id, take) in takes {
+    for (what, take) in takes {
         let (mut before, now, entries) = restored();
-        // Ids are counted here. Unless it is the id that is taken, the host
-        // has given a few more since.
-        if !same_id {
-            for index in 0..10 {
-                before.channel("mina", &format!("c-{index}"), Visibility::Private);
-            }
-        }
         let mut eve = before.invite("eve", "organization.member", &[]);
         take(&mut eve);
         let challenge = before.challenge(&eve);
         let asks = JoinerFrame::Request(Box::new(eve.request(&challenge)));
         assert!(before.send(&eve, &asks).is_ok(), "{what}");
-        assert_eq!(challenge.principal == now.id("theo"), same_id);
         let back = before
             .decide("ada", &extend(&entries[3]))
             .unwrap_or_else(|refusal| panic!("{what}: {refusal:?}"));
@@ -852,14 +837,50 @@ fn whoever_only_waits_gives_way_to_a_member_the_log_brings_back() {
         assert!(before.hello("theo").is_ok(), "{what}");
         assert!(matches!(before.hello("vera"), Err(Refusal::Revoked { .. })));
         assert!(before.waiting("mina").is_empty(), "{what}");
-        if !same_id {
-            let waits = before.host.person_record(&challenge.principal);
-            assert_eq!(waits, None, "{what}");
-        }
+        let waits = before.host.person_record(&challenge.principal);
+        assert_eq!(waits, None, "{what}");
         let theo = before.host.person_record(&before.id("theo"));
         let handle = theo.expect("on record").handle;
         assert_eq!(before.host.person_called(&handle), Some(before.id("theo")));
     }
+}
+
+/// The copy was made between two frames of a join, after the joiner was told
+/// their ids. Asking again by another name, they wait here under the id of
+/// the member they are in the log.
+#[test]
+fn someone_who_asked_again_by_another_name_is_who_the_log_says() {
+    let mut now = Team::founded("mina");
+    now.add("ada", "organization.owner");
+    let theo = now.invite("theo", "organization.member", &[]);
+    let challenge = now.challenge(&theo);
+    let older = now.host.clone();
+    let asks = |joining: &support::member::Joining| {
+        JoinerFrame::Request(Box::new(joining.request(&challenge)))
+    };
+    assert!(now.send(&theo, &asks(&theo)).is_ok());
+    let his = (challenge.principal.clone(), challenge.device.clone());
+    now.people.insert("theo".to_string(), his);
+    now.meet("mina", &theo, &challenge);
+    now.confirm("mina", "theo");
+    let back = extend(&served(&now, "ada")[2]);
+
+    let mut before = Team::founded("mina");
+    before.host = older;
+    before.people = now.people.clone();
+    let mut other = theo.clone();
+    other.newcomer.display_name = "Theodor".to_string();
+    assert!(before.send(&other, &asks(&other)).is_ok());
+    let outcome = before.decide("ada", &back).expect("taken");
+    let closes = Effect::CloseConnections {
+        devices: vec![challenge.device.clone()],
+    };
+    assert_eq!(outcome.effects, [closes]);
+    assert_eq!(before.run("ada", &back), Ok(Reply::Done));
+    assert_eq!(before.host.head(), now.host.head());
+    assert!(before.hello("theo").is_ok());
+    assert_eq!(before.handle("theo"), "theo");
+    assert!(before.waiting("mina").is_empty());
 }
 
 fn keep(entry: &LogEntry) -> Command {
@@ -953,11 +974,23 @@ fn only_what_holds_is_kept_beside_the_log() {
     let goes = |name: &str| Change::Leave {
         departed: team.departed(name),
     };
-    // Ids are counted here, so the host has given Zoe the one Theo had.
-    let Change::Member { member: theo, .. } = &lost[0].statement.change else {
+    // On this branch Theo has the id that the host's log gave to Zoe.
+    let Change::Member { member, .. } = &lost[0].statement.change else {
         panic!("Theo came");
     };
-    assert_eq!(theo.principal, team.id("zoe"));
+    let theo = &Member {
+        principal: team.id("zoe"),
+        ..member.clone()
+    };
+    let by = team.id("ada");
+    let came = Change::Member {
+        by: by.clone(),
+        member: theo.clone(),
+    };
+    let came = entry("ada person", at(3), came);
+    let departed = team.departed("vera");
+    let went = Change::Removal { by, departed };
+    let lost = [came.clone(), entry("ada person", after(&came), went)];
     let theo_goes = Change::Leave {
         departed: Departed {
             principal: theo.principal.clone(),

@@ -464,10 +464,9 @@ fn a_person_reaches_other_people_s_agents_only_so_often() {
     let both = world.message("general", None, "both of you", &[&lead, &reviewer]);
     let (seq, not_delivered) = posted(world.run("prn-theo", both));
     assert!(not_delivered.is_empty());
-    assert_eq!(
-        world.delivered("general", seq),
-        [lead.clone(), reviewer.clone()]
-    );
+    let delivered = world.delivered("general", seq);
+    assert_eq!(delivered.len(), 2);
+    assert!([&lead, &reviewer].iter().all(|it| delivered.contains(it)));
 
     // The next has room for one more. The message is posted all the same,
     // and says whom it did not reach, why, and until when.

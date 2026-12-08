@@ -19,6 +19,7 @@ mod facts;
 mod files;
 mod found;
 mod hello;
+mod ids;
 mod join;
 mod limits;
 mod log;
@@ -35,7 +36,7 @@ mod watch;
 
 pub use audit::{AuditPage, Request, witnessed};
 pub use command::{
-    Acting, Caller, Change, Command, Effect, IdSource, Outcome, Refusal, Reply, Settlement, Why,
+    Acting, Caller, Change, Command, Effect, Outcome, Refusal, Reply, Settlement, Why,
 };
 pub use decide::decide;
 pub use deliver::{Deliver, Dispatch, dispatch};
@@ -44,6 +45,7 @@ pub use entries::{Logged, MembersPage};
 pub use facts::HostFacts;
 pub use found::{Founded, Founding, SEAL_WITHIN_MS, found};
 pub use hello::{Answered, FEATURES, Greeting, Hello, Route, You};
+pub use ids::IdSource;
 pub use join::{
     Challenge, HostFrame, INVITE_LASTS_MS, JoinerFrame, Joining, MAX_INVITE_CONVERSATIONS,
     PendingJoin, PendingJoinsPage, RequestFrame, join, opened,
