@@ -62,7 +62,7 @@ describe("readAnswer", () => {
 		const answer = readAnswer(GOLDEN.conversations);
 		expect(answer).toMatchObject({ answer: "conversations", next: "cnv-2" });
 		expect("refused" in answer || answer.answer !== "conversations" ? [] : answer.items).toEqual([
-			{ conversation: { id: "cnv-1", kind: "channel", visibility: "open", name: "general", lastSeq: 7 }, lastReadSeq: 5, unread: 2, mentions: 1 },
+			{ conversation: { id: "cnv-1", kind: "channel", visibility: "open", name: "general", lastSeq: 7, purgedThrough: 2 }, lastReadSeq: 5, unread: 2, mentions: 1 },
 			{ conversation: { id: "cnv-2", kind: "dm", visibility: "private", parties: ["prn-mina", "prn-theo"], lastSeq: 0 }, lastReadSeq: 0, unread: 0, mentions: 0 },
 		]);
 	});

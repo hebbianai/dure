@@ -68,7 +68,8 @@ describe("the team client store over a fake host", () => {
 		host.act("org-studio", "prn-ray", { do: "post", conversation: "cnv-design", thread: 1, body: "and here", mentions: [], clientId: "y" });
 		await vi.waitFor(() => expect(held()?.timelines.get("cnv-design")?.messages.map((each) => each.seq)).toEqual([1, 3]));
 		expect(held()?.listed.get("cnv-design")).toMatchObject({ unread: 2, mentions: 1 });
-		expect(held()?.timelines.get("cnv-design")?.messages[0].replies).toBe(2);
+		// The root's reply count is read again, not guessed.
+		await vi.waitFor(() => expect(held()?.timelines.get("cnv-design")?.messages[0].replies).toBe(2));
 	});
 
 	it("reads everything again after a watch gap", async () => {
@@ -106,6 +107,49 @@ describe("the team client store over a fake host", () => {
 			taken: false,
 			notice: { reason: "unavailable" },
 		});
+	});
+});
+
+describe("the store's reads and the watch together", () => {
+	it("keeps an event that came while a read was on its way", async () => {
+		const { host, store, held } = await started();
+		const release = host.holdQueries();
+		const showing = store.show("org-studio", "cnv-design");
+		host.act("org-studio", "prn-ray", { do: "post", conversation: "cnv-design", body: "in between", mentions: ["prn-mina"], clientId: "w" });
+		await vi.waitFor(() => expect(held()?.cursor).toBeGreaterThan(0));
+		release();
+		await showing;
+		expect(held()?.timelines.get("cnv-design")?.messages.map((each) => each.body)).toEqual(["message 1", "in between"]);
+		expect(held()?.listed.get("cnv-design")).toMatchObject({ unread: 1, mentions: 1 });
+	});
+
+	it("follows a log that began again", async () => {
+		const { host, store, held } = await started();
+		await store.show("org-studio", "cnv-design");
+		host.restartLog("org-studio");
+		await vi.waitFor(() => expect(held()?.stale).toBe(false));
+		host.act("org-studio", "prn-ray", { do: "post", conversation: "cnv-design", body: "after the restart", mentions: [], clientId: "r" });
+		await vi.waitFor(() =>
+			expect(held()?.timelines.get("cnv-design")?.messages.map((each) => each.body)).toContain("after the restart"),
+		);
+	});
+
+	it("lists a conversation the person was added to", async () => {
+		const { host, held } = await started();
+		host.act("org-studio", "prn-ray", { do: "create_channel", name: "secret", visibility: "private", clientId: "s" });
+		expect(held()?.listed.has("cnv-s")).toBe(false);
+		host.enter("org-studio", "cnv-s", "prn-mina");
+		await vi.waitFor(() => expect(held()?.listed.has("cnv-s")).toBe(true));
+	});
+
+	it("leaves no watch behind when stopped before it started", async () => {
+		const host = createFakeTeamHost(seed());
+		const watch = vi.spyOn(host.client, "watch");
+		const store = createTeamClientStore(host.client);
+		const starting = store.start();
+		store.stop();
+		await starting;
+		expect(watch).not.toHaveBeenCalled();
 	});
 });
 

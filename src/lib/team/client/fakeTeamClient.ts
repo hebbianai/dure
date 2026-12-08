@@ -91,8 +91,15 @@ export interface FakeTeamHost {
 	client: TeamClient;
 	/** Runs a command as `principal`, as their own app would. */
 	act(organization: OrganizationId, principal: PrincipalId, command: TeamCommand): unknown;
-	/** The log begins again, as after a host restored from a backup. */
+	/** The log begins again from its first entry, as after a host restored
+	 * from a backup: every watcher is told it missed some. */
 	restartLog(organization: OrganizationId): void;
+	/** Puts `principal` in a conversation, as another member's
+	 * `add_member` would. */
+	enter(organization: OrganizationId, conversation: ConversationId, principal: PrincipalId): void;
+	/** Holds every answer to a query until `release` runs, to put events
+	 * between a read and its answer. */
+	holdQueries(): () => void;
 }
 
 export function createFakeTeamHost(seed: readonly FakeOrganization[]): FakeTeamHost {
@@ -103,6 +110,7 @@ export function createFakeTeamHost(seed: readonly FakeOrganization[]): FakeTeamH
 		]),
 	);
 	let ids = 0;
+	let held_: Promise<void> | undefined;
 
 	const held = (organization: OrganizationId) => organizations.get(organization);
 	const find = (org: Held, conversation: ConversationId) =>
@@ -310,7 +318,11 @@ export function createFakeTeamHost(seed: readonly FakeOrganization[]): FakeTeamH
 		workspaces: async () => [...organizations.values()].map((org) => org.workspace),
 		query: async (organization, query) => {
 			const org = held(organization);
-			return org ? structuredClone(answer(org, query)) : refused("not_in_organization");
+			if (!org) return refused("not_in_organization");
+			// Answered as the host is now; handed over when a test lets it.
+			const document = structuredClone(answer(org, query));
+			if (held_) await held_;
+			return document;
 		},
 		command: async (organization, command) => {
 			const org = held(organization);
@@ -335,8 +347,29 @@ export function createFakeTeamHost(seed: readonly FakeOrganization[]): FakeTeamH
 		restartLog: (organization) => {
 			const org = held(organization);
 			if (!org) return;
+			org.log = [];
 			org.gap = true;
-			for (const watcher of org.watchers) deliver(org, watcher);
+			for (const watcher of org.watchers) {
+				watcher.after = 0;
+				deliver(org, watcher);
+			}
+		},
+		enter: (organization, conversation, principal) => {
+			const org = held(organization);
+			const where = org && find(org, conversation);
+			if (!org || !where || where.members.includes(principal)) return;
+			where.members.push(principal);
+			append(org, { event: "entered", conversation, principal });
+		},
+		holdQueries: () => {
+			let release = () => {};
+			held_ = new Promise<void>((resolve) => {
+				release = resolve;
+			});
+			return () => {
+				held_ = undefined;
+				release();
+			};
 		},
 	};
 }

@@ -156,6 +156,7 @@ function readConversation(value: unknown): TeamConversation | undefined {
 		...(text(doc.name) ? { name: doc.name } : {}),
 		...(parties?.length === 2 ? { parties: [parties[0], parties[1]] as const } : {}),
 		lastSeq: doc.lastSeq,
+		...(count(doc.purgedThrough) && doc.purgedThrough > 0 ? { purgedThrough: doc.purgedThrough } : {}),
 	};
 }
 

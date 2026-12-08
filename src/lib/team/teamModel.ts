@@ -70,6 +70,8 @@ export interface TeamConversation {
 	/** A direct conversation's two parties. */
 	parties?: readonly [PrincipalId, PrincipalId];
 	lastSeq: number;
+	/** Retention removed every message up to here. */
+	purgedThrough?: number;
 }
 
 /** A conversation as its reader lists it (`host::read::Listed`), with the

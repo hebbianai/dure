@@ -15,11 +15,14 @@ import type { TeamClient } from "@/lib/team/client/teamClient";
 import {
 	applyWatched,
 	emptyWorkspace,
+	followUps,
+	replayEvents,
 	threadKey,
 	withAnswer,
 	withReadMark,
 	type WorkspaceState,
 } from "@/lib/team/client/workspaceState";
+import type { TeamEvent } from "@/lib/team/client/contract";
 import type {
 	ConversationId,
 	OrganizationId,
@@ -31,6 +34,22 @@ import type {
 const PAGE = 50;
 /** How many conversations one list page asks for. */
 const LIST_PAGE = 100;
+/** How many recent events are kept to replay after a read: the core's own
+ * bound on how far behind a watcher may be (`watch::MAX_BEHIND`). */
+const RECENT = 1_000;
+
+/** What the store keeps of one workspace's watch besides its state. */
+interface Watching {
+	stop: () => void;
+	/** Events lately applied, by log entry, to replay over a read's answer. */
+	recent: { seq: number; event: TeamEvent }[];
+	/** Counts the log's beginnings: a read asked before the latest gap has
+	 * nothing to replay over it. */
+	epoch: number;
+	/** Roots whose reply count to read again, and whether the list is due. */
+	due: { roots: Map<string, { conversation: ConversationId; seq: number }>; list: boolean };
+	flushing: boolean;
+}
 
 export interface TeamClientState {
 	/** Joined workspaces in the order the device lists them. */
@@ -42,10 +61,16 @@ const UNREACHABLE: TeamRefused = { refused: { reason: "unavailable" } };
 export function createTeamClientStore(client: TeamClient) {
 	let state: TeamClientState = { workspaces: new Map() };
 	const listeners = new Set<() => void>();
-	const stops = new Map<OrganizationId, () => void>();
+	const watching = new Map<OrganizationId, Watching>();
+	/** Counts starts and stops, so an answer to an older start does nothing. */
+	let generation = 0;
 	/** What the view shows, read again after a watch gap. */
 	const shown = new Map<OrganizationId, { conversations: Set<ConversationId>; threads: Set<string> }>();
 
+	const stopWatching = () => {
+		for (const watch of watching.values()) watch.stop();
+		watching.clear();
+	};
 	const set = (next: TeamClientState) => {
 		state = next;
 		for (const listener of listeners) listener();
@@ -72,13 +97,22 @@ export function createTeamClientStore(client: TeamClient) {
 			return UNREACHABLE;
 		}
 	};
+	/** A read: its answer applied, then every event that came while it was
+	 * asked for applied again over it, so whichever of the two came first
+	 * they agree (each event applies the same however often it does). */
 	const read = async (
 		organization: OrganizationId,
 		query: TeamQuery,
 		asked: Parameters<typeof withAnswer>[2],
 	) => {
+		const at = state.workspaces.get(organization)?.cursor ?? 0;
+		const epoch = watching.get(organization)?.epoch;
 		const answer = await ask(organization, query);
-		if (!("refused" in answer)) update(organization, (held) => withAnswer(held, answer, asked));
+		if (!("refused" in answer)) {
+			const watch = watching.get(organization);
+			const since = watch && watch.epoch === epoch ? watch.recent.filter((entry) => entry.seq > at) : [];
+			update(organization, (held) => replayEvents(withAnswer(held, answer, asked), since));
+		}
 		return answer;
 	};
 
@@ -144,17 +178,59 @@ export function createTeamClientStore(client: TeamClient) {
 		]);
 	};
 
-	const watch = (organization: OrganizationId) => {
-		const stop = client.watch(organization, 0, (document) => {
-			const answer = readAnswer(document);
-			if ("refused" in answer || answer.answer !== "watched") return;
-			const before = state.workspaces.get(organization)?.stale ?? false;
-			update(organization, (held) => applyWatched(held, answer.watched));
-			if (!before && state.workspaces.get(organization)?.stale) {
-				void readAll(organization).then(() => update(organization, (held) => ({ ...held, stale: false })));
+	/** The reads a batch of events left due, once the batch is applied. */
+	const flush = (organization: OrganizationId, watch: Watching) => {
+		if (watch.flushing) return;
+		watch.flushing = true;
+		queueMicrotask(() => {
+			watch.flushing = false;
+			const { roots, list } = watch.due;
+			watch.due = { roots: new Map(), list: false };
+			if (list) void readConversations(organization);
+			for (const { conversation, seq } of roots.values()) {
+				void read(
+					organization,
+					{ read: "timeline", conversation, range: { after: seq - 1 }, limit: 1 },
+					{ read: "refresh", conversation },
+				);
 			}
 		});
-		stops.set(organization, stop);
+	};
+
+	const watch = (organization: OrganizationId, mine: number) => {
+		const watch: Watching = {
+			stop: () => {},
+			recent: [],
+			epoch: 0,
+			due: { roots: new Map(), list: false },
+			flushing: false,
+		};
+		watching.set(organization, watch);
+		watch.stop = client.watch(organization, 0, (document) => {
+			if (mine !== generation) return;
+			const answer = readAnswer(document);
+			if ("refused" in answer || answer.answer !== "watched") return;
+			const { watched } = answer;
+			if (watched.gap) {
+				watch.epoch += 1;
+				watch.recent = [];
+			}
+			watch.recent = [...watch.recent, ...watched.events].slice(-RECENT);
+			const wasStale = state.workspaces.get(organization)?.stale ?? false;
+			update(organization, (held) => applyWatched(held, watched));
+			const held = state.workspaces.get(organization);
+			if (held) {
+				const due = followUps(held, watched.events);
+				watch.due.list ||= due.conversations;
+				for (const root of due.roots) watch.due.roots.set(threadKey(root.conversation, root.seq), root);
+				if (due.conversations || due.roots.length) flush(organization, watch);
+			}
+			if (!wasStale && held?.stale) {
+				void readAll(organization).then(() => {
+					if (mine === generation) update(organization, (current) => ({ ...current, stale: false }));
+				});
+			}
+		});
 	};
 
 	/** A command's outcome, as the view takes it. */
@@ -186,19 +262,23 @@ export function createTeamClientStore(client: TeamClient) {
 		},
 		/** Reads every joined workspace and starts watching each. */
 		async start() {
+			stopWatching();
+			const mine = ++generation;
 			let joined: Awaited<ReturnType<TeamClient["workspaces"]>>;
 			try {
 				joined = await client.workspaces();
 			} catch {
 				return;
 			}
+			// Stopped, or started again, while the list was on its way.
+			if (mine !== generation) return;
 			set({ workspaces: new Map(joined.map((workspace) => [workspace.id, emptyWorkspace(workspace)])) });
-			for (const workspace of joined) watch(workspace.id);
+			for (const workspace of joined) watch(workspace.id, mine);
 			await Promise.all(joined.map((workspace) => readAll(workspace.id)));
 		},
 		stop() {
-			for (const stop of stops.values()) stop();
-			stops.clear();
+			generation += 1;
+			stopWatching();
 		},
 		/** The view shows this conversation, or one of its threads: read it if
 		 * it has not been, and keep it current from then on. */

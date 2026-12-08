@@ -6,6 +6,8 @@ import {
 	threadKey,
 	withAnswer,
 	withPage,
+	followUps,
+	replayEvents,
 	withReadMark,
 	type WorkspaceState,
 } from "@/lib/team/client/workspaceState";
@@ -74,15 +76,25 @@ describe("applyWatched", () => {
 		expect(state.listed.get("c")).toMatchObject({ unread: 0, lastReadSeq: 3 });
 	});
 
-	it("counts a reply on its root once, and keeps it out of the top level", () => {
+	it("keeps a reply out of the top level and asks for its root again, guessing no count", () => {
 		const reply = { event: "posted", message: message(3, { threadRoot: 1 }) } as const;
 		const state = applyWatched(workspace(), watched([[10, reply]]));
 		expect(seqs(state)).toEqual([1, 2]);
-		expect(state.timelines.get("c")?.messages[0].replies).toBe(2);
+		expect(state.timelines.get("c")?.messages[0].replies).toBe(1);
+		expect(followUps(state, [{ event: reply }])).toEqual({ conversations: false, roots: [{ conversation: "c", seq: 1 }] });
 		const thread = withAnswer(state, { answer: "messages", messages: [message(3, { threadRoot: 1 })], more: false }, { read: "thread", conversation: "c", root: 1, range: "latest" });
-		const again = applyWatched(thread, watched([[11, { event: "posted", message: message(3, { threadRoot: 1 }) }]]));
-		expect(again.timelines.get("c")?.messages[0].replies).toBe(2);
+		const again = applyWatched(thread, watched([[11, reply]]));
 		expect(again.threads.get(threadKey("c", 1))?.messages).toHaveLength(1);
+		const refreshed = withAnswer(again, { answer: "messages", messages: [message(1, { replies: 2 })], more: true }, { read: "refresh", conversation: "c" });
+		expect(refreshed.timelines.get("c")).toMatchObject({ atLatest: true, messages: [{ seq: 1, replies: 2 }, { seq: 2 }] });
+	});
+
+	it("never splices an old message into a window, however late it comes", () => {
+		const late = applyWatched(workspace(), watched([[10, { event: "posted", message: message(3) }], [11, { event: "posted", message: message(0) }]]));
+		expect(seqs(late)).toEqual([1, 2, 3]);
+		const replayed = replayEvents(late, [{ seq: 10, event: { event: "posted", message: message(3) } }]);
+		expect(seqs(replayed)).toEqual([1, 2, 3]);
+		expect(replayed.listed.get("c")).toMatchObject({ unread: 1 });
 	});
 
 	it("keeps an edited or deleted message in its place, with its reply count", () => {
@@ -113,14 +125,38 @@ describe("applyWatched", () => {
 		expect(state.members.get("c")).toEqual(["mina", "zoe"]);
 	});
 
-	it("forgets a conversation the person left, passes over what it does not know, and marks a gap stale", () => {
-		const left = applyWatched(workspace(), watched([[10, { event: "left", conversation: "c", principal: "mina" }]]));
-		expect(left.listed.has("c")).toBe(false);
-		expect(left.timelines.has("c")).toBe(false);
+	it("asks for the list again when the person enters or leaves, passes over what it does not know, and marks a gap stale", () => {
+		const leaving = { event: "left", conversation: "c", principal: "mina" } as const;
+		const left = applyWatched(workspace(), watched([[10, leaving]]));
+		expect(left.listed.has("c")).toBe(true);
+		expect(followUps(left, [{ event: leaving }]).conversations).toBe(true);
+		expect(followUps(left, [{ event: { event: "entered", conversation: "x", principal: "mina" } }]).conversations).toBe(true);
+		expect(followUps(left, [{ event: { event: "entered", conversation: "c", principal: "zoe" } }]).conversations).toBe(false);
 		const unknown = applyWatched(workspace(), watched([[10, { event: "unknown" }]]));
 		expect(seqs(unknown)).toEqual([1, 2]);
 		expect(unknown.cursor).toBe(10);
 		expect(applyWatched(workspace(), watched([], true)).stale).toBe(true);
+	});
+
+	it("follows a log that began again below its cursor", () => {
+		const far = applyWatched(workspace(), watched([[500, { event: "posted", message: message(3) }]]));
+		const restarted = applyWatched(far, { gap: true, events: [{ seq: 1, event: { event: "posted", message: message(4) } }], next: 1, more: false });
+		expect(restarted.cursor).toBe(1);
+		const after = applyWatched(restarted, watched([[2, { event: "posted", message: message(5) }]]));
+		expect(seqs(after)).toEqual([1, 2, 3, 4, 5]);
+	});
+
+	it("reads one's own post as read only by someone who had read everything, as the core does", () => {
+		const own = { event: "posted", message: message(3, { author: "mina" }) } as const;
+		expect(applyWatched(workspace(), watched([[10, own]])).listed.get("c")).toMatchObject({ lastReadSeq: 3, unread: 0 });
+		const behind = applyWatched(workspace(), watched([[10, { event: "posted", message: message(3) }], [11, { event: "posted", message: message(4, { author: "mina" }) }]]));
+		expect(behind.listed.get("c")).toMatchObject({ lastReadSeq: 2, unread: 2 });
+	});
+
+	it("counts nothing retention removed as unread", () => {
+		const behind = applyWatched(workspace(), watched([[10, { event: "posted", message: message(3) }], [11, { event: "posted", message: message(4) }]]));
+		const purged = applyWatched(behind, watched([[12, { event: "purged", conversation: "c", through: 3 }]]));
+		expect(purged.listed.get("c")).toMatchObject({ unread: 1, conversation: { purgedThrough: 3 } });
 	});
 
 	it("adds a conversation it is told of, unread up to its newest message", () => {
