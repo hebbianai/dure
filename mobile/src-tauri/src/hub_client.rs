@@ -135,6 +135,9 @@ impl From<HelloError> for HubClientError {
             // (그쪽 `listener` 모듈 주석: 이유를 나누면 붙어 보는 것만으로 어떤
             // 기기가 등록돼 있는지 알 수 있다). 한 바이트도 오지 않은 채 닫힌
             // 것은 그러므로 **거절**이다.
+            // Over TLS that clean close is the hub's `close_notify`
+            // (`end_unaccepted` in its listener); a connection that merely
+            // ends reads as `Truncated` below.
             HelloError::Frame(FrameError::Closed) => Self::Refused,
             // 시간 초과와 중간 끊김은 거절이 아니다. 여기를 `Refused` 로 뭉치면,
             // 핸드셰이크 직후 와이파이를 벗어난 사용자에게 "이 기기가

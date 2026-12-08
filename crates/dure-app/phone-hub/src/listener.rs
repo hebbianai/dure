@@ -19,6 +19,10 @@
 //! 틀린 토큰에 "그런 기기 없음" 과 "토큰 불일치" 를 구별해 주면, 붙어 보는
 //! 것만으로 어떤 기기 id 가 등록돼 있는지 알 수 있다. 실패는 한 가지 문장이고
 //! 연결은 그냥 닫힌다.
+//!
+//! The close names no reason either. A token that is no registered device's
+//! ends with TLS `close_notify`, which the phone reads as "removed"
+//! ([`end_unaccepted`]); every other failure ends without it.
 
 use super::identity::{self, DeviceToken, HubCertificate};
 use dure_hub_protocol::frame::FrameError;
@@ -110,6 +114,27 @@ pub fn read_hello<'a, S: Read + Write>(
     })
 }
 
+/// End a connection whose greeting this hub did not accept.
+///
+/// A token that is no registered device's ends with TLS `close_notify`. The
+/// phone reads that clean close as "this computer removed me" and drops what
+/// the pairing gave it (`hub_refused` in `mobile/src-tauri/src/hub_client.rs`).
+/// Only this hub can send it, inside the session the phone pinned, so a lost
+/// network or a restarted relay, which end the connection too, never read as a
+/// removal. A device that was removed and a token that never was one get the
+/// same close.
+///
+/// Every other failure ends without it. A greeting this hub could not read, or
+/// one in another version, says nothing about the device: the phone keeps its
+/// pairing and reports that it could not connect.
+pub(crate) fn end_unaccepted(mut tls: TlsConnection, error: &HandshakeError) {
+    if *error == HandshakeError::Rejected {
+        tls.conn.send_close_notify();
+        // A phone that already left needs no answer.
+        let _ = tls.flush();
+    }
+}
+
 /// 받아들였다고 답한다.
 pub fn write_ack<S: Write>(stream: &mut S, device: &DeviceToken) -> std::io::Result<()> {
     let framed = hello::encode_ack(&device.device_id, &device.label)
@@ -169,6 +194,7 @@ pub fn accept_tls(
 mod tests {
     use super::*;
     use crate::identity::mint_token;
+    use crate::test_hub::TestHub;
     use std::io::Cursor;
 
     /// 읽기/쓰기가 되는 가짜 스트림. TLS 없이 판단만 시험한다.
@@ -314,6 +340,51 @@ mod tests {
 
         let rendered = String::from_utf8_lossy(&pipe.output);
         assert!(!rendered.contains(&phone.token), "{rendered}");
+    }
+
+    /// The phone deletes what a pairing gave it when the hub closes cleanly
+    /// before any answer (`hub_refused`), and only then. Read through the real
+    /// listener and TLS: a pipe that ends always ends cleanly, and a TLS
+    /// session dropped without `close_notify` does not.
+    #[test]
+    fn a_removed_phone_is_told_by_a_clean_close() {
+        let hub = TestHub::start(|services| services);
+        hub.remove_phone();
+
+        assert_eq!(
+            answer_over_tls(&hub, &encode_hello(hub.token()).unwrap()),
+            Err(HelloError::Frame(FrameError::Closed))
+        );
+    }
+
+    /// A greeting this hub could not read, or one in another version, says
+    /// nothing about the device: it ends as a lost connection does, and the
+    /// phone keeps its pairing.
+    #[test]
+    fn a_greeting_the_hub_cannot_take_ends_like_a_lost_connection() {
+        let hub = TestHub::start(|services| services);
+        let other_version = dure_hub_protocol::frame::encode(
+            &serde_json::json!({ "hub_hello_version": 999, "token": hub.token() }),
+            MAX_HELLO_BYTES,
+        )
+        .unwrap();
+        let out_of_range = ((MAX_HELLO_BYTES + 1) as u32).to_be_bytes().to_vec();
+
+        for greeting in [other_version, out_of_range] {
+            let answer = answer_over_tls(&hub, &greeting);
+            assert!(
+                matches!(answer, Err(HelloError::Frame(FrameError::Truncated(_)))),
+                "{answer:?}"
+            );
+        }
+    }
+
+    /// What the phone reads after it sent `greeting` over TLS.
+    fn answer_over_tls(hub: &TestHub, greeting: &[u8]) -> Result<HubHelloAck, HelloError> {
+        let mut phone = hub.connect();
+        phone.write_all(greeting).unwrap();
+        phone.flush().unwrap();
+        hello::read_ack(&mut phone)
     }
 
     /// 인증서로 rustls 설정이 실제로 만들어져야 한다 — 여기서 실패하면 리스너가
