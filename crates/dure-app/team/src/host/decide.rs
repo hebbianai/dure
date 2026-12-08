@@ -1,8 +1,12 @@
 //! The transition that answers a command.
 
+use std::collections::BTreeMap;
+
+use super::log::logged;
 use super::post::Posting;
 use super::staged::Staged;
 use super::{Caller, Change, Command, Host, IdSource, Outcome, Refusal, Reply, Settlement};
+use crate::admission::{Counter, CounterKey};
 use crate::conversation::{Conversation, DeliveryState};
 use crate::id::{DeliveryId, PrincipalId, PrincipalKind, ResourceId, RoleName};
 use crate::names::{action, role};
@@ -22,11 +26,12 @@ pub fn decide(
         caller,
         context: &caller.context,
         rows: Vec::new(),
+        counts: BTreeMap::new(),
         changes: Vec::new(),
     };
     let reply = draft.carry_out(command)?;
     Ok(Outcome {
-        changes: draft.changes,
+        changes: draft.finish(),
         reply,
     })
 }
@@ -39,10 +44,35 @@ pub(super) struct Draft<'a> {
     pub(super) context: &'a Context,
     /// The relation rows drafted so far, read beside the stored ones.
     rows: Vec<RelationRow>,
+    /// What this transition has counted so far, read before the stored
+    /// counts: one message can count twice against one limit.
+    pub(super) counts: BTreeMap<CounterKey, Counter>,
     pub(super) changes: Vec<Change>,
 }
 
 impl Draft<'_> {
+    /// Everything to write: what was decided, each count once, and then a
+    /// log entry for each change that people may see.
+    fn finish(mut self) -> Vec<Change> {
+        let counts = std::mem::take(&mut self.counts);
+        self.changes.extend(
+            counts
+                .into_iter()
+                .map(|(key, counter)| Change::Count { key, counter }),
+        );
+        let entries: Vec<Change> = self
+            .changes
+            .iter()
+            .filter_map(|change| logged(self.host.policy, change))
+            .map(|happened| Change::Log {
+                at_ms: self.context.now_ms,
+                happened,
+            })
+            .collect();
+        self.changes.extend(entries);
+        self.changes
+    }
+
     fn carry_out(&mut self, command: &Command) -> Result<Reply, Refusal> {
         match command {
             // What a backend says about one of its agents is its person's
@@ -108,6 +138,12 @@ impl Draft<'_> {
             ),
             Command::Moderate { conversation, seq } => {
                 self.remove(&self.actor()?, conversation, *seq, action::MESSAGE_MODERATE)
+            }
+            Command::MarkRead { conversation, seq } => {
+                self.mark_read(&self.actor()?, conversation, *seq)
+            }
+            Command::SetLimit { limit, place, to } => {
+                self.set_limit(&self.actor()?, limit, place, to.as_ref())
             }
         }
     }
@@ -206,7 +242,7 @@ impl Draft<'_> {
         let roles: Vec<RoleName> = names.iter().map(|name| role::of(name)).collect();
         for row in self.host.facts.own_rows(principal, on) {
             if roles.contains(&row.role) {
-                self.changes.push(Change::RevokeRelation(row.id));
+                self.changes.push(Change::RevokeRelation(row));
             }
         }
     }
@@ -252,7 +288,7 @@ impl Draft<'_> {
 mod tests {
     use super::*;
     use crate::id::OrgId;
-    use crate::memory::{Counter, MemoryHost};
+    use crate::memory::{Ids, MemoryHost};
     use crate::policy::{Policy, RowError};
     use crate::principal::{OrganizationFacts, OrganizationKind, PrincipalFacts, Standing};
     use crate::resource::Scope;
@@ -300,13 +336,14 @@ mod tests {
                 attested: true,
             },
         };
-        let mut ids = Counter::default();
+        let mut ids = Ids::default();
         let mut draft = Draft {
             host: &host,
             ids: &mut ids,
             caller: &caller,
             context: &caller.context,
             rows: Vec::new(),
+            counts: BTreeMap::new(),
             changes: Vec::new(),
         };
         let channel = host.conversation_ref(&ResourceId::new("general").expect("valid"));

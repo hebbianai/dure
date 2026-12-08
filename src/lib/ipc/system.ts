@@ -5,6 +5,12 @@
 // invoke 래퍼는 이 디렉토리에만 둔다(architecture fitness 게이트가 강제).
 
 import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import {
+	type HubHostAction,
+	type HubHostState,
+	readHubHostState,
+} from "@/lib/hub/hostState";
 import type { HubTerminalWidthSnapshot } from "@/lib/hub/terminalWidthStore";
 import type { HubAgentSettingReply } from "@/lib/hub/agentSettingWire";
 import type { HubFileDiffReply, RemoteFileDiff } from "@/lib/hub/fileDiffBridge";
@@ -476,17 +482,6 @@ export const openSharingSettings = () => invoke<void>("open_sharing_settings");
 // 시스템 원격 로그인을 켤 필요가 없다. 둘은 공존한다 — 앱이 꺼져 있을 때
 // 닿아야 하는 경로는 여전히 SSH다. `src-tauri/src/hub/mod.rs` 참조.
 
-export interface HubStatus {
-	running: boolean;
-	/** 실제로 바인딩된 주소. 요청 포트가 0이면 OS가 고른 값이 온다. */
-	address: string | null;
-	port: number | null;
-	/** 폰이 고정할 인증서 지문. */
-	fingerprint: string | null;
-	/** 개수만. 이름은 기기 목록이 따로 답한다. */
-	device_count: number;
-}
-
 export interface PairedDevice {
 	device_id: string;
 	label: string;
@@ -502,13 +497,10 @@ export interface HubDeviceRevokeOutcome {
 	failures: HubDeviceRevokeFailure[];
 }
 
-/**
- * 켜 두었던 허브를 다시 켠다.
- *
- * 아무것도 새로 열지 않는다 — 사람이 이미 켠 것만 돌려놓는다.
- * 기록이 없으면 아무 일도 없이 현재 상태를 돌려준다.
- */
-export const hubResume = () => invoke<HubStatus>("hub_resume");
+/** A main window opened: look again at where this app's phone connection
+ * lives, and start what the person left on. What follows comes as a host
+ * state. */
+export const hubResume = () => invoke<void>("hub_resume");
 
 export const hubDevices = () => invoke<PairedDevice[]>("hub_devices");
 
@@ -537,6 +529,21 @@ export const hubPairingOffer = (
 		advertisedAddress,
 		relayEndpoint,
 	});
+
+/** Where this app's phone connection lives, as the host task last published it. */
+export const hubHostState = () => invoke<unknown>("hub_host_state").then(readHubHostState);
+
+/** Each change of where this app's phone connection lives. */
+export const onHubHostState = (
+	callback: (state: HubHostState) => void,
+): Promise<UnlistenFn> =>
+	listen<unknown>("hub://host-state", ({ payload }) => callback(readHubHostState(payload)));
+
+/**
+ * Runs a Settings notice's action. It resolves once the action has run; what
+ * follows comes as a new host state.
+ */
+export const hubHostAct = (action: HubHostAction) => invoke<void>("hub_host_act", { action });
 
 /**
  * 사이드바 묶음을 허브에게 알린다.

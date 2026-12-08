@@ -275,13 +275,15 @@ export function automaticManagedShellRebootRecoveryCandidates(
 	);
 }
 
-/** Select one visible pane per exact Dure-owned standalone generation. The
- * pane-set recovery transaction retargets any additional consumers together. */
+/** Select one visible pane per exact Dure-owned standalone generation that is
+ * no agent's: an agent's shell stays as it is, as a managed one does. Every
+ * other pane on the same shell restores to the same replacement. */
 export function automaticStandaloneRebootRecoveryCandidates(
 	snapshot: Pick<
 		AutomaticManagedRebootRecoverySnapshot,
-		"layouts" | "sessions" | "visibleDesktopIds"
-	>,
+		"agents" | "layouts" | "sessions" | "visibleDesktopIds"
+	> &
+		NamedProviders,
 ): AutomaticStandaloneRebootRecoveryCandidate[] {
 	const candidates = new Map<
 		string,
@@ -299,7 +301,8 @@ export function automaticStandaloneRebootRecoveryCandidates(
 				binding?.runtime !== "hmux_standalone_v1" ||
 				binding.source !== "local" ||
 				binding.hostId !== "local" ||
-				panel.params.managedShellMigration !== undefined
+				panel.params.managedShellMigration !== undefined ||
+				sessionHasAgent(binding.sessionId, snapshot)
 			) {
 				continue;
 			}

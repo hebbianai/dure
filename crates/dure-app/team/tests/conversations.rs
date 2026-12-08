@@ -36,7 +36,7 @@ fn readable(world: &World, person: &str) -> Vec<String> {
     ) {
         Ok(Answer::Conversations { items, .. }) => items
             .iter()
-            .map(|conversation| conversation.id.to_string())
+            .map(|listed| listed.conversation.id.to_string())
             .collect(),
         other => panic!("a list of conversations: {other:?}"),
     }
@@ -226,7 +226,7 @@ fn a_direct_conversation_opens_once_between_two_who_share_a_conversation() {
         },
     ) {
         Ok(Answer::Conversations { items, next, .. }) => {
-            assert_eq!(items[0].kind, ConversationKind::Dm);
+            assert_eq!(items[0].conversation.kind, ConversationKind::Dm);
             assert_eq!(next, Some(conversation("dm-1")));
         }
         other => panic!("a first page: {other:?}"),
@@ -280,9 +280,9 @@ fn a_direct_conversation_is_found_by_its_two_parties_and_no_other_way() {
         Ok(Answer::Conversations { items, .. }) => {
             let theirs = items
                 .iter()
-                .find(|found| found.id == conversation("dm-theo-zoe"));
+                .find(|found| found.conversation.id == conversation("dm-theo-zoe"));
             let parties = theirs
-                .and_then(|found| found.parties.clone())
+                .and_then(|found| found.conversation.parties.clone())
                 .expect("two parties");
             assert_eq!(parties, [principal("prn-theo"), principal("prn-zoe")]);
         }
@@ -489,11 +489,17 @@ fn sending_a_message_twice_posts_it_once() {
 
     assert_eq!(
         world.run("prn-mina", post("general", "c-a")),
-        Ok(Reply::Posted { seq: 1 })
+        Ok(Reply::Posted {
+            seq: 1,
+            not_delivered: Vec::new(),
+        })
     );
     assert_eq!(
         world.run("prn-mina", post("general", "c-a")),
-        Ok(Reply::Posted { seq: 1 })
+        Ok(Reply::Posted {
+            seq: 1,
+            not_delivered: Vec::new(),
+        })
     );
     assert_eq!(
         world.run("prn-mina", post("plans", "c-a")),
@@ -501,14 +507,20 @@ fn sending_a_message_twice_posts_it_once() {
     );
     assert_eq!(
         world.run("prn-mina", post("general", "c-b")),
-        Ok(Reply::Posted { seq: 2 })
+        Ok(Reply::Posted {
+            seq: 2,
+            not_delivered: Vec::new(),
+        })
     );
     // A client id is its author's: someone else's use of the same one is
     // another message.
     world.join("prn-theo", "general");
     assert_eq!(
         world.run("prn-theo", post("general", "c-a")),
-        Ok(Reply::Posted { seq: 3 })
+        Ok(Reply::Posted {
+            seq: 3,
+            not_delivered: Vec::new(),
+        })
     );
 }
 

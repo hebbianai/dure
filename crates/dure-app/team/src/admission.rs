@@ -1,0 +1,416 @@
+//! Rates and volumes: how much of something may happen, decided after
+//! [`authorize`](crate::policy::authorize) has allowed it.
+//!
+//! Admission grants nothing. It only says "not now" to what the rules
+//! already allow, so a mistake here can make the team space quieter and
+//! never more open.
+//!
+//! What is counted, and how much of it, is data: [`LIMITS`] names each limit
+//! with its default, and a stored [`Limit`] overrides the numbers for the
+//! organization, one conversation or one principal.
+
+use serde::{Deserialize, Serialize};
+
+use crate::conversation::Sender;
+use crate::id::{LimitKind, PrincipalId, ResourceId};
+use crate::names::limit;
+
+/// The shortest window a stored limit may count over.
+pub const MIN_WINDOW_MS: i64 = 1_000;
+/// The longest window a stored limit may count over: one day.
+pub const MAX_WINDOW_MS: i64 = 24 * 60 * 60 * 1_000;
+
+/// How much, in how long.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Limit {
+    /// The most in one window, or at once when there is no window.
+    pub max: u32,
+    /// The window the count is taken over. `None` counts what is there
+    /// now: a queue, or a run that something else ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_ms: Option<i64>,
+}
+
+/// What happens to whatever goes above a limit.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Over {
+    /// It is not taken now: whoever sent it gathers what it has into one
+    /// and comes back when the window ends.
+    Digest,
+    /// It is not taken.
+    Refuse,
+}
+
+/// One limit of the built-in table.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LimitSpec {
+    pub kind: &'static str,
+    /// What holds where no stored limit says otherwise.
+    pub default: Limit,
+    pub over: Over,
+    /// Whether it is counted for one principal, and so may be set for one.
+    pub per_principal: bool,
+    /// Whether it is counted in one conversation, and so may be set for
+    /// one.
+    pub per_conversation: bool,
+}
+
+const TEN_MINUTES_MS: i64 = 10 * 60 * 1_000;
+
+const fn spec(kind: &'static str, max: u32, window_ms: Option<i64>, over: Over) -> LimitSpec {
+    LimitSpec {
+        kind,
+        default: Limit { max, window_ms },
+        over,
+        per_principal: true,
+        per_conversation: false,
+    }
+}
+
+/// What one agent posts in one conversation. Above it the agent is told to
+/// gather the rest into one post.
+pub const AGENT_POSTS: LimitSpec = LimitSpec {
+    per_conversation: true,
+    ..spec(limit::AGENT_POSTS, 30, Some(TEN_MINUTES_MS), Over::Digest)
+};
+/// The deliveries to other people's agents that one person's requests
+/// make: by their own messages, and by what agents write for them
+/// ([`reach_used`]).
+pub const MEMBER_MENTIONS: LimitSpec = spec(
+    limit::MEMBER_MENTIONS,
+    30,
+    Some(TEN_MINUTES_MS),
+    Over::Refuse,
+);
+/// What reaches one agent that is not its owner's own request.
+pub const AGENT_INCOMING: LimitSpec = spec(
+    limit::AGENT_INCOMING,
+    60,
+    Some(TEN_MINUTES_MS),
+    Over::Refuse,
+);
+/// What waits to be delivered to one agent.
+pub const AGENT_QUEUED: LimitSpec = spec(limit::AGENT_QUEUED, 32, None, Over::Refuse);
+/// What agents have delivered to agents in one conversation since a person
+/// last wrote there: the loop guard.
+pub const AGENT_RUN: LimitSpec = LimitSpec {
+    per_principal: false,
+    per_conversation: true,
+    ..spec(limit::AGENT_RUN, 8, None, Over::Refuse)
+};
+
+/// Every limit this build asks.
+pub const LIMITS: &[LimitSpec] = &[
+    AGENT_POSTS,
+    MEMBER_MENTIONS,
+    AGENT_INCOMING,
+    AGENT_QUEUED,
+    AGENT_RUN,
+];
+
+/// The built-in row of a limit, if this build asks it.
+pub fn spec_of(kind: &LimitKind) -> Option<&'static LimitSpec> {
+    LIMITS.iter().find(|spec| spec.kind == kind.as_str())
+}
+
+/// Where a stored limit holds. The narrowest one that applies is the one
+/// that holds: for one principal, else for one conversation, else for the
+/// organization.
+#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(tag = "for", rename_all = "snake_case")]
+pub enum LimitPlace {
+    Organization,
+    Conversation { id: ResourceId },
+    Principal { id: PrincipalId },
+}
+
+/// What one counter counts: a limit, for one principal, in one
+/// conversation, or both.
+#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CounterKey {
+    pub limit: LimitKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub principal: Option<PrincipalId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<ResourceId>,
+}
+
+impl CounterKey {
+    /// The counter of `spec` for these two. What the limit does not count
+    /// by is left out, so one counter is never kept under two keys.
+    pub fn of(
+        spec: &LimitSpec,
+        principal: Option<&PrincipalId>,
+        conversation: Option<&ResourceId>,
+    ) -> Self {
+        Self {
+            limit: limit::of(spec.kind),
+            principal: principal.filter(|_| spec.per_principal).cloned(),
+            conversation: conversation.filter(|_| spec.per_conversation).cloned(),
+        }
+    }
+
+    /// Where a stored limit for this counter may be, narrowest first.
+    pub fn places(&self) -> Vec<LimitPlace> {
+        let principal = self
+            .principal
+            .iter()
+            .map(|id| LimitPlace::Principal { id: id.clone() });
+        let conversation = self
+            .conversation
+            .iter()
+            .map(|id| LimitPlace::Conversation { id: id.clone() });
+        principal
+            .chain(conversation)
+            .chain([LimitPlace::Organization])
+            .collect()
+    }
+}
+
+/// How much was counted, in the window that began at `window_start_ms`. A
+/// count with no window begins at zero.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Counter {
+    pub window_start_ms: i64,
+    pub count: u32,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Admission {
+    Accept,
+    /// Not now: come back with one combined item at `until_ms`.
+    Digest {
+        until_ms: i64,
+    },
+    /// Not taken. `until_ms` is when the window ends, when there is one.
+    Refuse {
+        until_ms: Option<i64>,
+    },
+}
+
+impl Admission {
+    pub fn is_accepted(&self) -> bool {
+        matches!(self, Self::Accept)
+    }
+
+    /// When what was stopped may be tried again, if a time says so.
+    pub fn until_ms(&self) -> Option<i64> {
+        match self {
+            Self::Accept => None,
+            Self::Digest { until_ms } => Some(*until_ms),
+            Self::Refuse { until_ms } => *until_ms,
+        }
+    }
+}
+
+/// When the window that holds `now_ms` began: windows are counted from
+/// zero, one after another.
+fn window_start(window_ms: i64, now_ms: i64) -> i64 {
+    now_ms - now_ms.rem_euclid(window_ms)
+}
+
+/// What counts at `now_ms`: the stored count if it is of the window that
+/// holds now, and nothing if that window has passed.
+fn counted(limit: &Limit, counter: Option<Counter>, now_ms: i64) -> Counter {
+    let start = limit
+        .window_ms
+        .map_or(0, |window| window_start(window, now_ms));
+    let count = counter
+        .filter(|counter| counter.window_start_ms == start)
+        .map_or(0, |counter| counter.count);
+    Counter {
+        window_start_ms: start,
+        count,
+    }
+}
+
+/// Decides whether `adding` more may happen at `now_ms`, given what was
+/// counted so far. Only what is accepted is counted afterwards
+/// ([`count_after`]).
+pub fn admit(
+    limit: &Limit,
+    over: Over,
+    counter: Option<Counter>,
+    adding: u32,
+    now_ms: i64,
+) -> Admission {
+    let so_far = counted(limit, counter, now_ms);
+    if so_far.count.saturating_add(adding) <= limit.max {
+        return Admission::Accept;
+    }
+    let until_ms = limit
+        .window_ms
+        .map(|window| so_far.window_start_ms + window);
+    match (over, until_ms) {
+        (Over::Digest, Some(until_ms)) => Admission::Digest { until_ms },
+        // A count with no window has no time to come back at.
+        (Over::Digest, None) | (Over::Refuse, _) => Admission::Refuse { until_ms },
+    }
+}
+
+/// The counter to store once `adding` more were accepted at `now_ms`.
+pub fn count_after(limit: &Limit, counter: Option<Counter>, adding: u32, now_ms: i64) -> Counter {
+    let so_far = counted(limit, counter, now_ms);
+    Counter {
+        count: so_far.count.saturating_add(adding),
+        ..so_far
+    }
+}
+
+/// The person whose reach one delivery to an agent uses
+/// ([`MEMBER_MENTIONS`]): the person whose request it is, whoever wrote the
+/// message. So a member's agents reach no further than the member does.
+/// Nobody's when the request is wholly the agent's own owner's: that costs
+/// nobody else.
+pub fn reach_used<'a>(
+    sender: &'a Sender,
+    agent_owner: Option<&PrincipalId>,
+) -> Option<&'a PrincipalId> {
+    let own = agent_owner.is_some_and(|owner| sender.wholly(owner));
+    (!own).then_some(&sender.requester)
+}
+
+/// Why a limit is not one that may be stored at `place`.
+pub fn check_limit(
+    spec: &LimitSpec,
+    place: &LimitPlace,
+    limit: &Limit,
+) -> Result<(), &'static str> {
+    let counted_there = match place {
+        LimitPlace::Organization => true,
+        LimitPlace::Conversation { .. } => spec.per_conversation,
+        LimitPlace::Principal { .. } => spec.per_principal,
+    };
+    if !counted_there {
+        return Err("not_counted_there");
+    }
+    match (spec.default.window_ms, limit.window_ms) {
+        (Some(_), Some(window)) if (MIN_WINDOW_MS..=MAX_WINDOW_MS).contains(&window) => Ok(()),
+        (Some(_), Some(_)) => Err("window_out_of_range"),
+        (Some(_), None) => Err("window_missing"),
+        (None, Some(_)) => Err("window_not_counted"),
+        (None, None) => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn principal(id: &str) -> PrincipalId {
+        PrincipalId::new(id).expect("valid")
+    }
+
+    fn conversation(id: &str) -> ResourceId {
+        ResourceId::new(id).expect("valid")
+    }
+
+    #[test]
+    fn a_limit_above_which_one_gathers_has_a_time_to_come_back_at() {
+        for spec in LIMITS {
+            if spec.over == Over::Digest {
+                assert!(spec.default.window_ms.is_some(), "{}", spec.kind);
+            }
+            let anywhere = LimitPlace::Organization;
+            assert_eq!(
+                check_limit(spec, &anywhere, &spec.default),
+                Ok(()),
+                "{}",
+                spec.kind
+            );
+        }
+    }
+
+    #[test]
+    fn a_stored_limit_is_looked_for_narrowest_first() {
+        let bot = principal("prn-bot");
+        let general = conversation("general");
+        let key = CounterKey::of(&AGENT_POSTS, Some(&bot), Some(&general));
+        assert_eq!(
+            key.places(),
+            [
+                LimitPlace::Principal { id: bot.clone() },
+                LimitPlace::Conversation {
+                    id: general.clone()
+                },
+                LimitPlace::Organization,
+            ]
+        );
+        // What a limit does not count by is not part of its key.
+        let incoming = CounterKey::of(&AGENT_INCOMING, Some(&bot), Some(&general));
+        assert_eq!(incoming.conversation, None);
+        assert_eq!(
+            incoming.places(),
+            [
+                LimitPlace::Principal { id: bot.clone() },
+                LimitPlace::Organization
+            ]
+        );
+        let run = CounterKey::of(&AGENT_RUN, Some(&bot), Some(&general));
+        assert_eq!(run.principal, None);
+        assert_eq!(
+            run.places(),
+            [
+                LimitPlace::Conversation { id: general },
+                LimitPlace::Organization
+            ]
+        );
+    }
+
+    #[test]
+    fn a_limit_is_stored_only_where_it_is_counted_and_with_a_window_it_has() {
+        let bot = LimitPlace::Principal {
+            id: principal("prn-bot"),
+        };
+        let general = LimitPlace::Conversation {
+            id: conversation("general"),
+        };
+        let windowed = |window_ms| Limit {
+            max: 5,
+            window_ms: Some(window_ms),
+        };
+        let plain = Limit {
+            max: 5,
+            window_ms: None,
+        };
+        assert_eq!(
+            check_limit(&AGENT_POSTS, &general, &windowed(60_000)),
+            Ok(())
+        );
+        assert_eq!(check_limit(&AGENT_POSTS, &bot, &windowed(60_000)), Ok(()));
+        assert_eq!(
+            check_limit(&AGENT_INCOMING, &general, &windowed(60_000)),
+            Err("not_counted_there")
+        );
+        assert_eq!(
+            check_limit(&AGENT_RUN, &bot, &plain),
+            Err("not_counted_there")
+        );
+        assert_eq!(check_limit(&AGENT_RUN, &general, &plain), Ok(()));
+
+        assert_eq!(
+            check_limit(&AGENT_POSTS, &bot, &plain),
+            Err("window_missing")
+        );
+        assert_eq!(
+            check_limit(&AGENT_RUN, &general, &windowed(60_000)),
+            Err("window_not_counted")
+        );
+        for window_ms in [MIN_WINDOW_MS, MAX_WINDOW_MS] {
+            assert_eq!(
+                check_limit(&AGENT_POSTS, &bot, &windowed(window_ms)),
+                Ok(())
+            );
+        }
+        for window_ms in [MIN_WINDOW_MS - 1, MAX_WINDOW_MS + 1, 0, -1] {
+            assert_eq!(
+                check_limit(&AGENT_POSTS, &bot, &windowed(window_ms)),
+                Err("window_out_of_range"),
+                "{window_ms}"
+            );
+        }
+    }
+}

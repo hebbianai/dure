@@ -27,7 +27,6 @@ getrandom = "0.4"
 hmux-client = { path = "../../../hmux/crates/hmux-client", default-features = false, features = ["local-runtime", "terminal-state-stream"] }
 hmux-runtime-contract = { path = "../../../hmux/crates/hmux-runtime-contract" }
 hmux-session-protocol = { path = "../../../hmux/crates/hmux-session-protocol" }
-hmux-ssh-transport = { path = "../../../hmux/crates/hmux-ssh-transport" }
 # The hub's identity. The `ring` backend, as the Hmux workspace picks for
 # russh: `aws-lc-rs` asks for cmake and bindgen.
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
@@ -41,7 +40,7 @@ subtle = "2"
 # The device registry's atomic replacement (`devices.rs`).
 tempfile = "3"
 terminal-state-protocol = { path = "../../../hmux/crates/terminal-state-protocol" }
-tokio = { version = "1", features = ["rt", "sync"] }
+tokio = { version = "1", features = ["rt", "sync", "time"] }
 # The push service client (`push/https.rs`), with this crate's own `ring`. Not
 # reqwest: Cargo would turn its TLS on for every client in the backend, whose
 # other clients are loopback HTTP and would panic with no process-wide TLS
@@ -54,6 +53,7 @@ url = "2"
 test-support = []
 
 [dev-dependencies]
+tokio = { version = "1", features = ["macros", "test-util"] }
 # The relay dialer's pass-through tests start a *real* relay: against a
 # stand-in, the tests pass our own assumptions, and a wrong registration proof
 # or pairing order would not show. A dev-dependency, so no host ships it.

@@ -12,6 +12,7 @@ use hmux_host::terminal_replay::{
     AgentStateReportFold, AgentStateReportObservation, ProviderConversationIdentityObservation,
     TerminalReplayError,
 };
+use hmux_runtime_contract::ProviderConversationIdentitySeed;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Permissions {
@@ -34,6 +35,9 @@ pub(crate) struct Permissions {
 pub(crate) struct Application {
     pub(crate) response: FrameBody,
     pub(crate) broadcasts: Vec<FrameBody>,
+    /// The conversation the provider continued into, once the Host accepted
+    /// that continuation. Its managed writer claim follows it.
+    pub(crate) continued_conversation: Option<ProviderConversationIdentitySeed>,
 }
 
 /// Folds one provider-neutral report into the Host projection. Transport and
@@ -58,6 +62,7 @@ pub(crate) fn apply(
             in_reply_to_request_id: Some(request_id.clone()),
         }),
         broadcasts: Vec::new(),
+        continued_conversation: None,
     };
 
     if report.progress.is_some() && !permissions.progress {
@@ -190,6 +195,14 @@ pub(crate) fn apply(
 
     let identity_only = report.identity_only;
     let reported_conversation_identity = report.conversation_identity.is_some();
+    let continuation = report
+        .conversation_identity
+        .as_ref()
+        .filter(|identity| identity.previous_conversation_id.is_some())
+        .and_then(|identity| {
+            ProviderConversationIdentitySeed::new(&identity.provider_id, &identity.conversation_id)
+                .ok()
+        });
     let conversation_identity = report.conversation_identity.map(|identity| {
         let mut observation = ProviderConversationIdentityObservation::new(
             identity.provider_id,
@@ -220,10 +233,11 @@ pub(crate) fn apply(
                         AgentStateReportOutcome::NoOp
                     },
                     Some(projection),
+                    identity_changed,
                 ))
             }
             Err(SessionHostError::SessionExited) => {
-                Ok((AgentStateReportOutcome::DroppedExited, None))
+                Ok((AgentStateReportOutcome::DroppedExited, None, false))
             }
             Err(error) => Err(error),
         }
@@ -248,7 +262,7 @@ pub(crate) fn apply(
             conversation_identity,
         ) {
             Ok((AgentStateReportFold::DroppedExited, _, _)) => {
-                Ok((AgentStateReportOutcome::DroppedExited, None))
+                Ok((AgentStateReportOutcome::DroppedExited, None, false))
             }
             Ok((state_fold, conversation_projection, identity_changed)) => {
                 if identity_changed {
@@ -269,23 +283,25 @@ pub(crate) fn apply(
                     reported_conversation_identity
                         .then_some(conversation_projection)
                         .flatten(),
+                    identity_changed,
                 ))
             }
             Err(SessionHostError::SessionExited) => {
-                Ok((AgentStateReportOutcome::DroppedExited, None))
+                Ok((AgentStateReportOutcome::DroppedExited, None, false))
             }
             Err(error) => Err(error),
         }
     };
 
     match outcome {
-        Ok((outcome, provider_conversation_identity)) => Application {
+        Ok((outcome, provider_conversation_identity, identity_changed)) => Application {
             response: FrameBody::AgentStateReportReceipt(AgentStateReportReceipt {
                 request_id,
                 outcome,
                 provider_conversation_identity: provider_conversation_identity.map(Box::new),
             }),
             broadcasts,
+            continued_conversation: continuation.filter(|_| identity_changed),
         },
         Err(SessionHostError::TerminalReplay(
             TerminalReplayError::ProviderConversationIdentityConflict,

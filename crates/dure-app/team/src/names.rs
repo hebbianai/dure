@@ -2,7 +2,7 @@
 //! about. `policy::v1` defines what each one means; a test holds every name
 //! here to a row there.
 
-use crate::id::{Action, ResourceKind, RoleName};
+use crate::id::{Action, LimitKind, ResourceKind, RoleName};
 
 macro_rules! names {
     ($(#[$doc:meta])* $module:ident, $token:ident, [$($name:ident = $value:literal),+ $(,)?]) => {
@@ -45,6 +45,8 @@ names!(
         AGENT_SEAT_ADD = "agent.seat.add",
         AGENT_MANAGE = "agent.manage",
         AGENT_REPRESENT = "agent.represent",
+        ORGANIZATION_MANAGE = "organization.manage",
+        ORGANIZATION_READ = "organization.read",
     ]
 );
 
@@ -77,9 +79,24 @@ names!(
     ]
 );
 
+names!(
+    /// Limits: what admission counts. `admission::LIMITS` says how much of
+    /// each, and what happens above it.
+    limit,
+    LimitKind,
+    [
+        AGENT_POSTS = "agent.posts",
+        MEMBER_MENTIONS = "member.mentions",
+        AGENT_INCOMING = "agent.incoming",
+        AGENT_QUEUED = "agent.queued",
+        AGENT_RUN = "conversation.agent_run",
+    ]
+);
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::admission;
     use crate::policy::Policy;
 
     #[test]
@@ -97,5 +114,11 @@ mod tests {
             let token = ResourceKind::new(*name).expect("a valid kind name");
             assert!(policy.kind(&token).is_some(), "unknown kind {name}");
         }
+        for name in limit::ALL {
+            let token = LimitKind::new(*name).expect("a valid limit name");
+            assert!(admission::spec_of(&token).is_some(), "unknown limit {name}");
+        }
+        // And the other way: no limit is specified that nothing asks.
+        assert_eq!(admission::LIMITS.len(), limit::ALL.len());
     }
 }

@@ -1,0 +1,137 @@
+//! Admission on the host: which limit holds, what was counted, and setting
+//! a limit.
+
+use super::decide::Draft;
+use super::{Change, Refusal, Reply};
+use crate::admission::{
+    Admission, Counter, CounterKey, Limit, LimitPlace, LimitSpec, admit, check_limit, count_after,
+    spec_of,
+};
+use crate::id::{LimitKind, PrincipalId, ResourceId};
+use crate::names::action;
+use crate::policy::Actor;
+
+/// One limit, asked about one thing that is about to happen.
+pub(super) struct Gate {
+    pub(super) key: CounterKey,
+    spec: &'static LimitSpec,
+    limit: Limit,
+    /// How much is there now, for a limit on what exists: a queue. Nothing
+    /// is kept for it, since the queue itself is the count.
+    existing: Option<u32>,
+}
+
+impl Draft<'_> {
+    /// The limit of `spec` as it holds for these two: the narrowest one
+    /// stored, else the built-in.
+    pub(super) fn gate(
+        &self,
+        spec: &'static LimitSpec,
+        principal: Option<&PrincipalId>,
+        conversation: Option<&ResourceId>,
+    ) -> Gate {
+        let key = CounterKey::of(spec, principal, conversation);
+        let limit = key
+            .places()
+            .iter()
+            .find_map(|place| self.host.facts.limit(&key.limit, place))
+            .unwrap_or(spec.default);
+        Gate {
+            key,
+            spec,
+            limit,
+            existing: None,
+        }
+    }
+
+    /// The limit on what waits to be delivered to `agent`.
+    pub(super) fn queue_gate(&self, spec: &'static LimitSpec, agent: &PrincipalId) -> Gate {
+        let gate = self.gate(spec, Some(agent), None);
+        // Counting up to the limit is enough to know it is reached.
+        let waiting = self.host.facts.queued(agent, gate.limit.max as usize);
+        Gate {
+            existing: Some(u32::try_from(waiting).unwrap_or(u32::MAX)),
+            ..gate
+        }
+    }
+
+    /// What is counted under `key`: by this transition so far, else as
+    /// stored.
+    fn counter(&self, key: &CounterKey) -> Option<Counter> {
+        self.counts
+            .get(key)
+            .copied()
+            .or_else(|| self.host.facts.counter(key))
+    }
+
+    /// Whether one more may happen now.
+    pub(super) fn admission(&self, gate: &Gate) -> Admission {
+        let counter = match gate.existing {
+            Some(count) => Some(Counter {
+                window_start_ms: 0,
+                count,
+            }),
+            None => self.counter(&gate.key),
+        };
+        admit(&gate.limit, gate.spec.over, counter, 1, self.context.now_ms)
+    }
+
+    /// Counts one more that was admitted.
+    pub(super) fn count(&mut self, gate: &Gate) {
+        if gate.existing.is_some() {
+            return;
+        }
+        let counter = count_after(&gate.limit, self.counter(&gate.key), 1, self.context.now_ms);
+        self.counts.insert(gate.key.clone(), counter);
+    }
+
+    /// Starts a count over, when there is one to start over.
+    pub(super) fn reset(&mut self, gate: &Gate) {
+        if self
+            .counter(&gate.key)
+            .is_some_and(|counter| counter.count > 0)
+        {
+            self.counts.insert(gate.key.clone(), Counter::default());
+        }
+    }
+
+    /// Sets, or removes, the limit of `kind` at `place`.
+    pub(super) fn set_limit(
+        &mut self,
+        actor: &Actor,
+        kind: &LimitKind,
+        place: &LimitPlace,
+        to: Option<&Limit>,
+    ) -> Result<Reply, Refusal> {
+        self.allow(
+            actor,
+            action::ORGANIZATION_MANAGE,
+            &self.host.organization_ref(),
+        )?;
+        let spec = spec_of(kind).ok_or(Refusal::UnknownLimit)?;
+        match place {
+            LimitPlace::Organization => {}
+            LimitPlace::Conversation { id } => {
+                self.conversation(id)?;
+            }
+            LimitPlace::Principal { id } => {
+                self.host
+                    .facts
+                    .principal(id)
+                    .ok_or(Refusal::UnknownPrincipal)?;
+            }
+        }
+        if let Some(limit) = to {
+            check_limit(spec, place, limit).map_err(Refusal::InvalidLimit)?;
+        }
+        // Setting what is already set writes nothing.
+        if self.host.facts.limit(kind, place).as_ref() != to {
+            self.changes.push(Change::SetLimit {
+                limit: kind.clone(),
+                place: place.clone(),
+                to: to.copied(),
+            });
+        }
+        Ok(Reply::Done)
+    }
+}

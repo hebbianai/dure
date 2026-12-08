@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 pub(crate) const APP_CHANNEL_ENV: &str = "DURE_APP_CHANNEL";
 pub(crate) const LEGACY_APP_CHANNEL_ENV: &str = "HEBBIAN_APP_CHANNEL";
-const STABLE_CHANNEL: &str = "stable";
+pub(crate) const STABLE_CHANNEL: &str = "stable";
 const MAX_CHANNEL_BYTES: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

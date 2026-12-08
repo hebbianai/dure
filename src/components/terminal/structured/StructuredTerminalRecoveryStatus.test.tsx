@@ -108,7 +108,7 @@ it.each([
 		expect(resume).toHaveBeenCalledOnce();
 		expect(screen.queryByText(/store is busy/)).toBeNull();
 		await act(async () =>
-			screen.getByRole("button", { name: t("terminal.recovery.viewDetails") }).click(),
+			screen.getByRole("button", { name: t("common.viewErrorDetails") }).click(),
 		);
 		expect(
 			screen.getByText(/store is busy during prepare_session_checkout/).textContent,

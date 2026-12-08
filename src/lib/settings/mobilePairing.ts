@@ -5,6 +5,7 @@
  * 링크를 QR로 그릴지. 컴포넌트 안에 있으면 렌더 없이는 확인할 수 없다.
  */
 
+import type { HubHostNotice, HubHostState } from "@/lib/hub/hostState";
 import type { NetworkChoice } from "@/lib/ipc";
 
 export type MobilePlatform = "ios" | "android";
@@ -56,3 +57,90 @@ export function splitAroundPlaceholder(
 		after: sentence.slice(at + placeholder.length),
 	};
 }
+
+/** A step of the pairing wizard the person opened themselves. */
+export type MobileStage = "install" | "pair";
+
+/**
+ * What the page body draws.
+ * - `notice`: phones cannot connect, and pairing here would not help.
+ * - `readFailed`: the backend holds the device list and could not read it.
+ * - `loading`: the list has not been read yet.
+ */
+export type MobilePageBody = MobileStage | "devices" | "notice" | "readFailed" | "loading";
+
+/**
+ * The page body for what the host task published and what the device read
+ * returned (#1246, design v2 4.6).
+ *
+ * Before the handover a failed read falls back to the install wizard, as it
+ * always did. After it, an empty list from a failed read would invite pairing
+ * a phone that is still paired, so the failure is what the page shows.
+ */
+export function mobilePageBody({
+	host,
+	stage,
+	loaded,
+	deviceCount,
+	readFailed,
+}: {
+	host: HubHostState;
+	stage: MobileStage | undefined;
+	loaded: boolean;
+	deviceCount: number;
+	readFailed: boolean;
+}): MobilePageBody {
+	if (host.notice && HUB_NOTICES[host.notice.cause].replacesPage) return "notice";
+	if (stage === "pair") return "pair";
+	if (!loaded) return "loading";
+	if (stage) return stage;
+	if (readFailed && host.route === "backend") return "readFailed";
+	return deviceCount > 0 ? "devices" : "install";
+}
+
+/** One cause's sentence and confirmation, as translation IDs. */
+export interface HubNoticeCopy {
+	/** The one sentence, in words. A notice's reason, the backend's own,
+	 *  goes behind the failure detail affordance instead. */
+	sentence: string;
+	/** The action's label. */
+	action: string;
+	/** Asked before an action that costs something. `destructive` when the
+	 *  cost is every phone's pairing. */
+	confirm?: { title: string; description: string; destructive?: boolean };
+	/** Whether the notice stands in for the wizard and the device list. A
+	 *  failed handover leaves the in-app hub serving, so the page stays. */
+	replacesPage: boolean;
+}
+
+export const HUB_NOTICES: Record<HubHostNotice["cause"], HubNoticeCopy> = {
+	copied: {
+		sentence: "settings.mobile.connection.copied",
+		action: "settings.mobile.connection.turnOnHere",
+		confirm: {
+			title: "settings.mobile.connection.turnOnHereTitle",
+			description: "settings.mobile.connection.turnOnHereDescription",
+		},
+		replacesPage: true,
+	},
+	broken: {
+		sentence: "settings.mobile.connection.broken",
+		action: "settings.mobile.connection.startOver",
+		confirm: {
+			title: "settings.mobile.connection.startOverTitle",
+			description: "settings.mobile.connection.startOverDescription",
+			destructive: true,
+		},
+		replacesPage: true,
+	},
+	backend_unsupported: {
+		sentence: "settings.mobile.connection.backendUnsupported",
+		action: "settings.mobile.connection.useThisAppsBackend",
+		replacesPage: true,
+	},
+	handover_failed: {
+		sentence: "settings.mobile.connection.handoverFailed",
+		action: "common.retry",
+		replacesPage: false,
+	},
+};

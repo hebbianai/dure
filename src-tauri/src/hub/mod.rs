@@ -3,8 +3,12 @@
 //! and what the hub reaches on this desktop.
 
 mod autostart;
+mod backend_hub;
 pub mod commands;
 pub mod desktop_host;
+pub mod host;
+pub mod host_state;
+mod phones;
 mod screen;
 #[cfg(test)]
 mod session_file_tests;

@@ -39,6 +39,8 @@ export const common: Record<string, string> = {
 	"common.copy": "복사",
 	"common.copyCode": "코드 복사",
 	"common.copyToClipboardFailed": "클립보드에 복사하지 못했습니다",
+	"common.copyErrorDetails": "오류 상세 복사",
+	"common.viewErrorDetails": "오류 상세 보기",
 	"common.default": "기본",
 	"common.delegateTask": "작업 위임",
 	"common.deleteAgent": "에이전트 삭제",
