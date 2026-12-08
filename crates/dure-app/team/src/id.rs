@@ -164,6 +164,12 @@ token!(
     check_handle
 );
 token!(
+    /// One invitation to an organization.
+    InviteId,
+    "inviteId",
+    check_id
+);
+token!(
     /// One resource of its kind inside its scope.
     ResourceId,
     "resourceId",
