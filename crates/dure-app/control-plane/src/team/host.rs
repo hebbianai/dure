@@ -232,7 +232,14 @@ impl TeamHost {
                     }
                 }
             }
-            if !stored.changes.is_empty() {
+            // Only what a watcher could be told wakes it: an entry of the
+            // organization's log, or a connection to end. The counts of
+            // hellos and the like are stored all the time.
+            let logged = stored
+                .changes
+                .iter()
+                .any(|change| matches!(change, Change::Log { .. }));
+            if logged || !stored.effects.is_empty() {
                 wake.rise();
             }
         };

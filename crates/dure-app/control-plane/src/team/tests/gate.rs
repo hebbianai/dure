@@ -1238,10 +1238,9 @@ async fn a_cursor_is_the_watchers_own_for_ten_minutes() {
     // Another organization's cursor, of the same person and keys.
     let cove = harbor.host.create(client(), harbor.founding.clone()).await;
     let cove = cove.expect("hosted").expect("founded");
-    let sealed = harbor
-        .host
-        .cursors()
-        .seal(&cove.organization, &cove.device, 1, NOW);
+    let mina = &harbor.created.principal;
+    let theirs = super::super::watch::watcher(&cove.organization, mina, Some(&cove.device));
+    let sealed = harbor.host.cursors().seal_for(&theirs, 1, NOW);
     assert!(
         gap_from(String::from(sealed), 44).await,
         "another organization's"
@@ -1280,5 +1279,23 @@ async fn a_page_is_never_over_its_bound() {
     }
     assert_eq!(seen, posts);
     assert!(pages > 1, "over a mebibyte goes over more than one page");
+    harbor.host.close().await;
+}
+
+/// Only what a watcher could be told wakes it: a post does, and a hello,
+/// which stores its count of uses, does not.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_what_a_watcher_could_be_told_wakes_it() {
+    let harbor = harbor().await;
+    let organization = harbor.created.organization.clone();
+    let general = harbor.general().await;
+    let wake = harbor.host.wake(&organization);
+    let before = wake.count();
+    let token = harbor.credential(60);
+    let caller = admit(&harbor.gate, &organization, TeamKind::Query, &token, 60).await;
+    caller.expect("admitted");
+    assert_eq!(wake.count(), before, "a hello's count wakes nobody");
+    harbor.post(&general, "hello").await;
+    assert!(wake.count() > before, "a post does");
     harbor.host.close().await;
 }

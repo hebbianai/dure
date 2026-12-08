@@ -24,7 +24,10 @@ use tokio::runtime::Handle;
 
 use super::attested::SignedCommand;
 use super::host::{Admitted, DeviceClass, Proven, TeamHost};
-use super::watch::Wake;
+use super::watch::{Wake, watcher};
+
+/// How long a cursor is taken after the host gave it (D0 9.2).
+const CURSOR_LASTS_MS: i64 = 10 * 60 * 1_000;
 
 /// The gate of the organizations this backend hosts.
 pub(crate) struct Gate {
@@ -322,9 +325,11 @@ impl TeamCaller for Member {
         // ago, goes on where it was. Any other is no cursor of the
         // watcher's: it starts from now, and is told it missed some.
         let now_ms = host.now_ms();
+        let watcher = watcher(organization, &self.principal, Some(&self.device));
         let kept = cursor.as_ref().and_then(|cursor| {
-            host.cursors()
-                .open(cursor, organization, &self.device, now_ms)
+            let (seq, given_ms) = host.cursors().open_for(&watcher, cursor)?;
+            let age = now_ms.checked_sub(given_ms)?;
+            (0..CURSOR_LASTS_MS).contains(&age).then_some(seq)
         });
         let (after, gap) = match kept {
             Some(after) => (after, false),
@@ -379,10 +384,11 @@ impl Watching {
         let connection = &self.connection;
         let now_ms = connection.host.now_ms();
         let organization = &connection.organization;
-        connection
-            .host
-            .cursors()
-            .seal(organization, &self.device, seq, now_ms)
+        connection.host.cursors().seal_for(
+            &watcher(organization, &self.who.principal, Some(&self.device)),
+            seq,
+            now_ms,
+        )
     }
 
     /// Ends the watch with `refusal`, here and every time after.

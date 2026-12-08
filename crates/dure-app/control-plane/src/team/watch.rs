@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use dure_team::frame::Cursor;
 use dure_team::id::{DeviceId, OrgId};
-use ring::hmac;
-use ring::rand::SystemRandom;
+use ring::aead;
+use ring::rand::{SecureRandom as _, SystemRandom};
 
 /// Ends every connection a device has open, for an organization: given by
 /// the hub's team link while it runs.
@@ -47,97 +47,117 @@ impl Wake {
     }
 }
 
-/// How long a cursor is taken after the host gave it (D0 9.2).
-pub(crate) const CURSOR_LASTS_MS: i64 = 10 * 60 * 1_000;
-
-/// How far ahead of this host's clock a cursor may say it was given: a
-/// little, for a clock set back a moment since.
-const CURSOR_AHEAD_MS: i64 = 60 * 1_000;
-
 /// The version of a cursor's layout: the first byte of every one.
-const CURSOR_VERSION: u8 = 1;
+const CURSOR_VERSION: u8 = 2;
 
-/// What the seal signs over, before the cursor's fields.
+/// What a cursor's associated data begins with.
 const CURSOR_PURPOSE: &[u8] = b"dure team watch cursor\0";
 
-/// Bytes of a cursor: its version, the log position, when it was given and
-/// the seal.
-const CURSOR_BYTES: usize = 1 + 8 + 8 + 32;
+/// What a cursor's ciphertext holds: the log position and when it was given.
+const CURSOR_PLAIN: usize = 8 + 8;
+
+/// Bytes of a cursor: its version, its nonce, and the sealed position and
+/// time with their tag. Every cursor is this long, whatever it holds.
+const CURSOR_BYTES: usize = 1 + aead::NONCE_LEN + CURSOR_PLAIN + 16;
 
 /// What seals this host's cursors: a key of its own, made when hosting
-/// begins and kept nowhere. A cursor from before a restart is no longer
-/// one, so its watcher starts again with a gap, as one ten minutes old does.
-pub(crate) struct CursorKey(hmac::Key);
+/// begins and kept nowhere. A cursor from before a restart no longer
+/// opens, so its watcher starts again with a gap.
+///
+/// A cursor is sealed with ChaCha20-Poly1305 under a fresh random nonce, so
+/// nothing of the position it holds shows, not even whether two cursors
+/// hold the same one; whose watch it is goes in as associated data, so it
+/// opens for that watcher alone.
+pub(crate) struct CursorKey {
+    key: aead::LessSafeKey,
+    random: SystemRandom,
+}
 
 impl CursorKey {
     pub(crate) fn new() -> Self {
-        let key = hmac::Key::generate(hmac::HMAC_SHA256, &SystemRandom::new());
-        Self(key.expect("the system gives random bytes"))
+        let random = SystemRandom::new();
+        let mut bytes = [0_u8; 32];
+        random
+            .fill(&mut bytes)
+            .expect("the system gives random bytes");
+        let key = aead::UnboundKey::new(&aead::CHACHA20_POLY1305, &bytes)
+            .expect("32 bytes are a ChaCha20-Poly1305 key");
+        Self {
+            key: aead::LessSafeKey::new(key),
+            random,
+        }
     }
 
-    /// The cursor to go on from `seq`, for `device` in `organization`, as
-    /// given at `now_ms`.
-    pub(crate) fn seal(
-        &self,
-        organization: &OrgId,
-        device: &DeviceId,
-        seq: u64,
-        now_ms: i64,
-    ) -> Cursor {
-        let mut bytes = Vec::with_capacity(CURSOR_BYTES);
-        bytes.push(CURSOR_VERSION);
-        bytes.extend_from_slice(&seq.to_be_bytes());
-        bytes.extend_from_slice(&now_ms.to_be_bytes());
-        let tag = self.tag(organization, device, &bytes);
-        bytes.extend_from_slice(tag.as_ref());
+    /// The cursor that holds `seq` and `at_ms`, for `watcher` alone.
+    pub(crate) fn seal_for(&self, watcher: &[u8], seq: u64, at_ms: i64) -> Cursor {
+        let mut nonce = [0_u8; aead::NONCE_LEN];
+        self.random
+            .fill(&mut nonce)
+            .expect("the system gives random bytes");
+        let mut sealed = Vec::with_capacity(CURSOR_PLAIN + 16);
+        sealed.extend_from_slice(&seq.to_be_bytes());
+        sealed.extend_from_slice(&at_ms.to_be_bytes());
+        let aad = aead::Aad::from(associated(watcher));
+        self.key
+            .seal_in_place_append_tag(aead::Nonce::assume_unique_for_key(nonce), aad, &mut sealed)
+            .expect("a cursor is far below what one key may seal");
         let mut text = String::with_capacity(CURSOR_BYTES * 2);
-        for byte in bytes {
+        for byte in [CURSOR_VERSION].iter().chain(&nonce).chain(&sealed) {
             write!(text, "{byte:02x}").expect("a string takes every byte");
         }
         Cursor::new(text).expect("a sealed cursor is within the bound")
     }
 
-    /// Where `cursor` goes on from, if this host gave it to this very device
-    /// of this organization, and less than [`CURSOR_LASTS_MS`] ago. Anything
-    /// else is no cursor of the watcher's: forged, another's, or too old.
-    pub(crate) fn open(
-        &self,
-        cursor: &Cursor,
-        organization: &OrgId,
-        device: &DeviceId,
-        now_ms: i64,
-    ) -> Option<u64> {
-        let text = String::from(cursor.clone());
-        let bytes = decode(&text)?;
-        let (fields, seal) = bytes.split_at_checked(1 + 8 + 8)?;
-        if fields[0] != CURSOR_VERSION || seal.len() != 32 {
+    /// The position and time `cursor` holds, if this host sealed it for
+    /// `watcher`. Anything else is no cursor of the watcher's: forged,
+    /// another's, changed, or from before a restart. How old it may be is
+    /// the core's to judge.
+    pub(crate) fn open_for(&self, watcher: &[u8], cursor: &Cursor) -> Option<(u64, i64)> {
+        let bytes = decode(&String::from(cursor.clone()))?;
+        let (version, rest) = bytes.split_first()?;
+        let (nonce, sealed) = rest.split_at_checked(aead::NONCE_LEN)?;
+        if *version != CURSOR_VERSION {
             return None;
         }
-        let input = signed(organization, device, fields);
-        hmac::verify(&self.0, &input, seal).ok()?;
-        let seq = u64::from_be_bytes(fields[1..9].try_into().ok()?);
-        let given_ms = i64::from_be_bytes(fields[9..17].try_into().ok()?);
-        let age = now_ms.checked_sub(given_ms)?;
-        (-CURSOR_AHEAD_MS..CURSOR_LASTS_MS)
-            .contains(&age)
-            .then_some(seq)
-    }
-
-    fn tag(&self, organization: &OrgId, device: &DeviceId, fields: &[u8]) -> hmac::Tag {
-        hmac::sign(&self.0, &signed(organization, device, fields))
+        let nonce = aead::Nonce::try_assume_unique_for_key(nonce).ok()?;
+        let mut sealed = sealed.to_vec();
+        let aad = aead::Aad::from(associated(watcher));
+        let plain = self.key.open_in_place(nonce, aad, &mut sealed).ok()?;
+        let (seq, at_ms) = plain.split_at_checked(8)?;
+        Some((
+            u64::from_be_bytes(seq.try_into().ok()?),
+            i64::from_be_bytes(at_ms.try_into().ok()?),
+        ))
     }
 }
 
-/// What a cursor's seal signs: whose it is, and its fields.
-fn signed(organization: &OrgId, device: &DeviceId, fields: &[u8]) -> Vec<u8> {
-    let mut input = Vec::with_capacity(CURSOR_PURPOSE.len() + 96 + fields.len());
-    input.extend_from_slice(CURSOR_PURPOSE);
-    input.extend_from_slice(organization.as_str().as_bytes());
-    input.push(0);
-    input.extend_from_slice(device.as_str().as_bytes());
-    input.push(0);
-    input.extend_from_slice(fields);
-    input
+/// What a cursor's associated data holds: its purpose and version, and
+/// whose watch it is.
+fn associated(watcher: &[u8]) -> Vec<u8> {
+    let mut data = Vec::with_capacity(CURSOR_PURPOSE.len() + 1 + watcher.len());
+    data.extend_from_slice(CURSOR_PURPOSE);
+    data.push(CURSOR_VERSION);
+    data.extend_from_slice(watcher);
+    data
+}
+
+/// Whose watch a cursor is, as bytes: the organization, the principal and
+/// the device, each ended by a zero byte, which no id holds.
+pub(crate) fn watcher(
+    organization: &OrgId,
+    principal: &dure_team::id::PrincipalId,
+    device: Option<&DeviceId>,
+) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(96);
+    for part in [
+        organization.as_str(),
+        principal.as_str(),
+        device.map_or("", DeviceId::as_str),
+    ] {
+        bytes.extend_from_slice(part.as_bytes());
+        bytes.push(0);
+    }
+    bytes
 }
 
 /// The bytes of exactly [`CURSOR_BYTES`] written as lowercase hexadecimal.
@@ -170,38 +190,64 @@ mod tests {
 
     const NOW: i64 = 1_700_000_000_000;
 
-    /// A cursor opens for the device and organization it was given to, and
-    /// for nothing else: not another device's, another organization's,
-    /// another host's, one changed by a byte, nor one too old.
-    #[test]
-    fn a_cursor_opens_only_where_and_while_it_was_given() {
-        let key = CursorKey::new();
-        let (mina, theo) = (device("mdev-mina"), device("mdev-theo"));
-        let cursor = key.seal(&harbor(), &mina, 42, NOW);
-        assert_eq!(key.open(&cursor, &harbor(), &mina, NOW), Some(42));
-        let later = NOW + CURSOR_LASTS_MS - 1;
-        assert_eq!(key.open(&cursor, &harbor(), &mina, later), Some(42));
+    fn mina() -> Vec<u8> {
+        let principal = dure_team::id::PrincipalId::new("prn-mina").unwrap();
+        watcher(&harbor(), &principal, Some(&device("mdev-mina")))
+    }
 
+    /// A cursor opens for the watcher it was sealed for, and for nobody
+    /// else: not another device, person or organization, another host, nor
+    /// one changed by a byte.
+    #[test]
+    fn a_cursor_opens_only_for_its_watcher() {
+        let key = CursorKey::new();
+        let cursor = key.seal_for(&mina(), 42, NOW);
+        assert_eq!(key.open_for(&mina(), &cursor), Some((42, NOW)));
+
+        let theo = dure_team::id::PrincipalId::new("prn-theo").unwrap();
+        let mina_s = dure_team::id::PrincipalId::new("prn-mina").unwrap();
         let cove = OrgId::new(format!("org-{}", "c0".repeat(16))).unwrap();
-        let other_host = CursorKey::new();
-        let text = String::from(cursor.clone());
-        let changed = format!(
-            "{}{}",
-            &text[..20],
-            if &text[20..21] == "0" { "1" } else { "0" }
-        ) + &text[21..];
-        let changed = Cursor::new(changed).unwrap();
-        let forged = Cursor::new("not a cursor of this host's").unwrap();
-        let refused = [
-            key.open(&cursor, &harbor(), &theo, NOW),
-            key.open(&cursor, &cove, &mina, NOW),
-            other_host.open(&cursor, &harbor(), &mina, NOW),
-            key.open(&changed, &harbor(), &mina, NOW),
-            key.open(&forged, &harbor(), &mina, NOW),
-            key.open(&cursor, &harbor(), &mina, NOW + CURSOR_LASTS_MS),
-            key.open(&cursor, &harbor(), &mina, NOW - CURSOR_AHEAD_MS - 1),
+        let others = [
+            watcher(&harbor(), &mina_s, Some(&device("mdev-theo"))),
+            watcher(&harbor(), &theo, Some(&device("mdev-mina"))),
+            watcher(&harbor(), &mina_s, None),
+            watcher(&cove, &mina_s, Some(&device("mdev-mina"))),
         ];
-        assert_eq!(refused, [None; 7]);
+        for other in &others {
+            assert_eq!(key.open_for(other, &cursor), None);
+        }
+        assert_eq!(CursorKey::new().open_for(&mina(), &cursor), None);
+        let text = String::from(cursor.clone());
+        for at in [0, 2, 30, text.len() - 1] {
+            let mut changed = text.clone().into_bytes();
+            changed[at] = if changed[at] == b'0' { b'1' } else { b'0' };
+            let changed = Cursor::new(String::from_utf8(changed).unwrap()).unwrap();
+            assert_eq!(key.open_for(&mina(), &changed), None, "byte {at}");
+        }
+        let forged = Cursor::new("not a cursor of this host's").unwrap();
+        assert_eq!(key.open_for(&mina(), &forged), None);
+    }
+
+    /// A cursor shows nothing of what it holds: every one is as long, and
+    /// two that hold the same position look nothing alike.
+    #[test]
+    fn a_cursor_shows_nothing_of_its_position() {
+        let key = CursorKey::new();
+        let early = String::from(key.seal_for(&mina(), 1, NOW));
+        let late = String::from(key.seal_for(&mina(), u64::MAX, NOW));
+        let again = String::from(key.seal_for(&mina(), 1, NOW));
+        assert_eq!(early.len(), CURSOR_BYTES * 2);
+        assert_eq!(late.len(), early.len());
+        assert_ne!(early, again, "a fresh nonce each time");
+        // Nothing past the version byte is the same in two seals of one
+        // position, beyond what chance allows.
+        let alike = early
+            .bytes()
+            .zip(again.bytes())
+            .skip(2)
+            .filter(|(a, b)| a == b)
+            .count();
+        assert!(alike < early.len() / 4, "{alike} hex digits alike");
     }
 
     /// A wait ends as soon as the organization stores something, and not
