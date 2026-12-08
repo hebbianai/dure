@@ -1,12 +1,12 @@
 //! The app's full workspace windows: `main`, and each window a Desktop tab is
 //! torn out into.
 //!
-//! Rust opens the torn-out windows itself. It mints their labels
-//! (`win-<unix ms>-<n>`, the shape `isFullDesktopWindowLabel` reads in the
-//! frontend) and keeps a record of them until their windows are destroyed.
-//! Capabilities grant commands by label pattern, and a page that may create
-//! windows can give one any label, so a command meant only for full windows
-//! checks [`FullWindows::admits`] as well.
+//! Rust opens them itself and keeps a record of them until their windows are
+//! destroyed. It mints a torn-out window's label (`win-<unix ms>-<n>`, the
+//! shape `isFullDesktopWindowLabel` reads in the frontend). Capabilities grant
+//! commands by label pattern, and a page that may create windows can give one
+//! any label, `main` included once main is closed, so a command meant only for
+//! full windows checks [`FullWindows::admits`] as well.
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -14,7 +14,9 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tauri::utils::config::{Config, WindowConfig};
-use tauri::{Manager, Runtime, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+use tauri::{
+    AppHandle, Manager, Runtime, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
+};
 
 /// Tauri's label for the window `tauri.conf.json` declares without one.
 pub(crate) const MAIN_WINDOW_LABEL: &str = "main";
@@ -22,39 +24,55 @@ pub(crate) const MAIN_WINDOW_LABEL: &str = "main";
 /// The full windows Rust opened and whose windows still exist.
 #[derive(Default)]
 pub(crate) struct FullWindows {
-    minted: Mutex<HashSet<String>>,
+    opened: Mutex<HashSet<String>>,
     next: AtomicU64,
 }
 
 impl FullWindows {
-    /// Whether `label` names a full workspace window: `main`, or a window
-    /// this record minted that has not been destroyed.
+    /// Whether `label` names a full workspace window Rust opened and that has
+    /// not been destroyed.
     pub(crate) fn admits(&self, label: &str) -> bool {
-        label == MAIN_WINDOW_LABEL || self.minted().contains(label)
+        self.opened().contains(label)
     }
 
-    fn mint(&self) -> String {
-        let label = minted_label(
+    /// Records the window Rust has just opened under `label`. One destroyed
+    /// before this stays out: Tauri lets a window go before its `Destroyed`
+    /// listeners run, so it is gone by the time this looks.
+    fn record<R: Runtime>(&self, app: &AppHandle<R>, label: &str) {
+        self.opened().insert(label.to_owned());
+        if app.get_webview_window(label).is_none() {
+            self.forget(label);
+        }
+    }
+
+    fn next_label(&self) -> String {
+        minted_label(
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |elapsed| elapsed.as_millis()),
             self.next.fetch_add(1, Ordering::Relaxed),
-        );
-        self.minted().insert(label.clone());
-        label
+        )
     }
 
     fn forget(&self, label: &str) {
-        self.minted().remove(label);
+        self.opened().remove(label);
     }
 
-    fn minted(&self) -> MutexGuard<'_, HashSet<String>> {
-        self.minted.lock().unwrap_or_else(PoisonError::into_inner)
+    fn opened(&self) -> MutexGuard<'_, HashSet<String>> {
+        self.opened.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
 fn minted_label(unix_ms: u128, count: u64) -> String {
     format!("win-{unix_ms}-{count}")
+}
+
+/// Rust has opened `main` from the app's configuration: at startup, or again
+/// when macOS reopens the app without a window.
+pub(crate) fn main_opened<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(windows) = app.try_state::<FullWindows>() {
+        windows.record(app, MAIN_WINDOW_LABEL);
+    }
 }
 
 /// The app page a full window opens on one Desktop: `?desktop=<id>`, which
@@ -105,18 +123,12 @@ pub(crate) fn open_desktop_window<R: Runtime>(
     if desktop_id.is_empty() {
         return Err("desktop_id_required".to_owned());
     }
-    let label = windows.mint();
-    let built = full_window_config(app.config(), &label, desktop_url(&desktop_id), title).and_then(
-        |config| {
-            WebviewWindowBuilder::from_config(app, &config)
-                .and_then(WebviewWindowBuilder::build)
-                .map_err(|error| format!("full_window_unavailable: {error}"))
-        },
-    );
-    if let Err(error) = built {
-        windows.forget(&label);
-        return Err(error);
-    }
+    let label = windows.next_label();
+    let config = full_window_config(app.config(), &label, desktop_url(&desktop_id), title)?;
+    WebviewWindowBuilder::from_config(app, &config)
+        .and_then(WebviewWindowBuilder::build)
+        .map_err(|error| format!("full_window_unavailable: {error}"))?;
+    windows.record(app, &label);
     Ok(())
 }
 

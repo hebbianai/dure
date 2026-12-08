@@ -2179,6 +2179,8 @@ pub fn run() {
     webview_storage::apply_dev(&mut context).expect("invalid dev WebView data-store identity");
     let app = builder
         .setup(move |app| {
+            // Tauri has built the configured windows by now.
+            full_window::main_opened(app.handle());
             #[cfg(target_os = "macos")]
             {
                 macos_notification_center::register_app_handle(app.handle());

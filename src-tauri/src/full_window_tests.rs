@@ -4,20 +4,27 @@ use tauri::utils::config::{Config, WindowConfig};
 use tauri::{Manager, TitleBarStyle, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
 use super::{
-    configure, desktop_url, forget_destroyed, full_window_config, minted_label,
+    configure, desktop_url, forget_destroyed, full_window_config, main_opened, minted_label,
     open_desktop_window, FullWindows, MAIN_WINDOW_LABEL,
 };
 
 const CREATE_WINDOW: &str = "plugin:webview|create_webview_window";
 
 /// The app as built, with the capabilities in `capabilities/`, on the mock
-/// runtime, and its main window (which the mock opens only once it runs).
-fn app() -> tauri::App<MockRuntime> {
-    let app = configure(tauri::test::mock_builder())
+/// runtime, before any window opens.
+fn app_without_windows() -> tauri::App<MockRuntime> {
+    configure(tauri::test::mock_builder())
         .invoke_handler(tauri::generate_handler![open_desktop_window])
         .build(tauri::generate_context!(test = true))
-        .expect("the mock app builds");
+        .expect("the mock app builds")
+}
+
+/// The app with its main window, opened and recorded as the app's setup does
+/// (the mock opens configured windows only once it runs).
+fn app() -> tauri::App<MockRuntime> {
+    let app = app_without_windows();
     window(&app, MAIN_WINDOW_LABEL);
+    main_opened(app.handle());
     app
 }
 
@@ -143,6 +150,19 @@ fn a_window_a_page_named_like_a_full_window_is_not_one() {
 }
 
 #[test]
+fn a_window_a_page_names_main_while_main_is_closed_is_not_main() {
+    let app = app_without_windows();
+    let popout = window(&app, "win-popout-desk-a");
+    create_window(&popout, MAIN_WINDOW_LABEL).unwrap();
+    let named = app.get_webview_window(MAIN_WINDOW_LABEL).unwrap();
+    assert!(!app.state::<FullWindows>().admits(MAIN_WINDOW_LABEL));
+    assert_eq!(
+        open_desktop(&named, "desk-a").unwrap_err(),
+        "\"full_window_required\""
+    );
+}
+
+#[test]
 fn a_full_window_opens_a_full_window_on_its_desktop() {
     let app = app();
     let main = app.get_webview_window(MAIN_WINDOW_LABEL).unwrap();
@@ -183,25 +203,30 @@ fn a_destroyed_full_window_leaves_the_record() {
     assert!(app.state::<FullWindows>().admits(&label));
     forget_destroyed(&full, &WindowEvent::Destroyed);
     assert!(!app.state::<FullWindows>().admits(&label));
-    // main is the configured window, not a minted one.
     forget_destroyed(&main.as_ref().window(), &WindowEvent::Destroyed);
-    assert!(app.state::<FullWindows>().admits(MAIN_WINDOW_LABEL));
+    assert!(!app.state::<FullWindows>().admits(MAIN_WINDOW_LABEL));
 }
 
 #[test]
-fn minted_labels_are_full_window_labels_and_distinct() {
-    let windows = FullWindows::default();
-    let first = windows.mint();
-    let second = windows.mint();
-    assert_ne!(first, second);
-    for label in [&first, &second] {
+fn a_minted_label_is_recorded_only_while_its_window_exists() {
+    let app = app();
+    let windows = app.state::<FullWindows>();
+    let gone = windows.next_label();
+    let open = windows.next_label();
+    assert_ne!(gone, open);
+    for label in [&gone, &open] {
         assert!(full_window_shape(label), "{label}");
-        assert!(windows.admits(label));
+        assert!(!windows.admits(label), "{label}");
     }
-    windows.forget(&first);
-    assert!(!windows.admits(&first));
-    assert!(windows.admits(&second));
     assert_eq!(minted_label(1_751_234_567_890, 3), "win-1751234567890-3");
+
+    // A window destroyed before Rust records it is already gone from the app.
+    windows.record(app.handle(), &gone);
+    assert!(!windows.admits(&gone));
+    window(&app, &open);
+    windows.record(app.handle(), &open);
+    assert!(windows.admits(&open));
+
     for label in [
         "win-1-1",
         "win-popout-desk-a",
