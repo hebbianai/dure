@@ -35,8 +35,12 @@ struct Counted {
     /// For each source and server, when that source has its whole burst for
     /// that server again. From then on the entry says nothing and may go.
     rested_at: HashMap<(Source, String), Instant>,
-    /// When the rested entries were last let go.
-    swept_at: Instant,
+    /// The latest moment counted at.
+    ///
+    /// Each thread reads the clock before it takes the lock, so a dial that
+    /// read it first may come second. It counts at this moment instead: at its
+    /// own, it would look early and be turned away.
+    latest: Instant,
 }
 
 impl DialRates {
@@ -47,7 +51,7 @@ impl DialRates {
             capacity,
             counted: Mutex::new(Counted {
                 rested_at: HashMap::new(),
-                swept_at: Instant::now(),
+                latest: Instant::now(),
             }),
         }
     }
@@ -58,9 +62,7 @@ impl DialRates {
     pub(crate) fn admit(&self, source: Source, server_id: &str, now: Instant) -> bool {
         let window = self.rate.window();
         let mut counted = self.lock();
-        if now.saturating_duration_since(counted.swept_at) >= window {
-            counted.forget_rested(now);
-        }
+        let now = counted.at(now);
 
         let key = (source, server_id.to_string());
         let counting_from = counted
@@ -76,11 +78,24 @@ impl DialRates {
             return false;
         }
 
-        if !counted.rested_at.contains_key(&key) {
-            counted.make_room(self.capacity, now);
+        if counted.rested_at.len() >= self.capacity && !counted.rested_at.contains_key(&key) {
+            counted.make_room(now);
         }
         counted.rested_at.insert(key, rested_at);
         true
+    }
+
+    /// Let go of every source that has its whole burst again.
+    pub(crate) fn forget_rested(&self, now: Instant) {
+        let mut counted = self.lock();
+        let now = counted.at(now);
+        counted.rested_at.retain(|_, rested_at| *rested_at > now);
+    }
+
+    /// How many sources and servers are counted.
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.lock().rested_at.len()
     }
 
     /// The counts are whole even if a holder panicked: each entry is one value.
@@ -90,31 +105,26 @@ impl DialRates {
 }
 
 impl Counted {
-    fn forget_rested(&mut self, now: Instant) {
-        self.rested_at.retain(|_, rested_at| *rested_at > now);
-        self.swept_at = now;
+    /// `now`, or the latest moment counted at if that is later.
+    fn at(&mut self, now: Instant) -> Instant {
+        self.latest = self.latest.max(now);
+        self.latest
     }
 
-    /// Room for one more entry within `capacity`.
+    /// Room in a full table, made in one pass for many entries to come: the
+    /// rested entries go, and at least the eighth of all that rests first.
     ///
-    /// When every entry still counts, the one that rests first goes: it is the
-    /// one that knows least. A source that keeps dialling rests last.
-    fn make_room(&mut self, capacity: usize, now: Instant) {
-        if self.rested_at.len() < capacity {
+    /// Those know least. A source that keeps dialling rests last.
+    fn make_room(&mut self, now: Instant) {
+        let mut resting: Vec<Instant> = self.rested_at.values().copied().collect();
+        if resting.is_empty() {
             return;
         }
-        self.forget_rested(now);
-        if self.rested_at.len() < capacity {
-            return;
-        }
-        let first_to_rest = self
-            .rested_at
-            .iter()
-            .min_by_key(|(_, rested_at)| **rested_at)
-            .map(|(key, _)| key.clone());
-        if let Some(key) = first_to_rest {
-            self.rested_at.remove(&key);
-        }
+        let dropped = (resting.len() / 8).max(1);
+        let (_, last_dropped, _) = resting.select_nth_unstable(dropped - 1);
+        let keep_after = (*last_dropped).max(now);
+        self.rested_at
+            .retain(|_, rested_at| *rested_at > keep_after);
     }
 }
 
@@ -190,12 +200,11 @@ mod tests {
         let start = Instant::now();
         admitted(&rates, "192.0.2.1", "server", start, 1);
         admitted(&rates, "192.0.2.2", "server", start, 3);
-        assert_eq!(rates.lock().rested_at.len(), 2);
 
-        let rested = start + RATE.window();
-        admitted(&rates, "192.0.2.3", "server", rested, 1);
-
-        assert_eq!(rates.lock().rested_at.len(), 1);
+        rates.forget_rested(start + RATE.every);
+        assert_eq!(rates.len(), 1);
+        rates.forget_rested(start + RATE.window());
+        assert_eq!(rates.len(), 0);
     }
 
     #[test]
@@ -208,11 +217,72 @@ mod tests {
         for other in 0..200 {
             let now = start + Duration::from_millis(other);
             admitted(&rates, &format!("198.51.100.{other}"), "server", now, 1);
-            assert!(rates.lock().rested_at.len() <= 2);
+            assert!(rates.len() <= 2);
         }
 
         let soon = start + RATE.every / 2;
         assert_eq!(admitted(&rates, "192.0.2.1", "server", soon, 10), 0);
+    }
+
+    /// The next eighth of the table's new sources find room without a pass.
+    #[test]
+    fn a_full_table_makes_room_for_an_eighth_at_once() {
+        let rates = DialRates::new(RATE, 16);
+        let start = Instant::now();
+        for other in 0..16 {
+            let now = start + Duration::from_millis(other);
+            admitted(&rates, &format!("198.51.100.{other}"), "server", now, 1);
+        }
+        assert_eq!(rates.len(), 16);
+
+        admitted(
+            &rates,
+            "192.0.2.1",
+            "server",
+            start + Duration::from_millis(20),
+            1,
+        );
+
+        assert_eq!(rates.len(), 15);
+        // The two that rest first went.
+        let now = start + Duration::from_millis(20);
+        assert_eq!(admitted(&rates, "198.51.100.0", "server", now, 3), 3);
+        assert_eq!(admitted(&rates, "198.51.100.2", "server", now, 3), 2);
+    }
+
+    /// Threads read the clock before they take the lock.
+    #[test]
+    fn a_dial_that_read_the_clock_first_but_came_second_still_counts_in_time() {
+        let start = Instant::now();
+        let later = start + Duration::from_micros(1);
+        let unlimited = DialRates::new(
+            DialRate {
+                burst: 1,
+                every: Duration::ZERO,
+            },
+            16,
+        );
+        assert!(unlimited.admit(source("192.0.2.1"), "server", later));
+        assert!(unlimited.admit(source("192.0.2.1"), "server", start));
+
+        let rates = DialRates::new(RATE, 16);
+        assert_eq!(admitted(&rates, "192.0.2.1", "server", later, 2), 2);
+        assert_eq!(admitted(&rates, "192.0.2.1", "server", start, 1), 1);
+    }
+
+    /// About twenty desks behind one office address: each opens the app with a
+    /// few calls at once, then each reads every new message of a channel where
+    /// one comes every second.
+    #[test]
+    fn the_deployed_rate_fits_an_office_of_twenty_desks() {
+        let rates = DialRates::new(crate::DIAL_RATE, 16);
+        let start = Instant::now();
+
+        assert_eq!(admitted(&rates, "192.0.2.1", "team", start, 20 * 6), 120);
+        for second in 1..=120 {
+            let now = start + Duration::from_secs(second);
+            assert_eq!(admitted(&rates, "192.0.2.1", "team", now, 20), 20);
+        }
     }
 
     #[test]

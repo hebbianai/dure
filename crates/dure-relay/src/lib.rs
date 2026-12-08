@@ -18,7 +18,7 @@
 //!
 //! To count how often one source dials one computer ([`DIAL_RATE`]), it also
 //! keeps a client's address, or its IPv6 `/56`, with the `server_id` it dialled
-//! until that count runs out: seconds after its last dial.
+//! until that count runs out: a few seconds after its last dial.
 
 mod deadline;
 mod places;
@@ -44,7 +44,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::{Builder, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -80,8 +80,8 @@ pub const MAX_LIVE_SERVERS: usize = 384;
 // Two crowded servers still find room next to every computer.
 const _: () = assert!(MAX_LIVE_SERVERS + 2 * MAX_CLIENTS_PER_SERVER <= MAX_CONNECTIONS);
 
-/// How often one source may dial one server here: thirty dials at once, then
-/// five a second.
+/// How often one source may dial one server here: 120 dials at once, then 20
+/// a second.
 ///
 /// A source is one address, or one IPv6 `/56`. Every dial is a caller the hub
 /// has to take in before it knows who it is, and the relay can see where a dial
@@ -90,21 +90,24 @@ const _: () = assert!(MAX_LIVE_SERVERS + 2 * MAX_CLIENTS_PER_SERVER <= MAX_CONNE
 /// still put through. A dial over the rate hears that the server is busy, and
 /// its hub never hears of it.
 ///
-/// It stays above what one home or office behind one address asks of one
-/// computer. Every team call opens a connection of its own: opening the app
-/// makes a few at once, and each desktop in a busy channel reads each new
-/// message.
+/// It fits an office of about twenty desks behind one address. Every team call
+/// opens a connection of its own: opening the app makes a few at once, and
+/// each desk in a busy channel marks every new message read.
 pub const DIAL_RATE: DialRate = DialRate {
-    burst: 30,
-    every: Duration::from_millis(200),
+    burst: 120,
+    every: Duration::from_millis(50),
 };
 
 /// How many sources and servers the dial rate keeps count of at once.
 ///
-/// A source is forgotten once it may make its whole burst again. When every one
-/// still counts, the one that gets its burst back first goes: a source that
-/// keeps dialling is the last one forgotten.
+/// A source is forgotten within [`FORGET_RESTED_EVERY`] of having its whole
+/// burst again. When every one still counts, the eighth that gets its burst
+/// back first goes: a source that keeps dialling is the last one forgotten.
 pub const MAX_DIAL_SOURCES: usize = 2048;
+
+/// How often the relay lets go of the sources that may make their whole burst
+/// again, so that a quiet relay keeps no address it no longer counts.
+pub const FORGET_RESTED_EVERY: Duration = Duration::from_secs(1);
 
 // At most 16 MiB, even if every server id is as long as a frame allows.
 const _: () = assert!(MAX_DIAL_SOURCES * MAX_RELAY_FRAME_BYTES <= 16 * 1024 * 1024);
@@ -327,6 +330,14 @@ impl Relay {
 
 /// 받는다. 끝나지 않는다.
 pub fn serve(listener: &TcpListener, relay: &Arc<Relay>) {
+    let counting = Arc::downgrade(relay);
+    let forgetting = Builder::new()
+        .name("relay-forget-rested".to_string())
+        .spawn(move || forget_rested_dials(&counting));
+    if let Err(error) = forgetting {
+        log(&format!("No thread to forget rested dial counts: {error}"));
+    }
+
     for incoming in listener.incoming() {
         let Ok(stream) = incoming else { continue };
 
@@ -342,6 +353,16 @@ pub fn serve(listener: &TcpListener, relay: &Arc<Relay>) {
             let _slot = slot;
             serve_one(stream, &relay);
         });
+    }
+}
+
+/// Let the dial rates forget rested sources every [`FORGET_RESTED_EVERY`], for
+/// as long as the relay lives.
+fn forget_rested_dials(relay: &Weak<Relay>) {
+    while let Some(live) = relay.upgrade() {
+        live.dial_rates.forget_rested(Instant::now());
+        drop(live);
+        std::thread::sleep(FORGET_RESTED_EVERY);
     }
 }
 
@@ -727,6 +748,30 @@ mod tests {
         peer.set_read_timeout(Some(Duration::from_secs(5)))
             .expect("deadline");
         assert_eq!(peer.read(&mut [0u8; 1]).expect("the end"), 0);
+    }
+
+    /// A quiet relay keeps no address it no longer counts.
+    #[test]
+    fn a_served_relay_forgets_rested_dial_counts_on_its_own() {
+        let relay = Arc::new(Relay::with_limits(RelayLimits {
+            dial_rate: DialRate {
+                burst: 1,
+                every: Duration::from_millis(10),
+            },
+            ..RelayLimits::default()
+        }));
+        let localhost = Source::of(std::net::Ipv4Addr::LOCALHOST.into());
+        assert!(relay.dial_rates.admit(localhost, "server", Instant::now()));
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("binds");
+        let served = Arc::clone(&relay);
+        std::thread::spawn(move || serve(&listener, &served));
+
+        let deadline = Instant::now() + FORGET_RESTED_EVERY * 5;
+        while relay.dial_rates.len() > 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        assert_eq!(relay.dial_rates.len(), 0);
     }
 
     #[test]

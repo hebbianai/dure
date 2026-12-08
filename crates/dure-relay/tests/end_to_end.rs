@@ -685,7 +685,11 @@ fn a_client_that_pings_outlives_the_idle_limit() {
 
 /// Whether the relay has closed `stream`, after waiting `wait` for it.
 fn closed_within(stream: &mut TcpStream, wait: Duration) -> bool {
-    stream.set_read_timeout(Some(wait)).expect("deadline");
+    // macOS refuses a timeout on a socket its peer has closed.
+    match stream.set_read_timeout(Some(wait)) {
+        Err(error) if error.kind() == ErrorKind::InvalidInput => return true,
+        set => set.expect("deadline"),
+    }
     match stream.read(&mut [0u8; 1]) {
         Ok(read) => read == 0,
         Err(error) => !matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut),
@@ -1019,9 +1023,15 @@ fn the_relay_reads_a_proxy_header_only_when_told_to() {
     let (_, through_the_proxy) =
         phone_hello(&proxy_from(&behind_a_proxy, STRANGER), "never-registered");
     let (_, direct) = phone_hello(&facing_clients, "never-registered");
-    let mut around_the_proxy = dial(&behind_a_proxy, "never-registered");
-    let mut with_a_written_header =
-        dial(&proxy_from(&facing_clients, STRANGER), "never-registered");
+    // Not `dial`: its timeout could come after the relay closed the connection.
+    let mut around_the_proxy =
+        connect(&behind_a_proxy, RelayRole::Client, "never-registered", None);
+    let mut with_a_written_header = connect(
+        &proxy_from(&facing_clients, STRANGER),
+        RelayRole::Client,
+        "never-registered",
+        None,
+    );
 
     assert_eq!(through_the_proxy, UNKNOWN);
     assert_eq!(direct, UNKNOWN);
