@@ -40,7 +40,11 @@ pub use authorize::{
     MAX_REQUESTERS, authorize,
 };
 pub use facts::{MAX_SET_ROWS, PolicyFacts};
-pub use list::{ListError, MAX_PAGE, Page, PageRequest, authorized_objects, authorized_subjects};
+pub(crate) use list::pass_over;
+pub use list::{
+    ListError, MAX_LIST_PASSED, MAX_PAGE, Page, PageRequest, authorized_objects,
+    authorized_subjects,
+};
 pub use relation::{Condition, RelationRow, SetRef, Subject};
 pub use row_check::{RowError, check_row};
 pub use snapshot::PolicySnapshot;

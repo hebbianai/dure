@@ -546,6 +546,11 @@ pub enum Change {
     AddDevice(Device),
     /// Keeps the certificate of the device it names.
     CertifyDevice(DeviceCertificate),
+    /// A connection was opened with the device's key, so often by now.
+    UseDevice {
+        device: DeviceId,
+        uses: u64,
+    },
     /// Appends an entry to the membership log, with its hash, and makes what
     /// it says hold: whoever it lets in is active, and no longer until a
     /// time; the standing of whoever it takes out has ended. On their record
@@ -742,7 +747,10 @@ impl Change {
                 entry.statement.change,
                 crate::identity::Change::Removal { .. } | crate::identity::Change::Leave { .. }
             ),
-            Self::PutInvite(_)
+            // A device's count of its hellos rises whatever the host answers,
+            // also on a full disk.
+            Self::UseDevice { .. }
+            | Self::PutInvite(_)
             | Self::TurnAway(_)
             | Self::Forget(_)
             | Self::SetManagers { .. }

@@ -13,10 +13,10 @@ use crate::audit::{AuditEntry, AuditRecord, Window};
 use crate::conversation::{Conversation, Delivery, DeliveryState, Message, Range, set_reaction};
 use crate::file::Upload;
 use crate::host::{
-    Answer, Caller, Change, Command, Deliver, Disk, Dispatch, Founded, Founding, Host, HostFacts,
-    HostFrame, IdSource, JoinerFrame, LogEntry, Notice, Outcome, Query, Refusal, Reply, Route,
-    SearchCursor, Served, announce, decide, dispatch, forgotten, found, join, opened,
-    serve_command, serve_query, swept,
+    Answer, Caller, Change, Command, Deliver, Disk, Dispatch, Founded, Founding, Greeted, Host,
+    HostFacts, HostFrame, IdSource, JoinerFrame, LogEntry, Notice, Outcome, Query, Refusal, Reply,
+    Route, SearchCursor, Served, announce, decide, dispatch, forgotten, found, greeted, join,
+    opened, serve_command, serve_query, swept,
 };
 use crate::id::{
     AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, Handle, HomeId, InviteId, LimitKind,
@@ -236,6 +236,14 @@ impl MemoryHost {
         Ok(founded)
     }
 
+    /// Counts a connection opened with the key of `device`, and says how
+    /// often one was.
+    pub fn greeted(&mut self, policy: &Policy, device: &DeviceId) -> Result<u64, Refusal> {
+        let Greeted { changes, uses } = greeted(&self.hosting(policy), device)?;
+        self.apply(changes);
+        Ok(uses)
+    }
+
     /// Counts a connection opened with the key of `invite`.
     pub fn opened(
         &mut self,
@@ -414,6 +422,11 @@ impl MemoryHost {
                     self.policy.add_device(device.id.clone(), device.facts());
                     self.devices.insert(device.id.clone(), device);
                 }
+                Change::UseDevice { device, uses } => {
+                    if let Some(device) = self.devices.get_mut(&device) {
+                        device.uses = uses;
+                    }
+                }
                 Change::CertifyDevice(certificate) => {
                     if let Some(device) = self.devices.get_mut(&certificate.statement.device) {
                         device.certificate = Some(certificate);
@@ -440,7 +453,9 @@ impl MemoryHost {
                 Change::Forget(person) => {
                     self.policy.remove_principal(&person);
                     self.people.remove(&person);
-                    for device in self.devices_of(&person, usize::MAX) {
+                    let theirs = self.devices.values().filter(|it| it.principal == person);
+                    let theirs: Vec<DeviceId> = theirs.map(|it| it.id.clone()).collect();
+                    for device in theirs {
                         self.policy.remove_device(&device);
                         self.devices.remove(&device);
                     }
@@ -707,6 +722,7 @@ impl MemoryHost {
             .map(|(_, message)| message)
             .filter(|message| message.thread_root == root);
         match range {
+            Range::Unknown => Vec::new(),
             Range::After(seq) => wanted
                 .filter(|message| message.seq > seq)
                 .take(limit)
@@ -904,8 +920,8 @@ impl HostFacts for MemoryHost {
             .collect()
     }
 
-    fn devices_of(&self, principal: &PrincipalId, limit: usize) -> Vec<DeviceId> {
-        self.policy.devices_of(principal, limit)
+    fn devices_of(&self, principal: &PrincipalId, now_ms: i64, limit: usize) -> Vec<DeviceId> {
+        self.policy.devices_of(principal, now_ms, limit)
     }
 
     fn superseded(&self, hash: &EntryHash) -> Option<identity::LogEntry> {

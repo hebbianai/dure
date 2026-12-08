@@ -64,7 +64,7 @@ statements! {
                 WHERE id = ?1";
     FORGET_PERSON = "DELETE FROM person WHERE id = ?1";
 
-    DEVICE_RECORD = "SELECT id, principal, key, kind, keystore, added_at_ms, certificate
+    DEVICE_RECORD = "SELECT id, principal, key, kind, keystore, added_at_ms, certificate, uses
                      FROM device WHERE id = ?1 AND key IS NOT NULL";
     /// The first device on record whose key it is: on a host that went back,
     /// two may name one.
@@ -72,13 +72,15 @@ statements! {
     /// A device of someone who is gone may be named again, and the new one
     /// takes its place.
     PUT_DEVICE = "INSERT INTO device (id, principal, standing, expires_at_ms, keystore, key, kind,
-                                      added_at_ms, certificate)
-                  VALUES (?1, ?2, ?3, NULL, ?4, ?5, ?6, ?7, ?8)
+                                      added_at_ms, certificate, uses)
+                  VALUES (?1, ?2, ?3, NULL, ?4, ?5, ?6, ?7, ?8, ?9)
                   ON CONFLICT (id) DO UPDATE SET
                       principal = excluded.principal, standing = excluded.standing,
                       expires_at_ms = NULL, keystore = excluded.keystore, key = excluded.key,
                       kind = excluded.kind, added_at_ms = excluded.added_at_ms,
-                      certificate = excluded.certificate";
+                      certificate = excluded.certificate, uses = excluded.uses";
+    /// A device's count of its hellos, as the rules set it.
+    USE_DEVICE = "UPDATE device SET uses = ?2 WHERE id = ?1 AND key IS NOT NULL";
     CERTIFY_DEVICE = "UPDATE device SET certificate = ?2 WHERE id = ?1 AND key IS NOT NULL";
     FORGET_DEVICES = "DELETE FROM device WHERE principal = ?1";
 

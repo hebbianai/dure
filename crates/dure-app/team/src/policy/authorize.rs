@@ -330,10 +330,7 @@ impl Check<'_> {
         let mut keystore = None;
         if let Some(device) = device {
             let device = self.facts.device(device).ok_or(DenyReason::Device)?;
-            if &device.principal != id
-                || device.standing != Standing::Active
-                || self.expired(device.expires_at_ms)
-            {
+            if &device.principal != id || !device.in_use(self.now_ms) {
                 return Err(DenyReason::Device);
             }
             valid_until_ms = earliest(valid_until_ms, device.expires_at_ms);

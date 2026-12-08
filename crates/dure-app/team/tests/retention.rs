@@ -517,3 +517,22 @@ fn a_file_no_message_carries_is_removed_after_a_day() {
     assert_eq!(sweep_all(&mut world, NOW + 100 * UNATTACHED_FOR_MS), 0);
     assert_eq!(kept(&world), 2);
 }
+
+/// Sending a reply again says where it is, also when the message it replies
+/// to was swept away since.
+#[test]
+fn a_reply_that_is_sent_again_is_posted_once_though_its_root_is_gone() {
+    let mut world = World::harbor();
+    world.channel("prn-mina", "general", Visibility::Open);
+    let root = world.post("prn-mina", "general", None, "a question", &[]);
+    let reply = world.message("general", Some(root), "an answer", &[]);
+    let first = world.run("prn-mina", reply.clone()).expect("posted");
+    world
+        .run("prn-mina", retention(None, keeps(None, Some(1))))
+        .expect("set");
+    sweep_all(&mut world, NOW);
+    assert_eq!(world.host.message(&conversation("general"), root), None);
+    let written = world.host.written();
+    assert_eq!(world.run("prn-mina", reply), Ok(first));
+    assert_eq!(world.host.written(), written);
+}

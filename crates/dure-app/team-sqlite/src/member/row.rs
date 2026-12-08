@@ -73,6 +73,7 @@ pub(crate) fn device(row: &Row<'_>) -> Result<Device, StoreError> {
         keystore: token(row, "keystore")?,
         added_at_ms: row.get("added_at_ms")?,
         certificate: maybe_decoded(row, "certificate")?,
+        uses: number(row, "uses")?,
     })
 }
 

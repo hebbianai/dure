@@ -774,7 +774,7 @@ fn a_member_comes_back_on_a_device_they_certified_or_on_none() {
             assert_eq!(before.run("vera", again), Ok(Reply::Done));
         }
         assert_eq!(before.host.written(), written, "{what}");
-        assert!(before.host.devices_of(&theo, 10).is_empty(), "{what}");
+        assert!(before.host.devices_of(&theo, NOW, 10).is_empty(), "{what}");
         assert!(before.hello("theo").is_err(), "{what}");
 
         assert_eq!(before.run("ada", &extend(admits)), Ok(Reply::Done));
@@ -794,7 +794,7 @@ fn a_member_comes_back_on_a_device_they_certified_or_on_none() {
     assert_eq!(before.run("vera", &with(None)), Ok(Reply::Done));
     before.remove("ada", "theo");
     assert_eq!(before.run("ada", &extend(admits)), Ok(Reply::Done));
-    assert!(before.host.devices_of(&theo, 10).is_empty());
+    assert!(before.host.devices_of(&theo, NOW, 10).is_empty());
 }
 
 /// A device's id is one device's. Whoever waits under it gives way, and
@@ -1373,7 +1373,7 @@ fn nothing_outside_the_log_keeps_a_host_from_its_entries() {
         assert_eq!(back.effects == [closes], !reaches, "{what}");
         assert_eq!(team.run("mina", &extend(&entries[4])), Ok(Reply::Done));
         assert!(team.hello("zoe").is_ok(), "{what}");
-        assert_eq!(team.host.devices_of(&zoe, 10), [team.device("zoe")]);
+        assert_eq!(team.host.devices_of(&zoe, NOW, 10), [team.device("zoe")]);
     }
 
     // An owner's invite with a key of someone who is not back yet.
@@ -1462,7 +1462,11 @@ fn no_member_gives_way_to_another() {
         assert_eq!(host.device_record(&adas), hers, "{what}");
         let theo = before.id("theo");
         assert!(host.person(&theo).is_some_and(|person| person.is_in()));
-        assert_eq!(!host.devices_of(&theo, 10).is_empty(), on_one, "{what}");
+        assert_eq!(
+            !host.devices_of(&theo, NOW, 10).is_empty(),
+            on_one,
+            "{what}"
+        );
     }
 
     // Nor an id that is no person's: an open invite is a principal too.

@@ -105,21 +105,6 @@ fn the_sources_reach_for_no_runtime_storage_or_transport() {
     }
 }
 
-#[test]
-fn a_forbidden_name_is_found_wherever_a_word_of_it_begins() {
-    for reach in [
-        "use ring::signature;",
-        "::ring::rand",
-        "(ring::digest",
-        "x_ring::y",
-    ] {
-        assert!(reaches_for(reach, "ring::"), "{reach}");
-    }
-    assert!(reaches_for("use tokio_rustls::TlsStream;", "rustls"));
-    assert!(!reaches_for("String::new()", "ring::"));
-    assert!(reaches_for("String::new(); ring::rand", "ring::"));
-}
-
 /// The roles in memory are for tests: the host among them counts its ids. No
 /// crate that links the core turns them on for what it ships.
 #[test]
@@ -157,4 +142,19 @@ fn no_crate_ships_the_roles_in_memory() {
         }
     }
     assert!(for_tests >= 2, "the manifests that use them were read");
+}
+
+#[test]
+fn a_forbidden_name_is_found_wherever_a_word_of_it_begins() {
+    for reach in [
+        "use ring::signature;",
+        "::ring::rand",
+        "(ring::digest",
+        "x_ring::y",
+    ] {
+        assert!(reaches_for(reach, "ring::"), "{reach}");
+    }
+    assert!(reaches_for("use tokio_rustls::TlsStream;", "rustls"));
+    assert!(!reaches_for("String::new()", "ring::"));
+    assert!(reaches_for("String::new(); ring::rand", "ring::"));
 }

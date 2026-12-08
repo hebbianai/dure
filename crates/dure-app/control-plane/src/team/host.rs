@@ -294,10 +294,11 @@ impl TeamHost {
     async fn founded(&self, organization: &OrgId) -> Result<Created, TeamHostError> {
         let store = self.store_held(organization).await?;
         let organization = organization.clone();
+        let now_ms = (self.clock)();
         let seen = look(&store, move |facts| {
             let root = facts.charter()?.root;
             let handle = facts.person_record(&root)?.handle;
-            let device = facts.devices_of(&root, 1).into_iter().next()?;
+            let device = facts.devices_of(&root, now_ms, 1).into_iter().next()?;
             Some(Created {
                 organization,
                 principal: root,

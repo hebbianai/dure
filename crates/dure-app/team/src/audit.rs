@@ -9,6 +9,7 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::admission;
 use crate::id::{Action, DeviceId, HomeId, PrincipalId};
 use crate::policy::DenyReason;
 use crate::resource::{ResourceRef, Scope};
@@ -63,6 +64,17 @@ impl Denial {
             .ok()
             .and_then(|name| name.as_str().map(str::to_string));
         Self(name.unwrap_or_else(|| "unknown".to_string()))
+    }
+
+    /// The caller spoke for an agent from a backend the agent does not run on.
+    pub(crate) fn wrong_home() -> Self {
+        Self("wrong_home".to_string())
+    }
+
+    /// The caller named, as what an agent's turn started with, a delivery
+    /// that went to none of their agents.
+    pub(crate) fn unknown_delivery() -> Self {
+        Self("unknown_delivery".to_string())
     }
 
     /// What the entry that reaches the bound says: this was denied, and
@@ -169,7 +181,7 @@ pub type Window = std::ops::Range<i64>;
 
 /// The window that holds `now_ms`.
 pub fn window(now_ms: i64) -> Window {
-    let start = now_ms - now_ms.rem_euclid(AUDIT_WINDOW_MS);
+    let start = admission::window_start(AUDIT_WINDOW_MS, now_ms);
     start..start.saturating_add(AUDIT_WINDOW_MS)
 }
 

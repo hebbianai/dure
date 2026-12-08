@@ -43,12 +43,14 @@ pub(crate) fn name(value: &impl Serialize) -> Result<String, StoreError> {
     }
 }
 
-/// The columns that say where a limit is set.
-pub(crate) fn limit_place(place: &LimitPlace) -> (&str, &str) {
+/// The columns that say where a limit is set. A place this build does not
+/// know has none: no limit is stored there.
+pub(crate) fn limit_place(place: &LimitPlace) -> Option<(&str, &str)> {
     match place {
-        LimitPlace::Organization => ("", ""),
-        LimitPlace::Conversation { id } => ("", id.as_str()),
-        LimitPlace::Principal { id } => (id.as_str(), ""),
+        LimitPlace::Organization => Some(("", "")),
+        LimitPlace::Conversation { id } => Some(("", id.as_str())),
+        LimitPlace::Principal { id } => Some((id.as_str(), "")),
+        LimitPlace::Unknown => None,
     }
 }
 

@@ -31,7 +31,7 @@ pub(super) const NOW: i64 = 1_700_000_000_000;
 /// When the one who is here for a while, and one of the devices, stop
 /// counting.
 const EVE_UNTIL: i64 = NOW + 3_000_000;
-const DEVICE_UNTIL: i64 = NOW + 2_000_000;
+pub(super) const DEVICE_UNTIL: i64 = NOW + 2_000_000;
 
 /// Someone in Harbor: in what standing and until when, whose, and as what.
 struct Someone {

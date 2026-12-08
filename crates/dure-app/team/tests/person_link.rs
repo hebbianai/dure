@@ -138,9 +138,7 @@ fn who_manages_an_agent_is_the_backend_s_to_say_not_the_request_s() {
     assert!(world.host.managers(&reviewer).is_empty());
 
     // Writing to an agent directly seats it beside whoever manages it, so
-    // the host is told who that is now before that too. The checker is
-    // under the reviewer at the host, and under nobody at home any more:
-    // its conversation is opened with it alone.
+    // the host is told who that is now before that too.
     at_home(&mut world, "checker", None);
     let open = Command::OpenDm {
         with: checker.clone(),

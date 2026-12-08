@@ -24,7 +24,8 @@ use dure_team::policy::{Attested, Context, MAX_SET_ROWS, Policy};
 use dure_team::resource::{ResourceRef, Scope};
 
 use super::support::{
-    Both, HARBOR, NOW, caller, devices, look, org, people, person_row, principal, resource, set_row,
+    Both, DEVICE_UNTIL, HARBOR, NOW, caller, devices, look, org, people, person_row, principal,
+    resource, set_row,
 };
 
 /// Numbers that look drawn at random and are the same for the same seed.
@@ -229,11 +230,10 @@ impl Script {
             },
             _ => LimitPlace::Principal { id: self.person() },
         };
-        let windows = [None, Some(60_000), Some(600_000), Some(5)];
-        // Small, so that it is met; never below the least a limit may be set
-        // to, which each one says.
+        let windows = [None, Some(60_000), Some(600_000), Some(600_000), Some(5)];
+        // Never below the least a limit may be set to, which each one says.
         let to = (!self.draw.one_in(3)).then(|| Limit {
-            max: spec.least + self.draw.below(3) as u32,
+            max: spec.least.max(*self.draw.of(&[0, 1, 2, 4, 8])),
             window_ms: *self.draw.of(&windows),
         });
         (kind, place, to)
@@ -724,11 +724,15 @@ const SIZES: [usize; 5] = [0, 1, 3, 50, usize::MAX];
 fn policy_lookups(memory: &dyn HostFacts, store: &dyn HostFacts, conversations: &[ResourceId]) {
     for person in people() {
         assert_eq!(store.principal(&person), memory.principal(&person));
-        for limit in SIZES {
-            assert_eq!(
-                store.devices_of(&person, limit),
-                memory.devices_of(&person, limit)
-            );
+        // Before, when and after one of the devices stops counting.
+        for now_ms in [NOW, DEVICE_UNTIL - 1, DEVICE_UNTIL, DEVICE_UNTIL + 1] {
+            for limit in SIZES {
+                assert_eq!(
+                    store.devices_of(&person, now_ms, limit),
+                    memory.devices_of(&person, now_ms, limit),
+                    "{person} at {now_ms}"
+                );
+            }
         }
     }
     for device in devices() {
@@ -864,7 +868,7 @@ fn conversation_lookups(
     let ranges = [0, 3, 20, u64::MAX]
         .into_iter()
         .flat_map(|seq| [Range::Before(seq), Range::After(seq)])
-        .chain([Range::Latest]);
+        .chain([Range::Latest, Range::Unknown]);
     let ranges: Vec<Range> = ranges.collect();
     for conversation in conversations {
         let found = store.conversation(conversation);
@@ -926,7 +930,7 @@ fn host_lookups(
     conversations: &[ResourceId],
     now_ms: i64,
 ) {
-    let organization = std::iter::once(LimitPlace::Organization);
+    let organization = [LimitPlace::Organization, LimitPlace::Unknown].into_iter();
     let places = organization
         .chain(
             conversations

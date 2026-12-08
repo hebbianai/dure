@@ -111,6 +111,9 @@ pub struct Device {
     pub kind: DeviceKind,
     pub keystore: KeystoreClass,
     pub added_at_ms: i64,
+    /// How often a connection was opened with its key. It only rises, so an
+    /// app sees when its key was used somewhere else.
+    pub uses: u64,
     /// Its person's word that it is theirs. `None` until an organization
     /// that was just founded is sealed.
     pub certificate: Option<DeviceCertificate>,

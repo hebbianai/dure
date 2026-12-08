@@ -7,7 +7,7 @@ use std::borrow::Cow;
 use serde::{Deserialize, Serialize};
 
 use super::directory::Place;
-use super::{Caller, Host, Refusal};
+use super::{Caller, Change, Host, Refusal};
 use crate::id::{DeviceId, OrgId, PrincipalId};
 use crate::identity::{JoinAnswer, LogEntry};
 use crate::names::action;
@@ -71,6 +71,31 @@ pub struct You {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Answered {
     pub answer: JoinAnswer,
+}
+
+/// A connection that was opened with a device's key.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Greeted {
+    pub changes: Vec<Change>,
+    /// How often one was, this one included: what the host's first frame
+    /// tells the device.
+    pub uses: u64,
+}
+
+/// Counts a connection that was opened with the key of `device`, as the
+/// transport proved. Whatever the host answers then, the key was used: so
+/// this is asked first, also for a device whose person waits, was turned away
+/// or is gone.
+pub fn greeted(host: &Host<'_>, device: &DeviceId) -> Result<Greeted, Refusal> {
+    let found = host.facts.device_record(device);
+    let uses = found.ok_or(DenyReason::Device)?.uses.saturating_add(1);
+    Ok(Greeted {
+        changes: vec![Change::UseDevice {
+            device: device.clone(),
+            uses,
+        }],
+        uses,
+    })
 }
 
 impl Host<'_> {

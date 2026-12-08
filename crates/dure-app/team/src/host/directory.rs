@@ -99,6 +99,7 @@ impl Draft<'_> {
             kind: device.device_kind,
             keystore: device.keystore_class,
             added_at_ms: self.context.now_ms,
+            uses: 0,
             certificate,
         }));
     }
@@ -129,7 +130,10 @@ impl Draft<'_> {
     /// Closes what `person` has open, once their standing has ended.
     pub(super) fn disconnect(&mut self, person: &PrincipalId) {
         self.effects.push(Effect::CloseConnections {
-            devices: self.host.facts.devices_of(person, MAX_DEVICES_ASKED),
+            devices: self
+                .host
+                .facts
+                .devices_of(person, self.context.now_ms, MAX_DEVICES_ASKED),
         });
     }
 }
@@ -174,9 +178,9 @@ impl Host<'_> {
         }
     }
 
-    pub(super) fn devices_of(&self, person: &PrincipalId) -> Vec<Device> {
+    pub(super) fn devices_of(&self, person: &PrincipalId, now_ms: i64) -> Vec<Device> {
         self.facts
-            .devices_of(person, MAX_DEVICES_ASKED)
+            .devices_of(person, now_ms, MAX_DEVICES_ASKED)
             .iter()
             .filter_map(|id| self.facts.device_record(id))
             .collect()
@@ -184,7 +188,7 @@ impl Host<'_> {
 
     /// The device the caller is on, which must be one of their own.
     pub(super) fn own_device(&self, caller: &Caller) -> Result<Device, Refusal> {
-        self.devices_of(&caller.principal)
+        self.devices_of(&caller.principal, caller.context.now_ms)
             .into_iter()
             .find(|device| Some(&device.id) == caller.device.as_ref())
             .ok_or(DenyReason::Device.into())

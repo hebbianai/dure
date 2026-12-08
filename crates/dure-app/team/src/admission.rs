@@ -192,8 +192,16 @@ pub fn spec_of(kind: &LimitKind) -> Option<&'static LimitSpec> {
 #[serde(tag = "for", rename_all = "snake_case")]
 pub enum LimitPlace {
     Organization,
-    Conversation { id: ResourceId },
-    Principal { id: PrincipalId },
+    Conversation {
+        id: ResourceId,
+    },
+    Principal {
+        id: PrincipalId,
+    },
+    /// A place a newer peer names that this build does not know. No limit is
+    /// stored for it.
+    #[serde(other)]
+    Unknown,
 }
 
 /// What one counter counts: a limit, for one principal, in one
@@ -279,7 +287,7 @@ impl Admission {
 
 /// When the window that holds `now_ms` began: windows are counted from
 /// zero, one after another.
-fn window_start(window_ms: i64, now_ms: i64) -> i64 {
+pub(crate) fn window_start(window_ms: i64, now_ms: i64) -> i64 {
     now_ms - now_ms.rem_euclid(window_ms)
 }
 
@@ -389,6 +397,7 @@ pub fn check_limit(
         LimitPlace::Organization => true,
         LimitPlace::Conversation { .. } => spec.per_conversation,
         LimitPlace::Principal { .. } => spec.per_principal,
+        LimitPlace::Unknown => false,
     };
     if !counted_there {
         return Err("not_counted_there");

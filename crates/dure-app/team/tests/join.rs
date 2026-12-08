@@ -1213,7 +1213,7 @@ fn someone_nobody_confirmed_is_forgotten_with_their_invite() {
     for name in ["theo", "ada"] {
         assert_eq!(team.standing(name), None, "{name}");
         assert!(team.host.person_record(&team.id(name)).is_none(), "{name}");
-        assert!(team.host.devices_of(&team.id(name), 10).is_empty());
+        assert!(team.host.devices_of(&team.id(name), NOW, 10).is_empty());
         assert!(team.host.device_record(&team.device(name)).is_none());
     }
     // Whoever is a member stays, and so does the owner.
@@ -1345,6 +1345,43 @@ fn a_personal_organization_takes_nobody_in_and_lets_nobody_out() {
     assert_eq!(
         personal.opened(&policy, &theo.invite, NOW),
         Err(Refusal::Denied(DenyReason::UnknownPrincipal))
+    );
+}
+
+/// Each device has a count of its own, which rises whatever its person is
+/// answered then. It is no one else's, and nothing of it is in the audit.
+#[test]
+fn every_use_of_a_devices_key_is_counted() {
+    let mut team = Team::founded("mina");
+    team.add("theo", "organization.member");
+    let eve = team.invite("eve", "organization.member", &[]);
+    team.ask_to_join(&eve);
+    let zoe = team.invite("zoe", "organization.member", &[]);
+    team.ask_to_join(&zoe);
+    let refuse = team.refusal("zoe");
+    assert_eq!(team.run("mina", &refuse), Ok(Reply::Done));
+    let recorded = team.host.audit().len();
+
+    let policy = team.policy.clone();
+    let uses = |team: &mut Team, name: &str| {
+        let device = team.device(name);
+        team.host.greeted(&policy, &device)
+    };
+    for count in 1..=3 {
+        assert_eq!(uses(&mut team, "theo"), Ok(count));
+    }
+    for name in ["mina", "eve", "zoe"] {
+        assert_eq!(uses(&mut team, name), Ok(1), "{name}");
+    }
+    assert_eq!(team.host.audit().len(), recorded);
+    // Nothing else it does changes the count, and neither does its end.
+    assert!(team.hello("theo").is_ok());
+    team.remove("mina", "theo");
+    assert_eq!(uses(&mut team, "theo"), Ok(4));
+    let unknown = dure_team::id::DeviceId::new("mdev-nobody").expect("valid");
+    assert_eq!(
+        team.host.greeted(&policy, &unknown),
+        Err(Refusal::Denied(DenyReason::Device))
     );
 }
 

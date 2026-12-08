@@ -501,10 +501,13 @@ impl Draft<'_> {
             return Err(unsigned());
         }
         // An owner who could not pass the presence check could do nothing.
-        let manages = host.devices_of(&person.id).iter().all(|device| {
-            let there = Attested::Present;
-            host.policy.proved(Some(&device.keystore), there) == there
-        });
+        let manages = host
+            .devices_of(&person.id, self.context.now_ms)
+            .iter()
+            .all(|device| {
+                let there = Attested::Present;
+                host.policy.proved(Some(&device.keystore), there) == there
+            });
         if member.is_owner() && !manages {
             return Err(Refusal::InvalidInvite("role".into()));
         }
@@ -618,7 +621,7 @@ impl Host<'_> {
             .filter(|person| {
                 !self.ran_out(&person.id, context.now_ms) && !self.was_turned_away(&person.id)
             })
-            .filter_map(|person| self.pending_join(actor, person));
+            .filter_map(|person| self.pending_join(actor, person, context.now_ms));
         let mut joins: Vec<PendingJoin> = theirs.take(limit + 1).collect();
         let more = joins.len() > limit;
         joins.truncate(limit);
@@ -627,8 +630,8 @@ impl Host<'_> {
         Ok(PendingJoinsPage { joins, next })
     }
 
-    fn pending_join(&self, actor: &Actor, person: Person) -> Option<PendingJoin> {
-        let device = self.devices_of(&person.id).into_iter().next()?;
+    fn pending_join(&self, actor: &Actor, person: Person, now_ms: i64) -> Option<PendingJoin> {
+        let device = self.devices_of(&person.id, now_ms).into_iter().next()?;
         let join = person.join?;
         let invite = self.facts.invite(&join.invite)?;
         (invite.statement.statement.by == actor.principal).then_some(PendingJoin {
