@@ -13,10 +13,10 @@ use crate::audit::{AuditEntry, AuditRecord, Window};
 use crate::conversation::{Conversation, Delivery, DeliveryState, Message, Range, Reaction};
 use crate::file::Upload;
 use crate::host::{
-    Answer, Caller, Change, Command, Deliver, Dispatch, Founded, Founding, Host, HostFacts,
-    HostFrame, IdSource, JoinerFrame, LogEntry, Notice, Outcome, Query, Refusal, Reply, Request,
-    Route, SearchCursor, announce, answer, decide, dispatch, forgotten, found, join, opened, swept,
-    witnessed,
+    Answer, Caller, Change, Command, Deliver, Dispatch, Founded, Founding, Greeted, Host,
+    HostFacts, HostFrame, IdSource, JoinerFrame, LogEntry, Notice, Outcome, Query, Refusal, Reply,
+    Request, Route, SearchCursor, announce, answer, decide, dispatch, forgotten, found, greeted,
+    join, opened, swept, witnessed,
 };
 use crate::id::{
     AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, Handle, HomeId, InviteId, LimitKind,
@@ -262,6 +262,14 @@ impl MemoryHost {
         Ok(founded)
     }
 
+    /// Counts a connection opened with the key of `device`, and says how
+    /// often one was.
+    pub fn greeted(&mut self, policy: &Policy, device: &DeviceId) -> Result<u64, Refusal> {
+        let Greeted { changes, uses } = greeted(&self.hosting(policy), device)?;
+        self.apply(changes);
+        Ok(uses)
+    }
+
     /// Counts a connection opened with the key of `invite`.
     pub fn opened(
         &mut self,
@@ -444,6 +452,11 @@ impl MemoryHost {
                 Change::AddDevice(device) => {
                     self.policy.add_device(device.id.clone(), device.facts());
                     self.devices.insert(device.id.clone(), device);
+                }
+                Change::UseDevice { device, uses } => {
+                    if let Some(device) = self.devices.get_mut(&device) {
+                        device.uses = uses;
+                    }
                 }
                 Change::CertifyDevice(certificate) => {
                     if let Some(device) = self.devices.get_mut(&certificate.statement.device) {

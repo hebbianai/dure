@@ -162,6 +162,7 @@ fn logged(policy: &Policy, change: &Change) -> Option<Happened> {
         | Change::AddPerson { .. }
         | Change::AddDevice(_)
         | Change::CertifyDevice(_)
+        | Change::UseDevice { .. }
         | Change::Record { .. }
         | Change::Supersede { .. }
         | Change::AddInvite { .. }

@@ -1348,6 +1348,43 @@ fn a_personal_organization_takes_nobody_in_and_lets_nobody_out() {
     );
 }
 
+/// Each device has a count of its own, which rises whatever its person is
+/// answered then. It is no one else's, and nothing of it is in the audit.
+#[test]
+fn every_use_of_a_devices_key_is_counted() {
+    let mut team = Team::founded("mina");
+    team.add("theo", "organization.member");
+    let eve = team.invite("eve", "organization.member", &[]);
+    team.ask_to_join(&eve);
+    let zoe = team.invite("zoe", "organization.member", &[]);
+    team.ask_to_join(&zoe);
+    let refuse = team.refusal("zoe");
+    assert_eq!(team.run("mina", &refuse), Ok(Reply::Done));
+    let recorded = team.host.audit().len();
+
+    let policy = team.policy.clone();
+    let uses = |team: &mut Team, name: &str| {
+        let device = team.device(name);
+        team.host.greeted(&policy, &device)
+    };
+    for count in 1..=3 {
+        assert_eq!(uses(&mut team, "theo"), Ok(count));
+    }
+    for name in ["mina", "eve", "zoe"] {
+        assert_eq!(uses(&mut team, name), Ok(1), "{name}");
+    }
+    assert_eq!(team.host.audit().len(), recorded);
+    // Nothing else it does changes the count, and neither does its end.
+    assert!(team.hello("theo").is_ok());
+    team.remove("mina", "theo");
+    assert_eq!(uses(&mut team, "theo"), Ok(4));
+    let unknown = dure_team::id::DeviceId::new("mdev-nobody").expect("valid");
+    assert_eq!(
+        team.host.greeted(&policy, &unknown),
+        Err(Refusal::Denied(DenyReason::Device))
+    );
+}
+
 /// Every command that says who is in an organization, as Mina would send it
 /// while Theo waits.
 fn membership_commands(team: &mut Team) -> Vec<Command> {

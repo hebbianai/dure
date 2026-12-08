@@ -99,6 +99,7 @@ impl Draft<'_> {
             kind: device.device_kind,
             keystore: device.keystore_class,
             added_at_ms: self.context.now_ms,
+            uses: 0,
             certificate,
         }));
     }
