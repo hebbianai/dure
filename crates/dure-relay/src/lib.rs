@@ -16,6 +16,7 @@
 //! 연결 로그를 영속화하지 않는다. 라우팅에 필요한 것만 메모리에 두고, 끊기면
 //! 사라진다.
 
+mod places;
 pub mod proof;
 
 use dure_hub_protocol::frame::{self, FrameError};
@@ -23,6 +24,7 @@ use dure_hub_protocol::relay::{
     MAX_RELAY_FRAME_BYTES, RELAY_PROTOCOL_VERSION, RelayAnswer, RelayChallenge, RelayControlEvent,
     RelayHello, RelayProof, RelayRejection, RelayRole, RelayUnavailable, encode_nonce,
 };
+use places::ClientPlaces;
 use ring::rand::{SecureRandom as _, SystemRandom};
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -38,6 +40,21 @@ use std::time::Duration;
 /// 문제가 되고, 폰은 다시 붙으면 그만이다. 데스크탑 허브의 accept 루프가 같은
 /// 이유로 같은 모양을 쓴다.
 pub const MAX_CONNECTIONS: usize = 512;
+
+/// How many clients one server may have here, waiting for its hub and paired
+/// with it together.
+///
+/// Without it, anyone who knows one `server_id`, or one app that reconnects in
+/// a loop, can take all of [`MAX_CONNECTIONS`] and lock every other computer's
+/// phones out.
+///
+/// It stays above what a hub serves at once. The relay can't tell a paired
+/// device from a stranger and the hub can, so the hub has to run out of places
+/// first and choose whom it lets go.
+pub const MAX_CLIENTS_PER_SERVER: usize = 64;
+
+// One server's clients never hold more than an eighth of the relay.
+const _: () = assert!(MAX_CLIENTS_PER_SERVER * 8 <= MAX_CONNECTIONS);
 
 /// 등록을 마치기까지 주는 시간. 인증 전 연결이 살아 있을 수 있는 총 시간이다.
 pub const REGISTRATION_BUDGET: Duration = Duration::from_secs(15);
@@ -88,7 +105,31 @@ const CONTROL_PING_INTERVAL: Duration = Duration::from_secs(60);
 /// 붙어서 보고만 있는 폰은 조용한 것이 정상이므로 넉넉하다. 그래도 상한이
 /// 있어야 반쯤 열린 소켓(iOS 는 앱을 정지시키면서 소켓을 닫지 않는다)이 이
 /// 프로세스의 스레드를 영원히 잡지 않는다.
-const PIPE_IDLE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+pub const PIPE_IDLE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+
+/// What one relay allows. The default is what the deployed relay runs with.
+///
+/// Tests change one of these and keep the rest, because reaching the real
+/// values takes ten thousand registrations or a quarter of an hour.
+#[derive(Clone, Copy, Debug)]
+pub struct RelayLimits {
+    /// See [`MAX_PINNED_SERVERS`].
+    pub pinned_servers: usize,
+    /// See [`MAX_CLIENTS_PER_SERVER`].
+    pub clients_per_server: usize,
+    /// See [`PIPE_IDLE_TIMEOUT`].
+    pub pipe_idle: Duration,
+}
+
+impl Default for RelayLimits {
+    fn default() -> Self {
+        Self {
+            pinned_servers: MAX_PINNED_SERVERS,
+            clients_per_server: MAX_CLIENTS_PER_SERVER,
+            pipe_idle: PIPE_IDLE_TIMEOUT,
+        }
+    }
+}
 
 /// 릴레이 하나의 상태 전부.
 pub struct Relay {
@@ -99,23 +140,16 @@ pub struct Relay {
     pins: Mutex<HashMap<String, String>>,
     /// 폰이 와서 허브의 데이터 연결을 기다리는 자리들.
     pending: Mutex<HashMap<String, Sender<TcpStream>>>,
+    places: ClientPlaces,
     connections: AtomicUsize,
     /// 등록마다 하나씩 나가는 번호. 아래 `LiveHub::generation` 참조.
     generations: AtomicUsize,
-    /// 고정할 수 있는 `server_id` 의 수. 기본은 [`MAX_PINNED_SERVERS`].
-    pin_limit: usize,
+    limits: RelayLimits,
 }
 
 impl Default for Relay {
     fn default() -> Self {
-        Self {
-            live: Mutex::default(),
-            pins: Mutex::default(),
-            pending: Mutex::default(),
-            connections: AtomicUsize::default(),
-            generations: AtomicUsize::default(),
-            pin_limit: MAX_PINNED_SERVERS,
-        }
+        Self::with_limits(RelayLimits::default())
     }
 }
 
@@ -142,16 +176,17 @@ impl Relay {
         Self::default()
     }
 
-    /// 고정 표의 상한을 정해서 만든다.
-    ///
-    /// 운영에서 값을 바꿀 일은 드물다. 이것이 있는 진짜 이유는 **가득 찬 표의
-    /// 동작을 시험할 수 있게** 하는 것이다 — 기본값으로 그것을 확인하려면 만
-    /// 번의 등록이 필요하고, 그러면 아무도 그 경로를 시험하지 않게 된다.
+    /// A relay with other limits than the deployed one, for tests.
     #[must_use]
-    pub fn with_pin_limit(pin_limit: usize) -> Self {
+    pub fn with_limits(limits: RelayLimits) -> Self {
         Self {
-            pin_limit,
-            ..Self::default()
+            live: Mutex::default(),
+            pins: Mutex::default(),
+            pending: Mutex::default(),
+            places: ClientPlaces::new(limits.clients_per_server),
+            connections: AtomicUsize::default(),
+            generations: AtomicUsize::default(),
+            limits,
         }
     }
 
@@ -270,7 +305,7 @@ fn serve_hub_control(mut stream: TcpStream, server_id: &str, relay: &Arc<Relay>)
                 return;
             }
             Some(_) => {}
-            None if pins.len() >= relay.pin_limit => {
+            None if pins.len() >= relay.limits.pinned_servers => {
                 drop(pins);
                 // 조용히 거절하지 않는다. 이 상한에 닿는 것은 남용이거나 이
                 // 제품이 예상보다 커졌다는 뜻이고, 둘 다 사람이 봐야 한다 —
@@ -278,7 +313,7 @@ fn serve_hub_control(mut stream: TcpStream, server_id: &str, relay: &Arc<Relay>)
                 // 나중에 알아낼 방법이 없다.
                 eprintln!(
                     "[relay] 고정 표가 가득 찼습니다({}). 새 server_id 등록을 거절합니다",
-                    relay.pin_limit
+                    relay.limits.pinned_servers
                 );
                 let _ = write_frame(
                     &mut stream,
@@ -395,16 +430,16 @@ fn serve_client(mut stream: TcpStream, server_id: &str, relay: &Arc<Relay>) {
         // 않으면 폰이 "컴퓨터가 꺼져 있습니다" 를 말할 수 없다 — 그 문장은
         // 밖에서 폰을 꺼낸 사람이 가장 먼저 알아야 하는 것이다.
         let known = relay.pinned_fingerprint(server_id).is_some();
-        let _ = write_frame(
-            &mut stream,
-            &RelayAnswer::Unavailable {
-                reason: if known {
-                    RelayUnavailable::Offline
-                } else {
-                    RelayUnavailable::Unknown
-                },
-            },
-        );
+        let reason = if known {
+            RelayUnavailable::Offline
+        } else {
+            RelayUnavailable::Unknown
+        };
+        turn_away(&mut stream, reason);
+        return;
+    };
+    let Some(_place) = relay.places.take(server_id) else {
+        turn_away(&mut stream, RelayUnavailable::Busy);
         return;
     };
 
@@ -422,12 +457,7 @@ fn serve_client(mut stream: TcpStream, server_id: &str, relay: &Arc<Relay>) {
     let called = call_hub(&control, &connection_id);
     if called.is_err() {
         forget_pending(relay, &connection_id);
-        let _ = write_frame(
-            &mut stream,
-            &RelayAnswer::Unavailable {
-                reason: RelayUnavailable::Offline,
-            },
-        );
+        turn_away(&mut stream, RelayUnavailable::Offline);
         return;
     }
 
@@ -435,12 +465,7 @@ fn serve_client(mut stream: TcpStream, server_id: &str, relay: &Arc<Relay>) {
         Ok(hub_stream) => hub_stream,
         Err(_) => {
             forget_pending(relay, &connection_id);
-            let _ = write_frame(
-                &mut stream,
-                &RelayAnswer::Unavailable {
-                    reason: RelayUnavailable::Timeout,
-                },
-            );
+            turn_away(&mut stream, RelayUnavailable::Timeout);
             return;
         }
     };
@@ -459,7 +484,12 @@ fn serve_client(mut stream: TcpStream, server_id: &str, relay: &Arc<Relay>) {
         return;
     }
 
-    pipe(stream, hub_stream);
+    pipe(stream, hub_stream, relay.limits.pipe_idle);
+}
+
+/// Tell a client why it isn't paired. Its connection ends with this.
+fn turn_away(client: &mut TcpStream, reason: RelayUnavailable) {
+    let _ = write_frame(client, &RelayAnswer::Unavailable { reason });
 }
 
 /// 허브의 데이터 연결. 자리를 찾아 자기 소켓을 넘기고 물러난다.
@@ -510,13 +540,13 @@ fn fresh_id() -> Option<String> {
 }
 
 /// 두 소켓을 잇는다. 여기서부터 이 프로세스는 내용을 보지 않는다.
-fn pipe(client: TcpStream, hub: TcpStream) {
+fn pipe(client: TcpStream, hub: TcpStream, idle: Duration) {
     let (Ok(client_read), Ok(hub_read)) = (client.try_clone(), hub.try_clone()) else {
         return;
     };
     for stream in [&client, &hub, &client_read, &hub_read] {
-        let _ = stream.set_read_timeout(Some(PIPE_IDLE_TIMEOUT));
-        let _ = stream.set_write_timeout(Some(PIPE_IDLE_TIMEOUT));
+        let _ = stream.set_read_timeout(Some(idle));
+        let _ = stream.set_write_timeout(Some(idle));
     }
 
     let upward = std::thread::spawn(move || {
