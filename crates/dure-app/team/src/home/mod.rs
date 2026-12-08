@@ -10,7 +10,7 @@ mod acting;
 mod inbox;
 mod turn;
 
-pub use acting::{act, acting_for, chain, clear_origin, spawned, start_child};
+pub use acting::{act, acting_for, chain, clear_origin, outgoing, spawned, start_child};
 pub use inbox::{Produced, Receipt, receive, receive_produced};
 pub use turn::{Moved, Observed, observe};
 
@@ -218,6 +218,8 @@ pub enum HomeRefusal {
     /// A turn runs, or something waits in the inbox for an agent that is
     /// there to read it.
     TurnInProgress,
+    /// What the agent wrote is longer than a message may be.
+    TooLong,
 }
 
 /// One thing for the home's store to write.

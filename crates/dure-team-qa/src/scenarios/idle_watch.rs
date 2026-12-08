@@ -1,0 +1,66 @@
+//! A watch on which nothing happens for longer than the relay lets a
+//! direction be silent (contract 9.3: `quiet`, `ping` and their deadlines).
+
+use super::Watcher;
+use crate::device::Ending;
+use crate::line::End;
+use crate::report::Report;
+use crate::under_test::HostUnderTest;
+use std::time::Instant;
+
+pub const SCENARIO: &str = "a watch idle past the relay's cut";
+
+pub const OUTLIVES_RELAY_CUT: &str = "a pinging member's watch outlives the relay's idle cut";
+pub const QUIET_IN_TIME: &str = "on a watch where nothing happens, the host writes quiet once it has written nothing for a while";
+pub const SILENT_CLIENT_ENDED: &str =
+    "the host ends a watch whose client never pings, with close_notify, after its deadline";
+
+#[must_use]
+pub fn run(host: &dyn HostUnderTest) -> Report {
+    let mut report = Report::new(SCENARIO);
+    let member = host.admit();
+    let clocks = host.clocks();
+
+    // Past the relay's cut by a quarter of it.
+    let idle = clocks.relay_idle + clocks.relay_idle / 4;
+    let held = Watcher::open(host, &member).map(|mut watcher| {
+        let until = Instant::now() + idle;
+        watcher.hold(clocks.ping, || Instant::now() < until)
+    });
+    report.check(
+        OUTLIVES_RELAY_CUT,
+        held.as_ref()
+            .map_err(Clone::clone)
+            .and_then(|held| match &held.ended {
+                Some(ending) => Err(format!("after {:?}: {ending}", held.lasted)),
+                None if held.last_frame < clocks.relay_idle => {
+                    Err(format!("no frame came after {:?}", held.last_frame))
+                }
+                None => Ok(()),
+            }),
+    );
+    report.check(
+        QUIET_IN_TIME,
+        match &held {
+            // `quiet` comes once the host has written nothing for that long.
+            // Halfway from there to when a client gives up is late.
+            Ok(held) if held.longest_gap < (clocks.quiet + clocks.frame) / 2 => Ok(()),
+            Ok(held) => Err(format!("{:?} passed without a frame", held.longest_gap)),
+            Err(seen) => Err(seen.clone()),
+        },
+    );
+
+    report.check(SILENT_CLIENT_ENDED, {
+        let silent = Watcher::open(host, &member);
+        silent.and_then(|mut watcher| {
+            let opened = Instant::now();
+            let (_, ending) = watcher.until_end(clocks.ping_timeout + clocks.frame);
+            let lasted = opened.elapsed();
+            match ending {
+                Some(Ending::After(End::Closed)) if lasted >= clocks.ping_timeout => Ok(()),
+                other => Err(format!("after {lasted:?} the watch ended {other:?}")),
+            }
+        })
+    });
+    report
+}

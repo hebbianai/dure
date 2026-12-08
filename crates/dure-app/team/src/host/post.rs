@@ -11,6 +11,7 @@ use crate::conversation::{
 use crate::id::{AttachmentId, ClientId, PrincipalId, PrincipalKind, ResourceId};
 use crate::names::action;
 use crate::policy::Actor;
+use crate::redact::redact;
 use crate::resource::ResourceRef;
 
 /// A message about to be posted.
@@ -61,9 +62,9 @@ impl Draft<'_> {
         };
         let found = self.conversation_for(actor, posts, posting.conversation)?;
         let place = self.host.conversation_ref(posting.conversation);
-        let root = self.thread_root(posting)?;
 
-        // Sending the same message twice posts it once.
+        // Sending the same message twice posts it once, also when the one it
+        // replied to was swept away since.
         let sent = self
             .host
             .facts
@@ -78,8 +79,9 @@ impl Draft<'_> {
                 Err(Refusal::ClientIdReused)
             };
         }
+        let root = self.thread_root(posting)?;
         let files = self.attached(actor, posting, &place)?;
-        check_body(posting.body, !files.is_empty()).map_err(Refusal::InvalidBody)?;
+        let body = self.wording(actor, posting.body, !files.is_empty())?;
 
         let mentions = self.mentions(actor, posting.mentions, &found, &place)?;
         let sender = self.sender(asked)?;
@@ -100,7 +102,7 @@ impl Draft<'_> {
             thread_root,
             author: actor.principal.clone(),
             on_behalf_of: actor.on_behalf_of.clone(),
-            body: posting.body.to_string(),
+            body: body.clone(),
             mentions: mentions.all,
             client_id: posting.client_id.clone(),
             created_at_ms: self.context.now_ms,
@@ -127,7 +129,7 @@ impl Draft<'_> {
                 seq,
                 thread: thread_root.unwrap_or(seq),
                 sender: sender.clone(),
-                body: posting.body.to_string(),
+                body: body.clone(),
                 state: DeliveryState::Pending,
                 created_at_ms: self.context.now_ms,
             }));
@@ -138,6 +140,32 @@ impl Draft<'_> {
         self.alert(&sender, &found, root.as_ref(), &message);
         self.keep_read(&actor.principal, &found, seq);
         Ok(Reply::Posted { seq, not_delivered })
+    }
+
+    /// The text as it is kept, once it is one a message may have. A
+    /// person's own words are theirs and are not rewritten. From anything
+    /// else, what looks like a secret is taken out: an agent's backend does
+    /// that before the text leaves it, and the host does it again.
+    ///
+    /// A text is measured as it came before anything reads through it, so
+    /// one that is too long costs nothing more to refuse. It is measured
+    /// again as it is kept: taking a secret out can make a text longer.
+    fn wording(&self, actor: &Actor, text: &str, has_files: bool) -> Result<String, Refusal> {
+        let acceptable = |text: &str| check_body(text, has_files).map_err(Refusal::InvalidBody);
+        acceptable(text)?;
+        if self.is_person(&actor.principal) {
+            return Ok(text.to_string());
+        }
+        let kept = redact(text).text;
+        acceptable(&kept)?;
+        Ok(kept)
+    }
+
+    /// Whether a short text of an agent's holds what looks like a secret.
+    /// A message's text is rewritten ([`Draft::wording`]). A reaction or a
+    /// file's name is one token with no rest to keep, and is refused.
+    pub(super) fn holds_secret(&self, actor: &Actor, text: &str) -> bool {
+        !self.is_person(&actor.principal) && !redact(text).found.is_empty()
     }
 
     /// Who the message comes from: a person as themselves, an agent for the
@@ -279,22 +307,28 @@ impl Draft<'_> {
 
     pub(super) fn edit(
         &mut self,
-        actor: &Actor,
+        asked: &Asked,
         conversation: &ResourceId,
         seq: u64,
         body: &str,
     ) -> Result<Reply, Refusal> {
+        let actor = &asked.actor;
         let message = self.readable(actor, conversation, seq)?;
         self.allow(
             actor,
             action::MESSAGE_EDIT_OWN,
             &self.host.message_ref(&message.id),
         )?;
-        check_body(body, !message.attachments.is_empty()).map_err(Refusal::InvalidBody)?;
+        let body = self.wording(actor, body, !message.attachments.is_empty())?;
+        // What an agent writes into a conversation counts against its rate
+        // there, a changed message as a new one: everyone watching is told
+        // of both.
+        let sender = self.sender(asked)?;
+        self.admit_own(&AGENT_POSTS, &sender, conversation)?;
         self.changes.push(Change::EditMessage {
             conversation: conversation.clone(),
             seq,
-            body: body.to_string(),
+            body,
             edited_at_ms: self.context.now_ms,
         });
         Ok(Reply::Done)

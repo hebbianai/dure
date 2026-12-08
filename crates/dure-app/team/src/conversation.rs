@@ -60,6 +60,10 @@ pub struct Conversation {
     pub parties: Option<[PrincipalId; 2]>,
     /// The sequence number of its newest message, or zero.
     pub last_seq: u64,
+    /// Every message up to this sequence number was removed by retention.
+    /// Zero when none was.
+    #[serde(default)]
+    pub purged_through: u64,
 }
 
 /// One message. Its place is `(conversation, seq)` and never changes: an
@@ -260,6 +264,7 @@ pub struct Delivery {
     pub sender: Sender,
     /// The text as it was when the delivery was made. An edit or a delete
     /// of the message changes neither this nor what the agent was given.
+    /// A message deleted before its delivery was sent is not sent.
     pub body: String,
     pub state: DeliveryState,
     pub created_at_ms: i64,
