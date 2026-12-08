@@ -1641,6 +1641,22 @@ html[data-scan="on"] .view {
   word-break: break-all;
 }
 
+/* The reason is a sentence; the code under it is for whoever helps. The second
+   line is the toast's (`toast.css`). */
+.confirm__notice {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  line-height: 18px;
+}
+
+.confirm__notice-detail {
+  color: var(--muted-foreground);
+  font-size: 11px;
+  line-height: 15px;
+}
+
 .confirm__footer {
   display: flex;
   flex-direction: column;
@@ -1848,6 +1864,7 @@ html[data-scan="on"] .view {
   color: var(--muted-foreground);
   font-size: 13px;
   line-height: 18px;
+  text-wrap: balance;
 }
 
 /* ── Pull to refresh ────────────────────────────────────────────────────────

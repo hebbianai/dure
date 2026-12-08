@@ -35,7 +35,8 @@ pub struct HubHello {
     /// The hub may tell this phone that it was removed (#1413).
     ///
     /// The telling is a TLS `close_notify` before any acknowledgement, for a
-    /// token the hub removed. The phone app sets this field. When opening a
+    /// device token the hub removed. (A refused one-time code gets one too,
+    /// whatever this says: `redemption.rs`.) The phone app sets this field. When opening a
     /// computer gets that answer, it drops what that computer gave it and
     /// keeps what other computers granted (#1418). Phones released before this
     /// field (0.1.9 and earlier) drop every paired server on that close, and
@@ -504,6 +505,26 @@ pub enum HubRequest {
         agent_id: String,
         setting: crate::agent_setting::AgentSetting,
     },
+    /// Redeem a one-time pairing code (`offer::OfferGrant::Secret`): register
+    /// this phone, and get the device token it greets with from then on.
+    ///
+    /// The one request whose `token` is the code's secret. The two never stand
+    /// in for each other: a secret opens nothing but this request, and a
+    /// device token redeems nothing. Answered, after the acknowledgement that
+    /// names the new device, with the document `redemption::read` reads. A
+    /// code that is unknown, expired or already redeemed by another phone gets
+    /// no document and a clean close (`redemption.rs`).
+    ///
+    /// Sent only for a code in `offer::PAIRING_SCHEME_V4`, which a hub that
+    /// predates this request never draws.
+    RedeemOfferV1 {
+        /// A retry after a lost answer repeats it and gets the same device and
+        /// token (`redemption.rs`, "One use means one phone").
+        redemption_id: crate::redemption::RedemptionId,
+        /// What the person calls this phone: how the computer lists it. Text
+        /// from a phone the hub does not know yet.
+        device_label: String,
+    },
     /// Ask one question of a team organization this hub hosts (`team.rs`).
     ///
     /// The question is a document of the team contract, in a frame after the
@@ -703,8 +724,7 @@ fn encode_greeting(
 /// 허브 쪽: 인사를 읽는다. **토큰을 검사하지는 않는다** — 그 판단은 등록된
 /// 기기 목록을 아는 쪽의 것이고, 이 크레이트는 그 목록을 모른다.
 pub fn read_hello<R: Read>(reader: &mut R) -> Result<HubHello, HelloError> {
-    let payload = frame::read_bytes(reader, MAX_HELLO_BYTES)?;
-    decode_versioned(&payload, |probe: &VersionProbe| probe.hub_hello_version)
+    read_versioned(reader)
 }
 
 /// 판만 먼저 읽는 조각.
@@ -718,17 +738,20 @@ struct VersionProbe {
     hub_hello_version: u16,
 }
 
-fn decode_versioned<T: serde::de::DeserializeOwned>(
-    payload: &[u8],
-    version_of: impl Fn(&VersionProbe) -> u16,
+/// Reads one document of the greeting: a frame no larger than a greeting, in
+/// the version this build speaks.
+pub(crate) fn read_versioned<T: serde::de::DeserializeOwned, R: Read>(
+    reader: &mut R,
 ) -> Result<T, HelloError> {
-    let probe: VersionProbe = serde_json::from_slice(payload)
+    let payload = frame::read_bytes(reader, MAX_HELLO_BYTES)?;
+    let probe: VersionProbe = serde_json::from_slice(&payload)
         .map_err(|_| HelloError::Frame(FrameError::Malformed("판 번호가 없습니다")))?;
-    let found = version_of(&probe);
-    if found != HUB_HELLO_VERSION {
-        return Err(HelloError::UnsupportedVersion { found });
+    if probe.hub_hello_version != HUB_HELLO_VERSION {
+        return Err(HelloError::UnsupportedVersion {
+            found: probe.hub_hello_version,
+        });
     }
-    serde_json::from_slice(payload)
+    serde_json::from_slice(&payload)
         .map_err(|_| HelloError::Frame(FrameError::Malformed("이 판의 JSON 이 아닙니다")))
 }
 
@@ -746,8 +769,7 @@ pub fn encode_ack(device_id: &str, device_label: &str) -> Result<Vec<u8>, FrameE
 
 /// 폰 쪽: 답을 읽는다.
 pub fn read_ack<R: Read>(reader: &mut R) -> Result<HubHelloAck, HelloError> {
-    let payload = frame::read_bytes(reader, MAX_HELLO_BYTES)?;
-    decode_versioned(&payload, |probe: &VersionProbe| probe.hub_hello_version)
+    read_versioned(reader)
 }
 
 #[cfg(test)]

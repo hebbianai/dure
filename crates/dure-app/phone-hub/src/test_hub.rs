@@ -100,6 +100,16 @@ impl TestHub {
         std::fs::rename(list, moved).unwrap();
     }
 
+    /// The labels of the devices registered now.
+    pub fn devices(&self) -> Vec<String> {
+        DeviceRegistry::new(self.root.path())
+            .list()
+            .unwrap()
+            .into_iter()
+            .map(|device| device.label)
+            .collect()
+    }
+
     /// Greet the hub with `request` as the paired phone; the stream is left
     /// just past the acknowledgement.
     pub fn ask(&self, request: HubRequest) -> PhoneStream {

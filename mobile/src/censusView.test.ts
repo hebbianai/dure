@@ -7,6 +7,7 @@
  * something it never asked about, and somebody decides on it.
  */
 
+import { DEFAULT_SPACES_VIEW_OPTIONS } from "@/lib/spaces/spacesViewOptions";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CensusRow } from "./census";
 import type { HubLayout, HubProbeSession } from "./ipc";
@@ -778,6 +779,44 @@ describe("empty home", () => {
     // The mark, not the six-dot loader: this screen has finished asking.
     expect(screen.querySelector(".home__empty-mark")).not.toBeNull();
     expect(screen.querySelector(".home__empty .dure-loader")).toBeNull();
+  });
+
+  /**
+   * A computer that has not answered is not one without sessions. "+" starts an
+   * agent on a computer that answers, so it is offered only beside one.
+   */
+  it("says which computer it waits for while a paired one has not answered", () => {
+    const waiting = (overrides: Partial<CensusModel>) =>
+      renderHomeScreen(model(overrides), noActions).querySelector(".home__empty");
+    const title = (block: Element | null) => block?.querySelector(".home__empty-title")?.textContent;
+
+    const alone = waiting({ awaiting: ["studio"] });
+    expect(title(alone)).toBe(t("home.awaiting.one", { computer: "studio" }));
+    expect(alone?.querySelector(".dure-loader")).not.toBeNull();
+    expect(alone?.querySelector(".home__empty-body")?.textContent).toBe(t("home.awaiting.body"));
+
+    const beside = waiting({ ...CONNECTED, awaiting: ["studio"] });
+    expect(title(beside)).toBe(t("home.awaiting.one", { computer: "studio" }));
+    expect(beside?.textContent).toContain(t("{hub}에 연결됨.", { hub: "mac-studio.local" }));
+    expect(beside?.textContent).toContain(t("+를 눌러 에이전트를 시작하세요."));
+
+    expect(title(waiting({ awaiting: ["studio", "lab"] }))).toBe(
+      t("home.awaiting.many", { count: 2 }),
+    );
+  });
+
+  /** A saved filter survives a launch, and at launch it has nothing to hide. */
+  it("blames a filter only for sessions it has read", () => {
+    const viewOptions = {
+      ...DEFAULT_SPACES_VIEW_OPTIONS,
+      filters: { ...DEFAULT_SPACES_VIEW_OPTIONS.filters, status: ["working" as const] },
+    };
+    const text = (overrides: Partial<CensusModel>) =>
+      renderHomeScreen(model({ viewOptions, awaiting: ["studio"], ...overrides }), noActions)
+        .querySelector(".home__empty")?.textContent;
+
+    expect(text({})).toContain(t("home.awaiting.one", { computer: "studio" }));
+    expect(text(ONE_DESKTOP)).toContain(t("spaces.empty.noMatches"));
   });
 
   /** A remembered desktop stays selectable without exposing stale row counts. */

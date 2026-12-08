@@ -37,10 +37,10 @@ pub enum FrameError {
     /// 모양이고, 네트워크 문제와 같은 문장으로 보고하면 사용자를 와이파이를
     /// 보러 보낸다 — 또는 그 반대로, 잠깐 끊긴 사람에게 재페어링을 시킨다.
     ///
-    /// Over TLS a clean close is `close_notify`. The hub sends it only for a
-    /// token it removed, and only to a phone whose greeting asked for it
-    /// (`HubHello::removal_notice`). A session that merely ends is
-    /// [`Self::Truncated`].
+    /// Over TLS a clean close is `close_notify`. The hub sends it for a device
+    /// token only when it removed that token and the phone's greeting asked
+    /// (`HubHello::removal_notice`), and for a one-time code it refuses
+    /// (`redemption.rs`). A session that merely ends is [`Self::Truncated`].
     Closed,
     /// 기다리다 마감을 넘겼다. 상대는 아직 살아 있을 수 있다.
     TimedOut,

@@ -26,6 +26,7 @@ use dure_hub_protocol::frame;
 use dure_hub_protocol::frame::FrameError;
 use dure_hub_protocol::hello::{self, HelloError, HubHelloAck, HubRequest};
 use dure_hub_protocol::offer;
+use dure_hub_protocol::redemption::{self, RedemptionId};
 use dure_hub_protocol::relay::{
     RelayAnswer, RelayHello, RelayRole, RelayUnavailable, MAX_RELAY_FRAME_BYTES,
     RELAY_PROTOCOL_VERSION,
@@ -67,6 +68,10 @@ pub enum HubClientError {
     Protocol(String),
     /// 허브가 이 기기를 받아들이지 않고 끊었다.
     Refused,
+    /// The computer did not take a one-time pairing code. It does not say why
+    /// (`dure_hub_protocol::redemption`), and for the person every reason has
+    /// one way on: a new code.
+    OfferSpent,
     /// 릴레이는 이 컴퓨터를 알지만 지금 붙어 있지 않다.
     ///
     /// 다른 실패와 뭉치지 않는다. 사용자가 **고칠 수 있는** 유일한 실패이고,
@@ -98,6 +103,11 @@ impl std::fmt::Display for HubClientError {
                 "이 기기가 컴퓨터에서 취소되었거나 등록되어 있지 않습니다. 다시 \
                  페어링하세요"
             ),
+            Self::OfferSpent => write!(
+                formatter,
+                "This pairing code has expired or was already used. Show a new code on the \
+                 computer and try again"
+            ),
             Self::ComputerOffline => write!(
                 formatter,
                 "컴퓨터가 꺼져 있거나 인터넷에 연결되어 있지 않습니다"
@@ -122,6 +132,7 @@ impl HubClientError {
             Self::NotThisMachine(_) => "hub_not_this_machine",
             Self::Protocol(_) => "hub_protocol",
             Self::Refused => "hub_refused",
+            Self::OfferSpent => "hub_offer_spent",
             Self::ComputerOffline => "hub_computer_offline",
             Self::RelayRequired => "hub_relay_required",
         }
@@ -132,10 +143,12 @@ impl From<HelloError> for HubClientError {
     fn from(error: HelloError) -> Self {
         match error {
             // A clean close before any answer is the hub's TLS `close_notify`
-            // (`end_unaccepted` in its listener). It sends it, with no reason,
-            // only for a token it removed and only because this phone's
-            // greeting asks (`removal_notice`). Every other refusal ends the
-            // connection without it, which reads as `Truncated` below.
+            // (`end_unaccepted` in its listener), sent with no reason. For a
+            // device token it comes only for a token the hub removed, and only
+            // because this phone's greeting asks (`removal_notice`). For a
+            // one-time code it means the code is spent (`redeem_offer`). Every
+            // other refusal ends the connection without it, which reads as
+            // `Truncated` below.
             HelloError::Frame(FrameError::Closed) => Self::Refused,
             // 시간 초과와 중간 끊김은 거절이 아니다. 여기를 `Refused` 로 뭉치면,
             // 핸드셰이크 직후 와이파이를 벗어난 사용자에게 "이 기기가
@@ -643,6 +656,42 @@ pub fn send_agent_setting(
     let _ack = handshake_for(&mut tls, token, request)?;
     dure_hub_protocol::agent_setting::read(&mut tls)
         .map_err(|error| HubClientError::Protocol(error.to_string()))
+}
+
+/// Redeems a one-time pairing code: the computer registers this phone under
+/// `device_label` and answers with the device token it takes from then on.
+///
+/// `redemption_id` names this redemption, so asking again after a lost answer
+/// gets the same token instead of registering a second device.
+///
+/// # Errors
+/// [`HubClientError::OfferSpent`] when the computer does not take the code. An
+/// answer lost after it did is [`HubClientError::Unreachable`]: asking again
+/// is then the right thing to do.
+pub fn redeem_offer(
+    endpoint: &str,
+    relay: Option<(&str, &str)>,
+    pinned_fingerprint: &str,
+    secret: &str,
+    redemption_id: RedemptionId,
+    device_label: String,
+) -> Result<String, HubClientError> {
+    let mut tls = dial_tls(endpoint, relay, pinned_fingerprint)?;
+    let request = HubRequest::RedeemOfferV1 {
+        redemption_id,
+        device_label,
+    };
+    handshake_for(&mut tls, secret, request).map_err(|error| match error {
+        // A clean close, which only the computer can send.
+        HubClientError::Refused => HubClientError::OfferSpent,
+        other => other,
+    })?;
+    redemption::read(&mut tls).map_err(|error| match error {
+        HelloError::Frame(FrameError::Closed) => HubClientError::Unreachable(
+            "The computer closed the connection before it finished pairing".to_string(),
+        ),
+        other => other.into(),
+    })
 }
 
 pub(crate) fn dial_tls(
