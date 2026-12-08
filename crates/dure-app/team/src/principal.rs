@@ -2,7 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::id::{PrincipalId, PrincipalKind};
+use crate::id::{DeviceId, Handle, PrincipalId, PrincipalKind};
+use crate::identity::PublicKey;
 use crate::resource::Scope;
 
 impl PrincipalKind {
@@ -73,6 +74,58 @@ pub enum Keystore {
     /// A class this build does not know. It counts as unbound.
     #[serde(other)]
     Unknown,
+}
+
+/// What sort of thing a device is.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeviceKind {
+    Desktop,
+    Phone,
+    /// A person's own backend. It proves the link and never holds the
+    /// person's key.
+    Backend,
+    #[serde(other)]
+    Unknown,
+}
+
+/// A person, as their organization's directory holds them. They are in it
+/// for good: what someone wrote stays under their name after they left.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Person {
+    pub id: PrincipalId,
+    pub handle: Handle,
+    pub display_name: String,
+    /// The key that certifies this person's devices. They have another one
+    /// in every organization, so two hosts cannot tell they are one person.
+    pub key: PublicKey,
+}
+
+/// A device of a person, as its host records it.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Device {
+    pub id: DeviceId,
+    pub principal: PrincipalId,
+    /// The key it proves itself with. The host keeps no secret of it.
+    pub key: PublicKey,
+    pub kind: DeviceKind,
+    pub keystore: Keystore,
+    pub standing: Standing,
+    pub added_at_ms: i64,
+}
+
+impl Device {
+    /// The device as the policy needs to know it.
+    pub fn facts(&self) -> DeviceFacts {
+        DeviceFacts {
+            principal: self.principal.clone(),
+            standing: self.standing,
+            expires_at_ms: None,
+            keystore: self.keystore,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]

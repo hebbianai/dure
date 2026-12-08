@@ -8,18 +8,18 @@ use crate::audit::{AuditEntry, AuditRecord};
 use crate::conversation::{Conversation, Delivery, DeliveryState, Message, Range, Reaction};
 use crate::file::Upload;
 use crate::host::{
-    Answer, Caller, Change, Command, Deliver, Dispatch, Host, HostFacts, IdSource, LogEntry,
-    Notice, Query, Refusal, Reply, Request, SearchCursor, announce, answer, decide, dispatch,
-    swept, witnessed,
+    Answer, Caller, Change, Command, Deliver, Dispatch, Founded, Founding, Host, HostFacts,
+    IdSource, LogEntry, Notice, Query, Refusal, Reply, Request, SearchCursor, announce, answer,
+    decide, dispatch, found, swept, witnessed,
 };
 use crate::id::{
-    AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, HomeId, LimitKind, OrgId, PrincipalId,
-    RelationId, ResourceId, ResourceKind, RoleName,
+    AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, Handle, HomeId, LimitKind, OrgId,
+    PrincipalId, RelationId, ResourceId, ResourceKind, RoleName,
 };
 use crate::names::kind;
 use crate::notify::{Alert, NotificationPref};
-use crate::policy::{Policy, PolicyFacts, PolicySnapshot, RelationRow};
-use crate::principal::{DeviceFacts, OrganizationFacts, PrincipalFacts};
+use crate::policy::{Context, Policy, PolicyFacts, PolicySnapshot, RelationRow};
+use crate::principal::{Device, DeviceFacts, OrganizationFacts, Person, PrincipalFacts, Standing};
 use crate::resource::{ResourceRef, Scope};
 use crate::retention::Retention;
 
@@ -29,6 +29,8 @@ pub struct MemoryHost {
     /// Principals, devices and relation rows. Parents and owners of what the
     /// host itself holds are answered from the records below.
     policy: PolicySnapshot,
+    people: BTreeMap<PrincipalId, Person>,
+    devices: BTreeMap<DeviceId, Device>,
     conversations: BTreeMap<ResourceId, Conversation>,
     /// The conversation each creator's request made, by its client id.
     requests: BTreeMap<(PrincipalId, ClientId), ResourceId>,
@@ -119,6 +121,10 @@ impl IdSource for Ids {
         PrincipalId::new(self.next("prn")).expect("a counted id is valid")
     }
 
+    fn device(&mut self) -> DeviceId {
+        DeviceId::new(self.next("mdev")).expect("a counted id is valid")
+    }
+
     fn message(&mut self) -> ResourceId {
         ResourceId::new(self.next("msg")).expect("a counted id is valid")
     }
@@ -133,12 +139,21 @@ impl IdSource for Ids {
 }
 
 impl MemoryHost {
+    /// A store that holds an organization with nobody in it, for a test to
+    /// fill in.
     pub fn new(organization: OrgId, facts: OrganizationFacts) -> Self {
-        let mut policy = PolicySnapshot::new();
-        policy.add_organization(organization.clone(), facts);
+        let mut host = Self::empty(organization.clone());
+        host.policy.add_organization(organization, facts);
+        host
+    }
+
+    /// A store made for `organization`, which is not founded yet.
+    pub fn empty(organization: OrgId) -> Self {
         Self {
             organization,
-            policy,
+            policy: PolicySnapshot::new(),
+            people: BTreeMap::new(),
+            devices: BTreeMap::new(),
             conversations: BTreeMap::new(),
             requests: BTreeMap::new(),
             messages: BTreeMap::new(),
@@ -191,6 +206,25 @@ impl MemoryHost {
     /// The whole log, oldest first, for a test to read what was written.
     pub fn log(&self) -> &[LogEntry] {
         &self.log
+    }
+
+    /// Founds the organization this store was made for.
+    pub fn found(
+        &mut self,
+        policy: &Policy,
+        context: &Context,
+        founding: &Founding,
+    ) -> Result<Founded, Refusal> {
+        let mut ids = self.ids.clone();
+        let host = Host {
+            policy,
+            facts: &*self,
+            organization: &self.organization,
+        };
+        let founded = found(&host, &mut ids, context, founding)?;
+        self.ids = ids;
+        self.apply(founded.changes.clone());
+        Ok(founded)
     }
 
     /// Carries out one command: decides it, and applies what it decided.
@@ -335,6 +369,18 @@ impl MemoryHost {
             }
             match change {
                 Change::Audit(entry) => self.audit.borrow_mut().push(entry),
+                Change::Found { facts, .. } => {
+                    self.policy
+                        .add_organization(self.organization.clone(), facts);
+                }
+                Change::AddPerson { facts, person } => {
+                    self.policy.add_principal(person.id.clone(), facts);
+                    self.people.insert(person.id.clone(), person);
+                }
+                Change::AddDevice(device) => {
+                    self.policy.add_device(device.id.clone(), device.facts());
+                    self.devices.insert(device.id.clone(), device);
+                }
                 Change::PutConversation(conversation) => {
                     self.conversations
                         .insert(conversation.id.clone(), conversation);
@@ -674,6 +720,40 @@ impl PolicyFacts for MemoryHost {
 }
 
 impl HostFacts for MemoryHost {
+    fn person(&self, id: &PrincipalId) -> Option<Person> {
+        self.people.get(id).cloned()
+    }
+
+    fn person_called(&self, handle: &Handle) -> Option<PrincipalId> {
+        self.people
+            .values()
+            .filter(|person| &person.handle == handle)
+            .find(|person| {
+                self.policy
+                    .principal(&person.id)
+                    .is_some_and(|facts| facts.standing != Standing::Removed)
+            })
+            .map(|person| person.id.clone())
+    }
+
+    fn people(&self, after: Option<&PrincipalId>, limit: usize) -> Vec<Person> {
+        self.people
+            .values()
+            .filter(|person| after.is_none_or(|after| &person.id > after))
+            .take(limit)
+            .cloned()
+            .collect()
+    }
+
+    fn devices_of(&self, person: &PrincipalId, limit: usize) -> Vec<Device> {
+        self.devices
+            .values()
+            .filter(|device| &device.principal == person)
+            .take(limit)
+            .cloned()
+            .collect()
+    }
+
     fn conversation(&self, id: &ResourceId) -> Option<Conversation> {
         self.conversations.get(id).cloned()
     }

@@ -21,15 +21,7 @@ pub fn decide(
     caller: &Caller,
     command: &Command,
 ) -> Result<Outcome, Refusal> {
-    let mut draft = Draft {
-        host,
-        ids,
-        caller,
-        context: &caller.context,
-        rows: Vec::new(),
-        counts: BTreeMap::new(),
-        changes: Vec::new(),
-    };
+    let mut draft = Draft::new(host, ids, caller);
     let reply = draft.carry_out(command)?;
     let mut changes = draft.finish();
     // What a command changed is recorded with the change, or not at all.
@@ -45,18 +37,27 @@ pub(super) struct Draft<'a> {
     pub(super) ids: &'a mut dyn IdSource,
     pub(super) caller: &'a Caller,
     pub(super) context: &'a Context,
-    /// The relation rows drafted so far, read beside the stored ones.
-    rows: Vec<RelationRow>,
     /// What this transition has counted so far, read before the stored
     /// counts: one message can count twice against one limit.
     pub(super) counts: BTreeMap<CounterKey, Counter>,
     pub(super) changes: Vec<Change>,
 }
 
-impl Draft<'_> {
+impl<'a> Draft<'a> {
+    pub(super) fn new(host: &'a Host<'a>, ids: &'a mut dyn IdSource, caller: &'a Caller) -> Self {
+        Self {
+            host,
+            ids,
+            caller,
+            context: &caller.context,
+            counts: BTreeMap::new(),
+            changes: Vec::new(),
+        }
+    }
+
     /// Everything to write: what was decided, each count once, and then a
     /// log entry for each change that people may see.
-    fn finish(mut self) -> Vec<Change> {
+    pub(super) fn finish(mut self) -> Vec<Change> {
         let counts = std::mem::take(&mut self.counts);
         self.changes.extend(
             counts
@@ -225,7 +226,7 @@ impl Draft<'_> {
         self.host.allows(actor, action::of(name), on, self.context)
     }
 
-    /// Drafts a relation row, checked beside the stored rows and the ones
+    /// Drafts a relation row, checked beside what is stored and what was
     /// drafted before it.
     pub(super) fn grant(
         &mut self,
@@ -242,10 +243,9 @@ impl Draft<'_> {
         };
         let staged = Staged {
             facts: self.host.facts,
-            rows: &self.rows,
+            changes: &self.changes,
         };
         check_row(self.host.policy, &staged, &row).map_err(Refusal::Row)?;
-        self.rows.push(row.clone());
         self.changes.push(Change::AddRelation(row));
         Ok(())
     }
@@ -417,15 +417,7 @@ mod tests {
             },
         };
         let mut ids = Ids::default();
-        let mut draft = Draft {
-            host: &host,
-            ids: &mut ids,
-            caller: &caller,
-            context: &caller.context,
-            rows: Vec::new(),
-            counts: BTreeMap::new(),
-            changes: Vec::new(),
-        };
+        let mut draft = Draft::new(&host, &mut ids, &caller);
         let channel = host.conversation_ref(&ResourceId::new("general").expect("valid"));
 
         let refused = draft.grant_to(&agent, role::CONVERSATION_MEMBER, &channel);

@@ -148,6 +148,7 @@ impl Host<'_> {
                 // Reading the audit is recorded for everyone who does.
                 Query::Audit { .. } => (action::AUDIT_READ, organization(), Kept::Once),
                 Query::Conversations { .. }
+                | Query::People { .. }
                 | Query::Granted { .. }
                 | Query::Notifications
                 | Query::Unsupported => return None,

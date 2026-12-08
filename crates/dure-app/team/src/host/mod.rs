@@ -13,6 +13,7 @@ mod audit;
 mod command;
 mod decide;
 mod deliver;
+mod directory;
 mod facts;
 mod files;
 mod limits;
@@ -34,6 +35,7 @@ pub use command::{
 };
 pub use decide::decide;
 pub use deliver::{Deliver, Dispatch, dispatch};
+pub use directory::{Founded, Founding, Member, NewDevice, Newcomer, PeoplePage, found};
 pub use facts::HostFacts;
 pub use log::{Happened, LogEntry};
 pub use notify::{Chosen, Notice, announce};

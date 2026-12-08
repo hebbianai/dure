@@ -3,6 +3,7 @@
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::audit::AuditPage;
+use super::directory::PeoplePage;
 use super::files::fetch;
 use super::notify::Chosen;
 use super::read::Listed;
@@ -11,7 +12,7 @@ use super::watch::{Watched, watch};
 use super::{Caller, Host, Refusal};
 use crate::conversation::{Message, Range};
 use crate::file::Attachment;
-use crate::id::{Action, AttachmentId, ResourceId};
+use crate::id::{Action, AttachmentId, PrincipalId, ResourceId};
 use crate::names::action;
 use crate::policy::{Actor, DenyReason, MAX_PAGE, PageRequest, authorized_objects};
 use crate::resource::ResourceRef;
@@ -29,6 +30,13 @@ pub enum Query {
     Conversations {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after: Option<ResourceId>,
+        limit: usize,
+    },
+    /// The directory, in id order: who is in the organization, and who
+    /// was.
+    People {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<PrincipalId>,
         limit: usize,
     },
     /// A conversation's top-level messages.
@@ -98,6 +106,7 @@ pub enum Answer {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         valid_until_ms: Option<i64>,
     },
+    People(PeoplePage),
     Messages(MessagePage),
     Granted(Vec<Action>),
     Watched(Watched),
@@ -171,6 +180,9 @@ pub fn answer(host: &Host<'_>, caller: &Caller, query: &Query) -> Result<Answer,
                 valid_until_ms: page.valid_until_ms,
             })
         }
+        Query::People { after, limit } => host
+            .people_page(&actor, &caller.context, after.as_ref(), *limit)
+            .map(Answer::People),
         Query::Timeline {
             conversation,
             range,

@@ -1,7 +1,9 @@
-//! The facts as they will be once the rows a transition has drafted so far
-//! are written, so a later row of the same transition is checked beside
-//! them: the rows a new channel gives to sets are counted together.
+//! The facts as they will be once what a transition has drafted so far is
+//! written, so a later row of the same transition is checked beside it: a
+//! role is given to someone the same transition takes in, and the rows a new
+//! channel gives to sets are counted together.
 
+use super::Change;
 use crate::id::{DeviceId, OrgId, PrincipalId, ResourceId, ResourceKind, RoleName};
 use crate::policy::{MAX_SET_ROWS, PolicyFacts, RelationRow, Subject};
 use crate::principal::{DeviceFacts, OrganizationFacts, PrincipalFacts};
@@ -9,12 +11,34 @@ use crate::resource::{ResourceRef, Scope};
 
 pub(super) struct Staged<'a> {
     pub(super) facts: &'a dyn PolicyFacts,
-    pub(super) rows: &'a [RelationRow],
+    pub(super) changes: &'a [Change],
+}
+
+impl Staged<'_> {
+    /// The rows drafted on `object` whose subject is one `wanted` takes.
+    fn drafted(&self, object: &ResourceRef, wanted: impl Fn(&Subject) -> bool) -> Vec<RelationRow> {
+        self.changes
+            .iter()
+            .filter_map(|change| match change {
+                Change::AddRelation(row) if &row.object == object && wanted(&row.subject) => {
+                    Some(row.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    }
 }
 
 impl PolicyFacts for Staged<'_> {
     fn principal(&self, id: &PrincipalId) -> Option<PrincipalFacts> {
-        self.facts.principal(id)
+        let drafted = self.changes.iter().find_map(|change| match change {
+            Change::AddAgent {
+                id: added, facts, ..
+            } if added == id => Some(facts.clone()),
+            Change::AddPerson { facts, person } if &person.id == id => Some(facts.clone()),
+            _ => None,
+        });
+        drafted.or_else(|| self.facts.principal(id))
     }
 
     fn device(&self, id: &DeviceId) -> Option<DeviceFacts> {
@@ -22,7 +46,11 @@ impl PolicyFacts for Staged<'_> {
     }
 
     fn organization(&self, id: &OrgId) -> Option<OrganizationFacts> {
-        self.facts.organization(id)
+        let drafted = self.changes.iter().find_map(|change| match change {
+            Change::Found { facts, .. } => Some(facts.clone()),
+            _ => None,
+        });
+        drafted.or_else(|| self.facts.organization(id))
     }
 
     fn parent(&self, resource: &ResourceRef) -> Option<ResourceRef> {
@@ -39,26 +67,16 @@ impl PolicyFacts for Staged<'_> {
 
     fn own_rows(&self, principal: &PrincipalId, object: &ResourceRef) -> Vec<RelationRow> {
         let mut rows = self.facts.own_rows(principal, object);
-        rows.extend(
-            self.rows
-                .iter()
-                .filter(|row| {
-                    &row.object == object
-                        && matches!(&row.subject, Subject::Principal { id } if id == principal)
-                })
-                .cloned(),
-        );
+        rows.extend(self.drafted(
+            object,
+            |subject| matches!(subject, Subject::Principal { id } if id == principal),
+        ));
         rows
     }
 
     fn set_rows(&self, object: &ResourceRef) -> Vec<RelationRow> {
         let mut rows = self.facts.set_rows(object);
-        rows.extend(
-            self.rows
-                .iter()
-                .filter(|row| &row.object == object && matches!(row.subject, Subject::Set(_)))
-                .cloned(),
-        );
+        rows.extend(self.drafted(object, |subject| matches!(subject, Subject::Set(_))));
         rows.truncate(MAX_SET_ROWS);
         rows
     }

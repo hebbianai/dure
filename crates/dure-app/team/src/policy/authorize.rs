@@ -67,6 +67,20 @@ pub enum Attested {
     Present,
 }
 
+impl Attested {
+    /// Whether this proves that the person themselves asked, where a
+    /// signature alone does so only when `signature_suffices`. Otherwise
+    /// what is missing.
+    pub(crate) fn suffices(self, signature_suffices: bool) -> Result<(), DenyReason> {
+        match self {
+            Self::Present => Ok(()),
+            Self::Signed if signature_suffices => Ok(()),
+            Self::Signed => Err(DenyReason::NeedsPresence),
+            Self::No => Err(DenyReason::NeedsAttestation),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AccessRequest {
     pub actor: Actor,
@@ -255,12 +269,8 @@ fn evaluate(
         && admitted.organization == Some(OrganizationKind::Team)
         && admitted.principal.kind.is(PrincipalKind::PERSON)
     {
-        match context.attested {
-            Attested::Present => {}
-            Attested::Signed if admitted.key_bound && !spec.needs_presence => {}
-            Attested::Signed => return Err(DenyReason::NeedsPresence),
-            Attested::No => return Err(DenyReason::NeedsAttestation),
-        }
+        let signature_suffices = admitted.key_bound && !spec.needs_presence;
+        context.attested.suffices(signature_suffices)?;
     }
 
     Ok(Allowance { by, valid_until_ms })

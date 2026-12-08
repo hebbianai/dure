@@ -17,7 +17,7 @@ use crate::id::{
 };
 use crate::notify::{Alert, NotificationPref};
 use crate::policy::{Actor, Context, DenyReason, RelationRow, RowError};
-use crate::principal::PrincipalFacts;
+use crate::principal::{Device, OrganizationFacts, Person, PrincipalFacts};
 use crate::retention::Retention;
 use crate::wire::or_bare;
 
@@ -324,6 +324,11 @@ pub enum Refusal {
     /// The client id was already used for something else: another message,
     /// another file, another channel.
     ClientIdReused,
+    /// The organization exists: it is founded once, and no request founds
+    /// it over again.
+    AlreadyFounded,
+    /// The device is not one a person founds or joins an organization on.
+    InvalidDevice(Why),
     InvalidName(Why),
     InvalidBody(Why),
     InvalidReaction(Why),
@@ -403,6 +408,17 @@ impl From<DenyReason> for Refusal {
 /// together.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Change {
+    /// Makes the organization, as the first change of its store.
+    Found {
+        name: String,
+        facts: OrganizationFacts,
+    },
+    /// A new person, in the directory and as a principal.
+    AddPerson {
+        facts: PrincipalFacts,
+        person: Person,
+    },
+    AddDevice(Device),
     PutConversation(Conversation),
     /// Remembers which conversation a creator's request made, so that the
     /// same request sent again makes nothing more.
@@ -542,6 +558,7 @@ pub trait IdSource {
     fn relation(&mut self) -> RelationId;
     fn conversation(&mut self) -> ResourceId;
     fn principal(&mut self) -> PrincipalId;
+    fn device(&mut self) -> DeviceId;
     fn message(&mut self) -> ResourceId;
     fn delivery(&mut self) -> DeliveryId;
     fn attachment(&mut self) -> AttachmentId;

@@ -7,10 +7,12 @@ use crate::audit::{AuditEntry, AuditRecord};
 use crate::conversation::{Conversation, Delivery, Message, Range};
 use crate::file::Upload;
 use crate::id::{
-    AgentRef, AttachmentId, ClientId, DeliveryId, HomeId, LimitKind, PrincipalId, ResourceId,
+    AgentRef, AttachmentId, ClientId, DeliveryId, Handle, HomeId, LimitKind, PrincipalId,
+    ResourceId,
 };
 use crate::notify::NotificationPref;
 use crate::policy::PolicyFacts;
+use crate::principal::{Device, Person};
 use crate::retention::Retention;
 
 /// One organization, as its host's store holds it. Every method is a keyed
@@ -18,6 +20,20 @@ use crate::retention::Retention;
 /// organization's messages: a message's parent is its conversation and its
 /// owner is its author; an agent's owner is the person it belongs to.
 pub trait HostFacts: PolicyFacts {
+    /// A person of the directory, whatever their standing.
+    fn person(&self, id: &PrincipalId) -> Option<Person>;
+
+    /// Who is called `handle` now. Someone who was removed is not: their
+    /// handle is free again.
+    fn person_called(&self, handle: &Handle) -> Option<PrincipalId>;
+
+    /// The people of the directory in id order, after `after`, at most
+    /// `limit`.
+    fn people(&self, after: Option<&PrincipalId>, limit: usize) -> Vec<Person>;
+
+    /// The devices of `person`, at most `limit`.
+    fn devices_of(&self, person: &PrincipalId, limit: usize) -> Vec<Device>;
+
     fn conversation(&self, id: &ResourceId) -> Option<Conversation>;
 
     fn channel_named(&self, name: &str) -> Option<ResourceId>;

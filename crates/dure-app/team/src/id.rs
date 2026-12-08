@@ -47,6 +47,18 @@ fn check_name(what: &'static str, value: &str) -> Result<(), InvalidToken> {
     )
 }
 
+/// A handle is typed after an `@`: lowercase letters, digits, `-` and `_`,
+/// starting with a letter or digit. It holds nothing that ends a sentence
+/// and no two letters that look alike, so `@mina` names one person.
+const MAX_HANDLE_BYTES: usize = 32;
+
+fn check_handle(what: &'static str, value: &str) -> Result<(), InvalidToken> {
+    let letter = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
+    check(what, value, MAX_HANDLE_BYTES, letter, |byte| {
+        letter(byte) || matches!(byte, b'-' | b'_')
+    })
+}
+
 fn check(
     what: &'static str,
     value: &str,
@@ -143,6 +155,13 @@ token!(
     DeviceId,
     "deviceId",
     check_id
+);
+token!(
+    /// What a person is called after an `@`. No two people of an
+    /// organization have the same one at once.
+    Handle,
+    "handle",
+    check_handle
 );
 token!(
     /// One resource of its kind inside its scope.
@@ -270,6 +289,31 @@ mod tests {
         for wrong in ["Conversation.read", "1st", ".read", "a-b", "a b"] {
             assert!(Action::new(wrong).is_err(), "{wrong:?}");
         }
+    }
+
+    #[test]
+    fn a_handle_is_one_lowercase_word() {
+        for right in ["mina", "theo-2", "7seas", "a_b"] {
+            assert!(Handle::new(right).is_ok(), "{right:?}");
+        }
+        // Nothing that ends a sentence, separates an agent from its owner
+        // or looks like another letter.
+        for wrong in [
+            "Mina",
+            "-a",
+            "mina.",
+            "mina/lead",
+            "@mina",
+            "m\u{456}na",
+            "mi na",
+        ] {
+            assert_eq!(
+                Handle::new(wrong).unwrap_err().reason,
+                "invalid_character",
+                "{wrong:?}"
+            );
+        }
+        assert_eq!(Handle::new("a".repeat(33)).unwrap_err().reason, "too_long");
     }
 
     #[test]

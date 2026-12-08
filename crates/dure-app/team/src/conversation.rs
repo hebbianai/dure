@@ -335,6 +335,24 @@ pub(crate) fn check_line(line: &str, max_bytes: usize) -> Result<(), &'static st
     Ok(())
 }
 
+/// Why what a person or an organization is called is not acceptable: one
+/// line, in which nothing is there that is not seen. Text that turns the
+/// reading direction or takes no space makes one name look like another.
+pub(crate) fn check_called(name: &str) -> Result<(), &'static str> {
+    check_line(name, MAX_NAME_BYTES)?;
+    let unseen = |character| {
+        matches!(
+            character,
+            '\u{61c}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2060}' | '\u{feff}'
+            | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+        )
+    };
+    if name.chars().any(unseen) {
+        return Err("invisible_character");
+    }
+    Ok(())
+}
+
 /// Why a channel name is not acceptable. A name is one line.
 pub(crate) fn check_name(name: &str) -> Result<(), &'static str> {
     check_line(name, MAX_NAME_BYTES)
