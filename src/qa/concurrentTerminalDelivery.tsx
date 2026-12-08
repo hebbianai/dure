@@ -105,8 +105,8 @@ export async function runConcurrentTerminalDelivery(
 			observers.set(request.observerId, index);
 			return originalAttach(request);
 		};
-		hmux.nextStructuredTerminalRecord = async (observerId, hidden) => {
-			const raw = await originalNext(observerId, hidden);
+		hmux.nextStructuredTerminalRecord = async (observerId) => {
+			const raw = await originalNext(observerId);
 			observeDecoderRecovery();
 			if (Array.isArray(raw)) fallbackRecords += 1;
 			const bytes = new Uint8Array(raw);

@@ -231,34 +231,6 @@ describe("StructuredTerminalView resize transaction", () => {
 		}
 	});
 
-	it("reads a pane as hidden only while its Space is not on screen", async () => {
-		installAttachMock((_attach, request) => {
-			request.onRecord(
-				viewportFrameRecord({ texts: ["screen"] }).buffer as ArrayBuffer,
-			);
-			return undefined;
-		});
-		const view = renderTerminalView();
-		const show = (active: boolean) =>
-			act(async () => {
-				mocks.workspaceActive = active;
-				view.rerender(terminalElement("session-a"));
-			});
-		// The last read of an attachment is the one waiting for the next record.
-		const pendingReadIsHidden = () =>
-			mocks.pullHidden[mocks.pullHidden.length - 1];
-		await waitFor(() =>
-			expect(visibleTerminalText(view.container)).toContain("screen"),
-		);
-		expect(pendingReadIsHidden()).toBe(false);
-
-		await show(false);
-		await waitFor(() => expect(pendingReadIsHidden()).toBe(true));
-
-		await show(true);
-		await waitFor(() => expect(pendingReadIsHidden()).toBe(false));
-	});
-
 	it("registers only the live attached production surface", async () => {
 		mocks.desktopId = "desk-a";
 		mocks.attach.mockResolvedValue(attachReceipt());

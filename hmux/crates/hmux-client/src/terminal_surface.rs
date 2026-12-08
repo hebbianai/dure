@@ -829,21 +829,21 @@ impl TerminalSurfaceAttachment {
         self.read_delivery(None)
     }
 
-    /// As [`Self::read_delivery_record`], for a screen nobody is looking at:
-    /// newer frames replace one that arrives before `frame_due`, and only the
-    /// newest is returned, at `frame_due`. Any other record ends the wait, so
-    /// the order is unchanged and only pictures are ever late. The stream is
-    /// read throughout, so the Host never sees a reader that fell behind.
-    pub fn read_delivery_record_held_until(
+    /// As [`Self::read_delivery_record`], for a screen nobody is looking at. A
+    /// frame waits until the time `frame_due` gives when its wait begins, and
+    /// newer frames replace it. Any other record ends the wait, so the order is
+    /// unchanged and only pictures are ever late. The stream is read
+    /// throughout, so the Host never sees a reader that fell behind.
+    pub fn read_held_delivery_record(
         &mut self,
-        frame_due: Instant,
+        frame_due: impl Fn() -> Instant,
     ) -> Result<ConnectionRecord, ClientError> {
-        self.read_delivery(Some(frame_due))
+        self.read_delivery(Some(&frame_due))
     }
 
     fn read_delivery(
         &mut self,
-        frame_due: Option<Instant>,
+        frame_due: Option<&dyn Fn() -> Instant>,
     ) -> Result<ConnectionRecord, ClientError> {
         self.select_read_mode(TerminalSurfaceReadMode::Delivery)?;
         self.collapse_unemitted_viewport(frame_due)?;
@@ -864,30 +864,30 @@ impl TerminalSurfaceAttachment {
         })
     }
 
-    /// Replaces an unemitted frame at the front with newer ones: those already
-    /// buffered, and with `frame_due` also those that arrive until then while
-    /// nothing else follows the frame.
+    /// Replaces an unemitted frame at the front with the newer ones already
+    /// buffered, and when frames are held also with those that arrive before
+    /// it is due.
     fn collapse_unemitted_viewport(
         &mut self,
-        frame_due: Option<Instant>,
+        frame_due: Option<&dyn Fn() -> Instant>,
     ) -> Result<(), ClientError> {
-        while self.front_is_unemitted_replaceable_viewport()
+        if !self.front_is_unemitted_replaceable_viewport() || self.deferred_delivery_error.is_some()
+        {
+            return Ok(());
+        }
+        self.collapse_complete_buffered_viewports()?;
+        let Some(frame_due) = frame_due else {
+            return Ok(());
+        };
+        let due = frame_due();
+        // Only a frame with nothing behind it waits.
+        while self.delivery_queue.len() == 1
+            && self.front_is_unemitted_replaceable_viewport()
             && self.deferred_delivery_error.is_none()
         {
-            self.collapse_complete_buffered_viewports()?;
-            let Some(frame_due) = frame_due else {
+            let step = self.connection.read_record_step(Some(due));
+            if self.absorb_step(step)?.is_none() {
                 return Ok(());
-            };
-            if self.delivery_queue.len() > 1
-                || self.deferred_delivery_error.is_some()
-                || !self.connection.wait_readable_until(frame_due)?
-            {
-                return Ok(());
-            }
-            match self.stage_next_delivery_blocking() {
-                Ok(()) => {}
-                Err(error) if error.code() == "hmux_transport_interrupted" => return Err(error),
-                Err(error) => self.deferred_delivery_error = Some(error),
             }
         }
         Ok(())
@@ -922,50 +922,57 @@ impl TerminalSurfaceAttachment {
             {
                 return Ok(());
             }
-            let record = match self.connection.read_record_if_complete_buffered() {
-                Ok(BufferedRecordRead::NotReady) => return Ok(()),
-                Ok(BufferedRecordRead::Ready(record)) => record,
-                Ok(BufferedRecordRead::Consumed {
-                    record,
-                    payload_bytes,
-                }) => {
-                    debug_assert!(payload_bytes <= DEFAULT_MAX_FRAME_BYTES);
-                    consumed_payload_bytes = consumed_payload_bytes.saturating_add(payload_bytes);
-                    let Some(record) = record else {
-                        continue;
-                    };
-                    record
-                }
-                Err(error) if self.viewport_frames.discard_incomplete() => {
-                    self.pending_delivery_parts.clear();
-                    self.deferred_delivery_error = Some(invalid_viewport_batch(format!(
-                        "viewport frame batch was interrupted by transport loss: {error}"
-                    )));
-                    return Ok(());
-                }
-                Err(error) if error.code() == "hmux_transport_interrupted" => return Err(error),
-                Err(error) => {
-                    self.deferred_delivery_error = Some(error);
-                    return Ok(());
-                }
+            let step = self.connection.read_record_step(None);
+            let Some(payload_bytes) = self.absorb_step(step)? else {
+                return Ok(());
             };
-            match self.stage_delivery_record(record) {
-                Ok(true)
-                    if self
-                        .delivery_queue
-                        .back()
-                        .is_some_and(|record| record.is_exit()) =>
-                {
-                    return Ok(());
-                }
-                Ok(_) => {}
-                Err(error) => {
-                    self.deferred_delivery_error = Some(error);
-                    return Ok(());
-                }
-            }
+            consumed_payload_bytes = consumed_payload_bytes.saturating_add(payload_bytes);
         }
         Ok(())
+    }
+
+    /// Stages what one reader step released behind an unemitted frame. Returns
+    /// the payload bytes it consumed, or `None` once there is nothing more to
+    /// collapse. A stream error waits until the staged records are delivered.
+    fn absorb_step(
+        &mut self,
+        step: Result<BufferedRecordRead, ClientError>,
+    ) -> Result<Option<usize>, ClientError> {
+        let (record, payload_bytes) = match step {
+            Ok(BufferedRecordRead::NotReady) => return Ok(None),
+            Ok(BufferedRecordRead::Ready(record)) => (Some(record), 0),
+            Ok(BufferedRecordRead::Consumed {
+                record,
+                payload_bytes,
+            }) => {
+                debug_assert!(payload_bytes <= DEFAULT_MAX_FRAME_BYTES);
+                (record, payload_bytes)
+            }
+            Err(error) if self.viewport_frames.discard_incomplete() => {
+                self.pending_delivery_parts.clear();
+                self.deferred_delivery_error = Some(invalid_viewport_batch(format!(
+                    "viewport frame batch was interrupted by transport loss: {error}"
+                )));
+                return Ok(None);
+            }
+            Err(error) if error.code() == "hmux_transport_interrupted" => return Err(error),
+            Err(error) => {
+                self.deferred_delivery_error = Some(error);
+                return Ok(None);
+            }
+        };
+        let Some(record) = record else {
+            return Ok(Some(payload_bytes));
+        };
+        if let Err(error) = self.stage_delivery_record(record) {
+            self.deferred_delivery_error = Some(error);
+            return Ok(None);
+        }
+        let exited = self
+            .delivery_queue
+            .back()
+            .is_some_and(TerminalSurfaceDelivery::is_exit);
+        Ok((!exited).then_some(payload_bytes))
     }
 
     /// Returns true once one complete logical delivery has been staged.

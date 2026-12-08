@@ -48,6 +48,6 @@ export function useStructuredTerminalWriterRetirement({
 		// Detaching the writer releases its width proposal on existing Hosts.
 		// A replacement starts at the tail: keep pinned views and pending work
 		// on their original attachment instead of losing history or receipts.
-		setAccess("read_only");
+		setAccess("hidden");
 	}, [workspaceActive, hasRetainedInteraction]);
 }

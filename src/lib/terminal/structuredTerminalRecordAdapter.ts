@@ -86,9 +86,8 @@ export interface StructuredTerminalRecordAttachment
 	extends HmuxStructuredTerminalAttachReceipt {
 	/** Installs the typed receipt before exposing its ordered initial records. */
 	startDelivery(): readonly StructuredTerminalCarrierRecord[];
-	/** Pulls exactly one decoded transition. Multipart records remain contiguous.
-	 * `hidden` is whether nobody can see the pane when the read starts. */
-	readRecord(hidden?: boolean): Promise<StructuredTerminalCarrierRecord>;
+	/** Pulls exactly one decoded transition. Multipart records remain contiguous. */
+	readRecord(): Promise<StructuredTerminalCarrierRecord>;
 }
 
 /** Resolves only the carrier. Both carriers decode once into the same bounded,
@@ -151,13 +150,12 @@ export async function attachStructuredTerminalRecords(
 	const initialDeadline =
 		Date.now() + STRUCTURED_TERMINAL_INITIAL_DELIVERY_TIMEOUT_MS;
 	for (let index = 0; index < initialDeliveryRecordCount; index += 1) {
-		const raw = await pullStructuredTerminalRecord(request, {
-			initial: {
-				timeoutMs: Math.max(0, initialDeadline - Date.now()),
-				expected: initialDeliveryRecordCount,
-				observed: index,
-			},
-		});
+		const raw = await pullStructuredTerminalRecord(
+			request,
+			Math.max(0, initialDeadline - Date.now()),
+			initialDeliveryRecordCount,
+			index,
+		);
 		const decoded = decoder.push(raw);
 		if (decoded) initialRecords.push(decoded);
 	}
@@ -182,14 +180,14 @@ export async function attachStructuredTerminalRecords(
 			}
 			return pending;
 		},
-		readRecord: async (hidden = false) => {
+		readRecord: async () => {
 			if (!deliveryStarted) {
 				throw new Error("structured_terminal_delivery_not_started");
 			}
 			if (import.meta.env.MODE === "perf") {
 				return readTimedTerminalRecord({
 					pull: (onResolved) =>
-						pullStructuredTerminalRecord(request, { hidden, onResolved }),
+						pullStructuredTerminalRecord(request, undefined, 0, 0, onResolved),
 					decode: (raw) => decoder.push(raw),
 					sampleSequence: () =>
 						terminalInputLatency.deliverySampleSequence(request.surfaceId),
@@ -198,7 +196,7 @@ export async function attachStructuredTerminalRecords(
 			}
 			for (;;) {
 				const decoded = decoder.push(
-					await pullStructuredTerminalRecord(request, { hidden }),
+					await pullStructuredTerminalRecord(request),
 				);
 				if (decoded) return decoded;
 			}
@@ -208,20 +206,10 @@ export async function attachStructuredTerminalRecords(
 
 async function pullStructuredTerminalRecord(
 	request: StructuredTerminalRecordAttachRequest,
-	{
-		hidden = false,
-		initial,
-		onResolved,
-	}: {
-		readonly hidden?: boolean;
-		/** Bounds one pull of the attach's counted initial delivery. */
-		readonly initial?: {
-			readonly timeoutMs: number;
-			readonly expected: number;
-			readonly observed: number;
-		};
-		readonly onResolved?: () => void;
-	},
+	timeoutMs?: number,
+	expectedInitialRecords = 0,
+	observedInitialRecords = 0,
+	onResolved?: () => void,
 ): Promise<ArrayBuffer> {
 	requireCurrentAttachment(request);
 	return new Promise<ArrayBuffer>((resolve, reject) => {
@@ -242,20 +230,20 @@ async function pullStructuredTerminalRecord(
 			return;
 		}
 		request.signal?.addEventListener("abort", onAbort, { once: true });
-		if (initial) {
+		if (timeoutMs !== undefined) {
 			timeout = setTimeout(
 				() =>
 					finish(
 						undefined,
 						new StructuredTerminalAttachInitialDeliveryTimeoutError(
-							initial.expected,
-							initial.observed,
+							expectedInitialRecords,
+							observedInitialRecords,
 						),
 					),
-				initial.timeoutMs,
+				timeoutMs,
 			);
 		}
-		void hmux.nextStructuredTerminalRecord(request.observerId, hidden).then(
+		void hmux.nextStructuredTerminalRecord(request.observerId).then(
 			(record) => {
 				if (import.meta.env.MODE === "perf" && !settled) onResolved?.();
 				finish(record);

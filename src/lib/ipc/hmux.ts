@@ -81,12 +81,17 @@ export interface HmuxStructuredTerminalAttachReceipt {
 	session?: HmuxSessionSummary;
 }
 
-export type HmuxStructuredTerminalAccess = "read_only" | "writer";
-/** What a structured attachment may see. A pane reads the viewport or also
- * writes; `semantic` follows the agent's state without its screen, so the
- * attachment delivers control records only. */
+/** How a pane attaches. A pane on screen is a `writer`. `hidden` keeps the
+ * picture of a pane nobody can see about a second old: it delivers only the
+ * newest frame, once a second, and every other record as it arrives. Showing
+ * the pane replaces a `hidden` attachment with a writer. */
+export type HmuxStructuredTerminalAccess = "hidden" | "writer";
+/** What a structured attachment may see. `read_only` delivers every record
+ * without writing; `semantic` follows the agent's state without its screen,
+ * so the attachment delivers control records only. */
 export type HmuxStructuredTerminalAttachAccess =
 	| HmuxStructuredTerminalAccess
+	| "read_only"
 	| "semantic";
 
 function parseExactSessionTerminationReceipt(
@@ -269,13 +274,10 @@ export const hmux = {
 			request.expectedFence.terminalEpoch,
 		);
 	},
-	/** `hidden` says nobody can see the pane: its frames then arrive about once
-	 * a second, newest only. Every other record arrives as before. */
-	nextStructuredTerminalRecord: (observerId: string, hidden: boolean) =>
+	nextStructuredTerminalRecord: (observerId: string) =>
 		invoke<ArrayBuffer>("hmux_structured_terminal_next", {
 			observerId,
 			webviewInstanceId: currentWebviewInstanceIdentity().instanceId,
-			hidden,
 		}),
 	detachStructuredTerminal: (observerId: string) =>
 		invoke<void>("hmux_structured_terminal_detach", { observerId }),

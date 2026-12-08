@@ -953,7 +953,7 @@ describe("StructuredTerminalView resize transaction", () => {
 			() => height,
 		);
 		await waitFor(() => expect(onRecords[0]).toBeTypeOf("function"));
-		expect(mocks.attach.mock.calls[0]?.[0].access).toBe("read_only");
+		expect(mocks.attach.mock.calls[0]?.[0].access).toBe("hidden");
 		await act(async () => {
 			onRecords[0]?.(
 				viewportFrameRecord({ texts: ["hello"] }).buffer as ArrayBuffer,
@@ -1012,7 +1012,7 @@ describe("StructuredTerminalView resize transaction", () => {
 		expect(mocks.detach).toHaveBeenCalledWith(structuredObserverId(1));
 		expect(mocks.attach.mock.calls[1]?.[0]).toMatchObject({
 			sessionId: "session-a",
-			access: "read_only",
+			access: "hidden",
 		});
 		await flushFrames();
 		mocks.send.mockClear();

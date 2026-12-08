@@ -5,17 +5,21 @@ use serde::Deserialize;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
-/// How often the WebView redraws a pane in a Space that is not on screen.
+/// How often a pane nobody can see gets a new picture.
 const HIDDEN_FRAME_INTERVAL: Duration = Duration::from_secs(1);
 
-/// The clock every hidden pane shares, so they wake the WebView together once
-/// per interval instead of once each.
+/// The clock all hidden panes share, so their frames reach the WebView
+/// together once per interval instead of once per pane.
 static HIDDEN_FRAME_CLOCK: LazyLock<Instant> = LazyLock::new(Instant::now);
 
 /// Time left from `elapsed` on the shared clock to its next tick.
 fn until_next_hidden_frame(elapsed: Duration) -> Duration {
     let into_tick = elapsed.as_nanos() % HIDDEN_FRAME_INTERVAL.as_nanos();
     HIDDEN_FRAME_INTERVAL - Duration::from_nanos(into_tick as u64)
+}
+
+fn next_hidden_frame_due() -> Instant {
+    Instant::now() + until_next_hidden_frame(HIDDEN_FRAME_CLOCK.elapsed())
 }
 
 /// Parses the UI's requested terminal authority once at the IPC boundary.
@@ -25,6 +29,9 @@ pub(crate) enum RequestedTerminalSurfaceAccess {
     /// Follows the agent's state without seeing its screen: a read-only
     /// attachment that delivers control records only.
     Semantic,
+    /// Keeps the picture of a pane nobody can see: a read-only attachment
+    /// that delivers the newest frame once per interval.
+    Hidden,
     ReadOnly,
     Writer,
 }
@@ -32,7 +39,7 @@ pub(crate) enum RequestedTerminalSurfaceAccess {
 impl RequestedTerminalSurfaceAccess {
     pub(crate) fn surface_access(self) -> TerminalSurfaceAccess {
         match self {
-            Self::Semantic | Self::ReadOnly => TerminalSurfaceAccess::ReadOnly,
+            Self::Semantic | Self::Hidden | Self::ReadOnly => TerminalSurfaceAccess::ReadOnly,
             Self::Writer => TerminalSurfaceAccess::Writer,
         }
     }
@@ -40,6 +47,7 @@ impl RequestedTerminalSurfaceAccess {
     pub(crate) fn delivery(self) -> StructuredTerminalDelivery {
         match self {
             Self::Semantic => StructuredTerminalDelivery::Control,
+            Self::Hidden => StructuredTerminalDelivery::HeldViewport,
             Self::ReadOnly | Self::Writer => StructuredTerminalDelivery::Viewport,
         }
     }
@@ -51,6 +59,9 @@ impl RequestedTerminalSurfaceAccess {
 pub(crate) enum StructuredTerminalDelivery {
     /// Terminal and control records, for a pane that presents the viewport.
     Viewport,
+    /// The same records, but a frame waits for the shared hidden tick and
+    /// newer frames replace it. No other record waits.
+    HeldViewport,
     /// Control records only. Terminal records are still applied by the
     /// client, which keeps semantic state ordered, but never cross IPC.
     Control,
@@ -63,25 +74,19 @@ impl StructuredTerminalDelivery {
         surface: &TerminalSurfaceAttachment,
     ) -> &[Vec<u8>] {
         match self {
-            Self::Viewport => surface.initial_delivery_records(),
+            Self::Viewport | Self::HeldViewport => surface.initial_delivery_records(),
             Self::Control => &[],
         }
     }
 
-    /// Blocks for the next record this delivery forwards. While its pane is
-    /// `hidden`, frames wait for the shared tick and only the newest is
-    /// forwarded; every other record is forwarded as it arrives.
+    /// Blocks for the next record this delivery forwards.
     pub(crate) fn read(
         self,
         surface: &mut TerminalSurfaceAttachment,
-        hidden: bool,
     ) -> Result<ConnectionRecord, ClientError> {
         match self {
-            Self::Viewport if hidden => {
-                let wait = until_next_hidden_frame(HIDDEN_FRAME_CLOCK.elapsed());
-                surface.read_delivery_record_held_until(Instant::now() + wait)
-            }
             Self::Viewport => surface.read_delivery_record(),
+            Self::HeldViewport => surface.read_held_delivery_record(next_hidden_frame_due),
             Self::Control => surface.read_control_record().map(ConnectionRecord::Control),
         }
     }
@@ -99,6 +104,11 @@ mod tests {
                 "\"semantic\"",
                 TerminalSurfaceAccess::ReadOnly,
                 StructuredTerminalDelivery::Control,
+            ),
+            (
+                "\"hidden\"",
+                TerminalSurfaceAccess::ReadOnly,
+                StructuredTerminalDelivery::HeldViewport,
             ),
             (
                 "\"read_only\"",
@@ -125,7 +135,7 @@ mod tests {
         for elapsed in [ms(3_001), ms(3_400), ms(3_999)] {
             assert_eq!(elapsed + until_next_hidden_frame(elapsed), ms(4_000));
         }
-        // A read that starts on a tick waits for the next one.
+        // A frame that arrives on a tick waits for the next one.
         assert_eq!(until_next_hidden_frame(ms(4_000)), HIDDEN_FRAME_INTERVAL);
     }
 }

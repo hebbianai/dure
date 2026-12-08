@@ -149,8 +149,8 @@ export async function runRecoveryAdmissionProbe() {
 				active -= 1;
 			}
 		};
-		hmux.nextStructuredTerminalRecord = (observerId, hidden) => {
-			const original = originalNext(observerId, hidden);
+		hmux.nextStructuredTerminalRecord = (observerId) => {
+			const original = originalNext(observerId);
 			const close = closures.get(observerId);
 			return close ? Promise.race([original, close.promise]) : original;
 		};

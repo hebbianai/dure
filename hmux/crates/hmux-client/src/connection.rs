@@ -695,7 +695,7 @@ impl From<AcceptedRecord> for ConnectionRecord {
 
 #[cfg(feature = "terminal-state-stream")]
 pub(crate) enum BufferedRecordRead {
-    /// No complete carrier payload is buffered and nothing was consumed.
+    /// No carrier payload was available and nothing was consumed.
     NotReady,
     /// A reducer-staged semantic control was ready without another carrier
     /// payload being consumed.
@@ -998,26 +998,15 @@ impl LocalConnection {
         }
     }
 
-    /// Whether a carrier frame could begin before `deadline`. Consumes nothing.
+    /// Advances at most one reducer step. Without `wait_until` it takes only a
+    /// payload whose bytes are all buffered; with it, it waits that long for a
+    /// payload to begin and then reads it whole. A consumed payload reports its
+    /// exact length even when it only stages a future semantic control and
+    /// releases no record yet.
     #[cfg(feature = "terminal-state-stream")]
-    pub(crate) fn wait_readable_until(&mut self, deadline: Instant) -> Result<bool, ClientError> {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Ok(false);
-        }
-        match self.reader.wait_readable(Some(remaining)) {
-            Ok(()) => Ok(true),
-            Err(TransportError::FirstByteTimeout) => Ok(false),
-            Err(error) => Err(error.into()),
-        }
-    }
-
-    /// Advances at most one reducer step without waiting for carrier bytes.
-    /// A consumed payload reports its exact length even when it only stages a
-    /// future semantic control and releases no record yet.
-    #[cfg(feature = "terminal-state-stream")]
-    pub(crate) fn read_record_if_complete_buffered(
+    pub(crate) fn read_record_step(
         &mut self,
+        wait_until: Option<Instant>,
     ) -> Result<BufferedRecordRead, ClientError> {
         let Some(terminal_protocol) = self.terminal_protocol else {
             return Ok(BufferedRecordRead::NotReady);
@@ -1033,8 +1022,25 @@ impl LocalConnection {
                 Box::new(body),
             )));
         }
-        let Some(payload) = self.try_read_one_complete_payload(&codec, self.completion_timeout)?
-        else {
+        let payload = match wait_until {
+            None => self.try_read_one_complete_payload(&codec, self.completion_timeout)?,
+            Some(wait_until) => {
+                let remaining = wait_until.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Ok(BufferedRecordRead::NotReady);
+                }
+                match self.reader.wait_readable(Some(remaining)) {
+                    Ok(()) => {}
+                    Err(TransportError::FirstByteTimeout) => {
+                        return Ok(BufferedRecordRead::NotReady);
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+                let payload = self.read_one_payload(&codec, self.completion_timeout)?;
+                Some(payload.ok_or_else(transport_closed)?)
+            }
+        };
+        let Some(payload) = payload else {
             return Ok(BufferedRecordRead::NotReady);
         };
         let payload_bytes = payload.len();

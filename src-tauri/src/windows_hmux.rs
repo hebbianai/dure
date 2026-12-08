@@ -871,7 +871,7 @@ impl WindowsSurface {
         Ok(PullLease(&self.active_pull))
     }
 
-    fn next_record(&self, hidden: bool) -> Result<Vec<u8>, String> {
+    fn next_record(&self) -> Result<Vec<u8>, String> {
         let _lease = self.enter_pull()?;
         if self.ended.load(Ordering::Acquire) {
             return Err("hmux_structured_pull_ended: terminal stream ended".to_string());
@@ -886,7 +886,7 @@ impl WindowsSurface {
         let surface = pull.surface.as_mut().ok_or_else(|| {
             "hmux_structured_pull_retired: terminal surface is detached".to_string()
         })?;
-        match self.delivery.read(surface, hidden) {
+        match self.delivery.read(surface) {
             Ok(ConnectionRecord::TerminalState(record)) => Ok(record),
             Ok(ConnectionRecord::Control(body)) => {
                 let (record, terminal) = encode_control(body.as_ref())?;
@@ -1420,7 +1420,6 @@ impl WindowsHmuxState {
         &self,
         observer_id: &str,
         webview_instance_id: &str,
-        hidden: bool,
     ) -> Result<Vec<u8>, String> {
         validate_identifier("observer id", observer_id)?;
         validate_identifier("webview instance id", webview_instance_id)?;
@@ -1431,7 +1430,7 @@ impl WindowsHmuxState {
                     .to_string(),
             );
         }
-        surface.next_record(hidden)
+        surface.next_record()
     }
 
     fn structured_terminal_upstream(
@@ -2237,11 +2236,10 @@ pub(crate) async fn hmux_structured_terminal_next(
     state: State<'_, Arc<WindowsHmuxState>>,
     observer_id: String,
     webview_instance_id: String,
-    hidden: bool,
 ) -> Result<Response, String> {
     let state = Arc::clone(state.inner());
     let record = tauri::async_runtime::spawn_blocking(move || {
-        state.next_structured_terminal_record(&observer_id, &webview_instance_id, hidden)
+        state.next_structured_terminal_record(&observer_id, &webview_instance_id)
     })
     .await
     .map_err(|error| format!("read Windows structured terminal task failed: {error}"))??;
@@ -2807,7 +2805,7 @@ mod tests {
         let (sender, receiver) = mpsc::sync_channel(1);
         let pull = std::thread::spawn(move || {
             let result = state_for_pull
-                .next_structured_terminal_record(&observer_for_pull, &webview_for_pull, false);
+                .next_structured_terminal_record(&observer_for_pull, &webview_for_pull);
             let _ = sender.send(result);
         });
         match receiver.recv_timeout(timeout) {

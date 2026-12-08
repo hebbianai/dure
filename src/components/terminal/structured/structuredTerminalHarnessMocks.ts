@@ -59,8 +59,6 @@ export const mocks = {
 	windowFocused: true,
 	terminalFontSize: 14, terminalLineHeight: 1.25,
 	windowFocusListeners: new Set<(focused: boolean) => void>(),
-	/** The `hidden` flag of every record read, in order. */
-	pullHidden: [] as boolean[],
 	pullRecords: new Map<string, ArrayBuffer[]>(),
 	pullWaiters: new Map<
 		string,

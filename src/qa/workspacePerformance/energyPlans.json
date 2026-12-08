@@ -7,7 +7,7 @@
 		"clientTimeoutMs": 900000
 	},
 	"hidden_spaces": {
-		"modes": ["shown_only", "every_frame", "held", "every_frame", "held"],
+		"modes": ["unvisited", "every_frame", "held", "every_frame", "held"],
 		"settleMs": 8000,
 		"windowMs": 30000,
 		"edgeHoldMs": 3000,
