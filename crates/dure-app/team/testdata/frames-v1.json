@@ -8,7 +8,7 @@
   "frames": [
     { "name": "the host opens a device's session", "side": "host", "is": "open", "text": "{\"frame\":\"open\",\"uses\":17}" },
     { "name": "the host opens an invite's session", "side": "host", "is": "open", "text": "{\"frame\":\"open\"}" },
-    { "name": "the host is too busy", "side": "host", "is": "refused", "text": "{\"frame\":\"refused\",\"document\":{\"refused\":\"busy\",\"retryAfterMs\":2000}}" },
+    { "name": "the host is too busy", "side": "host", "is": "refused", "text": "{\"frame\":\"refused\",\"document\":{\"refused\":\"busy\",\"why\":{\"retryAfterMs\":2000}}}" },
     { "name": "a question", "side": "device", "is": "query", "text": "{\"frame\":\"query\",\"requires\":[\"conversations.read.v1\"],\"document\":{\"read\":\"timeline\",\"conversation\":\"general\",\"range\":{\"before\":9},\"limit\":50}}" },
     { "name": "its answer", "side": "host", "is": "answer", "text": "{\"frame\":\"answer\",\"document\":{\"answer\":\"example\"}}" },
     { "name": "a change", "side": "device", "is": "command", "text": "{\"frame\":\"command\",\"requires\":[\"messages.post.v1\"],\"document\":{\"do\":\"post\",\"conversation\":\"general\",\"thread\":4,\"body\":\"hello\",\"mentions\":[\"prn-theo\"],\"clientId\":\"c-1\"}}" },

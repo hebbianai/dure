@@ -267,16 +267,16 @@ fn ended_by(error: ClientError) -> Ended {
     }
 }
 
-/// Whether a refusal is a busy host's (D0 11, `busy { retryAfterMs }`).
-/// The wait alone says so too, as a host that only asks to come back later.
+/// Whether a refusal is a busy host's: `{ "refused": "busy", "why": {
+/// "retryAfterMs" } }` (D0 11, the core's written form).
 fn busy(document: &Value) -> bool {
     document.get("refused").and_then(Value::as_str) == Some("busy")
-        || document.get("retryAfterMs").is_some()
 }
 
 /// The wait a busy host asked for, when it is a number of milliseconds.
 fn retry_after(document: &Value) -> Option<Duration> {
     document
+        .get("why")?
         .get("retryAfterMs")?
         .as_u64()
         .map(Duration::from_millis)

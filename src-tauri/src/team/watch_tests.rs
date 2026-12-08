@@ -135,7 +135,7 @@ fn a_busy_host_is_asked_again_no_sooner_than_it_said() {
         signs: true,
         opened: None,
         ended: Err(refusal(
-            json!({ "refused": "busy", "retryAfterMs": 30_000 }),
+            json!({ "refused": "busy", "why": { "retryAfterMs": 30_000 } }),
         )),
     });
     // Busy, with a wait that is no number of milliseconds.
@@ -143,7 +143,7 @@ fn a_busy_host_is_asked_again_no_sooner_than_it_said() {
         signs: true,
         opened: None,
         ended: Err(refusal(
-            json!({ "refused": "busy", "retryAfterMs": "soon" }),
+            json!({ "refused": "busy", "why": { "retryAfterMs": "soon" } }),
         )),
     });
     // Busy, without a wait.
@@ -224,6 +224,19 @@ fn a_save_that_fails_is_tried_again() {
     assert_eq!(end, WatchEnd::Refused(revoked()));
     assert_eq!(waits, 1);
     assert_eq!(host.seen().len(), 1);
+}
+
+#[test]
+fn only_a_busy_host_is_asked_again() {
+    let member = member();
+    let host = TestHost::new(&member.organizations, []);
+    // A wait beside any other refusal changes nothing: the host ended it.
+    let frozen = json!({ "refused": "frozen", "why": { "retryAfterMs": 1000 } });
+    host.then_watch(streams(1, vec![Err(refusal(frozen.clone()))]));
+
+    let watched = watch(&member, &host, &WatchStop::default(), |_| true);
+    assert_eq!(watched.end, WatchEnd::Refused(frozen));
+    assert!(watched.waits.is_empty());
 }
 
 #[test]
