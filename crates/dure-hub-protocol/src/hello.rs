@@ -34,14 +34,13 @@ pub struct HubHello {
     pub request: HubRequest,
     /// The hub may tell this phone that it was removed (#1413).
     ///
-    /// The telling is a TLS `close_notify` before any acknowledgement, sent
-    /// for a token that is not on the hub's device list. A phone that sets
-    /// this field reads it as "this computer removed me" and drops only that
-    /// computer and the servers it alone granted (#1418). Phones released
-    /// before this field (0.1.9 and earlier) drop every paired server on that
-    /// close. Other clients set
-    /// nothing. Neither gets the notice: like before it, they hear what an
-    /// unreachable computer says. Older hubs ignore the field.
+    /// The telling is a TLS `close_notify` before any acknowledgement, for a
+    /// token the hub removed. The phone app sets this field. When opening a
+    /// computer gets that answer, it drops what that computer gave it and
+    /// keeps what other computers granted (#1418). Phones released before this
+    /// field (0.1.9 and earlier) drop every paired server on that close, and
+    /// other clients set nothing: neither gets the notice, and both hear what
+    /// an unreachable computer says. Older hubs ignore the field.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub removal_notice: bool,
 }

@@ -115,7 +115,7 @@ fn start_hub(devices: Vec<identity::DeviceToken>) -> Hub {
     let handle = std::thread::spawn(move || {
         let (stream, _) = socket.accept().map_err(|error| error.to_string())?;
         let mut tls = listener::accept_tls(stream, config).map_err(|error| error.to_string())?;
-        match listener::read_hello(&mut tls, &devices) {
+        match listener::read_hello(&mut tls, &devices.into()) {
             Ok(hello) => {
                 let device = hello.device.clone();
                 listener::write_ack(&mut tls, &device).map_err(|error| error.to_string())?;

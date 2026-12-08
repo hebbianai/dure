@@ -104,7 +104,7 @@ impl TestHub {
     /// just past the acknowledgement.
     pub fn ask(&self, request: HubRequest) -> PhoneStream {
         let mut tls = self.connect();
-        tls.write_all(&hello::encode_hello_for(self.token(), request).unwrap())
+        tls.write_all(&hello::encode_phone_hello_for(self.token(), request).unwrap())
             .unwrap();
         tls.flush().unwrap();
         hello::read_ack(&mut tls).unwrap();

@@ -131,14 +131,11 @@ impl HubClientError {
 impl From<HelloError> for HubClientError {
     fn from(error: HelloError) -> Self {
         match error {
-            // 허브는 받아들이지 않은 기기에 **아무 말도 하지 않고** 끊는다
-            // (그쪽 `listener` 모듈 주석: 이유를 나누면 붙어 보는 것만으로 어떤
-            // 기기가 등록돼 있는지 알 수 있다). 한 바이트도 오지 않은 채 닫힌
-            // 것은 그러므로 **거절**이다.
-            // Over TLS that clean close is the hub's `close_notify`
-            // (`end_unaccepted` in its listener), sent only because this
-            // phone's greeting asks for it (`removal_notice`). A connection
-            // that merely ends reads as `Truncated` below.
+            // A clean close before any answer is the hub's TLS `close_notify`
+            // (`end_unaccepted` in its listener). It sends it, with no reason,
+            // only for a token it removed and only because this phone's
+            // greeting asks (`removal_notice`). Every other refusal ends the
+            // connection without it, which reads as `Truncated` below.
             HelloError::Frame(FrameError::Closed) => Self::Refused,
             // 시간 초과와 중간 끊김은 거절이 아니다. 여기를 `Refused` 로 뭉치면,
             // 핸드셰이크 직후 와이파이를 벗어난 사용자에게 "이 기기가

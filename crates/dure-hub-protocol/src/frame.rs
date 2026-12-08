@@ -38,7 +38,7 @@ pub enum FrameError {
     /// 보러 보낸다 — 또는 그 반대로, 잠깐 끊긴 사람에게 재페어링을 시킨다.
     ///
     /// Over TLS a clean close is `close_notify`. The hub sends it only for a
-    /// token it does not know, and only to a phone whose greeting asked for it
+    /// token it removed, and only to a phone whose greeting asked for it
     /// (`HubHello::removal_notice`). A session that merely ends is
     /// [`Self::Truncated`].
     Closed,
