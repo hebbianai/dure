@@ -1426,6 +1426,30 @@
       "inv1..e22e538530b6d9df1c1ca8c6bf00cf02b534ff035fefcc06375a3f29dd766960441a0a9b1eadc07f5abc9668489189b8a3396b50905d060ee33c39d6132bb60a"
     ]
   },
+  "weakKeys": {
+    "refused": [
+      "0100000000000000000000000000000000000000000000000000000000000000",
+      "0100000000000000000000000000000000000000000000000000000000000080",
+      "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "0000000000000000000000000000000000000000000000000000000000000000",
+      "0000000000000000000000000000000000000000000000000000000000000080",
+      "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+      "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85",
+      "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+      "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa",
+      "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    ],
+    "forged": {
+      "key": "0100000000000000000000000000000000000000000000000000000000000000",
+      "signature": "58666666666666666666666666666666666666666666666666666666666666660100000000000000000000000000000000000000000000000000000000000000"
+    }
+  },
   "log": [
     {
       "entry": "member",
@@ -1538,17 +1562,49 @@
       "result": "out_of_order"
     },
     {
-      "case": "a number the log has",
+      "case": "an entry the log has",
+      "held": 4,
+      "entry": {
+        "entry": "member",
+        "seq": 4,
+        "prev": "e621240578da84bd1829ec464f8828798934e8d4a78d5b85c406bd6c5e831988",
+        "by": "prn-mina",
+        "principal": "prn-zoe",
+        "personKey": "0f66a3d9e80511d39defe473274e5580a8631fd2c0e43e0aaa73f8cb79e5e2ee",
+        "role": "organization.viewer",
+        "handle": "zoe",
+        "displayName": "Zoe",
+        "signature": "765703081b587ad5c60a4a9d882a45fc5f0ef38783334e8b9419e6b79cee226e7ac7207d891030cecfae6bf7a2692e7ed99eeae7aaa24d22467d15a72e49e802"
+      },
+      "result": "held"
+    },
+    {
+      "case": "another entry where the log has one",
       "held": 4,
       "entry": {
         "entry": "removal",
         "seq": 4,
+        "prev": "e621240578da84bd1829ec464f8828798934e8d4a78d5b85c406bd6c5e831988",
+        "by": "prn-mina",
+        "principal": "prn-theo",
+        "personKey": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+        "atMs": 1796700000000,
+        "signature": "e88291b59c72718d5fe7f1f01524333c99b3ffd21da70e41b457e762344dfff53e73d51fb30911d71eef8efea307c2bf888bcc0f8621d2a58cfc8c381a430c09"
+      },
+      "result": "out_of_order"
+    },
+    {
+      "case": "number zero",
+      "held": 4,
+      "entry": {
+        "entry": "removal",
+        "seq": 0,
         "prev": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07",
         "by": "prn-mina",
         "principal": "prn-ada",
         "personKey": "9f829f87a97d6bea9c3f220c052f9ac72b186f024f22e056279a26813e531200",
         "atMs": 1796700000000,
-        "signature": "4a635b86fb15bf00637f1d5a7da12b895e63f76a492add92a797f01cda4a78f3ef41de4cf7c2b4709a701a111a76e3d0671cdbbbb65db1a27056bae5b726dd00"
+        "signature": "4db84784c82df45a0835fe2de45313f5d4b1df1330d37ef60f8487d26650a97ff3c8ce992d1ae45aac7c283394914c61e4a4088ae6653d0882688dc5e3b1b70b"
       },
       "result": "out_of_order"
     },
@@ -1566,6 +1622,51 @@
         "signature": "3b238518c357efb9dc37d39e74a1c94bc173b874fac2d5c05cceef4d1518a41301f3620aa7befe761c61c10543492d04d438865a6aa11e2af8c6457e10069108"
       },
       "result": "other_history"
+    },
+    {
+      "case": "the next entry of a fork",
+      "held": 4,
+      "entry": {
+        "entry": "leave",
+        "seq": 5,
+        "prev": "5b9fa07e801ff1f42f90d4ac06f6f90cad9d42df06a24f28dc827c1a72ad7b20",
+        "principal": "prn-ada",
+        "personKey": "9f829f87a97d6bea9c3f220c052f9ac72b186f024f22e056279a26813e531200",
+        "atMs": 1796700000000,
+        "signature": "776c51ee3ec102a3ed88cebdf1a28783e171539679ffca483f4167ef3e197989fd7b7a1697c2ea8a35d8a4ceeea03a8fdb9d8d1a6a4b261512e0467ea6491201"
+      },
+      "result": "other_history"
+    },
+    {
+      "case": "the same, further back",
+      "held": 6,
+      "entry": {
+        "entry": "leave",
+        "seq": 5,
+        "prev": "5b9fa07e801ff1f42f90d4ac06f6f90cad9d42df06a24f28dc827c1a72ad7b20",
+        "principal": "prn-ada",
+        "personKey": "9f829f87a97d6bea9c3f220c052f9ac72b186f024f22e056279a26813e531200",
+        "atMs": 1796700000000,
+        "signature": "776c51ee3ec102a3ed88cebdf1a28783e171539679ffca483f4167ef3e197989fd7b7a1697c2ea8a35d8a4ceeea03a8fdb9d8d1a6a4b261512e0467ea6491201"
+      },
+      "result": "other_history"
+    },
+    {
+      "case": "a certificate for a key under which anyone can sign",
+      "held": 3,
+      "entry": {
+        "entry": "member",
+        "seq": 4,
+        "prev": "e621240578da84bd1829ec464f8828798934e8d4a78d5b85c406bd6c5e831988",
+        "by": "prn-mina",
+        "principal": "prn-zoe",
+        "personKey": "0100000000000000000000000000000000000000000000000000000000000000",
+        "role": "organization.member",
+        "handle": "zoe",
+        "displayName": "Zoe",
+        "signature": "dcde7282952236f7d91cda29a3a6720aa4cc0dada3d2b344186ed9c56545413250173e1cdf268f2faff202e74794731917ad3e3cf92a007a328f05caa1fca209"
+      },
+      "result": "unknown_change"
     },
     {
       "case": "a first entry for another key than the root's",
@@ -2151,6 +2252,48 @@
         "by": "mdev-mina1",
         "revision": 0,
         "value": "3ffd854f090c58d9ae127e960788da2f3a58e731326c8c174cb2c1cef44dffc72e4a51e952c9ddac337697d30c39970d60dba5d2c4652af54ccf39cb9a7bbd05"
+      },
+      "result": "verified"
+    },
+    {
+      "case": "an author whose own entry is the newest one they name",
+      "held": 4,
+      "devices": [
+        {
+          "principal": "prn-theo",
+          "device": "mdev-theo1",
+          "deviceKey": "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
+          "deviceKind": "desktop",
+          "keystoreClass": "os_bound",
+          "signature": "a83618f6d929f5930fd29675f61aa37d74b55aa3993dbce6712fe66d7ba8e13e8f74889890d0bc92005194aa9c5e325f8c40e882cd700e6b2080841d2904fe09"
+        }
+      ],
+      "message": {
+        "principal": "prn-theo",
+        "device": "mdev-theo1",
+        "clientId": "c-0001",
+        "place": {
+          "conversation": "cnv-general",
+          "kind": "channel",
+          "visibility": "open",
+          "parties": []
+        },
+        "head": {
+          "seq": 3,
+          "hash": "e621240578da84bd1829ec464f8828798934e8d4a78d5b85c406bd6c5e831988"
+        },
+        "threadRoot": null,
+        "sentAtMs": 1796700000000,
+        "body": "Shipping at 3.\nOK?",
+        "mentions": [
+          "prn-mina",
+          "prn-ada"
+        ]
+      },
+      "signature": {
+        "by": "mdev-theo1",
+        "revision": 0,
+        "value": "40f770cd788ff74a75a55080c7ea715e03c4c95c2777f086447848c69622ba85aef9febf83d964a86ad5600e52790f4deed4916e8bc2cffc75412947bde36509"
       },
       "result": "verified"
     },
@@ -3144,6 +3287,96 @@
       "result": "signature"
     },
     {
+      "case": "a direct message between two others",
+      "held": 4,
+      "devices": [
+        {
+          "principal": "prn-theo",
+          "device": "mdev-theo1",
+          "deviceKey": "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
+          "deviceKind": "desktop",
+          "keystoreClass": "os_bound",
+          "signature": "a83618f6d929f5930fd29675f61aa37d74b55aa3993dbce6712fe66d7ba8e13e8f74889890d0bc92005194aa9c5e325f8c40e882cd700e6b2080841d2904fe09"
+        }
+      ],
+      "message": {
+        "principal": "prn-theo",
+        "device": "mdev-theo1",
+        "clientId": "c-0001",
+        "place": {
+          "conversation": "cnv-dm-7",
+          "kind": "dm",
+          "visibility": "private",
+          "parties": [
+            "prn-mina",
+            "prn-zoe"
+          ]
+        },
+        "head": {
+          "seq": 4,
+          "hash": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07"
+        },
+        "threadRoot": null,
+        "sentAtMs": 1796700000000,
+        "body": "Shipping at 3.\nOK?",
+        "mentions": [
+          "prn-mina",
+          "prn-ada"
+        ]
+      },
+      "signature": {
+        "by": "mdev-theo1",
+        "revision": 0,
+        "value": "50f04d8116e2d64edbcc34b6a461903af18f362a0518ec1a4c48a6b6560e3e5f98e04a1d78a3172a8c47aa39c9d54a6ba07001e403a7310c873357815d568904"
+      },
+      "result": "no_form"
+    },
+    {
+      "case": "a direct message with one party twice",
+      "held": 4,
+      "devices": [
+        {
+          "principal": "prn-theo",
+          "device": "mdev-theo1",
+          "deviceKey": "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
+          "deviceKind": "desktop",
+          "keystoreClass": "os_bound",
+          "signature": "a83618f6d929f5930fd29675f61aa37d74b55aa3993dbce6712fe66d7ba8e13e8f74889890d0bc92005194aa9c5e325f8c40e882cd700e6b2080841d2904fe09"
+        }
+      ],
+      "message": {
+        "principal": "prn-theo",
+        "device": "mdev-theo1",
+        "clientId": "c-0001",
+        "place": {
+          "conversation": "cnv-dm-7",
+          "kind": "dm",
+          "visibility": "private",
+          "parties": [
+            "prn-theo",
+            "prn-theo"
+          ]
+        },
+        "head": {
+          "seq": 4,
+          "hash": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07"
+        },
+        "threadRoot": null,
+        "sentAtMs": 1796700000000,
+        "body": "Shipping at 3.\nOK?",
+        "mentions": [
+          "prn-mina",
+          "prn-ada"
+        ]
+      },
+      "signature": {
+        "by": "mdev-theo1",
+        "revision": 0,
+        "value": "72c2dce98982c18ea75bd03cbb9d7c5be8392d21cbb48923d692ed3495f77e080af8d82d4d79f213a91dba1686b435f1275e4aa50732a10f8828ab7124634e01"
+      },
+      "result": "no_form"
+    },
+    {
       "case": "a message as posted that claims the time of an edit",
       "held": 4,
       "devices": [
@@ -3593,6 +3826,118 @@
       },
       "inviteKey": "ec172b93ad5e563bf4932c70e1245034c35467ef2efd4d64ebf819683467e2bf",
       "inviter": "prn-ada"
+    },
+    {
+      "case": "a third owner whom the second let in invites",
+      "owners": [
+        {
+          "entry": "member",
+          "seq": 1,
+          "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+          "by": "prn-mina",
+          "principal": "prn-mina",
+          "personKey": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+          "role": "organization.owner",
+          "handle": "mina",
+          "displayName": "Mina",
+          "signature": "0705d4fe3160173e980bd2d939c505e044730634ae7ffa802ce5616319bdab7af73cddcbc8749f118ba59ae84d313a85468d0aac8024a115a6513f0e06a0070c"
+        },
+        {
+          "entry": "member",
+          "seq": 2,
+          "prev": "6b5e3787535cd4c050fd8c8334b686d53131301cd304a44e3ee68a3830308300",
+          "by": "prn-mina",
+          "principal": "prn-ada",
+          "personKey": "9f829f87a97d6bea9c3f220c052f9ac72b186f024f22e056279a26813e531200",
+          "role": "organization.owner",
+          "handle": "ada",
+          "displayName": "Ada",
+          "signature": "286e44aabbfc1f30945a0fe895a76a6c4d17972496fa6246ac0fc3cefa0278f4f4457fa759e28ea04c924b5c271e3e21f4997a2a140f406b3dd97e6eb3676504"
+        },
+        {
+          "entry": "member",
+          "seq": 3,
+          "prev": "d77494269367e54cc9ab22c337bccee9a3cc3515423a9157cf2806645d8bc389",
+          "by": "prn-ada",
+          "principal": "prn-zoe",
+          "personKey": "0f66a3d9e80511d39defe473274e5580a8631fd2c0e43e0aaa73f8cb79e5e2ee",
+          "role": "organization.owner",
+          "handle": "zoe",
+          "displayName": "Zoe",
+          "signature": "d13c9f64dd7980b8552366165d98aa6f5f31eb5acac75a11aeac4d533ea3222771d802dad2f9fe8e8bd59da4fdc78a13c875438223264ca3a5e471a2c5e8740f"
+        }
+      ],
+      "invite": {
+        "by": "prn-zoe",
+        "key": "ec172b93ad5e563bf4932c70e1245034c35467ef2efd4d64ebf819683467e2bf",
+        "role": "organization.member",
+        "conversations": [
+          "cnv-general",
+          "cnv-b",
+          "cnv-ab",
+          "cnv-b"
+        ],
+        "expiresAtMs": 1796786400000,
+        "signature": "c5a3d623f47dcad9c6b63978c79b24832bac2f17c703118713aa094bac4511205668f55faf6c04774e7aa788deb4040b5306bf1d5dc2c3d8d8b9bd9d9780970c"
+      },
+      "inviteKey": "ec172b93ad5e563bf4932c70e1245034c35467ef2efd4d64ebf819683467e2bf",
+      "inviter": "prn-zoe"
+    },
+    {
+      "case": "a third owner whom the creator let in invites",
+      "owners": [
+        {
+          "entry": "member",
+          "seq": 1,
+          "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+          "by": "prn-mina",
+          "principal": "prn-mina",
+          "personKey": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+          "role": "organization.owner",
+          "handle": "mina",
+          "displayName": "Mina",
+          "signature": "0705d4fe3160173e980bd2d939c505e044730634ae7ffa802ce5616319bdab7af73cddcbc8749f118ba59ae84d313a85468d0aac8024a115a6513f0e06a0070c"
+        },
+        {
+          "entry": "member",
+          "seq": 2,
+          "prev": "6b5e3787535cd4c050fd8c8334b686d53131301cd304a44e3ee68a3830308300",
+          "by": "prn-mina",
+          "principal": "prn-ada",
+          "personKey": "9f829f87a97d6bea9c3f220c052f9ac72b186f024f22e056279a26813e531200",
+          "role": "organization.owner",
+          "handle": "ada",
+          "displayName": "Ada",
+          "signature": "286e44aabbfc1f30945a0fe895a76a6c4d17972496fa6246ac0fc3cefa0278f4f4457fa759e28ea04c924b5c271e3e21f4997a2a140f406b3dd97e6eb3676504"
+        },
+        {
+          "entry": "member",
+          "seq": 3,
+          "prev": "d77494269367e54cc9ab22c337bccee9a3cc3515423a9157cf2806645d8bc389",
+          "by": "prn-mina",
+          "principal": "prn-zoe",
+          "personKey": "0f66a3d9e80511d39defe473274e5580a8631fd2c0e43e0aaa73f8cb79e5e2ee",
+          "role": "organization.owner",
+          "handle": "zoe",
+          "displayName": "Zoe",
+          "signature": "e95f84810bffb5d6054448ea22429b7d83f38bd745d599b4d92389015085a3435812edbc9eacd6dc2bd1c84735a2a1be1be8d5762d90ca8ed89e85931297b108"
+        }
+      ],
+      "invite": {
+        "by": "prn-zoe",
+        "key": "ec172b93ad5e563bf4932c70e1245034c35467ef2efd4d64ebf819683467e2bf",
+        "role": "organization.member",
+        "conversations": [
+          "cnv-general",
+          "cnv-b",
+          "cnv-ab",
+          "cnv-b"
+        ],
+        "expiresAtMs": 1796786400000,
+        "signature": "c5a3d623f47dcad9c6b63978c79b24832bac2f17c703118713aa094bac4511205668f55faf6c04774e7aa788deb4040b5306bf1d5dc2c3d8d8b9bd9d9780970c"
+      },
+      "inviteKey": "ec172b93ad5e563bf4932c70e1245034c35467ef2efd4d64ebf819683467e2bf",
+      "inviter": "prn-zoe"
     },
     {
       "case": "nobody",
@@ -4413,6 +4758,11 @@
       "signature": "e20b028618a5860c9b072f2e043630c1e6b8a1f1da7f5f1bf8cd445229e74bb3891b1954d3578d2aefaa00c4f2ae79a7d0c2df4d61c72880647f6c61edeca80e"
     },
     {
+      "by": "mina",
+      "input": "00000013647572652d7465616d2d72656d6f76616c3a310000000a6f72672d686172626f7200000008000000000000000400000020e621240578da84bd1829ec464f8828798934e8d4a78d5b85c406bd6c5e8319880000000870726e2d6d696e610000000870726e2d7468656f000000203d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c00000008000001a253aa4f00",
+      "signature": "e88291b59c72718d5fe7f1f01524333c99b3ffd21da70e41b457e762344dfff53e73d51fb30911d71eef8efea307c2bf888bcc0f8621d2a58cfc8c381a430c09"
+    },
+    {
       "by": "ada",
       "input": "00000012647572652d7465616d2d6d656d6265723a310000000a6f72672d686172626f72000000080000000000000005000000208f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf070000000770726e2d6164610000000770726e2d6e657700000020fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025000000136f7267616e697a6174696f6e2e6d656d626572000000046d696e61000000044d696e61",
       "signature": "6c6d4930c22077efe81584e438875e56200d7980dded52a8db398c7dd7c38df53ebd6ef3b8edcd7f485af0c308a641290a798488a14623863439cfb4c6605106"
@@ -4424,13 +4774,23 @@
     },
     {
       "by": "mina",
-      "input": "00000013647572652d7465616d2d72656d6f76616c3a310000000a6f72672d686172626f72000000080000000000000004000000208f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf070000000870726e2d6d696e610000000770726e2d616461000000209f829f87a97d6bea9c3f220c052f9ac72b186f024f22e056279a26813e53120000000008000001a253aa4f00",
-      "signature": "4a635b86fb15bf00637f1d5a7da12b895e63f76a492add92a797f01cda4a78f3ef41de4cf7c2b4709a701a111a76e3d0671cdbbbb65db1a27056bae5b726dd00"
+      "input": "00000013647572652d7465616d2d72656d6f76616c3a310000000a6f72672d686172626f72000000080000000000000000000000208f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf070000000870726e2d6d696e610000000770726e2d616461000000209f829f87a97d6bea9c3f220c052f9ac72b186f024f22e056279a26813e53120000000008000001a253aa4f00",
+      "signature": "4db84784c82df45a0835fe2de45313f5d4b1df1330d37ef60f8487d26650a97ff3c8ce992d1ae45aac7c283394914c61e4a4088ae6653d0882688dc5e3b1b70b"
     },
     {
       "by": "mina",
       "input": "00000013647572652d7465616d2d72656d6f76616c3a310000000a6f72672d686172626f7200000008000000000000000500000020e621240578da84bd1829ec464f8828798934e8d4a78d5b85c406bd6c5e8319880000000870726e2d6d696e610000000770726e2d616461000000209f829f87a97d6bea9c3f220c052f9ac72b186f024f22e056279a26813e53120000000008000001a253aa4f00",
       "signature": "3b238518c357efb9dc37d39e74a1c94bc173b874fac2d5c05cceef4d1518a41301f3620aa7befe761c61c10543492d04d438865a6aa11e2af8c6457e10069108"
+    },
+    {
+      "by": "ada",
+      "input": "00000011647572652d7465616d2d6c656176653a310000000a6f72672d686172626f72000000080000000000000005000000205b9fa07e801ff1f42f90d4ac06f6f90cad9d42df06a24f28dc827c1a72ad7b200000000770726e2d616461000000209f829f87a97d6bea9c3f220c052f9ac72b186f024f22e056279a26813e53120000000008000001a253aa4f00",
+      "signature": "776c51ee3ec102a3ed88cebdf1a28783e171539679ffca483f4167ef3e197989fd7b7a1697c2ea8a35d8a4ceeea03a8fdb9d8d1a6a4b261512e0467ea6491201"
+    },
+    {
+      "by": "mina",
+      "input": "00000012647572652d7465616d2d6d656d6265723a310000000a6f72672d686172626f7200000008000000000000000400000020e621240578da84bd1829ec464f8828798934e8d4a78d5b85c406bd6c5e8319880000000870726e2d6d696e610000000770726e2d7a6f65000000200f66a3d9e80511d39defe473274e5580a8631fd2c0e43e0aaa73f8cb79e5e2ee000000136f7267616e697a6174696f6e2e6d656d626572000000037a6f65000000035a6f65",
+      "signature": "dcde7282952236f7d91cda29a3a6720aa4cc0dada3d2b344186ed9c56545413250173e1cdf268f2faff202e74794731917ad3e3cf92a007a328f05caa1fca209"
     },
     {
       "by": "ada",
@@ -4548,11 +4908,6 @@
       "signature": "30731b34f8d6e51e151080f7b9a9b035728381b8a841edcc96e66a3e3ba692311ee8140ce3b72663585e7b968aaccf266300f94d30a408b58a56fb9e4eac5009"
     },
     {
-      "by": "mina",
-      "input": "00000013647572652d7465616d2d72656d6f76616c3a310000000a6f72672d686172626f7200000008000000000000000400000020e621240578da84bd1829ec464f8828798934e8d4a78d5b85c406bd6c5e8319880000000870726e2d6d696e610000000870726e2d7468656f000000203d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c00000008000001a253aa4f00",
-      "signature": "e88291b59c72718d5fe7f1f01524333c99b3ffd21da70e41b457e762344dfff53e73d51fb30911d71eef8efea307c2bf888bcc0f8621d2a58cfc8c381a430c09"
-    },
-    {
       "by": "theo",
       "input": "00000012647572652d7465616d2d6465766963653a310000000a6f72672d686172626f720000000870726e2d7468656f0000000a6d6465762d7468656f3100000020fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025000000076465736b746f70000000086f735f626f756e64",
       "signature": "a83618f6d929f5930fd29675f61aa37d74b55aa3993dbce6712fe66d7ba8e13e8f74889890d0bc92005194aa9c5e325f8c40e882cd700e6b2080841d2904fe09"
@@ -4596,6 +4951,11 @@
       "by": "mina",
       "input": "00000012647572652d7465616d2d6465766963653a310000000a6f72672d686172626f720000000870726e2d6d696e610000000a6d6465762d6d696e613100000020278117fc144c72340f67d0f2316e8386ceffbf2b2428c9c51fef7c597f1d426e000000076465736b746f70000000086f735f626f756e64",
       "signature": "12d54bedac4413b8bbfd5fc029a847958b9944b95029520c99177d795373924eb06a0929f85bb32c4d8bac928307e9d6efb8d4228f5b304e21b11c39154c6502"
+    },
+    {
+      "by": "theoDevice",
+      "input": "00000013647572652d7465616d2d6d6573736167653a310000000a6d6465762d7468656f310000000a6f72672d686172626f720000000870726e2d7468656f0000000b636e762d67656e6572616c000000076368616e6e656c000000046f70656e000000000000003000000008000000000000000300000020e621240578da84bd1829ec464f8828798934e8d4a78d5b85c406bd6c5e8319880000000000000006632d3030303100000008000001a253aa4f00000000203628cff8cde0a52d5b533c9baaf818a5c1b93145bfe08f89c3248c0daeaff079000000170000000770726e2d6164610000000870726e2d6d696e61",
+      "signature": "40f770cd788ff74a75a55080c7ea715e03c4c95c2777f086447848c69622ba85aef9febf83d964a86ad5600e52790f4deed4916e8bc2cffc75412947bde36509"
     },
     {
       "by": "theoDevice",
@@ -4668,6 +5028,16 @@
       "signature": "66b2228672780946c7aae50df71da87bd720f324fda9bb11d9e9331ae197c30fd2b3a0b9791c25aa2fb35d0eac8f1b4294a471e09fb6352cf0c5e9688b6a3a07"
     },
     {
+      "by": "theoDevice",
+      "input": "00000013647572652d7465616d2d6d6573736167653a310000000a6d6465762d7468656f310000000a6f72672d686172626f720000000870726e2d7468656f00000008636e762d646d2d3700000002646d0000000770726976617465000000170000000870726e2d6d696e610000000770726e2d7a6f6500000030000000080000000000000004000000208f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf070000000000000006632d3030303100000008000001a253aa4f00000000203628cff8cde0a52d5b533c9baaf818a5c1b93145bfe08f89c3248c0daeaff079000000170000000770726e2d6164610000000870726e2d6d696e61",
+      "signature": "50f04d8116e2d64edbcc34b6a461903af18f362a0518ec1a4c48a6b6560e3e5f98e04a1d78a3172a8c47aa39c9d54a6ba07001e403a7310c873357815d568904"
+    },
+    {
+      "by": "theoDevice",
+      "input": "00000013647572652d7465616d2d6d6573736167653a310000000a6d6465762d7468656f310000000a6f72672d686172626f720000000870726e2d7468656f00000008636e762d646d2d3700000002646d00000007707269766174650000000c0000000870726e2d7468656f00000030000000080000000000000004000000208f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf070000000000000006632d3030303100000008000001a253aa4f00000000203628cff8cde0a52d5b533c9baaf818a5c1b93145bfe08f89c3248c0daeaff079000000170000000770726e2d6164610000000870726e2d6d696e61",
+      "signature": "72c2dce98982c18ea75bd03cbb9d7c5be8392d21cbb48923d692ed3495f77e080af8d82d4d79f213a91dba1686b435f1275e4aa50732a10f8828ab7124634e01"
+    },
+    {
       "by": "theo",
       "input": "00000013647572652d7465616d2d72656d6f76616c3a310000000a6f72672d686172626f72000000080000000000000005000000208f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf070000000870726e2d7468656f0000000770726e2d616461000000209f829f87a97d6bea9c3f220c052f9ac72b186f024f22e056279a26813e53120000000008000001a253aa4f00",
       "signature": "e517d004aff8b055c92d1b4887bbc8b128bf1151c378a7eb0ce8282d700d39e8f376ba35dcbf5894c2e3ce97e6be7ac54a203bc62c886d2aaeef8dc295b8f30c"
@@ -4701,6 +5071,21 @@
       "by": "mina",
       "input": "00000012647572652d7465616d2d696e766974653a310000000a6f72672d686172626f720000000870726e2d6d696e6100000020ec172b93ad5e563bf4932c70e1245034c35467ef2efd4d64ebf819683467e2bf000000136f7267616e697a6174696f6e2e6d656d6265720000002200000006636e762d616200000005636e762d620000000b636e762d67656e6572616c00000008000001a258d0ab00",
       "signature": "790e4380235c4221c92ae1e133fdb8a26977ec6c006ecb7c3ccc8880899bae97c763ab114a3e9567c177d358bdbbe058a3f1885c2c6df8aa696ce2463c7e0204"
+    },
+    {
+      "by": "ada",
+      "input": "00000012647572652d7465616d2d6d656d6265723a310000000a6f72672d686172626f7200000008000000000000000300000020d77494269367e54cc9ab22c337bccee9a3cc3515423a9157cf2806645d8bc3890000000770726e2d6164610000000770726e2d7a6f65000000200f66a3d9e80511d39defe473274e5580a8631fd2c0e43e0aaa73f8cb79e5e2ee000000126f7267616e697a6174696f6e2e6f776e6572000000037a6f65000000035a6f65",
+      "signature": "d13c9f64dd7980b8552366165d98aa6f5f31eb5acac75a11aeac4d533ea3222771d802dad2f9fe8e8bd59da4fdc78a13c875438223264ca3a5e471a2c5e8740f"
+    },
+    {
+      "by": "zoe",
+      "input": "00000012647572652d7465616d2d696e766974653a310000000a6f72672d686172626f720000000770726e2d7a6f6500000020ec172b93ad5e563bf4932c70e1245034c35467ef2efd4d64ebf819683467e2bf000000136f7267616e697a6174696f6e2e6d656d6265720000002200000006636e762d616200000005636e762d620000000b636e762d67656e6572616c00000008000001a258d0ab00",
+      "signature": "c5a3d623f47dcad9c6b63978c79b24832bac2f17c703118713aa094bac4511205668f55faf6c04774e7aa788deb4040b5306bf1d5dc2c3d8d8b9bd9d9780970c"
+    },
+    {
+      "by": "mina",
+      "input": "00000012647572652d7465616d2d6d656d6265723a310000000a6f72672d686172626f7200000008000000000000000300000020d77494269367e54cc9ab22c337bccee9a3cc3515423a9157cf2806645d8bc3890000000870726e2d6d696e610000000770726e2d7a6f65000000200f66a3d9e80511d39defe473274e5580a8631fd2c0e43e0aaa73f8cb79e5e2ee000000126f7267616e697a6174696f6e2e6f776e6572000000037a6f65000000035a6f65",
+      "signature": "e95f84810bffb5d6054448ea22429b7d83f38bd745d599b4d92389015085a3435812edbc9eacd6dc2bd1c84735a2a1be1be8d5762d90ca8ed89e85931297b108"
     },
     {
       "by": "zoe",

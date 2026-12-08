@@ -31,8 +31,8 @@ impl Newcomer {
     /// signed with its person's key could not be taken away without it.
     pub(super) fn check_keys(&self, host: &Host<'_>) -> Result<(), Refusal> {
         if self.person_key == self.device_key
-            || host.facts.key_used(&self.person_key)
-            || host.facts.key_used(&self.device_key)
+            || host.facts.key_holder(&self.person_key).is_some()
+            || host.facts.key_holder(&self.device_key).is_some()
         {
             return Err(Refusal::KeyInUse);
         }
@@ -42,13 +42,18 @@ impl Newcomer {
     /// Whether what they are called and what they came on are acceptable.
     pub(super) fn check_said(&self) -> Result<(), Refusal> {
         check_called(&self.display_name).map_err(|why| Refusal::InvalidName(why.into()))?;
-        // People come on their desktops. A phone and a person's own backend
-        // come later, each with rules of its own.
-        if self.device_kind.as_str() != DeviceKind::DESKTOP {
-            return Err(Refusal::Unsupported);
-        }
-        Ok(())
+        check_kind(&self.device_kind)
     }
+}
+
+/// Whether someone may come on a device of this kind. People come on their
+/// desktops. A phone and a person's own backend come later, each with rules
+/// of its own.
+pub(super) fn check_kind(kind: &DeviceKind) -> Result<(), Refusal> {
+    if kind.as_str() != DeviceKind::DESKTOP {
+        return Err(Refusal::Unsupported);
+    }
+    Ok(())
 }
 
 /// Someone who comes on a device, under the ids they were given. They wait

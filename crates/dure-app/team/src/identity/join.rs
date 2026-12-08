@@ -28,7 +28,7 @@ hex_bytes!(
 );
 
 /// What a joiner asks with, signed with the invite's key. The host has only
-/// that key's public half, so it cannot make one.
+/// that key's public half, so without the link it cannot make one.
 pub type JoinRequest = Signed<Joiner>;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -150,6 +150,20 @@ pub struct CommittedJoin<'a> {
 }
 
 impl CommittedJoin<'_> {
+    /// What the joiner committed to, when `random` is the value that opens
+    /// the commitment. This is where the owner's app gets what the code is
+    /// made of: with another random, whoever chose it could have searched for
+    /// one that gives the right digits.
+    pub fn open(&self, random: Random) -> Option<JoinerKeys> {
+        let opened = JoinerKeys {
+            invite_key: *self.invite_key,
+            person_key: self.joiner.person_key,
+            device_key: self.joiner.device_key,
+            random,
+        };
+        (&opened.commitment() == self.commitment).then_some(opened)
+    }
+
     fn answer_input(&self, organization: &OrgId, random: &Random) -> SigningInput {
         let Joiner {
             principal,
@@ -227,13 +241,27 @@ impl JoinAnswer {
     }
 }
 
-/// What a joiner commits to first and shows once it holds an answer.
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// What a joiner commits to first and shows once it holds an answer. The
+/// joiner's app makes it, and the owner's gets it from
+/// [`CommittedJoin::open`].
+#[derive(Clone, Eq, PartialEq)]
 pub struct JoinerKeys {
     pub invite_key: PublicKey,
     pub person_key: PublicKey,
     pub device_key: PublicKey,
     pub random: Random,
+}
+
+/// The random value is never printed: it is the joiner's own until then.
+impl fmt::Debug for JoinerKeys {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("JoinerKeys")
+            .field("invite_key", &self.invite_key)
+            .field("person_key", &self.person_key)
+            .field("device_key", &self.device_key)
+            .finish_non_exhaustive()
+    }
 }
 
 impl JoinerKeys {

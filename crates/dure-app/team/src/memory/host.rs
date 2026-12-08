@@ -941,10 +941,13 @@ impl HostFacts for MemoryHost {
         self.devices.get(id).cloned()
     }
 
-    fn key_used(&self, key: &PublicKey) -> bool {
-        self.people.values().any(|person| &person.key == key)
-            || self.devices.values().any(|device| &device.key == key)
-            || self.invite_by_key(key).is_some()
+    fn key_holder(&self, key: &PublicKey) -> Option<PrincipalId> {
+        let person = self.people.values().find(|person| &person.key == key);
+        let device = self.devices.values().find(|device| &device.key == key);
+        person
+            .map(|person| person.id.clone())
+            .or_else(|| device.map(|device| device.principal.clone()))
+            .or_else(|| Some(PrincipalId::of_invite(&self.invite_by_key(key)?.id)))
     }
 
     fn invite(&self, id: &InviteId) -> Option<Invite> {
@@ -962,6 +965,10 @@ impl HostFacts for MemoryHost {
         self.invites
             .values()
             .filter(|invite| invite.is_open(now_ms))
+            .filter(|invite| {
+                let maker = self.people.get(&invite.statement.statement.by);
+                maker.is_some_and(|person| person.gone.is_none())
+            })
             .take(limit)
             .count()
     }

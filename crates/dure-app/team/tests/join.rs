@@ -9,7 +9,9 @@ use dure_team::host::{
     Refusal, Reply, RequestFrame,
 };
 use dure_team::id::{DeviceKind, KeystoreClass, LimitKind, PrincipalId, ResourceId, ResourceKind};
-use dure_team::identity::{Change, Invitation, LogEntry, Member, Membership};
+use dure_team::identity::{
+    Change, CommittedJoin, Invitation, JoinAnswer, LogEntry, Member, Membership,
+};
 use dure_team::member::MAX_INVITE_HELLOS;
 use dure_team::memory::LinkRefusal;
 use dure_team::policy::{Attested, DenyReason, MAX_PAGE, PolicyFacts, Subject};
@@ -168,7 +170,14 @@ fn someone_who_waits_is_answered_hello_and_their_reveal_and_nothing_else() {
         entry: Box::new(team.certificate("mina", "eve")),
         device_certificate: None,
     };
-    for command in [join, team.leaving("eve"), team.refusal("eve"), extend] {
+    let unknown = Command::Unsupported;
+    for command in [
+        join,
+        team.leaving("eve"),
+        team.refusal("eve"),
+        extend,
+        unknown,
+    ] {
         assert_eq!(team.run("eve", &command), Err(waits.clone()), "{command:?}");
     }
     assert!(team.hello("eve").is_ok());
@@ -264,6 +273,16 @@ fn an_invite_is_spent_when_its_maker_cancels_it() {
     let written = team.host.written();
     assert_eq!(team.run("mina", &theirs), Ok(Reply::Done));
     assert_eq!(team.host.written(), written);
+
+    // Once a join was begun with it, it is spent already. Whoever joins is
+    // hers to refuse.
+    let zoe = team.invite("zoe", "organization.member", &[]);
+    let challenge = team.challenge(&zoe);
+    let written = team.host.written();
+    assert_eq!(team.run("mina", &cancel(&zoe.invite_key)), Ok(Reply::Done));
+    assert_eq!(team.host.written(), written);
+    let asks = request(zoe.request(&challenge));
+    assert!(team.send(&zoe, &asks).is_ok());
 }
 
 #[test]
@@ -271,12 +290,53 @@ fn an_invite_goes_with_the_owner_who_made_it() {
     let mut team = Team::founded("mina");
     team.add("ada", "organization.owner");
     let theo = team.invite_by("ada", "theo", "organization.member", &[]);
+    let zoe = team.invite_by("ada", "zoe", "organization.member", &[]);
+    let challenge = team.challenge(&zoe);
+    for index in 2..20 {
+        team.invite_by("ada", &format!("p{index}"), "organization.member", &[]);
+    }
     team.remove("mina", "ada");
     assert_eq!(
         team.host.opened(&team.policy, &theo.invite, NOW),
         Err(Refusal::InviteUsed)
     );
     assert_eq!(team.send(&theo, &theo.commit()), Err(Refusal::InviteUsed));
+    let asks = request(zoe.request(&challenge));
+    assert_eq!(team.send(&zoe, &asks), Err(Refusal::InviteUsed));
+    // Nor do they keep the owner who stays from inviting.
+    for index in 0..20 {
+        team.invite(&format!("q{index}"), "organization.member", &[]);
+    }
+}
+
+/// Making one and taking it back could go on for ever, and each is in the
+/// audit. Taking one back is never refused for it.
+#[test]
+fn an_owner_makes_only_so_many_invites_in_a_while() {
+    let mut team = Team::founded("mina");
+    let cancel = |index: usize| Command::CancelInvite {
+        key: TestKeys::public(&format!("key {index}")),
+    };
+    let mut made = 0;
+    let refused = loop {
+        let key = format!("key {made}");
+        let statement = team.invitation("mina", &key, "organization.member", &[]);
+        if let Err(refusal) = team.run("mina", &Command::Invite { statement }) {
+            break refusal;
+        }
+        if made > 0 {
+            assert_eq!(team.run("mina", &cancel(made - 1)), Ok(Reply::Done));
+        }
+        made += 1;
+        assert!(made < 1_000, "never limited");
+    };
+    assert!(matches!(
+        refused,
+        Refusal::Limited { limit, until_ms: Some(_), .. } if limit.as_str() == "member.changes"
+    ));
+    let written = team.host.written();
+    assert_eq!(team.run("mina", &cancel(made - 1)), Ok(Reply::Done));
+    assert!(team.host.written() > written);
 }
 
 #[test]
@@ -377,6 +437,14 @@ fn an_invite_is_what_its_sender_signed_and_gives_no_more_than_one_may() {
         );
     }
 
+    // Channels she could each bring someone into.
+    let many: Vec<ResourceId> = (0..=MAX_INVITE_CONVERSATIONS)
+        .map(|index| {
+            let id = format!("c-{index}");
+            team.channel("mina", &id, Visibility::Private);
+            conversation(&id)
+        })
+        .collect();
     let later = |ms: i64| (NOW + ms) as u64;
     let with = |change: &dyn Fn(&mut Invitation)| {
         let mut invitation = right.statement.clone();
@@ -392,15 +460,9 @@ fn an_invite_is_what_its_sender_signed_and_gives_no_more_than_one_may() {
             "expiry",
         ),
         (with(&|it| it.expires_at_ms = u64::MAX), "expiry"),
-        (
-            with(&|it| {
-                it.conversations = (0..=MAX_INVITE_CONVERSATIONS)
-                    .map(|index| conversation(&format!("c-{index}")))
-                    .collect();
-            }),
-            "conversations",
-        ),
+        (with(&|it| it.conversations = many.clone()), "conversations"),
     ];
+    let most = with(&|it| it.conversations = many[1..].to_vec());
     // Two clocks may differ a little.
     let longest = with(&|it| it.expires_at_ms = later(DAY + MINUTE));
     for (statement, why) in wrong {
@@ -409,8 +471,13 @@ fn an_invite_is_what_its_sender_signed_and_gives_no_more_than_one_may() {
             Err(Refusal::InvalidInvite(why.into()))
         );
     }
-    let invited = team.run("mina", &Command::Invite { statement: longest });
-    assert!(matches!(invited, Ok(Reply::Invited { .. })), "{invited:?}");
+    for statement in [longest, most] {
+        let mut statement = statement;
+        statement.statement.key = TestKeys::public(&format!("key {}", team.next()));
+        let statement = team.sign_invitation("mina", statement.statement);
+        let invited = team.run("mina", &Command::Invite { statement });
+        assert!(matches!(invited, Ok(Reply::Invited { .. })), "{invited:?}");
+    }
 }
 
 /// The same answer whether a conversation is closed to the inviter or does
@@ -501,17 +568,28 @@ fn only_so_many_invites_are_open_at_once() {
     }
     let one_more = invite(&team, 20);
     assert_eq!(team.run("mina", &one_more), Err(limited.clone()));
-    // One that was spent is open no more: used, cancelled, or past its time.
+    // One that was spent is open no more: used, tried too often, cancelled,
+    // or past its time.
     team.challenge(&theo);
     assert!(team.run("mina", &one_more).is_ok());
     let one_more = invite(&team, 21);
+    assert_eq!(team.run("mina", &one_more), Err(limited.clone()));
+    let tried = team
+        .host
+        .invite_by_key(&TestKeys::public("key 2"))
+        .expect("an invite");
+    for _ in 0..MAX_INVITE_HELLOS {
+        assert_eq!(team.host.opened(&team.policy, &tried.id, NOW), Ok(()));
+    }
+    assert!(team.run("mina", &one_more).is_ok());
+    let one_more = invite(&team, 22);
     assert_eq!(team.run("mina", &one_more), Err(limited));
     let cancel = Command::CancelInvite {
         key: TestKeys::public("key 1"),
     };
     assert_eq!(team.run("mina", &cancel), Ok(Reply::Done));
     assert!(team.run("mina", &one_more).is_ok());
-    let mut tomorrow = team.invitation("mina", "key 22", "organization.member", &[]);
+    let mut tomorrow = team.invitation("mina", "key 23", "organization.member", &[]);
     tomorrow.statement.expires_at_ms += DAY as u64;
     let statement = team.sign_invitation("mina", tomorrow.statement);
     assert!(
@@ -548,6 +626,21 @@ fn every_key_belongs_to_one_thing() {
             "{what}"
         );
     }
+}
+
+/// Whoever waits has their keys as a member has.
+#[test]
+fn a_key_of_someone_who_waits_is_in_use() {
+    let mut team = Team::founded("mina");
+    let ada = team.invite("ada", "organization.member", &[]);
+    team.ask_to_join(&ada);
+    let mut theo = team.invite("theo", "organization.member", &[]);
+    theo.newcomer.device_key = TestKeys::public("ada device");
+    let challenge = team.challenge(&theo);
+    assert_eq!(
+        team.send(&theo, &request(theo.request(&challenge))),
+        Err(Refusal::KeyInUse)
+    );
 }
 
 #[test]
@@ -593,6 +686,13 @@ fn a_joiner_proves_both_the_keys_they_show_and_the_link_they_have() {
             Err(Refusal::InvalidSignature("join_request".into()))
         );
     }
+    // Who signed it is asked before what it says.
+    let mut unseen = right.clone();
+    unseen.joiner.display_name = "\u{2063}".to_string();
+    assert_eq!(
+        team.send(&theo, &request(unseen)),
+        Err(Refusal::InvalidSignature("join_request".into()))
+    );
     assert!(team.waiting("mina").is_empty());
     assert!(team.send(&theo, &request(right)).is_ok());
 }
@@ -695,7 +795,28 @@ fn only_the_owner_who_invited_answers_on_a_device_of_theirs_and_once() {
     other_owner.by = team.id("ada");
     let mut other_device = answer.clone();
     other_device.device = team.device_certificate("ada");
-    for answer in [other_random, other_owner, other_device] {
+    // One she certified and is not on: it is on record nowhere.
+    let elsewhere = {
+        let pending = team.waiting_join("mina", "theo");
+        let mut mina = newcomer("mina", "mina");
+        mina.device_key = TestKeys::public("mina other");
+        let device = support::member::device_certificate(
+            &team.id("mina"),
+            &team.device("mina"),
+            &mina,
+            "mina person",
+        );
+        let mut keys = TestKeys::default();
+        keys.make("mina other");
+        let join = CommittedJoin {
+            invite_key: &TestKeys::public(&theo.invite_key),
+            commitment: &pending.commitment,
+            joiner: &pending.request.statement,
+        };
+        let answer = JoinAnswer::sign(&join, random(1), device, &org(HARBOR), &keys);
+        Box::new(answer.expect("a key that was just made"))
+    };
+    for answer in [other_random, other_owner, other_device, elsewhere] {
         let wrong = Command::AnswerJoin {
             principal: principal.clone(),
             answer,
@@ -760,6 +881,46 @@ fn a_joiner_shows_what_they_committed_to_once_there_is_an_answer() {
         team.run("mina", &theo.reveal()),
         Err(Refusal::AlreadyMember)
     );
+}
+
+/// A page at a time, and only those who still wait.
+#[test]
+fn who_waits_is_read_a_page_at_a_time() {
+    let mut team = Team::founded("mina");
+    for name in ["a", "b", "c", "d"] {
+        let joining = team.invite(name, "organization.member", &[]);
+        team.ask_to_join(&joining);
+    }
+    let mut short = team.invitation("mina", "a short key", "organization.member", &[]);
+    short.statement.expires_at_ms = (NOW + MINUTE) as u64;
+    let statement = team.sign_invitation("mina", short.statement);
+    let e = team
+        .invited("mina", "e", "a short key", statement)
+        .expect("invited");
+    team.ask_to_join(&e);
+    let refuse = team.refusal("b");
+    assert_eq!(team.run("mina", &refuse), Ok(Reply::Done));
+
+    let mut seen = Vec::new();
+    let mut after = None;
+    loop {
+        let query = Query::PendingJoins { after, limit: 2 };
+        let page = match team.ask_at("mina", NOW + MINUTE, &query) {
+            Ok(Answer::PendingJoins(page)) => page,
+            other => panic!("{other:?}"),
+        };
+        assert!(page.joins.len() <= 2);
+        let ids = page
+            .joins
+            .iter()
+            .map(|join| &join.request.statement.principal);
+        seen.extend(ids.cloned());
+        match page.next {
+            Some(next) => after = Some(next),
+            None => break,
+        }
+    }
+    assert_eq!(seen, [team.id("a"), team.id("c"), team.id("d")]);
 }
 
 // ---- confirming and refusing
@@ -840,13 +1001,20 @@ fn only_the_owner_who_invited_and_is_there_decides_on_a_join() {
     let zoe = team.invite("zoe", "organization.member", &[]);
     team.ask_to_join(&zoe);
     let decisions = [team.confirming("mina", "zoe"), team.refusal("zoe")];
+    // To another owner there is no such join, whatever she signs about it.
+    let by = team.id("ada");
+    let member = team.member("mina", "zoe");
+    let hers = Command::ConfirmMember {
+        certificate: Box::new(team.next_entry("ada", Change::Member { by, member })),
+    };
+    for command in [&hers, &decisions[1]] {
+        assert_eq!(team.run("ada", command), Err(Refusal::UnknownPrincipal));
+    }
     for command in &decisions {
         assert_eq!(
             team.run("theo", command),
             Err(Refusal::Denied(DenyReason::NoGrant))
         );
-        // To another owner there is no such join.
-        assert_eq!(team.run("ada", command), Err(Refusal::UnknownPrincipal));
         for (attested, reason) in [
             (Attested::No, DenyReason::NeedsAttestation),
             (Attested::Signed, DenyReason::NeedsPresence),
@@ -905,8 +1073,7 @@ fn a_confirmed_member_enters_only_where_the_owner_still_brings_people() {
         assert_eq!(team.run("mina", &add), Ok(Reply::Done));
     }
     team.channel("theo", "open", Visibility::Open);
-    // One named twice is entered once.
-    let to = ["design", "open", "plans", "design"];
+    let to = ["design", "open", "plans"];
     let ada = team.invite("ada", "organization.member", &to);
     team.ask_to_join(&ada);
     let leave = Command::Leave {
@@ -918,12 +1085,28 @@ fn a_confirmed_member_enters_only_where_the_owner_still_brings_people() {
         left_out: vec![conversation("plans")],
     });
     assert_eq!(team.run("mina", &confirm), told);
-    // Asked again, she is told the same.
+    // Asked again, she is told the same, whatever happened in a channel
+    // since. Another owner who has the entry from the log is told nothing.
+    for id in ["design", "open"] {
+        let leave = Command::Leave {
+            conversation: conversation(id),
+        };
+        assert_eq!(team.run("ada", &leave), Ok(Reply::Done));
+    }
     assert_eq!(team.run("mina", &confirm), told);
+    team.add("bea", "organization.owner");
     assert_eq!(
-        team.conversations("ada"),
-        [conversation("design"), conversation("open")]
+        team.run("bea", &confirm),
+        Err(Refusal::InvalidSignature("member_certificate".into()))
     );
+}
+
+#[test]
+fn a_channel_named_twice_is_entered_once() {
+    let mut team = Team::founded("mina");
+    team.channel("mina", "design", Visibility::Private);
+    team.add_to("ada", "organization.member", &["design", "design"]);
+    assert_eq!(team.conversations("ada"), [conversation("design")]);
     let design = ResourceRef::new(
         Scope::Organization(org(HARBOR)),
         ResourceKind::new("conversation").expect("valid"),
@@ -1017,6 +1200,7 @@ fn someone_nobody_confirmed_is_forgotten_with_their_invite() {
 #[test]
 fn someone_out_of_time_is_forgotten_behind_everyone_who_is_not() {
     let mut team = Team::founded("mina");
+    team.without_hurry();
     let many = MAX_PAGE + 1;
     for index in 0..many {
         let joining = team.invite(&format!("p{index}"), "organization.member", &[]);
@@ -1178,6 +1362,11 @@ fn no_agent_changes_who_is_in_an_organization() {
         );
         assert!(as_person, "{command:?}: {refused:?}");
     }
+    let greeted =
+        world
+            .link("prn-mina")
+            .ask_as_agent(&support::world::agent("lead"), &Query::Hello, NOW);
+    assert_eq!(greeted, Err(LinkRefusal::Host(Refusal::PersonOnly)));
 }
 
 /// Who came, who went and who decided it is in the audit, and so is whoever

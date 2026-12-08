@@ -29,11 +29,14 @@ pub struct Trust<'a> {
 /// Why an entry may not be the next one of a log.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InvalidEntry {
-    /// Its number is not the next one after `newest`.
+    /// The log has exactly this entry. Nothing is wrong with it.
+    Held,
+    /// Its number is not the one after `newest`. Someone was faster, or
+    /// entries between are missing.
     OutOfOrder { newest: u64 },
-    /// It has the next number and follows another entry than the newest
-    /// one here: it belongs to another history.
-    OtherHistory,
+    /// It follows another entry than the log has at that number, which is
+    /// `ours`: it belongs to another history.
+    OtherHistory { ours: LogHead },
     /// The first entry is not the creator's certificate of themselves.
     NotTheRoot,
     /// Whoever it says signed it did not.
@@ -79,23 +82,40 @@ impl Trust<'_> {
     /// Checks that `entry` may be the next of the log, and says where the
     /// log then stands.
     pub fn next_entry(&self, entry: &LogEntry) -> Result<LogHead, InvalidEntry> {
-        let newest = self.log.head();
         let Entry { seq, prev, change } = &entry.statement;
-        if Some(*seq) != newest.seq.checked_add(1) {
-            return Err(InvalidEntry::OutOfOrder { newest: newest.seq });
+        let newest = self.log.head();
+        let out_of_order = InvalidEntry::OutOfOrder { newest: newest.seq };
+        let before = seq.checked_sub(1).ok_or(out_of_order)?;
+        let ours = self.entry_at(before).ok_or(out_of_order)?;
+        if prev != &ours.hash {
+            return Err(InvalidEntry::OtherHistory { ours });
         }
-        if prev != &newest.hash {
-            return Err(InvalidEntry::OtherHistory);
+        if before != newest.seq {
+            let held = self.log.hash_at(*seq) == entry.hash(self.organization);
+            return Err(if held {
+                InvalidEntry::Held
+            } else {
+                out_of_order
+            });
         }
         if newest == LogHead::START {
             self.founds(change)?;
+            self.signed_by(entry, self.root_key)?;
         } else {
+            self.signed_by(entry, &self.signer(change)?)?;
             self.follows(change)?;
         }
-        self.signed_by(entry, &self.signer(change)?)?;
         let hash = entry.hash(self.organization);
         let hash = hash.ok_or(InvalidEntry::UnknownChange)?;
         Ok(LogHead { seq: *seq, hash })
+    }
+
+    /// The entry at a number of the log, or where it begins.
+    fn entry_at(&self, seq: u64) -> Option<LogHead> {
+        if seq == LogHead::START.seq {
+            return Some(LogHead::START);
+        }
+        self.log.hash_at(seq).map(|hash| LogHead { seq, hash })
     }
 
     /// The first entry: the creator's certificate of themselves.
@@ -147,10 +167,9 @@ impl Trust<'_> {
             .ok_or(InvalidEntry::NotIn)
     }
 
-    /// The key that must have signed a change, as the log has it now.
+    /// The key that must have signed a later change, as the log has it now.
     fn signer(&self, change: &Change) -> Result<PublicKey, InvalidEntry> {
         match change {
-            Change::Member { .. } if self.log.head() == LogHead::START => Ok(*self.root_key),
             Change::Member { by, .. } | Change::Removal { by, .. } => {
                 self.owner_key(by).ok_or(InvalidEntry::NotAnOwner)
             }
@@ -207,6 +226,10 @@ impl Trust<'_> {
 
     /// Checks a message as it now stands. `devices` are certificates of its
     /// author's devices, and may be among others.
+    ///
+    /// It is about what the author signed, so a message from before they
+    /// went stays theirs. A host that is asked to take one checks besides
+    /// that its author is in now.
     pub fn message(
         &self,
         devices: &[DeviceCertificate],

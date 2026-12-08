@@ -87,9 +87,10 @@ impl Host<'_> {
                     Kept::Change,
                 ),
                 Command::Seal { .. } => (action::ORGANIZATION_MANAGE, organization(), Kept::Each),
-                Command::Invite { .. } | Command::CancelInvite { .. } => {
-                    (action::MEMBER_INVITE, organization(), Kept::Each)
-                }
+                Command::Invite { .. } => (action::MEMBER_INVITE, organization(), Kept::Change),
+                // An invite is taken back once, and nothing may keep an owner
+                // from it.
+                Command::CancelInvite { .. } => (action::MEMBER_INVITE, organization(), Kept::Each),
                 Command::AnswerJoin { .. } => (action::MEMBER_ANSWER, organization(), Kept::Each),
                 Command::ConfirmMember { .. } | Command::RefuseJoin { .. } => {
                     (action::MEMBER_CONFIRM, organization(), Kept::Each)

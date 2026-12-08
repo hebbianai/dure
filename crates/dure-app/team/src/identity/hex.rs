@@ -5,8 +5,24 @@ use super::Malformed;
 
 /// Bytes of a fixed length that are written as lowercase hexadecimal, so a
 /// value has exactly one spelling.
+///
+/// With `@text` it makes the type and its spelling, and the type says in its
+/// own `from_bytes` which bytes it takes. Without, it takes any.
 macro_rules! hex_bytes {
     ($(#[$doc:meta])* $name:ident, $bytes:literal) => {
+        $crate::identity::hex_bytes!(@text $(#[$doc])* $name, $bytes);
+
+        impl $name {
+            pub const fn new(bytes: [u8; $bytes]) -> Self {
+                Self(bytes)
+            }
+
+            fn from_bytes(bytes: [u8; $bytes]) -> Result<Self, $crate::identity::Malformed> {
+                Ok(Self(bytes))
+            }
+        }
+    };
+    (@text $(#[$doc:meta])* $name:ident, $bytes:literal) => {
         $(#[$doc])*
         #[derive(
             Clone, Copy, Eq, Hash, Ord, PartialEq, PartialOrd, serde::Deserialize, serde::Serialize,
@@ -15,16 +31,12 @@ macro_rules! hex_bytes {
         pub struct $name([u8; $bytes]);
 
         impl $name {
-            pub const fn new(bytes: [u8; $bytes]) -> Self {
-                Self(bytes)
-            }
-
             pub const fn as_bytes(&self) -> &[u8; $bytes] {
                 &self.0
             }
 
             pub fn parse(text: &str) -> Result<Self, $crate::identity::Malformed> {
-                $crate::identity::hex::from_hex(text).map(Self)
+                $crate::identity::hex::from_hex(text).and_then(Self::from_bytes)
             }
         }
 

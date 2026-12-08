@@ -19,6 +19,9 @@
 //   same fields under another label, which must not verify here.
 // - `hashed`: the same for the labels that are hashes, which nobody signs.
 // - `refused`: texts that are not a key or not a credential.
+// - `weakKeys`: keys that are well spelled and refused all the same (contract
+//   1.1), because anyone can sign under them. `forged` is a signature that
+//   plain Ed25519 takes for any message under `key`, and nobody made it.
 // - `log`: the membership log of `organization`, whose root key is Mina's. It
 //   holds from its first entry to its last.
 // - `entries`: one entry offered to an app that holds the first `held` of
@@ -694,14 +697,36 @@ const HASHED = [
   },
 ];
 
+// Every encoding of a point of small order, with either sign, and numbers that
+// are not reduced.
+const WEAK_KEYS = [
+  `01${"00".repeat(31)}`,
+  `ec${"ff".repeat(30)}7f`,
+  "00".repeat(32),
+  "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+  "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+  `ed${"ff".repeat(30)}7f`,
+  `ee${"ff".repeat(30)}7f`,
+  `${"ff".repeat(31)}7f`,
+].flatMap((key) => {
+  const signed = Buffer.from(key, "hex");
+  signed[31] |= 0x80;
+  return [key, hex(signed)];
+});
+// With the key of order one, what is checked is only that S times the base
+// point is R. S is one here, so R is the base point.
+const FORGED = { key: WEAK_KEYS[0], signature: `58${"66".repeat(31)}01${"00".repeat(31)}` };
+
 // --- What an app finds -----------------------------------------------------------------
 
-const offered = (name, count, change, by, result, place = {}) => ({
+const offered = (name, count, change, by, result, place = {}, after = held(count)) => ({
   case: name,
   held: count,
-  entry: entryAfter(held(count), change, by, place),
+  entry: entryAfter(after, change, by, place),
   result,
 });
+// What else Mina might have signed as entry 4.
+const FORK = [...held(3), entryAfter(held(3), removes("mina", "theo"), "mina")];
 const ENTRIES = [
   offered(
     "a later entry",
@@ -716,10 +741,23 @@ const ENTRIES = [
   offered("a number that was skipped", 4, removes("mina", "ada"), "mina", "out_of_order", {
     seq: 6,
   }),
-  offered("a number the log has", 4, removes("mina", "ada"), "mina", "out_of_order", { seq: 4 }),
+  { case: "an entry the log has", held: 4, entry: LOG[3], result: "held" },
+  { case: "another entry where the log has one", held: 4, entry: FORK[3], result: "out_of_order" },
+  offered("number zero", 4, removes("mina", "ada"), "mina", "out_of_order", { seq: 0 }),
   offered("another entry before it", 4, removes("mina", "ada"), "mina", "other_history", {
     prev: entryHash(LOG[2]),
   }),
+  offered("the next entry of a fork", 4, leaves("ada"), "ada", "other_history", {}, FORK),
+  offered("the same, further back", 6, leaves("ada"), "ada", "other_history", {}, FORK),
+  {
+    case: "a certificate for a key under which anyone can sign",
+    held: 3,
+    entry: {
+      ...entryAfter(held(3), admits("mina", "zoe", "member"), "mina"),
+      personKey: WEAK_KEYS[0],
+    },
+    result: "unknown_change",
+  },
   offered(
     "a first entry for another key than the root's",
     0,
@@ -898,6 +936,11 @@ const MESSAGES = [
     ),
     { devices: [device(memberDevice("mina"), "mina")] },
   ),
+  read(
+    "an author whose own entry is the newest one they name",
+    "verified",
+    served(message({ head: headOf(held(3)) }), "theoDevice"),
+  ),
   read("a message of someone who has left since, from before that", "verified", SAID, { held: 7 }),
   read(
     "the same with a time from after they left: a signed time decides nothing",
@@ -1001,6 +1044,22 @@ const MESSAGES = [
     changed(DIRECTLY, { place: { ...DIRECT, parties: [person("theo"), person("zoe")] } }),
   ),
   read(
+    "a direct message between two others",
+    "no_form",
+    served(
+      message({ place: { ...DIRECT, parties: [person("mina"), person("zoe")] } }),
+      "theoDevice",
+    ),
+  ),
+  read(
+    "a direct message with one party twice",
+    "no_form",
+    served(
+      message({ place: { ...DIRECT, parties: [person("theo"), person("theo")] } }),
+      "theoDevice",
+    ),
+  ),
+  read(
     "a message as posted that claims the time of an edit",
     "no_form",
     changed(SAID, {}, { editedAtMs: SENT_AT_MS }),
@@ -1089,6 +1148,14 @@ const introduced = (name, owners, statement, inviter, inviteKey = publicKey("inv
 const INTRODUCTIONS = [
   introduced("the creator invites", [LOG[0]], invite(), person("mina")),
   introduced("an owner the creator let in invites", [LOG[0], LOG[1]], ADAS_INVITE, person("ada")),
+  ...["ada", "mina"].map((by) =>
+    introduced(
+      `a third owner whom ${by === "ada" ? "the second" : "the creator"} let in invites`,
+      [LOG[0], LOG[1], entryAfter(held(2), admits(by, "zoe", "owner"), by)],
+      invite(invitation({ by: person("zoe") }), "zoe"),
+      person("zoe"),
+    ),
+  ),
   introduced("nobody", [], invite(), null),
   introduced("a list that does not begin with the root", [LOG[1]], ADAS_INVITE, null),
   introduced(
@@ -1231,6 +1298,7 @@ const identityVectors = () => {
     signed: cases,
     hashed,
     refused,
+    weakKeys: { refused: WEAK_KEYS, forged: FORGED },
     log: LOG,
     entries: ENTRIES,
     messages: MESSAGES,

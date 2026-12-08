@@ -5,14 +5,15 @@
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
+use dure_team::admission::{Limit, LimitPlace};
 use dure_team::conversation::Visibility;
 use dure_team::host::{
     Answer, Caller, Challenge, Command, Founded, Founding, Hello, HostFrame, JoinerFrame, Newcomer,
     Outcome, PendingJoin, Query, Refusal, Reply, RequestFrame,
 };
 use dure_team::id::{
-    ClientId, DeviceId, DeviceKind, InviteId, KeystoreClass, OrgId, PrincipalId, ResourceId,
-    RoleName,
+    ClientId, DeviceId, DeviceKind, InviteId, KeystoreClass, LimitKind, OrgId, PrincipalId,
+    ResourceId, RoleName,
 };
 use dure_team::identity::{
     Change, CommittedJoin, Departed, DeviceCertificate, Entry, HostFingerprint, Invitation,
@@ -239,6 +240,20 @@ impl Team {
             invites: BTreeMap::new(),
             made: 0,
         }
+    }
+
+    /// Lets its people change as much at one moment as a test asks.
+    pub fn without_hurry(&mut self) {
+        let command = Command::SetLimit {
+            limit: LimitKind::new("member.changes").expect("a limit"),
+            place: LimitPlace::Organization,
+            to: Some(Limit {
+                max: 10_000,
+                window_ms: Some(60_000),
+            }),
+        };
+        let root = self.root.clone();
+        assert_eq!(self.run(&root, &command), Ok(Reply::Done));
     }
 
     pub fn next(&mut self) -> u64 {

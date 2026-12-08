@@ -16,7 +16,7 @@ use crate::id::{
     PrincipalId, RelationId, ResourceId,
 };
 use crate::identity::{
-    DeviceCertificate, EntryHash, InviteStatement, JoinAnswer, LogEntry, PublicKey, Random,
+    DeviceCertificate, EntryHash, InviteStatement, JoinAnswer, LogEntry, LogHead, PublicKey, Random,
 };
 use crate::member::{Charter, Device, Invite, Join, Person};
 use crate::notify::{Alert, NotificationPref};
@@ -419,6 +419,9 @@ pub enum Refusal {
     LogOutOfOrder {
         seq: u64,
     },
+    /// An entry follows another one than the host's log has at that number,
+    /// which is this: the two are different histories.
+    LogConflict(LogHead),
     /// A signature does not hold, or is not on what it was sent for. The
     /// name says which one.
     InvalidSignature(Why),

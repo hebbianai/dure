@@ -140,7 +140,7 @@ impl Draft<'_> {
         // Sealed already: the same words again change nothing, and no other
         // ones take their place.
         if root.came.is_some() {
-            let same = self.is_recorded(certificate)
+            let same = host.certificate_of(&root).as_ref() == Some(certificate)
                 && device.certificate.as_ref() == Some(device_certificate);
             return if same {
                 Ok(Reply::Done)

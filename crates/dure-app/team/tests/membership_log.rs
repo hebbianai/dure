@@ -4,14 +4,18 @@
 mod support;
 
 use dure_team::conversation::{Range, Visibility};
-use dure_team::host::{Answer, Command, Effect, HostFacts, Logged, Query, Refusal, Reply};
-use dure_team::id::{ResourceId, ResourceKind};
-use dure_team::identity::{Change, LogEntry, LogHead, Membership, Trust};
+use dure_team::host::{
+    Answer, Command, Effect, HostFacts, JoinerFrame, Logged, Query, Refusal, Reply,
+};
+use dure_team::id::{DeviceId, DeviceKind, ResourceId, ResourceKind};
+use dure_team::identity::{
+    Change, DeviceCertificate, LogEntry, LogHead, MemberDevice, Membership, Trust,
+};
 use dure_team::policy::{Attested, DenyReason, MAX_PAGE, PolicyFacts};
 use dure_team::principal::Standing;
 use dure_team::resource::{ResourceRef, Scope};
 use support::keys::TestKeys;
-use support::member::{Team, entry, role};
+use support::member::{Team, entry, role, signed};
 use support::world::{HARBOR, conversation, org};
 
 fn harbor() -> ResourceRef {
@@ -189,12 +193,12 @@ fn an_entry_is_taken_for_what_it_says_and_where_it_stands() {
         (
             "a number too far on",
             removal(&team, "mina", "mina", "vera", ahead),
-            out_of_order.clone(),
+            out_of_order,
         ),
         (
             "another history",
             removal(&team, "mina", "mina", "vera", forked),
-            out_of_order,
+            Refusal::LogConflict(head),
         ),
         (
             "signed by someone else",
@@ -422,6 +426,7 @@ fn of_two_owners_who_sign_at_once_the_later_signs_again() {
 #[test]
 fn the_log_is_read_from_any_entry_with_each_members_device() {
     let mut team = team();
+    team.without_hurry();
     team.remove("mina", "theo");
     let all = served(&team, "vera");
     assert_eq!(all.len(), 4);
@@ -534,30 +539,91 @@ fn a_host_takes_back_nothing_that_does_not_follow() {
         before.run("ada", &extend(&entries[4])),
         Err(out_of_order.clone())
     );
-    // Another entry at a number it holds.
-    let first = LogHead {
-        seq: 1,
-        hash: before.host.hash_at(1).expect("the first"),
+    // Another entry at a number it holds: hers came first. And one that
+    // follows an entry this host never had.
+    let held = |seq| LogHead {
+        seq,
+        hash: before.host.hash_at(seq).expect("an entry"),
     };
-    let by = before.id("ada");
+    let elsewhere = LogHead { seq: 2, ..held(1) };
+    let (by, vera) = (before.id("ada"), before.id("vera"));
     let departed = before.departed("vera");
-    let forged = entry("ada person", first, Change::Removal { by, departed });
-    let other = Command::ExtendLog {
-        entry: Box::new(forged),
+    let forged = |after| Command::ExtendLog {
+        entry: Box::new(entry(
+            "ada person",
+            after,
+            Change::Removal {
+                by: by.clone(),
+                departed: departed.clone(),
+            },
+        )),
         device_certificate: None,
     };
-    assert_eq!(before.run("ada", &other), Err(out_of_order));
-    // A member without their device, or with one they did not certify.
+    for (after, refusal) in [
+        (held(1), out_of_order),
+        (elsewhere, Refusal::LogConflict(held(2))),
+    ] {
+        let refused = before.decide("ada", &forged(after)).map(|_| ());
+        assert_eq!(refused, Err(refusal));
+    }
+    // A member without their device, on someone else's, or on one that
+    // whoever sends the entry made up for them.
     let admits = &entries[3];
-    let mut without = admits.clone();
-    without.device = None;
-    let mut other_device = admits.clone();
-    other_device.device = entries[0].device.clone();
-    for wrong in [&without, &other_device] {
-        assert_eq!(
-            before.run("ada", &extend(wrong)),
-            Err(Refusal::InvalidSignature("device_certificate".into()))
-        );
+    let theirs = admits.device.clone().expect("his device").statement;
+    let with = |device: Option<DeviceCertificate>| Logged {
+        device,
+        ..admits.clone()
+    };
+    let certified = |key: &str, change: &dyn Fn(&mut MemberDevice)| {
+        let mut device = theirs.clone();
+        change(&mut device);
+        with(Some(signed(&org(HARBOR), key, device)))
+    };
+    let unsigned = Refusal::InvalidSignature("device_certificate".into());
+    let key = |name: &str| TestKeys::public(name);
+    for (what, wrong, refusal) in [
+        ("no device", with(None), unsigned.clone()),
+        (
+            "someone else's",
+            with(entries[0].device.clone()),
+            unsigned.clone(),
+        ),
+        (
+            "one that vera made up",
+            certified("vera person", &|device| {
+                device.device_key = key("vera other")
+            }),
+            unsigned.clone(),
+        ),
+        (
+            "his word on someone else's device",
+            certified("theo person", &|device| device.principal = vera.clone()),
+            unsigned,
+        ),
+        // What a join would not take either.
+        (
+            "one key for both",
+            certified("theo person", &|device| {
+                device.device_key = key("theo person")
+            }),
+            Refusal::KeyInUse,
+        ),
+        (
+            "a backend",
+            certified("theo person", &|device| {
+                device.device_kind = DeviceKind::new("backend").expect("valid");
+            }),
+            Refusal::Unsupported,
+        ),
+        (
+            "an id no member's device has",
+            certified("theo person", &|device| {
+                device.device = DeviceId::new("device_paired-phone").expect("valid");
+            }),
+            Refusal::Unsupported,
+        ),
+    ] {
+        assert_eq!(before.run("vera", &extend(&wrong)), Err(refusal), "{what}");
     }
     // Something an owner never signed.
     let mut unsigned = admits.clone();
@@ -589,65 +655,114 @@ fn what_a_restored_host_lets_wait_gives_way_to_the_log() {
     before.people = people;
     assert_eq!(before.run("mina", &extend(&entries[1])), Ok(Reply::Done));
     assert_eq!(before.standing("theo"), Some(Standing::Active));
-
-    // Someone else who waits under the handle of a member the log brings back.
-    let (mut before, _, entries) = restored();
-    // The host goes on giving ids of its own, and none twice.
-    for index in 0..10 {
-        before.channel("mina", &format!("c-{index}"), Visibility::Private);
-    }
-    let mut other = before.invite("other", "organization.member", &[]);
-    other.newcomer.display_name = "theo".to_string();
-    before.ask_to_join(&other);
-    assert_eq!(before.handle("other"), "theo");
-    assert_eq!(before.run("ada", &extend(&entries[3])), Ok(Reply::Done));
-    assert_eq!(before.handle("theo"), "theo");
-    assert_eq!(before.hello("other"), Err(Refusal::JoinRefused));
-    let holder = before.host.person_called(
-        &before
-            .host
-            .person_record(&before.id("theo"))
-            .expect("on record")
-            .handle,
-    );
-    assert_eq!(holder, Some(before.id("theo")));
 }
 
-/// An id or a key has one owner here, whatever an entry says.
+/// What the log says is a member's is theirs, whoever waits with it: a name,
+/// a key or an id. Frame 3 proves no device key, so anyone with a link could
+/// otherwise keep a restored host from getting its removals back.
 #[test]
-fn a_host_gives_nobody_an_id_or_a_key_that_is_someone_elses() {
-    let (mut before, now, entries) = restored();
-    let back = extend(&entries[3]);
-    // Whoever came to the restored host first has the id Theo had.
-    let other = before.invite("other", "organization.member", &[]);
-    before.ask_to_join(&other);
-    assert_eq!(before.id("other"), now.id("theo"));
-    assert_eq!(before.run("ada", &back), Err(Refusal::KeyInUse));
-
-    // Or his key, his device's key, or his device's id.
-    for taken in ["theo person", "theo device"] {
-        let (mut before, ..) = restored();
-        for index in 0..10 {
-            before.channel("mina", &format!("c-{index}"), Visibility::Private);
+fn whoever_only_waits_gives_way_to_a_member_the_log_brings_back() {
+    type Takes = fn(&mut support::member::Joining);
+    let takes: [(&str, bool, Takes); 4] = [
+        ("his id", true, |_| {}),
+        ("his handle", false, |it| {
+            it.newcomer.display_name = "theo".to_string();
+        }),
+        ("his person key", false, |it| {
+            it.newcomer.person_key = TestKeys::public("theo person");
+            it.name = "theo".to_string();
+        }),
+        ("his device's key", false, |it| {
+            it.newcomer.device_key = TestKeys::public("theo device");
+        }),
+    ];
+    for (what, same_id, take) in takes {
+        let (mut before, now, entries) = restored();
+        // Ids are counted here. Unless it is the id that is taken, the host
+        // has given a few more since.
+        if !same_id {
+            for index in 0..10 {
+                before.channel("mina", &format!("c-{index}"), Visibility::Private);
+            }
         }
-        let statement = before.invitation("mina", taken, "organization.member", &[]);
-        let invited = before.invited("mina", "other", taken, statement);
-        assert!(invited.is_ok(), "{taken}");
-        assert_eq!(before.run("ada", &back), Err(Refusal::KeyInUse), "{taken}");
+        let mut eve = before.invite("eve", "organization.member", &[]);
+        take(&mut eve);
+        let challenge = before.challenge(&eve);
+        let asks = JoinerFrame::Request(Box::new(eve.request(&challenge)));
+        assert!(before.send(&eve, &asks).is_ok(), "{what}");
+        assert_eq!(challenge.principal == now.id("theo"), same_id);
+        let back = before
+            .decide("ada", &extend(&entries[3]))
+            .unwrap_or_else(|refusal| panic!("{what}: {refusal:?}"));
+        let closes = Effect::CloseConnections {
+            devices: vec![challenge.device.clone()],
+        };
+        assert_eq!(back.effects, [closes], "{what}");
+        for logged in &entries[3..] {
+            assert_eq!(before.run("ada", &extend(logged)), Ok(Reply::Done));
+        }
+        assert_eq!(before.host.head(), now.host.head(), "{what}");
+        assert!(before.hello("theo").is_ok(), "{what}");
+        assert!(matches!(before.hello("vera"), Err(Refusal::Revoked { .. })));
+        assert!(before.waiting("mina").is_empty(), "{what}");
+        if !same_id {
+            let waits = before.host.person_record(&challenge.principal);
+            assert_eq!(waits, None, "{what}");
+        }
+        let theo = before.host.person_record(&before.id("theo"));
+        let handle = theo.expect("on record").handle;
+        assert_eq!(before.host.person_called(&handle), Some(before.id("theo")));
     }
-    let (mut before, ..) = restored();
-    let mut elsewhere = entries[3].clone();
-    let device = elsewhere.device.as_mut().expect("his device");
-    device.statement.device = before.device("ada");
-    elsewhere.device = Some(support::member::signed(
-        &org(HARBOR),
-        "theo person",
-        device.statement.clone(),
-    ));
+}
+
+/// Nothing of a member's is given to another, whatever an owner signs.
+#[test]
+fn no_member_gives_way_to_another() {
+    let (mut before, _, entries) = restored();
+    let taken = |change: &dyn Fn(&mut MemberDevice)| {
+        let mut device = entries[3].device.clone().expect("his device").statement;
+        change(&mut device);
+        extend(&Logged {
+            device: Some(signed(&org(HARBOR), "theo person", device)),
+            ..entries[3].clone()
+        })
+    };
+    let adas = before.device("ada");
+    for (what, back) in [
+        (
+            "ada's device",
+            taken(&|device| device.device = adas.clone()),
+        ),
+        (
+            "ada's device key",
+            taken(&|device| device.device_key = TestKeys::public("ada device")),
+        ),
+    ] {
+        assert_eq!(before.run("mina", &back), Err(Refusal::KeyInUse), "{what}");
+    }
+
+    // Someone who was turned away under a handle that is a member's since.
+    let mut team = Team::founded("mina");
+    team.add("ada", "organization.owner");
+    let mut eve = team.invite_by("ada", "eve", "organization.member", &[]);
+    eve.newcomer.display_name = "theo".to_string();
+    team.ask_to_join(&eve);
+    let by = team.id("ada");
+    let member = team.member("ada", "eve");
+    let refuse = team.refusal("eve");
+    assert_eq!(team.run("ada", &refuse), Ok(Reply::Done));
+    team.add("theo", "organization.member");
+    assert_eq!(team.handle("theo"), "theo");
+    let back = Command::ExtendLog {
+        entry: Box::new(team.next_entry("ada", Change::Member { by, member })),
+        device_certificate: None,
+    };
     assert_eq!(
-        before.run("ada", &extend(&elsewhere)),
-        Err(Refusal::KeyInUse)
+        team.run("ada", &back),
+        Err(Refusal::InvalidEntry("already_in".into()))
     );
+    assert!(team.hello("theo").is_ok());
+    assert_eq!(team.hello("eve"), Err(Refusal::JoinRefused));
 }
 
 #[test]

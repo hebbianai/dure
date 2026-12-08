@@ -7,7 +7,8 @@
 //! which device each person is, and which invites there are.
 
 use crate::id::{
-    DeviceId, DeviceKind, Handle, InviteId, KeystoreClass, PrincipalId, PrincipalKind, RoleName,
+    DeviceId, DeviceKind, Handle, InviteId, KeystoreClass, PrincipalId, PrincipalKind, ResourceId,
+    RoleName,
 };
 use crate::identity::{
     Commitment, DeviceCertificate, InviteStatement, JoinAnswer, JoinRequest, LoggedPerson, Member,
@@ -85,8 +86,8 @@ impl Person {
     }
 }
 
-/// A join that waits: what the two apps have told each other through the
-/// host so far. The host carries it and decides nothing in it.
+/// How someone asked to join: what the two apps told each other through the
+/// host, which carries it and decides nothing in it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Join {
     pub invite: InviteId,
@@ -96,6 +97,9 @@ pub struct Join {
     pub answer: Option<JoinAnswer>,
     /// What the joiner committed to, shown once there was an answer.
     pub random: Option<Random>,
+    /// The channels they were invited to and not brought into when they were
+    /// confirmed, as the owner was told.
+    pub left_out: Vec<ResourceId>,
 }
 
 /// A device of a person.

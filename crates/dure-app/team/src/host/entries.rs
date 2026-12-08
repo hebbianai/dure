@@ -5,13 +5,17 @@
 //! follow ([`Trust::next_entry`](crate::identity::Trust::next_entry)), and
 //! makes what an entry says hold here in the same transition.
 
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 
 use super::decide::Draft;
-use super::directory::Arrival;
+use super::directory::{Arrival, check_kind};
 use super::{Change, Host, Refusal, Reply};
 use crate::id::{PrincipalId, RoleName};
-use crate::identity::{self, Departed, DeviceCertificate, InvalidEntry, LogEntry, LogHead, Member};
+use crate::identity::{
+    self, Departed, DeviceCertificate, InvalidEntry, LogEntry, LogHead, MEMBER_DEVICE, Member,
+};
 use crate::member::Person;
 use crate::names::{action, role};
 use crate::policy::{Actor, Context, MAX_PAGE, Subject};
@@ -43,26 +47,25 @@ fn called(change: &identity::Change) -> &'static str {
 }
 
 impl Host<'_> {
-    /// Where the log stands once it holds `entry`, or why it may not.
-    fn follows(&self, entry: &LogEntry) -> Result<LogHead, Refusal> {
+    /// Where the log stands once it holds `entry`, or why it may not. `None`
+    /// when it has exactly this entry: a command that brings it again is done.
+    fn follows(&self, entry: &LogEntry) -> Result<Option<LogHead>, Refusal> {
         let root_key = self.root_key()?;
-        self.trust(&root_key).next_entry(entry).map_err(|why| {
-            let rule = |name: &'static str| Refusal::InvalidEntry(name.into());
-            match why {
-                InvalidEntry::OutOfOrder { newest } => Refusal::LogOutOfOrder { seq: newest },
-                InvalidEntry::OtherHistory => Refusal::LogOutOfOrder {
-                    seq: self.facts.head().seq,
-                },
-                InvalidEntry::NotTheRoot | InvalidEntry::Signature => {
-                    Refusal::InvalidSignature(called(&entry.statement.change).into())
-                }
-                InvalidEntry::NotAnOwner => rule("not_an_owner"),
-                InvalidEntry::AlreadyIn => rule("already_in"),
-                InvalidEntry::NotIn => rule("not_in"),
-                InvalidEntry::LastOwner => rule("last_owner"),
-                InvalidEntry::Themselves => rule("self"),
-                InvalidEntry::UnknownChange => Refusal::Unsupported,
+        let rule = |name: &'static str| Refusal::InvalidEntry(name.into());
+        Err(match self.trust(&root_key).next_entry(entry) {
+            Ok(head) => return Ok(Some(head)),
+            Err(InvalidEntry::Held) => return Ok(None),
+            Err(InvalidEntry::OutOfOrder { newest }) => Refusal::LogOutOfOrder { seq: newest },
+            Err(InvalidEntry::OtherHistory { ours }) => Refusal::LogConflict(ours),
+            Err(InvalidEntry::NotTheRoot | InvalidEntry::Signature) => {
+                Refusal::InvalidSignature(called(&entry.statement.change).into())
             }
+            Err(InvalidEntry::NotAnOwner) => rule("not_an_owner"),
+            Err(InvalidEntry::AlreadyIn) => rule("already_in"),
+            Err(InvalidEntry::NotIn) => rule("not_in"),
+            Err(InvalidEntry::LastOwner) => rule("last_owner"),
+            Err(InvalidEntry::Themselves) => rule("self"),
+            Err(InvalidEntry::UnknownChange) => Refusal::Unsupported,
         })
     }
 
@@ -141,12 +144,6 @@ impl Host<'_> {
 }
 
 impl Draft<'_> {
-    /// Whether the log holds exactly this entry already. An entry has one
-    /// place, so a command that brings it again is done.
-    pub(super) fn is_recorded(&self, entry: &LogEntry) -> bool {
-        self.host.entry(entry.statement.seq).as_ref() == Some(entry)
-    }
-
     /// Adds an entry the log may have next.
     fn record(&mut self, entry: &LogEntry, head: LogHead) {
         self.changes.push(Change::Record {
@@ -164,7 +161,9 @@ impl Draft<'_> {
         as_role: &RoleName,
         entry: &LogEntry,
     ) -> Result<(), Refusal> {
-        let head = self.host.follows(entry)?;
+        let Some(head) = self.host.follows(entry)? else {
+            return Ok(());
+        };
         self.record(entry, head);
         let organization = self.host.organization_ref();
         let subject = Subject::Principal { id: person.clone() };
@@ -179,7 +178,9 @@ impl Draft<'_> {
     /// before any row, so every place they had is closed at once, however
     /// many there are.
     fn take_out(&mut self, departed: &Departed, entry: &LogEntry) -> Result<(), Refusal> {
-        let head = self.host.follows(entry)?;
+        let Some(head) = self.host.follows(entry)? else {
+            return Ok(());
+        };
         self.record(entry, head);
         // The rows that say what they were here go too, so whoever holds one
         // is someone who is here.
@@ -198,9 +199,6 @@ impl Draft<'_> {
         statement: &LogEntry,
     ) -> Result<Reply, Refusal> {
         self.allow(actor, action::MEMBER_REVOKE, &self.host.organization_ref())?;
-        if self.is_recorded(statement) {
-            return Ok(Reply::Done);
-        }
         match &statement.statement.change {
             identity::Change::Removal { by, departed } if by == &actor.principal => {
                 self.take_out(departed, statement)?;
@@ -244,9 +242,6 @@ impl Draft<'_> {
             action::MEMBERSHIP_EXTEND,
             &self.host.organization_ref(),
         )?;
-        if self.is_recorded(entry) {
-            return Ok(Reply::Done);
-        }
         match &entry.statement.change {
             identity::Change::Member { member, .. } => self.take_back(member, entry, device)?,
             identity::Change::Removal { departed, .. } | identity::Change::Leave { departed } => {
@@ -266,45 +261,91 @@ impl Draft<'_> {
         entry: &LogEntry,
         device: Option<&DeviceCertificate>,
     ) -> Result<(), Refusal> {
-        self.host.follows(entry)?;
-        let known = self.host.facts.person_record(&member.principal);
-        // They waited here when the copy was made.
-        if known.is_some_and(|person| &person.member() == member) {
-            return self.let_in(&member.principal, &member.role, entry);
+        if self.host.follows(entry)?.is_none() {
+            return Ok(());
         }
-        let organization = self.host.organization;
-        let device = device
+        let facts = self.host.facts;
+        let called = facts.person_called(&member.handle);
+        let mut theirs = vec![(
+            called.filter(|holder| holder != &member.principal),
+            Refusal::InvalidEntry("already_in".into()),
+        )];
+        // Whoever waited here when the copy was made is on record already.
+        let waited = facts.person_record(&member.principal);
+        let arrival = if waited.is_some_and(|person| &person.member() == member) {
+            None
+        } else {
+            let certificate = self.their_device(member, device)?;
+            let device = certificate.statement.clone();
+            let known = facts.principal(&member.principal);
+            let on_record = facts.device_record(&device.device);
+            theirs.extend(
+                [
+                    known.map(|_| member.principal.clone()),
+                    on_record.map(|device| device.principal),
+                    facts.key_holder(&member.person_key),
+                    facts.key_holder(&device.device_key),
+                ]
+                .map(|holder| (holder, Refusal::KeyInUse)),
+            );
+            Some(Arrival {
+                member: member.clone(),
+                device,
+                waits_until_ms: self.context.now_ms,
+                certificate: Some(certificate.clone()),
+                join: None,
+            })
+        };
+        self.make_way(theirs)?;
+        if let Some(arrival) = arrival {
+            self.put_on_record(arrival);
+        }
+        self.let_in(&member.principal, &member.role, entry)
+    }
+
+    /// The device a member certified, when it is one that a join would have
+    /// taken too. The log says nothing of devices.
+    fn their_device<'a>(
+        &self,
+        member: &Member,
+        device: Option<&'a DeviceCertificate>,
+    ) -> Result<&'a DeviceCertificate, Refusal> {
+        let certificate = device
             .filter(|device| {
                 device.statement.principal == member.principal
-                    && device.holds(organization, &member.person_key, self.host.keys)
+                    && device.holds(self.host.organization, &member.person_key, self.host.keys)
             })
             .ok_or(Refusal::InvalidSignature("device_certificate".into()))?;
-        let facts = self.host.facts;
-        let certified = &device.statement;
-        if facts.person_record(&member.principal).is_some()
-            || facts.device_record(&certified.device).is_some()
-            || facts.key_used(&member.person_key)
-            || facts.key_used(&certified.device_key)
-        {
+        let device = &certificate.statement;
+        if device.device_key == member.person_key {
             return Err(Refusal::KeyInUse);
         }
-        // Whoever only waits under the handle gives way to whom it belongs.
-        if let Some(holder) = facts.person_called(&member.handle) {
-            let waits = facts
-                .person_record(&holder)
-                .is_some_and(|person| person.came.is_none());
-            if !waits {
-                return Err(Refusal::InvalidEntry("already_in".into()));
-            }
-            self.turn_away(&holder);
+        if !device.device.as_str().starts_with(MEMBER_DEVICE) {
+            return Err(Refusal::Unsupported);
         }
-        self.put_on_record(Arrival {
-            member: member.clone(),
-            device: certified.clone(),
-            waits_until_ms: self.context.now_ms,
-            certificate: Some(device.clone()),
-            join: None,
-        });
-        self.let_in(&member.principal, &member.role, entry)
+        check_kind(&device.device_kind)?;
+        Ok(certificate)
+    }
+
+    /// Gives a member what the log says is theirs. Whoever has it and only
+    /// waits gives way and is forgotten: nobody proved yet that a key they
+    /// showed is their own, so waiting with it must keep no one out. What
+    /// another member has is refused, for the reason beside it.
+    fn make_way(&mut self, theirs: Vec<(Option<PrincipalId>, Refusal)>) -> Result<(), Refusal> {
+        let facts = self.host.facts;
+        let mut waiting = BTreeSet::new();
+        for (holder, refusal) in theirs {
+            let Some(holder) = holder else { continue };
+            let person = facts.person_record(&holder);
+            if !person.is_some_and(|person| person.came.is_none()) {
+                return Err(refusal);
+            }
+            waiting.insert(holder);
+        }
+        for holder in waiting {
+            self.disconnect(&holder);
+            self.changes.push(Change::Forget(holder));
+        }
+        Ok(())
     }
 }

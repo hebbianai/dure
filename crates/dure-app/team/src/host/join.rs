@@ -170,7 +170,7 @@ impl Draft<'_> {
                 Err(Refusal::KeyInUse)
             };
         }
-        if host.facts.key_used(&invitation.key) {
+        if host.facts.key_holder(&invitation.key).is_some() {
             return Err(Refusal::KeyInUse);
         }
         // What an owner signed is theirs to send.
@@ -239,7 +239,8 @@ impl Draft<'_> {
         adds && found.is_some_and(|found| found.kind == ConversationKind::Channel)
     }
 
-    /// Spends an invite of the caller's own.
+    /// Spends an invite of the caller's own. One that a join was begun with
+    /// is spent already, and whoever joins is refused, not the invite.
     pub(super) fn cancel_invite(
         &mut self,
         actor: &Actor,
@@ -252,7 +253,7 @@ impl Draft<'_> {
             .invite_by_key(key)
             .filter(|invite| invite.statement.statement.by == actor.principal)
             .ok_or(Refusal::UnknownInvite)?;
-        if !invite.cancelled {
+        if invite.attempt.is_none() && !invite.cancelled {
             self.changes.push(Change::PutInvite(Invite {
                 cancelled: true,
                 ..invite
@@ -337,6 +338,7 @@ impl Draft<'_> {
                 request,
                 answer: None,
                 random: None,
+                left_out: Vec::new(),
             }),
         });
         Ok(HostFrame::Joined { handle })
@@ -475,14 +477,22 @@ impl Draft<'_> {
         let identity::Change::Member { by, member } = &certificate.statement.change else {
             return Err(unsigned());
         };
-        if self.is_recorded(certificate) {
-            return Ok(Reply::Confirmed {
-                left_out: self.not_in(&member.principal),
-            });
+        // What an owner signed is theirs to send.
+        if by != &actor.principal {
+            return Err(unsigned());
         }
-        let (person, _, invite) = self.their_join(actor, &member.principal)?;
+        // Sent again, it is answered as it was: nothing a channel saw since
+        // is in it.
+        let known = host.facts.person_record(&member.principal);
+        if let Some(person) = known
+            && host.certificate_of(&person).as_ref() == Some(certificate)
+        {
+            let left_out = person.join.map(|join| join.left_out).unwrap_or_default();
+            return Ok(Reply::Confirmed { left_out });
+        }
+        let (person, join, invite) = self.their_join(actor, &member.principal)?;
         self.still_waits(&person.id)?;
-        if by != &actor.principal || member != &person.member() {
+        if member != &person.member() {
             return Err(unsigned());
         }
         // An owner who could not pass the presence check could do nothing.
@@ -507,22 +517,16 @@ impl Draft<'_> {
                 left_out.push(id);
             }
         }
+        if !left_out.is_empty() {
+            self.changes.push(Change::SetJoin {
+                principal: person.id,
+                join: Box::new(Join {
+                    left_out: left_out.clone(),
+                    ..join
+                }),
+            });
+        }
         Ok(Reply::Confirmed { left_out })
-    }
-
-    /// The channels someone was invited to and is not in.
-    fn not_in(&self, person: &PrincipalId) -> Vec<ResourceId> {
-        let facts = self.host.facts;
-        let invite = facts
-            .person_record(person)
-            .and_then(|person| person.join)
-            .and_then(|join| facts.invite(&join.invite));
-        let mut to = invite.as_ref().map(channels).unwrap_or_default();
-        to.retain(|id| {
-            let channel = self.host.conversation_ref(id);
-            facts.own_rows(person, &channel).is_empty()
-        });
-        to.into_iter().collect()
     }
 
     /// Turns away someone who waits. Nothing is signed about them. Their

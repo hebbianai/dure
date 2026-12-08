@@ -343,7 +343,11 @@ pub(crate) fn check_line(line: &str, max_bytes: usize) -> Result<(), &'static st
 /// draw a blank.
 pub(crate) fn check_called(name: &str) -> Result<(), &'static str> {
     check_line(name, MAX_NAME_BYTES)?;
-    if name.chars().any(is_unseen) || name.chars().all(joins_letters) {
+    if name.chars().any(is_unseen)
+        || name
+            .split_whitespace()
+            .all(|word| word.chars().all(joins_letters))
+    {
         return Err("invisible_character");
     }
     Ok(())
@@ -437,7 +441,7 @@ mod tests {
             );
         }
         // Nor is a name made of nothing but what joins letters.
-        for blank in ["\u{200d}", "\u{200c}\u{fe0f}"] {
+        for blank in ["\u{200d}", "\u{200c}\u{fe0f}", "\u{200d} \u{200d}"] {
             assert_eq!(check_called(blank), Err("invisible_character"), "{blank:?}");
         }
     }

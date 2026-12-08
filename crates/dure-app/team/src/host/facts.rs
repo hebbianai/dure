@@ -44,17 +44,19 @@ pub trait HostFacts: PolicyFacts + Membership {
     /// The whole record of a device people use here.
     fn device_record(&self, id: &DeviceId) -> Option<Device>;
 
-    /// Whether `key` is the key of a person, a device or an invite on
-    /// record.
-    fn key_used(&self, key: &PublicKey) -> bool;
+    /// Whose `key` is, of everyone and everything on record: a person's own,
+    /// a device's, which is its person's, or an invite's, which is a
+    /// principal itself.
+    fn key_holder(&self, key: &PublicKey) -> Option<PrincipalId>;
 
     fn invite(&self, id: &InviteId) -> Option<Invite>;
 
     /// The invite whose own key is `key`.
     fn invite_by_key(&self, key: &PublicKey) -> Option<Invite>;
 
-    /// How many invites are open at `now_ms` ([`Invite::is_open`]), counted
-    /// up to `limit`.
+    /// How many invites are open at `now_ms` ([`Invite::is_open`]) whose
+    /// maker is still in, counted up to `limit`. An invite goes with the
+    /// owner who made it.
     fn open_invites(&self, now_ms: i64, limit: usize) -> usize;
 
     fn conversation(&self, id: &ResourceId) -> Option<Conversation>;

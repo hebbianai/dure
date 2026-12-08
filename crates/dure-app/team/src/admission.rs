@@ -113,10 +113,10 @@ pub const MEMBER_RELAY_ALERTS: LimitSpec = spec(
     Over::Refuse,
 );
 /// What one person changes about who is where and what is set: the
-/// conversations they make, join and leave, whom they add, the agents they
-/// register, seat and unseat and who manages those, limits and retention.
-/// Each is recorded in the audit when it happens, and each can be done and
-/// undone for ever, so this bounds what one person writes there.
+/// conversations they make, join and leave, whom they add and invite, the
+/// agents they register, seat and unseat and who manages those, limits and
+/// retention. Each is recorded in the audit when it happens, and each can be
+/// done and undone for ever, so this bounds what one person writes there.
 pub const MEMBER_CHANGES: LimitSpec = spec(
     limit::MEMBER_CHANGES,
     60,
