@@ -1,0 +1,70 @@
+import { describe, expect, it } from "vitest";
+import { memberTree, subtreeStates } from "@/lib/team/memberTree";
+import type { TeamAgent, TeamPrincipal } from "@/lib/team/teamModel";
+
+const person = (id: string, name: string): TeamPrincipal => ({
+	kind: "person",
+	id,
+	name,
+	handle: id,
+});
+const agent = (
+	id: string,
+	owner: string,
+	extra: Partial<TeamAgent> = {},
+): TeamPrincipal => ({ kind: "agent", id, name: id, handle: id, owner, ...extra });
+
+const directory = Object.fromEntries(
+	[
+		person("mina", "Mina"),
+		person("ray", "Ray"),
+		person("ana", "Ana"),
+		agent("lead", "mina", { state: "working" }),
+		agent("child-a", "mina", { manager: "lead", state: "working" }),
+		agent("child-b", "mina", { manager: "lead", state: "needs_owner" }),
+		agent("grandchild", "mina", { manager: "child-a" }),
+		agent("ray-agent", "ray", { manager: "lead" }),
+		agent("loop-a", "ray", { manager: "loop-b" }),
+		agent("loop-b", "ray", { manager: "loop-a" }),
+	].map((principal) => [principal.id, principal]),
+);
+
+const outline = (nodes: ReturnType<typeof memberTree>["agents"], depth = 0): string[] =>
+	nodes.flatMap((node) => [
+		`${"  ".repeat(depth)}${node.agent.id}${node.outsideManager ? ` (outside: ${node.outsideManager})` : ""}`,
+		...outline(node.children, depth + 1),
+	]);
+
+describe("memberTree", () => {
+	const tree = memberTree({ directory, viewer: "ray" }, Object.keys(directory));
+
+	it("lists the viewer first, then people by name", () => {
+		expect(tree.people.map((each) => each.id)).toEqual(["ray", "ana", "mina"]);
+	});
+
+	it("hangs agents under managers of the same owner, and never across owners or in a ring", () => {
+		expect(outline(tree.agents)).toEqual([
+			"loop-a",
+			"loop-b",
+			"ray-agent (outside: lead)",
+			"lead",
+			"  child-a",
+			"    grandchild",
+			"  child-b",
+		]);
+	});
+
+	it("leaves an agent whose manager is not a member at the root", () => {
+		const only = memberTree({ directory, viewer: "mina" }, ["child-a", "grandchild"]);
+		expect(outline(only.agents)).toEqual(["child-a", "  grandchild"]);
+	});
+
+	it("counts a folded subtree by state only", () => {
+		const lead = tree.agents.find((node) => node.agent.id === "lead");
+		expect(lead && subtreeStates(lead)).toEqual([
+			{ state: "needs_owner", count: 1 },
+			{ state: "working", count: 1 },
+			{ state: "offline", count: 1 },
+		]);
+	});
+});

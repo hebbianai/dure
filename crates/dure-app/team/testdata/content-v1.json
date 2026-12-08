@@ -1,0 +1,1079 @@
+{
+  "about": {
+    "cases": "A message body, hostile ones among them, and the typed tree the one content parser gives it (design v2 section 12). Raw HTML is never interpreted, links survive only for https, http and mailto, and a remote image is never fetched. Every client and the core read this table."
+  },
+  "cases": [
+    {
+      "name": "plain text",
+      "body": "Hello there",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "Hello there"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "line breaks stay inside a paragraph",
+      "body": "one\ntwo",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "one"
+            },
+            {
+              "type": "break"
+            },
+            {
+              "type": "text",
+              "text": "two"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a blank line starts a new paragraph",
+      "body": "one\n\ntwo",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "one"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "two"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "strong, emphasis and code",
+      "body": "**bold** and *em* and _em_ and `code`",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "strong",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "bold"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " and "
+            },
+            {
+              "type": "emphasis",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "em"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " and "
+            },
+            {
+              "type": "emphasis",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "em"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " and "
+            },
+            {
+              "type": "code",
+              "text": "code"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "an underscore inside a word is a letter",
+      "body": "snake_case_name and file_name.ts",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "snake_case_name and file_name.ts"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "unclosed markers stay text",
+      "body": "**bold and *em and `code and [link",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "**bold and *em and `code and [link"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "raw HTML is text",
+      "body": "<script>alert(1)</script>",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "<script>alert(1)</script>"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "an HTML image with a handler is text",
+      "body": "<img src=x onerror=alert(1)>",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "<img src=x onerror=alert(1)>"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a javascript link is text",
+      "body": "[click](javascript:alert(1))",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "[click](javascript:alert(1))"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "the scheme check ignores case",
+      "body": "[click](JaVaScRiPt:alert(1))",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "[click](JaVaScRiPt:alert(1))"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a data link is text",
+      "body": "[x](data:text/html;base64,PHNjcmlwdD4=)",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "[x](data:text/html;base64,PHNjcmlwdD4=)"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a vbscript link is text",
+      "body": "[x](vbscript:msgbox)",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "[x](vbscript:msgbox)"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a protocol-relative link is text",
+      "body": "[x](//evil.example)",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "[x](//evil.example)"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a relative link is text",
+      "body": "[x](/settings)",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "[x](/settings)"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "an https link",
+      "body": "[the spec](https://example.com/spec)",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "link",
+              "href": "https://example.com/spec",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "the spec"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "an http link in capitals",
+      "body": "[x](HTTP://EXAMPLE.COM)",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "link",
+              "href": "HTTP://EXAMPLE.COM",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "x"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a mail link",
+      "body": "[mail](mailto:mina@example.com)",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "link",
+              "href": "mailto:mina@example.com",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "mail"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a mail link without an address is text",
+      "body": "[mail](mailto:nobody)",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "[mail](mailto:nobody)"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a link with a space is text",
+      "body": "[x](https://a.example \"title\")",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "[x]("
+            },
+            {
+              "type": "link",
+              "href": "https://a.example",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "https://a.example"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " \"title\")"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a remote image is a link, never an image",
+      "body": "![diagram](https://a.example/x.png)",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "!"
+            },
+            {
+              "type": "link",
+              "href": "https://a.example/x.png",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "diagram"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a bare web address",
+      "body": "see https://example.com/a_b_c, then go",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "see "
+            },
+            {
+              "type": "link",
+              "href": "https://example.com/a_b_c",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "https://example.com/a_b_c"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ", then go"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a bare address keeps balanced brackets",
+      "body": "(https://example.com/wiki/Foo_(bar))",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "("
+            },
+            {
+              "type": "link",
+              "href": "https://example.com/wiki/Foo_(bar)",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "https://example.com/wiki/Foo_(bar)"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ")"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a bare javascript address is text",
+      "body": "javascript:alert(1)",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "javascript:alert(1)"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a bare mail address",
+      "body": "write to mailto:mina@example.com.",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "write to "
+            },
+            {
+              "type": "link",
+              "href": "mailto:mina@example.com",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "mailto:mina@example.com"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a link inside a word is text",
+      "body": "xhttps://example.com",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "xhttps://example.com"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a link's words hold no link or mention",
+      "body": "[@theo https://example.com](https://example.com)",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "link",
+              "href": "https://example.com",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "@theo https://example.com"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a mention",
+      "body": "@theo can you check?",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "mention",
+              "handle": "theo"
+            },
+            {
+              "type": "text",
+              "text": " can you check?"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a mention ends before punctuation",
+      "body": "thanks @mina.lee.",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "thanks "
+            },
+            {
+              "type": "mention",
+              "handle": "mina.lee"
+            },
+            {
+              "type": "text",
+              "text": "."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "an email address is no mention",
+      "body": "mina@example.com",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "mina@example.com"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a doubled at sign is no mention",
+      "body": "@@theo",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "@@theo"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a mention in code is code",
+      "body": "`@theo`",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "code",
+              "text": "@theo"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "escaped markers are text",
+      "body": "\\*not em\\* and \\@theo",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "*not em* and @theo"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a fenced block with a language",
+      "body": "```ts\nconst a = \"<b>\";\n```",
+      "blocks": [
+        {
+          "type": "code_block",
+          "language": "ts",
+          "text": "const a = \"<b>\";"
+        }
+      ]
+    },
+    {
+      "name": "an unclosed fence runs to the end",
+      "body": "```\nleft open",
+      "blocks": [
+        {
+          "type": "code_block",
+          "text": "left open"
+        }
+      ]
+    },
+    {
+      "name": "a fence keeps markup as text",
+      "body": "```\n**not bold** [x](https://a.example)\n```",
+      "blocks": [
+        {
+          "type": "code_block",
+          "text": "**not bold** [x](https://a.example)"
+        }
+      ]
+    },
+    {
+      "name": "a quote",
+      "body": "> quoted **text**\n> second line",
+      "blocks": [
+        {
+          "type": "quote",
+          "children": [
+            {
+              "type": "paragraph",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "quoted "
+                },
+                {
+                  "type": "strong",
+                  "children": [
+                    {
+                      "type": "text",
+                      "text": "text"
+                    }
+                  ]
+                },
+                {
+                  "type": "break"
+                },
+                {
+                  "type": "text",
+                  "text": "second line"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a quote inside a quote is text",
+      "body": "> outer\n>> inner",
+      "blocks": [
+        {
+          "type": "quote",
+          "children": [
+            {
+              "type": "paragraph",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "outer"
+                },
+                {
+                  "type": "break"
+                },
+                {
+                  "type": "text",
+                  "text": "> inner"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a bulleted list",
+      "body": "- one\n- two\n* three",
+      "blocks": [
+        {
+          "type": "list",
+          "ordered": false,
+          "items": [
+            [
+              {
+                "type": "text",
+                "text": "one"
+              }
+            ],
+            [
+              {
+                "type": "text",
+                "text": "two"
+              }
+            ],
+            [
+              {
+                "type": "text",
+                "text": "three"
+              }
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "name": "an ordered list keeps its start",
+      "body": "3. three\n4. four",
+      "blocks": [
+        {
+          "type": "list",
+          "ordered": true,
+          "start": 3,
+          "items": [
+            [
+              {
+                "type": "text",
+                "text": "three"
+              }
+            ],
+            [
+              {
+                "type": "text",
+                "text": "four"
+              }
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a paragraph then a list",
+      "body": "Plan:\n- first\n- second",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "Plan:"
+            }
+          ]
+        },
+        {
+          "type": "list",
+          "ordered": false,
+          "items": [
+            [
+              {
+                "type": "text",
+                "text": "first"
+              }
+            ],
+            [
+              {
+                "type": "text",
+                "text": "second"
+              }
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a marker closes at its first closer, so one kind never nests",
+      "body": "*a *b* c*",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "emphasis",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "a *b"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " c*"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "strong, emphasis and a link nest inside each other",
+      "body": "[**bold _em *star* em_ bold**](https://example.com)",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "link",
+              "href": "https://example.com",
+              "children": [
+                {
+                  "type": "strong",
+                  "children": [
+                    {
+                      "type": "text",
+                      "text": "bold "
+                    },
+                    {
+                      "type": "emphasis",
+                      "children": [
+                        {
+                          "type": "text",
+                          "text": "em "
+                        },
+                        {
+                          "type": "emphasis",
+                          "children": [
+                            {
+                              "type": "text",
+                              "text": "star"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "text": " em"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "text": " bold"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "strong around emphasis",
+      "body": "**bold *and em* here**",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "strong",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "bold "
+                },
+                {
+                  "type": "emphasis",
+                  "children": [
+                    {
+                      "type": "text",
+                      "text": "and em"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": " here"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a right-to-left override stays text",
+      "body": "file‮txt.exe",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "file‮txt.exe"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a heading marker is text",
+      "body": "# not a heading",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "# not a heading"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a table is text",
+      "body": "| a | b |\n|---|---|",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "| a | b |"
+            },
+            {
+              "type": "break"
+            },
+            {
+              "type": "text",
+              "text": "|---|---|"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a link's words may name another address",
+      "body": "[https://good.example](https://evil.example)",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "link",
+              "href": "https://evil.example",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "https://good.example"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "carriage returns end lines too",
+      "body": "one\r\ntwo\rthree",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "one"
+            },
+            {
+              "type": "break"
+            },
+            {
+              "type": "text",
+              "text": "two"
+            },
+            {
+              "type": "break"
+            },
+            {
+              "type": "text",
+              "text": "three"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a mention ends at an invisible character",
+      "body": "@the​o",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "mention",
+              "handle": "the"
+            },
+            {
+              "type": "text",
+              "text": "​o"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a mention after a bracket",
+      "body": "(@theo)",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "("
+            },
+            {
+              "type": "mention",
+              "handle": "theo"
+            },
+            {
+              "type": "text",
+              "text": ")"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

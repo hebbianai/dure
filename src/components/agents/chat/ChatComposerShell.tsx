@@ -14,8 +14,6 @@ type ChatComposerInputProps = Omit<
 	| "onKeyDown"
 	| "rows"
 	| "className"
-	| "placeholder"
-	| "aria-label"
 > & {
 	value: string;
 	onValueChange(value: string): void;

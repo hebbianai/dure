@@ -1,0 +1,158 @@
+// The rows of a conversation or a thread, in the order they are drawn:
+// day lines, the line where the reader's unread messages begin, messages
+// grouped by author, and an agent's milestones as compact event rows.
+import type {
+	PrincipalId,
+	TeamMessage,
+	TeamMilestone,
+} from "@/lib/team/teamModel";
+
+/** Messages by one author this close together share one author line. */
+const GROUP_WINDOW_MS = 5 * 60_000;
+/** The most repliers a thread summary names. */
+const SUMMARY_REPLIERS = 3;
+
+export interface ThreadSummary {
+	replies: number;
+	lastReplyAtMs?: number;
+	/** Who replied, most recent first, each once. */
+	repliers: PrincipalId[];
+}
+
+export type TimelineRow =
+	| { kind: "day"; key: string; dayStartMs: number }
+	| { kind: "unread"; key: string }
+	| {
+			kind: "message";
+			key: string;
+			message: TeamMessage;
+			/** It continues the author line of the message above it. */
+			grouped: boolean;
+			thread?: ThreadSummary;
+	  }
+	| { kind: "milestone"; key: string; milestone: TeamMilestone };
+
+type Entry =
+	| { at: number; order: number; message: TeamMessage }
+	| { at: number; order: number; milestone: TeamMilestone };
+
+/** What a scope shows: a conversation's top-level messages and the
+ * milestones of no thread, or one thread's root, replies and milestones. */
+export type TimelineScope =
+	| { kind: "conversation"; lastReadSeq: number; viewer: PrincipalId }
+	| { kind: "thread"; root: number };
+
+function localDayStart(ms: number): number {
+	const day = new Date(ms);
+	day.setHours(0, 0, 0, 0);
+	return day.getTime();
+}
+
+function threadSummaries(
+	messages: readonly TeamMessage[],
+): Map<number, ThreadSummary> {
+	const summaries = new Map<number, ThreadSummary>();
+	for (const message of messages) {
+		if (message.threadRoot === undefined) {
+			if (message.replies > 0) {
+				summaries.set(message.seq, {
+					replies: message.replies,
+					repliers: [],
+				});
+			}
+		}
+	}
+	for (let index = messages.length - 1; index >= 0; index -= 1) {
+		const reply = messages[index];
+		if (reply.threadRoot === undefined) continue;
+		const summary = summaries.get(reply.threadRoot);
+		if (!summary) continue;
+		summary.lastReplyAtMs ??= reply.createdAtMs;
+		if (
+			summary.repliers.length < SUMMARY_REPLIERS &&
+			!summary.repliers.includes(reply.author)
+		) {
+			summary.repliers.push(reply.author);
+		}
+	}
+	return summaries;
+}
+
+export function timelineRows(
+	messages: readonly TeamMessage[],
+	milestones: readonly TeamMilestone[],
+	scope: TimelineScope,
+): TimelineRow[] {
+	const inScope = (threadRoot: number | undefined, seq?: number) =>
+		scope.kind === "conversation"
+			? threadRoot === undefined
+			: threadRoot === scope.root || seq === scope.root;
+	const entries: Entry[] = [];
+	for (const [order, message] of messages.entries()) {
+		if (inScope(message.threadRoot, message.seq)) {
+			entries.push({ at: message.createdAtMs, order, message });
+		}
+	}
+	for (const [order, milestone] of milestones.entries()) {
+		if (inScope(milestone.threadRoot)) {
+			entries.push({
+				at: milestone.atMs,
+				order: messages.length + order,
+				milestone,
+			});
+		}
+	}
+	// The host stamps messages in sequence order; a milestone goes where
+	// its time falls among them, after a message of the same moment.
+	entries.sort((a, b) => a.at - b.at || a.order - b.order);
+	const summaries =
+		scope.kind === "conversation" ? threadSummaries(messages) : undefined;
+	const rows: TimelineRow[] = [];
+	let day: number | undefined;
+	let unreadPlaced = scope.kind === "thread";
+	let previous: TeamMessage | undefined;
+	for (const entry of entries) {
+		const entryDay = localDayStart(entry.at);
+		if (entryDay !== day) {
+			day = entryDay;
+			rows.push({ kind: "day", key: `day:${entryDay}`, dayStartMs: entryDay });
+			previous = undefined;
+		}
+		if ("milestone" in entry) {
+			rows.push({
+				kind: "milestone",
+				key: `milestone:${entry.milestone.id}`,
+				milestone: entry.milestone,
+			});
+			previous = undefined;
+			continue;
+		}
+		const { message } = entry;
+		if (
+			!unreadPlaced &&
+			scope.kind === "conversation" &&
+			message.seq > scope.lastReadSeq &&
+			message.author !== scope.viewer
+		) {
+			unreadPlaced = true;
+			rows.push({ kind: "unread", key: "unread" });
+			previous = undefined;
+		}
+		const grouped =
+			previous !== undefined &&
+			previous.author === message.author &&
+			previous.deletedAtMs === undefined &&
+			message.question === undefined &&
+			message.createdAtMs - previous.createdAtMs < GROUP_WINDOW_MS;
+		const thread = summaries?.get(message.seq);
+		rows.push({
+			kind: "message",
+			key: `message:${message.seq}`,
+			message,
+			grouped,
+			...(thread ? { thread } : {}),
+		});
+		previous = message;
+	}
+	return rows;
+}

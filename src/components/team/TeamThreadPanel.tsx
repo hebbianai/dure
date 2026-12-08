@@ -1,0 +1,53 @@
+import { useMemo } from "react";
+import { useTeamChannels } from "@/components/team/TeamChannelsContext";
+import { TeamComposer } from "@/components/team/TeamComposer";
+import { TeamSidePanel } from "@/components/team/TeamSidePanel";
+import { TeamTimeline } from "@/components/team/TeamTimeline";
+import { t } from "@/lib/i18n";
+import type { TeamListedConversation } from "@/lib/team/teamModel";
+import { timelineRows } from "@/lib/team/timelineRows";
+
+const noThread = () => {};
+
+/** The replies to one message, beside the conversation: the message, every
+ * reply and the milestones of the agents working on it, then a composer
+ * that answers in this thread. */
+export function TeamThreadPanel({
+	listed,
+	title,
+	root,
+	onClose,
+}: {
+	listed: TeamListedConversation;
+	title: string;
+	root: number;
+	onClose(): void;
+}) {
+	const { snapshot } = useTeamChannels();
+	const id = listed.conversation.id;
+	const messages = snapshot.messages[id];
+	const milestones = snapshot.milestones[id];
+	const rows = useMemo(
+		() => timelineRows(messages ?? [], milestones ?? [], { kind: "thread", root }),
+		[messages, milestones, root],
+	);
+	return (
+		<TeamSidePanel title={t("team.thread.title")} context={title} onClose={onClose}>
+			<div className="@container/chat flex min-h-0 flex-1 flex-col">
+				<TeamTimeline
+					rows={rows}
+					granted={listed.granted}
+					inThread
+					onOpenThread={noThread}
+				/>
+				<TeamComposer
+					key={`${id}:${root}`}
+					conversation={id}
+					granted={listed.granted}
+					threadRoot={root}
+					placeholder={t("team.composer.replyPlaceholder")}
+				/>
+			</div>
+		</TeamSidePanel>
+	);
+}
