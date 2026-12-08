@@ -4,11 +4,11 @@
 //
 // The service only runs `dure backend activate`, which stays the one owner of
 // starting and replacing a backend. While one is running the service joins it,
-// so setting the service up or updating Dure moves no backend and no agent.
-// What it starts at boot belongs to it, which decides these lines of the unit:
-// - ExecStart uses the user's login shell, because the backend passes its
-//   environment on to agents, and their keys and proxy are often set there.
-// - KillMode=process: stopping the service must not end agents.
+// so setting the service up moves no backend and no agent. What it starts at
+// boot belongs to it, which decides these lines of the unit:
+// - KillMode=process: stopping or restarting the service must not end agents.
+// - OOMPolicy=continue: one build that runs out of memory must not count as a
+//   failure of the service, which would activate again.
 // - ConditionPathExists: systemd ends every user service at the user's last
 //   logout, unless the user may linger. The service starts only then.
 // - TasksMax: a service gets fewer tasks than a login session by default, and
@@ -16,7 +16,13 @@
 // - Restart: a slow boot can outlast the time activation waits for the backend.
 
 const SERVICE = "dure-backend.service";
-const ACTIVATE = '%s -lc "exec ~/.local/bin/dure backend activate"';
+
+/**
+ * What the install and the service both run, in the user's login shell (`-lc`).
+ * The backend passes its environment on to agents, and their keys and proxy are
+ * often set in shell files, so an update and a reboot must read the same ones.
+ */
+export const ACTIVATE_COMMAND = "exec ~/.local/bin/dure backend activate";
 
 const UNIT = `# Written by dure backend install each time it runs. Change it with
 # systemctl --user edit dure-backend, which keeps your changes apart.
@@ -29,9 +35,9 @@ StartLimitBurst=5
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=${ACTIVATE}
-ExecReload=${ACTIVATE}
+ExecStart=%s -lc "${ACTIVATE_COMMAND}"
 KillMode=process
+OOMPolicy=continue
 Restart=on-failure
 RestartSec=30
 TimeoutStartSec=2min
@@ -43,12 +49,14 @@ WantedBy=default.target`;
 /**
  * Sets the service up for the next boot and runs it once, which shows that it
  * works. The `key=value` lines say how the host stands, and anything else
- * printed says why. A service its user disabled stays disabled. Lingering comes
- * before the first `systemctl --user` because it starts the user's systemd on a
- * host where no login has; an SSH command without a login session also has no
- * runtime directory set, which only these calls may see.
+ * printed says why. A service its user disabled stays disabled, and lingering is
+ * only asked for an enabled one. It comes before the first `systemctl --user`
+ * because it starts the user's systemd on a host where no login has; an SSH
+ * command without a login session also has no runtime directory set, which only
+ * these calls may see.
  */
 export const BOOT_SERVICE_SCRIPT = `units="$HOME/.config/systemd/user"
+enabled="$units/default.target.wants/${SERVICE}"
 user_systemctl() {
   XDG_RUNTIME_DIR="\${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" systemctl --user "$@" </dev/null
 }
@@ -56,11 +64,11 @@ system=$(systemctl is-system-running </dev/null 2>/dev/null)
 echo "system=$system"
 if [ "\${system:-offline}" != offline ]; then
   mkdir -p "$units/default.target.wants"
-  [ -e "$units/${SERVICE}" ] || ln -sfn ../${SERVICE} "$units/default.target.wants/${SERVICE}"
+  [ -e "$units/${SERVICE}" ] || ln -sfn ../${SERVICE} "$enabled"
   cat > "$units/${SERVICE}" <<'UNIT'
 ${UNIT}
 UNIT
-  loginctl enable-linger "$(id -un)" </dev/null
+  [ -L "$enabled" ] && loginctl enable-linger "$(id -un)" </dev/null
   loginctl show-user "$(id -un)" --property=Linger </dev/null
   tries=0
   until user_systemctl daemon-reload 2>/dev/null || [ "$tries" -ge 10 ]; do
@@ -68,7 +76,7 @@ UNIT
     sleep 1
   done
   user_systemctl reset-failed ${SERVICE} 2>/dev/null
-  user_systemctl reload-or-restart ${SERVICE}
+  user_systemctl restart ${SERVICE}
   user_systemctl show ${SERVICE} --property=UnitFileState --property=ActiveState
 fi 2>&1
 `;
@@ -77,6 +85,13 @@ const OBSTACLES = Object.freeze({
   no_systemd: {
     fixCommand: "dure backend activate",
     guidance: "That host does not run systemd. Run dure backend activate there after each restart.",
+  },
+  not_written: {
+    guidance: "Its dure-backend service could not be written to ~/.config/systemd/user there.",
+  },
+  disabled: {
+    fixCommand: "systemctl --user enable dure-backend",
+    guidance: "Its dure-backend service is not enabled. Run systemctl --user enable dure-backend there.",
   },
   lingering_off: {
     fixCommand: "sudo loginctl enable-linger $USER",
@@ -87,17 +102,16 @@ const OBSTACLES = Object.freeze({
     fixCommand: "systemctl --user status dure-backend",
     guidance: "Its dure-backend service did not start. Run systemctl --user status dure-backend there to see why.",
   },
-  disabled: {
-    fixCommand: "systemctl --user enable dure-backend",
-    guidance: "Its dure-backend service is not enabled. Run systemctl --user enable dure-backend there.",
-  },
 });
 
-function obstacle({ system, Linger, ActiveState, UnitFileState }) {
+/** The first thing in the way. The user's systemd states no `UnitFileState` when
+ * it does not run, which lingering or the failed start then explains. */
+function obstacle({ system, UnitFileState, Linger, ActiveState }) {
   if (!system || system === "offline") return "no_systemd";
+  if (UnitFileState === "") return "not_written";
+  if (UnitFileState !== undefined && UnitFileState !== "enabled") return "disabled";
   if (Linger !== "yes") return "lingering_off";
-  if (ActiveState !== "active") return "not_started";
-  return UnitFileState === "enabled" ? null : "disabled";
+  return ActiveState === "active" ? null : "not_started";
 }
 
 export const BOOT_SERVICE_ID = "start-at-boot";

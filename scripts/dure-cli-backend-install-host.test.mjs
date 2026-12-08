@@ -132,6 +132,7 @@ cat > "$root/launcher/dure.mjs" <<'EOF'
 #!/bin/sh
 case "$1 $2" in
   "backend activate")
+    echo "\${DURE_TEST_LOGIN_VARIABLE:-unset}" > "$HOME/activate-login-variable"
     if [ -f "$HOME/activate-fails" ]; then echo "local_backend_root_unsafe"; exit 1; fi
     mkdir -p "$HOME/.dure/backend"
     echo '{"generation":"${GENERATION}","controlPlaneIdentity":{"executablePath":"'"$HOME"'/.local/share/hebbian-ide-cli/versions/new/bin/dure-control-plane"}}' > "$HOME/.dure/backend/control-plane.json"
@@ -193,12 +194,14 @@ case "$*" in
 esac
 case "$*" in
   "--user daemon-reload" | "--user reset-failed dure-backend.service") ;;
-  "--user reload-or-restart dure-backend.service")
+  "--user restart dure-backend.service")
+    rm -f "$HOME/service-active"
     [ -f "$HOME/lingering" ] || exit 0
     if [ -f "$HOME/service-fails" ]; then echo "Job for dure-backend.service failed." >&2; exit 1; fi
     : > "$HOME/service-active" ;;
   "--user show dure-backend.service --property=UnitFileState --property=ActiveState")
-    if [ -L "${units}/default.target.wants/dure-backend.service" ]; then echo UnitFileState=enabled; else echo UnitFileState=disabled; fi
+    if [ ! -f "${units}/dure-backend.service" ]; then echo UnitFileState=;
+    elif [ -L "${units}/default.target.wants/dure-backend.service" ]; then echo UnitFileState=enabled; else echo UnitFileState=disabled; fi
     if [ -f "$HOME/service-active" ]; then echo ActiveState=active; else echo ActiveState=inactive; fi ;;
   *) echo "unexpected systemctl $*" >&2; exit 64 ;;
 esac
@@ -229,7 +232,7 @@ function hostHome(root, { system = "running", allowLingering = true } = {}) {
 function hostShell(home, script, input) {
   return spawnSync("/bin/sh", script === undefined ? ["-s"] : ["-c", script], {
     input,
-    env: { PATH: `${join(home, "bin")}:${process.env.PATH}`, HOME: home },
+    env: { PATH: `${join(home, "bin")}:${process.env.PATH}`, HOME: home, SHELL: "/bin/sh" },
   });
 }
 
@@ -360,21 +363,44 @@ describe("starting the backend when the host boots", () => {
     expect(existsSync(join(home, ".config"))).toBe(false);
   });
 
-  it("leaves a service its user disabled disabled, and says so", () => {
+  it("activates in the login shell, as the service does at boot", () => {
+    const root = scratch("dure-backend-install-boot-");
+    const home = hostHome(root);
+    writeFileSync(join(home, ".profile"), "export DURE_TEST_LOGIN_VARIABLE=from-profile\n");
+
+    expect(hostShell(home, HOST_INSTALL_SCRIPT, packageData(root)).status).toBe(0);
+
+    expect(readFileSync(join(home, "activate-login-variable"), "utf8")).toBe("from-profile\n");
+  });
+
+  it("says so when the service could not be written, before anything about lingering", () => {
+    const home = installedHome({ allowLingering: false });
+    writeFileSync(join(home, ".config"), "in the way of the units directory");
+
+    const missing = missingBootStart(home);
+
+    expect(missing).toMatchObject({ state: "not_written", fixCommand: null });
+    expect(missing.guidance).toMatch(/^Its dure-backend service could not be written/);
+  });
+
+  it("leaves a service its user disabled disabled, without asking for lingering, and says so", () => {
     const home = installedHome();
     missingBootStart(home);
     rmSync(enabledLink(home));
+    rmSync(join(home, "lingering"));
     writeFileSync(unitFile(home), "the unit of an earlier release");
 
     expect(missingBootStart(home)).toMatchObject({
       state: "disabled",
       fixCommand: "systemctl --user enable dure-backend",
     });
+    expect(existsSync(join(home, "lingering"))).toBe(false);
     expect(readFileSync(unitFile(home), "utf8")).toContain("ExecStart=");
   });
 
-  it("says so when the service does not start, with systemd's own words", () => {
+  it("says so when a service that worked before no longer starts, with systemd's own words", () => {
     const home = installedHome();
+    expect(missingBootStart(home)).toBeUndefined();
     writeFileSync(join(home, "service-fails"), "");
 
     expect(missingBootStart(home)).toMatchObject({

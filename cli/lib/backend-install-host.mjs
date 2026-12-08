@@ -1,4 +1,8 @@
-import { BOOT_SERVICE_SCRIPT, bootServiceDependency } from "./backend-boot-service.mjs";
+import {
+  ACTIVATE_COMMAND,
+  BOOT_SERVICE_SCRIPT,
+  bootServiceDependency,
+} from "./backend-boot-service.mjs";
 import { comparePackageVersions } from "./package-version.mjs";
 import { LINUX_DEB_DURE_CLI_PAYLOAD } from "./release-assets.mjs";
 
@@ -11,6 +15,8 @@ const INSTALL_ROOT = "$HOME/.local/share/hebbian-ide-cli";
 const ROLLBACK = "$HOME/.cache/dure-backend-install-rollback";
 const RELEASE_VERSION = /^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/;
 const MAX_TEXT_CHARS = 800;
+/** Host words quoted after our own sentence, which must not be cut off. */
+const MAX_QUOTED_CHARS = 400;
 const CONTROL = /[\u0000-\u001f\u007f-\u009f‎‏‪-‮⁦-⁩]/g;
 const CONTROL_BUT_LINES = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f‎‏‪-‮⁦-⁩]/g;
 
@@ -40,10 +46,10 @@ const REPLACED_PATHS = Object.freeze([
 ]);
 
 /** Host text a person can read: no control characters, bounded. */
-export function hostText(value, { lines = false } = {}) {
+export function hostText(value, { lines = false, maxChars = MAX_TEXT_CHARS } = {}) {
   if (typeof value !== "string") return null;
   const cleaned = value.replace(lines ? CONTROL_BUT_LINES : CONTROL, lines ? "" : " ").trim();
-  return cleaned.length > MAX_TEXT_CHARS ? `…${cleaned.slice(-MAX_TEXT_CHARS)}` : cleaned;
+  return cleaned.length > maxChars ? `…${cleaned.slice(-maxChars)}` : cleaned;
 }
 
 /** Read-only facts, printed as `key=value` lines; nothing on the host changes. */
@@ -183,7 +189,7 @@ const INSTALL_STEPS = Object.freeze([
   {
     name: "activate",
     rollsBack: true,
-    commands: ['"$HOME/.local/bin/dure" backend activate --json </dev/null 2>&1'],
+    commands: [`"\${SHELL:-/bin/sh}" -lc "${ACTIVATE_COMMAND} --json" </dev/null 2>&1`],
   },
   {
     name: "running",
@@ -306,7 +312,7 @@ function hostBootService(steps) {
   const isFact = (line) => /^[A-Za-z]+=/.test(line);
   return bootServiceDependency(
     parseHostFacts(lines.filter(isFact).join("\n")),
-    hostText(lines.filter((line) => !isFact(line)).join("\n")),
+    hostText(lines.filter((line) => !isFact(line)).join("\n"), { maxChars: MAX_QUOTED_CHARS }),
   );
 }
 
