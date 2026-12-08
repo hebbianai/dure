@@ -120,8 +120,21 @@ fn key_path(root: &Path) -> PathBuf {
     root.join("hub-certificate-key.der")
 }
 
+/// A name the relay finds this hub by: its file, and what is said when the
+/// file holds no name. Each says which file it is, so nobody mends one by
+/// deleting the other.
+struct RelayName {
+    file: &'static str,
+    not_text: &'static str,
+    empty: &'static str,
+}
+
 /// The name the relay finds this hub's phones by.
-const SERVER_ID_FILE: &str = "hub-server-id";
+const SERVER_ID: RelayName = RelayName {
+    file: "hub-server-id",
+    not_text: "The saved server ID is not text",
+    empty: "The saved server ID is empty",
+};
 
 /// The name the relay finds the team organizations this hub hosts by (team
 /// contract D0, 9.1). It is never the phones' name, so an invite link hands
@@ -129,6 +142,12 @@ const SERVER_ID_FILE: &str = "hub-server-id";
 /// made in: an identity moved from the app has none, and starting over takes
 /// it away with the certificate, which every member's pin names anyway.
 pub const TEAM_SERVER_ID_FILE: &str = "hub-team-server-id";
+
+const TEAM_SERVER_ID: RelayName = RelayName {
+    file: TEAM_SERVER_ID_FILE,
+    not_text: "The saved team server ID (hub-team-server-id) is not text",
+    empty: "The saved team server ID (hub-team-server-id) is empty",
+};
 
 /// 릴레이에서 이 기계를 찾는 이름.
 ///
@@ -141,31 +160,31 @@ pub const TEAM_SERVER_ID_FILE: &str = "hub-team-server-id";
 /// The identifier must be unguessable: knowing it lets a relay caller probe
 /// whether this hub is online. The QR invitation discloses it to the recipient.
 pub fn load_or_create_server_id(root: &Path) -> Result<String, IdentityError> {
-    load_or_create_relay_name(root, SERVER_ID_FILE)
+    load_or_create_relay_name(root, &SERVER_ID)
 }
 
 /// The server ID of an identity a host was given. Unlike
 /// [`load_or_create_server_id`], a missing file is an error, never a new name.
 pub fn load_server_id(root: &Path) -> Result<String, IdentityError> {
-    load_relay_name(root, SERVER_ID_FILE)
+    load_relay_name(root, &SERVER_ID)
 }
 
 /// The team organizations' name at the relay ([`TEAM_SERVER_ID_FILE`]):
 /// made the first time it is asked for, and from then on the same.
 pub fn load_or_create_team_server_id(root: &Path) -> Result<String, IdentityError> {
-    load_or_create_relay_name(root, TEAM_SERVER_ID_FILE)
+    load_or_create_relay_name(root, &TEAM_SERVER_ID)
 }
 
 /// The team organizations' name at the relay, once it was made. A missing
 /// file is an error, never a new name.
 pub fn load_team_server_id(root: &Path) -> Result<String, IdentityError> {
-    load_relay_name(root, TEAM_SERVER_ID_FILE)
+    load_relay_name(root, &TEAM_SERVER_ID)
 }
 
-fn load_or_create_relay_name(root: &Path, file: &'static str) -> Result<String, IdentityError> {
-    let path = root.join(file);
+fn load_or_create_relay_name(root: &Path, name: &RelayName) -> Result<String, IdentityError> {
+    let path = root.join(name.file);
     if path.is_file() {
-        return load_relay_name(root, file);
+        return load_relay_name(root, name);
     }
 
     let mut bytes = [0u8; 16];
@@ -180,16 +199,16 @@ fn load_or_create_relay_name(root: &Path, file: &'static str) -> Result<String, 
     Ok(server_id)
 }
 
-fn load_relay_name(root: &Path, file: &'static str) -> Result<String, IdentityError> {
-    let stored = read_identity_file(&root.join(file), file)?;
+fn load_relay_name(root: &Path, name: &RelayName) -> Result<String, IdentityError> {
+    let stored = read_identity_file(&root.join(name.file), name.file)?;
     let stored = String::from_utf8(stored)
-        .map_err(|_| IdentityError::Corrupt("The saved server ID is not text"))?
+        .map_err(|_| IdentityError::Corrupt(name.not_text))?
         .trim()
         .to_string();
     // 빈 파일은 "아직 없음" 이 아니라 **망가진 상태**다. 조용히 새로
     // 만들면 릴레이에 등록된 이름이 바뀌고, 폰들은 이유 없이 못 붙는다.
     if stored.is_empty() {
-        return Err(IdentityError::Corrupt("The saved server ID is empty"));
+        return Err(IdentityError::Corrupt(name.empty));
     }
     Ok(stored)
 }
@@ -360,10 +379,9 @@ mod tests {
         assert_eq!(load_server_id(root.path()).unwrap(), phones);
 
         std::fs::write(root.path().join(TEAM_SERVER_ID_FILE), "").unwrap();
-        assert!(matches!(
-            load_or_create_team_server_id(root.path()),
-            Err(IdentityError::Corrupt(_))
-        ));
+        let broken = load_or_create_team_server_id(root.path()).unwrap_err();
+        assert!(matches!(broken, IdentityError::Corrupt(_)), "{broken}");
+        assert!(broken.to_string().contains(TEAM_SERVER_ID_FILE), "{broken}");
         let kept = std::fs::read(root.path().join(TEAM_SERVER_ID_FILE)).unwrap();
         assert!(kept.is_empty(), "a broken name was replaced");
         assert_eq!(load_server_id(root.path()).unwrap(), phones);
