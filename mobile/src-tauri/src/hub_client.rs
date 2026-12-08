@@ -136,8 +136,9 @@ impl From<HelloError> for HubClientError {
             // 기기가 등록돼 있는지 알 수 있다). 한 바이트도 오지 않은 채 닫힌
             // 것은 그러므로 **거절**이다.
             // Over TLS that clean close is the hub's `close_notify`
-            // (`end_unaccepted` in its listener); a connection that merely
-            // ends reads as `Truncated` below.
+            // (`end_unaccepted` in its listener), sent only because this
+            // phone's greeting asks for it (`removal_notice`). A connection
+            // that merely ends reads as `Truncated` below.
             HelloError::Frame(FrameError::Closed) => Self::Refused,
             // 시간 초과와 중간 끊김은 거절이 아니다. 여기를 `Refused` 로 뭉치면,
             // 핸드셰이크 직후 와이파이를 벗어난 사용자에게 "이 기기가
@@ -410,7 +411,9 @@ pub fn handshake_for<S: Read + Write>(
     token: &str,
     request: HubRequest,
 ) -> Result<HubHelloAck, HubClientError> {
-    let framed = hello::encode_hello_for(token, request)
+    // The phone's greeting: a computer that removed this phone may say so
+    // (`take_back_grant` acts on it).
+    let framed = hello::encode_phone_hello_for(token, request)
         .map_err(|error| HubClientError::Protocol(error.to_string()))?;
     stream
         .write_all(&framed)
@@ -878,6 +881,9 @@ mod tests {
         // 보낸 바이트가 허브의 읽는 쪽에 그대로 먹혀야 한다.
         let sent = hello::read_hello(&mut stream.written.as_slice()).expect("허브가 읽는다");
         assert_eq!(sent.token, "token-1");
+        // This phone drops only what a computer granted when it says the
+        // phone was removed (`unpair::take_back_grant`), so it may be told.
+        assert!(sent.removal_notice);
     }
 
     /// 허브는 등록되지 않은 기기에 이유를 말하지 않고 끊는다. 그 침묵이

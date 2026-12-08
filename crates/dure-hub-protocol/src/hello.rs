@@ -32,6 +32,18 @@ pub struct HubHello {
     /// 이 연결이 원하는 일. 목록 요청은 필드를 생략하므로 목록이 기본이다.
     #[serde(default, skip_serializing_if = "HubRequest::is_catalog")]
     pub request: HubRequest,
+    /// The hub may tell this phone that it was removed (#1413).
+    ///
+    /// The telling is a TLS `close_notify` before any acknowledgement, sent
+    /// for a token that is not on the hub's device list. A phone that sets
+    /// this field reads it as "this computer removed me" and drops only that
+    /// computer and the servers it alone granted (#1418). Phones released
+    /// before this field (0.1.9 and earlier) drop every paired server on that
+    /// close. Other clients set
+    /// nothing. Neither gets the notice: like before it, they hear what an
+    /// unreachable computer says. Older hubs ignore the field.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub removal_notice: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -588,6 +600,7 @@ impl std::fmt::Debug for HubHello {
             .field("hub_hello_version", &self.hub_hello_version)
             .field("token", &"<가려짐>")
             .field("request", &self.request)
+            .field("removal_notice", &self.removal_notice)
             .finish()
     }
 }
@@ -636,11 +649,26 @@ pub fn encode_hello(token: &str) -> Result<Vec<u8>, FrameError> {
 }
 
 pub fn encode_hello_for(token: &str, request: HubRequest) -> Result<Vec<u8>, FrameError> {
+    encode_greeting(token, request, false)
+}
+
+/// The phone app's greeting: [`encode_hello_for`] that also asks for the
+/// removal notice ([`HubHello::removal_notice`]).
+pub fn encode_phone_hello_for(token: &str, request: HubRequest) -> Result<Vec<u8>, FrameError> {
+    encode_greeting(token, request, true)
+}
+
+fn encode_greeting(
+    token: &str,
+    request: HubRequest,
+    removal_notice: bool,
+) -> Result<Vec<u8>, FrameError> {
     frame::encode(
         &HubHello {
             hub_hello_version: HUB_HELLO_VERSION,
             token: token.to_string(),
             request,
+            removal_notice,
         },
         MAX_HELLO_BYTES,
     )
@@ -707,6 +735,44 @@ mod tests {
         assert_eq!(hello.token, "token-1");
         assert_eq!(hello.hub_hello_version, HUB_HELLO_VERSION);
         assert_eq!(hello.request, HubRequest::Catalog);
+        assert!(!hello.removal_notice);
+    }
+
+    /// Only the phone app asks to be told that it was removed. The field is
+    /// absent from every other greeting, so those read exactly as before it.
+    #[test]
+    fn only_the_phone_greeting_asks_for_the_removal_notice() {
+        let phone = encode_phone_hello_for("token-1", HubRequest::LaunchOffer).expect("encodes");
+        let hello = read_hello(&mut phone.as_slice()).expect("reads");
+        assert!(hello.removal_notice);
+        assert_eq!(hello.request, HubRequest::LaunchOffer);
+
+        let other = encode_hello_for("token-1", HubRequest::LaunchOffer).expect("encodes");
+        let document: serde_json::Value =
+            frame::read(&mut other.as_slice(), MAX_HELLO_BYTES).expect("a frame");
+        assert!(document.get("removal_notice").is_none(), "{document}");
+    }
+
+    /// A greeting from before the field reads as one that did not ask, and a
+    /// field this build does not know is skipped. An older hub reads the
+    /// phone's greeting that way.
+    #[test]
+    fn the_removal_notice_is_optional_both_ways() {
+        let older_phone: HubHello = serde_json::from_value(serde_json::json!({
+            "hub_hello_version": HUB_HELLO_VERSION,
+            "token": "token-1",
+        }))
+        .expect("reads");
+        assert!(!older_phone.removal_notice);
+
+        let newer_phone: HubHello = serde_json::from_value(serde_json::json!({
+            "hub_hello_version": HUB_HELLO_VERSION,
+            "token": "token-1",
+            "removal_notice": true,
+            "a_later_field": 1,
+        }))
+        .expect("reads");
+        assert!(newer_phone.removal_notice);
     }
 
     #[test]
@@ -1059,7 +1125,7 @@ mod tests {
             action_id: "a".repeat(crate::agent_chat::MAX_AGENT_CHAT_ACTION_ID_BYTES),
             text,
         };
-        let framed = encode_hello_for(&"t".repeat(43), request.clone()).expect("fits");
+        let framed = encode_phone_hello_for(&"t".repeat(43), request.clone()).expect("fits");
         assert_eq!(
             read_hello(&mut framed.as_slice()).expect("reads").request,
             request
@@ -1198,7 +1264,7 @@ mod tests {
         };
         // A device token is 32 random bytes, URL-safe base64 without padding.
         let token = "t".repeat(43);
-        let framed = encode_hello_for(&token, request.clone()).expect("fits the greeting");
+        let framed = encode_phone_hello_for(&token, request.clone()).expect("fits the greeting");
         assert_eq!(
             read_hello(&mut framed.as_slice()).expect("reads").request,
             request
@@ -1244,6 +1310,7 @@ mod tests {
                 hub_hello_version: HUB_HELLO_VERSION + 1,
                 token: "token-1".to_string(),
                 request: HubRequest::Catalog,
+                removal_notice: false,
             },
             MAX_HELLO_BYTES,
         )
@@ -1283,6 +1350,7 @@ mod tests {
                 writable: true,
                 box_id: "this-laptop".to_string(),
             },
+            removal_notice: true,
         };
         let rendered = format!("{hello:?}");
         assert!(!rendered.contains("s3cret-token"), "{rendered}");
@@ -1359,7 +1427,8 @@ mod tests {
             },
             HubRequest::UpdatePushSubscriptionV2 { registration: None },
         ] {
-            let framed = encode_hello_for("token-1", request.clone()).expect("fits the bound");
+            let framed =
+                encode_phone_hello_for("token-1", request.clone()).expect("fits the bound");
             assert_eq!(
                 read_hello(&mut framed.as_slice()).expect("reads").request,
                 request

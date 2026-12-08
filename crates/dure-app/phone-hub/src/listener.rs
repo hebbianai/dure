@@ -21,9 +21,11 @@
 //! 연결은 그냥 닫힌다.
 //!
 //! The close names no reason either. A token that is not on this hub's device
-//! list ends with TLS `close_notify`, which the phone reads as "removed"
-//! ([`end_unaccepted`]); every other failure ends without it. A hub with no
-//! list at all says nothing of the kind (`DeviceRegistry::recorded`).
+//! list ends with TLS `close_notify` when the greeting asked to be told
+//! (`HubHello::removal_notice`), which the phone reads as "removed"
+//! ([`end_unaccepted`]). Every other failure, and every other client, ends
+//! without it. A hub with no list at all says nothing of the kind
+//! (`DeviceRegistry::recorded`).
 
 use super::identity::{self, DeviceToken, HubCertificate};
 use dure_hub_protocol::frame::FrameError;
@@ -46,8 +48,10 @@ pub enum HandshakeError {
     UnsupportedVersion { found: u16 },
     /// 토큰이 등록된 기기 중 어느 것도 아니다.
     ///
-    /// 이유를 나누지 않는다 — 위 모듈 주석 참조.
-    Rejected,
+    /// 이유를 나누지 않는다 — 위 모듈 주석 참조. `removal_notice` is what the
+    /// greeting asked for (`HubHello::removal_notice`): whether
+    /// [`end_unaccepted`] may tell the peer that it was removed.
+    Rejected { removal_notice: bool },
 }
 
 impl std::fmt::Display for HandshakeError {
@@ -58,7 +62,9 @@ impl std::fmt::Display for HandshakeError {
                 formatter,
                 "Unsupported hub protocol version: {found} (this build uses {HUB_HELLO_VERSION})"
             ),
-            Self::Rejected => write!(formatter, "This device is not registered with this hub"),
+            Self::Rejected { .. } => {
+                write!(formatter, "This device is not registered with this hub")
+            }
         }
     }
 }
@@ -108,7 +114,9 @@ pub fn read_hello<'a, S: Read + Write>(
     devices: &'a [DeviceToken],
 ) -> Result<AuthenticatedHello<'a>, HandshakeError> {
     let hello = hello::read_hello(stream)?;
-    let device = identity::authenticate(&hello.token, devices).ok_or(HandshakeError::Rejected)?;
+    let device = identity::authenticate(&hello.token, devices).ok_or(HandshakeError::Rejected {
+        removal_notice: hello.removal_notice,
+    })?;
     Ok(AuthenticatedHello {
         device,
         request: hello.request,
@@ -117,19 +125,24 @@ pub fn read_hello<'a, S: Read + Write>(
 
 /// End a connection whose greeting this hub did not accept.
 ///
-/// A token that is no registered device's ends with TLS `close_notify`. The
-/// phone reads that clean close as "this computer removed me" and drops what
-/// the pairing gave it (`hub_refused` in `mobile/src-tauri/src/hub_client.rs`).
-/// Only this hub can send it, inside the session the phone pinned, so a lost
-/// network or a restarted relay, which end the connection too, never read as a
-/// removal. A device that was removed and a token that never was one get the
-/// same close.
+/// A token that is no registered device's ends with TLS `close_notify` when
+/// its greeting asked for the removal notice. The phone reads that clean close
+/// as "this computer removed me" and drops what this computer granted it
+/// (`hub_refused` in `mobile/src-tauri/src/hub_client.rs`). Only this hub can
+/// send it, inside the session the phone pinned, so a lost network or a
+/// restarted relay, which end the connection too, never read as a removal. A
+/// device that was removed and a token that never was one get the same close.
 ///
 /// Every other failure ends without it. A greeting this hub could not read, or
-/// one in another version, says nothing about the device: the phone keeps its
-/// pairing and reports that it could not connect.
+/// one in another version, says nothing about the device. A peer that did not
+/// ask, such as a phone released before it could ask, drops every paired
+/// server on that close (#1418). All of them keep their pairing and report
+/// that they could not connect.
 pub(crate) fn end_unaccepted(mut tls: TlsConnection, error: &HandshakeError) {
-    if *error == HandshakeError::Rejected {
+    if let HandshakeError::Rejected {
+        removal_notice: true,
+    } = error
+    {
         tls.conn.send_close_notify();
         // A phone that already left needs no answer.
         let _ = tls.flush();
@@ -250,7 +263,12 @@ mod tests {
 
         let error = read_hello(&mut pipe, &devices).unwrap_err();
 
-        assert_eq!(error, HandshakeError::Rejected);
+        assert_eq!(
+            error,
+            HandshakeError::Rejected {
+                removal_notice: false
+            }
+        );
         let rendered = error.to_string();
         // 등록된 기기의 이름이나 개수를 흘리지 않는다.
         assert!(!rendered.contains("phone"), "{rendered}");
@@ -343,18 +361,33 @@ mod tests {
         assert!(!rendered.contains(&phone.token), "{rendered}");
     }
 
-    /// The phone deletes what a pairing gave it when the hub closes cleanly
-    /// before any answer (`hub_refused`), and only then. Read through the real
-    /// listener and TLS: a pipe that ends always ends cleanly, and a TLS
-    /// session dropped without `close_notify` does not.
+    /// The phone drops what this computer granted it when the hub closes
+    /// cleanly before any answer (`hub_refused`), and only then. Read through
+    /// the real listener and TLS: a pipe that ends always ends cleanly, and a
+    /// TLS session dropped without `close_notify` does not.
     #[test]
     fn a_removed_phone_is_told_by_a_clean_close() {
         let hub = TestHub::start(|services| services);
         hub.remove_phone();
 
         assert_eq!(
-            answer_over_tls(&hub, &encode_hello(hub.token()).unwrap()),
+            answer_over_tls(&hub, &phone_hello(hub.token())),
             Err(HelloError::Frame(FrameError::Closed))
+        );
+    }
+
+    /// A phone released before it could ask drops every paired server on that
+    /// clean close (#1418), and other clients never asked. Removed all the
+    /// same, they hear what they heard before: a lost connection.
+    #[test]
+    fn a_removed_peer_that_did_not_ask_hears_a_lost_connection() {
+        let hub = TestHub::start(|services| services);
+        hub.remove_phone();
+
+        let answer = answer_over_tls(&hub, &encode_hello(hub.token()).unwrap());
+        assert!(
+            matches!(answer, Err(HelloError::Frame(FrameError::Truncated(_)))),
+            "{answer:?}"
         );
     }
 
@@ -365,7 +398,11 @@ mod tests {
     fn a_greeting_the_hub_cannot_take_ends_like_a_lost_connection() {
         let hub = TestHub::start(|services| services);
         let other_version = dure_hub_protocol::frame::encode(
-            &serde_json::json!({ "hub_hello_version": 999, "token": hub.token() }),
+            &serde_json::json!({
+                "hub_hello_version": 999,
+                "token": hub.token(),
+                "removal_notice": true,
+            }),
             MAX_HELLO_BYTES,
         )
         .unwrap();
@@ -391,10 +428,15 @@ mod tests {
 
         let mut phone = hub.connect();
         let sent = phone
-            .write_all(&encode_hello(hub.token()).unwrap())
+            .write_all(&phone_hello(hub.token()))
             .and_then(|()| phone.flush());
 
         assert!(sent.is_err(), "the session opened without a device list");
+    }
+
+    /// The phone app's greeting, which asks for the removal notice.
+    fn phone_hello(token: &str) -> Vec<u8> {
+        hello::encode_phone_hello_for(token, HubRequest::Catalog).unwrap()
     }
 
     /// What the phone reads after it sent `greeting` over TLS.

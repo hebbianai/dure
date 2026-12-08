@@ -920,7 +920,9 @@ mod tests {
             &certificate.fingerprint(),
         );
         phone
-            .write_all(&hello::encode_hello(&device.token).unwrap())
+            .write_all(
+                &hello::encode_phone_hello_for(&device.token, hello::HubRequest::Catalog).unwrap(),
+            )
             .unwrap();
         phone.flush().unwrap();
         assert_eq!(
