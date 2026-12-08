@@ -1034,11 +1034,8 @@ async fn hub_probe(
     let path = hub_store_path(&app)?;
     let label = device_label.clone();
     let probe = tauri::async_runtime::spawn_blocking(move || {
-        hub_pairing::pair(&offer, &label, |entry| {
-            let _guard = device_reset::mutation_guard(generation)?;
-            let mut document = hub_store::load(&path)?;
-            hub_store::upsert(&mut document, entry)?;
-            Ok(hub_store::save(&path, &document)?)
+        hub_pairing::pair(&offer, &label, &path, || {
+            Ok(device_reset::mutation_guard(generation)?)
         })
     })
     .await

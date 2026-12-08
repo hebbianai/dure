@@ -259,6 +259,11 @@ pub fn decode(text: &str) -> Result<HubOffer, OfferError> {
             "The code's credential does not belong to its version",
         ));
     }
+    // Phones reach a computer only through the relay, so a one-time code
+    // without one could never be redeemed.
+    if scheme == PAIRING_SCHEME_V4 && offer.relay_endpoint.is_none() {
+        return Err(OfferError::Malformed("The code names no relay"));
+    }
     if scheme == PAIRING_SCHEME_V3 && offer.direct_pairing_payload.is_none() {
         return Err(OfferError::Malformed("직접 서버 페어링 초대가 없습니다"));
     }
@@ -487,6 +492,18 @@ mod tests {
                 "{scheme}"
             );
         }
+    }
+
+    #[test]
+    fn a_one_time_code_names_the_relay_it_is_redeemed_through() {
+        let unreachable = HubOffer {
+            grant: one_time().grant,
+            ..direct_only()
+        };
+        assert_eq!(
+            decode(&encode(&unreachable)),
+            Err(OfferError::Malformed("The code names no relay"))
+        );
     }
 
     /// A host without an app has no SSH invitation to hand out, and the phone

@@ -3,7 +3,7 @@
 //! The hub keeps the rules of `dure_hub_protocol::redemption`.
 
 use super::*;
-use crate::hub_store::{self, HubDocument};
+use crate::hub_store::HubDocument;
 use dure_hub_protocol::catalog::{self, HubCatalog, HUB_CATALOG_VERSION};
 use dure_hub_protocol::hello::{self, HubRequest};
 use dure_hub_protocol::relay::{RelayAnswer, RelayHello, MAX_RELAY_FRAME_BYTES};
@@ -211,11 +211,7 @@ impl Phone {
     }
 
     fn pair(&self, offer: &HubOffer) -> Result<HubProbe, CommandError> {
-        pair(offer, "My phone", |entry| {
-            let mut document: HubDocument = hub_store::load(&self.store())?;
-            hub_store::upsert(&mut document, entry)?;
-            Ok(hub_store::save(&self.store(), &document)?)
-        })
+        pair(offer, "My phone", &self.store(), || Ok(()))
     }
 }
 
@@ -310,6 +306,50 @@ fn a_pairing_survives_a_first_list_that_fails() {
     assert_eq!(saved[0].token, "issued-token");
     connect_to(&saved[0]).expect("the saved computer opens without the code");
     assert_eq!(hub.desk().devices.len(), 1);
+}
+
+/// A list that cannot take the computer is found before the code is spent:
+/// afterwards the computer would list a phone that holds no token, and every
+/// try would do it again.
+#[test]
+fn a_code_is_not_spent_on_a_pairing_this_phone_cannot_save() {
+    let hub = TestHub::start();
+    let code = hub.one_time_code();
+
+    let unreadable = Phone::new();
+    std::fs::write(unreadable.store(), b"{").unwrap();
+    let refused = unreadable.pair(&code).expect_err("unreadable");
+    assert_eq!(refused.code, "hub_store_unreadable");
+
+    let newer = Phone::new();
+    std::fs::write(newer.store(), br#"{"version":999,"hubs":[]}"#).unwrap();
+    let refused = newer.pair(&code).expect_err("from a newer app");
+    assert_eq!(refused.code, "hub_store_unsupported_version");
+
+    let full = Phone::new();
+    let mut document = HubDocument::default();
+    let other = entry_for(&code, "another token".into());
+    for id in 0.. {
+        let id = format!("SHA256:{id}");
+        let row = HubEntry {
+            id,
+            ..other.clone()
+        };
+        if hub_store::upsert(&mut document, row).is_err() {
+            break;
+        }
+    }
+    hub_store::save(&full.store(), &document).unwrap();
+    let refused = full.pair(&code).expect_err("full");
+    assert_eq!(refused.code, "hub_store_too_many");
+
+    assert!(hub.desk().greetings.is_empty(), "the code was spent");
+
+    // A computer that is already in a full list is paired again in its place.
+    document.hubs[0].id = hub.fingerprint.clone();
+    hub_store::save(&full.store(), &document).unwrap();
+    full.pair(&code).expect("paired again");
+    assert_eq!(full.saved()[0].token, "issued-token");
 }
 
 /// Someone who photographed this hub's code gets the person to scan a code for

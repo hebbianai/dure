@@ -15,8 +15,8 @@
 //! and a phone that is not paired. So the phone names its redemption
 //! ([`RedemptionId`]). For a few minutes after it redeemed a code, however
 //! little of the code's own time was left, the hub answers that name again
-//! with the same device and the same token. It refuses every other redemption
-//! of the code.
+//! with the same device and the same token, also when two connections bring
+//! the name at once. It refuses every other redemption of the code.
 //!
 //! Whoever holds both the secret and the name gets the token, so the name is
 //! unguessable, crosses only the pinned session, and is never the same for two
@@ -32,7 +32,8 @@
 //! phone reads that as [`FrameError::Closed`]. The alert is part of the
 //! pinned session, so neither a lost network nor the relay can produce it. A
 //! connection that just ends was cut, and the phone may try the same code
-//! again; a clean close means the person needs a new one.
+//! again; a clean close means the person needs a new one. So the hub never
+//! closes cleanly between registering the phone and acknowledging it.
 
 use crate::frame::{self, FrameError, MAX_HELLO_BYTES};
 use crate::hello::{self, HUB_HELLO_VERSION, HelloError};

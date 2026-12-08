@@ -11,32 +11,42 @@
 //! - A one-time code holds a secret, and the computer registers this phone
 //!   when it redeems it (`dure_hub_protocol::redemption`). The token in that
 //!   answer is the only copy and the code is used up, so it is saved at once,
-//!   before the session list is asked for. From there the phone is paired. A
+//!   before the session list is asked for. A list of computers that could not
+//!   take it is found before the code is spent. From there the phone is paired. A
 //!   list that fails is reported as that ([`HubProbe::list_error`]), not as a
 //!   failed pairing: the person would be sent for a new code, and the computer
 //!   would list this phone twice.
 
 use crate::hub_client::{self, HubClientError};
 use crate::hub_conversation::client_error;
-use crate::hub_store::HubEntry;
+use crate::hub_store::{self, HubEntry};
 use crate::{connect_to, CommandError, HubProbe};
 use base64::Engine as _;
 use dure_hub_protocol::offer::{HubOffer, OfferGrant};
 use dure_hub_protocol::redemption::RedemptionId;
 use ring::hmac;
 use ring::rand::SystemRandom;
+use std::path::Path;
 use std::sync::OnceLock;
 
 /// Pairs with the computer that drew `offer` and returns its session list.
-/// `keep` saves the computer in this phone's list.
+/// The computer is saved in this phone's list at `store`, under `guard`, which
+/// refuses once the device was reset.
 ///
 /// After an error the same code may be tried again: a redemption whose answer
 /// was lost is repeated, not started over ([`redemption_id`]).
-pub(crate) fn pair(
+pub(crate) fn pair<G>(
     offer: &HubOffer,
     device_label: &str,
-    keep: impl Fn(HubEntry) -> Result<(), CommandError>,
+    store: &Path,
+    guard: impl Fn() -> Result<G, CommandError>,
 ) -> Result<HubProbe, CommandError> {
+    let keep = |entry: HubEntry| -> Result<(), CommandError> {
+        let _guard = guard()?;
+        let mut document = hub_store::load(store)?;
+        hub_store::upsert(&mut document, entry)?;
+        Ok(hub_store::save(store, &document)?)
+    };
     let list = |entry: HubEntry| {
         let probe = connect_to(&entry)?;
         keep(HubEntry {
@@ -48,6 +58,12 @@ pub(crate) fn pair(
     match &offer.grant {
         OfferGrant::Token(token) => list(entry_for(offer, token.clone())),
         OfferGrant::Secret(secret) => {
+            // Asked first: a token that cannot be saved would leave a device on
+            // the computer that no phone holds, again on every try.
+            {
+                let _guard = guard()?;
+                hub_store::can_keep(&hub_store::load(store)?, &offer.fingerprint)?;
+            }
             let token =
                 redeem(offer, secret, device_label).map_err(|error| client_error(&error))?;
             let entry = entry_for(offer, token);
