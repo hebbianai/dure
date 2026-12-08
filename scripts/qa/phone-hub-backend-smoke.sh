@@ -9,7 +9,8 @@
 #   phone-hub-backend-smoke.sh <phone_script> <dure-relay>
 # Linux takes the installed executable, on an X display with a window manager,
 # and the QA fake provider (scripts/qa/fake-provider/claude) as `claude` on the
-# login shell's PATH:
+# login shell's PATH. It keeps its evidence in DURE_LINUX_SMOKE_EVIDENCE when
+# that is set (scripts/qa/linux-package-smoke.sh):
 #   phone-hub-backend-smoke.sh <phone_script> <dure-relay> <installed dure-desktop executable>
 set -eu
 repo_root=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
