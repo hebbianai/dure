@@ -57,8 +57,9 @@ pub(crate) fn open(directory: &Path, organization: &OrgId) -> Result<Connection,
         return Err(StoreError::Missing);
     }
     let mut connection = connect(&path)?;
-    // Nothing is written before the file is known to be one this build
-    // reads.
+    // This store writes nothing before the file is known to be one this
+    // build reads. SQLite does one thing on its own when it first reads: it
+    // undoes what another program left half written.
     let version = version(&connection)?.ok_or(StoreError::Missing)?;
     let known = MIGRATIONS.len() as i64;
     if version > known {
@@ -79,6 +80,10 @@ pub(crate) fn open(directory: &Path, organization: &OrgId) -> Result<Connection,
     if version < known {
         migrate(&mut connection, version, |_| Ok(()))?;
     }
+    // A host that stopped between a delete and this left the text beside
+    // the file. Asking for the delete again would change nothing, so it is
+    // done here. The file opens whether or not there is room for it.
+    let _ = forget(&connection);
     Ok(connection)
 }
 
@@ -160,8 +165,8 @@ fn version(connection: &Connection) -> Result<Option<i64>, StoreError> {
 ///
 /// What was answered stays written when the computer loses power. A log
 /// that lost its newest entries would number new ones the same, and a
-/// watcher that had seen the lost ones would pass over them. A page that
-/// text is taken out of is written without it ([`forget`]).
+/// watcher that had seen the lost ones would pass over them. Where a row is
+/// taken out of a page, the page is written without it ([`forget`]).
 fn take(connection: &Connection, path: &Path) -> Result<(), StoreError> {
     keep_private(path)?;
     connection.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, false)?;
@@ -177,6 +182,11 @@ fn take(connection: &Connection, path: &Path) -> Result<(), StoreError> {
 /// stood beside it. Until then, text that was deleted or replaced is still
 /// in one of the two. Only this connection has the file, so nothing holds
 /// this up.
+///
+/// It does not reach everything. When SQLite moves rows between pages, a
+/// copy of one can stay in the unused part of a page, where nothing reads it
+/// and deleting the row does not clear it. That is rare, and only rewriting
+/// the whole file (`VACUUM`) removes it.
 pub(crate) fn forget(connection: &Connection) -> Result<(), StoreError> {
     Ok(connection.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?)
 }
