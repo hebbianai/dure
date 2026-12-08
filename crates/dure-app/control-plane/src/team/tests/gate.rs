@@ -698,11 +698,59 @@ async fn a_removed_device_is_told_with_the_log_up_to_its_removal() {
             },
         },
     );
+    // Calls his device opened while he was a member stay open a while
+    // after he goes (the hub ends them within seconds).
+    let (query_token, command_token) = (theo_s_token(23), theo_s_token(24));
+    let open_query = admit(
+        &harbor.gate,
+        &organization,
+        TeamKind::Query,
+        &query_token,
+        23,
+    )
+    .await;
+    let open_query = open_query.expect("admitted");
+    let open_command = admit(
+        &harbor.gate,
+        &organization,
+        TeamKind::Command,
+        &command_token,
+        24,
+    )
+    .await;
+    let open_command = open_command.expect("admitted");
     let removing = Command::RemoveMember {
         statement: Box::new(third.clone()),
     };
     assert_eq!(harbor.as_mina(&removing).await, Ok(Reply::Done));
     let _ = mina_person;
+    // What they ask once he is gone is answered `revoked` by the core.
+    let asking = serde_json::to_vec(&ToHost::Query {
+        requires: Vec::new(),
+        document: conversations(),
+    })
+    .unwrap();
+    let (_, asked) = call(open_query, move |caller| caller.query(&asking)).await;
+    assert!(
+        matches!(refusal(&asked), Refusal::Revoked { .. }),
+        "{asked:?}"
+    );
+    let channel = create_channel();
+    let (frame, attestation) = harbor.command_by(
+        &channel,
+        &[],
+        "c-general",
+        (&joiner.device, &theo.device_key),
+        false,
+    );
+    let (_, sent) = call(open_command, move |caller| {
+        caller.command("c-general", &frame, &attestation)
+    })
+    .await;
+    assert!(
+        matches!(refusal(&sent), Refusal::Revoked { .. }),
+        "{sent:?}"
+    );
 
     // Gone, his device takes the places of those who are gone, on any kind.
     for kind in [TeamKind::Query, TeamKind::Command] {
