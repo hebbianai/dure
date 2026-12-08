@@ -345,3 +345,18 @@ fn the_wait_starts_over_once_a_stream_works() {
     assert!(*third >= Duration::from_secs(2), "{third:?}");
     assert!(*after <= Duration::from_millis(1500), "{after:?}");
 }
+
+#[test]
+fn a_stream_that_went_quiet_too_long_goes_on_from_its_cursor() {
+    let member = member();
+    let host = TestHost::new(&member.organizations, []);
+    // The hub client's read clocks running out.
+    let timed_out = Err(HubClientError::Unreachable("read timed out".into()));
+    host.then_watch(streams(1, vec![quiet("c-1"), timed_out]));
+    host.then_watch(streams(2, vec![Err(refusal(revoked()))]));
+
+    let watched = watch(&member, &host, &WatchStop::default(), |_| true);
+    assert_eq!(watched.end, WatchEnd::Refused(revoked()));
+    assert_eq!(watched.waits.len(), 1);
+    assert_eq!(cursors(&host), [None, Some("c-1".to_owned())]);
+}
