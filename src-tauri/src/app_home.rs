@@ -56,8 +56,10 @@ pub fn account_app_root() -> Option<PathBuf> {
     account_home().map(|home| app_root_under(&home))
 }
 
+/// The home directory the system records for this account, whatever `$HOME`
+/// says.
 #[cfg(unix)]
-fn account_home() -> Option<PathBuf> {
+pub fn account_home() -> Option<PathBuf> {
     use std::ffi::{CStr, OsStr};
     use std::os::unix::ffi::OsStrExt;
 
@@ -87,7 +89,7 @@ fn account_home() -> Option<PathBuf> {
 /// The profile folder the system keeps for the account. `dirs` asks the
 /// system for it on Windows and reads no environment variable.
 #[cfg(windows)]
-fn account_home() -> Option<PathBuf> {
+pub fn account_home() -> Option<PathBuf> {
     dirs::home_dir()
 }
 

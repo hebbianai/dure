@@ -183,8 +183,10 @@ struct Saved {
     seal: String,
 }
 
-/// Where one record is, where its next generation waits, and where it goes
-/// while it is forgotten.
+/// Where one record is, where its next generation waits, and the mark of a
+/// record being dropped: one being forgotten, or one whose add stopped
+/// before it existed. A marked record is not read, and the next write drops
+/// it with every seal of its name.
 struct Files {
     current: PathBuf,
     next: PathBuf,
@@ -229,11 +231,26 @@ impl Organizations {
     pub fn add(&self, joined: Joined) -> Result<Kept, RecordError> {
         joined.check(&self.keystore)?;
         let _lock = self.lock(Lock::Write)?;
+        self.drop_marked()?;
         if self.holds(&joined.organization)? {
             return Err(RecordError::Exists);
         }
         let kept = next(new_id()?, 1, &joined)?;
-        self.stage(&kept)?;
+        let files = self.files(&kept.id)?;
+        // Marked before its seal is made, so a stop before the record exists
+        // leaves nothing the next write does not drop.
+        std::fs::File::create_new(&files.gone).map_err(io)?;
+        let _ = sync_directory(&self.directory);
+        crash_point("marked");
+        self.stage(&kept).inspect_err(|_| {
+            let _ = remove(&files.gone);
+        })?;
+        // The record exists from here.
+        if let Err(error) = remove(&files.gone) {
+            self.unstage(&kept);
+            return Err(error);
+        }
+        crash_point("added");
         self.place(&kept);
         Ok(kept)
     }
@@ -286,13 +303,16 @@ impl Organizations {
         change: impl FnOnce(&mut Progress) -> T,
     ) -> Result<(Kept, T), RecordError> {
         let _lock = self.lock(Lock::Write)?;
+        self.drop_marked()?;
         let current = self.open(&kept.id)?;
         let mut joined = current.joined;
         let changed = change(&mut joined.progress);
         let next = next(current.id, current.generation + 1, &joined)?;
         self.stage(&next)?;
-        // The write happens here.
-        if let Err(error) = Seal::remove(&self.keystore, &next.id, current.generation) {
+        // The write happens here. The seal was read a moment ago: if it is
+        // not there to delete now, something else took it, and the older
+        // file may still hold where it went.
+        if let Err(error) = Seal::delete(&self.keystore, &next.id, current.generation) {
             self.unstage(&next);
             return Err(RecordError::Keystore(error));
         }
@@ -306,31 +326,53 @@ impl Organizations {
     /// that is not there is `Missing`, and nothing is deleted for it.
     pub fn forget(&self, kept: &Kept) -> Result<(), RecordError> {
         let _lock = self.lock(Lock::Write)?;
+        // A forget of this record that stopped is finished here.
+        if self.drop_marked()?.contains(&kept.id) {
+            return Ok(());
+        }
+        self.open(&kept.id)?;
         let files = self.files(&kept.id)?;
-        let generation = match self.open(&kept.id) {
-            Ok(current) => {
-                // Only a staged file that does not hold can be left here.
-                remove(&files.next)?;
-                // Hidden first: from here nothing lists the record or holds
-                // its organization.
-                std::fs::rename(&files.current, &files.gone).map_err(io)?;
-                let _ = sync_directory(&self.directory);
-                crash_point("hidden");
-                current.generation
-            }
-            // A forget that stopped after hiding the record finishes.
-            Err(RecordError::Missing) => {
-                gone_generation(&files.gone).ok_or(RecordError::Missing)?
-            }
-            Err(error) => return Err(error),
+        // Marked first: from here nothing reads the record or holds its
+        // organization, and a stop is finished by the next write.
+        std::fs::File::create(&files.gone).map_err(io)?;
+        let _ = sync_directory(&self.directory);
+        crash_point("marked");
+        self.drop_record(&kept.id)
+    }
+
+    /// Drops every record marked to be dropped, and says which.
+    fn drop_marked(&self) -> Result<Vec<String>, RecordError> {
+        let marked = self.marked()?;
+        for id in &marked {
+            self.drop_record(id)?;
+        }
+        Ok(marked)
+    }
+
+    /// Deletes every seal of record `id`, then its files, the mark last. The
+    /// record ends at the seals: without them no copy of it holds.
+    fn drop_record(&self, id: &str) -> Result<(), RecordError> {
+        let files = self.files(id)?;
+        let generations = match self.keystore.seal_generations(id) {
+            Ok(Some(listed)) => listed,
+            // A store that lists nothing: the generations its own file holds
+            // at, and the one after, which a write cut short may have left.
+            // A file that does not hold names none, which on these classes
+            // is their stated limit.
+            Ok(None) => self
+                .open_file(&files.current, id)
+                .or_else(|_| self.open_file(&files.next, id))
+                .map(|kept| vec![kept.generation, kept.generation + 1])
+                .unwrap_or_default(),
+            Err(error) => return Err(RecordError::Keystore(error)),
         };
-        // The record ends here: without these items no copy of it holds. A
-        // write cut short may have left the next generation's.
-        for generation in [generation, generation + 1] {
-            Seal::remove(&self.keystore, &kept.id, generation).map_err(RecordError::Keystore)?;
+        for generation in generations {
+            Seal::remove(&self.keystore, id, generation).map_err(RecordError::Keystore)?;
         }
         crash_point("unsealed");
-        remove(&files.gone)?;
+        for path in [&files.next, &files.current, &files.gone] {
+            remove(path)?;
+        }
         let _ = sync_directory(&self.directory);
         Ok(())
     }
@@ -502,8 +544,23 @@ impl Organizations {
     }
 
     /// The names of the records in this home, each once, in order. A record
-    /// being forgotten is not one of them.
+    /// marked to be dropped is not one of them.
     fn ids(&self) -> Result<Vec<String>, RecordError> {
+        let marked = self.marked()?;
+        Ok(self
+            .names_with(&["json", "next"])?
+            .into_iter()
+            .filter(|id| !marked.contains(id))
+            .collect())
+    }
+
+    /// The records marked to be dropped.
+    fn marked(&self) -> Result<Vec<String>, RecordError> {
+        self.names_with(&["gone"])
+    }
+
+    /// The record names that have a file with one of `extensions`.
+    fn names_with(&self, extensions: &[&str]) -> Result<Vec<String>, RecordError> {
         let entries = match std::fs::read_dir(&self.directory) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -511,14 +568,13 @@ impl Organizations {
         };
         let mut ids = std::collections::BTreeSet::new();
         for entry in entries {
-            let name = entry.map_err(io)?.file_name();
-            let name = name.to_string_lossy();
-            if let Some(id) = name
-                .strip_suffix(".json")
-                .or_else(|| name.strip_suffix(".next"))
-                .filter(|id| is_id(id))
-            {
-                ids.insert(id.to_string());
+            let path = PathBuf::from(entry.map_err(io)?.file_name());
+            let id = path.file_stem().and_then(|stem| stem.to_str());
+            let extension = path.extension().and_then(|extension| extension.to_str());
+            if let (Some(id), Some(extension)) = (id, extension) {
+                if is_id(id) && extensions.contains(&extension) {
+                    ids.insert(id.to_string());
+                }
             }
         }
         Ok(ids.into_iter().collect())
@@ -572,19 +628,6 @@ fn next(id: String, generation: u64, joined: &Joined) -> Result<Kept, RecordErro
         generation,
         joined: serde_json::from_slice(&body).map_err(io)?,
     })
-}
-
-/// The generation a hidden record was at. Unchecked: it only says which of
-/// that record's own items to delete.
-fn gone_generation(path: &Path) -> Option<u64> {
-    #[derive(Deserialize)]
-    struct Generation {
-        generation: u64,
-    }
-    let bytes = std::fs::read(path).ok()?;
-    serde_json::from_slice::<Generation>(&bytes)
-        .ok()
-        .map(|saved| saved.generation)
 }
 
 /// Deletes a file. One that is already gone is deleted.
@@ -702,22 +745,34 @@ mod tests {
             .map(|(kept, ())| kept)
     }
 
+    type Hook = (&'static str, Box<dyn FnOnce()>);
+
     thread_local! {
-        static CRASH: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+        static HOOK: std::cell::RefCell<Option<Hook>> = const { std::cell::RefCell::new(None) };
     }
 
+    /// Runs the hook set for `point`, once.
     pub(super) fn crash_at(point: &'static str) {
-        if CRASH.get() == Some(point) {
-            panic!("the app stopped at {point}");
+        let hook =
+            HOOK.with_borrow_mut(|hook| hook.take_if(|(at, _)| *at == point).map(|(_, run)| run));
+        if let Some(run) = hook {
+            run();
         }
+    }
+
+    /// Runs `run` with `hook` run when it reaches `point`.
+    fn hooked(point: &'static str, hook: impl FnOnce() + 'static, run: impl FnOnce()) {
+        HOOK.set(Some((point, Box::new(hook))));
+        run();
+        HOOK.set(None);
     }
 
     /// Runs `run` as if the app stopped at `point`; says whether it got
     /// there.
     fn stopping_at(point: &'static str, run: impl FnOnce()) -> bool {
-        CRASH.set(Some(point));
+        HOOK.set(Some((point, Box::new(|| panic!("the app stopped here")))));
         let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).is_err();
-        CRASH.set(None);
+        HOOK.set(None);
         stopped
     }
 
@@ -1026,6 +1081,7 @@ mod tests {
             Build {
                 debug: true,
                 system: Class::OsUnbound,
+                bound_keychain: None,
             },
         )
         .unwrap();
@@ -1096,20 +1152,51 @@ mod tests {
         }
     }
 
+    /// The name of the record a stopped add or forget marked.
+    fn marked_id(organizations: &Organizations) -> String {
+        let marked = organizations.marked().unwrap();
+        assert_eq!(marked.len(), 1);
+        marked[0].clone()
+    }
+
+    fn no_seals(organizations: &Organizations, id: &str) -> bool {
+        organizations.keystore.seal_generations(id) == Ok(Some(Vec::new()))
+    }
+
+    fn only_the_lock_is_left(organizations: &Organizations) -> bool {
+        std::fs::read_dir(&organizations.directory)
+            .unwrap()
+            .all(|entry| entry.unwrap().file_name() == ".lock")
+    }
+
     #[test]
     fn an_add_stopped_at_any_step_leaves_one_record_or_none() {
-        for (point, kept) in [("sealed", false), ("staged", true), ("placed", true)] {
+        for (point, kept) in [
+            ("marked", false),
+            ("sealed", false),
+            ("staged", false),
+            ("added", true),
+            ("placed", true),
+        ] {
             let (_temporary, organizations) = home();
             assert!(stopping_at(point, || {
                 let _ = organizations.add(joined("org-harbor"));
             }));
-            // Joining again before anything reads it: a staged record holds
-            // its organization as one in place does.
-            let again = organizations.add(joined("org-harbor"));
             if kept {
-                assert_eq!(again, Err(RecordError::Exists), "{point}");
+                // Joining again before anything reads it: a staged record
+                // holds its organization as one in place does.
+                assert_eq!(
+                    organizations.add(joined("org-harbor")),
+                    Err(RecordError::Exists),
+                    "{point}"
+                );
             } else {
-                assert!(again.is_ok(), "{point}");
+                // Nothing lists it, and the next write drops it whole.
+                assert_eq!(organizations.list(), Ok(Vec::new()), "{point}");
+                let left = marked_id(&organizations);
+                organizations.add(joined("org-harbor")).unwrap();
+                assert!(no_seals(&organizations, &left), "{point}");
+                assert!(!organizations.files(&left).unwrap().next.exists());
             }
             assert!(only(&organizations).is_ok(), "{point}");
         }
@@ -1117,29 +1204,62 @@ mod tests {
 
     #[test]
     fn a_forget_stopped_at_any_step_is_finished_by_the_next() {
-        for point in ["hidden", "unsealed"] {
+        for point in ["marked", "unsealed"] {
             let (_temporary, organizations) = home();
             let kept = organizations.add(joined("org-harbor")).unwrap();
             let kept = advance(&organizations, &kept, 1).unwrap();
-            let copy = std::fs::read(file(&organizations, &kept)).unwrap();
             assert!(stopping_at(point, || {
                 let _ = organizations.forget(&kept);
             }));
-            // Nothing lists it, and its organization can be joined again.
+            // Nothing lists it, and its organization is free.
             assert_eq!(organizations.list(), Ok(Vec::new()), "{point}");
             assert_eq!(organizations.find(&kept.joined().organization), Ok(None));
-            if point == "unsealed" {
-                // Its seal is gone: a copy put back does not hold.
-                std::fs::write(file(&organizations, &kept), &copy).unwrap();
-                assert_eq!(only(&organizations), Err(RecordError::Tampered));
-                std::fs::remove_file(file(&organizations, &kept)).unwrap();
-            }
             organizations.forget(&kept).unwrap();
-            assert!(!holds(&organizations, &kept, kept.generation), "{point}");
-            assert!(std::fs::read_dir(&organizations.directory)
-                .unwrap()
-                .all(|entry| entry.unwrap().file_name() == ".lock"));
+            assert!(no_seals(&organizations, kept.id()), "{point}");
+            assert!(only_the_lock_is_left(&organizations), "{point}");
         }
+    }
+
+    #[test]
+    fn a_stopped_forget_is_finished_by_any_write_and_stays_done() {
+        let (_temporary, organizations) = home();
+        let kept = organizations.add(joined("org-harbor")).unwrap();
+        let kept = advance(&organizations, &kept, 1).unwrap();
+        let copy = std::fs::read(file(&organizations, &kept)).unwrap();
+        assert!(stopping_at("marked", || {
+            let _ = organizations.forget(&kept);
+        }));
+        // Joining it again first drops the record whose forget stopped, so
+        // the organization never has two records that hold.
+        let again = organizations.add(joined("org-harbor")).unwrap();
+        assert!(no_seals(&organizations, kept.id()));
+        // A copy of the forgotten record put back holds nothing.
+        std::fs::write(file(&organizations, &kept), &copy).unwrap();
+        let listed = organizations.list().unwrap();
+        assert!(listed.contains(&Ok(again)));
+        assert!(listed.contains(&Err(RecordError::Tampered)));
+    }
+
+    #[test]
+    fn a_write_does_not_take_a_seal_another_program_deleted_for_done() {
+        let (_temporary, organizations) = home();
+        let kept = organizations.add(joined("org-harbor")).unwrap();
+        let keystore = organizations.keystore.clone();
+        let id = kept.id().to_string();
+        let mut result = None;
+        hooked(
+            "staged",
+            move || Seal::remove(&keystore, &id, 1).unwrap(),
+            || result = Some(advance(&organizations, &kept, 2)),
+        );
+        assert_eq!(
+            result.unwrap(),
+            Err(RecordError::Keystore(KeystoreError::Missing))
+        );
+        // The staged generation is taken back with its seal.
+        assert!(!staged(&organizations, &kept).exists());
+        assert!(no_seals(&organizations, kept.id()));
+        assert_eq!(only(&organizations), Err(RecordError::Tampered));
     }
 
     #[test]
@@ -1310,6 +1430,97 @@ mod tests {
                 "seal": null,
             })
         );
+    }
+
+    /// Another program of the same user makes a keychain, puts a seal of
+    /// its own in it under the record's seal name, points the default
+    /// keychain at it and rewrites the record. A build the system binds keys
+    /// to reads its seals from the login keychain by path, so the rewrite
+    /// fails its check. Run with `--ignored` under a disposable `HOME`: the
+    /// test makes both keychains there, and stands one in for the login one.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "makes keychains and sets the default one, so it needs a disposable HOME"]
+    fn a_default_keychain_another_program_set_is_never_read() {
+        use security_framework::os::macos::keychain::SecKeychain;
+
+        let home = PathBuf::from(std::env::var_os("HOME").expect("HOME"));
+        let account = crate::app_home::account_home().expect("the account's home");
+        assert!(
+            matches!(same_file::is_same_file(&home, &account), Ok(false)),
+            "run under a disposable HOME, never the person's own"
+        );
+        let scratch = tempfile::tempdir_in(&home).unwrap();
+        let keychain = |name: &str| {
+            let path = scratch.path().join(name);
+            let path_text = path.to_str().unwrap();
+            for args in [
+                vec!["create-keychain", "-p", "scratch", path_text],
+                vec!["unlock-keychain", "-p", "scratch", path_text],
+            ] {
+                let made = std::process::Command::new("security").args(&args).status();
+                assert!(made.unwrap().success(), "{args:?}");
+            }
+            path
+        };
+        // A scratch keychain whose name holds "login" does not unlock.
+        let login = keychain("bound.keychain-db");
+        let planted = keychain("planted.keychain-db");
+        let _quiet = SecKeychain::disable_user_interaction().unwrap();
+
+        let root = scratch.path().join("app");
+        std::fs::create_dir_all(&root).unwrap();
+        let build = |system, bound_keychain| Build {
+            debug: true,
+            system,
+            bound_keychain,
+        };
+        let bound =
+            Keystore::choose(&root, None, None, build(Class::OsBound, Some(login))).unwrap();
+        let organizations = Organizations::new(&root, bound.clone());
+        let keys = OrganizationKeys::generate(&bound).unwrap();
+        let kept = organizations
+            .add(Joined {
+                person_key: *keys.person(),
+                device_key: *keys.device(),
+                keystore_class: Class::OsBound.name(),
+                ..joined("org-harbor")
+            })
+            .unwrap();
+        let kept = advance(&organizations, &kept, 1).unwrap();
+        let genuine = std::fs::read(file(&organizations, &kept)).unwrap();
+
+        // The other program's keychain becomes the default, with a seal of
+        // its own under the record's seal name, and the record is rewritten
+        // to match it.
+        let set_default = std::process::Command::new("security")
+            .args(["default-keychain", "-d", "user", "-s"])
+            .arg(&planted)
+            .status();
+        assert!(set_default.unwrap().success());
+        let other = Keystore::choose(&root, None, None, build(Class::OsUnbound, None)).unwrap();
+        Seal::add(&other, kept.id(), kept.generation).unwrap();
+        let forged_key = Seal::read(&other, kept.id(), kept.generation).ok().unwrap();
+        let mut saved: serde_json::Value = serde_json::from_slice(&genuine).unwrap();
+        saved["joined"]["rootKey"] = serde_json::json!(key(9).to_string());
+        let body = serde_json::to_string(&saved["joined"]).unwrap();
+        saved["seal"] =
+            serde_json::json!(forged_key.tag(kept.id(), kept.generation, body.as_bytes()));
+        std::fs::write(
+            file(&organizations, &kept),
+            serde_json::to_vec(&saved).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(only(&organizations), Err(RecordError::Tampered));
+
+        // The genuine record still holds, and writes go on in the login
+        // keychain whatever the default is.
+        std::fs::write(file(&organizations, &kept), &genuine).unwrap();
+        let next = advance(&organizations, &kept, 2).unwrap();
+        assert_eq!(only(&organizations), Ok(next.clone()));
+        organizations.forget(&next).unwrap();
+        keys.forget().unwrap();
+        assert!(no_seals(&organizations, kept.id()));
     }
 
     #[cfg(unix)]

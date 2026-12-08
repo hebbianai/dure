@@ -6,6 +6,11 @@
 //! device certificate, so the host and every member can see it (contract D0,
 //! section 2).
 //!
+//! On macOS a build the system binds keys to keeps them in the account's
+//! login keychain, opened by its path. The default keychain is the person's
+//! to choose, and so any program of theirs can point it at a keychain it
+//! made.
+//!
 //! A key is kept under a name made of this app home and the key's own public
 //! half. Two app homes on one account never look up each other's keys, and a
 //! key can't be confused with another one, because nobody else can make the
@@ -105,7 +110,7 @@ pub(super) enum Item<'a> {
 
 /// What the running build may use: decided when it was compiled, and by its
 /// signature.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct Build {
     /// A development build. Only one may keep keys in a file: in a release
     /// the variable would be one more way for another program to move a
@@ -113,6 +118,10 @@ pub(super) struct Build {
     pub(super) debug: bool,
     /// The class of the system's store for this build.
     pub(super) system: Class,
+    /// Where a build the system binds keys to keeps them on macOS: the
+    /// account's login keychain. `None` when it can't be found, and then
+    /// nothing is kept.
+    pub(super) bound_keychain: Option<PathBuf>,
 }
 
 impl Build {
@@ -120,6 +129,11 @@ impl Build {
         Self {
             debug: cfg!(debug_assertions),
             system: platform::class(),
+            bound_keychain: crate::app_home::account_home().map(|home| {
+                home.join("Library")
+                    .join("Keychains")
+                    .join("login.keychain-db")
+            }),
         }
     }
 }
@@ -135,7 +149,7 @@ pub struct Keystore {
 
 #[derive(Clone, Debug)]
 enum Place {
-    System,
+    System(platform::Store),
     File(PathBuf),
 }
 
@@ -177,7 +191,7 @@ impl Keystore {
         }
         Ok(Self {
             class: build.system,
-            place: Place::System,
+            place: Place::System(platform::Store::new(build.system, build.bound_keychain)),
             home,
         })
     }
@@ -193,7 +207,7 @@ impl Keystore {
     pub(super) fn add(&self, item: Item<'_>, secret: &[u8]) -> Result<(), KeystoreError> {
         let name = self.name(item);
         match &self.place {
-            Place::System => platform::add(&name, secret),
+            Place::System(store) => store.add(&name, secret),
             Place::File(directory) => file::add(directory, &name, secret),
         }
     }
@@ -201,23 +215,43 @@ impl Keystore {
     pub(super) fn read(&self, item: Item<'_>) -> Result<Zeroizing<Vec<u8>>, KeystoreError> {
         let name = self.name(item);
         match &self.place {
-            Place::System => system::read(&name),
+            Place::System(store) => store.read(&name),
             Place::File(directory) => file::read(directory, &name),
         }
         .map(Zeroizing::new)
     }
 
+    /// Deletes an item that is there: one that is not is `Missing`.
+    pub(super) fn delete(&self, item: Item<'_>) -> Result<(), KeystoreError> {
+        let name = self.name(item);
+        match &self.place {
+            Place::System(store) => store.delete(&name),
+            Place::File(directory) => file::remove(directory, &name),
+        }
+    }
+
     /// Deletes an item. One that is already gone is deleted.
     pub(super) fn remove(&self, item: Item<'_>) -> Result<(), KeystoreError> {
-        let name = self.name(item);
-        let removed = match &self.place {
-            Place::System => platform::remove(&name),
-            Place::File(directory) => file::remove(directory, &name),
-        };
-        match removed {
+        match self.delete(item) {
             Err(KeystoreError::Missing) => Ok(()),
             result => result,
         }
+    }
+
+    /// The generations of `record`'s seals that this keystore holds, read
+    /// from their names only. `None` from a store that can't list them.
+    pub(super) fn seal_generations(&self, record: &str) -> Result<Option<Vec<u64>>, KeystoreError> {
+        let prefix = format!("{}.seal.{record}.", self.home);
+        let names = match &self.place {
+            Place::System(store) => store.names(&prefix)?,
+            Place::File(directory) => Some(file::names(directory, &prefix)?),
+        };
+        Ok(names.map(|names| {
+            names
+                .iter()
+                .filter_map(|name| name.strip_prefix(&prefix)?.parse().ok())
+                .collect()
+        }))
     }
 
     fn name(&self, item: Item<'_>) -> String {
@@ -241,6 +275,7 @@ pub(super) fn test_file_store() -> (tempfile::TempDir, Keystore) {
     let build = Build {
         debug: true,
         system: Class::OsUnbound,
+        bound_keychain: None,
     };
     let keystore = Keystore::choose(&root, Some(OsStr::new("1")), Some(&account), build).unwrap();
     assert_eq!(keystore.class(), Class::File);
@@ -270,26 +305,6 @@ fn is_elsewhere(root: &Path, account: &Path) -> bool {
     match std::fs::metadata(account) {
         Err(error) => error.kind() == std::io::ErrorKind::NotFound,
         Ok(_) => matches!(same_file::is_same_file(root, account), Ok(false)),
-    }
-}
-
-/// The system's credential store, through `keyring`.
-mod system {
-    use super::KeystoreError;
-
-    pub(super) fn entry(name: &str) -> Result<keyring::Entry, KeystoreError> {
-        keyring::Entry::new(super::SERVICE, name).map_err(refusal)
-    }
-
-    pub(super) fn read(name: &str) -> Result<Vec<u8>, KeystoreError> {
-        entry(name)?.get_secret().map_err(refusal)
-    }
-
-    pub(super) fn refusal(error: keyring::Error) -> KeystoreError {
-        match error {
-            keyring::Error::NoEntry => KeystoreError::Missing,
-            _ => KeystoreError::Unavailable,
-        }
     }
 }
 
@@ -352,11 +367,29 @@ mod file {
     pub(super) fn remove(directory: &Path, name: &str) -> Result<(), KeystoreError> {
         std::fs::remove_file(directory.join(name)).map_err(refusal)
     }
+
+    pub(super) fn names(directory: &Path, prefix: &str) -> Result<Vec<String>, KeystoreError> {
+        let entries = match std::fs::read_dir(directory) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(refusal(error)),
+        };
+        let mut names = Vec::new();
+        for entry in entries {
+            let name = entry.map_err(refusal)?.file_name();
+            if let Some(name) = name.to_str().filter(|name| name.starts_with(prefix)) {
+                names.push(name.to_string());
+            }
+        }
+        Ok(names)
+    }
 }
 
 #[cfg(target_os = "macos")]
 mod platform {
-    use security_framework::item::{ItemClass, ItemSearchOptions};
+    use std::path::PathBuf;
+
+    use security_framework::item::{ItemClass, ItemSearchOptions, Limit};
     use security_framework::os::macos::code_signing::{Flags, SecCode, SecRequirement};
     use security_framework::os::macos::keychain::SecKeychain;
 
@@ -375,30 +408,94 @@ mod platform {
         " and certificate leaf[subject.OU] = \"8L5WFHS4F9\"",
     );
 
-    /// `keyring` updates an item it finds. This only ever adds one.
-    pub(super) fn add(name: &str, secret: &[u8]) -> Result<(), KeystoreError> {
-        SecKeychain::default()
-            .and_then(|keychain| keychain.add_generic_password(SERVICE, name, secret))
-            .map_err(|error| match error.code() {
-                DUPLICATE_ITEM => KeystoreError::Exists,
-                _ => KeystoreError::Unavailable,
-            })
+    /// The keychain this build keeps its items in. Every call names it, so
+    /// none follows a default another program set.
+    #[derive(Clone, Debug)]
+    pub(in super::super) enum Store {
+        /// The default keychain, for a build nothing binds keys to: a
+        /// disposable `HOME` brings its own.
+        Default,
+        /// The account's login keychain, by path. `None`: it was not found,
+        /// and nothing is kept.
+        Login(Option<PathBuf>),
     }
 
-    /// `keyring` drops the status of the delete it makes. This one is the
-    /// system's answer, in the keychain keys are added to.
-    pub(super) fn remove(name: &str) -> Result<(), KeystoreError> {
-        let keychain = SecKeychain::default().map_err(|_| KeystoreError::Unavailable)?;
-        ItemSearchOptions::new()
-            .class(ItemClass::generic_password())
-            .keychains(&[keychain])
-            .service(SERVICE)
-            .account(name)
-            .delete()
-            .map_err(|error| match error.code() {
-                ITEM_NOT_FOUND => KeystoreError::Missing,
-                _ => KeystoreError::Unavailable,
-            })
+    impl Store {
+        pub(in super::super) fn new(class: Class, bound_keychain: Option<PathBuf>) -> Self {
+            match class {
+                Class::OsBound => Self::Login(bound_keychain),
+                Class::OsUnbound | Class::File => Self::Default,
+            }
+        }
+
+        fn keychain(&self) -> Result<SecKeychain, KeystoreError> {
+            match self {
+                Self::Default => SecKeychain::default(),
+                Self::Login(Some(path)) => SecKeychain::open(path),
+                Self::Login(None) => return Err(KeystoreError::Unavailable),
+            }
+            .map_err(|_| KeystoreError::Unavailable)
+        }
+
+        /// `keyring` updates an item it finds. This only ever adds one.
+        pub(in super::super) fn add(&self, name: &str, secret: &[u8]) -> Result<(), KeystoreError> {
+            self.keychain()?
+                .add_generic_password(SERVICE, name, secret)
+                .map_err(|error| match error.code() {
+                    DUPLICATE_ITEM => KeystoreError::Exists,
+                    _ => KeystoreError::Unavailable,
+                })
+        }
+
+        pub(in super::super) fn read(&self, name: &str) -> Result<Vec<u8>, KeystoreError> {
+            match self.keychain()?.find_generic_password(SERVICE, name) {
+                Ok((secret, _item)) => Ok(secret.to_vec()),
+                Err(error) if error.code() == ITEM_NOT_FOUND => Err(KeystoreError::Missing),
+                Err(_) => Err(KeystoreError::Unavailable),
+            }
+        }
+
+        /// The system's answer: `keyring` drops the status of the delete it
+        /// makes.
+        pub(in super::super) fn delete(&self, name: &str) -> Result<(), KeystoreError> {
+            ItemSearchOptions::new()
+                .class(ItemClass::generic_password())
+                .keychains(&[self.keychain()?])
+                .service(SERVICE)
+                .account(name)
+                .delete()
+                .map_err(|error| match error.code() {
+                    ITEM_NOT_FOUND => KeystoreError::Missing,
+                    _ => KeystoreError::Unavailable,
+                })
+        }
+
+        /// The names of this service's items that begin with `prefix`. Only
+        /// their attributes are read, which no access list guards.
+        pub(in super::super) fn names(
+            &self,
+            prefix: &str,
+        ) -> Result<Option<Vec<String>>, KeystoreError> {
+            let found = ItemSearchOptions::new()
+                .class(ItemClass::generic_password())
+                .keychains(&[self.keychain()?])
+                .service(SERVICE)
+                .load_attributes(true)
+                .limit(Limit::All)
+                .search();
+            let items = match found {
+                Ok(items) => items,
+                Err(error) if error.code() == ITEM_NOT_FOUND => Vec::new(),
+                Err(_) => return Err(KeystoreError::Unavailable),
+            };
+            Ok(Some(
+                items
+                    .iter()
+                    .filter_map(|item| item.simplify_dict()?.remove("acct"))
+                    .filter(|name| name.starts_with(prefix))
+                    .collect(),
+            ))
+        }
     }
 
     pub(super) fn class() -> Class {
@@ -422,7 +519,6 @@ mod platform {
     mod tests {
         use std::path::{Path, PathBuf};
 
-        use super::super::system::read;
         use super::*;
 
         #[test]
@@ -441,10 +537,12 @@ mod platform {
         fn the_keychain_adds_and_never_writes_over() {
             assert_disposable_keychain();
             let _quiet = SecKeychain::disable_user_interaction().unwrap();
+            let store = Store::Default;
             let name = format!("test.{}.{}", std::process::id(), line!());
-            add(&name, b"first").unwrap();
-            assert_eq!(add(&name, b"second"), Err(KeystoreError::Exists));
-            assert_eq!(read(&name).unwrap(), b"first");
+            store.add(&name, b"first").unwrap();
+            assert_eq!(store.add(&name, b"second"), Err(KeystoreError::Exists));
+            assert_eq!(store.read(&name).unwrap(), b"first");
+            assert_eq!(store.names(&name), Ok(Some(vec![name.clone()])));
 
             // An item another program made first is never written into,
             // and is not this app's to delete.
@@ -458,13 +556,22 @@ mod platform {
                     .success()
             };
             assert!(security("add-generic-password", &["-w", "planted"]));
-            assert_eq!(add(&planted, b"ours"), Err(KeystoreError::Exists));
-            assert_eq!(remove(&planted), Err(KeystoreError::Unavailable));
+            assert_eq!(store.add(&planted, b"ours"), Err(KeystoreError::Exists));
+            assert_eq!(store.delete(&planted), Err(KeystoreError::Unavailable));
+            // Its name can be listed, as names need no access.
+            assert_eq!(
+                store.names(&name).unwrap().map(|mut names| {
+                    names.sort();
+                    names
+                }),
+                Some(vec![name.clone(), planted.clone()])
+            );
             assert!(security("delete-generic-password", &[]));
 
-            remove(&name).unwrap();
-            assert_eq!(remove(&name), Err(KeystoreError::Missing));
-            assert_eq!(read(&name), Err(KeystoreError::Missing));
+            store.delete(&name).unwrap();
+            assert_eq!(store.delete(&name), Err(KeystoreError::Missing));
+            assert_eq!(store.read(&name), Err(KeystoreError::Missing));
+            assert_eq!(store.names(&name), Ok(Some(Vec::new())));
         }
 
         /// Refuses unless both `HOME` and the default keychain are other
@@ -497,28 +604,63 @@ mod platform {
 
 #[cfg(not(target_os = "macos"))]
 mod platform {
+    use std::path::PathBuf;
+
     use zeroize::Zeroizing;
 
-    use super::system::{entry, read, refusal};
-    use super::{Class, KeystoreError};
+    use super::{Class, KeystoreError, SERVICE};
 
-    /// These stores have no call that only adds. Nothing here binds a key to
-    /// the app either, so looking first is as much as there is. Names are
-    /// made from keys nobody has seen yet, so no other writer races for one.
-    pub(super) fn add(name: &str, secret: &[u8]) -> Result<(), KeystoreError> {
-        match read(name).map(Zeroizing::new) {
-            Err(KeystoreError::Missing) => entry(name)?.set_secret(secret).map_err(refusal),
-            Ok(_existing) => Err(KeystoreError::Exists),
-            Err(error) => Err(error),
+    /// The system's credential store, through `keyring`. Nothing here binds
+    /// a key to the app.
+    #[derive(Clone, Debug)]
+    pub(in super::super) struct Store;
+
+    impl Store {
+        pub(in super::super) fn new(_class: Class, _bound_keychain: Option<PathBuf>) -> Self {
+            Self
         }
-    }
 
-    pub(super) fn remove(name: &str) -> Result<(), KeystoreError> {
-        entry(name)?.delete_credential().map_err(refusal)
+        /// These stores have no call that only adds, so looking first is as
+        /// much as there is. Names are made from keys nobody has seen yet,
+        /// so no other writer races for one.
+        pub(in super::super) fn add(&self, name: &str, secret: &[u8]) -> Result<(), KeystoreError> {
+            match self.read(name).map(Zeroizing::new) {
+                Err(KeystoreError::Missing) => entry(name)?.set_secret(secret).map_err(refusal),
+                Ok(_existing) => Err(KeystoreError::Exists),
+                Err(error) => Err(error),
+            }
+        }
+
+        pub(in super::super) fn read(&self, name: &str) -> Result<Vec<u8>, KeystoreError> {
+            entry(name)?.get_secret().map_err(refusal)
+        }
+
+        pub(in super::super) fn delete(&self, name: &str) -> Result<(), KeystoreError> {
+            entry(name)?.delete_credential().map_err(refusal)
+        }
+
+        /// `keyring` lists nothing.
+        pub(in super::super) fn names(
+            &self,
+            _prefix: &str,
+        ) -> Result<Option<Vec<String>>, KeystoreError> {
+            Ok(None)
+        }
     }
 
     pub(super) fn class() -> Class {
         Class::OsUnbound
+    }
+
+    fn entry(name: &str) -> Result<keyring::Entry, KeystoreError> {
+        keyring::Entry::new(SERVICE, name).map_err(refusal)
+    }
+
+    fn refusal(error: keyring::Error) -> KeystoreError {
+        match error {
+            keyring::Error::NoEntry => KeystoreError::Missing,
+            _ => KeystoreError::Unavailable,
+        }
     }
 }
 
@@ -532,6 +674,7 @@ mod tests {
     const DEV: Build = Build {
         debug: true,
         system: Class::OsUnbound,
+        bound_keychain: None,
     };
 
     /// An app root and an account root beside it, as a QA runner makes them.
@@ -579,7 +722,7 @@ mod tests {
         ] {
             let chosen = Keystore::choose(root, flag.map(OsStr::new), account, DEV).unwrap();
             assert_eq!(chosen.class(), DEV.system, "{root:?} {flag:?} {account:?}");
-            assert!(matches!(chosen.place, Place::System));
+            assert!(matches!(chosen.place, Place::System(_)));
         }
     }
 
@@ -590,20 +733,28 @@ mod tests {
             Build {
                 debug: false,
                 system: Class::OsUnbound,
+                bound_keychain: None,
             },
             Build {
                 debug: true,
                 system: Class::OsBound,
+                bound_keychain: None,
             },
             Build {
                 debug: false,
                 system: Class::OsBound,
+                bound_keychain: None,
             },
         ] {
-            let chosen =
-                Keystore::choose(&qa_root, Some(OsStr::new("1")), Some(&account), build).unwrap();
+            let chosen = Keystore::choose(
+                &qa_root,
+                Some(OsStr::new("1")),
+                Some(&account),
+                build.clone(),
+            )
+            .unwrap();
             assert_eq!(chosen.class(), build.system, "{build:?}");
-            assert!(matches!(chosen.place, Place::System), "{build:?}");
+            assert!(matches!(chosen.place, Place::System(_)), "{build:?}");
         }
     }
 

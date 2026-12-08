@@ -79,6 +79,16 @@ impl Seal {
         Ok(Self { key: kept })
     }
 
+    /// Deletes the item of `generation`, which must be there: a write that
+    /// happens by deleting it must not take "not there" for done.
+    pub(super) fn delete(
+        keystore: &Keystore,
+        record: &str,
+        generation: u64,
+    ) -> Result<(), KeystoreError> {
+        keystore.delete(Item::Seal { record, generation })
+    }
+
     /// Deletes the item of `generation`. One that is already gone is
     /// deleted.
     pub(super) fn remove(
