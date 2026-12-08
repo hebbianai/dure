@@ -2,7 +2,7 @@
 
 mod support;
 
-use dure_team::conversation::{Range, Visibility};
+use dure_team::conversation::{DeliveryState, Range, Visibility};
 use dure_team::file::Received;
 use dure_team::host::{Answer, Command, Event, HostFacts, Query, Refusal, Reply};
 use dure_team::id::ClientId;
@@ -452,6 +452,15 @@ fn a_sweep_removes_with_a_message_everything_it_carried() {
         .map(|delivery| format!("{} {:?}", delivery.seq, delivery.body))
         .collect();
     assert_eq!(kept, ["1 \"\""]);
+    // It had not been sent yet. With its message gone there is no text to
+    // deliver and no thread to answer in: it is closed, not sent empty.
+    assert!(world.link("prn-mina").deliver(NOW).is_empty());
+    let states: Vec<DeliveryState> = world
+        .host
+        .deliveries()
+        .map(|delivery| delivery.state)
+        .collect();
+    assert_eq!(states, [DeliveryState::Cancelled]);
     assert_eq!(
         world
             .host
