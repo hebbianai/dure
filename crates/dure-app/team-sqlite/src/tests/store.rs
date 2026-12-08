@@ -13,7 +13,7 @@ use dure_team::retention::Retention;
 
 use super::support::{
     Both, HARBOR, NOW, Runner, caller, channel, harbor, harbor_run_by, look, org, person_row, post,
-    principal, quiet_ports, resource, set_row, stored,
+    principal, quiet_ports, resource, run, set_row, sign, stored,
 };
 use crate::disk::Floors;
 use crate::error::StoreError;
@@ -99,6 +99,7 @@ async fn a_change_that_does_not_fit_takes_the_whole_request_with_it() {
         seq,
         body: "nothing to edit".to_string(),
         edited_at_ms: NOW,
+        signed: None,
     };
     let said = |seq, thread_root| {
         Change::AppendMessage(Message {
@@ -118,6 +119,9 @@ async fn a_change_that_does_not_fit_takes_the_whole_request_with_it() {
             not_delivered: Vec::new(),
             reactions: Vec::new(),
             attachments: Vec::new(),
+            device: None,
+            sent_at_ms: None,
+            signed: None,
         })
     };
     let unfit = [
@@ -261,9 +265,12 @@ async fn a_row_that_cannot_be_read_answers_nothing() {
     let directory = tempfile::tempdir().expect("a directory");
     let store = harbor(&directory).await;
     let general = general(&store).await;
-    let served = store
-        .run(caller("prn-mina", NOW), post(&general, None, "hello"))
-        .await;
+    let served = run(
+        &store,
+        caller("prn-mina", NOW),
+        post(&general, None, "hello"),
+    )
+    .await;
     assert!(served.expect("served").is_ok());
     let damage = |sql: &'static str| {
         store.with(move |harbor| harbor.connection.execute_batch(sql).expect("damaged"))
@@ -276,7 +283,8 @@ async fn a_row_that_cannot_be_read_answers_nothing() {
     let edit = Command::Edit {
         conversation: general.clone(),
         seq: 1,
-        body: "changed".to_string(), signed: None,
+        body: "changed".to_string(),
+        signed: None,
     };
     let cases = [
         "UPDATE message SET on_behalf_of = 'nobody'",
@@ -290,7 +298,7 @@ async fn a_row_that_cannot_be_read_answers_nothing() {
             matches!(read, Err(StoreError::Corrupt { .. })),
             "{case}: {read:?}"
         );
-        let written = store.run(caller("prn-mina", NOW), edit.clone()).await;
+        let written = run(&store, caller("prn-mina", NOW), edit.clone()).await;
         assert!(
             matches!(written, Err(StoreError::Corrupt { .. })),
             "{case}: {written:?}"
@@ -334,7 +342,8 @@ async fn a_full_disk_takes_nothing_that_adds_and_still_takes_things_away() {
     );
     let delete = Command::Delete {
         conversation: id.clone(),
-        seq: 1, signed: None,
+        seq: 1,
+        signed: None,
     };
     both.run(&mina, &delete).await.expect("deleted");
 
@@ -424,6 +433,7 @@ async fn what_is_stored_is_told_whether_or_not_anybody_waits_for_the_answer() {
     let posting = store.serve(move |host, ids| {
         begun.send(()).expect("the test waits");
         goes_on.recv().expect("goes on");
+        let message = sign(host.facts, &asks, message);
         serve_command(host, ids, &asks, &message)
     });
     tokio::select! {

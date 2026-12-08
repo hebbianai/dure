@@ -11,19 +11,18 @@ use dure_team::conversation::Visibility;
 use dure_team::home::{HomeAgent, Moved, Observed, TurnCause, chain, for_person, observe};
 use dure_team::host::{Answer, Caller, Change, Command, Listed, Query, Refusal, Reply};
 use dure_team::id::{
-    AgentRef, ClientId, DeviceId, DeviceKind, Handle, HomeId, KeystoreClass, LimitKind, OrgId,
-    PrincipalId, PrincipalKind, RelationId, ResourceId, RoleName, TurnId,
+    AgentRef, ClientId, DeviceId, HomeId, KeystoreClass, LimitKind, OrgId, PrincipalId,
+    PrincipalKind, RelationId, ResourceId, RoleName, TurnId,
 };
-use dure_team::identity::{self, Entry, Member, MemberDevice, Membership};
-use dure_team::member::{Charter, Device, Person};
+use dure_team::identity::Membership;
+use dure_team::member::Charter;
 use dure_team::memory::{Link, LinkRefusal, MemoryHome, MemoryHost};
 use dure_team::policy::{Attested, Condition, Context, Policy, RelationRow, Subject};
 use dure_team::principal::{OrganizationKind, PrincipalFacts, Standing};
 use dure_team::resource::{ResourceRef, Scope};
 
-use super::app::sign;
+use super::app;
 use super::keys::TestKeys;
-use super::member::signed;
 
 pub const NOW: i64 = 1_000;
 pub const HARBOR: &str = "org-harbor";
@@ -69,81 +68,11 @@ pub fn put_on_device(host: &mut MemoryHost, person: &str, class: &str) {
     certify(host, person, &device_of(person), class);
 }
 
-/// Puts a device of someone's on record, with their word that it is theirs.
-/// All of them hold the same key.
+/// Puts another device of someone's on record. All of them hold the same key.
 pub fn certify(host: &mut MemoryHost, person: &str, device: &DeviceId, class: &str) {
-    let theirs = MemberDevice {
-        principal: principal(person),
-        device: device.clone(),
-        device_key: TestKeys::public(&device_key(person)),
-        device_kind: DeviceKind::new(DeviceKind::DESKTOP).expect("valid"),
-        keystore_class: KeystoreClass::new(class).expect("valid"),
-    };
-    let certificate = signed(host.organization(), &person_key(person), theirs.clone());
-    host.apply(vec![Change::AddDevice(Device {
-        id: theirs.device,
-        principal: theirs.principal,
-        key: theirs.device_key,
-        kind: theirs.device_kind,
-        keystore: theirs.keystore_class,
-        added_at_ms: 0,
-        uses: 0,
-        certificate: Some(certificate),
-    })]);
-}
-
-/// The name of someone's own key, and of their device's.
-fn person_key(person: &str) -> String {
-    format!("{person} person")
-}
-
-pub fn device_key(person: &str) -> String {
-    format!("{person} device")
-}
-
-/// Lets someone into a team organization by the next entry of its log, as
-/// `by` signed it. Someone who lets themselves in begins it.
-pub fn let_in(host: &mut MemoryHost, by: &str, person: &str, role: &str) {
-    let member = Member {
-        principal: principal(person),
-        person_key: TestKeys::public(&person_key(person)),
-        role: RoleName::new(role).expect("valid"),
-        handle: Handle::new(person.trim_start_matches("prn-")).expect("valid"),
-        display_name: person.to_string(),
-    };
-    let on_record = Change::AddPerson {
-        facts: PrincipalFacts {
-            scope: Scope::Organization(host.organization().clone()),
-            kind: PrincipalKind::new("person").expect("valid"),
-            standing: Standing::Active,
-            owner: None,
-            expires_at_ms: None,
-        },
-        person: Box::new(Person {
-            id: member.principal.clone(),
-            key: member.person_key,
-            handle: member.handle.clone(),
-            display_name: member.display_name.clone(),
-            role: member.role.clone(),
-            came: None,
-            gone: None,
-            join: None,
-        }),
-    };
-    let head = host.head();
-    let statement = Entry {
-        seq: head.seq + 1,
-        prev: head.hash,
-        change: identity::Change::Member {
-            by: principal(by),
-            member,
-        },
-    };
-    let entry = signed(host.organization(), &person_key(by), statement);
-    let hash = entry.hash(host.organization()).expect("a known change");
-    let entry = Box::new(entry);
-    host.apply(vec![on_record, Change::Record { entry, hash }]);
-    put_on_device(host, person, KeystoreClass::OS_BOUND);
+    let organization = host.organization().clone();
+    let certified = app::certify(&organization, &principal(person), device, class);
+    host.apply(vec![certified]);
 }
 
 /// A person's caller on their device, which says that they are there.
@@ -210,7 +139,10 @@ pub fn organization(id: &str, kind: OrganizationKind, people: &[(&str, &[&str])]
             put_on_device(&mut host, name, KeystoreClass::OS_BOUND);
         } else {
             let role = roles.first().unwrap_or(&"organization.member");
-            let_in(&mut host, root, name, role);
+            let (by, person) = (principal(root), principal(name));
+            let (changes, _) = app::let_in(&organization, host.head(), &by, &person, role);
+            host.apply(changes);
+            put_on_device(&mut host, name, KeystoreClass::OS_BOUND);
         }
         for role in *roles {
             host.policy_facts().add_row(RelationRow {
@@ -305,8 +237,8 @@ impl World {
     }
 
     pub fn sign(&self, caller: &Caller, command: Command) -> Command {
-        let key = device_key(caller.principal.as_str());
-        sign(&self.host, caller, &key, command)
+        let key = app::device_key(&caller.principal);
+        app::sign(&self.host, self.host.organization(), caller, &key, command)
     }
 
     pub fn ask(&self, person: &str, query: Query) -> Result<Answer, Refusal> {

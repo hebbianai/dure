@@ -12,19 +12,20 @@ use dure_team::host::{
     Outcome, PendingJoin, Query, Refusal, Reply, RequestFrame,
 };
 use dure_team::id::{
-    ClientId, DeviceId, DeviceKind, InviteId, KeystoreClass, LimitKind, OrgId, PrincipalId,
-    ResourceId, RoleName,
+    ClientId, DeviceId, DeviceKind, InviteId, KeystoreClass, LimitKind, PrincipalId, ResourceId,
+    RoleName,
 };
 use dure_team::identity::{
     Change, CommittedJoin, Departed, DeviceCertificate, Entry, HostFingerprint, Invitation,
     InviteStatement, JoinAnswer, JoinCode, JoinRequest, Joiner, JoinerKeys, LogEntry, LogHead,
-    Member, MemberDevice, Membership, MembershipLog, PublicKey, Random, Seen, Signed, Statement,
+    Member, MemberDevice, Membership, MembershipLog, PublicKey, Random, Seen,
 };
 use dure_team::memory::MemoryHost;
 use dure_team::policy::{Attested, Context, Policy, PolicyFacts};
 use dure_team::principal::Standing;
 
 use super::app::sign;
+pub use super::app::signed;
 use super::keys::TestKeys;
 use super::world::{HARBOR, NOW, conversation, org};
 
@@ -61,14 +62,6 @@ pub fn founding(name: &str, root: Newcomer) -> Founding {
         name: name.to_string(),
         root,
     }
-}
-
-/// Signs anything with the key that goes by `name`, as whoever holds it
-/// would.
-pub fn signed<T: Statement>(organization: &OrgId, name: &str, statement: T) -> Signed<T> {
-    let mut keys = TestKeys::default();
-    let key = keys.make(name);
-    Signed::sign(statement, organization, &keys, &key).expect("a key that was just made")
 }
 
 /// The entry a log begins with, as the key that goes by `key` signed it.
@@ -672,12 +665,9 @@ impl Team {
 
     /// `command` as the app of `name` sends it, with what they write signed.
     fn sign(&self, name: &str, caller: &Caller, command: &Command) -> Command {
-        sign(
-            &self.host,
-            caller,
-            &format!("{name} device"),
-            command.clone(),
-        )
+        let key = format!("{name} device");
+        let organization = self.host.organization();
+        sign(&self.host, organization, caller, &key, command.clone())
     }
 
     pub fn run_at(&mut self, name: &str, now_ms: i64, command: &Command) -> Result<Reply, Refusal> {

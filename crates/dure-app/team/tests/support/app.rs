@@ -1,24 +1,138 @@
-//! What a person's app does with a command before it sends it: it signs what
-//! its person writes, over what the host showed it.
+//! What people's apps sign: who is let in, whose a device is, and what they
+//! write. Both the core's tests and the store's use it.
+//!
+//! Someone's own key goes by `<principal> person`, and that of their devices
+//! by `<principal> device`, unless a test says otherwise.
 
 use dure_team::conversation::{Conversation, Message};
-use dure_team::host::{Caller, Command, HostFacts, SignedDelete, SignedEdit, SignedPost};
-use dure_team::id::ResourceId;
-use dure_team::identity::{
-    Content, Membership, MessageName, MessageSignature, Place, Version, Written,
+use dure_team::host::{Caller, Change, Command, HostFacts, SignedDelete, SignedEdit, SignedPost};
+use dure_team::id::{
+    DeviceId, DeviceKind, Handle, KeystoreClass, OrgId, PrincipalId, PrincipalKind, ResourceId,
+    RoleName,
 };
-use dure_team::memory::MemoryHost;
+use dure_team::identity::{
+    self, Content, Entry, LogHead, Member, MemberDevice, MessageName, MessageSignature, Place,
+    Signed, Statement, Version, Written,
+};
+use dure_team::member::{Device, Person};
+use dure_team::principal::{PrincipalFacts, Standing};
+use dure_team::resource::Scope;
 
 use super::keys::TestKeys;
+
+/// Signs anything with the key that goes by `name`, as whoever holds it
+/// would.
+pub fn signed<T: Statement>(organization: &OrgId, name: &str, statement: T) -> Signed<T> {
+    let mut keys = TestKeys::default();
+    let key = keys.make(name);
+    Signed::sign(statement, organization, &keys, &key).expect("a key that was just made")
+}
+
+pub fn person_key(person: &PrincipalId) -> String {
+    format!("{person} person")
+}
+
+pub fn device_key(person: &PrincipalId) -> String {
+    format!("{person} device")
+}
+
+/// Lets someone into a team organization by the entry after `head`, as `by`
+/// signed it. Someone who lets themselves in begins the log. Says what to
+/// write, and where the log then stands.
+pub fn let_in(
+    organization: &OrgId,
+    head: LogHead,
+    by: &PrincipalId,
+    person: &PrincipalId,
+    role: &str,
+) -> (Vec<Change>, LogHead) {
+    let name = person.as_str().trim_start_matches("prn-");
+    let member = Member {
+        principal: person.clone(),
+        person_key: TestKeys::public(&person_key(person)),
+        role: RoleName::new(role).expect("a role"),
+        handle: Handle::new(name).expect("a handle"),
+        display_name: name.to_string(),
+    };
+    let on_record = Change::AddPerson {
+        facts: PrincipalFacts {
+            scope: Scope::Organization(organization.clone()),
+            kind: PrincipalKind::new(PrincipalKind::PERSON).expect("a kind"),
+            standing: Standing::Active,
+            owner: None,
+            expires_at_ms: None,
+        },
+        person: Box::new(Person {
+            id: member.principal.clone(),
+            key: member.person_key,
+            handle: member.handle.clone(),
+            display_name: member.display_name.clone(),
+            role: member.role.clone(),
+            came: None,
+            gone: None,
+            join: None,
+        }),
+    };
+    let statement = Entry {
+        seq: head.seq + 1,
+        prev: head.hash,
+        change: identity::Change::Member {
+            by: by.clone(),
+            member,
+        },
+    };
+    let seq = statement.seq;
+    let entry = Box::new(signed(organization, &person_key(by), statement));
+    let hash = entry.hash(organization).expect("a change this build knows");
+    let record = Change::Record { entry, hash };
+    (vec![on_record, record], LogHead { seq, hash })
+}
+
+/// Puts a device of someone's on record, with their word that it is theirs.
+pub fn certify(
+    organization: &OrgId,
+    person: &PrincipalId,
+    device: &DeviceId,
+    class: &str,
+) -> Change {
+    let theirs = MemberDevice {
+        principal: person.clone(),
+        device: device.clone(),
+        device_key: TestKeys::public(&device_key(person)),
+        device_kind: DeviceKind::new(DeviceKind::DESKTOP).expect("a kind"),
+        keystore_class: KeystoreClass::new(class).expect("a class"),
+    };
+    let certificate = signed(organization, &person_key(person), theirs.clone());
+    Change::AddDevice(Device {
+        id: theirs.device,
+        principal: theirs.principal,
+        key: theirs.device_key,
+        kind: theirs.device_kind,
+        keystore: theirs.keystore_class,
+        added_at_ms: 0,
+        uses: 0,
+        certificate: Some(certificate),
+    })
+}
 
 /// `command` as the app of whoever sends it signs it, with the device key that
 /// goes by `key`. What an app could not sign is left as it is, and so is what
 /// has a signature already: the host says what is wrong with it.
-pub fn sign(host: &MemoryHost, caller: &Caller, key: &str, mut command: Command) -> Command {
+pub fn sign(
+    host: &dyn HostFacts,
+    organization: &OrgId,
+    caller: &Caller,
+    key: &str,
+    mut command: Command,
+) -> Command {
     let (Some(device), None) = (caller.device.clone(), &caller.acting) else {
         return command;
     };
-    let app = App { host, key };
+    let app = App {
+        host,
+        organization,
+        key,
+    };
     let now_ms = caller.context.now_ms.unsigned_abs();
     match &mut command {
         Command::Post {
@@ -113,13 +227,14 @@ fn after(message: &Message) -> u64 {
 }
 
 struct App<'a> {
-    host: &'a MemoryHost,
+    host: &'a dyn HostFacts,
+    organization: &'a OrgId,
     key: &'a str,
 }
 
 impl App<'_> {
     fn message(&self, conversation: &ResourceId, seq: u64) -> Option<Message> {
-        HostFacts::message(self.host, conversation, seq)
+        self.host.message(conversation, seq)
     }
 
     /// The name of the message that started the thread `seq` is in.
@@ -152,7 +267,7 @@ impl App<'_> {
         says: Option<Content<'_>>,
         version: Version,
     ) -> Option<MessageSignature> {
-        let found: Conversation = HostFacts::conversation(self.host, conversation)?;
+        let found: Conversation = self.host.conversation(conversation)?;
         let written = Written {
             name,
             place: Place::of(&found)?,
@@ -162,8 +277,6 @@ impl App<'_> {
         };
         let mut keys = TestKeys::default();
         let key = keys.make(self.key);
-        written
-            .sign(self.host.organization(), version, &keys, &key)
-            .ok()
+        written.sign(self.organization, version, &keys, &key).ok()
     }
 }

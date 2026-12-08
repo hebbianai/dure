@@ -27,6 +27,7 @@ const APPLICATION_ID: i64 = 0x4472_546d;
 const MIGRATIONS: &[&str] = &[
     include_str!("schema.sql"),
     include_str!("member/schema.sql"),
+    include_str!("message.sql"),
 ];
 
 /// Makes the file for a new organization, with `first` writing what it
