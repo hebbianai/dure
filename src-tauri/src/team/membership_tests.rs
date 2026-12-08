@@ -1,140 +1,10 @@
-use dure_team::host::{Logged, MembersPage};
-use dure_team::id::{Handle, OrgId, PrincipalId, RoleName};
-use dure_team::identity::{
-    Change, Departed, Entry, LogHead, Member as Certified, PublicKey, Seen, Signed,
-};
+use dure_team::id::{Handle, RoleName};
+use dure_team::identity::{Change, LogHead, Member as Certified, Seen, Signed};
 use serde_json::json;
 
 use super::super::client::quit;
-use super::super::keys::OrganizationKeys;
-use super::super::keystore::test_file_store;
 use super::super::test_host::*;
 use super::*;
-
-/// An organization an owner founded and let this device's person into, and
-/// the log that says so.
-struct Organization {
-    member: Member,
-    /// The owner's keys, which sign the log. Kept with their keystore.
-    owner: (tempfile::TempDir, OrganizationKeys),
-    log: Vec<LogEntry>,
-}
-
-const OWNER: &str = "prn-ada";
-const THEO: &str = "prn-theo";
-
-fn principal(id: &str) -> PrincipalId {
-    PrincipalId::new(id).unwrap()
-}
-
-impl Organization {
-    fn new() -> Self {
-        let (home, keystore) = test_file_store();
-        let owner = OrganizationKeys::generate(&keystore).unwrap();
-        let root = *owner.person();
-        let member = member_under(|_| root);
-        let mut organization = Self {
-            member,
-            owner: (home, owner),
-            log: Vec::new(),
-        };
-        organization.certify(OWNER, root, "organization.owner", "ada");
-        let theo = *organization.member.keys.person();
-        organization.certify(THEO, theo, "organization.member", "theo");
-        organization
-    }
-
-    fn id(&self) -> &OrgId {
-        &self.member.kept.joined().organization
-    }
-
-    fn head(&self) -> LogHead {
-        self.log.last().map_or(LogHead::START, |entry| LogHead {
-            seq: entry.statement.seq,
-            hash: entry.hash(self.id()).unwrap(),
-        })
-    }
-
-    /// The next entry after the log, as the owner signs it.
-    fn next(&self, change: Change) -> LogEntry {
-        self.signed_by(&self.owner.1, *self.owner.1.person(), self.head(), change)
-    }
-
-    fn signed_by(
-        &self,
-        keys: &OrganizationKeys,
-        key: PublicKey,
-        head: LogHead,
-        change: Change,
-    ) -> LogEntry {
-        let entry = Entry {
-            seq: head.seq + 1,
-            prev: head.hash,
-            change,
-        };
-        Signed::sign(entry, self.id(), keys, &key).unwrap()
-    }
-
-    fn certify(&mut self, id: &str, key: PublicKey, role: &str, handle: &str) {
-        let entry = self.next(Change::Member {
-            by: principal(OWNER),
-            member: Certified {
-                principal: principal(id),
-                person_key: key,
-                role: RoleName::new(role).unwrap(),
-                handle: Handle::new(handle).unwrap(),
-                display_name: handle.to_owned(),
-            },
-        });
-        self.log.push(entry);
-    }
-
-    fn removal_of(&self, id: &str, key: PublicKey) -> Change {
-        Change::Removal {
-            by: principal(OWNER),
-            departed: Departed {
-                principal: principal(id),
-                person_key: key,
-                at_ms: 1,
-            },
-        }
-    }
-
-    fn theo(&self) -> PublicKey {
-        *self.member.keys.person()
-    }
-}
-
-fn page(entries: &[LogEntry]) -> Value {
-    let page = MembersPage {
-        entries: entries
-            .iter()
-            .map(|entry| Logged {
-                entry: entry.clone(),
-                device: None,
-            })
-            .collect(),
-        superseded: Vec::new(),
-        more: false,
-    };
-    json!({ "frame": "answer", "document": serde_json::to_value(Answer::Members(page)).unwrap() })
-}
-
-fn revoked(proof: LogEntry, entries: Vec<LogEntry>) -> Value {
-    let refusal = Refusal::Revoked {
-        proof: Box::new(proof),
-        entries,
-    };
-    json!({ "frame": "refused", "document": serde_json::to_value(refusal).unwrap() })
-}
-
-fn refused(uses: u64, refusal: Value) -> Step {
-    Step {
-        signs: true,
-        opened: open(uses),
-        ended: Err(dure_hub_client::HubClientError::Refused(frame(refusal))),
-    }
-}
 
 /// What the record of the organization holds now, if it is there.
 fn kept(organization: &Organization) -> Option<Kept> {
@@ -503,4 +373,38 @@ fn someone_seen_gone_stays_gone_after_a_host_goes_back() {
     };
     // What the app saw stays true: she does not come back.
     assert!(!trust.is_in(&principal("prn-mina")));
+}
+
+#[test]
+fn the_certificates_of_members_devices_are_kept_with_the_log() {
+    let organization = Organization::new();
+    let joined = organization.member.kept.joined();
+    let certificate = Signed::sign(
+        dure_team::identity::MemberDevice {
+            principal: joined.principal.clone(),
+            device: joined.device.clone(),
+            device_key: joined.device_key,
+            device_kind: dure_team::id::DeviceKind::new(dure_team::id::DeviceKind::DESKTOP)
+                .unwrap(),
+            keystore_class: joined.keystore_class.clone(),
+        },
+        organization.id(),
+        &organization.member.keys,
+        organization.member.keys.person(),
+    )
+    .unwrap();
+    let mut answer = page(&organization.log);
+    answer["document"]["with"]["entries"][1]["device"] =
+        serde_json::to_value(&certificate).unwrap();
+    let host = TestHost::new(&organization.member.organizations, [opens(1, answer)]);
+    let client = client(&organization.member, &host);
+
+    assert_eq!(
+        client.follow(&organization.member.kept),
+        Ok(Reading::Read { head: 2 })
+    );
+    assert_eq!(
+        client.devices(&organization.member.kept).unwrap(),
+        [certificate]
+    );
 }

@@ -4,6 +4,9 @@ use serde_json::json;
 use super::super::keys::KeysError;
 use super::super::keystore::KeystoreError;
 use super::super::record::RecordError;
+use super::super::test_host::{
+    client, opens, page, refused, revoked, Organization, TestHost, THEO,
+};
 use super::*;
 use std::sync::{Arc, Mutex};
 
@@ -322,4 +325,91 @@ fn only_the_channels_windows_reach_the_team_commands() {
     assert_eq!(team["windows"], json!(["main", "win-[0-9]*"]));
     assert_eq!(team["permissions"], json!(["team:default"]));
     assert!(!include_str!("../../capabilities/default.json").contains("team:"));
+}
+
+fn device(organization: &Organization, host: &TestHost) -> Device {
+    Device {
+        client: client(&organization.member, host),
+        organizations: organization.member.organizations.clone(),
+    }
+}
+
+fn revoked_call(device: &Device, organization: &Organization) -> TeamError {
+    let mark = Command::MarkRead {
+        conversation: conversation(),
+        seq: 1,
+    };
+    let client_id = fresh_client_id().unwrap();
+    let failed = device
+        .client
+        .command(
+            &organization.member.kept,
+            &["read_state.v1"],
+            &mark,
+            &client_id,
+        )
+        .unwrap_err();
+    standing(device, &organization.member.kept, failed.into())
+}
+
+#[test]
+fn a_window_is_told_its_person_was_removed_only_when_the_log_says_so() {
+    let organization = Organization::new();
+    let removal = organization.next(organization.removal_of(THEO, organization.theo()));
+    let host = TestHost::new(
+        &organization.member.organizations,
+        [
+            refused(1, revoked(removal.clone(), Vec::new())),
+            // The device reads the log: its person was removed there.
+            refused(
+                2,
+                revoked(removal, {
+                    let mut entries = organization.log.clone();
+                    entries.push(
+                        organization.next(organization.removal_of(THEO, organization.theo())),
+                    );
+                    entries
+                }),
+            ),
+        ],
+    );
+    let told = revoked_call(&device(&organization, &host), &organization);
+    assert_eq!(told, TeamError::code(REMOVED));
+    assert!(organization
+        .member
+        .organizations
+        .find(organization.id())
+        .unwrap()
+        .is_none());
+}
+
+#[test]
+fn a_revoked_without_a_proof_that_holds_is_only_a_refusal() {
+    let organization = Organization::new();
+    // A removal Theo's own key signed.
+    let forged = organization.signed_by(
+        &organization.member.keys,
+        organization.theo(),
+        organization.head(),
+        organization.removal_of(THEO, organization.theo()),
+    );
+    let host = TestHost::new(
+        &organization.member.organizations,
+        [
+            refused(1, revoked(forged.clone(), Vec::new())),
+            opens(2, page(&organization.log)),
+        ],
+    );
+    let told = revoked_call(&device(&organization, &host), &organization);
+    // Told the refusal, and nothing of its proof; the workspace stays.
+    assert_eq!(
+        serde_json::to_value(&told).unwrap(),
+        json!({ "code": "team_refused", "refusal": { "refused": "revoked" }, "keyUse": "own" })
+    );
+    assert!(organization
+        .member
+        .organizations
+        .find(organization.id())
+        .unwrap()
+        .is_some());
 }

@@ -92,7 +92,7 @@ impl DeviceClient {
                 }
                 // A removed device is told the log as far as its removal,
                 // beside the proof (11).
-                Err(failed) => match revoked(&failed) {
+                Err(failed) => match revocation(&failed) {
                     Some((removal, entries)) => {
                         let more = entries
                             .last()
@@ -214,7 +214,7 @@ impl DeviceClient {
 
 /// The proof and the entries of a `revoked` refusal, when that is what
 /// `failed` is.
-fn revoked(failed: &Failed) -> Option<(LogEntry, Vec<LogEntry>)> {
+fn revocation(failed: &Failed) -> Option<(LogEntry, Vec<LogEntry>)> {
     let ClientError::Refused(document) = &failed.error else {
         return None;
     };
