@@ -267,9 +267,14 @@ pub trait Membership {
     fn saw_take_effect(&self, _entry: &EntryHash) -> bool {
         false
     }
-    /// Whether the reader saw someone go, in any log, who had this id or this
-    /// key. It never says so of the reader.
+    /// Whether the reader saw this person go, in any log. A person is their
+    /// key, whatever id a host gave them. It never says so of the reader.
     fn saw_go(&self, _person: &PersonRef) -> bool {
+        false
+    }
+    /// Whether the reader saw someone go who had this person's id. They may be
+    /// someone else.
+    fn saw_id_go(&self, _person: &PersonRef) -> bool {
         false
     }
 }
@@ -316,7 +321,7 @@ impl MembershipLog {
             };
             match trust.holds(entry) {
                 Ok(head) => {
-                    let takes_effect = trust.authority(&head, entry).is_ok();
+                    let takes_effect = trust.authority(entry).is_ok();
                     self.add(head, &entry.statement.change, takes_effect);
                 }
                 Err(Broken::Held) => {}
@@ -334,6 +339,11 @@ impl MembershipLog {
     /// What the app has seen, this log included. It is kept with the log.
     pub fn into_seen(self) -> Seen {
         self.seen
+    }
+
+    /// Whether someone who went is `like` this person, who is not the reader.
+    fn saw_another_go(&self, person: &PersonRef, like: impl Fn(&PersonRef) -> bool) -> bool {
+        self.reader.as_ref() != Some(person) && self.seen.gone.iter().any(like)
     }
 
     fn add(&mut self, LogHead { seq, hash }: LogHead, change: &Change, takes_effect: bool) {
@@ -400,9 +410,10 @@ impl Membership for MembershipLog {
     }
 
     fn saw_go(&self, person: &PersonRef) -> bool {
-        let same = |gone: &PersonRef| {
-            gone.principal == person.principal || gone.person_key == person.person_key
-        };
-        self.reader.as_ref() != Some(person) && self.seen.gone.iter().any(same)
+        self.saw_another_go(person, |gone| gone.person_key == person.person_key)
+    }
+
+    fn saw_id_go(&self, person: &PersonRef) -> bool {
+        self.saw_another_go(person, |gone| gone.principal == person.principal)
     }
 }

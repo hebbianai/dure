@@ -116,7 +116,7 @@ impl Trust<'_> {
     /// where the log then stands: it holds, and its signer has the authority.
     pub fn next_entry(&self, entry: &LogEntry) -> Result<LogHead, InvalidEntry> {
         let head = self.holds(entry)?;
-        self.authority(&head, entry)?;
+        self.authority(entry)?;
         Ok(head)
     }
 
@@ -172,28 +172,34 @@ impl Trust<'_> {
         }
     }
 
-    /// Checks that an entry that holds takes effect: its signer may do this
-    /// at this point of the log, and it does not go against what the reader
-    /// has seen. `head` is what [`Trust::holds`] said of it.
-    pub fn authority(&self, head: &LogHead, entry: &LogEntry) -> Result<(), NoAuthority> {
+    /// Checks that an entry that holds ([`Trust::holds`]) takes effect: its
+    /// signer may do this at this point of the log, and it does not go
+    /// against what the reader has seen.
+    pub fn authority(&self, entry: &LogEntry) -> Result<(), NoAuthority> {
         let change = &entry.statement.change;
         // The first entry is the root's, or it would not hold.
         if self.log.head() != LogHead::START {
             self.authority_in_the_log(change)?;
         }
-        if !self.log.saw_take_effect(&head.hash) && self.goes_against_what_was_seen(change) {
+        let hash = entry.hash(self.organization);
+        let stands = hash.is_some_and(|hash| self.log.saw_take_effect(&hash));
+        if !stands && self.goes_against_what_was_seen(change) {
             return Err(NoAuthority::SeenGone);
         }
         Ok(())
     }
 
-    /// Whether someone the reader saw go signed it, or is let in by it: they
-    /// sign nothing new, and do not come back by their id or their key.
+    /// Whether someone the reader saw go signed it, or is let in by it. They
+    /// sign nothing new, under any id. Nobody is let in with a key that went,
+    /// or with the id of someone who went.
     fn goes_against_what_was_seen(&self, change: &Change) -> bool {
         let signer = change.signer().and_then(|signer| self.log.person(signer));
         let signed = signer.is_some_and(|signer| self.log.saw_go(&signer.member.person()));
         let let_in = match change {
-            Change::Member { member, .. } => self.log.saw_go(&member.person()),
+            Change::Member { member, .. } => {
+                let person = member.person();
+                self.log.saw_go(&person) || self.log.saw_id_go(&person)
+            }
             _ => false,
         };
         signed || let_in
@@ -293,8 +299,12 @@ impl Trust<'_> {
                 .is_some_and(|key| proof.holds(self.organization, &key, self.keys))
     }
 
-    /// Checks a message as it now stands. `devices` are certificates of its
-    /// author's devices, and may be among others.
+    /// Checks a message as it now stands, and says whose it is. `devices` are
+    /// certificates of its author's devices, and may be among others.
+    ///
+    /// The author is an id and a key. On another log a host can give the id,
+    /// and with it the name of a message, to someone else. So whoever holds a
+    /// message takes an edit or a deletion of it only from the same author.
     ///
     /// It is about what the author signed, so a message from before they
     /// went stays theirs. A host that is asked to take one checks besides
@@ -304,7 +314,7 @@ impl Trust<'_> {
         devices: &[DeviceCertificate],
         written: &Written<'_>,
         signature: &MessageSignature,
-    ) -> Result<(), Unverified> {
+    ) -> Result<PersonRef, Unverified> {
         if written.head.seq > self.log.head().seq {
             return Err(Unverified::AheadOfLog);
         }
@@ -334,7 +344,7 @@ impl Trust<'_> {
         if !author.was_in_at(written.head.seq) {
             return Err(Unverified::NotInThen);
         }
-        Ok(())
+        Ok(author.member.person())
     }
 
     /// The key of `device`, when `person` certified it as theirs. A host may

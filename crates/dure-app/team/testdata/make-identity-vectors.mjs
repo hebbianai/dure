@@ -30,11 +30,16 @@
 // - `readings`: the app of `reader`, a person by id and key together, reads one log after another, each from its
 //   first entry, and remembers what it has seen. The numbers of the last log
 //   that `tookEffect`, who is `in` for it then, and who of them is an owner.
-// - `messages`: a message served to an app that holds the first `held` of
-//   `log`, with the device certificates it was given, and what it finds.
+// - `messages`: a message served to an app that follows `log`, with the device
+//   certificates it was given, and what it finds. `author` is whose message it
+//   is when it verifies: an id and a key, because on another log a host can
+//   give the id to someone else.
 // - `removals`: an entry served as the proof that `person` was removed, to the
-//   app of that person, which follows `log` and read `before` earlier. Whether
-//   the app has to drop its keys, for what it follows or for the proof.
+//   app of that person, which follows `log` and read the logs `before` it
+//   earlier. Whether the app has to drop its keys, for what it follows or for
+//   the proof.
+// - `invites`: an invite, read by an app like those, and whether an owner made
+//   it.
 // - `introductions`: what a host shows a joiner, and the inviter it proves.
 // - `answers`: an answer to a join, and whether it is the inviter's.
 // - `signatures`: every signature those documents carry, with the key that
@@ -284,11 +289,12 @@ const removes = (by, name, overrides = {}) => ({
   atMs: SENT_AT_MS,
   ...overrides,
 });
-const leaves = (name) => ({
+const leaves = (name, overrides = {}) => ({
   entry: "leave",
   principal: person(name),
   personKey: publicKey(name),
   atMs: SENT_AT_MS,
+  ...overrides,
 });
 
 const memberDevice = (name, overrides = {}) => ({
@@ -916,6 +922,16 @@ const reading = (name, reader, logs, tookEffect, people, owners) => ({
 const ANOTHER_THEO = { principal: person("theo"), personKey: publicKey("theoDevice") };
 const ANOTHER_ADA = { principal: person("ada"), personKey: publicKey("adaDevice") };
 const NEW_PERSON = { principal: "prn-new", handle: "new", displayName: "New" };
+const ZED = { principal: person("ada"), personKey: publicKey("zoeDevice") };
+const withOwnerEve = branch(held(3), [[admitsEve("mina", "owner"), "mina"]]);
+const zedWent = branch(held(1), [
+  [admits("mina", "ada", "member", ZED), "mina"],
+  [leaves("ada", ZED), "zoeDevice"],
+]);
+const adaRemovesEve = branch(withOwnerEve, [
+  [removes("ada", "adaDevice", { principal: EVE.principal }), "ada"],
+]);
+const eveRemovesTheo = [removes("eve", "theo"), "adaDevice"];
 const withEve = branch(held(4), [[admitsEve("ada"), "ada"]]);
 const newOwner = branch(held(1), [
   [admits("mina", "ada", "owner", { principal: "prn-new", handle: "new" }), "mina"],
@@ -1152,6 +1168,14 @@ const READINGS = [
     ["ada", "mina"],
   ),
   reading(
+    "an owner still signs after someone else with her id went",
+    "theo",
+    [withOwnerEve, zedWent, branch(adaRemovesEve, [eveRemovesTheo])],
+    [1, 2, 3, 4, 5],
+    ["ada", "mina", "theo"],
+    ["ada", "mina"],
+  ),
+  reading(
     "a removal without authority was never seen",
     "mina",
     [branch(held(4), [[removes("theo", "zoe"), "theo"]]), held(4)],
@@ -1192,15 +1216,26 @@ const served = (fields, by) => {
     },
   };
 };
-const read = (name, result, { message: shown, signature }, overrides = {}) => ({
-  case: name,
-  held: 4,
-  devices: [THEOS_DEVICE],
-  message: shown,
-  signature,
-  ...overrides,
+const read = (
+  name,
   result,
-});
+  { message: shown, signature },
+  { held: count = 4, ...overrides } = {},
+) => {
+  const served = {
+    case: name,
+    log: held(count),
+    devices: [THEOS_DEVICE],
+    message: shown,
+    signature,
+    ...overrides,
+    result,
+  };
+  if (result !== "verified") return served;
+  const isAuthor = ({ entry, principal }) => entry === "member" && principal === shown.principal;
+  const { principal, personKey } = served.log.find(isAuthor);
+  return { ...served, author: { principal, personKey } };
+};
 const SAID = served(message(), "theoDevice");
 const DIRECTLY = served(message({ place: DIRECT, mentions: [] }), "theoDevice");
 const EDITED = served(edit(), "theoDevice");
@@ -1216,10 +1251,29 @@ const theosOther = device(
 );
 const FORKED = { seq: 4, hash: entryHash(LOG[2]) };
 
+// On another log the host gave Theo's id, and his device's, to someone else.
+const anotherLog = branch(held(2), [[admits("mina", "theo", "member", ANOTHER_THEO), "mina"]]);
+const anotherDevice = device(
+  memberDevice("theo", { deviceKey: publicKey("adaDevice") }),
+  "theoDevice",
+);
+
 const MESSAGES = [
   read("a member's message", "verified", SAID),
   read("a member's edit", "verified", EDITED),
   read("a member's deletion", "verified", DELETED),
+  read(
+    "an edit of that message by someone who got its author's id on another log",
+    "verified",
+    served(edit({ head: headOf(anotherLog) }), "adaDevice"),
+    { log: anotherLog, devices: [anotherDevice] },
+  ),
+  read(
+    "a deletion of it by them",
+    "verified",
+    served(deletion({ head: headOf(anotherLog) }), "adaDevice"),
+    { log: anotherLog, devices: [anotherDevice] },
+  ),
   read("a message in a direct conversation", "verified", DIRECTLY),
   read(
     "an owner's own message",
@@ -1393,7 +1447,7 @@ const REMOVALS = [
   proof("the same, with entries between that the app was not shown", 3, "ada", LOG[5], true),
   proof("a removal the log already has", 6, "ada", LOG[5], true),
   proof("a removal by an owner", 4, "zoe", adaRemovesZoe, true),
-  proof("the same, by an owner the app has seen go", 4, "zoe", adaRemovesZoe, false, held(6)),
+  proof("the same, by an owner the app has seen go", 4, "zoe", adaRemovesZoe, false, [held(6)]),
   proof("one's own leave, which a host may have kept", 4, "theo", LOG[4], false),
   proof("the same, once it is in the log", 5, "theo", LOG[4], false),
   proof(
@@ -1402,9 +1456,9 @@ const REMOVALS = [
     "theo",
     anotherTheo[3],
     false,
-    held(4),
+    [held(4)],
   ),
-  proof("the same, as a proof", anotherTheo.slice(0, 3), "theo", anotherTheo[3], false, held(4)),
+  proof("the same, as a proof", anotherTheo.slice(0, 3), "theo", anotherTheo[3], false, [held(4)]),
   proof(
     "a removal of the person's key under another id",
     4,
@@ -1418,7 +1472,15 @@ const REMOVALS = [
     "theo",
     signedAgain[3],
     true,
-    held(4),
+    [held(4)],
+  ),
+  proof(
+    "a removal by an owner who was removed by one whose id someone else had",
+    adaRemovesEve,
+    "theo",
+    branch(adaRemovesEve, [eveRemovesTheo])[5],
+    false,
+    [withOwnerEve, zedWent],
   ),
   proof("someone else's removal", 5, "zoe", LOG[5], false),
   proof("someone else's removal, to the owner who signed it", 5, "mina", LOG[5], false),
@@ -1462,6 +1524,32 @@ const REMOVALS = [
 
 const invite = (fields = invitation(), by = "mina") => document("dure-team-invite:1", fields, by);
 const ADAS_INVITE = invite(invitation({ by: person("ada") }), "ada");
+const invited = (name, log, statement, result, before = []) => ({
+  case: name,
+  reader: me("zoe"),
+  before,
+  log,
+  invite: statement,
+  result,
+});
+const INVITES = [
+  invited("an owner's invite", held(4), ADAS_INVITE, true),
+  invited("the creator's invite", held(4), invite(), true),
+  invited("an invite by someone who is not in yet", held(1), ADAS_INVITE, false),
+  invited("an invite by an owner the log has as removed", held(6), ADAS_INVITE, false),
+  invited("an invite by an owner the app has seen go", held(4), ADAS_INVITE, false, [held(6)]),
+  invited("an invite by an owner whose id someone else had", held(4), ADAS_INVITE, true, [
+    held(4),
+    zedWent,
+  ]),
+  invited(
+    "an invite by a member who is no owner",
+    held(4),
+    invite(invitation({ by: person("theo") }), "theo"),
+    false,
+  ),
+  invited("an invite the owner it names did not sign", held(4), invite(invitation(), "ada"), false),
+];
 const introduced = (name, owners, statement, inviter, inviteKey = publicKey("invite")) => ({
   case: name,
   owners,
@@ -1629,6 +1717,7 @@ const identityVectors = () => {
     messages: MESSAGES,
     removals: REMOVALS,
     introductions: INTRODUCTIONS,
+    invites: INVITES,
     answers: ANSWERS,
     signatures,
   };
