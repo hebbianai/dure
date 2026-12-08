@@ -95,6 +95,7 @@ names!(
         AGENT_REACTIONS = "agent.reactions",
         MEMBER_MENTIONS = "member.mentions",
         MEMBER_RELAYS = "member.relays",
+        MEMBER_CHANGES = "member.changes",
         MEMBER_ALERTS = "member.alerts",
         AGENT_INCOMING = "agent.incoming",
         AGENT_QUEUED = "agent.queued",
