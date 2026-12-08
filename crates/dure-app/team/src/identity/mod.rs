@@ -31,8 +31,8 @@ pub use join::{
 };
 pub use key::PublicKey;
 pub use log::{
-    Beside, Change, Departed, Entry, EntryHash, Gone, LogEntry, LogHead, LoggedPerson, MAX_BESIDE,
-    Member, Membership, MembershipLog, PersonRef, Seen,
+    Change, Departed, Entry, EntryHash, Gone, LogEntry, LogHead, LoggedPerson, MAX_BESIDE, Member,
+    Membership, MembershipLog, PersonRef, Seen,
 };
 pub use signature::{Content, MessageName, MessageSignature, Place, RootName, Version, Written};
 pub use statement::{NotSigned, Signed, Statement};

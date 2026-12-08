@@ -242,8 +242,8 @@ pub struct PersonRef {
 /// seen when it read it: what someone signed after they went may have taken
 /// effect for a reader that did not know yet, and would count for the whole
 /// app then. An app that finds another one kept than it began with reads its
-/// log again with that one ([`MembershipLog::read_by`]), and keeps what comes
-/// of it. That holds everything that was kept.
+/// log again with that one ([`MembershipLog::read_by`]), and then what is
+/// beside it ([`MembershipLog::read_beside`]), and keeps what comes of both.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Seen {
@@ -316,13 +316,20 @@ pub struct MembershipLog {
     /// The entry that named each of them first.
     named_at: BTreeMap<PrincipalId, u64>,
     seen: Seen,
+    beside: Beside,
 }
 
-/// The entries beside a log that an app has read: those of other histories,
-/// which a host keeps since it went back from them. Nobody's place comes from
-/// them.
+/// The entries beside a log that were read: those of other histories, which a
+/// host keeps since it went back from them. Nobody's place comes from them.
+/// They are part of the log they were read with, because what took effect among
+/// them is right only with what was seen by then.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct Beside(BTreeMap<EntryHash, Other>);
+struct Beside {
+    entries: BTreeMap<EntryHash, Other>,
+    /// How much reading them has taken: an entry, or a person or an entry of a
+    /// state that was made again for one, counts as one.
+    work: usize,
+}
 
 /// One of them, and what came of it.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -332,10 +339,14 @@ struct Other {
     took_effect: bool,
 }
 
-/// How many entries beside a log an app reads. A host keeps at most 500 for
-/// each member who sent some, and one that shows more than this is not
-/// followed any further.
+/// How many entries beside a log are read. A host keeps at most 500 for each
+/// member who sent some, so ten members can fill it.
 pub const MAX_BESIDE: usize = 5_000;
+
+/// How much work reading them may take. One history after another in an
+/// organization of a thousand people takes a tenth of it. A host that mixes
+/// them up to keep an app busy gets no further.
+const MAX_BESIDE_WORK: usize = 3_000_000;
 
 impl MembershipLog {
     /// A log that the app of the person with the key `reader` is about to
@@ -390,44 +401,50 @@ impl MembershipLog {
 
     /// Reads entries that a host keeps beside its log (contract 4.1, rule 5),
     /// each after the one it follows, as the host serves them. An app does
-    /// this once it has read the log to its newest entry. `beside` is what it
-    /// read of them so far: a next page goes on there.
+    /// this once it has read the log to its newest entry, a page after the
+    /// other.
     ///
     /// They are read by the rules of any log, from where they leave this one,
     /// and with everything the app has seen. Whoever goes there has gone for
-    /// this app from now on. Who is in, by this log, stays as it is.
+    /// this app from now on. Who is in, by this log, stays as it is. An entry
+    /// that follows none of those read, or does not hold, is left out with
+    /// what follows it.
     ///
-    /// An entry that follows none of those read, or does not hold, is left out
-    /// with what follows it.
+    /// Says whether all of them were looked at. When there are more than an app
+    /// reads, someone may have gone there without the app knowing, and it says
+    /// so to its person.
+    #[must_use]
     pub fn read_beside<'e>(
         &mut self,
-        beside: &mut Beside,
         organization: &OrgId,
         root_key: &PublicKey,
         keys: &dyn IdentityKeys,
         superseded: impl IntoIterator<Item = &'e LogEntry>,
-    ) {
+    ) -> bool {
         // The history that was read last. What comes next mostly goes on there.
         let mut last = Self::default();
         for entry in superseded {
-            if beside.0.len() >= MAX_BESIDE {
-                return;
-            }
             let Entry { seq, prev, change } = &entry.statement;
             let (Some(before), Some(hash)) = (seq.checked_sub(1), entry.hash(organization)) else {
                 continue;
             };
-            if beside.0.contains_key(&hash) || self.hash_at(*seq) == Some(hash) {
+            if self.beside.entries.contains_key(&hash) || self.hash_at(*seq) == Some(hash) {
                 continue;
             }
+            let Beside { entries, work } = &self.beside;
+            if entries.len() >= MAX_BESIDE || *work >= MAX_BESIDE_WORK {
+                return false;
+            }
+            self.beside.work += 1;
             let follows = LogHead {
                 seq: before,
                 hash: *prev,
             };
             if last.hashes.is_empty() || last.head() != follows {
-                let Some(history) = self.replay(beside, follows) else {
+                let Some(history) = self.replay(follows) else {
                     continue;
                 };
+                self.beside.work += history.hashes.len() + self.people.len();
                 last = history;
             }
             std::mem::swap(&mut last.seen, &mut self.seen);
@@ -439,33 +456,37 @@ impl MembershipLog {
                     change: change.clone(),
                     took_effect,
                 };
-                beside.0.insert(hash, other);
+                self.beside.entries.insert(hash, other);
             }
         }
+        true
     }
 
     /// The log as it stood when `head` was its newest entry, in this history or
-    /// in one `beside` it. A message that names that entry is checked with it
+    /// in one beside it. A message that names that entry is checked with it
     /// ([`Trust::message`]).
-    pub fn history(&self, beside: &Beside, head: LogHead) -> Option<Self> {
+    pub fn history(&self, head: LogHead) -> Option<Self> {
         let seen = self.seen.clone();
-        let history = self.replay(beside, head)?;
+        let history = self.replay(head)?;
         Some(Self { seen, ..history })
     }
 
     /// The same, without what the app has seen.
-    fn replay(&self, beside: &Beside, head: LogHead) -> Option<Self> {
+    fn replay(&self, head: LogHead) -> Option<Self> {
         let mut others = Vec::new();
         let mut at = head;
         while at != LogHead::START && self.hash_at(at.seq) != Some(at.hash) {
-            let other = beside.0.get(&at.hash);
+            let other = self.beside.entries.get(&at.hash);
             let other = other.filter(|other| other.follows.seq + 1 == at.seq)?;
             others.push((at, other));
             at = other.follows;
         }
         let stood = |seq: u64| seq <= at.seq;
+        let named = self.named_at.iter().filter(|(_, seq)| stood(**seq));
+        let named_at: BTreeMap<PrincipalId, u64> =
+            named.map(|(id, seq)| (id.clone(), *seq)).collect();
         let people = self.people.iter();
-        let people = people.filter(|(id, _)| self.named_at.get(*id).copied().is_some_and(stood));
+        let people = people.filter(|(id, _)| named_at.contains_key(*id));
         let mut history = Self {
             reader: self.reader,
             hashes: self.hashes.iter().copied().take(at.seq as usize).collect(),
@@ -479,10 +500,9 @@ impl MembershipLog {
                     (id.clone(), person)
                 })
                 .collect(),
-            named_at: self.named_at.clone(),
-            seen: Seen::default(),
+            named_at,
+            ..Self::default()
         };
-        history.named_at.retain(|_, seq| stood(*seq));
         for (head, other) in others.into_iter().rev() {
             history.add(head, &other.change, other.took_effect);
         }
