@@ -10,12 +10,12 @@ use dure_team::id::{
     ClientId, DeviceId, Handle, InviteId, OrgId, PrincipalId, ResourceId, RoleName,
 };
 use dure_team::identity::{
-    Attestation, Change, Commitment, CommittedJoin, Content, Credential, DeviceCertificate, Entry,
-    HostFingerprint, IdentityKeys, Introduction, InvalidEntry, Invitation, InviteStatement,
-    JoinAnswer, JoinCode, Joiner, JoinerKeys, KeyUnavailable, LogEntry, LogHead, Malformed, Member,
-    MemberDevice, Membership, MembershipLog, MessageName, MessageSignature, NotSigned, Opener,
-    Place, PublicKey, Random, SentCommand, Session, Signature, Signed, SigningInput, Statement,
-    Trust, Unverified, Version, Written,
+    Attestation, Broken, Change, Commitment, CommittedJoin, Content, Credential, DeviceCertificate,
+    Entry, Gone, HostFingerprint, IdentityKeys, Introduction, InvalidEntry, Invitation,
+    InviteStatement, JoinAnswer, JoinCode, Joiner, JoinerKeys, KeyUnavailable, LogEntry, LogHead,
+    LoggedPerson, Malformed, Member, MemberDevice, Membership, MembershipLog, MessageName,
+    MessageSignature, NotSigned, Opener, Place, PublicKey, Random, Seen, SentCommand, Session,
+    Signature, Signed, SigningInput, Statement, Trust, Unverified, Version, Written,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -38,8 +38,9 @@ struct Vectors {
     weak_keys: WeakKeys,
     log: Vec<LogEntry>,
     entries: Vec<Offered>,
+    readings: Vec<Reading>,
     messages: Vec<Served>,
-    departures: Vec<Proof>,
+    removals: Vec<Proof>,
     introductions: Vec<Introduced>,
     answers: Vec<Answered>,
     signatures: Vec<Made>,
@@ -103,6 +104,22 @@ struct Offered {
     held: usize,
     entry: LogEntry,
     result: String,
+    /// What becomes of it.
+    then: String,
+}
+
+/// Logs that one app reads, one after another.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Reading {
+    case: String,
+    reader: PrincipalId,
+    logs: Vec<Vec<LogEntry>>,
+    /// The numbers of the last log's entries that changed something.
+    took_effect: BTreeSet<u64>,
+    #[serde(rename = "in")]
+    people: Vec<PrincipalId>,
+    owners: Vec<PrincipalId>,
 }
 
 #[derive(Deserialize)]
@@ -118,6 +135,8 @@ struct Served {
 #[derive(Deserialize)]
 struct Proof {
     case: String,
+    /// What the app read earlier.
+    before: Vec<LogEntry>,
     held: usize,
     person: PrincipalId,
     proof: LogEntry,
@@ -562,12 +581,18 @@ fn a_credential_s_text_reads_back_and_has_one_spelling() {
         );
         let decoded: Result<PublicKey, _> = serde_json::from_value(key.as_str().into());
         assert!(decoded.is_err(), "{key}");
-        let mut invite = serde_json::to_value(&vectors.introductions[0].invite).expect("encodes");
-        invite["key"] = key.as_str().into();
-        assert!(
-            serde_json::from_value::<InviteStatement>(invite).is_err(),
-            "{key}"
-        );
+        // And no document gives one: an invite's, a device's or a person's.
+        let with = |mut document: Value, name: &str| {
+            document[name] = key.as_str().into();
+            document
+        };
+        let invite = serde_json::to_value(&vectors.introductions[0].invite).expect("encodes");
+        assert!(serde_json::from_value::<InviteStatement>(with(invite, "key")).is_err());
+        let device = serde_json::to_value(&vectors.messages[0].devices[0]).expect("encodes");
+        assert!(serde_json::from_value::<DeviceCertificate>(with(device, "deviceKey")).is_err());
+        let entry = serde_json::to_value(&vectors.log[2]).expect("encodes");
+        let entry: LogEntry = read(&with(entry, "personKey"));
+        assert_eq!(entry.statement.change, Change::Unknown);
     }
     // A malformed one is still no pairing token.
     assert!(Credential::claims("dk1.nonsense"));
@@ -609,6 +634,28 @@ fn a_log_is_read_from_its_first_entry_and_each_rule_refuses_its_own() {
     let mut found = BTreeSet::new();
     for case in &vectors.entries {
         let before = vectors.log(case.held, &keys);
+        let checked = vectors.trust(&before, &keys).next_entry(&case.entry);
+        let (result, then) = match checked {
+            Ok(_) => (result_name(Ok::<_, Broken>(())), "takes_effect"),
+            Err(InvalidEntry::Broken(Broken::Held)) => (result_name(Err(Broken::Held)), "held"),
+            Err(InvalidEntry::Broken(broken)) => (result_name(Err(broken)), "ends"),
+            Err(InvalidEntry::NoAuthority(missing)) => (result_name(Err(missing)), "passed_over"),
+        };
+        assert_eq!(result, case.result, "{}", case.case);
+        assert_eq!(then, case.then, "{}", case.case);
+        match checked {
+            Err(InvalidEntry::Broken(Broken::OutOfOrder { newest })) => {
+                assert_eq!(newest, before.head().seq, "{}", case.case);
+            }
+            Err(InvalidEntry::Broken(Broken::OtherHistory { ours })) => {
+                assert_eq!(before.hash_at(ours.seq), Some(ours.hash), "{}", case.case);
+                assert_eq!(ours.seq + 1, case.entry.statement.seq, "{}", case.case);
+            }
+            _ => {}
+        }
+
+        // An app that reads it goes on past an entry without authority, and
+        // stops before one that does not hold.
         let mut log = before.clone();
         let extended = log.extend(
             &vectors.organization,
@@ -616,32 +663,52 @@ fn a_log_is_read_from_its_first_entry_and_each_rule_refuses_its_own() {
             &keys,
             [&case.entry],
         );
-        let trust = vectors.trust(&before, &keys);
-        let checked = trust.next_entry(&case.entry).map(|_| ());
-        if checked == Err(InvalidEntry::Held) {
-            assert_eq!(extended, Ok(()), "{}: it is read past", case.case);
-            assert_eq!(log, before, "{}", case.case);
-        } else {
-            assert_eq!(extended, checked, "{}", case.case);
-        }
-        if checked.is_ok() {
-            assert_eq!(log.head().seq, before.head().seq + 1, "{}", case.case);
-        } else {
-            assert_eq!(log, before, "{}: what was refused left nothing", case.case);
-        }
-        match checked {
-            Err(InvalidEntry::OutOfOrder { newest }) => assert_eq!(newest, before.head().seq),
-            Err(InvalidEntry::OtherHistory { ours }) => {
-                assert_eq!(before.hash_at(ours.seq), Some(ours.hash));
-                assert_eq!(ours.seq + 1, case.entry.statement.seq);
-            }
-            _ => {}
-        }
-        let result = result_name(checked);
-        assert_eq!(result, case.result, "{}", case.case);
+        assert_eq!(extended.is_err(), then == "ends", "{}", case.case);
+        let goes_on = matches!(then, "takes_effect" | "passed_over");
+        let next = before.head().seq + u64::from(goes_on);
+        assert_eq!(log.head().seq, next, "{}", case.case);
+        let people = |log: &MembershipLog| -> Vec<PrincipalId> {
+            let is_in = log.people().filter(|person| person.is_in());
+            is_in
+                .map(|person| person.member.principal.clone())
+                .collect()
+        };
+        let changed = people(&log) != people(&before);
+        assert_eq!(changed, then == "takes_effect", "{}", case.case);
         found.insert(result);
     }
     assert_eq!(found.len(), 12, "every result has a case: {found:?}");
+}
+
+#[test]
+fn what_an_app_has_seen_stays_true_whatever_log_it_reads_later() {
+    let vectors = Vectors::load();
+    let keys = vectors.file_keys();
+    for case in &vectors.readings {
+        let (mut seen, mut log) = (Seen::default(), MembershipLog::default());
+        for entries in &case.logs {
+            // It is kept as a document between two readings.
+            let kept = serde_json::to_value(&seen).expect("encodes");
+            log = MembershipLog::read_by(case.reader.clone(), read(&kept));
+            log.extend(&vectors.organization, &vectors.root_key, &keys, entries)
+                .expect("every log here holds");
+            assert_eq!(log.head().seq, entries.len() as u64, "{}", case.case);
+            seen = log.clone().into_seen();
+        }
+        let numbers = |person: &LoggedPerson| [person.came, person.gone.map(Gone::seq)];
+        let took_effect: BTreeSet<u64> = log.people().flat_map(numbers).flatten().collect();
+        assert_eq!(took_effect, case.took_effect, "{}", case.case);
+        let trust = vectors.trust(&log, &keys);
+        let is_in = |person: &&LoggedPerson| trust.is_in(&person.member.principal);
+        let names = |people: Vec<&LoggedPerson>| -> Vec<PrincipalId> {
+            let names = people.iter().map(|person| person.member.principal.clone());
+            names.collect()
+        };
+        let people: Vec<&LoggedPerson> = log.people().filter(is_in).collect();
+        assert_eq!(names(people.clone()), case.people, "{}", case.case);
+        let owners = people.into_iter().filter(|person| person.member.is_owner());
+        assert_eq!(names(owners.collect()), case.owners, "{}", case.case);
+    }
 }
 
 #[test]
@@ -665,15 +732,22 @@ fn a_message_is_checked_from_the_root_key_down() {
 }
 
 #[test]
-fn an_app_drops_its_keys_only_for_a_proof_about_itself() {
+fn an_app_drops_its_keys_only_when_an_owner_took_its_person_out() {
     let vectors = Vectors::load();
     let keys = vectors.file_keys();
-    for case in &vectors.departures {
-        let log = vectors.log(case.held, &keys);
-        let gone = vectors
-            .trust(&log, &keys)
-            .is_gone(&case.person, &case.proof);
-        assert_eq!(gone, case.result, "{}", case.case);
+    for case in &vectors.removals {
+        let read = |seen, entries| {
+            let mut log = MembershipLog::read_by(case.person.clone(), seen);
+            log.extend(&vectors.organization, &vectors.root_key, &keys, entries)
+                .expect("the log holds");
+            log
+        };
+        let seen = read(Seen::default(), &case.before[..]).into_seen();
+        let log = read(seen, &vectors.log[..case.held]);
+        let trust = vectors.trust(&log, &keys);
+        let removed =
+            trust.was_removed(&case.person) || trust.proves_removal(&case.person, &case.proof);
+        assert_eq!(removed, case.result, "{}", case.case);
     }
 }
 

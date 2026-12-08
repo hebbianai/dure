@@ -13,7 +13,7 @@ use crate::id::{DeviceId, InviteId, OrgId};
 
 /// What every member device's id begins with. A paired phone's begins with
 /// something else, so neither is ever looked up as the other.
-const MEMBER_DEVICE: &str = "mdev-";
+pub const MEMBER_DEVICE: &str = "mdev-";
 
 /// The SHA-256 of the certificate a host is pinned by.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

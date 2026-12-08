@@ -9,7 +9,9 @@
 //! shows anything under a member's name.
 
 use super::certificate::{DeviceCertificate, InviteStatement};
-use super::log::{Change, Departed, Entry, LogEntry, LogHead, LoggedPerson, Membership};
+use super::log::{
+    Change, Departed, Entry, Gone, LogEntry, LogHead, LoggedPerson, Membership, Seen,
+};
 use super::signature::{MessageSignature, Written};
 use super::{IdentityKeys, PublicKey};
 use crate::id::{DeviceId, OrgId, PrincipalId};
@@ -26,9 +28,10 @@ pub struct Trust<'a> {
     pub keys: &'a dyn IdentityKeys,
 }
 
-/// Why an entry may not be the next one of a log.
+/// Why an entry does not hold at the end of a log. A log that has it next
+/// ends before it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum InvalidEntry {
+pub enum Broken {
     /// The log has exactly this entry. Nothing is wrong with it.
     Held,
     /// Its number is not the one after `newest`. Someone was faster, or
@@ -39,11 +42,19 @@ pub enum InvalidEntry {
     OtherHistory { ours: LogHead },
     /// The first entry is not the creator's certificate of themselves.
     NotTheRoot,
-    /// Whoever it says signed it did not.
+    /// Whoever it says signed it did not, or the log never named them.
     Signature,
+    /// A change this build does not know.
+    UnknownChange,
+}
+
+/// Why an entry that holds changes nothing. An honest host takes none of
+/// these, and a reader passes over them.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NoAuthority {
     /// Whoever signed it is no owner at this point.
     NotAnOwner,
-    /// The person id or the person key was already given to someone.
+    /// The person id or the person key was already used.
     AlreadyIn,
     /// Nobody with this id and key is in at this point.
     NotIn,
@@ -51,8 +62,27 @@ pub enum InvalidEntry {
     LastOwner,
     /// An owner removes themselves. They leave instead.
     Themselves,
-    /// A change this build does not know.
-    UnknownChange,
+    /// The reader saw the signer go, or the person it lets in.
+    SeenGone,
+}
+
+/// Why a host does not take an entry.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum InvalidEntry {
+    Broken(Broken),
+    NoAuthority(NoAuthority),
+}
+
+impl From<Broken> for InvalidEntry {
+    fn from(broken: Broken) -> Self {
+        Self::Broken(broken)
+    }
+}
+
+impl From<NoAuthority> for InvalidEntry {
+    fn from(missing: NoAuthority) -> Self {
+        Self::NoAuthority(missing)
+    }
 }
 
 /// The first thing that keeps a message from being its author's.
@@ -79,34 +109,41 @@ pub enum Unverified {
 }
 
 impl Trust<'_> {
-    /// Checks that `entry` may be the next of the log, and says where the
-    /// log then stands.
+    /// Checks that a host may take `entry` as the next of its log, and says
+    /// where the log then stands: it holds, and its signer has the authority.
     pub fn next_entry(&self, entry: &LogEntry) -> Result<LogHead, InvalidEntry> {
+        let head = self.holds(entry)?;
+        self.authority(&head, entry)?;
+        Ok(head)
+    }
+
+    /// Checks that `entry` holds as the next of the log: its number, the
+    /// entry it follows and its signature. Where the log then stands.
+    pub fn holds(&self, entry: &LogEntry) -> Result<LogHead, Broken> {
         let Entry { seq, prev, change } = &entry.statement;
         let newest = self.log.head();
-        let out_of_order = InvalidEntry::OutOfOrder { newest: newest.seq };
+        let out_of_order = Broken::OutOfOrder { newest: newest.seq };
         let before = seq.checked_sub(1).ok_or(out_of_order)?;
         let ours = self.entry_at(before).ok_or(out_of_order)?;
         if prev != &ours.hash {
-            return Err(InvalidEntry::OtherHistory { ours });
-        }
-        if before != newest.seq {
-            let held = self.log.hash_at(*seq) == entry.hash(self.organization);
-            return Err(if held {
-                InvalidEntry::Held
-            } else {
-                out_of_order
-            });
-        }
-        if newest == LogHead::START {
-            self.founds(change)?;
-            self.signed_by(entry, self.root_key)?;
-        } else {
-            self.signed_by(entry, &self.signer(change)?)?;
-            self.follows(change)?;
+            return Err(Broken::OtherHistory { ours });
         }
         let hash = entry.hash(self.organization);
-        let hash = hash.ok_or(InvalidEntry::UnknownChange)?;
+        if before != newest.seq {
+            let held = self.log.hash_at(*seq) == hash;
+            return Err(if held { Broken::Held } else { out_of_order });
+        }
+        let hash = hash.ok_or(Broken::UnknownChange)?;
+        let key = if newest == LogHead::START {
+            self.founds(change)?;
+            Some(*self.root_key)
+        } else {
+            let signer = change.signer().and_then(|signer| self.log.person(signer));
+            signer.map(|signer| signer.member.person_key)
+        };
+        if !key.is_some_and(|key| entry.holds(self.organization, &key, self.keys)) {
+            return Err(Broken::Signature);
+        }
         Ok(LogHead { seq: *seq, hash })
     }
 
@@ -119,7 +156,7 @@ impl Trust<'_> {
     }
 
     /// The first entry: the creator's certificate of themselves.
-    fn founds(&self, change: &Change) -> Result<(), InvalidEntry> {
+    fn founds(&self, change: &Change) -> Result<(), Broken> {
         match change {
             Change::Member { by, member }
                 if by == &member.principal
@@ -128,68 +165,82 @@ impl Trust<'_> {
             {
                 Ok(())
             }
-            _ => Err(InvalidEntry::NotTheRoot),
+            _ => Err(Broken::NotTheRoot),
         }
     }
 
-    /// What any later entry may change.
-    fn follows(&self, change: &Change) -> Result<(), InvalidEntry> {
-        match change {
-            Change::Member { member, .. } => {
-                let known = self.log.person(&member.principal).is_some();
-                if known || self.log.key_was_given(&member.person_key) {
-                    return Err(InvalidEntry::AlreadyIn);
-                }
-            }
-            Change::Removal { by, departed } => {
-                if by == &departed.principal {
-                    return Err(InvalidEntry::Themselves);
-                }
-                self.in_now(departed)?;
-            }
-            Change::Leave { departed } => {
-                let person = self.in_now(departed)?;
-                let last = !self.log.has_other_owner(&departed.principal);
-                if person.member.is_owner() && last {
-                    return Err(InvalidEntry::LastOwner);
-                }
-            }
-            Change::Unknown => return Err(InvalidEntry::UnknownChange),
+    /// Checks that an entry that holds takes effect: its signer may do this
+    /// at this point of the log, and it does not go against what the reader
+    /// has seen. `head` is what [`Trust::holds`] said of it.
+    pub fn authority(&self, head: &LogHead, entry: &LogEntry) -> Result<(), NoAuthority> {
+        let change = &entry.statement.change;
+        // The first entry is the root's, or it would not hold.
+        if self.log.head() != LogHead::START {
+            self.authority_in_the_log(change)?;
+        }
+        let against = |seen: &Seen| !seen.permits(&head.hash, change);
+        if self.log.seen().is_some_and(against) {
+            return Err(NoAuthority::SeenGone);
         }
         Ok(())
     }
 
+    fn authority_in_the_log(&self, change: &Change) -> Result<(), NoAuthority> {
+        match change {
+            Change::Member { by, member } => {
+                self.owner_at_this_point(by)?;
+                let known = self.log.person(&member.principal).is_some();
+                if known || self.log.key_was_given(&member.person_key) {
+                    return Err(NoAuthority::AlreadyIn);
+                }
+            }
+            Change::Removal { by, departed } => {
+                self.owner_at_this_point(by)?;
+                if by == &departed.principal {
+                    return Err(NoAuthority::Themselves);
+                }
+                self.in_at_this_point(departed)?;
+            }
+            Change::Leave { departed } => {
+                let person = self.in_at_this_point(departed)?;
+                let last = !self.log.has_other_owner(&departed.principal);
+                if person.member.is_owner() && last {
+                    return Err(NoAuthority::LastOwner);
+                }
+            }
+            // It does not hold, so nobody asks.
+            Change::Unknown => return Err(NoAuthority::NotAnOwner),
+        }
+        Ok(())
+    }
+
+    fn owner_at_this_point(&self, principal: &PrincipalId) -> Result<LoggedPerson, NoAuthority> {
+        self.log
+            .person(principal)
+            .filter(|person| person.is_in() && person.member.is_owner())
+            .ok_or(NoAuthority::NotAnOwner)
+    }
+
     /// The person an entry says is gone, when they are in with that key.
-    fn in_now(&self, departed: &Departed) -> Result<LoggedPerson, InvalidEntry> {
+    fn in_at_this_point(&self, departed: &Departed) -> Result<LoggedPerson, NoAuthority> {
         self.log
             .person(&departed.principal)
             .filter(|person| person.is_in() && person.member.person_key == departed.person_key)
-            .ok_or(InvalidEntry::NotIn)
+            .ok_or(NoAuthority::NotIn)
     }
 
-    /// The key that must have signed a later change, as the log has it now.
-    fn signer(&self, change: &Change) -> Result<PublicKey, InvalidEntry> {
-        match change {
-            Change::Member { by, .. } | Change::Removal { by, .. } => {
-                self.owner_key(by).ok_or(InvalidEntry::NotAnOwner)
-            }
-            Change::Leave { departed } => Ok(self.in_now(departed)?.member.person_key),
-            Change::Unknown => Err(InvalidEntry::UnknownChange),
-        }
-    }
-
-    fn signed_by(&self, entry: &LogEntry, key: &PublicKey) -> Result<(), InvalidEntry> {
-        if entry.holds(self.organization, key, self.keys) {
-            Ok(())
-        } else {
-            Err(InvalidEntry::Signature)
-        }
+    /// Whether someone is in now, as this reader has it: the log has them as
+    /// in, and the reader never saw them go.
+    pub fn is_in(&self, principal: &PrincipalId) -> bool {
+        let logged = self.log.person(principal);
+        let went = self.log.seen().is_some_and(|seen| seen.saw_go(principal));
+        logged.is_some_and(|person| person.is_in()) && !went
     }
 
     /// The person key of `principal`, while they are in as an owner.
     fn owner_key(&self, principal: &PrincipalId) -> Option<PublicKey> {
-        let person = self.log.person(principal)?;
-        (person.is_in() && person.member.is_owner()).then_some(person.member.person_key)
+        let owner = self.owner_at_this_point(principal).ok()?;
+        self.is_in(principal).then_some(owner.member.person_key)
     }
 
     /// Whether an owner made this invite.
@@ -198,30 +249,31 @@ impl Trust<'_> {
             .is_some_and(|key| invite.holds(self.organization, &key, self.keys))
     }
 
-    /// Whether `person`, who this log has, is gone by the log itself or by
-    /// `proof`: an entry beyond it that an owner it has, or the person
-    /// themselves, signed. An app asks it about itself before it drops its
-    /// keys, and nothing else makes it do that.
-    pub fn is_gone(&self, person: &PrincipalId, proof: &LogEntry) -> bool {
-        let Some(logged) = self.log.person(person) else {
+    /// Whether an owner took `person` out, in the log itself.
+    ///
+    /// An app drops its keys when this or [`Trust::proves_removal`] says so
+    /// of its own person, and when its own leave was taken. Nothing else a
+    /// host shows makes it do that: not even a leave it once signed.
+    pub fn was_removed(&self, person: &PrincipalId) -> bool {
+        self.log
+            .person(person)
+            .is_some_and(|logged| matches!(logged.gone, Some(Gone::Removed { .. })))
+    }
+
+    /// Whether `proof`, an entry from beyond the log, is the removal of
+    /// `person` by someone who is an owner for this reader.
+    pub fn proves_removal(&self, person: &PrincipalId, proof: &LogEntry) -> bool {
+        let Entry { seq, change, .. } = &proof.statement;
+        let Change::Removal { by, departed } = change else {
             return false;
         };
-        if !logged.is_in() {
-            return true;
-        }
-        let Entry { seq, change, .. } = &proof.statement;
-        let departed = match change {
-            Change::Removal { by, departed } if by != person => departed,
-            Change::Leave { departed } => departed,
-            _ => return false,
-        };
         &departed.principal == person
+            && by != person
             && *seq > self.log.head().seq
-            && self.in_now(departed).is_ok()
+            && self.in_at_this_point(departed).is_ok()
             && self
-                .signer(change)
-                .and_then(|key| self.signed_by(proof, &key))
-                .is_ok()
+                .owner_key(by)
+                .is_some_and(|key| proof.holds(self.organization, &key, self.keys))
     }
 
     /// Checks a message as it now stands. `devices` are certificates of its
