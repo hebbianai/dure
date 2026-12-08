@@ -29,7 +29,9 @@
 
 use super::host::{ChatAgents, ListedChats};
 use dure_hub_protocol::agent_chat::HubChatSession;
-use dure_hub_protocol::catalog::{CatalogLayout, SessionPlacement as WirePlacement};
+use dure_hub_protocol::catalog::{
+    CatalogLayout, SessionPlacement as WirePlacement, SessionPresentation,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -110,6 +112,74 @@ impl SidebarLayout {
         }
     }
 
+    /// 카탈로그에 실을 모양으로.
+    ///
+    /// 화면이 아직 아무것도 안 보냈으면 `None` 이다. **비어 있는 표와 다른
+    /// 사실이고**, 폰이 그 둘을 같은 빈 화면으로 그리면 사용자는 자기가 정리한
+    /// 것이 사라졌다고 읽는다.
+    #[must_use]
+    pub fn to_catalog_layout(&self) -> Option<CatalogLayout> {
+        if !self.is_published() {
+            return None;
+        }
+        Some(CatalogLayout {
+            placements: self
+                .placements
+                .iter()
+                .map(|(session, seat)| {
+                    (
+                        session.clone(),
+                        WirePlacement {
+                            desktop: seat.desktop.clone(),
+                            project: seat.project.clone(),
+                            order: seat.order,
+                            branch: seat.branch.clone(),
+                        },
+                    )
+                })
+                .collect(),
+            desktop_order: self.desktop_order.clone(),
+        })
+    }
+
+    /// Whether a screen published this layout. One with no group and no
+    /// seat is the one a hub starts with.
+    #[must_use]
+    pub fn is_published(&self) -> bool {
+        !(self.placements.is_empty() && self.desktop_order.is_empty())
+    }
+
+    /// What a hub keeps of this layout once its screen is gone (#1246):
+    /// every seat and the group order, each seat with only the presentation
+    /// that holds without a screen ([`kept_presentation`]). Remote hosts and
+    /// the chat agents' backend profiles are the screen's to reach, so they
+    /// go with it.
+    #[must_use]
+    pub fn kept(&self) -> Self {
+        Self {
+            placements: self
+                .placements
+                .iter()
+                .map(|(key, seat)| {
+                    (
+                        key.clone(),
+                        SessionPlacement {
+                            desktop: seat.desktop.clone(),
+                            project: seat.project.clone(),
+                            title: seat.title.clone(),
+                            order: seat.order,
+                            branch: seat.branch.clone(),
+                            presentation: seat.presentation.as_ref().map(kept_presentation),
+                        },
+                    )
+                })
+                .collect(),
+            desktop_order: self.desktop_order.clone(),
+            remote_hosts: Vec::new(),
+            chat_agents: Vec::new(),
+        }
+    }
+
     fn placed_chat_agents(&self) -> impl Iterator<Item = &ChatAgent> {
         self.chat_agents
             .iter()
@@ -150,6 +220,9 @@ impl SidebarLayout {
 /// 디스크에 쓰지 않는다. 진실은 화면의 store 에 있고 그쪽이 이미 영속화한다 —
 /// 여기서 한 벌 더 저장하면 두 파일이 갈리는 날이 오고, 그때 어느 쪽이 맞는지
 /// 아무도 모른다. 앱이 다시 뜨면 화면이 다시 내려보낸다.
+///
+/// A host that outlives its screen keeps [`SidebarLayout::kept`] on its own
+/// disk instead, since no screen will send it again until the app opens.
 #[derive(Default)]
 pub struct LayoutState {
     layout: Mutex<SidebarLayout>,
@@ -171,14 +244,6 @@ impl LayoutState {
     }
 
     #[must_use]
-    pub fn remote_hosts(&self) -> Vec<RemoteHost> {
-        self.layout
-            .lock()
-            .map(|layout| layout.remote_hosts.clone())
-            .unwrap_or_default()
-    }
-
-    #[must_use]
     pub fn remote_host(&self, box_id: &str) -> Option<RemoteHost> {
         self.layout.lock().ok().and_then(|layout| {
             layout
@@ -188,36 +253,57 @@ impl LayoutState {
                 .cloned()
         })
     }
+}
 
-    /// 카탈로그에 실을 모양으로.
-    ///
-    /// 화면이 아직 아무것도 안 보냈으면 `None` 이다. **비어 있는 표와 다른
-    /// 사실이고**, 폰이 그 둘을 같은 빈 화면으로 그리면 사용자는 자기가 정리한
-    /// 것이 사라졌다고 읽는다.
-    #[must_use]
-    pub fn to_catalog_layout(&self) -> Option<CatalogLayout> {
-        let layout = self.layout.lock().ok()?;
-        if layout.placements.is_empty() && layout.desktop_order.is_empty() {
-            return None;
-        }
-        Some(CatalogLayout {
-            placements: layout
-                .placements
-                .iter()
-                .map(|(session, seat)| {
-                    (
-                        session.clone(),
-                        WirePlacement {
-                            desktop: seat.desktop.clone(),
-                            project: seat.project.clone(),
-                            order: seat.order,
-                            branch: seat.branch.clone(),
-                        },
-                    )
-                })
-                .collect(),
-            desktop_order: layout.desktop_order.clone(),
-        })
+/// The part of a row's presentation that holds with no screen to observe it:
+/// what the row is, where it sits and who manages it. What the screen
+/// observes live is dropped, so no row says "working" from memory and the
+/// phone offers no switch or setting that nobody can carry out. Every field
+/// is named, so a new one has to be put on one side.
+fn kept_presentation(presentation: &SessionPresentation) -> SessionPresentation {
+    let SessionPresentation {
+        pinned,
+        project_id,
+        project_name,
+        cwd,
+        kind,
+        host_id,
+        host_label,
+        provider,
+        notifications_muted,
+        agent_id,
+        manager_agent_id,
+        manager_session_id,
+        activity_at: _,
+        display_state: _,
+        detail: _,
+        git: _,
+        account: _,
+        approval: _,
+        agent_settings: _,
+        continues_at_ms: _,
+        held_reason: _,
+        held_account: _,
+        recovery_pinned: _,
+        signed_out: _,
+        switching_account: _,
+        terminal_dialog: _,
+        held_prompts: _,
+    } = presentation.clone();
+    SessionPresentation {
+        pinned,
+        project_id,
+        project_name,
+        cwd,
+        kind,
+        host_id,
+        host_label,
+        provider,
+        notifications_muted,
+        agent_id,
+        manager_agent_id,
+        manager_session_id,
+        ..SessionPresentation::default()
     }
 }
 
@@ -254,15 +340,82 @@ mod tests {
             ..Default::default()
         };
         state.set(layout.clone());
-        let before = state.to_catalog_layout();
+        let before = state.get().to_catalog_layout();
         seat.presentation = Some(dure_hub_protocol::catalog::SessionPresentation {
             activity_at: Some(1_700_000_000_000),
             ..Default::default()
         });
         layout.placements.insert("session".into(), seat);
         state.set(layout);
-        assert_eq!(state.to_catalog_layout(), before);
+        assert_eq!(state.get().to_catalog_layout(), before);
         assert!(state.get().placements["session"].presentation.is_some());
+    }
+
+    /// What a hub keeps once its screen is gone: every seat where it was,
+    /// and of each row's presentation only what holds without a screen.
+    #[test]
+    fn a_kept_layout_keeps_the_seats_and_drops_what_the_screen_observes_live() {
+        let live: dure_hub_protocol::catalog::SessionPresentation =
+            serde_json::from_value(serde_json::json!({
+                "pinned": true, "activityAt": 1_700_000_000_000_u64, "displayState": "working",
+                "projectId": "project-1", "projectName": "dure", "cwd": "/work/dure",
+                "kind": "agent", "hostId": "box-1", "hostLabel": "Box", "provider": "claude",
+                "detail": "Running the tests",
+                "git": { "ahead": 1, "behind": 0, "committed": 2, "worktree": 3 },
+                "account": { "label": "Work" },
+                "approval": {
+                    "attentionId": "a-1",
+                    "request": { "toolName": "Bash", "choices": ["approve", "deny"] },
+                },
+                "notificationsMuted": true, "agentSettings": ["mute_notifications"],
+                "agentId": "agent-1", "managerAgentId": "agent-lead", "continuesAtMs": 9,
+                "heldReason": "pinned", "heldAccount": "Work", "recoveryPinned": true,
+                "signedOut": true, "switchingAccount": true, "terminalDialog": true,
+                "heldPrompts": 2,
+            }))
+            .expect("every field reads");
+        let mut seat = placement("Dure", "repo", 2);
+        seat.branch = Some("main".into());
+        seat.presentation = Some(live);
+        let layout = SidebarLayout {
+            placements: HashMap::from([("session".into(), seat.clone())]),
+            desktop_order: vec!["Dure".into()],
+            remote_hosts: vec![RemoteHost {
+                id: "box-1".into(),
+                name: "Box".into(),
+                host: "box.example".into(),
+                port: 22,
+                user: "me".into(),
+                auth: "key".into(),
+                secret_id: None,
+                key_path: None,
+            }],
+            chat_agents: vec![ChatAgent {
+                agent_id: "agent-2".into(),
+                backend_profile_id: "remote".into(),
+                provider_id: "codex".into(),
+                name: None,
+            }],
+        };
+
+        let kept = layout.kept();
+
+        assert_eq!(kept.to_catalog_layout(), layout.to_catalog_layout());
+        assert_eq!(kept.placements["session"].title, seat.title);
+        assert!(kept.remote_hosts.is_empty() && kept.chat_agents.is_empty());
+        assert_eq!(
+            kept.placements["session"].presentation,
+            Some(
+                serde_json::from_value(serde_json::json!({
+                    "pinned": true, "projectId": "project-1", "projectName": "dure",
+                    "cwd": "/work/dure", "kind": "agent", "hostId": "box-1",
+                    "hostLabel": "Box", "provider": "claude", "notificationsMuted": true,
+                    "agentId": "agent-1", "managerAgentId": "agent-lead",
+                }))
+                .unwrap()
+            )
+        );
+        assert_eq!(kept.kept(), kept, "keeping twice keeps the same");
     }
 
     fn placement(desktop: &str, project: &str, order: u32) -> SessionPlacement {

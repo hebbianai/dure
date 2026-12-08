@@ -33,7 +33,7 @@ use tokio::io::BufReader;
 use tokio::net::UnixStream;
 
 use crate::agent_change_feed::{self, AgentChangeTopic};
-use crate::agent_spawn_parents::{self, RunParents};
+use crate::agent_spawn_parents::{self, RunParent, RunParents};
 use crate::{BackendDispatchError, BackendRequest, ServiceState, now_ms};
 
 // All three operations are gated by the one `agent_manager.v1` capability.
@@ -142,11 +142,45 @@ pub(crate) async fn links(
     Ok(json!({ "schemaVersion": 1, "links": links, "unread": unread }))
 }
 
-/// The Agent an Agent's Run parent names as its manager, if any.
-async fn run_parent_manager(
+/// Who manages an Agent, as a list row names it: another Agent, or the
+/// plain shell Session its Run started from when no Agent was recorded on
+/// that Session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum RowManager {
+    Agent(AgentIdV1),
+    Session(String),
+}
+
+impl RowManager {
+    fn agent(self) -> Option<AgentIdV1> {
+        match self {
+            Self::Agent(agent_id) => Some(agent_id),
+            Self::Session(_) => None,
+        }
+    }
+}
+
+impl From<RunParent> for RowManager {
+    fn from(parent: RunParent) -> Self {
+        match parent {
+            RunParent::Agent(agent_id)
+            | RunParent::Session {
+                lead: Some(agent_id),
+                ..
+            } => Self::Agent(agent_id),
+            RunParent::Session {
+                session,
+                lead: None,
+            } => Self::Session(session.session_id),
+        }
+    }
+}
+
+/// The parent an Agent's Run recorded, if any.
+async fn run_parent(
     store: &SqliteDomainStore,
     agent_id: &AgentIdV1,
-) -> Result<Option<AgentIdV1>, BackendDispatchError> {
+) -> Result<Option<RunParent>, BackendDispatchError> {
     let RunParents { parents, unread } =
         agent_spawn_parents::run_parents(store, [agent_id.clone()])
             .await
@@ -154,10 +188,22 @@ async fn run_parent_manager(
     if !unread.is_empty() {
         return Err(unavailable());
     }
-    Ok(parents
-        .into_iter()
-        .next()
-        .and_then(|(_, parent)| parent.manager().cloned()))
+    Ok(parents.into_iter().next().map(|(_, parent)| parent))
+}
+
+/// The manager `choice` gives `agent_id`, as its row names it.
+async fn chosen_row_manager(
+    store: &SqliteDomainStore,
+    agent_id: &AgentIdV1,
+    choice: &AgentManagerChoiceV1,
+) -> Result<Option<RowManager>, BackendDispatchError> {
+    match choice {
+        AgentManagerChoiceV1::Agent(manager) => Ok(Some(RowManager::Agent(manager.clone()))),
+        AgentManagerChoiceV1::TopLevel => Ok(None),
+        AgentManagerChoiceV1::RunParent => {
+            Ok(run_parent(store, agent_id).await?.map(RowManager::from))
+        }
+    }
 }
 
 /// The manager `choice` gives `agent_id`.
@@ -166,19 +212,17 @@ async fn chosen_manager(
     agent_id: &AgentIdV1,
     choice: &AgentManagerChoiceV1,
 ) -> Result<Option<AgentIdV1>, BackendDispatchError> {
-    match choice {
-        AgentManagerChoiceV1::Agent(manager) => Ok(Some(manager.clone())),
-        AgentManagerChoiceV1::TopLevel => Ok(None),
-        AgentManagerChoiceV1::RunParent => run_parent_manager(store, agent_id).await,
-    }
+    Ok(chosen_row_manager(store, agent_id, choice)
+        .await?
+        .and_then(RowManager::agent))
 }
 
-/// The Agent that manages `agent_id` now: its recorded choice, otherwise the
-/// Agent its Run parent names. The one rule every backend reader follows.
-pub(crate) async fn manager_of(
+/// Who manages `agent_id` now, as its row names it: [`manager_of`]'s Agent,
+/// or the plain shell its Run started from.
+pub(crate) async fn row_manager_of(
     store: &SqliteDomainStore,
     agent_id: &AgentIdV1,
-) -> Result<Option<AgentIdV1>, BackendDispatchError> {
+) -> Result<Option<RowManager>, BackendDispatchError> {
     let choice = store
         .agent_manager_choices(std::slice::from_ref(agent_id))
         .await
@@ -187,7 +231,18 @@ pub(crate) async fn manager_of(
         .map_or(AgentManagerChoiceV1::RunParent, |record| {
             record.manager_choice
         });
-    chosen_manager(store, agent_id, &choice).await
+    chosen_row_manager(store, agent_id, &choice).await
+}
+
+/// The Agent that manages `agent_id` now: its recorded choice, otherwise the
+/// Agent its Run parent names. The one rule every backend reader follows.
+pub(crate) async fn manager_of(
+    store: &SqliteDomainStore,
+    agent_id: &AgentIdV1,
+) -> Result<Option<AgentIdV1>, BackendDispatchError> {
+    Ok(row_manager_of(store, agent_id)
+        .await?
+        .and_then(RowManager::agent))
 }
 
 /// Refuses with `missing` an Agent this backend has no record of.
