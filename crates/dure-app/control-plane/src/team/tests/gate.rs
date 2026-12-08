@@ -3,7 +3,7 @@
 //! threads of the tests' runtime stand in for them.
 
 use dure_phone_hub::team_gate::{
-    Admission, Reply as Frame, TeamCaller, TeamGate, TeamHello, TeamKind,
+    Admission, Reply as Frame, TeamCaller, TeamGate, TeamHello, TeamKind, TeamPlace,
 };
 use dure_team::frame::{FromHost, ToHost};
 use dure_team::host::{Founding, HostFrame, JoinerFrame, Reply, RequestFrame};
@@ -281,6 +281,13 @@ fn uses(frame: &Frame) -> Option<u64> {
         (Frame::Frame(_), FromHost::Open { uses }) => uses,
         (_, other) => panic!("not an open frame: {other:?}"),
     }
+}
+
+/// Whose places a hello of `token` takes, on a connection of `kind`.
+async fn place_of(harbor: &Harbor, kind: TeamKind, token: &str, exported: u8) -> TeamPlace {
+    let organization = &harbor.created.organization;
+    let caller = admit(&harbor.gate, organization, kind, token, exported).await;
+    caller.expect("admitted").place()
 }
 
 /// A frame of a join.
@@ -627,6 +634,13 @@ async fn a_removed_device_is_told_with_the_log_up_to_its_removal() {
         answer: Box::new(answer.expect("signed")),
     };
     assert_eq!(harbor.as_mina(&answering).await, Ok(Reply::Done));
+    // While he waits, his device takes no member's place.
+    let theo_s_token = |exported| {
+        let opener = Opener::Device(joiner.device.clone());
+        harbor.token(opener, &organization, &theo.device_key, exported)
+    };
+    let waiting = place_of(&harbor, TeamKind::Query, &theo_s_token(20), 20).await;
+    assert_eq!(waiting, TeamPlace::Waiting);
     let reveal = Command::RevealJoin {
         random: keys.random,
     };
@@ -652,6 +666,8 @@ async fn a_removed_device_is_told_with_the_log_up_to_its_removal() {
         certificate: Box::new(second.clone()),
     };
     let confirmed = harbor.as_mina(&confirming).await;
+    let member = place_of(&harbor, TeamKind::Query, &theo_s_token(21), 21).await;
+    assert_eq!(member, TeamPlace::Member, "a member once confirmed");
     assert!(
         matches!(confirmed, Ok(Reply::Confirmed { .. })),
         "{confirmed:?}"
@@ -688,6 +704,11 @@ async fn a_removed_device_is_told_with_the_log_up_to_its_removal() {
     assert_eq!(harbor.as_mina(&removing).await, Ok(Reply::Done));
     let _ = mina_person;
 
+    // Gone, his device takes the places of those who are gone, on any kind.
+    for kind in [TeamKind::Query, TeamKind::Command] {
+        let removed = place_of(&harbor, kind, &theo_s_token(22), 22).await;
+        assert_eq!(removed, TeamPlace::Removed, "{kind:?}");
+    }
     // Asked on a query connection, his device is let in and told.
     let opener = Opener::Device(joiner.device.clone());
     let token = harbor.token(opener.clone(), &organization, &theo.device_key, 9);
@@ -842,5 +863,47 @@ async fn every_silence_takes_the_same_least_time() {
         assert!(matches!(judged, Admission::Unknown), "{to} {token}");
         assert!(took >= SILENCE_AFTER, "{to} {token} answered in {took:?}");
     }
+    harbor.host.close().await;
+}
+
+/// What the hub asks of the gate for its places: whose places a caller
+/// takes, by what its credential is (a member's key asking to join is still
+/// a member's, and a spent invite still an invite's, so neither clears a
+/// store's failure); how many organizations are served; and the frame that
+/// tells an admitted caller to come back.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_hub_is_told_whose_places_a_caller_takes() {
+    use dure_team::member::MAX_INVITE_HELLOS;
+    let mut harbor = harbor().await;
+    let organization = harbor.created.organization.clone();
+    for (kind, exported) in [(TeamKind::Query, 7), (TeamKind::Join, 8)] {
+        let token = harbor.credential(exported);
+        let place = place_of(&harbor, kind, &token, exported).await;
+        assert_eq!(place, TeamPlace::Member, "{kind:?}");
+    }
+    let (invite, invite_key) = harbor.invite().await;
+    let token = harbor.token(Opener::Invite(invite), &organization, &invite_key, 9);
+    for _ in 0..MAX_INVITE_HELLOS {
+        let caller = admit(&harbor.gate, &organization, TeamKind::Join, &token, 9).await;
+        call(caller.expect("admitted"), |caller| caller.open()).await;
+    }
+    let spent = admit(&harbor.gate, &organization, TeamKind::Join, &token, 9).await;
+    let (spent, opened) = call(spent.expect("admitted"), |caller| caller.open()).await;
+    assert_eq!(refusal(&opened), Refusal::InviteUsed);
+    assert_eq!(
+        spent.place(),
+        TeamPlace::Join,
+        "a spent invite is no member"
+    );
+
+    assert_eq!(harbor.gate.hosted(), 1);
+    let other = harbor.host.create(client(), harbor.founding.clone()).await;
+    other.expect("hosted").expect("founded");
+    assert_eq!(harbor.gate.hosted(), 2);
+
+    let busy = harbor.gate.busy(std::time::Duration::from_millis(2_500));
+    let busy = Frame::Refused(busy);
+    let retry_after_ms = 2_500;
+    assert_eq!(refusal(&busy), Refusal::Busy { retry_after_ms });
     harbor.host.close().await;
 }

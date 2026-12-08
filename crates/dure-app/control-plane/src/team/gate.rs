@@ -10,7 +10,9 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use dure_phone_hub::team_gate::{Admission, Reply, TeamCaller, TeamGate, TeamHello, TeamKind};
+use dure_phone_hub::team_gate::{
+    Admission, Reply, TeamCaller, TeamGate, TeamHello, TeamKind, TeamPlace,
+};
 use dure_team::frame::{FromHost, ToHost};
 use dure_team::host::{JoinerFrame, Query, Refusal, speaks};
 use dure_team::id::{ClientId, DeviceId, InviteId, OrgId, PrincipalId};
@@ -19,7 +21,7 @@ use serde::Serialize;
 use tokio::runtime::Handle;
 
 use super::attested::SignedCommand;
-use super::host::{Admitted, Proven, TeamHost};
+use super::host::{Admitted, DeviceClass, Proven, TeamHost};
 
 /// The gate of the organizations this backend hosts.
 pub(crate) struct Gate {
@@ -54,6 +56,17 @@ impl TeamGate for Gate {
             std::thread::sleep(SILENCE_AFTER.saturating_sub(read.elapsed()));
         }
         admission
+    }
+
+    fn hosted(&self) -> usize {
+        self.host.hosted()
+    }
+
+    fn busy(&self, retry_after: Duration) -> Vec<u8> {
+        let retry_after_ms = u64::try_from(retry_after.as_millis()).unwrap_or(u64::MAX);
+        frame_bytes(&FromHost::<(), _>::Refused {
+            document: Refusal::Busy { retry_after_ms },
+        })
     }
 }
 
@@ -95,12 +108,18 @@ impl Gate {
                 principal,
                 device,
                 uses,
+                class,
                 refused,
             } => Box::new(Member {
                 connection,
                 principal,
                 device,
                 uses,
+                place: match class {
+                    DeviceClass::Member => TeamPlace::Member,
+                    DeviceClass::Waiting => TeamPlace::Waiting,
+                    DeviceClass::Removed => TeamPlace::Removed,
+                },
                 // On a query connection a device whose person is gone is let
                 // in like any other, and its question is answered `revoked`:
                 // so `members { after }` can bring it the log up to its
@@ -133,6 +152,8 @@ struct Member {
     principal: PrincipalId,
     device: DeviceId,
     uses: u64,
+    /// Whose places the connection takes.
+    place: TeamPlace,
     /// Why the device is let no further, when it is not: answered to every
     /// frame it sends.
     refused: Option<Refusal>,
@@ -141,6 +162,10 @@ struct Member {
 impl TeamCaller for Member {
     fn id(&self) -> &str {
         self.device.as_str()
+    }
+
+    fn place(&self) -> TeamPlace {
+        self.place
     }
 
     fn open(&mut self) -> Reply {
@@ -257,6 +282,10 @@ impl Joiner {
 impl TeamCaller for Joiner {
     fn id(&self) -> &str {
         self.invite.as_str()
+    }
+
+    fn place(&self) -> TeamPlace {
+        TeamPlace::Join
     }
 
     /// Counts the session against the invite's ten, now that it has a

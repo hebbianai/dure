@@ -13,6 +13,7 @@ use dure_team::host::{
 use dure_team::id::{ClientId, DeviceId, Handle, InviteId, OrgId, PrincipalId};
 use dure_team::identity::{Credential, Opener, Session};
 use dure_team::policy::{Attested, Context};
+use dure_team::principal::Standing;
 use dure_team_sqlite::{Ports, StoreError, TeamStore};
 
 use super::attested::SignedCommand;
@@ -429,6 +430,12 @@ impl TeamHost {
         counted.await.map_err(TeamHostError::Store)
     }
 
+    /// How many organizations are kept here: each keeps a few places of the
+    /// hub's for its members.
+    pub(crate) fn hosted(&self) -> usize {
+        self.home.kept().map_or(0, |kept| kept.len())
+    }
+
     /// Decides one frame of a join, for whoever holds the key of `invite`.
     pub(crate) async fn join(
         &self,
@@ -736,8 +743,10 @@ pub(crate) enum Admitted {
         principal: PrincipalId,
         device: DeviceId,
         uses: u64,
+        /// Whose places its connection takes.
+        class: DeviceClass,
         /// Why the device is let no further, when it is not: its person is
-        /// gone or was turned away.
+        /// gone or was turned away, or it asked for what its key opens not.
         refused: Option<Refusal>,
     },
     /// Whoever holds an invite's key, which may ask to join and nothing
@@ -747,6 +756,17 @@ pub(crate) enum Admitted {
         /// Whether the session asks to join, the one kind an invite opens.
         joining: bool,
     },
+}
+
+/// Whose places a device's connection takes (H4, #1469): a member's, those
+/// of someone who only waits or was turned away, or those of someone who is
+/// gone. Whoever holds a link gets as far as waiting alone, so a waiting
+/// device never takes a member's place.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum DeviceClass {
+    Member,
+    Waiting,
+    Removed,
 }
 
 /// What a hello proves in an organization as it is, and what proving it
@@ -768,21 +788,10 @@ fn admission(
             let record = record.filter(|_| proved && sealed)?;
             // The key was used, whatever the host says next (D0 3.2).
             let Greeted { mut changes, uses } = greeted(host, device).ok()?;
-            // A device's key opens no join. Its use is counted, and it is
-            // told so: silence would count toward the app's offer to remove
-            // the workspace (lead ruling, D0 3.4).
-            if joining {
-                let admitted = Admitted::Device {
-                    principal: record.principal,
-                    device: record.id,
-                    uses,
-                    refused: Some(Refusal::KindNotAllowed),
-                };
-                return Some((admitted, changes));
-            }
             // Then the host greets the device as the core greets it: a
             // member who is gone is told so with the proof, and someone the
-            // owner turned away is told that.
+            // owner turned away is told that. What it is told also says
+            // whose places its connection takes.
             let caller = Caller {
                 principal: record.principal.clone(),
                 device: Some(record.id.clone()),
@@ -795,11 +804,28 @@ fn admission(
             };
             let greeting = serve_query(host, &caller, &Query::Hello);
             changes.extend(greeting.changes);
+            let class = match &greeting.answer {
+                Ok(Answer::Hello(hello)) if hello.you.standing == Standing::Active => {
+                    DeviceClass::Member
+                }
+                Err(Refusal::Revoked { .. }) => DeviceClass::Removed,
+                // Waiting, turned away, or anything else: no member's place.
+                _ => DeviceClass::Waiting,
+            };
+            // A device's key opens no join. Its use is counted, and it is
+            // told so: silence would count toward the app's offer to remove
+            // the workspace (lead ruling, D0 3.4).
+            let refused = if joining {
+                Some(Refusal::KindNotAllowed)
+            } else {
+                greeting.answer.err()
+            };
             let admitted = Admitted::Device {
                 principal: record.principal,
                 device: record.id,
                 uses,
-                refused: greeting.answer.err(),
+                class,
+                refused,
             };
             Some((admitted, changes))
         }
