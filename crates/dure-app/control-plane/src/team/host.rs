@@ -123,6 +123,21 @@ pub(crate) enum TeamHostError {
     Storage(ControlPlaneError),
 }
 
+impl TeamHostError {
+    /// Whether the host failed at something of its own, its store or its
+    /// disk, rather than having nothing by that name to serve.
+    pub(crate) fn is_fault(&self) -> bool {
+        match self {
+            Self::Unknown | Self::Unfounded | Self::Closed | Self::NoRoute => false,
+            Self::Unavailable(_)
+            | Self::NotASeal
+            | Self::TooMany
+            | Self::Store(_)
+            | Self::Storage(_) => true,
+        }
+    }
+}
+
 impl fmt::Display for TeamHostError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -348,22 +363,25 @@ impl TeamHost {
     }
 
     /// Who a hello proves, decided in one transaction with its counting
-    /// (D0 3.2, 3.3), or `None` when the host says nothing (3.4). A key that
-    /// is not on record is still checked, against a stand-in, so the time
-    /// it takes does not tell an unknown device from a wrong signature.
+    /// (D0 3.2, 3.3); `Ok(None)` when the host says nothing (3.4), and an
+    /// error when it could not tell for a fault of its own. A key that is
+    /// not on record is still checked, against a stand-in, so the time it
+    /// takes does not tell an unknown device from a wrong signature, nor an
+    /// organization hosted here from one that is not.
     pub(crate) async fn admit(
         &self,
         organization: &OrgId,
         credential: Credential,
         session: Session,
         joining: bool,
-    ) -> Option<Admitted> {
-        let Ok(store) = self.store(organization).await else {
-            // No organization by that id is hosted here, or none can be
-            // reached: the hello is checked as one whose key is not on
-            // record, and the host says nothing.
-            std::hint::black_box(credential.opens(&session, &stand_in(), &HostKeys));
-            return None;
+    ) -> Result<Option<Admitted>, TeamHostError> {
+        let store = match self.store(organization).await {
+            Ok(store) => store,
+            Err(error) if !error.is_fault() => {
+                std::hint::black_box(credential.opens(&session, &stand_in(), &HostKeys));
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
         };
         let now_ms = (self.clock)();
         let admitted = store.serve(move |host, _| {
@@ -378,7 +396,10 @@ impl TeamHost {
                 effects: Vec::new(),
             }
         });
-        admitted.await.ok()?.ok()?
+        match admitted.await.map_err(TeamHostError::Store)? {
+            Ok(admitted) => Ok(admitted),
+            Err(refusal) => unreachable!("admission refuses nothing: {refusal:?}"),
+        }
     }
 
     /// Decides one frame of a join, for whoever holds the key of `invite`.

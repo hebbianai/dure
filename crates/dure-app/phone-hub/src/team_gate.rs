@@ -21,9 +21,10 @@ use dure_hub_protocol::team::{
     HELLO_EXPORTER_LABEL, MAX_TEAM_PAGE_BYTES, MAX_TEAM_REQUEST_BYTES, MAX_TEAM_SMALL_BYTES,
     SessionValue, TEAM_CALL_DEADLINE,
 };
+use std::collections::BTreeSet;
 use std::io::Write as _;
 use std::net::TcpStream;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 /// Who decides for the organizations this computer hosts.
@@ -33,12 +34,78 @@ use std::time::Duration;
 /// none of its own locks meanwhile. [`RelayLink::join`] waits for a call in
 /// progress, so it may not be called from one.
 pub trait TeamGate: Send + Sync {
-    /// Who this hello proves, or `None`.
-    ///
-    /// The hub answers every `None` alike: no byte, and a close in order. So the
-    /// reasons may not be told apart by how long this takes either.
-    fn admit(&self, hello: &TeamHello<'_>) -> Option<Box<dyn TeamCaller>>;
+    /// Who this hello proves.
+    fn admit(&self, hello: &TeamHello<'_>) -> Admission;
 }
+
+/// What the gate makes of a hello.
+pub enum Admission {
+    Admitted(Box<dyn TeamCaller>),
+    /// It proves nobody this host knows.
+    ///
+    /// The hub answers every one alike: no byte, and a close in order, the host's
+    /// silence. So the reasons may not be told apart by how long this takes
+    /// either, and hosting no organization is one of them.
+    Unknown,
+    /// The host could not tell, because something of its own failed: its store,
+    /// its disk.
+    ///
+    /// The connection is cut without a word, and the app only tries again. After
+    /// enough silence an app gives up a join or offers to remove the workspace,
+    /// and a full disk is no reason for either. The organization is kept in
+    /// [`TeamFaults`] for the owner to be told.
+    ///
+    /// Only for an organization this host has: the owner is told its id.
+    NotJudged,
+}
+
+/// The organizations whose callers this host could not judge, because its own
+/// store or disk failed, until one of their callers is admitted again. The host
+/// shows them to the owner, who sees nothing of it otherwise: to a member it is a
+/// connection that keeps getting lost.
+///
+/// An organization that is no longer hosted admits nobody and stays in here, so
+/// the host shows only those it has.
+#[derive(Default)]
+pub struct TeamFaults(Mutex<BTreeSet<String>>);
+
+impl TeamFaults {
+    /// The ids, in order. Empty while every caller could be judged.
+    #[must_use]
+    pub fn organizations(&self) -> Vec<String> {
+        self.held().iter().cloned().collect()
+    }
+
+    /// Keep what `admission` says about the store of `organization_id`.
+    ///
+    /// Only an admitted caller shows that it works again. A hello that proves
+    /// nobody can be answered without it, and anyone can send one. Only a change
+    /// is logged, so that whoever keeps calling does not fill the log.
+    fn note(&self, organization_id: &str, admission: &Admission) {
+        let mut faulty = self.held();
+        match admission {
+            Admission::Admitted(_) => {
+                if faulty.remove(organization_id) {
+                    eprintln!("[hub] The team store of {organization_id} works again");
+                }
+            }
+            Admission::Unknown => {}
+            Admission::NotJudged => {
+                if faulty.len() < MAX_FAULTS && faulty.insert(organization_id.to_string()) {
+                    eprintln!("[hub] The team store of {organization_id} failed");
+                }
+            }
+        }
+    }
+
+    fn held(&self) -> MutexGuard<'_, BTreeSet<String>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Far more than a computer hosts. The ids come from the gate's organizations,
+/// and this keeps a gate's mistake from growing the list with callers' texts.
+const MAX_FAULTS: usize = 64;
 
 /// A complete hello on the team link, over TLS 1.3.
 pub struct TeamHello<'a> {
@@ -113,8 +180,14 @@ const CLOCKS: Clocks = Clocks {
 /// Register `server_id`, this hub's name for team traffic, with the relay, and
 /// serve the members who come until `link` is stopped.
 ///
-/// The host of the organizations calls it while it has one to serve, and stops
-/// the link when it has none.
+/// The link runs for as long as the hub does and has such a name, whether or not
+/// an organization is hosted. A host that has none, or has hosting turned off,
+/// gives a gate that admits nobody and takes as long over it. Were the link
+/// stopped instead, the relay would say "offline", and anyone with the name could
+/// tell a computer that hosts nothing from one that does not know them.
+///
+/// Nothing may call it yet: callers who proved nothing, members and joins share
+/// the same [`PLACES`], so a stranger with the name could keep members out.
 pub fn start(
     link: &Arc<RelayLink>,
     endpoint: String,
@@ -122,13 +195,14 @@ pub fn start(
     certificate: Arc<HubCertificate>,
     tls: Arc<rustls::ServerConfig>,
     gate: Arc<dyn TeamGate>,
+    faults: Arc<TeamFaults>,
 ) {
     let registration = RelayRegistration {
         endpoint,
         server_id,
         certificate,
     };
-    start_with(link, registration, tls, gate, CLOCKS);
+    start_with(link, registration, tls, gate, faults, CLOCKS);
 }
 
 fn start_with(
@@ -136,15 +210,19 @@ fn start_with(
     registration: RelayRegistration,
     tls: Arc<rustls::ServerConfig>,
     gate: Arc<dyn TeamGate>,
+    faults: Arc<TeamFaults>,
     clocks: Clocks,
 ) {
-    let limits = LinkLimits {
-        places: PLACES,
-        pre_auth: clocks.hello,
-        pairing: clocks.pairing,
-    };
+    let limits = LinkLimits::new(PLACES, clocks.hello, clocks.pairing);
     let serve = move |paired, connection: ConnectionRegistration| {
-        serve(paired, &connection, Arc::clone(&tls), gate.as_ref(), clocks);
+        serve(
+            paired,
+            &connection,
+            Arc::clone(&tls),
+            gate.as_ref(),
+            &faults,
+            clocks,
+        );
     };
     relay_dial::start_link(link, registration, limits, Arc::new(serve));
 }
@@ -154,6 +232,7 @@ fn serve(
     connection: &ConnectionRegistration,
     tls: Arc<rustls::ServerConfig>,
     gate: &dyn TeamGate,
+    faults: &TeamFaults,
     clocks: Clocks,
 ) {
     let _ = paired.set_read_timeout(Some(clocks.wait));
@@ -167,11 +246,19 @@ fn serve(
     let Ok(hello) = hello::read_hello(&mut tls) else {
         return;
     };
+    // A kind this link does not serve was not judged either. The phones pin the
+    // same certificate, so a relay can bring a phone's dial here, and a phone
+    // reads a close in order as "this computer removed me" and deletes its
+    // pairing.
     let Some(call) = Call::asked_for(hello.request) else {
-        return end_in_order(&mut tls);
+        return;
     };
-    let Some(mut caller) = admit(gate, &tls, &call, &hello.token) else {
-        return end_in_order(&mut tls);
+    let admission = admit(gate, &tls, &call, &hello.token);
+    faults.note(&call.organization_id, &admission);
+    let mut caller = match admission {
+        Admission::Admitted(caller) => caller,
+        Admission::Unknown => return end_in_order(&mut tls),
+        Admission::NotJudged => return,
     };
     connection.belongs_to(caller.id());
     // The deadline for proving oneself becomes the one for the whole call.
@@ -208,7 +295,7 @@ impl Call {
             HubRequest::TeamJoinV1 { organization_id } => {
                 (TeamKind::Join, organization_id, String::new())
             }
-            // A phone's kinds are never served here, whoever asks.
+            // A phone's kinds, whoever asks, and the watch, which is to come.
             _ => return None,
         };
         Some(Self {
@@ -219,20 +306,17 @@ impl Call {
     }
 }
 
-fn admit(
-    gate: &dyn TeamGate,
-    tls: &TlsConnection,
-    call: &Call,
-    token: &str,
-) -> Option<Box<dyn TeamCaller>> {
+fn admit(gate: &dyn TeamGate, tls: &TlsConnection, call: &Call, token: &str) -> Admission {
     // Below 1.3 the exported value does not bind the token to the session.
     if tls.conn.protocol_version() != Some(rustls::ProtocolVersion::TLSv1_3) {
-        return None;
+        return Admission::Unknown;
     }
-    let session = tls
-        .conn
-        .export_keying_material(SessionValue::default(), HELLO_EXPORTER_LABEL, None)
-        .ok()?;
+    let Ok(session) =
+        tls.conn
+            .export_keying_material(SessionValue::default(), HELLO_EXPORTER_LABEL, None)
+    else {
+        return Admission::NotJudged;
+    };
     gate.admit(&TeamHello {
         organization_id: &call.organization_id,
         kind: call.kind,
@@ -291,7 +375,10 @@ fn write(tls: &mut TlsConnection, reply: Reply, limit: usize) -> Option<bool> {
 }
 
 /// Close the session with TLS's closing alert, which only this hub can send.
-/// Before any frame, that alone is how a caller learns it is not served.
+///
+/// Before any frame it is the host's silence: a team hello that came whole and
+/// proves nobody, or came below TLS 1.3. Nothing else may end that way before a
+/// frame, because apps act on it.
 fn end_in_order(tls: &mut TlsConnection) {
     tls.conn.send_close_notify();
     // A caller who has left needs no answer.

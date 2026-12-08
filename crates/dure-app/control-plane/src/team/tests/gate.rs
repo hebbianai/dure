@@ -2,13 +2,16 @@
 //! real Ed25519. The hub calls it on its own connection threads; blocking
 //! threads of the tests' runtime stand in for them.
 
-use dure_phone_hub::team_gate::{Reply as Frame, TeamCaller, TeamGate, TeamHello, TeamKind};
+use dure_phone_hub::team_gate::{
+    Admission, Reply as Frame, TeamCaller, TeamGate, TeamHello, TeamKind,
+};
 use dure_team::frame::{FromHost, ToHost};
-use dure_team::host::{Founding, JoinerFrame, Reply};
-use dure_team::id::{DeviceId, RoleName};
+use dure_team::host::{Founding, HostFrame, JoinerFrame, Reply, RequestFrame};
+use dure_team::id::{DeviceId, InviteId, RoleName};
 use dure_team::identity::{
-    Attestation, Credential, HostFingerprint, Invitation, JoinerKeys, Opener, Random, SentCommand,
-    Session, Signed,
+    Attestation, Change as LogChange, CommittedJoin, Credential, Departed, Entry, HostFingerprint,
+    Invitation, JoinAnswer, Joiner, JoinerKeys, LogEntry, Member, MemberDevice, Opener, Random,
+    SentCommand, Session, Signed,
 };
 use serde_json::Value;
 
@@ -26,8 +29,8 @@ struct Harbor {
     created: Created,
     founding: Founding,
     seeds: Seeds,
-    _lock: HostLock,
-    _dure_home: tempfile::TempDir,
+    lock: HostLock,
+    dure_home: tempfile::TempDir,
 }
 
 async fn harbor() -> Harbor {
@@ -49,8 +52,8 @@ async fn harbor() -> Harbor {
         created,
         founding,
         seeds,
-        _lock: lock,
-        _dure_home: dure_home,
+        lock,
+        dure_home,
     }
 }
 
@@ -63,7 +66,7 @@ fn gate(host: &Arc<TeamHost>) -> Arc<Gate> {
     ))
 }
 
-/// One TLS session with Harbor's host, as both ends derive it.
+/// One TLS session with an organization's host, as both ends derive it.
 fn session(organization: &OrgId, exported: u8) -> Session {
     Session {
         organization: organization.clone(),
@@ -81,8 +84,13 @@ impl Harbor {
     /// Her credential in an organization she `created` with the same keys.
     fn credential_in(&self, created: &Created, exported: u8) -> String {
         let opener = Opener::Device(created.device.clone());
-        let session = session(&created.organization, exported);
         let key = &self.founding.root.device_key;
+        self.token(opener, &created.organization, key, exported)
+    }
+
+    /// What the holder of `key` sends to open one session as `opener`.
+    fn token(&self, opener: Opener, organization: &OrgId, key: &PublicKey, exported: u8) -> String {
+        let session = session(organization, exported);
         let credential = Credential::sign(opener, &session, &self.seeds, key);
         credential.expect("signed").to_string()
     }
@@ -97,6 +105,19 @@ impl Harbor {
         device: &DeviceId,
         presence: bool,
     ) -> (Vec<u8>, Vec<u8>) {
+        let key = self.founding.root.device_key;
+        self.command_by(command, requires, client_id, (device, &key), presence)
+    }
+
+    /// The same, written by whoever holds `key` and attested as `device`.
+    fn command_by(
+        &self,
+        command: &Command,
+        requires: &[&str],
+        client_id: &str,
+        (device, key): (&DeviceId, &PublicKey),
+        presence: bool,
+    ) -> (Vec<u8>, Vec<u8>) {
         let frame = serde_json::to_vec(&ToHost::Command {
             requires: requires.iter().map(ToString::to_string).collect(),
             document: command,
@@ -108,21 +129,93 @@ impl Harbor {
             client_id: &client_id,
             bytes: &frame,
         };
-        let key = &self.founding.root.device_key;
         let attestation = Attestation::sign(&sent, device.clone(), presence, &self.seeds, key);
         let attestation = ToHost::<Value>::Attestation(attestation.expect("signed"));
         (frame, serde_json::to_vec(&attestation).unwrap())
     }
+
+    /// Sends one command from the device whose key is `key`, on a command
+    /// connection of its own, as its app does.
+    async fn send(
+        &self,
+        device: &DeviceId,
+        key: &PublicKey,
+        command: &Command,
+        presence: bool,
+    ) -> Result<Reply, Refusal> {
+        let client_id = command
+            .client_id()
+            .map_or_else(|| client().as_str().to_owned(), |id| id.as_str().to_owned());
+        let (frame, attestation) =
+            self.command_by(command, &[], &client_id, (device, key), presence);
+        let organization = &self.created.organization;
+        let token = self.token(Opener::Device(device.clone()), organization, key, 42);
+        let caller = admit(&self.gate, organization, TeamKind::Command, &token, 42).await;
+        let (_, answered) = call(caller.expect("admitted"), move |caller| {
+            caller.command(&client_id, &frame, &attestation)
+        })
+        .await;
+        match &answered {
+            Frame::Frame(bytes) => match serde_json::from_slice(bytes) {
+                Ok(FromHost::<Reply, Refusal>::Reply { document }) => Ok(document),
+                other => panic!("not a reply: {other:?}"),
+            },
+            Frame::Refused(_) => Err(refusal(&answered)),
+        }
+    }
+
+    /// A command of Mina's, from her device, with her there.
+    async fn as_mina(&self, command: &Command) -> Result<Reply, Refusal> {
+        let key = self.founding.root.device_key;
+        self.send(&self.created.device, &key, command, true).await
+    }
+
+    /// Mina invites someone as a member; the invite and its key.
+    async fn invite(&mut self) -> (InviteId, PublicKey) {
+        let invite_key = self.seeds.make(21);
+        let organization = &self.created.organization;
+        let statement = Signed::sign(
+            Invitation {
+                by: self.created.principal.clone(),
+                key: invite_key,
+                role: RoleName::new("organization.member").unwrap(),
+                conversations: Vec::new(),
+                expires_at_ms: u64::try_from(NOW).unwrap() + 86_400_000,
+            },
+            organization,
+            &self.seeds,
+            &self.founding.root.person_key,
+        );
+        let inviting = Command::Invite {
+            statement: statement.expect("signed"),
+        };
+        match self.as_mina(&inviting).await {
+            Ok(Reply::Invited { invite }) => (invite, invite_key),
+            other => panic!("not invited: {other:?}"),
+        }
+    }
+
+    /// The membership log's entry `seq` after `prev`, signed by Mina.
+    fn entry(&self, seq: u64, prev: &LogEntry, change: LogChange) -> LogEntry {
+        let organization = &self.created.organization;
+        let entry = Entry {
+            seq,
+            prev: prev.hash(organization).expect("hashed"),
+            change,
+        };
+        let key = &self.founding.root.person_key;
+        Signed::sign(entry, organization, &self.seeds, key).expect("signed")
+    }
 }
 
 /// A hello the hub has read, given to the gate on a thread of the hub's.
-async fn admit(
+async fn admission(
     gate: &Arc<Gate>,
     organization: &OrgId,
     kind: TeamKind,
     token: &str,
     exported: u8,
-) -> Option<Box<dyn TeamCaller>> {
+) -> Admission {
     let (gate, organization, token) = (Arc::clone(gate), organization.clone(), token.to_owned());
     on_hub_thread(move || {
         gate.admit(&TeamHello {
@@ -133,6 +226,21 @@ async fn admit(
         })
     })
     .await
+}
+
+/// The caller a hello proves, or `None` for the host's silence.
+async fn admit(
+    gate: &Arc<Gate>,
+    organization: &OrgId,
+    kind: TeamKind,
+    token: &str,
+    exported: u8,
+) -> Option<Box<dyn TeamCaller>> {
+    match admission(gate, organization, kind, token, exported).await {
+        Admission::Admitted(caller) => Some(caller),
+        Admission::Unknown => None,
+        Admission::NotJudged => panic!("the host could not judge a hello"),
+    }
 }
 
 async fn on_hub_thread<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
@@ -170,6 +278,14 @@ fn uses(frame: &Frame) -> Option<u64> {
         (Frame::Frame(_), FromHost::Open { uses }) => uses,
         (_, other) => panic!("not an open frame: {other:?}"),
     }
+}
+
+/// A frame of a join.
+fn host_frame(frame: &Frame) -> HostFrame {
+    let Frame::Frame(bytes) = frame else {
+        panic!("refused: {:?}", refusal(frame));
+    };
+    serde_json::from_slice(bytes).expect("a frame of a join")
 }
 
 /// Mina's device is let in by what it signed over this very session, and
@@ -360,100 +476,227 @@ async fn a_member_asks_and_commands_through_the_gate() {
     harbor.host.close().await;
 }
 
-/// Whoever holds an invite's key is let in to join and do nothing else, and
-/// their first frame is answered with the challenge.
+/// Whoever holds an invite's key is let in to join and do nothing else.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_invite_opens_a_join_and_nothing_else() {
     let mut harbor = harbor().await;
     let organization = harbor.created.organization.clone();
-    let invite_key = harbor.seeds.make(21);
-    let statement = Signed::sign(
-        Invitation {
-            by: harbor.created.principal.clone(),
-            key: invite_key,
-            role: RoleName::new("organization.member").unwrap(),
-            conversations: Vec::new(),
-            expires_at_ms: u64::try_from(NOW).unwrap() + 86_400_000,
-        },
-        &organization,
-        &harbor.seeds,
-        &harbor.founding.root.person_key,
-    )
-    .expect("signed");
-    let inviting = Command::Invite { statement };
-    let device = harbor.created.device.clone();
-    let (frame, attestation) = harbor.command(&inviting, &[], "c-invite", &device, true);
-    let caller = admit(
-        &harbor.gate,
-        &organization,
-        TeamKind::Command,
-        &harbor.credential(7),
-        7,
-    )
-    .await;
-    let (_, invited) = call(caller.expect("admitted"), move |caller| {
-        caller.command("c-invite", &frame, &attestation)
-    })
-    .await;
-    let Frame::Frame(bytes) = &invited else {
-        panic!("refused: {invited:?}");
-    };
-    let Ok(FromHost::Reply {
-        document: Reply::Invited { invite },
-    }) = serde_json::from_slice::<FromHost<Reply, Refusal>>(bytes)
-    else {
-        panic!("not invited: {invited:?}");
-    };
-
-    let token = |exported| {
-        let session = session(&organization, exported);
-        let opener = Opener::Invite(invite.clone());
-        Credential::sign(opener, &session, &harbor.seeds, &invite_key)
-            .unwrap()
-            .to_string()
-    };
+    let (invite, invite_key) = harbor.invite().await;
+    let opener = Opener::Invite(invite.clone());
+    let token = harbor.token(opener, &organization, &invite_key, 8);
     for kind in [TeamKind::Query, TeamKind::Command] {
-        let caller = admit(&harbor.gate, &organization, kind, &token(8), 8).await;
+        let caller = admit(&harbor.gate, &organization, kind, &token, 8).await;
         assert!(caller.is_none(), "an invite opens a join only");
     }
-    let caller = admit(&harbor.gate, &organization, TeamKind::Join, &token(8), 8).await;
+    let caller = admit(&harbor.gate, &organization, TeamKind::Join, &token, 8).await;
     let mut caller = caller.expect("admitted to join");
     assert_eq!(caller.id(), invite.as_str());
     let opened;
     (caller, opened) = call(caller, |caller| caller.open()).await;
-    assert_eq!(
-        uses(&opened),
-        None,
-        "a session an invite opened counts no uses"
-    );
-
+    let counted = uses(&opened);
+    assert_eq!(counted, None, "a session an invite opened counts no uses");
     let asked = serde_json::to_vec(&ToHost::Query {
         requires: Vec::new(),
         document: conversations(),
     })
     .unwrap();
-    let answered;
-    (caller, answered) = call(caller, move |caller| caller.query(&asked)).await;
+    let (_, answered) = call(caller, move |caller| caller.query(&asked)).await;
     assert!(matches!(refusal(&answered), Refusal::InvalidBody(_)));
+    harbor.host.close().await;
+}
 
-    let keys = JoinerKeys {
-        invite_key,
+/// When the store of an organization hosted here cannot be opened, a hello
+/// for it is not judged: the app tries again and is never told it is out.
+/// An id that is hosted nowhere here is still unknown.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_store_that_cannot_be_opened_does_not_judge() {
+    let harbor = harbor().await;
+    let organization = harbor.created.organization.clone();
+    let token = harbor.credential(7);
+    let other = harbor.host.create(client(), harbor.founding.clone()).await;
+    let other = other.expect("hosted").expect("founded");
+    let in_other = harbor.credential_in(&other, 7);
+    harbor.host.delete(&other.organization).await.unwrap();
+    harbor.host.close().await;
+    let directory = hosted(harbor.dure_home.path()).join(organization.as_str());
+    fs::set_permissions(&directory, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let home = TeamHome::in_dure_home(harbor.dure_home.path());
+    let host = Arc::new(TeamHost::open(home, &harbor.lock, fixed(NOW)));
+    host.set_route(Some(route())).await;
+    let gate = gate(&host);
+    let judged = admission(&gate, &organization, TeamKind::Query, &token, 7).await;
+    assert!(matches!(judged, Admission::NotJudged));
+    let nowhere = admission(&gate, &other.organization, TeamKind::Query, &in_other, 7).await;
+    assert!(matches!(nowhere, Admission::Unknown));
+    host.close().await;
+}
+
+/// Theo is invited, joins through the gate, is confirmed and then removed.
+/// On a query connection his device is let in like anyone's, and its
+/// question is answered `revoked` with the log up to his removal, so his
+/// app can tell what happened. On a command connection the first frame
+/// says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removed_device_is_told_with_the_log_up_to_its_removal() {
+    let mut harbor = harbor().await;
+    let organization = harbor.created.organization.clone();
+    let mina = harbor.created.principal.clone();
+    let mina_person = harbor.founding.root.person_key;
+    let (first, mina_device) =
+        founder_certificates(&harbor.created, &harbor.founding, &harbor.seeds);
+    let (invite, invite_key) = harbor.invite().await;
+    let theo = Newcomer {
+        display_name: "Theo".to_string(),
         person_key: harbor.seeds.make(22),
         device_key: harbor.seeds.make(23),
+        device_kind: DeviceKind::new("desktop").unwrap(),
+        keystore_class: KeystoreClass::new(KeystoreClass::OS_BOUND).unwrap(),
+    };
+    let keys = JoinerKeys {
+        invite_key,
+        person_key: theo.person_key,
+        device_key: theo.device_key,
         random: Random::new([5; 32]),
     };
+
+    // His app joins under the invite.
+    let opener = Opener::Invite(invite.clone());
+    let token = harbor.token(opener, &organization, &invite_key, 8);
+    let caller = admit(&harbor.gate, &organization, TeamKind::Join, &token, 8).await;
     let commit = serde_json::to_vec(&JoinerFrame::Commit {
         commitment: keys.commitment(),
     })
     .unwrap();
-    let (_, challenged) = call(caller, move |caller| caller.commit(&commit)).await;
-    let Frame::Frame(bytes) = &challenged else {
-        panic!("refused: {challenged:?}");
+    let (caller, challenged) = call(caller.expect("admitted"), move |caller| {
+        caller.commit(&commit)
+    })
+    .await;
+    let HostFrame::Challenge(challenge) = host_frame(&challenged) else {
+        panic!("not challenged: {challenged:?}");
     };
-    let challenge: dure_team::host::HostFrame = serde_json::from_slice(bytes).unwrap();
-    assert!(
-        matches!(challenge, dure_team::host::HostFrame::Challenge(_)),
-        "{challenge:?}"
+    let joiner = Joiner {
+        principal: challenge.principal.clone(),
+        device: challenge.device.clone(),
+        person_key: theo.person_key,
+        device_key: theo.device_key,
+        display_name: theo.display_name.clone(),
+        device_kind: theo.device_kind.clone(),
+        keystore_class: theo.keystore_class.clone(),
+    };
+    let device_certificate = Signed::sign(
+        MemberDevice {
+            principal: joiner.principal.clone(),
+            device: joiner.device.clone(),
+            device_key: theo.device_key,
+            device_kind: theo.device_kind.clone(),
+            keystore_class: theo.keystore_class.clone(),
+        },
+        &organization,
+        &harbor.seeds,
+        &theo.person_key,
+    )
+    .expect("signed");
+    let join_request = Signed::sign(joiner.clone(), &organization, &harbor.seeds, &invite_key);
+    let request = serde_json::to_vec(&JoinerFrame::Request(Box::new(RequestFrame {
+        joiner: theo.clone(),
+        device_certificate: device_certificate.signature,
+        join_request: join_request.expect("signed").signature,
+    })))
+    .unwrap();
+    let (_, joined) = call(caller, move |caller| caller.request(&request)).await;
+    let HostFrame::Joined { handle } = host_frame(&joined) else {
+        panic!("not joined: {joined:?}");
+    };
+
+    // Mina answers on her device, his app shows what it committed to, and
+    // she confirms him.
+    let commitment = keys.commitment();
+    let committed = CommittedJoin {
+        invite_key: &invite_key,
+        commitment: &commitment,
+        joiner: &joiner,
+    };
+    let drawn = Random::new([6; 32]);
+    let answer = JoinAnswer::sign(&committed, drawn, mina_device, &organization, &harbor.seeds);
+    let answering = Command::AnswerJoin {
+        principal: joiner.principal.clone(),
+        answer: Box::new(answer.expect("signed")),
+    };
+    assert_eq!(harbor.as_mina(&answering).await, Ok(Reply::Done));
+    let reveal = Command::RevealJoin {
+        random: keys.random,
+    };
+    let revealed = harbor
+        .send(&joiner.device, &theo.device_key, &reveal, false)
+        .await;
+    assert_eq!(revealed, Ok(Reply::Done));
+    let second = harbor.entry(
+        2,
+        &first,
+        LogChange::Member {
+            by: mina.clone(),
+            member: Member {
+                principal: joiner.principal.clone(),
+                person_key: theo.person_key,
+                role: RoleName::new("organization.member").unwrap(),
+                handle,
+                display_name: theo.display_name.clone(),
+            },
+        },
     );
+    let confirming = Command::ConfirmMember {
+        certificate: Box::new(second.clone()),
+    };
+    let confirmed = harbor.as_mina(&confirming).await;
+    assert!(
+        matches!(confirmed, Ok(Reply::Confirmed { .. })),
+        "{confirmed:?}"
+    );
+    let third = harbor.entry(
+        3,
+        &second,
+        LogChange::Removal {
+            by: mina.clone(),
+            departed: Departed {
+                principal: joiner.principal.clone(),
+                person_key: theo.person_key,
+                at_ms: u64::try_from(NOW).unwrap(),
+            },
+        },
+    );
+    let removing = Command::RemoveMember {
+        statement: Box::new(third.clone()),
+    };
+    assert_eq!(harbor.as_mina(&removing).await, Ok(Reply::Done));
+    let _ = mina_person;
+
+    // Asked on a query connection, his device is let in and told.
+    let opener = Opener::Device(joiner.device.clone());
+    let token = harbor.token(opener.clone(), &organization, &theo.device_key, 9);
+    let caller = admit(&harbor.gate, &organization, TeamKind::Query, &token, 9).await;
+    let (caller, opened) = call(caller.expect("admitted"), |caller| caller.open()).await;
+    assert!(uses(&opened).is_some());
+    let members = serde_json::to_vec(&ToHost::Query {
+        requires: Vec::new(),
+        document: Query::Members {
+            after: 1,
+            superseded_after: 0,
+            limit: 10,
+        },
+    })
+    .unwrap();
+    let (_, answered) = call(caller, move |caller| caller.query(&members)).await;
+    let Refusal::Revoked { proof, entries } = refusal(&answered) else {
+        panic!("not revoked: {answered:?}");
+    };
+    assert_eq!(*proof, third);
+    assert_eq!(entries, vec![second, third.clone()]);
+
+    // On a command connection, the first frame says so.
+    let token = harbor.token(opener, &organization, &theo.device_key, 10);
+    let caller = admit(&harbor.gate, &organization, TeamKind::Command, &token, 10).await;
+    let (_, opened) = call(caller.expect("admitted"), |caller| caller.open()).await;
+    assert!(matches!(refusal(&opened), Refusal::Revoked { .. }));
     harbor.host.close().await;
 }

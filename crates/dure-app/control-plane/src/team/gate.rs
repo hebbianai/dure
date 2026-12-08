@@ -9,7 +9,7 @@
 
 use std::sync::Arc;
 
-use dure_phone_hub::team_gate::{Reply, TeamCaller, TeamGate, TeamHello, TeamKind};
+use dure_phone_hub::team_gate::{Admission, Reply, TeamCaller, TeamGate, TeamHello, TeamKind};
 use dure_team::frame::{FromHost, ToHost};
 use dure_team::host::{JoinerFrame, Query, Refusal, speaks};
 use dure_team::id::{ClientId, DeviceId, InviteId, OrgId, PrincipalId};
@@ -41,9 +41,13 @@ impl Gate {
 }
 
 impl TeamGate for Gate {
-    fn admit(&self, hello: &TeamHello<'_>) -> Option<Box<dyn TeamCaller>> {
-        let organization = OrgId::new(hello.organization_id).ok()?;
-        let credential = Credential::parse(hello.token).ok()?;
+    fn admit(&self, hello: &TeamHello<'_>) -> Admission {
+        let Ok(organization) = OrgId::new(hello.organization_id) else {
+            return Admission::Unknown;
+        };
+        let Ok(credential) = Credential::parse(hello.token) else {
+            return Admission::Unknown;
+        };
         let session = Session {
             organization: organization.clone(),
             host: self.fingerprint,
@@ -52,13 +56,23 @@ impl TeamGate for Gate {
         let joining = hello.kind == TeamKind::Join;
         let admitted =
             self.runtime
-                .block_on(self.host.admit(&organization, credential, session, joining))?;
+                .block_on(self.host.admit(&organization, credential, session, joining));
+        let admitted = match admitted {
+            Ok(Some(admitted)) => admitted,
+            Ok(None) => return Admission::Unknown,
+            // Only an organization hosted here gets this far: the store it
+            // has could not be opened, read or written.
+            Err(error) => {
+                eprintln!("[team-gate] Could not judge a hello: {error}");
+                return Admission::NotJudged;
+            }
+        };
         let connection = Connection {
             host: Arc::clone(&self.host),
             runtime: self.runtime.clone(),
             organization,
         };
-        Some(match admitted {
+        Admission::Admitted(match admitted {
             Admitted::Device {
                 principal,
                 device,
@@ -69,7 +83,14 @@ impl TeamGate for Gate {
                 principal,
                 device,
                 uses,
-                refused,
+                // On a query connection a device whose person is gone is let
+                // in like any other, and its question is answered `revoked`:
+                // so `members { after }` can bring it the log up to its
+                // removal (D0 addendum, 9.2). Anywhere else the first frame
+                // says so.
+                refused: refused.filter(|refusal| {
+                    hello.kind != TeamKind::Query || !matches!(refusal, Refusal::Revoked { .. })
+                }),
             }),
             Admitted::Invite { invite, refused } => Box::new(Joiner {
                 connection,

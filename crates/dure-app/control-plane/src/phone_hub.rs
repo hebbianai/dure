@@ -70,11 +70,17 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 use tokio::sync::Mutex;
 
+/// What turns the team organizations' link on, in a debug build only.
+const TEAM_LINK_OPT_IN: &str = "DURE_QA_TEAM_LINK";
+
 /// Whether the hub registers the team organizations' link with the relay.
-/// Not in a release build until the gate's own budgets are in (lane H4): a
-/// stranger who learned the team id could otherwise take every place the
-/// link serves at a time (#1405 port note, #1452 review).
-const STARTS_TEAM_LINK: bool = cfg!(debug_assertions);
+/// Not until the gate's own budgets are in (lane H4), except in a debug
+/// build whose runner asked for it: a stranger who learned the team id could
+/// otherwise take every place the link serves at a time (#1405 port note,
+/// lead ruling on #1452).
+fn starts_team_link() -> bool {
+    cfg!(debug_assertions) && std::env::var_os(TEAM_LINK_OPT_IN).is_some_and(|set| set == "1")
+}
 
 /// The phone hub's one control-plane capability, advertised when this backend
 /// hosts the phone hub.
@@ -145,6 +151,9 @@ struct Hosting {
     /// started with, while it runs.
     team_link: Arc<RelayLink>,
     team_route: Option<dure_team::host::Route>,
+    /// The organizations whose stores failed to judge a member's hello, for
+    /// as long as this hosting lasts.
+    team_faults: Arc<dure_phone_hub::team_gate::TeamFaults>,
     lock: HostLock,
     state: HomeState,
     link: Arc<RelayLink>,
@@ -231,7 +240,7 @@ impl PhoneHubService {
     async fn refresh_team(&self, hosting: &mut Hosting) {
         let route = team_ops::route(&hosting.state);
         hosting.team.set_route(route.clone()).await;
-        let serving = route.filter(|_| STARTS_TEAM_LINK);
+        let serving = route.filter(|_| starts_team_link());
         if serving == hosting.team_route && hosting.team_link.status().running {
             return;
         }
@@ -258,6 +267,7 @@ impl PhoneHubService {
             Arc::clone(&identity.certificate),
             tls,
             Arc::new(gate),
+            Arc::clone(&hosting.team_faults),
         );
         hosting.team_route = Some(route);
     }
@@ -399,6 +409,7 @@ impl PhoneHubService {
             team,
             team_link: Arc::new(RelayLink::default()),
             team_route: None,
+            team_faults: Arc::default(),
             lock,
             state: HomeState::Absent,
             link: Arc::new(RelayLink::default()),
