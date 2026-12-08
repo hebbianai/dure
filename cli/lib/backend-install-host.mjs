@@ -1,3 +1,9 @@
+import {
+  BOOT_SERVICE_COMMANDS,
+  BOOT_SERVICE_FORGET,
+  BOOT_SERVICE_PATHS,
+  assessBootService,
+} from "./backend-boot-service.mjs";
 import { comparePackageVersions } from "./package-version.mjs";
 import { LINUX_DEB_DURE_CLI_PAYLOAD } from "./release-assets.mjs";
 
@@ -26,8 +32,9 @@ const LINUX_ARCHITECTURES = Object.freeze({
   arm64: "aarch64",
 });
 
-/** Commands and pointers `dure install --global` replaces. The install keeps
- * what was there, so a failed activation can put it back. */
+/** Commands and pointers `dure install --global` replaces, and the boot
+ * service. The install keeps what was there, so a failed activation can put it
+ * back. */
 const REPLACED_PATHS = Object.freeze([
   "$HOME/.local/bin/dure",
   "$HOME/.local/bin/dure-control-plane",
@@ -36,6 +43,7 @@ const REPLACED_PATHS = Object.freeze([
   `${INSTALL_ROOT}/current`,
   `${INSTALL_ROOT}/bin/dure`,
   `${INSTALL_ROOT}/launcher/dure.mjs`,
+  ...BOOT_SERVICE_PATHS,
 ]);
 
 /** Host text a person can read: no control characters, bounded. */
@@ -179,6 +187,9 @@ const INSTALL_STEPS = Object.freeze([
       '"$payload/bin/node" "$payload/bin/dure.mjs" install --global --json </dev/null 2>&1',
     ],
   },
+  // Before `activate`, so that the backend starts in the service where the host
+  // has one; `activate` then finds it running, or starts it otherwise.
+  { name: "boot", rollsBack: true, commands: BOOT_SERVICE_COMMANDS },
   {
     name: "activate",
     rollsBack: true,
@@ -220,6 +231,7 @@ while IFS= read -r path; do
   if [ -e "$rollback/$i" ] || [ -L "$rollback/$i" ]; then cp -P "$rollback/$i" "$path" || exit 1; fi
 done < "$rollback/paths"
 rm -rf "$rollback"
+${BOOT_SERVICE_FORGET}
 echo restored
 `;
 
@@ -294,6 +306,17 @@ export function installedBuild(steps) {
       typeof running.generation === "string" &&
       running.generation === activated.authority?.generation,
   };
+}
+
+/** Whether the host starts its backend when it boots, as the `boot` step left
+ * it, and what to run there when it does not. */
+export function hostBootService(steps) {
+  const lines = steps.get("boot") ?? [];
+  const fact = (line) => /^[A-Za-z]+=/.test(line);
+  return assessBootService(
+    parseHostFacts(lines.filter(fact).join("\n")),
+    hostText(lines.filter((line) => !fact(line)).join("\n"), { lines: true }),
+  );
 }
 
 /** Every dependency the host still misses, from `dure doctor` with the fresher

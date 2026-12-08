@@ -7,6 +7,7 @@ import {
   HOST_READINESS_SCRIPT,
   HOST_ROLLBACK_SCRIPT,
   assessHost,
+  hostBootService,
   hostReadiness,
   hostSteps,
   installedBuild,
@@ -37,6 +38,9 @@ import {
 // 3. Install it the way a source install does (`dure install --global`, then
 //    `dure backend activate`), keeping the global commands it replaces. If
 //    that fails, or the backend now running is not this build, put them back.
+//    In between, set up the service that starts the backend when the host
+//    boots. A host that does not allow it still gets its backend; the report
+//    says what is missing.
 // 4. Pin the profile; only then prefetch the Claude chat runtime and ask the
 //    host's `dure doctor` what is not ready yet, which cannot fail the install.
 //
@@ -123,7 +127,7 @@ async function rollBack(run) {
 }
 
 /** Stream the package's data to the host and install it, or put back what
- * was there and fail. */
+ * was there and fail. Returns the build and whether it starts at boot. */
 async function installOnHost(run, file, data) {
   const archive = createReadStream(file, { start: data.offset, end: data.offset + data.size - 1 });
   let exchange;
@@ -156,7 +160,7 @@ async function installOnHost(run, file, data) {
       detail: `${build.runningExecutable ?? "no backend"} runs instead of ${build.buildId}. ${await rollBack(run)}`,
     });
   }
-  return build;
+  return { buildId: build.buildId, startAtBoot: hostBootService(steps) };
 }
 
 /** What the host still misses. A connection that ends here leaves the
@@ -192,7 +196,7 @@ export async function installSshBackend(
     const name = linuxDebPackage(assessed.arch, packageVersion);
     const directory = mkdtempSync(join(temporaryRoot, "dure-backend-install-"));
     let asset;
-    let build;
+    let installed;
     try {
       onProgress({ stage: "download", name });
       asset = await downloadVerifiedReleaseAsset({
@@ -206,7 +210,7 @@ export async function installSshBackend(
       const noRoom = spaceRefusal(assessed.freeKiB, contents.installedSizeKiB);
       if (noRoom) fail(noRoom.code, { detail: noRoom.detail });
       onProgress({ stage: "install", name: asset.name });
-      build = await installOnHost(host.run, asset.file, contents.data);
+      installed = await installOnHost(host.run, asset.file, contents.data);
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
@@ -220,7 +224,8 @@ export async function installSshBackend(
       hostId: added.hostId,
       release: { version: packageVersion, package: asset.name, sha256: asset.sha256 },
       previousRelease: assessed.installedVersion,
-      cli: { buildId: build.buildId },
+      cli: { buildId: installed.buildId },
+      startAtBoot: installed.startAtBoot,
       readiness: await readHostReadiness(host.run),
       replaced: added.replaced,
       profile: added.profile,
@@ -255,6 +260,12 @@ function readinessLines({ checked, missing, incomplete }, hostId) {
   ];
 }
 
+function startAtBootLine({ ok, guidance, detail }, hostId) {
+  if (ok) return `The backend starts again when ${hostId} restarts`;
+  const said = detail ? ` (${hostId} said: ${detail.replaceAll("\n", " ")})` : "";
+  return `The backend does not start again when ${hostId} restarts: ${guidance}${said}`;
+}
+
 export function formatBackendInstallReport(report) {
   const { id, expected } = report.profile;
   const previous =
@@ -266,6 +277,7 @@ export function formatBackendInstallReport(report) {
     `  package: ${report.release.package} sha256:${report.release.sha256}`,
     `${report.replaced ? "Refreshed" : "Added"} backend profile ${id}`,
     `  backend: ${expected.backendId}@${expected.generation}`,
+    startAtBootLine(report.startAtBoot, report.hostId),
     ...readinessLines(report.readiness, report.hostId),
     `Use it with --backend ${id}, for example: dure runs list --backend ${id}`,
   ].join("\n");

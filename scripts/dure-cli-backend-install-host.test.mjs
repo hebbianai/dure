@@ -20,6 +20,7 @@ import {
   HOST_READINESS_SCRIPT,
   HOST_ROLLBACK_SCRIPT,
   assessHost,
+  hostBootService,
   hostReadiness,
   hostSteps,
   hostText,
@@ -132,6 +133,7 @@ cat > "$root/launcher/dure.mjs" <<'EOF'
 #!/bin/sh
 case "$1 $2" in
   "backend activate")
+    echo "activate by \${DURE_TEST_SYSTEMD:-the installer}" >> "$HOME/host.log"
     if [ -f "$HOME/activate-fails" ]; then echo "local_backend_root_unsafe"; exit 1; fi
     mkdir -p "$HOME/.dure/backend"
     echo '{"generation":"${GENERATION}","controlPlaneIdentity":{"executablePath":"'"$HOME"'/.local/share/hebbian-ide-cli/versions/new/bin/dure-control-plane"}}' > "$HOME/.dure/backend/control-plane.json"
@@ -171,18 +173,72 @@ function homeWithOldInstall(home) {
   return root;
 }
 
+/**
+ * `systemctl` and `loginctl` for the scripts, in place of this computer's own.
+ * Lingering is the file `lingering` in the home, which `loginctl` may create
+ * only when `allowLingering`; the user service starts only with it, as its
+ * condition says, and runs the unit's own command. `system: "offline"` is a
+ * host that did not boot with systemd.
+ */
+function fakeSystemd(home, { system = "running", allowLingering = true } = {}) {
+  const bin = join(home, "..", "systemd-bin");
+  mkdirSync(bin);
+  const unit = '"$HOME/.config/systemd/user/dure-backend.service"';
+  writeFileSync(
+    join(bin, "systemctl"),
+    `#!/bin/sh
+[ "$*" = is-system-running ] || echo "systemctl $*" >> "$HOME/host.log"
+case "$*" in
+  is-system-running) echo ${system}; [ ${system} = running ] ;;
+  "--user daemon-reload") ;;
+  "--user reload-or-restart dure-backend.service")
+    [ -f "$HOME/lingering" ] || exit 0
+    command=$(sed -n "s|^ExecStart=%h|$HOME|p" ${unit})
+    if DURE_TEST_SYSTEMD=systemd $command >/dev/null 2>&1; then : > "$HOME/service-active"; else echo "Job for dure-backend.service failed." >&2; exit 1; fi ;;
+  "--user show dure-backend.service --property=ActiveState")
+    if [ -f "$HOME/service-active" ]; then echo ActiveState=active; else echo ActiveState=inactive; fi ;;
+  *) echo "unexpected systemctl $*" >&2; exit 64 ;;
+esac
+`,
+    { mode: 0o755 },
+  );
+  writeFileSync(
+    join(bin, "loginctl"),
+    `#!/bin/sh
+echo "loginctl $1" >> "$HOME/host.log"
+case "$1" in
+  enable-linger) ${allowLingering ? ': > "$HOME/lingering"' : 'echo "Could not enable linger: Access denied" >&2; exit 1'} ;;
+  show-user) if [ -f "$HOME/lingering" ]; then echo Linger=yes; else echo Linger=no; fi ;;
+  *) echo "unexpected loginctl $*" >&2; exit 64 ;;
+esac
+`,
+    { mode: 0o755 },
+  );
+  return bin;
+}
+
+/** A home on a host with `systemd`, as `fakeSystemd` takes it. */
+function hostHome(root, systemd) {
+  const home = join(root, "home");
+  mkdirSync(home);
+  fakeSystemd(home, systemd);
+  return home;
+}
+
+const hostLog = (home) =>
+  existsSync(join(home, "host.log")) ? readFileSync(join(home, "host.log"), "utf8").trim().split("\n") : [];
+
 function hostShell(home, script, input) {
   return spawnSync("/bin/sh", script === undefined ? ["-s"] : ["-c", script], {
     input,
-    env: { PATH: process.env.PATH, HOME: home },
+    env: { PATH: `${join(home, "..", "systemd-bin")}:${process.env.PATH}`, HOME: home },
   });
 }
 
 describe("the host scripts under a real shell", () => {
   it("installs and activates the payload, then reports what is not ready yet", () => {
     const root = scratch("dure-backend-install-sh-");
-    const home = join(root, "home");
-    mkdirSync(home);
+    const home = hostHome(root);
 
     const installed = hostShell(home, HOST_INSTALL_SCRIPT, packageData(root));
     const readiness = hostShell(home, undefined, HOST_READINESS_SCRIPT);
@@ -202,8 +258,7 @@ describe("the host scripts under a real shell", () => {
 
   it("puts back a source-built install's commands when activation fails", () => {
     const root = scratch("dure-backend-install-sh-");
-    const home = join(root, "home");
-    mkdirSync(home);
+    const home = hostHome(root);
     const installRoot = homeWithOldInstall(home);
     writeFileSync(join(home, "activate-fails"), "");
     const before = {
@@ -230,12 +285,14 @@ describe("the host scripts under a real shell", () => {
     expect(readFileSync(join(installRoot, "launcher", "dure.mjs"), "utf8")).toBe("#!/bin/sh\necho old launcher\n");
     expect(existsSync(join(home, ".local", "bin", "hebbian-ade"))).toBe(false);
     expect(readdirSync(join(home, ".cache"))).toEqual([]);
+    expect(existsSync(unitFile(home))).toBe(false);
+    expect(readdirSync(join(home, ".config", "systemd", "user", "default.target.wants"))).toEqual([]);
+    expect(hostLog(home).at(-1)).toBe("systemctl --user daemon-reload");
   });
 
   it("stops at a broken archive before backing anything up", () => {
     const root = scratch("dure-backend-install-sh-");
-    const home = join(root, "home");
-    mkdirSync(home);
+    const home = hostHome(root);
 
     const installed = hostShell(home, HOST_INSTALL_SCRIPT, Buffer.from("not a gzip archive"));
     const { last } = hostSteps(installed.stdout);
@@ -244,5 +301,84 @@ describe("the host scripts under a real shell", () => {
     expect(last).toBe("extract");
     expect(stepRollsBack(last)).toBe(false);
     expect(readdirSync(join(home, ".cache"))).toEqual([]);
+  });
+});
+
+const unitFile = (home) => join(home, ".config", "systemd", "user", "dure-backend.service");
+
+/** Install on a host with `systemd` and read what the boot step reported. */
+function bootServiceOn(systemd) {
+  const root = scratch("dure-backend-install-boot-");
+  const home = hostHome(root, systemd);
+  const installed = hostShell(home, HOST_INSTALL_SCRIPT, packageData(root));
+  expect(installed.status, installed.stderr.toString()).toBe(0);
+  const { steps } = hostSteps(installed.stdout);
+  expect(installedBuild(steps).current).toBe(true);
+  return { home, service: hostBootService(steps) };
+}
+
+describe("starting the backend when the host boots", () => {
+  it("starts the backend in a user service that systemd runs without a login", () => {
+    const { home, service } = bootServiceOn({});
+
+    expect(service).toEqual({ ok: true, state: "enabled" });
+    expect(hostLog(home)).toEqual([
+      "loginctl enable-linger",
+      "loginctl show-user",
+      "systemctl --user daemon-reload",
+      "systemctl --user reload-or-restart dure-backend.service",
+      "activate by systemd",
+      "systemctl --user show dure-backend.service --property=ActiveState",
+      "activate by the installer",
+    ]);
+    expect(readlinkSync(join(home, ".config", "systemd", "user", "default.target.wants", "dure-backend.service"))).toBe(
+      "../dure-backend.service",
+    );
+  });
+
+  it("leaves agents alone when the service stops, and never ends them at logout", () => {
+    const { home } = bootServiceOn({});
+    const unit = readFileSync(unitFile(home), "utf8");
+
+    // Agents run in the service's control group.
+    expect(unit).toMatch(/^KillMode=process$/m);
+    // Without lingering, systemd ends every user service at the last logout.
+    expect(unit).toMatch(/^ConditionPathExists=\/var\/lib\/systemd\/linger\/%u$/m);
+    expect(unit).toMatch(/^ExecStart=%h\/\.local\/bin\/dure backend activate$/m);
+    expect(unit).toMatch(/^WantedBy=default\.target$/m);
+  });
+
+  it("names the command that allows it when the host refuses lingering, and starts the backend anyway", () => {
+    const { home, service } = bootServiceOn({ allowLingering: false });
+
+    expect(service).toMatchObject({
+      ok: false,
+      state: "lingering_off",
+      fixCommand: "sudo loginctl enable-linger $USER",
+      detail: "Could not enable linger: Access denied",
+    });
+    expect(hostLog(home).filter((line) => line.startsWith("activate"))).toEqual(["activate by the installer"]);
+    expect(existsSync(unitFile(home))).toBe(true);
+  });
+
+  it("writes no service on a host that did not boot with systemd", () => {
+    const { home, service } = bootServiceOn({ system: "offline" });
+
+    expect(service).toMatchObject({ ok: false, state: "no_systemd", fixCommand: "dure backend activate" });
+    expect(existsSync(join(home, ".config"))).toBe(false);
+    expect(hostLog(home)).toEqual(["activate by the installer"]);
+  });
+
+  it("says so when the service did not start, with systemd's own words", () => {
+    const steps = new Map([
+      ["boot", ["system=degraded", "Linger=yes", "Job for dure-backend.service failed.\u001b[0m", "ActiveState=failed"]],
+    ]);
+
+    expect(hostBootService(steps)).toMatchObject({
+      ok: false,
+      state: "not_started",
+      fixCommand: "systemctl --user status dure-backend",
+      detail: "Job for dure-backend.service failed.[0m",
+    });
   });
 });

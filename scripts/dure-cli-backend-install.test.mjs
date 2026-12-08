@@ -305,12 +305,17 @@ function factsOutput({
 }
 
 /** What the host prints for a good install; `running` is the backend after activation. */
-function installOutput({ running = `${INSTALL_ROOT}/versions/${BUILD_ID}/bin/dure-control-plane` } = {}) {
+function installOutput({
+  running = `${INSTALL_ROOT}/versions/${BUILD_ID}/bin/dure-control-plane`,
+  boot = ["system=running", "Linger=yes", "ActiveState=active"],
+} = {}) {
   return [
     `${STEP} extract`,
     `${STEP} backup`,
     `${STEP} install`,
     json({ schemaVersion: 1, buildId: BUILD_ID, installRoot: INSTALL_ROOT }),
+    `${STEP} boot`,
+    ...boot,
     `${STEP} activate`,
     "(node:42) ExperimentalWarning: a warning on stderr",
     json({ status: "ready", authority: { backendId: "dure-local", generation: GENERATION } }),
@@ -479,6 +484,7 @@ describe("dure backend install", () => {
       release: { version: VERSION, package: DEB },
       previousRelease: null,
       cli: { buildId: BUILD_ID },
+      startAtBoot: { ok: true, state: "enabled" },
       profile: { id: "vm-1", expected: { generation: GENERATION } },
     });
     expect(report.readiness).toEqual({
@@ -503,6 +509,31 @@ describe("dure backend install", () => {
     expect(formatBackendInstallReport(report)).toContain(`Not ready yet on ${HOST.id}`);
     expect(profiles()).toEqual(["other", "vm-1"]);
     expect(readdirSync(temporaryRoot)).toEqual([]);
+  });
+
+  it("says whether the backend starts again after a restart, and what to run when it does not", async () => {
+    const started = machine(linuxHost());
+    const refused = machine(
+      linuxHost({
+        install: () =>
+          success(
+            installOutput({
+              boot: ["system=running", "Could not enable linger: Access denied", "Linger=no", "ActiveState=inactive"],
+            }),
+          ),
+      }),
+    );
+
+    const [startedText, refusedText] = [
+      formatBackendInstallReport(await started.run()),
+      formatBackendInstallReport(await refused.run()),
+    ];
+
+    expect(startedText).toContain(`The backend starts again when ${HOST.id} restarts`);
+    expect(refusedText).toContain(`The backend does not start again when ${HOST.id} restarts`);
+    expect(refusedText).toContain("sudo loginctl enable-linger $USER");
+    expect(refusedText).toContain("Could not enable linger: Access denied");
+    expect(refused.profiles()).toEqual(["other", "vm-1"]);
   });
 
   it("streams nothing to the host when the package is not signed with the release key", async () => {
