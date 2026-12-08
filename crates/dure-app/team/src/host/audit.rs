@@ -291,6 +291,8 @@ pub(super) fn witnessed(
             let denied = match refusal {
                 None => None,
                 Some(Refusal::Denied(reason)) => Some(Denial::of(*reason)),
+                // A backend that speaks of an agent that runs on another.
+                Some(Refusal::WrongHome) => Some(Denial::wrong_home()),
                 // Refused for what it said, not for who asked: nothing to
                 // audit.
                 Some(_) => return Vec::new(),

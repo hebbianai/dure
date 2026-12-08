@@ -1049,6 +1049,30 @@ fn a_backend_that_speaks_for_an_agent_that_is_not_its_own_is_recorded() {
     }
 }
 
+/// So is a backend that says who manages an agent that runs on another one.
+#[test]
+fn a_backend_that_speaks_of_an_agent_on_another_one_is_recorded() {
+    let mut world = general();
+    let bot = world.register("prn-theo", "bot", None);
+    let mut from = world.host.audit().len();
+    let chain = Command::SetManagers {
+        agent: bot.clone(),
+        managers: Vec::new(),
+    };
+    let elsewhere = caller_at("prn-theo", "home-stolen");
+    assert_eq!(
+        world.host.run(&world.policy, &elsewhere, &chain),
+        Err(Refusal::WrongHome)
+    );
+    let entry = world.host.audit().pop().expect("an entry");
+    assert_eq!(recorded(&world, &mut from).len(), 1);
+    assert_eq!(
+        entry.record.denied,
+        Some(Denial::try_from("wrong_home".to_string()).expect("valid"))
+    );
+    assert_eq!(entry.record.resource.id.as_str(), bot.as_str());
+}
+
 /// A search of everything is recorded when there is something its asker
 /// reads, and by nothing else: not by their place in the organization.
 #[test]
