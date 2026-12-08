@@ -429,8 +429,9 @@ fn an_old_control_thread_does_not_delete_the_registration_that_replaced_it() {
         "재등록은 자리를 대신할 뿐 하나로 남아야 한다"
     );
 
+    // The old thread woke up when its connection was replaced, and had nothing of
+    // its own to remove.
     drop(stale);
-    // The old thread wakes up now and has nothing of its own to remove.
     thread::sleep(Duration::from_millis(150));
     assert_eq!(
         relay.live_hub_count(),
@@ -716,6 +717,39 @@ fn a_new_registration_closes_the_connection_it_replaces() {
     assert!(closed_within(&mut replaced, Duration::from_secs(5)));
     assert!(!closed_within(&mut current, Duration::from_millis(200)));
     assert_eq!(relay.live_hub_count(), 1);
+}
+
+/// When the relay gives up a control connection, the hub hears of it, also while
+/// a pair made through that connection lives on. A hub that doesn't would believe
+/// it is registered and not dial again.
+#[test]
+fn a_control_connection_the_relay_gives_up_is_closed_while_its_pair_lives() {
+    let (endpoint, relay) = start_relay_with(RelayLimits::default());
+    let mut control = register_control(&endpoint, "server-given-up", &hub_identity());
+    let mut phone = dial(&endpoint, "server-given-up");
+    let event: RelayControlEvent = read_frame(&mut control).expect("incoming");
+    let RelayControlEvent::Incoming { connection_id } = event else {
+        panic!("expected a client, not {event:?}");
+    };
+    let mut hub_end = connect(
+        &endpoint,
+        RelayRole::HubData,
+        "server-given-up",
+        Some(connection_id),
+    );
+    for end in [&mut phone, &mut hub_end] {
+        let answer: RelayAnswer = read_frame(end).expect("paired");
+        assert_eq!(answer, RelayAnswer::Paired);
+    }
+
+    // A hub has nothing to say here, so this ends the connection.
+    control.write_all(b"?").expect("writes");
+
+    assert!(closed_within(&mut control, Duration::from_secs(5)));
+    assert!(wait_until(|| relay.live_hub_count() == 0));
+    hub_end.write_all(b"still").expect("the hub's side is open");
+    let mut heard = [0u8; 5];
+    phone.read_exact(&mut heard).expect("the pair lives on");
 }
 
 /// A relay with no room for another computer keeps serving the ones it has.

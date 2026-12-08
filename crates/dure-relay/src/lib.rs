@@ -400,6 +400,9 @@ fn serve_hub_control(stream: TcpStream, server_id: &str, relay: &Arc<Relay>, dea
         while is_quiet(&stream) && control.send(&RelayControlEvent::Ping).is_ok() {}
     }
     remove_live(relay, server_id, generation);
+    // Dropping the socket isn't enough: the clients this connection brought hold
+    // on to `control` for as long as their pairs live.
+    control.close();
 }
 
 /// Wait for one ping interval. `false` when the connection is over.
