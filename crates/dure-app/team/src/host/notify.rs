@@ -305,11 +305,12 @@ impl Draft<'_> {
         if !wanted {
             return false;
         }
-        // An alert to the person whose request it is costs nobody: they
-        // asked. Any other uses the alerts of the person whose request it
-        // is, whoever wrote the message.
-        let charged = reach_used(sender, Some(person)).filter(|charged| *charged != person);
-        if let Some(charged) = charged {
+        // What is wholly the alerted person's own request costs nobody.
+        // Any other alert is paid for by the person whose backend sent the
+        // message, on whoever's request: never by the person a delivery
+        // names, which is that backend's own word.
+        let sending = self.host.sent_by(sender);
+        if let Some(charged) = reach_used(sender, &sending, Some(person)).by() {
             let gate = self.gate(&MEMBER_ALERTS, Some(charged), None);
             if !self.admission(&gate, 1).is_accepted() {
                 return false;

@@ -827,9 +827,14 @@ fn one_person_s_requests_raise_only_so_many_alerts() {
         [format!("prn-mina general {seq} mention")]
     );
     assert_eq!(used(&world), 3);
-    // Theo's bot answers her on her request. An alert to the person whose
-    // request it is costs nobody: she asked. It is not counted against
-    // her, and is not stopped though her alerts are used up.
+    // What Theo's bot writes on her request is paid for by Theo, whose
+    // backend sends it: her alerts are used up, and it alerts all the
+    // same. Which request a message is for is the sending backend's own
+    // word, so naming hers moves no cost onto her.
+    let theirs = |world: &World| {
+        let key = CounterKey::of(&MEMBER_ALERTS, Some(&principal("prn-theo")), None);
+        world.host.counter(&key).map_or(0, |counter| counter.count)
+    };
     let bot = world.register("prn-theo", "bot", None);
     world.seat("prn-theo", "general", &bot).expect("seated");
     world.post("prn-mina", "general", None, "bot, a word", &[&bot]);
@@ -843,15 +848,24 @@ fn one_person_s_requests_raise_only_so_many_alerts() {
         alerted(&world, &mut seen),
         [format!("prn-mina general {seq} mention")]
     );
-    assert_eq!(used(&world), 3);
-    // What it writes to someone else on her request is hers to pay for,
-    // and she has none left.
     let onward = world.message("general", None, "Zoe, Mina asks", &[&zoe]);
+    let seq = match world.as_agent("prn-theo", "bot", NOW, onward) {
+        Ok(Reply::Posted { seq, .. }) => seq,
+        other => panic!("posted: {other:?}"),
+    };
+    assert_eq!(
+        alerted(&world, &mut seen),
+        [format!("prn-zoe general {seq} mention")]
+    );
+    assert_eq!((used(&world), theirs(&world)), (3, 2));
+    // The bot naming Theo himself on her request is no request of his
+    // own: he pays for that one too.
+    let to_theo = world.message("general", None, "Theo, Mina asks", &[&theo]);
     world
-        .as_agent("prn-theo", "bot", NOW, onward)
+        .as_agent("prn-theo", "bot", NOW, to_theo)
         .expect("posted");
-    assert!(alerted(&world, &mut seen).is_empty());
-    assert_eq!(used(&world), 3);
+    assert_eq!(alerted(&world, &mut seen).len(), 1);
+    assert_eq!((used(&world), theirs(&world)), (3, 3));
     // Theo has his own count, and the next minute is a new one for her.
     world.post("prn-theo", "general", None, "Zoe?", &[&zoe]);
     assert_eq!(alerted(&world, &mut seen).len(), 1);

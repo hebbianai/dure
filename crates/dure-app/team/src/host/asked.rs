@@ -117,6 +117,14 @@ impl Host<'_> {
         }
     }
 
+    /// The person whose backend sent a message: its author, or the owner
+    /// of the agent that wrote it. Read from the host's own facts, not
+    /// from what the message says of whose request it is.
+    pub(super) fn sent_by(&self, sender: &Sender) -> PrincipalId {
+        self.owner_of(&sender.author)
+            .unwrap_or_else(|| sender.author.clone())
+    }
+
     /// The person an agent belongs to.
     pub(super) fn owner_of(&self, agent: &PrincipalId) -> Option<PrincipalId> {
         self.facts.principal(agent).and_then(|facts| facts.owner)
