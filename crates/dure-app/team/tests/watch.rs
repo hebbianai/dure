@@ -54,6 +54,10 @@ fn told(event: &Event) -> String {
                 .collect();
             format!("reacted {conversation} {seq} [{}]", kinds.join(" "))
         }
+        Event::Purged {
+            conversation,
+            through,
+        } => format!("purged {conversation} through {through}"),
         Event::Entered {
             conversation,
             principal,

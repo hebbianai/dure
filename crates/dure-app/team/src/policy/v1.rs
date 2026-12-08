@@ -86,6 +86,8 @@ const ACTIONS: &[Row] = &[
     row("file.upload", CONVERSATION).requester().attested(),
     row("conversation.join", CONVERSATION).attested(),
     row("agent.seat.add", CONVERSATION).attested(),
+    // Putting another person in a conversation one is a member of.
+    row("conversation.member.add", CONVERSATION).attested(),
     // Specified, and in no role yet: nobody can export until a role
     // carries it.
     row("conversation.export", CONVERSATION)
@@ -199,6 +201,7 @@ const ROLES: &[RoleDef<'static>] = &[
             "conversation.leave",
             "file.upload",
             "agent.seat.add",
+            "conversation.member.add",
             "message.edit_own",
             "message.delete_own",
         ],
@@ -212,6 +215,8 @@ const ROLES: &[RoleDef<'static>] = &[
             "file.read",
             "milestone.read",
             "agent.presence.read",
+            // Put there by someone else, they are not kept there.
+            "conversation.leave",
         ],
     ),
     // An organization owner who is in the conversation: the role counts only
