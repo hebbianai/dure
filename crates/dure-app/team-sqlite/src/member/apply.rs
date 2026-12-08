@@ -28,10 +28,11 @@ pub(crate) fn write(
             .add_principal(&person.id, facts)
             .and_then(|()| writer.add_person(person)),
         Change::AddDevice(device) => writer.put_device(device),
+        // A change to a row the rules read in the same state: one that is not
+        // there refuses the whole transition, as the in-memory host does.
         Change::UseDevice { device, uses } => {
-            // As the in-memory host: a device not on record is left alone.
             let values = params![device.as_str(), bound(*uses)];
-            sql::USE_DEVICE.write(connection, values).map(drop)
+            sql::USE_DEVICE.write_one(connection, values)
         }
         Change::CertifyDevice(certificate) => {
             let values = params![certificate.statement.device.as_str(), json(certificate)?];

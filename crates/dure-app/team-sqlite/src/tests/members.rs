@@ -285,15 +285,10 @@ fn transitions() -> Vec<Vec<Change>> {
         }],
         vec![
             let_in(2, "prn-theo", 2, member_role()),
-            // Theo's device said hello three times; a device the host never
-            // had changes nothing.
+            // Theo's device said hello three times.
             Change::UseDevice {
                 device: device_id("mdev-theo"),
                 uses: 3,
-            },
-            Change::UseDevice {
-                device: device_id("mdev-none"),
-                uses: 5,
             },
         ],
         vec![
@@ -698,4 +693,108 @@ async fn whoever_runs_the_organization_is_told_what_to_do() {
         effects: vec![close("mdev-two")],
     };
     assert_eq!(*told.lock().expect("told"), vec![stored, closed]);
+}
+
+/// Harbor as founded by the first transition, in the store and in memory.
+async fn founded(directory: &tempfile::TempDir) -> (TeamStore, MemoryHost) {
+    let founding = transitions().into_iter().next().expect("a founding");
+    let mut memory = MemoryHost::empty(org(HARBOR));
+    memory.apply(founding.clone());
+    let made = TeamStore::found(directory.path(), org(HARBOR), quiet_ports(), move |_, _| {
+        Served {
+            answer: Ok(()),
+            changes: founding,
+            effects: Vec::new(),
+        }
+    });
+    let (store, ()) = made.await.expect("stored").expect("founded");
+    (store, memory)
+}
+
+/// The rules change a row only after reading it in the same state, so a
+/// change to a row that is not there is a fault. The store and the
+/// in-memory host both refuse it, and the store keeps nothing of its
+/// transition.
+#[tokio::test]
+async fn a_change_to_a_row_that_is_not_there_is_refused_by_both() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let (store, memory) = founded(&directory).await;
+    let nobody = device("mdev-nobody", "prn-nobody", 77);
+    let missing = [
+        Change::UseDevice {
+            device: nobody.id.clone(),
+            uses: 1,
+        },
+        Change::CertifyDevice(certificate(&nobody)),
+        Change::PutInvite(invite("inv-nobody", 78, NOW + DAY)),
+        Change::SetJoin {
+            principal: principal("prn-nobody"),
+            join: Box::new(join("inv-nobody", "prn-nobody", 79, false)),
+        },
+    ];
+    for change in missing {
+        let transition = vec![person("prn-kept", 80, member_role(), None), change.clone()];
+        let refused = stored(&store, transition).await;
+        assert!(
+            matches!(refused, Err(StoreError::Conflict(_))),
+            "{refused:?}"
+        );
+        let kept = look(&store, |store| store.person_record(&principal("prn-kept")));
+        assert_eq!(kept.await.expect("looked"), None, "{change:?}");
+
+        let mut contract = memory.clone();
+        let applied = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            contract.apply(vec![change]);
+        }));
+        assert!(applied.is_err(), "the in-memory host took it");
+    }
+}
+
+/// A key numbered `number`, canonical and of no small order.
+fn numbered_key(number: u16) -> PublicKey {
+    let mut bytes = [0x33; 32];
+    bytes[..2].copy_from_slice(&number.to_le_bytes());
+    bytes[31] = 0x21;
+    PublicKey::from_bytes(bytes).expect("a key like any other")
+}
+
+/// The core counts an invite spent at its tenth hello, and so do the index
+/// of open invites and the count that reads it: a query that named another
+/// number could not read that index.
+#[test]
+fn an_invite_is_spent_where_the_core_says() {
+    let spent = format!("hellos < {MAX_INVITE_HELLOS}");
+    let schema = include_str!("../member/schema.sql");
+    assert!(schema.contains(&spent), "the index says another number");
+    let counted = crate::member::statement::OPEN_INVITES.sql();
+    assert!(counted.contains(&spent), "the count says another number");
+}
+
+/// Counting the open invites costs the same however many spent ones are
+/// kept: an invite that met its hellos is out of the index the count reads.
+#[tokio::test]
+async fn counting_open_invites_costs_the_same_however_many_are_spent() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let (store, _) = founded(&directory).await;
+    let spent = |from: u16, to: u16| -> Vec<Change> {
+        (from..to)
+            .map(|number| {
+                let mut invite = invite(&format!("inv-spent-{number:05}"), 0, NOW + DAY);
+                invite.statement.statement.key = numbered_key(number);
+                invite.hellos = MAX_INVITE_HELLOS;
+                add_invite(invite)
+            })
+            .collect()
+    };
+    let work = || {
+        store.with(|harbor| {
+            let values = rusqlite::params![NOW, 1_000];
+            let counted = crate::member::statement::OPEN_INVITES;
+            counted.work(&harbor.connection, values).expect("counted")
+        })
+    };
+    stored(&store, spent(0, 10)).await.expect("stored");
+    let few = work().await;
+    stored(&store, spent(10, 2_000)).await.expect("stored");
+    assert_eq!(work().await, few);
 }
