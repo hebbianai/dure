@@ -40,6 +40,8 @@ pub enum Unverified {
     /// The certificate gives the owner's role to another key, or the
     /// owner's key another role.
     OwnerRole,
+    /// It is a member's certificate, and not the owner's.
+    NotTheOwner,
     /// The message names another person as its author.
     OtherAuthor,
     /// The person did not sign the departure themselves, nor did the owner,
@@ -79,8 +81,12 @@ impl Trust<'_> {
 
         // The device that posted it is the author's too, so nobody edits a
         // message into being theirs.
-        self.device(member, author.devices, &written.name.device)?;
-        let key = self.device(member, author.devices, &signature.version.by)?;
+        let posted_with = self.device(member, author.devices, &written.name.device)?;
+        let key = if signature.version.by == written.name.device {
+            posted_with
+        } else {
+            self.device(member, author.devices, &signature.version.by)?
+        };
         let input = written
             .signing_input(self.organization, &signature.version)
             .ok_or(Unverified::Version)?;
@@ -90,8 +96,10 @@ impl Trust<'_> {
 
         if let Some(departure) = author.departure {
             self.departure(&member.principal, &member.person_key, departure)?;
-            let signed_at_ms = signature.version.edited_at_ms.unwrap_or(written.sent_at_ms);
-            if signed_at_ms > departure.statement.at_ms {
+            // Every time they signed counts. An edit dated back does not take
+            // the message it is on back with it.
+            let sent_at_ms = Some(written.sent_at_ms);
+            if sent_at_ms.max(signature.version.edited_at_ms) > Some(departure.statement.at_ms) {
                 return Err(Unverified::AfterDeparture);
             }
         }
@@ -109,6 +117,17 @@ impl Trust<'_> {
         let as_owner = member.role.as_str() == role::ORGANIZATION_OWNER;
         if is_owner != as_owner {
             return Err(Unverified::OwnerRole);
+        }
+        Ok(())
+    }
+
+    /// Checks a certificate that a host says is the owner's. Any member's
+    /// holds under the owner's key, so whether one holds does not say whose
+    /// it is.
+    pub fn owner(&self, certificate: &MemberCertificate) -> Result<(), Unverified> {
+        self.member(certificate)?;
+        if &certificate.statement.person_key != self.owner_key {
+            return Err(Unverified::NotTheOwner);
         }
         Ok(())
     }

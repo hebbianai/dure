@@ -1,6 +1,7 @@
 //! The bytes a key signs or a hash covers.
 
 use std::collections::BTreeSet;
+use std::fmt;
 
 use sha2::{Digest, Sha256};
 
@@ -49,8 +50,16 @@ impl Purpose {
 ///
 /// Every part is written as its length, a big-endian `u32`, and its bytes.
 /// So no two lists of fields give the same bytes.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct SigningInput(Vec<u8>);
+
+/// Its bytes are never printed: a hello's hold what one live session
+/// exported.
+impl fmt::Debug for SigningInput {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "SigningInput(<{} bytes>)", self.0.len())
+    }
+}
 
 impl SigningInput {
     pub(super) fn new(purpose: Purpose) -> Self {

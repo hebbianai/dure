@@ -49,7 +49,7 @@ fn check_name(what: &'static str, value: &str) -> Result<(), InvalidToken> {
 
 /// A handle is typed after an `@`: lowercase letters, digits, `-` and `_`,
 /// starting with a letter or digit. It holds nothing that ends a sentence
-/// and no two letters that look alike, so `@mina` names one person.
+/// and no letter of another script that looks like one of these.
 const MAX_HANDLE_BYTES: usize = 32;
 
 fn check_handle(what: &'static str, value: &str) -> Result<(), InvalidToken> {
