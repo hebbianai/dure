@@ -5,6 +5,48 @@ use tauri::Manager;
 mod quit_confirmation;
 
 #[cfg(target_os = "macos")]
+#[path = "quit_request.rs"]
+pub(crate) mod quit_request;
+
+/// Why the app process is ending.
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(
+    tag = "cause",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub(crate) enum ExitCause {
+    /// Quit was confirmed in the app.
+    Quit,
+    /// The app is relaunching itself, for example after an update.
+    Restart,
+    WindowsClosed,
+    /// The system ended the app without an `ExitRequested`: another process
+    /// asked it to quit, or the login session is ending.
+    QuitRequested {
+        #[cfg(target_os = "macos")]
+        requested_by: Vec<quit_request::RequestingProcess>,
+    },
+}
+
+impl ExitCause {
+    fn of_allowed_request(code: Option<i32>) -> Self {
+        match code {
+            Some(tauri::RESTART_EXIT_CODE) => Self::Restart,
+            Some(_) => Self::Quit,
+            None => Self::WindowsClosed,
+        }
+    }
+
+    pub(crate) fn outside_request() -> Self {
+        Self::QuitRequested {
+            #[cfg(target_os = "macos")]
+            requested_by: quit_request::requested_by(),
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
 #[derive(Clone, serde::Deserialize)]
 pub(crate) struct QuitConfirmationCopy {
     #[serde(rename = "app.quit.title")]
@@ -85,6 +127,7 @@ enum ExitPhase {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct DurableWindowExitCoordinator {
     phase: ExitPhase,
+    allowed: Option<ExitCause>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -112,6 +155,14 @@ fn reveal_window<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
 
 impl DurableWindowExitCoordinator {
     fn decide(&mut self, requested_code: Option<i32>, window_count: usize) -> ExitDecision {
+        let decision = self.next_decision(requested_code, window_count);
+        if decision == ExitDecision::Allow {
+            self.allowed = Some(ExitCause::of_allowed_request(requested_code));
+        }
+        decision
+    }
+
+    fn next_decision(&mut self, requested_code: Option<i32>, window_count: usize) -> ExitDecision {
         if requested_code == Some(tauri::RESTART_EXIT_CODE) {
             return ExitDecision::Allow;
         }
@@ -133,6 +184,13 @@ impl DurableWindowExitCoordinator {
             } if requested_code != Some(code) => ExitDecision::Reissue(code),
             ExitPhase::Idle | ExitPhase::ClosingWindows { .. } => ExitDecision::Allow,
         }
+    }
+
+    /// Why the process is ending, once `RunEvent::Exit` arrives.
+    pub(crate) fn exit_cause(&mut self) -> ExitCause {
+        self.allowed
+            .take()
+            .unwrap_or_else(ExitCause::outside_request)
     }
 
     pub(crate) fn handle<R: tauri::Runtime>(
@@ -285,6 +343,34 @@ mod tests {
             coordinator.decide(Some(tauri::RESTART_EXIT_CODE), 2),
             ExitDecision::Allow
         );
+    }
+
+    #[test]
+    fn the_allowed_request_names_what_ended_the_app() {
+        for (requests, cause) in [
+            (vec![(Some(0), 2), (None, 0), (Some(0), 0)], ExitCause::Quit),
+            (
+                vec![(Some(tauri::RESTART_EXIT_CODE), 2)],
+                ExitCause::Restart,
+            ),
+            (vec![(None, 0)], ExitCause::WindowsClosed),
+        ] {
+            let mut coordinator = DurableWindowExitCoordinator::default();
+            for (code, window_count) in requests {
+                coordinator.decide(code, window_count);
+            }
+            assert_eq!(coordinator.exit_cause(), cause);
+        }
+    }
+
+    #[test]
+    fn an_exit_nobody_allowed_is_an_outside_request() {
+        let mut coordinator = DurableWindowExitCoordinator::default();
+        assert_eq!(coordinator.exit_cause(), ExitCause::outside_request());
+
+        // Quit was asked for in the app, but its windows were still open.
+        assert_eq!(coordinator.decide(Some(0), 1), ExitDecision::CloseWindows);
+        assert_eq!(coordinator.exit_cause(), ExitCause::outside_request());
     }
 
     #[cfg(target_os = "macos")]
