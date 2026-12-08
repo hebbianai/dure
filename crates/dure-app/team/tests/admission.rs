@@ -253,6 +253,9 @@ fn the_narrowest_limit_set_is_the_one_that_holds() {
         loop {
             let message = world.message(channel, None, "again", &[]);
             match world.as_agent(owner, name, now, message) {
+                // A limit that never holds is a failure, not a test that
+                // never ends.
+                Ok(_) if count >= 10 * AGENT_POSTS.default.max => panic!("never limited"),
                 Ok(_) => count += 1,
                 Err(LinkRefusal::Host(Refusal::Limited { .. })) => return count,
                 Err(other) => panic!("a post or a limit: {other:?}"),

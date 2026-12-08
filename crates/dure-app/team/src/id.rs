@@ -195,6 +195,12 @@ token!(
     check_id
 );
 token!(
+    /// One file received for a conversation.
+    AttachmentId,
+    "attachmentId",
+    check_id
+);
+token!(
     /// One turn of an agent, as the session host that runs it names it.
     TurnId,
     "turnId",

@@ -138,11 +138,7 @@ fn start_with(
     gate: Arc<dyn TeamGate>,
     clocks: Clocks,
 ) {
-    let limits = LinkLimits {
-        places: PLACES,
-        pre_auth: clocks.hello,
-        pairing: clocks.pairing,
-    };
+    let limits = LinkLimits::new(PLACES, clocks.hello, clocks.pairing);
     let serve = move |paired, connection: ConnectionRegistration| {
         serve(paired, &connection, Arc::clone(&tls), gate.as_ref(), clocks);
     };

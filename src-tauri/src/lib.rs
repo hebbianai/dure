@@ -115,6 +115,10 @@ mod server;
 mod share;
 mod shell_corner;
 mod shell_words;
+// A team member device: its keys, where they are kept and what it records of
+// each organization (#1422). The device client and the team commands are its
+// callers; until they land, this surface is the library's.
+pub mod team;
 mod telemetry;
 mod traffic_lights;
 mod window_resize;

@@ -1268,7 +1268,7 @@ checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
 name = "hmux-client"
-version = "0.2.99"
+version = "0.2.100"
 dependencies = [
  "dirs",
  "fs2",
@@ -1289,7 +1289,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-host"
-version = "0.2.99"
+version = "0.2.100"
 dependencies = [
  "fs2",
  "hmux-local-platform",
@@ -1302,7 +1302,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-local-platform"
-version = "0.2.99"
+version = "0.2.100"
 dependencies = [
  "hmux-session-protocol",
  "libc",
@@ -1311,7 +1311,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-runtime-contract"
-version = "0.2.99"
+version = "0.2.100"
 dependencies = [
  "hmux-session-protocol",
  "serde",
@@ -1320,7 +1320,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-session-protocol"
-version = "0.2.99"
+version = "0.2.100"
 dependencies = [
  "base64 0.23.1",
  "hebbian-agent-provider",
@@ -3073,7 +3073,7 @@ dependencies = [
 
 [[package]]
 name = "terminal-state-protocol"
-version = "0.2.99"
+version = "0.2.100"
 dependencies = [
  "prost",
 ]

@@ -48,8 +48,8 @@ fn a_person_of_one_organization_does_nothing_in_another() {
         world.host.run(&world.policy, &caller("prn-ines"), &post),
         Err(Refusal::Denied(DenyReason::UnknownPrincipal))
     );
-    // The same holds for watching Harbor's log, for a read mark there and
-    // for its limits.
+    // The same holds for watching Harbor's log, for a read mark, a
+    // reaction and a file there, and for its limits.
     let watch = Query::Watch {
         after: 0,
         limit: 10,
@@ -63,12 +63,37 @@ fn a_person_of_one_organization_does_nothing_in_another() {
             conversation: conversation("general"),
             seq: 1,
         },
+        Command::React {
+            conversation: conversation("general"),
+            seq: 1,
+            emoji: "👍".to_string(),
+            on: true,
+        },
+        Command::Upload {
+            conversation: conversation("general"),
+            name: "plan.png".to_string(),
+            received: dure_team::file::Received {
+                media_type: "image/png".to_string(),
+                bytes: 1,
+                sha256: "ab".repeat(32),
+            },
+            client_id: dure_team::id::ClientId::new("u-1").expect("valid"),
+        },
         Command::SetLimit {
             limit: dure_team::id::LimitKind::new("agent.posts").expect("valid"),
             place: dure_team::admission::LimitPlace::Organization,
             to: None,
         },
     ];
+    let file = Query::Attachment {
+        conversation: conversation("general"),
+        seq: 1,
+        attachment: dure_team::id::AttachmentId::new("att-1").expect("valid"),
+    };
+    assert_eq!(
+        world.host.ask(&world.policy, &caller("prn-ines"), &file),
+        Err(Refusal::Denied(DenyReason::UnknownPrincipal))
+    );
     for command in outside {
         assert_eq!(
             world.host.run(&world.policy, &caller("prn-ines"), &command),
@@ -194,6 +219,7 @@ fn a_personal_organization_holds_its_person_and_their_agents_and_nobody_else() {
         thread: None,
         body: "what next?".to_string(),
         mentions: vec![lead],
+        attachments: Vec::new(),
         client_id: dure_team::id::ClientId::new("c-1").expect("valid"),
     };
     assert_eq!(
@@ -217,6 +243,7 @@ fn a_personal_organization_holds_its_person_and_their_agents_and_nobody_else() {
         thread: Some(1),
         body: "the tests".to_string(),
         mentions: Vec::new(),
+        attachments: Vec::new(),
         client_id: dure_team::id::ClientId::new("c-2").expect("valid"),
     };
     assert_eq!(

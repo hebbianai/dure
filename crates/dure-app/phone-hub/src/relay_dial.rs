@@ -22,6 +22,8 @@
 //! 토큰도, 세션 목록도, 개인키도 가지 않는다 — 그것들은 폰과 이 프로세스 사이의
 //! TLS 안에서만 흐르고, 그 TLS 는 릴레이를 **통과**할 뿐이다.
 
+mod redial;
+
 use super::devices::DeviceRegistry;
 use super::identity::HubCertificate;
 use super::server::{
@@ -33,14 +35,15 @@ use dure_hub_protocol::relay::{
     MAX_RELAY_FRAME_BYTES, RELAY_PROTOCOL_VERSION, RelayAnswer, RelayChallenge, RelayControlEvent,
     RelayHello, RelayProof, RelayRole, decode_nonce, encode_bytes, registration_transcript,
 };
+use redial::{REDIAL, Redial, RedialTimes, RoundEnd};
 use ring::rand::SystemRandom;
 use ring::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair};
 use serde::{Deserialize, Serialize};
 use std::io::Write as _;
 use std::net::TcpStream;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// 등록을 마치기까지 기다리는 시간.
 pub(super) const REGISTER_TIMEOUT: Duration = Duration::from_secs(15);
@@ -52,43 +55,12 @@ pub(super) const REGISTER_TIMEOUT: Duration = Duration::from_secs(15);
 /// 생긴다. 두 번까지 봐주고 세 번째에 다시 붙는다.
 const CONTROL_SILENCE_LIMIT: Duration = Duration::from_secs(180);
 
-/// 재연결 사이의 첫 대기. 실패할 때마다 두 배가 되어 [`MAX_BACKOFF`] 에서 멈춘다.
-///
-/// 지수 후퇴를 쓰는 이유: 릴레이가 내려가 있으면 이 노트북만 붙는 것이 아니다.
-/// 고정 간격으로 모두가 재시도하면 릴레이가 올라오는 순간 전부가 동시에 온다.
-const FIRST_BACKOFF: Duration = Duration::from_secs(1);
-const MAX_BACKOFF: Duration = Duration::from_secs(60);
-
 /// 릴레이를 통해 동시에 서빙하는 폰 수의 상한.
 ///
 /// 리스너의 `MAX_CONNECTIONS` 와 같은 값이고 같은 이유다 — 이쪽은 소켓을 받는
 /// 대신 걸어 나가지만, 아직 아무것도 증명하지 않은 상대 때문에 스레드가 생긴다는
 /// 점은 같다. 폰 몇 대를 상정한 값이지 성능 손잡이가 아니다.
 const MAX_RELAY_CONNECTIONS: usize = 8;
-
-/// 다음 대기 시간. 두 배로 늘리되 상한을 넘지 않는다.
-#[must_use]
-pub fn next_backoff(current: Duration) -> Duration {
-    current.saturating_mul(2).min(MAX_BACKOFF)
-}
-
-/// 이번 바퀴가 끝난 뒤의 대기 시간.
-///
-/// **등록까지 갔으면 처음으로 돌아간다.** 그 경로가 살아 있다는 것이 증명됐으므로
-/// 그 뒤의 끊김은 새로 시작하는 것과 같다.
-///
-/// 이 판단을 `run_once` 의 반환값에 걸면 절대 되돌지 않는다 — 그 함수가 `Ok` 를
-/// 돌려주는 것은 멈추라는 깃발을 봤을 때뿐이고, 평범한 끊김은 전부 `Err` 로
-/// 나온다. 그러면 하루에 몇 번 끊기는 네트워크에서 대기가 상한(60초)까지 올라가고,
-/// 그 뒤로는 폰이 1분씩 노트북을 못 본다.
-#[must_use]
-fn backoff_after(current: Duration, registered: bool) -> Duration {
-    if registered {
-        FIRST_BACKOFF
-    } else {
-        next_backoff(current)
-    }
-}
 
 /// 화면이 보는 릴레이 상태.
 ///
@@ -116,6 +88,9 @@ pub enum RelayLinkError {
     Protocol(String),
     /// 릴레이가 등록을 거절했다.
     Rejected(String),
+    /// The relay closed the control connection after registering it, as it
+    /// does when another registration of this server id replaces it.
+    Ended,
 }
 
 impl std::fmt::Display for RelayLinkError {
@@ -134,6 +109,7 @@ impl std::fmt::Display for RelayLinkError {
             Self::Rejected(detail) => {
                 write!(formatter, "The relay rejected registration: {detail}")
             }
+            Self::Ended => write!(formatter, "The relay ended the registration"),
         }
     }
 }
@@ -199,6 +175,9 @@ pub struct RelayLink {
     /// 지금 상태를 쓸 자격이 있는 세대.
     current: AtomicUsize,
     connections: Mutex<Option<Arc<LiveConnections>>>,
+    /// How many times the relay accepted a registration of this link.
+    #[cfg(test)]
+    registrations: AtomicUsize,
 }
 
 /// One `start`'s dial thread and the phones it is serving.
@@ -223,12 +202,25 @@ struct PairedService {
 #[derive(Clone, Copy)]
 pub(super) struct LinkLimits {
     /// How many at a time.
-    pub(super) places: usize,
+    places: usize,
     /// How long one has to prove itself, counted from the moment the relay
     /// paired it with this hub.
-    pub(super) pre_auth: Duration,
+    pre_auth: Duration,
     /// How long the relay may take to do that once the hub has dialled.
-    pub(super) pairing: Duration,
+    pairing: Duration,
+    /// When the hub registers again after the relay let it go.
+    redial: RedialTimes,
+}
+
+impl LinkLimits {
+    pub(super) fn new(places: usize, pre_auth: Duration, pairing: Duration) -> Self {
+        Self {
+            places,
+            pre_auth,
+            pairing,
+            redial: REDIAL,
+        }
+    }
 }
 
 pub(super) struct RelayRegistration {
@@ -248,10 +240,10 @@ impl RelayLink {
 
     /// 이 세대의 상태를 기록한다. **지난 세대의 쓰기는 버린다.**
     ///
-    /// 멈춤은 깃발만 세우고 루프는 다음 바퀴에서 본다. 그 "다음 바퀴" 가 최대
-    /// 60초 뒤(후퇴 상한의 `sleep` 안)이거나 180초 뒤(control 침묵 상한의 `read`
-    /// 안)다. 그동안 사용자가 스위치를 다시 켜면 새 루프가 돌고 있는데, 옛 루프가
-    /// 그제서야 깨어나 `RelayStatus::default()` 를 쓴다.
+    /// A stop wakes the loop's wait and closes its control socket, but the loop
+    /// may be connecting, for up to `REGISTER_TIMEOUT`. If the person turns the
+    /// switch on again meanwhile, a new loop runs, and the old one then wakes
+    /// and writes `RelayStatus::default()`.
     ///
     /// 화면이 "꺼짐" 으로 돌아가는 것만이 아니다. `hub_pairing_offer` 가
     /// `registered` 를 보고 QR 에 릴레이 주소를 실을지 정하므로, 그 순간 만든 QR
@@ -282,10 +274,8 @@ impl RelayLink {
 
     /// 돌고 있으면 멈춘다.
     ///
-    /// 깃발만 세운다. 루프는 다음 바퀴에서 본다 — control 소켓의 `read` 안에
-    /// 들어가 있을 수 있고, 그것을 밖에서 깨우려면 소켓을 닫아야 하는데 그
-    /// 손잡이를 여기 두면 이 구조체가 소켓 수명을 알게 된다. 멈춤이 한 바퀴
-    /// 늦는 대가로 소유가 한 곳에 남는다.
+    /// It raises the flag, which also cuts the loop's wait short, and closes the
+    /// control socket the loop may be reading and the phones it serves.
     ///
     /// 세대도 함께 올린다. 늦게 깨어난 옛 루프가 그때부터 아무것도 못 쓴다.
     pub fn stop(&self) {
@@ -377,6 +367,7 @@ pub fn start(
         registry,
         HubServices::catalog_only(source),
         PRE_AUTH_BUDGET,
+        REDIAL,
     );
 }
 
@@ -400,6 +391,7 @@ pub fn start_with_gateway(
         registry,
         services,
         PRE_AUTH_BUDGET,
+        REDIAL,
     );
 }
 
@@ -411,11 +403,11 @@ fn start_inner(
     registry: Arc<DeviceRegistry>,
     services: HubServices,
     pre_auth_budget: Duration,
+    redial_times: RedialTimes,
 ) {
     let limits = LinkLimits {
-        places: MAX_RELAY_CONNECTIONS,
-        pre_auth: pre_auth_budget,
-        pairing: REGISTER_TIMEOUT,
+        redial: redial_times,
+        ..LinkLimits::new(MAX_RELAY_CONNECTIONS, pre_auth_budget, REGISTER_TIMEOUT)
     };
     let serve = move |paired, connection: ConnectionRegistration| {
         // 여기서부터는 리스너가 받은 소켓과 구별되지 않는다.
@@ -474,28 +466,20 @@ pub(super) fn start_link(
         in_flight: Arc::clone(&in_flight),
         limits,
     };
-    // 이번 바퀴에서 등록까지 갔는가.
-    //
-    // 후퇴를 되돌리는 조건이 `run_once` 의 반환값이면 안 된다. 그 함수가 `Ok` 를
-    // 돌려주는 것은 **멈추라는 깃발을 봤을 때뿐**이고, 평범한 끊김은 전부 `Err`
-    // 로 나온다 — 즉 등록에 성공한 뒤 끊겨도 후퇴는 줄지 않고 두 배씩 올라간다.
-    // 하루에 몇 번 끊기는 네트워크에서 대기는 곧 상한(60초)에 붙고, 그 뒤로는
-    // 폰이 1분씩 노트북을 못 본다 — 이 파일이 막겠다고 적어 둔 바로 그 상태다.
-    let registered_once = Arc::new(AtomicBool::new(false));
     let worker_link = Arc::clone(&link);
     let thread = std::thread::spawn(move || {
-        let mut backoff = FIRST_BACKOFF;
+        let mut redial = Redial::new(limits.redial);
         while !stop.is_raised() {
-            registered_once.store(false, Ordering::Release);
+            let mut registered_at = None;
             let outcome = run_once(
                 &stop,
                 &link,
                 generation,
                 &registration,
                 &service,
-                &registered_once,
+                &mut registered_at,
             );
-            if let Err(error) = outcome {
+            if let Err(error) = &outcome {
                 let mut status = link.status();
                 status.registered = false;
                 status.detail = Some(error.to_string());
@@ -504,8 +488,16 @@ pub(super) fn start_link(
             if stop.is_raised() {
                 break;
             }
-            stop.sleep(backoff);
-            backoff = backoff_after(backoff, registered_once.load(Ordering::Acquire));
+            // `run_once` returns `Ok` only for a stop, so whether this round
+            // registered, and for how long, is told apart from its error.
+            let end = match registered_at {
+                None => RoundEnd::Unregistered,
+                Some(at) => RoundEnd::Registered {
+                    lasted: at.elapsed(),
+                    by_relay: matches!(outcome, Err(RelayLinkError::Ended)),
+                },
+            };
+            stop.sleep(redial.wait_after(end));
         }
         link.set_for(generation, RelayStatus::default());
     });
@@ -515,14 +507,15 @@ pub(super) fn start_link(
         .unwrap_or_else(|error| error.into_inner()) = Some(Worker { thread, in_flight });
 }
 
-/// 붙어서 등록하고, 끊길 때까지 폰을 받는다.
+/// 붙어서 등록하고, 끊길 때까지 폰을 받는다. `registered_at` says when the
+/// relay accepted the registration, if it did.
 fn run_once(
     stop: &StopSignal,
     link: &Arc<RelayLink>,
     generation: usize,
     registration: &RelayRegistration,
     service: &PairedService,
-    registered_once: &Arc<AtomicBool>,
+    registered_at: &mut Option<Instant>,
 ) -> Result<(), RelayLinkError> {
     let mut control = connect_within(&registration.endpoint, REGISTER_TIMEOUT)
         .map_err(|error| RelayLinkError::Io(error.to_string()))?;
@@ -567,7 +560,9 @@ fn run_once(
         other => return Err(RelayLinkError::Protocol(format!("{other:?}"))),
     }
 
-    registered_once.store(true, Ordering::Release);
+    *registered_at = Some(Instant::now());
+    #[cfg(test)]
+    link.registrations.fetch_add(1, Ordering::AcqRel);
     {
         let mut status = link.status();
         status.registered = true;
@@ -587,7 +582,14 @@ fn run_once(
         .map_err(|error| RelayLinkError::Io(error.to_string()))?;
 
     while !stop.is_raised() {
-        let event: RelayControlEvent = frame::read(&mut control, MAX_RELAY_FRAME_BYTES)?;
+        let event: RelayControlEvent = match frame::read(&mut control, MAX_RELAY_FRAME_BYTES) {
+            Ok(event) => event,
+            // A clean close between frames: how the relay closes a
+            // registration another one of this server id replaced. A relay
+            // restart or a proxy on the way may close one the same way.
+            Err(FrameError::Closed) => return Err(RelayLinkError::Ended),
+            Err(error) => return Err(error.into()),
+        };
         let RelayControlEvent::Incoming { connection_id } = event else {
             continue;
         };
@@ -744,16 +746,6 @@ mod tests {
     }
 
     #[test]
-    fn backoff_doubles_and_stops_at_the_ceiling() {
-        let mut backoff = FIRST_BACKOFF;
-        for _ in 0..20 {
-            backoff = next_backoff(backoff);
-        }
-        assert_eq!(backoff, MAX_BACKOFF, "상한을 넘지 않는다");
-        assert_eq!(next_backoff(FIRST_BACKOFF), FIRST_BACKOFF * 2);
-    }
-
-    #[test]
     fn a_stored_server_id_survives_a_restart() {
         let root = tempfile::tempdir().unwrap();
         let first = load_or_create_server_id(root.path()).unwrap();
@@ -895,6 +887,7 @@ mod tests {
             registry,
             HubServices::catalog_only(Arc::new(EmptyCatalog)),
             budget,
+            REDIAL,
         );
         wait_registered(&link);
         let fingerprint = certificate.fingerprint();
@@ -1025,32 +1018,183 @@ mod tests {
         second.join();
     }
 
-    /// 등록까지 간 바퀴 뒤에는 대기가 처음으로 돌아간다.
-    ///
-    /// 되돌지 않으면 하루에 몇 번 끊기는 네트워크에서 대기가 상한에 붙고, 그
-    /// 뒤로는 폰이 1분씩 노트북을 못 본다 — 이 파일이 막겠다고 적어 둔 상태다.
+    /// A hub's waits, a hundred times shorter.
+    const QUICK_REDIAL: RedialTimes = RedialTimes {
+        first: Duration::from_millis(10),
+        ceiling: Duration::from_millis(600),
+        replaced_ceiling: Duration::from_secs(3),
+        lasting: Duration::from_millis(300),
+    };
+
+    /// Two running computers with one copied identity, against a real relay
+    /// that ends the registration a newer one of its server id replaces
+    /// (#1412). Each hub reads the relay's close as a replacement, and the two
+    /// settle: a few registrations per replaced ceiling instead of one per
+    /// first wait, and one of them registered nearly all of the time.
     #[test]
-    fn a_registration_that_worked_puts_the_backoff_back_to_the_start() {
-        assert_eq!(backoff_after(Duration::from_secs(32), true), FIRST_BACKOFF);
-        assert_eq!(backoff_after(MAX_BACKOFF, true), FIRST_BACKOFF);
+    fn two_hubs_with_one_identity_settle_at_a_real_relay() {
+        let root = tempfile::tempdir().unwrap();
+        let certificate = Arc::new(load_or_create_certificate(root.path()).unwrap());
+        let server_id = load_or_create_server_id(root.path()).unwrap();
+        let registry = Arc::new(DeviceRegistry::new(root.path()));
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let relay_endpoint = listener.local_addr().unwrap().to_string();
+        let relay = Arc::new(dure_relay::Relay::new());
+        std::thread::spawn(move || dure_relay::serve(&listener, &relay));
+        let hub = || {
+            let link = Arc::new(RelayLink::default());
+            start_inner(
+                &link,
+                RelayRegistration {
+                    endpoint: relay_endpoint.clone(),
+                    server_id: server_id.clone(),
+                    certificate: Arc::clone(&certificate),
+                },
+                server_config(&certificate).unwrap(),
+                Arc::clone(&registry),
+                HubServices::catalog_only(Arc::new(EmptyCatalog)),
+                PRE_AUTH_BUDGET,
+                QUICK_REDIAL,
+            );
+            link
+        };
+        let hubs = [hub(), hub()];
+        let registrations = || {
+            hubs.iter()
+                .map(|hub| hub.registrations.load(Ordering::Acquire))
+                .sum::<usize>()
+        };
+
+        // They settle within about 6 s at these waits (10 minutes at a hub's
+        // own), with some 20 registrations.
+        std::thread::sleep(Duration::from_secs(8));
+        let settled = registrations();
+        let mut held = [0usize; 2];
+        let samples = 240;
+        for _ in 0..samples {
+            for (hub, held) in hubs.iter().zip(&mut held) {
+                *held += usize::from(hub.status().registered);
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let window = registrations() - settled;
+        for hub in &hubs {
+            hub.stop();
+            hub.join();
+        }
+
+        // Every replaced ceiling, the copy that waits takes the route and the
+        // other takes it back: two registrations per 3 s.
+        assert!(
+            window >= 2,
+            "no hub replaced the other in 6 s: the relay keeps both"
+        );
+        assert!(
+            window <= 8,
+            "{window} registrations in 6 s: the hubs keep replacing each other"
+        );
+        let most = held.iter().max().copied().unwrap_or_default();
+        assert!(
+            most >= samples * 9 / 10,
+            "neither hub held the route: {held:?} of {samples}"
+        );
     }
 
-    /// 등록도 못 한 바퀴는 계속 물러난다. 위 시험만 있으면 후퇴가 통째로 사라져도 통과한다.
+    /// A relay stand-in that registers every hub that dials and then ends the
+    /// control connection after 100 ms: with a clean close, or with a reset
+    /// (closed with the hub's proof unread).
+    fn scripted_relay(clean: bool) -> String {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let endpoint = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            for mut control in listener.incoming().flatten() {
+                let registered = frame::read::<RelayHello, _>(&mut control, MAX_RELAY_FRAME_BYTES)
+                    .map_err(RelayLinkError::from)
+                    .and_then(|_| {
+                        write_frame(
+                            &mut control,
+                            &RelayChallenge {
+                                relay_protocol_version: RELAY_PROTOCOL_VERSION,
+                                nonce: dure_hub_protocol::relay::encode_nonce(&[7; 32]),
+                            },
+                        )
+                    })
+                    .and_then(|()| {
+                        if clean {
+                            frame::read::<RelayProof, _>(&mut control, MAX_RELAY_FRAME_BYTES)?;
+                        }
+                        write_frame(&mut control, &RelayControlEvent::Registered)
+                    });
+                std::thread::sleep(Duration::from_millis(100));
+                if registered.is_ok() && clean {
+                    let _ = control.shutdown(std::net::Shutdown::Both);
+                }
+            }
+        });
+        endpoint
+    }
+
+    /// Only a clean close is taken for a replacement. Registrations that each
+    /// end after 100 ms: the hub whose relay closes them cleanly waits up to
+    /// the replaced ceiling, the one whose connection is reset only up to the
+    /// ordinary ceiling, as a flaky network does.
     #[test]
-    fn a_round_that_never_registered_keeps_backing_off() {
-        assert_eq!(
-            backoff_after(Duration::from_secs(4), false),
-            Duration::from_secs(8)
+    fn only_a_clean_close_after_registering_backs_off_past_the_ordinary_ceiling() {
+        let root = tempfile::tempdir().unwrap();
+        let certificate = Arc::new(load_or_create_certificate(root.path()).unwrap());
+        let server_id = load_or_create_server_id(root.path()).unwrap();
+        let registry = Arc::new(DeviceRegistry::new(root.path()));
+        let hub = |endpoint: String| {
+            let link = Arc::new(RelayLink::default());
+            start_inner(
+                &link,
+                RelayRegistration {
+                    endpoint,
+                    server_id: server_id.clone(),
+                    certificate: Arc::clone(&certificate),
+                },
+                server_config(&certificate).unwrap(),
+                Arc::clone(&registry),
+                HubServices::catalog_only(Arc::new(EmptyCatalog)),
+                PRE_AUTH_BUDGET,
+                QUICK_REDIAL,
+            );
+            link
+        };
+        let replaced = hub(scripted_relay(true));
+        let reset = hub(scripted_relay(false));
+        let registrations = |link: &RelayLink| link.registrations.load(Ordering::Acquire);
+
+        // From about 2 s on, the waits after a reset are the ordinary ceiling
+        // (0.6 s), and those after a clean close 1.3 s, 2.6 s and 3 s.
+        std::thread::sleep(Duration::from_millis(2500));
+        let before = [registrations(&replaced), registrations(&reset)];
+        std::thread::sleep(Duration::from_secs(4));
+        let window = [
+            registrations(&replaced) - before[0],
+            registrations(&reset) - before[1],
+        ];
+        for link in [&replaced, &reset] {
+            link.stop();
+            link.join();
+        }
+
+        assert!(
+            window[0] <= 2,
+            "{window:?}: a clean close did not back off past the ordinary ceiling"
         );
-        assert_eq!(backoff_after(MAX_BACKOFF, false), MAX_BACKOFF);
+        assert!(
+            window[1] >= 4,
+            "{window:?}: a reset backed off past the ordinary ceiling"
+        );
     }
 
     /// **늦게 깨어난 옛 루프가 새 링크의 상태를 덮지 못한다.**
     ///
-    /// 멈춤은 깃발만 세우고 루프는 다음 바퀴에서 본다. 그 바퀴가 최대 60초
-    /// (후퇴 상한의 `sleep`) 또는 180초(control 침묵 상한의 `read`) 뒤다. 그
-    /// 사이에 사용자가 스위치를 다시 켜면 — 설정 화면에서 두 번 누르면 되는
-    /// 일이다 — 새 루프가 도는데 옛 루프가 그제서야 깨어나 기본값을 쓴다.
+    /// A stop wakes the loop's wait and closes its control socket, but the
+    /// loop may be connecting, for up to `REGISTER_TIMEOUT`. If the person turns
+    /// the switch on again meanwhile, a new loop runs, and the old one then
+    /// wakes and writes the default.
     ///
     /// 화면이 "꺼짐" 으로 돌아가는 것만이 아니다. `hub_pairing_offer` 가
     /// `registered` 를 보고 QR 에 릴레이 주소를 실을지 정하므로, 그 순간 만든
