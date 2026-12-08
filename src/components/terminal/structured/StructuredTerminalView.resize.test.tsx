@@ -27,6 +27,7 @@ import {
 import {
 	closedRecord,
 	inputReceiptRecord,
+	inputRefusedReceiptRecord,
 	resizeAppliedReceiptRecord,
 	resizeFailureReceiptRecord,
 	resizeHostExitingReceiptRecord,
@@ -953,7 +954,7 @@ describe("StructuredTerminalView resize transaction", () => {
 			() => height,
 		);
 		await waitFor(() => expect(onRecords[0]).toBeTypeOf("function"));
-		expect(mocks.attach.mock.calls[0]?.[0].access).toBe("read_only");
+		expect(mocks.attach.mock.calls[0]?.[0].access).toBe("hidden");
 		await act(async () => {
 			onRecords[0]?.(
 				viewportFrameRecord({ texts: ["hello"] }).buffer as ArrayBuffer,
@@ -1012,7 +1013,7 @@ describe("StructuredTerminalView resize transaction", () => {
 		expect(mocks.detach).toHaveBeenCalledWith(structuredObserverId(1));
 		expect(mocks.attach.mock.calls[1]?.[0]).toMatchObject({
 			sessionId: "session-a",
-			access: "read_only",
+			access: "hidden",
 		});
 		await flushFrames();
 		mocks.send.mockClear();
@@ -1156,6 +1157,91 @@ describe("StructuredTerminalView resize transaction", () => {
 		expect(mocks.attach).toHaveBeenCalledOnce();
 		expect(mocks.detach).not.toHaveBeenCalled();
 	});
+
+	it("hands over a writer that finishes attaching after its desktop hid", async () => {
+		const { onRecords, resolveAttach } = installDeferredAttachMock(
+			1,
+			(_attach, request) => {
+				request.onRecord(
+					viewportFrameRecord({ texts: ["late seed"] }).buffer as ArrayBuffer,
+				);
+				return undefined;
+			},
+		);
+		const view = renderTerminalView();
+		await waitFor(() => expect(onRecords[0]).toBeTypeOf("function"));
+		expect(mocks.attach.mock.calls[0]?.[0].access).toBe("writer");
+		mocks.workspaceActive = false;
+		await act(async () => {
+			view.rerender(terminalElement("session-a"));
+		});
+		expect(mocks.attach).toHaveBeenCalledOnce();
+
+		await act(async () => {
+			onRecords[0]?.(
+				viewportFrameRecord({ texts: ["late seed"] }).buffer as ArrayBuffer,
+			);
+			resolveAttach();
+		});
+		await waitFor(() => expect(mocks.attach).toHaveBeenCalledTimes(2));
+		expect(mocks.attach.mock.calls[1]?.[0].access).toBe("hidden");
+	});
+
+	it.each(["accepted", "refused"] as const)(
+		"settles a hidden writer by its last input, %s",
+		async (answer) => {
+			const onRecords = installAttachMock((_attach, request) => {
+				request.onRecord(
+					viewportFrameRecord({ texts: ["ready"] }).buffer as ArrayBuffer,
+				);
+				return undefined;
+			});
+			const view = renderTerminalView();
+			sizeStructuredHost(view, 380, 400);
+			await waitFor(() =>
+				expect(visibleTerminalText(view.container)).toContain("ready"),
+			);
+			await flushFrames();
+			await settleInitialResize(onRecords[0], 38, 20, {
+				texts: ["ready"],
+				columns: 38,
+			});
+			mocks.send.mockClear();
+			pressEnter(terminalInput(view));
+			const sent = sentRecords("inputIntent");
+			expect(sent.length).toBeGreaterThan(0);
+			mocks.workspaceActive = false;
+			await act(async () => {
+				view.rerender(terminalElement("session-a"));
+			});
+			await flushFrames();
+			expect(mocks.attach).toHaveBeenCalledOnce();
+
+			for (const [index, { metadata }] of sent.entries()) {
+				const refused = answer === "refused" && index === sent.length - 1;
+				await deliverRecord(
+					onRecords[0],
+					refused
+						? inputRefusedReceiptRecord(metadata.recordId)
+						: inputReceiptRecord(metadata.recordId),
+				);
+			}
+			await flushFrames();
+			if (answer === "accepted") {
+				await waitFor(() => expect(mocks.attach).toHaveBeenCalledTimes(2));
+				expect(mocks.attach.mock.calls[1]?.[0].access).toBe("hidden");
+				return;
+			}
+			// A new attachment would erase the notice before anyone saw it.
+			expect(mocks.attach).toHaveBeenCalledOnce();
+			mocks.workspaceActive = true;
+			await act(async () => {
+				view.rerender(terminalElement("session-a"));
+			});
+			await flushFrames();
+			expect(view.container.textContent).toContain("terminal input refused");
+		},
+	);
 
 	it("retires a delayed hidden observer when the desktop reveals again", async () => {
 		const { onRecords, resolveAttach } = installDeferredAttachMock(
