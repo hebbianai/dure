@@ -34,7 +34,7 @@ fn timeline() -> Query {
 fn served(team: &Team, name: &str) -> Vec<Logged> {
     let query = Query::Members {
         after: 0,
-        limit: 100,
+        limit: usize::MAX,
     };
     match team.ask(name, &query) {
         Ok(Answer::Members(page)) => page.entries,
@@ -307,6 +307,40 @@ fn nobody_leaves_in_another_persons_name() {
 
 // ---- several owners
 
+/// The host answers what the rules ask of the log as an app does that read
+/// it from its first entry.
+#[test]
+fn the_host_knows_the_log_as_whoever_replays_it() {
+    let mut team = Team::founded("mina");
+    team.add("ada", "organization.owner");
+    team.add("theo", "organization.member");
+    team.add("vera", "organization.viewer");
+    team.remove("ada", "theo");
+    let leaving = team.leaving("mina");
+    assert_eq!(team.run("mina", &leaving), Ok(Reply::Done));
+    // Someone who waits is on record, and not in the log.
+    let zoe = team.invite_by("ada", "zoe", "organization.member", &[]);
+    team.ask_to_join(&zoe);
+
+    let (host, app): (&dyn Membership, _) = (&team.host, team.log_read_by("vera"));
+    assert_eq!(host.head(), app.head());
+    assert_eq!(app.head().seq, 6);
+    for seq in 0..8 {
+        assert_eq!(host.hash_at(seq), app.hash_at(seq), "{seq}");
+    }
+    for name in ["mina", "ada", "theo", "vera", "zoe"] {
+        let id = team.id(name);
+        assert_eq!(host.person(&id), app.person(&id), "{name}");
+        let key = TestKeys::public(&format!("{name} person"));
+        assert_eq!(host.key_was_given(&key), app.key_was_given(&key), "{name}");
+        assert_eq!(
+            host.has_other_owner(&id),
+            app.has_other_owner(&id),
+            "{name}"
+        );
+    }
+}
+
 #[test]
 fn owners_are_equal_and_one_always_stays() {
     let mut team = Team::founded("mina");
@@ -439,6 +473,10 @@ fn restored() -> (Team, Team, Vec<Logged>) {
     let mut before = Team::founded("mina");
     before.host = older;
     before.people = now.people.clone();
+    // Its apps go on with other names for their keys.
+    for _ in 0..50 {
+        before.next();
+    }
     (before, now, entries)
 }
 
@@ -554,6 +592,10 @@ fn what_a_restored_host_lets_wait_gives_way_to_the_log() {
 
     // Someone else who waits under the handle of a member the log brings back.
     let (mut before, _, entries) = restored();
+    // The host goes on giving ids of its own, and none twice.
+    for index in 0..10 {
+        before.channel("mina", &format!("c-{index}"), Visibility::Private);
+    }
     let mut other = before.invite("other", "organization.member", &[]);
     other.newcomer.display_name = "theo".to_string();
     before.ask_to_join(&other);
@@ -569,6 +611,43 @@ fn what_a_restored_host_lets_wait_gives_way_to_the_log() {
             .handle,
     );
     assert_eq!(holder, Some(before.id("theo")));
+}
+
+/// An id or a key has one owner here, whatever an entry says.
+#[test]
+fn a_host_gives_nobody_an_id_or_a_key_that_is_someone_elses() {
+    let (mut before, now, entries) = restored();
+    let back = extend(&entries[3]);
+    // Whoever came to the restored host first has the id Theo had.
+    let other = before.invite("other", "organization.member", &[]);
+    before.ask_to_join(&other);
+    assert_eq!(before.id("other"), now.id("theo"));
+    assert_eq!(before.run("ada", &back), Err(Refusal::KeyInUse));
+
+    // Or his key, his device's key, or his device's id.
+    for taken in ["theo person", "theo device"] {
+        let (mut before, ..) = restored();
+        for index in 0..10 {
+            before.channel("mina", &format!("c-{index}"), Visibility::Private);
+        }
+        let statement = before.invitation("mina", taken, "organization.member", &[]);
+        let invited = before.invited("mina", "other", taken, statement);
+        assert!(invited.is_ok(), "{taken}");
+        assert_eq!(before.run("ada", &back), Err(Refusal::KeyInUse), "{taken}");
+    }
+    let (mut before, ..) = restored();
+    let mut elsewhere = entries[3].clone();
+    let device = elsewhere.device.as_mut().expect("his device");
+    device.statement.device = before.device("ada");
+    elsewhere.device = Some(support::member::signed(
+        &org(HARBOR),
+        "theo person",
+        device.statement.clone(),
+    ));
+    assert_eq!(
+        before.run("ada", &extend(&elsewhere)),
+        Err(Refusal::KeyInUse)
+    );
 }
 
 #[test]

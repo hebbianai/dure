@@ -2,8 +2,10 @@
 //! `testdata/join-v1.json` states them.
 
 use dure_team::host::{Answer, Command, Founding, HostFrame, JoinerFrame, Query, Refusal, Reply};
-use dure_team::id::{InviteId, OrgId};
-use dure_team::identity::{HostFingerprint, JoinCode, JoinerKeys, PublicKey, Random};
+use dure_team::id::OrgId;
+use dure_team::identity::{
+    EntryHash, HostFingerprint, JoinAnswer, JoinCode, JoinerKeys, PublicKey, Random,
+};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -25,11 +27,14 @@ struct Document {
 #[serde(rename_all = "camelCase")]
 struct Exchange {
     organization: OrgId,
-    invite: InviteId,
     /// The digest alone. A document elsewhere writes it with its prefix.
     host_fingerprint: Random,
-    owner_key: PublicKey,
+    root_key: PublicKey,
+    invite_key: PublicKey,
+    first_entry_hash: EntryHash,
     frames: Vec<Frame>,
+    reveal: Command,
+    answer: JoinAnswer,
     code: String,
 }
 
@@ -77,41 +82,50 @@ fn each_document_decodes_and_encodes_to_itself() {
 fn the_frames_of_the_worked_example_come_to_its_commitment_and_its_code() {
     let exchange = fixture().exchange;
     let mut commitment = None;
-    let mut host_random = None;
+    let mut challenge = None;
     let mut shown = None;
     for Frame { from, document } in &exchange.frames {
-        let again = if from == "joiner" {
-            through::<JoinerFrame>(from, document)
-        } else {
-            through::<HostFrame>(from, document)
-        };
-        assert_eq!(&again, document);
         if from == "joiner" {
+            assert_eq!(&through::<JoinerFrame>(from, document), document);
             match serde_json::from_value(document.clone()).expect("decodes") {
                 JoinerFrame::Commit { commitment: fixed } => commitment = Some(fixed),
-                JoinerFrame::Reveal(reveal) => shown = Some(reveal),
+                JoinerFrame::Request(request) => shown = Some(request),
                 JoinerFrame::Unsupported => panic!("a frame this build knows"),
             }
-        } else if let HostFrame::Challenge(challenge) =
-            serde_json::from_value(document.clone()).expect("decodes")
-        {
-            host_random = Some(challenge.random);
+        } else {
+            assert_eq!(&through::<HostFrame>(from, document), document);
+            if let HostFrame::Challenge(second) =
+                serde_json::from_value(document.clone()).expect("decodes")
+            {
+                challenge = Some(second);
+            }
         }
     }
+    // The second frame names the invite, and begins with the root's word.
+    let challenge = challenge.expect("a second frame");
+    assert_eq!(challenge.invite.statement.key, exchange.invite_key);
+    assert_eq!(
+        challenge.owners[0].hash(&exchange.organization),
+        Some(exchange.first_entry_hash)
+    );
+
     let shown = shown.expect("a third frame");
+    let Command::RevealJoin { random } = exchange.reveal else {
+        panic!("a reveal");
+    };
     let joiner = JoinerKeys {
-        invite: exchange.invite,
+        invite_key: exchange.invite_key,
         person_key: shown.joiner.person_key,
         device_key: shown.joiner.device_key,
-        random: shown.random,
+        random,
     };
     assert_eq!(Some(joiner.commitment()), commitment);
     let code = JoinCode::of(
         &HostFingerprint::new(*exchange.host_fingerprint.as_bytes()),
         &exchange.organization,
-        &exchange.owner_key,
+        &exchange.root_key,
         &joiner,
-        &host_random.expect("a second frame"),
+        &exchange.answer.random,
     );
     assert_eq!(code.to_string(), exchange.code);
 }
@@ -132,7 +146,7 @@ fn being_told_to_go_without_a_proof_is_not_read_as_a_proof() {
     for unproved in [
         json!({"refused": "revoked"}),
         json!({"refused": "revoked", "why": {}}),
-        json!({"refused": "revoked", "why": {"proof": {"statement": "eviction"}}}),
+        json!({"refused": "revoked", "why": {"proof": {"entry": "removal"}}}),
     ] {
         let read = serde_json::from_value::<Refusal>(unproved.clone());
         assert!(

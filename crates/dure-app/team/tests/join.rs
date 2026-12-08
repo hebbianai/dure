@@ -1108,15 +1108,16 @@ fn a_personal_organization_takes_nobody_in_and_lets_nobody_out() {
             "{command:?}"
         );
     }
-    for query in [
-        members(),
-        Query::PendingJoins {
-            after: None,
-            limit: 10,
-        },
-    ] {
-        assert_eq!(personal.ask(&policy, &mina, &query), Err(refused.clone()));
-    }
+    let waiting = Query::PendingJoins {
+        after: None,
+        limit: 10,
+    };
+    assert_eq!(personal.ask(&policy, &mina, &waiting), Err(refused));
+    // Its membership is its one person, and there is no log of it.
+    let Ok(Answer::Members(page)) = personal.ask(&policy, &mina, &members()) else {
+        panic!("a page");
+    };
+    assert!(page.entries.is_empty() && !page.more);
     assert_eq!(
         personal.join(&policy, &theo.invite, NOW, &theo.commit()),
         Err(Refusal::Denied(DenyReason::UnknownPrincipal))

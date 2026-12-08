@@ -20,7 +20,7 @@ use crate::id::{
     OrgId, PrincipalId, RelationId, ResourceId, ResourceKind, RoleName,
 };
 use crate::identity::{
-    self, EntryHash, IdentityKeys, LogEntry, LogHead, LoggedPerson, Membership, PublicKey,
+    self, EntryHash, IdentityKeys, LogHead, LoggedPerson, Membership, PublicKey,
 };
 use crate::member::{Charter, Device, Invite, Person};
 use crate::names::kind;
@@ -41,7 +41,7 @@ pub struct MemoryHost {
     charter: Option<Charter>,
     /// The membership log, each entry with its hash. An entry's number is
     /// its place.
-    membership: Vec<(LogEntry, EntryHash)>,
+    membership: Vec<(identity::LogEntry, EntryHash)>,
     invites: BTreeMap<InviteId, Invite>,
     keys: Handed,
     route: Route,
@@ -675,7 +675,7 @@ impl MemoryHost {
     }
 
     /// Appends an entry to the membership log and makes what it says hold.
-    fn record(&mut self, entry: LogEntry, hash: EntryHash) {
+    fn record(&mut self, entry: identity::LogEntry, hash: EntryHash) {
         let seq = entry.statement.seq;
         match &entry.statement.change {
             identity::Change::Member { member, .. } => {
@@ -923,7 +923,7 @@ impl HostFacts for MemoryHost {
             .collect()
     }
 
-    fn membership_after(&self, seq: u64, limit: usize) -> Vec<LogEntry> {
+    fn membership_after(&self, seq: u64, limit: usize) -> Vec<identity::LogEntry> {
         self.membership
             .iter()
             .map(|(entry, _)| entry)

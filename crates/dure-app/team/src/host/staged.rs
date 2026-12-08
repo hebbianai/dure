@@ -1,7 +1,8 @@
 //! The facts as they will be once what a transition has drafted so far is
 //! written, so a later row of the same transition is checked beside it: an
-//! invite is given its one role by the transition that makes it, and the
-//! rows a new channel gives to sets are counted together.
+//! invite, and a member a restored host gets back, are given their roles by
+//! the transition that puts them on record, and the rows a new channel gives
+//! to sets are counted together.
 
 use super::Change;
 use crate::id::{DeviceId, OrgId, PrincipalId, ResourceId, ResourceKind, RoleName};
@@ -32,6 +33,7 @@ impl Staged<'_> {
 impl PolicyFacts for Staged<'_> {
     fn principal(&self, id: &PrincipalId) -> Option<PrincipalFacts> {
         let drafted = self.changes.iter().find_map(|change| match change {
+            Change::AddPerson { facts, person } if &person.id == id => Some(facts.clone()),
             Change::AddInvite { facts, invite } if &PrincipalId::of_invite(&invite.id) == id => {
                 Some(facts.clone())
             }

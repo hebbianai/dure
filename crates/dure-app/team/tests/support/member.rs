@@ -417,7 +417,7 @@ impl Team {
     /// made with its own invite, draws a random value and signs.
     pub fn answer(&mut self, owner: &str, name: &str) -> JoinAnswer {
         let pending = self.waiting_join(owner, name);
-        let drawn = random(100 + self.next() as u8);
+        let drawn = random((self.next() as u8).wrapping_add(100));
         let record = self.invites.get_mut(&pending.invite).expect("its own");
         record.2 = Some(drawn);
         let invite_key = TestKeys::public(&record.0);
