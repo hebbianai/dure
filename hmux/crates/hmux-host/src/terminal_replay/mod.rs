@@ -33,6 +33,7 @@ mod terminal_dialog;
 mod terminal_history_transfer;
 #[cfg(not(feature = "ghostty-core"))]
 mod terminal_model;
+mod turnless_submit;
 #[cfg(feature = "ghostty-core")]
 mod view_projection;
 #[cfg(feature = "ghostty-core")]
@@ -583,6 +584,10 @@ pub struct TerminalReplay {
     // program reported open, also the program's rest); an unsubmitted draft
     // must survive it.
     pending_controller_input: PendingControllerInput,
+    // How the program stood when the submit above arrived, if it rested: an
+    // Enter after which it still rests and shows its empty prompt started no
+    // turn. See `turnless_submit`.
+    resting_submit: Option<turnless_submit::RestingSubmit>,
     // The Host's estimate of the draft-capable controller input accepted
     // after the last accepted submit. Unlike `pending_controller_input`, this
     // fact does not wait for provider acknowledgement and is cleared by any
@@ -953,6 +958,7 @@ impl TerminalReplay {
             recovered_presentation: None,
             recovered_history_boundary: None,
             pending_controller_input: PendingControllerInput::None,
+            resting_submit: None,
             unsubmitted_controller_draft: ControllerDraft::Empty,
             draft_revision: 0,
             draft_unfollowed_key: false,
@@ -1009,6 +1015,7 @@ impl TerminalReplay {
             process_load: None,
             recovered_presentation: None,
             pending_controller_input: PendingControllerInput::None,
+            resting_submit: None,
             unsubmitted_controller_draft: ControllerDraft::Empty,
             draft_revision: 0,
             draft_unfollowed_key: false,
@@ -1925,10 +1932,13 @@ impl TerminalReplay {
         }
         // The person's line read once the program drew the last key, which
         // may end a draft whose keys put nothing there, or whose text the
-        // program took off the line. A dialog the program reports open, or
-        // prompts unsent text holds, is raised once its grace is up.
+        // program took off the line; the program back at its empty prompt
+        // may end the wait of an Enter that started no turn. A dialog the
+        // program reports open, or prompts unsent text holds, is raised once
+        // its grace is up.
         self.read_person_line(now);
         self.end_counted_draft_gone_from_line(now);
+        self.settle_turnless_submit(now);
         if let Some(projection) = self.republish_presentation(now)? {
             return Ok(Some(projection));
         }

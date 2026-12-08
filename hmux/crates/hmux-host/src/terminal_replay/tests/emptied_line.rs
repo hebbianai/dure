@@ -9,7 +9,7 @@ const MESSAGE: &[u8] = b"Dure inbox message: 0123";
 
 /// Claude's screen, `columns` wide and `rows` high: its input box holding
 /// `lines` above the status row, with the cursor after the last of them.
-fn input_box(rows: usize, columns: usize, lines: &[&str]) -> Vec<u8> {
+pub(super) fn input_box(rows: usize, columns: usize, lines: &[&str]) -> Vec<u8> {
     let rule = "─".repeat(columns);
     let top = rows - 2 - lines.len();
     let mut screen = format!("\x1b[?1049h\x1b[H\x1b[2J\x1b[{top};1H{rule}");
@@ -26,7 +26,7 @@ fn input_box(rows: usize, columns: usize, lines: &[&str]) -> Vec<u8> {
 }
 
 /// Claude at rest at its empty prompt.
-fn at_prompt() -> TerminalReplay {
+pub(super) fn at_prompt() -> TerminalReplay {
     let replay = TerminalReplay::new(fence(), 30, 100, TerminalReplayLimits::default()).unwrap();
     let (mut replay, _) = provider_ready(replay);
     draws(&mut replay, &input_box(30, 100, &[""]));
@@ -34,7 +34,7 @@ fn at_prompt() -> TerminalReplay {
 }
 
 /// Claude at rest after a turn the person's typed prompt started.
-fn after_a_turn() -> TerminalReplay {
+pub(super) fn after_a_turn() -> TerminalReplay {
     let mut replay = at_prompt();
     types(&mut replay, "Say hi.");
     draws(&mut replay, &input_box(30, 100, &["Say hi."]));
@@ -51,11 +51,11 @@ fn after_a_turn() -> TerminalReplay {
     replay
 }
 
-fn draws(replay: &mut TerminalReplay, screen: &[u8]) {
+pub(super) fn draws(replay: &mut TerminalReplay, screen: &[u8]) {
     replay.ingest_output(screen).unwrap();
 }
 
-fn types(replay: &mut TerminalReplay, text: &str) {
+pub(super) fn types(replay: &mut TerminalReplay, text: &str) {
     replay
         .record_controller_draft_edit(
             ControllerDraftEdit::inserted(text),
@@ -83,7 +83,7 @@ fn holds_a_message(replay: &mut TerminalReplay) {
 
 /// The Host's periodic ticks over the next `duration`; what the last one
 /// that published says.
-fn ticks_for(
+pub(super) fn ticks_for(
     replay: &mut TerminalReplay,
     duration: Duration,
 ) -> Option<AgentRuntimeStateProjection> {
@@ -91,7 +91,7 @@ fn ticks_for(
 }
 
 /// `ticks_for`, from `start`.
-fn ticks_from(
+pub(super) fn ticks_from(
     replay: &mut TerminalReplay,
     start: Instant,
     duration: Duration,

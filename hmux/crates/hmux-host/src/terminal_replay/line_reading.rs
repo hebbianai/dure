@@ -24,6 +24,12 @@
 //! never there. It is gone once the program drew since the last key and the
 //! line then reads empty for `COUNTED_TEXT_GONE`.
 //!
+//! After an Enter the Host looks for the program's prompt again, empty: the
+//! known prompt, or else the one that Enter was pressed at. A picker or a
+//! panel the Enter opened stands where that prompt was until it closes.
+//! The prompt showing empty for `TURNLESS_SUBMIT_SETTLE` is part of what
+//! says the Enter started no turn (`turnless_submit`).
+//!
 //! Suggestions and placeholders are drawn faint after the cursor. They are
 //! not the person's text until a key accepts them, so a line that shows only
 //! faint text reads as empty, and faint text never counts as text after the
@@ -43,6 +49,13 @@ pub(super) const LINE_SETTLE: Duration = Duration::from_secs(1);
 /// send it with the next message. Every look in between must read empty, and
 /// the wait starts only once the program drew since the last key.
 pub(super) const COUNTED_TEXT_GONE: Duration = Duration::from_secs(5);
+
+/// How long the program's empty prompt must have shown after an Enter, with
+/// the program resting throughout, before that Enter counts as one that
+/// started no turn (`turnless_submit`). A program that takes up a prompt
+/// reports it within milliseconds, so this is time for a program slow to
+/// read its input; the Enter may have drawn nothing at all.
+pub(super) const TURNLESS_SUBMIT_SETTLE: Duration = Duration::from_secs(3);
 
 /// One cell of a screen row, as the person sees it.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -116,10 +129,10 @@ struct PromptFrame {
 
 impl PromptFrame {
     /// The frame around a line that started at `anchor`, if a rule closed it.
-    fn around(anchor: LineAnchor) -> Option<Self> {
+    fn around(anchor: &LineAnchor) -> Option<Self> {
         let rule = drawn_rule(anchor.below.as_deref()?)?.clone();
         Some(Self {
-            marker: anchor.prefix,
+            marker: anchor.prefix.clone(),
             rule,
         })
     }
@@ -222,10 +235,10 @@ pub(super) struct LineView {
     anchor: Option<LineAnchor>,
     last_key: Option<Instant>,
     reading: Option<DraftText>,
-    /// The program drew something after the last key.
+    /// The program drew something after the last key or Enter.
     drew_since_key: bool,
     /// Since when every look at the line read it empty, from the first one
-    /// after the program drew since the last key.
+    /// after the screen showed the last key or Enter.
     empty_since: Option<Instant>,
 }
 
@@ -235,7 +248,8 @@ pub(super) struct LineView {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 struct KnownPrompt {
     frame: Option<PromptFrame>,
-    /// Where the last submitted line started, until a turn follows it.
+    /// Where the last submitted line started, until a turn follows it: the
+    /// prompt that Enter was pressed at, if a rule closes it there.
     submitted: Option<LineAnchor>,
 }
 
@@ -255,15 +269,24 @@ impl LineView {
         };
     }
 
-    /// An Enter submitted the line, which started at `anchor` if the same
-    /// write put all of its text there.
+    /// An Enter submitted the line, which started at `anchor` if it left an
+    /// empty prompt with that Enter. The Enter is a key the program may not
+    /// have drawn yet, so the look for its prompt starts over.
     pub(super) fn submitted(&mut self, anchor: Option<LineAnchor>) {
         self.prompt.submitted = anchor.or_else(|| self.anchor.take());
+        self.drew_since_key = false;
+        self.empty_since = None;
     }
 
     /// The provider reports a turn the last submitted line started.
     pub(super) fn turn_started(&mut self) {
-        if let Some(frame) = self.prompt.submitted.take().and_then(PromptFrame::around) {
+        if let Some(frame) = self
+            .prompt
+            .submitted
+            .take()
+            .as_ref()
+            .and_then(PromptFrame::around)
+        {
             self.prompt.frame = Some(frame);
         }
     }
@@ -326,19 +349,62 @@ impl LineView {
         true
     }
 
-    /// Looks at the line at `now` for text the Host counted there. Returns
-    /// whether it is gone: each look for `COUNTED_TEXT_GONE` read the line
-    /// empty. Only looks after the program drew since the last key count: a
-    /// program that stalled may draw a frame from before the key first, and
-    /// needs the whole wait from there to draw the text.
-    pub(super) fn counted_text_gone(&mut self, row: &CursorRow, now: Instant) -> bool {
-        let reads_empty = self.line_on(row).is_some_and(|text| text.chars() == 0);
-        if !(self.drew_since_key && reads_empty) {
+    /// The line at the known prompt, or else at the one the last Enter was
+    /// pressed at, wherever that stands on `screen` now.
+    fn prompt_line_on(&self, screen: &CursorRow) -> Option<DraftText> {
+        let frame = self
+            .prompt
+            .frame
+            .clone()
+            .or_else(|| self.prompt.submitted.as_ref().and_then(PromptFrame::around))?;
+        screen.line_from(&frame.anchor_on(screen)?)
+    }
+
+    /// Counts one look at `line`, read at `now`. Returns whether every look
+    /// for `settle` read it empty. Only looks taken once the screen shows
+    /// what the last key did (`shown`) count: a program that stalled may
+    /// draw a frame from before the key first, and needs the whole wait
+    /// from there to draw the rest.
+    fn reads_empty_for(
+        &mut self,
+        line: Option<DraftText>,
+        shown: bool,
+        settle: Duration,
+        now: Instant,
+    ) -> bool {
+        let reads_empty = line.is_some_and(|text| text.chars() == 0);
+        if !(shown && reads_empty) {
             self.empty_since = None;
             return false;
         }
         let since = *self.empty_since.get_or_insert(now);
-        now.saturating_duration_since(since) >= COUNTED_TEXT_GONE
+        now.saturating_duration_since(since) >= settle
+    }
+
+    /// Looks at the line at `now` for text the Host counted there. Returns
+    /// whether it is gone: each look for `COUNTED_TEXT_GONE` read the line
+    /// empty, counting from the first after the program drew since the last
+    /// key.
+    pub(super) fn counted_text_gone(&mut self, row: &CursorRow, now: Instant) -> bool {
+        let line = self.line_on(row);
+        self.reads_empty_for(line, self.drew_since_key, COUNTED_TEXT_GONE, now)
+    }
+
+    /// Looks at `row` at `now` for the program's prompt after an Enter.
+    /// Returns whether each look for `TURNLESS_SUBMIT_SETTLE` found it with
+    /// nothing typed there (`prompt_line_on`), counting from the first after
+    /// the program drew since the Enter. A frame from before the Enter counts
+    /// too when it already shows what the Enter left (`earlier_frame_shows_it`):
+    /// an Enter on an empty line changes nothing on the screen.
+    pub(super) fn back_at_empty_prompt(
+        &mut self,
+        row: &CursorRow,
+        earlier_frame_shows_it: bool,
+        now: Instant,
+    ) -> bool {
+        let line = self.prompt_line_on(row);
+        let shown = earlier_frame_shows_it || self.drew_since_key;
+        self.reads_empty_for(line, shown, TURNLESS_SUBMIT_SETTLE, now)
     }
 
     /// The text the line showed once the program had drawn the last key, if

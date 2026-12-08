@@ -6,7 +6,7 @@
 //! itself, as trustworthy as the screen it draws: they never change what the
 //! provider reported (its lifecycle, activity, attention or completed turns),
 //! and they are published only beside a running agent. The Host reads them
-//! in four places:
+//! in five places:
 //! - while the program reports `blocked`, nothing admitted for a sender
 //!   answers its dialog: a prompt to a running conversation refuses, and a
 //!   fresh brief and draft-guarded input wait
@@ -17,7 +17,10 @@
 //!   Enter's wait (`TerminalReplay::program_status_changed`);
 //! - a dialog the program reports open that nothing else reports is
 //!   published as a wait on the person, over the provider's state rather
-//!   than folded into it (see `terminal_dialog`).
+//!   than folded into it (see `terminal_dialog`);
+//! - an Enter after which the program reported itself neither working nor
+//!   blocked, and is back at its empty prompt, started no turn
+//!   (`turnless_submit`).
 //!
 //! When the Host sees an agent start, it keeps only the records that agent
 //! can call its own (see `attribution`).
@@ -60,6 +63,10 @@ pub(super) struct ProgramStatus {
     records: ProgramStatusRecords,
     /// The dialog the root record reports open, while it does.
     open_dialog: Option<OpenDialog>,
+    /// How many changes left the root record busy (`working` or
+    /// `blocked`), so a reader can tell whether the program took anything
+    /// up since it last looked.
+    busy_reports: u64,
 }
 
 /// One dialog the program reports open: of which kind, and since when.
@@ -75,6 +82,7 @@ impl Default for ProgramStatus {
             scanner: OscScanner::new(FILTERS),
             records: ProgramStatusRecords::default(),
             open_dialog: None,
+            busy_reports: 0,
         }
     }
 }
@@ -93,14 +101,19 @@ impl ProgramStatus {
             scanner,
             records,
             open_dialog,
+            busy_reports,
         } = self;
         let mut ingest = ProgramStatusIngest::default();
         // Each change is followed on its own, so a dialog that closes and
-        // opens again within one read is a new dialog.
+        // opens again within one read is a new dialog, and work that starts
+        // and ends within one read was still reported.
         let mut changed = |records: &ProgramStatusRecords, changed: bool| {
             if changed {
                 ingest.records_changed = true;
                 follow_blocked(records, open_dialog, now);
+                if records.root_state().is_some_and(|state| !rests(state)) {
+                    *busy_reports = busy_reports.saturating_add(1);
+                }
             }
         };
         let mut probe_reply_owed = None;
@@ -163,6 +176,12 @@ impl ProgramStatus {
         self.records.root_state()
     }
 
+    /// How many times the program has reported itself busy (`working` or
+    /// `blocked`) so far.
+    pub(super) fn busy_reports(&self) -> u64 {
+        self.busy_reports
+    }
+
     /// The terminal's provider is the agent itself, its first and only
     /// program.
     pub(super) fn direct_launch(&mut self) {
@@ -211,6 +230,15 @@ impl ProgramStatus {
     }
 }
 
+/// A program at rest is idle, done or failed: neither working nor waiting
+/// on its person.
+fn rests(state: ProgramStatusState) -> bool {
+    matches!(
+        state,
+        ProgramStatusState::Idle | ProgramStatusState::Done | ProgramStatusState::Error
+    )
+}
+
 /// Follows the root record after one change: the dialog it reports open,
 /// dated from its first report and from any change of kind.
 fn follow_blocked(
@@ -234,6 +262,11 @@ impl TerminalReplay {
         self.program_status.state()
     }
 
+    /// Whether the program last reported itself at rest (see `rests`).
+    pub(super) fn program_rests(&self) -> bool {
+        self.program_state().is_some_and(rests)
+    }
+
     /// Publishes the program's changed records. A program that reports
     /// itself at rest (idle, done or failed: neither working nor waiting on
     /// the person) has closed the dialog it reported open, so the person's
@@ -255,10 +288,7 @@ impl TerminalReplay {
             self.program_works_past_sign_in_confirmation();
         }
         let projection = self.republish_presentation(now)?;
-        if matches!(
-            self.program_state(),
-            Some(ProgramStatusState::Idle | ProgramStatusState::Done | ProgramStatusState::Error)
-        ) {
+        if self.program_rests() {
             self.acknowledge_controller_submit(InputAcknowledgement::ProgramAtRest);
         }
         Ok(projection)
@@ -327,6 +357,20 @@ mod tests {
         assert_eq!(repeated.probe_reply, b"\x1b]7501;?\x07");
         assert!(!repeated.records_changed);
         assert!(status.ingest(b"plain output", at()).probe_reply.is_empty());
+    }
+
+    #[test]
+    fn each_change_that_leaves_the_program_busy_is_counted() {
+        let mut status = ProgramStatus::default();
+        status.ingest(b"\x1b]7501;state=idle\x07", at());
+        assert_eq!(status.busy_reports(), 0);
+        // Work that starts and ends within one read was still reported.
+        status.ingest(b"\x1b]7501;state=working\x07\x1b]7501;state=done\x07", at());
+        assert_eq!(status.busy_reports(), 1);
+        // A dialog is busy too; the same report again changes nothing.
+        let blocked = b"\x1b]7501;state=blocked:kind=permission\x07";
+        status.ingest(&[blocked.as_slice(), blocked].concat(), at());
+        assert_eq!(status.busy_reports(), 2);
     }
 
     #[test]

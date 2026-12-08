@@ -217,7 +217,8 @@ pub(super) enum SubmittedInput {
     /// confirmation's close does.
     DialogAnswer,
     /// The provider's own prompt, typed text, or anything admitted for a
-    /// sender. Only a provider report proves the provider read it.
+    /// sender. Only a provider report proves the provider read it, unless
+    /// the program shows it started no turn (`turnless_submit`).
     Prompt,
 }
 
@@ -232,12 +233,16 @@ pub(super) enum InputAcknowledgement {
     /// confirmation a provider shows after its sign-in, once its grace passed
     /// with the program not working (`SignInConfirmation::Answered`).
     DialogClosed,
+    /// The program rested from the Enter on and is back at its empty prompt:
+    /// the Enter started no turn, so no report will follow it
+    /// (`turnless_submit`).
+    NoTurnStarted,
 }
 
 impl SubmittedInput {
     fn acknowledged_by(self, acknowledgement: InputAcknowledgement) -> bool {
         match acknowledgement {
-            InputAcknowledgement::ProviderReport => true,
+            InputAcknowledgement::ProviderReport | InputAcknowledgement::NoTurnStarted => true,
             InputAcknowledgement::ProgramAtRest | InputAcknowledgement::DialogClosed => {
                 self == Self::DialogAnswer
             }
@@ -251,7 +256,7 @@ impl PendingControllerInput {
     }
 
     /// The submit still waiting for its acknowledgement, if any.
-    fn unacknowledged_submit(self) -> Option<SubmittedInput> {
+    pub(super) fn unacknowledged_submit(self) -> Option<SubmittedInput> {
         match self {
             Self::Submitted(submit)
             | Self::Draft {
@@ -882,11 +887,12 @@ impl TerminalReplay {
         {
             self.record_controller_write();
         }
-        // A prompt written whole, text and Enter in one write, starts where
-        // the cursor stands.
-        let written_whole =
-            write != SubmitWrite::OrdinaryEnter && self.unsubmitted_controller_draft.is_empty();
-        let anchor = written_whole.then(|| self.line_anchor_now()).flatten();
+        // A line that left an empty prompt with its Enter, whether that
+        // write carried its text or there was none, starts where the cursor
+        // stands.
+        let left_empty_prompt = self.unsubmitted_controller_draft.is_empty();
+        let empty_line = left_empty_prompt && write == SubmitWrite::OrdinaryEnter;
+        let anchor = left_empty_prompt.then(|| self.line_anchor_now()).flatten();
         self.line_view.submitted(anchor);
         // The submit bytes already crossed the PTY boundary, so the draft is
         // no longer unsubmitted even if the fallible provider fold fails, and
@@ -899,6 +905,7 @@ impl TerminalReplay {
         self.interrupt_requested = false;
         if provider_reports_turns {
             self.remember_submit_over_turn(submitted);
+            self.note_program_at_submit(empty_line);
             self.pending_controller_input = self.pending_controller_input.submitted(submitted);
             // Publishes the prompts it released or the dialog wait it ended.
             return self.republish_presentation(now);
