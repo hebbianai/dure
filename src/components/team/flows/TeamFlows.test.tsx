@@ -43,7 +43,7 @@ vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
 afterEach(() => {
 	cleanup();
 	vi.clearAllMocks();
-	useTeamFlowsView.setState({ dialog: null, pending: 0 });
+	useTeamFlowsView.setState({ dialog: null, holding: 0 });
 	useChannelsView.setState({
 		organization: null,
 		conversations: new Map(),
@@ -439,6 +439,37 @@ const JOIN: TeamJoin = {
 };
 
 describe("joining", () => {
+	it("keeps going when its form closes, and a late answer never takes over another flow", async () => {
+		let answer: (value: { taken: true; join: string }) => void = () => {};
+		const join = vi.fn<TeamFlowsActions["join"]>(
+			() => new Promise((resolve) => (answer = resolve)),
+		);
+		show({ actions: flowActions({ join }) });
+		act(() => useTeamFlowsView.getState().open({ kind: "join" }));
+		await act(async () => {
+			fireEvent.change(within(dialog()).getByRole("textbox"), {
+				target: { value: "dure-team:1?i=x" },
+			});
+		});
+		fireEvent.change(within(dialog()).getAllByRole("textbox")[1], {
+			target: { value: "Theo" },
+		});
+		fireEvent.click(
+			within(dialog()).getByRole("button", {
+				name: t("team.flows.join.confirm"),
+			}),
+		);
+		act(() => useTeamFlowsView.getState().close());
+		act(() =>
+			useTeamFlowsView.getState().open({ kind: "invite", organization: "o" }),
+		);
+		await act(async () => answer({ taken: true, join: "j1" }));
+		expect(useTeamFlowsView.getState().dialog).toEqual({
+			kind: "invite",
+			organization: "o",
+		});
+	});
+
 	it("says what is wrong with a link before anything is made", async () => {
 		show({
 			workspace: false,
@@ -620,13 +651,25 @@ describe("admitting", () => {
 			act(() => setFlows(flows()));
 			return { taken: true, leftOut: [] };
 		});
-		show({ initial: flows({ waiting: new Map([["o", [READY]]]) }), actions: flowActions({ admit }) });
-		act(() => useTeamFlowsView.getState().open({ kind: "waiting", organization: "o" }));
-		await act(async () => {
-			fireEvent.click(within(dialog()).getByRole("button", { name: t("team.flows.waiting.admit") }));
+		show({
+			initial: flows({ waiting: new Map([["o", [READY]]]) }),
+			actions: flowActions({ admit }),
 		});
-		expect(within(dialog()).getByText(t("team.flows.waiting.admitted", { name: "Theo" }))).toBeTruthy();
-		expect(useTeamFlowsView.getState().pending).toBe(0);
+		act(() =>
+			useTeamFlowsView.getState().open({ kind: "waiting", organization: "o" }),
+		);
+		await act(async () => {
+			fireEvent.click(
+				within(dialog()).getByRole("button", {
+					name: t("team.flows.waiting.admit"),
+				}),
+			);
+		});
+		expect(
+			within(dialog()).getByText(
+				t("team.flows.waiting.admitted", { name: "Theo" }),
+			),
+		).toBeTruthy();
 	});
 
 	it("never shows the owner's code in the window, and marks a name that reads like someone already in", () => {

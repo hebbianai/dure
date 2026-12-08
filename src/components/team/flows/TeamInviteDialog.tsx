@@ -136,7 +136,8 @@ function InviteForm({
 	const close = useTeamFlowsView((view) => view.close);
 	const [role, setRole] = useState<TeamInviteRole>(initialRole);
 	const [chosen, setChosen] = useState<readonly ConversationId[]>([]);
-	const { busy, notice, run } = useFlowRequest();
+	// The link is shown once, here: the dialog holds until it comes.
+	const { busy, notice, run } = useFlowRequest({ holds: true });
 	const channelsLabel = useId();
 	const name =
 		channelsSource.snapshot.organizations.find(

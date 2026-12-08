@@ -137,7 +137,7 @@ export function TeamWaitingDialog({
 }) {
 	const channels = useTeamChannels().snapshot;
 	const { snapshot } = useTeamFlows();
-	const { close, pending } = useTeamFlowsView();
+	const close = useTeamFlowsView((view) => view.close);
 	const [admitted, setAdmitted] = useState<Admitted>();
 	const waiting = waitingInOrder(snapshot.waiting.get(organization) ?? []);
 	const name =
@@ -201,11 +201,7 @@ export function TeamWaitingDialog({
 				</ul>
 			)}
 			<DialogFooter>
-				<ConfirmationButton
-					variant="glass"
-					disabled={pending > 0}
-					onClick={close}
-				>
+				<ConfirmationButton variant="glass" onClick={close}>
 					{t("common.close")}
 				</ConfirmationButton>
 			</DialogFooter>

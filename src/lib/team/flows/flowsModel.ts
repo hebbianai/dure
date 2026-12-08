@@ -136,7 +136,10 @@ interface TeamInviteDraft {
 }
 
 /** Every management request (create, invite, cancel, admit, refuse) asks
- * the OS for the person's presence first; its reason says what it is for. */
+ * the OS for the person's presence first; its reason says what it is for.
+ * Every request answers: once the person answers the prompt, a host that
+ * does not answer within the carrier's deadlines (9.4) is `unavailable`. A
+ * create and a new invite keep their dialog open until then. */
 export interface TeamFlowsActions {
 	create(
 		draft: TeamCreateDraft,

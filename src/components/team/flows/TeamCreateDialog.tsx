@@ -45,9 +45,12 @@ function Fact({ icon, children }: { icon: ReactNode; children: ReactNode }) {
  * reached; this only sends the person there. */
 function PairedPhones({
 	phones,
+	disabled,
 	onManage,
 }: {
 	phones: readonly TeamPairedPhone[];
+	/** While a create runs the dialog stays, so it cannot send anyone away. */
+	disabled: boolean;
 	onManage(): void;
 }) {
 	return (
@@ -67,7 +70,8 @@ function PairedPhones({
 			</ul>
 			<button
 				type="button"
-				className="mt-1.5 text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground"
+				disabled={disabled}
+				className="mt-1.5 text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground disabled:opacity-50 disabled:hover:text-muted-foreground"
 				onClick={onManage}
 			>
 				{t("team.flows.create.managePhones")}
@@ -87,7 +91,8 @@ function CreateForm({
 	const [displayName, setDisplayName] = useState("");
 	// The last draft sent: sending it again names the same workspace.
 	const sent = useRef<TeamCreateDraft>(undefined);
-	const { busy, notice, run } = useFlowRequest();
+	// The client id and the next step live only here: the dialog holds.
+	const { busy, notice, run } = useFlowRequest({ holds: true });
 	const { hosting } = snapshot;
 	if (!hosting.available) {
 		return (
@@ -163,6 +168,7 @@ function CreateForm({
 						{t("team.flows.create.phones")}
 						<PairedPhones
 							phones={hosting.phones}
+							disabled={busy}
 							onManage={() => {
 								close();
 								openSettingsPage("mobile");

@@ -3,8 +3,8 @@ import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { useTeamFlowsView } from "@/lib/team/flows/flowsViewStore";
 
 /** The frame every workspace flow opens in. It cannot be dismissed while a
- * request it sent runs (an OS prompt may be up, and the answer belongs to
- * this dialog), nor at all where closing would lose something. */
+ * request whose answer lives only here runs, nor at all where closing would
+ * lose something. */
 export function TeamFlowDialog({
 	closable = true,
 	onOpenAutoFocus,
@@ -17,7 +17,7 @@ export function TeamFlowDialog({
 }) {
 	const close = useTeamFlowsView((view) => view.close);
 	const dismissible = useTeamFlowsView(
-		(view) => closable && view.pending === 0,
+		(view) => closable && view.holding === 0,
 	);
 	return (
 		<Dialog open onOpenChange={(next) => !next && close()}>
