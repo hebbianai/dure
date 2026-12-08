@@ -13,7 +13,7 @@ import {
   join,
   resolve,
 } from "node:path";
-import { formatAppExitLines, inspectAppExit } from "./app-exit-record.mjs";
+import { formatAppExitLines, inspectAppExit } from "./app-run-record.mjs";
 import { runtimeIdentityFindings } from "./app-bundle-identity.mjs";
 import { loopbackFetch } from "./loopback-fetch.mjs";
 import { formatHubRunLines } from "./hub-run-records.mjs";

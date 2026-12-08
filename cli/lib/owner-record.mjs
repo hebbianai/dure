@@ -4,6 +4,13 @@
 import { lstatSync, readFileSync } from "node:fs";
 
 const MAX_RECORD_BYTES = 16 * 1024;
+/** The latest time a `Date` can hold. */
+const MAX_TIME_MS = 8.64e15;
+
+/** Windows has no mode bits for other users; Node reports every file there as open to all. */
+function readableByOthers(stat) {
+  return process.platform !== "win32" && (stat.mode & 0o077) !== 0;
+}
 
 export function readOwnerJson(pathname) {
   try {
@@ -11,7 +18,7 @@ export function readOwnerJson(pathname) {
     if (
       !stat.isFile() ||
       stat.size > MAX_RECORD_BYTES ||
-      (stat.mode & 0o077) !== 0 ||
+      readableByOthers(stat) ||
       (typeof process.getuid === "function" && stat.uid !== process.getuid())
     ) {
       return null;
@@ -29,7 +36,7 @@ export function text(value, maximum = 512) {
 }
 
 export function time(value) {
-  return Number.isSafeInteger(value) && value >= 0 ? value : null;
+  return Number.isSafeInteger(value) && value >= 0 && value <= MAX_TIME_MS ? value : null;
 }
 
 export function processId(value) {

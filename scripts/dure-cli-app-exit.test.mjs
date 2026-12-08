@@ -1,8 +1,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
-import { formatAppExitLines, inspectAppExit } from "../cli/lib/app-exit-record.mjs";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { formatAppExitLines, inspectAppExit } from "../cli/lib/app-run-record.mjs";
 import { createDiagnosticReport, formatDiagnosticReport } from "../cli/lib/runtime-diagnostics.mjs";
 
 const temporaryDirectories = [];
@@ -13,90 +13,115 @@ afterEach(() => {
   }
 });
 
-const EXITED_AT = Date.UTC(2026, 11, 7, 21, 39, 34);
+// `src-tauri/src/app_run_record.rs` writes exactly these shapes.
+const { runs, exits } = JSON.parse(
+  fs.readFileSync(new URL("../src-tauri/tests/fixtures/app-runs-v1.json", import.meta.url), "utf8"),
+);
+const [quit, restart, , quitRequested] = exits;
+const { latest } = runs;
 
 function controlDirectory(record, mode = 0o600) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "dure-app-exit-"));
   temporaryDirectories.push(directory);
   if (record) {
-    const file = path.join(directory, "app-exit.json");
-    fs.writeFileSync(file, JSON.stringify({
-      schemaVersion: 1, processId: 42, packageVersion: "0.2.99", exitedAtMs: EXITED_AT, ...record,
-    }), { mode });
+    const file = path.join(directory, "app-runs.json");
+    fs.writeFileSync(file, JSON.stringify({ ...runs, ...record }), { mode });
     fs.chmodSync(file, mode);
   }
   return directory;
 }
 
-const stale = { state: "stale_descriptor", processId: 42 };
-const gone = () => false;
+function inspect(record, { app = { state: "not_running" }, alive = [], bootedAtMs = 0, mode } = {}) {
+  return inspectAppExit({
+    controlDirectory: controlDirectory(record, mode),
+    app,
+    isAlive: (pid) => alive.includes(pid),
+    bootedAtMs,
+  });
+}
 
-describe("app exit record", () => {
-  it("names the process that asked the app to quit and what started it", () => {
-    const lastExit = inspectAppExit({
-      controlDirectory: controlDirectory({
-        cause: "quit_requested",
-        requestedBy: [
-          { processId: 900, name: "osascript" },
-          { processId: 800, name: "zsh" },
-          { processId: 700, name: "hmux-runtime" },
-        ],
-      }),
-      app: stale,
-      isAlive: gone,
-    });
-
-    expect(lastExit).toMatchObject({ cause: "quit_requested", processId: 42, exitedAtMs: EXITED_AT });
+describe("app run record", () => {
+  it.each([
+    [0, "quit in the app"],
+    [1, "restarted itself"],
+    [2, "closed its last window"],
+    [3, "quit on request from osascript (pid 900), started by zsh (pid 800)"],
+  ])("describes exit %i the app writes", (index, words) => {
+    const lastExit = inspect({ latest: { ...latest, exit: exits[index] } });
     expect(formatAppExitLines(lastExit)).toEqual([
-      "  last_exit: quit on request from osascript (pid 900), started by zsh (pid 800), hmux-runtime (pid 700) at 2026-12-07T21:39:34.000Z (version 0.2.99, pid 42)",
+      `  last_exit: ${words} at 2026-12-07T21:39:34.000Z (version 0.2.99, pid 42)`,
     ]);
   });
 
-  it.each([
-    ["quit", "quit in the app"],
-    ["restart", "restarted itself"],
-    ["windows_closed", "closed its last window"],
-    ["quit_requested", "quit on request from the system or an unknown process"],
-  ])("describes a %s exit", (cause, words) => {
-    const lastExit = inspectAppExit({ controlDirectory: controlDirectory({ cause }), app: stale, isAlive: gone });
-    expect(formatAppExitLines(lastExit)[0]).toContain(`last_exit: ${words} at `);
+  it("says so when nobody is named as having asked", () => {
+    const { requestedBy: _, ...unnamed } = quitRequested;
+    const lastExit = inspect({ latest: { ...latest, exit: unnamed } });
+    expect(formatAppExitLines(lastExit)[0]).toContain("quit on request from the system or an unknown process at ");
   });
 
-  it("says when the app that last ran left no record", () => {
-    const lastExit = inspectAppExit({
-      controlDirectory: controlDirectory({ cause: "restart", processId: 41 }), app: stale, isAlive: gone,
-    });
+  it("reports a quit before the app published its descriptor", () => {
+    const lastExit = inspect(
+      { latest: { ...latest, processId: 43, exit: quit }, previous: { ...latest, exit: restart } },
+      { app: { state: "stale_descriptor", processId: 42 } },
+    );
+    expect(lastExit).toMatchObject({ cause: "quit", processId: 43 });
+  });
+
+  it("says when the latest run ended without an exit", () => {
+    const lastExit = inspect({ latest, previous: { ...latest, processId: 41, exit: quit } });
     expect(lastExit).toMatchObject({ cause: "unrecorded", processId: 42, exitedAtMs: null });
-    expect(formatAppExitLines(lastExit)[0]).toContain("ended without an exit record");
+    expect(formatAppExitLines(lastExit)).toEqual([
+      "  last_exit: ended without an exit record (it was killed, crashed or lost power); started 2026-12-07T20:40:00.000Z (version 0.2.99, pid 42)",
+    ]);
   });
 
-  it("keeps the previous exit while a newer app runs", () => {
-    const lastExit = inspectAppExit({
-      controlDirectory: controlDirectory({ cause: "restart", processId: 41 }),
-      app: { state: "running", processId: 42 },
-      isAlive: () => true,
+  it("reports the run before the one that is going, also when that one was killed", () => {
+    const going = { ...latest, processId: 43 };
+    const restarted = { latest: going, previous: { ...latest, exit: restart } };
+    expect(inspect(restarted, { alive: [43] })).toMatchObject({ cause: "restart", processId: 42 });
+    expect(inspect({ latest: going, previous: latest }, { alive: [43] })).toMatchObject({
+      cause: "unrecorded",
+      processId: 42,
     });
-    expect(lastExit).toMatchObject({ cause: "restart", processId: 41 });
+    expect(inspect({ latest: going }, { alive: [43] })).toBeNull();
+  });
+
+  it("does not take a process that reuses the id after a reboot for the app", () => {
+    const record = { latest, previous: { ...latest, processId: 41, exit: quit } };
+    const rebooted = { alive: [42], bootedAtMs: latest.startedAtMs + 1 };
+    expect(inspect(record, rebooted)).toMatchObject({ cause: "unrecorded", processId: 42 });
+    expect(inspect(record, { ...rebooted, app: { state: "running", processId: 42 } })).toMatchObject({
+      cause: "quit",
+      processId: 41,
+    });
   });
 
   it("ignores records it cannot trust", () => {
-    const app = { state: "not_running" };
-    expect(inspectAppExit({ controlDirectory: controlDirectory(), app })).toBeNull();
-    expect(inspectAppExit({ controlDirectory: controlDirectory({ cause: "other" }), app })).toBeNull();
+    expect(inspect()).toBeNull();
+    expect(inspect({ schemaVersion: 2, latest: { ...latest, exit: quit } })).toBeNull();
+    expect(inspect({ latest: { ...latest, exit: { ...quit, cause: "other" } } })).toBeNull();
+    expect(inspect({ latest: { ...latest, exit: { ...quit, atMs: 9e15 } } })).toBeNull();
     expect(formatAppExitLines(null)).toEqual(["  last_exit: none recorded"]);
   });
 
   it.skipIf(process.platform === "win32")("ignores a record other users can read", () => {
-    expect(inspectAppExit({
-      controlDirectory: controlDirectory({ cause: "quit" }, 0o644), app: { state: "not_running" },
-    })).toBeNull();
+    expect(inspect({ latest: { ...latest, exit: quit } }, { mode: 0o644 })).toBeNull();
+  });
+
+  it("reads a record on Windows, where every file looks open to all", () => {
+    const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    try {
+      expect(inspect({ latest: { ...latest, exit: quit } }, { mode: 0o666 })).toMatchObject({ cause: "quit" });
+    } finally {
+      platform.mockRestore();
+    }
   });
 
   it("appears in the app section of the diagnostics report", () => {
-    const lastExit = inspectAppExit({ controlDirectory: controlDirectory({ cause: "quit" }), app: stale, isAlive: gone });
+    const lastExit = inspect({ latest: { ...latest, exit: quit } });
     const report = createDiagnosticReport({
       cli: { pathMatchesCurrent: true },
-      app: { ...stale, compatibility: { state: "unavailable", mode: null }, lastExit },
+      app: { state: "not_running", compatibility: { state: "unavailable", mode: null }, lastExit },
       hmux: { compatible: true },
     });
     expect(report.app.lastExit).toEqual(lastExit);

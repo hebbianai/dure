@@ -1,0 +1,20 @@
+{
+  "runs": {
+    "schemaVersion": 1,
+    "latest": { "processId": 42, "packageVersion": "0.2.99", "startedAtMs": 1796676000000, "exit": null },
+    "previous": null
+  },
+  "exits": [
+    { "atMs": 1796679574000, "cause": "quit" },
+    { "atMs": 1796679574000, "cause": "restart" },
+    { "atMs": 1796679574000, "cause": "windows_closed" },
+    {
+      "atMs": 1796679574000,
+      "cause": "quit_requested",
+      "requestedBy": [
+        { "processId": 900, "name": "osascript" },
+        { "processId": 800, "name": "zsh" }
+      ]
+    }
+  ]
+}
