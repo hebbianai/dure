@@ -380,6 +380,7 @@ pnpm test:scripts
 pnpm verify:push:mobile-web
 pnpm hub-protocol:verify
 pnpm hub-client:verify
+pnpm team-qa:verify
 pnpm verify:push:hmux-core
 pnpm app:verify
 ```

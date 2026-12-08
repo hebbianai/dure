@@ -15,6 +15,7 @@ use crate::id::{
 use crate::notify::{Alert, NotificationPref};
 use crate::policy::{Actor, Context, DenyReason, RelationRow, RowError};
 use crate::principal::PrincipalFacts;
+use crate::retention::Retention;
 
 /// Who sends a command, as the transport proved it.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -77,6 +78,14 @@ pub enum Command {
     },
     Leave {
         conversation: ResourceId,
+    },
+    /// Puts another person of the organization in a channel the caller is
+    /// a member of: the way into a private one. They are there as what
+    /// they are in the organization, so someone who only views it only
+    /// reads.
+    AddMember {
+        conversation: ResourceId,
+        person: PrincipalId,
     },
     /// Makes an agent of the caller's own backend known here, or names the
     /// principal it already has, and says which agents manage it, nearest
@@ -163,12 +172,14 @@ pub enum Command {
         seq: u64,
     },
     /// Says what of a conversation alerts the caller, or with no
-    /// conversation, what does wherever they said nothing else. Without
-    /// `to`, what was said there is forgotten.
+    /// conversation, what does wherever they said nothing else. With no
+    /// `to`, what was said there is forgotten. A document says both: one
+    /// that leaves the conversation out is not read as meaning every
+    /// conversation, nor one that leaves `to` out as forgetting.
     SetNotifications {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(deserialize_with = "crate::wire::stated")]
         conversation: Option<ResourceId>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(deserialize_with = "crate::wire::stated")]
         to: Option<NotificationPref>,
     },
     /// Stops what a person and their agents write from alerting the
@@ -185,13 +196,25 @@ pub enum Command {
         on: bool,
     },
     /// Sets how much of something may happen: for the organization, one
-    /// conversation or one principal. Without `to`, the limit set there is
-    /// removed and the next wider one holds again.
+    /// conversation or one principal. With no `to`, the limit set there is
+    /// removed and the next wider one holds again. A document says which:
+    /// one that leaves `to` out is not read as taking a limit away.
     SetLimit {
         limit: LimitKind,
         place: LimitPlace,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(deserialize_with = "crate::wire::stated")]
         to: Option<Limit>,
+    },
+    /// Sets how long messages are kept: in one conversation, or with none,
+    /// in the organization. With no `to`, what was set there is removed
+    /// and the next wider one holds again. A document says both: one that
+    /// leaves the conversation out is not read as meaning every
+    /// conversation, nor one that leaves `to` out as keeping everything.
+    SetRetention {
+        #[serde(deserialize_with = "crate::wire::stated")]
+        conversation: Option<ResourceId>,
+        #[serde(deserialize_with = "crate::wire::stated")]
+        to: Option<Retention>,
     },
     /// A command this build does not know. It is refused, never guessed at.
     #[serde(other)]
@@ -257,8 +280,11 @@ pub enum Refusal {
     /// Only a person says this, about themselves. An agent does not: not
     /// for itself, and not for its owner.
     PersonOnly,
-    /// Only a person is muted.
+    /// Only a person is muted, or put in a conversation by someone else.
     NotAPerson,
+    /// The person has no place in the organization: removed, not yet
+    /// confirmed, or never in it.
+    NotInOrganization,
     TooManyMuted,
     IdTaken,
     NameTaken,
@@ -310,6 +336,7 @@ pub enum Refusal {
     /// A limit this build does not ask.
     UnknownLimit,
     InvalidLimit(&'static str),
+    InvalidRetention(&'static str),
     /// A command or query this build does not know.
     Unsupported,
 }
@@ -397,6 +424,27 @@ pub enum Change {
     },
     /// Queues an alert for whatever sends alerts to a person's devices.
     Alert(Alert),
+    /// Stores the retention of one conversation, or with none named, of
+    /// the organization. Or removes it.
+    SetRetention {
+        conversation: Option<ResourceId>,
+        to: Option<Retention>,
+    },
+    /// Removes every message of the conversation up to `through`, with
+    /// its reactions, its files and their bytes, and who followed its
+    /// thread, and records on the conversation that they are gone. A
+    /// delivery made of one of them loses its copy of the text and stays
+    /// as a record: an agent's turn may still name it as what it started
+    /// with.
+    Purge {
+        conversation: ResourceId,
+        through: u64,
+    },
+    /// Removes a file no message carries, with its bytes.
+    DropUpload {
+        conversation: ResourceId,
+        id: AttachmentId,
+    },
     /// Stores the limit of `limit` at `place`, or removes it.
     SetLimit {
         limit: LimitKind,

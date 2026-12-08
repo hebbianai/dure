@@ -215,18 +215,24 @@ fn what_admission_the_log_and_read_marks_add_keeps_its_shape() {
         serde_json::from_value::<Command>(set).expect("decodes"),
         decoded
     );
-    // Without `to` the limit set there is removed, and a limit on what
-    // exists now names no window.
-    let remove =
-        json!({"do": "set_limit", "limit": "agent.queued", "place": {"for": "organization"}});
+    // With no `to` the limit set there is removed, and a document says so:
+    // one that leaves it out is not read as taking a limit away.
+    let remove = Command::SetLimit {
+        limit: LimitKind::new("agent.queued").expect("valid"),
+        place: LimitPlace::Organization,
+        to: None,
+    };
+    let document = json!({
+        "do": "set_limit", "limit": "agent.queued", "place": {"for": "organization"}, "to": null,
+    });
+    assert_eq!(serde_json::to_value(&remove).expect("encodes"), document);
     assert_eq!(
-        serde_json::from_value::<Command>(remove).expect("decodes"),
-        Command::SetLimit {
-            limit: LimitKind::new("agent.queued").expect("valid"),
-            place: LimitPlace::Organization,
-            to: None,
-        }
+        serde_json::from_value::<Command>(document).expect("decodes"),
+        remove
     );
+    let silent =
+        json!({"do": "set_limit", "limit": "agent.queued", "place": {"for": "organization"}});
+    assert!(serde_json::from_value::<Command>(silent).is_err());
     assert_eq!(
         serde_json::to_value(Limit {
             max: 2,
@@ -559,14 +565,31 @@ fn what_notifications_add_keeps_its_shape() {
         decoded
     );
     // With no conversation it is for every conversation, and with nothing
-    // chosen, what was chosen is forgotten.
+    // chosen, what was chosen is forgotten. A document says both: one that
+    // leaves either out is not read.
+    let forget = Command::SetNotifications {
+        conversation: None,
+        to: None,
+    };
+    let document = json!({"do": "set_notifications", "conversation": null, "to": null});
+    assert_eq!(serde_json::to_value(&forget).expect("encodes"), document);
     assert_eq!(
-        serde_json::from_value::<Command>(json!({"do": "set_notifications"})).expect("decodes"),
-        Command::SetNotifications {
-            conversation: None,
-            to: None,
-        }
+        serde_json::from_value::<Command>(document).expect("decodes"),
+        forget
     );
+    for silent in [
+        json!({"do": "set_notifications"}),
+        json!({"do": "set_notifications", "to": {"level": "none", "mutedUntilMs": null}}),
+        // A choice says whether it mutes until a time: left out, that
+        // would lift a mute.
+        json!({"do": "set_notifications", "conversation": null, "to": {"level": "none"}}),
+        json!({"do": "set_notifications", "conversation": "general"}),
+    ] {
+        assert!(
+            serde_json::from_value::<Command>(silent.clone()).is_err(),
+            "{silent}"
+        );
+    }
     for (level, name) in [
         (Level::All, "all"),
         (Level::Mentions, "mentions"),
@@ -578,14 +601,15 @@ fn what_notifications_add_keeps_its_shape() {
         };
         assert_eq!(
             serde_json::to_value(pref).expect("encodes"),
-            json!({"level": name})
+            json!({"level": name, "mutedUntilMs": null})
         );
     }
     // A level this build does not know reads as unknown, so one choice a
     // newer host lists does not cost the list it came in. No host stores
     // it: asking for it is refused.
     assert_eq!(
-        serde_json::from_value::<NotificationPref>(json!({"level": "loud"})).expect("decodes"),
+        serde_json::from_value::<NotificationPref>(json!({"level": "loud", "mutedUntilMs": null}))
+            .expect("decodes"),
         NotificationPref {
             level: Level::Unknown,
             muted_until_ms: None,
@@ -672,6 +696,111 @@ fn a_search_keeps_its_shape() {
             conversation: None,
             before: None,
             limit: 20,
+        }
+    );
+}
+
+#[test]
+fn adding_a_member_keeps_its_shape() {
+    let document = json!({"do": "add_member", "conversation": "plans", "person": "prn-zoe"});
+    let add = Command::AddMember {
+        conversation: conversation("plans"),
+        person: principal("prn-zoe"),
+    };
+    assert_eq!(serde_json::to_value(&add).expect("encodes"), document);
+    assert_eq!(
+        serde_json::from_value::<Command>(document).expect("decodes"),
+        add
+    );
+}
+
+#[test]
+fn what_retention_adds_keeps_its_shape() {
+    use dure_team::conversation::Conversation;
+    use dure_team::host::Happened;
+    use dure_team::retention::Retention;
+
+    let set = json!({
+        "do": "set_retention", "conversation": "general",
+        "to": {"maxAgeMs": 86400000, "maxCount": 500, "hold": false},
+    });
+    let decoded = Command::SetRetention {
+        conversation: Some(conversation("general")),
+        to: Some(Retention {
+            max_age_ms: Some(86_400_000),
+            max_count: Some(500),
+            hold: false,
+        }),
+    };
+    assert_eq!(serde_json::to_value(&decoded).expect("encodes"), set);
+    assert_eq!(
+        serde_json::from_value::<Command>(set).expect("decodes"),
+        decoded
+    );
+    // For the organization, and removing what was set there: a document
+    // says both.
+    let remove = Command::SetRetention {
+        conversation: None,
+        to: None,
+    };
+    let document = json!({"do": "set_retention", "conversation": null, "to": null});
+    assert_eq!(serde_json::to_value(&remove).expect("encodes"), document);
+    assert_eq!(
+        serde_json::from_value::<Command>(document).expect("decodes"),
+        remove
+    );
+    // One that leaves either out is not read. Left out, the conversation
+    // would mean every conversation: a client that named it in a field
+    // this build does not know would have every one of them swept. And
+    // `to` would mean keeping everything again.
+    let keep_one = json!({"maxCount": 1, "hold": false});
+    for silent in [
+        json!({"do": "set_retention"}),
+        json!({"do": "set_retention", "to": keep_one, "channel": "general"}),
+        json!({"do": "set_retention", "conversation": "general"}),
+    ] {
+        assert!(
+            serde_json::from_value::<Command>(silent.clone()).is_err(),
+            "{silent}"
+        );
+    }
+    // A retention that says nothing else keeps everything. It always says
+    // whether it holds: left out, that would lift a hold.
+    assert_eq!(
+        serde_json::to_value(Retention::default()).expect("encodes"),
+        json!({"hold": false})
+    );
+    assert_eq!(
+        serde_json::from_value::<Retention>(json!({"hold": true})).expect("decodes"),
+        Retention {
+            hold: true,
+            ..Retention::default()
+        }
+    );
+    for silent in [json!({}), json!({"maxAgeMs": 86400000})] {
+        assert!(
+            serde_json::from_value::<Retention>(silent.clone()).is_err(),
+            "{silent}"
+        );
+    }
+
+    // A conversation written before retention existed has lost nothing.
+    let earlier = json!({
+        "id": "general", "kind": "channel", "visibility": "open", "name": "general",
+        "lastSeq": 7,
+    });
+    let found: Conversation = serde_json::from_value(earlier).expect("decodes");
+    assert_eq!(found.purged_through, 0);
+    assert_eq!(
+        serde_json::to_value(&found).expect("encodes")["purgedThrough"],
+        json!(0)
+    );
+    let entry = json!({"what": "purged", "conversation": "general", "through": 40});
+    assert_eq!(
+        serde_json::from_value::<Happened>(entry).expect("decodes"),
+        Happened::Purged {
+            conversation: conversation("general"),
+            through: 40,
         }
     );
 }
