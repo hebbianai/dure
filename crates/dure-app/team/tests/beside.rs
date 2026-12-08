@@ -1,11 +1,12 @@
 //! What an app makes of a log that a host went back from: the entries beside
-//! it, what two readers of one app have seen, and what proves a removal.
+//! it, and what two windows of one app have seen.
 
 mod support;
 
 use dure_team::id::{Handle, OrgId, PrincipalId, RoleName};
 use dure_team::identity::{
-    Change, Departed, LogEntry, LogHead, Member, Membership, MembershipLog, PersonRef, Seen, Trust,
+    Beside, Change, Departed, LogEntry, LogHead, MAX_BESIDE, Member, Membership, MembershipLog,
+    PersonRef, PublicKey, Seen, Trust,
 };
 use support::keys::TestKeys;
 use support::member::entry;
@@ -72,7 +73,7 @@ fn harbor() -> OrgId {
     org(HARBOR)
 }
 
-fn root() -> dure_team::identity::PublicKey {
+fn root() -> PublicKey {
     who("mina").person_key
 }
 
@@ -84,13 +85,20 @@ fn read(reader: &str, seen: Seen, entries: &[LogEntry]) -> MembershipLog {
     log
 }
 
-fn beside(
-    log: &mut MembershipLog,
-    entries: &[LogEntry],
-    superseded: &[&LogEntry],
-) -> Vec<MembershipLog> {
+/// What `log` finds in the entries beside it.
+fn beside(log: &mut MembershipLog, superseded: &[&LogEntry]) -> Beside {
+    let mut beside = Beside::default();
+    read_on(log, &mut beside, superseded);
+    beside
+}
+
+fn read_on(log: &mut MembershipLog, beside: &mut Beside, superseded: &[&LogEntry]) {
     let others = superseded.iter().copied();
-    log.read_beside(&harbor(), &root(), &TestKeys::default(), entries, others)
+    log.read_beside(beside, &harbor(), &root(), &TestKeys::default(), others);
+}
+
+fn is_in(log: &MembershipLog, name: &str) -> bool {
+    log.person(&id(name)).is_some_and(|person| person.is_in())
 }
 
 /// Mina and Ada, both owners.
@@ -109,15 +117,15 @@ fn what_happened_beside_the_log_is_seen_and_changes_nobody_s_place() {
     let kim_came = admits(head_of(&theo_came), "mina", "kim", "member");
     let ada_went = removes(head_of(&kim_came), "mina", "ada");
     let zoe_came = admits(head_of(&second), "mina", "zoe", "member");
-    let entries = [first, second, zoe_came.clone()];
+    let entries = [first, second.clone(), zoe_came.clone()];
     let mut log = read("zoe", Seen::default(), &entries);
     let before = log.clone();
 
-    let histories = beside(&mut log, &entries, &[&theo_came, &kim_came, &ada_went]);
+    let lost = beside(&mut log, &[&theo_came, &kim_came, &ada_went]);
     // By the log, all is as it was: Ada is in it, and Theo was never there.
     assert_eq!(log.head(), before.head());
     assert!(log.people().eq(before.people()));
-    assert!(log.person(&id("ada")).is_some_and(|ada| ada.is_in()));
+    assert!(is_in(&log, "ada"));
     assert_eq!(log.person(&id("theo")), None);
     // And Ada has gone for this app: what she signs from now on is passed
     // over. An owner's app lets nobody in with a key that was used there.
@@ -126,45 +134,88 @@ fn what_happened_beside_the_log_is_seen_and_changes_nobody_s_place() {
     let late = admits(head_of(&zoe_came), "ada", "eve", "owner");
     log.extend(&harbor(), &root(), &TestKeys::default(), [&late])
         .expect("it holds");
-    assert!(!log.person(&id("eve")).is_some_and(|eve| eve.is_in()));
+    assert!(!is_in(&log, "eve"));
 
-    // The other history is whole, so a message that names it can be checked.
-    let [history] = histories.as_slice() else {
-        panic!("one history: {histories:?}");
+    // The log as it stood at any entry of either history, for the messages
+    // that name it.
+    let at = |entry: &LogEntry| log.history(&lost, head_of(entry)).expect("a history");
+    let there = at(&ada_went);
+    assert_eq!(there.head(), head_of(&ada_went));
+    assert!(is_in(&there, "theo") && is_in(&there, "kim"));
+    assert!(!is_in(&there, "ada") && !is_in(&there, "zoe"));
+    assert!(is_in(&at(&kim_came), "ada"));
+    let early = at(&theo_came);
+    assert!(is_in(&early, "ada") && is_in(&early, "theo") && !is_in(&early, "kim"));
+    let here = at(&zoe_came);
+    assert!(is_in(&here, "zoe") && !is_in(&here, "theo"));
+    assert!(!is_in(&at(&second), "zoe"));
+    let nowhere = LogHead {
+        seq: 4,
+        ..head_of(&ada_went)
     };
-    assert_eq!(history.head(), head_of(&ada_went));
-    let theo = history.person(&id("theo")).expect("he came there");
-    assert!(theo.is_in() && theo.was_in_at(3));
-    assert!(!history.person(&id("ada")).is_some_and(|ada| ada.is_in()));
-    assert!(history.seen().named(&who("zoe")));
+    assert_eq!(log.history(&lost, nowhere), None);
+
     // An entry of it proves no removal any more: the app has read it.
-    let trust = Trust {
-        organization: &harbor(),
-        root_key: &root(),
-        log: &before,
-        keys: &TestKeys::default(),
+    let keys = TestKeys::default();
+    let proves = |log: &MembershipLog| {
+        let trust = Trust {
+            organization: &harbor(),
+            root_key: &root(),
+            log,
+            keys: &keys,
+        };
+        trust.proves_removal(&who("ada"), &ada_went)
     };
-    assert!(trust.proves_removal(&who("ada"), &ada_went));
-    let read_both = read("ada", log.seen().clone(), &entries);
-    let trust = Trust {
-        log: &read_both,
-        ..trust
-    };
-    assert!(!trust.proves_removal(&who("ada"), &ada_went));
+    assert!(proves(&before));
+    assert!(!proves(&read("ada", log.seen().clone(), &entries)));
 }
 
-/// The reader's own person never counts as gone by what is beside the log.
+/// What someone signed after they went counts in no history, and neither does
+/// what anyone signs whom they let in there. What they did before stands.
+#[test]
+fn whoever_went_signs_nothing_beside_the_log_either() {
+    let [first, second] = two_owners();
+    let before_she_went = admits(head_of(&second), "ada", "theo", "member");
+    let ada_went = removes(head_of(&second), "mina", "ada");
+    let entries = [first, second.clone(), ada_went];
+    let eve_came = admits(head_of(&second), "ada", "eve", "owner");
+    let mina_went = removes(head_of(&eve_came), "eve", "mina");
+    let mut log = read("zoe", Seen::default(), &entries);
+    let late = beside(&mut log, &[&eve_came, &mina_went]);
+    assert!(!log.saw_go(&who("mina").person_key));
+    let there = log.history(&late, head_of(&mina_went)).expect("it holds");
+    assert!(!is_in(&there, "eve") && is_in(&there, "mina"));
+
+    // An app that had read her entry before she went keeps it.
+    let held = [entries[0].clone(), second, before_she_went.clone()];
+    let seen = read("zoe", Seen::default(), &held).seen().clone();
+    let mut log = read("zoe", seen, &entries);
+    let early = beside(&mut log, &[&before_she_went]);
+    let there = log.history(&early, head_of(&before_she_went));
+    assert!(is_in(&there.expect("it holds"), "theo"));
+}
+
+/// The reader's own person never counts as gone by what is beside the log. A
+/// removal of theirs by someone who has gone since counts nowhere any more.
 #[test]
 fn nobody_goes_for_themselves_beside_the_log() {
     let [first, second] = two_owners();
     let mina_went = removes(head_of(&second), "ada", "mina");
     let theo_came = admits(head_of(&second), "mina", "theo", "member");
-    let entries = [first, second, theo_came];
+    let entries = [first.clone(), second.clone(), theo_came];
     for (reader, gone) in [("mina", false), ("theo", true)] {
         let mut log = read(reader, Seen::default(), &entries);
-        beside(&mut log, &entries, &[&mina_went]);
+        beside(&mut log, &[&mina_went]);
         assert_eq!(log.saw_go(&who("mina").person_key), gone, "{reader}");
     }
+    // She had read it as it happened. Then Ada went, and it is read again.
+    let held = [first.clone(), second.clone(), mina_went.clone()];
+    let seen = read("mina", Seen::default(), &held).seen().clone();
+    let ada_went = removes(head_of(&second), "mina", "ada");
+    let mut log = read("mina", seen, &[first, second, ada_went]);
+    let lost = beside(&mut log, &[&mina_went]);
+    let there = log.history(&lost, head_of(&mina_went)).expect("it holds");
+    assert!(is_in(&there, "mina"));
 }
 
 /// Several histories may leave the log, at one entry or at several, and part
@@ -179,104 +230,85 @@ fn each_history_is_read_from_where_it_leaves() {
     let a = admits(head_of(&second), "ada", "theo", "member");
     let b = admits(head_of(&a), "ada", "kim", "member");
     let c = admits(head_of(&a), "mina", "lee", "member");
-    let d = admits(head_of(&own), "mina", "joe", "member");
-    let forged = {
-        let mut forged = admits(head_of(&second), "ada", "eve", "owner");
-        forged.signature = own.signature;
-        forged
+    let d = admits(head_of(&b), "mina", "joe", "member");
+    let forged = LogEntry {
+        signature: own.signature,
+        ..admits(head_of(&second), "ada", "eve", "owner")
     };
     let after_forged = admits(head_of(&forged), "eve", "max", "member");
-    let nowhere = admits(head_of(&after_forged), "mina", "max", "member");
+    let served = [&own, &from_one, &a, &forged, &after_forged, &b, &c, &a, &d];
 
     let mut log = read("zoe", Seen::default(), &entries);
-    let served = [
-        &own,
-        &from_one,
-        &a,
-        &forged,
-        &after_forged,
-        &b,
-        &nowhere,
-        &c,
-        &a,
-        &d,
-    ];
-    let histories = beside(&mut log, &entries, &served);
-    let heads: Vec<LogHead> = histories.iter().map(MembershipLog::head).collect();
-    assert_eq!(heads, [&from_one, &b, &c, &d].map(head_of));
-    let has = |history: &MembershipLog, name: &str| history.person(&id(name)).is_some();
-    for (history, there) in histories.iter().zip([
-        ["bob", "mina", "mina"],
-        ["theo", "kim", "ada"],
-        ["theo", "lee", "ada"],
-        ["zoe", "joe", "ada"],
-    ]) {
-        assert!(there.iter().all(|name| has(history, name)), "{there:?}");
-    }
-    assert!(!histories.iter().any(|history| has(history, "eve")));
+    let at_once = beside(&mut log, &served);
+    let find = |entry: &LogEntry| log.history(&at_once, head_of(entry));
+    let who_is_in = |entry: &LogEntry| -> Vec<String> {
+        let history = find(entry).expect("a history");
+        let people = history.people().filter(|person| person.is_in());
+        people.map(|it| it.member.handle.to_string()).collect()
+    };
+    assert_eq!(who_is_in(&from_one), ["bob", "mina"]);
+    assert_eq!(who_is_in(&b), ["ada", "kim", "mina", "theo"]);
+    assert_eq!(who_is_in(&c), ["ada", "lee", "mina", "theo"]);
+    assert_eq!(who_is_in(&d), ["ada", "joe", "kim", "mina", "theo"]);
+    assert_eq!(who_is_in(&own), ["ada", "mina", "zoe"]);
+    assert_eq!((find(&forged), find(&after_forged)), (None, None));
     assert!(!log.seen().named(&who("eve")) && !log.seen().named(&who("max")));
 
-    // With nothing beside the log, or with other entries than this log's,
-    // nothing is read and nothing is forgotten.
-    let seen = log.seen().clone();
-    assert!(beside(&mut log, &entries, &[]).is_empty());
-    assert!(beside(&mut log, &entries[..1], &[&b]).is_empty());
-    assert!(beside(&mut log, &[], &[&a]).is_empty());
-    assert_eq!(log.seen(), &seen);
+    // Page by page it comes to the same, and what was read stays read.
+    let mut again = read("zoe", Seen::default(), &entries);
+    let mut pages = Beside::default();
+    for page in served.chunks(2) {
+        read_on(&mut again, &mut pages, page);
+    }
+    assert_eq!((&again, &pages), (&log, &at_once));
+    read_on(&mut again, &mut pages, &served);
+    assert_eq!((&again, &pages), (&log, &at_once));
+    // The log's own entry is not among the others: without it there is nothing.
+    assert_eq!(beside(&mut again, &[&own, &second]), Beside::default());
 }
 
-/// Two windows of one app each read something. What is kept holds both, in
-/// whatever order they save.
+/// A host decides what it shows. It does not decide how much an app keeps.
 #[test]
-fn what_two_readers_saw_is_kept_together() {
+fn an_app_reads_only_so_much_beside_the_log() {
+    let [first, second] = two_owners();
+    let mut log = read("zoe", Seen::default(), &[first, second.clone()]);
+    let mut chain: Vec<LogEntry> = Vec::new();
+    let mut head = head_of(&second);
+    for _ in 0..MAX_BESIDE + 2 {
+        // Theo is in none of this: each holds and is passed over.
+        let next = removes(head, "mina", "theo");
+        head = head_of(&next);
+        chain.push(next);
+    }
+    let all: Vec<&LogEntry> = chain.iter().collect();
+    let read = beside(&mut log, &all);
+    let found = |at: usize| log.history(&read, head_of(&chain[at])).is_some();
+    assert!(found(MAX_BESIDE - 1));
+    assert!(!found(MAX_BESIDE));
+}
+
+/// Two windows of one app read different things. What the second one kept in
+/// mind is judged again with what the first one saved: read with that, its log
+/// comes to everything that was saved, and to nothing that someone signed after
+/// they went.
+#[test]
+fn an_app_reads_again_with_what_another_window_saved() {
     let [first, second] = two_owners();
     let ada_went = removes(head_of(&second), "mina", "ada");
-    let theo_came = admits(head_of(&second), "ada", "theo", "member");
-    let one = read(
+    let saved = read(
         "zoe",
         Seen::default(),
         &[first.clone(), second.clone(), ada_went],
     );
-    let other = read("zoe", Seen::default(), &[first, second, theo_came]);
-    let merged = |into: &MembershipLog, from: &MembershipLog| {
-        let mut seen = into.seen().clone();
-        seen.merge(from.seen());
-        seen
-    };
-    let both = merged(&one, &other);
-    assert_eq!(both, merged(&other, &one));
-    assert_eq!(both, {
-        let mut again = both.clone();
-        again.merge(one.seen());
-        again
-    });
-    assert!(both.named(&who("theo")));
-    let log = MembershipLog::read_by(who("zoe").person_key, both);
-    assert!(log.saw_go(&who("ada").person_key));
-}
+    // Only then Ada signs, and a host shows it to the window that knows less.
+    let eve_came = admits(head_of(&second), "ada", "eve", "owner");
+    let mina_went = removes(head_of(&eve_came), "eve", "mina");
+    let shown = [first, second, eve_came, mina_went];
+    let misled = read("zoe", Seen::default(), &shown);
+    assert!(misled.saw_go(&who("mina").person_key));
 
-/// A removal that comes as a proof lies beyond the log. The very next one
-/// follows the newest entry, or it belongs to another history.
-#[test]
-fn a_proof_with_the_next_number_follows_the_newest_entry() {
-    let [first, second] = two_owners();
-    let third = admits(head_of(&second), "mina", "theo", "member");
-    let instead = admits(head_of(&second), "mina", "zoe", "member");
-    let log = read("theo", Seen::default(), &[first, second, third.clone()]);
-    let trust = Trust {
-        organization: &harbor(),
-        root_key: &root(),
-        log: &log,
-        keys: &TestKeys::default(),
-    };
-    let proves = |proof: &LogEntry| trust.proves_removal(&who("theo"), proof);
-    assert!(proves(&removes(head_of(&third), "mina", "theo")));
-    assert!(!proves(&removes(head_of(&instead), "mina", "theo")));
-    // What lies between is not known of a later one.
-    let later = LogHead {
-        seq: 8,
-        ..head_of(&instead)
-    };
-    assert!(proves(&removes(later, "mina", "theo")));
-    assert!(!proves(&removes(head_of(&instead), "ada", "zoe")));
+    let again = read("zoe", saved.seen().clone(), &shown);
+    assert!(again.saw_go(&who("ada").person_key));
+    assert!(!again.saw_go(&who("mina").person_key));
+    assert!(!is_in(&again, "eve"));
 }

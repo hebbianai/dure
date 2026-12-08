@@ -299,21 +299,17 @@ impl Trust<'_> {
 
     /// Whether `proof`, an entry from beyond the log, is the removal of
     /// `person` by someone who is an owner for this reader. The log may lack
-    /// the person: they can have been let in again after it ends. One with the
-    /// number after the newest entry has to follow that entry. An entry
+    /// the person: they can have been let in again after it ends. An entry
     /// that the app already read somewhere else belongs to a log that was set
     /// aside or superseded, and proves nothing.
     pub fn proves_removal(&self, person: &PersonRef, proof: &LogEntry) -> bool {
-        let Entry { seq, prev, change } = &proof.statement;
+        let Entry { seq, change, .. } = &proof.statement;
         let Change::Removal { by, departed } = change else {
             return false;
         };
-        let head = self.log.head();
-        let follows = seq.checked_sub(1) != Some(head.seq) || prev == &head.hash;
         &departed.person() == person
             && by != &person.principal
-            && *seq > head.seq
-            && follows
+            && *seq > self.log.head().seq
             && !proof
                 .hash(self.organization)
                 .is_some_and(|hash| self.log.saw_entry(&hash))
