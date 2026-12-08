@@ -18,6 +18,7 @@ import {
 	DropdownMenuSeparator,
 } from "@/components/ui/dropdown-menu";
 import { t } from "@/lib/i18n";
+import { openSettingsPage } from "@/lib/settings/settingsBus";
 import { useTeamFlowsView } from "@/lib/team/flows/flowsViewStore";
 import {
 	joinNeedsPerson,
@@ -48,6 +49,9 @@ export function TeamFlowsMenuItems() {
 			</DropdownMenuItem>
 			<DropdownMenuItem onSelect={() => open({ kind: "join" })}>
 				{t("team.flows.menu.join")}
+			</DropdownMenuItem>
+			<DropdownMenuItem onSelect={() => openSettingsPage("workspaces")}>
+				{t("team.flows.menu.settings")}
 			</DropdownMenuItem>
 		</>
 	);

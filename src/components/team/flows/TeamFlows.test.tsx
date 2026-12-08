@@ -128,6 +128,8 @@ function flows(extra: Partial<TeamFlowsSnapshot> = {}): TeamFlowsSnapshot {
 		invites: new Map(),
 		waiting: new Map(),
 		joins: [],
+		workspaces: [],
+		hosted: [],
 		...extra,
 	};
 }
@@ -158,6 +160,11 @@ function flowActions(extra: Partial<TeamFlowsActions> = {}): TeamFlowsActions {
 		confirmMatch: vi.fn(async () => TAKEN),
 		cancelJoin: vi.fn(async () => TAKEN),
 		dismissJoin: vi.fn(),
+		removeMember: vi.fn(async () => TAKEN),
+		leave: vi.fn(async () => TAKEN),
+		freeze: vi.fn(async () => TAKEN),
+		unfreeze: vi.fn(async () => TAKEN),
+		deleteHosted: vi.fn(async () => TAKEN),
 		...extra,
 	};
 }

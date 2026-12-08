@@ -65,6 +65,7 @@ mod dispatch_deadlines;
 mod fixture_executable;
 mod hmux_session_inspection;
 mod hub_run_record;
+mod installation_identity;
 mod interaction_wake;
 mod json_rpc_socket_client;
 pub mod managed_claude_hook;
@@ -997,13 +998,6 @@ fn descriptor_hmux_identity(descriptor: &ServiceDescriptor) -> Option<HmuxToolch
         discovery_device: descriptor.hmux_discovery_device.clone()?,
         discovery_inode: descriptor.hmux_discovery_inode.clone()?,
     })
-}
-
-fn descriptor_hmux_identity_matches(
-    descriptor: &ServiceDescriptor,
-    identity: &HmuxToolchainIdentity,
-) -> bool {
-    descriptor_hmux_identity(descriptor).as_ref() == Some(identity)
 }
 
 fn control_plane_build_sequence(build_id: &str) -> Option<u64> {
