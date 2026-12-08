@@ -7,7 +7,7 @@ use crate::id::{Action, DeviceId, PrincipalId, PrincipalKind, RelationId, RoleNa
 use crate::policy::facts::{MAX_SET_ROWS, PolicyFacts};
 use crate::policy::relation::{RelationRow, SetRef, Subject};
 use crate::policy::vocabulary::{ActionSpec, MAX_ANCESTRY, Policy};
-use crate::principal::{Keystore, OrganizationKind, PrincipalFacts, Standing};
+use crate::principal::{OrganizationKind, PrincipalFacts, Standing};
 use crate::resource::{ResourceRef, Scope};
 
 /// The most managers an agent may have above it.
@@ -68,15 +68,14 @@ pub enum Attested {
 }
 
 impl Attested {
-    /// Whether this proves that the person themselves asked, where a
-    /// signature alone does so only when `signature_suffices`. Otherwise
-    /// what is missing.
-    pub(crate) fn suffices(self, signature_suffices: bool) -> Result<(), DenyReason> {
+    /// Whether this is enough for what needs attestation, and with
+    /// `presence`, for what needs the person there. Otherwise what is
+    /// missing.
+    pub(crate) fn suffices(self, presence: bool) -> Result<(), DenyReason> {
         match self {
-            Self::Present => Ok(()),
-            Self::Signed if signature_suffices => Ok(()),
-            Self::Signed => Err(DenyReason::NeedsPresence),
             Self::No => Err(DenyReason::NeedsAttestation),
+            Self::Signed if presence => Err(DenyReason::NeedsPresence),
+            Self::Signed | Self::Present => Ok(()),
         }
     }
 }
@@ -160,8 +159,8 @@ pub enum DenyReason {
     /// organization's key.
     NeedsAttestation,
     /// The person must be there for this, as their device's operating
-    /// system checks: it manages the organization, or the device's keystore
-    /// does not bind its key to the app.
+    /// system checks: it decides who is in the organization, or what it is
+    /// set to.
     NeedsPresence,
     /// A reason a newer peer sent that this build does not know.
     #[serde(other)]
@@ -269,8 +268,14 @@ fn evaluate(
         && admitted.organization == Some(OrganizationKind::Team)
         && admitted.principal.kind.is(PrincipalKind::PERSON)
     {
-        let signature_suffices = admitted.key_bound && !spec.needs_presence;
-        context.attested.suffices(signature_suffices)?;
+        // Where another program could have used the device's key, neither
+        // its signature nor what it says of the person is their word.
+        let attested = if admitted.key_bound {
+            context.attested
+        } else {
+            Attested::No
+        };
+        attested.suffices(spec.needs_presence)?;
     }
 
     Ok(Allowance { by, valid_until_ms })
@@ -289,8 +294,9 @@ struct Check<'a> {
 
 struct Admitted {
     principal: PrincipalFacts,
-    /// Whether the request came from a device of the principal's that binds
-    /// its key to the app, so that what it signed is the person's.
+    /// Whether what the device proved is the person's word, by the class of
+    /// its keystore. Asked about a person and not about a request of
+    /// theirs, there is no device to doubt.
     key_bound: bool,
     organization: Option<OrganizationKind>,
     valid_until_ms: Option<i64>,
@@ -326,7 +332,7 @@ impl Check<'_> {
             return Err(DenyReason::Standing);
         }
         let mut valid_until_ms = principal.expires_at_ms;
-        let mut key_bound = false;
+        let mut key_bound = true;
         if let Some(device) = device {
             let device = self.facts.device(device).ok_or(DenyReason::Device)?;
             if &device.principal != id
@@ -336,7 +342,7 @@ impl Check<'_> {
                 return Err(DenyReason::Device);
             }
             valid_until_ms = earliest(valid_until_ms, device.expires_at_ms);
-            key_bound = device.keystore == Keystore::Bound;
+            key_bound = self.policy.binds(&device.keystore);
         }
         let organization = match &self.resource.scope {
             Scope::Home(_) => None,

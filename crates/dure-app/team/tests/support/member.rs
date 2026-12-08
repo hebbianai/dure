@@ -9,13 +9,13 @@ use dure_team::host::{
     Refusal, Reply,
 };
 use dure_team::id::{
-    ClientId, DeviceId, Handle, PrincipalId, PrincipalKind, RelationId, ResourceId, ResourceKind,
-    RoleName,
+    ClientId, DeviceId, DeviceKind, Handle, KeystoreClass, PrincipalId, PrincipalKind, RelationId,
+    ResourceId, ResourceKind, RoleName,
 };
 use dure_team::identity::PublicKey;
 use dure_team::memory::MemoryHost;
 use dure_team::policy::{Attested, Condition, Context, Policy, PolicyFacts, RelationRow, Subject};
-use dure_team::principal::{Device, DeviceKind, Keystore, Person, PrincipalFacts, Standing};
+use dure_team::principal::{Device, Person, PrincipalFacts, Standing};
 use dure_team::resource::{ResourceRef, Scope};
 
 use super::world::{HARBOR, NOW, conversation, org, principal};
@@ -41,8 +41,8 @@ pub fn newcomer(name: &str, display_name: &str) -> Newcomer {
         key: key(&format!("{name} person")),
         device: NewDevice {
             key: key(&format!("{name} device")),
-            kind: DeviceKind::Desktop,
-            keystore: Keystore::Bound,
+            kind: DeviceKind::new(DeviceKind::DESKTOP).expect("valid"),
+            keystore: KeystoreClass::new(KeystoreClass::OS_BOUND).expect("valid"),
         },
     }
 }
@@ -103,6 +103,12 @@ impl Team {
 
     /// Puts someone in the organization with `role` in it.
     pub fn add(&mut self, name: &str, role: &str) {
+        let device = newcomer(name, name).device;
+        self.add_on(name, role, device.kind, device.keystore);
+    }
+
+    /// Puts someone in the organization on a device of another sort.
+    pub fn add_on(&mut self, name: &str, role: &str, kind: DeviceKind, keystore: KeystoreClass) {
         let newcomer = newcomer(name, name);
         let id = principal(&format!("prn-{name}"));
         let device = DeviceId::new(format!("mdev-{name}")).expect("valid");
@@ -126,8 +132,8 @@ impl Team {
                 id: device.clone(),
                 principal: id.clone(),
                 key: newcomer.device.key,
-                kind: newcomer.device.kind,
-                keystore: newcomer.device.keystore,
+                kind,
+                keystore,
                 standing: Standing::Active,
                 added_at_ms: NOW,
             }),

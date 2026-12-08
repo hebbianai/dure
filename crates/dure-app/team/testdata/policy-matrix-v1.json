@@ -34,7 +34,7 @@
     "agent.register": {"on": "organization", "needsAttestation": true},
     "audit.read": {"on": "organization", "needsAttestation": true},
     "organization.manage": {"on": "organization", "needsAttestation": true, "needsPresence": true},
-    "relation.write": {"on": "organization", "needsAttestation": true, "needsPresence": true, "teamOnly": true},
+    "relation.write": {"on": "organization", "needsAttestation": true, "teamOnly": true},
     "member.invite": {"on": "organization", "needsAttestation": true, "needsPresence": true, "teamOnly": true},
     "member.confirm": {"on": "organization", "needsAttestation": true, "needsPresence": true, "teamOnly": true},
     "member.revoke": {"on": "organization", "needsAttestation": true, "needsPresence": true, "teamOnly": true},
@@ -61,6 +61,7 @@
     "agent.answerer": {"on": "agent", "holders": ["person"], "actions": ["question.answer"]},
     "agent.transcript_reader": {"on": "agent", "holders": ["person"], "actions": ["agent.conversation.read"]}
   },
+  "boundKeystores": ["os_bound"],
   "organizations": [
     {"id": "org-harbor", "kind": "team"},
     {"id": "org-mina", "kind": "personal", "person": "prn-mina-self"}
@@ -87,11 +88,12 @@
     {"id": "prn-home-mina", "in": "home:home-mac", "kind": "person"}
   ],
   "devices": [
-    {"id": "mdev-theo-1", "principal": "prn-theo", "keystore": "bound", "expiresAtMs": 8000},
-    {"id": "mdev-theo-old", "principal": "prn-theo", "keystore": "bound", "standing": "removed"},
+    {"id": "mdev-theo-1", "principal": "prn-theo", "keystore": "os_bound", "expiresAtMs": 8000},
+    {"id": "mdev-theo-old", "principal": "prn-theo", "keystore": "os_bound", "standing": "removed"},
     {"id": "mdev-theo-new", "principal": "prn-theo", "keystore": "a_class_of_a_newer_build"},
-    {"id": "mdev-zoe-1", "principal": "prn-zoe", "keystore": "unbound"},
-    {"id": "mdev-mina-1", "principal": "prn-mina", "keystore": "bound"}
+    {"id": "mdev-theo-file", "principal": "prn-theo", "keystore": "file"},
+    {"id": "mdev-zoe-1", "principal": "prn-zoe", "keystore": "os_unbound"},
+    {"id": "mdev-mina-1", "principal": "prn-mina", "keystore": "os_bound"}
   ],
   "resources": [
     {"ref": "org-harbor/organization/org-harbor"},
@@ -229,11 +231,11 @@
     {"name": "an owner may not manage their agent's sharing from a local caller", "principal": "prn-mina", "action": "agent.manage", "on": "org-harbor/agent/prn-lead", "attested": "no", "expect": "needs_attestation"},
     {"name": "attestation is asked of people, not of agents", "principal": "prn-lead", "action": "message.post", "on": "org-harbor/conversation/design", "attested": "no", "by": "r-des-lead", "expect": "allow"},
     {"name": "a signature attests on a device whose keystore binds its key to the app", "principal": "prn-theo", "action": "conversation.create", "on": "org-harbor/organization/org-harbor", "device": "mdev-theo-1", "attested": "signed", "by": "r-org-theo", "validUntilMs": 8000, "expect": "allow"},
-    {"name": "a signature alone attests nothing on a device whose keystore does not", "principal": "prn-zoe", "action": "conversation.create", "on": "org-harbor/organization/org-harbor", "device": "mdev-zoe-1", "attested": "signed", "expect": "needs_presence"},
-    {"name": "it attests there once the person is checked to be there", "principal": "prn-zoe", "action": "conversation.create", "on": "org-harbor/organization/org-harbor", "device": "mdev-zoe-1", "attested": "present", "by": "r-org-zoe", "validUntilMs": 7000, "expect": "allow"},
+    {"name": "a signature alone attests nothing on a device whose keystore does not", "principal": "prn-zoe", "action": "conversation.create", "on": "org-harbor/organization/org-harbor", "device": "mdev-zoe-1", "attested": "signed", "expect": "needs_attestation"},
+    {"name": "nor does the person being there, which a program that copied the key can claim", "principal": "prn-zoe", "action": "conversation.create", "on": "org-harbor/organization/org-harbor", "device": "mdev-zoe-1", "attested": "present", "expect": "needs_attestation"},
     {"name": "a device whose keystore binds nothing still posts where its person was put", "principal": "prn-zoe", "action": "message.post", "on": "org-harbor/conversation/dm-theo-zoe", "device": "mdev-zoe-1", "attested": "signed", "by": "r-dm-zoe", "expect": "allow"},
-    {"name": "a keystore class this build does not know binds nothing", "principal": "prn-theo", "action": "conversation.create", "on": "org-harbor/organization/org-harbor", "device": "mdev-theo-new", "attested": "signed", "expect": "needs_presence"},
-    {"name": "a signature of no proved device attests nothing", "principal": "prn-theo", "action": "conversation.create", "on": "org-harbor/organization/org-harbor", "attested": "signed", "expect": "needs_presence"},
+    {"name": "a keystore class this build does not know binds nothing", "principal": "prn-theo", "action": "conversation.create", "on": "org-harbor/organization/org-harbor", "device": "mdev-theo-new", "attested": "signed", "expect": "needs_attestation"},
+    {"name": "keys in a plain file bind nothing", "principal": "prn-theo", "action": "conversation.create", "on": "org-harbor/organization/org-harbor", "device": "mdev-theo-file", "attested": "signed", "expect": "needs_attestation"},
     {"name": "managing needs the person there, however their key is kept", "principal": "prn-mina", "action": "member.invite", "on": "org-harbor/organization/org-harbor", "device": "mdev-mina-1", "attested": "signed", "expect": "needs_presence"},
     {"name": "an owner who is there manages", "principal": "prn-mina", "action": "member.invite", "on": "org-harbor/organization/org-harbor", "device": "mdev-mina-1", "attested": "present", "by": "r-org-mina-owner", "expect": "allow"},
     {"name": "a personal organization needs no attestation", "principal": "prn-mina-self", "action": "conversation.create", "on": "org-mina/organization/org-mina", "attested": "no", "by": "r-self-owner", "expect": "allow"},

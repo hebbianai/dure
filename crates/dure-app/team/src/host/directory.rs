@@ -6,13 +6,14 @@ use serde::{Deserialize, Serialize};
 use super::decide::Draft;
 use super::{Caller, Change, Effect, Host, IdSource, Refusal, Reply};
 use crate::conversation::check_called;
-use crate::id::{DeviceId, Handle, PrincipalId, PrincipalKind, RoleName};
+use crate::id::{
+    DeviceId, DeviceKind, Handle, KeystoreClass, PrincipalId, PrincipalKind, RoleName,
+};
 use crate::identity::PublicKey;
 use crate::names::{action, role};
 use crate::policy::{Actor, Context, MAX_PAGE};
 use crate::principal::{
-    Device, DeviceKind, Keystore, OrganizationFacts, OrganizationKind, Person, PrincipalFacts,
-    Standing, Tombstone,
+    Device, OrganizationFacts, OrganizationKind, Person, PrincipalFacts, Standing, Tombstone,
 };
 
 /// The most devices one person has. They have the one they came on:
@@ -36,7 +37,7 @@ pub struct Newcomer {
 pub struct NewDevice {
     pub key: PublicKey,
     pub kind: DeviceKind,
-    pub keystore: Keystore,
+    pub keystore: KeystoreClass,
 }
 
 /// What a team organization is made from. It names no id: the store it is
@@ -67,7 +68,7 @@ pub fn found(
 ) -> Result<Founded, Refusal> {
     // There is nobody here yet to ask the policy about. What managing an
     // organization needs of a person, making one does too.
-    context.attested.suffices(false)?;
+    context.attested.suffices(true)?;
     if host.facts.organization(host.organization).is_some() {
         return Err(Refusal::AlreadyFounded);
     }
@@ -133,8 +134,8 @@ impl Draft<'_> {
             id: device.clone(),
             principal: id.clone(),
             key: newcomer.device.key,
-            kind: newcomer.device.kind,
-            keystore: newcomer.device.keystore,
+            kind: newcomer.device.kind.clone(),
+            keystore: newcomer.device.keystore.clone(),
             standing: Standing::Active,
             added_at_ms: self.context.now_ms,
         }));
@@ -210,15 +211,17 @@ impl Draft<'_> {
 impl Newcomer {
     fn check(&self) -> Result<(), Refusal> {
         check_called(&self.display_name).map_err(|why| Refusal::InvalidName(why.into()))?;
-        let refused = match self.device.kind {
-            DeviceKind::Desktop | DeviceKind::Phone => None,
-            DeviceKind::Backend => Some("holds_no_person_key"),
-            DeviceKind::Unknown => Some("unknown_kind"),
-        };
+        // People come on their desktops. A phone and a person's own backend
+        // come later, each with rules of its own.
+        if self.device.kind.as_str() != DeviceKind::DESKTOP {
+            return Err(Refusal::Unsupported);
+        }
         // A device that signs with the person's key could not be taken away
         // without taking the person's key too.
-        let refused = refused.or((self.device.key == self.key).then_some("same_key"));
-        refused.map_or(Ok(()), |why| Err(Refusal::InvalidDevice(why.into())))
+        if self.device.key == self.key {
+            return Err(Refusal::KeyInUse);
+        }
+        Ok(())
     }
 }
 

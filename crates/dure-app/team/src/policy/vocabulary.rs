@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use crate::id::{Action, InvalidToken, PrincipalKind, ResourceKind, RoleName};
+use crate::id::{Action, InvalidToken, KeystoreClass, PrincipalKind, ResourceKind, RoleName};
 use crate::resource::ScopeKind;
 
 /// What the evaluator needs to know about one action.
@@ -170,6 +170,7 @@ pub struct Policy {
     kinds: BTreeMap<ResourceKind, KindSpec>,
     actions: BTreeMap<Action, ActionSpec>,
     roles: BTreeMap<RoleName, RoleSpec>,
+    bound_keystores: BTreeSet<KeystoreClass>,
 }
 
 /// How deep a resource may sit below its root kind.
@@ -202,6 +203,17 @@ impl Policy {
 
     pub fn roles(&self) -> impl Iterator<Item = (&RoleName, &RoleSpec)> {
         self.roles.iter()
+    }
+
+    /// The keystore classes that let only the app itself use a key.
+    pub fn bound_keystores(&self) -> impl Iterator<Item = &KeystoreClass> {
+        self.bound_keystores.iter()
+    }
+
+    /// Whether what a device signs is its person's word, by the class of
+    /// its keystore. It is not where another program could have signed it.
+    pub fn binds(&self, class: &KeystoreClass) -> bool {
+        self.bound_keystores.contains(class)
     }
 
     /// Whether `role` may be held by a principal of kind `holder`.
@@ -262,6 +274,13 @@ impl Policy {
             }
         }
         false
+    }
+
+    /// Takes what a device of this keystore class signs as its person's
+    /// word.
+    pub fn with_bound_keystore(mut self, class: &str) -> Result<Self, PolicyError> {
+        self.bound_keystores.insert(KeystoreClass::new(class)?);
+        Ok(self)
     }
 
     /// Adds a resource kind. Its parent must already be defined, in the same

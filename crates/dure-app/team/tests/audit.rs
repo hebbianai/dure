@@ -10,10 +10,12 @@ use dure_team::audit::{
 };
 use dure_team::conversation::{Range, Visibility};
 use dure_team::host::{Answer, AuditPage, Caller, Command, Query, Refusal, Reply};
-use dure_team::id::{DeviceId, LimitKind, RelationId, ResourceId, ResourceKind, RoleName};
+use dure_team::id::{
+    DeviceId, KeystoreClass, LimitKind, RelationId, ResourceId, ResourceKind, RoleName,
+};
 use dure_team::memory::LinkRefusal;
 use dure_team::policy::{Attested, Condition, Context, DenyReason, RelationRow, Subject};
-use dure_team::principal::{DeviceFacts, Keystore, Standing};
+use dure_team::principal::{DeviceFacts, Standing};
 use dure_team::resource::{ResourceRef, Scope};
 use dure_team::retention::Retention;
 use serde::Deserialize;
@@ -446,7 +448,7 @@ fn each_device_of_a_reader_is_recorded_on_its_own() {
                 principal: principal("prn-theo"),
                 standing: Standing::Active,
                 expires_at_ms: None,
-                keystore: Keystore::Bound,
+                keystore: KeystoreClass::new("os_bound").expect("valid"),
             },
         );
     }

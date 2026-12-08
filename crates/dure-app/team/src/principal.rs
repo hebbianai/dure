@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::id::{DeviceId, Handle, PrincipalId, PrincipalKind};
+use crate::id::{DeviceId, DeviceKind, Handle, KeystoreClass, PrincipalId, PrincipalKind};
 use crate::identity::PublicKey;
 use crate::resource::Scope;
 
@@ -59,34 +59,20 @@ pub struct DeviceFacts {
     pub standing: Standing,
     /// When the device's key reaches its maximum age.
     pub expires_at_ms: Option<i64>,
-    pub keystore: Keystore,
+    pub keystore: KeystoreClass,
 }
 
-/// What guards a device's keys, as the device said when it came.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Keystore {
-    /// The operating system lets only the app itself use them.
-    Bound,
-    /// Any process of the same user can use them, or copy them. What such a
-    /// device signs is not yet its person's word: they must be there.
-    Unbound,
-    /// A class this build does not know. It counts as unbound.
-    #[serde(other)]
-    Unknown,
+impl KeystoreClass {
+    /// The operating system lets only the app itself use the keys.
+    pub const OS_BOUND: &'static str = "os_bound";
+    /// Other programs of the same user can read the keys.
+    pub const OS_UNBOUND: &'static str = "os_unbound";
+    /// The keys are in a plain file, as in a disposable test root.
+    pub const FILE: &'static str = "file";
 }
 
-/// What sort of thing a device is.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DeviceKind {
-    Desktop,
-    Phone,
-    /// A person's own backend. It proves the link and never holds the
-    /// person's key.
-    Backend,
-    #[serde(other)]
-    Unknown,
+impl DeviceKind {
+    pub const DESKTOP: &'static str = "desktop";
 }
 
 /// A person, as their organization's directory holds them. They are in it
@@ -111,7 +97,7 @@ pub struct Device {
     /// The key it proves itself with. The host keeps no secret of it.
     pub key: PublicKey,
     pub kind: DeviceKind,
-    pub keystore: Keystore,
+    pub keystore: KeystoreClass,
     pub standing: Standing,
     pub added_at_ms: i64,
 }
@@ -123,7 +109,7 @@ impl Device {
             principal: self.principal.clone(),
             standing: self.standing,
             expires_at_ms: None,
-            keystore: self.keystore,
+            keystore: self.keystore.clone(),
         }
     }
 }

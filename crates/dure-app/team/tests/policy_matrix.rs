@@ -5,7 +5,8 @@ mod support;
 use std::collections::BTreeMap;
 
 use dure_team::id::{
-    Action, OrgId, PrincipalId, PrincipalKind, RelationId, ResourceId, ResourceKind, RoleName,
+    Action, DeviceId, KeystoreClass, OrgId, PrincipalId, PrincipalKind, RelationId, ResourceId,
+    ResourceKind, RoleName,
 };
 use dure_team::policy::{
     AccessRequest, ActionSpec, Actor, Allowance, Attested, Condition, Context, Decision,
@@ -127,6 +128,9 @@ fn the_built_in_vocabulary_is_exactly_what_the_contract_states() {
         })
         .collect();
     assert_eq!(roles, fixture.roles);
+
+    let bound: Vec<String> = policy.bound_keystores().map(ToString::to_string).collect();
+    assert_eq!(bound, fixture.bound_keystores);
 }
 
 #[test]
@@ -206,6 +210,34 @@ fn each_special_case_is_decided_as_written() {
         };
         assert_eq!(decision, expected, "{}", case.name);
     }
+}
+
+/// Which keystore classes bind a key is data: a host in a disposable test
+/// root adds the one its test apps have.
+#[test]
+fn a_host_may_take_another_keystore_class_as_bound() {
+    let fixture = support::fixture();
+    let facts = fixture.snapshot();
+    let create = AccessRequest {
+        actor: Actor {
+            device: Some(DeviceId::new("mdev-theo-file").expect("valid")),
+            ..Actor::of(PrincipalId::new("prn-theo").expect("valid"))
+        },
+        action: Action::new("conversation.create").expect("valid"),
+        resource: support::resource("org-harbor/organization/org-harbor"),
+        context: Context {
+            now_ms: fixture.now_ms,
+            attested: Attested::Signed,
+        },
+    };
+    assert_eq!(
+        authorize(&Policy::v1(), &facts, &create),
+        Decision::Deny(DenyReason::NeedsAttestation)
+    );
+    let testing = Policy::v1()
+        .with_bound_keystore(KeystoreClass::FILE)
+        .expect("a class");
+    assert!(authorize(&testing, &facts, &create).is_allowed());
 }
 
 /// A small world of its own: a space with a file in it, registered the way

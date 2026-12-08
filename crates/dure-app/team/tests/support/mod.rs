@@ -10,14 +10,14 @@ pub mod world;
 use std::collections::BTreeMap;
 
 use dure_team::id::{
-    Action, DeviceId, HomeId, OrgId, PrincipalId, PrincipalKind, RelationId, ResourceId,
-    ResourceKind, RoleName,
+    Action, DeviceId, HomeId, KeystoreClass, OrgId, PrincipalId, PrincipalKind, RelationId,
+    ResourceId, ResourceKind, RoleName,
 };
 use dure_team::policy::{
     ActionSpec, Attested, Condition, Policy, PolicySnapshot, RelationRow, SetRef, Subject,
 };
 use dure_team::principal::{
-    DeviceFacts, Keystore, OrganizationFacts, OrganizationKind, PrincipalFacts, Standing,
+    DeviceFacts, OrganizationFacts, OrganizationKind, PrincipalFacts, Standing,
 };
 use dure_team::resource::{ResourceRef, Scope, ScopeKind};
 use serde::Deserialize;
@@ -29,6 +29,7 @@ pub struct Fixture {
     pub kinds: BTreeMap<String, KindEntry>,
     pub actions: BTreeMap<String, ActionEntry>,
     pub roles: BTreeMap<String, RoleEntry>,
+    pub bound_keystores: Vec<String>,
     organizations: Vec<OrganizationEntry>,
     principals: Vec<PrincipalEntry>,
     devices: Vec<DeviceEntry>,
@@ -104,7 +105,7 @@ struct PrincipalEntry {
 struct DeviceEntry {
     id: DeviceId,
     principal: PrincipalId,
-    keystore: Keystore,
+    keystore: KeystoreClass,
     standing: Option<Standing>,
     expires_at_ms: Option<i64>,
 }
@@ -248,7 +249,7 @@ impl Fixture {
                     principal: entry.principal.clone(),
                     standing: entry.standing.unwrap_or(Standing::Active),
                     expires_at_ms: entry.expires_at_ms,
-                    keystore: entry.keystore,
+                    keystore: entry.keystore.clone(),
                 },
             );
         }

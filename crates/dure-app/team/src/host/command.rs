@@ -337,8 +337,9 @@ pub enum Refusal {
     /// The organization's only owner stays in it: without one, nobody could
     /// invite, confirm or remove anyone again.
     LastOwner,
-    /// The device is not one a person founds or joins an organization on.
-    InvalidDevice(Why),
+    /// A key is someone's already, or the same one is offered twice: for a
+    /// person and for their device. Each has one of its own.
+    KeyInUse,
     InvalidName(Why),
     InvalidBody(Why),
     InvalidReaction(Why),

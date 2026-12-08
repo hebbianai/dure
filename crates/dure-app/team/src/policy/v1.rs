@@ -3,7 +3,7 @@
 //! Changing a row changes who may do what, so each change shows in
 //! `testdata/policy-matrix-v1.json`.
 
-use crate::id::{PrincipalKind, ResourceKind};
+use crate::id::{KeystoreClass, PrincipalKind, ResourceKind};
 use crate::policy::vocabulary::{ActionSpec, Policy, PolicyError, RoleDef};
 use crate::resource::ScopeKind;
 
@@ -121,7 +121,7 @@ const ACTIONS: &[Row] = &[
     row("agent.register", ORGANIZATION).attested(),
     row("audit.read", ORGANIZATION).attested(),
     row("organization.manage", ORGANIZATION).present(),
-    row("relation.write", ORGANIZATION).present().team_only(),
+    row("relation.write", ORGANIZATION).attested().team_only(),
     row("member.invite", ORGANIZATION).present().team_only(),
     row("member.confirm", ORGANIZATION).present().team_only(),
     row("member.revoke", ORGANIZATION).present().team_only(),
@@ -309,7 +309,8 @@ pub(super) fn policy() -> Result<Policy, PolicyError> {
         // Nothing above a conversation reaches into it.
         .with_boundary_kind(CONVERSATION, ScopeKind::Organization, Some(ORGANIZATION))?
         .with_kind(MESSAGE, ScopeKind::Organization, Some(CONVERSATION))?
-        .with_kind(AGENT, ScopeKind::Organization, Some(ORGANIZATION))?;
+        .with_kind(AGENT, ScopeKind::Organization, Some(ORGANIZATION))?
+        .with_bound_keystore(KeystoreClass::OS_BOUND)?;
     for row in ACTIONS {
         policy = policy.with_action(
             row.action,

@@ -4,10 +4,10 @@ mod support;
 
 use dure_team::conversation::Visibility;
 use dure_team::host::{Answer, Command, HostFacts, Newcomer, Query, Refusal, Reply};
-use dure_team::id::{ClientId, PrincipalId};
+use dure_team::id::{ClientId, DeviceKind, KeystoreClass, PrincipalId};
 use dure_team::memory::MemoryHost;
 use dure_team::policy::{Attested, Context, DenyReason, Policy, PolicyFacts};
-use dure_team::principal::{DeviceKind, Keystore, OrganizationKind, Standing};
+use dure_team::principal::{OrganizationKind, Standing};
 use support::member::{founding, newcomer, on_device};
 use support::world::{HARBOR, NOW, org};
 
@@ -55,8 +55,8 @@ fn a_new_organization_has_its_owner_and_nobody_else() {
     assert_eq!(devices.len(), 1);
     assert_eq!(devices[0].id, founded.device);
     assert_eq!(devices[0].key, founding.owner.device.key);
-    assert_eq!(devices[0].kind, DeviceKind::Desktop);
-    assert_eq!(devices[0].keystore, Keystore::Bound);
+    assert_eq!(devices[0].kind.as_str(), DeviceKind::DESKTOP);
+    assert_eq!(devices[0].keystore.as_str(), KeystoreClass::OS_BOUND);
     assert_eq!(devices[0].standing, Standing::Active);
     assert_eq!(devices[0].added_at_ms, NOW);
     assert!(host.rows().len() == 2 && host.log().is_empty());
@@ -177,18 +177,13 @@ fn what_a_founder_says_of_themselves_is_checked() {
             "a name of two lines",
         ),
         (
-            with(&|newcomer| newcomer.device.kind = DeviceKind::Backend),
-            Refusal::InvalidDevice("holds_no_person_key".into()),
+            with(&|newcomer| newcomer.device.kind = DeviceKind::new("backend").expect("valid")),
+            Refusal::Unsupported,
             "a backend, which never holds a person's key",
         ),
         (
-            with(&|newcomer| newcomer.device.kind = DeviceKind::Unknown),
-            Refusal::InvalidDevice("unknown_kind".into()),
-            "a kind of device this build does not know",
-        ),
-        (
             with(&|newcomer| newcomer.device.key = newcomer.key),
-            Refusal::InvalidDevice("same_key".into()),
+            Refusal::KeyInUse,
             "a device that signs with the person's key",
         ),
     ];

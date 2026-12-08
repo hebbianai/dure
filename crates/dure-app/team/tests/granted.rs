@@ -1,0 +1,84 @@
+//! What a client is told it may do: the controls it shows.
+
+mod support;
+
+use dure_team::host::{Answer, Query};
+use dure_team::id::{DeviceKind, KeystoreClass, ResourceId, ResourceKind};
+use dure_team::policy::Attested;
+use dure_team::resource::{ResourceRef, Scope};
+use support::member::Team;
+use support::world::{HARBOR, org};
+
+/// What `name` is told they may do in the organization. A question carries
+/// no confirmation of its own.
+fn granted(team: &Team, name: &str) -> Vec<String> {
+    let organization = org(HARBOR);
+    let on = ResourceRef::new(
+        Scope::Organization(organization.clone()),
+        ResourceKind::new("organization").expect("valid"),
+        ResourceId::of_organization(&organization),
+    );
+    let caller = team.caller(name, Attested::No);
+    match team
+        .host
+        .ask(&team.policy, &caller, &Query::Granted { resource: on })
+    {
+        Ok(Answer::Granted(actions)) => actions.iter().map(ToString::to_string).collect(),
+        other => panic!("{name} asks what they may do: {other:?}"),
+    }
+}
+
+#[test]
+fn a_client_is_told_what_its_device_could_confirm() {
+    let mut team = Team::founded("mina");
+    team.add("theo", "organization.member");
+    let mina = granted(&team, "mina");
+    for action in ["organization.read", "conversation.create", "member.invite"] {
+        assert!(mina.contains(&action.to_string()), "{action}: {mina:?}");
+    }
+    let theo = granted(&team, "theo");
+    assert!(theo.contains(&"conversation.create".to_string()));
+    assert!(!theo.contains(&"member.invite".to_string()));
+}
+
+#[test]
+fn a_device_whose_keystore_binds_nothing_is_not_shown_what_it_would_be_refused() {
+    let mut team = Team::founded("mina");
+    let kind = DeviceKind::new(DeviceKind::DESKTOP).expect("valid");
+    let class = KeystoreClass::new(KeystoreClass::OS_UNBOUND).expect("valid");
+    team.add_on("zoe", "organization.member", kind, class);
+    assert_eq!(
+        granted(&team, "zoe"),
+        ["organization.leave", "organization.read"]
+    );
+}
+
+/// A local caller on no device of its own could confirm nothing, and is
+/// shown only what it may do as it is.
+#[test]
+fn a_caller_on_no_device_is_told_what_it_may_do_now() {
+    let team = Team::founded("mina");
+    let mut caller = team.caller("mina", Attested::No);
+    caller.device = None;
+    let organization = org(HARBOR);
+    let on = ResourceRef::new(
+        Scope::Organization(organization.clone()),
+        ResourceKind::new("organization").expect("valid"),
+        ResourceId::of_organization(&organization),
+    );
+    let answered = team
+        .host
+        .ask(&team.policy, &caller, &Query::Granted { resource: on });
+    let Ok(Answer::Granted(actions)) = answered else {
+        panic!("{answered:?}");
+    };
+    let names: Vec<&str> = actions.iter().map(|action| action.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "conversation.moderate",
+            "organization.leave",
+            "organization.read"
+        ]
+    );
+}

@@ -14,7 +14,9 @@ use crate::conversation::{Message, Range};
 use crate::file::Attachment;
 use crate::id::{Action, AttachmentId, PrincipalId, ResourceId};
 use crate::names::action;
-use crate::policy::{Actor, DenyReason, MAX_PAGE, PageRequest, authorized_objects};
+use crate::policy::{
+    Actor, Attested, Context, DenyReason, MAX_PAGE, PageRequest, authorized_objects,
+};
 use crate::resource::ResourceRef;
 use crate::wire::or_bare;
 
@@ -246,13 +248,22 @@ pub fn answer(host: &Host<'_>, caller: &Caller, query: &Query) -> Result<Answer,
                 .map(Answer::Notifications)
         }
         Query::Granted { resource } => {
+            // A question is not confirmed, and what it asks about would be.
+            // So a device is told what it could confirm, which the class of
+            // its keystore bounds.
+            let attested = match actor.device {
+                Some(_) => Attested::Present,
+                None => caller.context.attested,
+            };
+            let context = Context {
+                attested,
+                ..caller.context.clone()
+            };
             let granted = host
                 .policy
                 .actions()
                 .filter(|(_, spec)| spec.on == resource.kind)
-                .filter(|(action, _)| {
-                    host.allows(&actor, (*action).clone(), resource, &caller.context)
-                })
+                .filter(|(action, _)| host.allows(&actor, (*action).clone(), resource, &context))
                 .map(|(action, _)| action.clone())
                 .collect();
             Ok(Answer::Granted(granted))
