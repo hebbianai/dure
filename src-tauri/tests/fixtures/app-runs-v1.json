@@ -1,8 +1,14 @@
 {
+  "fileName": "app-runs.json",
   "runs": {
     "schemaVersion": 1,
     "latest": { "processId": 42, "packageVersion": "0.2.99", "startedAtMs": 1796676000000, "exit": null },
-    "previous": null
+    "previous": {
+      "processId": 41,
+      "packageVersion": "0.2.98",
+      "startedAtMs": 1796670000000,
+      "exit": { "atMs": 1796675999000, "cause": "restart" }
+    }
   },
   "exits": [
     { "atMs": 1796679574000, "cause": "quit" },

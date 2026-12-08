@@ -198,6 +198,15 @@ mod tests {
         });
         assert_eq!(serde_json::to_value(exits).unwrap(), fixture["exits"]);
 
+        let previous = AppRun {
+            process_id: 41,
+            package_version: "0.2.98",
+            started_at_ms: 1_796_670_000_000,
+            exit: Some(AppExit {
+                at_ms: 1_796_675_999_000,
+                cause: ExitCause::Restart,
+            }),
+        };
         let runs = AppRuns {
             schema_version: SCHEMA_VERSION,
             latest: AppRun {
@@ -206,8 +215,9 @@ mod tests {
                 started_at_ms: 1_796_676_000_000,
                 exit: None,
             },
-            previous: None,
+            previous: Some(serde_json::to_value(previous).unwrap()),
         };
         assert_eq!(serde_json::to_value(runs).unwrap(), fixture["runs"]);
+        assert_eq!(FILE_NAME, fixture["fileName"]);
     }
 }

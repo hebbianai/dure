@@ -14,7 +14,7 @@ afterEach(() => {
 });
 
 // `src-tauri/src/app_run_record.rs` writes exactly these shapes.
-const { runs, exits } = JSON.parse(
+const { fileName, runs, exits } = JSON.parse(
   fs.readFileSync(new URL("../src-tauri/tests/fixtures/app-runs-v1.json", import.meta.url), "utf8"),
 );
 const [quit, restart, , quitRequested] = exits;
@@ -24,8 +24,8 @@ function controlDirectory(record, mode = 0o600) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "dure-app-exit-"));
   temporaryDirectories.push(directory);
   if (record) {
-    const file = path.join(directory, "app-runs.json");
-    fs.writeFileSync(file, JSON.stringify({ ...runs, ...record }), { mode });
+    const file = path.join(directory, fileName);
+    fs.writeFileSync(file, JSON.stringify(record), { mode });
     fs.chmodSync(file, mode);
   }
   return directory;
@@ -33,7 +33,7 @@ function controlDirectory(record, mode = 0o600) {
 
 function inspect(record, { app = { state: "not_running" }, alive = [], bootedAtMs = 0, mode } = {}) {
   return inspectAppExit({
-    controlDirectory: controlDirectory(record, mode),
+    controlDirectory: controlDirectory(record && { ...runs, previous: null, ...record }, mode),
     app,
     isAlive: (pid) => alive.includes(pid),
     bootedAtMs,
@@ -41,6 +41,20 @@ function inspect(record, { app = { state: "not_running" }, alive = [], bootedAtM
 }
 
 describe("app run record", () => {
+  it("reads the file the app writes as it is", () => {
+    const lastExit = inspectAppExit({
+      controlDirectory: controlDirectory(runs), app: { state: "running", processId: latest.processId },
+    });
+    expect(lastExit).toEqual({
+      processId: 41,
+      packageVersion: "0.2.98",
+      startedAtMs: 1796670000000,
+      cause: "restart",
+      exitedAtMs: 1796675999000,
+      requestedBy: [],
+    });
+  });
+
   it.each([
     [0, "quit in the app"],
     [1, "restarted itself"],
