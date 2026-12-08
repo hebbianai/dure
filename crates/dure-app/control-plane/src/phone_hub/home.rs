@@ -35,8 +35,9 @@
 //! route on its own.
 
 use crate::{ControlPlaneError, ensure_owner_subdirectory, owner_file, private_record};
+use dure_phone_hub::app_host::app_data::MOVED_SUFFIX;
 use dure_phone_hub::devices::DeviceRegistry;
-use dure_phone_hub::identity::{self, HubCertificate, IdentityError};
+use dure_phone_hub::identity::{self, CERTIFICATE_FILE, HubCertificate, IdentityError};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io;
@@ -49,16 +50,13 @@ pub(crate) const DIRECTORY: &str = "phone-hub";
 const LOCK_FILE: &str = "phone-hub.lock";
 const STAGING_DIRECTORY: &str = ".phone-hub.adopting";
 const MINTING_DIRECTORY: &str = ".phone-hub.minting";
-const CERTIFICATE: &str = "hub-certificate.der";
 const KEY: &str = "hub-certificate-key.der";
 const SERVER_ID: &str = "hub-server-id";
 const DEVICES: &str = "hub-devices.json";
 const RECORD: &str = "hub-autostart.json";
-/// What the app's moved copies are renamed to: a name no app loads.
-pub(crate) const MOVED_SUFFIX: &str = ".moved-to-dure-home";
 
 /// The files an identity is made of, and the app's record of what was on.
-const IDENTITY_FILES: [&str; 4] = [CERTIFICATE, KEY, SERVER_ID, DEVICES];
+const IDENTITY_FILES: [&str; 4] = [CERTIFICATE_FILE, KEY, SERVER_ID, DEVICES];
 
 /// The app's record (`src-tauri/src/hub/autostart.rs`) is version 1; the
 /// moved one is version 2, with what only this host needs.
@@ -195,6 +193,14 @@ impl HubHome {
             Err(IdentityError::Missing(_)) => None,
             Err(error) => return Err(ControlPlaneError::Message(error.to_string())),
         };
+        // From the read of the device list to the rename of the app's copy. A
+        // revoke the app wrote in between would be renamed aside while this
+        // home kept the older list, and the revoked token would work again.
+        let _writer = app_certificate
+            .is_some()
+            .then(|| DeviceRegistry::new(app_data).writer())
+            .transpose()
+            .map_err(|error| ControlPlaneError::Message(error.to_string()))?;
         let directory = self.directory();
         if directory.exists() {
             let home_certificate = identity::load_certificate(&directory)
@@ -262,6 +268,24 @@ impl HubHome {
         self.install(&certificate, &server_id, None, None, owner_channel)
     }
 
+    /// Set a broken home aside and begin a new one. What is left of the old one
+    /// stays readable beside it: nothing is deleted. Its phones have to pair
+    /// again, since nothing here can prove to them that this is the same hub.
+    pub(crate) fn start_over(
+        &self,
+        lock: &HostLock,
+        owner_channel: &str,
+    ) -> Result<(), ControlPlaneError> {
+        let aside = (1..)
+            .map(|number| self.dure_home.join(format!("{DIRECTORY}.broken-{number}")))
+            .find(|aside| fs::symlink_metadata(aside).is_err())
+            .ok_or(ControlPlaneError::Invalid(
+                "no name is left for the broken home",
+            ))?;
+        fs::rename(self.directory(), aside)?;
+        self.create(lock, owner_channel)
+    }
+
     /// Write an identity into a staging directory, owner-only and durable,
     /// then make it the home with one `rename`.
     fn install(
@@ -273,7 +297,7 @@ impl HubHome {
         owner_channel: &str,
     ) -> Result<(), ControlPlaneError> {
         let staging = self.fresh_subdirectory(STAGING_DIRECTORY)?;
-        private_record::write_bytes(&staging.join(CERTIFICATE), &certificate.der)?;
+        private_record::write_bytes(&staging.join(CERTIFICATE_FILE), &certificate.der)?;
         private_record::write_bytes(&staging.join(KEY), &certificate.private_key_der)?;
         private_record::write_bytes(&staging.join(SERVER_ID), server_id.as_bytes())?;
         private_record::write_bytes(

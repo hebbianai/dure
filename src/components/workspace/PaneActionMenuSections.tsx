@@ -12,6 +12,7 @@ import {
   GitFork,
   History,
   Info,
+  MessagesSquare,
   PanelsTopLeft,
   PencilLine,
   Pin,
@@ -81,6 +82,7 @@ export function buildPaneActionMenuSections({
   basicInterface = false,
   changePermissionMode,
   closePane,
+  conversationPeers = [],
   conversionBusy,
   conversionTarget,
   convertSession,
@@ -110,6 +112,7 @@ export function buildPaneActionMenuSections({
   recentSshHostId,
   rehostToCurrentBuild,
   removableWorktree,
+  reviewConversation,
   splitPane,
   splitSshPane,
   splitTerminalPane,
@@ -128,6 +131,8 @@ export function buildPaneActionMenuSections({
   basicInterface?: boolean;
   changePermissionMode?: () => void;
   closePane: () => void;
+  /** Other running Agents that hold this pane's conversation. */
+  conversationPeers?: readonly Agent[];
   conversionBusy: boolean;
   conversionTarget: "managed" | "standalone" | undefined;
   convertSession: () => void;
@@ -158,6 +163,8 @@ export function buildPaneActionMenuSections({
   recentSshHostId: string | undefined;
   rehostToCurrentBuild: () => void;
   removableWorktree: boolean;
+  /** Opens the pane's conversation choice. */
+  reviewConversation?: () => void;
   /** 이 pane이 실행 중인 곳을 그대로 이어받아 분할한다. */
   splitPane: (direction: "right" | "below") => void;
   splitSshPane: (direction: "right" | "below", host: SshHostConfig) => void;
@@ -386,6 +393,19 @@ export function buildPaneActionMenuSections({
       icon: <History />,
       deferUntilClosed: true,
       onSelect: history,
+    });
+  }
+  if (reviewConversation && conversationPeers.length > 0) {
+    paneActions.push({
+      id: "review-conversation",
+      label: t("sessions.duplicates.review"),
+      detail: t("sessions.duplicates.runningIn", {
+        names: conversationPeers.map(agentDisplayName).join(", "),
+      }),
+      icon: <MessagesSquare />,
+      disabled: rehostBusy,
+      deferUntilClosed: true,
+      onSelect: reviewConversation,
     });
   }
   // Below 260 px the header folds its pin and maximize buttons, and this

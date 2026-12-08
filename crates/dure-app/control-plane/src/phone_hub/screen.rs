@@ -1,0 +1,163 @@
+//! The desktop's screen, as this backend's hub reaches it.
+//!
+//! The link itself is `dure_phone_hub::screen_link`. This binds its socket in
+//! the backend's runtime root, beside the control-plane socket of the same
+//! generation, and keeps what the screen publishes.
+
+use crate::backend_runtime_root::BackendRuntimeRoot;
+use crate::private_driver_socket::{bind_endpoint, cleanup_socket};
+use crate::{ControlPlaneError, peer_uid};
+use dure_hub_protocol::launch_offer::HubLaunchOffer;
+use dure_phone_hub::layout::{LayoutState, SidebarLayout};
+use dure_phone_hub::screen_link::hub::{HubLink, Published};
+use dure_phone_hub::start_agent::LaunchOfferState;
+use dure_phone_hub::terminal_width::TerminalWidths;
+use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::net::UnixListener;
+use tokio::task::JoinHandle;
+
+/// How long the listener rests after a connection it could not take, such as
+/// when the process has no descriptor left.
+const ACCEPT_REST: Duration = Duration::from_millis(100);
+
+/// What the screen published, for the phones.
+#[derive(Default)]
+pub(super) struct FromScreen {
+    pub(super) layout: Arc<LayoutState>,
+    pub(super) launch: Arc<LaunchOfferState>,
+}
+
+impl Published for FromScreen {
+    fn layout(&self, layout: SidebarLayout) {
+        self.layout.set(layout);
+    }
+
+    fn launch_offer(&self, offer: HubLaunchOffer) {
+        self.launch.set(offer);
+    }
+
+    /// Only the screen can start an agent. Its layout still says where the
+    /// person put each row.
+    fn screen_left(&self) {
+        self.launch.clear();
+    }
+}
+
+pub(super) struct ScreenHost {
+    pub(super) link: Arc<HubLink>,
+    pub(super) published: Arc<FromScreen>,
+    pub(super) widths: Arc<TerminalWidths>,
+    /// This backend's generation, which the screen's hello names.
+    generation: String,
+    runtime_root: BackendRuntimeRoot,
+    /// In the runtime root itself. A dialer gets its short address.
+    path: PathBuf,
+    listening: Option<JoinHandle<()>>,
+}
+
+impl ScreenHost {
+    pub(super) fn new(runtime_root: BackendRuntimeRoot, generation: &str) -> Self {
+        let digest = format!("{:x}", Sha256::digest(generation.as_bytes()));
+        let path = runtime_root
+            .durable()
+            .join(format!("ph.{}.sock", &digest[..32]));
+        let published = Arc::new(FromScreen::default());
+        let widths = Arc::new(TerminalWidths::default());
+        Self {
+            link: HubLink::new(
+                generation.to_string(),
+                published.clone(),
+                Arc::clone(&widths),
+            ),
+            published,
+            widths,
+            generation: generation.to_string(),
+            runtime_root,
+            path,
+            listening: None,
+        }
+    }
+
+    /// The address to dial now. The OS reaps the temporary tree it is in, so
+    /// each one handed out is proven again.
+    fn address(&self) -> Result<PathBuf, ControlPlaneError> {
+        self.runtime_root.address_for(&self.path)
+    }
+
+    /// Listen for the screen, if this does not yet.
+    pub(super) fn listen(&mut self) {
+        if self
+            .listening
+            .as_ref()
+            .is_some_and(|task| !task.is_finished())
+        {
+            return;
+        }
+        // A socket this generation left behind is nobody's.
+        cleanup_socket(&self.path);
+        let bound = self
+            .address()
+            .map_err(|error| error.to_string())
+            .and_then(|address| bind_endpoint(&address).map_err(str::to_string));
+        match bound {
+            Ok(listener) => {
+                self.listening = Some(tokio::spawn(accept(listener, Arc::clone(&self.link))));
+            }
+            Err(error) => eprintln!("[phone-hub] Could not listen for the screen: {error}"),
+        }
+    }
+
+    /// As `phone_hub.status` tells it: where to dial, the generation to name
+    /// there, and whether a screen is attached. Null while there is nowhere to
+    /// dial.
+    pub(super) fn status(&self) -> Value {
+        self.listening
+            .as_ref()
+            .and_then(|_| self.address().ok())
+            .map_or(
+                Value::Null,
+                |socket| json!({ "socket": socket, "generation": self.generation, "attached": self.link.attached() }),
+            )
+    }
+
+    /// Take no screen any more. Every question that waits is answered at once.
+    pub(super) fn close(&mut self) {
+        if let Some(listening) = self.listening.take() {
+            listening.abort();
+            cleanup_socket(&self.path);
+        }
+        self.link.close();
+    }
+}
+
+impl Drop for ScreenHost {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+async fn accept(listener: UnixListener, link: Arc<HubLink>) {
+    loop {
+        let Ok((stream, _)) = listener.accept().await else {
+            tokio::time::sleep(ACCEPT_REST).await;
+            continue;
+        };
+        // SAFETY: geteuid has no preconditions.
+        if !peer_uid(&stream).is_ok_and(|uid| uid == unsafe { libc::geteuid() }) {
+            continue;
+        }
+        let Ok(stream) = stream.into_std() else {
+            continue;
+        };
+        if stream.set_nonblocking(false).is_ok() {
+            let link = Arc::clone(&link);
+            // Without a thread for it the connection closes, and the app dials
+            // again.
+            let _ = std::thread::Builder::new().spawn(move || link.serve(stream));
+        }
+    }
+}
