@@ -262,10 +262,12 @@ struct Screen {
 
 impl Answers for Screen {
     fn serves(&self) -> Vec<String> {
-        Vec::new()
+        self.round_trips.serves().map(str::to_string).collect()
     }
 
-    fn answer(&self, _serves: &str, _stream: UnixStream) {}
+    fn answer(&self, serves: &str, stream: UnixStream) {
+        self.round_trips.answer(serves, stream);
+    }
 
     fn terminal_widths(&self, snapshot: Snapshot) {
         (self.widths)(snapshot);
