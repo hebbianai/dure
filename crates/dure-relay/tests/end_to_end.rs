@@ -18,17 +18,23 @@ use dure_hub_protocol::relay::{
     encode_bytes, registration_transcript,
 };
 use dure_hub_protocol::{fingerprint, hello};
-use dure_relay::{Relay, serve};
+use dure_relay::{PAIR_TIMEOUT, Relay, RelayLimits, serve};
 use ring::rand::SystemRandom;
 use ring::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::process::{Command, Stdio};
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, channel};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const SECRET: &[u8] = b"the terminal bytes the relay must never be able to read";
+
+const BUSY: RelayAnswer = RelayAnswer::Unavailable {
+    reason: RelayUnavailable::Busy,
+};
 
 fn write_frame<T: serde::Serialize>(stream: &mut TcpStream, value: &T) {
     let framed = frame::encode(value, MAX_RELAY_FRAME_BYTES).expect("encodes");
@@ -42,35 +48,47 @@ fn read_frame<T: serde::de::DeserializeOwned>(stream: &mut TcpStream) -> Result<
 
 /// 릴레이 하나를 띄운다.
 fn start_relay() -> String {
-    start_relay_with_handle().0
+    start_relay_with(RelayLimits::default()).0
 }
 
-/// 같은 릴레이를, 등록 장부를 들여다볼 수 있는 손잡이와 함께.
-fn start_relay_with_handle() -> (String, Arc<Relay>) {
+/// A relay with these limits, and a handle to look at its registrations.
+fn start_relay_with(limits: RelayLimits) -> (String, Arc<Relay>) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).expect("바인드");
     let endpoint = listener.local_addr().expect("주소").to_string();
-    let relay = Arc::new(Relay::new());
+    let relay = Arc::new(Relay::with_limits(limits));
     let served = Arc::clone(&relay);
     thread::spawn(move || serve(&listener, &served));
     (endpoint, relay)
 }
 
-/// 등록을 시도하고 릴레이의 답을 그대로 돌려준다. 거절도 답이다.
+/// Connect to the relay and say who is calling.
+fn connect(
+    relay_endpoint: &str,
+    role: RelayRole,
+    server_id: &str,
+    connection_id: Option<String>,
+) -> TcpStream {
+    let mut stream = TcpStream::connect(relay_endpoint).expect("connects to the relay");
+    write_frame(
+        &mut stream,
+        &RelayHello {
+            relay_protocol_version: RELAY_PROTOCOL_VERSION,
+            role,
+            server_id: server_id.to_string(),
+            connection_id,
+        },
+    );
+    stream
+}
+
+/// Try to register, and return the control socket with the relay's answer. A
+/// refusal is an answer too.
 fn try_register_control(
     relay_endpoint: &str,
     server_id: &str,
     identity: &HubIdentity,
-) -> RelayControlEvent {
-    let mut control = TcpStream::connect(relay_endpoint).expect("control 연결");
-    write_frame(
-        &mut control,
-        &RelayHello {
-            relay_protocol_version: RELAY_PROTOCOL_VERSION,
-            role: RelayRole::HubControl,
-            server_id: server_id.to_string(),
-            connection_id: None,
-        },
-    );
+) -> (TcpStream, RelayControlEvent) {
+    let mut control = connect(relay_endpoint, RelayRole::HubControl, server_id, None);
     let challenge: RelayChallenge = read_frame(&mut control).expect("challenge");
     let nonce = decode_nonce(&challenge.nonce).expect("난수");
     let key = EcdsaKeyPair::from_pkcs8(
@@ -92,7 +110,8 @@ fn try_register_control(
             signature: encode_bytes(signature.as_ref()),
         },
     );
-    read_frame(&mut control).expect("등록 결과")
+    let answer = read_frame(&mut control).expect("등록 결과");
+    (control, answer)
 }
 
 /// control 연결 하나를 등록까지만 밀고, 그 소켓을 돌려준다.
@@ -100,39 +119,8 @@ fn try_register_control(
 /// `spawn_hub` 와 달리 스레드를 남기지 않는다 — 등록의 수명 자체를 시험이
 /// 쥐고 있어야, 끊기는 순간을 정확히 고를 수 있다.
 fn register_control(relay_endpoint: &str, server_id: &str, identity: &HubIdentity) -> TcpStream {
-    let mut control = TcpStream::connect(relay_endpoint).expect("control 연결");
-    write_frame(
-        &mut control,
-        &RelayHello {
-            relay_protocol_version: RELAY_PROTOCOL_VERSION,
-            role: RelayRole::HubControl,
-            server_id: server_id.to_string(),
-            connection_id: None,
-        },
-    );
-    let challenge: RelayChallenge = read_frame(&mut control).expect("challenge");
-    let nonce = decode_nonce(&challenge.nonce).expect("난수");
-    let key = EcdsaKeyPair::from_pkcs8(
-        &ECDSA_P256_SHA256_ASN1_SIGNING,
-        &identity.key_pkcs8,
-        &SystemRandom::new(),
-    )
-    .expect("키");
-    let signature = key
-        .sign(
-            &SystemRandom::new(),
-            &registration_transcript(server_id, &nonce),
-        )
-        .expect("서명");
-    write_frame(
-        &mut control,
-        &RelayProof {
-            certificate_der: encode_bytes(&identity.certificate),
-            signature: encode_bytes(signature.as_ref()),
-        },
-    );
-    let registered: RelayControlEvent = read_frame(&mut control).expect("등록 결과");
-    assert_eq!(registered, RelayControlEvent::Registered, "등록되어야 한다");
+    let (control, answer) = try_register_control(relay_endpoint, server_id, identity);
+    assert_eq!(answer, RelayControlEvent::Registered, "등록되어야 한다");
     control
 }
 
@@ -165,115 +153,104 @@ fn hub_identity() -> HubIdentity {
     }
 }
 
-/// 노트북 흉내. 릴레이에 등록하고, 폰이 오면 데이터 연결을 열어 TLS 로 서빙한다.
-fn spawn_hub(relay_endpoint: &str, server_id: &str, identity: &HubIdentity) {
+/// A hub. It opens a data connection for every phone that comes and gives it to
+/// `serve`. It is registered by the time this returns.
+fn spawn_hub(
+    relay_endpoint: &str,
+    server_id: &str,
+    identity: &HubIdentity,
+    serve: impl Fn(TcpStream) + Send + Sync + 'static,
+) {
+    let mut control = register_control(relay_endpoint, server_id, identity);
     let relay_endpoint = relay_endpoint.to_string();
     let server_id = server_id.to_string();
-    let certificate = identity.certificate.clone();
-    let key_pkcs8 = identity.key_pkcs8.clone();
+    let serve = Arc::new(serve);
 
     thread::spawn(move || {
-        let mut control = TcpStream::connect(&relay_endpoint).expect("control 연결");
-        write_frame(
-            &mut control,
-            &RelayHello {
-                relay_protocol_version: RELAY_PROTOCOL_VERSION,
-                role: RelayRole::HubControl,
-                server_id: server_id.clone(),
-                connection_id: None,
-            },
-        );
-
-        let challenge: RelayChallenge = read_frame(&mut control).expect("challenge");
-        let nonce = decode_nonce(&challenge.nonce).expect("난수");
-        let key = EcdsaKeyPair::from_pkcs8(
-            &ECDSA_P256_SHA256_ASN1_SIGNING,
-            &key_pkcs8,
-            &SystemRandom::new(),
-        )
-        .expect("키");
-        let signature = key
-            .sign(
-                &SystemRandom::new(),
-                &registration_transcript(&server_id, &nonce),
-            )
-            .expect("서명");
-        write_frame(
-            &mut control,
-            &RelayProof {
-                certificate_der: encode_bytes(&certificate),
-                signature: encode_bytes(signature.as_ref()),
-            },
-        );
-
-        let registered: RelayControlEvent = read_frame(&mut control).expect("등록 결과");
-        assert_eq!(registered, RelayControlEvent::Registered, "등록되어야 한다");
-
-        let tls_config = Arc::new(
-            rustls::ServerConfig::builder_with_provider(Arc::new(
-                rustls::crypto::ring::default_provider(),
-            ))
-            .with_safe_default_protocol_versions()
-            .expect("판")
-            .with_no_client_auth()
-            .with_single_cert(
-                vec![certificate.clone()],
-                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key_pkcs8.clone())),
-            )
-            .expect("서버 설정"),
-        );
-
-        // 폰이 올 때마다 데이터 연결을 하나 연다.
         while let Ok(event) = read_frame::<RelayControlEvent>(&mut control) {
             let RelayControlEvent::Incoming { connection_id } = event else {
                 continue;
             };
-            let relay_endpoint = relay_endpoint.clone();
-            let server_id = server_id.clone();
-            let tls_config = Arc::clone(&tls_config);
+            let mut data = connect(
+                &relay_endpoint,
+                RelayRole::HubData,
+                &server_id,
+                Some(connection_id),
+            );
+            let serve = Arc::clone(&serve);
             thread::spawn(move || {
-                let mut data = TcpStream::connect(&relay_endpoint).expect("데이터 연결");
-                write_frame(
-                    &mut data,
-                    &RelayHello {
-                        relay_protocol_version: RELAY_PROTOCOL_VERSION,
-                        role: RelayRole::HubData,
-                        server_id,
-                        connection_id: Some(connection_id),
-                    },
-                );
                 let paired: RelayAnswer = read_frame(&mut data).expect("paired");
                 assert_eq!(paired, RelayAnswer::Paired);
-
-                // 여기서부터 바이트다. 그 위에 진짜 TLS 를 세운다.
-                let connection = rustls::ServerConnection::new(tls_config).expect("TLS");
-                let mut tls = rustls::StreamOwned::new(connection, data);
-                tls.write_all(&hello::encode_ack("device-1", "내 폰").expect("ack"))
-                    .expect("ack 를 쓴다");
-                tls.write_all(SECRET).expect("비밀을 쓴다");
-                tls.flush().expect("flush");
+                // Bytes from here on.
+                serve(data);
             });
         }
     });
 }
 
-/// 폰 흉내. 릴레이에 붙어 답을 하나 받는다.
-fn phone_hello(relay_endpoint: &str, server_id: &str) -> (TcpStream, RelayAnswer) {
-    let mut stream = TcpStream::connect(relay_endpoint).expect("폰 연결");
+/// A hub that serves its phones over real TLS.
+fn spawn_tls_hub(relay_endpoint: &str, server_id: &str, identity: &HubIdentity) {
+    let tls_config = Arc::new(
+        rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .expect("판")
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![identity.certificate.clone()],
+            PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(identity.key_pkcs8.clone())),
+        )
+        .expect("서버 설정"),
+    );
+    spawn_hub(relay_endpoint, server_id, identity, move |data| {
+        let connection = rustls::ServerConnection::new(Arc::clone(&tls_config)).expect("TLS");
+        let mut tls = rustls::StreamOwned::new(connection, data);
+        tls.write_all(&hello::encode_ack("device-1", "내 폰").expect("ack"))
+            .expect("ack 를 쓴다");
+        tls.write_all(SECRET).expect("비밀을 쓴다");
+        tls.flush().expect("flush");
+    });
+}
+
+/// A hub that takes every client and gives the test its end of each pair.
+fn spawn_hub_ends(
+    relay_endpoint: &str,
+    server_id: &str,
+    identity: &HubIdentity,
+) -> Receiver<TcpStream> {
+    let (ends, taken) = channel();
+    spawn_hub(relay_endpoint, server_id, identity, move |data| {
+        let _ = ends.send(data);
+    });
+    taken
+}
+
+/// A phone that has asked for a server and not read the answer yet.
+fn dial(relay_endpoint: &str, server_id: &str) -> TcpStream {
+    let stream = connect(relay_endpoint, RelayRole::Client, server_id, None);
     stream
         .set_read_timeout(Some(Duration::from_secs(20)))
         .expect("마감");
-    write_frame(
-        &mut stream,
-        &RelayHello {
-            relay_protocol_version: RELAY_PROTOCOL_VERSION,
-            role: RelayRole::Client,
-            server_id: server_id.to_string(),
-            connection_id: None,
-        },
-    );
+    stream
+}
+
+/// A phone that has asked for a server, with the relay's answer.
+fn phone_hello(relay_endpoint: &str, server_id: &str) -> (TcpStream, RelayAnswer) {
+    let mut stream = dial(relay_endpoint, server_id);
     let answer = read_frame(&mut stream).expect("답");
     (stream, answer)
+}
+
+/// Pair one phone with its hub and return both ends.
+fn pair(
+    relay_endpoint: &str,
+    server_id: &str,
+    hub_ends: &Receiver<TcpStream>,
+) -> (TcpStream, TcpStream) {
+    let (phone, answer) = phone_hello(relay_endpoint, server_id);
+    assert_eq!(answer, RelayAnswer::Paired);
+    (phone, hub_ends.recv().expect("the hub's end"))
 }
 
 /// 지문을 고정한 폰의 TLS 설정. `mobile/src-tauri/src/hub_client.rs` 와 같은
@@ -361,9 +338,7 @@ fn pinned_tls(
 fn a_phone_reaches_its_hub_through_the_relay_over_end_to_end_tls() {
     let relay = start_relay();
     let identity = hub_identity();
-    spawn_hub(&relay, "server-1", &identity);
-    // 등록이 끝나기를 기다린다. control 연결이 서기 전에 폰이 오면 Unknown 이다.
-    thread::sleep(Duration::from_millis(300));
+    spawn_tls_hub(&relay, "server-1", &identity);
 
     let (stream, answer) = phone_hello(&relay, "server-1");
     assert_eq!(answer, RelayAnswer::Paired, "이어졌어야 한다");
@@ -386,8 +361,7 @@ fn a_phone_reaches_its_hub_through_the_relay_over_end_to_end_tls() {
 fn a_phone_that_pinned_another_certificate_cannot_be_fooled_through_the_relay() {
     let relay = start_relay();
     let identity = hub_identity();
-    spawn_hub(&relay, "server-2", &identity);
-    thread::sleep(Duration::from_millis(300));
+    spawn_tls_hub(&relay, "server-2", &identity);
 
     let (stream, answer) = phone_hello(&relay, "server-2");
     assert_eq!(answer, RelayAnswer::Paired);
@@ -423,67 +397,29 @@ fn an_unknown_server_and_an_offline_server_are_told_apart() {
 #[test]
 fn a_squatter_with_only_the_certificate_is_refused_registration() {
     let relay = start_relay();
-    let victim = hub_identity();
-    let attacker = hub_identity();
-
-    let mut control = TcpStream::connect(&relay).expect("연결");
-    write_frame(
-        &mut control,
-        &RelayHello {
-            relay_protocol_version: RELAY_PROTOCOL_VERSION,
-            role: RelayRole::HubControl,
-            server_id: "server-3".to_string(),
-            connection_id: None,
-        },
-    );
-    let challenge: RelayChallenge = read_frame(&mut control).expect("challenge");
-    let nonce = decode_nonce(&challenge.nonce).expect("난수");
-
     // 피해자의 인증서(공개값이다)와 공격자의 키.
-    let key = EcdsaKeyPair::from_pkcs8(
-        &ECDSA_P256_SHA256_ASN1_SIGNING,
-        &attacker.key_pkcs8,
-        &SystemRandom::new(),
-    )
-    .expect("키");
-    let signature = key
-        .sign(
-            &SystemRandom::new(),
-            &registration_transcript("server-3", &nonce),
-        )
-        .expect("서명");
-    write_frame(
-        &mut control,
-        &RelayProof {
-            certificate_der: encode_bytes(&victim.certificate),
-            signature: encode_bytes(signature.as_ref()),
-        },
-    );
+    let squatter = HubIdentity {
+        certificate: hub_identity().certificate,
+        ..hub_identity()
+    };
 
-    let answer: RelayControlEvent = read_frame(&mut control).expect("답");
+    let (_, answer) = try_register_control(&relay, "server-3", &squatter);
     assert_eq!(
         answer,
         RelayControlEvent::Rejected {
-            reason: dure_hub_protocol::relay::RelayRejection::BadProof
+            reason: RelayRejection::BadProof
         }
     );
 }
 
-/// 늦게 깨어난 옛 control 스레드가 **멀쩡한 새 등록을 지우지 못한다.**
+/// The thread of a replaced control connection leaves the new registration alone.
 ///
-/// 노트북이 네트워크를 바꾸면 릴레이에는 반쯤 열린 control 소켓이 남는다. 허브
-/// 쪽 침묵 상한이 먼저 울려 노트북은 재접속하고 새 등록이 그 자리를 대신하는데,
-/// 몇 분 뒤 TCP 가 마침내 포기하면 옛 스레드가 깨어난다. 그때 `server_id` 만 보고
-/// 지우면 지워지는 것은 새 등록이다.
-///
-/// 그 뒤가 이 사고의 나쁜 점이다 — 허브는 등록돼 있다고 믿고(자기 소켓은 건강하고
-/// ping 도 받는다) 릴레이는 모른다고 답한다. 폰에는 "컴퓨터가 꺼져 있습니다" 만
-/// 뜨고 아무도 회복시키지 않는다.
-///
-/// 여기서는 첫 소켓을 우리가 닫아 EOF 로 그 순간을 즉시 만든다.
+/// It wakes up when the new one is already in place. If it removed that one, the
+/// hub would go on believing it is registered while its phones hear that the
+/// computer is off.
 #[test]
 fn an_old_control_thread_does_not_delete_the_registration_that_replaced_it() {
-    let (endpoint, relay) = start_relay_with_handle();
+    let (endpoint, relay) = start_relay_with(RelayLimits::default());
     let identity = hub_identity();
 
     let stale = register_control(&endpoint, "server-generation", &identity);
@@ -493,10 +429,9 @@ fn an_old_control_thread_does_not_delete_the_registration_that_replaced_it() {
         "재등록은 자리를 대신할 뿐 하나로 남아야 한다"
     );
 
-    // 옛 연결이 이제야 끊긴다.
+    // The old thread woke up when its connection was replaced, and had nothing of
+    // its own to remove.
     drop(stale);
-
-    // 그 스레드는 깨어나 자기 등록을 지우려 한다. 지워질 것이 없어야 한다.
     thread::sleep(Duration::from_millis(150));
     assert_eq!(
         relay.live_hub_count(),
@@ -510,7 +445,7 @@ fn an_old_control_thread_does_not_delete_the_registration_that_replaced_it() {
 /// 위 시험만 있으면 `remove_live` 를 통째로 지워도 통과한다.
 #[test]
 fn the_registration_goes_when_its_own_connection_ends() {
-    let (endpoint, relay) = start_relay_with_handle();
+    let (endpoint, relay) = start_relay_with(RelayLimits::default());
     let identity = hub_identity();
 
     let control = register_control(&endpoint, "server-lastone", &identity);
@@ -535,16 +470,16 @@ fn the_registration_goes_when_its_own_connection_ends() {
 /// 머신은 256MB 다.
 #[test]
 fn a_full_pin_table_refuses_a_new_server() {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("바인드");
-    let endpoint = listener.local_addr().expect("주소").to_string();
-    let relay = Arc::new(Relay::with_pin_limit(1));
-    thread::spawn(move || serve(&listener, &relay));
+    let (endpoint, _) = start_relay_with(RelayLimits {
+        pinned_servers: 1,
+        ..RelayLimits::default()
+    });
 
     let identity = hub_identity();
     let _first = register_control(&endpoint, "server-first", &identity);
 
     // 두 번째는 다른 기계다. 표에 자리가 없다.
-    let refusal = try_register_control(&endpoint, "server-second", &identity);
+    let (_, refusal) = try_register_control(&endpoint, "server-second", &identity);
     assert_eq!(
         refusal,
         RelayControlEvent::Rejected {
@@ -560,7 +495,7 @@ fn a_full_pin_table_refuses_a_new_server() {
 /// 있는 모든 노트북을 끊는다.
 #[test]
 fn an_already_pinned_server_keeps_registering() {
-    let (endpoint, relay) = start_relay_with_handle();
+    let (endpoint, relay) = start_relay_with(RelayLimits::default());
     let identity = hub_identity();
 
     let first = register_control(&endpoint, "server-repeat", &identity);
@@ -572,5 +507,330 @@ fn an_already_pinned_server_keeps_registering() {
     assert!(
         wait_until(|| relay.live_hub_count() == 1),
         "이미 고정된 기계는 다시 등록되어야 한다"
+    );
+}
+
+fn clients_per_server(limit: usize) -> RelayLimits {
+    RelayLimits {
+        clients_per_server: limit,
+        ..RelayLimits::default()
+    }
+}
+
+/// A client over its server's limit hears so at once. It isn't left to wait out
+/// `PAIR_TIMEOUT`, and the hub isn't asked to dial for it.
+#[test]
+fn a_server_full_of_waiting_clients_turns_the_next_one_away_at_once() {
+    let (endpoint, _) = start_relay_with(clients_per_server(2));
+    // This hub hears about its clients and dials for none of them.
+    let mut control = register_control(&endpoint, "server-waiting", &hub_identity());
+    let waiting = [
+        dial(&endpoint, "server-waiting"),
+        dial(&endpoint, "server-waiting"),
+    ];
+    for _ in &waiting {
+        let event: RelayControlEvent = read_frame(&mut control).expect("incoming");
+        assert!(matches!(event, RelayControlEvent::Incoming { .. }));
+    }
+
+    let asked = Instant::now();
+    let (_, answer) = phone_hello(&endpoint, "server-waiting");
+    assert_eq!(answer, BUSY);
+    assert!(asked.elapsed() < PAIR_TIMEOUT, "the answer came too late");
+
+    control
+        .set_read_timeout(Some(Duration::from_millis(100)))
+        .expect("deadline");
+    assert!(
+        read_frame::<RelayControlEvent>(&mut control).is_err(),
+        "the hub was called for a client the relay turned away"
+    );
+}
+
+/// A paired client holds its place until the pair ends, and not longer.
+#[test]
+fn a_paired_client_holds_its_place_until_the_pair_ends() {
+    let (endpoint, _) = start_relay_with(clients_per_server(1));
+    let hub_ends = spawn_hub_ends(&endpoint, "server-paired", &hub_identity());
+
+    let (_phone, hub_end) = pair(&endpoint, "server-paired", &hub_ends);
+    assert_eq!(phone_hello(&endpoint, "server-paired").1, BUSY);
+
+    drop(hub_end);
+    assert!(
+        wait_until(|| phone_hello(&endpoint, "server-paired").1 == RelayAnswer::Paired),
+        "the place never came back"
+    );
+}
+
+/// Pairs outlive the control connection they were made through, so a hub that
+/// registers again doesn't start a new count.
+#[test]
+fn a_server_that_registers_again_is_still_at_its_limit() {
+    let (endpoint, _) = start_relay_with(clients_per_server(1));
+    let identity = hub_identity();
+    let hub_ends = spawn_hub_ends(&endpoint, "server-again", &identity);
+    let _pair = pair(&endpoint, "server-again", &hub_ends);
+
+    let _again = register_control(&endpoint, "server-again", &identity);
+
+    assert_eq!(phone_hello(&endpoint, "server-again").1, BUSY);
+}
+
+/// The limit exists for everyone else on the relay.
+#[test]
+fn one_server_at_its_limit_leaves_the_others_alone() {
+    let (endpoint, _) = start_relay_with(clients_per_server(1));
+    let crowded = spawn_hub_ends(&endpoint, "server-crowded", &hub_identity());
+    let quiet = spawn_hub_ends(&endpoint, "server-quiet", &hub_identity());
+
+    let _crowd = pair(&endpoint, "server-crowded", &crowded);
+    assert_eq!(phone_hello(&endpoint, "server-crowded").1, BUSY);
+
+    let _served = pair(&endpoint, "server-quiet", &quiet);
+}
+
+const SHORT_IDLE: Duration = Duration::from_secs(2);
+
+fn pair_with_short_idle(server_id: &str) -> (TcpStream, TcpStream) {
+    let (endpoint, _) = start_relay_with(RelayLimits {
+        pipe_idle: SHORT_IDLE,
+        ..RelayLimits::default()
+    });
+    let hub_ends = spawn_hub_ends(&endpoint, server_id, &hub_identity());
+    pair(&endpoint, server_id, &hub_ends)
+}
+
+/// The idle limit counts each direction by itself: a client that only listens is
+/// cut, however much its hub sends.
+#[test]
+fn a_client_that_never_speaks_is_cut_at_the_idle_limit() {
+    let (mut phone, mut hub_end) = pair_with_short_idle("server-silent");
+    let mut heard = [0u8; 5];
+    let started = Instant::now();
+
+    while hub_end
+        .write_all(b"event")
+        .and_then(|()| phone.read_exact(&mut heard))
+        .is_ok()
+    {
+        assert!(
+            started.elapsed() < SHORT_IDLE * 5,
+            "the relay kept a pair whose client never spoke"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// So a client that has something to wait for pings, and its stream lives on.
+#[test]
+fn a_client_that_pings_outlives_the_idle_limit() {
+    let (mut phone, mut hub_end) = pair_with_short_idle("server-pinging");
+    let mut heard = [0u8; 4];
+    let started = Instant::now();
+
+    while started.elapsed() < SHORT_IDLE * 2 {
+        phone.write_all(b"ping").expect("the phone's side is open");
+        hub_end.read_exact(&mut heard).expect("the ping arrives");
+        hub_end.write_all(b"pong").expect("the hub's side is open");
+        phone.read_exact(&mut heard).expect("the answer arrives");
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Whether the relay has closed `stream`, after waiting `wait` for it.
+fn closed_within(stream: &mut TcpStream, wait: Duration) -> bool {
+    stream.set_read_timeout(Some(wait)).expect("deadline");
+    match stream.read(&mut [0u8; 1]) {
+        Ok(read) => read == 0,
+        Err(error) => !matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut),
+    }
+}
+
+fn registration_within(budget: Duration) -> RelayLimits {
+    RelayLimits {
+        registration: budget,
+        ..RelayLimits::default()
+    }
+}
+
+/// The time to register is one span. It doesn't start again with every byte.
+#[test]
+fn a_connection_that_is_always_about_to_register_is_closed() {
+    let (endpoint, _) = start_relay_with(registration_within(Duration::from_secs(1)));
+    let hello = frame::encode(
+        &RelayHello {
+            relay_protocol_version: RELAY_PROTOCOL_VERSION,
+            role: RelayRole::Client,
+            server_id: "server-trickle".to_string(),
+            connection_id: None,
+        },
+        MAX_RELAY_FRAME_BYTES,
+    )
+    .expect("encodes");
+    let mut stream = TcpStream::connect(&endpoint).expect("connects to the relay");
+
+    let closed = hello.iter().take(50).any(|byte| {
+        stream.write_all(&[*byte]).is_err()
+            || closed_within(&mut stream, Duration::from_millis(100))
+    });
+
+    assert!(closed, "five seconds later the relay was still listening");
+}
+
+/// The hello and the proof share that span.
+#[test]
+fn a_hub_that_greets_late_has_only_the_rest_of_the_time_to_prove_itself() {
+    let budget = Duration::from_secs(4);
+    let (endpoint, _) = start_relay_with(registration_within(budget));
+    let mut control = TcpStream::connect(&endpoint).expect("connects to the relay");
+    let connected = Instant::now();
+    thread::sleep(budget * 3 / 4);
+    write_frame(
+        &mut control,
+        &RelayHello {
+            relay_protocol_version: RELAY_PROTOCOL_VERSION,
+            role: RelayRole::HubControl,
+            server_id: "server-late".to_string(),
+            connection_id: None,
+        },
+    );
+    let _: RelayChallenge = read_frame(&mut control).expect("challenge");
+
+    assert!(closed_within(&mut control, budget * 2));
+    assert!(
+        connected.elapsed() < budget * 3 / 2,
+        "the proof got time of its own: {:?}",
+        connected.elapsed()
+    );
+}
+
+/// A computer has one control connection. The one it replaced ends then, and not
+/// when its network finally gives up on it.
+#[test]
+fn a_new_registration_closes_the_connection_it_replaces() {
+    let (endpoint, relay) = start_relay_with(RelayLimits::default());
+    let identity = hub_identity();
+    let mut replaced = register_control(&endpoint, "server-replaced", &identity);
+    let mut current = register_control(&endpoint, "server-replaced", &identity);
+
+    assert!(closed_within(&mut replaced, Duration::from_secs(5)));
+    assert!(!closed_within(&mut current, Duration::from_millis(200)));
+    assert_eq!(relay.live_hub_count(), 1);
+}
+
+/// When the relay gives up a control connection, the hub hears of it, also while
+/// a pair made through that connection lives on. A hub that doesn't would believe
+/// it is registered and not dial again.
+#[test]
+fn a_control_connection_the_relay_gives_up_is_closed_while_its_pair_lives() {
+    let (endpoint, relay) = start_relay_with(RelayLimits::default());
+    let mut control = register_control(&endpoint, "server-given-up", &hub_identity());
+    let mut phone = dial(&endpoint, "server-given-up");
+    let event: RelayControlEvent = read_frame(&mut control).expect("incoming");
+    let RelayControlEvent::Incoming { connection_id } = event else {
+        panic!("expected a client, not {event:?}");
+    };
+    let mut hub_end = connect(
+        &endpoint,
+        RelayRole::HubData,
+        "server-given-up",
+        Some(connection_id),
+    );
+    for end in [&mut phone, &mut hub_end] {
+        let answer: RelayAnswer = read_frame(end).expect("paired");
+        assert_eq!(answer, RelayAnswer::Paired);
+    }
+
+    // A hub has nothing to say here, so this ends the connection.
+    control.write_all(b"?").expect("writes");
+
+    assert!(closed_within(&mut control, Duration::from_secs(5)));
+    assert!(wait_until(|| relay.live_hub_count() == 0));
+    hub_end.write_all(b"still").expect("the hub's side is open");
+    let mut heard = [0u8; 5];
+    phone.read_exact(&mut heard).expect("the pair lives on");
+}
+
+/// A relay with no room for another computer keeps serving the ones it has.
+#[test]
+fn a_relay_full_of_computers_refuses_only_a_new_one() {
+    let (endpoint, relay) = start_relay_with(RelayLimits {
+        live_servers: 1,
+        ..RelayLimits::default()
+    });
+    let identity = hub_identity();
+    let _first = register_control(&endpoint, "server-inside", &identity);
+
+    let (_, refusal) = try_register_control(&endpoint, "server-outside", &identity);
+    assert_eq!(
+        refusal,
+        RelayControlEvent::Rejected {
+            reason: RelayRejection::TooManyConnections
+        }
+    );
+    assert_eq!(
+        relay.pinned_fingerprint("server-outside"),
+        None,
+        "a computer that was refused still took a pin"
+    );
+
+    let again = register_control(&endpoint, "server-inside", &identity);
+    drop(again);
+    assert!(wait_until(|| relay.live_hub_count() == 0));
+    let _second = register_control(&endpoint, "server-outside", &identity);
+}
+
+/// A quiet control connection is pinged, stays registered and is noticed when it
+/// ends.
+#[test]
+fn a_quiet_control_connection_is_pinged_until_it_ends() {
+    let (endpoint, relay) = start_relay_with(RelayLimits {
+        control_ping: Duration::from_millis(100),
+        ..RelayLimits::default()
+    });
+    let mut control = register_control(&endpoint, "server-pinged", &hub_identity());
+    control
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("deadline");
+
+    for _ in 0..3 {
+        let event: RelayControlEvent = read_frame(&mut control).expect("a ping");
+        assert_eq!(event, RelayControlEvent::Ping);
+    }
+    assert_eq!(relay.live_hub_count(), 1);
+
+    drop(control);
+    assert!(wait_until(|| relay.live_hub_count() == 0));
+}
+
+/// Where the system gives no thread for a connection, that connection ends and
+/// the relay goes on. No system has a stack of this size to give.
+#[test]
+fn a_connection_without_a_thread_is_dropped_and_the_relay_goes_on() {
+    let mut relay = Command::new(env!("CARGO_BIN_EXE_dure-relay"))
+        .env("DURE_RELAY_ADDRESS", "127.0.0.1")
+        .env("DURE_RELAY_PORT", "0")
+        .env("RUST_MIN_STACK", (1u64 << 50).to_string())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("starts the relay");
+    let mut started = String::new();
+    BufReader::new(relay.stdout.take().expect("stdout"))
+        .read_line(&mut started)
+        .expect("the relay says where it listens");
+    let endpoint = started.split_whitespace().nth(1).expect("an address");
+
+    let dropped = (0..3).all(|_| {
+        TcpStream::connect(endpoint)
+            .is_ok_and(|mut stream| closed_within(&mut stream, Duration::from_secs(5)))
+    });
+    let _ = relay.kill();
+    let _ = relay.wait();
+
+    assert!(
+        dropped,
+        "the relay stopped, or kept a connection without a thread"
     );
 }

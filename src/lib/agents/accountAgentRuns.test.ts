@@ -9,14 +9,27 @@ const profile = (referenceId: string) => ({
 });
 
 it("names the accounts the backend lists no Agent run on, registered or not", () => {
-	expect(
-		accountsWithoutAgentRuns(
-			[profile("acc-used")],
-			[{ id: "acc-used" }, { id: "acc-new" }, { id: "acc-unregistered" }],
+	expect([
+		...accountsWithoutAgentRuns(
+			[{ providerId: "claude", agentRan: [profile("acc-used")] }],
+			[
+				{ id: "acc-used", provider: "claude" },
+				{ id: "acc-new", provider: "claude" },
+				{ id: "acc-unregistered", provider: "claude" },
+			],
 		),
-	).toEqual(["acc-new", "acc-unregistered"]);
+	]).toEqual(["acc-new", "acc-unregistered"]);
 });
 
-it("names none when the backend does not say", () => {
-	expect(accountsWithoutAgentRuns(null, [{ id: "acc-new" }])).toEqual([]);
+it("names none for a provider the backend does not say or was not read", () => {
+	expect([
+		...accountsWithoutAgentRuns(
+			// A backend that predates the list says nothing.
+			[{ providerId: "claude", agentRan: null }],
+			[
+				{ id: "acc-new", provider: "claude" },
+				{ id: "acc-codex", provider: "codex" },
+			],
+		),
+	]).toEqual([]);
 });
