@@ -54,9 +54,10 @@ for (const name of [".profile", ".bash_profile", ".zprofile"]) {
 }
 
 // Renderer-only workloads: managed shells exec the same normal/alternate fake
-// TUIs without pretending to implement a native provider protocol. Observer
-// energy keeps every TUI redrawing its working line.
-const fakeTuiEnvironment = { retention: "", observers: "DURE_QA_PROVIDER_ACTIVITY=spin " };
+// TUIs without pretending to implement a native provider protocol. The energy
+// phases keep every TUI redrawing its working line.
+const spin = "DURE_QA_PROVIDER_ACTIVITY=spin ";
+const fakeTuiEnvironment = { retention: "", observers: spin, hidden_spaces: spin };
 const phase = process.env.DURE_QA_PERFORMANCE_PHASE ?? "";
 const tuiEnvironment = Object.hasOwn(fakeTuiEnvironment, phase) ? fakeTuiEnvironment[phase] : undefined;
 if (tuiEnvironment !== undefined) {

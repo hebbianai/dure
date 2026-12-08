@@ -80,10 +80,16 @@ describe("organizationControls", () => {
 		expect(organizationControls(["organization.read"])).toEqual({
 			createChannel: false,
 			openDirectMessage: false,
+			invite: false,
 		});
 		expect(organizationControls(["conversation.create", "dm.open"])).toEqual({
 			createChannel: true,
 			openDirectMessage: true,
+			invite: false,
 		});
+	});
+
+	it("offers an invite only where the host grants it, which it does an owner on a device that may manage", () => {
+		expect(organizationControls(["organization.read", "member.invite"]).invite).toBe(true);
 	});
 });
