@@ -13,7 +13,8 @@
 //!
 //! [`connect`] is the first two. One deadline covers all three
 //! ([`OpeningSocket`]): whatever the relay sends, and however slowly, a caller
-//! knows within [`OPEN_BUDGET`] whether it has a connection.
+//! knows within [`OPEN_BUDGET`] whether it has a connection. Looking up the
+//! relay's name comes before that, and has only the system's own limit.
 //!
 //! What the credential is, what the request means and what the hub answers
 //! after the acknowledgement belong to the caller and to `dure-hub-protocol`.

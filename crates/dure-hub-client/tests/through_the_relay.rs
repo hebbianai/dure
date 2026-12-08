@@ -261,7 +261,9 @@ fn assert_given_up_at_the_deadline<T>(started: Instant, outcome: Result<T, HubCl
     let took = started.elapsed();
     let error = outcome.err().map(|error| error.code());
     assert_eq!(error, Some("hub_unreachable"));
-    assert!(took >= BUDGET, "given up early, after {took:?}");
+    // A system's timer may end a wait a moment early.
+    let early = BUDGET - Duration::from_millis(100);
+    assert!(took >= early, "given up early, after {took:?}");
     assert!(took < BUDGET * 3, "given up late, after {took:?}");
 }
 

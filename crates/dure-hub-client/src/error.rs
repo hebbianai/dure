@@ -35,13 +35,19 @@ pub enum HubClientError {
 }
 
 impl HubClientError {
-    /// The stable name a screen branches on, from the names the phone's client
-    /// uses.
+    /// The stable name a screen branches on. The names are the phone's client's,
+    /// with these differences, which the phone has to take up before it uses
+    /// this crate:
     ///
-    /// `hub_refused` is an explicit refusal here and nothing else. The phone's
-    /// client gives it to a connection that closed cleanly without an answer, and
-    /// the phone deletes its pairing on that name alone. Before the phone uses this crate, that deletion has to
-    /// read the refusal's reason.
+    /// - `hub_connection_lost` is new. The phone calls some of these cases
+    ///   `hub_unreachable` and others `hub_refused`, and its lists of codes
+    ///   (whether a queued message was sent, for one) do not know the name.
+    /// - A hub that is asleep or full, the relay's `Timeout` and `Busy`, is
+    ///   `hub_unreachable` here and `hub_protocol` there.
+    /// - `hub_refused` is an explicit refusal here and nothing else. The phone
+    ///   gives it to a connection that closed cleanly without an answer, and
+    ///   deletes its pairing on that name alone. That deletion has to read the
+    ///   refusal's reason.
     #[must_use]
     pub fn code(&self) -> &'static str {
         match self {

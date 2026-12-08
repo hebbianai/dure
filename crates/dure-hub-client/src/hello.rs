@@ -50,10 +50,17 @@ fn greet(
 /// The next frame the hub wrote after its acknowledgement, at most `limit`
 /// bytes, exactly as it was written.
 ///
+/// It reads the session [`handshake`] gives, not any stream: what a relay
+/// writes outside that session must never count as the hub's refusal.
+///
 /// # Errors
 /// [`HubClientError::Refused`] when that frame is the hub's refusal,
 /// [`HubClientError::ConnectionLost`] when the connection ended instead.
-pub fn read_answer(stream: &mut impl Read, limit: usize) -> Result<Vec<u8>, HubClientError> {
+pub fn read_answer(stream: &mut HubStream, limit: usize) -> Result<Vec<u8>, HubClientError> {
+    next_answer(stream, limit)
+}
+
+fn next_answer(stream: &mut impl Read, limit: usize) -> Result<Vec<u8>, HubClientError> {
     let answer = frame::read_bytes(stream, limit).map_err(after_hello)?;
     if is_refusal(&answer) {
         Err(HubClientError::Refused(answer))
@@ -89,6 +96,7 @@ mod tests {
     struct ScriptedHub {
         answers: VecDeque<u8>,
         end: Option<io::ErrorKind>,
+        refuses_writes: Option<io::ErrorKind>,
         received: Vec<u8>,
     }
 
@@ -97,6 +105,7 @@ mod tests {
             Self {
                 answers: answers.into(),
                 end,
+                refuses_writes: None,
                 received: Vec::new(),
             }
         }
@@ -113,6 +122,9 @@ mod tests {
 
     impl Write for ScriptedHub {
         fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+            if let Some(kind) = self.refuses_writes {
+                return Err(kind.into());
+            }
             self.received.extend_from_slice(buffer);
             Ok(buffer.len())
         }
@@ -155,19 +167,33 @@ mod tests {
     }
 
     #[test]
-    fn a_hub_that_does_not_answer_in_time_is_unreachable() {
-        let mut hub = ScriptedHub::answering(Vec::new(), Some(io::ErrorKind::TimedOut));
-        let outcome = ask(&mut hub);
-        assert!(
-            matches!(outcome, Err(HubClientError::Unreachable(_))),
-            "{outcome:?}"
-        );
+    fn a_hub_that_does_not_take_or_answer_the_hello_in_time_is_unreachable() {
+        let timed_out = Some(io::ErrorKind::TimedOut);
+        let silent = ScriptedHub::answering(Vec::new(), timed_out);
+        let mut stuck = ScriptedHub::answering(ack(), None);
+        stuck.refuses_writes = timed_out;
+        for mut hub in [silent, stuck] {
+            let outcome = ask(&mut hub);
+            assert!(
+                matches!(outcome, Err(HubClientError::Unreachable(_))),
+                "{outcome:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_connection_that_ends_while_the_hello_is_written_is_lost() {
+        for kind in [io::ErrorKind::BrokenPipe, io::ErrorKind::ConnectionReset] {
+            let mut hub = ScriptedHub::answering(ack(), None);
+            hub.refuses_writes = Some(kind);
+            assert_eq!(ask(&mut hub), Err(HubClientError::ConnectionLost));
+        }
     }
 
     fn answered(body: &[u8]) -> Result<Vec<u8>, HubClientError> {
         let mut framed = u32::try_from(body.len()).unwrap().to_be_bytes().to_vec();
         framed.extend_from_slice(body);
-        read_answer(&mut framed.as_slice(), 1024)
+        next_answer(&mut framed.as_slice(), 1024)
     }
 
     #[test]
@@ -197,7 +223,7 @@ mod tests {
             .to_vec();
         framed.extend_from_slice(body);
         assert_eq!(
-            read_answer(&mut framed.as_slice(), 1024),
+            next_answer(&mut framed.as_slice(), 1024),
             Err(HubClientError::ConnectionLost)
         );
     }

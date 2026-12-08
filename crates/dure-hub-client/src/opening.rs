@@ -87,3 +87,25 @@ impl Write for OpeningSocket {
 pub(crate) fn unreachable(error: io::Error) -> HubClientError {
     HubClientError::Unreachable(error.to_string())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    /// The other side is there and has written, so only the deadline stops
+    /// either direction.
+    #[test]
+    fn nothing_is_read_or_written_past_the_deadline() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+        let stream = TcpStream::connect(listener.local_addr().expect("bound")).expect("connected");
+        let (mut peer, _) = listener.accept().expect("accepted");
+        peer.write_all(b"here").expect("written");
+
+        let mut socket = OpeningSocket::new(stream, Instant::now());
+
+        for outcome in [socket.read(&mut [0; 4]), socket.write(b"hello")] {
+            assert_eq!(outcome.expect_err("late").kind(), io::ErrorKind::TimedOut);
+        }
+    }
+}
