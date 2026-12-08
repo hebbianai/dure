@@ -139,7 +139,7 @@ fn main() {
         .commands(&["window_context", "report_window", "storage_snapshot", "storage_native_peer"])
         .default_permission(DefaultPermissionRule::AllowAllCommands);
     // The team space's commands, reached only by the windows of the `team`
-    // capability (`src/team/commands.rs` names the same list).
+    // capability (`src/team/commands_tests.rs` checks the list).
     let team = InlinedPlugin::new()
         .commands(&["workspaces", "command", "told", "watch", "watch_stop"])
         .default_permission(DefaultPermissionRule::AllowAllCommands);

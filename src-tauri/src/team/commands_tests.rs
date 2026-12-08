@@ -5,6 +5,7 @@ use super::super::keys::KeysError;
 use super::super::keystore::KeystoreError;
 use super::super::record::RecordError;
 use super::*;
+use std::sync::{Arc, Mutex};
 
 fn conversation() -> ResourceId {
     ResourceId::new("general").unwrap()
@@ -68,20 +69,16 @@ fn a_window_sends_only_what_a_person_does_in_the_channels_view() {
         );
     }
 
-    // Commands of agents, of the host's adapters, of moderators and owners'
-    // settings, and those this build does not know, are never a window's.
+    // Commands of agents' backends, of moderators and those this build does
+    // not know are never a window's. (`person_requires` names every command,
+    // so a new one is decided on before it compiles.)
     for document in [
-        json!({"do": "upload", "conversation": "general", "attachment": "f-1", "name": "a", "bytes": 1, "sha256": "00", "clientId": "c-3"}),
         json!({"do": "moderate", "conversation": "general", "seq": 3}),
-        json!({"do": "settle", "delivery": "d-1", "state": "delivered"}),
+        json!({"do": "settle", "delivery": "d-1", "settlement": "taken"}),
         json!({"do": "something_new"}),
     ] {
-        let command: Result<Command, _> = serde_json::from_value(document.clone());
-        if let Ok(command) = command {
-            assert_eq!(person_requires(&command), None, "{document}");
-        }
+        assert_eq!(person_requires(&read(document.clone())), None, "{document}");
     }
-    assert_eq!(person_requires(&Command::Unsupported), None);
 }
 
 #[test]
@@ -110,6 +107,35 @@ fn failed(error: ClientError) -> TeamError {
         key_use: None,
     }
     .into()
+}
+
+#[test]
+fn a_record_that_is_not_there_reads_as_one_that_fails_its_check() {
+    let member = super::super::test_host::member();
+    let device = Device {
+        client: DeviceClient::new(member.organizations.clone()),
+        organizations: member.organizations.clone(),
+    };
+    let organization = member.kept.joined().organization.as_str().to_owned();
+    assert!(device.kept(&organization).is_ok());
+
+    // Another program changed the record: it fails its check.
+    let record = member
+        .organizations
+        .directory()
+        .join(format!("{}.json", member.kept.id()));
+    let text = std::fs::read_to_string(&record).unwrap();
+    assert!(text.contains("prn-theo"));
+    std::fs::write(&record, text.replace("prn-theo", "prn-mina")).unwrap();
+    let told: Vec<String> = [organization.as_str(), "org-elsewhere", "not an id"]
+        .into_iter()
+        .map(|organization| serde_json::to_string(&device.kept(organization).unwrap_err()).unwrap())
+        .collect();
+    assert!(
+        told.iter()
+            .all(|one| one == r#"{"code":"team_unavailable"}"#),
+        "{told:?}"
+    );
 }
 
 #[test]
@@ -144,6 +170,25 @@ fn a_refusal_reaches_a_window_as_its_typed_reason_alone() {
     assert_eq!(
         serde_json::to_value(&refused).unwrap(),
         json!({ "code": "team_refused", "refusal": { "refused": "denied", "why": "no_grant" } })
+    );
+
+    // The host's own words never reach a window: a reason that is not a
+    // name is left out.
+    let worded = failed(ClientError::Refused(json!({
+        "refused": "invalid_body",
+        "why": "Too long. Visit our help page to learn more",
+    })));
+    assert_eq!(
+        serde_json::to_value(&worded).unwrap(),
+        json!({ "code": "team_refused", "refusal": { "refused": "invalid_body" } })
+    );
+    let limited = failed(ClientError::Refused(json!({
+        "refused": "limited",
+        "why": { "limit": "agent.posts", "digest": true, "untilMs": 600000 },
+    })));
+    assert_eq!(
+        serde_json::to_value(&limited).unwrap()["refusal"]["why"]["limit"],
+        json!("agent.posts")
     );
 
     // A reason this build does not know is only that.
@@ -191,33 +236,78 @@ fn how_a_watch_ended_is_told_by_its_code() {
     );
 }
 
+fn channel(told: &Arc<Mutex<Vec<String>>>, open: bool) -> Channel<TeamWatchNews> {
+    let told = Arc::clone(told);
+    Channel::new(move |body| {
+        if !open {
+            return Err(tauri::Error::WebviewNotFound);
+        }
+        if let tauri::ipc::InvokeResponseBody::Json(json) = body {
+            told.lock().unwrap().push(json);
+        }
+        Ok(())
+    })
+}
+
 #[test]
-fn a_window_holds_one_watch_per_organization_and_loses_it_with_its_page() {
+fn one_watch_per_organization_tells_every_page_that_asked() {
     let state = TeamState::default();
-    let (first, second, other) = (
-        WatchStop::default(),
-        WatchStop::default(),
-        WatchStop::default(),
-    );
-    state.hold("main".into(), "org-harbor", first.clone());
-    state.hold("win-2".into(), "org-cove", other.clone());
+    let (main, clone) = (Arc::default(), Arc::default());
+    let shared = state
+        .subscribe("org-harbor", "main", channel(&main, true))
+        .expect("the first asks for a new watch");
+    // A second page joins it; it does not start another or end the first.
+    assert!(state
+        .subscribe("org-harbor", "win-1-2", channel(&clone, true))
+        .is_none());
+    assert!(shared.tell(&TeamWatchNews::Silent));
+    assert_eq!(main.lock().unwrap().len(), 1);
+    assert_eq!(clone.lock().unwrap().len(), 1);
 
-    // A second watch of one organization ends the first.
-    state.hold("win-2".into(), "org-harbor", second.clone());
-    assert!(first.stopped() && !second.stopped());
-    // The first one's end does not release the second.
-    state.release("org-harbor", &first);
-    state.stop_one("main", "org-harbor");
-    assert!(!second.stopped());
+    // One page asks no more: the other keeps it.
+    state.unsubscribe("main", "org-harbor");
+    assert!(!shared.stop.stopped());
+    // The last one asks no more: it ends.
+    state.unsubscribe("win-1-2", "org-harbor");
+    assert!(shared.stop.stopped());
+}
 
-    // A page that loads again or closes loses its watches, and only its own.
-    state.stop_page("win-2");
-    assert!(second.stopped() && other.stopped());
+#[test]
+fn a_page_that_loads_again_or_closes_ends_only_what_it_alone_wanted() {
+    let state = TeamState::default();
+    let told = Arc::default();
+    let harbor = state
+        .subscribe("org-harbor", "main", channel(&told, true))
+        .unwrap();
+    let cove = state
+        .subscribe("org-cove", "main", channel(&told, true))
+        .unwrap();
+    assert!(state
+        .subscribe("org-cove", "win-1-2", channel(&told, true))
+        .is_none());
 
-    let last = WatchStop::default();
-    state.hold("main".into(), "org-harbor", last.clone());
+    state.stop_page("main");
+    assert!(harbor.stop.stopped());
+    assert!(!cove.stop.stopped(), "another page still wants it");
+
+    // A page whose channel is gone is let go at the next news.
+    let gone = state
+        .subscribe("org-bay", "win-3-4", channel(&told, false))
+        .unwrap();
+    assert!(!gone.tell(&TeamWatchNews::Silent));
+
+    // An ended watch is let go, and a newer one in its place is not.
+    state.ended("org-harbor", &harbor);
+    let newer = state
+        .subscribe("org-harbor", "main", channel(&told, true))
+        .unwrap();
+    state.ended("org-harbor", &harbor);
+    assert!(state
+        .subscribe("org-harbor", "win-5-6", channel(&told, true))
+        .is_none());
+
     state.stop_all();
-    assert!(last.stopped());
+    assert!(newer.stop.stopped() && cove.stop.stopped());
 }
 
 #[test]
@@ -229,7 +319,7 @@ fn only_the_channels_windows_reach_the_team_commands() {
 
     let team: serde_json::Value =
         serde_json::from_str(include_str!("../../capabilities/team.json")).unwrap();
-    assert_eq!(team["windows"], json!(["main", "win-*"]));
+    assert_eq!(team["windows"], json!(["main", "win-[0-9]*"]));
     assert_eq!(team["permissions"], json!(["team:default"]));
     assert!(!include_str!("../../capabilities/default.json").contains("team:"));
 }

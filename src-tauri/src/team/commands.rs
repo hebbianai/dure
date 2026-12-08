@@ -6,7 +6,8 @@
 //! come from this app's own state. A command is built and signed here from
 //! its typed fields, and what goes back is typed: never a key, a seal, an
 //! attestation, a cursor or a host's document as it came. Whether a key or
-//! a record exists is never told apart from any other trouble with them.
+//! a record exists, or holds, is never told apart from any other trouble
+//! with them.
 //!
 //! The commands are a plugin's, `plugin:team|<command>`, so that only the
 //! windows of the `team` capability reach them. A window's watches end when
@@ -14,6 +15,8 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use serde_json::Value;
 
 use dure_team::host::{Command, Refusal, Reply};
 use dure_team::id::{ClientId, OrgId};
@@ -33,11 +36,10 @@ use super::watch::{WatchEnd, WatchNews, WatchStop};
 /// The plugin's name.
 pub(crate) const NAME: &str = "team";
 
-/// This device's records or keys cannot be used, for whatever reason:
-/// whether one exists is never told apart.
+/// This device has no usable record or keys for the organization, for
+/// whatever reason: none, one that fails its check, a keystore that will not
+/// answer. Which is never told apart.
 const UNAVAILABLE: &str = "team_unavailable";
-/// No organization by that id among this device's records.
-const NOT_JOINED: &str = "team_not_joined";
 /// A command the app's windows do not send.
 const NOT_ALLOWED: &str = "team_not_allowed";
 const REFUSED: &str = "team_refused";
@@ -93,9 +95,9 @@ pub struct TeamReplied {
 pub struct TeamError {
     /// The name a window branches on.
     pub code: &'static str,
-    /// The host's refusal, by its typed reason.
+    /// The host's refusal, by its typed reason: see [`shown`].
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub refusal: Option<Refusal>,
+    pub refusal: Option<Value>,
     /// What the host's count said, when it was read before the call failed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub key_use: Option<KeyUse>,
@@ -124,7 +126,7 @@ impl From<Failed> for TeamError {
             // Read as the core's refusal, which keeps only its reason. One
             // that is not a refusal at all is the host's error.
             ClientError::Refused(document) => match serde_json::from_value::<Refusal>(document) {
-                Ok(refusal) => (REFUSED, Some(refusal)),
+                Ok(refusal) => (REFUSED, Some(shown(&refusal))),
                 Err(_) => (HOST_ERROR, None),
             },
         };
@@ -153,8 +155,35 @@ pub enum TeamWatchNews {
     Ended {
         code: &'static str,
         #[serde(skip_serializing_if = "Option::is_none")]
-        refusal: Option<Refusal>,
+        refusal: Option<Value>,
     },
+}
+
+/// A refusal as a window is shown it: the core's written form, read and
+/// written again, so only the contract's fields are in it. Its reason is
+/// kept only when every text in it is a name; the host's own words never
+/// reach a window.
+fn shown(refusal: &Refusal) -> Value {
+    let mut written = serde_json::to_value(refusal).unwrap_or(Value::Null);
+    let only_names = written.get("why").is_none_or(names_only);
+    if let (false, Some(fields)) = (only_names, written.as_object_mut()) {
+        fields.remove("why");
+    }
+    written
+}
+
+fn names_only(value: &Value) -> bool {
+    match value {
+        Value::String(text) => {
+            (1..=64).contains(&text.len())
+                && text.bytes().all(|byte| {
+                    byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"_.".contains(&byte)
+                })
+        }
+        Value::Array(items) => items.iter().all(names_only),
+        Value::Object(fields) => fields.values().all(names_only),
+        Value::Null | Value::Bool(_) | Value::Number(_) => true,
+    }
 }
 
 impl From<WatchEnd> for TeamWatchNews {
@@ -169,12 +198,13 @@ impl From<WatchEnd> for TeamWatchNews {
 }
 
 /// The team space's state in the app: this device's records, made on first
-/// use, and the watches the windows hold.
+/// use, and the watches the windows asked for.
 #[derive(Default)]
 pub struct TeamState {
     device: Mutex<Option<Arc<Device>>>,
-    /// One per organization, by its id: the host ends the older of two.
-    watches: Mutex<HashMap<String, Held>>,
+    /// One per organization, by the id the windows named: the host ends the
+    /// older of two. Its news goes to every page that asked for it.
+    watches: Mutex<HashMap<String, Arc<Shared>>>,
 }
 
 struct Device {
@@ -182,10 +212,28 @@ struct Device {
     client: DeviceClient,
 }
 
-struct Held {
-    /// The window page that holds it.
-    page: String,
+/// One watch, and the pages it tells.
+#[derive(Default)]
+struct Shared {
     stop: WatchStop,
+    pages: Mutex<Vec<(String, Channel<TeamWatchNews>)>>,
+}
+
+impl Shared {
+    /// Tells every page. A page whose channel is gone is let go; says
+    /// whether any is left.
+    fn tell(&self, news: &TeamWatchNews) -> bool {
+        let mut pages = lock(&self.pages);
+        pages.retain(|(_, channel)| channel.send(news.clone()).is_ok());
+        !pages.is_empty()
+    }
+
+    /// Lets `page` go. Says whether any is left.
+    fn leave(&self, page: &str) -> bool {
+        let mut pages = lock(&self.pages);
+        pages.retain(|(held, _)| held != page);
+        !pages.is_empty()
+    }
 }
 
 impl TeamState {
@@ -208,63 +256,79 @@ impl TeamState {
         Ok(made)
     }
 
-    /// Holds `stop` for `page`'s watch of `organization`, and ends the one
-    /// held before.
-    fn hold(&self, page: String, organization: &str, stop: WatchStop) {
-        let older = lock(&self.watches).insert(organization.to_owned(), Held { page, stop });
-        if let Some(older) = older {
-            older.stop.stop();
+    /// `page` asks for the news of `organization`. Gives the watch to start
+    /// when there is none yet; otherwise the page joins the one there is.
+    fn subscribe(
+        &self,
+        organization: &str,
+        page: &str,
+        channel: Channel<TeamWatchNews>,
+    ) -> Option<Arc<Shared>> {
+        let mut watches = lock(&self.watches);
+        if let Some(shared) = watches.get(organization) {
+            let mut pages = lock(&shared.pages);
+            pages.retain(|(held, _)| held != page);
+            pages.push((page.to_owned(), channel));
+            return None;
         }
+        let shared = Arc::new(Shared::default());
+        lock(&shared.pages).push((page.to_owned(), channel));
+        watches.insert(organization.to_owned(), Arc::clone(&shared));
+        Some(shared)
     }
 
-    /// A watch ended: it is no longer held, unless a newer one took its
-    /// place.
-    fn release(&self, organization: &str, stop: &WatchStop) {
+    /// A watch ended: it is let go, unless a newer one took its place.
+    fn ended(&self, organization: &str, shared: &Arc<Shared>) {
         let mut watches = lock(&self.watches);
         if watches
             .get(organization)
-            .is_some_and(|held| held.stop.same(stop))
+            .is_some_and(|held| Arc::ptr_eq(held, shared))
         {
             watches.remove(organization);
         }
     }
 
-    /// Ends `page`'s watch of `organization`.
-    fn stop_one(&self, page: &str, organization: &str) {
+    /// `page` no longer wants the news of `organization`. A watch no page
+    /// wants ends.
+    fn unsubscribe(&self, page: &str, organization: &str) {
         let mut watches = lock(&self.watches);
-        if watches
+        let unwanted = watches
             .get(organization)
-            .is_some_and(|held| held.page == page)
-        {
-            if let Some(held) = watches.remove(organization) {
-                held.stop.stop();
+            .is_some_and(|shared| !shared.leave(page));
+        if unwanted {
+            if let Some(shared) = watches.remove(organization) {
+                shared.stop.stop();
             }
         }
     }
 
-    /// Ends every watch `page` holds: it loads again, or its window closed.
+    /// `page` loads again, or its window closed: it wants no news, and a
+    /// watch nobody else wants ends.
     fn stop_page(&self, page: &str) {
-        let ended: Vec<Held> = {
+        let unwanted: Vec<Arc<Shared>> = {
             let mut watches = lock(&self.watches);
-            let pages: Vec<String> = watches
+            let organizations: Vec<String> = watches
                 .iter()
-                .filter(|(_, held)| held.page == page)
+                .filter(|(_, shared)| !shared.leave(page))
                 .map(|(organization, _)| organization.clone())
                 .collect();
-            pages
+            organizations
                 .iter()
                 .filter_map(|organization| watches.remove(organization))
                 .collect()
         };
-        for held in ended {
-            held.stop.stop();
+        for shared in unwanted {
+            shared.stop.stop();
         }
     }
 
     fn stop_all(&self) {
-        let ended: Vec<Held> = lock(&self.watches).drain().map(|(_, held)| held).collect();
-        for held in ended {
-            held.stop.stop();
+        let all: Vec<Arc<Shared>> = lock(&self.watches)
+            .drain()
+            .map(|(_, shared)| shared)
+            .collect();
+        for shared in all {
+            shared.stop.stop();
         }
     }
 }
@@ -272,11 +336,10 @@ impl TeamState {
 impl Device {
     /// The record of `organization`, by the id a window named.
     fn kept(&self, organization: &str) -> Result<Kept, TeamError> {
-        let organization = OrgId::new(organization).map_err(|_| TeamError::code(NOT_JOINED))?;
+        let organization = OrgId::new(organization).map_err(|_| TeamError::code(UNAVAILABLE))?;
         match self.organizations.find(&organization) {
             Ok(Some(kept)) => Ok(kept),
-            Ok(None) => Err(TeamError::code(NOT_JOINED)),
-            Err(_) => Err(TeamError::code(UNAVAILABLE)),
+            Ok(None) | Err(_) => Err(TeamError::code(UNAVAILABLE)),
         }
     }
 }
@@ -370,9 +433,10 @@ async fn told<R: Runtime>(
     .await
 }
 
-/// Watches an organization for the calling window until it stops the
-/// watch, loads again or closes, or the host ends it. One watch per
-/// organization: a new one ends the one before, whichever window held it.
+/// Tells the calling window the news of an organization's watch until it
+/// asks no more, loads again or closes, or the host ends the watch. There
+/// is one watch per organization: a window that asks while another watches
+/// is told the same news from then on.
 #[tauri::command]
 async fn watch<R: Runtime>(
     app: AppHandle<R>,
@@ -380,42 +444,68 @@ async fn watch<R: Runtime>(
     organization: String,
     on_news: Channel<TeamWatchNews>,
 ) -> Result<(), TeamError> {
-    let page = webview.label().to_owned();
-    let (device, kept) = blocking(app.clone(), move |state| {
-        let device = state.device()?;
-        let kept = device.kept(&organization)?;
-        Ok((device, kept))
+    // Held before anything waits, so that a page that loads again or closes
+    // meanwhile ends it.
+    let Some(shared) = app
+        .state::<TeamState>()
+        .subscribe(&organization, webview.label(), on_news)
+    else {
+        return Ok(());
+    };
+    let found = blocking(app.clone(), {
+        let organization = organization.clone();
+        move |state| {
+            let device = state.device()?;
+            let kept = device.kept(&organization)?;
+            Ok((device, kept))
+        }
     })
-    .await?;
-    let organization = kept.joined().organization.as_str().to_owned();
-    let stop = WatchStop::default();
-    app.state::<TeamState>()
-        .hold(page, &organization, stop.clone());
-    std::thread::Builder::new()
-        .name("team-watch".into())
-        .spawn(move || {
-            let end = device.client.watch(&kept, &stop, &mut |news| {
-                // What the watcher may see reaches a window once its messages
-                // are checked against the membership log the device follows.
-                let told = match news {
-                    WatchNews::KeyUse(key_use) => TeamWatchNews::KeyUse {
-                        key_use: key_use.into(),
-                    },
-                    WatchNews::Silent => TeamWatchNews::Silent,
-                    WatchNews::Watched(_) => return,
-                };
-                if on_news.send(told).is_err() {
-                    stop.stop();
-                }
+    .await;
+    let (device, kept) = match found {
+        Ok(found) => found,
+        Err(error) => {
+            shared.tell(&TeamWatchNews::Ended {
+                code: error.code,
+                refusal: None,
             });
-            let _ = on_news.send(end.into());
-            app.state::<TeamState>().release(&organization, &stop);
-        })
-        .map(drop)
-        .map_err(|_| TeamError::code(UNAVAILABLE))
+            app.state::<TeamState>().ended(&organization, &shared);
+            return Err(error);
+        }
+    };
+    let started = std::thread::Builder::new()
+        .name("team-watch".into())
+        .spawn({
+            let (app, organization, shared) =
+                (app.clone(), organization.clone(), Arc::clone(&shared));
+            move || {
+                let end = device.client.watch(&kept, &shared.stop, &mut |news| {
+                    // What the watcher may see reaches a window once its
+                    // messages are checked against the membership log the
+                    // device follows.
+                    let told = match news {
+                        WatchNews::KeyUse(key_use) => TeamWatchNews::KeyUse {
+                            key_use: key_use.into(),
+                        },
+                        WatchNews::Silent => TeamWatchNews::Silent,
+                        WatchNews::Watched(_) => return,
+                    };
+                    if !shared.tell(&told) {
+                        shared.stop.stop();
+                    }
+                });
+                shared.tell(&end.into());
+                app.state::<TeamState>().ended(&organization, &shared);
+            }
+        });
+    if started.is_err() {
+        app.state::<TeamState>().ended(&organization, &shared);
+        return Err(TeamError::code(UNAVAILABLE));
+    }
+    Ok(())
 }
 
-/// Ends the calling window's watch of an organization.
+/// The calling window asks no more for an organization's news. A watch no
+/// window wants ends.
 #[tauri::command]
 async fn watch_stop<R: Runtime>(
     app: AppHandle<R>,
@@ -423,7 +513,7 @@ async fn watch_stop<R: Runtime>(
     organization: String,
 ) -> Result<(), TeamError> {
     app.state::<TeamState>()
-        .stop_one(webview.label(), &organization);
+        .unsubscribe(webview.label(), &organization);
     Ok(())
 }
 
@@ -460,7 +550,22 @@ fn person_requires(command: &Command) -> Option<Vec<&'static str>> {
         Command::Edit { .. } | Command::Delete { .. } => Some(vec![POST]),
         Command::React { .. } => Some(vec!["reactions.v1"]),
         Command::MarkRead { .. } => Some(vec!["read_state.v1"]),
-        _ => None,
+        // A person's own settings, once a host serves notifications (D0 10).
+        Command::SetNotifications { .. }
+        | Command::MutePerson { .. }
+        | Command::FollowThread { .. }
+        // An agent's backend's, the host's adapter's, a moderator's and an
+        // owner's: never what a window sends for its person.
+        | Command::RegisterAgent { .. }
+        | Command::SetManagers { .. }
+        | Command::SeatAgent { .. }
+        | Command::UnseatAgent { .. }
+        | Command::Upload { .. }
+        | Command::Settle { .. }
+        | Command::Moderate { .. }
+        | Command::SetLimit { .. }
+        | Command::SetRetention { .. }
+        | Command::Unsupported => None,
     }
 }
 
@@ -505,9 +610,9 @@ pub(crate) fn plugin<R: Runtime>() -> TauriPlugin<R> {
                 event: WindowEvent::Destroyed,
                 ..
             } => app.state::<TeamState>().stop_page(label),
-            RunEvent::ExitRequested { .. } | RunEvent::Exit => {
-                app.state::<TeamState>().stop_all();
-            }
+            // Only at the end: a quit that a window's close barrier holds
+            // back keeps that window, and its watches.
+            RunEvent::Exit => app.state::<TeamState>().stop_all(),
             _ => {}
         })
         .build()

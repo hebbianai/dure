@@ -77,11 +77,6 @@ impl WatchStop {
         self.lock().stopped
     }
 
-    /// Whether `other` stops the same watch.
-    pub(super) fn same(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
-    }
-
     /// Keeps `closer` for the stream that just opened. Says false, and
     /// closes it, when the watch was stopped meanwhile.
     fn holding(&self, closer: Option<Box<dyn FnOnce() + Send>>) -> bool {
@@ -248,7 +243,6 @@ fn read(
     }
 }
 
-/// A `watched` frame's document and the cursor it carries.
 /// A `watched` frame's document, and the cursor taken out of it.
 fn watched(frame: &[u8]) -> Option<(Cursor, Option<Value>)> {
     let FromHost::Watched { mut document } =

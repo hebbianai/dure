@@ -1,10 +1,10 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "team",
-  "description": "The team space's commands (plugin:team|...), for the windows that show the Channels view: main and every '새 창' clone. QA windows (desktop-*) do not get them.",
+  "description": "The team space's commands (plugin:team|...), for the full workspace windows that show the Channels view: main, and the windows a desktop tab was torn out into (win-<time>-<n>, isFullDesktopWindowLabel). Popouts, presentation, source control and QA windows do not get them.",
   "windows": [
     "main",
-    "win-*"
+    "win-[0-9]*"
   ],
   "permissions": [
     "team:default"
