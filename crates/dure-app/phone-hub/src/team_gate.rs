@@ -33,12 +33,26 @@ use std::time::Duration;
 /// none of its own locks meanwhile. [`RelayLink::join`] waits for a call in
 /// progress, so it may not be called from one.
 pub trait TeamGate: Send + Sync {
-    /// Who this hello proves, or `None`.
+    /// Who this hello proves.
+    fn admit(&self, hello: &TeamHello<'_>) -> Admission;
+}
+
+/// What the gate makes of a hello.
+pub enum Admission {
+    Admitted(Box<dyn TeamCaller>),
+    /// It proves nobody this host knows.
     ///
-    /// The hub answers every `None` alike: no byte, and a close in order. So the
-    /// reasons may not be told apart by how long this takes either, and hosting no
-    /// organization is one of them.
-    fn admit(&self, hello: &TeamHello<'_>) -> Option<Box<dyn TeamCaller>>;
+    /// The hub answers every one alike: no byte, and a close in order, the host's
+    /// silence. So the reasons may not be told apart by how long this takes
+    /// either, and hosting no organization is one of them.
+    Unknown,
+    /// The host could not tell, because something of its own failed: its store,
+    /// its disk.
+    ///
+    /// The connection is cut without a word, and the app only tries again. After
+    /// enough silence an app gives up a join or offers to remove the workspace,
+    /// and a full disk is no reason for either.
+    NotJudged,
 }
 
 /// A complete hello on the team link, over TLS 1.3.
@@ -177,8 +191,10 @@ fn serve(
     let Some(call) = Call::asked_for(hello.request) else {
         return;
     };
-    let Some(mut caller) = admit(gate, &tls, &call, &hello.token) else {
-        return end_in_order(&mut tls);
+    let mut caller = match admit(gate, &tls, &call, &hello.token) {
+        Admission::Admitted(caller) => caller,
+        Admission::Unknown => return end_in_order(&mut tls),
+        Admission::NotJudged => return,
     };
     connection.belongs_to(caller.id());
     // The deadline for proving oneself becomes the one for the whole call.
@@ -226,20 +242,17 @@ impl Call {
     }
 }
 
-fn admit(
-    gate: &dyn TeamGate,
-    tls: &TlsConnection,
-    call: &Call,
-    token: &str,
-) -> Option<Box<dyn TeamCaller>> {
+fn admit(gate: &dyn TeamGate, tls: &TlsConnection, call: &Call, token: &str) -> Admission {
     // Below 1.3 the exported value does not bind the token to the session.
     if tls.conn.protocol_version() != Some(rustls::ProtocolVersion::TLSv1_3) {
-        return None;
+        return Admission::Unknown;
     }
-    let session = tls
-        .conn
-        .export_keying_material(SessionValue::default(), HELLO_EXPORTER_LABEL, None)
-        .ok()?;
+    let Ok(session) =
+        tls.conn
+            .export_keying_material(SessionValue::default(), HELLO_EXPORTER_LABEL, None)
+    else {
+        return Admission::NotJudged;
+    };
     gate.admit(&TeamHello {
         organization_id: &call.organization_id,
         kind: call.kind,

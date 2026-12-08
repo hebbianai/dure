@@ -306,8 +306,10 @@ impl RelayLink {
     /// loop still registering could take the route back from the new host.
     /// `stop` closes the control socket and the phones' sockets, and the loop
     /// checks its stop between connecting and registering, so on the hub's side
-    /// the wait is bounded by one connect (`REGISTER_TIMEOUT`). It also waits for
-    /// what a connection is being answered with: a team gate's call in progress.
+    /// the wait is bounded by one connect (`REGISTER_TIMEOUT`) and the lookup of
+    /// the relay's name before it, for which only the system has a limit. It also
+    /// waits for what a connection is being answered with: a team gate's call in
+    /// progress.
     pub fn join(&self) {
         let worker = self
             .worker
@@ -990,6 +992,16 @@ mod tests {
             }
         });
         assert_eq!(live.unwrap(), "live");
+
+        // What an address that fails at once does not use is the next one's.
+        let shares = Mutex::new(Vec::new());
+        let budget = Duration::from_secs(60);
+        let _ = first_to_answer(&addresses[..3], budget, |_, share| -> std::io::Result<()> {
+            shares.lock().unwrap().push(share.as_secs());
+            Err(std::io::ErrorKind::ConnectionRefused.into())
+        });
+        let shares = shares.into_inner().unwrap();
+        assert!(shares[0] <= 20 && shares[2] >= 50, "{shares:?}");
     }
 
     fn wait_registered(link: &RelayLink) {

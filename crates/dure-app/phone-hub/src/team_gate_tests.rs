@@ -24,8 +24,8 @@ const QUERY: &[u8] = br#"{ "frame": "query" }"#;
 
 type Script = dyn Fn(&str, &[&[u8]]) -> Reply + Send + Sync;
 
-/// Admits whoever signed this session as [`token`] does, unless they ask as
-/// `mdev-unknown`, and answers with a script.
+/// Admits `mdev-1` when it signed this session as [`token`] does, and answers
+/// with a script. For `mdev-broken` it fails, and it knows nobody else.
 struct ScriptedGate {
     script: Arc<Script>,
     asked: Mutex<Sender<(String, TeamKind, String)>>,
@@ -34,15 +34,20 @@ struct ScriptedGate {
 struct ScriptedCaller(Arc<Script>);
 
 impl TeamGate for ScriptedGate {
-    fn admit(&self, hello: &TeamHello<'_>) -> Option<Box<dyn TeamCaller>> {
+    fn admit(&self, hello: &TeamHello<'_>) -> Admission {
         let asked = (
             hello.organization_id.to_string(),
             hello.kind,
             hello.token.to_string(),
         );
         let _ = self.asked.lock().unwrap().send(asked);
-        (hello.token == token("mdev-1", hello.session))
-            .then(|| Box::new(ScriptedCaller(Arc::clone(&self.script))) as Box<dyn TeamCaller>)
+        if hello.token == token("mdev-1", hello.session) {
+            Admission::Admitted(Box::new(ScriptedCaller(Arc::clone(&self.script))))
+        } else if hello.token == token("mdev-broken", hello.session) {
+            Admission::NotJudged
+        } else {
+            Admission::Unknown
+        }
     }
 }
 
@@ -354,6 +359,16 @@ fn a_phone_brought_to_the_team_link_is_cut_off_and_not_told_it_was_removed() {
     tls.write_all(&hello).and_then(|()| tls.flush()).unwrap();
     assert_eq!(end_of(&mut tls), End::Cut);
     assert!(hosted.asked.try_recv().is_err());
+}
+
+/// A host whose store failed did not judge the member, so this is not its
+/// silence, and the app only tries again.
+#[test]
+fn a_gate_that_cannot_tell_is_a_lost_connection() {
+    let hosted = Hosted::start(|method, _| panic!("{method}"));
+    let outcome = QueryCall::open(&hosted.host, |session| Ok(token("mdev-broken", session)));
+    assert_eq!(outcome.err(), Some(HubClientError::ConnectionLost));
+    assert!(hosted.asked.try_recv().is_ok());
 }
 
 /// A kind that is not served yet says nothing about the member who asks. Read as
