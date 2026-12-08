@@ -31,6 +31,12 @@ pub const INVITE_LASTS_MS: i64 = 24 * 60 * 60 * 1_000;
 const CLOCKS_DIFFER_MS: i64 = 60 * 1_000;
 /// The most conversations one invite brings someone into.
 pub const MAX_INVITE_CONVERSATIONS: usize = 20;
+/// What someone is let in as.
+pub(super) const GIVEN_ROLES: [&str; 3] = [
+    role::ORGANIZATION_OWNER,
+    role::ORGANIZATION_MEMBER,
+    role::ORGANIZATION_VIEWER,
+];
 
 /// What a joiner sends, on the one connection their invite opens.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -205,12 +211,7 @@ impl Draft<'_> {
     /// Whether an invitation gives no more than one may.
     fn check_invitation(&self, actor: &Actor, invitation: &Invitation) -> Result<(), Refusal> {
         let invalid = |why: &'static str| Err(Refusal::InvalidInvite(why.into()));
-        let gives = [
-            role::ORGANIZATION_OWNER,
-            role::ORGANIZATION_MEMBER,
-            role::ORGANIZATION_VIEWER,
-        ];
-        if !gives.contains(&invitation.role.as_str()) {
+        if !GIVEN_ROLES.contains(&invitation.role.as_str()) {
             return invalid("role");
         }
         let now_ms = self.context.now_ms;
@@ -288,7 +289,11 @@ impl Draft<'_> {
         let host = self.host;
         // Nothing was committed to that this could belong to.
         let attempt = invite.attempt.as_ref().ok_or(Refusal::CommitmentMismatch)?;
-        if host.facts.person_record(&attempt.principal).is_some() {
+        // The ids are someone's: theirs from an earlier try, or whose the log
+        // says they are.
+        if host.facts.person_record(&attempt.principal).is_some()
+            || host.facts.device_record(&attempt.device).is_some()
+        {
             return Err(Refusal::InviteUsed);
         }
         let newcomer = &shown.joiner;

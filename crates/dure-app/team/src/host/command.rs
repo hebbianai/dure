@@ -533,6 +533,8 @@ pub enum Change {
         facts: PrincipalFacts,
         person: Box<Person>,
     },
+    /// A device of someone on record. One with the same id, of someone who is
+    /// gone, makes room for it.
     AddDevice(Device),
     /// Keeps the certificate of the device it names.
     CertifyDevice(DeviceCertificate),
@@ -719,6 +721,10 @@ pub enum Effect {
 
 /// Where new ids come from. The store's adapter makes them; a transition
 /// never invents one, so the same inputs always give the same outcome.
+///
+/// They are random, and not counted: a host that was restored from an older
+/// copy must not give an id again that it gave after the copy was made. The
+/// membership log it gets back still has that id for someone.
 pub trait IdSource {
     fn relation(&mut self) -> RelationId;
     fn conversation(&mut self) -> ResourceId;

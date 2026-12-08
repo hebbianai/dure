@@ -683,14 +683,56 @@ fn a_member_comes_back_on_a_device_they_certified_or_on_none() {
     assert!(before.host.devices_of(&theo, 10).is_empty());
 }
 
-/// Whoever waits with a device's key gives way to whose device it is, also
-/// when the certificate comes after the entry.
+/// A device's id is one device's. Whoever waits under it gives way, and
+/// whoever was shown it in a join that had not come further joins no more.
 #[test]
-fn a_device_that_comes_late_is_still_its_members() {
+fn nobody_waits_under_the_id_of_a_members_device() {
+    for (waits, late) in [(true, false), (true, true), (false, false)] {
+        let (mut before, _, entries) = restored();
+        for index in 0..10 {
+            before.channel("mina", &format!("c-{index}"), Visibility::Private);
+        }
+        let eve = before.invite("eve", "organization.member", &[]);
+        let challenge = before.challenge(&eve);
+        let asks = JoinerFrame::Request(Box::new(eve.request(&challenge)));
+        if waits {
+            assert!(before.send(&eve, &asks).is_ok());
+        }
+        let mut theirs = entries[3].device.clone().expect("his device").statement;
+        theirs.device = challenge.device.clone();
+        let device = Some(signed(&org(HARBOR), "theo person", theirs));
+        let back = Logged {
+            device,
+            ..entries[3].clone()
+        };
+        if late {
+            let alone = Logged {
+                device: None,
+                ..back.clone()
+            };
+            assert_eq!(before.run("vera", &extend(&alone)), Ok(Reply::Done));
+        }
+        let outcome = before.decide("ada", &extend(&back)).expect("taken");
+        let closes = Effect::CloseConnections {
+            devices: vec![challenge.device.clone()],
+        };
+        assert_eq!(outcome.effects == [closes], waits);
+        assert_eq!(before.run("ada", &extend(&back)), Ok(Reply::Done));
+        assert_eq!(before.host.person_record(&challenge.principal), None);
+        let theos = |team: &Team| {
+            let device = team.host.device_record(&challenge.device);
+            device.map(|device| device.principal) == Some(team.id("theo"))
+        };
+        assert!(theos(&before));
+        assert_eq!(before.send(&eve, &asks), Err(Refusal::InviteUsed));
+        assert!(theos(&before));
+    }
+}
+
+/// Anyone may name a key, and only whose it is signs with it.
+#[test]
+fn someone_who_waits_with_a_members_device_key_is_in_nobodys_way() {
     let (mut before, _, entries) = restored();
-    let mut alone = entries[3].clone();
-    alone.device = None;
-    assert_eq!(before.run("vera", &extend(&alone)), Ok(Reply::Done));
     for index in 0..10 {
         before.channel("mina", &format!("c-{index}"), Visibility::Private);
     }
@@ -699,16 +741,79 @@ fn a_device_that_comes_late_is_still_its_members() {
     let waits = before.ask_to_join(&eve).principal;
     assert_eq!(before.run("ada", &extend(&entries[3])), Ok(Reply::Done));
     assert!(before.hello("theo").is_ok());
-    assert_eq!(before.host.person_record(&waits), None);
+    assert!(before.host.person_record(&waits).is_some());
+}
+
+/// A host takes the same entries into its log as beside it. Otherwise one it
+/// took could never be kept once another has its place, nor a removal that
+/// follows it.
+#[test]
+fn an_entry_says_no_more_in_the_log_than_beside_it() {
+    let (mut before, _, entries) = restored();
+    let Change::Member { member, .. } = &entries[3].entry.statement.change else {
+        panic!("Theo came");
+    };
+    let mut named = |length: usize| {
+        let member = Member {
+            display_name: "x".repeat(length),
+            ..member.clone()
+        };
+        let by = before.id("ada");
+        let back = Logged {
+            entry: before.next_entry("ada", Change::Member { by, member }),
+            device: entries[3].device.clone(),
+        };
+        before.run("ada", &extend(&back))
+    };
+    let too_long = Refusal::InvalidName("too_long".into());
+    assert_eq!(named(MAX_NAME_BYTES + 1), Err(too_long));
+    assert_eq!(named(MAX_NAME_BYTES), Ok(Reply::Done));
+}
+
+/// Someone a newer build let in as something this one does not know is in,
+/// and has nothing here. What follows their entry is taken as ever.
+#[test]
+fn a_role_of_a_newer_build_keeps_no_entry_away() {
+    let (before, _, entries) = restored();
+    let Change::Member { member, .. } = &entries[3].entry.statement.change else {
+        panic!("Theo came");
+    };
+    for name in ["organization.guest", "conversation.member"] {
+        let mut team = Team::founded("mina");
+        team.host = before.host.clone();
+        team.people = before.people.clone();
+        let by = team.id("ada");
+        let member = Member {
+            role: role(name),
+            ..member.clone()
+        };
+        let back = Logged {
+            entry: team.next_entry("ada", Change::Member { by, member }),
+            device: entries[3].device.clone(),
+        };
+        assert_eq!(team.run("vera", &extend(&back)), Ok(Reply::Done), "{name}");
+        team.remove("ada", "vera");
+        let theo = team.id("theo");
+        assert_eq!(team.log().head(), team.host.head());
+        assert_eq!(team.log().person(&theo), team.host.person(&theo));
+        assert!(team.host.person(&theo).is_some_and(|it| it.is_in()));
+        assert!(team.host.own_rows(&theo, &harbor()).is_empty());
+        assert_eq!(
+            team.hello("theo"),
+            Err(Refusal::Denied(DenyReason::NoGrant)),
+            "{name}"
+        );
+    }
+    assert!(before.hello("vera").is_ok());
 }
 
 /// What the log says is a member's is theirs, whoever waits with it: a name,
-/// a key or an id. Frame 3 proves no device key, so anyone with a link could
-/// otherwise keep a restored host from getting its removals back.
+/// a key or an id. Anyone with a link could otherwise keep a restored host
+/// from getting its removals back.
 #[test]
 fn whoever_only_waits_gives_way_to_a_member_the_log_brings_back() {
     type Takes = fn(&mut support::member::Joining);
-    let takes: [(&str, bool, Takes); 4] = [
+    let takes: [(&str, bool, Takes); 3] = [
         ("his id", true, |_| {}),
         ("his handle", false, |it| {
             it.newcomer.display_name = "theo".to_string();
@@ -716,9 +821,6 @@ fn whoever_only_waits_gives_way_to_a_member_the_log_brings_back() {
         ("his person key", false, |it| {
             it.newcomer.person_key = TestKeys::public("theo person");
             it.name = "theo".to_string();
-        }),
-        ("his device's key", false, |it| {
-            it.newcomer.device_key = TestKeys::public("theo device");
         }),
     ];
     for (what, same_id, take) in takes {
@@ -1069,10 +1171,9 @@ fn nothing_outside_the_log_keeps_a_host_from_its_entries() {
     type Claims<'a> = &'a dyn Fn(&mut MemberDevice);
     let claims: [(&str, bool, Claims); 3] = [
         ("her device", false, &|it| it.device = zoes.clone()),
-        ("her device's key", false, &|it| {
+        ("her device's key", true, &|it| {
             it.device_key = key("zoe device")
         }),
-        // Whose a person key is, the log does say.
         ("her person key", true, &|it| {
             it.device_key = key("zoe person")
         }),
@@ -1092,11 +1193,18 @@ fn nothing_outside_the_log_keeps_a_host_from_its_entries() {
         // She is in the log again, and on her device if it is still hers.
         let zoe = team.id("zoe");
         assert!(team.host.person(&zoe).is_some_and(|person| person.is_in()));
-        assert_eq!(
-            !team.host.devices_of(&zoe, 10).is_empty(),
-            reaches,
-            "{what}"
-        );
+        assert_eq!(team.hello("zoe").is_ok(), reaches, "{what}");
+        // Once he is gone, so is his word.
+        team.remove("mina", "theo");
+        let back = team.decide("mina", &extend(&entries[4])).expect("taken");
+        // What he has open under her device's id is not taken for hers.
+        let closes = Effect::CloseConnections {
+            devices: vec![zoes.clone()],
+        };
+        assert_eq!(back.effects == [closes], !reaches, "{what}");
+        assert_eq!(team.run("mina", &extend(&entries[4])), Ok(Reply::Done));
+        assert!(team.hello("zoe").is_ok(), "{what}");
+        assert_eq!(team.host.devices_of(&zoe, 10), [team.device("zoe")]);
     }
 
     // An owner's invite with a key of someone who is not back yet.
@@ -1158,19 +1266,23 @@ fn no_member_gives_way_to_another() {
             ..entries[3].clone()
         })
     };
-    // A device of hers is not his for saying so. He is in all the same.
+    // A device of hers is not his for saying so. He is in all the same, and
+    // with a key of hers on a device that he cannot use.
     let adas = before.device("ada");
-    for (what, back) in [
+    for (what, on_one, back) in [
         (
             "ada's device",
+            false,
             taken(&|device| device.device = adas.clone()),
         ),
         (
             "ada's device key",
+            true,
             taken(&|device| device.device_key = TestKeys::public("ada device")),
         ),
         (
             "ada's person key",
+            true,
             taken(&|device| device.device_key = TestKeys::public("ada person")),
         ),
     ] {
@@ -1181,7 +1293,7 @@ fn no_member_gives_way_to_another() {
         assert_eq!(host.device_record(&adas), hers, "{what}");
         let theo = before.id("theo");
         assert!(host.person(&theo).is_some_and(|person| person.is_in()));
-        assert!(host.devices_of(&theo, 10).is_empty(), "{what}");
+        assert_eq!(!host.devices_of(&theo, 10).is_empty(), on_one, "{what}");
     }
 
     // Nor an id that is no person's: an open invite is a principal too.

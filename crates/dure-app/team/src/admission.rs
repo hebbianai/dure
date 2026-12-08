@@ -48,6 +48,8 @@ pub struct LimitSpec {
     pub kind: &'static str,
     /// What holds where no stored limit says otherwise.
     pub default: Limit,
+    /// The least it may be set to.
+    pub least: u32,
     pub over: Over,
     /// Whether it is counted for one principal, and so may be set for one.
     pub per_principal: bool,
@@ -62,6 +64,7 @@ const fn spec(kind: &'static str, max: u32, window_ms: Option<i64>, over: Over) 
     LimitSpec {
         kind,
         default: Limit { max, window_ms },
+        least: 0,
         over,
         per_principal: true,
         per_conversation: false,
@@ -117,12 +120,17 @@ pub const MEMBER_RELAY_ALERTS: LimitSpec = spec(
 /// agents they register, seat and unseat and who manages those, limits and
 /// retention. Each is recorded in the audit when it happens, and each can be
 /// done and undone for ever, so this bounds what one person writes there.
-pub const MEMBER_CHANGES: LimitSpec = spec(
-    limit::MEMBER_CHANGES,
-    60,
-    Some(TEN_MINUTES_MS),
-    Over::Refuse,
-);
+/// Setting a limit is one of them, so there is always one: at none, nobody
+/// could ever set this one back.
+pub const MEMBER_CHANGES: LimitSpec = LimitSpec {
+    least: 1,
+    ..spec(
+        limit::MEMBER_CHANGES,
+        60,
+        Some(TEN_MINUTES_MS),
+        Over::Refuse,
+    )
+};
 /// What reaches one agent that is not its owner's own request.
 pub const AGENT_INCOMING: LimitSpec = spec(
     limit::AGENT_INCOMING,
@@ -385,6 +393,9 @@ pub fn check_limit(
     if !counted_there {
         return Err("not_counted_there");
     }
+    if limit.max < spec.least {
+        return Err("too_low");
+    }
     match (spec.default.window_ms, limit.window_ms) {
         (Some(_), Some(window)) if (MIN_WINDOW_MS..=MAX_WINDOW_MS).contains(&window) => Ok(()),
         (Some(_), Some(_)) => Err("window_out_of_range"),
@@ -488,6 +499,15 @@ mod tests {
             Err("not_counted_there")
         );
         assert_eq!(check_limit(&AGENT_RUN, &general, &plain), Ok(()));
+        // At none, nobody could ever set it back: that is a change too.
+        let changes = |max| {
+            let limit = Limit {
+                max,
+                ..windowed(60_000)
+            };
+            check_limit(&MEMBER_CHANGES, &LimitPlace::Organization, &limit)
+        };
+        assert_eq!((changes(0), changes(1)), (Err("too_low"), Ok(())));
 
         assert_eq!(
             check_limit(&AGENT_POSTS, &bot, &plain),

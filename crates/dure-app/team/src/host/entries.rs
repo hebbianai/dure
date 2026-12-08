@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 
 use super::decide::Draft;
 use super::directory::check_kind;
-use super::join::channels;
-use super::{Change, Host, Refusal, Reply};
+use super::join::{GIVEN_ROLES, channels};
+use super::{Change, Effect, Host, Refusal, Reply};
 use crate::admission::MEMBER_SUPERSEDED;
 use crate::conversation::MAX_NAME_BYTES;
 use crate::id::{PrincipalId, RoleName};
@@ -52,6 +52,18 @@ fn called(change: &identity::Change) -> &'static str {
         identity::Change::Removal { .. } => "removal",
         identity::Change::Leave { .. } => "leave",
         identity::Change::Member { .. } | identity::Change::Unknown => "member_certificate",
+    }
+}
+
+/// Whether an entry is as short as one of a join. The log and what is kept
+/// beside it take the same entries: one that only the log took could never be
+/// kept once another had its place, nor any that follows it there.
+fn check_length(entry: &LogEntry) -> Result<(), Refusal> {
+    match &entry.statement.change {
+        identity::Change::Member { member, .. } if member.display_name.len() > MAX_NAME_BYTES => {
+            Err(Refusal::InvalidName("too_long".into()))
+        }
+        _ => Ok(()),
     }
 }
 
@@ -229,6 +241,11 @@ impl Draft<'_> {
             return Ok(());
         };
         self.record(entry, head);
+        // A role of a newer build lets someone in, and gives them nothing in
+        // this one.
+        if !GIVEN_ROLES.contains(&as_role.as_str()) {
+            return Ok(());
+        }
         let organization = self.host.organization_ref();
         let subject = Subject::Principal { id: person.clone() };
         self.grant(subject, as_role.clone(), &organization)?;
@@ -337,13 +354,9 @@ impl Draft<'_> {
             let name = called(&entry.statement.change);
             return Err(Refusal::InvalidSignature(name.into()));
         }
-        // Any member can sign one. What it says is short, and nobody uses up
-        // what others may send.
-        if let identity::Change::Member { member, .. } = &entry.statement.change
-            && member.display_name.len() > MAX_NAME_BYTES
-        {
-            return Err(Refusal::InvalidName("too_long".into()));
-        }
+        check_length(entry)?;
+        // Any member can sign such entries. Nobody uses up what others may
+        // send.
         self.admitted(
             &self.superseded_gate(&MEMBER_SUPERSEDED, &actor.principal),
             1,
@@ -376,15 +389,17 @@ impl Draft<'_> {
             // Whoever sent it first may have sent it without their device.
             let person = facts.person(&member.principal);
             let has_none = facts.devices_of(&member.principal, 1).is_empty();
-            if let Some((certificate, holders)) = comes_on
+            if let Some((certificate, holder)) = comes_on
                 && person.is_some_and(|person| person.is_in())
                 && has_none
             {
-                self.forget(holders);
-                self.add_device(certificate.statement.clone(), Some(certificate.clone()));
+                let waits = holder.iter().filter(|holder| self.only_waits(holder));
+                self.forget(waits.cloned().collect());
+                self.bring_device(certificate, holder.as_ref());
             }
             return Ok(());
         }
+        check_length(entry)?;
         let mut waiting = BTreeSet::new();
         let called = facts.person_called(&member.handle);
         if let Some(holder) = called.filter(|holder| holder != &member.principal) {
@@ -411,13 +426,15 @@ impl Draft<'_> {
         }
         let with_key = facts.key_holder(&member.person_key);
         waiting.extend(with_key.filter(|holder| self.only_waits(holder)));
-        if let Some((_, holders)) = &comes_on {
-            waiting.extend(holders.iter().cloned());
+        if let Some((_, Some(holder))) = &comes_on
+            && self.only_waits(holder)
+        {
+            waiting.insert(holder.clone());
         }
         self.forget(waiting);
         self.put_on_record(member, self.context.now_ms, None);
-        if let Some((certificate, _)) = comes_on {
-            self.add_device(certificate.statement.clone(), Some(certificate.clone()));
+        if let Some((certificate, holder)) = comes_on {
+            self.bring_device(certificate, holder.as_ref());
         }
         self.let_in(&member.principal, &member.role, entry)
     }
@@ -452,17 +469,31 @@ impl Draft<'_> {
         });
     }
 
+    /// Puts a member on the device they certified. Someone who is gone may
+    /// still have a connection open under its id, which would be taken for
+    /// the member's from now on.
+    fn bring_device(&mut self, certificate: &DeviceCertificate, holder: Option<&PrincipalId>) {
+        let device = certificate.statement.clone();
+        if holder.is_some_and(|holder| !self.only_waits(holder)) {
+            self.effects.push(Effect::CloseConnections {
+                devices: vec![device.device.clone()],
+            });
+        }
+        self.add_device(device, Some(certificate.clone()));
+    }
+
     /// The device a member certified, when it is one that a join would have
-    /// taken too, and who waits with what it names.
+    /// taken too, and who has its id on record without being in.
     ///
     /// The log says nothing of devices, and a certificate does not prove that
-    /// the key in it is its person's. So one that names what another member
-    /// has is none.
+    /// what it names is its person's. The id is one device's, so it stays
+    /// with whoever is in and has it. The key may be named by anyone: only
+    /// whose it is can sign with it.
     fn their_device<'a>(
         &self,
         member: &Member,
         certificate: Option<&'a DeviceCertificate>,
-    ) -> Option<(&'a DeviceCertificate, BTreeSet<PrincipalId>)> {
+    ) -> Option<(&'a DeviceCertificate, Option<PrincipalId>)> {
         let host = self.host;
         let certificate = certificate?;
         let device = &certificate.statement;
@@ -472,12 +503,9 @@ impl Draft<'_> {
             && device.device.as_str().starts_with(MEMBER_DEVICE)
             && check_kind(&device.device_kind).is_ok();
         let on_record = host.facts.device_record(&device.device);
-        let holders: BTreeSet<_> = on_record
-            .map(|device| device.principal)
-            .into_iter()
-            .chain(host.facts.key_holder(&device.device_key))
-            .collect();
-        let free = holders.iter().all(|holder| self.only_waits(holder));
-        (usable && free).then_some((certificate, holders))
+        let holder = on_record.map(|device| device.principal);
+        let logged = holder.as_ref().and_then(|holder| host.facts.person(holder));
+        let free = !logged.is_some_and(|person| person.is_in());
+        (usable && free).then_some((certificate, holder))
     }
 }
