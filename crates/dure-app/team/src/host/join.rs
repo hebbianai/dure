@@ -357,9 +357,7 @@ impl Draft<'_> {
         }
         Ok(Reply::Done)
     }
-}
 
-impl Draft<'_> {
     /// Turns away someone who waits. Their handle is free at once, and they
     /// are told until their time would have run out.
     pub(super) fn refuse_join(
