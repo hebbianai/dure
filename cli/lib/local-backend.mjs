@@ -57,7 +57,10 @@ import { readVerifiedDescriptorText } from "./fd-verified-read.mjs";
 import { HUB_LAUNCH_REASON_ENVIRONMENT } from "./hub-run-records.mjs";
 import { localBackendServiceEnvironment } from "./local-backend-environment.mjs";
 import { LocalBackendError } from "./local-backend-error.mjs";
-import { parseLocalExecutableIdentity } from "./local-backend-executable-identity.mjs";
+import {
+  parseLocalExecutableIdentity,
+  sameInstallation,
+} from "./local-backend-executable-identity.mjs";
 import {
   LocalBackendReplacementError,
   controlPlaneBuildSequence,
@@ -517,13 +520,17 @@ function resolveControlPlaneIdentity(cliScriptPath, environment) {
   );
 }
 
-function validateControlPlaneIdentity(identity, environment) {
+function validateControlPlaneIdentity(
+  identity,
+  environment,
+  sameIdentity = isDeepStrictEqual,
+) {
   const observed = executableIdentity(
     identity.executablePath,
     environment,
     "local_backend_executable_missing",
   );
-  if (JSON.stringify(observed) !== JSON.stringify(identity)) {
+  if (!sameIdentity(observed, identity)) {
     fail("local_backend_executable_changed");
   }
   return observed;
@@ -795,6 +802,7 @@ function currentServiceAuthority(
   observation,
   controlPlaneIdentity,
   hmuxIdentity,
+  sameIdentity = isDeepStrictEqual,
 ) {
   return (
     currentService(
@@ -803,8 +811,8 @@ function currentServiceAuthority(
       controlPlaneIdentity,
       hmuxIdentity,
     ) &&
-    isDeepStrictEqual(descriptor.controlPlaneIdentity, controlPlaneIdentity) &&
-    isDeepStrictEqual(descriptorHmuxIdentity(descriptor), hmuxIdentity)
+    sameIdentity(descriptor.controlPlaneIdentity, controlPlaneIdentity) &&
+    sameIdentity(descriptorHmuxIdentity(descriptor), hmuxIdentity)
   );
 }
 
@@ -1255,7 +1263,14 @@ async function joinCompatibleService(descriptor, root, environment) {
   if (activationPending(descriptor, root)) {
     fail("recovering");
   }
-  validateControlPlaneIdentity(descriptor.controlPlaneIdentity, environment);
+  // Until it answers, the service may be one a reboot stopped, whose
+  // filesystems now carry other device numbers; an unavailable endpoint goes
+  // on to the recovery owner. A service that answers runs the exact files.
+  validateControlPlaneIdentity(
+    descriptor.controlPlaneIdentity,
+    environment,
+    sameInstallation,
+  );
   const hmuxIdentity = resolveHmuxToolchainIdentity({
     ...environment,
     DURE_HMUX_BIN: descriptor.hmuxExecutablePath,
@@ -1263,7 +1278,7 @@ async function joinCompatibleService(descriptor, root, environment) {
     HMUX_DISCOVERY_ROOT:
       environment.HMUX_DISCOVERY_ROOT ?? defaultHmuxDiscoveryRoot(environment),
   });
-  if (!isDeepStrictEqual(descriptorHmuxIdentity(descriptor), hmuxIdentity)) {
+  if (!sameInstallation(descriptorHmuxIdentity(descriptor), hmuxIdentity)) {
     fail("local_backend_executable_changed");
   }
   const response = await performBackendProfileRequest(
@@ -1274,6 +1289,9 @@ async function joinCompatibleService(descriptor, root, environment) {
     fail("local_backend_unavailable");
   }
   validateControlPlaneIdentity(descriptor.controlPlaneIdentity, environment);
+  if (!isDeepStrictEqual(descriptorHmuxIdentity(descriptor), hmuxIdentity)) {
+    fail("local_backend_executable_changed");
+  }
   if (!isDeepStrictEqual(readDescriptor(root), descriptor)) {
     fail("local_backend_descriptor_changed");
   }
@@ -1364,7 +1382,9 @@ async function ensureService(options) {
     }
     // Activation selects the complete immutable installation. Its sibling CLI
     // launches connectors, so an identical binary in another bundle is not the
-    // requested owner. Ordinary compatible connections returned above.
+    // requested owner. Ordinary compatible connections returned above. A
+    // running owner runs the exact files; a stopped one restarts its
+    // generation from the same installation after a reboot remounted it.
     if (
       observation &&
       currentServiceAuthority(
@@ -1383,6 +1403,7 @@ async function ensureService(options) {
         { capabilities: LOCAL_CAPABILITIES },
         controlPlaneIdentity,
         hmuxIdentity,
+        sameInstallation,
       )
     ) {
       startService({
