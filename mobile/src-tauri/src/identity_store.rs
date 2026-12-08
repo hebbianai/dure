@@ -352,11 +352,10 @@ pub fn pairing_identity(
 
 /// Drops this install's pairing identity, so the next pairing mints a new one.
 ///
-/// Called when the laptop says this device is revoked: the laptop has just
-/// collected every record carrying this key's fingerprint, and pairing again
-/// under the same key would file the phone back under the identity that was
-/// removed. Missing is success — there is nothing to drop on a phone that has
-/// never paired.
+/// Called when the last computer that filed this phone under the key has
+/// removed it ([`crate::unpair::take_back_grant`]), so the next pairing starts
+/// as a new phone. Missing is success — there is nothing to drop on a phone
+/// that has never paired.
 pub fn forget_pairing_identity(root: &Path) -> Result<(), IdentityStoreError> {
     match fs::remove_file(root.join(PAIRING_IDENTITY_FILE)) {
         Ok(()) => Ok(()),

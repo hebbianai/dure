@@ -6,22 +6,47 @@ import type { DroppedFilePayload } from "@/lib/files/externalFileDrop";
 import { t } from "@/lib/i18n";
 
 /** One attached file by name, marked as an image or another file, with a way
- * to take it out where it can be taken out. */
-function AttachmentChip({
+ * to take it out where it can be taken out, its size where it is known, and
+ * a way to open it where it can be opened. */
+export function AttachmentChip({
 	fileName,
+	detail,
+	onOpen,
 	onRemove,
 }: {
 	fileName: string;
+	/** A short fact beside the name, such as its size. */
+	detail?: string;
+	onOpen?: () => void;
 	onRemove?: () => void;
 }) {
 	const Icon = isShownImageFile(fileName) ? ImageIcon : File;
+	const label = (
+		<>
+			<Icon aria-hidden="true" className="size-3 shrink-0" />
+			<span className="max-w-32 truncate">{fileName}</span>
+			{detail && (
+				<span className="shrink-0 text-[0.9em] tabular-nums">{detail}</span>
+			)}
+		</>
+	);
 	return (
 		<span
 			data-slot="attachment-chip"
 			className="flex min-w-0 items-center gap-1 rounded-md bg-glass-tint-selected px-1.5 py-0.5 text-[0.85em] text-muted-foreground"
 		>
-			<Icon aria-hidden="true" className="size-3 shrink-0" />
-			<span className="max-w-32 truncate">{fileName}</span>
+			{onOpen ? (
+				<button
+					type="button"
+					title={fileName}
+					className="flex min-w-0 items-center gap-1 rounded-sm outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
+					onClick={onOpen}
+				>
+					{label}
+				</button>
+			) : (
+				label
+			)}
 			{onRemove && (
 				<IconButton
 					title={t("agents.chat.attachmentRemove")}
@@ -39,12 +64,12 @@ function AttachmentChip({
  * by name with a way to take it out. Why the last file could not be added
  * stands above them as one quiet line, until the draft changes. Nothing
  * while there is neither. */
-export function ChatComposerAttachments({
+export function ChatComposerAttachments<T extends Pick<DroppedFilePayload, "fileName">>({
 	attachments,
 	error,
 	onRemove,
 }: {
-	attachments: readonly DroppedFilePayload[];
+	attachments: readonly T[];
 	error?: string;
 	onRemove(index: number): void;
 }) {
