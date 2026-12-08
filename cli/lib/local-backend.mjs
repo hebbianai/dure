@@ -57,14 +57,12 @@ import { readVerifiedDescriptorText } from "./fd-verified-read.mjs";
 import { HUB_LAUNCH_REASON_ENVIRONMENT } from "./hub-run-records.mjs";
 import { localBackendServiceEnvironment } from "./local-backend-environment.mjs";
 import { LocalBackendError } from "./local-backend-error.mjs";
-import {
-  parseLocalExecutableIdentity,
-  sameInstallation,
-} from "./local-backend-executable-identity.mjs";
+import { parseLocalExecutableIdentity } from "./local-backend-executable-identity.mjs";
 import {
   LocalBackendReplacementError,
   controlPlaneBuildSequence,
-  descriptorHmuxIdentity,
+  descriptorRecordsInstallation,
+  descriptorRecordsPayload,
   ensureLocalBackendReplacementIntent,
   localBackendReplacementIntentExists,
   removeLocalBackendReplacementIntent,
@@ -520,20 +518,22 @@ function resolveControlPlaneIdentity(cliScriptPath, environment) {
   );
 }
 
-function validateControlPlaneIdentity(
-  identity,
-  environment,
-  sameIdentity = isDeepStrictEqual,
-) {
+function validateControlPlaneIdentity(identity, environment) {
   const observed = executableIdentity(
     identity.executablePath,
     environment,
     "local_backend_executable_missing",
   );
-  if (!sameIdentity(observed, identity)) {
+  if (JSON.stringify(observed) !== JSON.stringify(identity)) {
     fail("local_backend_executable_changed");
   }
   return observed;
+}
+
+function validateRecordedInstallation(descriptor, controlPlane, hmux, state) {
+  if (!descriptorRecordsInstallation(descriptor, controlPlane, hmux, state)) {
+    fail("local_backend_executable_changed");
+  }
 }
 
 function validateControlPlaneContract(identity, environment) {
@@ -734,17 +734,6 @@ async function pingObservation(descriptor) {
   }
 }
 
-function sameExecutablePayload(left, right) {
-  const parsedLeft = parseLocalExecutableIdentity(left);
-  const parsedRight = parseLocalExecutableIdentity(right);
-  return (
-    parsedLeft !== null &&
-    parsedRight !== null &&
-    parsedLeft.executableSize === parsedRight.executableSize &&
-    parsedLeft.executableSha256 === parsedRight.executableSha256
-  );
-}
-
 function claudeRuntimeForControlPlane({
   controlPlaneIdentity,
   currentControlPlaneIdentity,
@@ -780,15 +769,7 @@ function currentService(
 ) {
   return (
     descriptor.buildId === expectedBuildId &&
-    sameExecutablePayload(
-      descriptor.controlPlaneIdentity,
-      controlPlaneIdentity,
-    ) &&
-    descriptor.hmuxExecutableSize === hmuxIdentity.executableSize &&
-    descriptor.hmuxExecutableSha256 === hmuxIdentity.executableSha256 &&
-    descriptor.hmuxRuntimeExecutableSize === hmuxIdentity.runtimeExecutableSize &&
-    descriptor.hmuxRuntimeExecutableSha256 === hmuxIdentity.runtimeExecutableSha256 &&
-    descriptor.hmuxDiscoveryRoot === hmuxIdentity.discoveryRoot &&
+    descriptorRecordsPayload(descriptor, controlPlaneIdentity, hmuxIdentity) &&
     Array.isArray(observation?.capabilities) &&
     observation.capabilities.length === LOCAL_CAPABILITIES.length &&
     observation.capabilities.every((capability) =>
@@ -802,7 +783,7 @@ function currentServiceAuthority(
   observation,
   controlPlaneIdentity,
   hmuxIdentity,
-  sameIdentity = isDeepStrictEqual,
+  state = { running: true },
 ) {
   return (
     currentService(
@@ -811,8 +792,7 @@ function currentServiceAuthority(
       controlPlaneIdentity,
       hmuxIdentity,
     ) &&
-    sameIdentity(descriptor.controlPlaneIdentity, controlPlaneIdentity) &&
-    sameIdentity(descriptorHmuxIdentity(descriptor), hmuxIdentity)
+    descriptorRecordsInstallation(descriptor, controlPlaneIdentity, hmuxIdentity, state)
   );
 }
 
@@ -1263,14 +1243,13 @@ async function joinCompatibleService(descriptor, root, environment) {
   if (activationPending(descriptor, root)) {
     fail("recovering");
   }
-  // Until it answers, the service may be one a reboot stopped, whose
-  // filesystems now carry other device numbers; an unavailable endpoint goes
-  // on to the recovery owner. A service that answers runs the exact files.
-  validateControlPlaneIdentity(
-    descriptor.controlPlaneIdentity,
-    environment,
-    sameInstallation,
-  );
+  const observeControlPlane = () =>
+    executableIdentity(
+      descriptor.controlPlaneIdentity.executablePath,
+      environment,
+      "local_backend_executable_missing",
+    );
+  const controlPlaneIdentity = observeControlPlane();
   const hmuxIdentity = resolveHmuxToolchainIdentity({
     ...environment,
     DURE_HMUX_BIN: descriptor.hmuxExecutablePath,
@@ -1278,9 +1257,11 @@ async function joinCompatibleService(descriptor, root, environment) {
     HMUX_DISCOVERY_ROOT:
       environment.HMUX_DISCOVERY_ROOT ?? defaultHmuxDiscoveryRoot(environment),
   });
-  if (!sameInstallation(descriptorHmuxIdentity(descriptor), hmuxIdentity)) {
-    fail("local_backend_executable_changed");
-  }
+  // Until it answers, the service may be one a reboot stopped, which the
+  // recovery owner restarts when its endpoint is unavailable.
+  validateRecordedInstallation(descriptor, controlPlaneIdentity, hmuxIdentity, {
+    running: false,
+  });
   const response = await performBackendProfileRequest(
     profileForDescriptor(descriptor),
     { body: { schemaVersion: 1 }, operation: "backend.ping" },
@@ -1288,10 +1269,9 @@ async function joinCompatibleService(descriptor, root, environment) {
   if (response.result?.schemaVersion !== 1 || response.result.status !== "ready") {
     fail("local_backend_unavailable");
   }
-  validateControlPlaneIdentity(descriptor.controlPlaneIdentity, environment);
-  if (!isDeepStrictEqual(descriptorHmuxIdentity(descriptor), hmuxIdentity)) {
-    fail("local_backend_executable_changed");
-  }
+  validateRecordedInstallation(descriptor, observeControlPlane(), hmuxIdentity, {
+    running: true,
+  });
   if (!isDeepStrictEqual(readDescriptor(root), descriptor)) {
     fail("local_backend_descriptor_changed");
   }
@@ -1382,9 +1362,7 @@ async function ensureService(options) {
     }
     // Activation selects the complete immutable installation. Its sibling CLI
     // launches connectors, so an identical binary in another bundle is not the
-    // requested owner. Ordinary compatible connections returned above. A
-    // running owner runs the exact files; a stopped one restarts its
-    // generation from the same installation after a reboot remounted it.
+    // requested owner. Ordinary compatible connections returned above.
     if (
       observation &&
       currentServiceAuthority(
@@ -1403,7 +1381,7 @@ async function ensureService(options) {
         { capabilities: LOCAL_CAPABILITIES },
         controlPlaneIdentity,
         hmuxIdentity,
-        sameInstallation,
+        { running: false },
       )
     ) {
       startService({
