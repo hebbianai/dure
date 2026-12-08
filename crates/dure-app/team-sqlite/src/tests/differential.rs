@@ -24,8 +24,8 @@ use dure_team::policy::{Attested, Context, MAX_SET_ROWS, Policy};
 use dure_team::resource::{ResourceRef, Scope};
 
 use super::support::{
-    Both, DEVICE_UNTIL, HARBOR, NOW, caller, devices, look, org, people, person_row, principal,
-    resource, set_row,
+    Both, DEVICE_UNTIL, HARBOR, NOW, caller, device_of, devices, look, org, people, person_row,
+    principal, resource, set_row,
 };
 
 /// Numbers that look drawn at random and are the same for the same seed.
@@ -118,8 +118,14 @@ impl Script {
         }
     }
 
+    /// Mostly the caller's own device; now and then any other, or none.
     fn caller(&mut self, principal: PrincipalId) -> Caller {
-        let device = self.astray().then(|| self.draw.of(&devices()).clone());
+        let own = device_of(&principal);
+        let device = if self.astray() {
+            Some(self.draw.of(&devices()).clone())
+        } else {
+            own
+        };
         let home = self
             .draw
             .one_in(6)

@@ -90,7 +90,9 @@ impl Someone {
     }
 }
 
-/// The devices of people in Harbor, in what standing, and until when.
+/// The devices of people in Harbor, in what standing, and until when. Each
+/// person has one of their own, so that no test passes by what a caller
+/// claims: only a device that is on record proves anything.
 const DEVICES: &[(&str, &str, Standing, Option<i64>)] = &[
     ("dev-mina", "prn-mina", Standing::Active, None),
     ("dev-theo", "prn-theo", Standing::Active, None),
@@ -98,6 +100,10 @@ const DEVICES: &[(&str, &str, Standing, Option<i64>)] = &[
     ("dev-theo-1", "prn-theo", Standing::Pending, None),
     ("dev-zoe", "prn-zoe", Standing::Active, Some(DEVICE_UNTIL)),
     ("dev-zoe-old", "prn-zoe", Standing::Removed, None),
+    ("dev-vera", "prn-vera", Standing::Active, None),
+    ("dev-pat", "prn-pat", Standing::Pending, None),
+    ("dev-rex", "prn-rex", Standing::Removed, None),
+    ("dev-eve", "prn-eve", Standing::Active, None),
 ];
 
 pub(super) fn org(id: &str) -> OrgId {
@@ -133,10 +139,19 @@ pub(super) fn devices() -> Vec<DeviceId> {
         .collect()
 }
 
+/// The device a person calls from: the first of theirs on record, in the
+/// standing they have. Someone with none calls from no device, and so
+/// proves nothing.
+pub(super) fn device_of(person: &PrincipalId) -> Option<DeviceId> {
+    let (id, ..) = DEVICES.iter().find(|(_, of, ..)| *of == person.as_str())?;
+    Some(DeviceId::new(*id).expect("a device id"))
+}
+
+/// A person's caller on their own device, which says they are there.
 pub(super) fn caller(person: &str, now_ms: i64) -> Caller {
     Caller {
         principal: principal(person),
-        device: None,
+        device: device_of(&principal(person)),
         home: None,
         acting: None,
         context: Context {
