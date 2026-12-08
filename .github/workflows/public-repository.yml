@@ -382,6 +382,7 @@ jobs:
           workspaces: |
             crates/dure-hub-protocol
             crates/dure-hub-client
+            crates/dure-team-qa
           shared-key: hub-protocol-${{ matrix.os }}
       - name: Check shared protocol formatting
         run: cargo fmt --manifest-path crates/dure-hub-protocol/Cargo.toml --all --check
@@ -400,6 +401,14 @@ jobs:
         run: cargo clippy --locked --manifest-path crates/dure-hub-client/Cargo.toml --all-targets -- -D warnings
       - name: Lint hub client as a product links it
         run: cargo clippy --locked --manifest-path crates/dure-hub-client/Cargo.toml --lib -- -D warnings
+      # The team space's integration scenarios (#1435), against a fake host
+      # through a real relay: the scripts the real host is held to.
+      - name: Check team QA formatting
+        run: cargo fmt --manifest-path crates/dure-team-qa/Cargo.toml --all --check
+      - name: Run the team scenarios through a real relay
+        run: cargo test --locked --manifest-path crates/dure-team-qa/Cargo.toml --all-targets
+      - name: Lint team QA
+        run: cargo clippy --locked --manifest-path crates/dure-team-qa/Cargo.toml --all-targets -- -D warnings
 
   hmux:
     name: Hmux checks
