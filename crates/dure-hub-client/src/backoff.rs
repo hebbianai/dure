@@ -9,8 +9,8 @@ const LONGEST: Duration = Duration::from_secs(60);
 /// again, whatever it said: a wrong number must not keep an app away for days.
 const LONGEST_ASKED_FOR: Duration = Duration::from_secs(15 * 60);
 
-/// Where the waits begin for a host that asked for more than this, so that they
-/// still differ below [`LONGEST_ASKED_FOR`].
+/// Where the waits begin for a host that asked for more than [`LONGEST_ASKED_FOR`],
+/// so that they still differ below it.
 const LATE: Duration = Duration::from_secs(15 * 60 * 3 / 4);
 
 /// The waits between tries at one host: a second, doubling up to a minute, each
@@ -30,15 +30,19 @@ impl Default for Backoff {
 impl Backoff {
     /// How long to wait now. `asked_for` is the least a busy host asked for. Up
     /// to half as much again is added to it, so that everyone it turned away does
-    /// not come back together. No such wait is longer than 15 minutes: a host that
-    /// asked for more than 11:15 is asked again between 11:15 and 15:00.
+    /// not come back together, but no such wait is longer than 15 minutes. Only a
+    /// host that asked for more than that is asked sooner than it said, between
+    /// 11:15 and 15:00.
     #[must_use]
     pub fn next_wait(&mut self, asked_for: Option<Duration>) -> Duration {
         let wait = between(self.wait / 2, self.wait * 3 / 2);
         self.wait = (self.wait * 2).min(LONGEST);
-        let asked_for = asked_for.unwrap_or_default().min(LONGEST_ASKED_FOR);
-        let latest = (asked_for * 3 / 2).min(LONGEST_ASKED_FOR);
-        wait.max(between(asked_for.min(LATE), latest))
+        let asked_for = asked_for.unwrap_or_default();
+        wait.max(if asked_for > LONGEST_ASKED_FOR {
+            between(LATE, LONGEST_ASKED_FOR)
+        } else {
+            between(asked_for, (asked_for * 3 / 2).min(LONGEST_ASKED_FOR))
+        })
     }
 
     /// A try succeeded: the next wait starts over.
@@ -101,25 +105,40 @@ mod tests {
         assert!(short >= FIRST / 2);
     }
 
+    /// The shortest and the longest of many waits for a host that asked for `said`.
+    fn waits(said: Duration) -> (Duration, Duration) {
+        let waits: Vec<_> = (0..200)
+            .map(|_| Backoff::default().next_wait(Some(said)))
+            .collect();
+        (*waits.iter().min().unwrap(), *waits.iter().max().unwrap())
+    }
+
     #[test]
-    fn a_host_cannot_send_a_client_away_for_longer_than_a_quarter_of_an_hour() {
-        let minutes = |minutes: u64| Duration::from_secs(minutes * 60);
-        for said in [minutes(12), minutes(15), minutes(1500), Duration::MAX] {
-            let waits: Vec<_> = (0..200)
-                .map(|_| Backoff::default().next_wait(Some(said)))
-                .collect();
-            let (first, last) = (waits.iter().min().unwrap(), waits.iter().max().unwrap());
+    fn up_to_a_quarter_of_an_hour_a_host_is_never_asked_sooner_than_it_said() {
+        let quarter = Duration::from_secs(900);
+        for said in [660, 720, 14 * 60 + 59, 900].map(Duration::from_secs) {
+            let (first, last) = waits(said);
             assert!(
-                *first >= LATE && *last <= LONGEST_ASKED_FOR,
-                "{first:?} {last:?}"
+                first >= said && last <= quarter,
+                "{said:?}: {first:?} {last:?}"
             );
-            // Nor does everyone come back at the same moment.
-            assert!(*last - *first > minutes(1), "{first:?} {last:?}");
         }
-        // Up to eleven minutes it is never asked sooner than it said.
-        for _ in 0..200 {
-            let wait = Backoff::default().next_wait(Some(minutes(11)));
-            assert!(wait >= minutes(11) && wait <= minutes(15), "{wait:?}");
+    }
+
+    #[test]
+    fn a_host_that_asks_for_longer_is_asked_within_it_and_not_by_everyone_at_once() {
+        let (early, quarter) = (Duration::from_secs(675), Duration::from_secs(900));
+        for said in [
+            quarter + Duration::from_nanos(1),
+            quarter * 100,
+            Duration::MAX,
+        ] {
+            let (first, last) = waits(said);
+            assert!(
+                first >= early && last <= quarter,
+                "{said:?}: {first:?} {last:?}"
+            );
+            assert!(last - first > Duration::from_secs(60), "{first:?} {last:?}");
         }
     }
 }
