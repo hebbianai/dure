@@ -4,6 +4,7 @@
 mod support;
 
 use dure_team::conversation::{ConversationKind, DeliveryState, Range, Visibility};
+use dure_team::frame::Cursor;
 use dure_team::home::{HomeRefusal, MentionPolicy, Origin};
 use dure_team::host::{Acting, Command, Query, Refusal, Reply, Settlement};
 use dure_team::id::{ClientId, DeliveryId};
@@ -416,14 +417,16 @@ fn what_admission_the_log_and_read_marks_add_keeps_its_shape() {
             seq: 3,
         }
     );
-    let watch = json!({"read": "watch", "after": 12, "limit": 50});
-    assert_eq!(
-        serde_json::from_value::<Query>(watch).expect("decodes"),
-        Query::Watch {
-            after: 12,
-            limit: 50
-        }
-    );
+    let first = json!({"read": "watch", "limit": 50});
+    let goes_on = json!({"read": "watch", "cursor": "c-1", "limit": 50});
+    for (watch, cursor) in [(first, None), (goes_on, Cursor::new("c-1").ok())] {
+        let query = Query::Watch { cursor, limit: 50 };
+        assert_eq!(serde_json::to_value(&query).expect("encodes"), watch);
+        assert_eq!(
+            serde_json::from_value::<Query>(watch).expect("decodes"),
+            query
+        );
+    }
 
     // A message, and the reply to posting it, say which agents it did not
     // reach. Neither names the field when it reached them all, and a
@@ -1098,7 +1101,7 @@ fn the_golden_documents_decode_and_encode_to_themselves() {
     }
     assert_eq!(
         kinds.into_iter().collect::<Vec<_>>(),
-        [("answer", 11), ("messagePage", 1), ("refusal", 7)]
+        [("answer", 12), ("messagePage", 1), ("refusal", 7)]
     );
     // None of them read as something this build does not know.
     for golden in &golden.documents {
@@ -1221,19 +1224,19 @@ fn a_refusal_and_an_answer_say_what_they_are() {
         "with": {
             "gap": false,
             "events": [
-                {"seq": 7, "event": {"event": "pinned", "conversation": "cnv-1", "seq": 3}},
-                {"seq": 8, "event": {"event": "left", "conversation": "cnv-1", "principal": "prn-zoe"}},
+                {"event": "pinned", "conversation": "cnv-1", "seq": 3},
+                {"event": "left", "conversation": "cnv-1", "principal": "prn-zoe"},
             ],
-            "next": 8,
+            "cursor": "c-2",
             "more": false,
         },
     });
     let Answer::Watched(watched) = serde_json::from_value::<Answer>(page).expect("decodes") else {
         panic!("a page of events");
     };
-    assert_eq!(watched.events[0].event, Event::Unknown);
+    assert_eq!(watched.events[0], Event::Unknown);
     assert_eq!(
-        watched.events[1].event,
+        watched.events[1],
         Event::Left {
             conversation: conversation("cnv-1"),
             principal: principal("prn-zoe"),

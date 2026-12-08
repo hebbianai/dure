@@ -310,20 +310,9 @@ fn a_sweep_removes_a_batch_at_a_time_and_tells_who_reads() {
     // Whoever reads a conversation is told up to where its messages are
     // gone, and nobody else is.
     let purged = |world: &World, person: &str| -> Vec<String> {
-        let watched = match world.ask(
-            person,
-            Query::Watch {
-                after: cursor,
-                limit: 200,
-            },
-        ) {
-            Ok(Answer::Watched(watched)) => watched,
-            other => panic!("watched: {other:?}"),
-        };
-        watched
-            .events
-            .iter()
-            .filter_map(|sent| match &sent.event {
+        let told = world.told(person, cursor);
+        told.iter()
+            .filter_map(|event| match event {
                 Event::Purged {
                     conversation,
                     through,

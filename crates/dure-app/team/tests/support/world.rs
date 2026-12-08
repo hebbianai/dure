@@ -6,13 +6,17 @@
 
 use dure_team::admission::{Limit, LimitPlace};
 use dure_team::conversation::Visibility;
+use dure_team::frame::Cursor;
 use dure_team::home::{HomeAgent, Moved, Observed, TurnCause, chain, for_person, observe};
-use dure_team::host::{Answer, Caller, Command, Listed, Query, Refusal, Reply};
+use dure_team::host::{
+    Answer, Caller, Command, CursorAt, CursorFor, Cursors, Event, Listed, MAX_EVENTS, Query,
+    Refusal, Reply, Watched,
+};
 use dure_team::id::{
     AgentRef, ClientId, DeviceId, HomeId, KeystoreClass, LimitKind, OrgId, PrincipalId,
     PrincipalKind, RelationId, ResourceId, RoleName, TurnId,
 };
-use dure_team::memory::{Link, LinkRefusal, MemoryHome, MemoryHost};
+use dure_team::memory::{Link, LinkRefusal, MemoryHome, MemoryHost, PlainCursors};
 use dure_team::policy::{Attested, Condition, Context, Policy, RelationRow, Subject};
 use dure_team::principal::{
     DeviceFacts, OrganizationFacts, OrganizationKind, PrincipalFacts, Standing,
@@ -214,6 +218,54 @@ impl World {
 
     pub fn ask(&self, person: &str, query: Query) -> Result<Answer, Refusal> {
         self.host.ask(&self.policy, &caller(person), &query)
+    }
+
+    /// Where `person` goes on from after entry `seq` of the log, as the host
+    /// wrote it at `at_ms`.
+    pub fn cursor(&self, person: &str, seq: u64, at_ms: i64) -> Cursor {
+        let caller = caller(person);
+        let watcher = CursorFor::caller(self.host.organization(), &caller);
+        PlainCursors.seal(&watcher, CursorAt { seq, at_ms })
+    }
+
+    /// The entry of the log after which `cursor` goes on, when it is
+    /// `person`'s.
+    pub fn place(&self, person: &str, cursor: &Cursor) -> Option<u64> {
+        let caller = caller(person);
+        let watcher = CursorFor::caller(self.host.organization(), &caller);
+        PlainCursors.open(&watcher, cursor).map(|at| at.seq)
+    }
+
+    /// One page for `person`, after entry `seq` of the log.
+    pub fn watch(&self, person: &str, seq: u64, limit: usize) -> Watched {
+        self.watch_at(person, NOW, Some(self.cursor(person, seq, NOW)), limit)
+    }
+
+    pub fn watch_at(
+        &self,
+        person: &str,
+        now_ms: i64,
+        cursor: Option<Cursor>,
+        limit: usize,
+    ) -> Watched {
+        let query = Query::Watch { cursor, limit };
+        let caller = caller_when(person, now_ms);
+        match self.host.ask(&self.policy, &caller, &query) {
+            Ok(Answer::Watched(watched)) => watched,
+            other => panic!("{person} watches: {other:?}"),
+        }
+    }
+
+    /// Everything `person` is told that happened after entry `seq` of the
+    /// log, page by page.
+    pub fn told(&self, person: &str, seq: u64) -> Vec<Event> {
+        let mut page = self.watch(person, seq, MAX_EVENTS);
+        let mut events = page.events;
+        while page.more {
+            page = self.watch_at(person, NOW, Some(page.cursor), MAX_EVENTS);
+            events.append(&mut page.events);
+        }
+        events
     }
 
     pub fn run_at(

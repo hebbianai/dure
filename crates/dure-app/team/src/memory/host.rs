@@ -7,16 +7,17 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use sha2::{Digest, Sha256};
 
+use super::cursors::PlainCursors;
 use super::keys::{Handed, NoKeys};
 use crate::admission::{Counter, CounterKey, Limit, LimitPlace, kibibytes};
 use crate::audit::{AuditEntry, AuditRecord, Window};
 use crate::conversation::{Conversation, Delivery, DeliveryState, Message, Range, set_reaction};
 use crate::file::Upload;
 use crate::host::{
-    Answer, Caller, Change, Command, Deliver, Disk, Dispatch, Founded, Founding, Greeted, Host,
-    HostFacts, HostFrame, IdSource, JoinerFrame, LogEntry, Notice, Outcome, Query, Refusal, Reply,
-    Route, SearchCursor, Served, announce, decide, dispatch, forgotten, found, greeted, join,
-    opened, serve_command, serve_query, swept,
+    Answer, CURSOR_LASTS_MS, Caller, Change, Command, Deliver, Disk, Dispatch, Founded, Founding,
+    Greeted, Host, HostFacts, HostFrame, IdSource, JoinerFrame, LogEntry, Notice, Outcome, Query,
+    Refusal, Reply, Route, SearchCursor, Served, announce, decide, dispatch, forgotten, found,
+    greeted, join, opened, serve_command, serve_query, swept,
 };
 use crate::id::{
     AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, Handle, HomeId, InviteId, LimitKind,
@@ -192,6 +193,7 @@ impl MemoryHost {
             facts: self,
             organization: &self.organization,
             keys: &*self.keys.0,
+            cursors: &PlainCursors,
             route: &self.route,
         }
     }
@@ -650,6 +652,10 @@ impl MemoryHost {
                         at_ms,
                         happened,
                     });
+                    let kept_from = at_ms.saturating_sub(CURSOR_LASTS_MS);
+                    let stays = |entry: &LogEntry| entry.at_ms >= kept_from;
+                    let first = self.log.iter().position(stays).unwrap_or(0);
+                    self.log.drain(..first);
                 }
             }
         }
