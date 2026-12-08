@@ -704,6 +704,13 @@
       }
     },
     {
+      "name": "a connection that may not ask for this",
+      "kind": "refusal",
+      "document": {
+        "refused": "kind_not_allowed"
+      }
+    },
+    {
       "name": "a confirmation of another command",
       "kind": "refusal",
       "document": {
