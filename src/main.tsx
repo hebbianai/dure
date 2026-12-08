@@ -393,6 +393,17 @@ if (import.meta.env.DEV && qaParams.has("qaProjectRepository")) {
 			),
 		)
 		.catch((error) => renderEntryFailure(error));
+} else if (import.meta.env.DEV && qaParams.has("qaTeamFlows")) {
+	Promise.all([import("./qa/teamFlows"), import("./qa/teamFlowsFixture")])
+		.then(([{ TeamFlowsQaRoot }, { teamFlowsSeed }]) =>
+			root.render(
+				<TeamFlowsQaRoot
+					seed={teamFlowsSeed(qaParams.get("qaTeamFlows"))}
+					dialog={qaParams.get("dialog")}
+				/>,
+			),
+		)
+		.catch((error) => renderEntryFailure(error));
 } else if (import.meta.env.DEV && qaParams.has("qaRepositoryQuickStart")) {
 	import("./qa/repositoryQuickStart")
 		.then(({ RepositoryQuickStartQaRoot }) =>
