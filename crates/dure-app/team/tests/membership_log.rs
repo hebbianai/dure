@@ -521,6 +521,14 @@ fn a_restored_host_gets_its_entries_back_from_any_member() {
         .collect();
     assert_eq!(roles, [role("organization.member")]);
     assert!(matches!(before.hello("vera"), Err(Refusal::Revoked { .. })));
+    // Who gave an entry back is in the audit, once for each.
+    let records = before.host.audit().into_iter().map(|entry| entry.record);
+    let given: Vec<_> = records
+        .filter(|record| record.action.as_str() == "membership.extend")
+        .map(|record| record.principal)
+        .collect();
+    assert_eq!(given.len() as u64, now.host.head().seq - 3);
+    assert!(given.iter().all(|who| who == &before.id("ada")));
     // Sent again, they change nothing.
     let written = before.host.written();
     for logged in &entries {
