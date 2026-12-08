@@ -185,12 +185,19 @@ impl Host<'_> {
         })
     }
 
+    /// An entry with the device of whom it let in. A person is their key: an
+    /// entry beside the log may name an id that is someone else's here, or of
+    /// someone the log does not have, and then it comes alone.
     fn with_device(&self, entry: LogEntry, now_ms: i64) -> Logged {
         let device = match &entry.statement.change {
             identity::Change::Member { member, .. } => self
-                .devices_of(&member.principal, now_ms)
-                .into_iter()
-                .find_map(|device| device.certificate),
+                .facts
+                .person(&member.principal)
+                .filter(|known| known.member.person() == member.person())
+                .and_then(|_| {
+                    let mut devices = self.devices_of(&member.principal, now_ms).into_iter();
+                    devices.find_map(|device| device.certificate)
+                }),
             _ => None,
         };
         Logged { entry, device }

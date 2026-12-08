@@ -155,6 +155,9 @@ fn someone_who_is_gone_reads_the_log_as_far_as_their_own_end() {
         for after in [end, end + 1, u64::MAX] {
             assert_eq!(asked(after, 10).1, []);
         }
+        // Asking for nothing brings one entry, so that nobody stays where
+        // they are.
+        assert_eq!(asked(known, 0).1.len(), 1);
         // An agent of his is told that he is gone, and no more.
         let mut agent = team.caller("theo", Attested::No);
         agent.acting = Some(dure_team::host::Acting {
@@ -190,7 +193,7 @@ fn the_longest_refusal_fits_its_frame() {
         person_key: TestKeys::public("theo person"),
         role: role(&"r".repeat(64)),
         handle: Handle::new("h".repeat(32)).expect("as long as a handle may be"),
-        display_name: "\"".repeat(MAX_NAME_BYTES),
+        display_name: "\u{1}".repeat(MAX_NAME_BYTES),
     };
     let last = LogHead {
         seq: u64::MAX - 1,
@@ -996,10 +999,15 @@ fn someone_who_asked_again_by_another_name_is_who_the_log_says() {
     let closes = [Effect::CloseConnections {
         devices: vec![challenge.device.clone()],
     }];
-    for other in [&renamed, &eve] {
+    for (other, goes_on) in [(&renamed, true), (&eve, false)] {
         for (back, on_his_device) in [(&logged, true), (&alone, false)] {
             before.host = older.clone();
             assert!(before.send(other, &asks(other)).is_ok());
+            let policy = before.policy.clone();
+            for uses in 1..=3 {
+                let used = before.host.greeted(&policy, &challenge.device);
+                assert_eq!(used, Ok(uses));
+            }
             let outcome = before.decide("ada", &extend(back)).expect("taken");
             assert_eq!(outcome.effects, closes);
             assert_eq!(before.run("ada", &extend(back)), Ok(Reply::Done));
@@ -1012,6 +1020,10 @@ fn someone_who_asked_again_by_another_name_is_who_the_log_says() {
             let his = device.map(|device| device.key == TestKeys::public("theo device"));
             assert_eq!(his, on_his_device.then_some(true));
             assert_eq!(before.hello("theo").is_ok(), on_his_device);
+            // With the key it had, it goes on counting.
+            let used = before.host.greeted(&policy, &challenge.device);
+            let counts = if goes_on { 4 } else { 1 };
+            assert_eq!(used.ok(), on_his_device.then_some(counts));
             // And nobody asks a second time under the id of a member.
             assert_eq!(before.send(other, &asks(other)), Err(Refusal::InviteUsed));
             assert_eq!(before.handle("theo"), "theo");
@@ -1233,6 +1245,53 @@ fn only_what_holds_is_kept_beside_the_log() {
     assert_eq!(team.run("vera", &keep(&again)), Ok(Reply::Done));
     assert_eq!(team.run("vera", &by_eve), Err(unsigned()));
     assert_eq!(team.run("vera", &by_theo), Ok(Reply::Done));
+}
+
+/// An entry beside the log comes with a device only when it names a person the
+/// log has, with their key. The id alone may be someone else's here, or of
+/// someone who waits and is nobody's to see but the owner's who invited them.
+#[test]
+fn an_entry_beside_the_log_shows_no_one_elses_device() {
+    let (mut team, lost) = raced();
+    let eve = team.invite("eve", "organization.member", &[]);
+    team.ask_to_join(&eve);
+    let at = LogHead {
+        seq: 3,
+        hash: team.host.hash_at(3).expect("an entry"),
+    };
+    let Change::Member { member, .. } = &lost[0].statement.change else {
+        panic!("Theo came");
+    };
+    let named = |team: &Team, name: &str, key: &str| {
+        let member = Member {
+            principal: team.id(name),
+            person_key: TestKeys::public(key),
+            ..member.clone()
+        };
+        let by = team.id("ada");
+        entry("ada person", at, Change::Member { by, member })
+    };
+    let cases = [
+        ("eve", "made up", false),
+        ("eve", "eve person", false),
+        ("zoe", "made up", false),
+        ("zoe", "zoe person", true),
+    ];
+    for (name, key, _) in cases {
+        let beside = keep(&named(&team, name, key));
+        assert_eq!(team.run("vera", &beside), Ok(Reply::Done));
+    }
+    let Ok(Answer::Members(page)) = team.ask("vera", &log_after(0, 0, 50)) else {
+        panic!("a page");
+    };
+    let shown: Vec<bool> = page
+        .superseded
+        .iter()
+        .map(|it| it.device.is_some())
+        .collect();
+    assert_eq!(shown, cases.map(|(.., shown)| shown));
+    // In the log itself each comes with their own.
+    assert!(page.entries.iter().all(|logged| logged.device.is_some()));
 }
 
 /// They come behind the log, which says how to read them.

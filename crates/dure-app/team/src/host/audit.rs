@@ -581,6 +581,10 @@ mod tests {
                 recorded("organization.read", org, Kept::Denied),
             ),
             (json!({"read": "conversations", "limit": 1}), None),
+            (
+                json!({"read": "granted", "resource": host.organization_ref()}),
+                None,
+            ),
             (json!({"read": "something_newer"}), None),
         ];
         for (document, expected) in queries {
