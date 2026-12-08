@@ -64,10 +64,17 @@ use home::{Adoption, HomeState, HostedIdentity, HubHome};
 use screen::ScreenHost;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::Digest as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 use tokio::sync::Mutex;
+
+/// Whether the hub registers the team organizations' link with the relay.
+/// Not in a release build until the gate's own budgets are in (lane H4): a
+/// stranger who learned the team id could otherwise take every place the
+/// link serves at a time (#1405 port note, #1452 review).
+const STARTS_TEAM_LINK: bool = cfg!(debug_assertions);
 
 /// The phone hub's one control-plane capability, advertised when this backend
 /// hosts the phone hub.
@@ -133,7 +140,11 @@ pub(crate) struct PhoneHubService {
 struct Hosting {
     /// Declared before the lock, so that however hosting ends, the stores
     /// are told to let go of their files before the lock goes.
-    team: TeamHost,
+    team: Arc<TeamHost>,
+    /// The team organizations' own link to the relay, and the route it was
+    /// started with, while it runs.
+    team_link: Arc<RelayLink>,
+    team_route: Option<dure_team::host::Route>,
     lock: HostLock,
     state: HomeState,
     link: Arc<RelayLink>,
@@ -209,11 +220,46 @@ impl PhoneHubService {
             self.hub_operation(hosting, operation, body).await
         };
         // What changed the hub changes how members reach this host.
-        hosting
-            .team
-            .set_route(team_ops::route(&hosting.state))
-            .await;
+        self.refresh_team(hosting).await;
         answer
+    }
+
+    /// Hosts the team organizations by the route the hub now gives, and
+    /// keeps their own link to the relay registered under it while there is
+    /// one, organizations or not: with none, the gate admits nobody, after
+    /// the same work as for anyone else (#1452 review).
+    async fn refresh_team(&self, hosting: &mut Hosting) {
+        let route = team_ops::route(&hosting.state);
+        hosting.team.set_route(route.clone()).await;
+        let serving = route.filter(|_| STARTS_TEAM_LINK);
+        if serving == hosting.team_route && hosting.team_link.status().running {
+            return;
+        }
+        stop_link(&hosting.team_link).await;
+        hosting.team_route = None;
+        let (Some(route), HomeState::Hosted(identity)) = (serving, &hosting.state) else {
+            return;
+        };
+        let Ok(tls) = dure_phone_hub::listener::server_config(&identity.certificate) else {
+            eprintln!("[team-host] Could not build the team link's TLS config");
+            return;
+        };
+        let digest = sha2::Sha256::digest(&identity.certificate.der);
+        let fingerprint = dure_team::identity::HostFingerprint::new(digest.into());
+        let gate = team::Gate::new(
+            Arc::clone(&hosting.team),
+            fingerprint,
+            tokio::runtime::Handle::current(),
+        );
+        dure_phone_hub::team_gate::start(
+            &hosting.team_link,
+            route.relay.clone(),
+            route.server_id.clone(),
+            Arc::clone(&identity.certificate),
+            tls,
+            Arc::new(gate),
+        );
+        hosting.team_route = Some(route);
     }
 
     async fn hub_operation(
@@ -344,9 +390,15 @@ impl PhoneHubService {
     }
 
     async fn begin(&self, lock: HostLock, backend: Weak<ServiceState>) {
-        let team = TeamHost::open(self.team.clone(), &lock, team::system_clock());
+        let team = Arc::new(TeamHost::open(
+            self.team.clone(),
+            &lock,
+            team::system_clock(),
+        ));
         let mut hosting = Hosting {
             team,
+            team_link: Arc::new(RelayLink::default()),
+            team_route: None,
             lock,
             state: HomeState::Absent,
             link: Arc::new(RelayLink::default()),
@@ -355,10 +407,7 @@ impl PhoneHubService {
         };
         self.open_home(&mut hosting);
         hosting.screen.listen();
-        hosting
-            .team
-            .set_route(team_ops::route(&hosting.state))
-            .await;
+        self.refresh_team(&mut hosting).await;
         *self.hosting.lock().await = Some(hosting);
     }
 
@@ -485,6 +534,7 @@ impl PhoneHubService {
         };
         hosting.screen.close();
         stop_link(&hosting.link).await;
+        stop_link(&hosting.team_link).await;
         hosting.team.close().await;
         drop(hosting.lock);
     }

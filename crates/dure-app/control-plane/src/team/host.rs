@@ -6,16 +6,18 @@ use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use dure_team::host::{
-    Answer, Caller, Command, Founding, Host, HostFacts, IdSource, Query, Refusal, Reply, Route,
-    SEAL_WITHIN_MS, Served, found, serve_command, serve_query,
+    Answer, Caller, Change, Command, Founding, Greeted, Host, HostFacts, HostFrame, IdSource,
+    JoinerFrame, Joining, Query, Refusal, Reply, Route, SEAL_WITHIN_MS, Served, found, greeted,
+    join, opened, serve_query,
 };
-use dure_team::id::{ClientId, DeviceId, Handle, OrgId, PrincipalId};
+use dure_team::id::{ClientId, DeviceId, Handle, InviteId, OrgId, PrincipalId};
+use dure_team::identity::{Credential, Opener, Session};
 use dure_team::policy::{Attested, Context};
 use dure_team_sqlite::{Ports, StoreError, TeamStore};
 
 use super::attested::SignedCommand;
 use super::home::{self, NotKept, TeamHome};
-use super::ports::{Clock, HostKeys};
+use super::ports::{Clock, HostKeys, stand_in};
 use crate::ControlPlaneError;
 use crate::phone_hub::HostLock;
 
@@ -322,17 +324,88 @@ impl TeamHost {
         if !matches!(signed.command, Command::Seal { .. }) {
             return Err(TeamHostError::NotASeal);
         }
-        let store = self.store(organization).await?;
-        let clock = Arc::clone(&self.clock);
         let client_id = signed.client_id.clone();
-        let sealed = store
-            .serve(move |host, ids| signed.serve(host, ids, clock()))
-            .await
-            .map_err(TeamHostError::Store)?;
+        let sealed = self.run_signed(organization, signed).await?;
         if sealed.is_ok() {
             self.audit("seal", organization, Some(client_id), (self.clock)());
         }
         Ok(sealed)
+    }
+
+    /// Carries out a command a device signed, as that device's, or refuses
+    /// it: every command a member sends comes this way.
+    pub(crate) async fn run_signed(
+        &self,
+        organization: &OrgId,
+        signed: SignedCommand,
+    ) -> Result<Result<Reply, Refusal>, TeamHostError> {
+        let store = self.store(organization).await?;
+        let clock = Arc::clone(&self.clock);
+        store
+            .serve(move |host, ids| signed.serve(host, ids, clock()))
+            .await
+            .map_err(TeamHostError::Store)
+    }
+
+    /// Who a hello proves, decided in one transaction with its counting
+    /// (D0 3.2, 3.3), or `None` when the host says nothing (3.4). A key that
+    /// is not on record is still checked, against a stand-in, so the time
+    /// it takes does not tell an unknown device from a wrong signature.
+    pub(crate) async fn admit(
+        &self,
+        organization: &OrgId,
+        credential: Credential,
+        session: Session,
+        joining: bool,
+    ) -> Option<Admitted> {
+        let Ok(store) = self.store(organization).await else {
+            // No organization by that id is hosted here, or none can be
+            // reached: the hello is checked as one whose key is not on
+            // record, and the host says nothing.
+            std::hint::black_box(credential.opens(&session, &stand_in(), &HostKeys));
+            return None;
+        };
+        let now_ms = (self.clock)();
+        let admitted = store.serve(move |host, _| {
+            let (admitted, changes) = match admission(host, &credential, &session, joining, now_ms)
+            {
+                Some((admitted, changes)) => (Some(admitted), changes),
+                None => (None, Vec::new()),
+            };
+            Served {
+                answer: Ok(admitted),
+                changes,
+                effects: Vec::new(),
+            }
+        });
+        admitted.await.ok()?.ok()?
+    }
+
+    /// Decides one frame of a join, for whoever holds the key of `invite`.
+    pub(crate) async fn join(
+        &self,
+        organization: &OrgId,
+        invite: InviteId,
+        frame: JoinerFrame,
+    ) -> Result<Result<HostFrame, Refusal>, TeamHostError> {
+        let store = self.store(organization).await?;
+        let clock = Arc::clone(&self.clock);
+        let joined =
+            store.serve(
+                move |host, ids| match join(host, ids, &invite, clock(), &frame) {
+                    Ok(Joining { changes, frame }) => Served {
+                        answer: Ok(frame),
+                        changes,
+                        effects: Vec::new(),
+                    },
+                    Err(refusal) => Served {
+                        answer: Err(refusal),
+                        changes: Vec::new(),
+                        effects: Vec::new(),
+                    },
+                },
+            );
+        joined.await.map_err(TeamHostError::Store)
     }
 
     /// Every organization hosted here, with its state, after unsealed ones
@@ -452,11 +525,9 @@ impl TeamHost {
         }
     }
 
-    /// Carries out one command in `organization`, or says why not.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the team gate serves commands (#1433 PR 3)")
-    )]
+    /// Carries out one command in `organization` as `who`, unsigned: how
+    /// the tests reach the host's command path without a device's key.
+    #[cfg(test)]
     pub(crate) async fn run(
         &self,
         organization: &OrgId,
@@ -464,16 +535,12 @@ impl TeamHost {
         command: Command,
     ) -> Result<Result<Reply, Refusal>, TeamHostError> {
         self.serve(organization, who, move |host, ids, caller| {
-            serve_command(host, ids, caller, &command)
+            dure_team::host::serve_command(host, ids, caller, &command)
         })
         .await
     }
 
     /// Answers one query in `organization`, or says why not.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the team gate serves queries (#1433 PR 3)")
-    )]
     pub(crate) async fn ask(
         &self,
         organization: &OrgId,
@@ -608,5 +675,88 @@ fn ports(route: Route) -> Ports {
         stored: Box::new(|_| {}),
         keys: Box::new(HostKeys),
         route,
+    }
+}
+
+/// Who a hello proved.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum Admitted {
+    /// A member's device, and how often its key said hello, this one
+    /// included.
+    Device {
+        principal: PrincipalId,
+        device: DeviceId,
+        uses: u64,
+        /// Why the device is let no further, when it is not: its person is
+        /// gone or was turned away.
+        refused: Option<Refusal>,
+    },
+    /// Whoever holds an invite's key, which may ask to join and nothing
+    /// else. A spent or expired invite is told so: its key was proved.
+    Invite {
+        invite: InviteId,
+        refused: Option<Refusal>,
+    },
+}
+
+/// What a hello proves in an organization as it is, and what proving it
+/// changes. `None` is the host's silence.
+fn admission(
+    host: &Host<'_>,
+    credential: &Credential,
+    session: &Session,
+    joining: bool,
+    now_ms: i64,
+) -> Option<(Admitted, Vec<Change>)> {
+    // An organization nobody sealed serves nothing (D0 3.4, 6).
+    let sealed = host.facts.head().seq > 0;
+    match &credential.opener {
+        Opener::Device(device) => {
+            let record = host.facts.device_record(device);
+            let key = record.as_ref().map_or_else(stand_in, |record| record.key);
+            let proved = credential.opens(session, &key, host.keys);
+            let record = record.filter(|_| proved && sealed && !joining)?;
+            // The key was used, whatever the host says next (D0 3.2).
+            let Greeted { mut changes, uses } = greeted(host, device).ok()?;
+            // Then the host greets the device as the core greets it: a
+            // member who is gone is told so with the proof, and someone the
+            // owner turned away is told that.
+            let caller = Caller {
+                principal: record.principal.clone(),
+                device: Some(record.id.clone()),
+                home: None,
+                acting: None,
+                context: Context {
+                    now_ms,
+                    attested: Attested::No,
+                },
+            };
+            let greeting = serve_query(host, &caller, &Query::Hello);
+            changes.extend(greeting.changes);
+            let admitted = Admitted::Device {
+                principal: record.principal,
+                device: record.id,
+                uses,
+                refused: greeting.answer.err(),
+            };
+            Some((admitted, changes))
+        }
+        Opener::Invite(invite) => {
+            let record = host.facts.invite(invite);
+            let key = record
+                .as_ref()
+                .map_or_else(stand_in, |record| record.statement.statement.key);
+            let proved = credential.opens(session, &key, host.keys);
+            record.filter(|_| proved && sealed && joining)?;
+            let (refused, changes) = match opened(host, invite, now_ms) {
+                Ok(changes) => (None, changes),
+                Err(refusal) => (Some(refusal), Vec::new()),
+            };
+            let admitted = Admitted::Invite {
+                invite: invite.clone(),
+                refused,
+            };
+            Some((admitted, changes))
+        }
     }
 }

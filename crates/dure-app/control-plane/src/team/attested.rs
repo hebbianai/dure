@@ -5,7 +5,9 @@
 //! says. The host never takes "signed" or "present" from anything else.
 
 use dure_team::frame::ToHost;
-use dure_team::host::{Caller, Command, Host, IdSource, Refusal, Reply, Served, serve_command};
+use dure_team::host::{
+    Caller, Command, Host, IdSource, Refusal, Reply, Served, serve_command, speaks,
+};
 use dure_team::id::ClientId;
 use dure_team::identity::{Attestation, SentCommand};
 use dure_team::policy::{Attested, Context};
@@ -20,13 +22,14 @@ pub(crate) struct SignedCommand {
     pub(crate) client_id: ClientId,
     pub(crate) bytes: Vec<u8>,
     pub(crate) command: Command,
+    /// The features the command relies on, as its frame names them.
+    requires: Vec<String>,
     pub(crate) attestation: Attestation,
 }
 
 impl SignedCommand {
     /// Reads a command frame (D0 9.2). The bytes are kept as they came: the
-    /// attestation is checked against exactly them. What `requires` names
-    /// is not asked yet: the core has no refusal for a missing feature.
+    /// attestation is checked against exactly them.
     pub(crate) fn read(
         client_id: ClientId,
         bytes: Vec<u8>,
@@ -34,13 +37,14 @@ impl SignedCommand {
     ) -> Result<Self, NotACommand> {
         let frame: ToHost<Command> =
             serde_json::from_slice(&bytes).map_err(|error| NotACommand(error.to_string()))?;
-        let ToHost::Command { document, .. } = frame else {
+        let ToHost::Command { requires, document } = frame else {
             return Err(NotACommand("not a command frame".to_string()));
         };
         Ok(Self {
             client_id,
             bytes,
             command: document,
+            requires,
             attestation,
         })
     }
@@ -58,16 +62,30 @@ impl SignedCommand {
             client_id: &self.client_id,
             bytes: &self.bytes,
         };
+        let refused = |refusal| Served {
+            answer: Err(refusal),
+            changes: Vec::new(),
+            effects: Vec::new(),
+        };
         let device = host.facts.device_record(&self.attestation.device);
         let Some(device) =
             device.filter(|device| self.attestation.holds(&sent, &device.key, host.keys))
         else {
-            return Served {
-                answer: Err(Refusal::InvalidSignature("attestation".into())),
-                changes: Vec::new(),
-                effects: Vec::new(),
-            };
+            return refused(Refusal::InvalidSignature("attestation".into()));
         };
+        // What the device signed is checked first; then whether this host
+        // speaks what the command needs (D0 9.2), and whether the command
+        // names the request it came with (7).
+        if let Err(missing) = speaks(&self.requires) {
+            return refused(missing);
+        }
+        if self
+            .command
+            .client_id()
+            .is_some_and(|named| named != &self.client_id)
+        {
+            return refused(Refusal::ClientIdMismatch);
+        }
         let caller = Caller {
             principal: device.principal,
             device: Some(device.id),

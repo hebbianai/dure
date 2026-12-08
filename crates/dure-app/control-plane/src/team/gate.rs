@@ -1,0 +1,272 @@
+//! The gate the hub's team link asks (#1405): who a hello proves, and what
+//! each frame of a session is answered (team contract D0, sections 3, 5,
+//! 7 and 9). The hub carries the bytes, the order of the frames and the
+//! clocks; every rule is the core's, and every request reaches an
+//! organization through the [`TeamHost`].
+//!
+//! The hub calls the gate on its own connection threads, never on an async
+//! runtime's worker, so the gate waits for the host there.
+
+use std::sync::Arc;
+
+use dure_phone_hub::team_gate::{Reply, TeamCaller, TeamGate, TeamHello, TeamKind};
+use dure_team::frame::{FromHost, ToHost};
+use dure_team::host::{JoinerFrame, Query, Refusal, speaks};
+use dure_team::id::{ClientId, DeviceId, InviteId, OrgId, PrincipalId};
+use dure_team::identity::{Credential, HostFingerprint, Session};
+use dure_team::policy::Attested;
+use serde::Serialize;
+use tokio::runtime::Handle;
+
+use super::attested::SignedCommand;
+use super::host::{Admitted, Proven, TeamHost};
+
+/// The gate of the organizations this backend hosts.
+pub(crate) struct Gate {
+    host: Arc<TeamHost>,
+    /// The hub's certificate as members pinned it: what their credentials
+    /// sign over.
+    fingerprint: HostFingerprint,
+    runtime: Handle,
+}
+
+impl Gate {
+    pub(crate) fn new(host: Arc<TeamHost>, fingerprint: HostFingerprint, runtime: Handle) -> Self {
+        Self {
+            host,
+            fingerprint,
+            runtime,
+        }
+    }
+}
+
+impl TeamGate for Gate {
+    fn admit(&self, hello: &TeamHello<'_>) -> Option<Box<dyn TeamCaller>> {
+        let organization = OrgId::new(hello.organization_id).ok()?;
+        let credential = Credential::parse(hello.token).ok()?;
+        let session = Session {
+            organization: organization.clone(),
+            host: self.fingerprint,
+            exported: *hello.session,
+        };
+        let joining = hello.kind == TeamKind::Join;
+        let admitted =
+            self.runtime
+                .block_on(self.host.admit(&organization, credential, session, joining))?;
+        let connection = Connection {
+            host: Arc::clone(&self.host),
+            runtime: self.runtime.clone(),
+            organization,
+        };
+        Some(match admitted {
+            Admitted::Device {
+                principal,
+                device,
+                uses,
+                refused,
+            } => Box::new(Member {
+                connection,
+                principal,
+                device,
+                uses,
+                refused,
+            }),
+            Admitted::Invite { invite, refused } => Box::new(Joiner {
+                connection,
+                invite,
+                refused,
+            }),
+        })
+    }
+}
+
+/// What every caller of one connection shares.
+struct Connection {
+    host: Arc<TeamHost>,
+    runtime: Handle,
+    organization: OrgId,
+}
+
+/// A member's device, for one connection.
+struct Member {
+    connection: Connection,
+    principal: PrincipalId,
+    device: DeviceId,
+    uses: u64,
+    /// Why the device is let no further, when it is not: answered to every
+    /// frame it sends.
+    refused: Option<Refusal>,
+}
+
+impl TeamCaller for Member {
+    fn id(&self) -> &str {
+        self.device.as_str()
+    }
+
+    fn open(&mut self) -> Reply {
+        match &self.refused {
+            Some(refusal) => refused(refusal),
+            None => frame(&FromHost::<(), ()>::Open {
+                uses: Some(self.uses),
+            }),
+        }
+    }
+
+    fn query(&mut self, query: &[u8]) -> Reply {
+        if let Some(refusal) = &self.refused {
+            return refused(refusal);
+        }
+        let Ok(ToHost::Query { requires, document }) =
+            serde_json::from_slice::<ToHost<Query>>(query)
+        else {
+            return refused(&not_read("query"));
+        };
+        if let Err(missing) = speaks(&requires) {
+            return refused(&missing);
+        }
+        let who = Proven {
+            principal: self.principal.clone(),
+            device: Some(self.device.clone()),
+            attested: Attested::No,
+        };
+        let connection = &self.connection;
+        let asked = connection.runtime.block_on(connection.host.ask(
+            &connection.organization,
+            who,
+            document,
+        ));
+        match asked {
+            Ok(Ok(answer)) => frame(&FromHost::<_, ()>::Answer { document: answer }),
+            Ok(Err(refusal)) => refused(&refusal),
+            Err(error) => unavailable(&error),
+        }
+    }
+
+    fn command(&mut self, client_id: &str, command: &[u8], attestation: &[u8]) -> Reply {
+        if let Some(refusal) = &self.refused {
+            return refused(refusal);
+        }
+        let Ok(client_id) = ClientId::new(client_id) else {
+            return refused(&not_read("client_id"));
+        };
+        let Ok(ToHost::Attestation(attestation)) =
+            serde_json::from_slice::<ToHost<serde_json::Value>>(attestation)
+        else {
+            return refused(&not_read("attestation"));
+        };
+        // The device that signed in is the one that signs its commands.
+        if attestation.device != self.device {
+            return refused(&Refusal::InvalidSignature("attestation".into()));
+        }
+        let Ok(signed) = SignedCommand::read(client_id, command.to_vec(), attestation) else {
+            return refused(&not_read("command"));
+        };
+        let connection = &self.connection;
+        let ran = connection
+            .runtime
+            .block_on(connection.host.run_signed(&connection.organization, signed));
+        match ran {
+            Ok(Ok(reply)) => frame(&FromHost::<_, ()>::Reply { document: reply }),
+            Ok(Err(refusal)) => refused(&refusal),
+            Err(error) => unavailable(&error),
+        }
+    }
+
+    fn commit(&mut self, _: &[u8]) -> Reply {
+        refused(&not_read("join"))
+    }
+
+    fn request(&mut self, _: &[u8]) -> Reply {
+        refused(&not_read("join"))
+    }
+}
+
+/// Whoever holds an invite's key, for one connection: they may join and do
+/// nothing else.
+struct Joiner {
+    connection: Connection,
+    invite: InviteId,
+    /// Why the invite takes nobody in any more, when it does not.
+    refused: Option<Refusal>,
+}
+
+impl Joiner {
+    fn join(&self, sent: &[u8]) -> Reply {
+        let Ok(sent) = serde_json::from_slice::<JoinerFrame>(sent) else {
+            return refused(&not_read("join"));
+        };
+        let connection = &self.connection;
+        let joined = connection.runtime.block_on(connection.host.join(
+            &connection.organization,
+            self.invite.clone(),
+            sent,
+        ));
+        match joined {
+            Ok(Ok(answer)) => frame(&answer),
+            Ok(Err(refusal)) => refused(&refusal),
+            Err(error) => unavailable(&error),
+        }
+    }
+}
+
+impl TeamCaller for Joiner {
+    fn id(&self) -> &str {
+        self.invite.as_str()
+    }
+
+    fn open(&mut self) -> Reply {
+        match &self.refused {
+            Some(refusal) => refused(refusal),
+            None => frame(&FromHost::<(), ()>::Open { uses: None }),
+        }
+    }
+
+    fn query(&mut self, _: &[u8]) -> Reply {
+        refused(&not_read("query"))
+    }
+
+    fn command(&mut self, _: &str, _: &[u8], _: &[u8]) -> Reply {
+        refused(&not_read("command"))
+    }
+
+    fn commit(&mut self, commit: &[u8]) -> Reply {
+        self.join(commit)
+    }
+
+    fn request(&mut self, request: &[u8]) -> Reply {
+        self.join(request)
+    }
+}
+
+/// A frame of the host's.
+fn frame(frame: &impl Serialize) -> Reply {
+    Reply::Frame(frame_bytes(frame))
+}
+
+fn refused(refusal: &Refusal) -> Reply {
+    Reply::Refused(frame_bytes(&FromHost::<(), _>::Refused {
+        document: refusal,
+    }))
+}
+
+/// A frame that is not what its place in the exchange needs.
+fn not_read(what: &'static str) -> Refusal {
+    Refusal::InvalidBody(what.into())
+}
+
+/// How long a device waits before it asks again an organization that could
+/// not be reached.
+const RETRY_AFTER_MS: u64 = 1_000;
+
+/// The organization could not be reached just now: said as `busy` (D0 9.6),
+/// so the session ends with a frame and the device backs off.
+fn unavailable(error: &super::host::TeamHostError) -> Reply {
+    eprintln!("[team-gate] Could not serve a member: {error}");
+    refused(&Refusal::Busy {
+        retry_after_ms: RETRY_AFTER_MS,
+    })
+}
+
+fn frame_bytes(frame: &impl Serialize) -> Vec<u8> {
+    serde_json::to_vec(frame).expect("a frame is written as JSON")
+}

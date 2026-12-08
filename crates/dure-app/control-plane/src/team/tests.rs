@@ -20,6 +20,8 @@ use super::ports::Clock;
 use crate::phone_hub::HostLock;
 use crate::phone_hub::test_support::host_lock;
 
+mod gate;
+
 const NOW: i64 = 1_700_000_000_000;
 
 fn fixed(now_ms: i64) -> Clock {
