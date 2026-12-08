@@ -43,7 +43,7 @@ pub struct MemoryHost {
     /// its place.
     membership: Vec<(identity::LogEntry, EntryHash)>,
     /// What is kept beside it, in the order it came.
-    superseded: Vec<(identity::LogEntry, EntryHash)>,
+    superseded: Vec<(PrincipalId, identity::LogEntry, EntryHash)>,
     invites: BTreeMap<InviteId, Invite>,
     keys: Handed,
     route: Route,
@@ -476,7 +476,9 @@ impl MemoryHost {
                     }
                 }
                 Change::Record { entry, hash } => self.record(*entry, hash),
-                Change::Supersede { entry, hash } => self.superseded.push((*entry, hash)),
+                Change::Supersede { by, entry, hash } => {
+                    self.superseded.push((by, *entry, hash));
+                }
                 Change::TurnAway(person) => self.restand(&person, PrincipalFacts::removed),
                 Change::Forget(person) => {
                     self.policy.remove_principal(&person);
@@ -951,8 +953,8 @@ impl HostFacts for MemoryHost {
     fn superseded(&self, hash: &EntryHash) -> Option<identity::LogEntry> {
         self.superseded
             .iter()
-            .find(|(_, kept)| kept == hash)
-            .map(|(entry, _)| entry.clone())
+            .find(|(_, _, kept)| kept == hash)
+            .map(|(_, entry, _)| entry.clone())
     }
 
     fn superseded_after(&self, count: u64, limit: usize) -> Vec<identity::LogEntry> {
@@ -960,12 +962,13 @@ impl HostFacts for MemoryHost {
             .iter()
             .skip(usize::try_from(count).unwrap_or(usize::MAX))
             .take(limit)
-            .map(|(entry, _)| entry.clone())
+            .map(|(_, entry, _)| entry.clone())
             .collect()
     }
 
-    fn superseded_len(&self) -> u64 {
-        self.superseded.len() as u64
+    fn superseded_by(&self, sender: &PrincipalId) -> u64 {
+        let sent = self.superseded.iter().filter(|(by, ..)| by == sender);
+        sent.count() as u64
     }
 
     fn device_record(&self, id: &DeviceId) -> Option<Device> {
@@ -978,7 +981,6 @@ impl HostFacts for MemoryHost {
         person
             .map(|person| person.id.clone())
             .or_else(|| device.map(|device| device.principal.clone()))
-            .or_else(|| Some(PrincipalId::of_invite(&self.invite_by_key(key)?.id)))
     }
 
     fn invite(&self, id: &InviteId) -> Option<Invite> {

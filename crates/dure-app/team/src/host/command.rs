@@ -441,7 +441,8 @@ pub enum Refusal {
     CommitmentMismatch,
     /// A document has a key under which anyone can sign. No such key is ever
     /// decoded ([`PublicKey::from_bytes`]), so whoever reads a caller's
-    /// document answers this, and no transition does.
+    /// document answers this, and no transition does. An entry of the log
+    /// with such a key reads as one of a kind this build does not know.
     InvalidKey,
     /// A key is someone's already, or the same one is offered twice: for a
     /// person and for their device. Each has one of its own.
@@ -546,6 +547,8 @@ pub enum Change {
     /// Keeps an entry beside the membership log, after those that are there.
     /// Nothing it says holds here.
     Supersede {
+        /// Who sent it.
+        by: PrincipalId,
         entry: Box<LogEntry>,
         hash: EntryHash,
     },

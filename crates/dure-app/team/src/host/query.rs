@@ -41,7 +41,9 @@ pub enum Query {
     Hello,
     /// The membership log after entry `after`: who is in the organization
     /// and who was, for the caller to check. Behind its newest entry come
-    /// those kept beside it, without the first `superseded_after`.
+    /// those kept beside it, in the order this host got them, without the
+    /// first `superseded_after`. A host that went back has others there, and
+    /// is asked for all of them again.
     Members {
         after: u64,
         #[serde(default)]

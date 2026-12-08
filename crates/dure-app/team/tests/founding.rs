@@ -109,8 +109,10 @@ fn the_owner_reads_open_channels_they_did_not_make() {
     );
 }
 
+/// A hub serves nothing of it at all. Here its founder has a place, and it
+/// reaches nothing.
 #[test]
-fn an_organization_that_is_not_sealed_answers_nobody() {
+fn before_the_seal_whoever_founded_it_reaches_nothing() {
     let (policy, mut host, founded) = unsealed(&mina());
     let caller = on_device(&founded.principal, &founded.device, Attested::Present);
     let not_yet = Refusal::Denied(DenyReason::Standing);

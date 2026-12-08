@@ -9,7 +9,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::decide::Draft;
-use super::directory::{Arrival, Newcomer};
+use super::directory::Newcomer;
 use super::{Caller, Change, Host, IdSource, Refusal, Reply};
 use crate::conversation::check_called;
 use crate::id::{DeviceId, Handle, PrincipalId};
@@ -78,25 +78,22 @@ pub fn found(
         root: principal.clone(),
     }));
     let handle = draft.free_handle(&root.display_name);
-    draft.put_on_record(Arrival {
-        member: Member {
-            principal: principal.clone(),
-            person_key: root.person_key,
-            role: role::of(role::ORGANIZATION_OWNER),
-            handle: handle.clone(),
-            display_name: root.display_name.clone(),
-        },
-        device: MemberDevice {
-            principal: principal.clone(),
-            device: device.clone(),
-            device_key: root.device_key,
-            device_kind: root.device_kind.clone(),
-            keystore_class: root.keystore_class.clone(),
-        },
-        waits_until_ms: now_ms.saturating_add(SEAL_WITHIN_MS),
-        certificate: None,
-        join: None,
-    });
+    let member = Member {
+        principal: principal.clone(),
+        person_key: root.person_key,
+        role: role::of(role::ORGANIZATION_OWNER),
+        handle: handle.clone(),
+        display_name: root.display_name.clone(),
+    };
+    draft.put_on_record(&member, now_ms.saturating_add(SEAL_WITHIN_MS), None);
+    let comes_on = MemberDevice {
+        principal: principal.clone(),
+        device: device.clone(),
+        device_key: root.device_key,
+        device_kind: root.device_kind.clone(),
+        keystore_class: root.keystore_class.clone(),
+    };
+    draft.add_device(comes_on, None);
     Ok(Founded {
         principal,
         device,

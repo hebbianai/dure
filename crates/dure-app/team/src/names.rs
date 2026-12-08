@@ -110,9 +110,9 @@ names!(
         AGENT_INCOMING = "agent.incoming",
         AGENT_QUEUED = "agent.queued",
         MEMBER_STORAGE = "member.storage",
+        MEMBER_SUPERSEDED = "member.superseded",
         AGENT_RUN = "conversation.agent_run",
         ORGANIZATION_INVITES = "organization.invites",
-        ORGANIZATION_SUPERSEDED = "organization.superseded",
     ]
 );
 

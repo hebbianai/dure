@@ -31,8 +31,8 @@ impl Newcomer {
     /// signed with its person's key could not be taken away without it.
     pub(super) fn check_keys(&self, host: &Host<'_>) -> Result<(), Refusal> {
         if self.person_key == self.device_key
-            || host.facts.key_holder(&self.person_key).is_some()
-            || host.facts.key_holder(&self.device_key).is_some()
+            || host.key_used(&self.person_key)
+            || host.key_used(&self.device_key)
         {
             return Err(Refusal::KeyInUse);
         }
@@ -56,27 +56,15 @@ pub(super) fn check_kind(kind: &DeviceKind) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// Someone who comes on a device, under the ids they were given. They wait
-/// for an entry of the log.
-pub(super) struct Arrival {
-    pub(super) member: Member,
-    pub(super) device: MemberDevice,
-    pub(super) waits_until_ms: i64,
-    pub(super) certificate: Option<DeviceCertificate>,
-    pub(super) join: Option<Join>,
-}
-
 impl Draft<'_> {
     /// Puts someone on record who was checked. They hold no role, and reach
     /// nothing until the log has them.
-    pub(super) fn put_on_record(&mut self, arrival: Arrival) {
-        let Arrival {
-            member,
-            device,
-            waits_until_ms,
-            certificate,
-            join,
-        } = arrival;
+    pub(super) fn put_on_record(
+        &mut self,
+        member: &Member,
+        waits_until_ms: i64,
+        join: Option<Join>,
+    ) {
         self.changes.push(Change::AddPerson {
             facts: PrincipalFacts {
                 scope: self.host.scope(),
@@ -86,16 +74,24 @@ impl Draft<'_> {
                 expires_at_ms: Some(waits_until_ms),
             },
             person: Box::new(Person {
-                id: member.principal,
+                id: member.principal.clone(),
                 key: member.person_key,
-                handle: member.handle,
-                display_name: member.display_name,
-                role: member.role,
+                handle: member.handle.clone(),
+                display_name: member.display_name.clone(),
+                role: member.role.clone(),
                 came: None,
                 gone: None,
                 join,
             }),
         });
+    }
+
+    /// Puts the device of someone on record who is, with their word on it.
+    pub(super) fn add_device(
+        &mut self,
+        device: MemberDevice,
+        certificate: Option<DeviceCertificate>,
+    ) {
         self.changes.push(Change::AddDevice(Device {
             id: device.device,
             principal: device.principal,
@@ -143,19 +139,12 @@ impl Draft<'_> {
 /// members and left nothing behind. At most a page of them at once: whoever
 /// runs a host asks this now and then, and again while it names anyone.
 pub fn forgotten(host: &Host<'_>, now_ms: i64) -> Vec<Change> {
-    // Those who still wait may fill any number of pages before one who does
-    // not. Each has a day at most, so there are never many.
-    let first = host.facts.uncertified(None, MAX_PAGE);
-    std::iter::successors(Some(first), |page| {
-        let last = page.last()?;
-        Some(host.facts.uncertified(Some(&last.id), MAX_PAGE))
-    })
-    .flatten()
-    .map(|person| person.id)
-    .filter(|person| host.ran_out(person, now_ms))
-    .take(MAX_PAGE)
-    .map(Change::Forget)
-    .collect()
+    host.uncertified(None)
+        .map(|person| person.id)
+        .filter(|person| host.ran_out(person, now_ms))
+        .take(MAX_PAGE)
+        .map(Change::Forget)
+        .collect()
 }
 
 /// How far a caller has come, before the policy is asked what they may do.
@@ -215,6 +204,22 @@ impl Host<'_> {
         self.facts
             .principal(person)
             .is_some_and(|facts| facts.standing == Standing::Removed)
+    }
+
+    /// Everyone the log does not have, in id order after `after`, read a page
+    /// at a time. Each is on record for a day at most, so there are never
+    /// many.
+    pub(super) fn uncertified(&self, after: Option<&PrincipalId>) -> impl Iterator<Item = Person> {
+        let first = self.facts.uncertified(after, MAX_PAGE);
+        std::iter::successors(Some(first), |page| {
+            Some(self.facts.uncertified(Some(&page.last()?.id), MAX_PAGE))
+        })
+        .flatten()
+    }
+
+    /// Whether `key` is in use here: by a person, a device or an invite.
+    pub(super) fn key_used(&self, key: &PublicKey) -> bool {
+        self.facts.key_holder(key).is_some() || self.facts.invite_by_key(key).is_some()
     }
 
     /// Where the caller stands, or that they have no place here: a member

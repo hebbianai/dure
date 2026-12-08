@@ -48,15 +48,14 @@ pub trait HostFacts: PolicyFacts + Membership {
     /// without the first `count`, at most `limit`.
     fn superseded_after(&self, count: u64, limit: usize) -> Vec<identity::LogEntry>;
 
-    /// How many entries are kept beside the membership log.
-    fn superseded_len(&self) -> u64;
+    /// How many of the entries kept beside the membership log `sender` sent.
+    fn superseded_by(&self, sender: &PrincipalId) -> u64;
 
     /// The whole record of a device people use here.
     fn device_record(&self, id: &DeviceId) -> Option<Device>;
 
-    /// Whose `key` is, of everyone and everything on record: a person's own,
-    /// a device's, which is its person's, or an invite's, which is a
-    /// principal itself.
+    /// Whose `key` is: the person's, or the person's whose device it is on
+    /// record for.
     fn key_holder(&self, key: &PublicKey) -> Option<PrincipalId>;
 
     fn invite(&self, id: &InviteId) -> Option<Invite>;

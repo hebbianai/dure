@@ -74,12 +74,12 @@ impl Draft<'_> {
         }
     }
 
-    /// The limit on the entries kept beside the membership log.
-    pub(super) fn superseded_gate(&self, spec: &'static LimitSpec) -> Gate {
-        let kept = self.host.facts.superseded_len();
+    /// The limit on the entries kept beside the membership log for `member`.
+    pub(super) fn superseded_gate(&self, spec: &'static LimitSpec, member: &PrincipalId) -> Gate {
+        let kept = self.host.facts.superseded_by(member);
         Gate {
             existing: Some(u32::try_from(kept).unwrap_or(u32::MAX)),
-            ..self.gate(spec, None, None)
+            ..self.gate(spec, Some(member), None)
         }
     }
 

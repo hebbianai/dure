@@ -10,15 +10,17 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use super::decide::Draft;
-use super::directory::{Arrival, check_kind};
+use super::directory::check_kind;
+use super::join::channels;
 use super::{Change, Host, Refusal, Reply};
-use crate::admission::ORGANIZATION_SUPERSEDED;
+use crate::admission::MEMBER_SUPERSEDED;
+use crate::conversation::MAX_NAME_BYTES;
 use crate::id::{PrincipalId, RoleName};
 use crate::identity::{
     self, Broken, Departed, DeviceCertificate, InvalidEntry, LogEntry, LogHead, MEMBER_DEVICE,
     Member, NoAuthority, PublicKey,
 };
-use crate::member::Person;
+use crate::member::{Join, Person};
 use crate::names::{action, role};
 use crate::policy::{Actor, Context, MAX_PAGE, Subject};
 
@@ -335,8 +337,19 @@ impl Draft<'_> {
             let name = called(&entry.statement.change);
             return Err(Refusal::InvalidSignature(name.into()));
         }
-        self.admitted(&self.superseded_gate(&ORGANIZATION_SUPERSEDED), 1)?;
+        // Any member can sign one. What it says is short, and nobody uses up
+        // what others may send.
+        if let identity::Change::Member { member, .. } = &entry.statement.change
+            && member.display_name.len() > MAX_NAME_BYTES
+        {
+            return Err(Refusal::InvalidName("too_long".into()));
+        }
+        self.admitted(
+            &self.superseded_gate(&MEMBER_SUPERSEDED, &actor.principal),
+            1,
+        )?;
         self.changes.push(Change::Supersede {
+            by: actor.principal.clone(),
             entry: Box::new(entry.clone()),
             hash,
         });
@@ -346,97 +359,125 @@ impl Draft<'_> {
     /// Puts a member on record again whom only the log still has, on the
     /// device they certified. What conversations they were in is lost with
     /// the copy.
+    ///
+    /// Who is in is the log's to say. Whatever else the host has gives way to
+    /// an entry that may follow, and whatever comes with the entry is taken or
+    /// left out. Otherwise someone could keep the host from every entry after
+    /// this one, a removal among them.
     fn take_back(
         &mut self,
         member: &Member,
         entry: &LogEntry,
         device: Option<&DeviceCertificate>,
     ) -> Result<(), Refusal> {
+        let facts = self.host.facts;
+        let comes_on = self.their_device(member, device);
         if self.host.follows(entry)?.is_none() {
+            // Whoever sent it first may have sent it without their device.
+            let person = facts.person(&member.principal);
+            let has_none = facts.devices_of(&member.principal, 1).is_empty();
+            if let Some((certificate, holders)) = comes_on
+                && person.is_some_and(|person| person.is_in())
+                && has_none
+            {
+                self.forget(holders);
+                self.add_device(certificate.statement.clone(), Some(certificate.clone()));
+            }
             return Ok(());
         }
-        let facts = self.host.facts;
+        let mut waiting = BTreeSet::new();
         let called = facts.person_called(&member.handle);
-        let mut theirs = vec![(
-            called.filter(|holder| holder != &member.principal),
-            Refusal::InvalidEntry("already_in".into()),
-        )];
+        if let Some(holder) = called.filter(|holder| holder != &member.principal) {
+            if !self.only_waits(&holder) {
+                return Err(Refusal::InvalidEntry("already_in".into()));
+            }
+            waiting.insert(holder);
+        }
+        let known = facts.person_record(&member.principal);
         // Whoever waited here when the copy was made is on record already.
-        let waited = facts.person_record(&member.principal);
-        let arrival = if waited.is_some_and(|person| &person.member() == member) {
-            None
-        } else {
-            let certificate = self.their_device(member, device)?;
-            let device = certificate.statement.clone();
-            let known = facts.principal(&member.principal);
-            let on_record = facts.device_record(&device.device);
-            theirs.extend(
-                [
-                    known.map(|_| member.principal.clone()),
-                    on_record.map(|device| device.principal),
-                    facts.key_holder(&member.person_key),
-                    facts.key_holder(&device.device_key),
-                ]
-                .map(|holder| (holder, Refusal::KeyInUse)),
-            );
-            Some(Arrival {
-                member: member.clone(),
-                device,
-                waits_until_ms: self.context.now_ms,
-                certificate: Some(certificate.clone()),
-                join: None,
-            })
-        };
-        self.make_way(theirs)?;
-        if let Some(arrival) = arrival {
-            self.put_on_record(arrival);
+        if let Some(person) = known.filter(|person| &person.member() == member) {
+            self.forget(waiting);
+            self.brought_nowhere(person);
+            return self.let_in(&member.principal, &member.role, entry);
+        }
+
+        if facts.principal(&member.principal).is_some() {
+            // The host gives every id, so no one can choose an agent's or an
+            // invite's for a member.
+            if !self.only_waits(&member.principal) {
+                return Err(Refusal::KeyInUse);
+            }
+            waiting.insert(member.principal.clone());
+        }
+        let with_key = facts.key_holder(&member.person_key);
+        waiting.extend(with_key.filter(|holder| self.only_waits(holder)));
+        if let Some((_, holders)) = &comes_on {
+            waiting.extend(holders.iter().cloned());
+        }
+        self.forget(waiting);
+        self.put_on_record(member, self.context.now_ms, None);
+        if let Some((certificate, _)) = comes_on {
+            self.add_device(certificate.statement.clone(), Some(certificate.clone()));
         }
         self.let_in(&member.principal, &member.role, entry)
     }
 
+    /// Whether `holder` is a person the log does not have.
+    fn only_waits(&self, holder: &PrincipalId) -> bool {
+        let person = self.host.facts.person_record(holder);
+        person.is_some_and(|person| person.came.is_none())
+    }
+
+    /// Forgets people who wait with something that is a member's.
+    fn forget(&mut self, waiting: BTreeSet<PrincipalId>) {
+        for person in waiting {
+            self.disconnect(&person);
+            self.changes.push(Change::Forget(person));
+        }
+    }
+
+    /// Keeps that someone who waited was let in without their channels, for
+    /// the owner who confirms them again.
+    fn brought_nowhere(&mut self, person: Person) {
+        let Some(join) = person.join else { return };
+        let Some(invite) = self.host.facts.invite(&join.invite) else {
+            return;
+        };
+        self.changes.push(Change::SetJoin {
+            principal: person.id,
+            join: Box::new(Join {
+                left_out: channels(&invite).into_iter().collect(),
+                ..join
+            }),
+        });
+    }
+
     /// The device a member certified, when it is one that a join would have
-    /// taken too. The log says nothing of devices.
+    /// taken too, and who waits with what it names.
+    ///
+    /// The log says nothing of devices, and a certificate does not prove that
+    /// the key in it is its person's. So one that names what another member
+    /// has is none.
     fn their_device<'a>(
         &self,
         member: &Member,
-        device: Option<&'a DeviceCertificate>,
-    ) -> Result<&'a DeviceCertificate, Refusal> {
-        let certificate = device
-            .filter(|device| {
-                device.statement.principal == member.principal
-                    && device.holds(self.host.organization, &member.person_key, self.host.keys)
-            })
-            .ok_or(Refusal::InvalidSignature("device_certificate".into()))?;
+        certificate: Option<&'a DeviceCertificate>,
+    ) -> Option<(&'a DeviceCertificate, BTreeSet<PrincipalId>)> {
+        let host = self.host;
+        let certificate = certificate?;
         let device = &certificate.statement;
-        if device.device_key == member.person_key {
-            return Err(Refusal::KeyInUse);
-        }
-        if !device.device.as_str().starts_with(MEMBER_DEVICE) {
-            return Err(Refusal::Unsupported);
-        }
-        check_kind(&device.device_kind)?;
-        Ok(certificate)
-    }
-
-    /// Gives a member what the log says is theirs. Whoever has it and only
-    /// waits gives way and is forgotten: nobody proved yet that a key they
-    /// showed is their own, so waiting with it must keep no one out. What
-    /// another member has is refused, for the reason beside it.
-    fn make_way(&mut self, theirs: Vec<(Option<PrincipalId>, Refusal)>) -> Result<(), Refusal> {
-        let facts = self.host.facts;
-        let mut waiting = BTreeSet::new();
-        for (holder, refusal) in theirs {
-            let Some(holder) = holder else { continue };
-            let person = facts.person_record(&holder);
-            if !person.is_some_and(|person| person.came.is_none()) {
-                return Err(refusal);
-            }
-            waiting.insert(holder);
-        }
-        for holder in waiting {
-            self.disconnect(&holder);
-            self.changes.push(Change::Forget(holder));
-        }
-        Ok(())
+        let usable = device.principal == member.principal
+            && certificate.holds(host.organization, &member.person_key, host.keys)
+            && device.device_key != member.person_key
+            && device.device.as_str().starts_with(MEMBER_DEVICE)
+            && check_kind(&device.device_kind).is_ok();
+        let on_record = host.facts.device_record(&device.device);
+        let holders: BTreeSet<_> = on_record
+            .map(|device| device.principal)
+            .into_iter()
+            .chain(host.facts.key_holder(&device.device_key))
+            .collect();
+        let free = holders.iter().all(|holder| self.only_waits(holder));
+        (usable && free).then_some((certificate, holders))
     }
 }

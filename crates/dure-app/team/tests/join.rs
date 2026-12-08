@@ -888,12 +888,22 @@ fn a_joiner_shows_what_they_committed_to_once_there_is_an_answer() {
     );
 }
 
-/// A page at a time, and only those who still wait.
+/// A page at a time, only those who still wait, and nothing of those who wait
+/// for another owner: not even where a page ends.
 #[test]
 fn who_waits_is_read_a_page_at_a_time() {
     let mut team = Team::founded("mina");
-    for name in ["a", "b", "c", "d"] {
-        let joining = team.invite(name, "organization.member", &[]);
+    team.add("ada", "organization.owner");
+    for (owner, name) in [
+        ("mina", "a"),
+        ("mina", "b"),
+        ("ada", "v"),
+        ("mina", "c"),
+        ("ada", "w"),
+        ("mina", "d"),
+        ("ada", "x"),
+    ] {
+        let joining = team.invite_by(owner, name, "organization.member", &[]);
         team.ask_to_join(&joining);
     }
     let mut short = team.invitation("mina", "a short key", "organization.member", &[]);
@@ -906,26 +916,31 @@ fn who_waits_is_read_a_page_at_a_time() {
     let refuse = team.refusal("b");
     assert_eq!(team.run("mina", &refuse), Ok(Reply::Done));
 
-    let mut seen = Vec::new();
-    let mut after = None;
-    loop {
-        let query = Query::PendingJoins { after, limit: 2 };
-        let page = match team.ask_at("mina", NOW + MINUTE, &query) {
-            Ok(Answer::PendingJoins(page)) => page,
-            other => panic!("{other:?}"),
-        };
-        assert!(page.joins.len() <= 2);
-        let ids = page
-            .joins
-            .iter()
-            .map(|join| &join.request.statement.principal);
-        seen.extend(ids.cloned());
-        match page.next {
-            Some(next) => after = Some(next),
-            None => break,
+    let pages = |owner: &str, limit: usize| {
+        let mut pages = Vec::new();
+        let mut after = None;
+        loop {
+            let query = Query::PendingJoins { after, limit };
+            let page = match team.ask_at(owner, NOW + MINUTE, &query) {
+                Ok(Answer::PendingJoins(page)) => page,
+                other => panic!("{other:?}"),
+            };
+            let joins = page.joins.into_iter();
+            let ids: Vec<_> = joins.map(|join| join.request.statement.principal).collect();
+            if let Some(next) = &page.next {
+                assert_eq!(ids.last(), Some(next));
+            }
+            pages.push(ids);
+            match page.next {
+                Some(next) => after = Some(next),
+                None => return pages,
+            }
         }
-    }
-    assert_eq!(seen, [team.id("a"), team.id("c"), team.id("d")]);
+    };
+    let id = |name: &str| team.id(name);
+    assert_eq!(pages("mina", 2), [vec![id("a"), id("c")], vec![id("d")]]);
+    assert_eq!(pages("mina", 3), [vec![id("a"), id("c"), id("d")]]);
+    assert_eq!(pages("ada", 1), [[id("v")], [id("w")], [id("x")]]);
 }
 
 // ---- confirming and refusing

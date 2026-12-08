@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use super::decide::Draft;
-use super::directory::{Arrival, Newcomer};
+use super::directory::Newcomer;
 use super::{Caller, Change, Host, IdSource, Refusal, Reply};
 use crate::admission::ORGANIZATION_INVITES;
 use crate::conversation::ConversationKind;
@@ -170,7 +170,7 @@ impl Draft<'_> {
                 Err(Refusal::KeyInUse)
             };
         }
-        if host.facts.key_holder(&invitation.key).is_some() {
+        if host.key_used(&invitation.key) {
             return Err(Refusal::KeyInUse);
         }
         // What an owner signed is theirs to send.
@@ -321,26 +321,23 @@ impl Draft<'_> {
         newcomer.check_said()?;
 
         let handle = self.free_handle(&newcomer.display_name);
-        self.put_on_record(Arrival {
-            member: Member {
-                principal: attempt.principal.clone(),
-                person_key: newcomer.person_key,
-                role: invitation.role.clone(),
-                handle: handle.clone(),
-                display_name: newcomer.display_name.clone(),
-            },
-            device,
-            waits_until_ms: invite.expires_at_ms(),
-            certificate: Some(certificate),
-            join: Some(Join {
-                invite: invite.id.clone(),
-                commitment: attempt.commitment,
-                request,
-                answer: None,
-                random: None,
-                left_out: Vec::new(),
-            }),
-        });
+        let member = Member {
+            principal: attempt.principal.clone(),
+            person_key: newcomer.person_key,
+            role: invitation.role.clone(),
+            handle: handle.clone(),
+            display_name: newcomer.display_name.clone(),
+        };
+        let join = Join {
+            invite: invite.id.clone(),
+            commitment: attempt.commitment,
+            request,
+            answer: None,
+            random: None,
+            left_out: Vec::new(),
+        };
+        self.put_on_record(&member, invite.expires_at_ms(), Some(join));
+        self.add_device(device, Some(certificate));
         Ok(HostFrame::Joined { handle })
     }
 
@@ -482,13 +479,16 @@ impl Draft<'_> {
             return Err(unsigned());
         }
         // Sent again, it is answered as it was: nothing a channel saw since
-        // is in it.
+        // is in it. Of someone the host knows only from the log it has no
+        // such answer, and says that they are in.
         let known = host.facts.person_record(&member.principal);
         if let Some(person) = known
             && host.certificate_of(&person).as_ref() == Some(certificate)
+            && let Some(join) = person.join
         {
-            let left_out = person.join.map(|join| join.left_out).unwrap_or_default();
-            return Ok(Reply::Confirmed { left_out });
+            return Ok(Reply::Confirmed {
+                left_out: join.left_out,
+            });
         }
         let (person, join, invite) = self.their_join(actor, &member.principal)?;
         self.still_waits(&person.id)?;
@@ -547,7 +547,7 @@ impl Draft<'_> {
 }
 
 /// The conversations an invite is for, each once.
-fn channels(invite: &Invite) -> BTreeSet<ResourceId> {
+pub(super) fn channels(invite: &Invite) -> BTreeSet<ResourceId> {
     let to = &invite.statement.statement.conversations;
     to.iter().cloned().collect()
 }
@@ -607,17 +607,18 @@ impl Host<'_> {
             context,
         )?;
         let limit = limit.clamp(1, MAX_PAGE);
-        let mut found = self.facts.uncertified(after, limit + 1);
-        let more = found.len() > limit;
-        found.truncate(limit);
-        let next = found.last().filter(|_| more).map(|last| last.id.clone());
-        let joins = found
-            .into_iter()
+        // Of anyone else's joins not even the page says anything.
+        let theirs = self
+            .uncertified(after)
             .filter(|person| {
                 !self.ran_out(&person.id, context.now_ms) && !self.was_turned_away(&person.id)
             })
-            .filter_map(|person| self.pending_join(actor, person))
-            .collect();
+            .filter_map(|person| self.pending_join(actor, person));
+        let mut joins: Vec<PendingJoin> = theirs.take(limit + 1).collect();
+        let more = joins.len() > limit;
+        joins.truncate(limit);
+        let last = joins.last().filter(|_| more);
+        let next = last.map(|join| join.request.statement.principal.clone());
         Ok(PendingJoinsPage { joins, next })
     }
 
