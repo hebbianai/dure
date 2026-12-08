@@ -210,7 +210,8 @@ fn a_role_that_requires_another_is_given_only_beside_it() {
         ),
         Err(RowError::RequiresRole)
     );
-    // Membership cannot be checked for a set, so a set is never a moderator.
+    // Given to a set, it is written without asking who in the set is a
+    // member: that is asked of each of them when the row is read.
     assert_eq!(
         check(
             &facts,
@@ -221,7 +222,7 @@ fn a_role_that_requires_another_is_given_only_beside_it() {
                 DESIGN
             )
         ),
-        Err(RowError::RequiresPrincipal)
+        Ok(())
     );
 }
 

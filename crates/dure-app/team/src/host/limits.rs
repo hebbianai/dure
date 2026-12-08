@@ -125,6 +125,7 @@ impl Draft<'_> {
         let spec = spec_of(kind).ok_or(Refusal::UnknownLimit)?;
         match place {
             LimitPlace::Organization => {}
+            LimitPlace::Unknown => return Err(Refusal::Unsupported),
             LimitPlace::Conversation { id } => {
                 self.conversation(id)?;
             }
@@ -136,7 +137,7 @@ impl Draft<'_> {
             }
         }
         if let Some(limit) = to {
-            check_limit(spec, place, limit).map_err(Refusal::InvalidLimit)?;
+            check_limit(spec, place, limit).map_err(|why| Refusal::InvalidLimit(why.into()))?;
         }
         // Setting what is already set writes nothing.
         if self.host.facts.limit(kind, place).as_ref() != to {

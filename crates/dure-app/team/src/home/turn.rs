@@ -7,7 +7,8 @@
 
 use super::inbox::{inbox_item, screen};
 use super::{Held, HomeChange, HomeFacts, InboxRef, Origin, Released, Turn, TurnCause};
-use crate::id::{AgentRef, TurnId};
+use crate::host::Settlement;
+use crate::id::{AgentRef, DeliveryId, OrgId, TurnId};
 
 /// What the session host says an agent is doing right now.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -29,6 +30,17 @@ pub struct Moved {
     /// What waited and will not be delivered: its owner has since closed
     /// the agent to it, or the agent is gone.
     pub dropped: Vec<InboxRef>,
+    /// What became of each delivery that waited, for the backend to tell
+    /// the host it came from: taken, or dropped.
+    pub settled: Vec<Settled>,
+}
+
+/// What became of one delivery a home held.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Settled {
+    pub organization: OrgId,
+    pub delivery: DeliveryId,
+    pub settlement: Settlement,
 }
 
 /// Brings an agent's turn record in step with what its host reports.
@@ -95,9 +107,22 @@ pub fn observe(facts: &dyn HomeFacts, agent: &AgentRef, observed: &Observed) -> 
 /// where the agent is afterwards. A turn that is not running is left as it
 /// is.
 fn end(facts: &dyn HomeFacts, agent: &AgentRef, turn: Turn, moved: &mut Moved) -> Turn {
-    let Turn::Running { origin: last, .. } = turn else {
-        return turn;
-    };
+    match turn {
+        Turn::Running { origin: last, .. } => release(facts, agent, last, false, moved),
+        turn => turn,
+    }
+}
+
+/// Gives the agent the oldest thing that waits, and what belongs to the same
+/// request. With nothing waiting it is idle, and last worked under `last`.
+/// `gone` says whether it is there to read what it gets.
+pub(super) fn release(
+    facts: &dyn HomeFacts,
+    agent: &AgentRef,
+    last: Origin,
+    gone: bool,
+    moved: &mut Moved,
+) -> Turn {
     let mut next: Option<Origin> = None;
     for held in facts.held(agent) {
         let (origin, released) = match &held {
@@ -124,19 +149,31 @@ fn end(facts: &dyn HomeFacts, agent: &AgentRef, turn: Turn, moved: &mut Moved) -
             agent: agent.clone(),
             held: held.id(),
         });
+        settle(&held, Settlement::Taken, moved);
         moved.inbox.push(released);
         next.get_or_insert(origin);
     }
-    next.map_or(Turn::Idle { last }, |origin| Turn::Claimed {
-        origin,
-        gone: false,
-    })
+    next.map_or(Turn::Idle { last }, |origin| Turn::Claimed { origin, gone })
 }
 
 fn drop_held(agent: &AgentRef, held: &Held, moved: &mut Moved) {
-    moved.changes.push(HomeChange::Release {
+    moved.changes.push(HomeChange::Drop {
         agent: agent.clone(),
         held: held.id(),
     });
+    settle(held, Settlement::Dropped, moved);
     moved.dropped.push(held.id());
+}
+
+/// Notes what became of something that waited, when a host is owed the
+/// answer: a delivery it made. What an agent's turn produced came from no
+/// host.
+fn settle(held: &Held, settlement: Settlement, moved: &mut Moved) {
+    if let Held::Team(deliver) = held {
+        moved.settled.push(Settled {
+            organization: deliver.organization.clone(),
+            delivery: deliver.delivery.id.clone(),
+            settlement,
+        });
+    }
 }

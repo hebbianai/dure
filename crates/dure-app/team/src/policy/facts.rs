@@ -42,13 +42,21 @@ pub trait PolicyFacts {
     fn set_rows(&self, object: &ResourceRef) -> Vec<RelationRow>;
 
     /// Candidate objects: ids of the resources of `kind` in `scope` that
-    /// carry a row whose subject is `principal` itself or any set, ascending,
-    /// after `after`, at most `limit`.
+    /// carry a row of `principal`'s own, or a row of one of `set_roles`
+    /// whose subject is a set `principal` belongs to by a row of their own
+    /// (the set's role on the set's object). Ascending, after `after`, at
+    /// most `limit`.
+    ///
+    /// A row for a set someone is not in, or of a role that counts only
+    /// beside another, makes its object nobody's candidate: what carries
+    /// only such rows is not passed over, and so not found, by anyone it
+    /// gives nothing to.
     fn candidate_objects(
         &self,
         principal: &PrincipalId,
         scope: &Scope,
         kind: &ResourceKind,
+        set_roles: &[RoleName],
         after: Option<&ResourceId>,
         limit: usize,
     ) -> Vec<ResourceId>;

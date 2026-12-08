@@ -93,11 +93,11 @@ fn only_who_manages_the_organization_sets_how_long_messages_are_kept() {
         ),
         (
             retention(None, keeps(Some(HOUR - 1), None)),
-            Refusal::InvalidRetention("age_too_short"),
+            Refusal::InvalidRetention("age_too_short".into()),
         ),
         (
             retention(Some("general"), keeps(None, Some(0))),
-            Refusal::InvalidRetention("keeps_nothing"),
+            Refusal::InvalidRetention("keeps_nothing".into()),
         ),
     ] {
         assert_eq!(
@@ -108,13 +108,14 @@ fn only_who_manages_the_organization_sets_how_long_messages_are_kept() {
     }
     assert_eq!(world.host.written(), written);
 
-    // Setting writes once. Setting the same again, or removing what is
-    // not set, writes nothing.
+    // Setting writes the retention, and one count against what one
+    // person changes. Setting the same again, or removing what is not
+    // set, writes nothing.
     assert_eq!(
         world.run("prn-mina", retention(None, a_day)),
         Ok(Reply::Done)
     );
-    assert_eq!(world.host.written(), written + 1);
+    assert_eq!(world.host.written(), written + 2);
     assert_eq!(
         world.run("prn-mina", retention(None, a_day)),
         Ok(Reply::Done)
@@ -123,7 +124,7 @@ fn only_who_manages_the_organization_sets_how_long_messages_are_kept() {
         world.run("prn-mina", retention(Some("side"), None)),
         Ok(Reply::Done)
     );
-    assert_eq!(world.host.written(), written + 1);
+    assert_eq!(world.host.written(), written + 2);
 
     // Everyone who lists a conversation sees how long its messages are
     // kept: its own retention, or else the organization's.

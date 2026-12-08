@@ -51,9 +51,9 @@ impl Draft<'_> {
                 Err(Refusal::ClientIdReused)
             };
         }
-        check_file(name, received).map_err(Refusal::InvalidFile)?;
+        check_file(name, received).map_err(|why| Refusal::InvalidFile(why.into()))?;
         if self.holds_secret(actor, name) {
-            return Err(Refusal::InvalidFile("secret"));
+            return Err(Refusal::InvalidFile("secret".into()));
         }
         if self.host.facts.disk_low() {
             return Err(Refusal::DiskLow);

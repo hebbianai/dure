@@ -1,7 +1,8 @@
 //! What can be read from a host. Reading changes nothing.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use super::audit::AuditPage;
 use super::files::fetch;
 use super::notify::Chosen;
 use super::read::Listed;
@@ -14,6 +15,7 @@ use crate::id::{Action, AttachmentId, ResourceId};
 use crate::names::action;
 use crate::policy::{Actor, DenyReason, MAX_PAGE, PageRequest, authorized_objects};
 use crate::resource::ResourceRef;
+use crate::wire::or_bare;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(
@@ -71,17 +73,29 @@ pub enum Query {
     /// continues from the `next` it is given. Only who may read the
     /// organization watches it.
     Watch { after: u64, limit: usize },
+    /// The audit log after entry `after`, oldest first: at most `limit`
+    /// entries at a time.
+    Audit { after: u64, limit: usize },
     /// A query this build does not know.
     #[serde(other)]
     Unsupported,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(
+    remote = "Self",
+    tag = "answer",
+    content = "with",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
 pub enum Answer {
     Conversations {
         items: Vec<Listed>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         next: Option<ResourceId>,
         /// Until when the list holds if no relation or standing changes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         valid_until_ms: Option<i64>,
     },
     Messages(MessagePage),
@@ -89,13 +103,32 @@ pub enum Answer {
     Watched(Watched),
     Notifications(Chosen),
     Found(Hits),
+    Audit(AuditPage),
     /// The file, as the message carries it. The store hands its bytes to
     /// whoever was answered this.
     Attachment(Attachment),
+    /// An answer a newer host gave that this build does not know.
+    #[serde(other)]
+    Unknown,
+}
+
+impl Serialize for Answer {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        Answer::serialize(self, serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Answer {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        or_bare(deserializer, "answer", |document| {
+            Answer::deserialize(document)
+        })
+    }
 }
 
 /// Messages in sequence order, oldest first.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MessagePage {
     pub messages: Vec<Message>,
     /// Whether more messages lie beyond this page, in the direction asked.
@@ -103,6 +136,7 @@ pub struct MessagePage {
     /// For the replies to a message: whether the caller follows that
     /// thread. `None` for a conversation's top-level messages, and for an
     /// agent, which follows nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub following: Option<bool>,
 }
 
@@ -144,6 +178,9 @@ pub fn answer(host: &Host<'_>, caller: &Caller, query: &Query) -> Result<Answer,
             limit,
         } => {
             read(host, &actor, caller, conversation)?;
+            if *range == Range::Unknown {
+                return Err(Refusal::Unsupported);
+            }
             let limit = (*limit).clamp(1, MAX_PAGE);
             Ok(Answer::Messages(page(
                 host.facts.timeline(conversation, *range, limit + 1),
@@ -158,6 +195,9 @@ pub fn answer(host: &Host<'_>, caller: &Caller, query: &Query) -> Result<Answer,
             limit,
         } => {
             read(host, &actor, caller, conversation)?;
+            if *range == Range::Unknown {
+                return Err(Refusal::Unsupported);
+            }
             let limit = (*limit).clamp(1, MAX_PAGE);
             let follows = || {
                 let thread = host.thread_of(conversation, *root);
@@ -229,6 +269,9 @@ pub fn answer(host: &Host<'_>, caller: &Caller, query: &Query) -> Result<Answer,
                 *limit,
             )))
         }
+        Query::Audit { after, limit } => host
+            .audit_page(&actor, &caller.context, *after, *limit)
+            .map(Answer::Audit),
         Query::Unsupported => Err(Refusal::Unsupported),
     }
 }
@@ -259,7 +302,7 @@ fn page(mut messages: Vec<Message>, range: Range, limit: usize) -> MessagePage {
             Range::Latest | Range::Before(_) => {
                 messages.remove(0);
             }
-            Range::After(_) => messages.truncate(limit),
+            Range::After(_) | Range::Unknown => messages.truncate(limit),
         }
     }
     MessagePage {

@@ -140,14 +140,26 @@ impl PolicyFacts for PolicySnapshot {
         principal: &PrincipalId,
         scope: &Scope,
         kind: &ResourceKind,
+        set_roles: &[RoleName],
         after: Option<&ResourceId>,
         limit: usize,
     ) -> Vec<ResourceId> {
+        let in_set = |row: &RelationRow| match &row.subject {
+            Subject::Principal { .. } => false,
+            Subject::Set(set) => {
+                set_roles.contains(&row.role)
+                    && self.rows.iter().any(|mine| {
+                        is_own(mine, principal)
+                            && mine.object == set.object
+                            && mine.role == set.role
+                    })
+            }
+        };
         let found = self
             .rows
             .iter()
             .filter(|row| &row.object.scope == scope && &row.object.kind == kind)
-            .filter(|row| is_own(row, principal) || matches!(row.subject, Subject::Set(_)))
+            .filter(|row| is_own(row, principal) || in_set(row))
             .map(|row| row.object.id.clone())
             .collect();
         page(found, after, limit)

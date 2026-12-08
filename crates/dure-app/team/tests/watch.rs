@@ -66,6 +66,7 @@ fn told(event: &Event) -> String {
             conversation,
             principal,
         } => format!("left {conversation} {principal}"),
+        Event::Unknown => "unknown".to_string(),
     }
 }
 
@@ -199,9 +200,10 @@ fn the_log_names_records_and_holds_no_text() {
     );
     assert_eq!(log[5].at_ms, NOW);
 
-    // Creating an open channel writes five rows: the creator's member and
-    // moderator rows, and two for the organization's members and viewers.
-    // Only the member row puts a principal in the conversation.
+    // Creating an open channel writes four rows: the creator's member row,
+    // one that lets the organization's owners moderate where they are
+    // members, and two for the organization's members and viewers. Only
+    // the member row puts a principal in the conversation.
     assert_eq!(
         log[..2],
         [
