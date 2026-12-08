@@ -7,9 +7,7 @@ use super::directory::Place;
 use super::log::with_log;
 use super::post::Posting;
 use super::staged::Staged;
-use super::{
-    Caller, Change, Command, Disk, Effect, Host, IdSource, Outcome, Refusal, Reply, Settlement,
-};
+use super::{Caller, Change, Command, Effect, Host, IdSource, Outcome, Refusal, Reply, Settlement};
 use crate::admission::{Counter, CounterKey, MEMBER_CHANGES};
 use crate::conversation::{Conversation, DeliveryState};
 use crate::id::{DeliveryId, PrincipalId, PrincipalKind, ResourceId, RoleName};
@@ -34,12 +32,7 @@ pub fn decide(
     let reply = draft.carry_out(command)?;
     draft.admit_change(command)?;
     let effects = std::mem::take(&mut draft.effects);
-    let mut changes = draft.finish();
-    // A command that only takes away still works on a full disk: whoever
-    // has to be removed is, and whoever wants to leave or delete does.
-    if changes.iter().any(Change::adds) && host.facts.disk() == Disk::Full {
-        return Err(Refusal::DiskLow);
-    }
+    let mut changes = draft.finish()?;
     // What a command changed is recorded with the change, or not at all.
     if !changes.is_empty() {
         changes.extend(witnessed(host, caller, Request::Command(command), None));
@@ -94,15 +87,17 @@ impl<'a> Draft<'a> {
     }
 
     /// Everything to write: what was decided, each count once, and then a
-    /// log entry for each change that people may see.
-    pub(super) fn finish(mut self) -> Vec<Change> {
+    /// log entry for each change that people may see. There is room for it,
+    /// or it is refused ([`Host::taken`]).
+    pub(super) fn finish(mut self) -> Result<Vec<Change>, Refusal> {
         let counts = std::mem::take(&mut self.counts);
         self.changes.extend(
             counts
                 .into_iter()
                 .map(|(key, counter)| Change::Count { key, counter }),
         );
-        with_log(self.host.policy, self.changes, self.context.now_ms)
+        let changes = with_log(self.host.policy, self.changes, self.context.now_ms);
+        self.host.taken(changes)
     }
 
     fn carry_out(&mut self, command: &Command) -> Result<Reply, Refusal> {

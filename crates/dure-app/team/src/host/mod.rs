@@ -144,6 +144,25 @@ impl Host<'_> {
         self.decision(actor, action, resource, context).is_allowed()
     }
 
+    /// Refuses whatever needs more room than a full disk has.
+    fn has_room(&self) -> Result<(), Refusal> {
+        match self.facts.disk() {
+            Disk::Full => Err(Refusal::DiskLow),
+            Disk::Enough | Disk::Low => Ok(()),
+        }
+    }
+
+    /// What a transition decided, if there is room for it. Every one of them
+    /// ends here, whoever asked for it. What only takes away still works on a
+    /// full disk: whoever has to be removed is, and whoever wants to leave or
+    /// delete does.
+    fn taken(&self, changes: Vec<Change>) -> Result<Vec<Change>, Refusal> {
+        if changes.iter().any(Change::adds) {
+            self.has_room()?;
+        }
+        Ok(changes)
+    }
+
     /// Whether `actor` could do `name` on `resource` at `now_ms`, were they
     /// to confirm it ([`could`]). Never asked about a request that came in.
     fn could(
