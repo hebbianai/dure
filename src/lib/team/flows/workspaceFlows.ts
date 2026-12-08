@@ -14,10 +14,11 @@ import type { TeamListedConversation } from "@/lib/team/teamModel";
 export const MAX_INVITE_CONVERSATIONS = 20;
 
 /** The longest a dialog stays undismissable for a request whose answer
- * lives only there: the host ends a call within 60 seconds of its ack
- * (9.4), plus dialing. A request still running past it is overdue, and the
- * person may close the dialog rather than wait on it. */
-export const HOLD_LIMIT_MS = 90_000;
+ * lives only there, from when the request starts: time for the person to
+ * answer the OS prompt, then the host's 60-second call deadline (9.4) and
+ * dialing. A request still running past it is overdue, and the person may
+ * close the dialog rather than wait on it. */
+export const HOLD_LIMIT_MS = 180_000;
 
 /** A 6-digit code as people read it out: two groups of three (5.4). */
 export function formatJoinCode(code: string): string {

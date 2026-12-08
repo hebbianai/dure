@@ -44,7 +44,7 @@ vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
 afterEach(() => {
 	cleanup();
 	vi.clearAllMocks();
-	useTeamFlowsView.setState({ dialog: null, holding: 0 });
+	useTeamFlowsView.setState({ dialog: null, held: null });
 	useChannelsView.setState({
 		organization: null,
 		conversations: new Map(),
@@ -457,6 +457,24 @@ describe("inviting", () => {
 			act(() => vi.advanceTimersByTime(HOLD_LIMIT_MS));
 			fireEvent.click(closeButton() as HTMLElement);
 			expect(useTeamFlowsView.getState().dialog).toBeNull();
+			// The overdue hold went with its dialog: the next one closes as
+			// usual, and a new request is held for its own full time.
+			act(() =>
+				useTeamFlowsView
+					.getState()
+					.open({ kind: "waiting", organization: "o" }),
+			);
+			expect(closeButton()).toBeDefined();
+			act(() =>
+				useTeamFlowsView.getState().open({ kind: "invite", organization: "o" }),
+			);
+			fireEvent.click(
+				within(dialog()).getByRole("button", {
+					name: t("team.flows.invite.make"),
+				}),
+			);
+			act(() => vi.advanceTimersByTime(HOLD_LIMIT_MS - 1_000));
+			expect(closeButton()).toBeUndefined();
 		} finally {
 			vi.useRealTimers();
 		}

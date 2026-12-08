@@ -14,27 +14,37 @@ export type TeamFlowDialog =
 
 interface TeamFlowsViewState {
 	dialog: TeamFlowDialog | null;
-	/** Requests whose answer lives only in the open dialog and would be lost
-	 * if it closed: a create (its client id and next step) and a new invite
-	 * (its one-time link). `TeamFlowDialog` keeps the dialog while one runs. */
-	holding: number;
+	/** The dialog a running request holds open, because its answer lives
+	 * only there: a create (its client id and next step) or a new invite
+	 * (its one-time link). The hold is that dialog's alone: once another one
+	 * is shown (or this one closed when the request was overdue), nothing
+	 * else is held by it. */
+	held: TeamFlowDialog | null;
 	open(dialog: TeamFlowDialog): void;
 	close(): void;
 	/** Shows `next` in place of `shown`, if `shown` is still what is shown:
 	 * a request's answer follows the dialog that sent it and never takes
 	 * over one opened since. */
 	replace(shown: TeamFlowDialog | null, next: TeamFlowDialog): void;
-	hold(): void;
-	release(): void;
+	/** Holds the dialog shown now, and says which one, for `release`. */
+	hold(): TeamFlowDialog | null;
+	release(dialog: TeamFlowDialog | null): void;
 }
 
-export const useTeamFlowsView = create<TeamFlowsViewState>((set) => ({
+export const useTeamFlowsView = create<TeamFlowsViewState>((set, get) => ({
 	dialog: null,
-	holding: 0,
+	held: null,
 	open: (dialog) => set({ dialog }),
 	close: () => set({ dialog: null }),
 	replace: (shown, next) =>
 		set((state) => (state.dialog === shown ? { dialog: next } : state)),
-	hold: () => set((state) => ({ holding: state.holding + 1 })),
-	release: () => set((state) => ({ holding: Math.max(0, state.holding - 1) })),
+	hold: () => {
+		const { dialog } = get();
+		set({ held: dialog });
+		return dialog;
+	},
+	release: (dialog) =>
+		set((state) =>
+			dialog !== null && state.held === dialog ? { held: null } : state,
+		),
 }));

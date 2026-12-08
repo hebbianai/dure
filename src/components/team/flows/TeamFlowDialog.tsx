@@ -24,7 +24,9 @@ export function TeamFlowDialog({
 	children: ReactNode;
 }) {
 	const close = useTeamFlowsView((view) => view.close);
-	const holding = useTeamFlowsView((view) => view.holding > 0);
+	const holding = useTeamFlowsView(
+		(view) => view.held !== null && view.held === view.dialog,
+	);
 	const [overdue, setOverdue] = useState(false);
 	useEffect(() => {
 		setOverdue(false);

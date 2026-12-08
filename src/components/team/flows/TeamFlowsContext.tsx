@@ -41,7 +41,7 @@ export function useTeamFlows(): TeamFlowsSource {
  * prompt may be up), then either what it gave or the reason it was not
  * done, shown in place. A second request while one runs is not sent.
  * `holds` keeps the dialog open until it answers, for a request whose
- * answer lives only there (`flowsViewStore`'s `holding`). */
+ * answer lives only there (`flowsViewStore`'s `held`). */
 export function useFlowRequest({ holds = false }: { holds?: boolean } = {}) {
 	const [busy, setBusy] = useState(false);
 	const [notice, setNotice] = useState<TeamNotice>();
@@ -53,12 +53,12 @@ export function useFlowRequest({ holds = false }: { holds?: boolean } = {}) {
 		) => {
 			if (running.current) return;
 			running.current = true;
-			if (holds) useTeamFlowsView.getState().hold();
+			const held = holds ? useTeamFlowsView.getState().hold() : null;
 			setBusy(true);
 			setNotice(undefined);
 			const outcome = await settle(request);
 			running.current = false;
-			if (holds) useTeamFlowsView.getState().release();
+			useTeamFlowsView.getState().release(held);
 			setBusy(false);
 			if (outcome.taken) onTaken?.(outcome);
 			else setNotice(outcome.notice);
