@@ -86,20 +86,24 @@ impl Draft<'_> {
         });
     }
 
-    /// Puts the device of someone on record who is, with their word on it.
+    /// Puts the device of someone on record who is, with their word on it. One
+    /// that was on record with the same key goes on counting its uses: the
+    /// count only rises.
     pub(super) fn add_device(
         &mut self,
         device: MemberDevice,
         certificate: Option<DeviceCertificate>,
     ) {
+        let known = self.host.facts.device_record(&device.device);
+        let same = known.filter(|known| known.key == device.device_key);
         self.changes.push(Change::AddDevice(Device {
+            uses: same.map_or(0, |known| known.uses),
             id: device.device,
             principal: device.principal,
             key: device.device_key,
             kind: device.device_kind,
             keystore: device.keystore_class,
             added_at_ms: self.context.now_ms,
-            uses: 0,
             certificate,
         }));
     }

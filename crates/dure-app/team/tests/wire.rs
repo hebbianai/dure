@@ -199,6 +199,17 @@ fn a_command_that_makes_something_names_its_client_id() {
         let command: Command = serde_json::from_value(document).expect("decodes");
         assert_eq!(command.client_id(), Some(&given));
     }
+    let upload = Command::Upload {
+        conversation: conversation("general"),
+        name: "plan.txt".to_string(),
+        received: dure_team::file::Received {
+            media_type: "text/plain".to_string(),
+            bytes: 1,
+            sha256: "0".repeat(64),
+        },
+        client_id: given.clone(),
+    };
+    assert_eq!(upload.client_id(), Some(&given));
     let join: Command =
         serde_json::from_value(json!({"do": "join", "conversation": "general", "clientId": "c-7"}))
             .expect("decodes");
