@@ -28,7 +28,7 @@ import { cn } from "@/lib/utils";
 /** The host counts mentions up to 100; more reads as "99+". */
 const countText = (count: number) => (count > 99 ? "99+" : String(count));
 
-function WorkspaceSwitcher() {
+function WorkspaceSwitcher({ menu }: { menu?: ReactNode }) {
 	const { snapshot } = useTeamChannels();
 	const { organization, selectOrganization } = useChannelsSelection();
 	const name = (id: string) => {
@@ -68,6 +68,7 @@ function WorkspaceSwitcher() {
 						</DropdownMenuItem>
 					);
 				})}
+				{menu}
 			</DropdownMenuContent>
 		</DropdownMenu>
 	);
@@ -270,8 +271,17 @@ function ConversationSection({
 /** The Channels view's sidebar column: the workspace switcher with the
  * person's own first, then the organization's channels and direct
  * conversations, each with what is unread and how often the person is
- * mentioned there. */
-export function TeamChannelsPane({ className }: { className?: string }) {
+ * mentioned there. `menu` adds to the switcher's menu and `rows` go above
+ * the conversations, for whoever mounts the view to compose in. */
+export function TeamChannelsPane({
+	className,
+	menu,
+	rows: aboveConversations,
+}: {
+	className?: string;
+	menu?: ReactNode;
+	rows?: ReactNode;
+}) {
 	const { snapshot } = useTeamChannels();
 	const { organization, listed, selected, select, creatingChannel, setCreatingChannel } =
 		useChannelsSelection();
@@ -302,7 +312,7 @@ export function TeamChannelsPane({ className }: { className?: string }) {
 			aria-label={t("team.title")}
 			className={cn("flex min-h-0 min-w-0 flex-col", className)}
 		>
-			<WorkspaceSwitcher />
+			<WorkspaceSwitcher menu={menu} />
 			<SidebarScrollArea
 				edgeFade
 				className="min-h-0 flex-1"
@@ -310,59 +320,61 @@ export function TeamChannelsPane({ className }: { className?: string }) {
 				// name widen the column instead of truncating.
 				viewportClassName="pb-3 [&>div]:block! [&>div]:min-w-0"
 			>
-				<div className="px-1.5">
-					<ConversationSection
-						label={t("team.sidebar.channels")}
-						action={
-							organization &&
-							may.createChannel && (
-								<IconButton
-									title={t("team.sidebar.createChannel")}
-									pressed={creatingChannel}
-									className={cn(SECTION_ACTION, creatingChannel && "opacity-100")}
-									onClick={() => setCreatingChannel(!creatingChannel)}
-								>
-									<Plus aria-hidden="true" />
-								</IconButton>
-							)
-						}
-					>
-						{organization && may.createChannel && creatingChannel && (
-							<NewChannelField
-								organization={organization.id}
-								onClose={() => setCreatingChannel(false)}
-								onCreated={(conversation) => {
-									setCreatingChannel(false);
-									select(conversation);
-								}}
-							/>
-						)}
-						{rows(channels)}
-					</ConversationSection>
-					<ConversationSection
-						label={t("team.sidebar.directMessages")}
-						action={
-							organization &&
-							may.openDirectMessage && (
-								<StartDirectMessage
+				{aboveConversations}
+				{/* Before any workspace there is nothing to section. */}
+				{organization && (
+					<div className="px-1.5">
+						<ConversationSection
+							label={t("team.sidebar.channels")}
+							action={
+								may.createChannel && (
+									<IconButton
+										title={t("team.sidebar.createChannel")}
+										pressed={creatingChannel}
+										className={cn(SECTION_ACTION, creatingChannel && "opacity-100")}
+										onClick={() => setCreatingChannel(!creatingChannel)}
+									>
+										<Plus aria-hidden="true" />
+									</IconButton>
+								)
+							}
+						>
+							{may.createChannel && creatingChannel && (
+								<NewChannelField
 									organization={organization.id}
-									onRefused={setDmNotice}
-									onOpened={(conversation) => {
-										setDmNotice(undefined);
+									onClose={() => setCreatingChannel(false)}
+									onCreated={(conversation) => {
+										setCreatingChannel(false);
 										select(conversation);
 									}}
 								/>
-							)
-						}
-					>
-						{dmNotice && (
-							<div className="px-2 pb-1">
-								<TeamInlineNotice notice={dmNotice} />
-							</div>
+							)}
+							{rows(channels)}
+						</ConversationSection>
+						<ConversationSection
+							label={t("team.sidebar.directMessages")}
+							action={
+								may.openDirectMessage && (
+									<StartDirectMessage
+										organization={organization.id}
+										onRefused={setDmNotice}
+										onOpened={(conversation) => {
+											setDmNotice(undefined);
+											select(conversation);
+										}}
+									/>
+								)
+							}
+						>
+							{dmNotice && (
+								<div className="px-2 pb-1">
+									<TeamInlineNotice notice={dmNotice} />
+								</div>
 						)}
-						{rows(dms)}
-					</ConversationSection>
-				</div>
+							{rows(dms)}
+						</ConversationSection>
+					</div>
+				)}
 			</SidebarScrollArea>
 		</nav>
 	);

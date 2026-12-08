@@ -64,13 +64,6 @@ fn hooked_runtime(
     wrapper
 }
 
-fn marker(fixture: &UnixAgentPromptFixture, extension: &str) -> std::path::PathBuf {
-    let mut path = fixture.received_prompt.clone().into_os_string();
-    path.push(".");
-    path.push(extension);
-    path.into()
-}
-
 /// A fresh agent's one-shot brief waits out a dialog the program reports
 /// open instead of answering it, and is written once the program reports it
 /// closed, within the brief's own budget.
@@ -78,7 +71,7 @@ fn marker(fixture: &UnixAgentPromptFixture, extension: &str) -> std::path::PathB
 fn a_fresh_brief_waits_for_a_dialog_the_program_reports_open() {
     let fixture = UnixAgentPromptFixture::with_provider_script("fresh-dialog", &dialog_provider());
     fixture.report_waiting_with_identity(None);
-    fs::write(marker(&fixture, "open"), b"").unwrap();
+    fs::write(fixture.marker("open"), b"").unwrap();
     wait_for_screen_text(fixture.created.session(), &["DIALOG_OPEN"]);
 
     let mut surface = fixture.surface();
@@ -94,7 +87,7 @@ fn a_fresh_brief_waits_for_a_dialog_the_program_reports_open() {
         "the brief must wait while the program reports its dialog open"
     );
 
-    fs::write(marker(&fixture, "close"), b"").unwrap();
+    fs::write(fixture.marker("close"), b"").unwrap();
     sender
         .join()
         .unwrap()
@@ -110,21 +103,6 @@ fn a_fresh_brief_waits_for_a_dialog_the_program_reports_open() {
     fixture.stop("fresh-dialog");
 }
 
-/// A writer surface, as `hmux command-input` attaches one.
-fn writer(fixture: &UnixAgentPromptFixture) -> TerminalSurfaceAttachment {
-    TerminalSurfaceAttachment::from_connection(
-        fixture
-            .created
-            .session()
-            .connect_with_options(TerminalSurfaceAttachment::connection_options(
-                TerminalSurfaceAccess::Writer,
-                None,
-            ))
-            .unwrap(),
-    )
-    .unwrap()
-}
-
 /// A key batch that ends in Enter (`dure send-keys … y Enter`) is one
 /// draft-guarded write: it never types into a dialog the program reports
 /// open, and a batch that waits is written whole once the program reports
@@ -133,7 +111,7 @@ fn writer(fixture: &UnixAgentPromptFixture) -> TerminalSurfaceAttachment {
 fn a_guarded_key_batch_waits_out_a_dialog_the_program_reports_open() {
     let fixture = UnixAgentPromptFixture::with_provider_script("guarded-keys", &dialog_provider());
     fixture.report_waiting_with_identity(None);
-    fs::write(marker(&fixture, "open"), b"").unwrap();
+    fs::write(fixture.marker("open"), b"").unwrap();
     wait_for_screen_text(fixture.created.session(), &["DIALOG_OPEN"]);
     let keys = || {
         [("y", "KeyY"), ("Enter", "Enter")]
@@ -146,7 +124,7 @@ fn a_guarded_key_batch_waits_out_a_dialog_the_program_reports_open() {
             .to_vec()
     };
 
-    let mut surface = writer(&fixture);
+    let mut surface = fixture.writer();
     assert!(surface.supports_draft_guarded_keys(&keys()));
     let Err(refused) =
         surface.send_draft_guarded_keys_confirmed(keys(), Duration::ZERO, Duration::from_secs(3))
@@ -173,7 +151,7 @@ fn a_guarded_key_batch_waits_out_a_dialog_the_program_reports_open() {
         !sender.is_finished(),
         "the batch waits while the program reports its dialog open"
     );
-    fs::write(marker(&fixture, "close"), b"").unwrap();
+    fs::write(fixture.marker("close"), b"").unwrap();
     sender
         .join()
         .unwrap()
@@ -198,7 +176,7 @@ fn a_fresh_brief_outlasts_the_keys_that_answer_the_dialog() {
     let fixture =
         UnixAgentPromptFixture::with_provider_script("fresh-answer", &answered_dialog_provider());
     fixture.report_waiting_with_identity(None);
-    fs::write(marker(&fixture, "open"), b"").unwrap();
+    fs::write(fixture.marker("open"), b"").unwrap();
     wait_for_screen_text(fixture.created.session(), &["DIALOG_OPEN"]);
 
     let mut surface = fixture.surface();
@@ -245,7 +223,7 @@ fn keys_after_a_dialog_closed_unseen_are_not_its_answer() {
     let fixture =
         UnixAgentPromptFixture::with_runtime("closed-unseen", &dialog_provider(), &runtime);
     fixture.report_waiting_with_identity(None);
-    fs::write(marker(&fixture, "open"), b"").unwrap();
+    fs::write(fixture.marker("open"), b"").unwrap();
     wait_for_screen_text(fixture.created.session(), &["DIALOG_OPEN"]);
 
     let mut surface = fixture.surface();
@@ -257,8 +235,8 @@ fn keys_after_a_dialog_closed_unseen_are_not_its_answer() {
     });
     thread::sleep(Duration::from_millis(300));
     fs::write(&hold, b"hold").unwrap();
-    fs::write(marker(&fixture, "close"), b"").unwrap();
-    wait_for_path(&marker(&fixture, "closed"));
+    fs::write(fixture.marker("close"), b"").unwrap();
+    wait_for_path(&fixture.marker("closed"));
     let session = fixture.created.session();
     session.send_input(b"\x1b[A".to_vec()).unwrap();
     thread::sleep(Duration::from_millis(100));
@@ -289,7 +267,7 @@ fn keys_after_a_dialog_closed_unseen_are_not_its_answer() {
 fn a_fresh_brief_behind_a_dialog_that_never_closes_ends_at_its_budget() {
     let fixture = UnixAgentPromptFixture::with_provider_script("fresh-never", &dialog_provider());
     fixture.report_waiting_with_identity(None);
-    fs::write(marker(&fixture, "open"), b"").unwrap();
+    fs::write(fixture.marker("open"), b"").unwrap();
     wait_for_screen_text(fixture.created.session(), &["DIALOG_OPEN"]);
 
     // The client keeps a margin of its timeout for the receipt and gives the
@@ -310,7 +288,7 @@ fn a_fresh_brief_behind_a_dialog_that_never_closes_ends_at_its_budget() {
         elapsed >= budget && elapsed < timeout + Duration::from_millis(500),
         "refused after {elapsed:?} for a {budget:?} wait"
     );
-    fs::write(marker(&fixture, "close"), b"").unwrap();
+    fs::write(fixture.marker("close"), b"").unwrap();
     wait_for_screen_text(fixture.created.session(), &["DIALOG_CLOSED"]);
     thread::sleep(Duration::from_millis(200));
     assert!(
@@ -339,8 +317,8 @@ fn an_agent_prompt_reads_a_dialog_still_pending_in_the_pty_before_it_writes() {
     let expected = ProviderConversationIdentitySeed::new("codex", conversation_id).unwrap();
 
     fs::write(&hold, b"hold").unwrap();
-    fs::write(marker(&fixture, "open"), b"").unwrap();
-    wait_for_path(&marker(&fixture, "drawn"));
+    fs::write(fixture.marker("open"), b"").unwrap();
+    wait_for_path(&fixture.marker("drawn"));
     let mut surface = fixture.surface();
     let refused = surface
         .send_existing_idle_agent_prompt_confirmed(
@@ -354,7 +332,7 @@ fn an_agent_prompt_reads_a_dialog_still_pending_in_the_pty_before_it_writes() {
     surface.detach().unwrap();
 
     fs::remove_file(&hold).unwrap();
-    fs::write(marker(&fixture, "close"), b"").unwrap();
+    fs::write(fixture.marker("close"), b"").unwrap();
     wait_for_screen_text(fixture.created.session(), &["DIALOG_CLOSED"]);
     let mut surface = fixture.surface();
     surface
@@ -418,13 +396,13 @@ fn a_settle_that_stops_the_terminal_model_never_wedges_a_fenced_stop() {
             .unwrap(),
     )
     .unwrap();
-    let mut agent = writer(&fixture);
+    let mut agent = fixture.writer();
 
     // The provider writes while the output reader is held, then the guarded
     // send's settle reads those bytes and pauses before applying them.
     fs::write(&hold, b"hold").unwrap();
-    fs::write(marker(&fixture, "go"), b"").unwrap();
-    wait_for_path(&marker(&fixture, "written"));
+    fs::write(fixture.marker("go"), b"").unwrap();
+    wait_for_path(&fixture.marker("written"));
     fs::write(&fault, b"fail-next-mutation").unwrap();
     fs::write(pause.with_extension("arm"), b"arm").unwrap();
     let (send_done, send_finished) = mpsc::channel();

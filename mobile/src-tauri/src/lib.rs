@@ -49,6 +49,7 @@ pub mod shared_config;
 pub mod source_control;
 pub mod standalone;
 mod terminal_attach;
+mod unpair;
 
 use catalog::{CatalogEnum, DiscoveredSession, RemoteSession};
 use census::{CensusTarget, ProbeOutcome, ServerReport};
@@ -63,7 +64,7 @@ use relay::{RelayError, RelayTarget};
 use serde::Serialize;
 use server_store::{ServerDocument, ServerEntry, ServerStoreError};
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use tauri::{AppHandle, Manager};
 use terminal_attach::{AttachedSession, LiveAttach};
 
@@ -229,8 +230,9 @@ fn push_root(app: &AppHandle) -> Result<PathBuf, CommandError> {
     push_key::root_for(&own, &local).ok_or_else(|| error("The app folder has no name".into()))
 }
 
-/// The keypair this install pairs with, minted on first use and kept until a
-/// device reset takes the whole config directory with it.
+/// The keypair this install pairs with, minted on first use and kept until the
+/// last computer that knows it removes this phone ([`unpair::take_back_grant`])
+/// or a device reset takes the whole config directory with it.
 fn pairing_identity(app: &AppHandle) -> Result<device_key::DeviceKeypair, CommandError> {
     let stored = identity_store::pairing_identity(&key_root(app)?, || {
         device_key::generate(device_key::DEVICE_KEY_COMMENT)
@@ -251,6 +253,16 @@ fn key_root(app: &AppHandle) -> Result<PathBuf, CommandError> {
 /// 것도 전송도 다르고, 한쪽 형식이 바뀔 때 다른 쪽을 끌고 가지 않는다.
 fn hub_store_path(app: &AppHandle) -> Result<PathBuf, CommandError> {
     Ok(config_root(app)?.join(hub_store::HUB_STORE_FILE))
+}
+
+fn pairing_stores(app: &AppHandle) -> Result<unpair::PairingStores, CommandError> {
+    Ok(unpair::PairingStores {
+        servers: store_path(app)?,
+        keys: key_root(app)?,
+        hubs: hub_store_path(app)?,
+        layouts: layout_store_path(app)?,
+        push: push_root(app)?,
+    })
 }
 
 /// 노트북 사이드바의 묶음을 기억하는 파일. 허브 목록(`hubs.json`)과 다른 파일인
@@ -491,6 +503,7 @@ async fn add_ssh_host(app: AppHandle, draft: SshHostDraft) -> Result<SshHostAdde
         // this phone never wrote; the empty value is what the detail screen
         // reads as "the laptop did not say", and no laptop was here.
         attach_key_confinement: server_store::KeyConfinement(String::new()),
+        granted_by: Vec::new(),
     };
     let guard = device_reset::mutation_guard(generation)?;
     let keys = key_root(&app)?;
@@ -1049,6 +1062,7 @@ async fn hub_probe(
         let attempt = PairFromScanAttempt {
             scanned: payload,
             device_label,
+            granted_by: Some(probe.id.clone()),
             generation,
         };
         match pair_from_scan_attempt(app.clone(), attempt).await {
@@ -1077,12 +1091,13 @@ async fn hub_open(app: AppHandle, id: String) -> Result<HubProbe, CommandError> 
         Ok(probe) => probe,
         Err(refusal) => {
             // 컴퓨터가 이 기기를 취소했다. 이것만은 네트워크 실패가 아니라
-            // 답이다 — 저쪽은 이 기기를 모른다고 말했고, 그 말이 사실이면
-            // 짝짓기가 준 것들은 전부 죽은 자물쇠다. 지우지 않으면 폰은 열리지
+            // 답이다 — 저쪽은 이 기기를 모른다고 말했고, 그 말이 사실이면 그
+            // 컴퓨터가 준 것들은 전부 죽은 자물쇠다. 지우지 않으면 폰은 열리지
             // 않는 서버 목록을 계속 들고 있고, 사용자가 보는 것은 "지웠는데도
             // 남아 있는 화면" 이다.
             if refusal.code == hub_client::HubClientError::Refused.code() {
-                forget_pairing_grant(&app, &id, generation)?;
+                let _guard = device_reset::mutation_guard(generation)?;
+                unpair::take_back_grant(&pairing_stores(&app)?, &id)?;
             }
             return Err(refusal);
         }
@@ -1119,41 +1134,6 @@ pub(crate) fn remember_push_registration(
             eprintln!("Could not remember a computer's push registration: {error}");
         }
     }
-}
-
-/// 취소된 짝짓기가 이 기기에 남긴 것을 전부 버린다.
-///
-/// 버리는 것: 그 허브 항목, 짝짓기가 심어 준 서버들과 그 키, 그리고 이 설치의
-/// 짝짓기 신원. 남는 것: 사람이 직접 적어 넣은 서버. 그것은 노트북이 준 적
-/// 없으므로 노트북이 거둬 갈 것도 아니다.
-///
-/// 신원까지 버리는 이유는 다음 짝짓기 때문이다. 노트북은 지문으로 한 폰을
-/// 알아보고 그 지문의 기록을 모두 거둔 참이므로, 같은 키로 다시 짝지으면 방금
-/// 지운 신원이 되살아난다. 새 키로 시작하는 것이 "기기 초기화한 폰" 과 같은
-/// 상태다.
-///
-/// The hub entry leaves through [`unpair_hub`], as a forget's does, so the
-/// push epoch rises with it (#660).
-fn forget_pairing_grant(
-    app: &AppHandle,
-    hub_id: &str,
-    generation: device_reset::ConfigGeneration,
-) -> Result<(), CommandError> {
-    let _guard = device_reset::mutation_guard(generation)?;
-    let keys = key_root(app)?;
-
-    let path = store_path(app)?;
-    let mut document = server_store::load(&path)?;
-    let granted = server_store::drop_paired(&mut document);
-    server_store::save(&path, &document)?;
-    for id in &granted {
-        identity_store::forget(&keys, id)?;
-    }
-
-    unpair_hub(&hub_store_path(app)?, &push_root(app)?, hub_id)?;
-
-    identity_store::forget_pairing_identity(&keys)?;
-    Ok(())
 }
 
 /// 세션 하나의 변경 목록. 화면이 그대로 그린다.
@@ -2617,9 +2597,10 @@ fn hub_list(app: AppHandle) -> Result<Vec<HubRow>, CommandError> {
 /// Alerts from that computer end too (#660). Before the entry goes, the
 /// computer is asked to stop sending them, best effort and briefly
 /// ([`push::stop_alerts_before_forget`]): an unreachable computer never holds
-/// up the forget. The removal then raises the push epoch ([`unpair_hub`]),
-/// and the screen's sync to the computers still paired carries it to the
-/// push service, which then refuses the grant the forgotten one may keep.
+/// up the forget. The removal then raises the push epoch
+/// ([`unpair::unpair_hub`]), and the screen's sync to the computers still
+/// paired carries it to the push service, which then refuses the grant the
+/// forgotten one may keep.
 #[tauri::command]
 async fn hub_forget(app: AppHandle, id: String) -> Result<bool, CommandError> {
     let generation = device_reset::current_generation();
@@ -2627,44 +2608,7 @@ async fn hub_forget(app: AppHandle, id: String) -> Result<bool, CommandError> {
         push::stop_alerts_before_forget(entry).await;
     }
     let _guard = device_reset::mutation_guard(generation)?;
-    let removed = unpair_hub(&hub_store_path(&app)?, &push_root(&app)?, &id)?;
-    if removed {
-        // 잊으라고 한 컴퓨터의 구조가 남아서 목록을 계속 묶으면 안 된다.
-        //
-        // 여기서 실패해도 오류가 아니다. 위에서 **이미 지웠고** 그것이 이 명령이
-        // 하기로 한 일이다. 캐시 한 줄 때문에 실패를 돌려주면 화면은 "못
-        // 지웠습니다" 를 말하고, 사용자는 이미 없는 것을 다시 지우려 한다.
-        if let Ok(layouts) = layout_store_path(&app) {
-            if let Ok(mut remembered) = layout_store::load_or_reset(&layouts) {
-                if layout_store::forget(&mut remembered, &id) {
-                    let _ = layout_store::save(&layouts, &remembered);
-                }
-            }
-        }
-    }
-    Ok(removed)
-}
-
-/// Takes computer `id` out of the paired store in `hubs`. `true` when it was
-/// there.
-///
-/// The push epoch in `push_root` rises first ([`push_key::supersede`]): a
-/// computer no longer paired keeps no grant to send this phone alerts, and
-/// an epoch that cannot rise keeps the computer listed rather than claim it
-/// was cut off. Every removal of a paired computer goes through here. Called
-/// under the device reset guard.
-fn unpair_hub(hubs: &Path, push_root: &Path, id: &str) -> Result<bool, CommandError> {
-    let mut document = hub_store::load(hubs)?;
-    if !document.hubs.iter().any(|entry| entry.id == id) {
-        return Ok(false);
-    }
-    push_key::supersede(push_root).map_err(|message| CommandError {
-        code: "push_epoch_failed".to_string(),
-        message,
-    })?;
-    hub_store::remove(&mut document, id);
-    hub_store::save(hubs, &document)?;
-    Ok(true)
+    unpair::unpair_hub(&pairing_stores(&app)?, &id)
 }
 
 /// 폰이 기억하고 있는 묶음 전체. 허브 id → 그 노트북의 사이드바 모양.
@@ -2986,6 +2930,8 @@ pub struct HubProbeSession {
 struct PairFromScanAttempt {
     scanned: String,
     device_label: String,
+    /// The computer whose QR carried this pairing ([`ServerEntry::granted_by`]).
+    granted_by: Option<String>,
     generation: device_reset::ConfigGeneration,
 }
 
@@ -3027,6 +2973,7 @@ async fn pair_from_scan(
         PairFromScanAttempt {
             scanned,
             device_label,
+            granted_by: None,
             generation: device_reset::current_generation(),
         },
     )
@@ -3040,6 +2987,7 @@ async fn pair_from_scan_attempt(
     let PairFromScanAttempt {
         scanned,
         device_label,
+        granted_by,
         generation,
     } = attempt;
     let invitation = pairing::parse_invitation(&scanned)?;
@@ -3064,7 +3012,10 @@ async fn pair_from_scan_attempt(
     })??;
 
     let keys = key_root(&app)?;
-    let entries: Vec<ServerEntry> = answer.usable().map(pairing::to_entry).collect();
+    let entries: Vec<ServerEntry> = answer
+        .usable()
+        .map(|host| pairing::to_entry(host, granted_by.as_deref()))
+        .collect();
     let guard = device_reset::mutation_guard(generation)?;
     for entry in &entries {
         // The one device key, written once per server id. The laptop appended
@@ -3317,68 +3268,6 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn paired(id: &str, label: &str) -> hub_store::HubEntry {
-        hub_store::HubEntry {
-            id: id.to_string(),
-            box_label: label.to_string(),
-            endpoint: "192.168.0.12:47823".to_string(),
-            fingerprint: id.to_string(),
-            token: "token-1".to_string(),
-            relay_endpoint: Some("relay.example:8787".to_string()),
-            server_id: Some("server-1".to_string()),
-            push_registration: Some(dure_hub_protocol::push::PUSH_REGISTRATION_VERSION),
-        }
-    }
-
-    /// #660: a forgotten computer keeps no grant. The push epoch rises
-    /// before its entry leaves the store, and an epoch that cannot rise
-    /// keeps the computer listed.
-    #[test]
-    fn unpairing_a_computer_raises_the_push_epoch_before_its_entry_goes() {
-        use dure_hub_protocol::push::PushPreference;
-        let root = tempfile::tempdir().unwrap();
-        let hubs = root.path().join("config").join(hub_store::HUB_STORE_FILE);
-        let push = root.path().join("push");
-        let [early, laptop, desktop] = [b"early".as_slice(), b"laptop", b"desktop"]
-            .map(dure_hub_protocol::fingerprint::of_der);
-        let mut document = hub_store::HubDocument::default();
-        for (id, label) in [
-            (&early, "Early"),
-            (&laptop, "Laptop"),
-            (&desktop, "Desktop"),
-        ] {
-            hub_store::upsert(&mut document, paired(id, label)).unwrap();
-        }
-        hub_store::save(&hubs, &document).unwrap();
-        let epoch = || push_key::PushKey::load_or_create(&push).unwrap().epoch();
-
-        // Before any alert was granted there is no epoch to raise.
-        assert!(!unpair_hub(&hubs, &push, "SHA256:unknown").unwrap());
-        assert!(unpair_hub(&hubs, &push, &early).unwrap());
-        assert!(!push.exists());
-
-        let mut key = push_key::PushKey::load_or_create(&push).unwrap();
-        key.prepare_grants(&push, PushPreference::All).unwrap();
-        assert_eq!(epoch(), 1);
-        assert!(unpair_hub(&hubs, &push, &laptop).unwrap());
-        assert_eq!(epoch(), 2);
-        let left: Vec<_> = hub_store::load(&hubs)
-            .unwrap()
-            .hubs
-            .into_iter()
-            .map(|entry| entry.id)
-            .collect();
-        assert_eq!(left, std::slice::from_ref(&desktop));
-        // A computer no longer listed raises nothing.
-        assert!(!unpair_hub(&hubs, &push, &laptop).unwrap());
-        assert_eq!(epoch(), 2);
-
-        std::fs::write(push.join("epoch"), b"seven").unwrap();
-        let refused = unpair_hub(&hubs, &push, &desktop).unwrap_err();
-        assert_eq!(refused.code, "push_epoch_failed");
-        assert_eq!(hub_store::load(&hubs).unwrap().hubs.len(), 1);
-    }
 
     /// A chat-owned agent reaches the screen as a row it opens on Chat, keyed
     /// by the agent id its layout seat uses, after the computer's sessions.

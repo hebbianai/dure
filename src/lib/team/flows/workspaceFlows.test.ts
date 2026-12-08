@@ -1,0 +1,175 @@
+import { describe, expect, it } from "vitest";
+import type { TeamWaitingJoin } from "@/lib/team/flows/flowsModel";
+import {
+	createClientId,
+	formatJoinCode,
+	inviteChannels,
+	invitesInOrder,
+	joinNeedsPerson,
+	joinStatusKey,
+	waitingInOrder,
+} from "@/lib/team/flows/workspaceFlows";
+import type { TeamListedConversation } from "@/lib/team/teamModel";
+import { noticeKey } from "@/lib/team/teamNotices";
+
+function listed(
+	id: string,
+	kind: "channel" | "dm",
+	granted: readonly string[],
+	name = id,
+): TeamListedConversation {
+	return {
+		conversation: { id, kind, visibility: "open", name, lastSeq: 0 },
+		lastReadSeq: 0,
+		unread: 0,
+		mentions: 0,
+		granted,
+	};
+}
+
+function waiting(
+	principal: string,
+	stage: TeamWaitingJoin["stage"],
+	expiresAtMs: number,
+): TeamWaitingJoin {
+	return {
+		principal,
+		displayName: principal,
+		handle: principal,
+		role: "member",
+		stage,
+		looksLike: [],
+		expiresAtMs,
+	};
+}
+
+describe("formatJoinCode", () => {
+	it("writes six digits as two groups of three, the way they are read out", () => {
+		expect(formatJoinCode("195113")).toBe("195 113");
+		expect(formatJoinCode("000042")).toBe("000 042");
+	});
+
+	it("leaves anything else as it came, so a broken code is never dressed up as one", () => {
+		expect(formatJoinCode("19511")).toBe("19511");
+		expect(formatJoinCode("19511x")).toBe("19511x");
+	});
+});
+
+describe("createClientId", () => {
+	const mint = () => "new";
+	it("keeps the last id for the same draft, so a retry names the same workspace", () => {
+		const last = { name: "Harbor", displayName: "Mina", clientId: "first" };
+		expect(
+			createClientId(last, { name: "Harbor", displayName: "Mina" }, mint),
+		).toBe("first");
+	});
+
+	it("makes a new id for a changed draft or a first send: that is another request", () => {
+		const last = { name: "Harbor", displayName: "Mina", clientId: "first" };
+		expect(
+			createClientId(last, { name: "Harbour", displayName: "Mina" }, mint),
+		).toBe("new");
+		expect(
+			createClientId(last, { name: "Harbor", displayName: "Mina K" }, mint),
+		).toBe("new");
+		expect(
+			createClientId(undefined, { name: "Harbor", displayName: "Mina" }, mint),
+		).toBe("new");
+	});
+});
+
+describe("inviteChannels", () => {
+	it("offers the channels the inviter can add a person to or join, by name, and never a direct conversation", () => {
+		const offered = inviteChannels([
+			listed("c-z", "channel", ["conversation.member.add"], "zeta"),
+			listed("c-a", "channel", ["conversation.join"], "alpha"),
+			listed(
+				"c-read",
+				"channel",
+				["conversation.read", "message.post"],
+				"read-only",
+			),
+			listed("d-1", "dm", ["conversation.member.add", "conversation.join"]),
+		]);
+		expect(offered.map((each) => each.conversation.id)).toEqual(["c-a", "c-z"]);
+	});
+});
+
+describe("lists", () => {
+	it("puts joins ready to admit first, then by the invite that ends soonest", () => {
+		const order = waitingInOrder([
+			waiting("answering-soon", "answered", 1),
+			waiting("ready-late", "ready", 9),
+			waiting("ready-soon", "ready", 2),
+		]);
+		expect(order.map((each) => each.principal)).toEqual([
+			"ready-soon",
+			"ready-late",
+			"answering-soon",
+		]);
+	});
+
+	it("lists open invites by the one that ends soonest", () => {
+		const order = invitesInOrder([
+			{ key: "b", role: "member", conversations: [], expiresAtMs: 9 },
+			{ key: "a", role: "owner", conversations: [], expiresAtMs: 3 },
+		]);
+		expect(order.map((each) => each.key)).toEqual(["a", "b"]);
+	});
+});
+
+describe("a join's line", () => {
+	it("asks for the person only while there is a number for them to read out", () => {
+		const code = { stage: "code", code: "195113", admitted: false } as const;
+		expect(joinNeedsPerson({ ...code, matched: false })).toBe(true);
+		expect(joinNeedsPerson({ ...code, matched: true })).toBe(false);
+		expect(joinNeedsPerson({ stage: "waiting" })).toBe(false);
+		expect(joinStatusKey({ ...code, matched: false })).toBe(
+			"team.flows.join.status.code",
+		);
+		expect(joinStatusKey({ ...code, matched: true })).toBe(
+			"team.flows.join.status.admitting",
+		);
+		expect(joinStatusKey({ stage: "ended", reason: "join_refused" })).toBe(
+			"team.flows.join.status.ended",
+		);
+	});
+});
+
+describe("the flows' reasons", () => {
+	it("says each refusal and app reason of the contract in words of its own", () => {
+		const reasons = [
+			"presence.cancelled",
+			"presence.failed",
+			"presence.unavailable",
+			"presence.unbound",
+			"link.malformed",
+			"link.newer",
+			"link.held",
+			"link.spent",
+			"link.expired",
+			"invite_used",
+			"invite_expired",
+			"join_refused",
+			"join.mismatch",
+			"join.silent",
+			"join.cancelled",
+			"commitment_mismatch",
+			"key_in_use",
+			"display_name.digits",
+			"display_name.long",
+			"invalid_invite.role",
+			"invalid_invite.conversations",
+			"organization.invites",
+			"frozen",
+			"feature_missing",
+			"hosting.backend",
+			"hosting.update",
+			"hosting.platform",
+		];
+		for (const reason of reasons)
+			expect(noticeKey(reason), reason).not.toBe(
+				noticeKey("an.unknown.reason"),
+			);
+	});
+});

@@ -67,17 +67,19 @@ export function createTerminalPresentationQueue<
 	let backgroundWarmupCommitted = false;
 	const readAdmissionRole = (): TerminalPresentationRole =>
 		presented ? options.readRole() : "ungated";
-	const commit = (attachment: Attachment, candidate: Candidate) => {
-		if (!options.isCurrent(attachment)) return false;
-		options.commit(attachment, candidate);
-		presented = true;
-		return true;
-	};
 	const cancel = (attachment?: Attachment) => {
 		if (attachment !== undefined && pending?.attachment !== attachment) return;
 		const retired = pending;
 		pending = null;
 		retired?.cancel();
+	};
+	/** Presents now, in place of whatever this attachment has waiting. */
+	const commit = (attachment: Attachment, candidate: Candidate) => {
+		cancel(attachment);
+		if (!options.isCurrent(attachment)) return false;
+		options.commit(attachment, candidate);
+		presented = true;
+		return true;
 	};
 	const enqueue = (
 		attachment: Attachment,
