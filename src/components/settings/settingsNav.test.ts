@@ -15,6 +15,7 @@ describe("settings navigation basic-mode folding", () => {
 			"providers",
 			"agentTooling",
 			"general",
+			"workspaces",
 			"environments",
 			"appearance",
 			"notifications",
