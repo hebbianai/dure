@@ -1110,6 +1110,48 @@ const READINGS = [
     ["ada", "mina"],
   ),
   reading(
+    "someone who had the reader's id and went signs nothing new",
+    "ada",
+    [
+      branch(held(1), [
+        [admits("mina", "ada", "owner", ANOTHER_ADA), "mina"],
+        [removes("mina", "ada", ANOTHER_ADA), "mina"],
+      ]),
+      branch(held(1), [
+        [admits("mina", "ada", "owner", ANOTHER_ADA), "mina"],
+        [admits("ada", "zoe", "member"), "adaDevice"],
+      ]),
+    ],
+    [1, 2],
+    ["mina"],
+    ["mina"],
+  ),
+  reading(
+    "the reader's own leave does not keep out someone else who gets that id",
+    "theo",
+    [held(5), branch(held(2), [[admits("mina", "theo", "member", ANOTHER_THEO), "mina"]])],
+    [1, 2, 3],
+    ["ada", "mina", "theo"],
+    ["ada", "mina"],
+  ),
+  reading(
+    "the reader's key under another id went, and does not come back there",
+    "theo",
+    [
+      branch(held(2), [
+        [admits("mina", "theo", "member", NEW_PERSON), "mina"],
+        [removes("mina", "theo", { principal: NEW_PERSON.principal }), "mina"],
+      ]),
+      branch(held(2), [
+        [admits("mina", "zoe", "member"), "mina"],
+        [admits("mina", "theo", "member", NEW_PERSON), "mina"],
+      ]),
+    ],
+    [1, 2, 3],
+    ["ada", "mina", "zoe"],
+    ["ada", "mina"],
+  ),
+  reading(
     "a removal without authority was never seen",
     "mina",
     [branch(held(4), [[removes("theo", "zoe"), "theo"]]), held(4)],
@@ -1363,6 +1405,13 @@ const REMOVALS = [
     held(4),
   ),
   proof("the same, as a proof", anotherTheo.slice(0, 3), "theo", anotherTheo[3], false, held(4)),
+  proof(
+    "a removal of the person's key under another id",
+    4,
+    "theo",
+    entryAfter(held(4), removes("mina", "theo", { principal: NEW_PERSON.principal }), "mina"),
+    false,
+  ),
   proof(
     "a removal after the person was let in again where the log had lost them",
     held(2),
