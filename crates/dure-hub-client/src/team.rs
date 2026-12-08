@@ -288,12 +288,24 @@ impl JoinRequest {
 }
 
 /// What a watch was told. Each holds its frame as the host wrote it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum WatchFrame {
     /// Something this watcher may read changed.
     Watched(Vec<u8>),
     /// Nothing did. It carries a newer cursor.
     Quiet(Vec<u8>),
+}
+
+/// Without the frame. It holds people's messages and the watch's cursor, and a
+/// `{:?}` ends up in a log.
+impl std::fmt::Debug for WatchFrame {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (name, frame) = match self {
+            Self::Watched(frame) => ("Watched", frame),
+            Self::Quiet(frame) => ("Quiet", frame),
+        };
+        write!(formatter, "{name}({} bytes)", frame.len())
+    }
 }
 
 /// The open stream of one organization's events.
@@ -388,6 +400,12 @@ impl WatchCloser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_watch_frame_is_printed_without_what_is_in_it() {
+        let frame = br#"{"frame":"quiet","cursor":"c-secret"}"#.to_vec();
+        assert_eq!(format!("{:?}", WatchFrame::Quiet(frame)), "Quiet(37 bytes)");
+    }
 
     #[test]
     fn a_caller_can_shorten_the_contracts_clocks_and_not_lengthen_them() {

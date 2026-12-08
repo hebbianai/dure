@@ -12,7 +12,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use dure_hub_client::team::WatchFrame;
-use dure_hub_client::Backoff;
+use dure_hub_client::{Backoff, HubClientError};
 use dure_hub_protocol::team::MAX_TEAM_SMALL_BYTES;
 use dure_team::frame::{Cursor, FromHost, ToHost};
 use dure_team::identity::Use;
@@ -27,8 +27,14 @@ pub enum WatchNews {
     /// The host's count, read as a watch opened, said this about the key.
     KeyUse(Use),
     /// What the watcher may see since its cursor: the host's `watched`
-    /// document. With `gap`, the app reads again what it shows.
+    /// document, without the cursor, which stays here. With `gap`, the app
+    /// reads again what it shows.
     Watched(Value),
+    /// The host closed the stream without a word (D0 3.4). It says nothing
+    /// about this device's standing, and the watch comes back at the
+    /// slowest pace. An app that hears it again and again says the host may
+    /// no longer serve this device (11); a stream that opens counts anew.
+    Silent,
 }
 
 /// Why a watch ended.
@@ -67,7 +73,7 @@ impl WatchStop {
         }
     }
 
-    fn stopped(&self) -> bool {
+    pub(super) fn stopped(&self) -> bool {
         self.lock().stopped
     }
 
@@ -110,8 +116,13 @@ impl WatchStop {
 enum Ended {
     /// Try again after the wait, at least as long as the host asked for.
     Again(Option<Duration>),
+    /// The host's silence: told, and tried again at the slowest pace.
+    Silent,
     For(WatchEnd),
 }
+
+/// The wait after a host's silence: the longest of the backoff (9.6).
+const AFTER_SILENCE: Duration = Duration::from_secs(60);
 
 impl DeviceClient {
     /// Watches `kept`'s organization until `stop` or the host ends it. Each
@@ -146,6 +157,10 @@ impl DeviceClient {
             }
             let asked_for = match self.watch_once(kept, stop, &mut cursor, &mut backoff, news) {
                 Ended::Again(asked_for) => asked_for,
+                Ended::Silent => {
+                    news(WatchNews::Silent);
+                    Some(AFTER_SILENCE)
+                }
                 Ended::For(end) => return end,
             };
             if stop.stopped() || !wait(backoff.next_wait(asked_for)) {
@@ -228,17 +243,15 @@ fn read(
     }
 }
 
-/// A `watched` frame's document and the cursor it carries.
+/// A `watched` frame's document, and the cursor taken out of it.
 fn watched(frame: &[u8]) -> Option<(Cursor, Option<Value>)> {
-    let FromHost::Watched { document } =
+    let FromHost::Watched { mut document } =
         serde_json::from_slice::<FromHost<Value, Value>>(frame).ok()?
     else {
         return None;
     };
-    let cursor = document
-        .get("cursor")?
-        .as_str()
-        .and_then(|text| Cursor::new(text).ok())?;
+    let cursor = document.as_object_mut()?.remove("cursor")?;
+    let cursor = cursor.as_str().and_then(|text| Cursor::new(text).ok())?;
     Some((cursor, Some(document)))
 }
 
@@ -260,6 +273,7 @@ fn ended_by(error: ClientError) -> Ended {
         // Nothing about this device's standing: the network, the relay, a
         // host that is away or wrote what it should not, or a write of this
         // device's own that may go through next time.
+        ClientError::Hub(HubClientError::Silent) => Ended::Silent,
         ClientError::Hub(_)
         | ClientError::Frame
         | ClientError::Record(RecordError::Io(_) | RecordError::Keystore(_)) => Ended::Again(None),

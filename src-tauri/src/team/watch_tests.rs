@@ -1,20 +1,32 @@
 use std::time::Duration;
 
-use dure_hub_client::HubClientError;
 use serde_json::json;
 
 use super::super::record::Progress;
 use super::super::test_host::*;
 use super::*;
 
-fn document(cursor: &str) -> Value {
-    json!({ "gap": false, "events": [], "cursor": cursor, "more": false })
+/// A `watched` document as the app is told it: without its cursor.
+fn document(seq: u64) -> Value {
+    json!({ "gap": false, "events": [], "more": false, "seq": seq })
+}
+
+/// A `watched` frame whose document is `document(seq)` and carries
+/// `cursor`.
+fn watched_at(cursor: &str, seq: u64) -> Result<WatchFrame, HubClientError> {
+    let mut document = document(seq);
+    document["cursor"] = json!(cursor);
+    Ok(WatchFrame::Watched(frame(
+        json!({ "frame": "watched", "document": document }),
+    )))
 }
 
 fn watched(cursor: &str) -> Result<WatchFrame, HubClientError> {
-    Ok(WatchFrame::Watched(frame(
-        json!({ "frame": "watched", "document": document(cursor) }),
-    )))
+    watched_at(cursor, cursor_number(cursor))
+}
+
+fn cursor_number(cursor: &str) -> u64 {
+    cursor.trim_start_matches("c-").parse().unwrap()
 }
 
 fn quiet(cursor: &str) -> Result<WatchFrame, HubClientError> {
@@ -117,9 +129,9 @@ fn a_watch_goes_on_from_the_newest_cursor_until_the_host_ends_it() {
         watched.news,
         [
             WatchNews::KeyUse(Use::Own),
-            WatchNews::Watched(document("c-1")),
+            WatchNews::Watched(document(1)),
             WatchNews::KeyUse(Use::Own),
-            WatchNews::Watched(document("c-3")),
+            WatchNews::Watched(document(3)),
         ]
     );
     assert_eq!(watched.waits.len(), 1);
@@ -275,10 +287,7 @@ fn a_stop_ends_an_open_stream_without_a_wait() {
     assert_eq!(end, WatchEnd::Stopped);
     assert_eq!(
         news,
-        [
-            WatchNews::KeyUse(Use::Own),
-            WatchNews::Watched(document("c-1"))
-        ]
+        [WatchNews::KeyUse(Use::Own), WatchNews::Watched(document(1))]
     );
 }
 
@@ -372,4 +381,65 @@ fn a_stream_that_went_quiet_too_long_goes_on_from_its_cursor() {
     assert_eq!(watched.end, WatchEnd::Refused(revoked()));
     assert_eq!(watched.waits.len(), 1);
     assert_eq!(cursors(&host), [None, Some("c-1".to_owned())]);
+}
+
+#[test]
+fn the_cursor_never_leaves_the_watch() {
+    let member = member();
+    let host = TestHost::new(&member.organizations, []);
+    host.then_watch(streams(1, vec![watched("c-1"), Err(refusal(revoked()))]));
+
+    let watched = watch(&member, &host, &WatchStop::default(), |_| true);
+    let told = format!("{:?}", watched.news);
+    assert!(!told.contains("c-1") && !told.contains("cursor"), "{told}");
+}
+
+#[test]
+fn a_silent_host_is_told_and_tried_again_at_the_slowest_pace() {
+    let member = member();
+    let host = TestHost::new(&member.organizations, []);
+    for _ in 0..2 {
+        host.then_watch(Step {
+            signs: true,
+            opened: None,
+            ended: Err(HubClientError::Silent),
+        });
+    }
+    host.then_watch(streams(3, vec![Err(refusal(revoked()))]));
+
+    let watched = watch(&member, &host, &WatchStop::default(), |_| true);
+    assert_eq!(watched.end, WatchEnd::Refused(revoked()));
+    assert_eq!(
+        watched.news,
+        [
+            WatchNews::Silent,
+            WatchNews::Silent,
+            WatchNews::KeyUse(Use::Own)
+        ]
+    );
+    assert_eq!(watched.waits.len(), 2);
+    assert!(
+        watched
+            .waits
+            .iter()
+            .all(|wait| *wait >= Duration::from_secs(60)),
+        "{:?}",
+        watched.waits
+    );
+}
+
+#[test]
+fn a_refusal_without_a_reason_is_the_host_breaking_the_contract() {
+    let member = member();
+    let host = TestHost::new(&member.organizations, []);
+    let no_reason = HubClientError::Refused(frame(
+        json!({ "frame": "refused", "document": { "why": "revoked" } }),
+    ));
+    host.then_watch(streams(1, vec![Err(no_reason)]));
+    host.then_watch(streams(2, vec![Err(refusal(revoked()))]));
+
+    let watched = watch(&member, &host, &WatchStop::default(), |_| true);
+    // Not the end: the watch came back, and only the real refusal ended it.
+    assert_eq!(watched.end, WatchEnd::Refused(revoked()));
+    assert_eq!(watched.waits.len(), 1);
 }
