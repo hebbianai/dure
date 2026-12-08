@@ -64,6 +64,9 @@ fn retrying(
     }
 }
 
+/// How soon a held watch notices that it may be let go.
+const LET_GO_WITHIN: Duration = Duration::from_millis(250);
+
 /// How a watch went while it was held.
 #[derive(Debug)]
 pub struct Held {
@@ -118,8 +121,9 @@ impl Watcher {
     }
 
     /// Keep the watch as an app does, writing `ping` every `every` and
-    /// reading what comes, for as long as `go_on` says. A `refused` frame
-    /// ends it, as the host's last word.
+    /// reading what comes, for as long as `go_on` says: it is asked at least
+    /// every [`LET_GO_WITHIN`]. A `refused` frame ends the watch, as the
+    /// host's last word.
     pub fn hold(&mut self, every: Duration, mut go_on: impl FnMut() -> bool) -> Held {
         let started = Instant::now();
         let mut last_frame = started;
@@ -137,7 +141,10 @@ impl Watcher {
             }
             let next_ping = Instant::now() + every;
             while let Some(left) = next_ping.checked_duration_since(Instant::now()) {
-                match self.session.poll(left) {
+                if !go_on() {
+                    break 'held None;
+                }
+                match self.session.poll(left.min(LET_GO_WITHIN)) {
                     Ok(Some(frame)) => {
                         longest_gap = longest_gap.max(last_frame.elapsed());
                         last_frame = Instant::now();
@@ -145,7 +152,7 @@ impl Watcher {
                             break 'held Some(format!("refused {code}"));
                         }
                     }
-                    Ok(None) => break,
+                    Ok(None) => {}
                     Err(ending) => break 'held Some(format!("{ending:?}")),
                 }
             }

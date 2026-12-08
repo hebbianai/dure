@@ -51,8 +51,11 @@ pub fn run(host: &dyn HostUnderTest, flood: Flood) -> Report {
     let flood_over = AtomicBool::new(false);
 
     let (held, members_reach, owner_reaches, dials) = thread::scope(|scope| {
-        // The watch pings all through the flood, as an app's does.
+        // The watch pings all through the flood, as an app's does, and is let
+        // go however this scope ends: a panic here must not leave the scope
+        // waiting for it.
         let flood_over = &flood_over;
+        let let_go = Raise(flood_over);
         let held = Watcher::open(host, &members[0]).map(|mut watcher| {
             scope.spawn(move || watcher.hold(clocks.ping, || !flood_over.load(Ordering::SeqCst)))
         });
@@ -71,7 +74,7 @@ pub fn run(host: &dyn HostUnderTest, flood: Flood) -> Report {
             .try_for_each(|attempt| attempt.join().expect("a member's attempt"));
         let dials = strangers.stop();
 
-        flood_over.store(true, Ordering::SeqCst);
+        drop(let_go);
         let held = held.map(|holding| holding.join().expect("the watch"));
         (held, members_reach, owner_reaches, dials)
     });
@@ -169,11 +172,27 @@ impl Strangers {
 
     /// Stop the flood and close its connections. Returns how many dials it
     /// made.
-    fn stop(self) -> usize {
+    fn stop(mut self) -> usize {
         self.stop.store(true, Ordering::SeqCst);
-        for thread in self.threads {
+        for thread in self.threads.drain(..) {
             let _ = thread.join();
         }
         self.dials.load(Ordering::SeqCst)
+    }
+}
+
+/// A flood that is dropped without [`Strangers::stop`] stops too.
+impl Drop for Strangers {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Raises its flag when dropped.
+struct Raise<'a>(&'a AtomicBool);
+
+impl Drop for Raise<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
     }
 }
