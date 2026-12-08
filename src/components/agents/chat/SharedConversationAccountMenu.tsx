@@ -10,10 +10,8 @@ import {
 import { DureLoader } from "@/components/ui/dure-loader";
 import { ToolbarControl } from "@/components/ui/toolbar-control";
 import type { SharedAgentConversationTarget } from "@/lib/agents/chat/sharedAgentConversation";
-import {
-	type SharedConversationAccount,
-	sharedConversationAccounts,
-} from "@/lib/agents/chat/sharedConversationAccounts";
+import { sharedConversationAccounts } from "@/lib/agents/chat/sharedConversationAccounts";
+import type { AccountChoices } from "@/lib/agents/registeredLoginAccounts";
 import { t } from "@/lib/i18n";
 import type { Provider } from "@/types";
 
@@ -40,7 +38,7 @@ export function SharedConversationAccountMenu({
 }) {
 	const localAccounts = useSharedConversationAccountsState();
 	const local = target.authority.target.source === "local";
-	const [accounts, setAccounts] = useState<SharedConversationAccount[]>();
+	const [accounts, setAccounts] = useState<AccountChoices>();
 	const [loadError, setLoadError] = useState(false);
 	const [revision, setRevision] = useState(0);
 	const [manageOpen, setManageOpen] = useState(false);
@@ -61,7 +59,9 @@ export function SharedConversationAccountMenu({
 			current = false;
 		};
 	}, [open, target, provider, localAccounts, revision]);
-	const choices = (accounts ?? []).map((account) => ({
+	// The conversation's account may be one login's other ID.
+	const current = selectedId && (accounts?.choiceOf(selectedId) ?? selectedId);
+	const choices = (accounts?.choices ?? []).map((account) => ({
 		...account,
 		dir: local
 			? localAccounts.find(
@@ -77,13 +77,13 @@ export function SharedConversationAccountMenu({
 				onOpenChange={onOpenChange}
 				provider={provider}
 				accounts={choices}
-				currentAccountId={selectedId}
+				currentAccountId={current}
 				localUsage={local}
 				hostName={local ? undefined : target.authority.profileId}
 				disabled={disabled || loadError}
 				loading={open && !accounts && !loadError}
 				onSwitch={(id) => {
-					if (id === selectedId) return;
+					if (id === current) return;
 					onSelect(
 						id,
 						id === null

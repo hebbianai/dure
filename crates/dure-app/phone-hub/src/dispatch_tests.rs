@@ -335,14 +335,36 @@ fn a_launch_in_a_folder_this_desktop_cannot_open_never_reaches_the_screen() {
 }
 
 /// A request this build cannot read gets the acknowledgement and then
-/// nothing: never the session list, which the phone would misread.
+/// nothing: never the session list, which the phone would misread. A paired
+/// phone's token does not act in a team organization, so a team kind gets no
+/// more from it.
 #[test]
-fn a_request_this_build_does_not_know_gets_nothing_after_the_ack() {
+fn a_request_this_build_does_not_answer_gets_nothing_after_the_ack() {
     let hub = TestHub::start(|services| services);
+    let organization_id = "org-1".to_string();
 
-    let mut stream = hub.ask(HubRequest::Unsupported);
-    let mut rest = Vec::new();
-    let _ = stream.read_to_end(&mut rest);
+    for request in [
+        HubRequest::Unsupported,
+        HubRequest::TeamQueryV1 {
+            organization_id: organization_id.clone(),
+        },
+        HubRequest::TeamCommandV1 {
+            organization_id: organization_id.clone(),
+            client_id: "client-1".into(),
+        },
+        HubRequest::TeamWatchV1 {
+            organization_id: organization_id.clone(),
+        },
+        HubRequest::TeamJoinV1 { organization_id },
+    ] {
+        let mut stream = hub.ask(request.clone());
+        let mut rest = Vec::new();
+        let _ = stream.read_to_end(&mut rest);
 
-    assert!(rest.is_empty(), "{} bytes followed the ack", rest.len());
+        assert!(
+            rest.is_empty(),
+            "{request:?}: {} bytes followed",
+            rest.len()
+        );
+    }
 }

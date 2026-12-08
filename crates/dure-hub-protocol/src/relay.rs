@@ -66,6 +66,15 @@ pub enum RelayRole {
     /// 흐름 제어와 헤드오브라인 차단이 생기고, 그 순간 릴레이는 바이트
     /// 라우터가 아니라 프로토콜을 아는 참여자가 된다.
     HubData,
+    /// A hub that will not serve a connection the relay announced, naming it
+    /// by its `connection_id`. Holding that id is the right to decline, as it
+    /// is the right to accept.
+    ///
+    /// The relay then answers the waiting client
+    /// [`RelayUnavailable::Busy`] at once. A relay that does not know the role
+    /// drops this hello and the client gets [`RelayUnavailable::Timeout`], as
+    /// it does from a hub that says nothing.
+    HubDecline,
     /// 붙으려는 폰.
     Client,
 }
@@ -77,7 +86,8 @@ pub struct RelayHello {
     pub role: RelayRole,
     /// 어느 기계를 찾는가/어느 기계인가.
     pub server_id: String,
-    /// [`RelayRole::HubData`] 일 때만. 릴레이가 control 로 알려 준 값.
+    /// [`RelayRole::HubData`] 와 [`RelayRole::HubDecline`] 일 때만. 릴레이가
+    /// control 로 알려 준 값.
     #[serde(default)]
     pub connection_id: Option<String>,
 }
@@ -262,6 +272,25 @@ mod tests {
             frame::read(&mut framed.as_slice(), MAX_RELAY_FRAME_BYTES).expect("reads");
         assert_eq!(decoded.connection_id.as_deref(), Some("conn-1"));
         assert_eq!(decoded.role, RelayRole::HubData);
+    }
+
+    /// A relay from before the role can't read the hello, so it closes that
+    /// connection and leaves the waiting client to its timeout.
+    #[test]
+    fn a_relay_that_predates_declining_does_not_read_it_as_another_role() {
+        #[derive(Debug, Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        enum EarlierRole {
+            HubControl,
+            HubData,
+            Client,
+        }
+        let role = serde_json::to_value(RelayRole::HubDecline).unwrap();
+        assert_eq!(role, "hub_decline");
+        assert!(serde_json::from_value::<EarlierRole>(role).is_err());
+        for known in ["hub_control", "hub_data", "client"] {
+            assert!(serde_json::from_value::<EarlierRole>(known.into()).is_ok());
+        }
     }
 
     /// 옛 인사에 `connection_id` 가 없어도 읽힌다 — `#[serde(default)]` 가 그

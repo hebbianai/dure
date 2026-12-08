@@ -920,7 +920,8 @@ SSH app project, run the printed command on its owning host, or run the printed
 `dure profiles add ID --host APP_SSH_HOST_ID` to use a Dure backend already running
 there as `--backend ID`; it installs nothing and stops if none answers. On a Linux
 host, `dure backend install ID --host APP_SSH_HOST_ID` installs this CLI's release
-there first, then pins the same profile and lists what the host still misses. An app host
+there first, then pins the same profile and lists what the host still misses. It also
+starts the backend when the host boots, or says what to run there for that. An app host
 ID is not a backend profile ID. The app project ID is never a schedule project selector.
 `split` creates the pane through the app's existing correlated transaction.
 
