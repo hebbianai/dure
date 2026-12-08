@@ -210,6 +210,41 @@ fn ask_git_status(phone: &TestHub) -> HubGitStatusResult {
     .unwrap()
 }
 
+fn ask_file_diff(phone: &TestHub) -> HubFileDiffResult {
+    dure_hub_protocol::file_diff::read(&mut phone.ask(HubRequest::FileDiff {
+        session_id: "session-1".into(),
+        path: "src/main.rs".into(),
+        commit: None,
+    }))
+    .unwrap()
+}
+
+fn start_an_agent(phone: &TestHub) -> HubStartAgentResult {
+    dure_hub_protocol::start_agent::read(&mut phone.ask(HubRequest::StartAgent {
+        target_id: "space-1".into(),
+        kind_id: "claude".into(),
+        action_id: "press-1".into(),
+        use_worktree: true,
+        branch: None,
+    }))
+    .unwrap()
+}
+
+fn ask_accounts(phone: &TestHub) -> HubSessionAccountResult {
+    dure_hub_protocol::session_account::read(&mut phone.ask(HubRequest::SessionAccountsV1 {
+        session_id: "session-1".into(),
+    }))
+    .unwrap()
+}
+
+fn mute_an_agent(phone: &TestHub) -> HubAgentSettingResult {
+    dure_hub_protocol::agent_setting::read(&mut phone.ask(HubRequest::SetAgentSettingV1 {
+        agent_id: "agent-1".into(),
+        setting: AgentSetting::NotificationsMuted { muted: true },
+    }))
+    .unwrap()
+}
+
 /// The question the screen got, checked for its kind and its time: what is
 /// left of the kind's deadline once the hub had the stream.
 fn question(told: &Receiver<Asked>, kind: &str, deadline: Duration) -> Value {
@@ -241,13 +276,7 @@ fn every_kind_only_the_screen_answers_reaches_it_and_comes_back() {
     assert_eq!(asked["session_id"], "session-1");
     assert_eq!(asked["intent"], "read");
 
-    let diff = dure_hub_protocol::file_diff::read(&mut phone.ask(HubRequest::FileDiff {
-        session_id: "session-1".into(),
-        path: "src/main.rs".into(),
-        commit: None,
-    }))
-    .unwrap();
-    assert_eq!(diff, file_diff());
+    assert_eq!(ask_file_diff(phone), file_diff());
     let asked = question(
         &told,
         HubFileDiffResult::PREFIX,
@@ -255,15 +284,7 @@ fn every_kind_only_the_screen_answers_reaches_it_and_comes_back() {
     );
     assert_eq!(asked["path"], "src/main.rs");
 
-    let started = dure_hub_protocol::start_agent::read(&mut phone.ask(HubRequest::StartAgent {
-        target_id: "space-1".into(),
-        kind_id: "claude".into(),
-        action_id: "press-1".into(),
-        use_worktree: true,
-        branch: None,
-    }))
-    .unwrap();
-    assert_eq!(started, start_agent());
+    assert_eq!(start_an_agent(phone), start_agent());
     let asked = question(
         &told,
         HubStartAgentResult::PREFIX,
@@ -271,12 +292,7 @@ fn every_kind_only_the_screen_answers_reaches_it_and_comes_back() {
     );
     assert_eq!(asked["action_id"], "press-1");
 
-    let accounts =
-        dure_hub_protocol::session_account::read(&mut phone.ask(HubRequest::SessionAccountsV1 {
-            session_id: "session-1".into(),
-        }))
-        .unwrap();
-    assert_eq!(accounts, session_account());
+    assert_eq!(ask_accounts(phone), session_account());
     let asked = question(
         &told,
         HubSessionAccountResult::PREFIX,
@@ -284,13 +300,7 @@ fn every_kind_only_the_screen_answers_reaches_it_and_comes_back() {
     );
     assert_eq!(asked["session_id"], "session-1");
 
-    let setting =
-        dure_hub_protocol::agent_setting::read(&mut phone.ask(HubRequest::SetAgentSettingV1 {
-            agent_id: "agent-1".into(),
-            setting: AgentSetting::NotificationsMuted { muted: true },
-        }))
-        .unwrap();
-    assert_eq!(setting, agent_setting());
+    assert_eq!(mute_an_agent(phone), agent_setting());
     let asked = question(
         &told,
         HubAgentSettingResult::PREFIX,
@@ -371,13 +381,10 @@ fn a_kind_the_screen_does_not_answer_is_undeliverable_at_once() {
         answer: Box::new(|_, stream| screen::answer_round_trip(stream, |_, _| git_status())),
     });
     let started = Instant::now();
-    let diff = dure_hub_protocol::file_diff::read(&mut linked.phone.ask(HubRequest::FileDiff {
-        session_id: "session-1".into(),
-        path: "src/main.rs".into(),
-        commit: None,
-    }))
-    .unwrap();
-    assert_eq!(diff, HubFileDiffResult::undeliverable());
+    assert_eq!(
+        ask_file_diff(&linked.phone),
+        HubFileDiffResult::undeliverable()
+    );
     assert!(
         started.elapsed() < Duration::from_secs(1),
         "{:?}",
@@ -391,13 +398,15 @@ fn a_kind_the_screen_does_not_answer_is_undeliverable_at_once() {
 fn with_no_screen_every_kind_is_undeliverable_at_once() {
     let linked = Linked::new();
     assert!(!linked.link.attached());
+    let phone = &linked.phone;
     let started = Instant::now();
+    assert_eq!(ask_git_status(phone), HubGitStatusResult::undeliverable());
+    assert_eq!(ask_file_diff(phone), HubFileDiffResult::undeliverable());
+    assert_eq!(start_an_agent(phone), HubStartAgentResult::undeliverable());
+    assert_eq!(ask_accounts(phone), HubSessionAccountResult::undeliverable());
+    assert_eq!(mute_an_agent(phone), HubAgentSettingResult::undeliverable());
     assert_eq!(
-        ask_git_status(&linked.phone),
-        HubGitStatusResult::undeliverable()
-    );
-    assert_eq!(
-        stage(&linked.phone, &staged_file()),
+        stage(phone, &staged_file()),
         SessionFileResult::undeliverable()
     );
     assert!(
