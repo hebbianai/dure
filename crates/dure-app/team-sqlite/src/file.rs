@@ -12,6 +12,7 @@ use rusqlite::config::DbConfig;
 use rusqlite::{Connection, MAIN_DB, OpenFlags, TransactionBehavior, params};
 
 use crate::error::StoreError;
+use crate::member;
 use crate::row;
 use crate::statement as sql;
 
@@ -23,15 +24,20 @@ const APPLICATION_ID: i64 = 0x4472_546d;
 /// What takes the file from each version to the next. A new file runs all
 /// of them. One that has shipped is never changed: the next change to the
 /// tables is another entry.
-const MIGRATIONS: &[&str] = &[include_str!("schema.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("schema.sql"),
+    include_str!("member/schema.sql"),
+];
 
-/// Makes the file for a new organization. A file that exists but holds
-/// nothing is one whose making was interrupted, and is made now.
-pub(crate) fn create(
+/// Makes the file for a new organization, with `first` writing what it
+/// holds from the start in the same step as its tables. When `first` says
+/// no, nothing is kept, and the file holds nothing. A file that exists but
+/// holds nothing is one whose making was interrupted, or said no to, and is
+/// made now.
+pub(crate) fn create<T, No>(
     directory: &Path,
-    organization: &OrgId,
-    facts: &OrganizationFacts,
-) -> Result<Connection, StoreError> {
+    first: impl FnOnce(&Connection) -> Result<Result<T, No>, StoreError>,
+) -> Result<Result<(Connection, T), No>, StoreError> {
     let path = directory.join(FILE);
     reserve(&path)?;
     let mut connection = connect(&path)?;
@@ -39,15 +45,24 @@ pub(crate) fn create(
         return Err(StoreError::Exists);
     }
     take(&connection, &path)?;
-    migrate(&mut connection, 0, |connection| {
+    Ok(migrate(&mut connection, 0, first)?.map(|made| (connection, made)))
+}
+
+/// What a new organization holds when it is stored with no more than what
+/// the policy needs to know of it.
+pub(crate) fn organization(
+    organization: &OrgId,
+    facts: &OrganizationFacts,
+) -> impl FnOnce(&Connection) -> Result<Result<(), std::convert::Infallible>, StoreError> {
+    move |connection| {
         let values = params![
             organization.as_str(),
             row::name(&facts.kind)?,
             facts.person.as_ref().map(|person| person.as_str()),
         ];
-        sql::FOUND_ORGANIZATION.write_one(connection, values)
-    })?;
-    Ok(connection)
+        sql::FOUND_ORGANIZATION.write_one(connection, values)?;
+        Ok(Ok(()))
+    }
 }
 
 /// Opens the file of `organization`, and no other.
@@ -77,7 +92,9 @@ pub(crate) fn open(directory: &Path, organization: &OrgId) -> Result<Connection,
     // Nothing is written to open a file that is up to date, so one opens
     // on a disk with nothing free.
     if version < known {
-        migrate(&mut connection, version, |_| Ok(()))?;
+        let up_to_date: Result<(), std::convert::Infallible> =
+            migrate(&mut connection, version, |_| Ok(Ok(())))?;
+        let Ok(()) = up_to_date;
     }
     Ok(connection)
 }
@@ -137,7 +154,7 @@ fn connect(path: &Path) -> Result<Connection, StoreError> {
     connection.pragma_update(None, "locking_mode", "EXCLUSIVE")?;
     connection.pragma_update(None, "foreign_keys", true)?;
     // Each statement is prepared once, for as long as the file is open.
-    connection.set_prepared_statement_cache_capacity(sql::ALL.len());
+    connection.set_prepared_statement_cache_capacity(sql::ALL.len() + member::statement::ALL.len());
     Ok(connection)
 }
 
@@ -182,18 +199,22 @@ pub(crate) fn forget(connection: &Connection) -> Result<(), StoreError> {
 }
 
 /// Brings the tables from `version` to the newest, with `then` in the same
-/// transaction: a file is at one version, whole, or at the one before.
-fn migrate(
+/// transaction: a file is at one version, whole, or at the one before. When
+/// `then` says no, the file stays as it was.
+fn migrate<T, No>(
     connection: &mut Connection,
     version: i64,
-    then: impl FnOnce(&Connection) -> Result<(), StoreError>,
-) -> Result<(), StoreError> {
+    then: impl FnOnce(&Connection) -> Result<Result<T, No>, StoreError>,
+) -> Result<Result<T, No>, StoreError> {
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     for step in MIGRATIONS.iter().skip(version as usize) {
         transaction.execute_batch(step)?;
     }
     transaction.pragma_update(None, "application_id", APPLICATION_ID)?;
     transaction.pragma_update(None, "user_version", MIGRATIONS.len() as i64)?;
-    then(&transaction)?;
-    Ok(transaction.commit()?)
+    let made = then(&transaction)?;
+    if made.is_ok() {
+        transaction.commit()?;
+    }
+    Ok(made)
 }

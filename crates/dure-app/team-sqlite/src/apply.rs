@@ -10,6 +10,7 @@ use dure_team::resource::{ResourceRef, Scope};
 use rusqlite::{Connection, params};
 
 use crate::error::StoreError;
+use crate::member;
 use crate::row::{self, bound};
 use crate::statement as sql;
 
@@ -114,6 +115,17 @@ impl Writer<'_> {
                 ];
                 sql::COUNT.write_one(self.connection, values)
             }
+            Change::Found(_)
+            | Change::AddPerson { .. }
+            | Change::AddDevice(_)
+            | Change::CertifyDevice(_)
+            | Change::Record { .. }
+            | Change::Supersede { .. }
+            | Change::AddInvite { .. }
+            | Change::PutInvite(_)
+            | Change::SetJoin { .. }
+            | Change::TurnAway(_)
+            | Change::Forget(_) => member::write(self.connection, self.organization, change),
             Change::Log { at_ms, happened } => self.log(*at_ms, happened),
             Change::Audit(entry) => self.audit(entry),
             // An alert is no record. Whoever sends alerts is told of it with
