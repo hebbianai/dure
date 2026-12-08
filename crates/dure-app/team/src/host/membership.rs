@@ -133,12 +133,11 @@ impl Draft<'_> {
             .principal(with)
             .ok_or(Refusal::UnknownPrincipal)?;
         let shared = self.host.conversation_ref(via);
+        let now_ms = self.context.now_ms;
         if !self.allows(actor, action::CONVERSATION_READ, &shared)
-            || !self.allows(
-                &self.host.standing(with),
-                action::CONVERSATION_READ,
-                &shared,
-            )
+            || !self
+                .host
+                .may(with, action::CONVERSATION_READ, &shared, now_ms)
         {
             return Err(Refusal::NotShared);
         }
@@ -228,7 +227,7 @@ impl Draft<'_> {
     fn may(&self, person: &PrincipalId, name: &'static str) -> bool {
         let organization = self.host.organization_ref();
         self.host
-            .may(person, action::of(name), &organization, self.context.now_ms)
+            .may(person, name, &organization, self.context.now_ms)
     }
 
     pub(super) fn leave(

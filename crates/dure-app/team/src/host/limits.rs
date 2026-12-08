@@ -5,7 +5,7 @@ use super::decide::Draft;
 use super::{Change, Refusal, Reply};
 use crate::admission::{
     Admission, Counter, CounterKey, Limit, LimitPlace, LimitSpec, admit, check_limit, count_after,
-    kibibytes, spec_of,
+    spec_of,
 };
 use crate::id::{LimitKind, PrincipalId, ResourceId};
 use crate::names::action;
@@ -58,7 +58,7 @@ impl Draft<'_> {
     /// The limit on the files kept for `member`.
     pub(super) fn storage_gate(&self, spec: &'static LimitSpec, member: &PrincipalId) -> Gate {
         Gate {
-            existing: Some(kibibytes(self.host.facts.stored_bytes(member))),
+            existing: Some(self.host.facts.stored_kibibytes(member)),
             ..self.gate(spec, Some(member), None)
         }
     }

@@ -224,6 +224,8 @@ pub enum HomeRefusal {
     /// Only the backend says this, on its own: a person's client does not
     /// send it through.
     BackendOnly,
+    /// What the agent wrote is longer than a message may be.
+    TooLong,
 }
 
 /// One thing for the home's store to write.

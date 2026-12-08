@@ -951,3 +951,42 @@ fn whoever_may_not_read_a_conversation_learns_nothing_of_its_messages() {
         assert_eq!(world.run("prn-mina", edit), Err(Refusal::UnknownMessage));
     }
 }
+
+#[test]
+fn seating_and_unseating_ask_before_they_look() {
+    let mut world = World::harbor();
+    world.channel("prn-mina", "general", Visibility::Open);
+    world.channel("prn-mina", "plans", Visibility::Private);
+    world.join("prn-theo", "general");
+    world.join("prn-zoe", "general");
+    world
+        .open_dm("prn-mina", "dm-mina-zoe", &principal("prn-zoe"), "general")
+        .expect("opened");
+    let bot = world.register("prn-theo", "bot", None);
+    let lead = world.register("prn-mina", "lead", None);
+    let written = world.host.written();
+
+    // Theo seats his bot where he has no leave to: a private channel he
+    // is not in, a direct conversation of two other people, and a
+    // conversation that does not exist. Each is refused him alike. Told
+    // apart, they would say what is there and what kind of thing it is.
+    let denied = Err(Refusal::Denied(DenyReason::NoGrant));
+    for id in ["plans", "dm-mina-zoe", "nowhere"] {
+        assert_eq!(world.seat("prn-theo", id, &bot), denied, "{id}");
+    }
+    // Taking an agent out asks whose agent it is before the seat is
+    // looked for. Mina's lead has no seat anywhere, and Theo is told he
+    // may not, not that there was nothing to do.
+    for id in ["general", "plans", "dm-mina-zoe", "nowhere"] {
+        let unseat = Command::UnseatAgent {
+            conversation: conversation(id),
+            agent: lead.clone(),
+        };
+        assert_eq!(
+            world.run("prn-theo", unseat),
+            Err(Refusal::Denied(DenyReason::Reserved)),
+            "{id}"
+        );
+    }
+    assert_eq!(world.host.written(), written);
+}

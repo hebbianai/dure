@@ -92,8 +92,9 @@ impl Link<'_> {
         now_ms: i64,
     ) -> Result<Reply, LinkRefusal> {
         let caller = self.agent_caller(agent, now_ms)?;
+        let command = outgoing(command).map_err(LinkRefusal::Home)?;
         self.host
-            .run(self.policy, &caller, &outgoing(command))
+            .run(self.policy, &caller, &command)
             .map_err(LinkRefusal::Host)
     }
 

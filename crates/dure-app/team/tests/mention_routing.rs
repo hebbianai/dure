@@ -10,7 +10,7 @@ use dure_team::host::{Acting, Answer, Command, HostFacts, Query, Refusal, Reply,
 use dure_team::id::PrincipalId;
 use dure_team::memory::LinkRefusal;
 use dure_team::policy::DenyReason;
-use support::world::{NOW, World, agent, caller_at, conversation, principal};
+use support::world::{NOW, World, agent, caller, caller_at, conversation, principal};
 
 /// Harbor with a private channel that Mina and Theo are in, and three
 /// agents: Mina's `lead` and `reviewer`, and Theo's `bot`.
@@ -326,11 +326,23 @@ fn only_an_agent_s_own_backend_settles_its_deliveries() {
     };
 
     let at_home = caller_at("prn-mina", "home-mina");
-    assert_eq!(
-        world.run("prn-theo", settle.clone()),
-        Err(Refusal::Denied(DenyReason::Reserved))
-    );
-    // Nor does its owner from anywhere but the backend it runs on.
+    // A delivery to someone else's agent is as unknown to Theo as one
+    // that was never made: which there are is not his to learn, from his
+    // device or from his backend.
+    let never = Command::Settle {
+        delivery: dure_team::id::DeliveryId::new("dlv-never").expect("valid"),
+        settlement: Settlement::Taken,
+    };
+    for theo in [caller("prn-theo"), caller_at("prn-theo", "home-theo")] {
+        for command in [&settle, &never] {
+            assert_eq!(
+                world.host.run(&world.policy, &theo, command),
+                Err(Refusal::UnknownDelivery)
+            );
+        }
+    }
+    // Nor does its owner settle it from anywhere but the backend it runs
+    // on. She is told so: it is hers.
     assert_eq!(
         world.run("prn-mina", settle.clone()),
         Err(Refusal::WrongHome)
@@ -531,21 +543,18 @@ fn a_backend_names_only_a_delivery_that_went_to_its_own_person_s_agents() {
         ..caller_at("prn-theo", "home-theo")
     };
 
-    assert_eq!(
-        world
-            .host
-            .clone()
-            .run(&world.policy, &forged(Some(hers)), &post),
-        Err(Refusal::DeliveryNotYours)
-    );
+    // It is refused as a delivery that was never made is: which there are
+    // is not his backend's to learn.
     let unknown = dure_team::id::DeliveryId::new("dlv-never").expect("valid");
-    assert_eq!(
-        world
-            .host
-            .clone()
-            .run(&world.policy, &forged(Some(unknown)), &post),
-        Err(Refusal::UnknownDelivery)
-    );
+    for named in [hers, unknown] {
+        assert_eq!(
+            world
+                .host
+                .clone()
+                .run(&world.policy, &forged(Some(named)), &post),
+            Err(Refusal::UnknownDelivery)
+        );
+    }
     // Naming none, the bot speaks for Theo and nobody else.
     assert_eq!(
         world.host.run(&world.policy, &forged(None), &post),

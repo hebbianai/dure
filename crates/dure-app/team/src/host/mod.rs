@@ -44,7 +44,7 @@ pub use search::{Hits, MAX_SEARCH_BYTES, MAX_SEARCHED, SearchCursor};
 pub use watch::{Event, MAX_BEHIND, Sent, Watched};
 
 use crate::id::{Action, OrgId, PrincipalId, ResourceId};
-use crate::names::kind;
+use crate::names::{action, kind};
 use crate::policy::{AccessRequest, Actor, Allowance, Context, Decision, Policy, authorize};
 use crate::resource::{ResourceRef, Scope};
 
@@ -121,15 +121,44 @@ impl Host<'_> {
         self.decision(actor, action, resource, context).is_allowed()
     }
 
-    /// Whether `principal` may do `action` on `resource` at `now_ms`,
-    /// asked about what they are and not about a request of theirs: as
-    /// themselves, and as if they had confirmed it. It is the evaluator
-    /// that answers, so a row that has run out, a standing that has ended
-    /// and what a role requires count as they do for anyone.
+    /// Whether `actor` may do `name` on `resource`, on any device of
+    /// theirs when the actor names none: asked about someone as they are,
+    /// not as one request of theirs came in.
+    ///
+    /// It is the evaluator that answers each time. So a row that has run
+    /// out, a standing that has ended, a device that was revoked and what
+    /// a role requires count as they do for anyone, and a row bound to
+    /// some of their devices is theirs all the same.
+    fn allows_anywhere(
+        &self,
+        actor: &Actor,
+        name: &'static str,
+        resource: &ResourceRef,
+        context: &Context,
+    ) -> bool {
+        let devices = match actor.device {
+            Some(_) => Vec::new(),
+            None => self.facts.devices_of(&actor.principal, MAX_DEVICES_ASKED),
+        };
+        std::iter::once(actor.device.clone())
+            .chain(devices.into_iter().map(Some))
+            .any(|device| {
+                let on = Actor {
+                    device,
+                    ..actor.clone()
+                };
+                self.allows(&on, action::of(name), resource, context)
+            })
+    }
+
+    /// Whether `principal` may do `name` on `resource` at `now_ms`, asked
+    /// about what they are and not about a request of theirs: as
+    /// themselves, as if they had confirmed it, on any device of theirs
+    /// ([`Host::allows_anywhere`]).
     fn may(
         &self,
         principal: &PrincipalId,
-        action: Action,
+        name: &'static str,
         resource: &ResourceRef,
         now_ms: i64,
     ) -> bool {
@@ -137,6 +166,9 @@ impl Host<'_> {
             now_ms,
             attested: true,
         };
-        self.allows(&self.standing(principal), action, resource, &confirmed)
+        self.allows_anywhere(&self.standing(principal), name, resource, &confirmed)
     }
 }
+
+/// The most devices of one person that a question about them is asked on.
+const MAX_DEVICES_ASKED: usize = 8;

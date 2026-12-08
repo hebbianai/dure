@@ -1,7 +1,7 @@
 {
   "about": {
     "cases": "What admission answers for a limit, what was counted, how many more are asked for, and the time. `after` is the counter to store once they were accepted.",
-    "reach": "Whose reach to other people's agents (`member.mentions`) one delivery to an agent uses, given who sent the message and who owns the agent. `uses` is null when it uses nobody's."
+    "reach": "Who pays for one delivery to an agent, given who sent the message, the person whose backend sent it (`sending`: its author, or the owner of the agent that wrote it) and who owns the agent. `pays` is null when nobody does. `from` is `mentions` when the request is wholly the sending person's own (`member.mentions`) and `relays` when their agent sends on someone else's request (`member.relays`). The person whose request a message says it is never pays for being named."
   },
   "cases": [
     {
@@ -143,50 +143,65 @@
     {
       "name": "a person's own message to someone else's agent uses their reach",
       "sender": { "author": "prn-theo", "kind": "person", "requester": "prn-theo", "through": [] },
+      "sending": "prn-theo",
       "agentOwner": "prn-mina",
-      "uses": "prn-theo"
+      "pays": { "who": "prn-theo", "from": "mentions" }
     },
     {
-      "name": "a person's message to their own agent uses nobody's",
+      "name": "a person's message to their own agent costs nobody",
       "sender": { "author": "prn-mina", "kind": "person", "requester": "prn-mina", "through": [] },
+      "sending": "prn-mina",
       "agentOwner": "prn-mina",
-      "uses": null
+      "pays": null
     },
     {
       "name": "a member's agent, working for the member, uses the member's reach",
       "sender": { "author": "prn-bot", "kind": "agent", "requester": "prn-theo", "through": ["prn-theo"] },
+      "sending": "prn-theo",
       "agentOwner": "prn-mina",
-      "uses": "prn-theo"
+      "pays": { "who": "prn-theo", "from": "mentions" }
     },
     {
-      "name": "an owner's agents among themselves use nobody's",
+      "name": "an owner's agents among themselves cost nobody",
       "sender": { "author": "prn-lead", "kind": "agent", "requester": "prn-mina", "through": ["prn-mina"] },
+      "sending": "prn-mina",
       "agentOwner": "prn-mina",
-      "uses": null
+      "pays": null
     },
     {
-      "name": "an agent working on someone else's request uses that person's reach, not its owner's",
+      "name": "an agent working on someone else's request uses its owner's relays, not that person's reach",
       "sender": { "author": "prn-bot", "kind": "agent", "requester": "prn-zoe", "through": ["prn-theo"] },
+      "sending": "prn-theo",
       "agentOwner": "prn-mina",
-      "uses": "prn-zoe"
+      "pays": { "who": "prn-theo", "from": "relays" }
     },
     {
-      "name": "an owner's request that comes back through someone else's agent uses the owner's reach",
+      "name": "an owner's request that comes back through someone else's agent is that agent's owner's relay",
       "sender": { "author": "prn-bot", "kind": "agent", "requester": "prn-mina", "through": ["prn-theo"] },
+      "sending": "prn-theo",
       "agentOwner": "prn-mina",
-      "uses": "prn-mina"
+      "pays": { "who": "prn-theo", "from": "relays" }
     },
     {
-      "name": "and still does once it is back among the owner's own agents",
+      "name": "and once it is back among the owner's own agents it is the owner's relay: it is no longer wholly theirs",
       "sender": { "author": "prn-lead", "kind": "agent", "requester": "prn-mina", "through": ["prn-theo", "prn-mina"] },
+      "sending": "prn-mina",
       "agentOwner": "prn-mina",
-      "uses": "prn-mina"
+      "pays": { "who": "prn-mina", "from": "relays" }
+    },
+    {
+      "name": "an agent relaying to another agent of its own owner uses that owner's relays",
+      "sender": { "author": "prn-bot", "kind": "agent", "requester": "prn-mina", "through": ["prn-theo"] },
+      "sending": "prn-theo",
+      "agentOwner": "prn-theo",
+      "pays": { "who": "prn-theo", "from": "relays" }
     },
     {
       "name": "an agent nobody is known to own is nobody's own",
       "sender": { "author": "prn-mina", "kind": "person", "requester": "prn-mina", "through": [] },
+      "sending": "prn-mina",
       "agentOwner": null,
-      "uses": "prn-mina"
+      "pays": { "who": "prn-mina", "from": "mentions" }
     }
   ]
 }

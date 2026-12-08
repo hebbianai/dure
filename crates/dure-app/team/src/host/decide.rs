@@ -333,9 +333,7 @@ impl Draft<'_> {
     fn settle(&mut self, delivery: &DeliveryId, settlement: Settlement) -> Result<Reply, Refusal> {
         let found = self
             .host
-            .facts
-            .delivery(delivery)
-            .ok_or(Refusal::UnknownDelivery)?;
+            .delivery_of(Some(&self.caller.principal), delivery)?;
         self.host.represents(self.caller, &found.principal)?;
         if settlement == Settlement::Unknown {
             return Err(Refusal::Unsupported);
