@@ -98,7 +98,8 @@ pub enum Unverified {
     UnknownDevice,
     /// The author did not sign the device's certificate.
     Device,
-    /// The message and its version contradict each other.
+    /// The message and its version contradict each other, or it stands in a
+    /// channel of a visibility this build does not know.
     NoForm,
     /// The device did not sign this message as it stands.
     Signature,

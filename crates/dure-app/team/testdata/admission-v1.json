@@ -142,14 +142,14 @@
   "reach": [
     {
       "name": "a person's own message to someone else's agent uses their reach",
-      "sender": { "author": "prn-theo", "kind": "person", "requester": "prn-theo" },
+      "sender": { "author": "prn-theo", "kind": "person", "requester": "prn-theo", "through": [] },
       "sending": "prn-theo",
       "agentOwner": "prn-mina",
       "pays": { "who": "prn-theo", "from": "mentions" }
     },
     {
       "name": "a person's message to their own agent costs nobody",
-      "sender": { "author": "prn-mina", "kind": "person", "requester": "prn-mina" },
+      "sender": { "author": "prn-mina", "kind": "person", "requester": "prn-mina", "through": [] },
       "sending": "prn-mina",
       "agentOwner": "prn-mina",
       "pays": null
@@ -198,7 +198,7 @@
     },
     {
       "name": "an agent nobody is known to own is nobody's own",
-      "sender": { "author": "prn-mina", "kind": "person", "requester": "prn-mina" },
+      "sender": { "author": "prn-mina", "kind": "person", "requester": "prn-mina", "through": [] },
       "sending": "prn-mina",
       "agentOwner": null,
       "pays": { "who": "prn-mina", "from": "mentions" }

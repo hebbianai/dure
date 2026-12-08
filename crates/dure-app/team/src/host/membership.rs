@@ -3,42 +3,85 @@
 use super::decide::Draft;
 use super::{Change, Refusal, Reply};
 use crate::conversation::{Conversation, ConversationKind, Visibility, check_name, dm_parties};
-use crate::id::{PrincipalId, PrincipalKind, ResourceId};
+use crate::id::{ClientId, PrincipalId, PrincipalKind, ResourceId, RoleName};
 use crate::names::{action, role};
 use crate::policy::{Actor, SetRef, Subject};
 use crate::resource::ResourceRef;
 
 impl Draft<'_> {
-    /// Makes `member` a member, and a moderator when the organization lets
-    /// them moderate the conversations they are in.
-    fn admit_member(&mut self, member: &Actor, on: &ResourceRef) -> Result<(), Refusal> {
-        self.grant_to(&member.principal, role::CONVERSATION_MEMBER, on)?;
-        if self.allows(
-            member,
-            action::CONVERSATION_MODERATE,
-            &self.host.organization_ref(),
-        ) {
-            self.grant_to(&member.principal, role::CONVERSATION_MODERATOR, on)?;
+    /// The role a person holds in a conversation someone else puts them
+    /// in: a member's when they take part in the organization's
+    /// conversations, and a viewer's when they only view the organization.
+    /// So nobody gains by being added, or written to, what the
+    /// organization did not give them.
+    fn place_of(&self, person: &PrincipalId) -> &'static str {
+        if self.takes_part(person) {
+            role::CONVERSATION_MEMBER
+        } else {
+            role::CONVERSATION_VIEWER
         }
-        Ok(())
+    }
+
+    /// Gives `person` the place in a direct conversation that the
+    /// organization gives them now, in place of the one they had when it
+    /// was opened. So someone written to while they only viewed the
+    /// organization writes there once they take part in it, and someone
+    /// who no longer does reads only. Someone who has no place in the
+    /// organization any more is given none.
+    fn place_again(&mut self, person: &PrincipalId, dm: &ResourceRef) -> Result<(), Refusal> {
+        if !self.may(person, action::ORGANIZATION_READ) {
+            return Ok(());
+        }
+        let place = self.place_of(person);
+        if self.holds(person, place, dm) {
+            return Ok(());
+        }
+        self.revoke(
+            person,
+            &[role::CONVERSATION_MEMBER, role::CONVERSATION_VIEWER],
+            dm,
+        );
+        self.grant_to(person, place, dm)
     }
 
     pub(super) fn create_channel(
         &mut self,
         actor: &Actor,
-        id: &ResourceId,
         name: &str,
         visibility: Visibility,
+        client_id: &ClientId,
     ) -> Result<Reply, Refusal> {
         let organization = self.host.organization_ref();
         self.allow(actor, action::CONVERSATION_CREATE, &organization)?;
-        check_name(name).map_err(Refusal::InvalidName)?;
-        if self.host.facts.conversation(id).is_some() {
-            return Err(Refusal::IdTaken);
+        if visibility == Visibility::Unknown {
+            return Err(Refusal::Unsupported);
         }
+        // Sending the same request twice makes one channel. Under the same
+        // name for the request, anything else is a mistake.
+        let made = self
+            .host
+            .facts
+            .conversation_by_client(&actor.principal, client_id);
+        if let Some(made) = made {
+            let same = self.host.facts.conversation(&made).is_some_and(|found| {
+                found.name.as_deref() == Some(name) && found.visibility == visibility
+            });
+            return if same {
+                Ok(Reply::Conversation { id: made })
+            } else {
+                Err(Refusal::ClientIdReused)
+            };
+        }
+        check_name(name).map_err(|why| Refusal::InvalidName(why.into()))?;
         if self.host.facts.channel_named(name).is_some() {
             return Err(Refusal::NameTaken);
         }
+        let id = &self.ids.conversation();
+        self.changes.push(Change::Requested {
+            by: actor.principal.clone(),
+            client_id: client_id.clone(),
+            conversation: id.clone(),
+        });
         self.changes.push(Change::PutConversation(Conversation {
             id: id.clone(),
             kind: ConversationKind::Channel,
@@ -49,7 +92,27 @@ impl Draft<'_> {
             purged_through: 0,
         }));
         let channel = self.host.conversation_ref(id);
-        self.admit_member(actor, &channel)?;
+        self.grant_to(&actor.principal, role::CONVERSATION_MEMBER, &channel)?;
+        // Whoever the organization lets moderate does so in every
+        // conversation they are a member of. That is one row here for each
+        // role that lets them, read when it is asked: nothing is copied
+        // when someone joins, and nothing is left when their standing in
+        // the organization changes.
+        let moderates = action::of(action::CONVERSATION_MODERATE);
+        let moderating: Vec<RoleName> = self
+            .host
+            .policy
+            .roles()
+            .filter(|(_, role)| role.actions.contains(&moderates))
+            .map(|(name, _)| name.clone())
+            .collect();
+        for role in moderating {
+            let set = SetRef {
+                object: organization.clone(),
+                role,
+            };
+            self.grant(Subject::Set(set), role::CONVERSATION_MODERATOR, &channel)?;
+        }
         if visibility == Visibility::Open {
             // What an open channel gives the organization: its own rows, on
             // itself, for the organization's members and viewers.
@@ -70,7 +133,6 @@ impl Draft<'_> {
     pub(super) fn open_dm(
         &mut self,
         actor: &Actor,
-        id: &ResourceId,
         with: &PrincipalId,
         via: &ResourceId,
     ) -> Result<Reply, Refusal> {
@@ -80,11 +142,17 @@ impl Draft<'_> {
         }
         let parties = dm_parties(&actor.principal, with);
         if let Some(existing) = self.host.facts.dm_between(&parties) {
-            // The agents above an agent may have changed since: opening its
-            // conversation again seats those that manage it now.
+            // What put its parties there may have changed since. Opening
+            // it again seats the agents that manage an agent now, and
+            // gives each person the place the organization gives them now.
+            let dm = self.host.conversation_ref(&existing);
             if self.is_agent(with) {
-                let dm = self.host.conversation_ref(&existing);
                 self.seat_under_managers(actor, with, &dm, true)?;
+            }
+            for party in &parties {
+                if self.is_person(party) {
+                    self.place_again(party, &dm)?;
+                }
             }
             return Ok(Reply::Conversation { id: existing });
         }
@@ -102,9 +170,7 @@ impl Draft<'_> {
         {
             return Err(Refusal::NotShared);
         }
-        if self.host.facts.conversation(id).is_some() {
-            return Err(Refusal::IdTaken);
-        }
+        let id = &self.ids.conversation();
         self.changes.push(Change::PutConversation(Conversation {
             id: id.clone(),
             kind: ConversationKind::Dm,
@@ -117,7 +183,9 @@ impl Draft<'_> {
         let dm = self.host.conversation_ref(id);
         self.grant_to(&actor.principal, role::CONVERSATION_MEMBER, &dm)?;
         if peer.kind.is(PrincipalKind::PERSON) {
-            self.grant_to(with, role::CONVERSATION_MEMBER, &dm)?;
+            // Someone who only views the organization reads what is
+            // written to them, and gains nothing a member has.
+            self.grant_to(with, self.place_of(with), &dm)?;
         } else if peer.kind.is(PrincipalKind::AGENT) {
             // Only its owner writes to an agent directly: seating asks
             // that of each agent it seats. The agents that manage it are
@@ -141,14 +209,13 @@ impl Draft<'_> {
         }
         let channel = self.host.conversation_ref(conversation);
         if !self.holds(&actor.principal, role::CONVERSATION_MEMBER, &channel) {
-            self.admit_member(actor, &channel)?;
+            self.grant_to(&actor.principal, role::CONVERSATION_MEMBER, &channel)?;
         }
         Ok(Reply::Done)
     }
 
-    /// Puts `person` in a channel its actor is a member of. Whoever takes
-    /// part in the organization's conversations comes in as a member;
-    /// whoever only views the organization comes in reading only.
+    /// Puts `person` in a channel its actor is a member of, as what they
+    /// are in the organization ([`Draft::place_of`]).
     pub(super) fn add_member(
         &mut self,
         actor: &Actor,
@@ -171,12 +238,9 @@ impl Draft<'_> {
         if !self.may(person, action::ORGANIZATION_READ) {
             return Err(Refusal::NotInOrganization);
         }
-        if self.takes_part(person) {
-            if !self.holds(person, role::CONVERSATION_MEMBER, &channel) {
-                self.admit_member(&self.host.standing(person), &channel)?;
-            }
-        } else if !self.holds(person, role::CONVERSATION_VIEWER, &channel) {
-            self.grant_to(person, role::CONVERSATION_VIEWER, &channel)?;
+        let place = self.place_of(person);
+        if !self.holds(person, place, &channel) {
+            self.grant_to(person, place, &channel)?;
         }
         Ok(Reply::Done)
     }
@@ -208,11 +272,7 @@ impl Draft<'_> {
         // Every row that put them there: whoever leaves reads no more.
         self.revoke(
             &actor.principal,
-            &[
-                role::CONVERSATION_MEMBER,
-                role::CONVERSATION_VIEWER,
-                role::CONVERSATION_MODERATOR,
-            ],
+            &[role::CONVERSATION_MEMBER, role::CONVERSATION_VIEWER],
             &channel,
         );
         Ok(Reply::Done)

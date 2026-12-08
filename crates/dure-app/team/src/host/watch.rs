@@ -6,6 +6,8 @@
 
 use std::collections::BTreeMap;
 
+use serde::{Deserialize, Serialize};
+
 use super::log::{Happened, LogEntry};
 use super::{Host, HostFacts};
 use crate::conversation::{Conversation, Message, Reaction};
@@ -19,7 +21,12 @@ use crate::policy::{Actor, Context, MAX_PAGE};
 pub const MAX_BEHIND: u64 = 1_000;
 
 /// One thing a watcher is told.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(
+    tag = "event",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
 pub enum Event {
     /// A conversation as it is now: new to the watcher, or changed.
     Conversation(Conversation),
@@ -47,16 +54,22 @@ pub enum Event {
         conversation: ResourceId,
         principal: PrincipalId,
     },
+    /// Something a newer host told of that this build does not know. A
+    /// watcher passes over it.
+    #[serde(other)]
+    Unknown,
 }
 
 /// An event, and the log entry it tells of.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Sent {
     pub seq: u64,
     pub event: Event,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Watched {
     /// Whether entries after the watcher's cursor were passed over: it was
     /// too far behind, or ahead of a log that began again. Whatever it

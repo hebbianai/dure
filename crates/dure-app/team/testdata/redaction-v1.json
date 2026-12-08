@@ -640,6 +640,45 @@
       "text": "password=hunter2hunter2 and token=hunter3hunter3",
       "redacted": "password=[redacted] and token=[redacted]",
       "found": ["secret_assignment"]
+    },
+    {
+      "name": "a text given within a secret without a space",
+      "text": "{\"token\":{\"password\":\"correct horse battery\"},\"x\":1}",
+      "redacted": "{\"token\":[redacted]\"},\"x\":1}",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a value beside a comparison",
+      "text": "isSecret: question.isSecret === true,",
+      "redacted": "isSecret: [redacted] === true,",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a long text behind a label that never ends",
+      "text": "-----BEGIN PRIVATE KEY and then no dashes no dashes no dashes no dashes no dashes no dashes no dashes no dashes no dashes no dashes no dashes no dashes ",
+      "found": []
+    },
+    {
+      "name": "a token without its closing quote that runs into the next name",
+      "text": "password=\"sk-a1B2c3D4e5F6g7H8token=\"correct-horse-battery\"",
+      "redacted": "password=\"[redacted]\"",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a key block with quotes in it that a name is given",
+      "text": "private_key = \"-----BEGIN PRIVATE KEY-----\" + \"MIIEvQIBADANBg\" + \"-----END PRIVATE KEY-----\"",
+      "redacted": "private_key = \"[redacted]\"",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a text that explains key blocks",
+      "text": "The parser looks for `-----BEGIN ` first and then asks whether the label behind it says PRIVATE KEY, and reads up to the next `-----` if so.\n\nThe rest is as it was.",
+      "found": []
+    },
+    {
+      "name": "a message set under a bare name in brackets",
+      "text": "errors[password] = \"Password is too short\";",
+      "found": []
     }
   ]
 }

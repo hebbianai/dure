@@ -9,6 +9,7 @@
 mod admit;
 mod agents;
 mod asked;
+mod audit;
 mod command;
 mod decide;
 mod deliver;
@@ -27,7 +28,10 @@ mod search;
 mod staged;
 mod watch;
 
-pub use command::{Acting, Caller, Change, Command, IdSource, Outcome, Refusal, Reply, Settlement};
+pub use audit::{AuditPage, Request, witnessed};
+pub use command::{
+    Acting, Caller, Change, Command, IdSource, Outcome, Refusal, Reply, Settlement, Why,
+};
 pub use decide::decide;
 pub use deliver::{Deliver, Dispatch, dispatch};
 pub use facts::HostFacts;

@@ -51,6 +51,7 @@ names!(
         AGENT_REPRESENT = "agent.represent",
         ORGANIZATION_MANAGE = "organization.manage",
         ORGANIZATION_READ = "organization.read",
+        AUDIT_READ = "audit.read",
     ]
 );
 
@@ -95,6 +96,7 @@ names!(
         AGENT_REACTIONS = "agent.reactions",
         MEMBER_MENTIONS = "member.mentions",
         MEMBER_RELAYS = "member.relays",
+        MEMBER_CHANGES = "member.changes",
         MEMBER_ALERTS = "member.alerts",
         MEMBER_RELAY_ALERTS = "member.relay_alerts",
         AGENT_INCOMING = "agent.incoming",
