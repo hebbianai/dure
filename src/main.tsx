@@ -143,6 +143,11 @@ if (import.meta.env.DEV) {
 			probe.runProgramStatusSpacesProbe(),
 		);
 	}
+	if (qaParams.has("qaContentSecurityPolicy")) {
+		void import("./qa/contentSecurityPolicy").then((probe) =>
+			probe.runContentSecurityPolicyProbe(),
+		);
+	}
 	if (qaParams.has("qaStorageSettings")) {
 		void import("./qa/storageSettings").then((probe) =>
 			probe.runStorageSettingsProbe(),
@@ -382,6 +387,27 @@ if (import.meta.env.DEV && qaParams.has("qaProjectRepository")) {
 } else if (import.meta.env.DEV && qaParams.has("qaSpacesPaneMove")) {
 	import("./qa/spacesPaneMove")
 		.then(({ SpacesPaneMoveQaRoot }) => root.render(<SpacesPaneMoveQaRoot />))
+		.catch((error) => renderEntryFailure(error));
+} else if (import.meta.env.DEV && qaParams.has("qaTeamChannels")) {
+	Promise.all([import("./qa/teamChannels"), import("./qa/teamChannelsFixture")])
+		.then(([{ TeamChannelsQaRoot }, { teamChannelsScenario }]) =>
+			root.render(
+				<TeamChannelsQaRoot
+					scenario={teamChannelsScenario(qaParams.get("qaTeamChannels"))}
+				/>,
+			),
+		)
+		.catch((error) => renderEntryFailure(error));
+} else if (import.meta.env.DEV && qaParams.has("qaTeamFlows")) {
+	Promise.all([import("./qa/teamFlows"), import("./qa/teamFlowsFixture")])
+		.then(([{ TeamFlowsQaRoot }, { teamFlowsSeed }]) =>
+			root.render(
+				<TeamFlowsQaRoot
+					seed={teamFlowsSeed(qaParams.get("qaTeamFlows"))}
+					dialog={qaParams.get("dialog")}
+				/>,
+			),
+		)
 		.catch((error) => renderEntryFailure(error));
 } else if (import.meta.env.DEV && qaParams.has("qaRepositoryQuickStart")) {
 	import("./qa/repositoryQuickStart")

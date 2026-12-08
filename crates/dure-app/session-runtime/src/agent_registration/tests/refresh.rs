@@ -123,7 +123,7 @@ async fn cancellation_after_reopen_retires_unpublished_refresh_targets() {
 
 #[tokio::test]
 #[ignore = "requires DURE_QA_HMUX_RUNTIME and the isolated Hmux process guardian"]
-async fn failed_refresh_keeps_the_live_source_and_its_agent_claim() {
+async fn failed_refresh_keeps_the_agent_claim_of_the_source_it_stopped() {
     let fixture = Fixture::new(true).await;
     let registered = fixture.register("refresh-failure").await.unwrap();
     let source = ready(
@@ -162,9 +162,11 @@ async fn failed_refresh_keeps_the_live_source_and_its_agent_claim() {
         ),
         "missing provider must fail: {result:?}"
     );
+    // Refresh stops the source before it starts the target, so a target that
+    // cannot start leaves the source stopped. The agent keeps its claim.
     assert_eq!(
         probe_local_process_generation(&source_process).unwrap(),
-        LocalProcessGenerationStatus::Live
+        LocalProcessGenerationStatus::Absent
     );
     assert_eq!(fixture.claims(), 1);
     assert_eq!(

@@ -645,26 +645,7 @@ fn launch_managed_with_handoff_and_lineage(
             let reconciled = managed_create_reconcile::reconcile_for_same_create_retry(
                 &discovery_root,
                 &identity,
-                |host_process| {
-                    if !reusable_managed_session(
-                        &discovery_root,
-                        &request,
-                        Some(host_process),
-                        ManagedReadyWait::Immediate,
-                    )
-                    .map_err(|error| error.to_string())?
-                    {
-                        return Ok(None);
-                    }
-                    managed_receipt(
-                        &request,
-                        discovery_root.clone(),
-                        ManagedCreateOutcome::Reused,
-                        Some(host_process),
-                    )
-                    .map(Some)
-                    .map_err(|error| error.to_string())
-                },
+                |host_process| released_ready_receipt(&discovery_root, &request, host_process),
             )?;
             return match reconciled {
                 managed_create_reconcile::ManagedCreateRetryReconcile::Completed(receipt) => {
@@ -795,6 +776,33 @@ fn launch_managed_with_handoff_and_lineage(
     let completed = create_intent.complete(&receipt)?;
     inject_managed_create_fault("after_create_ledger_completed_before_broker_receipt");
     Ok(completed)
+}
+
+/// The receipt of a released managed create whose exact Host got Ready, as
+/// a retry of the same create recovers it. `None` while it is not Ready.
+fn released_ready_receipt(
+    discovery_root: &Path,
+    request: &ManagedCreateRequest,
+    host_process: &ProcessDescriptor,
+) -> std::result::Result<Option<ManagedCreateReceipt>, String> {
+    if !reusable_managed_session(
+        discovery_root,
+        request,
+        Some(host_process),
+        ManagedReadyWait::Immediate,
+    )
+    .map_err(|error| error.to_string())?
+    {
+        return Ok(None);
+    }
+    managed_receipt(
+        request,
+        discovery_root.to_path_buf(),
+        ManagedCreateOutcome::Reused,
+        Some(host_process),
+    )
+    .map(Some)
+    .map_err(|error| error.to_string())
 }
 
 fn managed_receipt(

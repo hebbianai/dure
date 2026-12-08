@@ -17,6 +17,7 @@ export const PUSH_GATE_SCOPES = Object.freeze([
   "frontend",
   "hmux-core",
   "hmux-mobile-compat",
+  "hub-client",
   "hub-protocol",
   "mobile-rust",
   "mobile-web",
@@ -446,18 +447,23 @@ function scopesForKnownPath(path) {
   }
   // The phone and the hub both link this, and it is the only definition of the
   // bytes between them — so a change here has to gate both consumers, not just
-  // its own tests: the hub (crates/dure-app/phone-hub) and the desktop that
-  // hosts it. It does not reach hmux: the crate deliberately depends on
-  // nothing from that workspace.
+  // its own tests: the hub (crates/dure-app/phone-hub), the desktop that
+  // hosts it, and the shared hub client. It does not reach hmux: the crate
+  // deliberately depends on nothing from that workspace.
   if (path.startsWith("crates/dure-hub-protocol/")) {
-    return ["app-core", "desktop", "hub-protocol", "mobile-rust", "relay"];
+    return ["app-core", "desktop", "hub-client", "hub-protocol", "mobile-rust", "relay"];
+  }
+  // No product links the hub client yet, so its own suite is the whole
+  // consumer set. Each crate that links it adds its gate here.
+  if (path.startsWith("crates/dure-hub-client/")) {
+    return ["hub-client"];
   }
   // The relay is a separately deployed service and no shipped product code
-  // links it. The phone hub crate does take it as a *dev*-dependency: its
-  // relay dialer is tested against a real relay rather than a stand-in, so a
-  // change here can break that suite without touching the hub at all.
+  // links it. The phone hub and the hub client do take it as a
+  // *dev*-dependency: both dial a real relay in their tests rather than a
+  // stand-in, so a change here can break either suite on its own.
   if (path.startsWith("crates/dure-relay/")) {
-    return ["app-core", "relay"];
+    return ["app-core", "hub-client", "relay"];
   }
   // The feedback intake is a separately deployed service too, and unlike the
   // relay no crate takes it even as a dev-dependency — nothing in this

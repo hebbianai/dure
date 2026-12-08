@@ -2,15 +2,15 @@
 // <DURE_HOME>/backend/hub-runs/ so `dure diagnostics` can say how long the
 // current hub has been up and how the previous one ended.
 
-import { lstatSync, readdirSync, readFileSync } from "node:fs";
+import { readdirSync } from "node:fs";
 import { join } from "node:path";
+import { iso, processId, readOwnerJson, text, time } from "./owner-record.mjs";
 import { processExists } from "./process-exists.mjs";
 
 export const HUB_LAUNCH_REASON_ENVIRONMENT = "DURE_HUB_LAUNCH_REASON";
 const HUB_RUNS_DIRECTORY = "hub-runs";
 
 const RECORD_SCHEMA_VERSION = 1;
-const MAX_RECORD_BYTES = 16 * 1024;
 const MAX_RECORDS = 64;
 const RECORD_NAME = /^run-\d{13}-\d{1,10}\.json$/;
 const EXIT_CAUSES = new Set(["shutdown", "error", "signal", "panic", "unrecorded"]);
@@ -21,37 +21,6 @@ const LAUNCH_REASONS = new Set([
   "activation_recovery",
   "unspecified",
 ]);
-
-function readOwnerJson(pathname) {
-  try {
-    const stat = lstatSync(pathname);
-    if (
-      !stat.isFile() ||
-      stat.size > MAX_RECORD_BYTES ||
-      (stat.mode & 0o077) !== 0 ||
-      (typeof process.getuid === "function" && stat.uid !== process.getuid())
-    ) {
-      return null;
-    }
-    return JSON.parse(readFileSync(pathname, "utf8"));
-  } catch {
-    return null;
-  }
-}
-
-function text(value, maximum = 512) {
-  return typeof value === "string" && value.length > 0
-    ? value.slice(0, maximum).replace(/[\u0000-\u001f\u007f]/g, " ")
-    : null;
-}
-
-function time(value) {
-  return Number.isSafeInteger(value) && value >= 0 ? value : null;
-}
-
-function processId(value) {
-  return Number.isSafeInteger(value) && value > 0 ? value : null;
-}
 
 function normalizePanic(value) {
   if (!value || typeof value !== "object") return null;
@@ -194,10 +163,6 @@ export function formatDuration(milliseconds) {
   if (hours > 0) return `${hours}h ${minutes}m`;
   if (minutes > 0) return `${minutes}m ${seconds % 60}s`;
   return `${seconds}s`;
-}
-
-function iso(milliseconds) {
-  return new Date(milliseconds).toISOString();
 }
 
 function describeExit(exit) {

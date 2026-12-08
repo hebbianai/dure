@@ -1,0 +1,134 @@
+// What the Channels view says when something did not go through: a
+// delivery an agent did not get, a post the host refused or limited, and
+// what a draft's mentions will not reach. Each is one row of a table keyed
+// by the core's open names, so a new reason is a row, and a reason this
+// build does not know still says something true.
+import type {
+	PrincipalId,
+	TeamAgentLiveState,
+	TeamChannelsSnapshot,
+	TeamOutcome,
+} from "@/lib/team/teamModel";
+
+/** The reason a request gets when its host could not be reached. */
+const UNAVAILABLE = "unavailable";
+import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
+
+/** A delivery's reason (a limit name, or what became of it) → its words.
+ * The tables here are keyed by the host's words, so they are Maps: a plain
+ * object would answer for `constructor` or `toString` too. */
+const NOT_DELIVERED: ReadonlyMap<string, string> = new Map([
+	["agent.incoming", "team.notDelivered.agentIncoming"],
+	["agent.queued", "team.notDelivered.agentQueued"],
+	["conversation.agent_run", "team.notDelivered.agentRun"],
+	["member.mentions", "team.notDelivered.memberMentions"],
+	["agent.posts", "team.notDelivered.agentPosts"],
+	["delivery.refused", "team.notDelivered.refused"],
+	["delivery.expired", "team.notDelivered.expired"],
+]);
+
+export function notDeliveredKey(reason: string): string {
+	return NOT_DELIVERED.get(reason) ?? "team.notDelivered.other";
+}
+
+/** A refusal or limit the host answered a request with → its words. */
+const NOTICE: ReadonlyMap<string, string> = new Map([
+	["denied", "team.notice.denied"],
+	["invalid_body.too_long", "team.notice.tooLong"],
+	["too_many_mentions", "team.notice.tooManyMentions"],
+	["mention_outside", "team.notice.mentionOutside"],
+	["member.mentions", "team.notice.memberMentions"],
+	["conversation.posts", "team.notice.posting"],
+	["unknown_message", "team.notice.unknownMessage"],
+	["too_many_reactions", "team.notice.tooManyReactions"],
+	["name_taken", "team.notice.nameTaken"],
+	[UNAVAILABLE, "team.notice.unavailable"],
+	// The workspace flows' reasons (`flows/flowsModel.ts` lists the app's own).
+	["presence.cancelled", "team.notice.presenceCancelled"],
+	["presence.failed", "team.notice.presenceFailed"],
+	["presence.unavailable", "team.notice.presenceUnavailable"],
+	["presence.unbound", "team.notice.presenceUnbound"],
+	["link.malformed", "team.notice.linkMalformed"],
+	["link.newer", "team.notice.linkNewer"],
+	["link.held", "team.notice.linkHeld"],
+	["link.spent", "team.notice.linkSpent"],
+	["link.expired", "team.notice.inviteExpired"],
+	["invite_expired", "team.notice.inviteExpired"],
+	["invite_used", "team.notice.inviteUsed"],
+	["join_refused", "team.notice.joinRefused"],
+	["join.mismatch", "team.notice.joinMismatch"],
+	["join.silent", "team.notice.joinSilent"],
+	["join.cancelled", "team.notice.joinCancelled"],
+	["commitment_mismatch", "team.notice.joinFailed"],
+	["key_in_use", "team.notice.joinFailed"],
+	["unknown_principal", "team.notice.joinGone"],
+	["already_member", "team.notice.alreadyMember"],
+	["display_name.digits", "team.notice.nameDigits"],
+	["display_name.long", "team.notice.nameLong"],
+	["invalid_invite.role", "team.notice.inviteRole"],
+	["invalid_invite.conversations", "team.notice.inviteConversations"],
+	["invalid_invite.expiry", "team.notice.inviteClock"],
+	["organization.invites", "team.notice.openInvites"],
+	["frozen", "team.notice.frozen"],
+	["feature_missing", "team.notice.featureMissing"],
+	["hosting.backend", "team.notice.hostingBackend"],
+	["hosting.update", "team.notice.hostingUpdate"],
+	["hosting.platform", "team.notice.hostingPlatform"],
+]);
+
+export function noticeKey(reason: string): string {
+	return NOTICE.get(reason) ?? "team.notice.notDone";
+}
+
+/** A request's outcome, with a source that threw, at once or later, read
+ * as a host it could not reach: the view never meets a rejection. */
+export async function settle<Taken extends object>(
+	request: () => Promise<TeamOutcome<Taken>>,
+): Promise<TeamOutcome<Taken>> {
+	try {
+		return await request();
+	} catch {
+		return { taken: false, notice: { reason: UNAVAILABLE } };
+	}
+}
+
+/** What a draft's mentions will not reach, said before it is sent. */
+export interface DraftWarning {
+	agent: PrincipalId;
+	key: string;
+}
+
+export function draftWarnings(
+	snapshot: Pick<TeamChannelsSnapshot, "directory" | "viewer">,
+	mentions: readonly PrincipalId[],
+): DraftWarning[] {
+	return mentions.flatMap((id) => {
+		const agent = snapshot.directory.get(id);
+		if (agent?.kind !== "agent") return [];
+		const own = agent.owner === snapshot.viewer;
+		if (agent.mentionableBy === "nobody" && !own)
+			return [{ agent: id, key: "team.composer.warning.noMentions" }];
+		if (agent.mentionableBy === "owner" && !own)
+			return [{ agent: id, key: "team.composer.warning.ownerOnly" }];
+		if (agent.state === "offline")
+			return [{ agent: id, key: "team.composer.warning.offline" }];
+		return [];
+	});
+}
+
+/** An agent's live state as the one status mark draws it. */
+const LIVE_DISPLAY: ReadonlyMap<string, AgentDisplayState> = new Map<
+	TeamAgentLiveState,
+	AgentDisplayState
+>([
+	["working", "working"],
+	["waiting", "waiting"],
+	["needs_owner", "blocked"],
+	["offline", "exited"],
+]);
+
+export function agentDisplayState(
+	state: TeamAgentLiveState | undefined,
+): AgentDisplayState {
+	return (state && LIVE_DISPLAY.get(state)) ?? "unknown";
+}

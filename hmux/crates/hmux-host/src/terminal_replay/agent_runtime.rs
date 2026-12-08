@@ -290,10 +290,9 @@ impl PendingControllerInput {
 }
 
 /// One change to the provider's unsubmitted line, derived from accepted
-/// controller input. The Host never reads the line editor: it counts the
-/// characters it wrote and the Backspaces that erase them, keeps the start
-/// of that text (`DraftText`), and stops counting at the first input it
-/// cannot follow.
+/// controller input: the Host counts the characters it wrote and the
+/// Backspaces that erase them, keeps the start of that text (`DraftText`),
+/// and stops counting at the first input it cannot follow.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ControllerDraftEdit {
     /// These characters typed or pasted at the end of the line.
@@ -301,7 +300,8 @@ pub enum ControllerDraftEdit {
     /// Backspace erased up to this many characters before the cursor.
     Erased(usize),
     /// Text may have been inserted in a way the Host cannot count:
-    /// completion, history recall, a yank or an unrecognized sequence.
+    /// completion, history recall, a yank, an unrecognized sequence, or a
+    /// key a card on the screen offers as a choice (`choice_keys`).
     InsertedUncounted,
     /// The cursor moved into the line or a word was erased: an existing
     /// draft changed in a way the Host cannot count, but an empty line
@@ -324,7 +324,8 @@ impl ControllerDraftEdit {
 
 /// The Host's estimate of the unsubmitted text in the provider's line
 /// editor. Counting is intentionally independent of terminal output: line
-/// editors may retain or erase a draft without echoing it.
+/// editors may retain or erase a draft without echoing it. Only a line the
+/// screen shows empty ends a draft besides its keys (`line_reading`).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum ControllerDraft {
     /// Nothing typed since the last accepted submit, or every typed
@@ -333,10 +334,11 @@ pub(super) enum ControllerDraft {
     /// These characters (never none) stand at the end of the line, with the
     /// cursor after them.
     Counted(DraftText),
-    /// Text whose length the Host cannot follow. Only a submit clears it.
-    /// Keys the Host cannot count, such as an arrow choosing a dialog option
-    /// or recalling history, may have put it there; `with_counted_text` says
-    /// characters the Host counted are in it too.
+    /// Text whose length the Host cannot follow. A submit clears it, or the
+    /// screen showing the line empty. Keys the Host cannot count, such as an
+    /// arrow choosing a dialog option or recalling history, may have put it
+    /// there; `with_counted_text` says characters the Host counted are in it
+    /// too.
     Uncounted { with_counted_text: bool },
 }
 
@@ -490,7 +492,8 @@ impl TerminalReplay {
     /// counts only what it wrote. A count that returns to zero is an empty
     /// prompt again, which releases draft-guarded automation, the
     /// pending-input fact and held agent prompts alike; input the Host
-    /// cannot follow holds them until the next accepted submit. Returns the
+    /// cannot follow holds them until the next accepted submit, or until the
+    /// screen shows the line empty (`line_reading`). Returns the
     /// projection to publish when released prompts leave it, or when the
     /// draft that holds them changed (`held_prompts.draft`).
     pub fn record_controller_draft_edit(
@@ -508,6 +511,14 @@ impl TerminalReplay {
     }
 
     fn apply_controller_draft_edit(&mut self, edit: ControllerDraftEdit, read: ProgramStatusRead) {
+        // A key a card offers may answer the card instead of reaching the
+        // line, so the Host cannot count it (`choice_keys`).
+        let card = self.card_offering(&edit);
+        let edit = if card.is_some() {
+            ControllerDraftEdit::InsertedUncounted
+        } else {
+            edit
+        };
         // An uncounted key while a dialog holds the keys, read settled,
         // chooses in that dialog (an arrow picking an option), which begins
         // no conversation, so a fresh agent's brief keeps its one attempt.
@@ -520,6 +531,9 @@ impl TerminalReplay {
         let after = self.unsubmitted_controller_draft.clone().apply(edit);
         self.change_controller_draft(after);
         self.key_reached_line();
+        if let Some(card) = card {
+            self.line_view.offered_by(card);
+        }
     }
 
     /// Changes the draft estimate and the pending-input fact with it: input
@@ -575,7 +589,8 @@ impl TerminalReplay {
     /// Whether draft-capable input reached the PTY after its last submit
     /// without every counted character being erased again. Line editors may
     /// erase text without echoing it, so input the Host cannot count
-    /// conservatively remains pending until the next accepted submit.
+    /// conservatively remains pending until the next accepted submit, or
+    /// until the screen shows the line empty (`line_reading`).
     #[must_use]
     pub fn has_unsubmitted_controller_draft(&self) -> bool {
         !self.unsubmitted_controller_draft.is_empty()
@@ -879,6 +894,12 @@ impl TerminalReplay {
         {
             self.record_controller_write();
         }
+        // A prompt written whole, text and Enter in one write, starts where
+        // the cursor stands.
+        let written_whole =
+            write != SubmitWrite::OrdinaryEnter && self.unsubmitted_controller_draft.is_empty();
+        let anchor = written_whole.then(|| self.line_anchor_now()).flatten();
+        self.line_view.submitted(anchor);
         // The submit bytes already crossed the PTY boundary, so the draft is
         // no longer unsubmitted even if the fallible provider fold fails, and
         // the turn it starts has its own reports to answer an earlier Escape.
@@ -949,13 +970,15 @@ impl TerminalReplay {
     /// acknowledges it. When a dialog answer is what waits, a report of a
     /// turn (working, or a turn completed) says that Enter started one after
     /// all: the dialog had closed, so the person began a conversation, and
-    /// the authority the answer left a fresh brief is consumed.
+    /// the authority the answer left a fresh brief is consumed. A prompt's
+    /// turn says its line was typed at the provider's prompt (`LineView`).
     pub(super) fn acknowledge_provider_report(&mut self, reports_turn: bool) {
-        if reports_turn
-            && self.pending_controller_input.unacknowledged_submit()
-                == Some(SubmittedInput::DialogAnswer)
-        {
-            self.record_controller_write();
+        if reports_turn {
+            match self.pending_controller_input.unacknowledged_submit() {
+                Some(SubmittedInput::DialogAnswer) => self.record_controller_write(),
+                Some(SubmittedInput::Prompt) => self.line_view.turn_started(),
+                None => {}
+            }
         }
         self.acknowledge_controller_submit(InputAcknowledgement::ProviderReport);
     }
