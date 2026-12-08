@@ -49,15 +49,15 @@ impl Clocks {
         pre_auth: PRE_AUTH,
     };
 
-    /// The clocks of the fakes: a watch outlives the relay's cut in a few
-    /// seconds, and a frame still has time to cross a busy machine.
+    /// The clocks of the fakes: a watch outlives the relay's cut in seconds,
+    /// and a frame still has time to cross a busy machine.
     pub const FAST: Self = Self {
         frame: Duration::from_secs(5),
         quiet: Duration::from_millis(250),
         ping: Duration::from_millis(400),
         ping_timeout: Duration::from_millis(2_000),
-        relay_idle: Duration::from_millis(3_000),
-        pre_auth: Duration::from_secs(20),
+        relay_idle: Duration::from_secs(15),
+        pre_auth: Duration::from_secs(12),
     };
 }
 
@@ -68,7 +68,10 @@ mod tests {
     /// The order the contract's clocks keep, which a scenario relies on: a
     /// quiet host still writes before a client gives up, a pinging client
     /// survives a late ping or two, and the host ends a silent watch before
-    /// the relay would; a caller has at least a frame's wait to say hello.
+    /// the relay would; a caller has at least a frame's wait to say hello,
+    /// and a stranger who never says it is the host's to drop, not the
+    /// relay's: a relay that cut it first would free the host's pre-auth
+    /// pool for it.
     #[test]
     fn the_clocks_keep_the_contracts_order() {
         for clocks in [Clocks::CONTRACT, Clocks::FAST] {
@@ -76,6 +79,7 @@ mod tests {
             assert!(clocks.ping * 3 <= clocks.ping_timeout, "{clocks:?}");
             assert!(clocks.ping_timeout < clocks.relay_idle, "{clocks:?}");
             assert!(clocks.frame <= clocks.pre_auth, "{clocks:?}");
+            assert!(clocks.pre_auth < clocks.relay_idle, "{clocks:?}");
         }
     }
 }
