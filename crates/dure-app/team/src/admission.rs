@@ -85,19 +85,36 @@ pub const AGENT_REACTIONS: LimitSpec = LimitSpec {
         Over::Refuse,
     )
 };
-/// The deliveries to other people's agents that one person's requests
-/// make: by their own messages, and by what agents write for them
-/// ([`reach_used`]).
+/// The deliveries to other people's agents that one person's own requests
+/// make: by their own messages, and by what their agents write for them
+/// alone ([`reach_used`]).
 pub const MEMBER_MENTIONS: LimitSpec = spec(
     limit::MEMBER_MENTIONS,
     30,
     Some(TEN_MINUTES_MS),
     Over::Refuse,
 );
-/// The alerts to other people that one person's requests raise: by their
-/// own messages, and by what agents write for them.
+/// The deliveries to other people's agents that one person's agents make
+/// on someone else's request. A budget of its own: a teammate who asks
+/// someone's agent for a lot uses up none of what that person may ask for
+/// themselves, and none of their own.
+pub const MEMBER_RELAYS: LimitSpec =
+    spec(limit::MEMBER_RELAYS, 30, Some(TEN_MINUTES_MS), Over::Refuse);
+/// The alerts to other people that what one person sends raises: their own
+/// messages, and what their agents write, on whoever's request.
 pub const MEMBER_ALERTS: LimitSpec =
     spec(limit::MEMBER_ALERTS, 60, Some(TEN_MINUTES_MS), Over::Refuse);
+/// What one person changes about who is where and what is set: the
+/// conversations they make, join and leave, whom they add, the agents they
+/// register, seat and unseat and who manages those, limits and retention.
+/// Each is recorded in the audit when it happens, and each can be done and
+/// undone for ever, so this bounds what one person writes there.
+pub const MEMBER_CHANGES: LimitSpec = spec(
+    limit::MEMBER_CHANGES,
+    60,
+    Some(TEN_MINUTES_MS),
+    Over::Refuse,
+);
 /// What reaches one agent that is not its owner's own request.
 pub const AGENT_INCOMING: LimitSpec = spec(
     limit::AGENT_INCOMING,
@@ -130,7 +147,9 @@ pub const LIMITS: &[LimitSpec] = &[
     AGENT_POSTS,
     AGENT_REACTIONS,
     MEMBER_MENTIONS,
+    MEMBER_RELAYS,
     MEMBER_ALERTS,
+    MEMBER_CHANGES,
     AGENT_INCOMING,
     AGENT_QUEUED,
     MEMBER_STORAGE,
@@ -295,15 +314,56 @@ pub fn kibibytes(bytes: u64) -> u32 {
     u32::try_from(bytes.div_ceil(1024)).unwrap_or(u32::MAX)
 }
 
-/// The person whose reach is used by one delivery to an agent
-/// ([`MEMBER_MENTIONS`]) or one alert to a person ([`MEMBER_ALERTS`]): the
-/// person whose request it is, whoever wrote the message. So a member's
-/// agents reach no further than the member does. Nobody's when the request
-/// is wholly that of `whose`, the agent's own owner or the person alerted:
-/// that costs nobody else.
-pub fn reach_used<'a>(sender: &'a Sender, whose: Option<&PrincipalId>) -> Option<&'a PrincipalId> {
-    let own = whose.is_some_and(|owner| sender.wholly(owner));
-    (!own).then_some(&sender.requester)
+/// Who pays for one delivery to an agent, or one alert to a person.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Paid<'a> {
+    /// Nobody: it is wholly the request of the agent's own owner, or of
+    /// the person alerted.
+    Nobody,
+    /// The sending person, as their own request: [`MEMBER_MENTIONS`].
+    Own(&'a PrincipalId),
+    /// The sending person, for what their agent sends on someone else's
+    /// request: [`MEMBER_RELAYS`].
+    Relayed(&'a PrincipalId),
+}
+
+impl<'a> Paid<'a> {
+    /// The person who pays, from whichever budget.
+    pub fn by(self) -> Option<&'a PrincipalId> {
+        match self {
+            Self::Nobody => None,
+            Self::Own(person) | Self::Relayed(person) => Some(person),
+        }
+    }
+}
+
+/// Who pays for one delivery to an agent or one alert to a person that a
+/// message makes.
+///
+/// Cost follows the backend the transport proved. `sending` is the person
+/// whose backend sent the message: its author, or the owner of the agent
+/// that wrote it. It is never the person whose request the message says it
+/// is. That is the sending backend's own word, the delivery it names, and
+/// a word must not move cost onto someone else: a backend that names one
+/// person's delivery for ever spends nothing of theirs.
+///
+/// - Nobody pays when the request is wholly that of `whose`, the agent's
+///   own owner or the person alerted: that costs nobody else.
+/// - The sending person pays as for their own request when it is wholly
+///   theirs,
+/// - and as for a relay when their agent sends on someone else's.
+pub fn reach_used<'a>(
+    sender: &Sender,
+    sending: &'a PrincipalId,
+    whose: Option<&PrincipalId>,
+) -> Paid<'a> {
+    if whose.is_some_and(|owner| sender.wholly(owner)) {
+        Paid::Nobody
+    } else if sender.wholly(sending) {
+        Paid::Own(sending)
+    } else {
+        Paid::Relayed(sending)
+    }
 }
 
 /// Why a limit is not one that may be stored at `place`.

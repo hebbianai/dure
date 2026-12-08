@@ -18,8 +18,9 @@ pub const MAX_MENTIONS: usize = 20;
 pub const MAX_REACTION_BYTES: usize = 64;
 /// The most kinds of reaction one message carries.
 pub const MAX_REACTION_KINDS: usize = 20;
-/// The most kinds of reaction one principal gives one message. Fewer than
-/// a message carries, so no one of them uses up every kind for the rest.
+/// The most kinds of reaction one person gives one message, their agents'
+/// with their own. Fewer than a message carries, so nobody uses up every
+/// kind for the rest.
 pub const MAX_REACTION_KINDS_BY_ONE: usize = 5;
 /// The most reactions one message carries, of every kind together. With
 /// the bound on kinds it bounds what a message weighs however many people

@@ -8,7 +8,8 @@
 use super::Refusal;
 use super::decide::Draft;
 use crate::admission::{
-    AGENT_INCOMING, AGENT_QUEUED, AGENT_RUN, LimitSpec, MEMBER_MENTIONS, reach_used,
+    AGENT_INCOMING, AGENT_QUEUED, AGENT_RUN, LimitSpec, MEMBER_MENTIONS, MEMBER_RELAYS, Paid,
+    reach_used,
 };
 use crate::conversation::{NotDelivered, Sender};
 use crate::id::{PrincipalId, PrincipalKind, ResourceId};
@@ -79,8 +80,9 @@ impl Draft<'_> {
     ///   ends: the loop guard.
     /// - What is wholly the agent's own owner's request costs nobody else,
     ///   so it is neither counted nor stopped as someone else's is.
-    /// - Anything else uses the reach of the person whose request it is,
-    ///   whoever wrote the message, and counts as incoming to the agent.
+    /// - Anything else is paid for by the person whose backend sent the
+    ///   message, as their own request or as a relay of someone else's
+    ///   ([`reach_used`]), and counts as incoming to the agent.
     /// - Nothing is queued for an agent past what may wait for it.
     ///
     /// Every limit is asked before any is counted: a delivery one of them
@@ -96,8 +98,14 @@ impl Draft<'_> {
         if !by_person(sender) {
             gates.push(self.gate(&AGENT_RUN, None, Some(conversation)));
         }
-        if let Some(person) = reach_used(sender, owner.as_ref()) {
-            gates.push(self.gate(&MEMBER_MENTIONS, Some(person), None));
+        let sending = self.host.sent_by(sender);
+        let budget = match reach_used(sender, &sending, owner.as_ref()) {
+            Paid::Nobody => None,
+            Paid::Own(_) => Some(&MEMBER_MENTIONS),
+            Paid::Relayed(_) => Some(&MEMBER_RELAYS),
+        };
+        if let Some(budget) = budget {
+            gates.push(self.gate(budget, Some(&sending), None));
             gates.push(self.gate(&AGENT_INCOMING, Some(agent), None));
         }
         gates.push(self.queue_gate(&AGENT_QUEUED, agent));

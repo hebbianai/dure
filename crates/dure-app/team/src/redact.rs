@@ -145,10 +145,18 @@ pub fn redact(text: &str) -> Redacted {
             .flatten();
         match hit {
             Some((kind, (from, to))) => {
-                out.push_str(&text[at..from]);
+                // What is kept of it, up to what is taken out, is read
+                // through like any text: a token before a password, or in
+                // the name a secret is given to, goes too. It is shorter
+                // than what it is part of and cannot be taken for it
+                // again, so this ends.
+                let kept = redact(&text[at..from]);
+                out.push_str(&kept.text);
                 out.push_str(REDACTED);
-                if !found.contains(&kind) {
-                    found.push(kind);
+                for kind in kept.found.into_iter().chain([kind]) {
+                    if !found.contains(&kind) {
+                        found.push(kind);
+                    }
                 }
                 at = to;
             }
@@ -171,6 +179,33 @@ fn is_word(byte: u8) -> bool {
 
 fn is_token(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')
+}
+
+/// Whether a token begins at `at`: no byte of a token comes before it. A
+/// key is looked for where a token begins, not at every `-` inside one, so
+/// a long run of them is read once.
+fn begins_token(bytes: &[u8], at: usize) -> bool {
+    at == 0 || !is_token(bytes[at - 1])
+}
+
+/// Whether a run reads as made by a machine rather than written by
+/// someone. It does when it holds a digit, or a capital after a small
+/// letter, or capitals with no small letter and no `_` or `-` between
+/// them: a constant's name has those, a key has not.
+///
+/// `npm_config_strict_peer_dependencies`, `sk-learn-is-a-library`,
+/// `ASIA_PACIFIC_REGION` and `authentication.` do none of these.
+fn looks_made(run: &str) -> bool {
+    let bytes = run.as_bytes();
+    let any = |test: fn(&u8) -> bool| bytes.iter().any(test);
+    let digit = any(u8::is_ascii_digit);
+    let camel = bytes
+        .windows(2)
+        .any(|pair| pair[0].is_ascii_lowercase() && pair[1].is_ascii_uppercase());
+    let capitals = any(u8::is_ascii_uppercase)
+        && !any(u8::is_ascii_lowercase)
+        && !any(|byte| matches!(byte, b'_' | b'-'));
+    digit || camel || capitals
 }
 
 /// Where the run of bytes `allowed` lets through ends, from `from`.
@@ -201,16 +236,17 @@ impl Find {
         let rest = &text[at..];
         match self {
             Self::Prefixed { prefix, min } => {
-                // Nothing is read on from a place the prefix is not at.
-                if !rest.starts_with(prefix) {
+                // Nothing is read on from a place the prefix is not at, or
+                // from inside a token.
+                if !rest.starts_with(prefix) || !begins_token(bytes, at) {
                     return None;
                 }
                 let body = at + prefix.len();
                 let end = run(bytes, body, is_token);
-                (end - body >= *min).then_some((at, end))
+                (end - body >= *min && looks_made(&text[body..end])).then_some((at, end))
             }
             Self::SignedToken => {
-                if !rest.starts_with("eyJ") {
+                if !rest.starts_with("eyJ") || !begins_token(bytes, at) {
                     return None;
                 }
                 let mut end = at;
@@ -236,15 +272,21 @@ impl Find {
                     return None;
                 }
                 let start = run(bytes, after, |byte| matches!(byte, b' ' | b'\t'));
+                // The word alone, or as part of another, names nothing:
+                // nothing is read on from it.
+                if start == after {
+                    return None;
+                }
                 let end = run(bytes, start, |byte| {
                     is_token(byte) || matches!(byte, b'.' | b'~' | b'+' | b'/' | b'=')
                 });
-                (start > after && end - start >= MIN_BEARER).then_some((start, end))
+                (end - start >= MIN_BEARER && looks_made(&text[start..end])).then_some((start, end))
             }
             Self::KeyBlock => {
                 let label = rest.strip_prefix("-----BEGIN ")?;
                 let (label, body) = label.split_once("-----")?;
-                if !label.ends_with("PRIVATE KEY") || label.contains('\n') {
+                // `PRIVATE KEY`, `RSA PRIVATE KEY`, `PGP PRIVATE KEY BLOCK`.
+                if !label.contains("PRIVATE KEY") || label.contains('\n') {
                     return None;
                 }
                 let end = body
@@ -359,7 +401,15 @@ mod tests {
             "x://a.".repeat(3 * 1024),
             "sk-".repeat(5 * 1024),
             "eyJ.".repeat(4 * 1024),
+            "eyJx-".repeat(3 * 1024),
+            "eyJxxxx.eyJxxxx-".repeat(1024),
             "bearer ".repeat(2 * 1024),
+            "bearer-".repeat(2 * 1024),
+            "bearer a-".repeat(2 * 1024),
+            "ghp_a-".repeat(3 * 1024),
+            "a.token ".repeat(2 * 1024),
+            format!("{}token=", "a.".repeat(30)).repeat(256),
+            format!("{}:x@h ", "a://ghp_aaaaaaaaaaaaaaaaaaaaaaa1").repeat(256),
             "password=12345678901234567890 ".repeat(512),
             "-----BEGIN ".repeat(1024),
         ];

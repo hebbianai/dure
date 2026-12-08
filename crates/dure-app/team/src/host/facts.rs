@@ -7,8 +7,8 @@ use crate::audit::{AuditEntry, AuditRecord};
 use crate::conversation::{Conversation, Delivery, Message, Range};
 use crate::file::Upload;
 use crate::id::{
-    AgentRef, AttachmentId, ClientId, DeliveryId, Handle, HomeId, InviteId, LimitKind, PrincipalId,
-    ResourceId,
+    AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, Handle, HomeId, InviteId, LimitKind,
+    PrincipalId, ResourceId,
 };
 use crate::identity::{Departure, PublicKey};
 use crate::member::{Charter, Device, Invite, Person};
@@ -39,8 +39,8 @@ pub trait HostFacts: PolicyFacts {
     /// id order after `after`, at most `limit`.
     fn uncertified(&self, after: Option<&PrincipalId>, limit: usize) -> Vec<Person>;
 
-    /// The devices of `person`, at most `limit`.
-    fn devices_of(&self, person: &PrincipalId, limit: usize) -> Vec<Device>;
+    /// The whole record of a device people use here.
+    fn device_record(&self, id: &DeviceId) -> Option<Device>;
 
     /// The proof that `person` is gone, once they are.
     fn departure(&self, person: &PrincipalId) -> Option<Departure>;
@@ -59,6 +59,10 @@ pub trait HostFacts: PolicyFacts {
     fn open_invites(&self, now_ms: i64, limit: usize) -> usize;
 
     fn conversation(&self, id: &ResourceId) -> Option<Conversation>;
+
+    /// The devices recorded for `principal`, in the order of their ids, at
+    /// most `limit`.
+    fn devices_of(&self, principal: &PrincipalId, limit: usize) -> Vec<DeviceId>;
 
     fn channel_named(&self, name: &str) -> Option<ResourceId>;
 
@@ -137,11 +141,15 @@ pub trait HostFacts: PolicyFacts {
     /// The file its uploader sent under `client_id`, if it arrived before.
     fn upload_by_client(&self, uploader: &PrincipalId, client_id: &ClientId) -> Option<Upload>;
 
-    /// The bytes of every file kept for `member`, whether a message carries
-    /// it yet or not. One number a store keeps for each member as files
-    /// come and go: asked on every upload, it is not a sum over their
-    /// files.
-    fn stored_bytes(&self, member: &PrincipalId) -> u64;
+    /// What every file kept for `member` weighs, whether a message carries
+    /// it yet or not: each file's bytes rounded up to the kibibyte
+    /// ([`kibibytes`](crate::admission::kibibytes)), and those added up. A
+    /// total of bytes rounded once would let files of one byte stop
+    /// counting.
+    ///
+    /// One number a store keeps for each member as files come and go:
+    /// asked on every upload, it is not a sum over their files.
+    fn stored_kibibytes(&self, member: &PrincipalId) -> u32;
 
     /// Whether the disk the store writes to has less free than the host
     /// keeps free. The floor is the machine's, so the store says this and
@@ -172,9 +180,15 @@ pub trait HostFacts: PolicyFacts {
         root: u64,
     ) -> Option<bool>;
 
-    /// Those recorded as following the thread of `root`, in the order they
-    /// began to, at most `limit`.
-    fn followers(&self, conversation: &ResourceId, root: u64, limit: usize) -> Vec<PrincipalId>;
+    /// Those recorded as following the thread of `root`, in the order of
+    /// their ids, after `after`, at most `limit`.
+    fn followers(
+        &self,
+        conversation: &ResourceId,
+        root: u64,
+        after: Option<&PrincipalId>,
+        limit: usize,
+    ) -> Vec<PrincipalId>;
 
     /// The retention set for `conversation`, or with none named, for the
     /// organization. Exactly that: one is not answered for the other.
@@ -184,6 +198,10 @@ pub trait HostFacts: PolicyFacts {
     /// still there was written before `at_ms`: the one just before the
     /// oldest message that was not, or the newest when all were. Zero when
     /// none was.
+    ///
+    /// One lookup by time: a conversation's messages are written in the
+    /// order of their sequence numbers, so a store finds this in an index
+    /// of when each was written, and reads no message for it.
     fn seq_before(&self, conversation: &ResourceId, at_ms: i64) -> u64;
 
     /// The files received for `conversation` before `at_ms` that no

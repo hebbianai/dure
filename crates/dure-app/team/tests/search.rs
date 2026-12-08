@@ -2,6 +2,7 @@
 
 mod support;
 
+use dure_team::admission::{Limit, LimitPlace};
 use dure_team::conversation::Visibility;
 use dure_team::host::{
     Answer, Command, Hits, MAX_SEARCH_BYTES, MAX_SEARCHED, Query, Refusal, SearchCursor,
@@ -294,6 +295,16 @@ fn an_agent_finds_only_where_it_is_seated() {
 #[test]
 fn whoever_reads_more_conversations_than_one_search_covers_is_told() {
     let mut world = World::harbor();
+    // Making this many channels in one go is more than one person changes
+    // in a while, unless the organization says otherwise.
+    world.limit(
+        "member.changes",
+        LimitPlace::Organization,
+        Some(Limit {
+            max: 10_000,
+            window_ms: Some(60_000),
+        }),
+    );
     // One more open channel than a search covers, in id order. Only the
     // last one, which the search does not reach, says the word.
     for nth in 0..=MAX_SEARCHED {
@@ -316,4 +327,23 @@ fn whoever_reads_more_conversations_than_one_search_covers_is_told() {
     let narrowed = found(&world, "prn-zoe", search("plan", Some(&last), None, 50));
     assert!(narrowed.complete);
     assert_eq!(places(&narrowed), [format!("{last} 1")]);
+
+    // What one search covers is counted in conversations its asker reads,
+    // not in conversations it passes over. Theo's bot is seated in that
+    // last channel only. Every other channel carries a row too, and none
+    // of them is the bot's to read: it finds what was said in its own.
+    world.join("prn-theo", &last);
+    let bot = world.register("prn-theo", "bot", None);
+    world.seat("prn-theo", &last, &bot).expect("seated");
+    let asked =
+        world
+            .link("prn-theo")
+            .ask_as_agent(&agent("bot"), &search("plan", None, None, 50), NOW);
+    match asked {
+        Ok(Answer::Found(hits)) => {
+            assert_eq!(places(&hits), [format!("{last} 1")]);
+            assert!(hits.complete);
+        }
+        other => panic!("found: {other:?}"),
+    }
 }

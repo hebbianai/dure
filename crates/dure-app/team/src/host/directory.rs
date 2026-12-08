@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::decide::Draft;
-use super::{Change, Effect, Host, Refusal, Reply};
+use super::{Change, Effect, Host, MAX_DEVICES_ASKED, Refusal, Reply};
 use crate::conversation::check_called;
 use crate::handle::suggested;
 use crate::id::{
@@ -13,7 +13,7 @@ use crate::id::{
 use crate::identity::{
     Departure, DepartureKind, DeviceCertificate, Member, MemberCertificate, PublicKey, Trust,
 };
-use crate::member::{Device, Join, MAX_DEVICES, Person};
+use crate::member::{Device, Join, Person};
 use crate::names::action;
 use crate::policy::{Actor, Context, DenyReason, MAX_PAGE, Subject};
 use crate::principal::{PrincipalFacts, Standing};
@@ -222,9 +222,8 @@ impl Draft<'_> {
         for row in self.host.facts.own_rows(&person.id, &organization) {
             self.changes.push(Change::RevokeRelation(row));
         }
-        let devices = self.host.devices_of(&person.id);
         self.effects.push(Effect::CloseConnections {
-            devices: devices.into_iter().map(|device| device.id).collect(),
+            devices: self.host.facts.devices_of(&person.id, MAX_DEVICES_ASKED),
         });
         Ok(Reply::Done)
     }
@@ -288,7 +287,11 @@ impl Host<'_> {
     }
 
     pub(super) fn devices_of(&self, person: &PrincipalId) -> Vec<Device> {
-        self.facts.devices_of(person, MAX_DEVICES)
+        self.facts
+            .devices_of(person, MAX_DEVICES_ASKED)
+            .iter()
+            .filter_map(|id| self.facts.device_record(id))
+            .collect()
     }
 
     /// Whether someone waited to be certified until their time ran out. A

@@ -82,9 +82,11 @@ impl Draft<'_> {
     }
 
     /// Keeps an author read: whoever had read everything before their own
-    /// message has read that too.
+    /// message has read that too. What was removed unread is not there to
+    /// read any more.
     pub(super) fn keep_read(&mut self, author: &PrincipalId, found: &Conversation, seq: u64) {
-        if self.host.facts.last_read(author, &found.id) == found.last_seq {
+        let read = self.host.facts.last_read(author, &found.id);
+        if read.max(found.purged_through) == found.last_seq {
             self.changes.push(Change::MarkRead {
                 principal: author.clone(),
                 conversation: found.id.clone(),

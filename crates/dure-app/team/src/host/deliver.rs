@@ -38,12 +38,9 @@ pub fn dispatch(host: &Host<'_>, delivery: &Delivery, now_ms: i64) -> Dispatch {
     // that manage it now: unseating a manager closes what is below it.
     let reaching = host.sent_as(&delivery.sender);
     let recipient = host.standing(&delivery.principal);
-    let still_reaches = host.allows(
-        &reaching,
-        action::of(action::MENTION_AGENT),
-        &place,
-        &context,
-    );
+    // A person is asked about on any device of theirs: the delivery does
+    // not say which one they wrote from.
+    let still_reaches = host.allows_anywhere(&reaching, action::MENTION_AGENT, &place, &context);
     let still_seated = host.allows(
         &recipient,
         action::of(action::CONVERSATION_READ),

@@ -619,14 +619,28 @@ fn what_notifications_add_keeps_its_shape() {
         decoded
     );
     // With no conversation it is for every conversation, and with nothing
-    // chosen, what was chosen is forgotten.
+    // chosen, what was chosen is forgotten. A document says both: one that
+    // leaves either out is not read.
+    let forget = Command::SetNotifications {
+        conversation: None,
+        to: None,
+    };
+    let document = json!({"do": "set_notifications", "conversation": null, "to": null});
+    assert_eq!(serde_json::to_value(&forget).expect("encodes"), document);
     assert_eq!(
-        serde_json::from_value::<Command>(json!({"do": "set_notifications"})).expect("decodes"),
-        Command::SetNotifications {
-            conversation: None,
-            to: None,
-        }
+        serde_json::from_value::<Command>(document).expect("decodes"),
+        forget
     );
+    for silent in [
+        json!({"do": "set_notifications"}),
+        json!({"do": "set_notifications", "to": {"level": "none"}}),
+        json!({"do": "set_notifications", "conversation": "general"}),
+    ] {
+        assert!(
+            serde_json::from_value::<Command>(silent.clone()).is_err(),
+            "{silent}"
+        );
+    }
     for (level, name) in [
         (Level::All, "all"),
         (Level::Mentions, "mentions"),

@@ -5,6 +5,8 @@
 //! could change on the way is covered by a signature it cannot make, or by
 //! the six digits the two people compare ([`PendingJoin::code`]).
 
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 
 use super::decide::Draft;
@@ -341,14 +343,19 @@ impl Draft<'_> {
             .ok_or(Refusal::NotInOrganization)?
             .statement
             .statement;
+        let place = self.place_as(&invitation.role);
         self.certify(&person, invitation.role, certificate)?;
-        for id in &invitation.conversations {
+        for id in &invitation
+            .conversations
+            .into_iter()
+            .collect::<BTreeSet<_>>()
+        {
             // What was promised is given by whoever confirms, and only as
             // far as they can give it now. A channel they left meanwhile is
             // not theirs to bring anyone into.
             let channel = host.conversation_ref(id);
             if self.allows(actor, action::CONVERSATION_MEMBER_ADD, &channel) {
-                self.put_in(&person.id, &channel)?;
+                self.grant_to(&person.id, place, &channel)?;
             }
         }
         Ok(Reply::Done)

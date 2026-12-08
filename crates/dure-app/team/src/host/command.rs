@@ -205,12 +205,14 @@ pub enum Command {
         seq: u64,
     },
     /// Says what of a conversation alerts the caller, or with no
-    /// conversation, what does wherever they said nothing else. Without
-    /// `to`, what was said there is forgotten.
+    /// conversation, what does wherever they said nothing else. With no
+    /// `to`, what was said there is forgotten. A document says both: one
+    /// that leaves the conversation out is not read as meaning every
+    /// conversation, nor one that leaves `to` out as forgetting.
     SetNotifications {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(deserialize_with = "crate::wire::stated")]
         conversation: Option<ResourceId>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(deserialize_with = "crate::wire::stated")]
         to: Option<NotificationPref>,
     },
     /// Stops what a person and their agents write from alerting the
@@ -326,10 +328,9 @@ pub enum Refusal {
     UnknownConversation,
     UnknownMessage,
     UnknownPrincipal,
+    /// No such delivery to an agent of the caller's. One that went to
+    /// someone else's agent is as unknown as one that does not exist.
     UnknownDelivery,
-    /// The delivery an agent's turn is said to have started with went to
-    /// nobody of that agent's owner.
-    DeliveryNotYours,
     /// The delivery an agent's turn is said to have started with is not one
     /// its backend took.
     DeliveryNotTaken,
@@ -572,8 +573,11 @@ pub enum Change {
         to: Option<Retention>,
     },
     /// Removes every message of the conversation up to `through`, with
-    /// its reactions, its files and their bytes, and the deliveries made
-    /// of it, and records on the conversation that they are gone.
+    /// its reactions, its files and their bytes, and who followed its
+    /// thread, and records on the conversation that they are gone. A
+    /// delivery made of one of them loses its copy of the text and stays
+    /// as a record: an agent's turn may still name it as what it started
+    /// with.
     Purge {
         conversation: ResourceId,
         through: u64,

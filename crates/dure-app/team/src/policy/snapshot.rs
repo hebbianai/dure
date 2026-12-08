@@ -42,6 +42,17 @@ impl PolicySnapshot {
         self
     }
 
+    /// The devices recorded for `principal`, in the order of their ids, at
+    /// most `limit`.
+    pub fn devices_of(&self, principal: &PrincipalId, limit: usize) -> Vec<DeviceId> {
+        self.devices
+            .iter()
+            .filter(|(_, facts)| &facts.principal == principal)
+            .take(limit)
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
     pub fn add_device(&mut self, id: DeviceId, facts: DeviceFacts) -> &mut Self {
         self.devices.insert(id, facts);
         self

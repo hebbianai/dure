@@ -7,7 +7,7 @@ use super::log::with_log;
 use super::post::Posting;
 use super::staged::Staged;
 use super::{Caller, Change, Command, Effect, Host, IdSource, Outcome, Refusal, Reply, Settlement};
-use crate::admission::{Counter, CounterKey};
+use crate::admission::{Counter, CounterKey, MEMBER_CHANGES};
 use crate::conversation::{Conversation, DeliveryState};
 use crate::id::{DeliveryId, PrincipalId, PrincipalKind, ResourceId, RoleName};
 use crate::names::{action, role};
@@ -24,6 +24,7 @@ pub fn decide(
     host.still_here(&caller.principal, caller.context.now_ms)?;
     let mut draft = Draft::new(host, ids, caller);
     let reply = draft.carry_out(command)?;
+    draft.admit_change(command)?;
     let effects = std::mem::take(&mut draft.effects);
     let mut changes = draft.finish();
     // What a command changed is recorded with the change, or not at all.
@@ -61,6 +62,22 @@ impl<'a> Draft<'a> {
             changes: Vec::new(),
             effects: Vec::new(),
         }
+    }
+
+    /// Holds a change that can be done and undone for ever to only so many
+    /// in a while for the person whose device or backend asked
+    /// ([`MEMBER_CHANGES`]). Each is recorded in the audit when it
+    /// happens, so without this one person writes there as much as they
+    /// like. A command that changed nothing is not counted, and one that
+    /// is over the limit changes nothing.
+    fn admit_change(&mut self, command: &Command) -> Result<(), Refusal> {
+        if self.changes.is_empty() || !self.host.counts_as_change(command) {
+            return Ok(());
+        }
+        let gate = self.gate(&MEMBER_CHANGES, Some(&self.caller.principal), None);
+        self.admitted(&gate, 1)?;
+        self.count(&gate);
+        Ok(())
     }
 
     /// Everything to write: what was decided, each count once, and then a
@@ -261,7 +278,11 @@ impl<'a> Draft<'a> {
             object: on.clone(),
             condition: Condition::default(),
         };
-        check_row(self.host.policy, &self.staged(), &row).map_err(Refusal::Row)?;
+        let staged = Staged {
+            facts: self.host.facts,
+            changes: &self.changes,
+        };
+        check_row(self.host.policy, &staged, &row).map_err(Refusal::Row)?;
         self.changes.push(Change::AddRelation(row));
         Ok(())
     }
@@ -279,14 +300,6 @@ impl<'a> Draft<'a> {
             role::of(name),
             on,
         )
-    }
-
-    /// The facts as they will be once what was drafted so far is written.
-    pub(super) fn staged(&self) -> Staged<'_> {
-        Staged {
-            facts: self.host.facts,
-            changes: &self.changes,
-        }
     }
 
     /// Whether `principal` holds `name` on `on` by a stored row of its own.
@@ -357,9 +370,7 @@ impl<'a> Draft<'a> {
     fn settle(&mut self, delivery: &DeliveryId, settlement: Settlement) -> Result<Reply, Refusal> {
         let found = self
             .host
-            .facts
-            .delivery(delivery)
-            .ok_or(Refusal::UnknownDelivery)?;
+            .delivery_of(Some(&self.caller.principal), delivery)?;
         self.host.represents(self.caller, &found.principal)?;
         if settlement == Settlement::Unknown {
             return Err(Refusal::Unsupported);

@@ -256,8 +256,8 @@ fn only_who_may_add_files_to_a_conversation_does() {
         (kept.uploader, kept.member),
         (bot.clone(), principal("prn-theo"))
     );
-    assert_eq!(world.host.stored_bytes(&principal("prn-theo")), KIB);
-    assert_eq!(world.host.stored_bytes(&bot), 0);
+    assert_eq!(world.host.stored_kibibytes(&principal("prn-theo")), 1);
+    assert_eq!(world.host.stored_kibibytes(&bot), 0);
 }
 
 #[test]
@@ -336,7 +336,7 @@ fn sending_a_file_twice_keeps_it_once() {
     // answered with someone else's file.
     let hers = uploaded(world.run("prn-mina", upload("general", "plan.png", KIB, "u-1")));
     assert_ne!(hers, first);
-    assert_eq!(world.host.stored_bytes(&principal("prn-mina")), KIB);
+    assert_eq!(world.host.stored_kibibytes(&principal("prn-mina")), 1);
 }
 
 #[test]
@@ -533,7 +533,7 @@ fn deleting_a_message_drops_its_files_and_frees_what_they_took() {
     let kept = uploaded(world.run("prn-theo", upload("general", "other.png", KIB, "u-2")));
     let post = carrying(&mut world, "general", "the plan", &[&file]);
     let seq = posted(world.run("prn-theo", post));
-    assert_eq!(world.host.stored_bytes(&principal("prn-theo")), 4 * KIB);
+    assert_eq!(world.host.stored_kibibytes(&principal("prn-theo")), 4);
 
     let delete = Command::Delete {
         conversation: conversation("general"),
@@ -548,7 +548,7 @@ fn deleting_a_message_drops_its_files_and_frees_what_they_took() {
     // The file is gone with its bytes. One no message carried stays.
     assert_eq!(world.host.upload(&conversation("general"), &file), None);
     assert!(world.host.upload(&conversation("general"), &kept).is_some());
-    assert_eq!(world.host.stored_bytes(&principal("prn-theo")), KIB);
+    assert_eq!(world.host.stored_kibibytes(&principal("prn-theo")), 1);
     // And it is not carried again.
     let again = carrying(&mut world, "general", "once more", &[&file]);
     assert_eq!(
@@ -589,6 +589,30 @@ fn a_member_keeps_only_so_much() {
     assert_eq!(world.host.written(), written);
     uploaded(add(&mut world, 2 * KIB));
     assert_eq!(add(&mut world, 1), Err(over.clone()));
+
+    // Each file is rounded up on its own, in what is kept as in what comes
+    // in: no file weighs nothing, however small and however many. Ten
+    // files of one byte are the ten kibibytes he may keep.
+    let small = LimitPlace::Principal {
+        id: principal("prn-zoe"),
+    };
+    world.join("prn-zoe", "general");
+    world.limit("member.storage", small, storage(10));
+    let one_byte = |world: &mut World, nth: usize| {
+        world.run(
+            "prn-zoe",
+            upload("general", "dot.png", 1, &format!("z-{nth}")),
+        )
+    };
+    for nth in 0..10 {
+        uploaded(one_byte(&mut world, nth));
+    }
+    assert_eq!(one_byte(&mut world, 10), Err(over.clone()));
+    assert_eq!(
+        world.host.stored_kibibytes(&principal("prn-zoe")),
+        10,
+        "ten files of one byte weigh ten kibibytes"
+    );
 
     // What his agent adds is his too. Mina's is her own.
     assert_eq!(

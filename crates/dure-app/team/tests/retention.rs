@@ -108,13 +108,14 @@ fn only_who_manages_the_organization_sets_how_long_messages_are_kept() {
     }
     assert_eq!(world.host.written(), written);
 
-    // Setting writes once. Setting the same again, or removing what is
-    // not set, writes nothing.
+    // Setting writes the retention, and one count against what one
+    // person changes. Setting the same again, or removing what is not
+    // set, writes nothing.
     assert_eq!(
         world.run("prn-mina", retention(None, a_day)),
         Ok(Reply::Done)
     );
-    assert_eq!(world.host.written(), written + 1);
+    assert_eq!(world.host.written(), written + 2);
     assert_eq!(
         world.run("prn-mina", retention(None, a_day)),
         Ok(Reply::Done)
@@ -123,7 +124,7 @@ fn only_who_manages_the_organization_sets_how_long_messages_are_kept() {
         world.run("prn-mina", retention(Some("side"), None)),
         Ok(Reply::Done)
     );
-    assert_eq!(world.host.written(), written + 1);
+    assert_eq!(world.host.written(), written + 2);
 
     // Everyone who lists a conversation sees how long its messages are
     // kept: its own retention, or else the organization's.
@@ -231,6 +232,46 @@ fn a_hold_stops_all_removal_until_it_is_lifted() {
     assert_eq!(sweep_all(&mut world, NOW + 100 * HOUR), 1);
     assert_eq!(seqs(&world, "prn-theo", "general"), [5]);
     assert_eq!(seqs(&world, "prn-theo", "side"), [1, 2, 3, 4, 5]);
+
+    // And the organization's hold holds every conversation, one that set
+    // something for itself too: a hold stops all removal.
+    world
+        .run("prn-mina", retention(Some("side"), keeps(None, Some(1))))
+        .expect("set");
+    world
+        .run(
+            "prn-mina",
+            retention(
+                None,
+                Some(Retention {
+                    hold: true,
+                    ..Retention::default()
+                }),
+            ),
+        )
+        .expect("held");
+    assert_eq!(sweep_all(&mut world, NOW + 100 * HOUR), 0);
+    assert_eq!(seqs(&world, "prn-theo", "side"), [1, 2, 3, 4, 5]);
+    // Whoever reads the conversation is told it is held.
+    let listed = world.listed("prn-theo");
+    let side = listed
+        .iter()
+        .find(|listed| listed.conversation.id == conversation("side"))
+        .expect("listed");
+    assert_eq!(
+        side.retention,
+        Some(Retention {
+            max_age_ms: None,
+            max_count: Some(1),
+            hold: true,
+        })
+    );
+    // Lifted, the conversation's own holds again.
+    world
+        .run("prn-mina", retention(None, None))
+        .expect("lifted");
+    assert_eq!(sweep_all(&mut world, NOW + 100 * HOUR), 1);
+    assert_eq!(seqs(&world, "prn-theo", "side"), [5]);
 }
 
 #[test]
@@ -312,6 +353,48 @@ fn a_sweep_removes_a_batch_at_a_time_and_tells_who_reads() {
 }
 
 #[test]
+fn whoever_had_nothing_left_to_read_after_a_sweep_has_read_what_they_write() {
+    let mut world = spoken();
+    let unread = |world: &World| {
+        world
+            .listed("prn-theo")
+            .iter()
+            .find(|listed| listed.conversation.id == conversation("general"))
+            .expect("listed")
+            .unread
+    };
+    // Theo read the first three of five. Then all five are swept away.
+    let read = Command::MarkRead {
+        conversation: conversation("general"),
+        seq: 3,
+    };
+    world.run("prn-theo", read).expect("marked");
+    assert_eq!(unread(&world), 2);
+    world
+        .run(
+            "prn-mina",
+            retention(Some("general"), keeps(Some(HOUR), None)),
+        )
+        .expect("set");
+    assert_eq!(sweep_all(&mut world, NOW + 100 * HOUR), 1);
+    assert_eq!(seqs(&world, "prn-theo", "general"), [0u64; 0]);
+    assert_eq!(unread(&world), 0);
+    // What was removed unread is not there to read any more. So he had
+    // read everything, and what he writes himself is read too.
+    let own = world.message("general", None, "anyone here?", &[]);
+    world
+        .run_at("prn-theo", NOW + 100 * HOUR, own)
+        .expect("posted");
+    assert_eq!(unread(&world), 0);
+    // Someone else's message after that is unread, as ever.
+    let theirs = world.message("general", None, "here", &[]);
+    world
+        .run_at("prn-mina", NOW + 100 * HOUR, theirs)
+        .expect("posted");
+    assert_eq!(unread(&world), 1);
+}
+
+#[test]
 fn a_sweep_removes_with_a_message_everything_it_carried() {
     let mut world = World::harbor();
     world.channel("prn-mina", "general", Visibility::Open);
@@ -347,7 +430,7 @@ fn a_sweep_removes_with_a_message_everything_it_carried() {
     world.run("prn-mina", react).expect("given");
     world.post("prn-mina", "general", Some(1), "a reply", &[]);
     world.post("prn-mina", "general", None, "the newest", &[]);
-    assert_eq!(world.host.stored_bytes(&principal("prn-theo")), 1_024);
+    assert_eq!(world.host.stored_kibibytes(&principal("prn-theo")), 1);
     assert_eq!(world.host.deliveries().count(), 1);
 
     world
@@ -355,14 +438,21 @@ fn a_sweep_removes_with_a_message_everything_it_carried() {
         .expect("set");
     assert_eq!(sweep_all(&mut world, NOW), 1);
     assert_eq!(seqs(&world, "prn-theo", "general"), [3]);
-    // The file and its bytes, the delivery with its copy of the text, and
-    // who followed the thread are gone with it.
+    // The file and its bytes and who followed the thread are gone with
+    // it. The delivery made of it has lost its copy of the text and stays
+    // as a record: the lead's turn may still name it as what it started
+    // with, and is not left unable to act.
     assert_eq!(
         world.host.upload(&conversation("general"), &attachment),
         None
     );
-    assert_eq!(world.host.stored_bytes(&principal("prn-theo")), 0);
-    assert_eq!(world.host.deliveries().count(), 0);
+    assert_eq!(world.host.stored_kibibytes(&principal("prn-theo")), 0);
+    let kept: Vec<String> = world
+        .host
+        .deliveries()
+        .map(|delivery| format!("{} {:?}", delivery.seq, delivery.body))
+        .collect();
+    assert_eq!(kept, ["1 \"\""]);
     assert_eq!(
         world
             .host
@@ -389,7 +479,7 @@ fn a_file_no_message_carries_is_removed_after_a_day() {
         },
         client_id: ClientId::new(client).expect("valid"),
     };
-    let kept = |world: &World| world.host.stored_bytes(&principal("prn-theo"));
+    let kept = |world: &World| world.host.stored_kibibytes(&principal("prn-theo"));
     let Ok(Reply::Uploaded { attachment }) = world.run("prn-theo", upload("u-1")) else {
         panic!("uploaded");
     };
@@ -399,13 +489,13 @@ fn a_file_no_message_carries_is_removed_after_a_day() {
         *attachments = vec![attachment];
     }
     world.run("prn-theo", post).expect("posted");
-    assert_eq!(kept(&world), 2_048);
+    assert_eq!(kept(&world), 2);
 
     // A day after it was received it is still there. A moment later it is
     // gone, and the one a message carries is not.
     assert_eq!(sweep_all(&mut world, NOW + UNATTACHED_FOR_MS), 0);
     assert_eq!(sweep_all(&mut world, NOW + UNATTACHED_FOR_MS + 1), 1);
-    assert_eq!(kept(&world), 1_024);
+    assert_eq!(kept(&world), 1);
     assert_eq!(sweep_all(&mut world, NOW + 100 * UNATTACHED_FOR_MS), 0);
 
     // A hold stops this removal too.
@@ -416,5 +506,5 @@ fn a_file_no_message_carries_is_removed_after_a_day() {
     });
     world.run("prn-mina", retention(None, held)).expect("held");
     assert_eq!(sweep_all(&mut world, NOW + 100 * UNATTACHED_FOR_MS), 0);
-    assert_eq!(kept(&world), 2_048);
+    assert_eq!(kept(&world), 2);
 }

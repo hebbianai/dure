@@ -17,10 +17,6 @@ use crate::principal::{
 };
 use crate::resource::Scope;
 
-/// The most devices one person has. They have the one they came on: nothing
-/// adds another yet.
-pub const MAX_DEVICES: usize = 1;
-
 /// What an organization was founded as.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Charter {

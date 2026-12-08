@@ -12,6 +12,11 @@ use crate::id::{PrincipalId, ResourceId};
 pub const MAX_MUTED: usize = 100;
 /// The most followers of a thread that one reply alerts.
 pub const MAX_FOLLOWERS_ALERTED: usize = 50;
+/// The most followers of a thread that one reply reads to find them.
+/// Followers who are not alerted (they lost their place, or chose not to
+/// be) do not use up the others' places, but how many are read is bounded
+/// all the same.
+pub const MAX_FOLLOWERS_READ: usize = 200;
 
 /// How much of a conversation alerts someone.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -75,9 +80,11 @@ pub fn alerts(why: AlertReason, pref: &NotificationPref, muted_sender: bool, now
         return false;
     }
     match pref.level {
-        // What was not chosen here is as if nothing was chosen.
-        Level::All | Level::Unknown => true,
-        Level::Mentions => why == AlertReason::Mention,
+        Level::All => true,
+        // A level this build does not know was chosen by someone, so it
+        // is not read as everything. Being named is the least any level
+        // but none would alert by.
+        Level::Mentions | Level::Unknown => why == AlertReason::Mention,
         Level::None => false,
     }
 }
@@ -105,8 +112,12 @@ mod tests {
                 "{why:?}"
             );
             assert!(alerts(why, &chose(Level::All), false, 0), "{why:?}");
-            // A level nobody chose here is as if nothing was chosen.
-            assert!(alerts(why, &chose(Level::Unknown), false, 0), "{why:?}");
+            // A level this build does not know alerts as being named does.
+            assert_eq!(
+                alerts(why, &chose(Level::Unknown), false, 0),
+                alerts(why, &chose(Level::Mentions), false, 0),
+                "{why:?}"
+            );
             assert!(!alerts(why, &chose(Level::None), false, 0), "{why:?}");
             assert_eq!(
                 alerts(why, &chose(Level::Mentions), false, 0),

@@ -1,7 +1,7 @@
 //! The facts as they will be once what a transition has drafted so far is
-//! written, so a later row of the same transition is checked beside it: a
-//! role is given to someone the same transition takes in, and the rows a new
-//! channel gives to sets are counted together.
+//! written, so a later row of the same transition is checked beside it: an
+//! invite is given its one role by the transition that makes it, and the
+//! rows a new channel gives to sets are counted together.
 
 use super::Change;
 use crate::id::{DeviceId, OrgId, PrincipalId, ResourceId, ResourceKind, RoleName};
@@ -31,24 +31,13 @@ impl Staged<'_> {
 
 impl PolicyFacts for Staged<'_> {
     fn principal(&self, id: &PrincipalId) -> Option<PrincipalFacts> {
-        let stored = self.facts.principal(id);
-        self.changes
-            .iter()
-            .fold(stored, |known, change| match change {
-                Change::AddAgent {
-                    id: added, facts, ..
-                } if added == id => Some(facts.clone()),
-                Change::AddPerson { facts, person } if &person.id == id => Some(facts.clone()),
-                Change::AddInvite { facts, invite }
-                    if &PrincipalId::of_invite(&invite.id) == id =>
-                {
-                    Some(facts.clone())
-                }
-                Change::Certify(certificate) if &certificate.statement.principal == id => {
-                    known.map(PrincipalFacts::certified)
-                }
-                _ => known,
-            })
+        let drafted = self.changes.iter().find_map(|change| match change {
+            Change::AddInvite { facts, invite } if &PrincipalId::of_invite(&invite.id) == id => {
+                Some(facts.clone())
+            }
+            _ => None,
+        });
+        drafted.or_else(|| self.facts.principal(id))
     }
 
     fn device(&self, id: &DeviceId) -> Option<DeviceFacts> {
@@ -56,11 +45,7 @@ impl PolicyFacts for Staged<'_> {
     }
 
     fn organization(&self, id: &OrgId) -> Option<OrganizationFacts> {
-        let drafted = self.changes.iter().find_map(|change| match change {
-            Change::Found(charter) => Some(charter.facts()),
-            _ => None,
-        });
-        drafted.or_else(|| self.facts.organization(id))
+        self.facts.organization(id)
     }
 
     fn parent(&self, resource: &ResourceRef) -> Option<ResourceRef> {
