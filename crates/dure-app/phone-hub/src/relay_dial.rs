@@ -1192,6 +1192,42 @@ mod tests {
         link.join();
     }
 
+    /// The other side of a decline. Without it the relay answers `Timeout`, ten
+    /// seconds later.
+    #[test]
+    fn a_declined_caller_hears_from_a_real_relay_that_the_computer_is_busy() {
+        let places = Budget {
+            unproved: 8,
+            main: 0,
+            aside: 0,
+        };
+        let home = tempfile::tempdir().unwrap();
+        let endpoint = real_relay();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let released = Mutex::new(released);
+        let link = Arc::new(RelayLink::default());
+        start_link(
+            &link,
+            RelayRegistration {
+                endpoint: endpoint.clone(),
+                server_id: "server-1".to_string(),
+                certificate: Arc::new(load_or_create_certificate(home.path()).unwrap()),
+            },
+            LinkLimits::new(places, PRE_AUTH_BUDGET, REGISTER_TIMEOUT),
+            Arc::new(move |_, _| {
+                let _ = released.lock().unwrap().recv();
+            }),
+        );
+        wait_registered(&link);
+        let dial = || crate::test_phone::through_relay(&endpoint, "server-1");
+        let _served: Vec<_> = (0..places.threads()).map(|_| dial().unwrap()).collect();
+        let declined = dial().unwrap_err();
+        assert!(declined.contains("Busy"), "{declined}");
+        drop(release);
+        link.stop();
+        link.join();
+    }
+
     /// A real relay on a loopback port, serving until the test process ends.
     fn real_relay() -> String {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
