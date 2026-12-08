@@ -1,0 +1,17 @@
+//! This app as a member device of team organizations (#1286): the keys it
+//! holds for each organization, where they are kept, and what it records
+//! about each one. The contract is D0, posted on #1286.
+//!
+//! What is signed, and when a signature is believed, is
+//! `dure_team::identity`'s. This module keeps the keys and signs the inputs
+//! that module builds. The device client, the commands, the join and the OS
+//! presence check build on it.
+
+mod keys;
+mod keystore;
+mod record;
+mod seal;
+
+pub use keys::{KeysError, OrganizationKeys};
+pub use keystore::{Class, Keystore, KeystoreError};
+pub use record::{Host, Joined, Kept, Organizations, Progress, RecordError};

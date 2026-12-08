@@ -334,6 +334,13 @@ fn a_launch_in_a_folder_this_desktop_cannot_open_never_reaches_the_screen() {
     assert!(launches.heard().is_empty());
 }
 
+/// What the hub wrote after acknowledging `request`.
+fn after_the_ack(hub: &TestHub, request: HubRequest) -> Vec<u8> {
+    let mut rest = Vec::new();
+    let _ = hub.ask(request).read_to_end(&mut rest);
+    rest
+}
+
 /// A request this build cannot read gets the acknowledgement and then
 /// nothing: never the session list, which the phone would misread. A paired
 /// phone's token does not act in a team organization, so a team kind gets no
@@ -357,9 +364,7 @@ fn a_request_this_build_does_not_answer_gets_nothing_after_the_ack() {
         },
         HubRequest::TeamJoinV1 { organization_id },
     ] {
-        let mut stream = hub.ask(request.clone());
-        let mut rest = Vec::new();
-        let _ = stream.read_to_end(&mut rest);
+        let rest = after_the_ack(&hub, request.clone());
 
         assert!(
             rest.is_empty(),
@@ -367,4 +372,23 @@ fn a_request_this_build_does_not_answer_gets_nothing_after_the_ack() {
             rest.len()
         );
     }
+}
+
+/// A device token is not a pairing code's secret: a paired phone that asks to
+/// redeem gets no token, so it cannot register a device the person never
+/// paired.
+#[test]
+fn a_paired_phone_cannot_redeem_its_token_for_another_device() {
+    let hub = TestHub::start(|services| services);
+
+    let rest = after_the_ack(
+        &hub,
+        HubRequest::RedeemOfferV1 {
+            redemption_id: "redemption-1".to_string().into(),
+            device_label: "Another phone".into(),
+        },
+    );
+
+    assert!(rest.is_empty(), "{} bytes followed the ack", rest.len());
+    assert_eq!(hub.devices(), ["test phone"]);
 }

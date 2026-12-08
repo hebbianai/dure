@@ -6,6 +6,7 @@ use super::{Change, Host, Refusal, Reply};
 use crate::conversation::Conversation;
 use crate::id::{PrincipalId, ResourceId};
 use crate::names::action;
+use crate::notify::NotificationPref;
 use crate::policy::Actor;
 
 /// The most mentions counted for one conversation. A client shows more as
@@ -22,6 +23,8 @@ pub struct Listed {
     pub unread: u64,
     /// How many of those name the reader, up to [`MAX_MENTIONS_COUNTED`].
     pub mentions: usize,
+    /// What the reader chose to be alerted by here, if they chose.
+    pub notifications: Option<NotificationPref>,
 }
 
 impl Host<'_> {
@@ -38,6 +41,7 @@ impl Host<'_> {
             unread: conversation.last_seq.saturating_sub(last_read_seq),
             last_read_seq,
             mentions,
+            notifications: self.facts.notification_pref(reader, Some(&conversation.id)),
             conversation,
         }
     }
