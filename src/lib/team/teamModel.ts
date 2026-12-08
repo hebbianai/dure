@@ -161,6 +161,9 @@ export interface TeamChannelsSnapshot {
 	viewer: PrincipalId;
 	/** The person's own organization first. */
 	organizations: readonly TeamOrganization[];
+	/** Who belongs to each organization: whom a direct conversation can
+	 * be started with there. */
+	organizationMembers: Readonly<Record<OrganizationId, readonly PrincipalId[]>>;
 	directory: Readonly<Record<PrincipalId, TeamPrincipal>>;
 	conversations: Readonly<
 		Record<OrganizationId, readonly TeamListedConversation[]>
@@ -222,7 +225,13 @@ export interface TeamChannelsActions {
 		attachment: TeamAttachment,
 	): Promise<{ mime: string; dataB64: string }>;
 	openAttachment(conversation: ConversationId, attachment: TeamAttachment): void;
-	createChannel(organization: OrganizationId): void;
+	/** Starts a channel; the view shows it once it exists. */
+	createChannel(organization: OrganizationId): Promise<ConversationId | undefined>;
+	/** The direct conversation with `principal`, opened if there is none. */
+	openDirectMessage(
+		organization: OrganizationId,
+		principal: PrincipalId,
+	): Promise<ConversationId>;
 }
 
 export interface TeamChannelsSource {

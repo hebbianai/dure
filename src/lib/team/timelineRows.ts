@@ -22,6 +22,8 @@ export interface ThreadSummary {
 export type TimelineRow =
 	| { kind: "day"; key: string; dayStartMs: number }
 	| { kind: "unread"; key: string }
+	/** In a thread, under its root: how many replies follow. */
+	| { kind: "replies"; key: string; count: number }
 	| {
 			kind: "message";
 			key: string;
@@ -113,6 +115,11 @@ export function timelineRows(
 	let previous: TeamMessage | undefined;
 	for (const entry of entries) {
 		const entryDay = localDayStart(entry.at);
+		const isRoot =
+			scope.kind === "thread" && "message" in entry && entry.message.seq === scope.root;
+		// A thread opens on its root, not on a day line: a day line marks only
+		// a reply on a later day.
+		if (isRoot) day = entryDay;
 		if (entryDay !== day) {
 			day = entryDay;
 			rows.push({ kind: "day", key: `day:${entryDay}`, dayStartMs: entryDay });
@@ -153,6 +160,10 @@ export function timelineRows(
 			...(thread ? { thread } : {}),
 		});
 		previous = message;
+		if (isRoot) {
+			rows.push({ kind: "replies", key: "replies", count: message.replies });
+			previous = undefined;
+		}
 	}
 	return rows;
 }

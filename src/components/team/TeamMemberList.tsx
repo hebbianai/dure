@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { activityLabel } from "@/components/agents/StatusBits";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
-import { TeamPrincipalMark } from "@/components/team/TeamPrincipalMark";
+import { TeamAvatar } from "@/components/team/TeamAvatar";
 import { TeamSidePanel } from "@/components/team/TeamSidePanel";
 import { DisclosureChevron } from "@/components/ui/disclosure-chevron";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -37,7 +37,7 @@ function MemberRow({
 			className="flex h-7 min-w-0 items-center gap-1.5 pr-3 text-xs"
 			style={{ paddingLeft: `${16 + depth * 16}px` }}
 		>
-			<TeamPrincipalMark principal={principal} />
+			<TeamAvatar principal={principal} size={16} />
 			<span className="min-w-0 truncate text-foreground">{principal.name}</span>
 			{secondary && (
 				<span className="min-w-0 shrink truncate text-meta text-muted-foreground">
@@ -128,6 +128,7 @@ export function TeamMemberList({
 		<TeamSidePanel
 			title={t("team.members.title")}
 			context={title}
+			backLabel={t("team.panel.back", { name: title })}
 			onClose={onClose}
 		>
 			<ScrollArea className="min-h-0 flex-1">

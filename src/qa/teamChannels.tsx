@@ -3,7 +3,14 @@
 // `?qaTeamChannels=empty|few|many`. main.tsx mounts it under
 // import.meta.env.DEV only, so release builds leave it out. Everything a
 // person does here changes the fixture the way the host would answer.
-import { type Dispatch, type SetStateAction, useLayoutEffect, useMemo, useState } from "react";
+import {
+	type Dispatch,
+	type SetStateAction,
+	useLayoutEffect,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 import { TeamChannelsMain } from "@/components/team/TeamChannelsMain";
 import { TeamChannelsPane } from "@/components/team/TeamChannelsPane";
 import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
@@ -15,6 +22,7 @@ import type {
 } from "@/lib/team/teamModel";
 import {
 	newFixtureChannel,
+	newFixtureDm,
 	type TeamChannelsScenario,
 	teamChannelsFixture,
 } from "@/qa/teamChannelsFixture";
@@ -81,14 +89,14 @@ async function fixtureImage(seed: string): Promise<string> {
 }
 
 function fixtureActions(
-	directory: TeamChannelsSnapshot["directory"],
+	latest: () => TeamChannelsSnapshot,
 	update: Dispatch<SetStateAction<TeamChannelsSnapshot>>,
 ): TeamChannelsActions {
 	const images = new Map<string, Promise<string>>();
 	let created = 0;
 	return {
 		post: async (conversation, draft, threadRoot) => {
-			const agents = draft.mentions.filter((id) => directory[id]?.kind === "agent");
+			const agents = draft.mentions.filter((id) => latest().directory[id]?.kind === "agent");
 			// Past two agents in one message, this person's reach is spent.
 			const limited = agents.length >= 2;
 			const untilMs = Date.now() + 25 * 60_000;
@@ -195,7 +203,7 @@ function fixtureActions(
 			return { mime: attachment.mediaType, dataB64: await image };
 		},
 		openAttachment: () => {},
-		createChannel: (organization) => {
+		createChannel: async (organization) => {
 			created += 1;
 			const id = `c-new-${created}`;
 			update((snapshot) => ({
@@ -209,7 +217,27 @@ function fixtureActions(
 				},
 				members: { ...snapshot.members, [id]: [snapshot.viewer] },
 			}));
-			useChannelsView.getState().selectConversation(organization, id);
+			return id;
+		},
+		openDirectMessage: async (organization, principal) => {
+			const existing = (latest().conversations[organization] ?? []).find(
+				(each) =>
+					each.conversation.kind === "dm" && each.conversation.parties?.includes(principal),
+			);
+			if (existing) return existing.conversation.id;
+			const id = `d-${organization}-${principal}`;
+			update((snapshot) => {
+				const list = snapshot.conversations[organization] ?? [];
+				return {
+					...snapshot,
+					conversations: {
+						...snapshot.conversations,
+						[organization]: [...list, newFixtureDm(id, snapshot.viewer, principal)],
+					},
+					members: { ...snapshot.members, [id]: [snapshot.viewer, principal] },
+				};
+			});
+			return id;
 		},
 	};
 }
@@ -217,10 +245,9 @@ function fixtureActions(
 export function TeamChannelsQaRoot({ scenario }: { scenario: TeamChannelsScenario }) {
 	const fixture = useMemo(() => teamChannelsFixture(scenario), [scenario]);
 	const [snapshot, setSnapshot] = useState(fixture.snapshot);
-	const actions = useMemo(
-		() => fixtureActions(fixture.snapshot.directory, setSnapshot),
-		[fixture],
-	);
+	const current = useRef(snapshot);
+	current.current = snapshot;
+	const actions = useMemo(() => fixtureActions(() => current.current, setSnapshot), []);
 	const source = useMemo(() => ({ snapshot, actions }), [snapshot, actions]);
 	useLayoutEffect(() => {
 		const { start } = fixture;

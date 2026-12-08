@@ -6,7 +6,8 @@ import { PaneEmptyState } from "@/components/common/PaneEmptyState";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { TeamComposer } from "@/components/team/TeamComposer";
 import { TeamMemberList } from "@/components/team/TeamMemberList";
-import { TeamPrincipalMark } from "@/components/team/TeamPrincipalMark";
+import { TeamAvatar } from "@/components/team/TeamAvatar";
+import { PANEL_REPLACES_CONVERSATION } from "@/components/team/TeamSidePanel";
 import { TeamThreadPanel } from "@/components/team/TeamThreadPanel";
 import { TeamTimeline } from "@/components/team/TeamTimeline";
 import { useChannelsSelection, useReadingMark } from "@/components/team/useChannelsSelection";
@@ -45,7 +46,7 @@ function ConversationHeader({
 	return (
 		<header className="flex h-10 shrink-0 items-center gap-1.5 pr-2 pl-4">
 			{conversation.kind === "dm" ? (
-				<TeamPrincipalMark principal={partner} />
+				<TeamAvatar principal={partner} size={16} />
 			) : (
 				<Glyph aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
 			)}
@@ -67,7 +68,7 @@ function ConversationHeader({
 					onClick={onToggleMembers}
 				>
 					<Users aria-hidden="true" className="size-3.5" />
-					<span className="font-mono">{members}</span>
+					<span className="tabular-nums">{members}</span>
 				</button>
 			)}
 		</header>
@@ -102,7 +103,13 @@ function Conversation({ listed }: { listed: TeamListedConversation }) {
 			className="@container/channels relative flex h-full min-h-0 min-w-0 flex-1"
 			style={{ fontSize, lineHeight }}
 		>
-			<section aria-label={shownTitle} className="@container/chat flex min-w-0 flex-1 flex-col">
+			<section
+				aria-label={shownTitle}
+				className={cn(
+					"@container/chat flex min-w-0 flex-1 flex-col",
+					panel && PANEL_REPLACES_CONVERSATION,
+				)}
+			>
 				<ConversationHeader
 					listed={listed}
 					membersOpen={panel?.kind === "members"}
@@ -155,7 +162,7 @@ function Conversation({ listed }: { listed: TeamListedConversation }) {
  * an organization with no conversations yet, the way to start one. */
 export function TeamChannelsMain() {
 	const { actions } = useTeamChannels();
-	const { organization, selected } = useChannelsSelection();
+	const { organization, selected, select } = useChannelsSelection();
 	if (!selected) {
 		return (
 			<PaneEmptyState
@@ -168,7 +175,9 @@ export function TeamChannelsMain() {
 							size="sm"
 							variant="outline"
 							className="w-full"
-							onClick={() => actions.createChannel(organization.id)}
+							onClick={() =>
+								void actions.createChannel(organization.id).then((id) => id && select(id))
+							}
 						>
 							{t("team.sidebar.createChannel")}
 						</Button>

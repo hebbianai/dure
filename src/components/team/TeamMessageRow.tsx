@@ -9,7 +9,7 @@ import { memo, useMemo, useState } from "react";
 import { TeamAttachments } from "@/components/team/TeamAttachments";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { TeamMessageContent } from "@/components/team/TeamMessageContent";
-import { TeamPrincipalMark } from "@/components/team/TeamPrincipalMark";
+import { TeamAvatar } from "@/components/team/TeamAvatar";
 import { TeamQuestion } from "@/components/team/TeamQuestion";
 import {
 	DropdownMenu,
@@ -171,7 +171,7 @@ function Reactions({
 						onClick={() => onToggle(reaction.emoji, !mine)}
 					>
 						<span className="text-[13px] leading-none">{reaction.emoji}</span>
-						<span className="font-mono">{reaction.by.length}</span>
+						<span className="tabular-nums">{reaction.by.length}</span>
 					</button>
 				);
 			})}
@@ -195,7 +195,7 @@ function ThreadLine({
 		>
 			<span className="flex items-center gap-0.5">
 				{thread.repliers.map((id) => (
-					<TeamPrincipalMark key={id} principal={snapshot.directory[id]} />
+					<TeamAvatar key={id} principal={snapshot.directory[id]} size={16} />
 				))}
 			</span>
 			<span className="font-medium text-foreground">
@@ -204,7 +204,7 @@ function ThreadLine({
 					: t("team.thread.replies", { count: thread.replies })}
 			</span>
 			{thread.lastReplyAtMs !== undefined && (
-				<span className="font-mono text-muted-foreground">
+				<span className="text-muted-foreground tabular-nums">
 					{clockTime(thread.lastReplyAtMs)}
 				</span>
 			)}
@@ -230,7 +230,7 @@ function NotDeliveredLines({ message }: { message: TeamMessage }) {
 						})}
 					</span>
 					{each.untilMs !== undefined && (
-						<span className="shrink-0 font-mono">
+						<span className="shrink-0 tabular-nums">
 							{t("team.notDelivered.until", { time: clockTime(each.untilMs) })}
 						</span>
 					)}
@@ -278,14 +278,14 @@ export const TeamMessageRow = memo(function TeamMessageRow({
 			data-slot="team-message"
 			aria-label={author?.name}
 			className={cn(
-				"group/message relative -mx-2 rounded-md px-2 py-0.5 hover:bg-glass-tint-hover/60",
-				showHeader && "mt-2.5",
+				"group/message relative -mx-2 grid grid-cols-[1.5rem_minmax(0,1fr)] gap-x-2.5 rounded-md px-2 py-0.5 hover:bg-glass-tint-hover/60",
+				showHeader && "mt-3",
 				mode !== "read" && "bg-glass-tint-hover/60",
 			)}
 		>
+			{showHeader && <TeamAvatar principal={author} size={24} className="row-span-2 mt-0.5" />}
 			{showHeader && (
-				<header className="flex h-5 min-w-0 items-center gap-1.5">
-					<TeamPrincipalMark principal={author} />
+				<header className="col-start-2 flex h-6 min-w-0 items-baseline gap-1.5 pt-0.5">
 					<span className="truncate text-xs font-medium text-foreground">
 						{author?.name ?? message.author}
 					</span>
@@ -297,7 +297,7 @@ export const TeamMessageRow = memo(function TeamMessageRow({
 					)}
 					<time
 						dateTime={new Date(message.createdAtMs).toISOString()}
-						className="shrink-0 font-mono text-meta text-muted-foreground"
+						className="shrink-0 text-meta text-muted-foreground tabular-nums"
 					>
 						{clockTime(message.createdAtMs)}
 					</time>
@@ -308,7 +308,7 @@ export const TeamMessageRow = memo(function TeamMessageRow({
 					)}
 				</header>
 			)}
-			<div className="flex min-w-0 flex-col gap-1.5 pl-5">
+			<div className="col-start-2 flex min-w-0 flex-col gap-1.5">
 				{deleted ? (
 					<p className="m-0 text-muted-foreground italic">{t("team.message.deleted")}</p>
 				) : mode === "edit" ? (
@@ -321,7 +321,13 @@ export const TeamMessageRow = memo(function TeamMessageRow({
 						}}
 					/>
 				) : (
-					<TeamMessageContent body={message.body} mentions={mentioned} viewer={viewer} />
+					<TeamMessageContent
+						body={message.body}
+						mentions={mentioned}
+						viewer={viewer}
+						// A reading line length, whatever the column's width.
+						className="max-w-[75ch]"
+					/>
 				)}
 				{!deleted && <TeamAttachments message={message} />}
 				{!deleted && message.question && <TeamQuestion message={message} />}

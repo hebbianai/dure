@@ -1,4 +1,4 @@
-import { type ReactNode, useMemo } from "react";
+import { useMemo } from "react";
 import {
 	AgentChatVirtualTimeline,
 	type ChatTimelineContent,
@@ -10,9 +10,10 @@ import { t } from "@/lib/i18n";
 import { dayLabel } from "@/lib/team/teamTime";
 import type { TimelineRow } from "@/lib/team/timelineRows";
 
-/** A line across the timeline with its words at the start: a day, or where
- * the reader's unread messages begin. */
-function RuleLine({ label, tone }: { label: string; tone: "day" | "unread" }) {
+/** A line across the timeline with its words at the start: a day, how many
+ * replies follow a thread's root, or where the reader's unread messages
+ * begin. */
+function RuleLine({ label, tone }: { label: string; tone: "quiet" | "unread" }) {
 	return (
 		<div className="flex items-center gap-2 pt-4 pb-1">
 			<span
@@ -43,13 +44,11 @@ export function TeamTimeline({
 	rows,
 	granted,
 	inThread,
-	header,
 	onOpenThread,
 }: {
 	rows: readonly TimelineRow[];
 	granted: readonly string[];
 	inThread: boolean;
-	header?: ReactNode;
 	onOpenThread(root: number): void;
 }) {
 	// "Today" becomes "Yesterday" at midnight without a new row.
@@ -59,7 +58,22 @@ export function TeamTimeline({
 			if (row.kind === "day") {
 				return {
 					key: row.key,
-					content: <RuleLine tone="day" label={dayLabel(row.dayStartMs, dayStart)} />,
+					content: <RuleLine tone="quiet" label={dayLabel(row.dayStartMs, dayStart)} />,
+				};
+			}
+			if (row.kind === "replies") {
+				return {
+					key: row.key,
+					content: (
+						<RuleLine
+							tone="quiet"
+							label={
+								row.count === 1
+									? t("team.thread.replies.one")
+									: t("team.thread.replies", { count: row.count })
+							}
+						/>
+					),
 				};
 			}
 			if (row.kind === "unread") {
@@ -88,5 +102,5 @@ export function TeamTimeline({
 			};
 		});
 	}, [rows, granted, inThread, onOpenThread, dayStart]);
-	return <AgentChatVirtualTimeline items={items} header={header} />;
+	return <AgentChatVirtualTimeline items={items} layout="start" />;
 }

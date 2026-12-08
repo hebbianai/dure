@@ -50,32 +50,34 @@ export function TeamMilestoneRow({ milestone }: { milestone: TeamMilestone }) {
 	return (
 		<div
 			data-slot="team-milestone"
-			className="flex min-w-0 items-center gap-1.5 py-1 text-meta text-muted-foreground"
+			className="grid grid-cols-[1.5rem_minmax(0,1fr)] items-center gap-x-2.5 py-1 text-meta text-muted-foreground"
 		>
-			<Glyph aria-hidden="true" className={cn("size-3.5 shrink-0", TONES[shown.tone])} />
-			<span className="shrink-0">
-				<span className="font-medium text-foreground/80">
-					{principalName(snapshot.directory, milestone.agent)}
-				</span>{" "}
-				<span className={shown.tone === "quiet" ? undefined : TONES[shown.tone]}>
-					{t(shown.labelKey)}
+			<Glyph aria-hidden="true" className={cn("size-3.5 justify-self-center", TONES[shown.tone])} />
+			<span className="flex min-w-0 items-center gap-1.5">
+				<span className="shrink-0">
+					<span className="font-medium text-foreground/80">
+						{principalName(snapshot.directory, milestone.agent)}
+					</span>{" "}
+					<span className={shown.tone === "quiet" ? undefined : TONES[shown.tone]}>
+						{t(shown.labelKey)}
+					</span>
+					{shown.failureKey && <> · {t(shown.failureKey)}</>}
 				</span>
-				{shown.failureKey && <> · {t(shown.failureKey)}</>}
+				{shown.url && (
+					<a
+						href={shown.url}
+						title={shown.url}
+						className="min-w-0 truncate text-link hover:underline"
+						onClick={(event) => {
+							event.preventDefault();
+							void openExternalUrl(shown.url ?? "");
+						}}
+					>
+						{shown.url.replace(/^https:\/\/[^/]+\//, "")}
+					</a>
+				)}
+				<time className="shrink-0 tabular-nums">{clockTime(milestone.atMs)}</time>
 			</span>
-			{shown.url && (
-				<a
-					href={shown.url}
-					title={shown.url}
-					className="min-w-0 truncate font-mono text-link hover:underline"
-					onClick={(event) => {
-						event.preventDefault();
-						void openExternalUrl(shown.url ?? "");
-					}}
-				>
-					{shown.url.replace(/^https:\/\/[^/]+\//, "")}
-				</a>
-			)}
-			<time className="shrink-0 font-mono">{clockTime(milestone.atMs)}</time>
 		</div>
 	);
 }

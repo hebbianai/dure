@@ -9,7 +9,7 @@ import {
 } from "@/components/agents/chat/ChatComposerShell";
 import { useComposerPalette } from "@/components/agents/chat/useComposerPalette";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
-import { TeamPrincipalMark } from "@/components/team/TeamPrincipalMark";
+import { TeamAvatar } from "@/components/team/TeamAvatar";
 import { IconButton } from "@/components/ui/icon-button";
 import { t } from "@/lib/i18n";
 import { composerControls } from "@/lib/team/grantedControls";
@@ -122,6 +122,7 @@ export function TeamComposer({
 
 	return (
 		<ChatComposerShell
+			layout="start"
 			onSubmit={submit}
 			notices={
 				<>
@@ -133,7 +134,7 @@ export function TeamComposer({
 						>
 							{t(composerNoticeKey(notice.reason))}
 							{notice.untilMs !== undefined && (
-								<span className="ml-1.5 font-mono text-[0.9em]">
+								<span className="ml-1.5 text-[0.9em] tabular-nums">
 									{t("team.notDelivered.until", { time: clockTime(notice.untilMs) })}
 								</span>
 							)}
@@ -161,9 +162,9 @@ export function TeamComposer({
 							const line = teamPrincipalLine(snapshot, principal);
 							return (
 								<span className="flex min-w-0 flex-1 items-center gap-2">
-									<TeamPrincipalMark principal={principal} />
+									<TeamAvatar principal={principal} size={16} />
 									<span className="shrink-0 text-foreground">{principal.name}</span>
-									<span className="shrink-0 font-mono text-muted-foreground">
+									<span className="shrink-0 text-muted-foreground">
 										@{principal.handle}
 									</span>
 									{line && <span className="min-w-0 truncate text-muted-foreground">{line}</span>}

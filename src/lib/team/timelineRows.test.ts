@@ -99,7 +99,7 @@ describe("timelineRows", () => {
 		).toEqual(["day", "1(3:theo,ray)", "5", "milestone:free"]);
 		expect(
 			shape(timelineRows(messages, milestones, { kind: "thread", root: 1 })),
-		).toEqual(["day", "1", "2", "milestone:started", "3", "4"]);
+		).toEqual(["1", "replies", "2", "milestone:started", "3", "4"]);
 	});
 
 	it("never groups after a deleted message or into a question", () => {
@@ -123,5 +123,20 @@ describe("timelineRows", () => {
 			{ kind: "conversation", lastReadSeq: 3, viewer: "mina" },
 		);
 		expect(shape(rows)).toEqual(["day", "1", "2", "3"]);
+	});
+});
+
+describe("timelineRows in a thread", () => {
+	it("marks a day only for a reply on a later day than its root", () => {
+		const rows = timelineRows(
+			[
+				message(1, "mina", DAY, { replies: 2 }),
+				message(2, "ray", DAY + MINUTE, { threadRoot: 1 }),
+				message(3, "ray", DAY + 24 * 60 * MINUTE, { threadRoot: 1 }),
+			],
+			[],
+			{ kind: "thread", root: 1 },
+		);
+		expect(shape(rows)).toEqual(["1", "replies", "2", "day", "3"]);
 	});
 });

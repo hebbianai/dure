@@ -26,7 +26,7 @@ export function AttachmentChip({
 			<Icon aria-hidden="true" className="size-3 shrink-0" />
 			<span className="max-w-32 truncate">{fileName}</span>
 			{detail && (
-				<span className="shrink-0 font-mono text-[0.9em]">{detail}</span>
+				<span className="shrink-0 text-[0.9em] tabular-nums">{detail}</span>
 			)}
 		</>
 	);

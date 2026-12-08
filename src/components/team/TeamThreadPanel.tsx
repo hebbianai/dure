@@ -32,7 +32,11 @@ export function TeamThreadPanel({
 		[messages, milestones, root],
 	);
 	return (
-		<TeamSidePanel title={t("team.thread.title")} context={title} onClose={onClose}>
+		<TeamSidePanel
+			title={t("team.thread.title")}
+			backLabel={t("team.panel.back", { name: title })}
+			onClose={onClose}
+		>
 			<div className="@container/chat flex min-h-0 flex-1 flex-col">
 				<TeamTimeline
 					rows={rows}

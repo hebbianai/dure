@@ -2,7 +2,7 @@ import { Check, ChevronsUpDown, Hash, Lock, Plus } from "lucide-react";
 import { type ReactNode, useId, useMemo } from "react";
 import { SidebarScrollArea } from "@/components/ui/scroll-area";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
-import { TeamPrincipalMark } from "@/components/team/TeamPrincipalMark";
+import { TeamAvatar } from "@/components/team/TeamAvatar";
 import { useChannelsSelection } from "@/components/team/useChannelsSelection";
 import {
 	DropdownMenu,
@@ -17,6 +17,7 @@ import {
 	dmPartner,
 	type TeamListedConversation,
 } from "@/lib/team/teamModel";
+import { teamPrincipalLine } from "@/lib/team/principalLine";
 import { cn } from "@/lib/utils";
 
 /** The host counts mentions up to 100; more reads as "99+". */
@@ -57,7 +58,7 @@ function WorkspaceSwitcher() {
 							/>
 							<span className="min-w-0 flex-1 truncate">{name(each.id)}</span>
 							{mentions > 0 && each.id !== organization.id && (
-								<span className="font-mono text-meta text-status-warn">{countText(mentions)}</span>
+								<span className="text-meta text-status-warn tabular-nums">{countText(mentions)}</span>
 							)}
 						</DropdownMenuItem>
 					);
@@ -94,7 +95,7 @@ function ConversationRow({
 			onClick={onSelect}
 		>
 			{conversation.kind === "dm" ? (
-				<TeamPrincipalMark principal={partner} />
+				<TeamAvatar principal={partner} size={16} />
 			) : (
 				<Glyph aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
 			)}
@@ -102,7 +103,7 @@ function ConversationRow({
 			{mentions > 0 && (
 				<span
 					aria-label={t("team.sidebar.mentions", { count: mentions })}
-					className="shrink-0 font-mono text-meta font-normal text-status-warn"
+					className="shrink-0 text-meta font-normal text-status-warn tabular-nums"
 				>
 					{countText(mentions)}
 				</span>
@@ -111,15 +112,58 @@ function ConversationRow({
 	);
 }
 
+/** A section's `+`: shown while the pointer is on the section or the
+ * control has focus, so it is there when wanted and quiet otherwise. */
+const SECTION_ACTION =
+	"opacity-0 group-hover/section:opacity-100 focus-visible:opacity-100 aria-expanded:opacity-100";
+
+/** Start a direct conversation: the organization's people and agents. */
+function StartDirectMessage({
+	organization,
+	onOpened,
+}: {
+	organization: string;
+	onOpened(conversation: string): void;
+}) {
+	const { snapshot, actions } = useTeamChannels();
+	const candidates = (snapshot.organizationMembers[organization] ?? []).flatMap((id) => {
+		const principal = snapshot.directory[id];
+		return principal && id !== snapshot.viewer ? [principal] : [];
+	});
+	return (
+		<DropdownMenu>
+			<DropdownMenuTrigger asChild>
+				<IconButton title={t("team.sidebar.startDirectMessage")} className={SECTION_ACTION}>
+					<Plus aria-hidden="true" />
+				</IconButton>
+			</DropdownMenuTrigger>
+			<DropdownMenuContent align="start" className="max-h-80 min-w-56 overflow-y-auto">
+				{candidates.map((principal) => (
+					<DropdownMenuItem
+						key={principal.id}
+						onSelect={() =>
+							void actions.openDirectMessage(organization, principal.id).then(onOpened)
+						}
+					>
+						<TeamAvatar principal={principal} size={16} />
+						<span className="min-w-0 flex-1 truncate">{principal.name}</span>
+						<span className="shrink-0 text-meta text-muted-foreground">
+							{teamPrincipalLine(snapshot, principal)}
+						</span>
+					</DropdownMenuItem>
+				))}
+			</DropdownMenuContent>
+		</DropdownMenu>
+	);
+}
+
 function ConversationSection({
 	label,
 	action,
-	empty,
 	children,
 }: {
 	label: string;
 	action?: ReactNode;
-	empty?: string;
 	children: ReactNode;
 }) {
 	const id = useId();
@@ -131,7 +175,7 @@ function ConversationSection({
 				</h3>
 				{action}
 			</div>
-			{empty ? <p className="m-0 px-2 py-1 text-meta text-muted-foreground">{empty}</p> : children}
+			{children}
 		</section>
 	);
 }
@@ -179,13 +223,14 @@ export function TeamChannelsPane({ className }: { className?: string }) {
 				<div className="px-1.5">
 					<ConversationSection
 						label={t("team.sidebar.channels")}
-						empty={channels.length === 0 ? t("team.sidebar.noChannels") : undefined}
 						action={
 							organization && (
 								<IconButton
 									title={t("team.sidebar.createChannel")}
-									className="opacity-0 group-hover/section:opacity-100 focus-visible:opacity-100"
-									onClick={() => actions.createChannel(organization.id)}
+									className={SECTION_ACTION}
+									onClick={() =>
+										void actions.createChannel(organization.id).then((id) => id && select(id))
+									}
 								>
 									<Plus aria-hidden="true" />
 								</IconButton>
@@ -194,11 +239,16 @@ export function TeamChannelsPane({ className }: { className?: string }) {
 					>
 						{rows(channels)}
 					</ConversationSection>
-					{dms.length > 0 && (
-						<ConversationSection label={t("team.sidebar.directMessages")}>
-							{rows(dms)}
-						</ConversationSection>
-					)}
+					<ConversationSection
+						label={t("team.sidebar.directMessages")}
+						action={
+							organization && (
+								<StartDirectMessage organization={organization.id} onOpened={select} />
+							)
+						}
+					>
+						{rows(dms)}
+					</ConversationSection>
 				</div>
 			</SidebarScrollArea>
 		</nav>

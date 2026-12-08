@@ -48,6 +48,7 @@ function snapshot(): TeamChannelsSnapshot {
 	return {
 		viewer: "mina",
 		organizations: [{ id: "o", name: "Studio", personal: false }],
+		organizationMembers: { o: ["mina", "ray", "theo"] },
 		directory: { mina: MINA, ray: RAY, theo: THEO },
 		conversations: {},
 		members: { c: ["mina", "ray", "theo"] },
@@ -66,7 +67,8 @@ function actions(): TeamChannelsActions {
 		markRead: vi.fn(async () => {}),
 		readAttachment: vi.fn(async () => ({ mime: "image/png", dataB64: "" })),
 		openAttachment: vi.fn(),
-		createChannel: vi.fn(),
+		createChannel: vi.fn(async () => undefined),
+		openDirectMessage: vi.fn(async () => "d"),
 	};
 }
 

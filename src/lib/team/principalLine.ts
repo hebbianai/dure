@@ -29,3 +29,21 @@ export function principalNames(
 		.map((id) => principalName(directory, id))
 		.join(t("team.list.separator"));
 }
+
+/** How many tints a person's avatar may wear: the source graph's lane hues,
+ * so no new palette is drawn for people. */
+const AVATAR_TINTS = 10;
+
+/** The tint a person keeps everywhere, from their id alone. */
+export function avatarTint(id: PrincipalId): number {
+	// FNV-1a, then mixed, so ids that differ in one character still spread.
+	let hash = 0x811c9dc5;
+	for (const char of id) {
+		hash ^= char.codePointAt(0) ?? 0;
+		hash = Math.imul(hash, 0x01000193);
+	}
+	hash ^= hash >>> 16;
+	hash = Math.imul(hash, 0x45d9f3b);
+	hash ^= hash >>> 16;
+	return (hash >>> 0) % AVATAR_TINTS;
+}

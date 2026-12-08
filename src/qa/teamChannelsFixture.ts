@@ -303,6 +303,10 @@ function fewFixture(): TeamChannelsFixture {
 				{ id: "o-personal", name: "Mina Park", personal: true },
 				{ id: "o-studio", name: "Studio", personal: false },
 			],
+			organizationMembers: {
+				"o-personal": [VIEWER, ...AGENTS.filter((each) => each.kind === "agent" && each.owner === VIEWER).map((each) => each.id)],
+				"o-studio": [...PEOPLE, ...AGENTS].map((each) => each.id),
+			},
 			directory: directoryOf([...PEOPLE, ...AGENTS]),
 			conversations: {
 				"o-personal": [listed("c-notes", { name: "notes", lastSeq: 2 })],
@@ -436,6 +440,11 @@ function manyFixture(): TeamChannelsFixture {
 				{ id: "o-studio", name: "Studio", personal: false },
 				{ id: "o-labs", name: "Partner labs with a long organization name", personal: false },
 			],
+			organizationMembers: {
+				"o-personal": [VIEWER, "a-atlas", "a-quill", "a-probe"],
+				"o-studio": Object.keys(directory),
+				"o-labs": [VIEWER, "p-ray"],
+			},
 			directory,
 			conversations: {
 				"o-personal": [listed("c-notes", { name: "notes", lastSeq: 0 })],
@@ -458,6 +467,10 @@ function emptyFixture(): TeamChannelsFixture {
 				{ id: "o-personal", name: "Mina Park", personal: true },
 				{ id: "o-studio", name: "Studio", personal: false },
 			],
+			organizationMembers: {
+				"o-personal": [VIEWER, "a-atlas"],
+				"o-studio": [VIEWER, "p-ray", "a-atlas"],
+			},
 			directory: directoryOf([PEOPLE[0], PEOPLE[1], AGENTS[0]]),
 			conversations: {
 				"o-personal": [],
@@ -473,6 +486,11 @@ function emptyFixture(): TeamChannelsFixture {
 /** A channel just created, as the host would list it to its creator. */
 export function newFixtureChannel(id: string, name: string): TeamListedConversation {
 	return listed(id, { name });
+}
+
+/** A direct conversation just opened between the viewer and `other`. */
+export function newFixtureDm(id: string, viewer: PrincipalId, other: PrincipalId): TeamListedConversation {
+	return listed(id, { dm: [viewer, other] });
 }
 
 /** The scenario a `?qaTeamChannels=` value names; "few" when it names none. */
