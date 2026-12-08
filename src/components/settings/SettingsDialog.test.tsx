@@ -61,6 +61,11 @@ describe("SettingsDialog", () => {
     expect(screen.queryByRole("button", { name: workspaces })).toBeNull();
     cleanup();
 
+    // Opened on it without the source, Settings lands where it always does.
+    render(<SettingsDialog onClose={vi.fn()} initialPage="workspaces" />);
+    expect(screen.getByText("General page body")).toBeTruthy();
+    cleanup();
+
     const snapshot: TeamFlowsSnapshot = {
       hosting: { available: true, phones: [] },
       invites: new Map(),

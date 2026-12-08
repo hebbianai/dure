@@ -236,4 +236,5 @@ export const team: Record<string, string> = {
 	"team.flows.settings.deleteQuestion": "¿Eliminar {name} y todo su historial, para todos? No se puede deshacer.",
 	"team.flows.hosting.startOver": "Los compañeros de {names} pierden el acceso a este ordenador y no pueden volver hasta que se les invite otra vez.",
 	"team.notice.lastOwner": "Un espacio de trabajo necesita un propietario. Invita a otro propietario antes de que este se vaya.",
+	"team.flows.settings.soleOwner": "Eres el único propietario. Para salir, invita antes a otro propietario.",
 };

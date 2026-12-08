@@ -144,16 +144,20 @@ export function MobileNotice({
 					<DialogContent showCloseButton={false}>
 						<DialogHeader>
 							<DialogTitle>{action.confirm.title}</DialogTitle>
-							<DialogDescription>
-								{action.confirm.description}
+							{/* The warning is part of what the dialog says, so assistive
+							    tech reads it with the description. */}
+							<DialogDescription asChild>
+								<div className="flex flex-col gap-3">
+									<p className="m-0">{action.confirm.description}</p>
+									{action.confirm.warning && (
+										<p className="m-0 flex items-baseline gap-1.5 text-status-warn">
+											<TriangleAlert aria-hidden="true" className="size-3 shrink-0 translate-y-0.5" />
+											{action.confirm.warning}
+										</p>
+									)}
+								</div>
 							</DialogDescription>
 						</DialogHeader>
-						{action.confirm.warning && (
-							<p className="m-0 flex items-baseline gap-1.5 text-xs text-status-warn">
-								<TriangleAlert aria-hidden="true" className="size-3 shrink-0 translate-y-0.5" />
-								{action.confirm.warning}
-							</p>
-						)}
 						<DialogActionFooter
 							onCancel={() => setConfirming(false)}
 							confirmLabel={action.label}

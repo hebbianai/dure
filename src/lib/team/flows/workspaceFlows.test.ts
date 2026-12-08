@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { TeamWaitingJoin } from "@/lib/team/flows/flowsModel";
 import {
+	WORKSPACE_ACTIONS,
 	createClientId,
 	membersInOrder,
+	standingQuestion,
 	workspaceControls,
 	workspaceSettingsRows,
 	formatJoinCode,
@@ -221,13 +223,23 @@ describe("Settings → Workspaces", () => {
 			[ws("a", "A", "owner")],
 			[hosted("a", "A", "frozen")],
 		);
+		// Frozen: nothing is taken but unfreezing and deleting it (11).
 		expect(workspaceControls(owner)).toMatchObject({
-			removeMembers: true,
-			leave: true,
+			removeMembers: false,
+			leave: false,
 			freeze: false,
 			unfreeze: true,
 			delete: true,
 			stranger: false,
+		});
+		const [active] = workspaceSettingsRows(
+			[ws("a", "A", "owner")],
+			[hosted("a", "A", "active")],
+		);
+		expect(workspaceControls(active)).toMatchObject({
+			removeMembers: true,
+			freeze: true,
+			unfreeze: false,
 		});
 		const [unbound] = workspaceSettingsRows(
 			[ws("a", "A", "owner", false)],
@@ -247,6 +259,76 @@ describe("Settings → Workspaces", () => {
 			freeze: true,
 			stranger: true,
 		});
+	});
+
+	it("never offers Leave to the only owner, and says why", () => {
+		const owner = {
+			principal: "me",
+			displayName: "Me",
+			handle: "me",
+			role: "owner" as const,
+			you: true,
+		};
+		const sole = { ...ws("a", "A", "owner"), members: [owner] };
+		const [row] = workspaceSettingsRows([sole], []);
+		expect(workspaceControls(row)).toMatchObject({
+			leave: false,
+			soleOwner: true,
+		});
+		const two = {
+			...sole,
+			members: [owner, { ...owner, principal: "lee", you: false }],
+		};
+		const [shared] = workspaceSettingsRows([two], []);
+		expect(workspaceControls(shared)).toMatchObject({
+			leave: true,
+			soleOwner: false,
+		});
+	});
+
+	it("drops a question once what it asks is no longer offered", () => {
+		const me = {
+			principal: "me",
+			displayName: "Me",
+			handle: "me",
+			role: "owner" as const,
+			you: true,
+		};
+		const theo = {
+			principal: "theo",
+			displayName: "Theo",
+			handle: "theo",
+			role: "member" as const,
+			you: false,
+		};
+		const workspace = {
+			...ws("a", "A", "owner"),
+			members: [me, { ...me, principal: "lee", you: false }, theo],
+		};
+		const [row] = workspaceSettingsRows(
+			[workspace],
+			[hosted("a", "A", "active")],
+		);
+		const remove = { remove: theo };
+		const freeze = { action: WORKSPACE_ACTIONS[1] };
+		expect(standingQuestion(row, remove)).toBe(remove);
+		expect(standingQuestion(row, freeze)).toBe(freeze);
+		const [frozen] = workspaceSettingsRows(
+			[workspace],
+			[hosted("a", "A", "frozen")],
+		);
+		expect(standingQuestion(frozen, freeze)).toBeUndefined();
+		expect(standingQuestion(frozen, remove)).toBeUndefined();
+		const [gone] = workspaceSettingsRows(
+			[{ ...workspace, members: [me] }],
+			[hosted("a", "A", "active")],
+		);
+		expect(standingQuestion(gone, remove)).toBeUndefined();
+		const [unbound] = workspaceSettingsRows(
+			[{ ...workspace, manages: false }],
+			[],
+		);
+		expect(standingQuestion(unbound, remove)).toBeUndefined();
 	});
 
 	it("orders members with this person first, then owners, members and viewers by name", () => {

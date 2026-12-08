@@ -165,19 +165,29 @@ export function workspaceSettingsRows(
 	return [...joined, ...hostedOnly];
 }
 
-/** What a row offers. Managing others needs an owner whose keys this app
- * can sign with; freezing and deleting need only to be the host computer
- * (section 6); unfreezing gives back, so it needs both. */
+/** What a row offers, from the log this app verified and this computer's
+ * hosting. Managing others needs an owner whose keys this app signs with;
+ * an owner may leave only while another owner remains (4.3); nothing in a
+ * frozen workspace is taken but unfreezing and deleting it (11); freezing
+ * and deleting need only to be the host computer, and unfreezing gives
+ * back, so it needs an owner too (section 6). */
 export function workspaceControls(row: WorkspaceSettingsRow) {
-	const manages = row.joined?.role === "owner" && row.joined.manages;
+	const { joined, hosted } = row;
+	const manages = joined?.role === "owner" && joined.manages;
+	const frozen = hosted?.state === "frozen";
+	const owners =
+		joined?.members.filter((member) => member.role === "owner").length ?? 0;
+	const soleOwner = joined?.role === "owner" && owners < 2;
 	return {
-		removeMembers: manages,
-		leave: row.joined !== undefined,
-		freeze: row.hosted?.state === "active",
-		unfreeze: row.hosted?.state === "frozen" && manages,
-		delete: row.hosted !== undefined,
+		removeMembers: manages && !frozen,
+		leave: joined !== undefined && !soleOwner && !frozen,
+		/** Why Leave is not offered to this person: no other owner remains. */
+		soleOwner: soleOwner && !frozen,
+		freeze: hosted?.state === "active",
+		unfreeze: frozen && manages,
+		delete: hosted !== undefined,
 		/** A workspace this computer hosts that this app did not make. */
-		stranger: row.hosted !== undefined && !row.hosted.created,
+		stranger: hosted !== undefined && !hosted.created,
 	};
 }
 
@@ -220,3 +230,32 @@ export const WORKSPACE_ACTIONS = [
 		method: "deleteHosted",
 	},
 ] as const;
+
+/** The one thing a workspace's section asks in place before it runs: removing
+ * a member, or one of `WORKSPACE_ACTIONS` that takes away. */
+export type WorkspaceQuestion =
+	| { remove: TeamMember }
+	| {
+			action: Extract<(typeof WORKSPACE_ACTIONS)[number], { question: string }>;
+	  };
+
+/** The question, if what it asks is still offered: a member still in and
+ * still removable, an action still offered. One that no longer stands is
+ * gone rather than answered. */
+export function standingQuestion(
+	row: WorkspaceSettingsRow,
+	question: WorkspaceQuestion | undefined,
+): WorkspaceQuestion | undefined {
+	if (!question) return undefined;
+	const controls = workspaceControls(row);
+	const stands =
+		"remove" in question
+			? controls.removeMembers &&
+				(row.joined?.members.some(
+					(member) =>
+						member.principal === question.remove.principal && !member.you,
+				) ??
+					false)
+			: controls[question.action.control];
+	return stands ? question : undefined;
+}

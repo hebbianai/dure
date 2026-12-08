@@ -39,6 +39,10 @@ import { TeamWorkspacesSettings } from "@/components/team/flows/TeamWorkspacesSe
 import type { PageId } from "@/components/settings/settingsNav";
 export type { PageId };
 
+const NO_PAGES: ReadonlySet<PageId> = new Set();
+/** Pages that need the team's source mounted. */
+const TEAM_PAGES: ReadonlySet<PageId> = new Set(["workspaces"]);
+
 /** macOS 권한 (Figma 439-26582): 실측 가능한 상태(접근성·화면 녹화·전체 디스크)는
  *  Rust로 조회하고, 나머지는 '수동 확인' — 모든 행에 시스템 설정 딥링크. */
 export function SettingsDialog({
@@ -50,7 +54,12 @@ export function SettingsDialog({
   initialPage?: PageId;
 }) {
   const macPlatform = isMacPlatform();
-  const firstPage = initialPage === "macos" && !macPlatform ? "privacy" : initialPage;
+  // Workspaces is the team's page: there only where its source is mounted,
+  // in the navigation and as a page to open on.
+  const teamFlows = useOptionalTeamFlows();
+  const unmounted: ReadonlySet<PageId> = teamFlows ? NO_PAGES : TEAM_PAGES;
+  const asked = initialPage === "macos" && !macPlatform ? "privacy" : initialPage;
+  const firstPage = asked && unmounted.has(asked) ? undefined : asked;
   // Default landing is the simplest page (philosophy invariant 11: concise
   // defaults). Accounts is the most complex settings surface — deep links
   // still reach it via initialPage.
@@ -58,11 +67,9 @@ export function SettingsDialog({
   const [query, setQuery] = useState("");
 
   const basicFolded = useBasicFoldedSettingsPages();
-  // Workspaces is the team's page: there only where its source is mounted.
-  const teamFlows = useOptionalTeamFlows();
   const foldedPages = useMemo(
-    () => (teamFlows ? basicFolded : new Set([...basicFolded, "workspaces" as const])),
-    [teamFlows, basicFolded],
+    () => new Set([...basicFolded, ...unmounted]),
+    [basicFolded, unmounted],
   );
   const nav = useMemo(
     () => settingsNavigationGroups(macPlatform, foldedPages),
@@ -244,7 +251,7 @@ export function SettingsDialog({
             {page === "notifications" && <NotificationsPage />}
             {macPlatform && page === "macos" && <MacosPermsPage />}
             {page === "mobile" && <MobileConnectivityPage />}
-            {page === "workspaces" && teamFlows && <TeamWorkspacesSettings />}
+            {page === "workspaces" && !unmounted.has(page) && <TeamWorkspacesSettings />}
             {page === "privacy" && <PrivacyPage />}
             </div>
           </div>

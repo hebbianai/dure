@@ -13,49 +13,29 @@ import { t } from "@/lib/i18n";
 import type { TeamMember } from "@/lib/team/flows/flowsModel";
 import {
 	WORKSPACE_ACTIONS,
+	type WorkspaceQuestion,
 	type WorkspaceSettingsRow,
 	inviteRoleLabel,
 	membersInOrder,
+	standingQuestion,
 	workspaceControls,
 	workspaceSettingsRows,
 } from "@/lib/team/flows/workspaceFlows";
+import type { TeamOutcome } from "@/lib/team/teamModel";
 import { cn } from "@/lib/utils";
 
-/** One person in the workspace, with an owner's Remove. Removing asks in
- * place first, then the OS prompt names who is removed. */
+/** One person in the workspace, with an owner's Remove. */
 function MemberRow({
-	organization,
 	member,
 	removable,
+	busy,
+	onRemove,
 }: {
-	organization: string;
 	member: TeamMember;
 	removable: boolean;
+	busy: boolean;
+	onRemove(): void;
 }) {
-	const { actions } = useTeamFlows();
-	const { busy, notice, run } = useFlowRequest();
-	const [confirming, setConfirming] = useState(false);
-	if (confirming) {
-		return (
-			<li>
-				<InlineConfirmRow
-					question={t("team.flows.settings.removeQuestion", {
-						name: member.displayName,
-					})}
-					confirmLabel={t("team.flows.settings.remove")}
-					busy={busy}
-					onCancel={() => setConfirming(false)}
-					onConfirm={() =>
-						void run(
-							() => actions.removeMember(organization, member.principal),
-							() => setConfirming(false),
-						)
-					}
-				/>
-				{notice && <TeamInlineNotice notice={notice} />}
-			</li>
-		);
-	}
 	return (
 		<li className="flex min-h-8 items-center gap-2.5">
 			<TeamAvatar
@@ -87,7 +67,8 @@ function MemberRow({
 					type="button"
 					size="xs"
 					variant="ghost"
-					onClick={() => setConfirming(true)}
+					disabled={busy}
+					onClick={onRemove}
 				>
 					{t("team.flows.settings.remove")}
 				</Button>
@@ -97,7 +78,8 @@ function MemberRow({
 }
 
 /** One workspace: what it is to this person and this computer, who is in,
- * and what may be done with it from here. */
+ * and what may be done with it from here. It asks one thing at a time and
+ * sends one request at a time, so no two entries are signed at once. */
 function WorkspaceSection({
 	row,
 	first,
@@ -107,12 +89,9 @@ function WorkspaceSection({
 }) {
 	const { actions } = useTeamFlows();
 	const { busy, notice, run } = useFlowRequest();
-	type Asked = Extract<
-		(typeof WORKSPACE_ACTIONS)[number],
-		{ question: string }
-	>;
-	const [confirming, setConfirming] = useState<Asked>();
+	const [question, setQuestion] = useState<WorkspaceQuestion>();
 	const controls = workspaceControls(row);
+	const asked = standingQuestion(row, question);
 	const offered = WORKSPACE_ACTIONS.filter(
 		(action) => controls[action.control],
 	);
@@ -123,10 +102,29 @@ function WorkspaceSection({
 		row.hosted && t("team.flows.settings.hostedHere"),
 		row.hosted?.state === "frozen" && t("team.flows.settings.frozen"),
 	].filter(Boolean);
-	const act = (action: (typeof WORKSPACE_ACTIONS)[number]) =>
-		void run(
-			() => actions[action.method](row.id),
-			() => setConfirming(undefined),
+	const answer = (request: () => Promise<TeamOutcome>) =>
+		void run(request, () => setQuestion(undefined));
+	const confirm = (asking: WorkspaceQuestion) =>
+		"remove" in asking ? (
+			<InlineConfirmRow
+				question={t("team.flows.settings.removeQuestion", {
+					name: asking.remove.displayName,
+				})}
+				confirmLabel={t("team.flows.settings.remove")}
+				busy={busy}
+				onCancel={() => setQuestion(undefined)}
+				onConfirm={() =>
+					answer(() => actions.removeMember(row.id, asking.remove.principal))
+				}
+			/>
+		) : (
+			<InlineConfirmRow
+				question={t(asking.action.question, { name: row.name })}
+				confirmLabel={t(asking.action.label)}
+				busy={busy}
+				onCancel={() => setQuestion(undefined)}
+				onConfirm={() => answer(() => actions[asking.action.method](row.id))}
+			/>
 		);
 	return (
 		<section
@@ -161,43 +159,49 @@ function WorkspaceSection({
 					aria-label={t("team.flows.settings.members")}
 					className="m-0 flex list-none flex-col gap-0.5 p-0"
 				>
-					{membersInOrder(row.joined.members).map((member) => (
-						<MemberRow
-							key={member.principal}
-							organization={row.id}
-							member={member}
-							removable={controls.removeMembers}
-						/>
-					))}
+					{membersInOrder(row.joined.members).map((member) =>
+						asked &&
+						"remove" in asked &&
+						asked.remove.principal === member.principal ? (
+							<li key={member.principal}>{confirm(asked)}</li>
+						) : (
+							<MemberRow
+								key={member.principal}
+								member={member}
+								removable={controls.removeMembers}
+								busy={busy || asked !== undefined}
+								onRemove={() => setQuestion({ remove: member })}
+							/>
+						),
+					)}
 				</ul>
 			)}
-			{confirming ? (
-				<InlineConfirmRow
-					question={t(confirming.question, { name: row.name })}
-					confirmLabel={t(confirming.label)}
-					busy={busy}
-					onCancel={() => setConfirming(undefined)}
-					onConfirm={() => act(confirming)}
-				/>
-			) : (
-				offered.length > 0 && (
-					<div className="flex flex-wrap gap-2">
-						{offered.map((action) => (
-							<Button
-								key={action.control}
-								type="button"
-								size="sm"
-								variant="outline"
-								disabled={busy}
-								onClick={() =>
-									"question" in action ? setConfirming(action) : act(action)
-								}
-							>
-								{t(action.label)}
-							</Button>
-						))}
-					</div>
-				)
+			{asked && "action" in asked
+				? confirm(asked)
+				: offered.length > 0 && (
+						<div className="flex flex-wrap gap-2">
+							{offered.map((action) => (
+								<Button
+									key={action.control}
+									type="button"
+									size="sm"
+									variant="outline"
+									disabled={busy || asked !== undefined}
+									onClick={() =>
+										"question" in action
+											? setQuestion({ action })
+											: answer(() => actions[action.method](row.id))
+									}
+								>
+									{t(action.label)}
+								</Button>
+							))}
+						</div>
+					)}
+			{controls.soleOwner && (
+				<p className="m-0 text-xs text-muted-foreground">
+					{t("team.flows.settings.soleOwner")}
+				</p>
 			)}
 			{notice && <TeamInlineNotice notice={notice} />}
 		</section>

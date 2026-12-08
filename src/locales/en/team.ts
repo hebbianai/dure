@@ -237,4 +237,5 @@ export const teamEnglishTranslations: Record<string, string> = {
 	"team.flows.settings.deleteQuestion": "Delete {name} and all its history, for everyone? This can't be undone.",
 	"team.flows.hosting.startOver": "Teammates in {names} lose their way to this computer, and can't come back until they're invited again.",
 	"team.notice.lastOwner": "A workspace needs an owner. Invite another owner before this one goes.",
+	"team.flows.settings.soleOwner": "You're the only owner. To leave, invite another owner first.",
 };

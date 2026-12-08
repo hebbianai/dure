@@ -221,6 +221,74 @@ describe("Settings → Workspaces", () => {
 		).toBeNull();
 	});
 
+	it("never offers Leave to the only owner, and says why", () => {
+		show(
+			snapshot({
+				workspaces: [
+					{ ...HARBOR, members: [member("mina", "Mina", "owner", true)] },
+				],
+			}),
+		);
+		expect(
+			screen.queryByRole("button", { name: t("team.flows.settings.leave") }),
+		).toBeNull();
+		expect(screen.getByText(t("team.flows.settings.soleOwner"))).toBeTruthy();
+	});
+
+	it("drops a question whose action is no longer offered, so it cannot be confirmed", () => {
+		const acts = actions();
+		const { rerender } = render(
+			<TeamFlowsProvider source={{ snapshot: snapshot(), actions: acts }}>
+				<TeamWorkspacesSettings />
+			</TeamFlowsProvider>,
+		);
+		fireEvent.click(
+			screen.getByRole("button", { name: t("team.flows.settings.freeze") }),
+		);
+		expect(screen.getByRole("alertdialog")).toBeTruthy();
+		rerender(
+			<TeamFlowsProvider
+				source={{
+					snapshot: snapshot({
+						hosted: [
+							{
+								id: "o-harbor",
+								name: "Harbor",
+								state: "frozen",
+								created: true,
+							},
+						],
+					}),
+					actions: acts,
+				}}
+			>
+				<TeamWorkspacesSettings />
+			</TeamFlowsProvider>,
+		);
+		expect(screen.queryByRole("alertdialog")).toBeNull();
+		expect(acts.freeze).not.toHaveBeenCalled();
+	});
+
+	it("sends one membership request at a time in a workspace", async () => {
+		const acts = actions();
+		acts.leave = vi.fn(() => new Promise<never>(() => {}));
+		show(snapshot(), acts);
+		fireEvent.click(
+			screen.getByRole("button", { name: t("team.flows.settings.leave") }),
+		);
+		await act(async () => {
+			fireEvent.click(
+				within(screen.getByRole("alertdialog")).getByRole("button", {
+					name: t("team.flows.settings.leave"),
+				}),
+			);
+		});
+		for (const remove of screen.getAllByRole("button", {
+			name: t("team.flows.settings.remove"),
+		}))
+			expect((remove as HTMLButtonElement).disabled).toBe(true);
+	});
+
 	it("says why the host refused, in place", async () => {
 		const acts = actions();
 		acts.leave = vi.fn(async () => ({
@@ -256,9 +324,12 @@ describe("Settings → Mobile's Start over", () => {
 				name: t("settings.mobile.connection.startOver"),
 			}),
 		);
-		expect(
-			screen.getByText(t("team.flows.hosting.startOver", { names: "Harbor" })),
-		).toBeTruthy();
+		// Read with the description, so assistive tech says it too.
+		const describedBy =
+			screen.getByRole("dialog").getAttribute("aria-describedby") ?? "";
+		expect(document.getElementById(describedBy)?.textContent).toContain(
+			t("team.flows.hosting.startOver", { names: "Harbor" }),
+		);
 	});
 
 	it("says nothing more where no team source is mounted or nothing is hosted", () => {
