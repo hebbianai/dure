@@ -326,6 +326,40 @@ describe("Settings → Workspaces", () => {
 		).toBeTruthy();
 	});
 
+	it("keeps a removal being answered even when its member leaves the list meanwhile", async () => {
+		const acts = actions();
+		acts.removeMember = vi.fn(() => new Promise<never>(() => {}));
+		const at = (given: TeamFlowsSnapshot) => (
+			<TeamFlowsProvider source={{ snapshot: given, actions: acts }}>
+				<TeamWorkspacesSettings />
+			</TeamFlowsProvider>
+		);
+		const { rerender } = render(at(snapshot()));
+		const theo = within(section("Harbor")).getAllByRole("listitem")[2];
+		fireEvent.click(
+			within(theo).getByRole("button", {
+				name: t("team.flows.settings.remove"),
+			}),
+		);
+		await act(async () => {
+			fireEvent.click(
+				within(screen.getByRole("alertdialog")).getByRole("button", {
+					name: t("team.flows.settings.remove"),
+				}),
+			);
+		});
+		const without = {
+			...HARBOR,
+			members: HARBOR.members.filter((each) => each.principal !== "theo"),
+		};
+		rerender(at(snapshot({ workspaces: [without] })));
+		expect(
+			screen.getByRole("alertdialog", {
+				name: t("team.flows.settings.removeQuestion", { name: "Theo" }),
+			}),
+		).toBeTruthy();
+	});
+
 	it("sends one membership request at a time in a workspace", async () => {
 		const acts = actions();
 		acts.leave = vi.fn(() => new Promise<never>(() => {}));

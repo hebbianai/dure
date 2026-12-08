@@ -97,6 +97,9 @@ function WorkspaceSection({
 	useEffect(() => {
 		if (question && !asked) setQuestion(undefined);
 	}, [question, asked]);
+	const listed = (member: TeamMember) =>
+		row.joined?.members.some((each) => each.principal === member.principal) ??
+		false;
 	const offered = WORKSPACE_ACTIONS.filter(
 		(action) => controls[action.control],
 	);
@@ -181,7 +184,9 @@ function WorkspaceSection({
 					)}
 				</ul>
 			)}
-			{asked && "action" in asked
+			{/* A removal whose member has left the list (while its prompt was
+			    up) is still being answered: it shows here until it ends. */}
+			{asked && ("action" in asked || !listed(asked.remove))
 				? confirm(asked)
 				: offered.length > 0 && (
 						<div className="flex flex-wrap gap-2">
