@@ -168,6 +168,66 @@ fn a_query_and_a_reply_keep_their_shape() {
     );
 }
 
+/// One name in a document that this build does not know does not cost the
+/// document.
+#[test]
+fn a_name_a_newer_peer_puts_within_a_request_reads_as_unknown() {
+    use dure_team::admission::LimitPlace;
+
+    let ask = |range: serde_json::Value| {
+        let document = json!({
+            "read": "timeline", "conversation": "general", "range": range, "limit": 5,
+        });
+        serde_json::from_value::<Query>(document).map(|query| match query {
+            Query::Timeline { range, .. } => range,
+            other => panic!("a timeline: {other:?}"),
+        })
+    };
+    for (range, document) in [
+        (Range::Latest, json!("latest")),
+        (Range::Before(5), json!({"before": 5})),
+        (Range::After(0), json!({"after": 0})),
+    ] {
+        assert_eq!(serde_json::to_value(range).expect("encodes"), document);
+        assert_eq!(ask(document).expect("decodes"), range);
+    }
+    for newer in [json!({"around": 5}), json!("unread"), json!({"since": "x"})] {
+        assert_eq!(ask(newer).expect("decodes"), Range::Unknown);
+    }
+    for wrong in [
+        json!({"before": "x"}),
+        json!("before"),
+        json!({"latest": 5}),
+        json!({}),
+        json!({"before": 5, "after": 1}),
+        json!(5),
+    ] {
+        assert!(ask(wrong.clone()).is_err(), "{wrong}");
+    }
+    let mut world = World::harbor();
+    world.channel("prn-mina", "general", Visibility::Open);
+    let query = Query::Timeline {
+        conversation: conversation("general"),
+        range: Range::Unknown,
+        limit: 5,
+    };
+    assert_eq!(world.ask("prn-mina", query), Err(Refusal::Unsupported));
+
+    let newer = json!({
+        "do": "set_limit", "limit": "agent.posts", "place": {"for": "team", "id": "x"}, "to": null,
+    });
+    let command: Command = serde_json::from_value(newer).expect("decodes");
+    let Command::SetLimit { place, .. } = &command else {
+        panic!("a limit: {command:?}");
+    };
+    assert_eq!(place, &LimitPlace::Unknown);
+    assert_eq!(world.run("prn-mina", command), Err(Refusal::Unsupported));
+    assert_eq!(
+        serde_json::from_value::<HomeRefusal>(json!("out_of_office")).expect("decodes"),
+        HomeRefusal::Unknown
+    );
+}
+
 #[test]
 fn a_state_a_newer_peer_names_reads_as_unknown() {
     let state: DeliveryState = serde_json::from_value(json!("snoozed")).expect("decodes");

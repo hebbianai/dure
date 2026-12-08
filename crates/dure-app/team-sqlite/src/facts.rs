@@ -136,6 +136,8 @@ impl<'a> Facts<'a> {
             Range::After(seq) => (sql::MESSAGES_AFTER, bound(seq), false),
             Range::Before(seq) => (sql::MESSAGES_BEFORE, bound(seq), true),
             Range::Latest => (sql::MESSAGES_BEFORE, i64::MAX, true),
+            // A range a newer client names holds nothing this build knows.
+            Range::Unknown => return Vec::new(),
         };
         let values = params![conversation.as_str(), root.map(bound), from, bound(limit)];
         let mut messages = self.found(statement.many(self.connection, values, row::message));
@@ -252,8 +254,8 @@ impl PolicyFacts for Facts<'_> {
 }
 
 impl HostFacts for Facts<'_> {
-    fn devices_of(&self, principal: &PrincipalId, limit: usize) -> Vec<DeviceId> {
-        let values = params![principal.as_str(), bound(limit)];
+    fn devices_of(&self, principal: &PrincipalId, now_ms: i64, limit: usize) -> Vec<DeviceId> {
+        let values = params![principal.as_str(), now_ms, bound(limit)];
         self.found(sql::DEVICES_IN_USE.many(self.connection, values, row::id))
     }
 
@@ -464,7 +466,7 @@ impl HostFacts for Facts<'_> {
     }
 
     fn limit(&self, kind: &LimitKind, place: &LimitPlace) -> Option<Limit> {
-        let (principal, conversation) = row::limit_place(place);
+        let (principal, conversation) = row::limit_place(place)?;
         let values = [kind.as_str(), principal, conversation];
         self.found(sql::LIMIT.one(self.connection, values, row::limit))
     }

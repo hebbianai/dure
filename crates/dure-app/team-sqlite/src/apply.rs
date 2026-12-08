@@ -91,7 +91,8 @@ impl Writer<'_> {
                 sql::FOLLOW.write_one(self.connection, values)
             }
             Change::SetLimit { limit, place, to } => {
-                let (principal, conversation) = row::limit_place(place);
+                let (principal, conversation) =
+                    row::limit_place(place).ok_or(StoreError::Conflict("limit"))?;
                 let key = [limit.as_str(), principal, conversation];
                 match to {
                     Some(to) => {

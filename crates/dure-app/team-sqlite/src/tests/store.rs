@@ -1,10 +1,11 @@
+use dure_team::admission::{Limit, LimitPlace};
 use dure_team::audit::{Broken, seal, verify};
 use dure_team::conversation::Message;
 use dure_team::file::Received;
 use dure_team::host::{
     Answer, Change, Command, Disk, Happened, Query, Refusal, Reply, Served, serve_command,
 };
-use dure_team::id::{AgentRef, ClientId, HomeId, OrgId, ResourceId};
+use dure_team::id::{AgentRef, ClientId, HomeId, LimitKind, OrgId, ResourceId};
 use dure_team::notify::NotificationPref;
 use dure_team::resource::{ResourceRef, Scope};
 use dure_team::retention::Retention;
@@ -147,6 +148,15 @@ async fn a_change_that_does_not_fit_takes_the_whole_request_with_it() {
         )),
         no_message(1),
         no_message(u64::MAX),
+        // A limit at a place this build does not know: not one for all.
+        Change::SetLimit {
+            limit: LimitKind::new("member.alerts").expect("a limit"),
+            place: LimitPlace::Unknown,
+            to: Some(Limit {
+                max: 1,
+                window_ms: None,
+            }),
+        },
         // An audit entry out of its place, after another entry, or changed.
         next(tail.seq + 2, &tail.hash),
         next(tail.seq, &tail.hash),

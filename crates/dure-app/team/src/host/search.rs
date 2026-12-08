@@ -13,18 +13,17 @@ use super::{Caller, Host, Refusal};
 use crate::conversation::{Message, check_line};
 use crate::id::ResourceId;
 use crate::names::action;
-use crate::policy::{Actor, DenyReason, MAX_PAGE, PageRequest, authorized_objects};
+use crate::policy::{Actor, DenyReason, MAX_PAGE, PageRequest, pass_over};
 
 /// The longest text to search for, in bytes.
 pub const MAX_SEARCH_BYTES: usize = 256;
 /// The most conversations one search covers. Whoever reads more is told
 /// the search was not of all of them, and narrows it to one.
 pub const MAX_SEARCHED: usize = 1_000;
-/// The most pages of conversations one search passes through to find the
-/// ones its asker reads. An agent seated in a few channels of a large
-/// organization passes over many that carry a row and are not its to
-/// read.
-const MAX_SEARCH_PAGES: usize = 4 * MAX_SEARCHED / MAX_PAGE;
+/// The most conversations one search looks at to find the ones its asker
+/// reads. An agent that works for someone passes over every seat of its own
+/// where they have no place.
+const MAX_SEARCH_LOOKED: usize = 4 * MAX_SEARCHED;
 
 /// Where a page of hits ended: the place of its last hit in the one order
 /// hits come in, newest first by time, then by conversation and sequence
@@ -91,7 +90,7 @@ pub(super) fn search(
 /// The conversations one search covers, and whether those are all the
 /// actor reads: the one named, if they may read it, or else the ones the
 /// rules list for them, up to [`MAX_SEARCHED`].
-fn searched(
+pub(super) fn searched(
     host: &Host<'_>,
     actor: &Actor,
     caller: &Caller,
@@ -110,9 +109,9 @@ fn searched(
         return Ok((readable, true));
     }
     let mut after = None;
-    let mut pages = 0;
+    let mut looked = 0;
     let complete = loop {
-        let listed = authorized_objects(
+        let found = pass_over(
             host.policy,
             host.facts,
             actor,
@@ -121,19 +120,23 @@ fn searched(
             &caller.context,
             PageRequest {
                 after,
-                // Never more than one search still has room for.
-                limit: MAX_PAGE.min(MAX_SEARCHED - readable.len()),
+                // One more than a search covers: it only says that there are
+                // more.
+                limit: MAX_PAGE.min(MAX_SEARCHED + 1 - readable.len()),
             },
         )
         .map_err(|_| Refusal::Denied(DenyReason::UnknownAction))?;
-        readable.extend(listed.items.into_iter().map(|conversation| conversation.id));
-        pages += 1;
-        match listed.next {
+        readable.extend(found.items.into_iter().map(|conversation| conversation.id));
+        looked += found.looked;
+        // They come in the order of their ids, so the last is the one more.
+        if readable.len() > MAX_SEARCHED {
+            readable.pop_last();
+            break false;
+        }
+        match found.stopped {
             None => break true,
-            // As many as one search covers, or as far as one search looks
-            // for them: a page may hold nothing the actor reads.
-            Some(_) if readable.len() == MAX_SEARCHED || pages == MAX_SEARCH_PAGES => break false,
-            next => after = next,
+            Some(_) if looked >= MAX_SEARCH_LOOKED => break false,
+            stopped => after = stopped,
         }
     };
     Ok((readable, complete))

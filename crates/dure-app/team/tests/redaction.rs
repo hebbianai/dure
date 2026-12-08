@@ -31,7 +31,7 @@ struct Case {
 fn the_redactor_does_what_the_vectors_say() {
     let vectors: Vectors = serde_json::from_str(include_str!("../testdata/redaction-v1.json"))
         .expect("the vectors parse");
-    assert!(vectors.cases.len() >= 44);
+    assert!(vectors.cases.len() >= 80);
     for case in vectors.cases {
         let expected = case.redacted.as_ref().unwrap_or(&case.text);
         // A case that names what was found changes the text, and one that

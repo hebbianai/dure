@@ -10,7 +10,7 @@ use super::{
     AgentSettings, Held, HomeAgent, HomeChange, HomeFacts, HomeRefusal, InboxItem, MAX_HELD,
     MentionPolicy, Origin, TeamOrigin, Turn,
 };
-use crate::host::Deliver;
+use crate::host::{Deliver, Settlement};
 use crate::id::{AgentRef, InputId, OrgId};
 
 /// What a home did with a delivery. One that is held is settled twice with
@@ -25,11 +25,11 @@ pub enum Receipt {
     Held {
         changes: Vec<HomeChange>,
     },
-    /// Received before: nothing to do. `waiting` says it is still held
-    /// for its agent's turn to end, and so was not taken, whatever the
-    /// host that sends it again last heard of it.
+    /// Received before: nothing to do. `settlement` is what became of it,
+    /// whatever the host that sends it again last heard: it still waits for
+    /// its agent's turn to end, it was let go unread, or the agent has it.
     Duplicate {
-        waiting: bool,
+        settlement: Settlement,
     },
     Refused(HomeRefusal),
 }
@@ -52,12 +52,17 @@ pub enum Produced {
 /// Decides what to do with a delivery from a host.
 pub fn receive(facts: &dyn HomeFacts, deliver: &Deliver) -> Receipt {
     let held = Held::Team(deliver.clone());
-    if facts.seen(&held.id()) {
-        let waiting = facts
-            .held(&deliver.delivery.agent)
-            .iter()
-            .any(|waits| waits.id() == held.id());
-        return Receipt::Duplicate { waiting };
+    let id = held.id();
+    if facts.seen(&id) {
+        let waits = facts.held(&deliver.delivery.agent);
+        let settlement = if waits.iter().any(|waits| waits.id() == id) {
+            Settlement::Held
+        } else if facts.dropped(&id) {
+            Settlement::Dropped
+        } else {
+            Settlement::Taken
+        };
+        return Receipt::Duplicate { settlement };
     }
     let origin = match screen(facts, deliver) {
         Ok(origin) => origin,
