@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import {
+  assertSameEnergyRun,
   captureEnergyCounters,
   discoverEnergyFamily,
   energyEdge,
@@ -25,25 +26,25 @@ let report;
 let providerFixture;
 let summary;
 let measurementError;
-let startupError;
+let lateReports = 0;
 let familyError;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const save = () => {
   fs.mkdirSync(evidenceDirectory, { recursive: true, mode: 0o700 });
   const destination = path.join(evidenceDirectory, "last-status.json");
   fs.writeFileSync(`${destination}.tmp`, `${JSON.stringify({ report, providerFixture,
-    points: [...points.values()], family, familyError, summary, measurementError, startupError }, null, 2)}\n`, { mode: 0o600 });
+    points: [...points.values()], family, familyError, summary, measurementError, lateReports }, null, 2)}\n`, { mode: 0o600 });
   fs.renameSync(`${destination}.tmp`, destination);
 };
-// A cold Vite start reloads the page while it optimizes dependencies, and the
-// page then reruns the QA on the same idempotent sessions. That is harmless
-// until the first window edge is captured; a later reload fails the run.
+// The page can answer late, while a cold Vite start reloads it or while the
+// machine is busy. Wait that out; `assertSameEnergyRun` fails a run whose page
+// started over after the first window edge was captured.
 const readReport = async (descriptor) => {
   try {
     return await readWorkspacePerformanceReport(descriptor);
   } catch (error) {
-    if (points.size > 0 || !error.beforeReady) throw error;
-    startupError = error instanceof Error ? error.message : String(error);
+    if (!error.beforeReady) throw error;
+    lateReports += 1;
     return undefined;
   }
 };
@@ -64,6 +65,7 @@ try {
       console.log(`native workspace energy completed: ${JSON.stringify(summary)}`);
       break;
     }
+    assertSameEnergyRun(status?.phase, [...points.values()]);
     const edge = energyEdge(status?.phase);
     // LaunchServices can briefly leave the app out of its list, so look the
     // family up while the first window settles and retry until it appears.

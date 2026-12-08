@@ -1157,6 +1157,69 @@ describe("StructuredTerminalView resize transaction", () => {
 		expect(mocks.detach).not.toHaveBeenCalled();
 	});
 
+	it("hands over a writer that finishes attaching after its desktop hid", async () => {
+		const { onRecords, resolveAttach } = installDeferredAttachMock(
+			1,
+			(_attach, request) => {
+				request.onRecord(
+					viewportFrameRecord({ texts: ["late seed"] }).buffer as ArrayBuffer,
+				);
+				return undefined;
+			},
+		);
+		const view = renderTerminalView();
+		await waitFor(() => expect(onRecords[0]).toBeTypeOf("function"));
+		expect(mocks.attach.mock.calls[0]?.[0].access).toBe("writer");
+		mocks.workspaceActive = false;
+		await act(async () => {
+			view.rerender(terminalElement("session-a"));
+		});
+		expect(mocks.attach).toHaveBeenCalledOnce();
+
+		await act(async () => {
+			onRecords[0]?.(
+				viewportFrameRecord({ texts: ["late seed"] }).buffer as ArrayBuffer,
+			);
+			resolveAttach();
+		});
+		await waitFor(() => expect(mocks.attach).toHaveBeenCalledTimes(2));
+		expect(mocks.attach.mock.calls[1]?.[0].access).toBe("hidden");
+	});
+
+	it("hands over a hidden writer once its last input is answered", async () => {
+		const onRecords = installAttachMock((_attach, request) => {
+			request.onRecord(
+				viewportFrameRecord({ texts: ["ready"] }).buffer as ArrayBuffer,
+			);
+			return undefined;
+		});
+		const view = renderTerminalView();
+		sizeStructuredHost(view, 380, 400);
+		await waitFor(() =>
+			expect(visibleTerminalText(view.container)).toContain("ready"),
+		);
+		await flushFrames();
+		await settleInitialResize(onRecords[0], 38, 20, {
+			texts: ["ready"],
+			columns: 38,
+		});
+		mocks.send.mockClear();
+		pressEnter(terminalInput(view));
+		expect(sentRecords("inputIntent").length).toBeGreaterThan(0);
+		mocks.workspaceActive = false;
+		await act(async () => {
+			view.rerender(terminalElement("session-a"));
+		});
+		await flushFrames();
+		expect(mocks.attach).toHaveBeenCalledOnce();
+
+		for (const { metadata } of sentRecords("inputIntent")) {
+			await deliverRecord(onRecords[0], inputReceiptRecord(metadata.recordId));
+		}
+		await waitFor(() => expect(mocks.attach).toHaveBeenCalledTimes(2));
+		expect(mocks.attach.mock.calls[1]?.[0].access).toBe("hidden");
+	});
+
 	it("retires a delayed hidden observer when the desktop reveals again", async () => {
 		const { onRecords, resolveAttach } = installDeferredAttachMock(
 			2,

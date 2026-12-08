@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { energyEdge, energyPlan, summarizeEnergy } from "./workspace-energy-evidence.mjs";
+import { assertSameEnergyRun, energyEdge, energyPlan, summarizeEnergy } from "./workspace-energy-evidence.mjs";
 
 const plan = { modes: ["none", "read_only", "semantic"] };
 const member = (role, pid, cpuSeconds, wakeups) => ({
@@ -25,6 +25,17 @@ describe("workspace energy evidence", () => {
     expect(energyEdge("energy_enter:3:semantic")).toBeUndefined();
     expect(energyEdge("energy:1:held:middle")).toBeUndefined();
     expect(energyEdge(undefined)).toBeUndefined();
+  });
+
+  test("tells a reloaded page from one that moved on", () => {
+    const captured = [{ ordinal: 0, mode: "none", edge: "start" }, { ordinal: 0, mode: "none", edge: "end" }];
+    for (const phase of ["energy:0:none:end", "energy_enter:1:read_only", "energy:1:read_only:start", "cleanup", "complete"]) {
+      expect(() => assertSameEnergyRun(phase, captured)).not.toThrow();
+    }
+    for (const phase of ["setup", "initial", "energy_enter:0:none", "energy:0:none:start"]) {
+      expect(() => assertSameEnergyRun(phase, captured)).toThrow("the QA page restarted during the measurement");
+    }
+    expect(() => assertSameEnergyRun("setup", [])).not.toThrow();
   });
 
   test("turns cumulative counters into per-window rates and per-mode means", () => {

@@ -23,6 +23,23 @@ export function energyEdge(phase) {
   return match ? { ordinal: Number(match[1]), mode: match[2], edge: match[3] } : undefined;
 }
 
+const PHASES_BEFORE_WINDOWS = new Set(["setup", "initial"]);
+
+/** Where a QA phase stands in the plan; every later phase is larger. */
+function energyPosition(phase) {
+  const match = phase?.match(/^energy(?:_enter)?:(\d+):[a-z_]+(?::(start|end))?$/u);
+  if (match) return Number(match[1]) * 3 + ["", "start", "end"].indexOf(match[2] ?? "");
+  return PHASES_BEFORE_WINDOWS.has(phase) ? -1 : Number.POSITIVE_INFINITY;
+}
+
+/** Fails when the page started over after an edge was captured. A reloaded page
+ * reruns the plan from its first window, which would mix two runs. */
+export function assertSameEnergyRun(phase, points) {
+  const captured = Math.max(-1, ...points.map(({ ordinal, mode, edge }) =>
+    energyPosition(`energy:${ordinal}:${mode}:${edge}`)));
+  assert.ok(energyPosition(phase) >= captured, `the QA page restarted during the measurement (now in ${phase})`);
+}
+
 const run = async (command, args) => (await execute(command, args, {
   encoding: "utf8", timeout: 5_000, maxBuffer: 4 * 1024 * 1024,
 })).stdout;

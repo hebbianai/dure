@@ -127,7 +127,7 @@ export function useStructuredTerminalViewportTransport({
 	const attachReconnectRef = useRef({ attachmentKey, failures: 0 });
 	const attachedSessionRef = useRef<string | null>(null);
 	const upstreamSequenceRef = useRef<UpstreamSequence | undefined>(undefined);
-	useStructuredTerminalWriterRetirement({
+	const retireSettledWriter = useStructuredTerminalWriterRetirement({
 		workspaceActive,
 		hasRetainedInteraction,
 		replicaRef,
@@ -592,10 +592,7 @@ export function useStructuredTerminalViewportTransport({
 					) {
 						cancelPendingPresentation(attachment);
 					} else {
-						schedulePresentation(
-							attachment,
-							reduction.replica,
-						);
+						schedulePresentation(attachment, reduction.replica);
 					}
 					if (present && reduction.replica.frame !== null) {
 						resolveFailureWithCompleteFrame(attachment);
@@ -648,10 +645,7 @@ export function useStructuredTerminalViewportTransport({
 				);
 			}
 			if (carrierRecord.kind === "terminal")
-				return consumeTerminalRecord(
-					carrierRecord.decoded,
-					present,
-				);
+				return consumeTerminalRecord(carrierRecord.decoded, present);
 			const { record } = carrierRecord;
 			const semantic = applySemanticProjectionRecord({
 				record,
@@ -827,9 +821,14 @@ export function useStructuredTerminalViewportTransport({
 					setReplica(replicaRef.current);
 				}
 				onAttachedRef.current(observerId);
+				retireSettledWriter();
 				await runTerminalRecordDelivery({
 					read: () => attachedSurface.readRecord(),
-					consume: consumeCarrierRecord,
+					consume: (record) => {
+						const open = consumeCarrierRecord(record);
+						if (open) retireSettledWriter();
+						return open;
+					},
 					readRole: () => presentationRoleRef.current,
 					isCurrent: () => attachmentLive && isCurrentAttachment(attachment, true),
 					signal: attachmentAbortController.signal,
@@ -873,6 +872,7 @@ export function useStructuredTerminalViewportTransport({
 		reportRecoverableFailure,
 		recoveryAdmission,
 		resolveFailureWithCompleteFrame,
+		retireSettledWriter,
 		schedulePresentation,
 		surfaceId,
 	]);
