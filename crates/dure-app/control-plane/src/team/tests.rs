@@ -7,11 +7,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use dure_team::conversation::Visibility;
-use dure_team::host::{Command, Query, Refusal};
-use dure_team::id::{ClientId, OrgId, PrincipalId};
-use dure_team::memory::MemoryHost;
-use dure_team::policy::{Context, Policy};
-use dure_team::principal::{OrganizationFacts, OrganizationKind};
+use dure_team::host::{Command, Founding, Newcomer, Query, Refusal, Route};
+use dure_team::id::{ClientId, DeviceKind, KeystoreClass, OrgId, PrincipalId};
+use dure_team::identity::PublicKey;
+use dure_team::memory::{MemoryHost, NoKeys};
+use dure_team::policy::{Attested, Context, Policy};
 use dure_team_sqlite::{Ports, StoreError, TeamStore};
 
 use super::home::TeamHome;
@@ -26,18 +26,53 @@ fn fixed(now_ms: i64) -> Clock {
     Arc::new(move || now_ms)
 }
 
-fn team() -> OrganizationFacts {
-    OrganizationFacts {
-        kind: OrganizationKind::Team,
-        person: None,
+/// A key like any other: canonical, and of no small order.
+fn key(of: u8) -> PublicKey {
+    let mut bytes = [of; 32];
+    bytes[31] = 0x21;
+    PublicKey::from_bytes(bytes).expect("a key")
+}
+
+/// What Mina's app sends to found an organization.
+fn founding() -> Founding {
+    Founding {
+        name: "Harbor".to_string(),
+        root: Newcomer {
+            display_name: "Mina".to_string(),
+            person_key: key(1),
+            device_key: key(2),
+            device_kind: DeviceKind::new("desktop").expect("a kind"),
+            keystore_class: KeystoreClass::new(KeystoreClass::OS_BOUND).expect("a class"),
+        },
     }
+}
+
+/// How the tests' members reach the host.
+fn route() -> Route {
+    Route {
+        server_id: "team-hub".to_string(),
+        relay: "relay.example:443".to_string(),
+    }
+}
+
+/// A request of the home owner's app no other test step sent.
+fn client() -> ClientId {
+    static SENT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let sent = SENT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    ClientId::new(format!("c-create-{sent}")).expect("a client id")
+}
+
+/// A new organization, founded as Mina's app asks for one.
+async fn organization(host: &TeamHost) -> OrgId {
+    let created = host.create(client(), founding()).await;
+    created.expect("hosted").expect("founded").organization
 }
 
 fn mina() -> PrincipalId {
     PrincipalId::new("prn-mina").unwrap()
 }
 
-fn proven(attested: bool) -> Proven {
+fn proven(attested: Attested) -> Proven {
     Proven {
         principal: mina(),
         device: None,
@@ -76,7 +111,8 @@ impl Deref for Held {
 
 async fn host(dure_home: &Path, clock: Clock) -> Held {
     let lock = host_lock(dure_home);
-    let host = TeamHost::open(TeamHome::in_dure_home(dure_home), &lock, clock).await;
+    let host = TeamHost::open(TeamHome::in_dure_home(dure_home), &lock, clock);
+    host.set_route(Some(route())).await;
     Held { host, _lock: lock }
 }
 
@@ -95,6 +131,8 @@ fn served<T>(outcome: Result<Result<T, Refusal>, TeamHostError>, why: &str) {
 fn quiet_ports() -> Ports {
     Ports {
         stored: Box::new(|_| {}),
+        keys: Box::new(NoKeys),
+        route: route(),
     }
 }
 
@@ -105,8 +143,8 @@ async fn a_new_organization_has_a_new_id_and_an_owner_only_directory() {
     let dure_home = tempfile::tempdir().unwrap();
     let host = host(dure_home.path(), fixed(NOW)).await;
 
-    let first = host.create(team()).await.unwrap();
-    let second = host.create(team()).await.unwrap();
+    let first = organization(&host).await;
+    let second = organization(&host).await;
     assert_ne!(first, second);
     for organization in [&first, &second] {
         assert!(organization.as_str().starts_with("org-"), "{organization}");
@@ -130,10 +168,11 @@ async fn a_new_organization_has_a_new_id_and_an_owner_only_directory() {
 async fn the_host_answers_a_stranger_as_the_rules_decide() {
     let dure_home = tempfile::tempdir().unwrap();
     let host = host(dure_home.path(), fixed(NOW)).await;
-    let organization = host.create(team()).await.unwrap();
-    let mut contract = MemoryHost::new(organization.clone(), team());
+    let organization = organization(&host).await;
     let policy = Policy::v1();
-    let caller = proven(true);
+    let mut contract = MemoryHost::empty(organization.clone());
+    contract.found(&policy, NOW, &founding()).expect("founded");
+    let caller = proven(Attested::Signed);
     let as_contract = dure_team::host::Caller {
         principal: caller.principal.clone(),
         device: None,
@@ -141,7 +180,7 @@ async fn the_host_answers_a_stranger_as_the_rules_decide() {
         acting: None,
         context: Context {
             now_ms: NOW,
-            attested: true,
+            attested: Attested::Signed,
         },
     };
 
@@ -173,15 +212,17 @@ async fn a_request_takes_the_hosts_time_on_its_organizations_thread() {
         }
     });
     let host = host(dure_home.path(), clock).await;
-    let organization = host.create(team()).await.unwrap();
+    let organization = organization(&host).await;
+    // Founding it read the time once, for when it was asked for.
+    read_on.lock().unwrap().clear();
 
     served(
-        host.run(&organization, proven(false), create_channel())
+        host.run(&organization, proven(Attested::No), create_channel())
             .await,
         "the host serves it",
     );
     served(
-        host.ask(&organization, proven(false), conversations())
+        host.ask(&organization, proven(Attested::No), conversations())
             .await,
         "the host serves it",
     );
@@ -200,7 +241,7 @@ async fn a_request_takes_the_hosts_time_on_its_organizations_thread() {
 async fn organizations_are_held_while_hosted_and_found_by_the_next_host() {
     let dure_home = tempfile::tempdir().unwrap();
     let first = host(dure_home.path(), fixed(NOW)).await;
-    let organization = first.create(team()).await.unwrap();
+    let organization = organization(&first).await;
     let directory = hosted(dure_home.path()).join(organization.as_str());
 
     let second_opener = TeamStore::open(&directory, organization.clone(), quiet_ports()).await;
@@ -212,19 +253,19 @@ async fn organizations_are_held_while_hosted_and_found_by_the_next_host() {
     first.close().await;
     assert!(matches!(
         first
-            .ask(&organization, proven(false), conversations())
+            .ask(&organization, proven(Attested::No), conversations())
             .await,
         Err(TeamHostError::Closed)
     ));
     assert!(matches!(
-        first.create(team()).await,
+        first.create(client(), founding()).await,
         Err(TeamHostError::Closed)
     ));
     drop(first);
 
     let next = host(dure_home.path(), fixed(NOW)).await;
     served(
-        next.ask(&organization, proven(false), conversations())
+        next.ask(&organization, proven(Attested::No), conversations())
             .await,
         "the next host serves what the last one kept",
     );
@@ -244,8 +285,8 @@ async fn organizations_are_held_while_hosted_and_found_by_the_next_host() {
 async fn a_directory_is_pinned_to_the_organization_it_is_named_for() {
     let dure_home = tempfile::tempdir().unwrap();
     let first = host(dure_home.path(), fixed(NOW)).await;
-    let harbor = first.create(team()).await.unwrap();
-    let quay = first.create(team()).await.unwrap();
+    let harbor = organization(&first).await;
+    let quay = organization(&first).await;
     first.close().await;
     drop(first);
 
@@ -267,7 +308,7 @@ async fn a_directory_is_pinned_to_the_organization_it_is_named_for() {
 
     let host = host(dure_home.path(), fixed(NOW)).await;
     let refused = host
-        .ask(&impostor, proven(false), conversations())
+        .ask(&impostor, proven(Attested::No), conversations())
         .await
         .unwrap_err();
     let TeamHostError::Unavailable(why) = refused else {
@@ -276,13 +317,15 @@ async fn a_directory_is_pinned_to_the_organization_it_is_named_for() {
     assert!(why.contains(harbor.as_str()), "{why}");
     for organization in [&harbor, &quay] {
         served(
-            host.ask(organization, proven(false), conversations()).await,
+            host.ask(organization, proven(Attested::No), conversations())
+                .await,
             "an organization beside a refused one is served",
         );
     }
     let never_made = OrgId::new("org-never-made").unwrap();
     assert!(matches!(
-        host.ask(&never_made, proven(false), conversations()).await,
+        host.ask(&never_made, proven(Attested::No), conversations())
+            .await,
         Err(TeamHostError::Unknown)
     ));
     host.close().await;
@@ -295,9 +338,9 @@ async fn a_directory_others_can_read_or_a_link_is_refused() {
     let dure_home = tempfile::tempdir().unwrap();
     let elsewhere = tempfile::tempdir().unwrap();
     let first = host(dure_home.path(), fixed(NOW)).await;
-    let open = first.create(team()).await.unwrap();
-    let shared = first.create(team()).await.unwrap();
-    let moved = first.create(team()).await.unwrap();
+    let open = organization(&first).await;
+    let shared = organization(&first).await;
+    let moved = organization(&first).await;
     first.close().await;
     drop(first);
 
@@ -313,14 +356,16 @@ async fn a_directory_others_can_read_or_a_link_is_refused() {
 
     let host = host(dure_home.path(), fixed(NOW)).await;
     for refused in [&shared, &moved] {
-        let answer = host.ask(refused, proven(false), conversations()).await;
+        let answer = host
+            .ask(refused, proven(Attested::No), conversations())
+            .await;
         assert!(
             matches!(answer, Err(TeamHostError::Unavailable(_))),
             "{refused}: {answer:?}"
         );
     }
     served(
-        host.ask(&open, proven(false), conversations()).await,
+        host.ask(&open, proven(Attested::No), conversations()).await,
         "the owner-only directory is served",
     );
     host.close().await;
@@ -332,7 +377,7 @@ async fn a_directory_others_can_read_or_a_link_is_refused() {
 async fn a_team_home_others_can_read_serves_nothing() {
     let dure_home = tempfile::tempdir().unwrap();
     let first = host(dure_home.path(), fixed(NOW)).await;
-    let organization = first.create(team()).await.unwrap();
+    let organization = organization(&first).await;
     first.close().await;
     drop(first);
     fs::set_permissions(
@@ -343,12 +388,12 @@ async fn a_team_home_others_can_read_serves_nothing() {
 
     let host = host(dure_home.path(), fixed(NOW)).await;
     assert!(matches!(
-        host.ask(&organization, proven(false), conversations())
+        host.ask(&organization, proven(Attested::No), conversations())
             .await,
         Err(TeamHostError::Unavailable(_))
     ));
     assert!(matches!(
-        host.create(team()).await,
+        host.create(client(), founding()).await,
         Err(TeamHostError::Storage(_))
     ));
     host.close().await;
@@ -362,7 +407,7 @@ fn a_caller_is_what_the_transport_proved_at_the_hosts_time() {
     let signed_in = Proven {
         principal: mina(),
         device: Some(device.clone()),
-        attested: true,
+        attested: Attested::Present,
     };
     assert_eq!(
         signed_in.at(NOW),
@@ -373,11 +418,11 @@ fn a_caller_is_what_the_transport_proved_at_the_hosts_time() {
             acting: None,
             context: Context {
                 now_ms: NOW,
-                attested: true,
+                attested: Attested::Present,
             },
         }
     );
-    assert!(!proven(false).at(NOW).context.attested);
+    assert_eq!(proven(Attested::No).at(NOW).context.attested, Attested::No);
 }
 
 /// An organization another process still had when hosting began costs one
@@ -386,7 +431,7 @@ fn a_caller_is_what_the_transport_proved_at_the_hosts_time() {
 async fn an_organization_that_could_not_be_opened_is_opened_when_next_asked_for() {
     let dure_home = tempfile::tempdir().unwrap();
     let first = host(dure_home.path(), fixed(NOW)).await;
-    let organization = first.create(team()).await.unwrap();
+    let organization = organization(&first).await;
     first.close().await;
     drop(first);
     let directory = hosted(dure_home.path()).join(organization.as_str());
@@ -396,7 +441,7 @@ async fn an_organization_that_could_not_be_opened_is_opened_when_next_asked_for(
 
     let host = host(dure_home.path(), fixed(NOW)).await;
     let answer = host
-        .ask(&organization, proven(false), conversations())
+        .ask(&organization, proven(Attested::No), conversations())
         .await;
     assert!(
         matches!(&answer, Err(TeamHostError::Unavailable(why)) if why.contains("open elsewhere")),
@@ -404,7 +449,7 @@ async fn an_organization_that_could_not_be_opened_is_opened_when_next_asked_for(
     );
     elsewhere.close().await.unwrap();
     served(
-        host.ask(&organization, proven(false), conversations())
+        host.ask(&organization, proven(Attested::No), conversations())
             .await,
         "an organization let go of is opened",
     );
@@ -426,16 +471,17 @@ async fn what_the_app_keeps_as_a_member_is_no_hosted_organization() {
     fs::write(team_home.join("organizations").join("record"), b"kept").unwrap();
 
     let host = host(dure_home.path(), fixed(NOW)).await;
-    let organization = host.create(team()).await.unwrap();
+    let organization = organization(&host).await;
     for name in ["organizations", "qa-keys"] {
         let not_one = OrgId::new(name).unwrap();
         assert!(matches!(
-            host.ask(&not_one, proven(false), conversations()).await,
+            host.ask(&not_one, proven(Attested::No), conversations())
+                .await,
             Err(TeamHostError::Unknown)
         ));
     }
     served(
-        host.ask(&organization, proven(false), conversations())
+        host.ask(&organization, proven(Attested::No), conversations())
             .await,
         "the hosted organization is served",
     );

@@ -164,19 +164,17 @@ async fn a_replacement_takes_the_relay_route_when_the_first_lets_go() {
 /// replacement opens them as it takes it.
 #[tokio::test]
 async fn a_replacement_holds_the_team_organizations_the_first_let_go() {
-    use dure_team::principal::{OrganizationFacts, OrganizationKind};
+    use dure_team::host::Route;
+    use dure_team::memory::NoKeys;
     use dure_team_sqlite::{Ports, StoreError, TeamStore};
 
     let dure_home = tempfile::tempdir().unwrap();
+    let relay = relay();
     let first = hosting(dure_home.path()).await;
-    let facts = OrganizationFacts {
-        kind: OrganizationKind::Team,
-        person: None,
-    };
-    let organization = {
-        let hosting = first.hosting.lock().await;
-        hosting.as_ref().unwrap().team.create(facts).await.unwrap()
-    };
+    turn_on(&first, &relay).await;
+    let created = operation(&first, team_ops::CREATE, create_request("c-harbor")).await;
+    let organization = created["organizationId"].as_str().unwrap();
+    let organization = dure_team::id::OrgId::new(organization).unwrap();
     let directory = dure_home
         .path()
         .join("team/hosted")
@@ -184,6 +182,11 @@ async fn a_replacement_holds_the_team_organizations_the_first_let_go() {
     let try_open = || {
         let ports = Ports {
             stored: Box::new(|_| {}),
+            keys: Box::new(NoKeys),
+            route: Route {
+                server_id: "test".to_string(),
+                relay: relay.clone(),
+            },
         };
         TeamStore::open(&directory, organization.clone(), ports)
     };
@@ -205,6 +208,28 @@ async fn a_replacement_holds_the_team_organizations_the_first_let_go() {
 
     next.shutdown().await;
     try_open().await.unwrap().close().await.unwrap();
+}
+
+/// What Mina's app sends to found a team organization.
+fn create_request(client_id: &str) -> Value {
+    let key = |of: u8| {
+        let mut bytes = [of; 32];
+        bytes[31] = 0x21;
+        bytes
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    json!({
+        "schemaVersion": 1,
+        "clientId": client_id,
+        "name": "Harbor",
+        "displayName": "Mina",
+        "personKey": key(1),
+        "deviceKey": key(2),
+        "deviceKind": "desktop",
+        "keystoreClass": "os_bound",
+    })
 }
 
 /// A push service that records each request, and answers a send the way the

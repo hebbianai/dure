@@ -12,14 +12,42 @@
 //! and the store refuses a file that holds another: a directory renamed or
 //! copied over another organization's is refused, never served as that one.
 
-use std::fs;
-use std::io;
-use std::os::unix::fs::DirBuilderExt as _;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write as _};
+use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 
-use dure_team::id::OrgId;
+use dure_team::id::{ClientId, OrgId};
+use serde::{Deserialize, Serialize};
 
-use crate::{ControlPlaneError, assert_owner_directory, ensure_owner_subdirectory};
+use crate::{ControlPlaneError, assert_owner_directory, ensure_owner_subdirectory, private_record};
+
+/// Beside an organization's store: which request of the home owner's app
+/// asked for it, and when.
+const CREATED: &str = "created.json";
+
+/// What the home owner's host operations did, one JSON object a line, beside
+/// the hosted organizations.
+const HOME_AUDIT: &str = "home-audit.jsonl";
+
+/// How an organization was asked for.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Created {
+    pub(crate) client_id: ClientId,
+    pub(crate) at_ms: i64,
+}
+
+/// One host operation of the home owner, as the home audit keeps it.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Audited {
+    pub(crate) at_ms: i64,
+    pub(crate) operation: String,
+    pub(crate) organization: OrgId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) client_id: Option<ClientId>,
+}
 
 /// The path below `DURE_HOME`, one directory at a time.
 const DIRECTORIES: [&str; 2] = ["team", "hosted"];
@@ -117,6 +145,57 @@ impl TeamHome {
         fs::DirBuilder::new().mode(0o700).create(&directory)?;
         assert_owner_directory(&directory)?;
         Ok(directory)
+    }
+}
+
+impl TeamHome {
+    /// Records which request asked for the organization in `directory`.
+    pub(crate) fn record_created(
+        &self,
+        directory: &Path,
+        created: &Created,
+    ) -> Result<(), ControlPlaneError> {
+        let bytes = serde_json::to_vec(created)
+            .map_err(|error| ControlPlaneError::Message(error.to_string()))?;
+        private_record::write_bytes(&directory.join(CREATED), &bytes)
+    }
+
+    /// Which request asked for the organization in `directory`, if that was
+    /// recorded and reads.
+    pub(crate) fn created(&self, directory: &Path) -> Option<Created> {
+        let bytes = private_record::read(&directory.join(CREATED)).ok()??;
+        serde_json::from_slice(&bytes).ok()
+    }
+
+    /// Removes an organization's directory, store and all. A directory that
+    /// is refused (a link, or open to others) is left as it is.
+    pub(crate) fn remove(&self, organization: &OrgId) -> Result<(), ControlPlaneError> {
+        let directory = self.directory_of(organization).map_err(|not_kept| {
+            ControlPlaneError::Message(match not_kept {
+                NotKept::Missing => format!("{organization} is not hosted here"),
+                NotKept::Refused(why) => why,
+            })
+        })?;
+        fs::remove_dir_all(directory)?;
+        Ok(())
+    }
+
+    /// Adds a row to the home audit. Each row is written whole and synced
+    /// before the operation answers.
+    pub(crate) fn audit(&self, row: &Audited) -> Result<(), ControlPlaneError> {
+        let parent = ensure_owner_subdirectory(&self.dure_home, DIRECTORIES[0])?;
+        let mut line = serde_json::to_vec(row)
+            .map_err(|error| ControlPlaneError::Message(error.to_string()))?;
+        line.push(b'\n');
+        let mut file = OpenOptions::new()
+            .append(true)
+            .create(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(parent.join(HOME_AUDIT))?;
+        file.write_all(&line)?;
+        file.sync_data()?;
+        Ok(())
     }
 }
 

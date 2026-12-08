@@ -1,0 +1,217 @@
+//! The home owner's host operations on the team organizations this backend
+//! hosts (team contract D0, section 6), inside the phone hub's one
+//! capability: create, seal, list and delete. Freezing waits for the frozen
+//! state of the membership core, and with it the feature `team_host.v1`.
+//!
+//! Members reach an organization through the hub, under the team's own name
+//! at the relay. So the hub decides the route: a home that is hosted here
+//! and not a copy, whose relay is on, and whose team name exists. Creating
+//! the first organization makes that name.
+
+use dure_phone_hub::identity;
+use dure_team::host::{Founding, Newcomer, Route};
+use dure_team::id::{ClientId, DeviceKind, KeystoreClass, OrgId};
+use dure_team::identity::{Attestation, PublicKey};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::{HomeState, Hosting, Versioned, hosted, parse, storage_failure};
+use crate::BackendDispatchError;
+use crate::team::{Listed, SignedCommand, State, TeamHostError};
+
+pub(super) const CREATE: &str = "phone_hub.team_create";
+pub(super) const SEAL: &str = "phone_hub.team_seal";
+pub(super) const LIST: &str = "phone_hub.team_list";
+pub(super) const DELETE: &str = "phone_hub.team_delete";
+
+/// The host operations on team organizations.
+pub(super) const OPERATIONS: [&str; 4] = [CREATE, SEAL, LIST, DELETE];
+
+/// How members reach this host, while the hub gives them a way.
+pub(super) fn route(state: &HomeState) -> Option<Route> {
+    let HomeState::Hosted(identity) = state else {
+        return None;
+    };
+    if identity.copied {
+        return None;
+    }
+    let relay = identity.record.as_ref()?.relay_endpoint.clone()?;
+    let server_id = identity::load_team_server_id(&identity.directory).ok()?;
+    Some(Route { server_id, relay })
+}
+
+pub(super) async fn dispatch(
+    hosting: &mut Hosting,
+    operation: &str,
+    body: &Value,
+) -> Result<Value, BackendDispatchError> {
+    match operation {
+        CREATE => create(hosting, parse(body)?).await,
+        SEAL => {
+            let request: SealRequest = parse(body)?;
+            let command = request.command.into_bytes();
+            let signed = SignedCommand::read(request.client_id, command, request.attestation)
+                .map_err(|not| {
+                    BackendDispatchError::from(format!("phone_hub_request_invalid: {}", not.0))
+                })?;
+            let sealed = hosting.team.seal(&request.organization_id, signed).await;
+            Ok(match sealed.map_err(team_error)? {
+                Ok(reply) => json!({ "schemaVersion": 1, "reply": reply }),
+                Err(refusal) => refused(&refusal),
+            })
+        }
+        LIST => {
+            parse::<ListRequest>(body)?;
+            let listed = hosting.team.list().await.map_err(team_error)?;
+            let organizations: Vec<Value> = listed.iter().map(listed_json).collect();
+            Ok(json!({ "schemaVersion": 1, "organizations": organizations }))
+        }
+        DELETE => {
+            let request: DeleteRequest = parse(body)?;
+            let deleted = hosting.team.delete(&request.organization_id).await;
+            deleted.map_err(team_error)?;
+            Ok(json!({ "schemaVersion": 1 }))
+        }
+        _ => Err(BackendDispatchError::from("phone_hub_operation_unknown")),
+    }
+}
+
+/// Founds an organization unsealed, with the team's name at the relay made
+/// if it is not yet.
+async fn create(
+    hosting: &mut Hosting,
+    request: CreateRequest,
+) -> Result<Value, BackendDispatchError> {
+    let identity = hosted(hosting)?;
+    if identity.copied {
+        return Err(BackendDispatchError::from("phone_hub_home_copied"));
+    }
+    let relay = identity
+        .record
+        .as_ref()
+        .and_then(|record| record.relay_endpoint.clone())
+        .ok_or_else(|| BackendDispatchError::from("team_route_unavailable"))?;
+    let server_id = identity::load_or_create_team_server_id(&identity.directory)
+        .map_err(|error| storage_failure(crate::ControlPlaneError::Message(error.to_string())))?;
+    let fingerprint = identity.certificate.fingerprint();
+    let route = Route {
+        server_id: server_id.clone(),
+        relay: relay.clone(),
+    };
+    hosting.team.set_route(Some(route)).await;
+    let founding = Founding {
+        name: request.name,
+        root: Newcomer {
+            display_name: request.display_name,
+            person_key: request.person_key,
+            device_key: request.device_key,
+            device_kind: request.device_kind,
+            keystore_class: request.keystore_class,
+        },
+    };
+    let created = hosting.team.create(request.client_id, founding).await;
+    Ok(match created.map_err(team_error)? {
+        Ok(created) => json!({
+            "schemaVersion": 1,
+            "organizationId": created.organization,
+            "principal": created.principal,
+            "device": created.device,
+            "handle": created.handle,
+            "host": { "serverId": server_id, "fingerprint": fingerprint, "relay": relay },
+        }),
+        Err(refusal) => refused(&refusal),
+    })
+}
+
+/// What the rules refused, which is an answer and not a failure.
+fn refused(refusal: &dure_team::host::Refusal) -> Value {
+    json!({ "schemaVersion": 1, "refused": refusal })
+}
+
+fn listed_json(listed: &Listed) -> Value {
+    let (state, detail) = match &listed.state {
+        State::Unsealed => ("unsealed", None),
+        State::Active => ("active", None),
+        State::Unavailable(why) => ("unavailable", Some(why.clone())),
+    };
+    json!({
+        "organizationId": listed.organization,
+        "name": listed.name,
+        "state": state,
+        "detail": detail,
+    })
+}
+
+fn team_error(error: TeamHostError) -> BackendDispatchError {
+    BackendDispatchError::from(match error {
+        TeamHostError::Unknown => "team_organization_unknown".to_string(),
+        TeamHostError::Unavailable(why) => format!("team_organization_unavailable: {why}"),
+        TeamHostError::Closed => "phone_hub_not_hosted".to_string(),
+        TeamHostError::NoRoute => "team_route_unavailable".to_string(),
+        TeamHostError::TooMany => "team_host_full".to_string(),
+        TeamHostError::Store(error) => format!("team_storage_failed: {error}"),
+        TeamHostError::Storage(error) => format!("team_storage_failed: {error}"),
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CreateRequest {
+    schema_version: u16,
+    client_id: ClientId,
+    name: String,
+    display_name: String,
+    person_key: PublicKey,
+    device_key: PublicKey,
+    device_kind: DeviceKind,
+    keystore_class: KeystoreClass,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SealRequest {
+    schema_version: u16,
+    organization_id: OrgId,
+    client_id: ClientId,
+    /// The text of a command frame, exactly as the founder's device signed
+    /// it.
+    command: String,
+    attestation: Attestation,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ListRequest {
+    schema_version: u16,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DeleteRequest {
+    schema_version: u16,
+    organization_id: OrgId,
+}
+
+impl Versioned for CreateRequest {
+    fn schema_version(&self) -> u16 {
+        self.schema_version
+    }
+}
+
+impl Versioned for SealRequest {
+    fn schema_version(&self) -> u16 {
+        self.schema_version
+    }
+}
+
+impl Versioned for ListRequest {
+    fn schema_version(&self) -> u16 {
+        self.schema_version
+    }
+}
+
+impl Versioned for DeleteRequest {
+    fn schema_version(&self) -> u16 {
+        self.schema_version
+    }
+}

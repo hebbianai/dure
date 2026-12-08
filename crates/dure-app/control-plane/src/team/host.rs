@@ -6,36 +6,69 @@ use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use dure_team::host::{
-    Answer, Caller, Command, Host, IdSource, Query, Refusal, Reply, Served, serve_command,
-    serve_query,
+    Answer, Caller, Command, Founding, Host, HostFacts, IdSource, Query, Refusal, Reply, Route,
+    SEAL_WITHIN_MS, Served, found, serve_command, serve_query,
 };
-use dure_team::id::{DeviceId, OrgId, PrincipalId};
-use dure_team::policy::Context;
-use dure_team::principal::OrganizationFacts;
+use dure_team::id::{ClientId, DeviceId, Handle, OrgId, PrincipalId};
+use dure_team::policy::{Attested, Context};
 use dure_team_sqlite::{Ports, StoreError, TeamStore};
 
-use super::home::{NotKept, TeamHome};
-use super::ports::Clock;
+use super::attested::SignedCommand;
+use super::home::{self, NotKept, TeamHome};
+use super::ports::{Clock, HostKeys};
 use crate::ControlPlaneError;
 use crate::phone_hub::HostLock;
 
 /// The organizations kept in a home, open while this backend holds the
 /// phone hub's host lock.
 ///
-/// Each is opened when hosting begins. One that could not be opened then,
-/// or that was made after, is opened when it is next asked for, so a file
-/// another backend had not yet let go of, or a directory read that failed,
-/// costs one try and not the organization. Once closed, nothing is opened
-/// again.
+/// An organization is reached through the hub, so nothing is hosted until
+/// the hub gives the route its members dial ([`TeamHost::set_route`]). Then
+/// every organization is opened. One that could not be opened, or that was
+/// made after, is opened when it is next asked for, so a file another backend
+/// had not yet let go of, or a directory read that failed, costs one try and
+/// not the organization. Once closed, nothing is opened again.
 pub(crate) struct TeamHost {
     home: TeamHome,
     clock: Clock,
+    /// How members reach this host, while the hub has a route for them.
+    route: Mutex<Option<Route>>,
     /// What is open, or `None` once closed. Read for every request.
     open: Mutex<Option<BTreeMap<OrgId, TeamStore>>>,
     /// Held by whatever changes what is open: opening, making and closing
     /// happen one at a time, so a store is never opened twice or left open
     /// after the close.
     changing: tokio::sync::Mutex<()>,
+}
+
+/// How many organizations one host keeps at most, unsealed ones included.
+/// Any program of the home owner can ask for one, so there is a bound.
+pub(crate) const MAX_HOSTED: usize = 16;
+
+/// A new organization, as its founder's app is told of it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct Created {
+    pub(crate) organization: OrgId,
+    pub(crate) principal: PrincipalId,
+    pub(crate) device: DeviceId,
+    pub(crate) handle: Handle,
+}
+
+/// An organization hosted here, as the home owner is shown it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct Listed {
+    pub(crate) organization: OrgId,
+    pub(crate) name: Option<String>,
+    pub(crate) state: State,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum State {
+    /// Founded, and waiting for its founder to seal it.
+    Unsealed,
+    Active,
+    /// Kept here and not opened, for this reason.
+    Unavailable(String),
 }
 
 /// Who sends a request, as the transport proved them: the principal and the
@@ -45,7 +78,7 @@ pub(crate) struct TeamHost {
 pub(crate) struct Proven {
     pub(crate) principal: PrincipalId,
     pub(crate) device: Option<DeviceId>,
-    pub(crate) attested: bool,
+    pub(crate) attested: Attested,
 }
 
 impl Proven {
@@ -75,6 +108,11 @@ pub(crate) enum TeamHostError {
     Unavailable(String),
     /// This host has stopped hosting.
     Closed,
+    /// The hub gives members no route to this host: it is off, or has no
+    /// identity of its own.
+    NoRoute,
+    /// As many organizations are hosted here as one host keeps.
+    TooMany,
     Store(StoreError),
     Storage(ControlPlaneError),
 }
@@ -85,6 +123,13 @@ impl fmt::Display for TeamHostError {
             Self::Unknown => formatter.write_str("no such organization is hosted here"),
             Self::Unavailable(why) => write!(formatter, "the organization cannot be opened: {why}"),
             Self::Closed => formatter.write_str("this backend no longer hosts organizations"),
+            Self::NoRoute => {
+                formatter.write_str("the phone hub gives members no route to this host")
+            }
+            Self::TooMany => write!(
+                formatter,
+                "this host keeps at most {MAX_HOSTED} organizations"
+            ),
             Self::Store(error) => error.fmt(formatter),
             Self::Storage(error) => error.fmt(formatter),
         }
@@ -94,20 +139,41 @@ impl fmt::Display for TeamHostError {
 impl std::error::Error for TeamHostError {}
 
 impl TeamHost {
-    /// Opens every organization kept in `home`. One that cannot be opened
-    /// is said why, and the others are served.
-    pub(crate) async fn open(home: TeamHome, _lock: &HostLock, clock: Clock) -> Self {
-        let host = Self {
+    /// Hosts the organizations kept in `home` for as long as `lock` is held,
+    /// once it has a route.
+    pub(crate) fn open(home: TeamHome, _lock: &HostLock, clock: Clock) -> Self {
+        Self {
             home,
             clock,
+            route: Mutex::new(None),
             open: Mutex::new(Some(BTreeMap::new())),
             changing: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    /// Takes the route the hub now gives, and hosts by it: every store is
+    /// opened again under it, since each answers with the route it was
+    /// opened with. With none, nothing is hosted. One that cannot be opened
+    /// is said why, and the others are served.
+    pub(crate) async fn set_route(&self, route: Option<Route>) {
+        let _changing = self.changing.lock().await;
+        if *self.route.lock().unwrap_or_else(PoisonError::into_inner) == route {
+            return;
+        }
+        let stores = match self.stores().as_mut() {
+            Some(stores) => std::mem::take(stores),
+            // Closed: nothing is hosted again.
+            None => return,
         };
-        match host.home.kept() {
+        close_each(stores).await;
+        *self.route.lock().unwrap_or_else(PoisonError::into_inner) = route.clone();
+        if route.is_none() {
+            return;
+        }
+        match self.home.kept() {
             Ok(kept) => {
-                let _changing = host.changing.lock().await;
                 for organization in kept {
-                    if let Err(error) = host.open_kept(&organization).await {
+                    if let Err(error) = self.open_kept(&organization).await {
                         eprintln!(
                             "[team-host] Could not open organization {organization}: {error}"
                         );
@@ -116,34 +182,252 @@ impl TeamHost {
             }
             Err(error) => eprintln!("[team-host] Could not read the team home: {error}"),
         }
-        host
     }
 
-    /// Stores a new organization, always under a new id, and hosts it.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the host operations create organizations (#1433 PR 2)"
-        )
-    )]
-    pub(crate) async fn create(&self, facts: OrganizationFacts) -> Result<OrgId, TeamHostError> {
+    /// The route members reach this host by, while there is one.
+    pub(crate) fn route(&self) -> Option<Route> {
+        self.route
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Founds a new organization for the home owner's app, always under a
+    /// new id, and hosts it unsealed. The same request sent again answers
+    /// the organization it made. Unsealed organizations that waited too long
+    /// are deleted first, and then at most [`MAX_HOSTED`] are hosted.
+    pub(crate) async fn create(
+        &self,
+        client_id: ClientId,
+        founding: Founding,
+    ) -> Result<Result<Created, Refusal>, TeamHostError> {
         let _changing = self.changing.lock().await;
         if self.stores().is_none() {
             return Err(TeamHostError::Closed);
         }
-        let (organization, directory) = self.home.make_new().map_err(TeamHostError::Storage)?;
-        match TeamStore::create(&directory, organization.clone(), facts, ports()).await {
-            Ok(store) => {
-                self.hold(&organization, store);
-                Ok(organization)
+        let route = self.route().ok_or(TeamHostError::NoRoute)?;
+        self.sweep().await;
+        let kept = self.home.kept().map_err(TeamHostError::Storage)?;
+        for organization in &kept {
+            let asked = self
+                .home
+                .directory_of(organization)
+                .ok()
+                .and_then(|directory| self.home.created(&directory));
+            if asked.is_some_and(|asked| asked.client_id == client_id) {
+                return self.founded(organization).await.map(Ok);
             }
-            Err(error) => {
+        }
+        if kept.len() >= MAX_HOSTED {
+            return Err(TeamHostError::TooMany);
+        }
+        let (organization, directory) = self.home.make_new().map_err(TeamHostError::Storage)?;
+        let now_ms = (self.clock)();
+        let asked = home::Created {
+            client_id: client_id.clone(),
+            at_ms: now_ms,
+        };
+        let decide = move |host: &Host<'_>, ids: &mut dyn IdSource| match found(
+            host, ids, now_ms, &founding,
+        ) {
+            Ok(founded) => Served {
+                changes: founded.changes.clone(),
+                answer: Ok(founded),
+                effects: Vec::new(),
+            },
+            Err(refusal) => Served {
+                answer: Err(refusal),
+                changes: Vec::new(),
+                effects: Vec::new(),
+            },
+        };
+        let made = self
+            .home
+            .record_created(&directory, &asked)
+            .map_err(TeamHostError::Storage);
+        let made = match made {
+            Ok(()) => TeamStore::found(&directory, organization.clone(), ports(route), decide)
+                .await
+                .map_err(TeamHostError::Store),
+            Err(error) => Err(error),
+        };
+        match made {
+            Ok(Ok((store, founded))) => {
+                self.hold(&organization, store);
+                self.audit("create", &organization, Some(client_id), now_ms);
+                Ok(Ok(Created {
+                    organization,
+                    principal: founded.principal,
+                    device: founded.device,
+                    handle: founded.handle,
+                }))
+            }
+            Ok(Err(refusal)) => {
                 // The directory was made for this organization a moment ago
                 // and nothing has it open, so nothing is lost with it.
                 let _ = std::fs::remove_dir_all(&directory);
-                Err(TeamHostError::Store(error))
+                Ok(Err(refusal))
             }
+            Err(error) => {
+                let _ = std::fs::remove_dir_all(&directory);
+                Err(error)
+            }
+        }
+    }
+
+    /// The organization a request already made, as its creation answered.
+    async fn founded(&self, organization: &OrgId) -> Result<Created, TeamHostError> {
+        let store = self.store_held(organization).await?;
+        let organization = organization.clone();
+        let seen = look(&store, move |facts| {
+            let root = facts.charter()?.root;
+            let handle = facts.person_record(&root)?.handle;
+            let device = facts.devices_of(&root, 1).into_iter().next()?;
+            Some(Created {
+                organization,
+                principal: root,
+                device,
+                handle,
+            })
+        });
+        seen.await?.ok_or(TeamHostError::Unavailable(
+            "the organization holds no founder".to_string(),
+        ))
+    }
+
+    /// Seals an organization its founder created, with the command their
+    /// device signed: the first entry of its membership log and the
+    /// founder's word on their device.
+    pub(crate) async fn seal(
+        &self,
+        organization: &OrgId,
+        signed: SignedCommand,
+    ) -> Result<Result<Reply, Refusal>, TeamHostError> {
+        let store = self.store(organization).await?;
+        let clock = Arc::clone(&self.clock);
+        let client_id = signed.client_id.clone();
+        let sealed = store
+            .serve(move |host, ids| signed.serve(host, ids, clock()))
+            .await
+            .map_err(TeamHostError::Store)?;
+        if sealed.is_ok() {
+            self.audit("seal", organization, Some(client_id), (self.clock)());
+        }
+        Ok(sealed)
+    }
+
+    /// Every organization hosted here, with its state, after unsealed ones
+    /// that waited too long are deleted.
+    pub(crate) async fn list(&self) -> Result<Vec<Listed>, TeamHostError> {
+        let _changing = self.changing.lock().await;
+        if self.stores().is_none() {
+            return Err(TeamHostError::Closed);
+        }
+        self.sweep().await;
+        let kept = self.home.kept().map_err(TeamHostError::Storage)?;
+        let mut listed = Vec::with_capacity(kept.len());
+        for organization in kept {
+            let state = match self.store_held(&organization).await {
+                Ok(store) => {
+                    let seen = look(&store, |facts| {
+                        let sealed = facts.head().seq > 0;
+                        (facts.charter().map(|charter| charter.name), sealed)
+                    });
+                    match seen.await {
+                        Ok((name, true)) => (name, State::Active),
+                        Ok((name, false)) => (name, State::Unsealed),
+                        Err(error) => (None, State::Unavailable(error.to_string())),
+                    }
+                }
+                Err(error) => (None, State::Unavailable(error.to_string())),
+            };
+            listed.push(Listed {
+                organization,
+                name: state.0,
+                state: state.1,
+            });
+        }
+        Ok(listed)
+    }
+
+    /// Deletes an organization hosted here, store and all. It takes only
+    /// away, so it needs no key.
+    pub(crate) async fn delete(&self, organization: &OrgId) -> Result<(), TeamHostError> {
+        let _changing = self.changing.lock().await;
+        if self.stores().is_none() {
+            return Err(TeamHostError::Closed);
+        }
+        self.remove(organization).await?;
+        self.audit("delete", organization, None, (self.clock)());
+        Ok(())
+    }
+
+    /// Closes an organization's store if it is open, and removes it. The
+    /// caller holds `changing`.
+    async fn remove(&self, organization: &OrgId) -> Result<(), TeamHostError> {
+        let open = self
+            .stores()
+            .as_mut()
+            .and_then(|stores| stores.remove(organization));
+        if let Some(store) = open {
+            store.close().await.map_err(TeamHostError::Store)?;
+        }
+        self.home
+            .remove(organization)
+            .map_err(|error| match self.home.directory_of(organization) {
+                Err(NotKept::Missing) => TeamHostError::Unknown,
+                _ => TeamHostError::Storage(error),
+            })
+    }
+
+    /// Deletes every unsealed organization that waited longer than
+    /// [`SEAL_WITHIN_MS`] since it was asked for, or whose asking was never
+    /// recorded. The caller holds `changing`.
+    async fn sweep(&self) {
+        let Ok(kept) = self.home.kept() else {
+            return;
+        };
+        let now_ms = (self.clock)();
+        for organization in kept {
+            let Ok(directory) = self.home.directory_of(&organization) else {
+                continue;
+            };
+            let waited_out = self
+                .home
+                .created(&directory)
+                .is_none_or(|asked| now_ms.saturating_sub(asked.at_ms) > SEAL_WITHIN_MS);
+            if !waited_out {
+                continue;
+            }
+            let unsealed = match self.store_held(&organization).await {
+                Ok(store) => look(&store, |facts| facts.head().seq == 0).await.ok(),
+                // No store is in it: its making stopped half way.
+                Err(TeamHostError::Unavailable(_)) => Some(true),
+                Err(_) => None,
+            };
+            if unsealed == Some(true) && self.remove(&organization).await.is_ok() {
+                self.audit("expire", &organization, None, now_ms);
+            }
+        }
+    }
+
+    /// Adds a row to the home audit. An operation that was carried out
+    /// stays carried out if the row cannot be written; that is said.
+    fn audit(
+        &self,
+        operation: &str,
+        organization: &OrgId,
+        client_id: Option<ClientId>,
+        at_ms: i64,
+    ) {
+        let row = home::Audited {
+            at_ms,
+            operation: operation.to_string(),
+            organization: organization.clone(),
+            client_id,
+        };
+        if let Err(error) = self.home.audit(&row) {
+            eprintln!("[team-host] Could not add to the home audit: {error}");
         }
     }
 
@@ -199,6 +483,15 @@ impl TeamHost {
     }
 
     /// The open store of `organization`, opened now if it is kept here and
+    /// was not open yet. The caller holds `changing`.
+    async fn store_held(&self, organization: &OrgId) -> Result<TeamStore, TeamHostError> {
+        match self.open_store(organization)? {
+            Some(store) => Ok(store),
+            None => self.open_kept(organization).await,
+        }
+    }
+
+    /// The open store of `organization`, opened now if it is kept here and
     /// was not open yet.
     async fn store(&self, organization: &OrgId) -> Result<TeamStore, TeamHostError> {
         if let Some(store) = self.open_store(organization)? {
@@ -229,7 +522,8 @@ impl TeamHost {
                     NotKept::Missing => TeamHostError::Unknown,
                     NotKept::Refused(why) => TeamHostError::Unavailable(why),
                 })?;
-        let store = TeamStore::open(&directory, organization.clone(), ports())
+        let route = self.route().ok_or(TeamHostError::NoRoute)?;
+        let store = TeamStore::open(&directory, organization.clone(), ports(route))
             .await
             .map_err(|error| TeamHostError::Unavailable(error.to_string()))?;
         self.hold(organization, store.clone());
@@ -248,12 +542,7 @@ impl TeamHost {
     /// before. Nothing is served, opened or made afterwards.
     pub(crate) async fn close(&self) {
         let _changing = self.changing.lock().await;
-        let stores = self.stores().take().unwrap_or_default();
-        for (organization, store) in stores {
-            if let Err(error) = store.close().await {
-                eprintln!("[team-host] Could not close organization {organization}: {error}");
-            }
-        }
+        close_each(self.stores().take().unwrap_or_default()).await;
     }
 
     fn stores(&self) -> MutexGuard<'_, Option<BTreeMap<OrgId, TeamStore>>> {
@@ -263,9 +552,36 @@ impl TeamHost {
     }
 }
 
+/// Lets go of each store, once it finished what it was asked before.
+async fn close_each(stores: BTreeMap<OrgId, TeamStore>) {
+    for (organization, store) in stores {
+        if let Err(error) = store.close().await {
+            eprintln!("[team-host] Could not close organization {organization}: {error}");
+        }
+    }
+}
+
+/// Reads an organization as it is, through the rules' own lookups.
+async fn look<T: Send + 'static>(
+    store: &TeamStore,
+    read: impl FnOnce(&dyn HostFacts) -> T + Send + 'static,
+) -> Result<T, TeamHostError> {
+    let seen = store.serve(move |host, _| Served {
+        answer: Ok(read(host.facts)),
+        changes: Vec::new(),
+        effects: Vec::new(),
+    });
+    match seen.await.map_err(TeamHostError::Store)? {
+        Ok(seen) => Ok(seen),
+        Err(refusal) => Err(TeamHostError::Unavailable(format!("{refusal:?}"))),
+    }
+}
+
 /// What each store is given. Its watchers come with the team gate.
-fn ports() -> Ports {
+fn ports(route: Route) -> Ports {
     Ports {
         stored: Box::new(|_| {}),
+        keys: Box::new(HostKeys),
+        route,
     }
 }
