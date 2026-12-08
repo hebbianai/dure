@@ -11,10 +11,12 @@ use dure_team::audit::{
 };
 use dure_team::conversation::{Range, Visibility};
 use dure_team::host::{Answer, AuditPage, Caller, Command, Query, Refusal, Reply};
-use dure_team::id::{DeviceId, LimitKind, RelationId, ResourceId, ResourceKind, RoleName};
+use dure_team::id::{
+    DeviceId, LimitKind, PrincipalId, PrincipalKind, RelationId, ResourceId, ResourceKind, RoleName,
+};
 use dure_team::memory::LinkRefusal;
 use dure_team::policy::{Condition, Context, DenyReason, RelationRow, Subject};
-use dure_team::principal::{DeviceFacts, Standing};
+use dure_team::principal::{DeviceFacts, PrincipalFacts, Standing};
 use dure_team::resource::{ResourceRef, Scope};
 use dure_team::retention::Retention;
 use serde::Deserialize;
@@ -580,6 +582,30 @@ fn what_an_agent_does_is_recorded_with_the_people_it_was_working_for() {
         entry.record.home.as_ref().map(|home| home.as_str()),
         Some("home-theo")
     );
+    // With the device its backend was reached through, when that is proved.
+    let laptop = DeviceId::new("mdev-theo-1").expect("valid");
+    world.host.policy_facts().add_device(
+        laptop.clone(),
+        DeviceFacts {
+            principal: principal("prn-theo"),
+            standing: Standing::Active,
+            expires_at_ms: None,
+        },
+    );
+    let through = Caller {
+        device: Some(laptop.clone()),
+        acting: Some(dure_team::host::Acting {
+            agent: bot,
+            for_delivery: None,
+        }),
+        ..caller_at("prn-theo", "home-theo")
+    };
+    let read = world
+        .host
+        .ask(&world.policy, &through, &timeline("general"));
+    assert!(read.is_ok());
+    let entry = world.host.audit().pop().expect("an entry");
+    assert_eq!(entry.record.device, Some(laptop));
 }
 
 #[test]
@@ -895,32 +921,142 @@ fn one_person_changes_who_is_where_only_so_often() {
     );
 }
 
+/// Whoever speaks for an agent that is not theirs to speak for is recorded as
+/// the person the transport proved, with the agent they spoke for, whatever
+/// they asked for in its name.
 #[test]
-fn an_agent_s_backend_that_is_not_its_own_is_recorded_as_the_person_it_proved() {
+fn a_backend_that_speaks_for_an_agent_that_is_not_its_own_is_recorded() {
     let mut world = general();
     let lead = world.register("prn-mina", "lead", None);
+    let chief = world.register("prn-mina", "chief", None);
+    let bot = world.register("prn-theo", "bot", None);
+    world.seat("prn-mina", "general", &lead).expect("seated");
+    world.post("prn-theo", "general", None, "lead?", &[&lead]);
+    let to_lead = world.host.deliveries().next().expect("one").id.clone();
+    let as_agent = |agent: &PrincipalId, home: &str, for_delivery| Caller {
+        acting: Some(dure_team::host::Acting {
+            agent: agent.clone(),
+            for_delivery,
+        }),
+        ..caller_at("prn-theo", home)
+    };
+    let list = Query::Conversations {
+        after: None,
+        limit: 10,
+    };
+    let denials = |world: &World, from: &mut usize| -> Vec<String> {
+        let entries = world.host.audit();
+        let lines = entries[*from..].iter().map(|entry| {
+            let record = &entry.record;
+            assert_eq!(record.caller, principal("prn-theo"));
+            let denied = record.denied.as_ref().expect("denied");
+            let (who, what) = (&record.principal, &record.action);
+            format!("{who} {what} {} {}", record.resource.id, denied.as_str())
+        });
+        let lines = lines.collect();
+        *from = entries.len();
+        lines
+    };
+    let mut from = world.host.audit().len();
+    // Mina's agents, each of which he tries: one entry for each, whatever he
+    // asks for, a list included that is recorded for nobody.
+    for agent in [&lead, &chief] {
+        let forged = as_agent(agent, "home-theo", None);
+        for query in [&timeline("general"), &list] {
+            assert_eq!(
+                world.host.ask(&world.policy, &forged, query),
+                Err(Refusal::Denied(DenyReason::Reserved))
+            );
+        }
+    }
+    assert_eq!(
+        denials(&world, &mut from),
+        [&lead, &chief].map(|agent| format!("prn-theo agent.represent {agent} reserved"))
+    );
+    // His own, from a backend it does not run on, and with a delivery that
+    // went to someone else's.
+    for (forged, refusal, why) in [
+        (
+            as_agent(&bot, "home-stolen", None),
+            Refusal::WrongHome,
+            "wrong_home",
+        ),
+        (
+            as_agent(&bot, "home-theo", Some(to_lead)),
+            Refusal::UnknownDelivery,
+            "unknown_delivery",
+        ),
+    ] {
+        let asked = world.host.ask(&world.policy, &forged, &timeline("general"));
+        assert_eq!(asked, Err(refusal));
+        assert_eq!(
+            denials(&world, &mut from),
+            [format!("prn-theo agent.represent {bot} {why}")]
+        );
+    }
+}
+
+/// A search of everything is recorded when there is something its asker
+/// reads, and by nothing else: not by their place in the organization.
+#[test]
+fn a_search_of_everything_is_recorded_when_it_covers_anything() {
+    let everywhere = Query::Search {
+        text: "plan".to_string(),
+        conversation: None,
+        before: None,
+        limit: 10,
+    };
+    let mut world = general();
+    let mut from = world.host.audit().len();
+    // Ines is in a private channel and has no place in the organization.
+    world.host.policy_facts().add_principal(
+        principal("prn-ines"),
+        PrincipalFacts {
+            scope: Scope::Organization(org(HARBOR)),
+            kind: PrincipalKind::new("person").expect("valid"),
+            standing: Standing::Active,
+            owner: None,
+            expires_at_ms: Some(NOW + 1),
+        },
+    );
+    let searches = |world: &World, at: i64| {
+        let asker = caller_when("prn-ines", at);
+        let asked = world.host.ask(&world.policy, &asker, &everywhere);
+        assert!(asked.is_ok(), "{asked:?}");
+    };
+    searches(&world, NOW);
+    assert!(recorded(&world, &mut from).is_empty());
     world
         .host
         .policy_facts()
-        .add_row(member_row("r-theo-plans", "prn-theo", "plans"));
-    let mut from = world.host.audit().len();
-    // Theo's backend says it speaks for Mina's agent. It does not, and
-    // what the audit keeps is who really asked.
-    let forged = dure_team::host::Caller {
-        acting: Some(dure_team::host::Acting {
-            agent: lead,
-            for_delivery: None,
-        }),
-        ..caller_at("prn-theo", "home-theo")
-    };
-    assert_eq!(
-        world.host.ask(&world.policy, &forged, &timeline("plans")),
-        Err(Refusal::Denied(DenyReason::Reserved))
-    );
+        .add_row(member_row("r-ines-plans", "prn-ines", "plans"));
+    // Once she runs out she reads nothing.
+    searches(&world, NOW + 1);
+    assert!(recorded(&world, &mut from).is_empty());
+    searches(&world, NOW);
     assert_eq!(
         recorded(&world, &mut from),
-        ["prn-theo conversation.read plans denied Reserved"]
+        ["prn-ines conversation.read org-harbor"]
     );
+}
+
+/// The store looks at the time an entry has, and not at where it stands:
+/// a clock that went back puts an older one behind a newer.
+#[test]
+fn a_clock_that_went_back_records_nothing_twice_in_a_window() {
+    let mut world = general();
+    world.join("prn-zoe", "general");
+    let mut from = world.host.audit().len();
+    for (person, at) in [
+        ("prn-theo", AUDIT_WINDOW_MS + 5),
+        ("prn-zoe", AUDIT_WINDOW_MS - 1),
+        ("prn-theo", AUDIT_WINDOW_MS + 6),
+    ] {
+        let reader = caller_when(person, at);
+        let read = world.host.ask(&world.policy, &reader, &timeline("general"));
+        assert!(read.is_ok());
+    }
+    assert_eq!(recorded(&world, &mut from).len(), 2);
 }
 
 #[test]

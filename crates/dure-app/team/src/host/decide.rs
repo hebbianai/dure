@@ -289,7 +289,8 @@ impl Draft<'_> {
         )
     }
 
-    /// Whether `principal` holds `name` on `on` by a stored row of its own.
+    /// Whether `principal` holds `name` on `on` by a row of its own that has
+    /// not run out.
     pub(super) fn holds(
         &self,
         principal: &PrincipalId,
@@ -301,7 +302,11 @@ impl Draft<'_> {
             .facts
             .own_rows(principal, on)
             .iter()
-            .any(|row| row.role == role)
+            .filter(|row| row.role == role)
+            .any(|row| {
+                let until = row.condition.expires_at_ms;
+                until.is_none_or(|until| until > self.context.now_ms)
+            })
     }
 
     /// Revokes the rows of `principal` on `on` that give one of `names`.
@@ -364,11 +369,15 @@ impl Draft<'_> {
         }
         // A delivery that waits may be held first, and what is held is
         // taken or dropped later. Nothing else follows: saying again what
-        // was said, or anything after the end, changes nothing.
+        // was said, or anything after the end, changes nothing. But one that
+        // the host withdrew may have been taken before: its message was
+        // deleted while the word that it was taken was lost on the way. The
+        // agent has it, and works for who sent it.
         let state = match (found.state, settlement) {
-            (DeliveryState::Pending | DeliveryState::Held, Settlement::Taken) => {
-                Some(DeliveryState::Taken)
-            }
+            (
+                DeliveryState::Pending | DeliveryState::Held | DeliveryState::Cancelled,
+                Settlement::Taken,
+            ) => Some(DeliveryState::Taken),
             (DeliveryState::Pending | DeliveryState::Held, Settlement::Dropped) => {
                 Some(DeliveryState::Dropped)
             }

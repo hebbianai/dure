@@ -560,6 +560,7 @@ impl MemoryHost {
             .map(|(_, message)| message)
             .filter(|message| message.thread_root == root);
         match range {
+            Range::Unknown => Vec::new(),
             Range::After(seq) => wanted
                 .filter(|message| message.seq > seq)
                 .take(limit)
@@ -678,8 +679,8 @@ impl PolicyFacts for MemoryHost {
 }
 
 impl HostFacts for MemoryHost {
-    fn devices_of(&self, principal: &PrincipalId, limit: usize) -> Vec<DeviceId> {
-        self.policy.devices_of(principal, limit)
+    fn devices_of(&self, principal: &PrincipalId, now_ms: i64, limit: usize) -> Vec<DeviceId> {
+        self.policy.devices_of(principal, now_ms, limit)
     }
 
     fn conversation(&self, id: &ResourceId) -> Option<Conversation> {
@@ -950,8 +951,7 @@ impl HostFacts for MemoryHost {
         self.audit
             .borrow()
             .iter()
-            .rev()
-            .take_while(|entry| entry.record.at_ms >= since_ms)
+            .filter(|entry| entry.record.at_ms >= since_ms)
             .filter(|entry| &entry.record.caller == caller && entry.record.denied.is_some())
             .take(limit)
             .count()
@@ -961,8 +961,7 @@ impl HostFacts for MemoryHost {
         self.audit
             .borrow()
             .iter()
-            .rev()
-            .take_while(|entry| entry.record.at_ms >= since_ms)
+            .filter(|entry| entry.record.at_ms >= since_ms)
             .any(|entry| entry.record.repeats(record))
     }
 

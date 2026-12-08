@@ -341,6 +341,125 @@
       "text": "https://token=\"abc/defgh\":pw@host",
       "redacted": "https://token=\"[redacted]\":pw@host",
       "found": ["secret_assignment"]
+    },
+    {
+      "name": "a key block in backquotes",
+      "text": "const privateKey = `-----BEGIN PRIVATE KEY-----\nMIIEvQ\nSECRETLINE\n-----END PRIVATE KEY-----`;",
+      "redacted": "const privateKey = `[redacted]`;",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a key block in a call",
+      "text": "var testPrivateKey = []byte(`-----BEGIN PRIVATE KEY-----\nMIIEvQ\nSECRETLINE\n-----END PRIVATE KEY-----`)",
+      "redacted": "var testPrivateKey = [redacted]`)",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a key block behind a letter and a quote",
+      "text": "private_key = b\"-----BEGIN PRIVATE KEY-----\nMIIEvQ\nSECRETLINE\n-----END PRIVATE KEY-----\"",
+      "redacted": "private_key = [redacted]\"",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a key block in quotes in quotes",
+      "text": "PRIVATE_KEY='\"-----BEGIN PRIVATE KEY-----\nMIIEvQ\nSECRETLINE\n-----END PRIVATE KEY-----\"'",
+      "redacted": "PRIVATE_KEY='[redacted]\"'",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a key block in a shell's quotes",
+      "text": "SSH_PRIVATE_KEY=$'-----BEGIN PRIVATE KEY-----\nMIIEvQ\nSECRETLINE\n-----END PRIVATE KEY-----'",
+      "redacted": "SSH_PRIVATE_KEY=[redacted]'",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a key block behind another secret",
+      "text": "api_key=abcdefgh;private_key=-----BEGIN PRIVATE KEY-----\nMIIEvQ\nSECRETLINE\n-----END PRIVATE KEY-----",
+      "redacted": "api_key=[redacted]",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a key block in a document given to a name",
+      "text": "GOOGLE_SECRET={\"type\":\"service_account\",\"private_key\":\"-----BEGIN PRIVATE KEY-----\nMIIEvQ\nSECRETLINE\n-----END PRIVATE KEY-----\"}",
+      "redacted": "GOOGLE_SECRET=[redacted]\"}",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a key block behind a word",
+      "text": "see abc-----BEGIN PRIVATE KEY-----\nMIIEvQ\nSECRETLINE\n-----END PRIVATE KEY----- there",
+      "redacted": "see abc[redacted] there",
+      "found": ["private_key"]
+    },
+    {
+      "name": "a secret given within a secret",
+      "text": "{\"token\": {\"access_token\": \"ya29abcdefgh1234\"}}",
+      "redacted": "{\"token\": [redacted]\"}}",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a bare secret given within a secret",
+      "text": "{token: {password: hunter2hunter2}}",
+      "redacted": "{token: [redacted]",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a credential behind a secret",
+      "text": "token=abc,Authorization:Bearer a1b2c3d4e5f6g7h8 then",
+      "redacted": "token=[redacted] then",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a password with an at sign",
+      "text": "postgres://admin:P@ssw0rdhunter2@db/app",
+      "redacted": "postgres://admin:[redacted]@db/app",
+      "found": ["credentialed_url"]
+    },
+    {
+      "name": "two addresses beside each other",
+      "text": "\"postgres://a:hunter2@db\",\"x@y.example\"",
+      "redacted": "\"postgres://a:[redacted]@db\",\"x@y.example\"",
+      "found": ["credentialed_url"]
+    },
+    {
+      "name": "a declaration",
+      "text": "password := \"hunter2hunter2\"",
+      "redacted": "password := \"[redacted]\"",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "an entry of a table",
+      "text": "'password' => 'hunter2hunter2'",
+      "redacted": "'password' => '[redacted]'",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "an arrow that gives nothing",
+      "text": "token => checkWhetherItHolds(token)",
+      "found": []
+    },
+    {
+      "name": "a bold name",
+      "text": "**Password:** hunter2hunter2 and **API key**",
+      "redacted": "**Password:** [redacted] and **API key**",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a document within a document",
+      "text": "{\\\"password\\\": \\\"hunter2hunter2\\\"}",
+      "redacted": "{\\\"password\\\": \\\"[redacted]\\\"}",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a quote within a value",
+      "text": "\"password\": \"abc\\\"defghunter2hunter2\", \"x\": 1",
+      "redacted": "\"password\": \"[redacted]\", \"x\": 1",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a secret key",
+      "text": "STRIPE_SECRET_KEY=abcdefgh1234",
+      "redacted": "STRIPE_SECRET_KEY=[redacted]",
+      "found": ["secret_assignment"]
     }
   ]
 }

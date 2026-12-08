@@ -165,7 +165,8 @@ pub struct MessageSignature {
 
 impl Written<'_> {
     /// What the author signs for this version. `None` when the two
-    /// contradict each other. A message as it was posted is signed by the
+    /// contradict each other, and for a channel of a visibility this build
+    /// does not know. A message as it was posted is signed by the
     /// device that posted it. An edit has its time and what the message now
     /// says. A deletion has its time, and the message says nothing. The
     /// author of a direct message is one of its two parties.

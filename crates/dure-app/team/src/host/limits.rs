@@ -125,6 +125,7 @@ impl Draft<'_> {
         let spec = spec_of(kind).ok_or(Refusal::UnknownLimit)?;
         match place {
             LimitPlace::Organization => {}
+            LimitPlace::Unknown => return Err(Refusal::Unsupported),
             LimitPlace::Conversation { id } => {
                 self.conversation(id)?;
             }

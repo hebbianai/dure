@@ -48,6 +48,8 @@ pub struct LimitSpec {
     pub kind: &'static str,
     /// What holds where no stored limit says otherwise.
     pub default: Limit,
+    /// The least it may be set to.
+    pub least: u32,
     pub over: Over,
     /// Whether it is counted for one principal, and so may be set for one.
     pub per_principal: bool,
@@ -62,6 +64,7 @@ const fn spec(kind: &'static str, max: u32, window_ms: Option<i64>, over: Over) 
     LimitSpec {
         kind,
         default: Limit { max, window_ms },
+        least: 0,
         over,
         per_principal: true,
         per_conversation: false,
@@ -116,13 +119,18 @@ pub const MEMBER_RELAY_ALERTS: LimitSpec = spec(
 /// conversations they make, join and leave, whom they add, the agents they
 /// register, seat and unseat and who manages those, limits and retention.
 /// Each is recorded in the audit when it happens, and each can be done and
-/// undone for ever, so this bounds what one person writes there.
-pub const MEMBER_CHANGES: LimitSpec = spec(
-    limit::MEMBER_CHANGES,
-    60,
-    Some(TEN_MINUTES_MS),
-    Over::Refuse,
-);
+/// undone for ever, so this bounds what one person writes there. Setting a
+/// limit is one of them, so there is always one: at none, nobody could ever
+/// set this one back.
+pub const MEMBER_CHANGES: LimitSpec = LimitSpec {
+    least: 1,
+    ..spec(
+        limit::MEMBER_CHANGES,
+        60,
+        Some(TEN_MINUTES_MS),
+        Over::Refuse,
+    )
+};
 /// What reaches one agent that is not its owner's own request.
 pub const AGENT_INCOMING: LimitSpec = spec(
     limit::AGENT_INCOMING,
@@ -171,8 +179,16 @@ pub fn spec_of(kind: &LimitKind) -> Option<&'static LimitSpec> {
 #[serde(tag = "for", rename_all = "snake_case")]
 pub enum LimitPlace {
     Organization,
-    Conversation { id: ResourceId },
-    Principal { id: PrincipalId },
+    Conversation {
+        id: ResourceId,
+    },
+    Principal {
+        id: PrincipalId,
+    },
+    /// A place a newer peer names that this build does not know. No limit is
+    /// stored for it.
+    #[serde(other)]
+    Unknown,
 }
 
 /// What one counter counts: a limit, for one principal, in one
@@ -258,7 +274,7 @@ impl Admission {
 
 /// When the window that holds `now_ms` began: windows are counted from
 /// zero, one after another.
-fn window_start(window_ms: i64, now_ms: i64) -> i64 {
+pub(crate) fn window_start(window_ms: i64, now_ms: i64) -> i64 {
     now_ms - now_ms.rem_euclid(window_ms)
 }
 
@@ -368,9 +384,13 @@ pub fn check_limit(
         LimitPlace::Organization => true,
         LimitPlace::Conversation { .. } => spec.per_conversation,
         LimitPlace::Principal { .. } => spec.per_principal,
+        LimitPlace::Unknown => false,
     };
     if !counted_there {
         return Err("not_counted_there");
+    }
+    if limit.max < spec.least {
+        return Err("too_low");
     }
     match (spec.default.window_ms, limit.window_ms) {
         (Some(_), Some(window)) if (MIN_WINDOW_MS..=MAX_WINDOW_MS).contains(&window) => Ok(()),
@@ -475,6 +495,15 @@ mod tests {
             Err("not_counted_there")
         );
         assert_eq!(check_limit(&AGENT_RUN, &general, &plain), Ok(()));
+        // At none, nobody could ever set it back: that is a change too.
+        let changes = |max| {
+            let limit = Limit {
+                max,
+                ..windowed(60_000)
+            };
+            check_limit(&MEMBER_CHANGES, &LimitPlace::Organization, &limit)
+        };
+        assert_eq!((changes(0), changes(1)), (Err("too_low"), Ok(())));
 
         assert_eq!(
             check_limit(&AGENT_POSTS, &bot, &plain),

@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::id::{DeviceId, OrgId, PrincipalId, RelationId, ResourceId, ResourceKind, RoleName};
 use crate::policy::facts::{MAX_SET_ROWS, PolicyFacts};
 use crate::policy::relation::{RelationRow, Subject};
-use crate::principal::{DeviceFacts, OrganizationFacts, PrincipalFacts, Standing};
+use crate::principal::{DeviceFacts, OrganizationFacts, PrincipalFacts};
 use crate::resource::{ResourceRef, Scope};
 
 #[derive(Clone, Debug, Default)]
@@ -35,14 +35,12 @@ impl PolicySnapshot {
         self
     }
 
-    /// The devices of `principal` that are in use, in the order of their
-    /// ids, at most `limit`.
-    pub fn devices_of(&self, principal: &PrincipalId, limit: usize) -> Vec<DeviceId> {
+    /// The devices of `principal` that are in use at `now_ms`, in the order
+    /// of their ids, at most `limit`.
+    pub fn devices_of(&self, principal: &PrincipalId, now_ms: i64, limit: usize) -> Vec<DeviceId> {
         self.devices
             .iter()
-            .filter(|(_, facts)| {
-                &facts.principal == principal && facts.standing == Standing::Active
-            })
+            .filter(|(_, facts)| &facts.principal == principal && facts.in_use(now_ms))
             .take(limit)
             .map(|(id, _)| id.clone())
             .collect()

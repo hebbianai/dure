@@ -134,7 +134,8 @@ pub struct MessagePage {
     /// Whether more messages lie beyond this page, in the direction asked.
     pub more: bool,
     /// For the replies to a message: whether the caller follows that
-    /// thread. `None` for a conversation's top-level messages.
+    /// thread. `None` for a conversation's top-level messages, and for an
+    /// agent, which follows nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub following: Option<bool>,
 }
@@ -177,6 +178,9 @@ pub fn answer(host: &Host<'_>, caller: &Caller, query: &Query) -> Result<Answer,
             limit,
         } => {
             read(host, &actor, caller, conversation)?;
+            if *range == Range::Unknown {
+                return Err(Refusal::Unsupported);
+            }
             let limit = (*limit).clamp(1, MAX_PAGE);
             Ok(Answer::Messages(page(
                 host.facts.timeline(conversation, *range, limit + 1),
@@ -191,13 +195,16 @@ pub fn answer(host: &Host<'_>, caller: &Caller, query: &Query) -> Result<Answer,
             limit,
         } => {
             read(host, &actor, caller, conversation)?;
+            if *range == Range::Unknown {
+                return Err(Refusal::Unsupported);
+            }
             let limit = (*limit).clamp(1, MAX_PAGE);
-            let following = host
-                .facts
-                .message(conversation, *root)
-                .is_some_and(|root| host.following(&actor.principal, &root));
+            let follows = || {
+                let thread = host.thread_of(conversation, *root);
+                thread.is_ok_and(|root| host.following(&actor.principal, &root))
+            };
             Ok(Answer::Messages(MessagePage {
-                following: Some(following),
+                following: caller.acting.is_none().then(follows),
                 ..page(
                     host.facts.replies(conversation, *root, *range, limit + 1),
                     *range,
@@ -295,7 +302,7 @@ fn page(mut messages: Vec<Message>, range: Range, limit: usize) -> MessagePage {
             Range::Latest | Range::Before(_) => {
                 messages.remove(0);
             }
-            Range::After(_) => messages.truncate(limit),
+            Range::After(_) | Range::Unknown => messages.truncate(limit),
         }
     }
     MessagePage {
