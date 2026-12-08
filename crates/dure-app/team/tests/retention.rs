@@ -642,8 +642,13 @@ fn a_thread_that_an_agent_began_goes_on_too() {
     world.join("prn-zoe", "general");
     let general = conversation("general");
     let bot = uploader_bot(&mut world);
+    let lead = world.register("prn-mina", "lead", None);
+    world.seat("prn-mina", "general", &lead).expect("seated");
     let attachment = uploaded(world.as_agent("prn-mina", "bot", NOW, upload("u-1")));
-    let post = carrying(&mut world, "ready to ship?", &attachment);
+    let mut post = carrying(&mut world, "ready to ship?", &attachment);
+    if let Command::Post { mentions, .. } = &mut post {
+        mentions.push(lead);
+    }
     world
         .as_agent("prn-mina", "bot", NOW, post)
         .expect("posted");
@@ -655,6 +660,9 @@ fn a_thread_that_an_agent_began_goes_on_too() {
     let mark = world.host.message(&general, 1).expect("a mark");
     assert_eq!((mark.author, mark.device), (bot, None));
     assert_eq!((mark.body.as_str(), mark.attachments.len()), ("", 0));
+    // Nor does what was delivered of it keep the text.
+    let of_it = world.host.deliveries().find(|delivery| delivery.seq == 1);
+    assert_eq!(of_it.expect("to the lead").body, "");
     assert_eq!(world.host.upload(&general, &attachment), None);
     let edit = Command::Edit {
         conversation: general.clone(),
@@ -669,6 +677,63 @@ fn a_thread_that_an_agent_began_goes_on_too() {
         signed: None,
     };
     assert_eq!(world.run("prn-zoe", delete), Ok(Reply::Done));
+}
+
+/// A reply that was deleted still names its thread, until it goes itself. A
+/// thread with the same number in another channel keeps nothing here.
+#[test]
+fn a_mark_stays_for_the_replies_of_its_own_thread_and_no_others() {
+    let mut world = World::harbor();
+    for channel in ["general", "side"] {
+        world.channel("prn-mina", channel, Visibility::Open);
+        world.join("prn-zoe", channel);
+        world.post("prn-mina", channel, None, "a question", &[]);
+        world.post("prn-zoe", channel, Some(1), "an answer", &[]);
+    }
+    let delete = Command::Delete {
+        conversation: conversation("general"),
+        seq: 2,
+        signed: None,
+    };
+    world.run("prn-zoe", delete.clone()).expect("deleted");
+    let sweeps = |world: &mut World, id: &str, newest: u64| {
+        let kept = retention(Some(id), keeps(None, Some(newest)));
+        world.run("prn-mina", kept).expect("set");
+        sweep_all(world, NOW);
+    };
+    sweeps(&mut world, "general", 1);
+    let general = conversation("general");
+    assert!(world.host.message(&general, 1).is_some(), "a mark");
+    // A new message, and the deleted reply goes. The other thread is whole.
+    world.post("prn-mina", "general", None, "something else", &[]);
+    sweep_all(&mut world, NOW);
+    assert_eq!(world.host.message(&general, 1), None);
+    let side = world.host.message(&conversation("side"), 1);
+    assert_eq!(side.expect("the question").body, "a question");
+}
+
+/// What retention left goes by its own time. A mark of a message from a clock
+/// that was ahead keeps nothing after it.
+#[test]
+fn a_mark_holds_up_no_removal_by_age() {
+    let mut world = World::harbor();
+    world.channel("prn-mina", "general", Visibility::Open);
+    world.join("prn-theo", "general");
+    let ahead = world.message("general", None, "the clock is ahead", &[]);
+    world
+        .run_at("prn-mina", NOW + 100 * HOUR, ahead)
+        .expect("posted");
+    world.post("prn-theo", "general", Some(1), "a reply", &[]);
+    world.post("prn-theo", "general", None, "the third", &[]);
+    let both = retention(None, keeps(Some(MIN_RETENTION_AGE_MS), Some(2)));
+    world.run("prn-mina", both).expect("set");
+    sweep_all(&mut world, NOW);
+    let general = conversation("general");
+    assert!(world.host.message(&general, 1).is_some(), "a mark");
+    sweep_all(&mut world, NOW + MIN_RETENTION_AGE_MS + HOUR);
+    for seq in 1..=3 {
+        assert_eq!(world.host.message(&general, seq), None, "{seq}");
+    }
 }
 
 /// Sending a reply again says where it is, also when the message it replies

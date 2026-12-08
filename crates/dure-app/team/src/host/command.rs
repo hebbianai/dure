@@ -675,9 +675,9 @@ pub enum Change {
         /// The signature in the place of the one it had.
         signed: Option<SignedAs>,
     },
-    /// Empties the body, drops the message's reactions, its files with their
-    /// bytes and the time it was sent, and marks it deleted. Its place stays,
-    /// and so does what names it.
+    /// Takes away what the message said and whom it named, its reactions, its
+    /// files with their bytes and the time it was sent, and marks it deleted
+    /// ([`Message::empty`]). Its place stays, and so does what names it.
     DeleteMessage {
         conversation: ResourceId,
         seq: u64,

@@ -10,8 +10,9 @@ use dure_team::host::{Answer, Command, Disk, Event, HostFacts, Query, Refusal, R
 use dure_team::id::{AttachmentId, ClientId, LimitKind, PrincipalId};
 use dure_team::identity::{MessageName, Place};
 use dure_team::memory::LinkRefusal;
-use dure_team::policy::{Attested, DenyReason};
-use support::world::{NOW, World, agent, caller, conversation, principal, row_on};
+use dure_team::policy::{Attested, DenyReason, Policy};
+use dure_team::principal::OrganizationKind;
+use support::world::{NOW, World, agent, caller, conversation, organization, principal, row_on};
 
 const KIB: u64 = 1024;
 
@@ -382,6 +383,36 @@ fn a_person_posts_no_file_until_a_signature_covers_it() {
         ..message
     };
     assert!(served_with_one.written(&name, place, None).is_none());
+}
+
+/// Where nobody signs there is nothing a file could be left out of.
+#[test]
+fn a_person_posts_files_in_their_own_organization() {
+    let roles: &[&str] = &["organization.owner", "organization.member"];
+    let people = [("prn-mina", roles)];
+    let mut host = organization("org-mina", OrganizationKind::Personal, &people);
+    let (policy, mina) = (Policy::v1(), caller("prn-mina"));
+    let create = Command::CreateChannel {
+        name: "notes".to_string(),
+        visibility: Visibility::Private,
+        client_id: ClientId::new("c-notes").expect("valid"),
+    };
+    let notes = conversation("notes");
+    host.run_naming(&policy, &mina, &create, &notes)
+        .expect("created");
+    let file = uploaded(host.run(&policy, &mina, &upload("notes", "plan.png", KIB, "u-1")));
+    let post = Command::Post {
+        conversation: notes.clone(),
+        thread: None,
+        body: "the plan".to_string(),
+        mentions: Vec::new(),
+        attachments: vec![file.clone()],
+        client_id: ClientId::new("c-plan").expect("valid"),
+        signed: None,
+    };
+    let seq = posted(host.run(&policy, &mina, &post));
+    let message = host.message(&notes, seq).expect("the message");
+    assert_eq!(message.attachments[0].id, file);
 }
 
 #[test]

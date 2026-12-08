@@ -1216,10 +1216,12 @@ impl HostFacts for MemoryHost {
     }
 
     fn seq_before(&self, conversation: &ResourceId, at_ms: i64) -> u64 {
+        let found = self.conversations.get(conversation);
+        let left = found.map_or(0, |found| found.purged_through) + 1;
         let mut through = 0;
         for ((_, seq), message) in self
             .messages
-            .range((conversation.clone(), 0)..=(conversation.clone(), u64::MAX))
+            .range((conversation.clone(), left)..=(conversation.clone(), u64::MAX))
         {
             if message.created_at_ms >= at_ms {
                 break;

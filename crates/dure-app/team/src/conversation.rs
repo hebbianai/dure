@@ -70,7 +70,9 @@ pub struct Conversation {
     /// The sequence number of its newest message, or zero.
     pub last_seq: u64,
     /// Every message up to this sequence number was removed by retention.
-    /// Zero when none was.
+    /// Zero when none was. Of a thread that goes on, a mark of the first
+    /// message is still there ([`Message::mark`]): whoever reads a reply
+    /// finds it below this number.
     #[serde(default)]
     pub purged_through: u64,
 }
@@ -160,10 +162,12 @@ impl Message {
     }
 
     /// Leaves a mark of it, once retention takes away the first message of a
-    /// thread that goes on: that it was there, and what its replies name it
-    /// by. It has no text and no signature.
+    /// thread that goes on: that it was there and when, and what its replies
+    /// name it by. It has no text and no signature.
     pub fn mark(&mut self, at_ms: i64) {
         self.empty(self.deleted_at_ms.unwrap_or(at_ms), None);
+        self.on_behalf_of.clear();
+        self.edited_at_ms = None;
         self.not_delivered.clear();
     }
 
@@ -546,6 +550,39 @@ pub(crate) fn check_name(name: &str) -> Result<(), &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A mark says that a message was there, and what its replies name it by.
+    #[test]
+    fn a_mark_is_a_name_and_nothing_else() {
+        let whole: Message = serde_json::from_value(serde_json::json!({
+            "id": "msg-1", "conversation": "general", "seq": 1, "author": "prn-bot",
+            "onBehalfOf": ["prn-zoe"], "body": "done", "mentions": ["prn-mina"],
+            "clientId": "c-1", "createdAtMs": 10, "editedAtMs": 20, "replies": 2,
+            "notDelivered": [{"agent": "prn-lead", "limit": "agent.run"}],
+            "reactions": [{"emoji": "+1", "by": ["prn-mina"]}],
+            "attachments": [{"id": "att-1", "name": "a.png", "mediaType": "image/png",
+                "bytes": 1, "sha256": "ab".repeat(32)}],
+            "device": "mdev-1", "sentAtMs": 9,
+            "log": {"seq": 1, "hash": "ab".repeat(32)},
+            "signature": {"by": "mdev-1", "revision": 0, "value": "cd".repeat(64)},
+        }))
+        .expect("a message");
+        assert!(whole.signed.is_some());
+        let name = serde_json::json!({
+            "id": "msg-1", "conversation": "general", "seq": 1, "author": "prn-bot",
+            "onBehalfOf": [], "body": "", "mentions": [], "clientId": "c-1",
+            "createdAtMs": 10, "deletedAtMs": 30, "replies": 2, "device": "mdev-1",
+        });
+        let mut swept = whole.clone();
+        swept.mark(30);
+        assert_eq!(serde_json::to_value(&swept).expect("encodes"), name);
+        // The same of one that its author had deleted, with their signature.
+        let mut deleted = whole.clone();
+        deleted.empty(30, whole.signed);
+        assert!(deleted.signed.is_some());
+        deleted.mark(40);
+        assert_eq!(serde_json::to_value(&deleted).expect("encodes"), name);
+    }
 
     fn id(name: &str) -> PrincipalId {
         PrincipalId::new(name).expect("valid")
