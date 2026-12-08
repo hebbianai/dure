@@ -604,3 +604,35 @@ async fn an_organization_is_founded_whole_or_not_at_all() {
     );
     assert!(matches!(again.await, Err(StoreError::Exists)));
 }
+
+/// A personal organization is its one person's, as its charter names them,
+/// and the store says so as the contract does.
+#[tokio::test]
+async fn a_personal_organization_is_its_person_s() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let founding = vec![
+        Change::Found(Charter {
+            name: "Mina's".to_string(),
+            kind: OrganizationKind::Personal,
+            root: principal("prn-mina"),
+        }),
+        person("prn-mina", 1, owner(), None),
+    ];
+    let mut memory = MemoryHost::empty(org(HARBOR));
+    memory.apply(founding.clone());
+    let made = TeamStore::found(directory.path(), org(HARBOR), quiet_ports(), move |_, _| {
+        Served {
+            answer: Ok(()),
+            changes: founding,
+            effects: Vec::new(),
+        }
+    });
+    let (store, ()) = made.await.expect("stored").expect("founded");
+    let held = look(&store, |store| store.organization(&org(HARBOR)));
+    let expected = dure_team::policy::PolicyFacts::organization(&memory, &org(HARBOR));
+    assert_eq!(held.await.expect("looked"), expected);
+    assert_eq!(
+        expected.and_then(|facts| facts.person),
+        Some(principal("prn-mina"))
+    );
+}
