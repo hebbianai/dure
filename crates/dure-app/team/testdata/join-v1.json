@@ -1,0 +1,808 @@
+{
+  "about": "Founding, joining and leaving a team organization, as version 1 of the contract writes it. `documents`: each must decode, and encode again to the same document; `kind` says what it is a document of. `exchange`: the four frames of one join in order, the answer and the reveal of the two apps, with the values of the contract's worked example: the first frame's commitment is the hash of what the joiner shows, and the code is what both people read out. The first entry of the log is the worked example's, with its real signature. Every other signature here only has the right shape: what is signed, and by whom, has vectors of its own.",
+  "documents": [
+    {
+      "name": "what an organization is founded with",
+      "kind": "founding",
+      "document": {
+        "name": "Harbor",
+        "displayName": "Mina",
+        "personKey": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+        "deviceKey": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "deviceKind": "desktop",
+        "keystoreClass": "os_bound"
+      }
+    },
+    {
+      "name": "whoever founded it seals it, with the first entry of the log",
+      "kind": "command",
+      "document": {
+        "do": "seal",
+        "certificate": {
+          "entry": "member",
+          "seq": 1,
+          "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+          "by": "prn-mina",
+          "principal": "prn-mina",
+          "personKey": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+          "role": "organization.owner",
+          "handle": "mina",
+          "displayName": "Mina",
+          "signature": "0705d4fe3160173e980bd2d939c505e044730634ae7ffa802ce5616319bdab7af73cddcbc8749f118ba59ae84d313a85468d0aac8024a115a6513f0e06a0070c"
+        },
+        "deviceCertificate": {
+          "principal": "prn-mina",
+          "device": "mdev-mina1",
+          "deviceKey": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "deviceKind": "desktop",
+          "keystoreClass": "os_bound",
+          "signature": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        }
+      }
+    },
+    {
+      "name": "an invite",
+      "kind": "command",
+      "document": {
+        "do": "invite",
+        "statement": {
+          "by": "prn-mina",
+          "key": "ec172b93ad5e563bf4932c70e1245034c35467ef2efd4d64ebf819683467e2bf",
+          "role": "organization.member",
+          "conversations": [
+            "cnv-general",
+            "cnv-plans"
+          ],
+          "expiresAtMs": 1796800000000,
+          "signature": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+        }
+      }
+    },
+    {
+      "name": "the invite's id",
+      "kind": "reply",
+      "document": {
+        "reply": "invited",
+        "invite": "inv-7f3a"
+      }
+    },
+    {
+      "name": "cancelling an invite",
+      "kind": "command",
+      "document": {
+        "do": "cancel_invite",
+        "key": "ec172b93ad5e563bf4932c70e1245034c35467ef2efd4d64ebf819683467e2bf"
+      }
+    },
+    {
+      "name": "who waits to be confirmed",
+      "kind": "query",
+      "document": {
+        "read": "pending_joins",
+        "limit": 50
+      }
+    },
+    {
+      "name": "one who waits for an answer, and one who showed what they committed to",
+      "kind": "answer",
+      "document": {
+        "answer": "pending_joins",
+        "with": {
+          "joins": [
+            {
+              "invite": "inv-7f3a",
+              "handle": "theo",
+              "commitment": "070983c862dcdb070e59c05611b5b636b5cc5db2a931732f6e57fe7fce91e2f4",
+              "request": {
+                "principal": "prn-theo",
+                "device": "mdev-theo1",
+                "personKey": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+                "deviceKey": "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
+                "displayName": "Theo",
+                "deviceKind": "desktop",
+                "keystoreClass": "os_bound",
+                "signature": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+              },
+              "deviceCertificate": {
+                "principal": "prn-theo",
+                "device": "mdev-theo1",
+                "deviceKey": "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
+                "deviceKind": "desktop",
+                "keystoreClass": "os_bound",
+                "signature": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+              }
+            },
+            {
+              "invite": "inv-7f3a",
+              "handle": "theo",
+              "commitment": "070983c862dcdb070e59c05611b5b636b5cc5db2a931732f6e57fe7fce91e2f4",
+              "request": {
+                "principal": "prn-theo",
+                "device": "mdev-theo1",
+                "personKey": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+                "deviceKey": "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
+                "displayName": "Theo",
+                "deviceKind": "desktop",
+                "keystoreClass": "os_bound",
+                "signature": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+              },
+              "deviceCertificate": {
+                "principal": "prn-theo",
+                "device": "mdev-theo1",
+                "deviceKey": "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
+                "deviceKind": "desktop",
+                "keystoreClass": "os_bound",
+                "signature": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+              },
+              "random": "1111111111111111111111111111111111111111111111111111111111111111"
+            }
+          ],
+          "next": "prn-theo"
+        }
+      }
+    },
+    {
+      "name": "the inviting owner's answer",
+      "kind": "command",
+      "document": {
+        "do": "answer_join",
+        "principal": "prn-theo",
+        "answer": {
+          "by": "prn-mina",
+          "device": {
+            "principal": "prn-mina",
+            "device": "mdev-mina1",
+            "deviceKey": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+            "deviceKind": "desktop",
+            "keystoreClass": "os_bound",
+            "signature": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+          },
+          "random": "2222222222222222222222222222222222222222222222222222222222222222",
+          "signature": "99999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999"
+        }
+      }
+    },
+    {
+      "name": "the joiner's reveal",
+      "kind": "command",
+      "document": {
+        "do": "reveal_join",
+        "random": "1111111111111111111111111111111111111111111111111111111111111111"
+      }
+    },
+    {
+      "name": "a confirmation",
+      "kind": "command",
+      "document": {
+        "do": "confirm_member",
+        "certificate": {
+          "entry": "member",
+          "seq": 2,
+          "prev": "6b5e3787535cd4c050fd8c8334b686d53131301cd304a44e3ee68a3830308300",
+          "by": "prn-mina",
+          "principal": "prn-theo",
+          "personKey": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+          "role": "organization.member",
+          "handle": "theo",
+          "displayName": "Theo",
+          "signature": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
+      }
+    },
+    {
+      "name": "confirmed, with a channel they could not be put in",
+      "kind": "reply",
+      "document": {
+        "reply": "confirmed",
+        "leftOut": [
+          "cnv-plans"
+        ]
+      }
+    },
+    {
+      "name": "turning someone away",
+      "kind": "command",
+      "document": {
+        "do": "refuse_join",
+        "principal": "prn-theo"
+      }
+    },
+    {
+      "name": "a removal",
+      "kind": "command",
+      "document": {
+        "do": "remove_member",
+        "statement": {
+          "entry": "removal",
+          "seq": 3,
+          "prev": "3333333333333333333333333333333333333333333333333333333333333333",
+          "by": "prn-mina",
+          "principal": "prn-theo",
+          "personKey": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+          "atMs": 1796900000000,
+          "signature": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+        }
+      }
+    },
+    {
+      "name": "leaving",
+      "kind": "command",
+      "document": {
+        "do": "leave_organization",
+        "statement": {
+          "entry": "leave",
+          "seq": 3,
+          "prev": "3333333333333333333333333333333333333333333333333333333333333333",
+          "principal": "prn-theo",
+          "personKey": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+          "atMs": 1796900000000,
+          "signature": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+        }
+      }
+    },
+    {
+      "name": "giving a host back the entry of a member, with their device",
+      "kind": "command",
+      "document": {
+        "do": "extend_log",
+        "entry": {
+          "entry": "member",
+          "seq": 2,
+          "prev": "6b5e3787535cd4c050fd8c8334b686d53131301cd304a44e3ee68a3830308300",
+          "by": "prn-mina",
+          "principal": "prn-theo",
+          "personKey": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+          "role": "organization.member",
+          "handle": "theo",
+          "displayName": "Theo",
+          "signature": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "deviceCertificate": {
+          "principal": "prn-theo",
+          "device": "mdev-theo1",
+          "deviceKey": "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
+          "deviceKind": "desktop",
+          "keystoreClass": "os_bound",
+          "signature": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        }
+      }
+    },
+    {
+      "name": "giving a host back a removal",
+      "kind": "command",
+      "document": {
+        "do": "extend_log",
+        "entry": {
+          "entry": "removal",
+          "seq": 3,
+          "prev": "3333333333333333333333333333333333333333333333333333333333333333",
+          "by": "prn-mina",
+          "principal": "prn-theo",
+          "personKey": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+          "atMs": 1796900000000,
+          "signature": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+        }
+      }
+    },
+    {
+      "name": "a removal an app set aside, for the host to keep beside its log",
+      "kind": "command",
+      "document": {
+        "do": "keep_superseded",
+        "entry": {
+          "entry": "removal",
+          "seq": 3,
+          "prev": "3333333333333333333333333333333333333333333333333333333333333333",
+          "by": "prn-mina",
+          "principal": "prn-theo",
+          "personKey": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+          "atMs": 1796900000000,
+          "signature": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+        }
+      }
+    },
+    {
+      "name": "a greeting",
+      "kind": "query",
+      "document": {
+        "read": "hello"
+      }
+    },
+    {
+      "name": "someone who waits, greeted before the owner answered",
+      "kind": "answer",
+      "document": {
+        "answer": "hello",
+        "with": {
+          "organization": {
+            "id": "org-harbor",
+            "name": "Harbor"
+          },
+          "host": {
+            "serverId": "team-7f3a",
+            "relay": "relay.example:443"
+          },
+          "you": {
+            "principal": "prn-theo",
+            "device": "mdev-theo1",
+            "standing": "pending"
+          },
+          "log": 1,
+          "features": [
+            "members.v1",
+            "join.v1"
+          ]
+        }
+      }
+    },
+    {
+      "name": "someone who waits, greeted with the owner's answer",
+      "kind": "answer",
+      "document": {
+        "answer": "hello",
+        "with": {
+          "organization": {
+            "id": "org-harbor",
+            "name": "Harbor"
+          },
+          "host": {
+            "serverId": "team-7f3a",
+            "relay": "relay.example:443"
+          },
+          "you": {
+            "principal": "prn-theo",
+            "device": "mdev-theo1",
+            "standing": "pending"
+          },
+          "join": {
+            "answer": {
+              "by": "prn-mina",
+              "device": {
+                "principal": "prn-mina",
+                "device": "mdev-mina1",
+                "deviceKey": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+                "deviceKind": "desktop",
+                "keystoreClass": "os_bound",
+                "signature": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+              },
+              "random": "2222222222222222222222222222222222222222222222222222222222222222",
+              "signature": "99999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999"
+            }
+          },
+          "log": 1,
+          "features": [
+            "members.v1",
+            "join.v1"
+          ]
+        }
+      }
+    },
+    {
+      "name": "a member, greeted with their certificate",
+      "kind": "answer",
+      "document": {
+        "answer": "hello",
+        "with": {
+          "organization": {
+            "id": "org-harbor",
+            "name": "Harbor"
+          },
+          "host": {
+            "serverId": "team-7f3a",
+            "relay": "relay.example:443"
+          },
+          "you": {
+            "principal": "prn-theo",
+            "device": "mdev-theo1",
+            "standing": "active"
+          },
+          "certificate": {
+            "entry": "member",
+            "seq": 2,
+            "prev": "6b5e3787535cd4c050fd8c8334b686d53131301cd304a44e3ee68a3830308300",
+            "by": "prn-mina",
+            "principal": "prn-theo",
+            "personKey": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+            "role": "organization.member",
+            "handle": "theo",
+            "displayName": "Theo",
+            "signature": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "log": 2,
+          "features": [
+            "members.v1",
+            "join.v1"
+          ]
+        }
+      }
+    },
+    {
+      "name": "the membership log, from an entry on",
+      "kind": "query",
+      "document": {
+        "read": "members",
+        "after": 1,
+        "supersededAfter": 0,
+        "limit": 50
+      }
+    },
+    {
+      "name": "a page of the log",
+      "kind": "answer",
+      "document": {
+        "answer": "members",
+        "with": {
+          "entries": [
+            {
+              "entry": {
+                "entry": "member",
+                "seq": 1,
+                "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+                "by": "prn-mina",
+                "principal": "prn-mina",
+                "personKey": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+                "role": "organization.owner",
+                "handle": "mina",
+                "displayName": "Mina",
+                "signature": "0705d4fe3160173e980bd2d939c505e044730634ae7ffa802ce5616319bdab7af73cddcbc8749f118ba59ae84d313a85468d0aac8024a115a6513f0e06a0070c"
+              },
+              "device": {
+                "principal": "prn-mina",
+                "device": "mdev-mina1",
+                "deviceKey": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+                "deviceKind": "desktop",
+                "keystoreClass": "os_bound",
+                "signature": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+              }
+            },
+            {
+              "entry": {
+                "entry": "member",
+                "seq": 2,
+                "prev": "6b5e3787535cd4c050fd8c8334b686d53131301cd304a44e3ee68a3830308300",
+                "by": "prn-mina",
+                "principal": "prn-theo",
+                "personKey": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+                "role": "organization.member",
+                "handle": "theo",
+                "displayName": "Theo",
+                "signature": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+              },
+              "device": {
+                "principal": "prn-theo",
+                "device": "mdev-theo1",
+                "deviceKey": "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
+                "deviceKind": "desktop",
+                "keystoreClass": "os_bound",
+                "signature": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+              }
+            },
+            {
+              "entry": {
+                "entry": "removal",
+                "seq": 3,
+                "prev": "3333333333333333333333333333333333333333333333333333333333333333",
+                "by": "prn-mina",
+                "principal": "prn-theo",
+                "personKey": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+                "atMs": 1796900000000,
+                "signature": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+              }
+            }
+          ],
+          "more": false
+        }
+      }
+    },
+    {
+      "name": "the log's last page, with what is kept beside it",
+      "kind": "answer",
+      "document": {
+        "answer": "members",
+        "with": {
+          "entries": [],
+          "superseded": [
+            {
+              "entry": {
+                "entry": "removal",
+                "seq": 3,
+                "prev": "3333333333333333333333333333333333333333333333333333333333333333",
+                "by": "prn-mina",
+                "principal": "prn-theo",
+                "personKey": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+                "atMs": 1796900000000,
+                "signature": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+              }
+            }
+          ],
+          "more": false
+        }
+      }
+    },
+    {
+      "name": "told that they are gone, with the entry that says so",
+      "kind": "refusal",
+      "document": {
+        "refused": "revoked",
+        "why": {
+          "proof": {
+            "entry": "removal",
+            "seq": 3,
+            "prev": "3333333333333333333333333333333333333333333333333333333333333333",
+            "by": "prn-mina",
+            "principal": "prn-theo",
+            "personKey": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+            "atMs": 1796900000000,
+            "signature": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+          }
+        }
+      }
+    },
+    {
+      "name": "told that they are gone, having asked for the log",
+      "kind": "refusal",
+      "document": {
+        "refused": "revoked",
+        "why": {
+          "proof": {
+            "entry": "removal",
+            "seq": 3,
+            "prev": "3333333333333333333333333333333333333333333333333333333333333333",
+            "by": "prn-mina",
+            "principal": "prn-theo",
+            "personKey": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+            "atMs": 1796900000000,
+            "signature": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+          },
+          "entries": [
+            {
+              "entry": "removal",
+              "seq": 3,
+              "prev": "3333333333333333333333333333333333333333333333333333333333333333",
+              "by": "prn-mina",
+              "principal": "prn-theo",
+              "personKey": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+              "atMs": 1796900000000,
+              "signature": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "told that they were turned away",
+      "kind": "refusal",
+      "document": {
+        "refused": "join_refused"
+      }
+    },
+    {
+      "name": "a signature that does not hold, by name",
+      "kind": "refusal",
+      "document": {
+        "refused": "invalid_signature",
+        "why": "join_answer"
+      }
+    },
+    {
+      "name": "an entry that may not follow, by the rule it breaks",
+      "kind": "refusal",
+      "document": {
+        "refused": "invalid_entry",
+        "why": "last_owner"
+      }
+    },
+    {
+      "name": "an entry that is not the next one",
+      "kind": "refusal",
+      "document": {
+        "refused": "log_out_of_order",
+        "why": {
+          "seq": 7
+        }
+      }
+    },
+    {
+      "name": "an entry of another history",
+      "kind": "refusal",
+      "document": {
+        "refused": "log_conflict",
+        "why": {
+          "seq": 2,
+          "hash": "1b512e16e58201d7bf8841ca05e9767d4041f94a54c4347f260549dcc0a07332"
+        }
+      }
+    },
+    {
+      "name": "an invite that gives more than one may",
+      "kind": "refusal",
+      "document": {
+        "refused": "invalid_invite",
+        "why": "conversations"
+      }
+    },
+    {
+      "name": "too many invites open",
+      "kind": "refusal",
+      "document": {
+        "refused": "limited",
+        "why": {
+          "limit": "organization.invites",
+          "digest": false,
+          "untilMs": null
+        }
+      }
+    },
+    {
+      "name": "an invite that is spent",
+      "kind": "refusal",
+      "document": {
+        "refused": "invite_used"
+      }
+    },
+    {
+      "name": "an invite whose time is over",
+      "kind": "refusal",
+      "document": {
+        "refused": "invite_expired"
+      }
+    },
+    {
+      "name": "a reveal that does not open the commitment",
+      "kind": "refusal",
+      "document": {
+        "refused": "commitment_mismatch"
+      }
+    },
+    {
+      "name": "a key under which anyone can sign",
+      "kind": "refusal",
+      "document": {
+        "refused": "invalid_key"
+      }
+    },
+    {
+      "name": "a key that is in use",
+      "kind": "refusal",
+      "document": {
+        "refused": "key_in_use"
+      }
+    },
+    {
+      "name": "the person must be there",
+      "kind": "refusal",
+      "document": {
+        "refused": "denied",
+        "why": "needs_presence"
+      }
+    },
+    {
+      "name": "no place just now",
+      "kind": "refusal",
+      "document": {
+        "refused": "busy",
+        "why": {
+          "retryAfterMs": 2000
+        }
+      }
+    },
+    {
+      "name": "a frozen organization",
+      "kind": "refusal",
+      "document": {
+        "refused": "frozen"
+      }
+    },
+    {
+      "name": "something this host does not do",
+      "kind": "refusal",
+      "document": {
+        "refused": "feature_missing",
+        "why": {
+          "feature": "signatures.v1"
+        }
+      }
+    },
+    {
+      "name": "a confirmation of another command",
+      "kind": "refusal",
+      "document": {
+        "refused": "client_id_mismatch"
+      }
+    },
+    {
+      "name": "something larger than an answer",
+      "kind": "refusal",
+      "document": {
+        "refused": "too_large"
+      }
+    }
+  ],
+  "exchange": {
+    "organization": "org-harbor",
+    "hostFingerprint": "2c6e0701754c546181e01080aebd6af83f23e39487ceff838a226c228b302f13",
+    "rootKey": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+    "inviteKey": "ec172b93ad5e563bf4932c70e1245034c35467ef2efd4d64ebf819683467e2bf",
+    "firstEntryHash": "6b5e3787535cd4c050fd8c8334b686d53131301cd304a44e3ee68a3830308300",
+    "frames": [
+      {
+        "from": "joiner",
+        "document": {
+          "frame": "commit",
+          "commitment": "070983c862dcdb070e59c05611b5b636b5cc5db2a931732f6e57fe7fce91e2f4"
+        }
+      },
+      {
+        "from": "host",
+        "document": {
+          "frame": "challenge",
+          "principal": "prn-theo",
+          "device": "mdev-theo1",
+          "owners": [
+            {
+              "entry": "member",
+              "seq": 1,
+              "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+              "by": "prn-mina",
+              "principal": "prn-mina",
+              "personKey": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+              "role": "organization.owner",
+              "handle": "mina",
+              "displayName": "Mina",
+              "signature": "0705d4fe3160173e980bd2d939c505e044730634ae7ffa802ce5616319bdab7af73cddcbc8749f118ba59ae84d313a85468d0aac8024a115a6513f0e06a0070c"
+            }
+          ],
+          "invite": {
+            "by": "prn-mina",
+            "key": "ec172b93ad5e563bf4932c70e1245034c35467ef2efd4d64ebf819683467e2bf",
+            "role": "organization.member",
+            "conversations": [
+              "cnv-general",
+              "cnv-plans"
+            ],
+            "expiresAtMs": 1796800000000,
+            "signature": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+          }
+        }
+      },
+      {
+        "from": "joiner",
+        "document": {
+          "frame": "request",
+          "personKey": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+          "deviceKey": "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
+          "displayName": "Theo",
+          "deviceKind": "desktop",
+          "keystoreClass": "os_bound",
+          "deviceCertificate": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "joinRequest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        }
+      },
+      {
+        "from": "host",
+        "document": {
+          "frame": "joined",
+          "handle": "theo"
+        }
+      }
+    ],
+    "reveal": {
+      "do": "reveal_join",
+      "random": "1111111111111111111111111111111111111111111111111111111111111111"
+    },
+    "answer": {
+      "by": "prn-mina",
+      "device": {
+        "principal": "prn-mina",
+        "device": "mdev-mina1",
+        "deviceKey": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "deviceKind": "desktop",
+        "keystoreClass": "os_bound",
+        "signature": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      },
+      "random": "2222222222222222222222222222222222222222222222222222222222222222",
+      "signature": "99999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999"
+    },
+    "code": "195113"
+  }
+}

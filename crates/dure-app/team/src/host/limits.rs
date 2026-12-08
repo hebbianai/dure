@@ -63,6 +63,40 @@ impl Draft<'_> {
         }
     }
 
+    /// The limit on the invites open at once.
+    pub(super) fn invite_gate(&self, spec: &'static LimitSpec) -> Gate {
+        let gate = self.gate(spec, None, None);
+        let most = gate.limit.max as usize;
+        let open = self.host.facts.open_invites(self.context.now_ms, most);
+        Gate {
+            existing: Some(u32::try_from(open).unwrap_or(u32::MAX)),
+            ..gate
+        }
+    }
+
+    /// The limit on the entries kept beside the membership log for `member`.
+    pub(super) fn superseded_gate(&self, spec: &'static LimitSpec, member: &PrincipalId) -> Gate {
+        let kept = self.host.facts.superseded_by(member);
+        Gate {
+            existing: Some(u32::try_from(kept).unwrap_or(u32::MAX)),
+            ..self.gate(spec, Some(member), None)
+        }
+    }
+
+    /// Refuses `adding` more when that is above the limit, with the time to
+    /// come back when there is one.
+    pub(super) fn admitted(&self, gate: &Gate, adding: u32) -> Result<(), Refusal> {
+        let admission = self.admission(gate, adding);
+        if admission.is_accepted() {
+            return Ok(());
+        }
+        Err(Refusal::Limited {
+            limit: gate.key.limit.clone(),
+            digest: matches!(admission, Admission::Digest { .. }),
+            until_ms: admission.until_ms(),
+        })
+    }
+
     /// What is counted under `key`: by this transition so far, else as
     /// stored.
     fn counter(&self, key: &CounterKey) -> Option<Counter> {

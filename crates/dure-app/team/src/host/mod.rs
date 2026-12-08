@@ -13,8 +13,14 @@ mod audit;
 mod command;
 mod decide;
 mod deliver;
+mod directory;
+mod entries;
 mod facts;
 mod files;
+mod found;
+mod hello;
+mod ids;
+mod join;
 mod limits;
 mod log;
 mod membership;
@@ -25,35 +31,52 @@ mod react;
 mod read;
 mod retention;
 mod search;
+mod serve;
 mod staged;
 mod watch;
 
-pub use audit::{AuditPage, Request, witnessed};
+pub use audit::AuditPage;
 pub use command::{
-    Acting, Caller, Change, Command, IdSource, Outcome, Refusal, Reply, Settlement, Why,
+    Acting, Caller, Change, Command, Effect, Outcome, Refusal, Reply, Settlement, Why,
 };
 pub use decide::decide;
 pub use deliver::{Deliver, Dispatch, dispatch};
-pub use facts::HostFacts;
+pub use directory::{Newcomer, forgotten};
+pub use entries::{Logged, MAX_REVOKED_ENTRIES, MembersPage};
+pub use facts::{Disk, HostFacts};
+pub use found::{Founded, Founding, SEAL_WITHIN_MS, found};
+pub use hello::{Answered, FEATURES, Greeted, Greeting, Hello, Route, You, greeted, speaks};
+pub use ids::IdSource;
+pub use join::{
+    Challenge, HostFrame, INVITE_LASTS_MS, JoinerFrame, Joining, MAX_INVITE_CONVERSATIONS,
+    PendingJoin, PendingJoinsPage, RequestFrame, join, opened,
+};
 pub use log::{Happened, LogEntry};
 pub use notify::{Chosen, Notice, announce};
 pub use query::{Answer, MessagePage, Query, answer};
 pub use read::{Listed, MAX_MENTIONS_COUNTED};
 pub use retention::swept;
 pub use search::{Hits, MAX_SEARCH_BYTES, MAX_SEARCHED, SearchCursor};
+pub use serve::{Served, serve_command, serve_query};
 pub use watch::{Event, MAX_BEHIND, Sent, Watched};
 
 use crate::id::{Action, DeviceId, OrgId, PrincipalId, ResourceId};
+use crate::identity::IdentityKeys;
 use crate::names::{action, kind};
-use crate::policy::{AccessRequest, Actor, Allowance, Context, Decision, Policy, authorize};
+use crate::policy::{AccessRequest, Actor, Allowance, Context, Decision, Policy, authorize, could};
 use crate::resource::{ResourceRef, Scope};
 
-/// One organization on its host: the vocabulary, the facts, and which
-/// organization they are about.
+/// One organization on its host: the vocabulary, the facts, which
+/// organization they are about, what checks a signature, and where the host
+/// is.
 pub struct Host<'a> {
     pub policy: &'a Policy,
     pub facts: &'a dyn HostFacts,
     pub organization: &'a OrgId,
+    /// What checks the signatures people send. A host signs nothing.
+    pub keys: &'a dyn IdentityKeys,
+    /// How this host is reached.
+    pub route: &'a Route,
 }
 
 impl Host<'_> {
@@ -121,6 +144,44 @@ impl Host<'_> {
         self.decision(actor, action, resource, context).is_allowed()
     }
 
+    /// Refuses whatever needs more room than a full disk has.
+    fn has_room(&self) -> Result<(), Refusal> {
+        match self.facts.disk() {
+            Disk::Full => Err(Refusal::DiskLow),
+            Disk::Enough | Disk::Low => Ok(()),
+        }
+    }
+
+    /// What a transition decided, if there is room for it. Every one of them
+    /// ends here, whoever asked for it. What only takes away still works on a
+    /// full disk: whoever has to be removed is, and whoever wants to leave or
+    /// delete does.
+    fn taken(&self, changes: Vec<Change>) -> Result<Vec<Change>, Refusal> {
+        if changes.iter().any(Change::adds) {
+            self.has_room()?;
+        }
+        Ok(changes)
+    }
+
+    /// Whether `actor` could do `name` on `resource` at `now_ms`, were they
+    /// to confirm it ([`could`]). Never asked about a request that came in.
+    fn could(
+        &self,
+        actor: &Actor,
+        name: &'static str,
+        resource: &ResourceRef,
+        now_ms: i64,
+    ) -> bool {
+        could(
+            self.policy,
+            self.facts,
+            actor,
+            &action::of(name),
+            resource,
+            now_ms,
+        )
+    }
+
     /// Where `actor` may do `name` on `resource`: asked about someone as
     /// they are, not as one request of theirs came in, so whatever device
     /// the actor is on does not count. They are asked about as themselves,
@@ -135,21 +196,21 @@ impl Host<'_> {
         actor: &Actor,
         name: &'static str,
         resource: &ResourceRef,
-        context: &Context,
+        now_ms: i64,
     ) -> Allowed {
         let on = |device: Option<DeviceId>| {
             let there = Actor {
                 device,
                 ..actor.clone()
             };
-            self.allows(&there, action::of(name), resource, context)
+            self.could(&there, name, resource, now_ms)
         };
         if on(None) {
             return Allowed::Anywhere;
         }
         let devices: Vec<DeviceId> = self
             .facts
-            .devices_of(&actor.principal, context.now_ms, MAX_DEVICES_ASKED)
+            .devices_of(&actor.principal, now_ms, MAX_DEVICES_ASKED)
             .into_iter()
             .filter(|device| on(Some(device.clone())))
             .collect();
@@ -167,14 +228,14 @@ impl Host<'_> {
         actor: &Actor,
         name: &'static str,
         resource: &ResourceRef,
-        context: &Context,
+        now_ms: i64,
     ) -> bool {
-        self.allowed_on(actor, name, resource, context) != Allowed::Nowhere
+        self.allowed_on(actor, name, resource, now_ms) != Allowed::Nowhere
     }
 
     /// Where `principal` may do `name` on `resource` at `now_ms`, asked
-    /// about what they are and not about a request of theirs: as
-    /// themselves and as if they had confirmed it ([`Host::allowed_on`]).
+    /// about what they are and not about a request of theirs
+    /// ([`Host::allowed_on`]).
     fn may_on(
         &self,
         principal: &PrincipalId,
@@ -182,11 +243,7 @@ impl Host<'_> {
         resource: &ResourceRef,
         now_ms: i64,
     ) -> Allowed {
-        let confirmed = Context {
-            now_ms,
-            attested: true,
-        };
-        self.allowed_on(&self.standing(principal), name, resource, &confirmed)
+        self.allowed_on(&self.standing(principal), name, resource, now_ms)
     }
 
     /// Whether `principal` may do `name` on `resource` at `now_ms`, on any

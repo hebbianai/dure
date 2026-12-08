@@ -57,12 +57,14 @@ fn the_manifest_names_only_the_allowed_dependencies() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let manifest = fs::read_to_string(root.join("Cargo.toml")).expect("read Cargo.toml");
     let mut in_dependencies = false;
+    let mut for_tests = false;
     let mut found = Vec::new();
 
     for line in manifest.lines().map(str::trim) {
         if line.starts_with('[') {
             // Build and dev dependencies would ship or run with the core too.
             in_dependencies = line.contains("dependencies");
+            for_tests = line == "[dev-dependencies]";
             continue;
         }
         if !in_dependencies || line.is_empty() || line.starts_with('#') {
@@ -73,8 +75,10 @@ fn the_manifest_names_only_the_allowed_dependencies() {
             .next()
             .expect("a dependency name")
             .to_string();
+        // The tests run against the core itself, with its roles in memory.
+        let itself = for_tests && name == env!("CARGO_PKG_NAME");
         assert!(
-            ALLOWED_DEPENDENCIES.contains(&name.as_str()),
+            itself || ALLOWED_DEPENDENCIES.contains(&name.as_str()),
             "{name} is not a dependency the core may take"
         );
         found.push(name);
@@ -99,6 +103,45 @@ fn the_sources_reach_for_no_runtime_storage_or_transport() {
             );
         }
     }
+}
+
+/// The roles in memory are for tests: the host among them counts its ids. No
+/// crate that links the core turns them on for what it ships.
+#[test]
+fn no_crate_ships_the_roles_in_memory() {
+    let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+    let crates = fs::read_dir(&workspace).expect("read the workspace");
+    let members = crates.map(|member| member.expect("read a member").path());
+    let app = workspace.join("../../src-tauri");
+    let manifests: Vec<PathBuf> = members
+        .chain([workspace.clone(), app])
+        .map(|directory| directory.join("Cargo.toml"))
+        .filter(|manifest| manifest.is_file())
+        .collect();
+
+    let mut for_tests = 0;
+    for manifest in manifests {
+        let body = fs::read_to_string(&manifest).expect("read a manifest");
+        let mut section = "";
+        for line in body.lines().map(str::trim) {
+            if line.starts_with('[') {
+                section = line;
+                continue;
+            }
+            let of_the_core = section.contains(".dure-team]")
+                || line.split(['=', ' ', '.']).next() == Some("dure-team");
+            if !of_the_core || !line.contains("\"memory\"") {
+                continue;
+            }
+            assert!(
+                section.contains("dev-dependencies"),
+                "{} ships the roles in memory: {line}",
+                manifest.display()
+            );
+            for_tests += 1;
+        }
+    }
+    assert!(for_tests >= 2, "the manifests that use them were read");
 }
 
 #[test]
