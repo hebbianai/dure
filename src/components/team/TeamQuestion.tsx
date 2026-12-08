@@ -5,8 +5,18 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { t } from "@/lib/i18n";
 import { principalNames } from "@/lib/team/principalLine";
-import type { DecisionAnswerProjection } from "@/lib/interactions/interactionProjection";
-import { principalName, type TeamMessage, type TeamQuestion as Question } from "@/lib/team/teamModel";
+import {
+	answerFitsResponse,
+	type DecisionAnswerProjection,
+} from "@/lib/interactions/interactionProjection";
+import {
+	principalName,
+	type TeamMessage,
+	type TeamNotice,
+	type TeamQuestion as Question,
+} from "@/lib/team/teamModel";
+import { settle } from "@/lib/team/teamNotices";
+import { TeamInlineNotice } from "@/components/team/TeamNotice";
 import { cn } from "@/lib/utils";
 
 function mayAnswer(question: Question, viewer: string, members: readonly string[]) {
@@ -25,17 +35,21 @@ export function TeamQuestion({ message }: { message: TeamMessage }) {
 	const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
 	const [text, setText] = useState("");
 	const [busy, setBusy] = useState(false);
+	const [notice, setNotice] = useState<TeamNotice>();
 	if (!question) return null;
-	const members = snapshot.members[message.conversation] ?? [];
+	const members = snapshot.members.get(message.conversation) ?? [];
 	const allowed =
 		!question.answer && mayAnswer(question, snapshot.viewer, members);
-	const send = (value: DecisionAnswerProjection) => {
+	const send = async (value: DecisionAnswerProjection) => {
 		setBusy(true);
-		void actions
-			.answer(message.conversation, message.seq, value)
-			.finally(() => setBusy(false));
+		const outcome = await settle(actions.answer(message.conversation, message.seq, value));
+		setBusy(false);
+		setNotice(outcome.notice);
 	};
 	const { response, answer } = question;
+	// Measured as the service measures it: UTF-8 bytes, both bounds.
+	const textFits =
+		text.trim() !== "" && answerFitsResponse({ kind: "text", value: text }, response);
 	const chosen =
 		answer?.value.kind === "select" ? new Set(answer.value.optionIds) : picked;
 	const by = answer && principalName(snapshot.directory, answer.by);
@@ -78,7 +92,7 @@ export function TeamQuestion({ message }: { message: TeamMessage }) {
 								)}
 								onClick={() => {
 									if (single) {
-										send({ kind: "select", optionIds: [option.id] });
+										void send({ kind: "select", optionIds: [option.id] });
 										return;
 									}
 									const next = new Set(picked);
@@ -98,10 +112,9 @@ export function TeamQuestion({ message }: { message: TeamMessage }) {
 							size="xs"
 							disabled={
 								busy ||
-								picked.size < Math.max(1, response.minSelections) ||
-								picked.size > response.maxSelections
+								!answerFitsResponse({ kind: "select", optionIds: [...picked] }, response)
 							}
-							onClick={() => send({ kind: "select", optionIds: [...picked] })}
+							onClick={() => void send({ kind: "select", optionIds: [...picked] })}
 						>
 							{t("team.question.send")}
 						</Button>
@@ -112,7 +125,7 @@ export function TeamQuestion({ message }: { message: TeamMessage }) {
 					className="flex max-w-md gap-1.5"
 					onSubmit={(event) => {
 						event.preventDefault();
-						if (text.trim()) send({ kind: "text", value: text });
+						if (textFits) void send({ kind: "text", value: text });
 					}}
 				>
 					<Input
@@ -121,12 +134,13 @@ export function TeamQuestion({ message }: { message: TeamMessage }) {
 						aria-label={t("team.question.answerLabel")}
 						onChange={(event) => setText(event.target.value)}
 					/>
-					<Button type="submit" size="sm" disabled={busy || !text.trim()}>
+					<Button type="submit" size="sm" disabled={busy || !textFits}>
 						{t("team.question.send")}
 					</Button>
 				</form>
 			) : null}
 			{note && <p className="m-0 text-meta text-muted-foreground">{note}</p>}
+			{notice && <TeamInlineNotice notice={notice} />}
 		</div>
 	);
 }

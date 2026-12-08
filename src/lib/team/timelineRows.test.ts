@@ -140,3 +140,14 @@ describe("timelineRows in a thread", () => {
 		expect(shape(rows)).toEqual(["1", "replies", "2", "day", "3"]);
 	});
 });
+
+describe("timelineRows and milestone kinds", () => {
+	it("leaves out a kind this build does not know, so it splits no run", () => {
+		const rows = timelineRows(
+			[message(1, "mina", DAY), message(2, "mina", DAY + 2 * MINUTE)],
+			[{ ...milestone("future", DAY + MINUTE), kind: "agent.dreamed" }],
+			{ kind: "conversation", lastReadSeq: 2, viewer: "mina" },
+		);
+		expect(shape(rows)).toEqual(["day", "1", "2+"]);
+	});
+});

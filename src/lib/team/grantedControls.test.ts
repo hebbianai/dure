@@ -1,12 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { composerControls, messageControls } from "@/lib/team/grantedControls";
+import {
+	composerControls,
+	messageControls,
+	organizationControls,
+} from "@/lib/team/grantedControls";
 import type { TeamMessage } from "@/lib/team/teamModel";
 
+// What the core grants on a conversation: never `message.edit_own` or
+// `message.delete_own`, which it grants on the message.
 const ALL = [
 	"message.post",
 	"thread.reply",
-	"message.edit_own",
-	"message.delete_own",
 	"reaction.add",
 	"mention.person",
 	"mention.agent",
@@ -67,6 +71,19 @@ describe("composerControls", () => {
 			mentionPeople: true,
 			mentionAgents: true,
 			upload: true,
+		});
+	});
+});
+
+describe("organizationControls", () => {
+	it("offers to start a channel or a direct message only where granted", () => {
+		expect(organizationControls(["organization.read"])).toEqual({
+			createChannel: false,
+			openDirectMessage: false,
+		});
+		expect(organizationControls(["conversation.create", "dm.open"])).toEqual({
+			createChannel: true,
+			openDirectMessage: true,
 		});
 	});
 });

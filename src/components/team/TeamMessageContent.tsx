@@ -1,6 +1,6 @@
 import { type CSSProperties, Fragment, memo, type ReactNode, useMemo } from "react";
 import { CopyableCodeBlock } from "@/components/common/MarkdownCodeBlock";
-import { openExternalUrl } from "@/lib/platform/externalOpen";
+import { TeamExternalLink } from "@/components/team/TeamExternalLink";
 import {
 	type ContentBlock,
 	type ContentInline,
@@ -53,19 +53,8 @@ const INLINE: Renderers<ContentInline> = {
 	code: (node) => <code>{node.text}</code>,
 	strong: (node, context) => <strong>{inlines(node.children, context)}</strong>,
 	emphasis: (node, context) => <em>{inlines(node.children, context)}</em>,
-	// The system browser opens it; the app's WebView never navigates.
 	link: (node, context) => (
-		<a
-			href={node.href}
-			title={node.href}
-			rel="noreferrer"
-			onClick={(event) => {
-				event.preventDefault();
-				void openExternalUrl(node.href);
-			}}
-		>
-			{inlines(node.children, context)}
-		</a>
+		<TeamExternalLink href={node.href}>{inlines(node.children, context)}</TeamExternalLink>
 	),
 	mention: (node, context) => {
 		const principal = context.mention(node.handle);

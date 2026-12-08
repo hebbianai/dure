@@ -7,12 +7,12 @@ import type { PrincipalId, TeamMessage } from "@/lib/team/teamModel";
 const ACTION = {
 	post: "message.post",
 	reply: "thread.reply",
-	editOwn: "message.edit_own",
-	deleteOwn: "message.delete_own",
 	react: "reaction.add",
 	mentionPerson: "mention.person",
 	mentionAgent: "mention.agent",
 	upload: "file.upload",
+	createChannel: "conversation.create",
+	openDirectMessage: "dm.open",
 } as const;
 
 export interface MessageControls {
@@ -30,7 +30,11 @@ export function messageControls(
 	inThread: boolean,
 ): MessageControls {
 	const live = message.deletedAtMs === undefined;
-	const own = live && message.author === viewer;
+	// The core grants `message.edit_own` and `message.delete_own` on the
+	// message itself, to its author only, through the same conversation
+	// roles that carry `message.post`; a conversation's own grants never
+	// list them. So: one's own live message where one may post.
+	const own = live && message.author === viewer && granted.includes(ACTION.post);
 	return {
 		react: live && granted.includes(ACTION.react),
 		reply:
@@ -38,8 +42,8 @@ export function messageControls(
 			!inThread &&
 			message.threadRoot === undefined &&
 			granted.includes(ACTION.reply),
-		edit: own && !message.question && granted.includes(ACTION.editOwn),
-		remove: own && granted.includes(ACTION.deleteOwn),
+		edit: own && !message.question,
+		remove: own,
 	};
 }
 
@@ -60,5 +64,19 @@ export function composerControls(
 		mentionPeople: granted.includes(ACTION.mentionPerson),
 		mentionAgents: granted.includes(ACTION.mentionAgent),
 		upload: granted.includes(ACTION.upload),
+	};
+}
+
+export interface OrganizationControls {
+	createChannel: boolean;
+	openDirectMessage: boolean;
+}
+
+/** What may be started in an organization: both need an action the host
+ * grants on the organization (a viewer is granted neither). */
+export function organizationControls(granted: readonly string[]): OrganizationControls {
+	return {
+		createChannel: granted.includes(ACTION.createChannel),
+		openDirectMessage: granted.includes(ACTION.openDirectMessage),
 	};
 }

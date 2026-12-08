@@ -31,7 +31,7 @@ export function memberTree(
 	const people: TeamPerson[] = [];
 	const agents = new Map<PrincipalId, TeamAgent>();
 	for (const id of new Set(members)) {
-		const principal = snapshot.directory[id];
+		const principal = snapshot.directory.get(id);
 		if (principal?.kind === "person") people.push(principal);
 		else if (principal?.kind === "agent") agents.set(id, principal);
 	}
@@ -46,7 +46,7 @@ export function memberTree(
 		const { manager, owner } = node.agent;
 		const managerNode = manager === undefined ? undefined : nodes.get(manager);
 		const managerAgent =
-			manager === undefined ? undefined : snapshot.directory[manager];
+			manager === undefined ? undefined : snapshot.directory.get(manager);
 		if (managerAgent?.kind === "agent" && managerAgent.owner !== owner) {
 			node.outsideManager = manager;
 			roots.push(node);
@@ -63,7 +63,7 @@ export function memberTree(
 	sortTree(roots);
 	// The viewer's own agents first, then each owner's in name order.
 	const ownerName = (node: AgentNode) =>
-		snapshot.directory[node.agent.owner]?.name ?? node.agent.owner;
+		snapshot.directory.get(node.agent.owner)?.name ?? node.agent.owner;
 	roots.sort((a, b) => {
 		const mine =
 			Number(b.agent.owner === snapshot.viewer) -

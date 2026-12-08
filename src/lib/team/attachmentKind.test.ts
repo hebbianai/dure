@@ -28,4 +28,12 @@ describe("inline images", () => {
 		expect(inlineImage({ mediaType: "image/svg+xml" }, SVG)).toBeUndefined();
 		expect(inlineImage({ mediaType: "image/png" }, "%%%not base64")).toBeUndefined();
 	});
+
+	it("never takes a built-in name for an image type", () => {
+		const BMP = b64([0x42, 0x4d, 1, 2, 3, 4]);
+		for (const mediaType of ["constructor", "toString", "__proto__", "hasOwnProperty"]) {
+			expect(showsInline({ mediaType }), mediaType).toBe(false);
+			expect(inlineImage({ mediaType }, BMP), mediaType).toBeUndefined();
+		}
+	});
 });

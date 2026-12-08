@@ -1,5 +1,5 @@
 import { ArrowLeft, X } from "lucide-react";
-import type { ReactNode } from "react";
+import { type ReactNode, useEffect, useRef } from "react";
 import { IconButton } from "@/components/ui/icon-button";
 import { t } from "@/lib/i18n";
 
@@ -23,6 +23,12 @@ export function TeamSidePanel({
 	onClose(): void;
 	children: ReactNode;
 }) {
+	// Opening it moves focus into it, so nothing keeps focus on a control
+	// the panel now covers; closing returns focus to whoever opened it.
+	const heading = useRef<HTMLHeadingElement>(null);
+	useEffect(() => {
+		heading.current?.focus();
+	}, []);
 	return (
 		<aside
 			aria-label={title}
@@ -36,7 +42,13 @@ export function TeamSidePanel({
 				>
 					<ArrowLeft aria-hidden="true" />
 				</IconButton>
-				<h2 className="m-0 shrink-0 text-xs font-medium text-foreground">{title}</h2>
+				<h2
+					ref={heading}
+					tabIndex={-1}
+					className="m-0 shrink-0 text-xs font-medium text-foreground outline-none"
+				>
+					{title}
+				</h2>
 				{context && (
 					<span className="min-w-0 truncate text-meta text-muted-foreground">{context}</span>
 				)}

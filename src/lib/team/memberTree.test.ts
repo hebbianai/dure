@@ -14,7 +14,7 @@ const agent = (
 	extra: Partial<TeamAgent> = {},
 ): TeamPrincipal => ({ kind: "agent", id, name: id, handle: id, owner, ...extra });
 
-const directory = Object.fromEntries(
+const directory = new Map(
 	[
 		person("mina", "Mina"),
 		person("ray", "Ray"),
@@ -36,7 +36,7 @@ const outline = (nodes: ReturnType<typeof memberTree>["agents"], depth = 0): str
 	]);
 
 describe("memberTree", () => {
-	const tree = memberTree({ directory, viewer: "ray" }, Object.keys(directory));
+	const tree = memberTree({ directory, viewer: "ray" }, [...directory.keys()]);
 
 	it("lists the viewer first, then people by name", () => {
 		expect(tree.people.map((each) => each.id)).toEqual(["ray", "ana", "mina"]);

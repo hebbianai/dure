@@ -31,8 +31,13 @@ export type ContentBlock =
 const MAX_INLINE_DEPTH = 6;
 
 const LINK_SCHEME = /^(?:https?:\/\/[^\s/]|mailto:[^\s@/]+@[^\s@]+$)/i;
-/** Sticky: tried at one place, never searched for. */
-const BARE_LINK = /(?:https?:\/\/|mailto:)[^\s<>]+/iy;
+/** The longest address that becomes a link; a longer one stays text. It
+ * also bounds how far one place is read, so a body of near-links is still
+ * read in one pass. */
+const MAX_LINK = 2048;
+/** Sticky: tried at one place, never searched for, and never read past one
+ * character beyond the longest link. */
+const BARE_LINK = new RegExp(`(?:https?:\\/\\/|mailto:)[^\\s<>]{1,${MAX_LINK + 1}}`, "iy");
 const HANDLE = /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,62}[A-Za-z0-9])?/;
 const MAX_HANDLE = 64;
 const FENCE = /^ {0,3}```\s*([A-Za-z0-9_+#.-]{1,32})?\s*$/;
@@ -290,7 +295,7 @@ class InlineParser {
 			text.slice(index + 1, close).includes("[")
 		)
 			return undefined;
-		const end = this.find(")", close + 2, to, always);
+		const end = linkEnd(text, close + 2, to);
 		if (end < 0) return undefined;
 		const href = text.slice(close + 2, end);
 		if (!href || /\s/.test(href) || !isAllowedLink(href)) return undefined;
@@ -333,7 +338,7 @@ function isHandleNeighbour(char: string | undefined): boolean {
 function bareLink(text: string, index: number, to: number): string | undefined {
 	BARE_LINK.lastIndex = index;
 	const match = BARE_LINK.exec(text)?.[0].slice(0, to - index);
-	if (!match) return undefined;
+	if (!match || match.length > MAX_LINK) return undefined;
 	let link = match.replace(/[.,;:!?'"*_]+$/, "");
 	let unmatched = count(link, ")") - count(link, "(");
 	while (unmatched > 0 && link.endsWith(")")) {
@@ -341,6 +346,23 @@ function bareLink(text: string, index: number, to: number): string | undefined {
 		unmatched -= 1;
 	}
 	return isAllowedLink(link) ? link : undefined;
+}
+
+/** Where a bracketed link's address ends: the `)` that balances the ones
+ * inside it, as in `(https://en.wikipedia.org/wiki/Rust_(language))`. No
+ * address holds whitespace or runs past the longest link. */
+function linkEnd(text: string, from: number, to: number): number {
+	let depth = 0;
+	const last = Math.min(to, from + MAX_LINK + 1);
+	for (let at = from; at < last; at += 1) {
+		const char = text[at];
+		if (char === "(") depth += 1;
+		else if (char === ")") {
+			if (depth === 0) return at;
+			depth -= 1;
+		} else if (/\s/.test(char)) return -1;
+	}
+	return -1;
 }
 
 function count(text: string, char: string): number {

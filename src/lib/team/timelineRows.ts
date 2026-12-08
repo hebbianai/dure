@@ -1,6 +1,7 @@
 // The rows of a conversation or a thread, in the order they are drawn:
 // day lines, the line where the reader's unread messages begin, messages
 // grouped by author, and an agent's milestones as compact event rows.
+import { knownMilestone } from "@/lib/team/milestoneKinds";
 import type {
 	PrincipalId,
 	TeamMessage,
@@ -96,7 +97,9 @@ export function timelineRows(
 		}
 	}
 	for (const [order, milestone] of milestones.entries()) {
-		if (inScope(milestone.threadRoot)) {
+		// A newer host's kind is left out here, before it can split a run of
+		// messages or start a day line with nothing under it.
+		if (knownMilestone(milestone) && inScope(milestone.threadRoot)) {
 			entries.push({
 				at: milestone.atMs,
 				order: messages.length + order,

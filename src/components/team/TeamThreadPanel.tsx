@@ -25,8 +25,8 @@ export function TeamThreadPanel({
 }) {
 	const { snapshot } = useTeamChannels();
 	const id = listed.conversation.id;
-	const messages = snapshot.messages[id];
-	const milestones = snapshot.milestones[id];
+	const messages = snapshot.messages.get(id);
+	const milestones = snapshot.milestones.get(id);
 	const rows = useMemo(
 		() => timelineRows(messages ?? [], milestones ?? [], { kind: "thread", root }),
 		[messages, milestones, root],

@@ -18,6 +18,7 @@ import { useChannelsView } from "@/lib/team/channelsViewStore";
 import type {
 	TeamChannelsActions,
 	TeamChannelsSnapshot,
+	TeamListedConversation,
 	TeamMessage,
 } from "@/lib/team/teamModel";
 import {
@@ -27,17 +28,21 @@ import {
 	teamChannelsFixture,
 } from "@/qa/teamChannelsFixture";
 
-type Messages = TeamChannelsSnapshot["messages"];
+/** A copy of `map` with `key` set: the snapshot is never changed in place. */
+function withEntry<K, V>(map: ReadonlyMap<K, V>, key: K, value: V): ReadonlyMap<K, V> {
+	return new Map(map).set(key, value);
+}
 
 function withMessages(
 	snapshot: TeamChannelsSnapshot,
 	conversation: string,
 	change: (messages: readonly TeamMessage[]) => readonly TeamMessage[],
 ): TeamChannelsSnapshot {
-	const messages: Messages = {
-		...snapshot.messages,
-		[conversation]: change(snapshot.messages[conversation] ?? []),
-	};
+	const messages = withEntry(
+		snapshot.messages,
+		conversation,
+		change(snapshot.messages.get(conversation) ?? []),
+	);
 	return { ...snapshot, messages };
 }
 
@@ -55,10 +60,10 @@ function changeMessage(
 function changeListed(
 	snapshot: TeamChannelsSnapshot,
 	conversation: string,
-	change: (listed: TeamChannelsSnapshot["conversations"][string][number]) => TeamChannelsSnapshot["conversations"][string][number],
+	change: (listed: TeamListedConversation) => TeamListedConversation,
 ): TeamChannelsSnapshot {
-	const conversations = Object.fromEntries(
-		Object.entries(snapshot.conversations).map(([org, list]) => [
+	const conversations = new Map(
+		[...snapshot.conversations].map(([org, list]) => [
 			org,
 			list.map((each) => (each.conversation.id === conversation ? change(each) : each)),
 		]),
@@ -88,20 +93,37 @@ async function fixtureImage(seed: string): Promise<string> {
 	return btoa(binary);
 }
 
+/** The core's longest message body, in UTF-8 bytes. */
+const MAX_BODY_BYTES = 16 * 1024;
+const TAKEN = { taken: true } as const;
+const tooLong = (body: string) => new TextEncoder().encode(body).length > MAX_BODY_BYTES;
+const refused = (reason: string) => ({ taken: false, notice: { reason } }) as const;
+
+/** The fixture as the host would answer: it takes what the core would take,
+ * and refuses with the core's reasons what it would refuse (a body over
+ * 16 KB, a channel name already used). It never touches the view's state. */
 function fixtureActions(
 	latest: () => TeamChannelsSnapshot,
 	update: Dispatch<SetStateAction<TeamChannelsSnapshot>>,
 ): TeamChannelsActions {
 	const images = new Map<string, Promise<string>>();
-	let created = 0;
+	const changeOne = (
+		conversation: string,
+		seq: number,
+		change: (message: TeamMessage) => TeamMessage,
+	) => {
+		update((snapshot) => changeMessage(snapshot, conversation, seq, change));
+		return TAKEN;
+	};
 	return {
 		post: async (conversation, draft, threadRoot) => {
-			const agents = draft.mentions.filter((id) => latest().directory[id]?.kind === "agent");
+			if (tooLong(draft.body)) return refused("invalid_body.too_long");
+			const agents = draft.mentions.filter((id) => latest().directory.get(id)?.kind === "agent");
 			// Past two agents in one message, this person's reach is spent.
 			const limited = agents.length >= 2;
 			const untilMs = Date.now() + 25 * 60_000;
 			update((snapshot) => {
-				const list = snapshot.messages[conversation] ?? [];
+				const list = snapshot.messages.get(conversation) ?? [];
 				const seq = list.reduce((max, each) => Math.max(max, each.seq), 0) + 1;
 				const posted: TeamMessage = {
 					id: `${conversation}:${seq}`,
@@ -129,63 +151,56 @@ function fixtureActions(
 							}
 						: {}),
 				};
-				let next = withMessages(snapshot, conversation, (messages) => [
+				const next = withMessages(snapshot, conversation, (messages) => [
 					...messages.map((each) =>
 						each.seq === threadRoot ? { ...each, replies: each.replies + 1 } : each,
 					),
 					posted,
 				]);
-				next = changeListed(next, conversation, (listed) => ({
+				return changeListed(next, conversation, (listed) => ({
 					...listed,
 					conversation: { ...listed.conversation, lastSeq: seq },
 					lastReadSeq: seq,
 					unread: 0,
 				}));
-				return next;
 			});
-			return limited ? { reason: "member.mentions", untilMs } : undefined;
+			return limited ? { taken: true, notice: { reason: "member.mentions", untilMs } } : TAKEN;
 		},
 		edit: async (conversation, seq, body) =>
-			update((snapshot) =>
-				changeMessage(snapshot, conversation, seq, (each) => ({
-					...each,
-					body,
-					editedAtMs: Date.now(),
-				})),
-			),
+			tooLong(body)
+				? refused("invalid_body.too_long")
+				: changeOne(conversation, seq, (each) => ({ ...each, body, editedAtMs: Date.now() })),
 		remove: async (conversation, seq) =>
-			update((snapshot) =>
-				changeMessage(snapshot, conversation, seq, (each) => ({
-					...each,
-					body: "",
-					attachments: [],
-					reactions: [],
-					deletedAtMs: Date.now(),
-				})),
-			),
-		react: async (conversation, seq, emoji, on) =>
-			update((snapshot) =>
-				changeMessage(snapshot, conversation, seq, (each) => {
-					const reactions = [...(each.reactions ?? [])];
-					const index = reactions.findIndex((reaction) => reaction.emoji === emoji);
-					const by = new Set(index < 0 ? [] : reactions[index].by);
-					if (on) by.add(snapshot.viewer);
-					else by.delete(snapshot.viewer);
-					if (index < 0) reactions.push({ emoji, by: [...by] });
-					else if (by.size === 0) reactions.splice(index, 1);
-					else reactions[index] = { emoji, by: [...by] };
-					return { ...each, reactions };
-				}),
-			),
-		answer: async (conversation, seq, value) =>
-			update((snapshot) =>
-				changeMessage(snapshot, conversation, seq, (each) =>
-					each.question
-						? { ...each, question: { ...each.question, answer: { by: snapshot.viewer, value, atMs: Date.now() } } }
-						: each,
-				),
-			),
-		markRead: async (conversation, seq) =>
+			changeOne(conversation, seq, (each) => ({
+				...each,
+				body: "",
+				attachments: [],
+				reactions: [],
+				deletedAtMs: Date.now(),
+			})),
+		react: async (conversation, seq, emoji, on) => {
+			const viewer = latest().viewer;
+			return changeOne(conversation, seq, (each) => {
+				const reactions = [...(each.reactions ?? [])];
+				const index = reactions.findIndex((reaction) => reaction.emoji === emoji);
+				const by = new Set(index < 0 ? [] : reactions[index].by);
+				if (on) by.add(viewer);
+				else by.delete(viewer);
+				if (index < 0) reactions.push({ emoji, by: [...by] });
+				else if (by.size === 0) reactions.splice(index, 1);
+				else reactions[index] = { emoji, by: [...by] };
+				return { ...each, reactions };
+			});
+		},
+		answer: async (conversation, seq, value) => {
+			const viewer = latest().viewer;
+			return changeOne(conversation, seq, (each) =>
+				each.question
+					? { ...each, question: { ...each.question, answer: { by: viewer, value, atMs: Date.now() } } }
+					: each,
+			);
+		},
+		markRead: async (conversation, seq) => {
 			update((snapshot) =>
 				changeListed(snapshot, conversation, (listed) => ({
 					...listed,
@@ -193,7 +208,9 @@ function fixtureActions(
 					unread: 0,
 					mentions: 0,
 				})),
-			),
+			);
+			return TAKEN;
+		},
 		readAttachment: async (_conversation, attachment) => {
 			let image = images.get(attachment.id);
 			if (!image) {
@@ -203,41 +220,39 @@ function fixtureActions(
 			return { mime: attachment.mediaType, dataB64: await image };
 		},
 		openAttachment: () => {},
-		createChannel: async (organization) => {
-			created += 1;
-			const id = `c-new-${created}`;
+		createChannel: async (organization, channel) => {
+			const list = latest().conversations.get(organization) ?? [];
+			// The client id names the request: sending it again is the same
+			// channel, not a second one.
+			const id = `c-${channel.clientId}`;
+			if (list.some((each) => each.conversation.id === id)) return { taken: true, conversation: id };
+			if (list.some((each) => each.conversation.name === channel.name)) return refused("name_taken");
 			update((snapshot) => ({
 				...snapshot,
-				conversations: {
-					...snapshot.conversations,
-					[organization]: [
-						...(snapshot.conversations[organization] ?? []),
-						newFixtureChannel(id, `new-channel-${created}`),
-					],
-				},
-				members: { ...snapshot.members, [id]: [snapshot.viewer] },
+				conversations: withEntry(snapshot.conversations, organization, [
+					...(snapshot.conversations.get(organization) ?? []),
+					newFixtureChannel(id, channel.name, channel.visibility),
+				]),
+				members: withEntry(snapshot.members, id, [snapshot.viewer]),
 			}));
-			return id;
+			return { taken: true, conversation: id };
 		},
 		openDirectMessage: async (organization, principal) => {
-			const existing = (latest().conversations[organization] ?? []).find(
+			const existing = (latest().conversations.get(organization) ?? []).find(
 				(each) =>
 					each.conversation.kind === "dm" && each.conversation.parties?.includes(principal),
 			);
-			if (existing) return existing.conversation.id;
+			if (existing) return { taken: true, conversation: existing.conversation.id };
 			const id = `d-${organization}-${principal}`;
-			update((snapshot) => {
-				const list = snapshot.conversations[organization] ?? [];
-				return {
-					...snapshot,
-					conversations: {
-						...snapshot.conversations,
-						[organization]: [...list, newFixtureDm(id, snapshot.viewer, principal)],
-					},
-					members: { ...snapshot.members, [id]: [snapshot.viewer, principal] },
-				};
-			});
-			return id;
+			update((snapshot) => ({
+				...snapshot,
+				conversations: withEntry(snapshot.conversations, organization, [
+					...(snapshot.conversations.get(organization) ?? []),
+					newFixtureDm(id, snapshot.viewer, principal),
+				]),
+				members: withEntry(snapshot.members, id, [snapshot.viewer, principal]),
+			}));
+			return { taken: true, conversation: id };
 		},
 	};
 }

@@ -1,5 +1,5 @@
 import { Check, ChevronsUpDown, Hash, Lock, Plus } from "lucide-react";
-import { type ReactNode, useId, useMemo } from "react";
+import { type ReactNode, useId, useMemo, useState } from "react";
 import { SidebarScrollArea } from "@/components/ui/scroll-area";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { TeamAvatar } from "@/components/team/TeamAvatar";
@@ -11,13 +11,18 @@ import {
 	DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { IconButton } from "@/components/ui/icon-button";
+import { Input } from "@/components/ui/input";
+import { TeamInlineNotice } from "@/components/team/TeamNotice";
 import { t } from "@/lib/i18n";
 import {
 	conversationTitle,
 	dmPartner,
 	type TeamListedConversation,
+	type TeamNotice,
 } from "@/lib/team/teamModel";
+import { organizationControls } from "@/lib/team/grantedControls";
 import { teamPrincipalLine } from "@/lib/team/principalLine";
+import { settle } from "@/lib/team/teamNotices";
 import { cn } from "@/lib/utils";
 
 /** The host counts mentions up to 100; more reads as "99+". */
@@ -31,19 +36,19 @@ function WorkspaceSwitcher() {
 		return each?.personal ? t("team.workspace.personal") : (each?.name ?? id);
 	};
 	const mentionsIn = (id: string) =>
-		(snapshot.conversations[id] ?? []).reduce((sum, each) => sum + each.mentions, 0);
+		(snapshot.conversations.get(id) ?? []).reduce((sum, each) => sum + each.mentions, 0);
 	if (!organization) return null;
 	return (
 		<DropdownMenu>
 			<DropdownMenuTrigger asChild>
 				<button
 					type="button"
-					aria-label={t("team.workspace.switch")}
 					className="mx-1.5 mt-1 mb-1 flex h-8 min-w-0 items-center gap-1.5 rounded-md px-2 text-left outline-none hover:bg-glass-tint-hover focus-visible:ring-2 focus-visible:ring-ring/50 aria-expanded:bg-glass-tint-hover"
 				>
 					<span className="min-w-0 truncate text-xs font-semibold text-sidebar-foreground">
 						{name(organization.id)}
 					</span>
+					<span className="sr-only">{t("team.workspace.switch")}</span>
 					<ChevronsUpDown aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
 				</button>
 			</DropdownMenuTrigger>
@@ -99,7 +104,10 @@ function ConversationRow({
 			) : (
 				<Glyph aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
 			)}
-			<span className="min-w-0 flex-1 truncate">{conversationTitle(snapshot, conversation)}</span>
+			<span className="min-w-0 flex-1 truncate">
+				{conversationTitle(snapshot, conversation)}
+				{unread > 0 && <span className="sr-only">, {t("team.sidebar.unread")}</span>}
+			</span>
 			{mentions > 0 && (
 				<span
 					aria-label={t("team.sidebar.mentions", { count: mentions })}
@@ -121,13 +129,15 @@ const SECTION_ACTION =
 function StartDirectMessage({
 	organization,
 	onOpened,
+	onRefused,
 }: {
 	organization: string;
 	onOpened(conversation: string): void;
+	onRefused(notice: TeamNotice): void;
 }) {
 	const { snapshot, actions } = useTeamChannels();
-	const candidates = (snapshot.organizationMembers[organization] ?? []).flatMap((id) => {
-		const principal = snapshot.directory[id];
+	const candidates = (snapshot.organizationMembers.get(organization) ?? []).flatMap((id) => {
+		const principal = snapshot.directory.get(id);
 		return principal && id !== snapshot.viewer ? [principal] : [];
 	});
 	return (
@@ -142,7 +152,10 @@ function StartDirectMessage({
 					<DropdownMenuItem
 						key={principal.id}
 						onSelect={() =>
-							void actions.openDirectMessage(organization, principal.id).then(onOpened)
+							void settle(actions.openDirectMessage(organization, principal.id)).then(
+								(outcome) =>
+									outcome.taken ? onOpened(outcome.conversation) : onRefused(outcome.notice),
+							)
 						}
 					>
 						<TeamAvatar principal={principal} size={16} />
@@ -154,6 +167,80 @@ function StartDirectMessage({
 				))}
 			</DropdownMenuContent>
 		</DropdownMenu>
+	);
+}
+
+/** The new-channel field under Channels: a name and whether only those
+ * added may join, sent as the core's `CreateChannel`. The client id is kept
+ * while the field is open, so sending again names the same channel. */
+function NewChannelField({
+	organization,
+	onCreated,
+	onClose,
+}: {
+	organization: string;
+	onCreated(conversation: string): void;
+	onClose(): void;
+}) {
+	const { actions } = useTeamChannels();
+	const [name, setName] = useState("");
+	const [isPrivate, setPrivate] = useState(false);
+	const [clientId] = useState(() => crypto.randomUUID());
+	const [busy, setBusy] = useState(false);
+	const [notice, setNotice] = useState<TeamNotice>();
+	const create = async () => {
+		const trimmed = name.trim();
+		if (!trimmed || busy) return;
+		setBusy(true);
+		const outcome = await settle(
+			actions.createChannel(organization, {
+				name: trimmed,
+				visibility: isPrivate ? "private" : "open",
+				clientId,
+			}),
+		);
+		setBusy(false);
+		if (outcome.taken) onCreated(outcome.conversation);
+		else setNotice(outcome.notice);
+	};
+	return (
+		<form
+			className="flex flex-col gap-1 px-1 pb-1"
+			onSubmit={(event) => {
+				event.preventDefault();
+				void create();
+			}}
+		>
+			<div className="flex items-center gap-1">
+				<Input
+					autoFocus
+					value={name}
+					maxLength={80}
+					readOnly={busy}
+					aria-label={t("team.sidebar.channelName")}
+					placeholder={t("team.sidebar.channelNamePlaceholder")}
+					className="h-7 min-w-0 flex-1 text-xs"
+					onChange={(event) => {
+						setName(event.target.value);
+						setNotice(undefined);
+					}}
+					onKeyDown={(event) => {
+						if (event.key === "Escape") {
+							event.preventDefault();
+							onClose();
+						}
+					}}
+				/>
+				<IconButton
+					title={t("team.sidebar.privateChannel")}
+					pressed={isPrivate}
+					onClick={() => setPrivate(!isPrivate)}
+				>
+					<Lock aria-hidden="true" />
+				</IconButton>
+			</div>
+			{notice && <TeamInlineNotice notice={notice} />}
+		</form>
 	);
 }
 
@@ -185,8 +272,11 @@ function ConversationSection({
  * conversations, each with what is unread and how often the person is
  * mentioned there. */
 export function TeamChannelsPane({ className }: { className?: string }) {
-	const { snapshot, actions } = useTeamChannels();
-	const { organization, listed, selected, select } = useChannelsSelection();
+	const { snapshot } = useTeamChannels();
+	const { organization, listed, selected, select, creatingChannel, setCreatingChannel } =
+		useChannelsSelection();
+	const [dmNotice, setDmNotice] = useState<TeamNotice>();
+	const may = organizationControls(organization?.granted ?? []);
 	const { channels, dms } = useMemo(() => {
 		const byTitle = (a: TeamListedConversation, b: TeamListedConversation) =>
 			conversationTitle(snapshot, a.conversation).localeCompare(
@@ -224,29 +314,52 @@ export function TeamChannelsPane({ className }: { className?: string }) {
 					<ConversationSection
 						label={t("team.sidebar.channels")}
 						action={
-							organization && (
+							organization &&
+							may.createChannel && (
 								<IconButton
 									title={t("team.sidebar.createChannel")}
-									className={SECTION_ACTION}
-									onClick={() =>
-										void actions.createChannel(organization.id).then((id) => id && select(id))
-									}
+									pressed={creatingChannel}
+									className={cn(SECTION_ACTION, creatingChannel && "opacity-100")}
+									onClick={() => setCreatingChannel(!creatingChannel)}
 								>
 									<Plus aria-hidden="true" />
 								</IconButton>
 							)
 						}
 					>
+						{organization && may.createChannel && creatingChannel && (
+							<NewChannelField
+								organization={organization.id}
+								onClose={() => setCreatingChannel(false)}
+								onCreated={(conversation) => {
+									setCreatingChannel(false);
+									select(conversation);
+								}}
+							/>
+						)}
 						{rows(channels)}
 					</ConversationSection>
 					<ConversationSection
 						label={t("team.sidebar.directMessages")}
 						action={
-							organization && (
-								<StartDirectMessage organization={organization.id} onOpened={select} />
+							organization &&
+							may.openDirectMessage && (
+								<StartDirectMessage
+									organization={organization.id}
+									onRefused={setDmNotice}
+									onOpened={(conversation) => {
+										setDmNotice(undefined);
+										select(conversation);
+									}}
+								/>
 							)
 						}
 					>
+						{dmNotice && (
+							<div className="px-2 pb-1">
+								<TeamInlineNotice notice={dmNotice} />
+							</div>
+						)}
 						{rows(dms)}
 					</ConversationSection>
 				</div>

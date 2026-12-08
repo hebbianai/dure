@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { useChannelsView } from "@/lib/team/channelsViewStore";
 import type { TeamListedConversation } from "@/lib/team/teamModel";
+import { settle } from "@/lib/team/teamNotices";
 
 /** What the Channels view shows now, shared by its sidebar column and its
  * main area: the organization (the person's own first), its conversations,
@@ -12,8 +13,8 @@ export function useChannelsSelection() {
 	const organization =
 		snapshot.organizations.find((each) => each.id === view.organization) ??
 		snapshot.organizations[0];
-	const listed = organization ? (snapshot.conversations[organization.id] ?? []) : [];
-	const remembered = organization && view.conversations[organization.id];
+	const listed = organization ? (snapshot.conversations.get(organization.id) ?? []) : [];
+	const remembered = organization && view.conversations.get(organization.id);
 	const selected =
 		listed.find((each) => each.conversation.id === remembered) ??
 		listed.find((each) => each.conversation.kind === "channel") ??
@@ -27,6 +28,8 @@ export function useChannelsSelection() {
 		select: (conversation: string) =>
 			organization && view.selectConversation(organization.id, conversation),
 		openPanel: view.openPanel,
+		creatingChannel: view.creatingChannel,
+		setCreatingChannel: view.setCreatingChannel,
 	};
 }
 
@@ -37,7 +40,8 @@ export function useReadingMark(listed: TeamListedConversation): number {
 	const { id, lastSeq } = listed.conversation;
 	const [mark] = useState(listed.lastReadSeq);
 	useEffect(() => {
-		if (lastSeq > listed.lastReadSeq) void actions.markRead(id, lastSeq);
+		// Reading is best effort: a refused mark only leaves the count.
+		if (lastSeq > listed.lastReadSeq) void settle(actions.markRead(id, lastSeq));
 	}, [actions, id, lastSeq, listed.lastReadSeq]);
 	return mark;
 }

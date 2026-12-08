@@ -24,18 +24,21 @@ export interface TeamChannelsFixture {
 
 const MINUTE = 60_000;
 
+/** What the core grants a member on a conversation. Editing and deleting
+ * one's own messages are granted on the message, never listed here. */
 const EVERY_ACTION = [
 	"conversation.read",
 	"message.post",
 	"thread.reply",
-	"message.edit_own",
-	"message.delete_own",
 	"reaction.add",
 	"mention.person",
 	"mention.agent",
 	"file.upload",
 	"file.read",
 ];
+
+/** What the core grants a member on the organization itself. */
+const ORGANIZATION_ACTIONS = ["organization.read", "conversation.create", "dm.open"];
 
 const person = (id: string, name: string, handle = id): TeamPrincipal => ({
 	kind: "person",
@@ -85,8 +88,13 @@ const AGENTS = [
 	agent("a-sable", "Sable", "p-ray", { manager: "a-atlas", provider: "codex", mentionableBy: "owner" }),
 ];
 
-function directoryOf(principals: readonly TeamPrincipal[]) {
-	return Object.fromEntries(principals.map((each) => [each.id, each]));
+function directoryOf(principals: readonly TeamPrincipal[]): Map<PrincipalId, TeamPrincipal> {
+	return new Map(principals.map((each) => [each.id, each]));
+}
+
+/** A fixture table, keyed by literal ids, as the snapshot's Map. */
+function keyed<V>(entries: Record<string, V>): Map<string, V> {
+	return new Map(Object.entries(entries));
 }
 
 function listed(
@@ -300,15 +308,15 @@ function fewFixture(): TeamChannelsFixture {
 		snapshot: {
 			viewer: VIEWER,
 			organizations: [
-				{ id: "o-personal", name: "Mina Park", personal: true },
-				{ id: "o-studio", name: "Studio", personal: false },
+				{ id: "o-personal", name: "Mina Park", personal: true, granted: ORGANIZATION_ACTIONS },
+				{ id: "o-studio", name: "Studio", personal: false, granted: ORGANIZATION_ACTIONS },
 			],
-			organizationMembers: {
+			organizationMembers: keyed({
 				"o-personal": [VIEWER, ...AGENTS.filter((each) => each.kind === "agent" && each.owner === VIEWER).map((each) => each.id)],
 				"o-studio": [...PEOPLE, ...AGENTS].map((each) => each.id),
-			},
+			}),
 			directory: directoryOf([...PEOPLE, ...AGENTS]),
-			conversations: {
+			conversations: keyed({
 				"o-personal": [listed("c-notes", { name: "notes", lastSeq: 2 })],
 				"o-studio": [
 					listed("c-general", { name: "general", lastSeq: 3, unread: 1 }),
@@ -317,16 +325,16 @@ function fewFixture(): TeamChannelsFixture {
 					listed("d-ray", { dm: [VIEWER, "p-ray"], lastSeq: 1, unread: 1, mentions: 1 }),
 					listed("d-atlas", { dm: [VIEWER, "a-atlas"], lastSeq: 2 }),
 				],
-			},
-			members,
-			messages: {
+			}),
+			members: keyed(members),
+			messages: keyed({
 				"c-design": design.messages,
 				"c-general": general,
 				"d-ray": dmRay,
 				"d-atlas": dmAtlas,
 				"c-notes": notes,
-			},
-			milestones: { "c-design": design.milestones },
+			}),
+			milestones: keyed({ "c-design": design.milestones }),
 		},
 		start: { organization: "o-studio", conversation: "c-design" },
 	};
@@ -436,24 +444,24 @@ function manyFixture(): TeamChannelsFixture {
 		snapshot: {
 			viewer: VIEWER,
 			organizations: [
-				{ id: "o-personal", name: "Mina Park", personal: true },
-				{ id: "o-studio", name: "Studio", personal: false },
-				{ id: "o-labs", name: "Partner labs with a long organization name", personal: false },
+				{ id: "o-personal", name: "Mina Park", personal: true, granted: ORGANIZATION_ACTIONS },
+				{ id: "o-studio", name: "Studio", personal: false, granted: ORGANIZATION_ACTIONS },
+				{ id: "o-labs", name: "Partner labs with a long organization name", personal: false, granted: ORGANIZATION_ACTIONS },
 			],
-			organizationMembers: {
+			organizationMembers: keyed({
 				"o-personal": [VIEWER, "a-atlas", "a-quill", "a-probe"],
-				"o-studio": Object.keys(directory),
+				"o-studio": [...directory.keys()],
 				"o-labs": [VIEWER, "p-ray"],
-			},
+			}),
 			directory,
-			conversations: {
+			conversations: keyed({
 				"o-personal": [listed("c-notes", { name: "notes", lastSeq: 0 })],
 				"o-studio": [...channels, ...dms, ...agentDms],
 				"o-labs": [listed("c-labs", { name: "shared", lastSeq: 9, unread: 9, mentions: 3 })],
-			},
-			members: { "c-design": Object.keys(directory) },
-			messages: { "c-design": designMessages },
-			milestones: { "c-design": milestones },
+			}),
+			members: keyed({ "c-design": [...directory.keys()] }),
+			messages: keyed({ "c-design": designMessages }),
+			milestones: keyed({ "c-design": milestones }),
 		},
 		start: { organization: "o-studio", conversation: "c-design" },
 	};
@@ -464,28 +472,32 @@ function emptyFixture(): TeamChannelsFixture {
 		snapshot: {
 			viewer: VIEWER,
 			organizations: [
-				{ id: "o-personal", name: "Mina Park", personal: true },
-				{ id: "o-studio", name: "Studio", personal: false },
+				{ id: "o-personal", name: "Mina Park", personal: true, granted: ORGANIZATION_ACTIONS },
+				{ id: "o-studio", name: "Studio", personal: false, granted: ORGANIZATION_ACTIONS },
 			],
-			organizationMembers: {
+			organizationMembers: keyed({
 				"o-personal": [VIEWER, "a-atlas"],
 				"o-studio": [VIEWER, "p-ray", "a-atlas"],
-			},
+			}),
 			directory: directoryOf([PEOPLE[0], PEOPLE[1], AGENTS[0]]),
-			conversations: {
+			conversations: keyed({
 				"o-personal": [],
 				"o-studio": [listed("c-ideas", { name: "ideas" })],
-			},
-			members: { "c-ideas": [VIEWER, "p-ray", "a-atlas"] },
-			messages: {},
-			milestones: {},
+			}),
+			members: keyed({ "c-ideas": [VIEWER, "p-ray", "a-atlas"] }),
+			messages: keyed({}),
+			milestones: keyed({}),
 		},
 	};
 }
 
 /** A channel just created, as the host would list it to its creator. */
-export function newFixtureChannel(id: string, name: string): TeamListedConversation {
-	return listed(id, { name });
+export function newFixtureChannel(
+	id: string,
+	name: string,
+	visibility: "open" | "private",
+): TeamListedConversation {
+	return listed(id, { name, privateChannel: visibility === "private" });
 }
 
 /** A direct conversation just opened between the viewer and `other`. */

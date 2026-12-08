@@ -1,20 +1,25 @@
 import { describe, expect, it } from "vitest";
 import {
 	agentDisplayState,
-	composerNoticeKey,
+	noticeKey,
+	settle,
 	draftWarnings,
 	notDeliveredKey,
 } from "@/lib/team/teamNotices";
 import type { TeamPrincipal } from "@/lib/team/teamModel";
 import { en } from "@/locales/en";
 
-const directory: Record<string, TeamPrincipal> = {
-	mina: { kind: "person", id: "mina", name: "Mina", handle: "mina" },
-	ray: { kind: "person", id: "ray", name: "Ray", handle: "ray" },
-	theo: { kind: "agent", id: "theo", name: "Theo", handle: "theo", owner: "mina", mentionableBy: "owner" },
-	quiet: { kind: "agent", id: "quiet", name: "Quiet", handle: "quiet", owner: "mina", mentionableBy: "nobody" },
-	away: { kind: "agent", id: "away", name: "Away", handle: "away", owner: "ray", state: "offline" },
-};
+const directory = new Map<string, TeamPrincipal>(
+	(
+		[
+			{ kind: "person", id: "mina", name: "Mina", handle: "mina" },
+			{ kind: "person", id: "ray", name: "Ray", handle: "ray" },
+			{ kind: "agent", id: "theo", name: "Theo", handle: "theo", owner: "mina", mentionableBy: "owner" },
+			{ kind: "agent", id: "quiet", name: "Quiet", handle: "quiet", owner: "mina", mentionableBy: "nobody" },
+			{ kind: "agent", id: "away", name: "Away", handle: "away", owner: "ray", state: "offline" },
+		] satisfies TeamPrincipal[]
+	).map((each) => [each.id, each]),
+);
 
 describe("notice tables", () => {
 	it("says every known reason in its own words and an unknown one plainly", () => {
@@ -31,8 +36,12 @@ describe("notice tables", () => {
 			expect(en[notDeliveredKey(reason)], reason).toBeTruthy();
 		}
 		expect(notDeliveredKey("agent.someday")).toBe("team.notDelivered.other");
-		expect(composerNoticeKey("brand_new")).toBe("team.composer.notice.notPosted");
-		expect(en[composerNoticeKey("member.mentions")]).toBeTruthy();
+		expect(noticeKey("brand_new")).toBe("team.notice.notDone");
+		expect(en[noticeKey("member.mentions")]).toBeTruthy();
+		for (const name of ["constructor", "toString", "__proto__"]) {
+			expect(notDeliveredKey(name)).toBe("team.notDelivered.other");
+			expect(noticeKey(name)).toBe("team.notice.notDone");
+		}
 	});
 
 	it("warns before sending a mention an agent will not take", () => {
@@ -49,5 +58,17 @@ describe("notice tables", () => {
 	it("draws a live state with the one status mark", () => {
 		expect(agentDisplayState("needs_owner")).toBe("blocked");
 		expect(agentDisplayState(undefined)).toBe("unknown");
+	});
+});
+
+describe("settle", () => {
+	it("reads a source that threw as a host it could not reach", async () => {
+		await expect(settle(Promise.reject(new Error("offline")))).resolves.toEqual({
+			taken: false,
+			notice: { reason: "unavailable" },
+		});
+		await expect(settle(Promise.resolve({ taken: true as const }))).resolves.toEqual({
+			taken: true,
+		});
 	});
 });

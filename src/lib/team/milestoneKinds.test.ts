@@ -38,8 +38,13 @@ describe("presentMilestone", () => {
 		).toBe("team.milestone.failure.other");
 	});
 
-	it("leaves out a kind this build does not know", () => {
-		expect(presentMilestone(milestone("agent.dreamed"))).toBeUndefined();
+	it("leaves out a kind this build does not know, built-in names included", () => {
+		for (const kind of ["agent.dreamed", "constructor", "toString", "__proto__"]) {
+			expect(presentMilestone(milestone(kind)), kind).toBeUndefined();
+		}
+		expect(presentMilestone(milestone("agent.failed", { failure: "constructor" }))?.failureKey).toBe(
+			"team.milestone.failure.other",
+		);
 	});
 
 	it("has words for every kind", () => {

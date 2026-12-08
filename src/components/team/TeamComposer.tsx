@@ -10,6 +10,7 @@ import {
 import { useComposerPalette } from "@/components/agents/chat/useComposerPalette";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { TeamAvatar } from "@/components/team/TeamAvatar";
+import { TeamNoticeText } from "@/components/team/TeamNotice";
 import { IconButton } from "@/components/ui/icon-button";
 import { t } from "@/lib/i18n";
 import { composerControls } from "@/lib/team/grantedControls";
@@ -23,12 +24,11 @@ import { teamPrincipalLine } from "@/lib/team/principalLine";
 import {
 	type ConversationId,
 	principalName,
-	type TeamComposerNotice,
+	type TeamNotice,
 	type TeamDraftFile,
 	type TeamPrincipal,
 } from "@/lib/team/teamModel";
-import { composerNoticeKey, draftWarnings } from "@/lib/team/teamNotices";
-import { clockTime } from "@/lib/team/teamTime";
+import { draftWarnings, settle } from "@/lib/team/teamNotices";
 
 /** The composer of a conversation or a thread, on the floating glass box
  * every Dure chat shares. `@` lists the conversation's people and agents
@@ -53,7 +53,7 @@ export function TeamComposer({
 	const [caret, setCaret] = useState(0);
 	const [chosen, setChosen] = useState<TeamPrincipal[]>([]);
 	const [files, setFiles] = useState<TeamDraftFile[]>([]);
-	const [notice, setNotice] = useState<TeamComposerNotice>();
+	const [notice, setNotice] = useState<TeamNotice>();
 	const [sending, setSending] = useState(false);
 	const inputRef = useRef<HTMLTextAreaElement>(null);
 	const fileRef = useRef<HTMLInputElement>(null);
@@ -69,8 +69,8 @@ export function TeamComposer({
 
 	const candidates = useMemo(
 		() =>
-			(snapshot.members[conversation] ?? []).flatMap((id) => {
-				const principal = snapshot.directory[id];
+			(snapshot.members.get(conversation) ?? []).flatMap((id) => {
+				const principal = snapshot.directory.get(id);
 				if (!principal || id === snapshot.viewer) return [];
 				const allowed =
 					principal.kind === "agent" ? controls.mentionAgents : controls.mentionPeople;
@@ -95,21 +95,21 @@ export function TeamComposer({
 	const mentions = draftMentions(draft, chosen);
 	const warnings = draftWarnings(snapshot, mentions);
 
-	const submit = () => {
+	const submit = async () => {
 		if (sending || (!draft.trim() && files.length === 0)) return;
 		setSending(true);
-		void actions
-			.post(conversation, { body: draft, mentions, files }, threadRoot)
-			.then((answer) => {
-				setNotice(answer);
-				// A limited post still went out; only a refusal keeps the draft.
-				if (!answer || answer.reason === "member.mentions") {
-					setDraft("");
-					setChosen([]);
-					setFiles([]);
-				}
-			})
-			.finally(() => setSending(false));
+		const outcome = await settle(
+			actions.post(conversation, { body: draft, mentions, files }, threadRoot),
+		);
+		setSending(false);
+		setNotice(outcome.notice);
+		// A refused post keeps its draft; one that went out, limited or not,
+		// clears it.
+		if (outcome.taken) {
+			setDraft("");
+			setChosen([]);
+			setFiles([]);
+		}
 	};
 
 	if (!controls.write) {
@@ -123,25 +123,24 @@ export function TeamComposer({
 	return (
 		<ChatComposerShell
 			layout="start"
-			onSubmit={submit}
+			onSubmit={() => void submit()}
 			notices={
 				<>
 					{notice && (
 						<ChatAlert
 							tone="warn"
+							role="status"
 							className="mb-2"
 							dismiss={{ label: t("common.close"), onClick: () => setNotice(undefined) }}
 						>
-							{t(composerNoticeKey(notice.reason))}
-							{notice.untilMs !== undefined && (
-								<span className="ml-1.5 text-[0.9em] tabular-nums">
-									{t("team.notDelivered.until", { time: clockTime(notice.untilMs) })}
-								</span>
-							)}
+							<TeamNoticeText notice={notice} />
 						</ChatAlert>
 					)}
 					{warnings.length > 0 && (
-						<ul className="m-0 mb-1.5 flex list-none flex-col gap-0.5 px-2 text-meta text-muted-foreground">
+						<ul
+							role="status"
+							className="m-0 mb-1.5 flex list-none flex-col gap-0.5 px-2 text-meta text-muted-foreground"
+						>
 							{warnings.map((warning) => (
 								<li key={warning.agent} data-slot="team-draft-warning">
 									{t(warning.key, { agent: principalName(snapshot.directory, warning.agent) })}
@@ -185,7 +184,10 @@ export function TeamComposer({
 				value: draft,
 				placeholder,
 				"aria-label": placeholder,
-				disabled: sending,
+				// Read-only, not disabled, while it sends: a disabled field drops
+				// focus, and the person keeps typing in the same place after.
+				readOnly: sending,
+				"aria-busy": sending || undefined,
 				onValueChange: (value) => {
 					setDraft(value);
 					palette.restart();

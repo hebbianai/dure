@@ -20,6 +20,9 @@ interface TeamOrganization {
 	name: string;
 	/** The person's own organization: only they and their agents are in it. */
 	personal: boolean;
+	/** The actions the host grants the reader on the organization itself,
+	 * such as `conversation.create` and `dm.open`. */
+	granted: readonly string[];
 }
 
 /** What an agent's home publishes about it, never stored by the host
@@ -156,22 +159,22 @@ export interface TeamMilestone {
 	fields: Readonly<Record<string, string>>;
 }
 
-/** Everything the Channels view shows to one person. */
+/** Everything the Channels view shows to one person. Whatever is keyed by
+ * an id the host chose is a Map, so no id reaches a built-in property the
+ * way `constructor` would on a plain object. */
 export interface TeamChannelsSnapshot {
 	viewer: PrincipalId;
 	/** The person's own organization first. */
 	organizations: readonly TeamOrganization[];
 	/** Who belongs to each organization: whom a direct conversation can
 	 * be started with there. */
-	organizationMembers: Readonly<Record<OrganizationId, readonly PrincipalId[]>>;
-	directory: Readonly<Record<PrincipalId, TeamPrincipal>>;
-	conversations: Readonly<
-		Record<OrganizationId, readonly TeamListedConversation[]>
-	>;
-	members: Readonly<Record<ConversationId, readonly PrincipalId[]>>;
+	organizationMembers: ReadonlyMap<OrganizationId, readonly PrincipalId[]>;
+	directory: ReadonlyMap<PrincipalId, TeamPrincipal>;
+	conversations: ReadonlyMap<OrganizationId, readonly TeamListedConversation[]>;
+	members: ReadonlyMap<ConversationId, readonly PrincipalId[]>;
 	/** Top-level messages and replies, in sequence order. */
-	messages: Readonly<Record<ConversationId, readonly TeamMessage[]>>;
-	milestones: Readonly<Record<ConversationId, readonly TeamMilestone[]>>;
+	messages: ReadonlyMap<ConversationId, readonly TeamMessage[]>;
+	milestones: ReadonlyMap<ConversationId, readonly TeamMilestone[]>;
 }
 
 /** A file the composer holds until the message is posted. */
@@ -189,49 +192,68 @@ interface TeamDraft {
 	files: readonly TeamDraftFile[];
 }
 
-/** Why the host did not take what the composer sent, or took it with a
- * limit. `reason` is a refusal or limit name; the notice table says it. */
-export interface TeamComposerNotice {
+/** What the host says about a request: a refusal (`denied`,
+ * `invalid_body.too_long`, ...) or a limit name, and when it ends. The
+ * notice table says each in words. */
+export interface TeamNotice {
 	reason: string;
 	untilMs?: number;
 }
 
+/** How the host answered a request: taken, perhaps with something to say
+ * (a post that went out while a limit kept agents from getting it), or
+ * refused with its reason. A source answers every request with one and
+ * never rejects: a host it cannot reach is a refusal too. */
+export type TeamOutcome<Taken extends object = object> =
+	| ({ taken: true; notice?: TeamNotice } & Taken)
+	| { taken: false; notice: TeamNotice };
+
+/** A new channel as the core's `CreateChannel` command takes it. The
+ * client id makes a retry name the same channel. */
+interface TeamChannelDraft {
+	name: string;
+	visibility: TeamConversation["visibility"];
+	clientId: string;
+}
+
 /** What the view asks of whoever holds the organization: the fixture now,
- * the backend's team contract once it is wired. Each resolves when the host
- * answered; a refusal comes back as a notice for the composer. */
+ * the backend's team contract once it is wired. */
 export interface TeamChannelsActions {
 	post(
 		conversation: ConversationId,
 		draft: TeamDraft,
 		threadRoot?: number,
-	): Promise<TeamComposerNotice | undefined>;
-	edit(conversation: ConversationId, seq: number, body: string): Promise<void>;
-	remove(conversation: ConversationId, seq: number): Promise<void>;
+	): Promise<TeamOutcome>;
+	edit(conversation: ConversationId, seq: number, body: string): Promise<TeamOutcome>;
+	remove(conversation: ConversationId, seq: number): Promise<TeamOutcome>;
 	react(
 		conversation: ConversationId,
 		seq: number,
 		emoji: string,
 		on: boolean,
-	): Promise<void>;
+	): Promise<TeamOutcome>;
 	answer(
 		conversation: ConversationId,
 		seq: number,
 		value: DecisionAnswerProjection,
-	): Promise<void>;
-	markRead(conversation: ConversationId, seq: number): Promise<void>;
-	/** The bytes of one attachment, for an inline image. */
+	): Promise<TeamOutcome>;
+	markRead(conversation: ConversationId, seq: number): Promise<TeamOutcome>;
+	/** The bytes of one attachment, for an inline image. Rejects when they
+	 * cannot be read; the thumbnail says so. */
 	readAttachment(
 		conversation: ConversationId,
 		attachment: TeamAttachment,
 	): Promise<{ mime: string; dataB64: string }>;
 	openAttachment(conversation: ConversationId, attachment: TeamAttachment): void;
-	/** Starts a channel; the view shows it once it exists. */
-	createChannel(organization: OrganizationId): Promise<ConversationId | undefined>;
+	createChannel(
+		organization: OrganizationId,
+		channel: TeamChannelDraft,
+	): Promise<TeamOutcome<{ conversation: ConversationId }>>;
 	/** The direct conversation with `principal`, opened if there is none. */
 	openDirectMessage(
 		organization: OrganizationId,
 		principal: PrincipalId,
-	): Promise<ConversationId>;
+	): Promise<TeamOutcome<{ conversation: ConversationId }>>;
 }
 
 export interface TeamChannelsSource {
@@ -243,7 +265,7 @@ export function principalName(
 	directory: TeamChannelsSnapshot["directory"],
 	id: PrincipalId,
 ): string {
-	return directory[id]?.name ?? id;
+	return directory.get(id)?.name ?? id;
 }
 
 /** The conversation's title as a person reads it: a channel's name, or the
@@ -266,5 +288,5 @@ export function dmPartner(
 ): TeamPrincipal | undefined {
 	if (conversation.kind !== "dm") return undefined;
 	const other = conversation.parties?.find((party) => party !== snapshot.viewer);
-	return other === undefined ? undefined : snapshot.directory[other];
+	return other === undefined ? undefined : snapshot.directory.get(other);
 }

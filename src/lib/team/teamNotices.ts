@@ -7,36 +7,58 @@ import type {
 	PrincipalId,
 	TeamAgentLiveState,
 	TeamChannelsSnapshot,
+	TeamOutcome,
 } from "@/lib/team/teamModel";
+
+/** The reason a request gets when its host could not be reached. */
+const UNAVAILABLE = "unavailable";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 
-/** A delivery's reason (a limit name, or what became of it) → its words. */
-const NOT_DELIVERED: Readonly<Record<string, string>> = {
-	"agent.incoming": "team.notDelivered.agentIncoming",
-	"agent.queued": "team.notDelivered.agentQueued",
-	"conversation.agent_run": "team.notDelivered.agentRun",
-	"member.mentions": "team.notDelivered.memberMentions",
-	"agent.posts": "team.notDelivered.agentPosts",
-	"delivery.refused": "team.notDelivered.refused",
-	"delivery.expired": "team.notDelivered.expired",
-};
+/** A delivery's reason (a limit name, or what became of it) → its words.
+ * The tables here are keyed by the host's words, so they are Maps: a plain
+ * object would answer for `constructor` or `toString` too. */
+const NOT_DELIVERED: ReadonlyMap<string, string> = new Map([
+	["agent.incoming", "team.notDelivered.agentIncoming"],
+	["agent.queued", "team.notDelivered.agentQueued"],
+	["conversation.agent_run", "team.notDelivered.agentRun"],
+	["member.mentions", "team.notDelivered.memberMentions"],
+	["agent.posts", "team.notDelivered.agentPosts"],
+	["delivery.refused", "team.notDelivered.refused"],
+	["delivery.expired", "team.notDelivered.expired"],
+]);
 
 export function notDeliveredKey(reason: string): string {
-	return NOT_DELIVERED[reason] ?? "team.notDelivered.other";
+	return NOT_DELIVERED.get(reason) ?? "team.notDelivered.other";
 }
 
-/** A refusal or limit the host answered a post with → its words. */
-const COMPOSER_NOTICE: Readonly<Record<string, string>> = {
-	denied: "team.composer.notice.denied",
-	"invalid_body.too_long": "team.composer.notice.tooLong",
-	too_many_mentions: "team.composer.notice.tooManyMentions",
-	mention_outside: "team.composer.notice.mentionOutside",
-	"member.mentions": "team.composer.notice.memberMentions",
-	"conversation.posts": "team.composer.notice.posting",
-};
+/** A refusal or limit the host answered a request with → its words. */
+const NOTICE: ReadonlyMap<string, string> = new Map([
+	["denied", "team.notice.denied"],
+	["invalid_body.too_long", "team.notice.tooLong"],
+	["too_many_mentions", "team.notice.tooManyMentions"],
+	["mention_outside", "team.notice.mentionOutside"],
+	["member.mentions", "team.notice.memberMentions"],
+	["conversation.posts", "team.notice.posting"],
+	["unknown_message", "team.notice.unknownMessage"],
+	["too_many_reactions", "team.notice.tooManyReactions"],
+	["name_taken", "team.notice.nameTaken"],
+	[UNAVAILABLE, "team.notice.unavailable"],
+]);
 
-export function composerNoticeKey(reason: string): string {
-	return COMPOSER_NOTICE[reason] ?? "team.composer.notice.notPosted";
+export function noticeKey(reason: string): string {
+	return NOTICE.get(reason) ?? "team.notice.notDone";
+}
+
+/** A request's outcome, with a source that threw read as a host it could
+ * not reach: the view never meets a rejection. */
+export async function settle<Taken extends object>(
+	request: Promise<TeamOutcome<Taken>>,
+): Promise<TeamOutcome<Taken>> {
+	try {
+		return await request;
+	} catch {
+		return { taken: false, notice: { reason: UNAVAILABLE } };
+	}
 }
 
 /** What a draft's mentions will not reach, said before it is sent. */
@@ -50,7 +72,7 @@ export function draftWarnings(
 	mentions: readonly PrincipalId[],
 ): DraftWarning[] {
 	return mentions.flatMap((id) => {
-		const agent = snapshot.directory[id];
+		const agent = snapshot.directory.get(id);
 		if (agent?.kind !== "agent") return [];
 		const own = agent.owner === snapshot.viewer;
 		if (agent.mentionableBy === "nobody" && !own)
@@ -64,15 +86,18 @@ export function draftWarnings(
 }
 
 /** An agent's live state as the one status mark draws it. */
-const LIVE_DISPLAY: Readonly<Record<TeamAgentLiveState, AgentDisplayState>> = {
-	working: "working",
-	waiting: "waiting",
-	needs_owner: "blocked",
-	offline: "exited",
-};
+const LIVE_DISPLAY: ReadonlyMap<string, AgentDisplayState> = new Map<
+	TeamAgentLiveState,
+	AgentDisplayState
+>([
+	["working", "working"],
+	["waiting", "waiting"],
+	["needs_owner", "blocked"],
+	["offline", "exited"],
+]);
 
 export function agentDisplayState(
 	state: TeamAgentLiveState | undefined,
 ): AgentDisplayState {
-	return (state && LIVE_DISPLAY[state]) ?? "unknown";
+	return (state && LIVE_DISPLAY.get(state)) ?? "unknown";
 }

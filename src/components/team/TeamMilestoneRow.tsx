@@ -18,7 +18,7 @@ import {
 } from "@/lib/team/milestoneKinds";
 import { clockTime } from "@/lib/team/teamTime";
 import { principalName, type TeamMilestone } from "@/lib/team/teamModel";
-import { openExternalUrl } from "@/lib/platform/externalOpen";
+import { TeamExternalLink } from "@/components/team/TeamExternalLink";
 import { cn } from "@/lib/utils";
 
 const GLYPHS: Readonly<Record<MilestoneGlyph, ComponentType<{ className?: string }>>> = {
@@ -64,17 +64,9 @@ export function TeamMilestoneRow({ milestone }: { milestone: TeamMilestone }) {
 					{shown.failureKey && <> · {t(shown.failureKey)}</>}
 				</span>
 				{shown.url && (
-					<a
-						href={shown.url}
-						title={shown.url}
-						className="min-w-0 truncate text-link hover:underline"
-						onClick={(event) => {
-							event.preventDefault();
-							void openExternalUrl(shown.url ?? "");
-						}}
-					>
-						{shown.url.replace(/^https:\/\/[^/]+\//, "")}
-					</a>
+					<TeamExternalLink href={shown.url} className="min-w-0 no-underline">
+						<span className="truncate">{shown.url.replace(/^https:\/\/[^/]+\//, "")}</span>
+					</TeamExternalLink>
 				)}
 				<time className="shrink-0 tabular-nums">{clockTime(milestone.atMs)}</time>
 			</span>

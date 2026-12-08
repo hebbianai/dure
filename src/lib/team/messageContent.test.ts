@@ -29,11 +29,25 @@ describe("parseMessageContent", () => {
 
 	it("reads a body full of openers and unclosed markers in one pass", () => {
 		const size = 16 * 1024;
-		for (const unit of ["*a ", "_a ", "**a ", "[a", "`a", "@ ", "](", "h", "x)"]) {
+		for (const unit of [
+			"*a ",
+			"_a ",
+			"**a ",
+			"[a",
+			"`a",
+			"@ ",
+			"](",
+			"h",
+			"x)",
+			// Near-links: each place reads up to a link's length, no further.
+			"(mailto:x",
+			"(http:///",
+			"[a](https://x(",
+		]) {
 			const body = unit.repeat(Math.ceil(size / unit.length)).slice(0, size);
 			const started = performance.now();
 			parseMessageContent(body);
-			expect(performance.now() - started, unit).toBeLessThan(250);
+			expect(performance.now() - started, unit).toBeLessThan(100);
 		}
 	});
 });

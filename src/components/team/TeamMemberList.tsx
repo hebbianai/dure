@@ -70,12 +70,12 @@ function AgentBranch({ node, depth }: { node: AgentNode; depth: number }) {
 			<button
 				type="button"
 				aria-expanded={open}
-				aria-label={t(open ? "team.members.collapse" : "team.members.expand", {
-					name: agent.name,
-				})}
 				className="ml-auto flex h-6 shrink-0 items-center gap-1 rounded-md px-1 text-meta text-muted-foreground outline-none hover:bg-glass-tint-hover focus-visible:ring-2 focus-visible:ring-ring/50"
 				onClick={() => setOpen(!open)}
 			>
+				<span className="sr-only">
+					{t(open ? "team.members.collapse" : "team.members.expand", { name: agent.name })}
+				</span>
 				{!open && (
 					<span>
 						{states
@@ -122,7 +122,7 @@ export function TeamMemberList({
 	onClose(): void;
 }) {
 	const { snapshot } = useTeamChannels();
-	const members = snapshot.members[conversation];
+	const members = snapshot.members.get(conversation);
 	const tree = useMemo(() => memberTree(snapshot, members ?? []), [snapshot, members]);
 	return (
 		<TeamSidePanel

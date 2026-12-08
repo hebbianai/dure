@@ -49,7 +49,7 @@ export function TeamTimeline({
 	rows: readonly TimelineRow[];
 	granted: readonly string[];
 	inThread: boolean;
-	onOpenThread(root: number): void;
+	onOpenThread(root: number, opener: HTMLElement): void;
 }) {
 	// "Today" becomes "Yesterday" at midnight without a new row.
 	const dayStart = useLocalDayTick();
