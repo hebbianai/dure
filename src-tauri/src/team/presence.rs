@@ -3,9 +3,13 @@
 //! An agent can drive this app's windows, so a click in them proves nobody's
 //! presence. The system asks instead, and what it shows is written here, from
 //! the command itself. A program that drives the windows can choose which
-//! command the person is asked about, and cannot choose the words or their
-//! language: the phrases of every language are part of the app, and the one
-//! that is shown is the one the system's own sentence is in.
+//! command the person is asked about, and cannot choose the words: the phrases
+//! of every language are part of the app.
+//!
+//! Nor can it take away the language. Any program can change the one the
+//! account prefers, and the system's half of the sentence does not follow at
+//! once. Only an administrator can change the computer's, so the words are
+//! always there in that one.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -31,8 +35,8 @@ mod system {
         Err(super::PresenceError::Unavailable)
     }
 
-    pub(super) fn language() -> Option<String> {
-        None
+    pub(super) fn languages() -> super::Languages {
+        super::Languages::default()
     }
 }
 
@@ -112,12 +116,21 @@ pub(super) enum Action<'a> {
     Leave,
 }
 
+/// The languages a person may read, as the system names them.
+#[derive(Debug, Default)]
+struct Languages {
+    /// The computer's. Only an administrator changes it.
+    computer: Option<String>,
+    /// The account's. Any of its programs can change it.
+    account: Option<String>,
+}
+
 /// Asks the person to approve `request`, where this build's keystore lets an
 /// approval count. Blocks until they answer, so never call it on the main
 /// thread.
 pub(super) fn approve(class: Class, request: &Request<'_>) -> Result<Presence, PresenceError> {
     static OPEN: Mutex<()> = Mutex::new(());
-    approve_through(class, request, system::language, |reason| {
+    approve_through(class, request, system::languages, |reason| {
         alone(&OPEN, || system::ask(reason))
     })
 }
@@ -125,7 +138,7 @@ pub(super) fn approve(class: Class, request: &Request<'_>) -> Result<Presence, P
 fn approve_through(
     class: Class,
     request: &Request<'_>,
-    language: impl FnOnce() -> Option<String>,
+    languages: impl FnOnce() -> Languages,
     ask: impl FnOnce(&str) -> Result<(), PresenceError>,
 ) -> Result<Presence, PresenceError> {
     let asked = match class {
@@ -136,7 +149,7 @@ fn approve_through(
         Class::File => false,
         Class::OsUnbound => return Err(PresenceError::Unbound),
     };
-    let reason = request.reason(copy(language().as_deref()))?;
+    let reason = request.words(&languages())?;
     if asked {
         ask(&reason)?;
     }
@@ -158,8 +171,20 @@ fn alone(
 }
 
 impl Request<'_> {
-    /// What the system shows after the app's name, as the phrase its own
-    /// sentence continues with.
+    /// What the system shows after the app's name: the phrase in the
+    /// computer's language, and once more in the account's if that is another.
+    fn words(&self, languages: &Languages) -> Result<String, PresenceError> {
+        let computer = copy(languages.computer.as_deref());
+        let account = copy(languages.account.as_deref());
+        let mut words = self.reason(computer)?;
+        if !std::ptr::eq(computer, account) {
+            words.push_str(" / ");
+            words.push_str(&self.reason(account)?);
+        }
+        Ok(words)
+    }
+
+    /// The phrase the system's own sentence continues with.
     fn reason(&self, copy: &Copy) -> Result<String, PresenceError> {
         // The workspace's name and a member's are other people's words. One
         // that can't be shown must keep nobody from leaving, and nobody from
@@ -377,6 +402,13 @@ mod tests {
         )
     }
 
+    fn read(computer: &str, account: &str) -> Languages {
+        Languages {
+            computer: Some(computer.to_owned()),
+            account: Some(account.to_owned()),
+        }
+    }
+
     fn role(name: &str) -> RoleName {
         RoleName::new(name).unwrap()
     }
@@ -457,16 +489,20 @@ mod tests {
             action: Action::Leave,
         };
         let unasked = |_: &str| panic!("nobody is asked");
-        let unbound = approve_through(Class::OsUnbound, &leave, || None, unasked);
+        let unbound = approve_through(Class::OsUnbound, &leave, Languages::default, unasked);
         assert_eq!(unbound.unwrap_err(), PresenceError::Unbound);
-        assert!(approve_through(Class::File, &leave, || None, unasked).is_ok());
+        assert!(approve_through(Class::File, &leave, Languages::default, unasked).is_ok());
 
         let mut reason = None;
-        let korean = || Some("ko-KR".to_owned());
-        let bound = approve_through(Class::OsBound, &leave, korean, |asked| {
-            reason = Some(asked.to_owned());
-            Ok(())
-        });
+        let bound = approve_through(
+            Class::OsBound,
+            &leave,
+            || read("ko-KR", "ko-KR"),
+            |asked| {
+                reason = Some(asked.to_owned());
+                Ok(())
+            },
+        );
         assert!(bound.is_ok());
         assert_eq!(reason, leave.reason(copy(Some("ko"))).ok());
         for error in [
@@ -474,7 +510,8 @@ mod tests {
             PresenceError::Failed,
             PresenceError::Unavailable,
         ] {
-            let answer = approve_through(Class::OsBound, &leave, || None, |_| Err(error));
+            let answer =
+                approve_through(Class::OsBound, &leave, Languages::default, |_| Err(error));
             assert_eq!(answer.unwrap_err(), error);
         }
     }
@@ -520,7 +557,7 @@ mod tests {
             };
             // A test root finds it too.
             let unasked = |_: &str| panic!("nobody is asked");
-            let answer = approve_through(Class::File, &request, || None, unasked);
+            let answer = approve_through(Class::File, &request, Languages::default, unasked);
             assert_eq!(answer.unwrap_err(), PresenceError::Unnamed);
         }
     }
@@ -639,6 +676,62 @@ mod tests {
         // Nowhere else is a number taken from a name.
         let left = asked_in("Harbor 2026", Action::Leave);
         assert_eq!(left.as_deref(), Ok("leave “Harbor 2026” for good"));
+    }
+
+    /// A program of the same account can add a language nobody there reads. It
+    /// cannot take away the computer's.
+    #[test]
+    fn the_computers_language_is_always_there() {
+        let organization = OrgId::new("org-harbor").unwrap();
+        let request = Request {
+            organization: &organization,
+            workspace: "Harbor",
+            action: Action::Leave,
+        };
+        let said = |computer, account| request.words(&read(computer, account)).unwrap();
+        let (english, korean) = (said("en-KR", "en-US"), said("ko-KR", "ko"));
+        assert_eq!(Ok(&english), request.reason(copy(Some("en"))).as_ref());
+        assert_eq!(Ok(&korean), request.reason(copy(Some("ko"))).as_ref());
+        assert_eq!(said("en", "ko-KR"), format!("{english} / {korean}"));
+        assert_eq!(said("ko-KR", "en"), format!("{korean} / {english}"));
+        // Languages the app has no words in are English ones, and said once.
+        assert_eq!(said("de-DE", "sv"), english);
+        // What is not known is never only the account's to say.
+        let unknown = Languages {
+            computer: None,
+            account: Some("ja-JP".into()),
+        };
+        assert!(request.words(&unknown).unwrap().starts_with(&english));
+    }
+
+    /// The system cuts a reason at 512 characters. Nothing is lost, whichever
+    /// two languages it is in and however long the names are.
+    #[test]
+    fn the_longest_words_fit_the_prompt() {
+        const MAX_HANDLE: usize = 32;
+        let organization = OrgId::new("org-harbor").unwrap();
+        let owner = role(role::ORGANIZATION_OWNER);
+        let handle = Handle::new("h".repeat(MAX_HANDLE)).unwrap();
+        let name = "n".repeat(SHOWN + 1);
+        let code = code();
+        let request = Request {
+            organization: &organization,
+            workspace: &name,
+            action: Action::Admit {
+                code: &code,
+                role: &owner,
+                person: &name,
+                handle: &handle,
+            },
+        };
+        let all = ["en", "ko", "ja", "zh", "es", "fr", "pt"];
+        for computer in all {
+            for account in all {
+                let words = request.words(&read(computer, account)).unwrap();
+                let length = words.encode_utf16().count();
+                assert!(length <= 512, "{computer} {account}: {length}");
+            }
+        }
     }
 
     /// The app's seven languages, each with every phrase and its places.

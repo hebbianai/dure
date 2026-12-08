@@ -8,21 +8,38 @@ use std::sync::mpsc;
 
 use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::runtime::Bool;
-use objc2_foundation::{ns_string, NSArray, NSError, NSGlobalDomain, NSString, NSUserDefaults};
+use objc2::runtime::{AnyObject, Bool};
+use objc2_foundation::{
+    ns_string, NSArray, NSDictionary, NSError, NSGlobalDomain, NSString, NSUserDefaults, NSURL,
+};
 use objc2_local_authentication::{LAContext, LAError, LAPolicy};
 
-use super::PresenceError;
+use super::{Languages, PresenceError};
 
-/// The language the system's own sentence is in: the first one the account
-/// prefers. The app's preferences can name another one, and any program can
-/// write those, so they are not asked.
-pub(super) fn language() -> Option<String> {
+/// The settings of the whole computer, which only an administrator can write.
+const COMPUTER: &str = "/Library/Preferences/.GlobalPreferences.plist";
+
+/// The first language each of them prefers.
+pub(super) fn languages() -> Languages {
+    let computer = NSURL::fileURLWithPath(&NSString::from_str(COMPUTER));
     let defaults = NSUserDefaults::standardUserDefaults();
     // SAFETY: a constant of the framework.
-    let account = defaults.persistentDomainForName(unsafe { NSGlobalDomain })?;
-    let preferred = account.objectForKey(ns_string!("AppleLanguages"))?;
-    let first = preferred.downcast::<NSArray>().ok()?.firstObject()?;
+    let account = defaults.persistentDomainForName(unsafe { NSGlobalDomain });
+    Languages {
+        // Read from the file itself. Asked through the app's preferences, an
+        // account's own setting would answer in its place.
+        // SAFETY: a property list's keys are strings, and its values are
+        // checked before they are used.
+        computer: unsafe { NSDictionary::dictionaryWithContentsOfURL_error(&computer) }
+            .ok()
+            .and_then(|settings| preferred(&settings)),
+        account: account.and_then(|settings| preferred(&settings)),
+    }
+}
+
+fn preferred(settings: &NSDictionary<NSString, AnyObject>) -> Option<String> {
+    let languages = settings.objectForKey(ns_string!("AppleLanguages"))?;
+    let first = languages.downcast::<NSArray>().ok()?.firstObject()?;
     Some(first.downcast::<NSString>().ok()?.to_string())
 }
 
@@ -103,6 +120,19 @@ mod tests {
         ] {
             let answer = outcome(passed, code.map(|code| code.0));
             assert_eq!(answer.unwrap_err(), expected, "{passed} {code:?}");
+        }
+    }
+
+    /// No program of an account can put another language in the computer's
+    /// place. Where the setting is missing, the words are in English first.
+    #[test]
+    fn the_computers_language_is_an_administrators() {
+        use std::os::unix::fs::MetadataExt;
+        let folder = std::path::Path::new(COMPUTER).parent().unwrap();
+        for path in [folder, std::path::Path::new(COMPUTER)] {
+            if let Ok(found) = std::fs::metadata(path) {
+                assert_eq!((found.uid(), found.mode() & 0o002), (0, 0), "{path:?}");
+            }
         }
     }
 
