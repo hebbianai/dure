@@ -269,6 +269,63 @@ describe("Settings → Workspaces", () => {
 		expect(acts.freeze).not.toHaveBeenCalled();
 	});
 
+	it("forgets a question that stopped standing, so it never comes back by itself", () => {
+		const acts = actions();
+		const frozen = {
+			id: "o-harbor",
+			name: "Harbor",
+			state: "frozen" as const,
+			created: true,
+		};
+		const at = (given: TeamFlowsSnapshot) => (
+			<TeamFlowsProvider source={{ snapshot: given, actions: acts }}>
+				<TeamWorkspacesSettings />
+			</TeamFlowsProvider>
+		);
+		const { rerender } = render(at(snapshot()));
+		fireEvent.click(
+			screen.getByRole("button", { name: t("team.flows.settings.freeze") }),
+		);
+		rerender(at(snapshot({ hosted: [frozen] })));
+		rerender(at(snapshot()));
+		expect(screen.queryByRole("alertdialog")).toBeNull();
+	});
+
+	it("keeps the question being answered while its request runs, whatever else changes", async () => {
+		const acts = actions();
+		acts.leave = vi.fn(() => new Promise<never>(() => {}));
+		const at = (given: TeamFlowsSnapshot) => (
+			<TeamFlowsProvider source={{ snapshot: given, actions: acts }}>
+				<TeamWorkspacesSettings />
+			</TeamFlowsProvider>
+		);
+		const { rerender } = render(at(snapshot()));
+		fireEvent.click(
+			screen.getByRole("button", { name: t("team.flows.settings.leave") }),
+		);
+		await act(async () => {
+			fireEvent.click(
+				within(screen.getByRole("alertdialog")).getByRole("button", {
+					name: t("team.flows.settings.leave"),
+				}),
+			);
+		});
+		rerender(
+			at(
+				snapshot({
+					hosted: [
+						{ id: "o-harbor", name: "Harbor", state: "frozen", created: true },
+					],
+				}),
+			),
+		);
+		expect(
+			screen.getByRole("alertdialog", {
+				name: t("team.flows.settings.leaveQuestion", { name: "Harbor" }),
+			}),
+		).toBeTruthy();
+	});
+
 	it("sends one membership request at a time in a workspace", async () => {
 		const acts = actions();
 		acts.leave = vi.fn(() => new Promise<never>(() => {}));

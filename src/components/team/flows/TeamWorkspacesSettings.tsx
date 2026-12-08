@@ -1,5 +1,5 @@
 import { TriangleAlert } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { PageTitle } from "@/components/settings/PageTitle";
 import { TeamAvatar } from "@/components/team/TeamAvatar";
 import { TeamInlineNotice } from "@/components/team/TeamNotice";
@@ -91,7 +91,12 @@ function WorkspaceSection({
 	const { busy, notice, run } = useFlowRequest();
 	const [question, setQuestion] = useState<WorkspaceQuestion>();
 	const controls = workspaceControls(row);
-	const asked = standingQuestion(row, question);
+	// The question being answered stays while its request runs; one that no
+	// longer stands is forgotten, so it never comes back by itself.
+	const asked = busy ? question : standingQuestion(row, question);
+	useEffect(() => {
+		if (question && !asked) setQuestion(undefined);
+	}, [question, asked]);
 	const offered = WORKSPACE_ACTIONS.filter(
 		(action) => controls[action.control],
 	);
