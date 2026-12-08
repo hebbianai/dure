@@ -820,7 +820,7 @@ async fn a_phone_reaches_what_only_the_app_reaches_while_it_is_attached() {
     assert_eq!(answer["code"], "unavailable", "{answer}");
     assert_eq!(
         answer["detail"],
-        "This agent is reached only while Dure is open"
+        "This agent is reached only while Dure is open (screen_unreachable)"
     );
     service.shutdown().await;
 }
