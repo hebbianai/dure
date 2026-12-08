@@ -29,6 +29,12 @@ use super::seal::{Covered, Seal, Unsealed};
 /// The file format's own version. Another one is left as it is.
 const VERSION: u32 = 2;
 
+/// The most a record file is read for: the contract's largest frame.
+const MAX_RECORD_BYTES: u64 = 4 * 1024 * 1024;
+
+/// The most a sweep mark is read for: a generation's digits.
+const MAX_MARK_BYTES: u64 = 32;
+
 /// One organization this device belongs to.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -422,21 +428,10 @@ impl Organizations {
     /// keeps everything but the mark: a mark is no reason to drop a record.
     fn sweep(&self, id: &str) -> Result<(), RecordError> {
         let files = self.files(id)?;
-        if !files.current.exists() && !files.next.exists() {
-            let generations: Vec<u64> =
-                match self.keystore.seals().map_err(RecordError::Keystore)? {
-                    Some(seals) => seals
-                        .into_iter()
-                        .filter(|(record, _)| record == id)
-                        .map(|(_, generation)| generation)
-                        .collect(),
-                    None => std::fs::read_to_string(&files.mark)
-                        .ok()
-                        .and_then(|text| text.trim().parse().ok())
-                        .into_iter()
-                        .collect(),
-                };
-            for generation in generations {
+        if absent(&files.current)? && absent(&files.next)? {
+            let listed = self.keystore.seals().map_err(RecordError::Keystore)?;
+            let mark = read_bounded(&files.mark, MAX_MARK_BYTES).ok();
+            for generation in to_sweep(id, listed, mark.as_deref()) {
                 Seal::remove(&self.keystore, id, generation).map_err(RecordError::Keystore)?;
             }
         }
@@ -477,7 +472,7 @@ impl Organizations {
         struct Version {
             version: u32,
         }
-        let bytes = match std::fs::read(path) {
+        let bytes = match read_bounded(path, MAX_RECORD_BYTES) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 return Err(RecordError::Missing);
@@ -565,7 +560,8 @@ impl Organizations {
     }
 
     /// Takes back a staged write that did not happen: its file, then its
-    /// item. What can't be taken back is the next write's to sweep.
+    /// item. An item that stays is replaced by the record's next write, or,
+    /// for an add, swept by the write after.
     fn unstage(&self, kept: &Kept) {
         if let Ok(files) = self.files(&kept.id) {
             let _ = remove(&files.next);
@@ -626,7 +622,7 @@ impl Organizations {
         }
         let files = self.files(id)?;
         Ok([files.current, files.next].iter().any(|path| {
-            std::fs::read(path)
+            read_bounded(path, MAX_RECORD_BYTES)
                 .ok()
                 .and_then(|bytes| serde_json::from_slice::<Peek>(&bytes).ok())
                 .is_some_and(|peek| {
@@ -730,6 +726,58 @@ fn next(id: String, generation: u64, joined: &Joined) -> Result<Kept, RecordErro
         generation,
         joined: serde_json::from_slice(&body).map_err(io)?,
     })
+}
+
+/// The generations to sweep of a record with no file: every one the store
+/// lists, or else the one its mark names.
+fn to_sweep(id: &str, listed: Option<Vec<(String, u64)>>, mark: Option<&[u8]>) -> Vec<u64> {
+    match listed {
+        Some(seals) => seals
+            .into_iter()
+            .filter(|(record, _)| record == id)
+            .map(|(_, generation)| generation)
+            .collect(),
+        None => mark
+            .and_then(|mark| std::str::from_utf8(mark).ok())
+            .and_then(|text| text.trim().parse().ok())
+            .into_iter()
+            .collect(),
+    }
+}
+
+/// Whether nothing is at `path`. Any doubt is not nothing.
+fn absent(path: &Path) -> Result<bool, RecordError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(error) => Err(io(error)),
+    }
+}
+
+/// Reads at most `limit` bytes of a regular file of this app's: not a link,
+/// and not a pipe or device another program put there to stall a read under
+/// the lock, which the open does not wait on either.
+fn read_bounded(path: &Path, limit: u64) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(
+        &mut options,
+        libc::O_NOFOLLOW | libc::O_NONBLOCK,
+    );
+    let file = options.open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(std::io::Error::other("not a regular file"));
+    }
+    if metadata.len() > limit {
+        return Err(std::io::Error::other("larger than a record can be"));
+    }
+    let mut bytes = Vec::new();
+    file.take(limit).read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 /// Deletes a file. One that is already gone is deleted.
@@ -1337,6 +1385,141 @@ mod tests {
             organizations.find(&staged_only.joined().organization),
             Ok(Some(staged_only))
         );
+    }
+
+    /// The QA store's file of each seal of record `id`.
+    fn seal_files(temporary: &tempfile::TempDir, id: &str) -> Vec<PathBuf> {
+        let directory = temporary.path().join("qa/.dure/team/qa-keys");
+        let suffix = format!(".seal.{id}.");
+        std::fs::read_dir(directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.to_string_lossy().contains(&suffix))
+            .collect()
+    }
+
+    #[test]
+    fn a_marked_record_with_a_staged_file_that_does_not_hold_keeps_its_seals() {
+        let (_temporary, organizations) = home();
+        let kept = organizations.add(joined("org-harbor")).unwrap();
+        let files = organizations.files(kept.id()).unwrap();
+        std::fs::rename(&files.current, &files.next).unwrap();
+        change(
+            &files.next,
+            "rootKey",
+            serde_json::json!(key(9).to_string()),
+        );
+        std::fs::write(&files.mark, b"1").unwrap();
+        organizations.add(joined("org-other")).unwrap();
+        assert!(holds(&organizations, &kept, 1));
+        assert!(!files.mark.exists());
+    }
+
+    #[test]
+    fn what_to_sweep_is_what_the_store_lists_or_else_what_the_mark_names() {
+        let listed = vec![
+            ("a".to_string(), 1),
+            ("b".to_string(), 2),
+            ("a".to_string(), 3),
+        ];
+        assert_eq!(to_sweep("a", Some(listed), Some(b"9")), vec![1, 3]);
+        assert_eq!(
+            to_sweep("a", Some(Vec::new()), Some(b"9")),
+            Vec::<u64>::new()
+        );
+        assert_eq!(to_sweep("a", None, Some(b"7\n")), vec![7]);
+        assert_eq!(to_sweep("a", None, Some(b"seven")), Vec::<u64>::new());
+        assert_eq!(to_sweep("a", None, None), Vec::<u64>::new());
+    }
+
+    #[test]
+    fn a_sweep_that_fails_blocks_no_write() {
+        let (temporary, organizations) = home();
+        assert!(stopping_at("sealed", || {
+            let _ = organizations.add(joined("org-stopped"));
+        }));
+        let stopped = organizations.marked().unwrap().remove(0);
+        // Its seal can't be deleted now.
+        for seal in seal_files(&temporary, &stopped) {
+            std::fs::remove_file(&seal).unwrap();
+            std::fs::create_dir_all(seal.join("in-the-way")).unwrap();
+        }
+        organizations.add(joined("org-other")).unwrap();
+        // Tried again by the next write, once it can be.
+        assert_eq!(organizations.marked().unwrap(), vec![stopped.clone()]);
+        for seal in seal_files(&temporary, &stopped) {
+            std::fs::remove_dir_all(&seal).unwrap();
+        }
+        organizations.add(joined("org-third")).unwrap();
+        assert!(organizations.marked().unwrap().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_or_an_endless_file_in_place_of_a_record_stalls_nothing() {
+        let (_temporary, organizations) = home();
+        let live = organizations.add(joined("org-live")).unwrap();
+        let pipe = organizations
+            .directory
+            .join(format!("{}.json", "a".repeat(32)));
+        let path = std::ffi::CString::new(pipe.to_str().unwrap()).unwrap();
+        // SAFETY: a valid C string and an ordinary mode.
+        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+        let mark = organizations
+            .directory
+            .join(format!("{}.sweep", "b".repeat(32)));
+        std::fs::File::create(&mark)
+            .unwrap()
+            .set_len(MAX_MARK_BYTES + 1)
+            .unwrap();
+        let huge = organizations
+            .directory
+            .join(format!("{}.json", "c".repeat(32)));
+        std::fs::File::create(&huge)
+            .unwrap()
+            .set_len(MAX_RECORD_BYTES + 1)
+            .unwrap();
+
+        let (done, finished) = std::sync::mpsc::channel();
+        let worker = organizations.clone();
+        std::thread::spawn(move || {
+            let added = worker.add(joined("org-other")).is_ok();
+            let listed = worker.list().unwrap();
+            let _ = done.send((added, listed));
+        });
+        let (added, listed) = finished
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .expect("nothing waits on a pipe or reads an endless file");
+        assert!(added);
+        assert!(listed.contains(&Ok(live)));
+        assert_eq!(listed.iter().filter(|record| record.is_err()).count(), 2);
+    }
+
+    #[test]
+    fn a_forgotten_record_is_not_open_to_writes() {
+        let (_temporary, organizations) = home();
+        let kept = organizations.add(joined("org-harbor")).unwrap();
+        assert!(stopping_at("placed", || {
+            let _ = organizations.forget(&kept);
+        }));
+        // Before any write drops what is left of it.
+        assert_eq!(
+            organizations.open(kept.id()).map(|_| ()),
+            Err(RecordError::Missing)
+        );
+    }
+
+    #[test]
+    fn forgetting_one_record_finishes_a_stopped_forget_of_another() {
+        let (_temporary, organizations) = home();
+        let first = organizations.add(joined("org-first")).unwrap();
+        let second = organizations.add(joined("org-second")).unwrap();
+        assert!(stopping_at("committed", || {
+            let _ = organizations.forget(&first);
+        }));
+        organizations.forget(&second).unwrap();
+        assert!(no_seals(&organizations, first.id()));
+        assert!(!file(&organizations, &first).exists());
     }
 
     #[test]
