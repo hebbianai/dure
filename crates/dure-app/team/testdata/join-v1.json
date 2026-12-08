@@ -539,6 +539,37 @@
       }
     },
     {
+      "name": "told that they are gone, having asked for the log",
+      "kind": "refusal",
+      "document": {
+        "refused": "revoked",
+        "why": {
+          "proof": {
+            "entry": "removal",
+            "seq": 3,
+            "prev": "3333333333333333333333333333333333333333333333333333333333333333",
+            "by": "prn-mina",
+            "principal": "prn-theo",
+            "personKey": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+            "atMs": 1796900000000,
+            "signature": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+          },
+          "entries": [
+            {
+              "entry": "removal",
+              "seq": 3,
+              "prev": "3333333333333333333333333333333333333333333333333333333333333333",
+              "by": "prn-mina",
+              "principal": "prn-theo",
+              "personKey": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+              "atMs": 1796900000000,
+              "signature": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+            }
+          ]
+        }
+      }
+    },
+    {
       "name": "told that they were turned away",
       "kind": "refusal",
       "document": {

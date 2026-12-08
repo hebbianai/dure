@@ -237,6 +237,7 @@ impl Host<'_> {
         if let Some(proof) = self.departure_of(&person) {
             return Err(Refusal::Revoked {
                 proof: Box::new(proof),
+                entries: Vec::new(),
             });
         }
         if person.came.is_some() {

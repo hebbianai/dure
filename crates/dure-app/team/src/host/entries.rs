@@ -46,6 +46,11 @@ pub struct MembersPage {
     pub more: bool,
 }
 
+/// The most entries someone is told with that they are gone. They travel in a
+/// refusal, which is smaller than an answer: 64 KiB, with the proof beside
+/// them.
+pub const MAX_REVOKED_ENTRIES: usize = 50;
+
 /// What a signature on an entry is called when it does not hold.
 fn called(change: &identity::Change) -> &'static str {
     match change {
@@ -133,6 +138,16 @@ impl Host<'_> {
         }
         certificates.reverse();
         certificates
+    }
+
+    /// The log after entry `after`, as far as the entry with which someone is
+    /// gone. They check it as the next part of the log they follow. Nothing
+    /// that came later is for them, and no one's device.
+    pub(super) fn log_until(&self, gone: &LogEntry, after: u64, limit: usize) -> Vec<LogEntry> {
+        let limit = limit.clamp(1, MAX_REVOKED_ENTRIES);
+        let mut entries = self.facts.membership_after(after, limit);
+        entries.retain(|entry| entry.statement.seq <= gone.statement.seq);
+        entries
     }
 
     /// The log after entry `after`, and behind it what is kept beside it, for

@@ -5,9 +5,10 @@ mod support;
 
 use dure_team::conversation::{MAX_NAME_BYTES, Range, Visibility};
 use dure_team::host::{
-    Answer, Command, Effect, HostFacts, JoinerFrame, Logged, Query, Refusal, Reply,
+    Answer, Command, Effect, HostFacts, JoinerFrame, Logged, MAX_REVOKED_ENTRIES, Query, Refusal,
+    Reply,
 };
-use dure_team::id::{DeviceId, DeviceKind, PrincipalId, ResourceId, ResourceKind};
+use dure_team::id::{DeviceId, DeviceKind, Handle, PrincipalId, ResourceId, ResourceKind};
 use dure_team::identity::{
     Change, Departed, DeviceCertificate, LogEntry, LogHead, Member, MemberDevice, Membership, Trust,
 };
@@ -70,9 +71,11 @@ fn team() -> Team {
 /// makes sure by the log it had before, and by nothing else. A leave is their
 /// own word, and makes no app drop anything.
 fn proof_for(team: &Team, before: &dyn Membership, name: &str, refusal: Refusal) -> LogEntry {
-    let Refusal::Revoked { proof } = refusal else {
+    let Refusal::Revoked { proof, entries } = refusal else {
         panic!("{name} is told they are gone: {refusal:?}");
     };
+    // Nothing of the log comes with it unless they ask for the log.
+    assert!(entries.is_empty());
     let trust = Trust {
         organization: &org(HARBOR),
         root_key: &team.root_key(),
@@ -89,6 +92,116 @@ fn proof_for(team: &Team, before: &dyn Membership, name: &str, refusal: Refusal)
         _ => assert!(trust.proves_removal(&person, &proof)),
     }
     *proof
+}
+
+/// Theo was away while Bea became an owner and took him out. He does not know
+/// her, so her word alone tells his app nothing. It reads the log on from
+/// where it was, as far as his own removal and no further.
+#[test]
+fn someone_who_is_gone_reads_the_log_as_far_as_their_own_end() {
+    for leaves in [false, true] {
+        let mut team = Team::founded("mina");
+        team.add("theo", "organization.member");
+        let mut app = team.log_read_by("theo");
+        let known = app.head().seq;
+        for name in ["ada", "bea", "cleo"] {
+            team.add(name, "organization.owner");
+        }
+        let gone = match leaves {
+            true => team.leaving("theo"),
+            false => team.removal("bea", "theo"),
+        };
+        let by = if leaves { "theo" } else { "bea" };
+        assert_eq!(team.run(by, &gone), Ok(Reply::Done));
+        let end = team.host.head().seq;
+        team.add("zoe", "organization.member");
+
+        let person = team.departed("theo").person();
+        let (root_key, keys) = (team.root_key(), TestKeys::default());
+        let asked = |after, limit| match team.ask("theo", &log_after(after, 0, limit)) {
+            Err(Refusal::Revoked { proof, entries }) => (*proof, entries),
+            other => panic!("Theo is gone: {other:?}"),
+        };
+        let mut pages = Vec::new();
+        while app.head().seq < end {
+            let (proof, entries) = asked(app.head().seq, 2);
+            let trust = Trust {
+                organization: &org(HARBOR),
+                root_key: &root_key,
+                log: &app,
+                keys: &keys,
+            };
+            assert_eq!(proof.statement.seq, end);
+            if app.head().seq == known {
+                assert!(!trust.proves_removal(&person, &proof));
+            }
+            assert!(!trust.was_removed(&person));
+            pages.push(entries.len());
+            app.extend(&org(HARBOR), &root_key, &keys, &entries)
+                .expect("the next entries of his log");
+        }
+        assert_eq!(pages, [2, 2]);
+        let trust = Trust {
+            organization: &org(HARBOR),
+            root_key: &root_key,
+            log: &app,
+            keys: &keys,
+        };
+        assert_eq!(trust.was_removed(&person), !leaves);
+        assert_eq!(app.head().seq, end);
+        // Zoe came after he was gone.
+        assert!(app.person(&team.id("zoe")).is_none());
+        for after in [end, end + 1, u64::MAX] {
+            assert_eq!(asked(after, 10).1, []);
+        }
+        // An agent of his is told that he is gone, and no more.
+        let mut agent = team.caller("theo", Attested::No);
+        agent.acting = Some(dure_team::host::Acting {
+            agent: PrincipalId::new("prn-lead").expect("valid"),
+            for_delivery: None,
+        });
+        let told = team.host.ask(&team.policy, &agent, &log_after(0, 0, 10));
+        assert!(matches!(told, Err(Refusal::Revoked { entries, .. }) if entries.is_empty()));
+    }
+}
+
+/// A refusal has a size: 64 KiB in the frame it travels in.
+#[test]
+fn the_longest_refusal_fits_its_frame() {
+    let mut team = Team::founded("mina");
+    team.without_hurry();
+    team.add("theo", "organization.member");
+    for index in 0..MAX_REVOKED_ENTRIES {
+        team.add(&format!("p{index}"), "organization.member");
+    }
+    team.remove("mina", "theo");
+    let asks = log_after(0, 0, usize::MAX);
+    let Err(Refusal::Revoked { proof, entries }) = team.ask("theo", &asks) else {
+        panic!("Theo is gone");
+    };
+    assert_eq!(entries.len(), MAX_REVOKED_ENTRIES);
+
+    // As long as every part of an entry may be, with a name that takes the
+    // most room to write.
+    let id = PrincipalId::new("i".repeat(128)).expect("as long as an id may be");
+    let member = Member {
+        principal: id.clone(),
+        person_key: TestKeys::public("theo person"),
+        role: role(&"r".repeat(64)),
+        handle: Handle::new("h".repeat(32)).expect("as long as a handle may be"),
+        display_name: "\"".repeat(MAX_NAME_BYTES),
+    };
+    let last = LogHead {
+        seq: u64::MAX - 1,
+        ..team.host.head()
+    };
+    let longest = entry("mina person", last, Change::Member { by: id, member });
+    let refusal = Refusal::Revoked {
+        proof,
+        entries: vec![longest; MAX_REVOKED_ENTRIES],
+    };
+    let written = serde_json::to_vec(&refusal).expect("encodes").len();
+    assert!(written < 64 * 1024 - 1024, "{written}");
 }
 
 #[test]
@@ -863,24 +976,46 @@ fn someone_who_asked_again_by_another_name_is_who_the_log_says() {
     now.people.insert("theo".to_string(), his);
     now.meet("mina", &theo, &challenge);
     now.confirm("mina", "theo");
-    let back = extend(&served(&now, "ada")[2]);
+    let logged = served(&now, "ada")[2].clone();
+    let alone = Logged {
+        device: None,
+        ..logged.clone()
+    };
 
     let mut before = Team::founded("mina");
-    before.host = older;
     before.people = now.people.clone();
-    let mut other = theo.clone();
-    other.newcomer.display_name = "Theodor".to_string();
-    assert!(before.send(&other, &asks(&other)).is_ok());
-    let outcome = before.decide("ada", &back).expect("taken");
-    let closes = Effect::CloseConnections {
-        devices: vec![challenge.device.clone()],
+    let mut renamed = theo.clone();
+    renamed.newcomer.display_name = "Theodor".to_string();
+    // Nor does anyone else with the link become him, whose join it was not.
+    let eve = support::member::Joining {
+        name: "eve".to_string(),
+        newcomer: support::member::newcomer("eve", "Eve"),
+        ..theo.clone()
     };
-    assert_eq!(outcome.effects, [closes]);
-    assert_eq!(before.run("ada", &back), Ok(Reply::Done));
-    assert_eq!(before.host.head(), now.host.head());
-    assert!(before.hello("theo").is_ok());
-    assert_eq!(before.handle("theo"), "theo");
-    assert!(before.waiting("mina").is_empty());
+    let closes = [Effect::CloseConnections {
+        devices: vec![challenge.device.clone()],
+    }];
+    for other in [&renamed, &eve] {
+        for (back, on_his_device) in [(&logged, true), (&alone, false)] {
+            before.host = older.clone();
+            assert!(before.send(other, &asks(other)).is_ok());
+            let outcome = before.decide("ada", &extend(back)).expect("taken");
+            assert_eq!(outcome.effects, closes);
+            assert_eq!(before.run("ada", &extend(back)), Ok(Reply::Done));
+            assert_eq!(before.host.head(), now.host.head());
+            assert_eq!(before.handle("theo"), "theo");
+            assert!(before.waiting("mina").is_empty());
+            // He is on the device he certified, or on none. On theirs he is
+            // not.
+            let device = before.host.device_record(&challenge.device);
+            let his = device.map(|device| device.key == TestKeys::public("theo device"));
+            assert_eq!(his, on_his_device.then_some(true));
+            assert_eq!(before.hello("theo").is_ok(), on_his_device);
+            // And nobody asks a second time under the id of a member.
+            assert_eq!(before.send(other, &asks(other)), Err(Refusal::InviteUsed));
+            assert_eq!(before.handle("theo"), "theo");
+        }
+    }
 }
 
 fn keep(entry: &LogEntry) -> Command {

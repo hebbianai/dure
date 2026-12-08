@@ -187,7 +187,18 @@ fn confirmable(caller: &Caller) -> Caller {
 
 /// Answers one query, or says why not.
 pub fn answer(host: &Host<'_>, caller: &Caller, query: &Query) -> Result<Answer, Refusal> {
-    let place = host.place(caller)?;
+    let place = host
+        .place(caller)
+        .map_err(|refusal| match (refusal, query) {
+            // All that someone who is gone may still read.
+            (Refusal::Revoked { proof, .. }, Query::Members { after, limit, .. })
+                if caller.acting.is_none() =>
+            {
+                let entries = host.log_until(&proof, *after, *limit);
+                Refusal::Revoked { proof, entries }
+            }
+            (refusal, _) => refusal,
+        })?;
     if place == Place::Waits && query != &Query::Hello {
         return Err(DenyReason::Standing.into());
     }

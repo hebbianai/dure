@@ -406,6 +406,14 @@ pub enum Refusal {
     /// when they left.
     Revoked {
         proof: Box<LogEntry>,
+        /// The log as far as that entry, for a caller who asked for it
+        /// ([`Query::Members`](super::Query::Members)): what follows the entry
+        /// they named, in order, at most
+        /// [`MAX_REVOKED_ENTRIES`](super::MAX_REVOKED_ENTRIES). Who signed the proof may
+        /// have become an owner since they last read it. Where the proof is
+        /// not yet among these, they ask again from the last one.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        entries: Vec<LogEntry>,
     },
     /// The owner turned the caller away before they were a member.
     JoinRefused,

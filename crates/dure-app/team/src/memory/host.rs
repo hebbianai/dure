@@ -99,11 +99,8 @@ impl IdSource for Drawn {
     }
 }
 
-/// Ids as if drawn at random, and the same each time a test runs. Every
-/// copy draws from the same count, so the in-memory host and a store that
-/// a test runs beside it give the same ids, and a host that is put back to
-/// an older copy gives no id again. A host that is kept anywhere draws real
-/// randomness ([`IdSource`]).
+/// The ids of a host in memory. A store that is tested beside it takes a copy
+/// of these where it would draw its own.
 #[derive(Clone, Debug, Default)]
 pub struct Ids {
     drawn: Drawn,
