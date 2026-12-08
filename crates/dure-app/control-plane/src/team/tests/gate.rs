@@ -467,6 +467,18 @@ async fn a_member_asks_and_commands_through_the_gate() {
         assert_eq!(refusal(&answered), expected);
     }
 
+    // The log is not asked for as a question: only a watch reads it.
+    let watching = serde_json::to_vec(&ToHost::Query {
+        requires: Vec::new(),
+        document: Query::Watch {
+            after: 0,
+            limit: 10,
+        },
+    })
+    .unwrap();
+    let answered;
+    (caller, answered) = call(caller, move |caller| caller.query(&watching)).await;
+    assert_eq!(refusal(&answered), Refusal::Unsupported);
     let unknown = serde_json::to_vec(&ToHost::Query {
         requires: vec!["nope.v1".to_string()],
         document: conversations(),
