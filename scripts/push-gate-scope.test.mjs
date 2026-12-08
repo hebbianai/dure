@@ -160,9 +160,9 @@ describe("push-gate-scope", () => {
     ]);
   });
 
-  it("gates the hub client through its own verification and the team scenarios that link it", () => {
+  it("gates the hub client through its own suite and those that test with it", () => {
     for (const path of ["crates/dure-hub-client/src/lib.rs", "crates/dure-hub-client/Cargo.lock"]) {
-      expect(classifyChangedPaths([path])).toEqual(["hub-client", "team-qa"]);
+      expect(classifyChangedPaths([path])).toEqual(["app-core", "hub-client", "team-qa"]);
     }
   });
 
