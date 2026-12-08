@@ -789,3 +789,60 @@ pub enum Effect {
     /// Closes every connection these devices have open, streams included.
     CloseConnections { devices: Vec<DeviceId> },
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::id::{Handle, PrincipalId, RoleName};
+    use crate::identity::{self, Departed, Entry, EntryHash, Member, PublicKey, Signature, Signed};
+
+    fn record(change: identity::Change) -> Change {
+        Change::Record {
+            entry: Box::new(Signed {
+                statement: Entry {
+                    seq: 2,
+                    prev: EntryHash::new([1; 32]),
+                    change,
+                },
+                signature: Signature::new([0; 64]),
+            }),
+            hash: EntryHash::new([2; 32]),
+        }
+    }
+
+    /// Whoever has to be taken out is, on a full disk, and whoever would
+    /// be let in waits for room: what comes back with a removal or a leave
+    /// adds nothing, and a member's entry does.
+    #[test]
+    fn a_removal_and_a_leave_add_nothing_and_letting_someone_in_does() {
+        let principal = PrincipalId::new("prn-theo").expect("an id");
+        let key = PublicKey::from_bytes([0x21; 32]).expect("a key");
+        let departed = Departed {
+            principal: principal.clone(),
+            person_key: key,
+            at_ms: 0,
+        };
+        let member = Member {
+            principal: principal.clone(),
+            person_key: key,
+            role: RoleName::new("organization.member").expect("a role"),
+            handle: Handle::new("theo").expect("a handle"),
+            display_name: "Theo".to_string(),
+        };
+        let by = PrincipalId::new("prn-mina").expect("an id");
+        let taken_out = [
+            record(identity::Change::Removal {
+                by: by.clone(),
+                departed: departed.clone(),
+            }),
+            record(identity::Change::Leave { departed }),
+            Change::TurnAway(principal.clone()),
+            Change::Forget(principal.clone()),
+        ];
+        for change in &taken_out {
+            assert!(!change.adds(), "{change:?}");
+        }
+        let let_in = record(identity::Change::Member { by, member });
+        assert!(let_in.adds());
+    }
+}

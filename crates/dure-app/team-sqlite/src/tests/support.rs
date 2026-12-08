@@ -199,7 +199,6 @@ pub(super) fn post(conversation: &ResourceId, thread: Option<u64>, body: &str) -
     }
 }
 
-/// Whoever runs Harbor, and what they were told was stored.
 /// Ports that tell nobody, check no signature, and route as the in-memory
 /// host does, so that both answer alike.
 pub(super) fn quiet_ports() -> Ports {
@@ -213,6 +212,7 @@ pub(super) fn quiet_ports() -> Ports {
     }
 }
 
+/// Whoever runs Harbor, and what they were told was stored.
 #[derive(Clone, Default)]
 pub(super) struct Runner {
     told: Arc<Mutex<Vec<Change>>>,
