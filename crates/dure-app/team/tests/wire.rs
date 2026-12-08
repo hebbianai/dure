@@ -127,7 +127,11 @@ fn a_query_and_a_reply_keep_their_shape() {
         }
     );
     assert_eq!(
-        serde_json::to_value(Reply::Posted { seq: 7 }).expect("encodes"),
+        serde_json::to_value(Reply::Posted {
+            seq: 7,
+            not_delivered: Vec::new(),
+        })
+        .expect("encodes"),
         json!({"reply": "posted", "seq": 7})
     );
     assert_eq!(
@@ -178,4 +182,171 @@ fn what_a_home_sends_and_keeps_has_a_shape_too() {
         serde_json::to_value(HomeRefusal::StartNeedsOwner).expect("encodes"),
         json!("start_needs_owner")
     );
+}
+
+#[test]
+fn what_admission_the_log_and_read_marks_add_keeps_its_shape() {
+    use dure_team::admission::{Counter, CounterKey, Limit, LimitPlace};
+    use dure_team::conversation::{Message, NotDelivered};
+    use dure_team::host::{Happened, LogEntry};
+    use dure_team::id::LimitKind;
+
+    let posts = LimitKind::new("agent.posts").expect("valid");
+    let set = json!({
+        "do": "set_limit",
+        "limit": "agent.posts",
+        "place": {"for": "conversation", "id": "general"},
+        "to": {"max": 5, "windowMs": 60000},
+    });
+    let decoded = Command::SetLimit {
+        limit: posts.clone(),
+        place: LimitPlace::Conversation {
+            id: conversation("general"),
+        },
+        to: Some(Limit {
+            max: 5,
+            window_ms: Some(60_000),
+        }),
+    };
+    assert_eq!(serde_json::to_value(&decoded).expect("encodes"), set);
+    assert_eq!(
+        serde_json::from_value::<Command>(set).expect("decodes"),
+        decoded
+    );
+    // Without `to` the limit set there is removed, and a limit on what
+    // exists now names no window.
+    let remove =
+        json!({"do": "set_limit", "limit": "agent.queued", "place": {"for": "organization"}});
+    assert_eq!(
+        serde_json::from_value::<Command>(remove).expect("decodes"),
+        Command::SetLimit {
+            limit: LimitKind::new("agent.queued").expect("valid"),
+            place: LimitPlace::Organization,
+            to: None,
+        }
+    );
+    assert_eq!(
+        serde_json::to_value(Limit {
+            max: 2,
+            window_ms: None
+        })
+        .expect("encodes"),
+        json!({"max": 2})
+    );
+    let principal_place = json!({"for": "principal", "id": "prn-theo"});
+    assert_eq!(
+        serde_json::from_value::<LimitPlace>(principal_place).expect("decodes"),
+        LimitPlace::Principal {
+            id: principal("prn-theo")
+        }
+    );
+
+    let mark = json!({"do": "mark_read", "conversation": "general", "seq": 3});
+    assert_eq!(
+        serde_json::from_value::<Command>(mark).expect("decodes"),
+        Command::MarkRead {
+            conversation: conversation("general"),
+            seq: 3,
+        }
+    );
+    let watch = json!({"read": "watch", "after": 12, "limit": 50});
+    assert_eq!(
+        serde_json::from_value::<Query>(watch).expect("decodes"),
+        Query::Watch {
+            after: 12,
+            limit: 50
+        }
+    );
+
+    // A message, and the reply to posting it, say which agents it did not
+    // reach. Neither names the field when it reached them all, and a
+    // message written before the field existed reads as one that did.
+    let stopped = NotDelivered {
+        agent: principal("prn-lead"),
+        limit: LimitKind::new("conversation.agent_run").expect("valid"),
+        until_ms: None,
+    };
+    assert_eq!(
+        serde_json::to_value(Reply::Posted {
+            seq: 7,
+            not_delivered: vec![stopped.clone()],
+        })
+        .expect("encodes"),
+        json!({
+            "reply": "posted",
+            "seq": 7,
+            "notDelivered": [{"agent": "prn-lead", "limit": "conversation.agent_run"}],
+        })
+    );
+    let earlier = json!({
+        "id": "msg-1", "conversation": "general", "seq": 1, "author": "prn-mina",
+        "body": "hello", "mentions": [], "clientId": "c-1", "createdAtMs": 1000,
+    });
+    let message: Message = serde_json::from_value(earlier).expect("decodes");
+    assert!(message.not_delivered.is_empty());
+    let windowed = json!({"agent": "prn-lead", "limit": "agent.incoming", "untilMs": 60000});
+    assert_eq!(
+        serde_json::from_value::<NotDelivered>(windowed).expect("decodes"),
+        NotDelivered {
+            limit: LimitKind::new("agent.incoming").expect("valid"),
+            until_ms: Some(60_000),
+            ..stopped
+        }
+    );
+
+    // A counter and its key, as a store keeps them.
+    let key = CounterKey {
+        limit: posts,
+        principal: Some(principal("prn-lead")),
+        conversation: None,
+    };
+    assert_eq!(
+        serde_json::to_value(&key).expect("encodes"),
+        json!({"limit": "agent.posts", "principal": "prn-lead"})
+    );
+    assert_eq!(
+        serde_json::to_value(Counter {
+            window_start_ms: 600_000,
+            count: 4
+        })
+        .expect("encodes"),
+        json!({"windowStartMs": 600000, "count": 4})
+    );
+
+    // A log entry names a record. One a newer host wrote of something this
+    // build does not know reads as unknown, and is passed over.
+    let entry = LogEntry {
+        seq: 9,
+        at_ms: 1_000,
+        happened: Happened::Posted {
+            conversation: conversation("general"),
+            seq: 4,
+        },
+    };
+    let document = json!({
+        "seq": 9,
+        "atMs": 1000,
+        "happened": {"what": "posted", "conversation": "general", "seq": 4},
+    });
+    assert_eq!(serde_json::to_value(&entry).expect("encodes"), document);
+    assert_eq!(
+        serde_json::from_value::<LogEntry>(document).expect("decodes"),
+        entry
+    );
+    let left = json!({"what": "left", "conversation": "general", "principal": "prn-theo"});
+    assert_eq!(
+        serde_json::from_value::<Happened>(left).expect("decodes"),
+        Happened::Left {
+            conversation: conversation("general"),
+            principal: principal("prn-theo"),
+        }
+    );
+    let newer = json!({"what": "pinned", "conversation": "general", "seq": 4});
+    let unknown: Happened = serde_json::from_value(newer).expect("decodes");
+    assert_eq!(unknown, Happened::Unknown);
+    assert_eq!(unknown.conversation(), None);
+    // A limit this build does not ask is a name like any other on the
+    // wire, and a name that is none is refused when decoded.
+    assert!(serde_json::from_value::<LimitKind>(json!("agent.naps")).is_ok());
+    assert!(serde_json::from_value::<LimitKind>(json!("Agent Posts")).is_err());
 }

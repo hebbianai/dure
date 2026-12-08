@@ -194,6 +194,7 @@ impl PhoneHubService {
         match operation {
             STATUS => {
                 expect_schema(body)?;
+                self.open_home(hosting);
                 hosting.screen.listen();
                 Ok(status(hosting))
             }
@@ -215,9 +216,12 @@ impl PhoneHubService {
             }
             START_OVER => {
                 let request: StartOverRequest = parse(body)?;
+                self.open_home(hosting);
                 if !matches!(hosting.state, HomeState::Broken(_)) {
                     return Err(BackendDispatchError::from("phone_hub_home_not_broken"));
                 }
+                // It may have broken while its hub was on.
+                hosting.stop_link().await;
                 let begun = self.home.start_over(&hosting.lock, &request.owner_channel);
                 hosting.read(&self.home);
                 begun.map_err(storage_failure)?;
@@ -327,15 +331,23 @@ impl PhoneHubService {
             kept,
             backend,
         };
-        hosting.read(&self.home);
+        self.open_home(&mut hosting);
         hosting.screen.listen();
-        if let HomeState::Hosted(identity) = &hosting.state
+        *self.hosting.lock().await = Some(hosting);
+    }
+
+    /// Read the home, and dial the relay it records if nothing does. The person
+    /// may put a broken one right while this backend runs, and a request may
+    /// fail after it stopped the link or made the home.
+    fn open_home(&self, hosting: &mut Hosting) {
+        hosting.read(&self.home);
+        if !hosting.link.status().running
+            && let HomeState::Hosted(identity) = &hosting.state
             && let Some(record) = &identity.record
             && let Some(endpoint) = record.relay_endpoint.clone()
         {
-            self.start_link(&hosting, identity, endpoint);
+            self.start_link(hosting, identity, endpoint);
         }
-        *self.hosting.lock().await = Some(hosting);
     }
 
     async fn enable(

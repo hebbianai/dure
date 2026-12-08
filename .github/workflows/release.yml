@@ -530,7 +530,7 @@ jobs:
     if: always() && !cancelled() && needs.version.result == 'success' && vars.DURE_RELEASE_LINUX == 'true'
     permissions:
       contents: read
-    uses: ./.github/workflows/linux-desktop.yml
+    uses: ./.github/workflows/linux-desktop-build.yml
     with:
       ref: ${{ needs.version.outputs.release_sha }}
       tauri-config: src-tauri/tauri.beta.conf.json

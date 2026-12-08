@@ -2,8 +2,10 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::read::Listed;
+use super::watch::{Watched, watch};
 use super::{Caller, Host, Refusal};
-use crate::conversation::{Conversation, Message, Range};
+use crate::conversation::{Message, Range};
 use crate::id::{Action, ResourceId};
 use crate::names::action;
 use crate::policy::{Actor, DenyReason, MAX_PAGE, PageRequest, authorized_objects};
@@ -16,7 +18,8 @@ use crate::resource::ResourceRef;
     rename_all_fields = "camelCase"
 )]
 pub enum Query {
-    /// The conversations the caller may read, in id order.
+    /// The conversations the caller may read, in id order, each with what
+    /// the caller has not read there yet.
     Conversations {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after: Option<ResourceId>,
@@ -38,6 +41,11 @@ pub enum Query {
     /// What the caller may do on one resource. A client shows the controls
     /// this lists and no others.
     Granted { resource: ResourceRef },
+    /// What happened after the log entry `after` that the caller may see
+    /// now: at most `limit` entries at a time. A watcher starts at zero and
+    /// continues from the `next` it is given. Only who may read the
+    /// organization watches it.
+    Watch { after: u64, limit: usize },
     /// A query this build does not know.
     #[serde(other)]
     Unsupported,
@@ -46,13 +54,14 @@ pub enum Query {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Answer {
     Conversations {
-        items: Vec<Conversation>,
+        items: Vec<Listed>,
         next: Option<ResourceId>,
         /// Until when the list holds if no relation or standing changes.
         valid_until_ms: Option<i64>,
     },
     Messages(MessagePage),
     Granted(Vec<Action>),
+    Watched(Watched),
 }
 
 /// Messages in sequence order, oldest first.
@@ -87,6 +96,7 @@ pub fn answer(host: &Host<'_>, caller: &Caller, query: &Query) -> Result<Answer,
                 .items
                 .iter()
                 .filter_map(|conversation| host.facts.conversation(&conversation.id))
+                .map(|conversation| host.listed(&actor.principal, conversation))
                 .collect();
             Ok(Answer::Conversations {
                 items,
@@ -132,6 +142,23 @@ pub fn answer(host: &Host<'_>, caller: &Caller, query: &Query) -> Result<Answer,
                 .map(|(action, _)| action.clone())
                 .collect();
             Ok(Answer::Granted(granted))
+        }
+        Query::Watch { after, limit } => {
+            // The log is the organization's: whoever has no place in it
+            // learns nothing from it, not even how much happened.
+            host.allow(
+                &actor,
+                action::of(action::ORGANIZATION_READ),
+                &host.organization_ref(),
+                &caller.context,
+            )?;
+            Ok(Answer::Watched(watch(
+                host,
+                &actor,
+                &caller.context,
+                *after,
+                *limit,
+            )))
         }
         Query::Unsupported => Err(Refusal::Unsupported),
     }

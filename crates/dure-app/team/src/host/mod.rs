@@ -6,22 +6,30 @@
 //! returns the changes to store. It writes nothing itself, so a store applies
 //! a transition's changes in one transaction or not at all.
 
+mod admit;
 mod agents;
 mod asked;
 mod command;
 mod decide;
 mod deliver;
 mod facts;
+mod limits;
+mod log;
 mod membership;
 mod post;
 mod query;
+mod read;
 mod staged;
+mod watch;
 
 pub use command::{Acting, Caller, Change, Command, IdSource, Outcome, Refusal, Reply, Settlement};
 pub use decide::decide;
 pub use deliver::{Deliver, Dispatch, dispatch};
 pub use facts::HostFacts;
+pub use log::{Happened, LogEntry};
 pub use query::{Answer, MessagePage, Query, answer};
+pub use read::{Listed, MAX_MENTIONS_COUNTED};
+pub use watch::{Event, MAX_BEHIND, Sent, Watched};
 
 use crate::id::{Action, OrgId, PrincipalId, ResourceId};
 use crate::names::kind;
