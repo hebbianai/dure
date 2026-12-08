@@ -32,6 +32,9 @@ impl Draft<'_> {
         )?;
         let message = self.message(conversation, seq)?;
         check_reaction(emoji).map_err(Refusal::InvalidReaction)?;
+        if self.holds_secret(actor, emoji) {
+            return Err(Refusal::InvalidReaction("secret"));
+        }
 
         let kind = message
             .reactions

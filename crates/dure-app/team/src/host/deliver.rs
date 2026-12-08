@@ -21,7 +21,8 @@ pub struct Deliver {
 pub enum Dispatch {
     Send(Deliver),
     /// The sender or the agent lost their place since the message was
-    /// posted: nothing is sent, and the delivery is closed.
+    /// posted, or the message was deleted or swept away: nothing is sent,
+    /// and the delivery is closed.
     Cancel(Change),
 }
 
@@ -47,7 +48,13 @@ pub fn dispatch(host: &Host<'_>, delivery: &Delivery, now_ms: i64) -> Dispatch {
         &place,
         &context,
     );
-    if still_reaches && still_seated {
+    // A message deleted or swept away before it was delivered is not
+    // delivered: its text is no longer anyone's to read.
+    let still_there = host
+        .facts
+        .message(&delivery.conversation, delivery.seq)
+        .is_some_and(|message| message.deleted_at_ms.is_none());
+    if still_reaches && still_seated && still_there {
         Dispatch::Send(Deliver {
             organization: host.organization.clone(),
             delivery: delivery.clone(),

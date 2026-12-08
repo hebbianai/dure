@@ -33,6 +33,12 @@ pub enum Event {
         seq: u64,
         reactions: Vec<Reaction>,
     },
+    /// Every message of the conversation up to `through` is gone: whoever
+    /// kept any drops them.
+    Purged {
+        conversation: ResourceId,
+        through: u64,
+    },
     Entered {
         conversation: ResourceId,
         principal: PrincipalId,
@@ -161,6 +167,13 @@ impl Watcher<'_> {
                         reactions: message.reactions,
                     })
             }
+            Happened::Purged {
+                conversation,
+                through,
+            } => self.reads(conversation).then(|| Event::Purged {
+                conversation: conversation.clone(),
+                through: *through,
+            }),
             Happened::Entered {
                 conversation,
                 principal,

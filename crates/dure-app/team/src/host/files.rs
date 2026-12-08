@@ -52,6 +52,9 @@ impl Draft<'_> {
             };
         }
         check_file(name, received).map_err(Refusal::InvalidFile)?;
+        if self.holds_secret(actor, name) {
+            return Err(Refusal::InvalidFile("secret"));
+        }
         if self.host.facts.disk_low() {
             return Err(Refusal::DiskLow);
         }
