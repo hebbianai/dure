@@ -8,6 +8,7 @@ import type { UpstreamSequence } from "./structuredTerminalViewportTransportCont
 interface WriterRetirementOptions {
 	workspaceActive: boolean;
 	hasRetainedInteraction: () => boolean;
+	hasRefusal: () => boolean;
 	replicaRef: RefObject<
 		TerminalViewportFrameReplica<InstalledTerminalViewportFrame>
 	>;
@@ -17,12 +18,14 @@ interface WriterRetirementOptions {
 }
 
 /** Hands a hidden pane's writer over to a `hidden` attachment, but only after
- * its tail, receipts and interactions settle. They can still be open when the
- * Space hides, for example while a quick switch leaves an attach unfinished,
- * so the caller runs the returned check again after each delivery. */
+ * its tail, receipts and interactions settle and no refused input still has to
+ * be shown. They can still be open when the Space hides, for example while a
+ * quick switch leaves an attach unfinished, so the caller runs the returned
+ * check again after each delivery. */
 export function useStructuredTerminalWriterRetirement({
 	workspaceActive,
 	hasRetainedInteraction,
+	hasRefusal,
 	replicaRef,
 	upstreamSequenceRef,
 	attachedObserverRef,
@@ -43,7 +46,8 @@ export function useStructuredTerminalWriterRetirement({
 			Object.values(terminalIntentReceiptPendingKinds(sequence.receipts)).some(
 				Boolean,
 			) ||
-			hasRetainedInteraction()
+			hasRetainedInteraction() ||
+			hasRefusal()
 		) {
 			return;
 		}
@@ -53,6 +57,7 @@ export function useStructuredTerminalWriterRetirement({
 		setAccess("hidden");
 	}, [
 		attachedObserverRef,
+		hasRefusal,
 		hasRetainedInteraction,
 		replicaRef,
 		setAccess,

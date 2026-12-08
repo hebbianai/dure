@@ -98,6 +98,9 @@ export function summarizeEnergy({ points, evidence, plan }) {
     assert.ok(start && end, `energy window ${ordinal} (${mode}) was not bracketed`);
     assert.equal(start.mode, mode, `energy window ${ordinal} ran the wrong mode`);
     assert.equal(end.mode, mode, `energy window ${ordinal} ran the wrong mode`);
+    // A late start capture shortens the sample. Half a window is still a fair
+    // rate; less would count as much as a full one in the mode's mean.
+    assert.ok(end.atMs - start.atMs >= plan.windowMs / 2, `energy window ${ordinal} (${mode}) was captured too late`);
     return { ordinal, mode, seconds: round((end.atMs - start.atMs) / 1000), rates: windowRates(start, end),
       facts: evidence.windows.find((window) => window.ordinal === ordinal)?.facts ?? {} };
   });

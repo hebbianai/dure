@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { assertSameEnergyRun, energyEdge, energyPlan, summarizeEnergy } from "./workspace-energy-evidence.mjs";
 
-const plan = { modes: ["none", "read_only", "semantic"] };
+const plan = { modes: ["none", "read_only", "semantic"], windowMs: 10_000 };
 const member = (role, pid, cpuSeconds, wakeups) => ({
   role, pid, label: role, cpuNs: cpuSeconds * 1e9, idleWakeups: wakeups / 10,
   interruptWakeups: wakeups, startedAt: pid * 1000,
@@ -61,17 +61,19 @@ describe("workspace energy evidence", () => {
   test("fails unless every planned window was bracketed in its mode", () => {
     const start = point(0, "none", "start", 0, 1, 1, 1);
     const end = point(0, "none", "end", 1000, 2, 2, 2);
-    expect(() => summarizeEnergy({ points: [start], evidence, plan: { modes: ["none"] } }))
+    expect(() => summarizeEnergy({ points: [start], evidence, plan: { modes: ["none"], windowMs: 1000 } }))
       .toThrow("window 0 (none) was not bracketed");
-    expect(() => summarizeEnergy({ points: [start, end], evidence, plan: { modes: ["none", "semantic"] } }))
+    expect(() => summarizeEnergy({ points: [start, end], evidence, plan: { modes: ["none", "semantic"], windowMs: 1000 } }))
       .toThrow("window 1 (semantic) was not bracketed");
-    expect(() => summarizeEnergy({ points: [start, end], evidence, plan: { modes: ["semantic"] } }))
+    expect(() => summarizeEnergy({ points: [start, end], evidence, plan: { modes: ["semantic"], windowMs: 1000 } }))
       .toThrow("ran the wrong mode");
     const recycled = { ...end, members: end.members.map((entry) => ({ ...entry, startedAt: entry.startedAt + 1 })) };
-    expect(() => summarizeEnergy({ points: [start, recycled], evidence, plan: { modes: ["none"] } }))
+    expect(() => summarizeEnergy({ points: [start, recycled], evidence, plan: { modes: ["none"], windowMs: 1000 } }))
       .toThrow("QA process changed during the window: app");
+    expect(() => summarizeEnergy({ points: [start, end], evidence, plan: { modes: ["none"], windowMs: 3000 } }))
+      .toThrow("window 0 (none) was captured too late");
     const swapped = { ...end, mode: "semantic" };
-    expect(() => summarizeEnergy({ points: [start, swapped], evidence, plan: { modes: ["none"] } }))
+    expect(() => summarizeEnergy({ points: [start, swapped], evidence, plan: { modes: ["none"], windowMs: 1000 } }))
       .toThrow("ran the wrong mode");
   });
 });
