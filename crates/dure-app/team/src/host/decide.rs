@@ -114,6 +114,7 @@ impl Draft<'_> {
                 thread,
                 body,
                 mentions,
+                attachments,
                 client_id,
             } => {
                 let posting = Posting {
@@ -121,6 +122,7 @@ impl Draft<'_> {
                     thread: *thread,
                     body,
                     mentions,
+                    attachments,
                     client_id,
                 };
                 self.post(&self.host.asked(self.caller)?, &posting)
@@ -139,6 +141,30 @@ impl Draft<'_> {
             Command::Moderate { conversation, seq } => {
                 self.remove(&self.actor()?, conversation, *seq, action::MESSAGE_MODERATE)
             }
+            Command::Upload {
+                conversation,
+                name,
+                received,
+                client_id,
+            } => self.upload(
+                &self.host.asked(self.caller)?,
+                conversation,
+                name,
+                received,
+                client_id,
+            ),
+            Command::React {
+                conversation,
+                seq,
+                emoji,
+                on,
+            } => self.react(
+                &self.host.asked(self.caller)?,
+                conversation,
+                *seq,
+                emoji,
+                *on,
+            ),
             Command::MarkRead { conversation, seq } => {
                 self.mark_read(&self.actor()?, conversation, *seq)
             }
@@ -252,6 +278,19 @@ impl Draft<'_> {
             .facts
             .principal(principal)
             .is_some_and(|facts| facts.kind.is(PrincipalKind::AGENT))
+    }
+
+    /// The conversation `id`, for a caller who may do `name` there. Leave
+    /// is asked before the conversation is looked for: whoever may not is
+    /// told so, whether it exists or not.
+    pub(super) fn conversation_for(
+        &self,
+        actor: &Actor,
+        name: &'static str,
+        id: &ResourceId,
+    ) -> Result<Conversation, Refusal> {
+        self.allow(actor, name, &self.host.conversation_ref(id))?;
+        self.conversation(id)
     }
 
     pub(super) fn conversation(&self, id: &ResourceId) -> Result<Conversation, Refusal> {

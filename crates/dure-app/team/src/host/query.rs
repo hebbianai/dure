@@ -2,11 +2,13 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::files::fetch;
 use super::read::Listed;
 use super::watch::{Watched, watch};
 use super::{Caller, Host, Refusal};
 use crate::conversation::{Message, Range};
-use crate::id::{Action, ResourceId};
+use crate::file::Attachment;
+use crate::id::{Action, AttachmentId, ResourceId};
 use crate::names::action;
 use crate::policy::{Actor, DenyReason, MAX_PAGE, PageRequest, authorized_objects};
 use crate::resource::ResourceRef;
@@ -38,6 +40,13 @@ pub enum Query {
         range: Range,
         limit: usize,
     },
+    /// One file of one message, for the caller to fetch its bytes. A file
+    /// is reached only through a message that carries it.
+    Attachment {
+        conversation: ResourceId,
+        seq: u64,
+        attachment: AttachmentId,
+    },
     /// What the caller may do on one resource. A client shows the controls
     /// this lists and no others.
     Granted { resource: ResourceRef },
@@ -62,6 +71,9 @@ pub enum Answer {
     Messages(MessagePage),
     Granted(Vec<Action>),
     Watched(Watched),
+    /// The file, as the message carries it. The store hands its bytes to
+    /// whoever was answered this.
+    Attachment(Attachment),
 }
 
 /// Messages in sequence order, oldest first.
@@ -131,6 +143,11 @@ pub fn answer(host: &Host<'_>, caller: &Caller, query: &Query) -> Result<Answer,
                 limit,
             ))
         }
+        Query::Attachment {
+            conversation,
+            seq,
+            attachment,
+        } => fetch(host, &actor, caller, conversation, *seq, attachment).map(Answer::Attachment),
         Query::Granted { resource } => {
             let granted = host
                 .policy

@@ -134,12 +134,11 @@ impl Draft<'_> {
         actor: &Actor,
         conversation: &ResourceId,
     ) -> Result<Reply, Refusal> {
-        let found = self.conversation(conversation)?;
+        let found = self.conversation_for(actor, action::CONVERSATION_JOIN, conversation)?;
         if found.kind != ConversationKind::Channel {
             return Err(Refusal::NotAChannel);
         }
         let channel = self.host.conversation_ref(conversation);
-        self.allow(actor, action::CONVERSATION_JOIN, &channel)?;
         if !self.holds(&actor.principal, role::CONVERSATION_MEMBER, &channel) {
             self.admit_member(actor, &channel)?;
         }
@@ -151,12 +150,11 @@ impl Draft<'_> {
         actor: &Actor,
         conversation: &ResourceId,
     ) -> Result<Reply, Refusal> {
-        let found = self.conversation(conversation)?;
+        let found = self.conversation_for(actor, action::CONVERSATION_LEAVE, conversation)?;
         if found.kind != ConversationKind::Channel {
             return Err(Refusal::NotAChannel);
         }
         let channel = self.host.conversation_ref(conversation);
-        self.allow(actor, action::CONVERSATION_LEAVE, &channel)?;
         self.revoke(
             &actor.principal,
             &[role::CONVERSATION_MEMBER, role::CONVERSATION_MODERATOR],
