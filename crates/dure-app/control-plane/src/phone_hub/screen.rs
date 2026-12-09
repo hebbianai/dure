@@ -4,11 +4,12 @@
 //! the backend's runtime root, beside the control-plane socket of the same
 //! generation, and keeps what the screen publishes.
 
+use super::kept_layout::KeptLayout;
 use crate::backend_runtime_root::BackendRuntimeRoot;
 use crate::private_driver_socket::{bind_endpoint, cleanup_socket};
 use crate::{ControlPlaneError, peer_uid};
 use dure_hub_protocol::launch_offer::HubLaunchOffer;
-use dure_phone_hub::layout::{LayoutState, SidebarLayout};
+use dure_phone_hub::layout::SidebarLayout;
 use dure_phone_hub::screen_link::hub::{HubLink, Published};
 use dure_phone_hub::start_agent::LaunchOfferState;
 use dure_phone_hub::terminal_width::TerminalWidths;
@@ -25,15 +26,14 @@ use tokio::task::JoinHandle;
 const ACCEPT_REST: Duration = Duration::from_millis(100);
 
 /// What the screen published, for the phones.
-#[derive(Default)]
 pub(super) struct FromScreen {
-    pub(super) layout: Arc<LayoutState>,
+    kept: Arc<KeptLayout>,
     pub(super) launch: Arc<LaunchOfferState>,
 }
 
 impl Published for FromScreen {
     fn layout(&self, layout: SidebarLayout) {
-        self.layout.set(layout);
+        self.kept.publish(layout);
     }
 
     fn launch_offer(&self, offer: HubLaunchOffer) {
@@ -43,6 +43,7 @@ impl Published for FromScreen {
     /// Only the screen can start an agent. Its layout still says where the
     /// person put each row.
     fn screen_left(&self) {
+        self.kept.screen_left();
         self.launch.clear();
     }
 }
@@ -60,12 +61,20 @@ pub(super) struct ScreenHost {
 }
 
 impl ScreenHost {
-    pub(super) fn new(runtime_root: BackendRuntimeRoot, generation: &str) -> Self {
+    /// The screen's layout goes to `kept`.
+    pub(super) fn new(
+        runtime_root: BackendRuntimeRoot,
+        generation: &str,
+        kept: Arc<KeptLayout>,
+    ) -> Self {
         let digest = format!("{:x}", Sha256::digest(generation.as_bytes()));
         let path = runtime_root
             .durable()
             .join(format!("ph.{}.sock", &digest[..32]));
-        let published = Arc::new(FromScreen::default());
+        let published = Arc::new(FromScreen {
+            kept,
+            launch: Arc::default(),
+        });
         let widths = Arc::new(TerminalWidths::default());
         Self {
             link: HubLink::new(

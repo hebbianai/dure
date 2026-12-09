@@ -1,0 +1,30 @@
+[package]
+name = "dure-team-qa"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "Apache-2.0"
+publish = false
+description = "Scripted team hosts and devices that run the team space's integration scenarios through a real relay"
+
+# QA only. No product links this crate: it holds the scripts that stand on
+# either end of a team connection (a host that says what it is told, a device
+# that sends what it is told), and the scenarios that hold the host under test
+# to the desktop-member contract of #1286.
+[dependencies]
+dure-hub-client = { path = "../dure-hub-client" }
+dure-hub-protocol = { path = "../dure-hub-protocol" }
+# The scripted host's identity: a certificate it registers with the relay and
+# serves TLS under, as the hub makes its own.
+rcgen = { version = "0.14", default-features = false, features = ["ring"] }
+ring = "0.17"
+# `tls12`: a scripted device sends a team hello over TLS 1.2, which a host must
+# answer with silence (contract 3.4), so both ends here can speak it.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+# The scenarios run through a *real* relay: one in this process, with the idle
+# cut shortened so a watch can outlive it in seconds.
+dure-relay = { path = "../dure-relay" }

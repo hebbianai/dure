@@ -15,15 +15,26 @@ export function agentRanAccountIds(
 }
 
 /**
- * The app accounts no Agent ran on through Dure yet. An account the backend
- * never registered launched no Agent there. A backend that does not say
+ * The app accounts no Agent ran on through Dure yet, by each provider's
+ * registry `snapshots`. An account the backend never registered launched no
+ * Agent there. A provider without a snapshot, or whose backend does not say,
  * names none.
  */
 export function accountsWithoutAgentRuns(
-	agentRan: readonly RecoveryProfile[] | null,
-	accounts: readonly Pick<AccountProfile, "id">[],
-): string[] {
-	const ran = agentRanAccountIds(agentRan);
-	if (!ran) return [];
-	return accounts.map((account) => account.id).filter((id) => !ran.has(id));
+	snapshots: readonly {
+		providerId: string;
+		agentRan: readonly RecoveryProfile[] | null;
+	}[],
+	accounts: readonly Pick<AccountProfile, "id" | "provider">[],
+): ReadonlySet<string> {
+	return new Set(
+		snapshots.flatMap(({ providerId, agentRan }) => {
+			const ran = agentRanAccountIds(agentRan);
+			if (!ran) return [];
+			return accounts
+				.filter((account) => account.provider === providerId)
+				.map((account) => account.id)
+				.filter((id) => !ran.has(id));
+		}),
+	);
 }

@@ -62,3 +62,14 @@ impl super::roundtrip::RoundTrip for HubFileDiffResult {
         Self::refused(String::new(), "The desktop client did not return the patch")
     }
 }
+
+/// The answer as it crosses the screen link, in the codec the phone reads.
+impl super::screen_link::ScreenKind for HubFileDiffResult {
+    fn encode_answer(&self) -> Result<Vec<u8>, dure_hub_protocol::frame::FrameError> {
+        dure_hub_protocol::file_diff::encode(self)
+    }
+
+    fn read_answer(reader: &mut impl std::io::Read) -> Option<Self> {
+        dure_hub_protocol::file_diff::read(reader).ok()
+    }
+}

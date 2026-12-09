@@ -73,6 +73,15 @@ impl DraftText {
         self.chars
     }
 
+    /// The text, when it is one whole character: a single key typed.
+    #[must_use]
+    pub(super) fn single_character(&self) -> Option<&str> {
+        if self.chars != 1 {
+            return None;
+        }
+        std::str::from_utf8(&self.head).ok()
+    }
+
     /// Appends text written after it.
     pub(super) fn append(&mut self, text: DraftText) {
         for byte in text.head {

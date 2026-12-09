@@ -37,7 +37,7 @@
 //!
 //! It answers with the screen's text once `expect` is on it, stays attached
 //! for `holdMs`, and then leaves: `detach` says so to the session, `vanish`
-//! closes the connection without a word, like a phone that lost its network.
+//! closes the connection without a word, as when the phone app is killed.
 
 use dure_hub_protocol::frame;
 use dure_hub_protocol::hello::{HubHelloAck, HubRequest};

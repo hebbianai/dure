@@ -7,16 +7,21 @@
 
 use super::backend_hub::{BackendHub, BackendHubError, BackendHubStatus};
 use super::commands::HubState;
+use super::desktop_host::TransportBackend;
+use super::linked::LinkedRoundTrips;
 use super::phones::DEFAULT_RELAY_ENDPOINT;
+use super::screen_answers::ScreenAnswers;
 use crate::dure_backend_coordinator::{DureBackendCoordinator, ManagedBackendCoordinatorHandle};
 use dure_phone_hub::app_host::app_data::AppData;
 use dure_phone_hub::app_host::task::{AppEffects, HandOverError, HostTask, OnEnd};
 use dure_phone_hub::app_host::{self, Action, AppFacts, HostState, ScreenAddress};
+use dure_phone_hub::catalog::HubCatalogEntry;
 use dure_phone_hub::screen_link::screen::{self, Address, Answers, Attachment};
 use dure_phone_hub::terminal_width::{self, Snapshot};
 use std::future::Future;
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
+use std::time::Duration;
 use tauri::{AppHandle, Emitter as _, Manager as _};
 
 /// Start the task that owns this app's phone connection. Everything that asks
@@ -227,8 +232,18 @@ fn attach(
         channel,
         &address.generation,
         Arc::new(Screen {
-            app: app.clone(),
-            number,
+            round_trips: LinkedRoundTrips::of(app, &state),
+            reached: ScreenAnswers {
+                layout: Arc::clone(&state.layout),
+                chats: Arc::new(TransportBackend { app: app.clone() }),
+                widths: {
+                    let app = app.clone();
+                    Box::new(move |widths| {
+                        let shown = app.state::<HubState>().screen.widths_are(number, widths);
+                        show_widths(&app, shown);
+                    })
+                },
+            },
         }),
         {
             let app = app.clone();
@@ -246,26 +261,34 @@ fn attach(
     Ok(attachment)
 }
 
-/// This app as the screen of one attachment.
+/// This app as the screen of one attachment: what its main window answers, and
+/// what it reaches over SSH.
 struct Screen {
-    app: AppHandle,
-    number: u64,
+    round_trips: LinkedRoundTrips,
+    reached: ScreenAnswers,
 }
 
 impl Answers for Screen {
     fn serves(&self) -> Vec<String> {
-        Vec::new()
+        let mut serves = self.reached.serves();
+        serves.extend(self.round_trips.serves().map(str::to_string));
+        serves
     }
 
-    fn answer(&self, _serves: &str, _stream: UnixStream) {}
+    fn answer(&self, serves: &str, stream: UnixStream) {
+        if self.round_trips.serves().any(|kind| kind == serves) {
+            self.round_trips.answer(serves, stream);
+        } else {
+            self.reached.answer(serves, stream);
+        }
+    }
+
+    fn remote_rows(&self, host_id: &str, within: Duration) -> Result<Vec<HubCatalogEntry>, String> {
+        self.reached.remote_rows(host_id, within)
+    }
 
     fn terminal_widths(&self, snapshot: Snapshot) {
-        let shown = self
-            .app
-            .state::<HubState>()
-            .screen
-            .widths_are(self.number, snapshot);
-        show_widths(&self.app, shown);
+        self.reached.terminal_widths(snapshot);
     }
 }
 
@@ -279,7 +302,15 @@ fn show_widths(app: &AppHandle, widths: Option<Snapshot>) {
 mod tests {
     use super::super::backend_hub::script::status;
     use super::*;
+    use dure_hub_protocol::{frame, HubGitStatusResult};
+    use dure_phone_hub::agent_chat::{BackendFailure, ChatBackend, ChatChanges};
+    use dure_phone_hub::roundtrip::RoundTrip as _;
+    use dure_phone_hub::screen_link::wire::{
+        self, RemoteAttachAnswer, RemoteAttachRequest, RoundTripRequest,
+    };
+    use dure_phone_hub::screen_link::ScreenKind as _;
     use serde_json::json;
+    use std::io::Write as _;
 
     fn failed(code: &str) -> BackendHubError {
         BackendHubError::Failed {
@@ -324,6 +355,84 @@ mod tests {
         ] {
             assert_eq!(heard(Err(error.clone())), expected, "{error:?}");
         }
+    }
+
+    /// No question reaches either half's other end here: there is no main window,
+    /// and the app shows no server.
+    struct NoBackend;
+
+    impl ChatBackend for NoBackend {
+        fn request(
+            &self,
+            _: &str,
+            _: &str,
+            _: serde_json::Value,
+            _: Duration,
+        ) -> Result<serde_json::Value, BackendFailure> {
+            Err(BackendFailure::deadline_exceeded())
+        }
+
+        fn subscribe(
+            &self,
+            _: &str,
+            _: serde_json::Value,
+            _: Duration,
+        ) -> Result<ChatChanges, BackendFailure> {
+            Err(BackendFailure::deadline_exceeded())
+        }
+    }
+
+    /// The hub asks for what `serves` names, and each question is answered by the
+    /// half of the app that knows: its main window, or what it reaches over SSH.
+    #[test]
+    fn the_hub_is_answered_by_the_main_window_and_by_what_the_app_reaches() {
+        let app = tauri::test::mock_app();
+        let screen = Screen {
+            round_trips: LinkedRoundTrips::of(app.handle(), &HubState::default()),
+            reached: ScreenAnswers {
+                layout: Arc::default(),
+                chats: Arc::new(NoBackend),
+                widths: Box::new(|_| {}),
+            },
+        };
+        let ask = |serves: &str, question: &[u8]| {
+            assert!(
+                screen.serves().iter().any(|kind| kind == serves),
+                "{serves}"
+            );
+            let (mut hub, stream) = UnixStream::pair().unwrap();
+            hub.write_all(question).unwrap();
+            screen.answer(serves, stream);
+            hub
+        };
+
+        let question = RoundTripRequest {
+            answer_within_ms: 3_000,
+            request: json!({}),
+        };
+        let question = frame::encode(&question, wire::MAX_REQUEST_BYTES).unwrap();
+        let mut answered = ask(HubGitStatusResult::PREFIX, &question);
+        assert_eq!(
+            HubGitStatusResult::read_answer(&mut answered),
+            Some(HubGitStatusResult::undeliverable())
+        );
+
+        let question = RemoteAttachRequest {
+            host_id: "gone".into(),
+            writable: true,
+            within_ms: 3_000,
+        };
+        let question = frame::encode(&question, wire::MAX_REQUEST_BYTES).unwrap();
+        let mut answered = ask(wire::REMOTE_ATTACH, &question);
+        let answer: RemoteAttachAnswer =
+            frame::read(&mut answered, wire::MAX_REQUEST_BYTES).unwrap();
+        let detail = "Dure does not show this server right now".to_string();
+        assert_eq!(answer, RemoteAttachAnswer::Refused { detail });
+        assert!(screen
+            .serves()
+            .iter()
+            .any(|kind| kind == wire::CHAT_REQUEST));
+        assert!(screen.serves().iter().any(|kind| kind == wire::CHAT_WATCH));
     }
 
     /// Only the hub's own refusal has a reason to show the person, and waits for

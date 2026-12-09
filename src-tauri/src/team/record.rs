@@ -1,0 +1,2154 @@
+//! What this device keeps about each team organization it belongs to: who
+//! the host is, which key everything is checked against, who this device is
+//! there, and how far it has read.
+//!
+//! This is trusted state (contract D0, 2.2). The pins are set once, when the
+//! device joins or creates the organization, and never change after; only
+//! the progress moves. Every record is sealed (`seal.rs`), and one whose
+//! seal does not hold opens no keys, so the app signs nothing for it and
+//! deletes nothing on its account. A record this build can't read is
+//! reported, never skipped: losing it loses the workspace on this device.
+//!
+//! Records are filed under a name the app makes, never under the `OrgId`,
+//! which a host chooses.
+
+use std::fmt;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use dure_team::id::{DeviceId, KeystoreClass, OrgId, PrincipalId};
+use dure_team::identity::{KeyUses, LogHead, PublicKey, Seen};
+use ring::rand::{SecureRandom, SystemRandom};
+use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
+
+use super::keys::{KeysError, OrganizationKeys};
+use super::keystore::{Class, Item, Keystore, KeystoreError};
+use super::seal::{Covered, Seal, Unsealed};
+
+/// The file format's own version. Another one is left as it is.
+const VERSION: u32 = 3;
+
+/// The versions this build reads. A record of version 2 has no `seen`: what
+/// it read as nothing seen. A build that writes 2 does not read 3, so it
+/// never writes a record without what this one saw.
+const READABLE: [u32; 2] = [2, VERSION];
+
+/// The most a record file is read for: the contract's largest frame.
+const MAX_RECORD_BYTES: u64 = 4 * 1024 * 1024;
+
+/// The most a sweep mark is read for: a generation's digits.
+const MAX_MARK_BYTES: u64 = 32;
+
+/// One organization this device belongs to.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Joined {
+    pub organization: OrgId,
+    pub host: Host,
+    /// The person key of whoever created the organization: the root of
+    /// everything this device verifies there. A member pins it from the
+    /// invite link, the creator at create.
+    pub root_key: PublicKey,
+    /// Who this device's person is in the organization.
+    pub principal: PrincipalId,
+    /// This device, as the host named it.
+    pub device: DeviceId,
+    pub person_key: PublicKey,
+    pub device_key: PublicKey,
+    /// Where the two private keys are kept, as the device certificate says.
+    pub keystore_class: KeystoreClass,
+    pub progress: Progress,
+}
+
+/// Where the organization's host is reached, and the certificate that proves
+/// it is that host.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Host {
+    /// The relay both ends dial, as `host:port`.
+    pub relay_endpoint: String,
+    /// The name the host registered with that relay.
+    pub server_id: String,
+    /// The SHA-256 of the host's certificate, as `SHA256:<43 characters>`.
+    pub fingerprint: String,
+}
+
+/// What moves while the device takes part.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Progress {
+    /// What it knows of how often its device key proved itself.
+    pub uses: KeyUses,
+    /// How often the host's count showed the key used somewhere else. It
+    /// only rises: the app says so once, and keeps the record (D0 3.2).
+    pub noticed: u64,
+    /// How many of those the person was told.
+    pub told: u64,
+    /// What this app has seen of the organization's membership, in every
+    /// log it read (D0 4.1). It only grows, and it is read with every log
+    /// the app reads from then on.
+    pub seen: Seen,
+    /// The newest entry of the log this app followed. A host whose log does
+    /// not reach it, or has another entry there, shows less than this app
+    /// saw: its reading is not the log's end.
+    pub head: LogHead,
+}
+
+impl Default for Progress {
+    fn default() -> Self {
+        Self {
+            uses: KeyUses::default(),
+            noticed: 0,
+            told: 0,
+            seen: Seen::default(),
+            head: LogHead::START,
+        }
+    }
+}
+
+impl Progress {
+    /// Uses somewhere else that the person was not told of yet.
+    pub fn untold(&self) -> u64 {
+        self.noticed.saturating_sub(self.told)
+    }
+}
+
+impl Joined {
+    /// A record this keystore can keep: its keys are kept here, and it
+    /// names a host and two different keys.
+    fn check(&self, keystore: &Keystore) -> Result<(), RecordError> {
+        let host = &self.host;
+        if host.relay_endpoint.is_empty() || host.server_id.is_empty() {
+            return Err(RecordError::Invalid("host"));
+        }
+        if !dure_hub_protocol::fingerprint::is_fingerprint(&host.fingerprint) {
+            return Err(RecordError::Invalid("fingerprint"));
+        }
+        if self.person_key == self.device_key {
+            return Err(RecordError::Invalid("keys"));
+        }
+        if Class::named(&self.keystore_class) != Some(keystore.class()) {
+            return Err(RecordError::Invalid("keystoreClass"));
+        }
+        Ok(())
+    }
+}
+
+/// A record whose seal held when it was read or written. Only
+/// [`Organizations`] makes one, and only one opens the keys it names.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Kept {
+    id: String,
+    generation: u64,
+    joined: Joined,
+}
+
+impl Kept {
+    /// The name this app filed the record under.
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn joined(&self) -> &Joined {
+        &self.joined
+    }
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub enum RecordError {
+    /// This device already holds the organization.
+    Exists,
+    /// This device has no record of it.
+    Missing,
+    /// Another version of Dure wrote it. It stays as it is.
+    Version(u32),
+    /// It was kept under another keystore class than this build's. Checking
+    /// it would read another build's keystore item, so it is not read.
+    OtherBuild,
+    /// The trusted state failed its check: the record was changed, or put
+    /// back from an older copy, or its seal is gone.
+    Tampered,
+    /// The file names another record than the one it is filed as.
+    Misplaced,
+    /// A field no host or device could have given.
+    Invalid(&'static str),
+    /// Not a record this version reads.
+    Unreadable(String),
+    Keystore(KeystoreError),
+    Io(String),
+}
+
+impl fmt::Display for RecordError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Exists => formatter.write_str("this device already holds the organization"),
+            Self::Missing => formatter.write_str("this device has no record of the organization"),
+            Self::Version(version) => {
+                write!(
+                    formatter,
+                    "the record is of version {version}, which this Dure doesn't read"
+                )
+            }
+            Self::OtherBuild => formatter.write_str("the record was made by another build of Dure"),
+            Self::Tampered => formatter.write_str("the workspace's trusted state failed its check"),
+            Self::Misplaced => formatter.write_str("the record is filed under another name"),
+            Self::Invalid(field) => write!(formatter, "the record's {field} is not valid"),
+            Self::Unreadable(error) | Self::Io(error) => formatter.write_str(error),
+            Self::Keystore(error) => error.fmt(formatter),
+        }
+    }
+}
+
+impl std::error::Error for RecordError {}
+
+fn io(error: impl fmt::Display) -> RecordError {
+    RecordError::Io(error.to_string())
+}
+
+fn unreadable(error: impl fmt::Display) -> RecordError {
+    RecordError::Unreadable(error.to_string())
+}
+
+/// Whether the device keeps a record, or has forgotten it. A forget is a
+/// generation of the record like any write, under the seal, so nothing but
+/// the app's own decision makes it drop one.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum State {
+    Kept,
+    /// What is left of it is dropped by the next write.
+    Forgotten,
+}
+
+impl State {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Kept => "kept",
+            Self::Forgotten => "forgotten",
+        }
+    }
+}
+
+/// The file as written. Its version comes first, so another version is known
+/// before anything else in it is read. `joined` stays the bytes the seal
+/// covers.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Saved {
+    version: u32,
+    id: String,
+    generation: u64,
+    state: State,
+    joined: Box<RawValue>,
+    /// The seal's tag over `joined` and `state`, as this generation of this
+    /// record.
+    seal: String,
+}
+
+/// A record whose seal held, in the state its file says.
+struct Opened {
+    kept: Kept,
+    state: State,
+}
+
+/// Where one record is, where its next generation waits, and its mark: its
+/// seals may be swept once it has no file. A record is marked while it has a
+/// seal and may have no file: from before an add makes its seal until its
+/// staged file is written, and while a forgotten record is dropped.
+struct Files {
+    current: PathBuf,
+    next: PathBuf,
+    mark: PathBuf,
+}
+
+#[derive(Clone, Copy)]
+enum Lock {
+    Read,
+    Write,
+}
+
+/// The records of one app home, sealed in its keystore.
+///
+/// A write is staged beside its record, sealed with a new item of the next
+/// generation; then the item of the generation before is deleted; then the
+/// staged file takes the record's place. That deletion is when the write
+/// happens. Before it the record is the older file; after it only the staged
+/// one holds, and the next read finishes the write before anything reads the
+/// record. So no older copy holds once a write has happened, whatever stops
+/// in between. Forgetting a record is such a write too.
+///
+/// One write at a time, also across processes: a lock file in the
+/// directory orders them, and reads wait for a write to end.
+#[derive(Clone, Debug)]
+pub struct Organizations {
+    directory: PathBuf,
+    keystore: Keystore,
+}
+
+impl Organizations {
+    pub fn new(app_root: &Path, keystore: Keystore) -> Self {
+        Self {
+            directory: app_root.join("team").join("organizations"),
+            keystore,
+        }
+    }
+
+    /// Where the records are.
+    pub(super) fn directory(&self) -> &Path {
+        &self.directory
+    }
+
+    /// Keeps the record of an organization this device just joined or
+    /// created. An organization it already holds is never replaced: its id
+    /// is the host's choice, and the keys made for it stay with the first.
+    pub fn add(&self, joined: Joined) -> Result<Kept, RecordError> {
+        joined.check(&self.keystore)?;
+        let _lock = self.lock(Lock::Write)?;
+        self.tidy();
+        if self.holds(&joined.organization)? {
+            return Err(RecordError::Exists);
+        }
+        let kept = next(new_id()?, 1, &joined)?;
+        let files = self.files(&kept.id)?;
+        self.mark(&files, kept.generation)?;
+        crash_point("marked");
+        if let Err(error) = self.stage(&kept, State::Kept) {
+            self.unstage(&kept);
+            return Err(error);
+        }
+        // It has a file from here: the next write would keep it anyway.
+        let _ = remove(&files.mark);
+        crash_point("added");
+        self.place(&kept);
+        Ok(kept)
+    }
+
+    /// Every record this device keeps, in the order of their names. One
+    /// that can't be read, or fails its check, is in the list as its error.
+    pub fn list(&self) -> Result<Vec<Result<Kept, RecordError>>, RecordError> {
+        let Some(_lock) = self.lock(Lock::Read)? else {
+            return Ok(Vec::new());
+        };
+        Ok(self
+            .ids()?
+            .iter()
+            .filter_map(|id| kept(self.read(id)))
+            .collect())
+    }
+
+    /// The record of `organization`, compared byte for byte. A record that
+    /// fails its check is that error if one of its files names the
+    /// organization.
+    pub fn find(&self, organization: &OrgId) -> Result<Option<Kept>, RecordError> {
+        let Some(_lock) = self.lock(Lock::Read)? else {
+            return Ok(None);
+        };
+        for id in self.ids()? {
+            match kept(self.read(&id)) {
+                Some(Ok(kept)) if kept.joined.organization == *organization => {
+                    return Ok(Some(kept));
+                }
+                Some(Err(error)) if self.names(&id, organization)? => return Err(error),
+                _ => {}
+            }
+        }
+        Ok(None)
+    }
+
+    /// The keys a record names, if this build keeps keys of their class.
+    pub fn keys(&self, kept: &Kept) -> Result<OrganizationKeys, KeysError> {
+        let joined = &kept.joined;
+        OrganizationKeys::open(
+            &self.keystore,
+            &joined.keystore_class,
+            joined.person_key,
+            joined.device_key,
+        )
+    }
+
+    /// Changes how far the device has come, from the record as it is kept
+    /// now and under the lock, so two changes are never one lost in the
+    /// other. The pins stay as they were added. Gives the record as written
+    /// and what `change` returned.
+    pub fn update_progress<T>(
+        &self,
+        kept: &Kept,
+        change: impl FnOnce(&mut Progress) -> T,
+    ) -> Result<(Kept, T), RecordError> {
+        let _lock = self.lock(Lock::Write)?;
+        self.tidy();
+        let current = self.open(&kept.id)?;
+        let mut joined = current.joined;
+        let changed = change(&mut joined.progress);
+        let next = next(current.id, current.generation + 1, &joined)?;
+        self.write(&next, State::Kept, current.generation)?;
+        self.place(&next);
+        Ok((next, changed))
+    }
+
+    /// Forgets the record and deletes what is left of it, its keys first.
+    /// Only a record whose seal holds is forgotten: trusted state that fails
+    /// its check drops nothing. A record that is not there is `Missing`.
+    pub fn forget(&self, kept: &Kept) -> Result<(), RecordError> {
+        self.forget_with(kept, |_| {})
+    }
+
+    /// As [`Self::forget`], with `change` made to the record's progress in
+    /// the same sealed write: what the reading that decided it had seen is
+    /// kept together with the decision, before anything is dropped.
+    pub fn forget_with(
+        &self,
+        kept: &Kept,
+        change: impl FnOnce(&mut Progress),
+    ) -> Result<(), RecordError> {
+        let _lock = self.lock(Lock::Write)?;
+        self.tidy();
+        let mut current = self.open(&kept.id)?;
+        change(&mut current.joined.progress);
+        let before = current.generation;
+        let forgotten = Kept {
+            generation: before + 1,
+            ..current
+        };
+        self.write(&forgotten, State::Forgotten, before)?;
+        self.place(&forgotten);
+        // Forgotten from here; if dropping what is left stops, the next
+        // write does it.
+        let _ = self.drop_forgotten(&forgotten);
+        Ok(())
+    }
+
+    /// Stages `next` in `state` and makes the write happen, by deleting the
+    /// seal of `before`. The seal was read a moment ago: if it is not there
+    /// to delete now, something else took it, and the older file may still
+    /// hold where it went.
+    fn write(&self, next: &Kept, state: State, before: u64) -> Result<(), RecordError> {
+        if let Err(error) = self.stage(next, state) {
+            self.unstage(next);
+            return Err(error);
+        }
+        if let Err(error) = Seal::delete(&self.keystore, &next.id, before) {
+            self.unstage(next);
+            return Err(RecordError::Keystore(error));
+        }
+        crash_point("committed");
+        Ok(())
+    }
+
+    /// Finishes, under the write lock, what a stopped drop or add left: the
+    /// keys and files of forgotten records, and marked seals. The app does
+    /// it once as it starts, so that no private key of a forgotten record
+    /// waits in the keystore for some later write. Makes nothing where no
+    /// record was ever kept.
+    pub fn tidy_at_start(&self) -> Result<(), RecordError> {
+        if absent(&self.directory)? {
+            return Ok(());
+        }
+        let _lock = self.lock(Lock::Write)?;
+        self.tidy();
+        Ok(())
+    }
+
+    /// What every write does first, and nothing depends on: drops what is
+    /// left of forgotten records, then sweeps the marked records that have
+    /// no file, which a stopped add or drop leaves.
+    fn tidy(&self) {
+        for id in self.ids().unwrap_or_default() {
+            if let Ok(Opened {
+                kept,
+                state: State::Forgotten,
+            }) = self.read(&id)
+            {
+                let _ = self.drop_forgotten(&kept);
+            }
+        }
+        for id in self.marked().unwrap_or_default() {
+            let _ = self.sweep(&id);
+        }
+    }
+
+    /// Marks a record whose seals may be swept once it has no file, with the
+    /// generation to sweep where the store can't list them.
+    fn mark(&self, files: &Files, generation: u64) -> Result<(), RecordError> {
+        // Written beside it and renamed over it, which replaces whatever is
+        // there without opening it: a pipe would wait for a reader.
+        let mut file = tempfile::Builder::new()
+            .prefix(".mark.")
+            .suffix(".tmp")
+            .tempfile_in(&self.directory)
+            .map_err(io)?;
+        file.write_all(generation.to_string().as_bytes())
+            .map_err(io)?;
+        file.persist(&files.mark).map_err(|error| io(error.error))?;
+        sync_directory(&self.directory)
+    }
+
+    /// Deletes the files of a forgotten record, then its seal, marked so
+    /// that a stop in between leaves nothing the next write does not sweep.
+    fn drop_forgotten(&self, forgotten: &Kept) -> Result<(), RecordError> {
+        let files = self.files(&forgotten.id)?;
+        // The keys first, while the forgotten record still says they go: a
+        // drop that stops here is made again by the next write.
+        for key in [&forgotten.joined.person_key, &forgotten.joined.device_key] {
+            self.keystore
+                .remove(Item::Key(key))
+                .map_err(RecordError::Keystore)?;
+        }
+        crash_point("keys dropped");
+        self.mark(&files, forgotten.generation)?;
+        remove(&files.next)?;
+        remove(&files.current)?;
+        let _ = sync_directory(&self.directory);
+        crash_point("dropped");
+        Seal::remove(&self.keystore, &forgotten.id, forgotten.generation)
+            .map_err(RecordError::Keystore)?;
+        remove(&files.mark)
+    }
+
+    /// Sweeps a marked record: one with no file loses its seals, every one
+    /// the store lists, or else the one its mark names. One with a file
+    /// keeps everything but the mark: a mark is no reason to drop a record.
+    fn sweep(&self, id: &str) -> Result<(), RecordError> {
+        let files = self.files(id)?;
+        if absent(&files.current)? && absent(&files.next)? {
+            let listed = self.keystore.seals().map_err(RecordError::Keystore)?;
+            let mark = read_bounded(&files.mark, MAX_MARK_BYTES).ok();
+            for generation in to_sweep(id, listed, mark.as_deref()) {
+                Seal::remove(&self.keystore, id, generation).map_err(RecordError::Keystore)?;
+            }
+        }
+        remove(&files.mark)?;
+        let _ = sync_directory(&self.directory);
+        Ok(())
+    }
+
+    /// The record `id` as it is kept: a forgotten one is not.
+    fn open(&self, id: &str) -> Result<Kept, RecordError> {
+        match self.read(id)? {
+            Opened {
+                kept,
+                state: State::Kept,
+            } => Ok(kept),
+            Opened {
+                state: State::Forgotten,
+                ..
+            } => Err(RecordError::Missing),
+        }
+    }
+
+    /// The record `id` as it is now. A staged generation that holds is the
+    /// newest one: its write is finished before it is read, and until that
+    /// succeeds the record is the error. A staged file that does not hold was
+    /// undone, or is not this app's, and the record is its own file.
+    fn read(&self, id: &str) -> Result<Opened, RecordError> {
+        let files = self.files(id)?;
+        match self.open_file(&files.next, id) {
+            Ok(next) => self.finish(&next.kept, &files).map(|()| next),
+            Err(_) => self.open_file(&files.current, id),
+        }
+    }
+
+    /// Reads one file and checks its seal before anything in it is used.
+    fn open_file(&self, path: &Path, id: &str) -> Result<Opened, RecordError> {
+        #[derive(Deserialize)]
+        struct Version {
+            version: u32,
+        }
+        let bytes = match read_bounded(path, MAX_RECORD_BYTES) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Err(RecordError::Missing);
+            }
+            Err(error) => return Err(io(error)),
+        };
+        let Version { version } = serde_json::from_slice(&bytes).map_err(unreadable)?;
+        if !READABLE.contains(&version) {
+            return Err(RecordError::Version(version));
+        }
+        let saved: Saved = serde_json::from_slice(&bytes).map_err(unreadable)?;
+        if saved.id != id {
+            return Err(RecordError::Misplaced);
+        }
+        let joined: Joined = serde_json::from_str(saved.joined.get()).map_err(unreadable)?;
+        // Another build's seal is another build's item: reading it could
+        // make the system ask whether this build may.
+        if Class::named(&joined.keystore_class) != Some(self.keystore.class()) {
+            return Err(RecordError::OtherBuild);
+        }
+        let seal =
+            Seal::read(&self.keystore, id, saved.generation).map_err(|error| match error {
+                Unsealed::Broken => RecordError::Tampered,
+                Unsealed::Keystore(error) => RecordError::Keystore(error),
+            })?;
+        let covered = Covered {
+            version: saved.version,
+            record: id,
+            generation: saved.generation,
+            state: saved.state.as_str(),
+            body: saved.joined.get().as_bytes(),
+        };
+        if !seal.holds(covered, &saved.seal) {
+            return Err(RecordError::Tampered);
+        }
+        joined.check(&self.keystore)?;
+        Ok(Opened {
+            kept: Kept {
+                id: saved.id,
+                generation: saved.generation,
+                joined,
+            },
+            state: saved.state,
+        })
+    }
+
+    /// Writes `kept` in `state` beside its record, sealed with a new item of
+    /// its generation. The caller takes it back if this fails.
+    fn stage(&self, kept: &Kept, state: State) -> Result<(), RecordError> {
+        let seal =
+            Seal::add(&self.keystore, &kept.id, kept.generation).map_err(RecordError::Keystore)?;
+        crash_point("sealed");
+        let body = serde_json::to_string(&kept.joined).map_err(io)?;
+        let covered = Covered {
+            version: VERSION,
+            record: &kept.id,
+            generation: kept.generation,
+            state: state.as_str(),
+            body: body.as_bytes(),
+        };
+        let saved = Saved {
+            version: VERSION,
+            id: kept.id.clone(),
+            generation: kept.generation,
+            state,
+            seal: seal.tag(covered),
+            joined: RawValue::from_string(body).map_err(io)?,
+        };
+        let mut bytes = serde_json::to_vec_pretty(&saved).map_err(io)?;
+        bytes.push(b'\n');
+        // Never written larger than it may be read.
+        if bytes.len() as u64 > MAX_RECORD_BYTES {
+            return Err(RecordError::Invalid("size"));
+        }
+        // On Unix, created readable by this account only.
+        let mut file = tempfile::Builder::new()
+            .prefix(".joined.")
+            .suffix(".tmp")
+            .tempfile_in(&self.directory)
+            .map_err(io)?;
+        file.write_all(&bytes)
+            .and_then(|()| file.as_file().sync_all())
+            .map_err(io)?;
+        // Only a staged file that does not hold is ever here to replace: a
+        // write reads the record, which finishes one that does, first.
+        file.persist(self.files(&kept.id)?.next)
+            .map_err(|error| io(error.error))?;
+        sync_directory(&self.directory)?;
+        crash_point("staged");
+        Ok(())
+    }
+
+    /// Takes back a staged write that did not happen: its file, then its
+    /// item. An item that stays is replaced by the record's next write, or,
+    /// for an add, swept by the write after.
+    fn unstage(&self, kept: &Kept) {
+        if let Ok(files) = self.files(&kept.id) {
+            let _ = remove(&files.next);
+        }
+        let _ = Seal::remove(&self.keystore, &kept.id, kept.generation);
+    }
+
+    /// The staged file takes the record's place. The write has happened, so
+    /// if this fails the next read does it.
+    fn place(&self, kept: &Kept) {
+        if let Ok(files) = self.files(&kept.id) {
+            if std::fs::rename(&files.next, &files.current).is_ok() {
+                crash_point("placed");
+                let _ = sync_directory(&self.directory);
+            }
+        }
+    }
+
+    /// Finishes the write of a staged generation that holds. Until the item
+    /// before it is gone the older file holds too, and until the staged file
+    /// has taken its place a later write could not stage beside it.
+    fn finish(&self, next: &Kept, files: &Files) -> Result<(), RecordError> {
+        if next.generation > 1 {
+            Seal::remove(&self.keystore, &next.id, next.generation - 1)
+                .map_err(RecordError::Keystore)?;
+        }
+        crash_point("finished");
+        match std::fs::rename(&files.next, &files.current) {
+            Ok(()) => {
+                let _ = sync_directory(&self.directory);
+                Ok(())
+            }
+            // Another reader finished it first.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(io(error)),
+        }
+    }
+
+    fn holds(&self, organization: &OrgId) -> Result<bool, RecordError> {
+        for id in self.ids()? {
+            if self.names(&id, organization)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whether either file of `id` names `organization`, whatever else is in
+    /// it and whether or not its seal holds.
+    fn names(&self, id: &str, organization: &OrgId) -> Result<bool, RecordError> {
+        #[derive(Deserialize)]
+        struct Peek {
+            joined: Named,
+        }
+        #[derive(Deserialize)]
+        struct Named {
+            organization: String,
+        }
+        let files = self.files(id)?;
+        Ok([files.current, files.next].iter().any(|path| {
+            read_bounded(path, MAX_RECORD_BYTES)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Peek>(&bytes).ok())
+                .is_some_and(|peek| {
+                    peek.joined.organization.as_bytes() == organization.as_str().as_bytes()
+                })
+        }))
+    }
+
+    /// The names of the records in this home, each once, in order: those
+    /// with a record file or a staged one.
+    fn ids(&self) -> Result<Vec<String>, RecordError> {
+        self.names_with(&["json", "next"])
+    }
+
+    /// The records marked to be swept once they have no file.
+    fn marked(&self) -> Result<Vec<String>, RecordError> {
+        self.names_with(&["sweep"])
+    }
+
+    /// The record names that have a file with one of `extensions`.
+    fn names_with(&self, extensions: &[&str]) -> Result<Vec<String>, RecordError> {
+        let entries = match std::fs::read_dir(&self.directory) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(io(error)),
+        };
+        let mut ids = std::collections::BTreeSet::new();
+        for entry in entries {
+            let path = PathBuf::from(entry.map_err(io)?.file_name());
+            let id = path.file_stem().and_then(|stem| stem.to_str());
+            let extension = path.extension().and_then(|extension| extension.to_str());
+            if let (Some(id), Some(extension)) = (id, extension) {
+                if is_id(id) && extensions.contains(&extension) {
+                    ids.insert(id.to_string());
+                }
+            }
+        }
+        Ok(ids.into_iter().collect())
+    }
+
+    fn files(&self, id: &str) -> Result<Files, RecordError> {
+        if !is_id(id) {
+            return Err(RecordError::Misplaced);
+        }
+        let file = |extension| self.directory.join(format!("{id}.{extension}"));
+        Ok(Files {
+            current: file("json"),
+            next: file("next"),
+            mark: file("sweep"),
+        })
+    }
+
+    /// Holds the directory's lock until dropped: shared to read, exclusive
+    /// to write. A home with no records has nothing to read and gives no
+    /// lock.
+    fn lock(&self, lock: Lock) -> Result<Option<std::fs::File>, RecordError> {
+        if matches!(lock, Lock::Read) && absent(&self.directory)? {
+            return Ok(None);
+        }
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.create(&self.directory).map_err(io)?;
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            // Not through a link, and not waiting on what another program
+            // put there in its place.
+            options
+                .mode(0o600)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        let file = options.open(self.directory.join(".lock")).map_err(io)?;
+        if !file.metadata().map_err(io)?.is_file() {
+            return Err(io("the lock is not a regular file"));
+        }
+        match lock {
+            Lock::Read => fs2::FileExt::lock_shared(&file),
+            Lock::Write => fs2::FileExt::lock_exclusive(&file),
+        }
+        .map_err(io)?;
+        Ok(Some(file))
+    }
+}
+
+/// A record as `list` gives it: one that is forgotten is not given at all.
+fn kept(opened: Result<Opened, RecordError>) -> Option<Result<Kept, RecordError>> {
+    match opened {
+        Ok(Opened {
+            kept,
+            state: State::Kept,
+        }) => Some(Ok(kept)),
+        Ok(Opened {
+            state: State::Forgotten,
+            ..
+        }) => None,
+        Err(error) => Some(Err(error)),
+    }
+}
+
+/// `joined` as generation `generation` of record `id`, as it reads back: a
+/// hello still waiting is kept as one that went unanswered, since it never
+/// will be once the app has quit.
+fn next(id: String, generation: u64, joined: &Joined) -> Result<Kept, RecordError> {
+    let body = serde_json::to_vec(joined).map_err(io)?;
+    Ok(Kept {
+        id,
+        generation,
+        joined: serde_json::from_slice(&body).map_err(io)?,
+    })
+}
+
+/// The generations to sweep of a record with no file: every one the store
+/// lists, or else the one its mark names.
+fn to_sweep(id: &str, listed: Option<Vec<(String, u64)>>, mark: Option<&[u8]>) -> Vec<u64> {
+    match listed {
+        Some(seals) => seals
+            .into_iter()
+            .filter(|(record, _)| record == id)
+            .map(|(_, generation)| generation)
+            .collect(),
+        None => mark
+            .and_then(|mark| std::str::from_utf8(mark).ok())
+            .and_then(|text| text.trim().parse().ok())
+            .into_iter()
+            .collect(),
+    }
+}
+
+/// Whether nothing is at `path`. Any doubt is not nothing.
+fn absent(path: &Path) -> Result<bool, RecordError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(error) => Err(io(error)),
+    }
+}
+
+/// Reads at most `limit` bytes of a regular file of this app's: not a link,
+/// and not a pipe or device another program put there to stall a read under
+/// the lock, which the open does not wait on either.
+fn read_bounded(path: &Path, limit: u64) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(
+        &mut options,
+        libc::O_NOFOLLOW | libc::O_NONBLOCK,
+    );
+    let file = options.open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(std::io::Error::other("not a regular file"));
+    }
+    if metadata.len() > limit {
+        return Err(std::io::Error::other("larger than a record can be"));
+    }
+    let mut bytes = Vec::new();
+    file.take(limit).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// Deletes a file. One that is already gone is deleted.
+fn remove(path: &Path) -> Result<(), RecordError> {
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(io(error)),
+        _ => Ok(()),
+    }
+}
+
+/// Where a test stops a write as a crash would: nothing after it runs, and
+/// nothing is undone. It does nothing outside tests.
+fn crash_point(point: &'static str) {
+    #[cfg(test)]
+    tests::crash_at(point);
+    #[cfg(not(test))]
+    let _ = point;
+}
+
+/// A new name for a record: 16 random bytes in lowercase hex.
+fn new_id() -> Result<String, RecordError> {
+    let mut bytes = [0_u8; 16];
+    SystemRandom::new()
+        .fill(&mut bytes)
+        .map_err(|_| io("the system's random generator failed"))?;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+fn is_id(id: &str) -> bool {
+    id.len() == 32
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+/// Makes a rename or a removal in `directory` survive a crash.
+fn sync_directory(directory: &Path) -> Result<(), RecordError> {
+    #[cfg(unix)]
+    std::fs::File::open(directory)
+        .and_then(|directory| directory.sync_all())
+        .map_err(io)?;
+    #[cfg(not(unix))]
+    let _ = directory;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsStr;
+
+    use dure_team::identity::Use;
+
+    use super::super::keys::test_key as key;
+    use super::super::keystore::{test_file_store, Build, Item};
+    use super::*;
+
+    fn joined(organization: &str) -> Joined {
+        Joined {
+            organization: OrgId::new(organization).unwrap(),
+            host: Host {
+                relay_endpoint: "relay.example:443".into(),
+                server_id: "server-1".into(),
+                fingerprint: format!("SHA256:{}", "A".repeat(43)),
+            },
+            root_key: key(1),
+            principal: PrincipalId::new("prn-theo").unwrap(),
+            device: DeviceId::new("mdev-theo1").unwrap(),
+            person_key: key(2),
+            device_key: key(3),
+            keystore_class: Class::File.name(),
+            progress: Progress::default(),
+        }
+    }
+
+    /// A QA root with its file store, and the records of that home.
+    fn home() -> (tempfile::TempDir, Organizations) {
+        let (temporary, keystore) = test_file_store();
+        let organizations = Organizations::new(temporary.path(), keystore);
+        (temporary, organizations)
+    }
+
+    fn file(organizations: &Organizations, kept: &Kept) -> PathBuf {
+        organizations.files(kept.id()).unwrap().current
+    }
+
+    fn staged(organizations: &Organizations, kept: &Kept) -> PathBuf {
+        organizations.files(kept.id()).unwrap().next
+    }
+
+    fn only(organizations: &Organizations) -> Result<Kept, RecordError> {
+        let mut listed = organizations.list().unwrap();
+        assert_eq!(listed.len(), 1);
+        listed.remove(0)
+    }
+
+    fn holds(organizations: &Organizations, kept: &Kept, generation: u64) -> bool {
+        Seal::read(&organizations.keystore, kept.id(), generation).is_ok()
+    }
+
+    fn at(noticed: u64) -> Progress {
+        Progress {
+            noticed,
+            ..Progress::default()
+        }
+    }
+
+    /// Moves the record's count of uses noticed to `noticed`.
+    fn advance(
+        organizations: &Organizations,
+        kept: &Kept,
+        noticed: u64,
+    ) -> Result<Kept, RecordError> {
+        organizations
+            .update_progress(kept, |progress| progress.noticed = noticed)
+            .map(|(kept, ())| kept)
+    }
+
+    type Hook = (&'static str, Box<dyn FnOnce()>);
+
+    thread_local! {
+        static HOOK: std::cell::RefCell<Option<Hook>> = const { std::cell::RefCell::new(None) };
+    }
+
+    /// Runs the hook set for `point`, once.
+    pub(super) fn crash_at(point: &'static str) {
+        let hook =
+            HOOK.with_borrow_mut(|hook| hook.take_if(|(at, _)| *at == point).map(|(_, run)| run));
+        if let Some(run) = hook {
+            run();
+        }
+    }
+
+    /// Runs `run` with `hook` run when it reaches `point`.
+    fn hooked(point: &'static str, hook: impl FnOnce() + 'static, run: impl FnOnce()) {
+        HOOK.set(Some((point, Box::new(hook))));
+        run();
+        HOOK.set(None);
+    }
+
+    /// Runs `run` as if the app stopped at `point`; says whether it got
+    /// there.
+    fn stopping_at(point: &'static str, run: impl FnOnce()) -> bool {
+        HOOK.set(Some((point, Box::new(|| panic!("the app stopped here")))));
+        let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).is_err();
+        HOOK.set(None);
+        stopped
+    }
+
+    /// Changes one field of the file's record, as another program could.
+    fn change(path: &Path, field: &str, value: serde_json::Value) {
+        let mut saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        saved["joined"][field] = value;
+        std::fs::write(path, serde_json::to_vec(&saved).unwrap()).unwrap();
+    }
+
+    /// The next generation staged and not yet written, as a write stopped
+    /// before the item of the generation before was deleted.
+    fn stopped_before_the_write(organizations: &Organizations, kept: &Kept, noticed: u64) -> Kept {
+        let joined = Joined {
+            progress: at(noticed),
+            ..kept.joined.clone()
+        };
+        let next = next(kept.id.clone(), kept.generation + 1, &joined).unwrap();
+        organizations.stage(&next, State::Kept).unwrap();
+        next
+    }
+
+    #[test]
+    fn a_record_is_added_once_and_read_back_whole() {
+        let (_temporary, organizations) = home();
+        let harbor = joined("org-harbor");
+        assert_eq!(organizations.find(&harbor.organization), Ok(None));
+        let kept = organizations.add(harbor.clone()).unwrap();
+        assert_eq!(kept.joined(), &harbor);
+        assert_eq!(only(&organizations), Ok(kept.clone()));
+        assert_eq!(
+            organizations.find(&harbor.organization),
+            Ok(Some(kept.clone()))
+        );
+
+        // The same organization again, with other keys, replaces nothing.
+        let again = Joined {
+            device_key: key(9),
+            ..joined("org-harbor")
+        };
+        assert_eq!(organizations.add(again), Err(RecordError::Exists));
+        assert_eq!(only(&organizations), Ok(kept));
+    }
+
+    #[test]
+    fn a_record_that_fails_its_check_still_holds_its_organization() {
+        let (_temporary, organizations) = home();
+        let kept = organizations.add(joined("org-harbor")).unwrap();
+        change(
+            &file(&organizations, &kept),
+            "rootKey",
+            serde_json::json!(key(9).to_string()),
+        );
+        assert_eq!(only(&organizations), Err(RecordError::Tampered));
+        assert_eq!(
+            organizations.add(joined("org-harbor")),
+            Err(RecordError::Exists)
+        );
+    }
+
+    #[test]
+    fn a_record_is_filed_under_a_name_the_app_made() {
+        let (_temporary, organizations) = home();
+        let first = organizations.add(joined("org-harbor")).unwrap();
+        let second = organizations.add(joined("ORG-HARBOR")).unwrap();
+        for kept in [&first, &second] {
+            assert!(is_id(kept.id()));
+            let name = file(&organizations, kept);
+            assert_eq!(name.file_stem(), Some(OsStr::new(kept.id())));
+            assert!(!name.to_string_lossy().to_lowercase().contains("harbor"));
+        }
+        assert_ne!(first.id(), second.id());
+        assert_eq!(organizations.list().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn progress_moves_the_generation_and_the_pins_stay() {
+        let (_temporary, organizations) = home();
+        let harbor = joined("org-harbor");
+        let kept = organizations.add(harbor.clone()).unwrap();
+
+        let mut uses = KeyUses::default();
+        let hello = uses.send();
+        assert_eq!(uses.opened(hello, 1), Use::Own);
+        let _waiting = uses.send();
+        let (next, ()) = organizations
+            .update_progress(&kept, |progress| {
+                *progress = Progress {
+                    noticed: 42,
+                    uses,
+                    ..Progress::default()
+                }
+            })
+            .unwrap();
+        assert_eq!(next.generation, 2);
+        assert_eq!(next.joined().progress.noticed, 42);
+        assert_eq!(
+            Joined {
+                progress: harbor.progress.clone(),
+                ..next.joined().clone()
+            },
+            harbor
+        );
+        assert_eq!(only(&organizations), Ok(next.clone()));
+        assert!(!holds(&organizations, &kept, 1));
+        assert!(!staged(&organizations, &kept).exists());
+
+        // A hello that was under way when the app quit still explains a use.
+        let mut uses = only(&organizations).unwrap().joined().progress.uses;
+        let hello = uses.send();
+        assert_eq!(uses.opened(hello, 3), Use::Own);
+    }
+
+    #[test]
+    fn an_older_copy_put_back_fails_its_check() {
+        let (_temporary, organizations) = home();
+        let kept = organizations.add(joined("org-harbor")).unwrap();
+        let path = file(&organizations, &kept);
+        let older = std::fs::read(&path).unwrap();
+        let next = advance(&organizations, &kept, 7).unwrap();
+        let newer = std::fs::read(&path).unwrap();
+        std::fs::write(&path, &older).unwrap();
+        assert_eq!(only(&organizations), Err(RecordError::Tampered));
+        assert_eq!(
+            organizations.find(&kept.joined().organization),
+            Err(RecordError::Tampered)
+        );
+        // Nor as a staged file beside the record.
+        std::fs::write(&path, &newer).unwrap();
+        std::fs::write(staged(&organizations, &kept), &older).unwrap();
+        assert_eq!(only(&organizations), Ok(next));
+    }
+
+    #[test]
+    fn a_write_stopped_before_it_happened_is_finished_or_never_was() {
+        // Staged, and the item before not yet deleted: both files hold.
+        let (_temporary, organizations) = home();
+        let kept = organizations.add(joined("org-harbor")).unwrap();
+        let next = stopped_before_the_write(&organizations, &kept, 5);
+        assert_eq!(only(&organizations), Ok(next.clone()));
+        assert!(!holds(&organizations, &kept, 1));
+        assert!(!staged(&organizations, &kept).exists());
+        // Now the older file is an older copy.
+        assert_eq!(advance(&organizations, &next, 6).unwrap().generation, 3);
+
+        // The staged file taken away before reading: the write never was.
+        let (_temporary, organizations) = home();
+        let kept = organizations.add(joined("org-harbor")).unwrap();
+        stopped_before_the_write(&organizations, &kept, 5);
+        std::fs::remove_file(staged(&organizations, &kept)).unwrap();
+        assert_eq!(only(&organizations), Ok(kept));
+    }
+
+    #[test]
+    fn a_write_that_happened_and_stopped_is_finished_by_reading() {
+        let (_temporary, organizations) = home();
+        let kept = organizations.add(joined("org-harbor")).unwrap();
+        let next = stopped_before_the_write(&organizations, &kept, 5);
+        Seal::remove(&organizations.keystore, kept.id(), 1).unwrap();
+        assert_eq!(only(&organizations), Ok(next.clone()));
+        assert!(!staged(&organizations, &kept).exists());
+
+        // Taking the staged file away then leaves nothing that holds.
+        let (_temporary, organizations) = home();
+        let kept = organizations.add(joined("org-harbor")).unwrap();
+        stopped_before_the_write(&organizations, &kept, 5);
+        Seal::remove(&organizations.keystore, kept.id(), 1).unwrap();
+        std::fs::remove_file(staged(&organizations, &kept)).unwrap();
+        assert_eq!(only(&organizations), Err(RecordError::Tampered));
+    }
+
+    #[test]
+    fn a_write_cut_short_before_staging_is_made_again() {
+        let (_temporary, organizations) = home();
+        let kept = organizations.add(joined("org-harbor")).unwrap();
+        // The next generation's item is there, and no file has it.
+        Seal::add(&organizations.keystore, kept.id(), 2).unwrap();
+        assert_eq!(only(&organizations), Ok(kept.clone()));
+        let next = advance(&organizations, &kept, 3).unwrap();
+        assert_eq!(only(&organizations), Ok(next));
+    }
+
+    #[test]
+    fn writes_from_two_places_at_once_keep_one_record() {
+        let (_temporary, organizations) = home();
+        let kept = organizations.add(joined("org-harbor")).unwrap();
+        std::thread::scope(|scope| {
+            for writer in 0..2_u64 {
+                let (organizations, kept) = (organizations.clone(), kept.clone());
+                scope.spawn(move || {
+                    for _ in 0..10 {
+                        organizations
+                            .update_progress(&kept, |progress| progress.noticed += 1 + writer)
+                            .unwrap();
+                        organizations.list().unwrap().remove(0).unwrap();
+                    }
+                });
+            }
+        });
+        let last = only(&organizations).unwrap();
+        assert_eq!(last.generation, 21);
+        // No change was lost in another.
+        assert_eq!(last.joined().progress.noticed, 10 + 20);
+        for generation in 1..21 {
+            assert!(!holds(&organizations, &kept, generation), "{generation}");
+        }
+    }
+
+    #[test]
+    fn a_changed_record_fails_its_check() {
+        for (field, value) in [
+            ("rootKey", serde_json::json!(key(9).to_string())),
+            ("deviceKey", serde_json::json!(key(9).to_string())),
+            ("principal", serde_json::json!("prn-mallory")),
+            (
+                "host",
+                serde_json::json!({
+                    "relayEndpoint": "relay.other:443",
+                    "serverId": "server-1",
+                    "fingerprint": format!("SHA256:{}", "A".repeat(43)),
+                }),
+            ),
+            (
+                "progress",
+                serde_json::json!({ "uses": { "counted": 9, "unanswered": 0 }, "noticed": 0, "told": 0 }),
+            ),
+        ] {
+            let (_temporary, organizations) = home();
+            let kept = organizations.add(joined("org-harbor")).unwrap();
+            change(&file(&organizations, &kept), field, value);
+            assert_eq!(only(&organizations), Err(RecordError::Tampered), "{field}");
+        }
+
+        // The seal covers the bytes as kept: the same record spelled
+        // another way is not the record that was sealed.
+        let (_temporary, organizations) = home();
+        let kept = organizations.add(joined("org-harbor")).unwrap();
+        let path = file(&organizations, &kept);
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(
+            &path,
+            text.replacen("\"organization\":", "\"organization\" :", 1),
+        )
+        .unwrap();
+        assert_eq!(only(&organizations), Err(RecordError::Tampered));
+    }
+
+    #[test]
+    fn a_key_under_which_anyone_can_sign_does_not_load() {
+        // The order-1 key, and the same point spelled with y = p + 1.
+        for weak in [
+            format!("01{}", "00".repeat(31)),
+            format!("ee{}7f", "ff".repeat(30)),
+        ] {
+            for field in ["rootKey", "personKey", "deviceKey"] {
+                let (_temporary, organizations) = home();
+                let kept = organizations.add(joined("org-harbor")).unwrap();
+                change(&file(&organizations, &kept), field, serde_json::json!(weak));
+                let error = only(&organizations).unwrap_err();
+                assert!(
+                    matches!(error, RecordError::Unreadable(_)),
+                    "{field}: {error:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_deleted_or_replaced_seal_fails_its_check() {
+        let (_temporary, organizations) = home();
+        let kept = organizations.add(joined("org-harbor")).unwrap();
+        let item = Item::Seal {
+            record: kept.id(),
+            generation: 1,
+        };
+        organizations.keystore.remove(item).unwrap();
+        assert_eq!(only(&organizations), Err(RecordError::Tampered));
+
+        // Another key under the seal's name, as another program could put
+        // there on a class that does not bind items to the app.
+        let mut content = [5_u8; 40];
+        content[32..].copy_from_slice(&1_u64.to_be_bytes());
+        organizations.keystore.add(item, &content).unwrap();
+        assert_eq!(only(&organizations), Err(RecordError::Tampered));
+    }
+
+    #[test]
+    fn a_record_that_fails_its_check_opens_no_keys_and_is_not_forgotten() {
+        let (_temporary, organizations) = home();
+        let kept = organizations.add(joined("org-harbor")).unwrap();
+        let path = file(&organizations, &kept);
+        change(&path, "rootKey", serde_json::json!(key(9).to_string()));
+        // `keys` takes a `Kept`, and no checked record is to be had.
+        assert_eq!(only(&organizations), Err(RecordError::Tampered));
+        assert_eq!(organizations.forget(&kept), Err(RecordError::Tampered));
+        assert!(path.exists());
+        assert!(holds(&organizations, &kept, 1));
+    }
+
+    #[test]
+    fn a_record_of_another_build_is_not_read() {
+        let (temporary, organizations) = home();
+        organizations.add(joined("org-harbor")).unwrap();
+        // The same home, opened by a build without the file store. Its
+        // system store is not touched: on a machine without one, reading
+        // would fail as `Keystore(Unavailable)`.
+        let system = Keystore::choose(
+            temporary.path(),
+            None,
+            None,
+            Build {
+                debug: true,
+                system: Class::OsUnbound,
+                bound_keychain: None,
+            },
+        )
+        .unwrap();
+        let other = Organizations::new(temporary.path(), system);
+        assert_eq!(only(&other), Err(RecordError::OtherBuild));
+    }
+
+    #[test]
+    fn a_forgotten_record_and_its_seals_are_gone() {
+        let (_temporary, organizations) = home();
+        let kept = organizations.add(joined("org-harbor")).unwrap();
+        let next = advance(&organizations, &kept, 1).unwrap();
+        // A write cut short left the generation after it.
+        Seal::add(&organizations.keystore, kept.id(), 3).unwrap();
+        // A stale `Kept` forgets the record as it is now.
+        organizations.forget(&kept).unwrap();
+        assert_eq!(organizations.forget(&kept), Err(RecordError::Missing));
+        assert_eq!(organizations.list(), Ok(Vec::new()));
+        assert!(std::fs::read_dir(&organizations.directory)
+            .unwrap()
+            .all(|entry| entry.unwrap().file_name() == ".lock"));
+        for generation in 1..=3 {
+            assert!(!holds(&organizations, &kept, generation), "{generation}");
+        }
+        assert_eq!(advance(&organizations, &next, 2), Err(RecordError::Missing));
+        // The organization can be added again.
+        organizations.add(joined("org-harbor")).unwrap();
+    }
+
+    #[test]
+    fn a_forget_seals_its_change_and_a_drop_cut_short_takes_the_keys_as_the_app_starts() {
+        let (_temporary, organizations) = home();
+        let keys = super::super::keys::OrganizationKeys::generate(&organizations.keystore).unwrap();
+        let kept = organizations
+            .add(Joined {
+                person_key: *keys.person(),
+                device_key: *keys.device(),
+                ..joined("org-harbor")
+            })
+            .unwrap();
+        let staged = staged(&organizations, &kept);
+
+        // The app stops once the forgetting is written, before anything is
+        // dropped.
+        assert!(stopping_at("committed", || {
+            let _ = organizations.forget_with(&kept, |progress| progress.noticed = 7);
+        }));
+        let written: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&staged).unwrap()).unwrap();
+        assert_eq!(written["state"], "forgotten");
+        assert_eq!(written["joined"]["progress"]["noticed"], 7);
+        assert!(organizations
+            .keystore
+            .read(Item::Key(keys.person()))
+            .is_ok());
+
+        // The app starts again: what is left goes, the keys first, with no
+        // other write.
+        organizations.tidy_at_start().unwrap();
+        for key in [keys.person(), keys.device()] {
+            assert_eq!(
+                organizations.keystore.read(Item::Key(key)).err(),
+                Some(KeystoreError::Missing)
+            );
+        }
+        assert!(organizations
+            .find(&OrgId::new("org-harbor").unwrap())
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn tidying_at_start_makes_nothing_where_no_record_was_kept() {
+        let (_temporary, organizations) = home();
+        organizations.tidy_at_start().unwrap();
+        assert!(!organizations.directory().exists());
+    }
+
+    #[test]
+    fn a_record_that_is_not_there_is_not_forgotten() {
+        let (temporary, organizations) = home();
+        let kept = organizations.add(joined("org-harbor")).unwrap();
+        let kept = advance(&organizations, &kept, 1).unwrap();
+        let away = temporary.path().join("away.json");
+        std::fs::rename(file(&organizations, &kept), &away).unwrap();
+        assert_eq!(organizations.forget(&kept), Err(RecordError::Missing));
+        // Nothing was deleted, so the record put back still holds, and is
+        // forgotten when it is there.
+        assert!(holds(&organizations, &kept, 2));
+        std::fs::rename(&away, file(&organizations, &kept)).unwrap();
+        assert_eq!(only(&organizations), Ok(kept.clone()));
+        organizations.forget(&kept).unwrap();
+        assert_eq!(organizations.list(), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn a_write_stopped_at_any_step_never_lets_an_older_copy_hold() {
+        for point in ["sealed", "staged", "committed", "placed"] {
+            let (_temporary, organizations) = home();
+            let kept = organizations.add(joined("org-harbor")).unwrap();
+            let older = std::fs::read(file(&organizations, &kept)).unwrap();
+            assert!(stopping_at(point, || {
+                let _ = advance(&organizations, &kept, 9);
+            }));
+            let now = only(&organizations).unwrap();
+            assert!(!staged(&organizations, &kept).exists(), "{point}");
+            if now.generation == 2 {
+                // The write happened: the older copy, put back, does not.
+                assert_eq!(now.joined().progress.noticed, 9, "{point}");
+                std::fs::write(file(&organizations, &kept), &older).unwrap();
+                assert_eq!(only(&organizations), Err(RecordError::Tampered), "{point}");
+            } else {
+                // It never did: the record is as it was, and writes go on.
+                assert_eq!(now, kept, "{point}");
+                assert_eq!(advance(&organizations, &now, 9).unwrap().generation, 2);
+            }
+        }
+    }
+
+    /// The records that have a seal in this home's keystore.
+    fn sealed(organizations: &Organizations) -> Vec<String> {
+        let seals = organizations.keystore.seals().unwrap().unwrap();
+        let mut records: Vec<_> = seals.into_iter().map(|(record, _)| record).collect();
+        records.dedup();
+        records
+    }
+
+    fn no_seals(organizations: &Organizations, id: &str) -> bool {
+        !sealed(organizations).iter().any(|record| record == id)
+    }
+
+    #[test]
+    fn an_add_stopped_at_any_step_leaves_one_record_or_none() {
+        for (point, holds) in [
+            ("marked", false),
+            ("sealed", false),
+            ("staged", true),
+            ("added", true),
+            ("placed", true),
+        ] {
+            let (_temporary, organizations) = home();
+            assert!(stopping_at(point, || {
+                let _ = organizations.add(joined("org-harbor"));
+            }));
+            let left = organizations.marked().unwrap();
+            assert_eq!(
+                left.len(),
+                usize::from(point != "added" && point != "placed")
+            );
+            // Joining again: a record that holds is kept, and the seal of
+            // one that never had a file is swept away.
+            let again = organizations.add(joined("org-harbor"));
+            if holds {
+                assert_eq!(again, Err(RecordError::Exists), "{point}");
+            } else {
+                assert!(again.is_ok(), "{point}");
+                assert!(no_seals(&organizations, &left[0]), "{point}");
+            }
+            assert!(organizations.marked().unwrap().is_empty(), "{point}");
+            assert!(only(&organizations).is_ok(), "{point}");
+        }
+    }
+
+    #[test]
+    fn a_record_with_a_file_keeps_its_seals() {
+        let (_temporary, organizations) = home();
+        let live = organizations.add(joined("org-live")).unwrap();
+        let broken = organizations.add(joined("org-broken")).unwrap();
+        change(
+            &file(&organizations, &broken),
+            "rootKey",
+            serde_json::json!(key(9).to_string()),
+        );
+        // A staged file alone is a file too.
+        let staged_only = organizations.add(joined("org-staged")).unwrap();
+        std::fs::rename(
+            file(&organizations, &staged_only),
+            staged(&organizations, &staged_only),
+        )
+        .unwrap();
+        // Marks another program made: a record with a file keeps its seals.
+        for kept in [&live, &broken, &staged_only] {
+            let files = organizations.files(kept.id()).unwrap();
+            std::fs::write(files.mark, b"1").unwrap();
+        }
+        organizations.add(joined("org-other")).unwrap();
+        assert!(organizations.marked().unwrap().is_empty());
+        assert_eq!(
+            organizations.find(&live.joined().organization),
+            Ok(Some(live.clone()))
+        );
+        assert_eq!(
+            organizations.find(&broken.joined().organization),
+            Err(RecordError::Tampered)
+        );
+        for kept in [&live, &broken] {
+            assert!(holds(&organizations, kept, 1));
+        }
+        assert_eq!(
+            organizations.find(&staged_only.joined().organization),
+            Ok(Some(staged_only))
+        );
+    }
+
+    /// The QA store's file of each seal of record `id`.
+    fn seal_files(temporary: &tempfile::TempDir, id: &str) -> Vec<PathBuf> {
+        let directory = temporary.path().join("qa/.dure/team/qa-keys");
+        let suffix = format!(".seal.{id}.");
+        std::fs::read_dir(directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.to_string_lossy().contains(&suffix))
+            .collect()
+    }
+
+    #[test]
+    fn a_marked_record_with_a_staged_file_that_does_not_hold_keeps_its_seals() {
+        let (_temporary, organizations) = home();
+        let kept = organizations.add(joined("org-harbor")).unwrap();
+        let files = organizations.files(kept.id()).unwrap();
+        std::fs::rename(&files.current, &files.next).unwrap();
+        change(
+            &files.next,
+            "rootKey",
+            serde_json::json!(key(9).to_string()),
+        );
+        std::fs::write(&files.mark, b"1").unwrap();
+        organizations.add(joined("org-other")).unwrap();
+        assert!(holds(&organizations, &kept, 1));
+        assert!(!files.mark.exists());
+    }
+
+    #[test]
+    fn what_to_sweep_is_what_the_store_lists_or_else_what_the_mark_names() {
+        let listed = vec![
+            ("a".to_string(), 1),
+            ("b".to_string(), 2),
+            ("a".to_string(), 3),
+        ];
+        assert_eq!(to_sweep("a", Some(listed), Some(b"9")), vec![1, 3]);
+        assert_eq!(
+            to_sweep("a", Some(Vec::new()), Some(b"9")),
+            Vec::<u64>::new()
+        );
+        assert_eq!(to_sweep("a", None, Some(b"7\n")), vec![7]);
+        assert_eq!(to_sweep("a", None, Some(b"seven")), Vec::<u64>::new());
+        assert_eq!(to_sweep("a", None, None), Vec::<u64>::new());
+    }
+
+    #[test]
+    fn a_sweep_that_fails_blocks_no_write() {
+        let (temporary, organizations) = home();
+        assert!(stopping_at("sealed", || {
+            let _ = organizations.add(joined("org-stopped"));
+        }));
+        let stopped = organizations.marked().unwrap().remove(0);
+        // Its seal can't be deleted now.
+        for seal in seal_files(&temporary, &stopped) {
+            std::fs::remove_file(&seal).unwrap();
+            std::fs::create_dir_all(seal.join("in-the-way")).unwrap();
+        }
+        organizations.add(joined("org-other")).unwrap();
+        // Tried again by the next write, once it can be.
+        assert_eq!(organizations.marked().unwrap(), vec![stopped.clone()]);
+        for seal in seal_files(&temporary, &stopped) {
+            std::fs::remove_dir_all(&seal).unwrap();
+        }
+        organizations.add(joined("org-third")).unwrap();
+        assert!(organizations.marked().unwrap().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_or_an_endless_file_in_place_of_a_record_stalls_nothing() {
+        let (_temporary, organizations) = home();
+        let live = organizations.add(joined("org-live")).unwrap();
+        let pipe = organizations
+            .directory
+            .join(format!("{}.json", "a".repeat(32)));
+        let path = std::ffi::CString::new(pipe.to_str().unwrap()).unwrap();
+        // SAFETY: a valid C string and an ordinary mode.
+        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+        let huge = organizations
+            .directory
+            .join(format!("{}.json", "c".repeat(32)));
+        std::fs::File::create(&huge)
+            .unwrap()
+            .set_len(MAX_RECORD_BYTES + 1)
+            .unwrap();
+
+        let (done, finished) = std::sync::mpsc::channel();
+        let worker = organizations.clone();
+        std::thread::spawn(move || {
+            let added = worker.add(joined("org-other")).is_ok();
+            let listed = worker.list().unwrap();
+            let _ = done.send((added, listed));
+        });
+        let (added, listed) = finished
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .expect("nothing waits on a pipe or reads an endless file");
+        assert!(added);
+        assert!(listed.contains(&Ok(live)));
+        assert_eq!(listed.iter().filter(|record| record.is_err()).count(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_bounded_read_takes_only_a_regular_file_of_its_size() {
+        let temporary = tempfile::tempdir().unwrap();
+        let at = |name: &str| temporary.path().join(name);
+        std::fs::write(at("file"), b"12345").unwrap();
+        assert_eq!(read_bounded(&at("file"), 5).unwrap(), b"12345");
+        assert!(read_bounded(&at("file"), 4).is_err());
+        std::os::unix::fs::symlink(at("file"), at("link")).unwrap();
+        assert!(read_bounded(&at("link"), 5).is_err());
+        let pipe = std::ffi::CString::new(at("pipe").to_str().unwrap()).unwrap();
+        // SAFETY: a valid C string and an ordinary mode.
+        assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+        // A pipe with no writer opens at once and reads nothing; it is
+        // still no record.
+        assert!(read_bounded(&at("pipe"), 5).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_or_a_link_in_place_of_a_mark_or_the_lock_stalls_nothing() {
+        let (temporary, organizations) = home();
+        let kept = organizations.add(joined("org-harbor")).unwrap();
+        // A forget stopped once decided: the next write marks the record
+        // before dropping it, where another program put a pipe.
+        assert!(stopping_at("placed", || {
+            let _ = organizations.forget(&kept);
+        }));
+        let fifo = |path: &Path| {
+            let path = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+            // SAFETY: a valid C string and an ordinary mode.
+            assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+        };
+        fifo(&organizations.files(kept.id()).unwrap().mark);
+
+        let (done, finished) = std::sync::mpsc::channel();
+        let worker = organizations.clone();
+        std::thread::spawn(move || {
+            let _ = done.send(worker.add(joined("org-other")).is_ok());
+        });
+        let added = finished
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .expect("nothing waits on a pipe in place of a mark");
+        assert!(added);
+        assert!(no_seals(&organizations, kept.id()));
+
+        // The lock replaced by a pipe or by a link: refused, at once.
+        let lock = organizations.directory.join(".lock");
+        std::fs::remove_file(&lock).unwrap();
+        fifo(&lock);
+        assert!(matches!(organizations.list(), Err(RecordError::Io(_))));
+        std::fs::remove_file(&lock).unwrap();
+        let elsewhere = temporary.path().join("elsewhere");
+        std::os::unix::fs::symlink(&elsewhere, &lock).unwrap();
+        assert!(matches!(organizations.list(), Err(RecordError::Io(_))));
+        assert!(!elsewhere.exists());
+    }
+
+    #[test]
+    fn a_forgotten_record_is_not_open_to_writes() {
+        let (_temporary, organizations) = home();
+        let kept = organizations.add(joined("org-harbor")).unwrap();
+        assert!(stopping_at("placed", || {
+            let _ = organizations.forget(&kept);
+        }));
+        // Before any write drops what is left of it.
+        assert_eq!(
+            organizations.open(kept.id()).map(|_| ()),
+            Err(RecordError::Missing)
+        );
+    }
+
+    #[test]
+    fn forgetting_one_record_finishes_a_stopped_forget_of_another() {
+        let (_temporary, organizations) = home();
+        let first = organizations.add(joined("org-first")).unwrap();
+        let second = organizations.add(joined("org-second")).unwrap();
+        assert!(stopping_at("committed", || {
+            let _ = organizations.forget(&first);
+        }));
+        organizations.forget(&second).unwrap();
+        assert!(no_seals(&organizations, first.id()));
+        assert!(!file(&organizations, &first).exists());
+    }
+
+    #[test]
+    fn a_forget_stopped_at_any_step_is_finished_by_the_next_write() {
+        for (point, decided) in [
+            ("sealed", false),
+            // Staged and sealed: like any write, reading finishes it.
+            ("staged", true),
+            ("committed", true),
+            ("placed", true),
+            ("dropped", true),
+        ] {
+            let (_temporary, organizations) = home();
+            let other = organizations.add(joined("org-other")).unwrap();
+            let kept = organizations.add(joined("org-harbor")).unwrap();
+            let kept = advance(&organizations, &kept, 1).unwrap();
+            assert!(stopping_at(point, || {
+                let _ = organizations.forget(&kept);
+            }));
+            let found = organizations.find(&kept.joined().organization);
+            if decided {
+                // Forgotten: nothing lists it, and a write of any other
+                // record drops what is left.
+                assert_eq!(found, Ok(None), "{point}");
+                advance(&organizations, &other, 1).unwrap();
+                assert!(no_seals(&organizations, kept.id()), "{point}");
+                assert!(!file(&organizations, &kept).exists(), "{point}");
+                assert_eq!(organizations.forget(&kept), Err(RecordError::Missing));
+            } else {
+                // Never decided: the record is kept, and is forgotten when
+                // asked again.
+                assert_eq!(found, Ok(Some(kept.clone())), "{point}");
+                organizations.forget(&kept).unwrap();
+                assert!(no_seals(&organizations, kept.id()), "{point}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_state_another_program_writes_forgets_nothing() {
+        let (_temporary, organizations) = home();
+        let other = organizations.add(joined("org-other")).unwrap();
+        let kept = organizations.add(joined("org-harbor")).unwrap();
+        let path = file(&organizations, &kept);
+        let mut saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        saved["state"] = serde_json::json!("forgotten");
+        std::fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
+        // It fails its check, and a write drops nothing on its word.
+        assert_eq!(
+            organizations.find(&kept.joined().organization),
+            Err(RecordError::Tampered)
+        );
+        advance(&organizations, &other, 1).unwrap();
+        assert!(path.exists());
+        assert!(holds(&organizations, &kept, 1));
+    }
+
+    #[test]
+    fn a_forget_once_decided_is_never_undone() {
+        let (_temporary, organizations) = home();
+        let kept = organizations.add(joined("org-harbor")).unwrap();
+        let kept = advance(&organizations, &kept, 1).unwrap();
+        let live = std::fs::read(file(&organizations, &kept)).unwrap();
+        assert!(stopping_at("placed", || {
+            let _ = organizations.forget(&kept);
+        }));
+        let forgotten = std::fs::read(file(&organizations, &kept)).unwrap();
+        // The record as it was kept, put back: its seal went with the forget.
+        std::fs::write(file(&organizations, &kept), &live).unwrap();
+        assert_eq!(only(&organizations), Err(RecordError::Tampered));
+        // The forgotten one put back is still forgotten, and is dropped.
+        std::fs::write(file(&organizations, &kept), &forgotten).unwrap();
+        assert_eq!(organizations.list(), Ok(Vec::new()));
+        organizations.add(joined("org-harbor")).unwrap();
+        assert!(no_seals(&organizations, kept.id()));
+    }
+
+    #[test]
+    fn a_write_does_not_take_a_seal_another_program_deleted_for_done() {
+        let (_temporary, organizations) = home();
+        let kept = organizations.add(joined("org-harbor")).unwrap();
+        let keystore = organizations.keystore.clone();
+        let id = kept.id().to_string();
+        let mut result = None;
+        hooked(
+            "staged",
+            move || Seal::remove(&keystore, &id, 1).unwrap(),
+            || result = Some(advance(&organizations, &kept, 2)),
+        );
+        assert_eq!(
+            result.unwrap(),
+            Err(RecordError::Keystore(KeystoreError::Missing))
+        );
+        // The staged generation is taken back with its seal.
+        assert!(!staged(&organizations, &kept).exists());
+        assert!(no_seals(&organizations, kept.id()));
+        assert_eq!(only(&organizations), Err(RecordError::Tampered));
+    }
+
+    #[test]
+    fn a_write_whose_finish_fails_stops_until_it_can_be_finished() {
+        let (_temporary, organizations) = home();
+        let kept = organizations.add(joined("org-harbor")).unwrap();
+        // The write happened and stopped before the staged file took the
+        // record's place, and that place can't be taken now.
+        assert!(stopping_at("committed", || {
+            let _ = advance(&organizations, &kept, 5);
+        }));
+        let place = file(&organizations, &kept);
+        std::fs::remove_file(&place).unwrap();
+        std::fs::create_dir_all(place.join("blocking")).unwrap();
+        assert!(matches!(only(&organizations), Err(RecordError::Io(_))));
+        assert!(matches!(
+            advance(&organizations, &kept, 6),
+            Err(RecordError::Io(_))
+        ));
+        // Nothing was lost: once the place is free, the write it held is the
+        // record.
+        std::fs::remove_dir_all(&place).unwrap();
+        let now = only(&organizations).unwrap();
+        assert_eq!((now.generation, now.joined().progress.noticed), (2, 5));
+    }
+
+    #[test]
+    fn a_staged_file_naming_another_organization_finds_nothing() {
+        let (_temporary, organizations) = home();
+        let kept = organizations.add(joined("org-y")).unwrap();
+        std::fs::write(
+            staged(&organizations, &kept),
+            br#"{"joined":{"organization":"org-x"}}"#,
+        )
+        .unwrap();
+        assert_eq!(organizations.find(&OrgId::new("org-x").unwrap()), Ok(None));
+        assert_eq!(
+            organizations.find(&OrgId::new("org-y").unwrap()),
+            Ok(Some(kept))
+        );
+    }
+
+    #[test]
+    fn every_record_is_listed_and_an_unreadable_one_is_not_skipped() {
+        let (_temporary, organizations) = home();
+        let a = organizations.add(joined("org-a")).unwrap();
+        organizations.add(joined("org-b")).unwrap();
+        organizations.add(joined("org:with:colons")).unwrap();
+        let named = |digit: &str| {
+            organizations
+                .directory
+                .join(format!("{}.json", digit.repeat(32)))
+        };
+        let other_version = named("1");
+        std::fs::write(&other_version, br#"{"version":1,"joined":{}}"#).unwrap();
+        std::fs::write(named("2"), b"{\"version\":2,").unwrap();
+        // A record copied under another record's name.
+        std::fs::copy(file(&organizations, &a), named("3")).unwrap();
+        // Not a record's name at all.
+        std::fs::write(organizations.directory.join("notes.json"), b"{}").unwrap();
+
+        let listed = organizations.list().unwrap();
+        assert_eq!(listed.len(), 6);
+        let mut names: Vec<_> = listed
+            .iter()
+            .filter_map(|record| record.as_ref().ok())
+            .map(|kept| kept.joined().organization.as_str())
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, ["org-a", "org-b", "org:with:colons"]);
+        let errors: Vec<_> = listed
+            .iter()
+            .filter_map(|record| record.as_ref().err())
+            .collect();
+        assert!(errors.contains(&&RecordError::Version(1)));
+        assert!(errors.contains(&&RecordError::Misplaced));
+        assert!(errors
+            .iter()
+            .any(|error| matches!(error, RecordError::Unreadable(_))));
+        // Neither is touched.
+        assert_eq!(
+            std::fs::read(&other_version).unwrap(),
+            br#"{"version":1,"joined":{}}"#
+        );
+    }
+
+    #[test]
+    fn a_record_no_host_could_have_given_is_refused() {
+        let (_temporary, organizations) = home();
+        let mut wrong = joined("org-harbor");
+        wrong.host.fingerprint = "SHA256:short".into();
+        assert_eq!(
+            organizations.add(wrong),
+            Err(RecordError::Invalid("fingerprint"))
+        );
+        let mut wrong = joined("org-harbor");
+        wrong.host.server_id.clear();
+        assert_eq!(organizations.add(wrong), Err(RecordError::Invalid("host")));
+        let mut wrong = joined("org-harbor");
+        wrong.device_key = wrong.person_key;
+        assert_eq!(organizations.add(wrong), Err(RecordError::Invalid("keys")));
+        let mut wrong = joined("org-harbor");
+        wrong.keystore_class = Class::OsBound.name();
+        assert_eq!(
+            organizations.add(wrong),
+            Err(RecordError::Invalid("keystoreClass"))
+        );
+        assert_eq!(organizations.list(), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn the_keys_of_a_checked_record_sign() {
+        use dure_team::identity::{Credential, HostFingerprint, Opener, Session};
+
+        let (_temporary, organizations) = home();
+        let keys = OrganizationKeys::generate(&organizations.keystore).unwrap();
+        let kept = organizations
+            .add(Joined {
+                person_key: *keys.person(),
+                device_key: *keys.device(),
+                ..joined("org-harbor")
+            })
+            .unwrap();
+        let opened = organizations.keys(&kept).unwrap();
+        let session = Session {
+            organization: kept.joined().organization.clone(),
+            host: HostFingerprint::new([7; 32]),
+            exported: [9; 32],
+        };
+        let opener = Opener::Device(kept.joined().device.clone());
+        let credential = Credential::sign(opener, &session, &opened, keys.device()).unwrap();
+        assert!(credential.opens(&session, keys.device(), &opened));
+    }
+
+    #[test]
+    fn the_seal_covers_the_version_and_a_record_sealed_as_version_2_reads() {
+        let (_temporary, organizations) = home();
+        let kept = organizations.add(joined("org-harbor")).unwrap();
+        let path = file(&organizations, &kept);
+        let written = std::fs::read_to_string(&path).unwrap();
+        let version_now = format!("\"version\": {VERSION}");
+        assert!(written.contains(&version_now));
+
+        // Version 3 said to be 2: an older build would read it, and drop
+        // what this one saw. Its seal says no.
+        let as_2 = written.replacen(&version_now, "\"version\": 2", 1);
+        std::fs::write(&path, &as_2).unwrap();
+        assert_eq!(only(&organizations), Err(RecordError::Tampered));
+
+        // A record that version 2 wrote and sealed reads as before.
+        let saved: serde_json::Value = serde_json::from_str(&written).unwrap();
+        let body = {
+            let start = written.find("\"joined\": ").unwrap() + "\"joined\": ".len();
+            let end = written.rfind(",\n  \"seal\"").unwrap();
+            written[start..end].to_string()
+        };
+        let seal = Seal::read(&organizations.keystore, kept.id(), kept.generation).unwrap();
+        let tag = seal.tag(Covered {
+            version: 2,
+            record: kept.id(),
+            generation: kept.generation,
+            state: "kept",
+            body: body.as_bytes(),
+        });
+        let old_tag = saved["seal"].as_str().unwrap();
+        std::fs::write(&path, as_2.replacen(old_tag, &tag, 1)).unwrap();
+        assert_eq!(only(&organizations), Ok(kept.clone()));
+
+        // A later version is not read at all.
+        std::fs::write(&path, written.replacen(&version_now, "\"version\": 4", 1)).unwrap();
+        assert_eq!(only(&organizations), Err(RecordError::Version(4)));
+    }
+
+    #[test]
+    fn the_file_is_the_contract_s_spelling() {
+        let (_temporary, organizations) = home();
+        let kept = organizations.add(joined("org-harbor")).unwrap();
+        let mut saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(file(&organizations, &kept)).unwrap()).unwrap();
+        let seal = saved["seal"].take();
+        let seal = seal.as_str().unwrap();
+        assert_eq!(seal.len(), 64);
+        assert!(seal
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)));
+        assert_eq!(
+            saved,
+            serde_json::json!({
+                "version": 3,
+                "id": kept.id(),
+                "generation": 1,
+                "state": "kept",
+                "joined": {
+                    "organization": "org-harbor",
+                    "host": {
+                        "relayEndpoint": "relay.example:443",
+                        "serverId": "server-1",
+                        "fingerprint": format!("SHA256:{}", "A".repeat(43)),
+                    },
+                    "rootKey": key(1).to_string(),
+                    "principal": "prn-theo",
+                    "device": "mdev-theo1",
+                    "personKey": key(2).to_string(),
+                    "deviceKey": key(3).to_string(),
+                    "keystoreClass": "file",
+                    "progress": {
+                        "uses": { "counted": 0, "unanswered": 0 },
+                        "noticed": 0,
+                        "told": 0,
+                        "seen": { "tookEffect": [], "passedOver": [], "gone": [], "named": [] },
+                        "head": { "seq": 0, "hash": "0".repeat(64) },
+                    },
+                },
+                "seal": null,
+            })
+        );
+    }
+
+    /// Another program of the same user makes a keychain, puts a seal of
+    /// its own in it under the record's seal name, points the default
+    /// keychain at it and rewrites the record. A build the system binds keys
+    /// to reads its seals from the login keychain by path, so the rewrite
+    /// fails its check. Run with `--ignored` under a disposable `HOME`: the
+    /// test makes both keychains there, and stands one in for the login one.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "makes keychains and sets the default one, so it needs a disposable HOME"]
+    fn a_default_keychain_another_program_set_is_never_read() {
+        use security_framework::os::macos::keychain::SecKeychain;
+
+        let home = PathBuf::from(std::env::var_os("HOME").expect("HOME"));
+        let account = crate::app_home::account_home().expect("the account's home");
+        assert!(
+            matches!(same_file::is_same_file(&home, &account), Ok(false)),
+            "run under a disposable HOME, never the person's own"
+        );
+        let scratch = tempfile::tempdir_in(&home).unwrap();
+        let keychain = |name: &str| {
+            let path = scratch.path().join(name);
+            let path_text = path.to_str().unwrap();
+            for args in [
+                vec!["create-keychain", "-p", "scratch", path_text],
+                vec!["unlock-keychain", "-p", "scratch", path_text],
+            ] {
+                let made = std::process::Command::new("security").args(&args).status();
+                assert!(made.unwrap().success(), "{args:?}");
+            }
+            path
+        };
+        // A scratch keychain whose name holds "login" does not unlock.
+        let login = keychain("bound.keychain-db");
+        let planted = keychain("planted.keychain-db");
+        let _quiet = SecKeychain::disable_user_interaction().unwrap();
+
+        let root = scratch.path().join("app");
+        std::fs::create_dir_all(&root).unwrap();
+        let build = |system, bound_keychain| Build {
+            debug: true,
+            system,
+            bound_keychain,
+        };
+        let bound =
+            Keystore::choose(&root, None, None, build(Class::OsBound, Some(login))).unwrap();
+        let organizations = Organizations::new(&root, bound.clone());
+        let keys = OrganizationKeys::generate(&bound).unwrap();
+        let kept = organizations
+            .add(Joined {
+                person_key: *keys.person(),
+                device_key: *keys.device(),
+                keystore_class: Class::OsBound.name(),
+                ..joined("org-harbor")
+            })
+            .unwrap();
+        let kept = advance(&organizations, &kept, 1).unwrap();
+        let genuine = std::fs::read(file(&organizations, &kept)).unwrap();
+
+        // The other program's keychain becomes the default, with a seal of
+        // its own under the record's seal name, and the record is rewritten
+        // to match it.
+        let set_default = std::process::Command::new("security")
+            .args(["default-keychain", "-d", "user", "-s"])
+            .arg(&planted)
+            .status();
+        assert!(set_default.unwrap().success());
+        let other = Keystore::choose(&root, None, None, build(Class::OsUnbound, None)).unwrap();
+        Seal::add(&other, kept.id(), kept.generation).unwrap();
+        let forged_key = Seal::read(&other, kept.id(), kept.generation).ok().unwrap();
+        let mut saved: serde_json::Value = serde_json::from_slice(&genuine).unwrap();
+        saved["joined"]["rootKey"] = serde_json::json!(key(9).to_string());
+        let body = serde_json::to_string(&saved["joined"]).unwrap();
+        let covered = Covered {
+            version: VERSION,
+            record: kept.id(),
+            generation: kept.generation,
+            state: "kept",
+            body: body.as_bytes(),
+        };
+        saved["seal"] = serde_json::json!(forged_key.tag(covered));
+        std::fs::write(
+            file(&organizations, &kept),
+            serde_json::to_vec(&saved).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(only(&organizations), Err(RecordError::Tampered));
+
+        // The genuine record still holds, and writes go on in the login
+        // keychain whatever the default is.
+        std::fs::write(file(&organizations, &kept), &genuine).unwrap();
+        let next = advance(&organizations, &kept, 2).unwrap();
+        assert_eq!(only(&organizations), Ok(next.clone()));
+        organizations.forget(&next).unwrap();
+        keys.forget().unwrap();
+        assert!(no_seals(&organizations, kept.id()));
+        Seal::remove(&other, kept.id(), kept.generation).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn records_are_this_account_s_alone() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (_temporary, organizations) = home();
+        let kept = organizations.add(joined("org-harbor")).unwrap();
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&organizations.directory), 0o700);
+        assert_eq!(mode(&file(&organizations, &kept)), 0o600);
+        assert_eq!(mode(&organizations.directory.join(".lock")), 0o600);
+    }
+}

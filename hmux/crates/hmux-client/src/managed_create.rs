@@ -418,6 +418,11 @@ impl ManagedSessionCreator {
                 .open_created_for_request(*receipt, &request, !replace_current)
                 .map(ManagedCreateAdvanceResolution::Current),
             ManagedCreateAdvanceBrokerResponse::Advanced(receipt) => {
+                if replace_current {
+                    replacement::validate_replacement_receipt(&request, &receipt)
+                        .map_err(protocol_error)
+                        .map_err(ManagedCreateError::retryable)?;
+                }
                 let target = request
                     .retarget_identity(receipt.idempotency_key(), receipt.session_id())
                     .map_err(protocol_error)

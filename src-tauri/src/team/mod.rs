@@ -1,0 +1,34 @@
+//! This app as a member device of team organizations (#1286): the keys it
+//! holds for each organization, where they are kept, and what it records
+//! about each one. The contract is D0, posted on #1286.
+//!
+//! What is signed, and when a signature is believed, is
+//! `dure_team::identity`'s. This module keeps the keys and signs the inputs
+//! that module builds, and asks the person at the system's prompt before a
+//! management command is signed. The join and the commands build on it.
+
+mod client;
+mod command;
+pub(crate) mod commands;
+mod keys;
+mod keystore;
+mod management;
+mod membership;
+mod messages;
+mod presence;
+mod record;
+mod seal;
+#[cfg(test)]
+mod test_host;
+mod watch;
+
+pub use client::{Answered, ClientError, DeviceClient};
+pub use command::Attested;
+pub use keys::{KeysError, OrganizationKeys};
+pub use keystore::{Class, Keystore, KeystoreError};
+pub use management::{AnsweredJoin, Management, NotManaged, SealedState};
+pub use membership::{Reading, Why};
+pub use messages::{Checked, Shown};
+pub use presence::PresenceError;
+pub use record::{Host, Joined, Kept, Organizations, Progress, RecordError};
+pub use watch::{WatchEnd, WatchNews, WatchStop};
