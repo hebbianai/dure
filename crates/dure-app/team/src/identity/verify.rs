@@ -47,6 +47,12 @@ pub enum Broken {
     Signature,
     /// A change this build does not know.
     UnknownChange,
+    /// The name it gives is longer than any host takes.
+    TooLong,
+    /// The log has more entries that change nothing than a reader passes over
+    /// ([`MAX_PASSED_OVER`](super::MAX_PASSED_OVER)). Only a reader finds this:
+    /// a host takes none of them.
+    TooManyPassedOver,
 }
 
 /// Why an entry that holds changes nothing. An honest host takes none of
@@ -138,6 +144,9 @@ impl Trust<'_> {
             return Err(if held { Broken::Held } else { out_of_order });
         }
         let hash = hash.ok_or(Broken::UnknownChange)?;
+        if change.is_too_long() {
+            return Err(Broken::TooLong);
+        }
         let key = if newest == LogHead::START {
             self.founds(change)?;
             Some(*self.root_key)
