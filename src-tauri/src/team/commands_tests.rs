@@ -1,0 +1,464 @@
+use dure_team::id::{PrincipalId, ResourceId};
+use serde_json::json;
+
+use super::super::keys::KeysError;
+use super::super::keystore::KeystoreError;
+use super::super::record::RecordError;
+use super::*;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+fn conversation() -> ResourceId {
+    ResourceId::new("general").unwrap()
+}
+
+fn client_id() -> ClientId {
+    ClientId::new("c-1").unwrap()
+}
+
+fn post(thread: Option<u64>, mentions: Vec<PrincipalId>) -> Command {
+    Command::Post {
+        conversation: conversation(),
+        thread,
+        body: "hello".into(),
+        mentions,
+        attachments: Vec::new(),
+        client_id: client_id(),
+    }
+}
+
+fn read(document: serde_json::Value) -> Command {
+    serde_json::from_value(document).unwrap()
+}
+
+#[test]
+fn a_window_sends_only_what_a_person_does_in_the_channels_view() {
+    assert_eq!(
+        person_requires(&post(None, Vec::new())),
+        Some(vec!["messages.post.v1"])
+    );
+    assert_eq!(
+        person_requires(&post(Some(4), vec![PrincipalId::new("prn-theo").unwrap()])),
+        Some(vec!["messages.post.v1", "threads.v1", "mentions.people.v1"])
+    );
+    for (document, feature) in [
+        (
+            json!({"do": "create_channel", "id": "plans", "name": "plans", "visibility": "private", "clientId": "c-2"}),
+            "conversations.manage.v1",
+        ),
+        (
+            json!({"do": "edit", "conversation": "general", "seq": 3, "body": "hi"}),
+            "messages.post.v1",
+        ),
+        (
+            json!({"do": "delete", "conversation": "general", "seq": 3}),
+            "messages.post.v1",
+        ),
+        (
+            json!({"do": "react", "conversation": "general", "seq": 3, "emoji": "+1", "on": true}),
+            "reactions.v1",
+        ),
+        (
+            json!({"do": "mark_read", "conversation": "general", "seq": 3}),
+            "read_state.v1",
+        ),
+    ] {
+        assert_eq!(
+            person_requires(&read(document.clone())),
+            Some(vec![feature]),
+            "{document}"
+        );
+    }
+
+    // Commands of agents' backends, of moderators and those this build does
+    // not know are never a window's. (`person_requires` names every command,
+    // so a new one is decided on before it compiles.)
+    for document in [
+        json!({"do": "moderate", "conversation": "general", "seq": 3}),
+        json!({"do": "settle", "delivery": "d-1", "settlement": "taken"}),
+        json!({"do": "something_new"}),
+    ] {
+        assert_eq!(person_requires(&read(document.clone())), None, "{document}");
+    }
+}
+
+#[test]
+fn a_post_with_files_is_not_a_windows() {
+    let mut with_file = post(None, Vec::new());
+    if let Command::Post { attachments, .. } = &mut with_file {
+        attachments.push(serde_json::from_value(json!("f-1")).unwrap());
+    }
+    assert_eq!(person_requires(&with_file), None);
+}
+
+#[test]
+fn a_call_names_the_commands_own_client_id_or_a_fresh_one() {
+    assert_eq!(own_client_id(&post(None, Vec::new())), Some(&client_id()));
+    let edit = read(json!({"do": "edit", "conversation": "general", "seq": 3, "body": "hi"}));
+    assert_eq!(own_client_id(&edit), None);
+
+    let (one, two) = (fresh_client_id().unwrap(), fresh_client_id().unwrap());
+    assert_ne!(one, two);
+    assert!(one.as_str().starts_with("dc-") && one.as_str().len() == 35);
+}
+
+fn failed(error: ClientError) -> TeamError {
+    Failed {
+        error,
+        key_use: None,
+    }
+    .into()
+}
+
+#[test]
+fn a_record_that_is_not_there_reads_as_one_that_fails_its_check() {
+    let member = super::super::test_host::member();
+    let device = Device {
+        client: DeviceClient::new(member.organizations.clone()),
+        organizations: member.organizations.clone(),
+    };
+    let organization = member.kept.joined().organization.as_str().to_owned();
+    assert!(device.kept(&organization).is_ok());
+
+    // Another program changed the record: it fails its check.
+    let record = member
+        .organizations
+        .directory()
+        .join(format!("{}.json", member.kept.id()));
+    let text = std::fs::read_to_string(&record).unwrap();
+    assert!(text.contains("prn-theo"));
+    std::fs::write(&record, text.replace("prn-theo", "prn-mina")).unwrap();
+    let told: Vec<String> = [organization.as_str(), "org-elsewhere", "not an id"]
+        .into_iter()
+        .map(|organization| serde_json::to_string(&device.kept(organization).unwrap_err()).unwrap())
+        .collect();
+    assert!(
+        told.iter()
+            .all(|one| one == r#"{"code":"team_unavailable"}"#),
+        "{told:?}"
+    );
+}
+
+#[test]
+fn whether_a_key_or_a_record_exists_is_never_told_apart() {
+    let told: Vec<String> = [
+        ClientError::Keys(KeysError::Keystore(KeystoreError::Missing)),
+        ClientError::Keys(KeysError::Keystore(KeystoreError::Exists)),
+        ClientError::Record(RecordError::Keystore(KeystoreError::Missing)),
+        ClientError::Record(RecordError::Missing),
+        ClientError::Record(RecordError::Tampered),
+        ClientError::NotSigned,
+        ClientError::Host,
+    ]
+    .into_iter()
+    .map(|error| serde_json::to_string(&failed(error)).unwrap())
+    .collect();
+    assert!(
+        told.iter()
+            .all(|one| one == r#"{"code":"team_unavailable"}"#),
+        "{told:?}"
+    );
+}
+
+#[test]
+fn a_refusal_reaches_a_window_as_its_typed_reason_alone() {
+    let refused = failed(ClientError::Refused(json!({
+        "refused": "denied",
+        "why": "no_grant",
+        "note": "text of the host's own",
+    })));
+    assert_eq!(refused.code, "team_refused");
+    assert_eq!(
+        serde_json::to_value(&refused).unwrap(),
+        json!({ "code": "team_refused", "refusal": { "refused": "denied", "why": "no_grant" } })
+    );
+
+    // The host's own words never reach a window: a reason that is not a
+    // name is left out.
+    let worded = failed(ClientError::Refused(json!({
+        "refused": "invalid_body",
+        "why": "Too long. Visit our help page to learn more",
+    })));
+    assert_eq!(
+        serde_json::to_value(&worded).unwrap(),
+        json!({ "code": "team_refused", "refusal": { "refused": "invalid_body" } })
+    );
+    let limited = failed(ClientError::Refused(json!({
+        "refused": "limited",
+        "why": { "limit": "agent.posts", "digest": true, "untilMs": 600000 },
+    })));
+    assert_eq!(
+        serde_json::to_value(&limited).unwrap()["refusal"]["why"]["limit"],
+        json!("agent.posts")
+    );
+
+    // A reason this build does not know is only that.
+    let unknown = failed(ClientError::Refused(
+        json!({ "refused": "something_new", "why": { "secret": 1 } }),
+    ));
+    let told = serde_json::to_string(&unknown).unwrap();
+    assert!(!told.contains("secret"), "{told}");
+
+    // What the count said goes along.
+    let with_use: TeamError = Failed {
+        error: ClientError::Hub(dure_hub_client::HubClientError::ConnectionLost),
+        key_use: Some(Use::Elsewhere),
+    }
+    .into();
+    assert_eq!(
+        serde_json::to_value(&with_use).unwrap(),
+        json!({ "code": "team_unreachable", "keyUse": "elsewhere" })
+    );
+}
+
+#[test]
+fn how_a_watch_ended_is_told_by_its_code() {
+    assert_eq!(
+        serde_json::to_value(TeamWatchNews::from(WatchEnd::Stopped)).unwrap(),
+        json!({ "news": "ended", "code": "team_stopped" })
+    );
+    assert_eq!(
+        serde_json::to_value(TeamWatchNews::from(WatchEnd::Refused(
+            json!({ "refused": "unsupported" })
+        )))
+        .unwrap(),
+        json!({ "news": "ended", "code": "team_refused", "refusal": { "refused": "unsupported" } })
+    );
+    assert_eq!(
+        serde_json::to_value(TeamWatchNews::from(WatchEnd::Failed(
+            ClientError::NotSigned
+        )))
+        .unwrap(),
+        json!({ "news": "ended", "code": "team_unavailable" })
+    );
+    assert_eq!(
+        serde_json::to_value(TeamWatchNews::Silent).unwrap(),
+        json!({ "news": "silent" })
+    );
+}
+
+fn org(id: &str) -> OrgId {
+    OrgId::new(id).unwrap()
+}
+
+/// A moment long after the floor, so that every watch here may start.
+fn now() -> Instant {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    let start = *START.get_or_init(Instant::now);
+    start
+        + RESTART_FLOOR * 1000
+        + Duration::from_millis(COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst) * 2000)
+}
+
+static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn channel(told: &Arc<Mutex<Vec<String>>>, open: bool) -> Channel<TeamWatchNews> {
+    let told = Arc::clone(told);
+    Channel::new(move |body| {
+        if !open {
+            return Err(tauri::Error::WebviewNotFound);
+        }
+        if let tauri::ipc::InvokeResponseBody::Json(json) = body {
+            told.lock().unwrap().push(json);
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn one_watch_per_organization_tells_every_page_that_asked() {
+    let state = TeamState::default();
+    let (main, clone) = (Arc::default(), Arc::default());
+    let shared = state
+        .subscribe(&org("org-harbor"), "main", channel(&main, true), now())
+        .unwrap()
+        .expect("the first asks for a new watch");
+    // A second page joins it; it does not start another or end the first.
+    assert!(state
+        .subscribe(&org("org-harbor"), "win-1-2", channel(&clone, true), now())
+        .unwrap()
+        .is_none());
+    assert!(shared.tell(&TeamWatchNews::Silent));
+    assert_eq!(main.lock().unwrap().len(), 1);
+    assert_eq!(clone.lock().unwrap().len(), 1);
+
+    // One page asks no more: the other keeps it.
+    state.unsubscribe("main", "org-harbor");
+    assert!(!shared.stop.stopped());
+    // The last one asks no more: it ends.
+    state.unsubscribe("win-1-2", "org-harbor");
+    assert!(shared.stop.stopped());
+}
+
+#[test]
+fn a_page_that_loads_again_or_closes_ends_only_what_it_alone_wanted() {
+    let state = TeamState::default();
+    let told = Arc::default();
+    let harbor = state
+        .subscribe(&org("org-harbor"), "main", channel(&told, true), now())
+        .unwrap()
+        .unwrap();
+    let cove = state
+        .subscribe(&org("org-cove"), "main", channel(&told, true), now())
+        .unwrap()
+        .unwrap();
+    assert!(state
+        .subscribe(&org("org-cove"), "win-1-2", channel(&told, true), now())
+        .unwrap()
+        .is_none());
+
+    state.stop_page("main");
+    assert!(harbor.stop.stopped());
+    assert!(!cove.stop.stopped(), "another page still wants it");
+
+    // A page whose channel is gone is let go at the next news.
+    let gone = state
+        .subscribe(&org("org-bay"), "win-3-4", channel(&told, false), now())
+        .unwrap()
+        .unwrap();
+    assert!(!gone.tell(&TeamWatchNews::Silent));
+
+    // An ended watch is let go, and a newer one in its place is not.
+    state.ended("org-harbor", &harbor);
+    let newer = state
+        .subscribe(&org("org-harbor"), "main", channel(&told, true), now())
+        .unwrap()
+        .unwrap();
+    state.ended("org-harbor", &harbor);
+    assert!(state
+        .subscribe(&org("org-harbor"), "win-5-6", channel(&told, true), now())
+        .unwrap()
+        .is_none());
+
+    state.stop_all();
+    assert!(newer.stop.stopped() && cove.stop.stopped());
+}
+
+#[test]
+fn only_the_channels_windows_reach_the_team_commands() {
+    let build = include_str!("../../build.rs");
+    assert!(
+        build.contains(r#".commands(&["workspaces", "command", "told", "watch", "watch_stop"])"#)
+    );
+
+    let team: serde_json::Value =
+        serde_json::from_str(include_str!("../../capabilities/team.json")).unwrap();
+    assert_eq!(team["windows"], json!(["main", "win-[0-9]*-[0-9]*"]));
+    assert_eq!(team["permissions"], json!(["team:default"]));
+    assert!(!include_str!("../../capabilities/default.json").contains("team:"));
+}
+
+#[test]
+fn an_organization_has_at_most_eight_calls_under_way() {
+    let state = TeamState::default();
+    let harbor = org("org-harbor");
+    let flights: Vec<_> = (0..MAX_IN_FLIGHT)
+        .map(|_| state.take_off(&harbor).unwrap())
+        .collect();
+    assert_eq!(state.take_off(&harbor).err(), Some(TeamError::code(BUSY)));
+    // Another organization is not held up by it.
+    assert!(state.take_off(&org("org-cove")).is_ok());
+    drop(flights);
+    assert!(state.take_off(&harbor).is_ok());
+}
+
+#[test]
+fn a_watch_is_not_started_anew_sooner_than_the_floor() {
+    let state = TeamState::default();
+    let told = Arc::default();
+    let at = Instant::now();
+    let first = state
+        .subscribe(&org("org-harbor"), "main", channel(&told, true), at)
+        .unwrap()
+        .unwrap();
+    state.unsubscribe("main", "org-harbor");
+    assert!(first.stop.stopped());
+    assert_eq!(
+        state
+            .subscribe(
+                &org("org-harbor"),
+                "main",
+                channel(&told, true),
+                at + RESTART_FLOOR / 2
+            )
+            .err(),
+        Some(TeamError::code(BUSY))
+    );
+    assert!(state
+        .subscribe(
+            &org("org-harbor"),
+            "main",
+            channel(&told, true),
+            at + RESTART_FLOOR
+        )
+        .unwrap()
+        .is_some());
+}
+
+#[test]
+fn a_command_says_nothing_the_signed_one_does_not() {
+    let post = json!({
+        "do": "post", "conversation": "general", "body": "hi", "mentions": [], "clientId": "c-1",
+    });
+    assert!(read_command(post.clone()).is_ok());
+
+    for (key, value) in [
+        // A misspelled field would be dropped, and another command signed.
+        ("mention", json!(["prn-theo"])),
+        ("threads", json!(4)),
+        ("signedBy", json!("someone")),
+        // One the written form leaves out says what it does not.
+        ("thread", json!(null)),
+    ] {
+        let mut changed = post.clone();
+        changed[key] = value;
+        assert_eq!(
+            read_command(changed).err(),
+            Some(TeamError::code(NOT_ALLOWED)),
+            "{key}"
+        );
+    }
+}
+
+#[test]
+fn only_the_apps_full_windows_on_its_own_page_are_callers() {
+    for label in ["main", "win-1765-2", "win-0-0"] {
+        assert!(workspace_window(label), "{label}");
+    }
+    for label in [
+        "win-1",
+        "win-1-",
+        "win--2",
+        "win-1-2-3",
+        "win-presentation",
+        "win-source-control",
+        "win-popout-x",
+        "win-session-1",
+        "desktop-hmux-qa-1-1",
+        "Main",
+    ] {
+        assert!(!workspace_window(label), "{label}");
+    }
+
+    for url in [
+        "tauri://localhost/",
+        "http://tauri.localhost/",
+        "https://tauri.localhost/x",
+    ] {
+        assert!(local_page(&url.parse().unwrap()), "{url}");
+    }
+    for url in [
+        "https://example.com/",
+        "http://localhost:8080/",
+        "tauri://elsewhere/",
+        "file:///etc/passwd",
+        "http://tauri.localhost.example.com/",
+    ] {
+        assert!(!local_page(&url.parse().unwrap()), "{url}");
+    }
+    // The development server, in a development build only.
+    assert_eq!(
+        local_page(&"http://localhost:1420/".parse().unwrap()),
+        cfg!(debug_assertions)
+    );
+}

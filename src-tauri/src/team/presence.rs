@@ -172,13 +172,14 @@ fn alone(
 
 impl Request<'_> {
     /// What the system shows after the app's name: the phrase in the
-    /// computer's language, and once more in the account's if that is another.
+    /// computer's language, and once more in the account's if that is another, as
+    /// a paragraph of its own.
     fn words(&self, languages: &Languages) -> Result<String, PresenceError> {
         let computer = copy(languages.computer.as_deref());
         let account = copy(languages.account.as_deref());
         let mut words = self.reason(computer)?;
         if !std::ptr::eq(computer, account) {
-            words.push_str(" / ");
+            words.push_str("\n\n");
             words.push_str(&self.reason(account)?);
         }
         Ok(words)
@@ -692,8 +693,8 @@ mod tests {
         let (english, korean) = (said("en-KR", "en-US"), said("ko-KR", "ko"));
         assert_eq!(Ok(&english), request.reason(copy(Some("en"))).as_ref());
         assert_eq!(Ok(&korean), request.reason(copy(Some("ko"))).as_ref());
-        assert_eq!(said("en", "ko-KR"), format!("{english} / {korean}"));
-        assert_eq!(said("ko-KR", "en"), format!("{korean} / {english}"));
+        assert_eq!(said("en", "ko-KR"), format!("{english}\n\n{korean}"));
+        assert_eq!(said("ko-KR", "en"), format!("{korean}\n\n{english}"));
         // Languages the app has no words in are English ones, and said once.
         assert_eq!(said("de-DE", "sv"), english);
         // What is not known is never only the account's to say.

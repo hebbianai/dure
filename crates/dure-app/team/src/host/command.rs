@@ -526,6 +526,11 @@ pub enum Refusal {
     FeatureMissing {
         feature: String,
     },
+    /// Whoever opened the connection proved who they are with something that
+    /// may not ask for this kind: a device where an invite joins, or an
+    /// invite where a member asks or changes something. The use is counted
+    /// all the same.
+    KindNotAllowed,
     /// What the caller's device confirmed names another client id than the
     /// command does ([`Command::client_id`]).
     ClientIdMismatch,

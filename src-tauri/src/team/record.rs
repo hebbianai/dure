@@ -71,12 +71,22 @@ pub struct Host {
 
 /// What moves while the device takes part.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct Progress {
-    /// The organization's log position this device has read through.
-    pub cursor: u64,
     /// What it knows of how often its device key proved itself.
     pub uses: KeyUses,
+    /// How often the host's count showed the key used somewhere else. It
+    /// only rises: the app says so once, and keeps the record (D0 3.2).
+    pub noticed: u64,
+    /// How many of those the person was told.
+    pub told: u64,
+}
+
+impl Progress {
+    /// Uses somewhere else that the person was not told of yet.
+    pub fn untold(&self) -> u64 {
+        self.noticed.saturating_sub(self.told)
+    }
 }
 
 impl Joined {
@@ -901,21 +911,21 @@ mod tests {
         Seal::read(&organizations.keystore, kept.id(), generation).is_ok()
     }
 
-    fn at(cursor: u64) -> Progress {
+    fn at(noticed: u64) -> Progress {
         Progress {
-            cursor,
+            noticed,
             ..Progress::default()
         }
     }
 
-    /// Moves the record's cursor to `cursor`.
+    /// Moves the record's count of uses noticed to `noticed`.
     fn advance(
         organizations: &Organizations,
         kept: &Kept,
-        cursor: u64,
+        noticed: u64,
     ) -> Result<Kept, RecordError> {
         organizations
-            .update_progress(kept, |progress| progress.cursor = cursor)
+            .update_progress(kept, |progress| progress.noticed = noticed)
             .map(|(kept, ())| kept)
     }
 
@@ -960,9 +970,9 @@ mod tests {
 
     /// The next generation staged and not yet written, as a write stopped
     /// before the item of the generation before was deleted.
-    fn stopped_before_the_write(organizations: &Organizations, kept: &Kept, cursor: u64) -> Kept {
+    fn stopped_before_the_write(organizations: &Organizations, kept: &Kept, noticed: u64) -> Kept {
         let joined = Joined {
-            progress: at(cursor),
+            progress: at(noticed),
             ..kept.joined.clone()
         };
         let next = next(kept.id.clone(), kept.generation + 1, &joined).unwrap();
@@ -1034,10 +1044,16 @@ mod tests {
         assert_eq!(uses.opened(hello, 1), Use::Own);
         let _waiting = uses.send();
         let (next, ()) = organizations
-            .update_progress(&kept, |progress| *progress = Progress { cursor: 42, uses })
+            .update_progress(&kept, |progress| {
+                *progress = Progress {
+                    noticed: 42,
+                    uses,
+                    told: 0,
+                }
+            })
             .unwrap();
         assert_eq!(next.generation, 2);
-        assert_eq!(next.joined().progress.cursor, 42);
+        assert_eq!(next.joined().progress.noticed, 42);
         assert_eq!(
             Joined {
                 progress: harbor.progress,
@@ -1134,7 +1150,7 @@ mod tests {
                 scope.spawn(move || {
                     for _ in 0..10 {
                         organizations
-                            .update_progress(&kept, |progress| progress.cursor += 1 + writer)
+                            .update_progress(&kept, |progress| progress.noticed += 1 + writer)
                             .unwrap();
                         organizations.list().unwrap().remove(0).unwrap();
                     }
@@ -1144,7 +1160,7 @@ mod tests {
         let last = only(&organizations).unwrap();
         assert_eq!(last.generation, 21);
         // No change was lost in another.
-        assert_eq!(last.joined().progress.cursor, 10 + 20);
+        assert_eq!(last.joined().progress.noticed, 10 + 20);
         for generation in 1..21 {
             assert!(!holds(&organizations, &kept, generation), "{generation}");
         }
@@ -1166,7 +1182,7 @@ mod tests {
             ),
             (
                 "progress",
-                serde_json::json!({ "cursor": 0, "uses": { "counted": 9, "unanswered": 0 } }),
+                serde_json::json!({ "uses": { "counted": 9, "unanswered": 0 }, "noticed": 0, "told": 0 }),
             ),
         ] {
             let (_temporary, organizations) = home();
@@ -1315,7 +1331,7 @@ mod tests {
             assert!(!staged(&organizations, &kept).exists(), "{point}");
             if now.generation == 2 {
                 // The write happened: the older copy, put back, does not.
-                assert_eq!(now.joined().progress.cursor, 9, "{point}");
+                assert_eq!(now.joined().progress.noticed, 9, "{point}");
                 std::fs::write(file(&organizations, &kept), &older).unwrap();
                 assert_eq!(only(&organizations), Err(RecordError::Tampered), "{point}");
             } else {
@@ -1716,7 +1732,7 @@ mod tests {
         // record.
         std::fs::remove_dir_all(&place).unwrap();
         let now = only(&organizations).unwrap();
-        assert_eq!((now.generation, now.joined().progress.cursor), (2, 5));
+        assert_eq!((now.generation, now.joined().progress.noticed), (2, 5));
     }
 
     #[test]
@@ -1859,7 +1875,7 @@ mod tests {
                     "personKey": key(2).to_string(),
                     "deviceKey": key(3).to_string(),
                     "keystoreClass": "file",
-                    "progress": { "cursor": 0, "uses": { "counted": 0, "unanswered": 0 } },
+                    "progress": { "uses": { "counted": 0, "unanswered": 0 }, "noticed": 0, "told": 0 },
                 },
                 "seal": null,
             })

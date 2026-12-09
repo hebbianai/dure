@@ -9,12 +9,16 @@
 
 mod client;
 mod command;
+pub(crate) mod commands;
 mod keys;
 mod keystore;
 mod management;
 mod presence;
 mod record;
 mod seal;
+#[cfg(test)]
+mod test_host;
+mod watch;
 
 pub use client::{Answered, ClientError, DeviceClient};
 pub use command::Attested;
@@ -23,3 +27,4 @@ pub use keystore::{Class, Keystore, KeystoreError};
 pub use management::{AnsweredJoin, Management, NotManaged, SealedState};
 pub use presence::PresenceError;
 pub use record::{Host, Joined, Kept, Organizations, Progress, RecordError};
+pub use watch::{WatchEnd, WatchNews, WatchStop};

@@ -1,210 +1,15 @@
-use std::collections::VecDeque;
-
 use base64::Engine as _;
 use dure_team::conversation::Range;
-use dure_team::id::{DeviceId, Handle, OrgId, PrincipalId, ResourceId, RoleName};
+use dure_team::id::{Handle, ResourceId, RoleName};
 use dure_team::identity::{
     Change, Entry, InvalidEntry, LogHead, MembershipLog, NoAuthority, SentCommand, Signed,
 };
 use dure_team::names::role;
 use serde_json::json;
 
-use super::super::keys::OrganizationKeys;
-use super::super::keystore::{test_file_store, Class};
-use super::super::record::{Host, Progress};
+use super::super::record::Progress;
+use super::super::test_host::*;
 use super::*;
-
-const PIN_DIGEST: [u8; 32] = [7; 32];
-
-/// What the test's host does on one call.
-struct Step {
-    /// Whether the hub client asks for the hello's token: once the TLS
-    /// session is up, and not when the host was never reached.
-    signs: bool,
-    opened: Option<Vec<u8>>,
-    ended: Result<Vec<u8>, HubClientError>,
-}
-
-/// What the test's host saw of one call.
-#[derive(Debug)]
-struct Seen {
-    exported: SessionValue,
-    token: String,
-    /// The count the record held when the hello went out.
-    saved: Value,
-    client_id: Option<String>,
-    frames: Vec<Vec<u8>>,
-}
-
-/// A host of the test's own: it answers each call as its script says and
-/// keeps what it was sent. Like the hub client, it reports a frame out of
-/// place as a protocol error, and it sends nothing when no token came.
-#[derive(Clone)]
-struct TestHost {
-    script: Arc<Mutex<VecDeque<Step>>>,
-    seen: Arc<Mutex<Vec<Seen>>>,
-    organizations: Organizations,
-}
-
-impl TestHost {
-    fn new(organizations: &Organizations, script: impl IntoIterator<Item = Step>) -> Self {
-        Self {
-            script: Arc::new(Mutex::new(script.into_iter().collect())),
-            seen: Arc::new(Mutex::new(Vec::new())),
-            organizations: organizations.clone(),
-        }
-    }
-
-    fn then(&self, step: Step) {
-        self.script.lock().unwrap().push_back(step);
-    }
-
-    fn seen(&self) -> Vec<Seen> {
-        std::mem::take(&mut *self.seen.lock().unwrap())
-    }
-
-    fn answer(
-        &self,
-        host: &TeamHost,
-        sign: Signer<'_>,
-        client_id: Option<&str>,
-        frames: &[&[u8]],
-    ) -> Called {
-        let step = self
-            .script
-            .lock()
-            .unwrap()
-            .pop_front()
-            .expect("a step for every call");
-        if step.signs {
-            let exported = [host.organization_id.len() as u8; 32];
-            let token = match sign(&exported) {
-                Ok(token) => token,
-                Err(text) => {
-                    return Called {
-                        opened: None,
-                        ended: Err(HubClientError::NotSigned(text)),
-                    }
-                }
-            };
-            let organization = OrgId::new(host.organization_id.as_str()).unwrap();
-            let kept = self.organizations.find(&organization).unwrap().unwrap();
-            self.seen.lock().unwrap().push(Seen {
-                exported,
-                token,
-                saved: serde_json::to_value(kept.joined().progress.uses).unwrap(),
-                client_id: client_id.map(str::to_owned),
-                frames: frames.iter().map(|frame| frame.to_vec()).collect(),
-            });
-        }
-        Called {
-            opened: step.opened,
-            ended: step.ended,
-        }
-    }
-}
-
-impl Calls for TestHost {
-    fn query(&self, host: &TeamHost, sign: Signer<'_>, query: &[u8]) -> Called {
-        self.answer(host, sign, None, &[query])
-    }
-
-    fn command(
-        &self,
-        host: &TeamHost,
-        client_id: &str,
-        sign: Signer<'_>,
-        command: &[u8],
-        attestation: &[u8],
-    ) -> Called {
-        self.answer(host, sign, Some(client_id), &[command, attestation])
-    }
-}
-
-fn frame(value: Value) -> Vec<u8> {
-    serde_json::to_vec(&value).unwrap()
-}
-
-fn open(uses: u64) -> Option<Vec<u8>> {
-    Some(frame(json!({ "frame": "open", "uses": uses })))
-}
-
-fn opens(uses: u64, ended: Value) -> Step {
-    Step {
-        signs: true,
-        opened: open(uses),
-        ended: Ok(frame(ended)),
-    }
-}
-
-fn answers(uses: u64) -> Step {
-    opens(
-        uses,
-        json!({ "frame": "answer", "document": { "answer": uses } }),
-    )
-}
-
-fn lost() -> Step {
-    Step {
-        signs: true,
-        opened: None,
-        ended: Err(HubClientError::ConnectionLost),
-    }
-}
-
-fn unreachable() -> Step {
-    Step {
-        signs: false,
-        opened: None,
-        ended: Err(HubClientError::Unreachable("no route".into())),
-    }
-}
-
-fn out_of_place() -> HubClientError {
-    HubClientError::Protocol("the host sent something else".into())
-}
-
-/// An organization this device joined, with keys of its own.
-struct Member {
-    _home: tempfile::TempDir,
-    organizations: Organizations,
-    keys: OrganizationKeys,
-    kept: Kept,
-}
-
-fn member() -> Member {
-    let (home, keystore) = test_file_store();
-    let organizations = Organizations::new(home.path(), keystore.clone());
-    let keys = OrganizationKeys::generate(&keystore).unwrap();
-    let pin = base64::engine::general_purpose::STANDARD_NO_PAD.encode(PIN_DIGEST);
-    let kept = organizations
-        .add(Joined {
-            organization: OrgId::new("org-harbor").unwrap(),
-            host: Host {
-                relay_endpoint: "relay.example:443".into(),
-                server_id: "server-1".into(),
-                fingerprint: format!("SHA256:{pin}"),
-            },
-            root_key: *keys.person(),
-            principal: PrincipalId::new("prn-theo").unwrap(),
-            device: DeviceId::new("mdev-theo1").unwrap(),
-            person_key: *keys.person(),
-            device_key: *keys.device(),
-            keystore_class: Class::File.name(),
-            progress: Progress::default(),
-        })
-        .unwrap();
-    Member {
-        _home: home,
-        organizations,
-        keys,
-        kept,
-    }
-}
-
-fn client(member: &Member, host: &TestHost) -> DeviceClient {
-    DeviceClient::with_calls(member.organizations.clone(), Box::new(host.clone()))
-}
 
 fn timeline() -> Query {
     Query::Timeline {
@@ -322,6 +127,65 @@ fn a_use_somewhere_else_is_told_when_the_call_is_cut_after_the_open() {
     assert_eq!(ask(&client, &member).unwrap().key_use, Use::Own);
 }
 
+fn progress(member: &Member) -> Progress {
+    member
+        .organizations
+        .find(&member.kept.joined().organization)
+        .unwrap()
+        .unwrap()
+        .joined()
+        .progress
+}
+
+#[test]
+fn a_use_somewhere_else_is_kept_until_the_person_is_told() {
+    let member = member();
+    let host = TestHost::new(
+        &member.organizations,
+        [
+            answers(1),
+            answers(3),
+            Step {
+                signs: true,
+                opened: open(5),
+                ended: Err(HubClientError::ConnectionLost),
+            },
+        ],
+    );
+    let client = client(&member, &host);
+    assert_eq!(ask(&client, &member).unwrap().key_use, Use::Own);
+    assert_eq!(progress(&member).untold(), 0);
+
+    assert_eq!(ask(&client, &member).unwrap().key_use, Use::Elsewhere);
+    // Kept at once, not with the next hello.
+    assert_eq!(
+        (progress(&member).noticed, progress(&member).untold()),
+        (1, 1)
+    );
+
+    // The app stops before anyone looked: the record still has it.
+    quit(&member.organizations);
+    let client = DeviceClient::with_calls(member.organizations.clone(), Box::new(host.clone()));
+    assert_eq!(progress(&member).untold(), 1);
+    assert!(ask(&client, &member).is_err());
+    assert_eq!(
+        (progress(&member).noticed, progress(&member).untold()),
+        (2, 2)
+    );
+
+    // Told of the first only: the second stays.
+    client.told(&member.kept, 1).unwrap();
+    assert_eq!(
+        (progress(&member).noticed, progress(&member).untold()),
+        (2, 1)
+    );
+    client.told(&member.kept, 2).unwrap();
+    assert_eq!(
+        (progress(&member).noticed, progress(&member).untold()),
+        (2, 0)
+    );
+}
+
 #[test]
 fn a_hello_whose_answer_was_lost_explains_the_next_count() {
     let member = member();
@@ -385,30 +249,6 @@ fn nothing_is_counted_or_sent_when_the_key_cannot_sign() {
             .unwrap(),
         Some(member.kept.clone())
     );
-}
-
-/// The records' directory, made read-only: the next save fails before it
-/// stages anything. None where this account writes there all the same.
-#[cfg(unix)]
-fn saves_fail(member: &Member) -> Option<impl Drop + '_> {
-    use std::os::unix::fs::PermissionsExt;
-
-    struct Writable<'a>(&'a Path);
-    impl Drop for Writable<'_> {
-        fn drop(&mut self) {
-            let _ = std::fs::set_permissions(self.0, std::fs::Permissions::from_mode(0o700));
-        }
-    }
-
-    let directory = member.organizations.directory();
-    std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o500)).unwrap();
-    let writable = Writable(directory);
-    let probe = directory.join("probe");
-    if std::fs::write(&probe, b"").is_ok() {
-        let _ = std::fs::remove_file(&probe);
-        return None;
-    }
-    Some(writable)
 }
 
 #[cfg(unix)]
