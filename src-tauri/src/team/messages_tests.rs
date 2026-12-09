@@ -149,7 +149,9 @@ fn following(organization: &Organization) -> (TestHost, DeviceClient) {
 #[test]
 fn only_what_its_author_signed_is_shown() {
     let organization = Organization::new();
-    let (_host, client) = following(&organization);
+    let (host, client) = following(&organization);
+    // A message claims no signature: the log is read on first.
+    host.then(opens(2, page(&[])));
     let channel = conversation(ConversationKind::Channel);
     let head = organization.head();
     let good = signed(&organization, &channel, head, 1, "hello", None);
@@ -411,6 +413,8 @@ fn what_this_device_signs_it_shows_after_the_host_keeps_it() {
     let mut gone = after_edit.clone();
     gone.body = String::new();
     gone.sent_at_ms = None;
+    // The host's times as the signature has them: deleted, and no edit.
+    gone.edited_at_ms = None;
     gone.deleted_at_ms = Some(7_000);
     gone.signed = Some(SignedAs {
         log: deleted.log,
@@ -493,7 +497,9 @@ fn agents(conversation: &Conversation, seq: u64, body: &str) -> Message {
 #[test]
 fn an_agents_message_is_shown_as_an_agents_and_a_persons_posing_as_one_is_not() {
     let organization = Organization::new();
-    let (_host, client) = following(&organization);
+    let (host, client) = following(&organization);
+    // A message claims no signature: the log is read on first.
+    host.then(opens(2, page(&[])));
     let channel = conversation(ConversationKind::Channel);
     let from_the_agent = agents(&channel, 1, "I found three results");
 
@@ -628,6 +634,7 @@ fn a_signed_reply_a_dm_and_an_edit_with_mentions_are_shown_as_signed() {
     };
     let mut after = original.clone();
     after.body = "see this now, Ada".into();
+    after.edited_at_ms = Some(13);
     after.signed = Some(SignedAs {
         log: edited.log,
         signature: dure_team::identity::MessageSignature {
@@ -642,6 +649,14 @@ fn a_signed_reply_a_dm_and_an_edit_with_mentions_are_shown_as_signed() {
     });
     let checked = client
         .check_messages(kept, &channel, vec![after.clone()], None)
+        .unwrap();
+    assert_eq!(signed_messages(&checked), [after.clone()]);
+
+    // A host that says it was never edited: shown as its author signed it.
+    let mut unedited = after.clone();
+    unedited.edited_at_ms = None;
+    let checked = client
+        .check_messages(kept, &channel, vec![unedited], None)
         .unwrap();
     assert_eq!(signed_messages(&checked), [after]);
 }
@@ -752,4 +767,72 @@ fn a_removal_found_while_checking_shows_nothing() {
         client.check_messages(&organization.member.kept, &channel, vec![message], None),
         Err(ClientError::Removed.into())
     );
+}
+
+#[test]
+fn a_persons_message_is_never_an_agents_also_before_the_log_was_read() {
+    let organization = Organization::new();
+    let channel = conversation(ConversationKind::Channel);
+    // A fresh app, which has not read the log.
+    let host = TestHost::new(
+        &organization.member.organizations,
+        [opens(1, page_with_device(&organization, &organization.log))],
+    );
+    let client = client(&organization.member, &host);
+    let mut owners = agents(&channel, 1, "it is me");
+    owners.author = PrincipalId::new(OWNER).unwrap();
+    let checked = client
+        .check_messages(&organization.member.kept, &channel, vec![owners], None)
+        .unwrap();
+    assert_eq!(checked.shown, []);
+    assert_eq!(checked.dropped, 1);
+}
+
+#[test]
+fn every_message_is_shown_only_where_it_says_it_is() {
+    let organization = Organization::new();
+    let (host, client) = following(&organization);
+    let kept = &organization.member.kept;
+    let channel = conversation(ConversationKind::Channel);
+    let root = signed(&organization, &channel, organization.head(), 4, "q", None);
+    let placed = |thread_root: Option<u64>, conversation: &str| {
+        let mut message = agents(&channel, 7, "on it");
+        message.thread_root = thread_root;
+        message.conversation = ResourceId::new(conversation).unwrap();
+        message
+    };
+    // Under the root of thread 4.
+    let in_thread = placed(Some(4), "general");
+    host.then(opens(2, page(&[])));
+    let checked = client
+        .check_messages(
+            kept,
+            &channel,
+            vec![
+                in_thread.clone(),
+                placed(Some(9), "general"),
+                placed(None, "general"),
+                placed(Some(4), "design"),
+            ],
+            Some(&root),
+        )
+        .unwrap();
+    assert_eq!(checked.shown, [Shown::Agent { message: in_thread }]);
+    assert_eq!(checked.dropped, 3);
+
+    // At the top of the conversation; a person's signed message too.
+    let top = placed(None, "general");
+    let mut moved = signed(&organization, &channel, organization.head(), 8, "x", None);
+    moved.conversation = ResourceId::new("design").unwrap();
+    host.then(opens(3, page(&[])));
+    let checked = client
+        .check_messages(
+            kept,
+            &channel,
+            vec![top.clone(), placed(Some(4), "general"), moved],
+            None,
+        )
+        .unwrap();
+    assert_eq!(checked.shown, [Shown::Agent { message: top }]);
+    assert_eq!(checked.dropped, 2);
 }

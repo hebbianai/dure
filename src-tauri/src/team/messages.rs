@@ -56,20 +56,20 @@ impl DeviceClient {
                 ..Checked::default()
             });
         };
-        // A message that names an entry beyond the log: the log is read
-        // first, and what it does not reach is not shown.
+        // The log is read on first when a message names an entry beyond it,
+        // since what it does not reach is not shown. It is also read on when
+        // a message claims no signature: only the log as the host has it now
+        // says whether its author is a person, also one who joined since.
         let followed = self.followed(kept)?;
-        let beyond = {
+        let read_on = {
             let head = lock(&followed).log_head();
-            messages.iter().any(|message| {
-                message
-                    .signed
-                    .as_ref()
-                    .is_some_and(|signed| signed.log.seq > head)
+            messages.iter().any(|message| match &message.signed {
+                Some(signed) => signed.log.seq > head,
+                None => true,
             })
         };
         let mut conflict = false;
-        if beyond {
+        if read_on {
             match self.follow(kept)? {
                 Reading::Removed => return Err(ClientError::Removed.into()),
                 Reading::Conflict { .. } => conflict = true,
@@ -93,15 +93,19 @@ impl DeviceClient {
             ..Checked::default()
         };
         for message in messages {
+            // Each message is shown only where it says it is: in this
+            // conversation, at the top of it or under the root of this
+            // thread, whoever wrote it.
+            let in_place =
+                message.conversation == conversation.id && message.thread_root == root_seq;
             // Someone the log names is a person: their message is theirs only
             // when signed. Anyone else's, with nothing that claims a
             // signature, is an agent's.
             let a_person = followed.log.person(&message.author).is_some();
-            let agents = !a_person && message.signed.is_none() && message.device.is_none();
-            // A reply is shown under the root it names, and under no other.
-            let under_its_root = root_seq.is_none_or(|seq| message.thread_root == Some(seq));
+            let agents =
+                in_place && !a_person && message.signed.is_none() && message.device.is_none();
             let signed_by = MessageName::of(&message)
-                .filter(|_| under_its_root)
+                .filter(|_| in_place)
                 .and_then(|name| {
                     message
                         .written(&name, place, root.as_ref())
@@ -110,12 +114,33 @@ impl DeviceClient {
                         })
                 });
             match signed_by {
-                Some(author) => checked.shown.push(Shown::Signed { message, author }),
+                Some(author) => checked.shown.push(Shown::Signed {
+                    message: as_signed(message),
+                    author,
+                }),
                 None if agents => checked.shown.push(Shown::Agent { message }),
                 None => checked.dropped += 1,
             }
         }
         Ok(checked)
+    }
+}
+
+/// A signed message with when it was edited or deleted as its author
+/// signed it, not as the host says.
+fn as_signed(message: Message) -> Message {
+    let Some(version) = message
+        .signed
+        .as_ref()
+        .map(|signed| signed.signature.version.clone())
+    else {
+        return message;
+    };
+    let at = |ms: Option<u64>| ms.map(|ms| i64::try_from(ms).unwrap_or(i64::MAX));
+    Message {
+        edited_at_ms: at(version.edited_at_ms),
+        deleted_at_ms: at(version.deleted_at_ms),
+        ..message
     }
 }
 

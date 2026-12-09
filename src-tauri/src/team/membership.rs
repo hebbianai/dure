@@ -387,7 +387,7 @@ impl DeviceClient {
 
     /// The log this app follows for `kept`, read with what the record has
     /// seen. Every client over one directory of records shares it.
-    fn followed(&self, kept: &Kept) -> Result<Arc<Mutex<Followed>>, Failed> {
+    pub(super) fn followed(&self, kept: &Kept) -> Result<Arc<Mutex<Followed>>, Failed> {
         let mut logs = lock(&self.home.logs);
         if let Some(followed) = logs.get(kept.id()) {
             return Ok(Arc::clone(followed));
