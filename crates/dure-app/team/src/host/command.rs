@@ -533,7 +533,7 @@ pub enum Refusal {
     /// The organization was frozen by whoever runs its host.
     Frozen,
     /// The request relies on something this host does not do
-    /// ([`speaks`](super::speaks)).
+    /// ([`Host::speaks`](super::Host::speaks)).
     FeatureMissing {
         feature: String,
     },
